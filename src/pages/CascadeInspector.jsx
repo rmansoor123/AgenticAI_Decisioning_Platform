@@ -44,7 +44,7 @@ export default function CascadeInspector() {
   useEffect(() => { const id = params.get('id'); if (id && !location.state?.verdict) open(id) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-gray-100">Cascade Inspector</h1>

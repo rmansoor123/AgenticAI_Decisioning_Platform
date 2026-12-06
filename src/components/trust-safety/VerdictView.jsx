@@ -40,8 +40,8 @@ function Evidence({ items }) {
       {items.map((e, i) => (
         <li key={i} className="text-xs text-gray-300">
           <span className="font-mono text-gray-500">{e.layer ? `${e.layer} · ` : ''}{e.reason}</span>
-          {e.rationale && <span className="block text-gray-400">{e.rationale}</span>}
-          {e.span && <span className="block rounded bg-gray-950 px-1.5 py-0.5 font-mono text-amber-200/90">“{e.span}”</span>}
+          {e.rationale && <span className="block break-words whitespace-pre-wrap text-gray-400">{e.rationale}</span>}
+          {e.span && <span className="block break-words whitespace-pre-wrap rounded bg-gray-950 px-1.5 py-0.5 font-mono text-amber-200/90">“{e.span}”</span>}
           {typeof e.similarity === 'number' && <span className="ml-1 text-gray-500">sim {e.similarity.toFixed(3)}</span>}
           {e.evidenceIds?.length > 0 && <span className="ml-1 text-gray-500">evidence {e.evidenceIds.join(', ')}</span>}
         </li>
@@ -94,7 +94,7 @@ export default function VerdictView({ verdict }) {
           {verdict.partial && <span className="text-amber-300">partial (budget exceeded; continuation finished asynchronously)</span>}
           {verdict.degraded?.length > 0 && <span className="flex items-center gap-1 text-red-300"><AlertTriangle className="h-3.5 w-3.5" />degraded: {verdict.degraded.join(', ')}</span>}
         </div>
-        {verdict.contentPreview && <p className="mt-3 rounded bg-gray-950 p-2 font-mono text-xs text-gray-400">{verdict.contentPreview}</p>}
+        {verdict.contentPreview && <p className="mt-3 rounded bg-gray-950 p-2 font-mono text-xs text-gray-400 break-words whitespace-pre-wrap">{verdict.contentPreview}</p>}
         {verdict.verdictId && !verdict.dryRun && (
           <p className="mt-2 text-xs text-gray-500">Langfuse trace <span className="font-mono">SAFETY-{verdict.verdictId}</span> · <a className="text-sky-400 hover:underline" href={LANGFUSE_URL} target="_blank" rel="noreferrer">open Langfuse</a></p>
         )}
