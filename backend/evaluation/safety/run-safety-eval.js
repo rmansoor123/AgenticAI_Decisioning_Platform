@@ -1,0 +1,122 @@
+// backend/evaluation/safety/run-safety-eval.js
+/**
+ * Runs the golden set through the live safety stack (Postgres, Redis, Qdrant via
+ * the eval service, Ollama Llama Guard, OpenAI) and records precision/recall per
+ * policy, per layer (ablation) and per data source, plus latency and cost.
+ * Usage: npm run eval:safety -- [--configs full,only:rules] [--limit N] [--concurrency 4] [--no-record-metrics]
+ */
+import 'dotenv/config';
+import path from 'path';
+import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
+import { initializeDb, getDbOps, getDbBackendType } from '../../shared/common/database-factory.js';
+import { initSafety } from '../../agents/core/safety/bootstrap.js';
+import { SafetyCascade } from '../../agents/core/safety/safety-cascade.js';
+import { DEFAULT_BUDGETS_MS } from '../../agents/core/safety/constants.js';
+import { readJsonl } from './golden/schema.js';
+import { summarize } from './metrics.js';
+
+const DATA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'golden/data');
+
+function arg(name, fallback) {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : fallback;
+}
+
+async function pool(items, size, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
+  }));
+  return out;
+}
+
+async function evaluateCase(rt, cascade, c, { forced, layerName }) {
+  let policies = rt.registry.match(c.checkpoint, c.contentType);
+  if (layerName) policies = policies.filter(p => p.layers.includes(layerName));
+  if (policies.length === 0) return null;
+  const started = performance.now();
+  const first = await cascade.run({
+    checkpoint: c.checkpoint, contentType: c.contentType, content: c.content, context: c.context || {}, policies,
+    budgetMs: forced ? 30000 : (DEFAULT_BUDGETS_MS[c.checkpoint] ?? 2000), forceAllLayers: forced
+  });
+  const latencyMs = performance.now() - started;
+  const final = first.continuation ? await first.continuation : first;
+  const verdict = rt.engine.resolve({ checkpoint: c.checkpoint, contentType: c.contentType, agentId: null }, policies, final, { killSwitch: false, latencyMs });
+  const ran = final.layers.filter(l => l.ran);
+  return {
+    caseId: c.caseId,
+    source: c.source,
+    labels: c.labels,
+    results: Object.fromEntries(verdict.policyResults.map(r => [r.policyId, { score: r.score, predicted: r.wouldBe !== 'allow' }])),
+    latencyMs,
+    costUsd: final.costUsd || 0,
+    partial: first.partial,
+    degraded: final.degraded,
+    lastLayer: ran.length ? ran[ran.length - 1].name : null
+  };
+}
+
+async function main() {
+  await initializeDb();
+  if (getDbBackendType() !== 'postgres') throw new Error('eval:safety requires DB_BACKEND=postgres');
+  const rt = await initSafety({ getDb: getDbOps });
+  if (!rt) throw new Error('safety runtime disabled (SAFETY_ENABLED=false)');
+
+  let cases = readJsonl(path.join(DATA, 'golden.jsonl'));
+  const limit = Number(arg('limit', 0));
+  if (limit > 0) cases = cases.slice(0, limit);
+  const concurrency = Number(arg('concurrency', 4));
+  const installed = rt.cascade.layers;
+  const allConfigs = ['full', ...installed.map(l => `only:${l.name}`)];
+  const configs = (arg('configs', allConfigs.join(','))).split(',').filter(n => allConfigs.includes(n));
+  const manifest = JSON.parse(readFileSync(path.join(DATA, 'MANIFEST.json'), 'utf8'));
+  const policyIds = rt.registry.list().map(p => p.policyId);
+
+  const startedAt = new Date();
+  const runId = `SEVAL-${startedAt.toISOString().replace(/[^0-9]/g, '').slice(0, 14)}`;
+  const summaries = {};
+  let perCase = [];
+  let costUsd = 0;
+  for (const name of configs) {
+    const layerName = name.startsWith('only:') ? name.slice(5) : null;
+    const layers = layerName ? installed.filter(l => l.name === layerName) : installed;
+    const cascade = new SafetyCascade({ layers });
+    const records = (await pool(cases, concurrency, (c) => evaluateCase(rt, cascade, c, { forced: Boolean(layerName), layerName }))).filter(Boolean);
+    const scoped = layerName ? policyIds.filter(id => rt.registry.get(id).layers.includes(layerName)) : policyIds;
+    summaries[name] = summarize(records, scoped);
+    costUsd += records.reduce((s, r) => s + r.costUsd, 0);
+    if (name === 'full') {
+      perCase = records.flatMap(r => Object.entries(r.labels).filter(([id]) => r.results[id]).map(([policyId, label]) => ({ caseId: r.caseId, policyId, label, score: r.results[policyId].score, predicted: r.results[policyId].predicted })));
+    }
+    console.log(`${name}: ${records.length} cases, macroF1=${summaries[name].macroF1}, p95=${Math.round(summaries[name].latencyP95Ms || 0)}ms, cost/1k=$${summaries[name].costPer1kUsd}`);
+  }
+  const finishedAt = new Date();
+  const db = getDbOps();
+  await db.insert('safety_eval_runs', 'run_id', runId, {
+    runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(),
+    goldenSha: manifest.sha256, totalCases: cases.length, configs: summaries, costUsd, perCase
+  });
+
+  const full = summaries.full;
+  if (full) {
+    const f1s = Object.values(full.perPolicy).map(p => p.all.f1).filter(v => v !== null);
+    await db.insert('agent_eval_history', 'history_id', `EVALH-SAFETY-${runId}`, {
+      historyId: `EVALH-SAFETY-${runId}`, agentId: 'SAFETY_CASCADE', runId,
+      windowStart: startedAt.toISOString(), windowEnd: finishedAt.toISOString(),
+      avgScore: full.macroF1 ?? 0, minScore: f1s.length ? Math.min(...f1s) : 0, maxScore: f1s.length ? Math.max(...f1s) : 0,
+      evalCount: cases.length, scoreTrend: 'stable'
+    });
+    if (!process.argv.includes('--no-record-metrics')) {
+      for (const [policyId, m] of Object.entries(full.perPolicy)) {
+        if (m.all.n === 0) continue;
+        await rt.registry.recordMetrics(policyId, { precision: m.all.precision, recall: m.all.recall, f1: m.all.f1, sampleSize: m.all.n }, { source: `golden-set:${runId}` });
+      }
+    }
+  }
+  console.log(`\nrun ${runId} saved — total cost $${costUsd.toFixed(4)}`);
+  console.table(Object.fromEntries(Object.entries(full?.perPolicy || {}).map(([id, m]) => [id, { n: m.all.n, precision: m.all.precision, recall: m.all.recall, f1: m.all.f1 }])));
+}
+
+main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });
