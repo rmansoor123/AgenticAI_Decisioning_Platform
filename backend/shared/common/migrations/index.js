@@ -16,6 +16,7 @@ import agentEvents from './010-agent-events.js';
 import platformUpgrade from './011-platform-upgrade.js';
 import lifecycleTables from './012-lifecycle-tables.js';
 import safetyChecklist from './013-safety-checklist.js';
+import aiTrustSafety from './014-ai-trust-safety.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -30,7 +31,8 @@ const migrations = [
   { version: '010', name: 'agent-events', migration: agentEvents },
   { version: '011', name: 'platform-upgrade', migration: platformUpgrade },
   { version: '012', name: 'lifecycle-tables', migration: lifecycleTables },
-  { version: '013', name: 'safety-checklist', migration: safetyChecklist }
+  { version: '013', name: 'safety-checklist', migration: safetyChecklist },
+  { version: '014', name: 'ai-trust-safety', migration: aiTrustSafety }
 ];
 
 /**

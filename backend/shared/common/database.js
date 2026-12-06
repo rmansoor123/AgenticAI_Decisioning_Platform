@@ -212,7 +212,12 @@ function getIdField(table) {
     data_profiles: 'profile_id',
     model_training_runs: 'run_id',
     dead_letter_queue: 'id',
-    safety_checklist: 'item_id'
+    safety_checklist: 'item_id',
+    safety_policies: 'policy_id',
+    safety_verdicts: 'verdict_id',
+    safety_controls: 'control_id',
+    containment_events: 'event_id',
+    capability_manifests: 'agent_id'
   };
   return idFields[table] || 'id';
 }
