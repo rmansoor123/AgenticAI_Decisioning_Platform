@@ -79,7 +79,7 @@ describe('SafetyEngine', () => {
     expect(v.quarantined).toBe(true);
   });
 
-  it('does not persist clean verdicts or dry runs, but counts them', async () => {
+  it('does not persist clean verdicts or dry runs, and does not count dry runs', async () => {
     const e = engine([policy({ policyId: 'P1' })], { P1: { score: 0, evidence: [], layerScores: {} } });
     await e.check({ checkpoint: 'agent_input', content: 'clean' });
     await e.check({ checkpoint: 'agent_input', content: 'dry', dryRun: true });
@@ -100,6 +100,42 @@ describe('SafetyEngine', () => {
     const e = engine([policy({ policyId: 'P1' })], { P1: { score: 0, evidence: [], layerScores: {} } });
     await e.check({ checkpoint: 'agent_input', content: 'x' });
     expect(e.registry.refreshIfStale).toHaveBeenCalledTimes(1);
+  });
+
+  it('never throws: cascade failure returns allow with degraded safety_engine', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const e = engine([policy({ policyId: 'P1' })], {});
+    e.cascade.run = vi.fn(async () => { throw new Error('boom'); });
+    const v = await e.check({ checkpoint: 'agent_input', content: 'x' });
+    expect(v).toMatchObject({ action: 'allow', degraded: ['safety_engine'], error: 'boom' });
+  });
+
+  it('never throws: controls refresh rejection returns allow with degraded safety_engine', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const e = engine([policy({ policyId: 'P1' })], {});
+    e.controls.refreshIfStale = vi.fn(async () => { throw new Error('db down'); });
+    const v = await e.check({ checkpoint: 'agent_input', content: 'x' });
+    expect(v).toMatchObject({ action: 'allow', degraded: ['safety_engine'] });
+  });
+
+  it('record does not block on a hung db insert or throw on a failing event bus', async () => {
+    const hung = new VerdictStore({ getDb: () => ({ insert: () => new Promise(() => {}) }), eventBus: { publish: () => { throw new Error('bus'); } } });
+    const v = { verdictId: 'V', checkpoint: 'c', action: 'block', wouldBeAction: 'block', degraded: [], partial: false, quarantined: false, policyResults: [], layers: [], latencyMs: 1 };
+    await expect(hung.record(v)).resolves.toBeUndefined();
+  });
+
+  it('redacts PII from the content preview', async () => {
+    const v = await engine([], {}).check({ checkpoint: 'agent_input', content: 'card 4111 1111 1111 1111' });
+    expect(v.contentPreview).toContain('[REDACTED-CARD]');
+    expect(v.contentPreview).not.toContain('4111');
+  });
+
+  it('tracks late verdicts in stats', async () => {
+    const continuation = Promise.resolve({ perPolicy: { P1: { score: 0.95, evidence: [], layerScores: {} } }, layers: [], degraded: [], costUsd: 0, partial: false });
+    const e = engine([policy({ policyId: 'P1', mode: 'block' })], { P1: { score: 0.1, evidence: [], layerScores: {} } }, { cascadeExtra: { partial: true, continuation } });
+    await e.check({ checkpoint: 'tool_result', content: 'x' });
+    await continuation; await new Promise(r => setTimeout(r, 0));
+    expect(store.getStats().lateByAction.block).toBe(1);
   });
 
   it('returns allow without evaluating when disabled', async () => {

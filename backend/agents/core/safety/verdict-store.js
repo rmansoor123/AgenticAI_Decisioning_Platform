@@ -51,6 +51,7 @@ export class VerdictStore {
       partial: 0,
       cacheHits: 0,
       late: 0,
+      lateByAction: Object.fromEntries(ACTION_KEYS.map(k => [k, 0])),
       costUsd: 0
     };
   }
@@ -59,31 +60,42 @@ export class VerdictStore {
     return v.wouldBeAction !== 'allow' || v.action !== 'allow' || v.degraded.length > 0 || v.partial || v.quarantined;
   }
 
+  _publish(topic, payload) {
+    try {
+      this.eventBus?.publish(topic, payload);
+    } catch (err) {
+      console.warn(`[safety] event publish failed (${topic}):`, err.message);
+    }
+  }
+
+  _background(label, fn) {
+    try {
+      Promise.resolve(fn()).catch(err => console.warn(`[safety] ${label} failed:`, err?.message));
+    } catch (err) {
+      console.warn(`[safety] ${label} failed:`, err.message);
+    }
+  }
+
   async record(verdict) {
     this._count(verdict);
     const slim = slimVerdict(verdict);
     this.recent.push(slim);
     if (this.recent.length > RECENT_MAX) this.recent.shift();
     if (this.shouldPersist(verdict)) {
-      try {
-        await this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict);
-      } catch (err) {
-        console.warn('[safety] verdict persist failed:', err.message);
-      }
-      this._trace(verdict);
+      this._background('verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict));
+      this._background('trace', () => this._trace(verdict));
     }
-    this.eventBus?.publish('safety:verdict', slim);
-    await this._produce(verdict);
+    this._publish('safety:verdict', slim);
+    this._background('Kafka produce', () => this._produce(verdict));
   }
 
   async recordLate(original, late) {
     this.stats.late++;
-    try {
-      await this.getDb().insert('safety_verdicts', 'verdict_id', late.verdictId, { ...late, originalAction: original.action });
-    } catch (err) {
-      console.warn('[safety] late verdict persist failed:', err.message);
-    }
-    this.eventBus?.publish('safety:verdict:late', {
+    this.stats.lateByAction[late.action] = (this.stats.lateByAction[late.action] || 0) + 1;
+    this.stats.costUsd += late.costUsd || 0;
+    this._background('late verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', late.verdictId,
+      { ...late, original: slimVerdict(original), originalAction: original.action }));
+    this._publish('safety:verdict:late', {
       verdictId: late.verdictId,
       checkpoint: late.checkpoint,
       agentId: late.agentId,

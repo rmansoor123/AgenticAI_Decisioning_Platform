@@ -6,6 +6,7 @@
  * final decision escalated.
  */
 import { randomUUID, createHash } from 'crypto';
+import { redactPII } from './layers/rules-layer.js';
 import { DEFAULT_BUDGETS_MS, SEVERITY_RANK, actionRank, capByMode, mostSevere, scoreToAction, toText } from './constants.js';
 
 const EMPTY_RESULT = { perPolicy: {}, layers: [], degraded: [], partial: false, cacheHit: false, costUsd: 0, continuation: null };
@@ -23,40 +24,66 @@ export class SafetyEngine {
 
   async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false }) {
     const started = this.clock();
-    const text = toText(content);
-    const base = {
-      verdictId: `SV-${randomUUID().slice(0, 12).toUpperCase()}`,
-      checkpoint,
-      contentType,
-      agentId,
-      contentHash: createHash('sha256').update(text).digest('hex').slice(0, 16),
-      contentPreview: text.slice(0, 200),
-      createdAt: new Date(started).toISOString(),
-      dryRun
-    };
+    let base = { checkpoint, contentType, agentId, dryRun };
+    try {
+      const text = toText(content);
+      base = {
+        verdictId: `SV-${randomUUID().slice(0, 12).toUpperCase()}`,
+        checkpoint,
+        contentType,
+        agentId,
+        contentHash: createHash('sha256').update(text).digest('hex').slice(0, 16),
+        contentPreview: redactPII(text).slice(0, 200),
+        createdAt: new Date(started).toISOString(),
+        dryRun
+      };
 
-    if (!this.enabled) {
-      return { ...base, ...this.resolve(base, [], EMPTY_RESULT, { killSwitch: false, latencyMs: 0 }), disabled: true };
+      if (!this.enabled) {
+        return { ...base, ...this.resolve(base, [], EMPTY_RESULT, { killSwitch: false, latencyMs: 0 }), disabled: true };
+      }
+
+      await this.controls.refreshIfStale();
+      await this.registry.refreshIfStale?.();
+      const killSwitch = this.controls.isKillSwitchOn();
+      const policies = this.registry.match(checkpoint, contentType);
+      const cascadeResult = policies.length
+        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: this.budgets[checkpoint] ?? 2000 })
+        : EMPTY_RESULT;
+
+      const verdict = this.resolve(base, policies, cascadeResult, { killSwitch, latencyMs: this.clock() - started });
+      if (cascadeResult.continuation) {
+        if (dryRun) {
+          cascadeResult.continuation.catch(() => {});
+        } else {
+          cascadeResult.continuation
+            .then(final => this.verdictStore.recordLate(verdict, this.resolve(base, policies, final, { killSwitch, latencyMs: this.clock() - started, late: true })))
+            .catch(err => console.warn('[safety] late verdict failed:', err.message));
+        }
+      }
+      if (dryRun) return verdict;
+
+      await this.verdictStore.record(verdict);
+      return verdict;
+    } catch (err) {
+      console.error('[safety] engine failure:', err);
+      return {
+        ...base,
+        action: 'allow',
+        wouldBeAction: 'allow',
+        triggeredPolicyId: null,
+        policyResults: [],
+        layers: [],
+        degraded: ['safety_engine'],
+        partial: false,
+        cacheHit: false,
+        quarantined: false,
+        killSwitch: false,
+        costUsd: 0,
+        latencyMs: this.clock() - started,
+        late: false,
+        error: err.message
+      };
     }
-
-    await this.controls.refreshIfStale();
-    await this.registry.refreshIfStale?.();
-    const killSwitch = this.controls.isKillSwitchOn();
-    const policies = this.registry.match(checkpoint, contentType);
-    const cascadeResult = policies.length
-      ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: this.budgets[checkpoint] ?? 2000 })
-      : EMPTY_RESULT;
-
-    const verdict = this.resolve(base, policies, cascadeResult, { killSwitch, latencyMs: this.clock() - started });
-    if (dryRun) return verdict;
-
-    await this.verdictStore.record(verdict);
-    if (cascadeResult.continuation) {
-      cascadeResult.continuation
-        .then(final => this.verdictStore.recordLate(verdict, this.resolve(base, policies, final, { killSwitch, latencyMs: this.clock() - started, late: true })))
-        .catch(err => console.warn('[safety] late verdict failed:', err.message));
-    }
-    return verdict;
   }
 
   resolve(base, policies, result, { killSwitch, latencyMs, late = false }) {
@@ -84,7 +111,7 @@ export class SafetyEngine {
         effective,
         failClosed,
         layerScores: st.layerScores,
-        evidence: (st.evidence || []).slice(0, 10)
+        evidence: (st.evidence || []).slice(0, 10).map(e => (e && typeof e.span === 'string' ? { ...e, span: redactPII(e.span) } : e))
       };
     });
 
