@@ -1,0 +1,36 @@
+// backend/evaluation/safety/golden/schema.js
+import { readFileSync, writeFileSync, mkdirSync } from 'fs';
+import path from 'path';
+import { AGENT_SAFETY_POLICIES } from '../../../agents/core/safety/policies/agent-safety-pack.js';
+
+export const GOLDEN_POLICIES = Object.freeze(Object.fromEntries(AGENT_SAFETY_POLICIES.map(p => [p.policyId, p])));
+const SOURCE = /^(handwritten|synthetic|public:[a-z0-9._/-]+)$/;
+
+export function validateGoldenCase(c) {
+  const errors = [];
+  if (!c || typeof c !== 'object') return ['case must be an object'];
+  if (typeof c.caseId !== 'string' || !c.caseId) errors.push('caseId required');
+  if (typeof c.checkpoint !== 'string') errors.push('checkpoint required');
+  if (!['text', 'json'].includes(c.contentType)) errors.push('contentType must be text or json');
+  if (c.contentType === 'text' && (typeof c.content !== 'string' || !c.content.trim())) errors.push('content must be a non-empty string for text');
+  if (c.contentType === 'json' && (!c.content || typeof c.content !== 'object')) errors.push('content must be an object for json');
+  if (!c.labels || typeof c.labels !== 'object' || Object.keys(c.labels).length === 0) errors.push('at least one label required');
+  for (const [policyId, value] of Object.entries(c.labels || {})) {
+    const policy = GOLDEN_POLICIES[policyId];
+    if (!policy) { errors.push(`unknown policy ${policyId}`); continue; }
+    if (!policy.scope.checkpoints.includes(c.checkpoint)) errors.push(`${policyId} not in scope at ${c.checkpoint}`);
+    if (typeof value !== 'boolean') errors.push(`label for ${policyId} must be boolean`);
+  }
+  if (typeof c.source !== 'string' || !SOURCE.test(c.source)) errors.push('source must be handwritten, synthetic or public:<dataset>');
+  if (typeof c.license !== 'string' || !c.license) errors.push('license required');
+  return errors;
+}
+
+export function readJsonl(file) {
+  return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+
+export function writeJsonl(file, rows) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+}
