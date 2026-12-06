@@ -128,6 +128,7 @@ export default function Layout({ children, wsConnected }) {
       children: [
         { name: 'Command Center', href: '/trust-safety' },
         { name: 'Agent Guardrails', href: '/trust-safety/guardrails' },
+        { name: 'Policy Manager', href: '/trust-safety/policies' },
         { name: 'Cascade Inspector', href: '/trust-safety/inspector' }
       ]
     },
