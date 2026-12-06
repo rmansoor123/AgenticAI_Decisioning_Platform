@@ -124,3 +124,16 @@ describe('SafetyCascade', () => {
     expect(breaker.recordFailure).toHaveBeenCalled();
   });
 });
+
+describe('SafetyCascade cache key', () => {
+  it('hashes the full content: texts sharing the first 20k chars do not collide', async () => {
+    const store = new Map();
+    const cache = { get: async (k) => store.get(k) || null, set: async (k, v) => { store.set(k, v); } };
+    const cascade = new SafetyCascade({ layers: [stubLayer('rules', () => 0.1)], cache, breakerFor: okBreaker });
+    const prefix = 'a'.repeat(20000);
+    const first = await run(cascade, [pol('A', ['rules'])], { content: prefix + 'one' });
+    const second = await run(cascade, [pol('A', ['rules'])], { content: prefix + 'two' });
+    expect(first.cacheHit).toBe(false);
+    expect(second.cacheHit).toBe(false);
+  });
+});

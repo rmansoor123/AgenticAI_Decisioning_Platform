@@ -239,7 +239,8 @@ export class RulesLayer {
 
   async evaluate(content, { policies }) {
     const started = performance.now();
-    const text = toText(content);
+    // Full text: the legacy sanitizer scanned the whole input; do not cap here.
+    const text = toText(content, Infinity);
     const scores = {};
     const certain = {};
     const evidence = {};

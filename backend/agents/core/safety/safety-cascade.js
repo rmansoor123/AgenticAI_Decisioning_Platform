@@ -47,7 +47,7 @@ export class SafetyCascade {
 
   async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000 }) {
     const cacheKey = this.cache
-      ? VerdictCache.key([checkpoint, contentType, toText(content), policies.map(p => `${p.policyId}@${p.version}`).sort().join(','), this.installedLayerNames().join(',')])
+      ? VerdictCache.key([checkpoint, contentType, toText(content, Infinity), policies.map(p => `${p.policyId}@${p.version}`).sort().join(','), this.installedLayerNames().join(',')])
       : null;
     if (cacheKey) {
       let cached = null;
