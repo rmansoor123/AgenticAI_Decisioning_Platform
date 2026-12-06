@@ -32,8 +32,27 @@ describe('createSafetyRedisProvider', () => {
     const f = fake();
     const p = createSafetyRedisProvider({ getClient: f.getClient, isAvailable: f.isAvailable, waitMs: 30 });
     expect(await p()).toBeNull();
-    const t = Date.now();
+    const spy = vi.spyOn(f.client, 'once');
     expect(await p()).toBeNull();
-    expect(Date.now() - t).toBeLessThan(20);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('concurrent first calls share one wait', async () => {
+    const f = fake();
+    const spy = vi.spyOn(f.client, 'once');
+    const p = createSafetyRedisProvider({ getClient: f.getClient, isAvailable: f.isAvailable, waitMs: 1000 });
+    const all = Promise.all([p(), p(), p()]);
+    setTimeout(() => { f.state.up = true; f.client.emit('ready'); }, 10);
+    expect(await all).toEqual([f.client, f.client, f.client]);
+    expect(spy).toHaveBeenCalledOnce();
+  });
+
+  it('warns once when Redis stays unavailable', async () => {
+    const f = fake();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const p = createSafetyRedisProvider({ getClient: f.getClient, isAvailable: f.isAvailable, waitMs: 10 });
+    await p(); await p();
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

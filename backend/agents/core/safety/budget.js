@@ -48,14 +48,21 @@ export class SafetyBudget {
       this.local.set(key, (this.local.get(key) || 0) + amount);
       return;
     }
+    // Claim pending local spend synchronously (before any await) so concurrent
+    // records cannot flush it twice or have a fallback add wiped.
+    const pending = this.local.get(key) || 0;
+    if (pending) this.local.delete(key);
     try {
-      const pending = this.local.get(key) || 0;
       await redis.incrbyfloat(key, amount + pending);
-      if (pending) this.local.delete(key);
+    } catch (err) {
+      this.local.set(key, (this.local.get(key) || 0) + amount + pending);
+      console.warn('[safety] budget record fell back to local counter:', err.message);
+      return;
+    }
+    try {
       await redis.expire(key, DAY_SECONDS);
     } catch (err) {
-      this.local.set(key, (this.local.get(key) || 0) + amount);
-      console.warn('[safety] budget record fell back to local counter:', err.message);
+      console.warn('[safety] budget expire failed:', err.message);
     }
   }
 }

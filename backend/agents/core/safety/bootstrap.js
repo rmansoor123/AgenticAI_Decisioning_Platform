@@ -99,19 +99,21 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
  * briefly (waitMs) for it; later calls do not wait again.
  */
 export function createSafetyRedisProvider({ getClient = getRedisClient, isAvailable = isRedisAvailable, waitMs = 1500 } = {}) {
-  let waited = false;
+  let waitPromise = null;
   return async () => {
     const client = getClient();
     if (!client) return null;
     if (isAvailable()) return client;
-    if (!waited) {
-      waited = true;
-      await new Promise(resolve => {
+    if (!waitPromise) {
+      waitPromise = new Promise(resolve => {
         const done = () => { clearTimeout(timer); client.removeListener?.('ready', done); resolve(); };
         const timer = setTimeout(done, waitMs);
         client.once('ready', done);
+      }).then(() => {
+        if (!isAvailable()) console.warn('[safety] Redis unavailable — safety budget falls back to a per-process counter');
       });
     }
+    await waitPromise;
     return isAvailable() ? client : null;
   };
 }

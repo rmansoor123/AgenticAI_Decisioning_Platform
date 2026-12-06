@@ -75,4 +75,36 @@ describe('SafetyBudget', () => {
     budget.local.set('safety:spend:2026-12-06', 0.4);
     expect(await budget.spentToday()).toBeCloseTo(1.4);
   });
+
+  it('flushes pending local spend exactly once under parallel records', async () => {
+    const redis = fakeRedis();
+    const calls = [];
+    const orig = redis.incrbyfloat;
+    redis.incrbyfloat = async (k, v) => { calls.push(v); await new Promise(r => setTimeout(r, 10)); return orig(k, v); };
+    const budget = new SafetyBudget({ dailyCapUsd: 5, redisProvider: async () => redis, clock });
+    budget.local.set('safety:spend:2026-12-06', 0.5);
+    await Promise.all([budget.record(0.1), budget.record(0.2)]);
+    expect(calls.reduce((a, b) => a + b, 0)).toBeCloseTo(0.8);
+    expect(redis.store.get('safety:spend:2026-12-06')).toBeCloseTo(0.8);
+    expect(budget.local.get('safety:spend:2026-12-06') || 0).toBe(0);
+  });
+
+  it('an expire failure does not re-add the amount locally', async () => {
+    const redis = fakeRedis();
+    redis.expire = async () => { throw new Error('expire down'); };
+    const budget = new SafetyBudget({ dailyCapUsd: 5, redisProvider: () => redis, clock });
+    await budget.record(0.3);
+    expect(redis.store.get('safety:spend:2026-12-06')).toBeCloseTo(0.3);
+    expect(budget.local.size).toBe(0);
+    expect(await budget.spentToday()).toBeCloseTo(0.3);
+  });
+
+  it('restores claimed pending spend locally when incrbyfloat fails', async () => {
+    const redis = fakeRedis();
+    redis.incrbyfloat = async () => { throw new Error('down'); };
+    const budget = new SafetyBudget({ dailyCapUsd: 5, redisProvider: () => redis, clock });
+    budget.local.set('safety:spend:2026-12-06', 0.5);
+    await budget.record(0.2);
+    expect(budget.local.get('safety:spend:2026-12-06')).toBeCloseTo(0.7);
+  });
 });
