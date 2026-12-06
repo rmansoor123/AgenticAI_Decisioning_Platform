@@ -59,8 +59,12 @@ export function validatePolicy(policy) {
   if (!['open', 'closed'].includes(policy.failMode)) errors.push('failMode must be open or closed');
   if (typeof policy.constitution !== 'string' || policy.constitution.length > 8000) errors.push('constitution must be a string of at most 8000 characters');
   if (policy.llamaGuardCategories !== undefined && (!Array.isArray(policy.llamaGuardCategories)
-    || policy.llamaGuardCategories.some(c => !/^S(?:[1-9]|1[0-4])$/.test(c)))) {
+    || policy.llamaGuardCategories.some(c => typeof c !== 'string' || !/^S(?:[1-9]|1[0-4])$/.test(c)))) {
     errors.push('llamaGuardCategories must be codes S1-S14');
+  }
+  if (policy.pendingPackLayers !== undefined && (!Array.isArray(policy.pendingPackLayers)
+    || policy.pendingPackLayers.some(l => !KNOWN_LAYERS.includes(l)))) {
+    errors.push('pendingPackLayers must be known layer names');
   }
   if (errors.length) throw new Error(`Invalid policy ${policy.policyId || '?'}: ${errors.join('; ')}`);
   return policy;
@@ -96,6 +100,12 @@ export function diffVersions(a, b, prefix = '') {
     if (isObj(x) && isObj(y)) out.push(...diffVersions(x, y, path));
     else if (JSON.stringify(x) !== JSON.stringify(y)) out.push({ path, from: x, to: y });
   }
+  return out;
+}
+
+function pickMetrics(m) {
+  const out = {};
+  for (const k of ['precision', 'recall', 'f1', 'sampleSize']) if (m[k] !== undefined) out[k] = m[k];
   return out;
 }
 
@@ -145,7 +155,16 @@ export class PolicyRegistry {
   async _upgradeFromPack(existing, def) {
     const target = def.packVersion || 1;
     if ((existing.packVersion || 1) >= target) return existing;
-    const changes = { packVersion: target, layers: [...new Set([...existing.layers, ...(def.layers || [])])] };
+    const changes = { packVersion: target };
+    const added = (def.layers || []).filter(l => !existing.layers.includes(l));
+    if (['draft', 'retired', 'shadow'].includes(existing.mode)) {
+      changes.layers = [...existing.layers, ...added];
+      if (existing.pendingPackLayers !== undefined) changes.pendingPackLayers = undefined;
+    } else if (added.length) {
+      // Enforcing policy: layer changes alter enforcement and need gates + human approval.
+      changes.pendingPackLayers = [...new Set([...(existing.pendingPackLayers || []), ...added])];
+      console.warn(`[safety] pack upgrade v${target} for ${existing.policyId} left layers unchanged because the policy is in ${existing.mode}; pending layers: ${added.join(', ')}`);
+    }
     for (const key of ['constitution', 'llamaGuardCategories', 'moderationCategories', 'description']) {
       const current = existing[key];
       const empty = current === undefined || current === '' || (Array.isArray(current) && current.length === 0);
@@ -169,6 +188,7 @@ export class PolicyRegistry {
   async recordMetrics(policyId, metrics, { actor = 'evidence-pipeline', source } = {}) {
     if (!source) throw new Error('source is required for metrics');
     const unit = (v) => v === null || (typeof v === 'number' && v >= 0 && v <= 1);
+    if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) throw new Error('metrics must be an object');
     if (!unit(metrics.precision)) throw new Error('precision must be null or in [0, 1]');
     if (!unit(metrics.recall)) throw new Error('recall must be null or in [0, 1]');
     if (metrics.f1 !== undefined && !unit(metrics.f1)) throw new Error('f1 must be null or in [0, 1]');
@@ -176,7 +196,7 @@ export class PolicyRegistry {
     const current = this.policies.get(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     return this.update(policyId, {
-      metrics: { ...current.metrics, ...metrics, source, measuredAt: this.now() }
+      metrics: { ...current.metrics, ...pickMetrics(metrics), source, measuredAt: this.now() }
     }, { actor, reason: `metrics from ${source}`, _viaMetrics: true });
   }
 

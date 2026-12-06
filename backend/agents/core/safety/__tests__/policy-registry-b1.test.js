@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PolicyRegistry, diffVersions } from '../policy-registry.js';
+import { PolicyRegistry, PolicyGateError, diffVersions } from '../policy-registry.js';
 
 function memStore(initial = []) {
   const rows = new Map(initial.map(p => [p.policyId, structuredClone(p)]));
@@ -46,20 +46,50 @@ describe('PolicyRegistry b1', () => {
     await expect(r.recordMetrics('P1', { precision: 0.5, recall: 0.5, sampleSize: 1 }, {})).rejects.toThrow('source');
   });
 
-  it('register() applies additive pack upgrades and preserves human edits', async () => {
+  it('register() applies additive pack upgrades to shadow policies and preserves human edits', async () => {
+    const r = await registryWith();
+    await r.register({ ...base, packVersion: 1 });
+    await r.update('P1', { thresholds: { flag: 0.4 } }, { actor: 'ana', reason: 'tuning' });
+    const upgraded = await r.register({ ...base, packVersion: 2, layers: ['rules', 'llm_judge'], constitution: 'Defines scams.', thresholds: { flag: 0.9 }, mode: 'block' });
+    expect(upgraded.layers).toEqual(['rules', 'llm_judge']);
+    expect(upgraded.pendingPackLayers).toBeUndefined();
+    expect(upgraded.constitution).toBe('Defines scams.');
+    expect(upgraded.packVersion).toBe(2);
+    expect(upgraded.thresholds.flag).toBe(0.4);
+    expect(upgraded.mode).toBe('shadow');
+    expect(upgraded.updatedBy).toBe('policy-pack');
+    const again = await r.register({ ...base, packVersion: 2, layers: ['rules', 'similarity'] });
+    expect(again.layers).toEqual(['rules', 'llm_judge']);
+  });
+
+  it('register() leaves layers of an enforcing policy unchanged and records pendingPackLayers', async () => {
     const r = await registryWith();
     await r.register({ ...base, packVersion: 1 });
     await r.update('P1', { thresholds: { flag: 0.4 } }, { actor: 'ana', reason: 'tuning' });
     await r.setMode('P1', 'flag', { actor: 'ana', overrideGates: true, reason: 'pilot' });
-    const upgraded = await r.register({ ...base, packVersion: 2, layers: ['rules', 'llm_judge'], constitution: 'Defines scams.', thresholds: { flag: 0.9 }, mode: 'shadow' });
-    expect(upgraded.layers).toEqual(['rules', 'llm_judge']);
+    const upgraded = await r.register({ ...base, packVersion: 2, layers: ['rules', 'llm_judge'], constitution: 'Defines scams.' });
+    expect(upgraded.layers).toEqual(['rules']);
+    expect(upgraded.pendingPackLayers).toEqual(['llm_judge']);
     expect(upgraded.constitution).toBe('Defines scams.');
     expect(upgraded.packVersion).toBe(2);
-    expect(upgraded.thresholds.flag).toBe(0.4);
     expect(upgraded.mode).toBe('flag');
-    expect(upgraded.updatedBy).toBe('policy-pack');
-    const again = await r.register({ ...base, packVersion: 2, layers: ['rules', 'similarity'] });
-    expect(again.layers).toEqual(['rules', 'llm_judge']);
+    expect(upgraded.thresholds.flag).toBe(0.4);
+  });
+
+  it('create() ignores supplied metrics and promotionGates', async () => {
+    const r = await registryWith();
+    const p = await r.create({ ...base, metrics: { precision: 1, recall: 1, sampleSize: 999 }, promotionGates: { minSamples: 0, minPrecision: 0, minRecall: 0 } }, { actor: 'ana' });
+    expect(p.metrics).toMatchObject({ precision: null, recall: null, sampleSize: 0 });
+    expect(p.promotionGates.minSamples).toBeGreaterThan(0);
+    await expect(r.setMode('P1', 'flag', { actor: 'ana' })).rejects.toBeInstanceOf(PolicyGateError);
+  });
+
+  it('recordMetrics rejects non-object metrics and ignores unknown keys', async () => {
+    const r = await registryWith();
+    await r.register(base);
+    await expect(r.recordMetrics('P1', null, { source: 's' })).rejects.toThrow('metrics must be an object');
+    const p = await r.recordMetrics('P1', { precision: 0.5, recall: 0.5, sampleSize: 2, junk: 1 }, { source: 's' });
+    expect(p.metrics.junk).toBeUndefined();
   });
 
   it('register() never overwrites a human-written constitution', async () => {
@@ -74,6 +104,7 @@ describe('PolicyRegistry b1', () => {
     const r = await registryWith();
     await expect(r.register({ ...base, constitution: 'x'.repeat(8001) })).rejects.toThrow('constitution');
     await expect(r.register({ ...base, policyId: 'P9', llamaGuardCategories: ['S99'] })).rejects.toThrow('llamaGuardCategories');
+    await expect(r.register({ ...base, policyId: 'P8', llamaGuardCategories: [['S1']] })).rejects.toThrow('llamaGuardCategories');
   });
 
   it('getVersion and diffVersions expose history', async () => {
