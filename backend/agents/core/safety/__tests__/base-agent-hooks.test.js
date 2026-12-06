@@ -72,6 +72,23 @@ describe('BaseAgent safety hooks', () => {
     expect(hooks.stampProvenance).not.toHaveBeenCalled();
   });
 
+  it('flattens provenance into vector metadata while keeping _provenance in the local KB entry', async () => {
+    const ingest = vi.fn(async () => {});
+    vi.doMock('../../vector-backend.js', () => ({ vectorIngest: ingest, vectorSearch: vi.fn(async () => []) }));
+    const hooks = fakeHooks({
+      checkMemoryWrite: vi.fn(async () => ({ allowed: true, verdict: { verdictId: 'SV-9' } })),
+      stampProvenance: vi.fn((entry, p) => ({ ...entry, _provenance: { ...p, at: 'now' } }))
+    });
+    setSafetyRuntime({ hooks });
+    await new ProbeAgent().writeBackKnowledge({ domain: 'risk' }, { recommendation: { action: 'APPROVE' }, summary: 's' });
+    vi.doUnmock('../../vector-backend.js');
+    expect(ingest).toHaveBeenCalledTimes(1);
+    const [, docs] = ingest.mock.calls[0];
+    expect(docs[0].metadata).not.toHaveProperty('_provenance');
+    expect(docs[0].metadata).toMatchObject({ provenanceTrust: 'UNTRUSTED', provenanceAgentId: 'PROBE_AGENT', provenanceVerdictId: 'SV-9' });
+    for (const v of Object.values(docs[0].metadata)) expect(typeof v === 'object' && v !== null).toBe(false);
+  });
+
   describe('final_decision override shape', () => {
     class DecidingAgent extends ProbeAgent {
       constructor(result) { super(); this._fixedResult = result; }

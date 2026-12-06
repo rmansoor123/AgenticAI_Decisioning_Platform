@@ -156,7 +156,7 @@ export class AgentSafetyHooks {
     const verdict = await this.engine.check({ checkpoint: 'retrieval', content: items.map(i => i?.text ?? i), contentType: 'json', agentId });
     if (verdict.action === 'block') return [];
     return items.map(item => (item && typeof item === 'object'
-      ? attachTrust(item, { level: item._provenance?.trust || TRUST.UNTRUSTED, source: 'retrieval' })
+      ? attachTrust(item, { level: item._provenance?.trust || item.provenanceTrust || TRUST.UNTRUSTED, source: 'retrieval' })
       : item));
   }
 

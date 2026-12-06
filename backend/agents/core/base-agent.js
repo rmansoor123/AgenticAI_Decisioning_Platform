@@ -1747,10 +1747,20 @@ Select follow-up tools to investigate the concerns.`;
         'risk-events': 'risk-patterns'
       }[namespace] || 'fraud-cases';
 
+      // Vector metadata must be flat: no nested _provenance object.
+      const { _provenance, ...flatEntry } = knowledgeEntry;
+      const metadata = _provenance
+        ? {
+            ...flatEntry,
+            provenanceTrust: _provenance.trust ?? null,
+            provenanceAgentId: _provenance.agentId ?? null,
+            provenanceVerdictId: _provenance.verdictId ?? null
+          }
+        : flatEntry;
       await vectorIngest(vectorNamespace, [{
         id: `decision-${Date.now()}`,
         text,
-        metadata: knowledgeEntry
+        metadata
       }]);
     } catch (e) {
       // Vector ingest failed — not critical
