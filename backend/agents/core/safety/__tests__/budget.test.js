@@ -43,4 +43,36 @@ describe('SafetyBudget', () => {
     const budget = new SafetyBudget({ dailyCapUsd: 1, redisProvider: () => broken, clock });
     expect(await budget.canSpend(0)).toBe(false);
   });
+
+  it('accepts an async provider', async () => {
+    const redis = fakeRedis();
+    const budget = new SafetyBudget({ dailyCapUsd: 1, redisProvider: async () => redis, clock });
+    await budget.record(0.3);
+    expect(redis.store.get('safety:spend:2026-12-06')).toBeCloseTo(0.3);
+    expect(await budget.spentToday()).toBeCloseTo(0.3);
+  });
+
+  it('flushes local spend into Redis on the next successful record', async () => {
+    const redis = fakeRedis();
+    let up = false;
+    const calls = [];
+    const orig = redis.incrbyfloat;
+    redis.incrbyfloat = async (k, v) => { calls.push(v); return orig(k, v); };
+    const budget = new SafetyBudget({ dailyCapUsd: 5, redisProvider: async () => (up ? redis : null), clock });
+    await budget.record(0.5);
+    expect(redis.store.size).toBe(0);
+    up = true;
+    await budget.record(0.25);
+    expect(calls).toEqual([0.75]);
+    expect(redis.store.get('safety:spend:2026-12-06')).toBeCloseTo(0.75);
+    expect(budget.local.size).toBe(0);
+  });
+
+  it('spentToday includes pending local spend', async () => {
+    const redis = fakeRedis();
+    redis.store.set('safety:spend:2026-12-06', 1);
+    const budget = new SafetyBudget({ dailyCapUsd: 5, redisProvider: () => redis, clock });
+    budget.local.set('safety:spend:2026-12-06', 0.4);
+    expect(await budget.spentToday()).toBeCloseTo(1.4);
+  });
 });

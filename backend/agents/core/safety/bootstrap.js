@@ -93,6 +93,29 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   return { layers, layerStatus };
 }
 
+/**
+ * Async Redis provider for the budget. getRedisClient() starts the connection
+ * but isRedisAvailable() stays false until 'ready', so the first call waits
+ * briefly (waitMs) for it; later calls do not wait again.
+ */
+export function createSafetyRedisProvider({ getClient = getRedisClient, isAvailable = isRedisAvailable, waitMs = 1500 } = {}) {
+  let waited = false;
+  return async () => {
+    const client = getClient();
+    if (!client) return null;
+    if (isAvailable()) return client;
+    if (!waited) {
+      waited = true;
+      await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); client.removeListener?.('ready', done); resolve(); };
+        const timer = setTimeout(done, waitMs);
+        client.once('ready', done);
+      });
+    }
+    return isAvailable() ? client : null;
+  };
+}
+
 export async function initSafety({ getDb }) {
   if (process.env.SAFETY_ENABLED === 'false') {
     console.warn('[safety] SAFETY_ENABLED=false — safety engine disabled; agents run without guardrails');
@@ -107,8 +130,9 @@ export async function initSafety({ getDb }) {
   const controls = new SafetyControls({ store: createDbControlsStore(getDb) });
   await controls.init();
 
-  const redisProvider = () => (isRedisAvailable() ? getRedisClient() : null);
-  const budget = createSafetyBudget(redisProvider);
+  // Sync for the verdict cache; calling it also triggers the connect.
+  const redisProvider = () => { const c = getRedisClient(); return isRedisAvailable() ? c : null; };
+  const budget = createSafetyBudget(createSafetyRedisProvider());
   const vectorClient = createEvalServiceVectorClient();
   const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker() });
 

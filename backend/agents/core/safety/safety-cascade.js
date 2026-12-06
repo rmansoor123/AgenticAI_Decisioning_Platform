@@ -2,8 +2,10 @@
 /**
  * Safety Cascade — runs layers in order with early exit.
  *  - A policy stops being evaluated once any layer is certain about it.
- *  - Expensive layers run only for policies in the uncertainty band
- *    [flag - 0.2, block).
+ *  - Expensive layers run for a policy that no earlier layer was certain
+ *    about when it is high/critical severity (ALWAYS_ESCALATE_SEVERITIES), or
+ *    when its score is in the uncertainty band [flag - 0.2, block). Low and
+ *    medium policies use the band rule only.
  *  - Score fusion: a certain layer wins; otherwise the LLM judge overrides;
  *    otherwise the max score across layers.
  *  - Budget overrun returns a partial result plus a continuation that
@@ -28,6 +30,8 @@ function withTimeout(promise, ms, layerName) {
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
+
+export const ALWAYS_ESCALATE_SEVERITIES = Object.freeze(['high', 'critical']);
 
 function inUncertaintyBand(score, thresholds) {
   return score >= Math.max(0, thresholds.flag - 0.2) && score < thresholds.block;
@@ -103,7 +107,10 @@ export class SafetyCascade {
 
   _pendingFor(layer, state, policies, force = false) {
     let pending = policies.filter(p => p.layers.includes(layer.name) && !state.perPolicy[p.policyId].certain);
-    if (layer.expensive && !force) pending = pending.filter(p => inUncertaintyBand(state.perPolicy[p.policyId].score, p.thresholds));
+    if (layer.expensive && !force) {
+      pending = pending.filter(p => ALWAYS_ESCALATE_SEVERITIES.includes(p.severity)
+        || inUncertaintyBand(state.perPolicy[p.policyId].score, p.thresholds));
+    }
     return pending;
   }
 

@@ -16,7 +16,7 @@ import { existsSync } from 'fs';
 import { createSafetyBudget } from '../../../agents/core/safety/budget.js';
 import { wrapUntrusted } from '../../../agents/core/safety/layers/llm-judge-layer.js';
 import { getCostTracker } from '../../../agents/core/cost-tracker.js';
-import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
+import { createSafetyRedisProvider } from '../../../agents/core/safety/bootstrap.js';
 
 const DATA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 const MODEL = process.env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini';
@@ -120,17 +120,9 @@ export function toCase(policy, checkpoint, gen) {
   return isJson ? { ...base, contentType: 'json', content: { text: gen.text } } : { ...base, contentType: 'text', content: gen.text };
 }
 
-async function waitForRedis(timeoutMs = 5000) {
-  const redis = getRedisClient();
-  const deadline = Date.now() + timeoutMs;
-  while (redis && !isRedisAvailable() && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
-  if (!isRedisAvailable()) console.warn('[golden] Redis unavailable: budget falls back to a per-process counter');
-}
-
 export async function generate({ perClass = 8, policies = null } = {}) {
-  await waitForRedis();
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  const budget = createSafetyBudget(() => (isRedisAvailable() ? getRedisClient() : null));
+  const budget = createSafetyBudget(createSafetyRedisProvider());
   const out = [];
   for (const policy of Object.values(GOLDEN_POLICIES)) {
     if (SKIP.has(policy.policyId)) continue;

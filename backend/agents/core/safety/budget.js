@@ -3,7 +3,8 @@
  * SafetyBudget — daily spend cap shared by every paid safety LLM call.
  * Redis keeps one counter per UTC day so the cap holds across gateway
  * replicas; without Redis a per-process counter keeps the cap per replica.
- * A Redis error makes canSpend() return false (fail closed on spend).
+ * The provider may be async. Spend counted while Redis was unreachable is flushed
+ * into Redis on the next successful record. A Redis error makes canSpend() return false (fail closed on spend).
  */
 const DAY_SECONDS = 172800;
 
@@ -21,11 +22,12 @@ export class SafetyBudget {
 
   async spentToday() {
     const key = this._key();
-    const redis = this.redisProvider();
-    if (!redis) return this.local.get(key) || 0;
+    const redis = await this.redisProvider();
+    const pending = this.local.get(key) || 0;
+    if (!redis) return pending;
     const raw = await redis.get(key);
     const value = Number(raw);
-    return Number.isFinite(value) ? value : 0;
+    return (Number.isFinite(value) ? value : 0) + pending;
   }
 
   async canSpend(estimateUsd = 0) {
@@ -40,13 +42,16 @@ export class SafetyBudget {
     const amount = Number(costUsd);
     if (!Number.isFinite(amount) || amount <= 0) return;
     const key = this._key();
-    const redis = this.redisProvider();
+    let redis = null;
+    try { redis = await this.redisProvider(); } catch { redis = null; }
     if (!redis) {
       this.local.set(key, (this.local.get(key) || 0) + amount);
       return;
     }
     try {
-      await redis.incrbyfloat(key, amount);
+      const pending = this.local.get(key) || 0;
+      await redis.incrbyfloat(key, amount + pending);
+      if (pending) this.local.delete(key);
       await redis.expire(key, DAY_SECONDS);
     } catch (err) {
       this.local.set(key, (this.local.get(key) || 0) + amount);

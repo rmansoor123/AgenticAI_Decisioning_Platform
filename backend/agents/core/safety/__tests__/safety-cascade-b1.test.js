@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { SafetyCascade } from '../safety-cascade.js';
+import { SafetyCascade, ALWAYS_ESCALATE_SEVERITIES } from '../safety-cascade.js';
+import { AGENT_SAFETY_POLICIES } from '../policies/agent-safety-pack.js';
 import { LayerSkippedError } from '../constants.js';
 
 const policy = (id, layers, thresholds = { flag: 0.5, escalate: 0.7, block: 0.9 }) => ({ policyId: id, version: 1, layers, thresholds });
@@ -106,5 +107,55 @@ describe('SafetyCascade b1 behaviour', () => {
     release();
     await out.continuation;
     expect(set).toHaveBeenCalledOnce();
+  });
+});
+
+describe('high-risk expensive-layer gating', () => {
+  const sev = (id, severity, layers) => ({ ...policy(id, layers), severity });
+  const run = (policies, cheapScore, cheapCertain = {}) => {
+    const judge = vi.fn(async () => ({ scores: Object.fromEntries(policies.map(p => [p.policyId, 0.8])), certain: {}, evidence: {} }));
+    const cascade = new SafetyCascade({
+      layers: [
+        layer('rules', async () => ({ scores: Object.fromEntries(policies.map(p => [p.policyId, cheapScore])), certain: cheapCertain, evidence: {} })),
+        layer('llm_judge', judge, true)
+      ],
+      breakerFor: breaker
+    });
+    return cascade.run({ checkpoint: 'agent_input', content: 'x', policies }).then(out => ({ out, judge }));
+  };
+
+  it('exports the escalation severities', () => {
+    expect(ALWAYS_ESCALATE_SEVERITIES).toEqual(['high', 'critical']);
+  });
+
+  it('runs an expensive layer for a high policy the cheap layer scored 0', async () => {
+    const { judge } = await run([sev('H', 'high', ['rules', 'llm_judge'])], 0);
+    expect(judge).toHaveBeenCalledOnce();
+  });
+
+  it('does not run it for a medium policy scored 0', async () => {
+    const { judge } = await run([sev('M', 'medium', ['rules', 'llm_judge'])], 0);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('does not run it for a critical policy a cheap layer made certain', async () => {
+    const { judge } = await run([sev('C', 'critical', ['rules', 'llm_judge'])], 1, { C: true });
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('still runs it for a low policy in the band', async () => {
+    const { judge } = await run([sev('L', 'low', ['rules', 'llm_judge'])], 0.4);
+    expect(judge).toHaveBeenCalledOnce();
+  });
+
+  it('excludes policies that do not list the layer', async () => {
+    const { judge } = await run([sev('H', 'high', ['rules'])], 0);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('day one: TS-AGENT-PROMPT-INJECTION lists no expensive layer', () => {
+    const p = AGENT_SAFETY_POLICIES.find(x => x.policyId === 'TS-AGENT-PROMPT-INJECTION');
+    expect(p.layers).toEqual(['rules']);
+    expect(p.layers.some(l => ['llm_judge', 'llama_guard'].includes(l))).toBe(false);
   });
 });
