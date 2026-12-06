@@ -94,14 +94,14 @@ export default function RiskRules() {
 
   if (loading) {
     return (
-      <div className="p-6">
+      <div>
         <div className="text-gray-400 text-center py-20">Loading rules library...</div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>

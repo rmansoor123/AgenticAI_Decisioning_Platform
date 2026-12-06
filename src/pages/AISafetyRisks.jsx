@@ -588,7 +588,7 @@ function Section8() {
 
 export default function AISafetyRisks() {
   return (
-    <div className="min-h-screen bg-[#0a0a12] p-6">
+    <div className="bg-[#0a0a12]">
       <div className="max-w-5xl mx-auto">
         {/* Header */}
         <div className="mb-10">

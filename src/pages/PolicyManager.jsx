@@ -106,7 +106,7 @@ function Versions({ policy, onRollback, busy }) {
       {error && <p className="text-xs text-red-300">{error}</p>}
       <p className="text-xs text-gray-400">Select two versions to diff. Rollback creates a new version from an old one (mode and metrics are kept).</p>
       <table className="w-full text-left text-xs">
-        <thead className="text-gray-500"><tr><th className="py-1">Diff</th><th>Version</th><th>Mode</th><th>Changed by</th><th>Reason</th><th /></tr></thead>
+        <thead className="text-gray-500"><tr><th className="py-1">Diff</th><th>Version</th><th>Mode</th><th>Superseded by</th><th>Reason</th><th /></tr></thead>
         <tbody>
           {versions.map(v => (
             <tr key={v.version} className="border-t border-gray-800 text-gray-300">
@@ -142,14 +142,17 @@ function Evidence({ policy, onMode, busy }) {
   const [override, setOverride] = useState(false)
   const [reason, setReason] = useState('')
   const [gates, setGates] = useState(null)
-  useEffect(() => { setMode(policy.mode); setGates(null); setOverride(false); setReason('') }, [policy])
+  const [confirming, setConfirming] = useState(false)
+  const isPromotion = ['flag', 'escalate', 'block'].includes(mode)
+  useEffect(() => { setMode(policy.mode); setConfirming(false); setGates(null); setOverride(false); setReason('') }, [policy])
   useEffect(() => { fetch(`${API}/eval/runs?limit=5`).then(safeJson).then(r => setRuns(r?.data || [])).catch(() => setRuns([])) }, [])
   const m = policy.metrics || {}
   const g = policy.promotionGates || {}
   const latest = runs.find(r => r.configs?.full?.perPolicy?.[policy.policyId])
   const submit = async () => {
     setGates(null)
-    try { await onMode(mode, override, reason) } catch (err) { if (err.gates) setGates(err.gates); throw err }
+    setConfirming(false)
+    try { await onMode(mode, override, reason) } catch (err) { if (err.gates) setGates(err.gates) }
   }
   return (
     <div className="space-y-5">
@@ -187,10 +190,18 @@ function Evidence({ policy, onMode, busy }) {
       <div className="space-y-2 rounded-lg border border-gray-800 p-3">
         <h4 className="text-xs font-semibold text-gray-300">Lifecycle</h4>
         <div className="flex flex-wrap items-center gap-2">
-          <select className={`${inputCls} w-40`} value={mode} onChange={e => setMode(e.target.value)}>{MODES.map(x => <option key={x}>{x}</option>)}</select>
+          <select className={`${inputCls} w-40`} value={mode} onChange={e => { setMode(e.target.value); setConfirming(false) }}>{MODES.map(x => <option key={x}>{x}</option>)}</select>
           <label className="flex items-center gap-1 text-xs text-gray-400"><input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />override gates</label>
           <input className={`${inputCls} flex-1`} placeholder="Reason (required for overrides)" value={reason} onChange={e => setReason(e.target.value)} />
-          <button disabled={busy || mode === policy.mode} onClick={submit} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50">Set mode</button>
+          {confirming ? (
+            <span className="flex flex-wrap items-center gap-2 text-xs text-amber-300">
+              Confirm promote {policy.policyId} to {mode}?
+              <button disabled={busy} onClick={submit} className="rounded-lg bg-amber-600 px-3 py-1.5 text-sm text-white hover:bg-amber-500 disabled:opacity-50">Confirm</button>
+              <button onClick={() => setConfirming(false)} className="rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800">Cancel</button>
+            </span>
+          ) : (
+            <button disabled={busy || mode === policy.mode} onClick={() => (isPromotion ? setConfirming(true) : submit())} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50">Set mode</button>
+          )}
         </div>
         {gates && (
           <p className="text-xs text-amber-300">Gates not met — samples {String(gates.checks?.samples)}, precision {String(gates.checks?.precision)}, recall {String(gates.checks?.recall)}. Run <span className="font-mono">npm run eval:safety</span> or label more cases, or override with a reason.</p>

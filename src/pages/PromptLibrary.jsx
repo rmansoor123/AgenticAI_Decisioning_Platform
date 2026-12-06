@@ -370,14 +370,14 @@ export default function PromptLibrary() {
 
   if (loading) {
     return (
-      <div className="p-6">
+      <div>
         <div className="text-gray-400 text-center py-20">Loading prompt library...</div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 space-y-6 h-full">
+    <div className="space-y-6 h-full">
       {/* Header Bar */}
       <div className="flex items-center justify-between flex-wrap gap-4">
         <div className="flex items-center gap-3">

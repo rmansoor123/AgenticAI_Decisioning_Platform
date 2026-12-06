@@ -229,7 +229,7 @@ export default function DataConnectors() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0a0a12] space-y-6">
+    <div className="bg-[#0a0a12] space-y-6">
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold text-white flex items-center gap-3">
