@@ -74,6 +74,8 @@ describe('ClaimVerifier', () => {
     const [extract, verify] = client.chat.completions.create.mock.calls.map(c => c[0].messages);
     expect(extract[0].content).toContain('<<<CONTENT aaaaaaaaaaaa>>>');
     expect(extract[0].content).toContain('<<<END aaaaaaaaaaaa>>>');
+    // contradicting evidence about the same fact must be linked, or it can never be found contradicted
+    expect(extract[0].content).toMatch(/same fact \(even when they disagree/);
     expect(extract[1].content).toContain('<<<CONTENT aaaaaaaaaaaa>>>');
     expect(verify[0].content).toContain('<<<CONTENT bbbbbbbbbbbb>>>');
     expect(verify[0].content).toContain('<<<END bbbbbbbbbbbb>>>');
