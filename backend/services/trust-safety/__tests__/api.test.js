@@ -11,7 +11,10 @@ const runtime = {
   registry: {
     list: () => [{ policyId: 'P1', mode: 'shadow' }],
     get: (id) => (id === 'P1' ? { policyId: 'P1', mode: 'shadow', versions: [{ version: 1 }, { version: 2 }] } : null),
-    update: vi.fn(async (id, changes) => ({ policyId: id, ...changes })),
+    update: vi.fn(async (id, changes) => {
+      if (changes.thresholds && changes.thresholds.flag > changes.thresholds.block) throw new Error('Invalid policy P1: thresholds must satisfy 0 <= flag <= escalate <= block <= 1');
+      return { policyId: id, ...changes };
+    }),
     setMode: vi.fn(async (id, mode, opts) => { if (!opts.overrideGates) throw new PolicyGateError('gates', { passed: false }); return { policyId: id, mode }; }),
     rollback: vi.fn(async (id, version) => ({ policyId: id, version: version + 2 }))
   },
@@ -111,6 +114,15 @@ describe('input validation and error handling', () => {
     expect((await post('/policies/P1/rollback', { version: 1.5, actor: 'a' })).status).toBe(400);
     expect((await post('/policies/P1/rollback', { version: 99, actor: 'a' })).status).toBe(404);
     expect((await post('/policies/P1/rollback', { version: 1, actor: 'a' })).status).toBe(200);
+  });
+
+  it('rejects metrics/promotionGates and invalid thresholds on PATCH with 400', async () => {
+    const m = await patch('/policies/P1', { changes: { metrics: { sampleSize: 999 } }, actor: 'a' });
+    expect(m.status).toBe(400);
+    expect((await patch('/policies/P1', { changes: { promotionGates: { minSamples: 0 } }, actor: 'a' })).status).toBe(400);
+    const t = await patch('/policies/P1', { changes: { thresholds: { flag: 0.9, escalate: 0.5, block: 0.1 } }, actor: 'a' });
+    expect(t.status).toBe(400);
+    expect((await t.json()).error).toMatch(/^Invalid policy/);
   });
 
   it('requires PATCH changes to be a plain object', async () => {

@@ -7,7 +7,8 @@
  */
 import { LIFECYCLE, KNOWN_LAYERS, DEFAULT_THRESHOLDS, DEFAULT_PROMOTION_GATES } from './constants.js';
 
-const MODE_ORDER = ['shadow', 'flag', 'escalate', 'block'];
+// draft/retired rank below shadow so draft->block or retired->flag counts as promotion.
+const MODE_RANK = { draft: -1, retired: -1, shadow: 0, flag: 1, escalate: 2, block: 3 };
 
 export class PolicyGateError extends Error {
   constructor(message, details) {
@@ -132,8 +133,11 @@ export class PolicyRegistry {
     );
   }
 
-  async update(policyId, changes, { actor, reason = '', _viaSetMode = false } = {}) {
+  async update(policyId, changes, { actor, reason = '', _viaSetMode = false, _viaMetrics = false } = {}) {
     if (!actor) throw new Error('actor is required for policy changes');
+    if (!_viaMetrics && ('metrics' in changes || 'promotionGates' in changes)) {
+      throw new Error('metrics and promotionGates are managed by the evidence pipeline');
+    }
     if ('mode' in changes && !_viaSetMode) throw new Error('mode changes must go through setMode');
 
     // Re-read from store if available to avoid stale copies
@@ -167,8 +171,7 @@ export class PolicyRegistry {
     const current = this.policies.get(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     if (!LIFECYCLE.includes(mode)) throw new Error(`mode must be one of ${LIFECYCLE.join(', ')}`);
-    const promoting = MODE_ORDER.includes(mode) && MODE_ORDER.includes(current.mode)
-      && MODE_ORDER.indexOf(mode) > MODE_ORDER.indexOf(current.mode);
+    const promoting = MODE_RANK[mode] > MODE_RANK[current.mode];
     if (promoting) {
       const gate = evaluateGates(current);
       if (!gate.passed) {
@@ -185,7 +188,7 @@ export class PolicyRegistry {
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     const snap = current.versions.find(v => v.version === toVersion);
     if (!snap) throw new Error(`Version ${toVersion} not found for ${policyId}`);
-    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, ...fields } = snap;
+    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, promotionGates, ...fields } = snap;
     return this.update(policyId, fields, { actor, reason: `rollback to v${toVersion}` });
   }
 }

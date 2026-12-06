@@ -166,3 +166,35 @@ describe('PolicyRegistry', () => {
     expect(reg.get('TS-TEST-1')).not.toBeNull();
   });
 });
+
+describe('PolicyRegistry promotion-gate bypasses', () => {
+  let registry;
+  beforeEach(async () => {
+    registry = new PolicyRegistry({ store: memoryStore(), now: () => '2026-12-05T00:00:00.000Z' });
+    await registry.init();
+    await registry.register(DEF);
+  });
+
+  it('requires gates for draft -> block and retired -> flag', async () => {
+    await registry.setMode('TS-TEST-1', 'draft', { actor: 'alice' });
+    await expect(registry.setMode('TS-TEST-1', 'block', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
+    await registry.setMode('TS-TEST-1', 'retired', { actor: 'alice' });
+    await expect(registry.setMode('TS-TEST-1', 'flag', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
+    await expect(registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
+  });
+
+  it('refuses metrics / promotionGates changes via update', async () => {
+    await expect(registry.update('TS-TEST-1', { metrics: { precision: 1, recall: 1, sampleSize: 999 } }, { actor: 'alice' }))
+      .rejects.toThrow('metrics and promotionGates are managed by the evidence pipeline');
+    await expect(registry.update('TS-TEST-1', { promotionGates: { minSamples: 0 } }, { actor: 'alice' }))
+      .rejects.toThrow(/evidence pipeline/);
+    const p = await registry.update('TS-TEST-1', { metrics: { precision: 1, recall: 1, sampleSize: 999 } }, { actor: 'evidence', _viaMetrics: true });
+    expect(p.metrics.sampleSize).toBe(999);
+  });
+
+  it('rollback still works and does not restore promotionGates', async () => {
+    await registry.update('TS-TEST-1', { description: 'v2' }, { actor: 'alice' });
+    const p = await registry.rollback('TS-TEST-1', 1, { actor: 'alice' });
+    expect(p.version).toBe(3);
+  });
+});

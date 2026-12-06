@@ -108,7 +108,16 @@ router.patch('/policies/:policyId', handle(async (req, res) => {
   const changes = body.changes;
   if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return bad(res, 'changes must be an object');
   if (Object.prototype.hasOwnProperty.call(changes, 'mode')) return res.status(400).json({ success: false, error: 'mode changes must use POST /policies/:policyId/mode' });
-  res.json({ success: true, data: await rt.registry.update(req.params.policyId, changes, { actor, reason: body.reason || '' }) });
+  if (Object.prototype.hasOwnProperty.call(changes, 'metrics') || Object.prototype.hasOwnProperty.call(changes, 'promotionGates')) {
+    return bad(res, 'metrics and promotionGates are managed by the evidence pipeline');
+  }
+  try {
+    res.json({ success: true, data: await rt.registry.update(req.params.policyId, changes, { actor, reason: body.reason || '' }) });
+  } catch (err) {
+    // validatePolicy messages carry only the policy id, field names and layer name.
+    if (typeof err?.message === 'string' && err.message.startsWith('Invalid policy')) return bad(res, err.message.slice(0, 300));
+    throw err;
+  }
 }));
 
 router.post('/policies/:policyId/mode', handle(async (req, res) => {
