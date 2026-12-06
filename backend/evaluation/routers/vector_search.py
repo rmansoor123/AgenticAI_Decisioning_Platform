@@ -5,6 +5,7 @@ based on VECTOR_BACKEND env var.
 Endpoints:
   POST /vector/search   — Search a collection by text query
   POST /vector/ingest   — Ingest documents into a collection
+  POST /vector/delete   — Delete documents (by the ids they were ingested with)
   POST /vector/embed    — Embed text(s) into vectors
   GET  /vector/health   — Health check for vector backend
 """
@@ -37,6 +38,11 @@ class IngestDocument(BaseModel):
 class IngestRequest(BaseModel):
     collection: str
     documents: list[IngestDocument]
+
+
+class DeleteRequest(BaseModel):
+    collection: str
+    ids: list[str]
 
 
 class EmbedRequest(BaseModel):
@@ -116,6 +122,19 @@ async def _vector_ingest(req: IngestRequest):
 
     else:
         raise HTTPException(status_code=400, detail=f"Unknown vector backend: {backend}")
+
+
+@router.post("/delete")
+async def vector_delete(req: DeleteRequest):
+    """Delete documents from a collection by the ids they were ingested with."""
+    backend = _get_backend()
+    if backend != "qdrant":
+        raise HTTPException(status_code=501, detail=f"delete is not implemented for vector backend {backend}")
+    try:
+        from services.qdrant_service import delete
+        return await delete(req.collection, req.ids)
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err))
 
 
 @router.post("/embed")

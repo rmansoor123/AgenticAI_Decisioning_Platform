@@ -89,6 +89,18 @@ describe('trust-safety API b1', () => {
     expect((await send('POST', '/policies/P1/dry-run', { content: 'x'.repeat(20001) })).status).toBe(400);
   });
 
+  it('dry-run rejects an unknown checkpoint and accepts agent and marketplace checkpoints', async () => {
+    const bad = await send('POST', '/policies/P1/dry-run', { content: 'x', checkpoint: 'not_a_checkpoint' });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toMatch(/checkpoint/);
+    expect((await send('POST', '/policies/P1/dry-run', { content: 'x', checkpoint: 42 })).status).toBe(400);
+    for (const checkpoint of ['agent_input', 'final_decision', 'listing']) {
+      const ok = await send('POST', '/policies/P1/dry-run', { content: 'x', checkpoint });
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).data.checkpoint).toBe(checkpoint);
+    }
+  });
+
   it('normalizes overrideGates to a boolean', async () => {
     await send('POST', '/policies/P1/mode', { mode: 'flag', actor: 'ana', overrideGates: 'yes', reason: 'r' });
     expect(runtime.registry.setMode.mock.calls.at(-1)[2].overrideGates).toBe(false);

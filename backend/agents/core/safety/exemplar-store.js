@@ -36,6 +36,14 @@ export class ExemplarStore {
     return exemplar;
   }
 
+  /** Removes one exemplar: the vector point first, then the metadata row (kept if the vector delete fails). */
+  async remove(exemplarId) {
+    if (!exemplarId || typeof exemplarId !== 'string') throw new Error('exemplarId is required');
+    await this.vectorClient.delete(this.collection, [exemplarId]);
+    await this.getDb().delete('safety_exemplars_meta', 'exemplar_id', exemplarId);
+    return { exemplarId, removed: true };
+  }
+
   async list({ policyId, limit = 100 } = {}) {
     const rows = await this.getDb().getAll('safety_exemplars_meta', 5000, 0);
     return rows

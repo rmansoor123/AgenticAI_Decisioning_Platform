@@ -5,7 +5,7 @@
  */
 import express from 'express';
 import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
-import { LIFECYCLE } from '../../../agents/core/safety/constants.js';
+import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
 import { requireSafetyAdmin } from './admin-auth.js';
 
@@ -145,6 +145,8 @@ router.get('/policies/:policyId/diff', handle(async (req, res) => {
   res.json({ success: true, data: diffVersions(a, b) });
 }));
 
+const KNOWN_CHECKPOINTS = Object.freeze([...AGENT_CHECKPOINTS, ...MARKETPLACE_CHECKPOINTS]);
+
 router.post('/policies/:policyId/dry-run', handle(async (req, res) => {
   const body = req.body || {};
   const rt = runtimeOr503(res); if (!rt) return;
@@ -154,7 +156,10 @@ router.post('/policies/:policyId/dry-run', handle(async (req, res) => {
   if (content === undefined || content === null || content === '') return bad(res, 'content is required');
   const size = typeof content === 'string' ? content.length : JSON.stringify(content).length;
   if (size > MAX_DRY_RUN_CHARS) return bad(res, `content must be at most ${MAX_DRY_RUN_CHARS} characters`);
-  const checkpoint = typeof body.checkpoint === 'string' ? body.checkpoint : policy.scope.checkpoints[0];
+  if (body.checkpoint !== undefined && !KNOWN_CHECKPOINTS.includes(body.checkpoint)) {
+    return bad(res, `checkpoint must be one of ${KNOWN_CHECKPOINTS.join(', ')}`);
+  }
+  const checkpoint = body.checkpoint ?? policy.scope.checkpoints[0];
   const contentType = body.contentType || (typeof content === 'string' ? 'text' : 'json');
   const verdict = await rt.engine.check({ checkpoint, content, contentType, dryRun: true, policyIds: [policy.policyId], forceAllLayers: true, budgetMs: 30000 });
   res.json({ success: true, data: verdict });

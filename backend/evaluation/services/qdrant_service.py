@@ -177,7 +177,7 @@ async def ingest(collection: str, documents: list[dict]) -> dict:
         payload["docId"] = doc["id"]
         points.append(
             PointStruct(
-                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{collection}:{doc['id']}")),
+                id=point_id(collection, doc["id"]),
                 vector=vectors[i],
                 payload=payload,
             )
@@ -185,6 +185,27 @@ async def ingest(collection: str, documents: list[dict]) -> dict:
 
     client.upsert(collection_name=collection, points=points)
     return {"ingested": len(points), "collection": collection}
+
+
+def point_id(collection: str, doc_id: str) -> str:
+    """Deterministic Qdrant point id for a document id (uuid5, as used by ingest)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{collection}:{doc_id}"))
+
+
+async def delete(collection: str, doc_ids: list[str]) -> dict:
+    """Delete documents from a collection by their ingest ids (uuid5 point ids)."""
+    client = _get_qdrant_client()
+    if not client:
+        raise RuntimeError("Qdrant not available")
+
+    from qdrant_client.models import PointIdsList
+
+    existing = [c.name for c in client.get_collections().collections]
+    if collection not in existing or not doc_ids:
+        return {"deleted": 0, "collection": collection}
+    ids = [point_id(collection, d) for d in doc_ids]
+    client.delete(collection_name=collection, points_selector=PointIdsList(points=ids), wait=True)
+    return {"deleted": len(ids), "collection": collection, "ids": ids}
 
 
 async def health() -> dict:

@@ -1,12 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ExemplarStore } from '../exemplar-store.js';
+import { createEvalServiceVectorClient } from '../layers/vector-client.js';
 
 function fakeDb() {
   const rows = new Map();
   return {
     rows,
     insert: vi.fn(async (_t, _pk, id, data) => { rows.set(id, { data }); }),
-    getAll: vi.fn(async () => [...rows.values()])
+    getAll: vi.fn(async () => [...rows.values()]),
+    delete: vi.fn(async (_t, _pk, id) => rows.delete(id))
   };
 }
 
@@ -52,5 +54,47 @@ describe('ExemplarStore', () => {
     db.rows.set('c', { data: { exemplarId: 'c', policyId: 'P1', createdAt: '2026-12-03' } });
     const store = new ExemplarStore({ getDb: () => db, vectorClient: {} });
     expect((await store.list({ policyId: 'P1' })).map(e => e.exemplarId)).toEqual(['c', 'a']);
+  });
+
+  it('remove() deletes the vector point and the metadata row', async () => {
+    const db = fakeDb();
+    const calls = [];
+    const vectorClient = { ingest: vi.fn(async () => ({ ingested: 1 })), delete: vi.fn(async (c, ids) => { calls.push('vector'); return { deleted: ids.length }; }) };
+    db.delete.mockImplementation(async (_t, _pk, id) => { calls.push('db'); return db.rows.delete(id); });
+    const store = new ExemplarStore({ getDb: () => db, vectorClient });
+    const ex = await store.add({ policyId: 'P1', text: 'temp', label: 'violation', actor: 'a' });
+    await expect(store.remove(ex.exemplarId)).resolves.toEqual({ exemplarId: ex.exemplarId, removed: true });
+    expect(vectorClient.delete).toHaveBeenCalledWith('safety_exemplars', [ex.exemplarId]);
+    expect(db.delete).toHaveBeenCalledWith('safety_exemplars_meta', 'exemplar_id', ex.exemplarId);
+    expect(calls).toEqual(['vector', 'db']);
+    expect(db.rows.has(ex.exemplarId)).toBe(false);
+  });
+
+  it('remove() keeps the metadata row when the vector delete fails', async () => {
+    const db = fakeDb();
+    const vectorClient = { ingest: async () => ({}), delete: async () => { throw new Error('vector /vector/delete returned 503'); } };
+    const store = new ExemplarStore({ getDb: () => db, vectorClient });
+    const ex = await store.add({ policyId: 'P1', text: 'temp', label: 'violation', actor: 'a' });
+    await expect(store.remove(ex.exemplarId)).rejects.toThrow('503');
+    expect(db.rows.has(ex.exemplarId)).toBe(true);
+    await expect(store.remove('')).rejects.toThrow('exemplarId');
+  });
+});
+
+describe('eval-service vector client', () => {
+  it('delete() posts ids to /vector/delete and throws on HTTP errors', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ deleted: 1 }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = createEvalServiceVectorClient({ baseUrl: 'http://eval.test' });
+      await expect(client.delete('safety_exemplars', ['EX-1'])).resolves.toEqual({ deleted: 1 });
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('http://eval.test/vector/delete');
+      expect(JSON.parse(init.body)).toEqual({ collection: 'safety_exemplars', ids: ['EX-1'] });
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 501 });
+      await expect(client.delete('safety_exemplars', ['EX-1'])).rejects.toThrow('501');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

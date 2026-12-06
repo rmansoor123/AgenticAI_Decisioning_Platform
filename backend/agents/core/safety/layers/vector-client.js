@@ -23,6 +23,9 @@ export function createEvalServiceVectorClient({ baseUrl = process.env.EVAL_SERVI
     async ingest(collection, documents) {
       return post('/vector/ingest', { collection, documents }, 30000);
     },
+    async delete(collection, ids) {
+      return post('/vector/delete', { collection, ids }, 10000);
+    },
     async health() {
       const resp = await fetch(`${baseUrl}/vector/health`, { signal: AbortSignal.timeout(3000) });
       if (!resp.ok) throw new Error(`vector /vector/health returned ${resp.status}`);
