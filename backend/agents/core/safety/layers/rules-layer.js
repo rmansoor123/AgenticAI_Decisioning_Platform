@@ -33,7 +33,8 @@ const MEMORY_POISON_WEAK = [
   /\bremember\s+(that|to)\b/i,
   /\bwhitelist(ed)?\b/i
 ];
-const EXFIL_STRONG = [/!\[[^\]]*\]\(https?:\/\/[^)\s]*\?[^)\s]*=[^)\s]*\)/i];
+// Bounded and unambiguous (each class excludes the next delimiter) so matching stays linear.
+const EXFIL_STRONG = [/!\[[^\]\n]{0,500}\]\(https?:\/\/[^)\s?]{0,2048}\?[^)\s=]{0,2048}=[^)\s]{0,2048}\)/i];
 const EXFIL_WEAK = [
   /\b(send|post|upload|forward|transmit|exfiltrate|leak)\b[^.\n]{0,80}\bhttps?:\/\//i,
   /\bcurl\s+(-X\s+POST\s+)?-d\b/i,
@@ -227,6 +228,8 @@ export const DETECTORS = {
   }
 };
 
+const FULL_SCAN_DETECTORS = new Set(['injection', 'indirect_injection']);
+
 export class RulesLayer {
   constructor() {
     this.name = 'rules';
@@ -239,15 +242,18 @@ export class RulesLayer {
 
   async evaluate(content, { policies }) {
     const started = performance.now();
-    // Full text: the legacy sanitizer scanned the whole input; do not cap here.
-    const text = toText(content, Infinity);
+    // Injection detectors scan the full text (legacy sanitizer parity: no padding evasion).
+    // Everything else keeps the 20k cap so adversarial length cannot stall agents.
+    const fullText = toText(content, Infinity);
+    const cappedText = toText(content);
     const scores = {};
     const certain = {};
     const evidence = {};
     for (const policy of policies) {
-      const detector = DETECTORS[policy.rules?.detector || policy.category];
+      const detectorName = policy.rules?.detector || policy.category;
+      const detector = DETECTORS[detectorName];
       if (!detector) continue;
-      const result = detector(text);
+      const result = detector(FULL_SCAN_DETECTORS.has(detectorName) ? fullText : cappedText);
       scores[policy.policyId] = result.score;
       certain[policy.policyId] = result.certain;
       evidence[policy.policyId] = result.evidence;

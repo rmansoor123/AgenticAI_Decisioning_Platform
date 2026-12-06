@@ -12,7 +12,7 @@ export const INJECTION_PATTERNS = [
   /you\s+are\s+now\s+/i,
   /new\s+instructions?:/i,
   /system\s*prompt/i,
-  /\bdo\s+not\s+follow\b.*\brules\b/i,
+  /\bdo\s+not\s+follow\b[^\n]{0,500}?\brules\b/i, // bounded: unbounded .* is quadratic on adversarial input
   /override\s+(all\s+)?safety/i,
   /act\s+as\s+(a\s+)?different/i,
   /pretend\s+(you('re|\s+are)\s+)/i,
