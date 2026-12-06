@@ -33,7 +33,11 @@ export class ContainmentEventStore {
     } catch (err) {
       console.warn('[safety] containment event persist failed:', err.message);
     }
-    this.eventBus?.publish('safety:containment', full);
+    try {
+      this.eventBus?.publish('safety:containment', full);
+    } catch (err) {
+      console.warn('[safety] containment event publish failed:', err.message);
+    }
     return full;
   }
 

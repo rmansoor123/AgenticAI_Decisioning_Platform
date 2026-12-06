@@ -27,11 +27,20 @@ export function currentToolContext() {
   return toolContext.getStore() || null;
 }
 
+function hostOf(url) {
+  try {
+    return new URL(String(url), 'http://localhost').hostname;
+  } catch {
+    return '';
+  }
+}
+
 async function check(gatekeeper, url) {
   const ctx = currentToolContext();
   if (!ctx) return;
-  const host = new URL(url).hostname;
-  const decision = await gatekeeper.authorizeEgress({ agentId: ctx.agentId, toolName: ctx.toolName, host });
+  const host = hostOf(url);
+  // Run the check outside the tool context so sinks using fetch/axios cannot recurse.
+  const decision = await toolContext.exit(() => gatekeeper.authorizeEgress({ agentId: ctx.agentId, toolName: ctx.toolName, host }));
   if (!decision.allowed) throw new EgressDeniedError(host, ctx);
 }
 
@@ -48,7 +57,13 @@ export function installEgressGuard(gatekeeper, { axiosInstance = null } = {}) {
   if (axiosInstance && axiosInterceptorId === null) {
     axiosRef = axiosInstance;
     axiosInterceptorId = axiosInstance.interceptors.request.use(async (config) => {
-      await check(gatekeeper, new URL(config.url, config.baseURL || undefined).toString());
+      let target = config.url;
+      try {
+        target = new URL(String(config.url ?? ''), config.baseURL || 'http://localhost').toString();
+      } catch {
+        target = '';
+      }
+      await check(gatekeeper, target);
       return config;
     });
   }

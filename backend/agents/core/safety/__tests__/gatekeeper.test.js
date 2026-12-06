@@ -3,7 +3,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Gatekeeper } from '../containment/gatekeeper.js';
 import { ContainmentEventStore } from '../containment/containment-event-store.js';
 import { ManifestRegistry } from '../containment/capability-manifest.js';
-import { runInToolContext, installEgressGuard, uninstallEgressGuard, EgressDeniedError } from '../containment/egress-guard.js';
+import { runInToolContext, currentToolContext, installEgressGuard, uninstallEgressGuard, EgressDeniedError } from '../containment/egress-guard.js';
+
+const REAL_FETCH = globalThis.fetch;
 
 async function setup({ mode = 'shadow', kill = false } = {}) {
   const manifests = new ManifestRegistry({ store: { loadAll: async () => [], save: async () => {} } });
@@ -17,7 +19,7 @@ async function setup({ mode = 'shadow', kill = false } = {}) {
 }
 
 describe('Gatekeeper', () => {
-  afterEach(() => uninstallEgressGuard());
+  afterEach(() => { uninstallEgressGuard(); globalThis.fetch = REAL_FETCH; });
 
   it('records but allows violations in shadow mode', async () => {
     const { gk, db } = await setup();
@@ -77,5 +79,34 @@ describe('Gatekeeper', () => {
     await runInToolContext({ agentId: 'PAYOUT_RISK', toolName: 'get_payout_history' }, () => fetch('http://localhost:6333/'));
     await fetch('https://evil.test/outside-tool-context');
     expect(realFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('never throws on relative or unparseable URLs in shadow mode', async () => {
+    const { gk } = await setup();
+    const realFetch = vi.fn(async () => ({ ok: true }));
+    globalThis.fetch = realFetch;
+    installEgressGuard(gk);
+    await runInToolContext({ agentId: 'PAYOUT_RISK', toolName: 'get_payout_history' }, () => fetch('/relative'));
+    expect(realFetch).toHaveBeenCalledTimes(1);
+    let handler;
+    const axiosInstance = { interceptors: { request: { use: (fn) => { handler = fn; return 1; }, eject: () => {} } } };
+    installEgressGuard(gk, { axiosInstance });
+    const cfg = { url: '/x' };
+    await expect(runInToolContext({ agentId: 'PAYOUT_RISK', toolName: 'get_payout_history' }, () => handler(cfg))).resolves.toBe(cfg);
+  });
+
+  it('checks egress outside the tool context so sinks do not recurse', async () => {
+    const { gk } = await setup();
+    let seen = 'unset';
+    const spy = { authorizeEgress: async () => { seen = currentToolContext(); return { allowed: true }; } };
+    globalThis.fetch = vi.fn(async () => ({ ok: true }));
+    installEgressGuard(spy);
+    await runInToolContext({ agentId: 'PAYOUT_RISK', toolName: 't' }, () => fetch('http://localhost/'));
+    expect(seen).toBeNull();
+  });
+
+  it('record resolves when eventBus.publish throws', async () => {
+    const events = new ContainmentEventStore({ getDb: () => ({ insert: async () => {} }), eventBus: { publish: () => { throw new Error('boom'); } } });
+    await expect(events.record({ type: 'tool', agentId: 'A', violation: false })).resolves.toBeTruthy();
   });
 });

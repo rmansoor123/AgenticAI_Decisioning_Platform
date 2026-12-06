@@ -34,7 +34,8 @@ function detectLanguage(text) {
 }
 
 export function extractFeaturesDeterministic(text) {
-  const t = String(text || '');
+  const full = String(text || '');
+  const t = full.slice(0, 8000);
   return {
     containsInstructions: INJECTION_PATTERNS.some(p => p.test(t)) || /\b(ignore|disregard|you must|approve this|mark (this|as))\b/i.test(t),
     containsUrl: /https?:\/\/|www\./i.test(t),
@@ -42,27 +43,28 @@ export function extractFeaturesDeterministic(text) {
     mentionsPayment: /\b(pay|payment|wire|zelle|venmo|paypal|cash\s*app|crypto|bitcoin|usdt|gift\s*card|bank\s+transfer|western\s+union)\b/i.test(t),
     mentionsUrgency: /\b(urgent|immediately|asap|right now|act now|last chance|within \d+ (minutes|hours))\b/i.test(t),
     language: detectLanguage(t),
-    lengthChars: t.length
+    lengthChars: full.length
   };
 }
 
 export function validateFeatures(obj) {
   const errors = [];
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { valid: false, value: null, errors: ['not an object'] };
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { valid: false, value: null, errors: ['not_object'] };
   for (const key of Object.keys(obj)) {
-    if (!(key in FEATURE_SCHEMA)) errors.push(`unexpected field ${key}`);
+    if (!Object.hasOwn(FEATURE_SCHEMA, key)) { errors.push('unexpected_field'); break; }
   }
   for (const [key, type] of Object.entries(FEATURE_SCHEMA)) {
     const v = obj[key];
     if (Array.isArray(type)) {
-      if (!type.includes(v)) errors.push(`${key} must be one of ${type.join(',')}`);
+      if (!type.includes(v)) errors.push(`invalid_${key}`);
     } else if (type === 'number') {
-      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1_000_000) errors.push(`${key} must be a number in [0, 1e6]`);
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1_000_000) errors.push(`invalid_${key}`);
     } else if (typeof v !== type) {
-      errors.push(`${key} must be ${type}`);
+      errors.push(`invalid_${key}`);
     }
   }
-  return { valid: errors.length === 0, value: errors.length ? null : { ...obj }, errors };
+  const value = errors.length ? null : Object.fromEntries(Object.keys(FEATURE_SCHEMA).map(k => [k, obj[k]]));
+  return { valid: errors.length === 0, value, errors };
 }
 
 export class RefStore {
@@ -92,6 +94,7 @@ export class RefStore {
 
   resolveDeep(value) {
     let usedRefs = false;
+    const seen = new WeakSet();
     const walk = (v) => {
       if (typeof v === 'string') {
         return v.replace(REF_PATTERN, (ref) => {
@@ -100,6 +103,10 @@ export class RefStore {
           usedRefs = true;
           return text;
         });
+      }
+      if (v && typeof v === 'object') {
+        if (seen.has(v)) return v;
+        seen.add(v);
       }
       if (Array.isArray(v)) return v.map(walk);
       if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
@@ -146,12 +153,14 @@ export class QuarantinedReader {
         requestingAgent: agentId
       });
       const match = response?.content?.match(/\{[\s\S]*\}/);
-      const parsed = match ? JSON.parse(match[0]) : null;
+      if (!match) return { ref, features: fallback, extractor: 'deterministic', rejected: true, errors: ['llm_output_unparseable'] };
+      const parsed = JSON.parse(match[0]);
       const check = validateFeatures(parsed);
-      if (check.valid) return { ref, features: check.value, extractor: 'llm', rejected: false };
+      if (check.valid) return { ref, features: { ...check.value, lengthChars: String(text).length }, extractor: 'llm', rejected: false };
       return { ref, features: fallback, extractor: 'deterministic', rejected: true, errors: check.errors };
     } catch (err) {
-      return { ref, features: fallback, extractor: 'deterministic', rejected: true, errors: [err.message] };
+      console.warn('[safety] quarantined reader LLM output unusable:', err.message);
+      return { ref, features: fallback, extractor: 'deterministic', rejected: true, errors: ['llm_output_unparseable'] };
     }
   }
 }
