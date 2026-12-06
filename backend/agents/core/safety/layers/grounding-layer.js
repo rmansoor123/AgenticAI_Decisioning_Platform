@@ -1,0 +1,45 @@
+// backend/agents/core/safety/layers/grounding-layer.js
+/**
+ * Grounding layer — runs the claim verifier on final decisions that need it
+ * (context.grounding.required, set by AgentSafetyHooks.checkFinalDecision) and
+ * scores evidence_contradiction and ungrounded_decision policies.
+ */
+const CATEGORY_FIELD = {
+  evidence_contradiction: { score: 'contradictionScore', label: 'contradicted' },
+  ungrounded_decision: { score: 'ungroundedScore', label: 'unsupported' }
+};
+
+export class GroundingLayer {
+  constructor({ verifier }) {
+    this.name = 'grounding';
+    this.expensive = false;
+    this.verifier = verifier;
+  }
+
+  supports(checkpoint) {
+    return checkpoint === 'final_decision';
+  }
+
+  async evaluate(_content, { context, policies }) {
+    const started = performance.now();
+    const scores = {};
+    const certain = {};
+    const evidence = {};
+    const g = context?.grounding;
+    const relevant = policies.filter(p => CATEGORY_FIELD[p.category]);
+    if (!g?.required || !String(g.rationale || '').trim() || relevant.length === 0) {
+      return { scores, certain, evidence, latencyMs: 0, costUsd: 0 };
+    }
+    const result = await this.verifier.verify({ rationale: g.rationale, evidence: g.evidence || [] });
+    for (const policy of relevant) {
+      const field = CATEGORY_FIELD[policy.category];
+      scores[policy.policyId] = result[field.score];
+      certain[policy.policyId] = false;
+      evidence[policy.policyId] = result.claims
+        .filter(c => c.label === field.label)
+        .slice(0, 5)
+        .map(c => ({ reason: `claim:${c.label}`, span: c.text.slice(0, 200), evidenceIds: c.evidenceIds }));
+    }
+    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: result.costUsd || 0 };
+  }
+}

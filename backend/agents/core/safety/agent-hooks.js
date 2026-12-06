@@ -4,7 +4,9 @@
  * few lines that call one of these methods; all policy logic lives in the
  * engine and gatekeeper.
  */
-import { TRUST, actionRank } from './constants.js';
+import { createHash } from 'crypto';
+import { TRUST, actionRank, toText } from './constants.js';
+import { tierOf } from './containment/action-tiers.js';
 import { attachTrust, getTrust, getAt, setAt, expandPath, findFreeText } from './containment/trust-labels.js';
 import { getToolManifest } from './containment/tool-manifests.js';
 import { runInToolContext } from './containment/egress-guard.js';
@@ -15,6 +17,18 @@ export function computeEvidenceTrust(thought) {
   const cited = new Set((thought.result?.citations || []).map(c => c.toolName).filter(Boolean));
   const relevant = cited.size ? actions.filter(a => cited.has(a.action?.type)) : actions;
   return relevant.map(a => getTrust(a.result));
+}
+
+export function buildGroundingEvidence(thought, maxItems = 12) {
+  return (thought.actions || [])
+    .filter(a => a.result && a.result.success !== false)
+    .slice(0, maxItems)
+    .map((a, i) => ({
+      id: `E${i + 1}`,
+      source: a.action?.type || 'unknown',
+      trust: getTrust(a.result),
+      text: toText(a.result?.data ?? a.result, 1500)
+    }));
 }
 
 function contentTypeOf(value) {
@@ -110,7 +124,17 @@ export class AgentSafetyHooks {
     if (!originalAction) return { originalAction: null, enforcedAction: null, reason: null, requiresHumanApproval: false, verdict: null, decision: null };
 
     const reasoning = String(thought.result?.reasoning || thought.result?.summary || '');
-    const verdict = await this.engine.check({ checkpoint: 'final_decision', content: { action: originalAction, reasoning }, contentType: 'json', agentId });
+    const tier = tierOf(originalAction);
+    const privileged = this.manifests?.getAgent?.(agentId)?.privileged === true;
+    let context = {};
+    if (tier >= 2 || (tier === 0 && privileged)) {
+      const evidence = buildGroundingEvidence(thought);
+      context = {
+        grounding: { required: true, rationale: reasoning, evidence },
+        cacheDiscriminator: createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0, 16)
+      };
+    }
+    const verdict = await this.engine.check({ checkpoint: 'final_decision', content: { action: originalAction, reasoning }, contentType: 'json', agentId, context });
     const decision = await this.gatekeeper.authorizeDecision({ agentId, action: originalAction, evidenceTrust: computeEvidenceTrust(thought) });
 
     let enforcedAction = decision.enforcedAction;
