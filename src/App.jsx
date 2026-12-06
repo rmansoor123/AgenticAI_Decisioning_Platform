@@ -64,6 +64,7 @@ import DevTools from './pages/DevTools'
 import AISafetyRisks from './pages/AISafetyRisks'
 import TrustSafetyCommandCenter from './pages/TrustSafetyCommandCenter'
 import AgentGuardrails from './pages/AgentGuardrails'
+import CascadeInspector from './pages/CascadeInspector'
 import DataConnectors from './pages/DataConnectors'
 import PlatformReliability from './pages/PlatformReliability'
 import DeveloperPortal from './pages/DeveloperPortal'
@@ -266,6 +267,7 @@ function App() {
           <Route path="/education/ai-safety" element={<AISafetyRisks />} />
           <Route path="/trust-safety" element={<TrustSafetyCommandCenter />} />
           <Route path="/trust-safety/guardrails" element={<AgentGuardrails />} />
+          <Route path="/trust-safety/inspector" element={<CascadeInspector />} />
           <Route path="/data-connectors" element={<DataConnectors />} />
           <Route path="/platform/reliability" element={<PlatformReliability />} />
           <Route path="/developer-portal" element={<DeveloperPortal />} />
