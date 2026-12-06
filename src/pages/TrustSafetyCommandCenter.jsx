@@ -1,5 +1,5 @@
 // src/pages/TrustSafetyCommandCenter.jsx
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { ShieldAlert, Power, AlertTriangle, Activity, Clock, DollarSign, RefreshCw } from 'lucide-react'
 import { safeJson } from '../utils/api'
 
@@ -38,7 +38,7 @@ export default function TrustSafetyCommandCenter() {
   const [actor, setActor] = useState(loadActor)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
-  const wsRef = useRef(null)
+  const [live, setLive] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -62,8 +62,9 @@ export default function TrustSafetyCommandCenter() {
     let ws
     try {
       ws = new WebSocket(WS_URL)
-      wsRef.current = ws
-      ws.onopen = () => ws.send(JSON.stringify({ command: 'subscribe', eventTypes: ['safety:*'] }))
+      ws.onopen = () => { setLive(true); ws.send(JSON.stringify({ type: 'subscribe', eventTypes: ['safety:*'] })) }
+      ws.onclose = () => setLive(false)
+      ws.onerror = () => setLive(false)
       ws.onmessage = (raw) => {
         try {
           const msg = JSON.parse(raw.data)
@@ -76,6 +77,7 @@ export default function TrustSafetyCommandCenter() {
     return () => { clearInterval(timer); ws?.close() }
   }, [refresh])
 
+  const unavailable = status?.enabled === false
   const killOn = status?.controls?.killSwitch?.on === true
 
   async function toggleKillSwitch() {
@@ -128,17 +130,17 @@ export default function TrustSafetyCommandCenter() {
           <div className="flex items-center gap-3">
             <Power className={`h-5 w-5 ${killOn ? 'text-red-400' : 'text-gray-400'}`} />
             <div>
-              <div className="font-medium text-white">Global kill switch: {killOn ? 'ON — all policies and containment in shadow' : 'off'}</div>
+              <div className="font-medium text-white">Global kill switch: {unavailable ? 'unavailable — safety runtime not initialised' : killOn ? 'ON — all policies and containment in shadow' : 'off'}</div>
               {killOn && <div className="text-xs text-red-200">Set by {status.controls.killSwitch.actor}: {status.controls.killSwitch.reason || 'no reason given'}</div>}
             </div>
           </div>
-          {!confirming && (
+          {!confirming && !unavailable && (
             <button onClick={() => setConfirming(true)} className={`rounded-lg px-4 py-2 text-sm font-medium ${killOn ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-red-600 hover:bg-red-500'} text-white`}>
               {killOn ? 'Re-enable enforcement' : 'Engage kill switch'}
             </button>
           )}
         </div>
-        {confirming && (
+        {confirming && !unavailable && (
           <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr_auto_auto]">
             <input value={actor} onChange={e => setActor(e.target.value)} placeholder="Your name" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white" />
             <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (recorded)" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white" />
@@ -157,7 +159,9 @@ export default function TrustSafetyCommandCenter() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 lg:col-span-2">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-400">Live verdict stream</h2>
+          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400">Live verdict stream
+            <span className={`rounded px-2 py-0.5 text-[10px] normal-case ${live ? 'bg-emerald-500/15 text-emerald-300' : 'bg-gray-700/60 text-gray-300'}`}>{live ? 'Live' : 'Polling'}</span>
+          </h2>
           <div className="max-h-[480px] overflow-auto">
             <table className="w-full text-left text-sm">
               <thead className="text-xs text-gray-500"><tr><th className="py-2">Time</th><th>Checkpoint</th><th>Agent</th><th>Action</th><th>Would be</th><th>Policy</th></tr></thead>

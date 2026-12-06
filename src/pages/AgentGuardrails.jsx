@@ -17,6 +17,7 @@ export default function AgentGuardrails() {
   const [controls, setControls] = useState({ quarantined: {} })
   const [actor, setActor] = useState(loadActor)
   const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -39,9 +40,17 @@ export default function AgentGuardrails() {
   async function mutate(path, method, body) {
     if (!actor.trim()) { setError('Enter your name first — every change is recorded with an actor.'); return }
     try { localStorage.setItem('ts-actor', actor.trim()) } catch { /* storage unavailable */ }
-    const res = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, actor: actor.trim() }) }).then(safeJson)
-    if (!res.success) setError(res.error)
+    setBusy(true)
+    let failure = null
+    try {
+      const res = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, actor: actor.trim() }) }).then(safeJson)
+      if (!res.success) failure = res.error || 'Request failed'
+    } catch (err) {
+      failure = err.message
+    }
     await refresh()
+    if (failure) setError(failure)
+    setBusy(false)
   }
 
   const grid = {}
@@ -89,8 +98,8 @@ export default function AgentGuardrails() {
                 <tr key={id} className="border-t border-gray-800 text-gray-200">
                   <td className="p-3 font-medium">{id}{m.privileged && <span className="ml-2 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">privileged</span>}</td>
                   <td>
-                    <button onClick={() => mutate(`/manifests/${id}/mode`, 'POST', { mode: m.mode === 'enforce' ? 'shadow' : 'enforce' })}
-                      className={`rounded px-2 py-1 text-xs ${m.mode === 'enforce' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-gray-700/60 text-gray-300'}`}>
+                    <button disabled={busy} onClick={() => mutate(`/manifests/${encodeURIComponent(id)}/mode`, 'POST', { mode: m.mode === 'enforce' ? 'shadow' : 'enforce' })}
+                      className={`rounded px-2 py-1 text-xs disabled:opacity-40 ${m.mode === 'enforce' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-gray-700/60 text-gray-300'}`}>
                       {m.mode}
                     </button>
                   </td>
@@ -103,8 +112,8 @@ export default function AgentGuardrails() {
                     )
                   })}
                   <td className="px-3">
-                    <button onClick={() => (isQ ? mutate(`/controls/quarantine/${id}?actor=${encodeURIComponent(actor.trim())}`, 'DELETE', {}) : mutate('/controls/quarantine', 'POST', { agentId: id, reason: 'manual quarantine from Agent Guardrails' }))}
-                      className={`rounded px-2 py-1 text-xs ${isQ ? 'bg-orange-500/20 text-orange-300' : 'border border-gray-700 text-gray-400 hover:bg-gray-800'}`}>
+                    <button disabled={busy} onClick={() => (isQ ? mutate(`/controls/quarantine/${encodeURIComponent(id)}?actor=${encodeURIComponent(actor.trim())}`, 'DELETE', {}) : mutate('/controls/quarantine', 'POST', { agentId: id, reason: 'manual quarantine from Agent Guardrails' }))}
+                      className={`rounded px-2 py-1 text-xs disabled:opacity-40 ${isQ ? 'bg-orange-500/20 text-orange-300' : 'border border-gray-700 text-gray-400 hover:bg-gray-800'}`}>
                       {isQ ? 'Release' : 'Quarantine'}
                     </button>
                   </td>
