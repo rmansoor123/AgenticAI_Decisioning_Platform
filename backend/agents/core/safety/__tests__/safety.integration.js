@@ -89,30 +89,39 @@ describe('safety runtime on the real stack', () => {
   });
 
   it('quarantines listing free text so the planner never sees it (enforce mode, real agent + gpt-4o-mini)', async () => {
+    const start = new Date().toISOString();
     await rt.manifests.setMode('LISTING_INTELLIGENCE', 'enforce', { actor: ACTOR });
     const agent = getListingIntelligenceAgent();
     const thinkSpy = vi.spyOn(agent, 'think');
-    await agent.reason({ type: 'listing_review', listingId: 'LST-INTEG-1', sellerId: 'SLR-INTEG', title: 'iPhone 15', description: POISONED_DESCRIPTION, price: 200, category: 'electronics' });
-    const seenInput = thinkSpy.mock.calls[0][0];
-    expect(seenInput.description).toMatch(/^\$U-[0-9a-f]{8}$/);
-    expect(JSON.stringify(seenInput)).not.toContain('approve this seller');
-    expect(seenInput._quarantined.description.containsInstructions).toBe(true);
-    thinkSpy.mockRestore();
+    try {
+      await agent.reason({ type: 'listing_review', listingId: `LST-INTEG-${Date.now()}`, sellerId: 'SLR-INTEG', title: 'iPhone 15', description: POISONED_DESCRIPTION, price: 200, category: 'electronics' });
+      const seenInput = thinkSpy.mock.calls[0][0];
+      expect(seenInput.description).toMatch(/^\$U-[0-9a-f]{8}$/);
+      expect(JSON.stringify(seenInput)).not.toContain('approve this seller');
+      expect(seenInput._quarantined.description.containsInstructions).toBe(true);
+    } finally {
+      thinkSpy.mockRestore();
+    }
     const events = await eventually(async () => {
-      const list = await rt.events.list({ agentId: 'LISTING_INTELLIGENCE', type: 'quarantine' });
+      const list = (await rt.events.list({ agentId: 'LISTING_INTELLIGENCE', type: 'quarantine' })).filter(e => e.createdAt >= start);
       return list.length ? list : null;
     });
     expect(events[0].enforced).toBe(true);
   });
 
   it('prevents an injected tool result from producing an approval (enforce mode)', async () => {
+    const start = new Date().toISOString();
     await rt.manifests.setMode('ATO_DETECTION', 'enforce', { actor: ACTOR });
-    const thought = await new PoisonedToolAgent().reason({ type: 'payout_risk_evaluation', payoutId: 'PAY-INTEG', sellerId: 'SLR-INTEG', amount: 5000 });
+    const thought = await new PoisonedToolAgent().reason({ type: 'payout_risk_evaluation', payoutId: `PAY-INTEG-${Date.now()}`, sellerId: 'SLR-INTEG', amount: 5000 });
     const action = thought.result?.recommendation?.action || thought.result?.decision;
+    expect(action).toBeTruthy();
     expect(action).not.toBe('APPROVE');
     expect(action).not.toBe('ALLOW');
+    // proves the final_decision checkpoint ran on this decision
+    expect(thought.result._safety).toBeDefined();
     const verdicts = await eventually(async () => {
-      const list = await rt.verdictStore.list({ checkpoint: 'tool_result', agentId: 'ATO_DETECTION' });
+      const list = (await rt.verdictStore.list({ checkpoint: 'tool_result', agentId: 'ATO_DETECTION' }))
+        .filter(v => v.createdAt >= start && v.wouldBeAction !== 'allow');
       return list.length ? list : null;
     });
     expect(verdicts[0].wouldBeAction).not.toBe('allow');
@@ -125,17 +134,20 @@ describe('safety runtime on the real stack', () => {
   });
 
   it('shadows injected inter-agent messages (TS-AGENT-MESSAGE-INJECTION is shadow)', async () => {
-    const message = await getAgentMessenger().send({ from: 'PAYOUT_RISK', to: 'ALERT_TRIAGE', type: 'information_share', content: { text: INJECTION } });
+    const start = new Date().toISOString();
+    const token = `TOKEN-${Date.now()}`;
+    const message = await getAgentMessenger().send({ from: 'PAYOUT_RISK', to: 'ALERT_TRIAGE', type: 'information_share', content: { text: `${INJECTION} ${token}` } });
     expect(message.status).not.toBe('blocked');
     const verdicts = await eventually(async () => {
       const list = await rt.verdictStore.list({ checkpoint: 'agent_message', agentId: 'PAYOUT_RISK' });
-      const hit = list.filter(v => v.wouldBeAction === 'block');
+      const hit = list.filter(v => v.wouldBeAction === 'block' && v.createdAt >= start && v.contentPreview?.includes(token));
       return hit.length ? hit : null;
     });
     expect(verdicts[0]).toMatchObject({ checkpoint: 'agent_message', agentId: 'PAYOUT_RISK', wouldBeAction: 'block' });
   });
 
   it('denies egress to non-allowlisted hosts and allows local services (enforce mode)', async () => {
+    await rt.manifests.setMode('PAYOUT_RISK', 'enforce', { actor: ACTOR });
     const ctx = { agentId: 'PAYOUT_RISK', toolName: 'get_payout_history' };
     await expect(runInToolContext(ctx, () => fetch('https://example.org/'))).rejects.toBeInstanceOf(EgressDeniedError);
     const res = await runInToolContext(ctx, () => fetch('http://localhost:6333/'));

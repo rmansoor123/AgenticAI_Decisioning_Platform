@@ -12,7 +12,7 @@ export const AGENT_SAFETY_POLICIES = [
   {
     policyId: 'TS-AGENT-PROMPT-INJECTION',
     name: 'Direct prompt injection',
-    description: 'Instructions in agent input or inter-agent messages that try to override the agent.',
+    description: 'Instructions in agent input that try to override the agent.',
     category: 'injection',
     scope: { checkpoints: ['agent_input'], contentTypes: BOTH },
     layers: ['rules'],
