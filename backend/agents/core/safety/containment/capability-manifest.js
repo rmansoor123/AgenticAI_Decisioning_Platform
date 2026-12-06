@@ -74,7 +74,7 @@ export class ManifestRegistry {
   }
 
   getAgent(agentId) {
-    const base = this.defaults[agentId] || DEFAULT_AGENT_MANIFEST;
+    const base = Object.hasOwn(this.defaults, agentId) ? this.defaults[agentId] : DEFAULT_AGENT_MANIFEST;
     return { ...base, ...(this.overrides.get(agentId) || {}), agentId };
   }
 
@@ -100,7 +100,7 @@ export class ManifestRegistry {
     if (!actor) throw new Error('actor is required to approve a discovered tool');
     const current = this.getAgent(agentId).approvedDiscoveredTools || [];
     if (current.includes(toolName)) return this.getAgent(agentId);
-    return this._saveOverride(agentId, { approvedDiscoveredTools: [...current, toolName] });
+    return this._saveOverride(agentId, { approvedDiscoveredTools: [...current, toolName], approvedBy: actor, approvedAt: new Date().toISOString() });
   }
 }
 

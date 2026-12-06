@@ -40,6 +40,15 @@ describe('path helpers', () => {
     };
     expect(findFreeText(input, { exclude: ['userAgent'] })).toEqual(['description', 'nested[0].note']);
   });
+
+  it('blocks prototype pollution attacks', () => {
+    expect(setAt({}, '__proto__.polluted', 1)).toBe(false);
+    expect(({}).polluted).toBeUndefined();
+    expect(setAt({a:{}}, 'a.__proto__.x', 1)).toBe(false);
+    expect(getAt({}, 'constructor.name')).toBeUndefined();
+    expect(findFreeText(JSON.parse('{"__proto__":{"t":"a b c d e f g h"}}'))).toEqual([]);
+    expect(expandPath({}, '__proto__.x')).toEqual([]);
+  });
 });
 
 describe('tool manifests', () => {

@@ -32,9 +32,15 @@ describe('ManifestRegistry', () => {
     await reg.approveDiscoveredTool('PAYOUT_RISK', 'mcp_lookup', { actor: 'alice' });
     const fresh = new ManifestRegistry({ store });
     await fresh.init();
-    expect(fresh.getAgent('PAYOUT_RISK')).toMatchObject({ mode: 'enforce', approvedDiscoveredTools: ['mcp_lookup'] });
+    expect(fresh.getAgent('PAYOUT_RISK')).toMatchObject({ mode: 'enforce', approvedDiscoveredTools: ['mcp_lookup'], approvedBy: 'alice' });
     await expect(reg.setMode('PAYOUT_RISK', 'yolo', { actor: 'a' })).rejects.toThrow(/mode/);
     await expect(reg.setMode('PAYOUT_RISK', 'enforce', {})).rejects.toThrow(/actor/);
+  });
+
+  it('returns default manifest for prototype pollution attempts', async () => {
+    const reg = new ManifestRegistry({ store: memoryStore() });
+    await reg.init();
+    expect(reg.getAgent('constructor')).toMatchObject({ privileged: false, mode: 'shadow', allowedTools: '*', allowedActions: '*' });
   });
 
   it('declares every tool the privileged agents register', () => {
