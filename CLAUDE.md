@@ -823,10 +823,25 @@ Spec: `docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md` · Plan: `do
 - **Containment:** per-agent `shadow | enforce` in `capability_manifests`; the 6 privileged agents (onboarding, payout, ATO, payment, listing, alert triage) quarantine free text behind `$U-` refs. Tool results carry non-enumerable `_trust` labels. Tier-3 decisions need human approval in enforce mode (`trust_safety` cases).
 - **Emergency:** kill switch and agent quarantine at `/api/trust-safety/controls/*` (actor required).
 - **Kill switch:** forces every policy (including the legacy-parity injection block) and all containment into shadow.
-- **Security note:** /api/trust-safety mutations are unauthenticated and CORS is open (platform-wide posture); add auth before production use.
+- **Security:** every non-GET `/api/trust-safety/*` route requires the `X-Safety-Admin-Token` header (see phase b1 below).
 - **Tables:** `safety_policies`, `safety_verdicts`, `safety_controls`, `containment_events`, `capability_manifests`. Existing Postgres volumes need `init-postgres.sql` applied via `psql` (idempotent).
 - **UI:** `/trust-safety` (Command Center), `/trust-safety/guardrails` (Agent Guardrails).
 - **Tests:** `npx vitest run backend/agents/core/safety backend/services/trust-safety` (unit) · `npm run test:integration:safety` (real stack).
+
+
+### Phase (b1) detection layers
+Spec/plan under `docs/superpowers/`; task briefs in `.superpowers/sdd/2026-12-06-ai-trust-safety-phase-b1/`.
+
+- **Six layers, cascade order:** `rules` (always on) -> `moderation` (OpenAI omni-moderation, needs `OPENAI_API_KEY`) -> `similarity` (exemplar vectors in Qdrant via the Python eval service on :8000, `EVAL_SERVICE_URL`; has no exemplars until some are added in the Policy Manager dry run or `POST /api/trust-safety/exemplars`) -> `llama_guard` (Ollama `llama-guard3:8b`, `SAFETY_LLAMA_GUARD_MODEL`) -> `llm_judge` (OpenAI, `SAFETY_JUDGE_MODEL`) -> `grounding` (OpenAI, two sequential calls; claim extraction then verification against tool evidence). A missing dependency leaves the layer uninstalled and the policy runs on the rest; startup logs `[safety] Initialized: 13 policies, layers=[...]`.
+- **Ollama runs natively on the host** (Metal GPU; Llama Guard ~0.25 s warm vs ~4.5 s in Docker): `brew services start ollama`, then `ollama pull llama-guard3:8b`. Recommended launchctl env: `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_CONTEXT_LENGTH=8192`. The compose `ollama` service is opt-in (`docker compose --profile docker-ollama up -d`), so default compose runs 14 services. Docker Desktop memory should be 12 GB.
+- **Eval service:** `cd backend/evaluation && uvicorn main:app --port 8000` (similarity depends on it).
+- **Gating:** policies with severity high/critical run the expensive layers (llm_judge, llama_guard) whenever no cheaper layer is certain; low/medium keep the uncertainty band. Cost is about $3.87 per 1,000 checks at that setting.
+- **Daily budget:** `SAFETY_DAILY_BUDGET_USD` (default $5) is enforced in Redis across processes (local fallback spend is flushed into Redis). When exhausted, judge and grounding are skipped and the verdict records them as degraded; cheaper layers keep running.
+- **Admin token and CORS:** set `SAFETY_ADMIN_TOKEN` (`openssl rand -hex 24`). Every non-GET trust-safety route needs header `X-Safety-Admin-Token`; unset returns 503. The UI asks for it once. CORS for `/api/trust-safety/*` is limited to `SAFETY_CORS_ORIGINS` (comma separated, default `http://localhost:5173`). Promoting a policy above shadow in the Policy Manager asks for an in-page confirmation.
+- **Golden set and eval:** 517 cases (handwritten, public, synthetic) in `backend/evaluation/safety/golden/` with audited label overrides in `label-overrides.json`. Commands: `npm run safety:golden:import`, `safety:golden:generate`, `safety:golden:build`; `npm run eval:safety` runs the scorecard (costs about $2 for the full config alone, more with ablations, and shares the production daily budget). `policy.metrics` used by promotion gates come only from the non-synthetic slice. Latest scorecard SEVAL-20261206204203-c284, macro-F1 0.81 (zero-recall policies count as 0).
+- **Pages:** `/trust-safety/policies` (Policy Manager: modes, thresholds, dry run, exemplars, history) and `/trust-safety/inspector` (Verdict Inspector).
+- **Known limits:** grounding (two sequential LLM calls) usually exceeds the 2 s `final_decision` budget, so it lands as a late verdict; payloads buried in the middle of content over 20k characters are outside the non-injection rules window (head and tail 10k each); similarity is inert until exemplars exist.
+- **Tests:** `npm run test:integration:safety` runs both `safety.integration.js` (phase a) and `safety-b1.integration.js` (needs Postgres, Redis, eval service, native Ollama, OpenAI key; costs cents).
 
 
 ## Documentation
