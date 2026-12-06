@@ -149,4 +149,11 @@ describe('AgentSafetyHooks', () => {
   it('pack has 10 policies', () => {
     expect(AGENT_SAFETY_POLICIES).toHaveLength(10);
   });
+
+  it('reads the action from an object-shaped decision', async () => {
+    const { hooks } = await build();
+    const thought = { actions: [], result: { decision: { action: 'APPROVE', confidence: 0.9 }, summary: 'clean seller' } };
+    const r = await hooks.checkFinalDecision({ agentId: 'SELLER_ONBOARDING', thought, input: { sellerId: 'S1' } });
+    expect(r.originalAction).toBe('APPROVE');
+  });
 });

@@ -885,7 +885,7 @@ export class BaseAgent {
         });
       }
 
-      // Step 5.4: SAFETY — final_decision checkpoint (after POLICY and JUDGE, so it sees the final decision)
+      // Step 5.45: SAFETY — final_decision checkpoint (after POLICY and JUDGE, so it sees the final decision)
       const safetyHooks = getAgentSafetyHooks();
       if (safetyHooks && thought.result) {
         const fd = await safetyHooks.checkFinalDecision({ agentId: this.agentId, thought, input });
@@ -897,7 +897,8 @@ export class BaseAgent {
         };
         if (fd.enforcedAction) {
           thought.result.recommendation = { ...(thought.result.recommendation || {}), action: fd.enforcedAction, safetyOverride: true };
-          thought.result.decision = fd.enforcedAction;
+          const prior = thought.result.decision;
+          thought.result.decision = prior && typeof prior === 'object' ? { ...prior, action: fd.enforcedAction, safetyOverride: true } : fd.enforcedAction;
           thought.result.safetyOverride = { originalAction: fd.originalAction, reason: fd.reason, verdictId: fd.verdict?.verdictId || null };
           this.emitEvent('agent:safety:override', {
             agentId: this.agentId,

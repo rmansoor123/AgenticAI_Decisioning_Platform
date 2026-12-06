@@ -224,7 +224,7 @@ class LLMClient {
             promptName: options.phase || 'unknown',
             promptVersion: options.promptVersion || '1',
             input: userPrompt,
-            output: content,
+            output: finalResult.content,
             model,
             latencyMs,
             tokens: inputTokens + outputTokens,

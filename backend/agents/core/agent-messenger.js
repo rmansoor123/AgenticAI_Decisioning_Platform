@@ -142,6 +142,10 @@ class AgentMessenger {
 
     this.addToHistory(message);
 
+    if (!(await this._safetyCheck(message))) {
+      throw new Error('Help request blocked by safety policy');
+    }
+
     // Create promise for response
     return new Promise((resolve, reject) => {
       const timeoutId = setTimeout(() => {
@@ -196,6 +200,14 @@ class AgentMessenger {
 
     // Resolve pending promise if exists
     const pending = this.pendingResponses.get(correlationId);
+    if (pending) response.to = pending.message?.from || null;
+    if (!(await this._safetyCheck(response))) {
+      if (pending) {
+        this.pendingResponses.delete(correlationId);
+        pending.reject(new Error('Help response blocked by safety policy'));
+      }
+      return response;
+    }
     if (pending) {
       this.pendingResponses.delete(correlationId);
       if (success) {
@@ -227,6 +239,11 @@ class AgentMessenger {
 
     this.addToHistory(message);
     this.stats.messagesSent++;
+
+    // Safety: one check per broadcast, before fan-out
+    if (!(await this._safetyCheck(message))) {
+      return { message, deliveredTo: 0, results: [] };
+    }
 
     // Deliver to all subscribers except sender
     const deliveryResults = [];
@@ -275,19 +292,27 @@ class AgentMessenger {
   }
 
   /**
+   * Safety: agent_message checkpoint. Stamps trust metadata; returns false and
+   * marks the message 'blocked' when the policy refuses it. No-op without a runtime.
+   */
+  async _safetyCheck(message) {
+    const safety = getAgentSafetyHooks();
+    if (!safety) return true;
+    const check = await safety.checkAgentMessage({ from: message.from, to: message.to, content: message.content });
+    message.metadata = { ...message.metadata, _trust: check.trust, _safetyVerdictId: check.verdict?.verdictId || null };
+    if (!check.allowed) {
+      message.status = 'blocked';
+      this.stats.messagesBlocked = (this.stats.messagesBlocked || 0) + 1;
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Deliver message to recipient
    */
   async deliverMessage(message) {
-    const safety = getAgentSafetyHooks();
-    if (safety) {
-      const check = await safety.checkAgentMessage({ from: message.from, to: message.to, content: message.content });
-      message.metadata = { ...message.metadata, _trust: check.trust, _safetyVerdictId: check.verdict?.verdictId || null };
-      if (!check.allowed) {
-        message.status = 'blocked';
-        this.stats.messagesBlocked = (this.stats.messagesBlocked || 0) + 1;
-        return false;
-      }
-    }
+    if (!(await this._safetyCheck(message))) return false;
     const callback = this.subscribers.get(message.to);
     if (callback) {
       this.stats.messagesReceived++;

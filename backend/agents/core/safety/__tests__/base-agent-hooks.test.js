@@ -71,4 +71,33 @@ describe('BaseAgent safety hooks', () => {
     expect(hooks.checkMemoryWrite).toHaveBeenCalledWith(expect.objectContaining({ kind: 'knowledge' }));
     expect(hooks.stampProvenance).not.toHaveBeenCalled();
   });
+
+  describe('final_decision override shape', () => {
+    class DecidingAgent extends ProbeAgent {
+      constructor(result) { super(); this._fixedResult = result; }
+      async observe() { return structuredClone(this._fixedResult); }
+    }
+    const overrideHooks = () => fakeHooks({
+      checkFinalDecision: vi.fn(async () => ({ originalAction: 'APPROVE', enforcedAction: 'REVIEW', reason: 'tier3_untrusted_evidence', requiresHumanApproval: true, verdict: { verdictId: 'SV-FD' } }))
+    });
+
+    it('overrides a string decision to REVIEW and emits agent:safety:override', async () => {
+      setSafetyRuntime({ hooks: overrideHooks() });
+      const agent = new DecidingAgent({ success: true, summary: 'ok', confidence: 0.9, recommendation: { action: 'APPROVE' }, decision: 'APPROVE' });
+      const emit = vi.spyOn(agent, 'emitEvent');
+      const thought = await agent.reason({ sellerId: 'S-1' });
+      expect(thought.result.recommendation.action).toBe('REVIEW');
+      expect(thought.result.decision).toBe('REVIEW');
+      expect(thought.result.safetyOverride).toEqual({ originalAction: 'APPROVE', reason: 'tier3_untrusted_evidence', verdictId: 'SV-FD' });
+      expect(emit).toHaveBeenCalledWith('agent:safety:override', expect.objectContaining({ agentId: 'PROBE_AGENT', originalAction: 'APPROVE', enforcedAction: 'REVIEW', verdictId: 'SV-FD' }));
+    });
+
+    it('preserves an object-shaped decision, moving only its action to REVIEW', async () => {
+      setSafetyRuntime({ hooks: overrideHooks() });
+      const agent = new DecidingAgent({ success: true, summary: 'ok', decision: { action: 'APPROVE', confidence: 0.9, reason: 'clean' } });
+      const thought = await agent.reason({ sellerId: 'S-2' });
+      expect(thought.result.decision).toMatchObject({ action: 'REVIEW', confidence: 0.9, reason: 'clean', safetyOverride: true });
+      expect(thought.result.recommendation.action).toBe('REVIEW');
+    });
+  });
 });

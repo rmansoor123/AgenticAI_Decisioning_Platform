@@ -643,7 +643,7 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
       // If simulation results are included and passed, deploy to shadow
       if (ruleProposal.simulationPassed || ruleProposal.estimatedFPRate < 0.5) {
         try {
-          const deployResult = await this.tools.get('deploy_shadow').handler({ rule });
+          const deployResult = await this.act({ type: 'deploy_shadow', params: { rule } });
           if (deployResult.success) {
             this.rulePipeline.get(ruleId).stage = 'SHADOW';
           }
@@ -681,9 +681,9 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
         const hoursInShadow = (Date.now() - new Date(entry.shadowDeployedAt).getTime()) / (1000 * 60 * 60);
         if (hoursInShadow >= 24) {
           try {
-            const checkResult = await this.tools.get('check_shadow_results').handler({ ruleId });
+            const checkResult = await this.act({ type: 'check_shadow_results', params: { ruleId } });
             if (checkResult.success && checkResult.data.readyForPromotion) {
-              await this.tools.get('promote_rule').handler({ ruleId });
+              await this.act({ type: 'promote_rule', params: { ruleId } });
             }
           } catch (e) {
             // Shadow check failed, will retry next cycle

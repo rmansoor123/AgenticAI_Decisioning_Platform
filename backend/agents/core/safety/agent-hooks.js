@@ -105,7 +105,8 @@ export class AgentSafetyHooks {
   }
 
   async checkFinalDecision({ agentId, thought, input = {} }) {
-    const originalAction = thought.result?.recommendation?.action || thought.result?.decision;
+    const raw = thought.result?.recommendation?.action ?? thought.result?.decision;
+    const originalAction = raw && typeof raw === 'object' ? raw.action : raw;
     if (!originalAction) return { originalAction: null, enforcedAction: null, reason: null, requiresHumanApproval: false, verdict: null, decision: null };
 
     const reasoning = String(thought.result?.reasoning || thought.result?.summary || '');
