@@ -121,6 +121,16 @@ export default function Layout({ children, wsConnected }) {
       ]
     },
     {
+      name: 'Trust & Safety',
+      href: '/trust-safety',
+      icon: ShieldAlert,
+      color: 'text-rose-400',
+      children: [
+        { name: 'Command Center', href: '/trust-safety' },
+        { name: 'Agent Guardrails', href: '/trust-safety/guardrails' }
+      ]
+    },
+    {
       name: 'AI Training Lab',
       href: '/training-lab',
       icon: FlaskConical,
