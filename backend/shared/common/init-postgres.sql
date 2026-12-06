@@ -399,6 +399,41 @@ CREATE TABLE IF NOT EXISTS safety_checklist (
 );
 CREATE INDEX IF NOT EXISTS idx_safety_checklist_group ON safety_checklist ((data->>'groupOrder'));
 
+-- AI Trust & Safety (phase a)
+CREATE TABLE IF NOT EXISTS safety_policies (
+    policy_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS safety_verdicts (
+    verdict_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_safety_verdicts_checkpoint ON safety_verdicts ((data->>'checkpoint'));
+CREATE INDEX IF NOT EXISTS idx_safety_verdicts_action ON safety_verdicts ((data->>'action'));
+CREATE TABLE IF NOT EXISTS safety_controls (
+    control_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS containment_events (
+    event_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_containment_events_agent ON containment_events ((data->>'agentId'));
+CREATE TABLE IF NOT EXISTS capability_manifests (
+    agent_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

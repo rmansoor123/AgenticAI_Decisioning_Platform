@@ -1,0 +1,210 @@
+// backend/agents/core/safety/policy-registry.js
+/**
+ * Policy Registry — versioned, Postgres-backed safety policies.
+ * Every change creates a new version; promotion above shadow is gated by
+ * labeled evidence (or an explicit, reasoned override). Domain packs register
+ * their policies at startup; an existing policy is never overwritten by a pack.
+ */
+import { LIFECYCLE, KNOWN_LAYERS, DEFAULT_THRESHOLDS, DEFAULT_PROMOTION_GATES } from './constants.js';
+
+// draft/retired rank below shadow so draft->block or retired->flag counts as promotion.
+const MODE_RANK = { draft: -1, retired: -1, shadow: 0, flag: 1, escalate: 2, block: 3 };
+
+export class PolicyGateError extends Error {
+  constructor(message, details) {
+    super(message);
+    this.name = 'PolicyGateError';
+    this.details = details;
+  }
+}
+
+export function normalizePolicy(def) {
+  return {
+    description: '',
+    owner: 'trust-safety',
+    severity: 'medium',
+    layers: ['rules'],
+    ...def,
+    scope: { contentTypes: ['text'], ...(def.scope || {}) },
+    thresholds: { ...DEFAULT_THRESHOLDS, ...(def.thresholds || {}) },
+    failMode: def.failMode || (def.severity === 'critical' ? 'closed' : 'open'),
+    promotionGates: { ...DEFAULT_PROMOTION_GATES, ...(def.promotionGates || {}) },
+    metrics: { precision: null, recall: null, sampleSize: 0, windowDays: 7, ...(def.metrics || {}) },
+    version: def.version || 1,
+    versions: def.versions || [],
+    mode: def.mode || 'shadow'
+  };
+}
+
+export function validatePolicy(policy) {
+  const errors = [];
+  if (!policy.policyId || typeof policy.policyId !== 'string') errors.push('policyId required');
+  if (!policy.name) errors.push('name required');
+  if (!policy.category) errors.push('category required');
+  if (!LIFECYCLE.includes(policy.mode)) errors.push(`mode must be one of ${LIFECYCLE.join(', ')}`);
+  if (!Array.isArray(policy.scope?.checkpoints) || policy.scope.checkpoints.length === 0) {
+    errors.push('scope.checkpoints required');
+  }
+  if (!Array.isArray(policy.layers) || policy.layers.length === 0) errors.push('layers required');
+  for (const layer of policy.layers || []) {
+    if (!KNOWN_LAYERS.includes(layer)) errors.push(`unknown layer ${layer}`);
+  }
+  const t = policy.thresholds;
+  if (!(t.flag >= 0 && t.flag <= t.escalate && t.escalate <= t.block && t.block <= 1)) {
+    errors.push('thresholds must satisfy 0 <= flag <= escalate <= block <= 1');
+  }
+  if (!['open', 'closed'].includes(policy.failMode)) errors.push('failMode must be open or closed');
+  if (errors.length) throw new Error(`Invalid policy ${policy.policyId || '?'}: ${errors.join('; ')}`);
+  return policy;
+}
+
+export function evaluateGates(policy) {
+  const gates = policy.promotionGates;
+  const metrics = policy.metrics;
+  const checks = {
+    samples: metrics.sampleSize >= gates.minSamples,
+    precision: metrics.precision !== null && metrics.precision >= gates.minPrecision,
+    recall: metrics.recall !== null && metrics.recall >= gates.minRecall
+  };
+  return { passed: Object.values(checks).every(Boolean), checks, metrics, gates };
+}
+
+function snapshot(policy) {
+  const { versions, ...rest } = policy;
+  return structuredClone(rest);
+}
+
+export class PolicyRegistry {
+  constructor({ store, now = () => new Date().toISOString(), refreshMs = 5000, clock = () => Date.now() }) {
+    this.store = store;
+    this.now = now;
+    this.refreshMs = refreshMs;
+    this.clock = clock;
+    this.policies = new Map();
+    this.loadedAt = null; // null = never initialised
+  }
+
+  async init() {
+    const rows = await this.store.loadAll();
+    for (const policy of rows) {
+      if (policy?.policyId) this.policies.set(policy.policyId, normalizePolicy(policy));
+    }
+    this.loadedAt = this.clock();
+  }
+
+  async refreshIfStale() {
+    if (this.loadedAt === null) return;
+    if (this.clock() - this.loadedAt < this.refreshMs) return;
+    try {
+      const rows = await this.store.loadAll();
+      this.policies.clear();
+      for (const policy of rows) {
+        if (policy?.policyId) this.policies.set(policy.policyId, normalizePolicy(policy));
+      }
+      this.loadedAt = this.clock();
+    } catch (err) {
+      console.warn('[policy-registry] refresh failed, keeping last known state:', err.message);
+      this.loadedAt = this.clock();
+    }
+  }
+
+  async register(def) {
+    const existing = this.policies.get(def.policyId);
+    if (existing) return existing;
+    const policy = validatePolicy(normalizePolicy({ ...def, createdAt: this.now(), updatedAt: this.now() }));
+    await this.store.save(policy);
+    this.policies.set(policy.policyId, policy);
+    return policy;
+  }
+
+  get(policyId) {
+    return this.policies.get(policyId) || null;
+  }
+
+  list() {
+    return [...this.policies.values()];
+  }
+
+  match(checkpoint, contentType = 'text') {
+    return this.list().filter(p =>
+      p.mode !== 'draft' && p.mode !== 'retired' &&
+      p.scope.checkpoints.includes(checkpoint) &&
+      (p.scope.contentTypes || ['text']).includes(contentType)
+    );
+  }
+
+  async update(policyId, changes, { actor, reason = '', _viaSetMode = false, _viaMetrics = false } = {}) {
+    if (!actor) throw new Error('actor is required for policy changes');
+    if (!_viaMetrics && ('metrics' in changes || 'promotionGates' in changes)) {
+      throw new Error('metrics and promotionGates are managed by the evidence pipeline');
+    }
+    if ('mode' in changes && !_viaSetMode) throw new Error('mode changes must go through setMode');
+
+    // Re-read from store if available to avoid stale copies
+    let current = this.policies.get(policyId);
+    if (this.store.load) {
+      const reloaded = await this.store.load(policyId);
+      if (reloaded) current = normalizePolicy(reloaded);
+    }
+    if (!current) throw new Error(`Policy not found: ${policyId}`);
+
+    const { policyId: _id, version: _version, versions: _versions, createdAt: _created, ...allowed } = changes;
+    const next = validatePolicy(normalizePolicy({
+      ...current,
+      ...allowed,
+      scope: { ...current.scope, ...(allowed.scope || {}) },
+      thresholds: { ...current.thresholds, ...(allowed.thresholds || {}) },
+      version: current.version + 1,
+      versions: [
+        ...current.versions,
+        { ...snapshot(current), supersededAt: this.now(), supersededBy: actor, changeReason: reason }
+      ],
+      updatedAt: this.now(),
+      updatedBy: actor
+    }));
+    await this.store.save(next);
+    this.policies.set(policyId, next);
+    return next;
+  }
+
+  async setMode(policyId, mode, { actor, reason = '', overrideGates = false } = {}) {
+    const current = this.policies.get(policyId);
+    if (!current) throw new Error(`Policy not found: ${policyId}`);
+    if (!LIFECYCLE.includes(mode)) throw new Error(`mode must be one of ${LIFECYCLE.join(', ')}`);
+    const promoting = MODE_RANK[mode] > MODE_RANK[current.mode];
+    if (promoting) {
+      const gate = evaluateGates(current);
+      if (!gate.passed) {
+        if (!overrideGates) throw new PolicyGateError(`Promotion gates not met for ${policyId}`, gate);
+        if (!reason) throw new Error('reason is required when overriding promotion gates');
+      }
+    }
+    return this.update(policyId, { mode }, { actor, reason: reason || `mode ${current.mode} -> ${mode}`, _viaSetMode: true });
+  }
+
+  async rollback(policyId, toVersion, { actor } = {}) {
+    if (!Number.isInteger(toVersion)) throw new Error('version must be an integer');
+    const current = this.policies.get(policyId);
+    if (!current) throw new Error(`Policy not found: ${policyId}`);
+    const snap = current.versions.find(v => v.version === toVersion);
+    if (!snap) throw new Error(`Version ${toVersion} not found for ${policyId}`);
+    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, promotionGates, ...fields } = snap;
+    return this.update(policyId, fields, { actor, reason: `rollback to v${toVersion}` });
+  }
+}
+
+export function createDbPolicyStore(getDb) {
+  return {
+    async loadAll() {
+      const rows = await getDb().getAll('safety_policies', 1000, 0);
+      return rows.map(row => row.data);
+    },
+    async load(policyId) {
+      const row = await getDb().getById('safety_policies', 'policy_id', policyId);
+      return row?.data || null;
+    },
+    async save(policy) {
+      await getDb().insert('safety_policies', 'policy_id', policy.policyId, policy);
+    }
+  };
+}

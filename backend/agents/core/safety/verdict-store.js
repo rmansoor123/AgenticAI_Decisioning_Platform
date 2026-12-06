@@ -1,0 +1,181 @@
+// backend/agents/core/safety/verdict-store.js
+/**
+ * Verdict Store — counts every verdict, persists the interesting ones
+ * (non-allow would-be action, degraded, partial, quarantine) to
+ * safety_verdicts, publishes on the event bus, produces to Kafka and sends a
+ * Langfuse trace with one span per layer.
+ */
+const RECENT_MAX = 500;
+const LATENCY_SAMPLES = 500;
+const ACTION_KEYS = ['allow', 'flag', 'escalate', 'block'];
+
+export function slimVerdict(v) {
+  return {
+    verdictId: v.verdictId,
+    checkpoint: v.checkpoint,
+    contentType: v.contentType,
+    agentId: v.agentId,
+    action: v.action,
+    wouldBeAction: v.wouldBeAction,
+    triggeredPolicyId: v.triggeredPolicyId,
+    degraded: v.degraded,
+    partial: v.partial,
+    quarantined: v.quarantined,
+    killSwitch: v.killSwitch,
+    latencyMs: v.latencyMs,
+    createdAt: v.createdAt,
+    contentPreview: v.contentPreview
+  };
+}
+
+function percentile(sorted, p) {
+  if (sorted.length === 0) return null;
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+}
+
+export class VerdictStore {
+  constructor({ getDb, eventBus = null, getStreaming = null, traceCollector = null } = {}) {
+    this.getDb = getDb;
+    this.eventBus = eventBus;
+    this.getStreaming = getStreaming;
+    this.traceCollector = traceCollector;
+    this.recent = [];
+    this.latency = {};
+    this.stats = {
+      total: 0,
+      byAction: Object.fromEntries(ACTION_KEYS.map(k => [k, 0])),
+      wouldBeByAction: Object.fromEntries(ACTION_KEYS.map(k => [k, 0])),
+      byCheckpoint: {},
+      byPolicy: {},
+      degraded: 0,
+      partial: 0,
+      cacheHits: 0,
+      late: 0,
+      lateByAction: Object.fromEntries(ACTION_KEYS.map(k => [k, 0])),
+      costUsd: 0
+    };
+  }
+
+  shouldPersist(v) {
+    return v.wouldBeAction !== 'allow' || v.action !== 'allow' || v.degraded.length > 0 || v.partial || v.quarantined;
+  }
+
+  _publish(topic, payload) {
+    try {
+      this.eventBus?.publish(topic, payload);
+    } catch (err) {
+      console.warn(`[safety] event publish failed (${topic}):`, err.message);
+    }
+  }
+
+  _background(label, fn) {
+    try {
+      Promise.resolve(fn()).catch(err => console.warn(`[safety] ${label} failed:`, err?.message));
+    } catch (err) {
+      console.warn(`[safety] ${label} failed:`, err.message);
+    }
+  }
+
+  async record(verdict) {
+    this._count(verdict);
+    const slim = slimVerdict(verdict);
+    this.recent.push(slim);
+    if (this.recent.length > RECENT_MAX) this.recent.shift();
+    if (this.shouldPersist(verdict)) {
+      this._background('verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict));
+      this._background('trace', () => this._trace(verdict));
+    }
+    this._publish('safety:verdict', slim);
+    this._background('Kafka produce', () => this._produce(verdict));
+  }
+
+  async recordLate(original, late) {
+    this.stats.late++;
+    this.stats.lateByAction[late.action] = (this.stats.lateByAction[late.action] || 0) + 1;
+    this.stats.costUsd += late.costUsd || 0;
+    this._background('late verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', late.verdictId,
+      { ...late, original: slimVerdict(original), originalAction: original.action }));
+    this._publish('safety:verdict:late', {
+      verdictId: late.verdictId,
+      checkpoint: late.checkpoint,
+      agentId: late.agentId,
+      originalAction: original.action,
+      lateAction: late.action,
+      triggeredPolicyId: late.triggeredPolicyId
+    });
+  }
+
+  _count(v) {
+    const s = this.stats;
+    s.total++;
+    s.byAction[v.action] = (s.byAction[v.action] || 0) + 1;
+    s.wouldBeByAction[v.wouldBeAction] = (s.wouldBeByAction[v.wouldBeAction] || 0) + 1;
+    s.byCheckpoint[v.checkpoint] = (s.byCheckpoint[v.checkpoint] || 0) + 1;
+    if (v.degraded.length) s.degraded++;
+    if (v.partial) s.partial++;
+    if (v.cacheHit) s.cacheHits++;
+    s.costUsd += v.costUsd || 0;
+    for (const r of v.policyResults) {
+      const p = (s.byPolicy[r.policyId] ||= { wouldBe: {}, effective: {} });
+      p.wouldBe[r.wouldBe] = (p.wouldBe[r.wouldBe] || 0) + 1;
+      p.effective[r.effective] = (p.effective[r.effective] || 0) + 1;
+    }
+    const samples = (this.latency[v.checkpoint] ||= []);
+    samples.push(v.latencyMs);
+    if (samples.length > LATENCY_SAMPLES) samples.shift();
+  }
+
+  getStats() {
+    const latency = {};
+    for (const [checkpoint, samples] of Object.entries(this.latency)) {
+      const sorted = [...samples].sort((a, b) => a - b);
+      latency[checkpoint] = { p50: percentile(sorted, 0.5), p95: percentile(sorted, 0.95), n: sorted.length };
+    }
+    return { ...structuredClone(this.stats), latency };
+  }
+
+  getRecent(limit = 50) {
+    return this.recent.slice(-limit).reverse();
+  }
+
+  async list({ limit = 100, checkpoint, action, agentId, policyId } = {}) {
+    const rows = await this.getDb().getAll('safety_verdicts', Math.min(limit * 5, 2000), 0);
+    return rows.map(r => r.data)
+      .filter(v => (!checkpoint || v.checkpoint === checkpoint)
+        && (!action || v.action === action || v.wouldBeAction === action)
+        && (!agentId || v.agentId === agentId)
+        && (!policyId || v.policyResults?.some(r => r.policyId === policyId)))
+      .slice(0, limit);
+  }
+
+  async get(verdictId) {
+    const row = await this.getDb().getById('safety_verdicts', 'verdict_id', verdictId);
+    return row?.data || null;
+  }
+
+  async _produce(verdict) {
+    if (!this.getStreaming) return;
+    try {
+      const engine = await this.getStreaming();
+      if (engine?.produce) await engine.produce('safety.verdict', verdict.verdictId, slimVerdict(verdict));
+    } catch (err) {
+      console.warn('[safety] Kafka produce failed:', err.message);
+    }
+  }
+
+  _trace(verdict) {
+    const tc = this.traceCollector;
+    if (!tc) return;
+    try {
+      const traceId = `SAFETY-${verdict.verdictId}`;
+      tc.startTrace(traceId, 'SAFETY_ENGINE', { checkpoint: verdict.checkpoint, agentId: verdict.agentId });
+      for (const layer of verdict.layers) {
+        tc.startSpan(traceId, `layer:${layer.name}`, { policies: layer.policies || [] });
+        tc.endSpan(traceId, `layer:${layer.name}`, { latencyMs: layer.latencyMs, degraded: layer.degraded, costUsd: layer.costUsd });
+      }
+      Promise.resolve(tc.endTrace(traceId, { action: verdict.action, wouldBeAction: verdict.wouldBeAction, triggeredPolicyId: verdict.triggeredPolicyId })).catch(() => {});
+    } catch (err) {
+      console.warn('[safety] trace failed:', err.message);
+    }
+  }
+}

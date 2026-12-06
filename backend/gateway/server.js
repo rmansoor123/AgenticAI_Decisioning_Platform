@@ -358,6 +358,10 @@ import feedbackRouter from '../services/feedback/index.js';
 import { getEvalTracker } from '../agents/core/eval-tracker.js';
 import riskProfileRouter from '../services/risk-profile/index.js';
 import safetyChecklistRouter from '../services/safety-checklist/index.js';
+import trustSafetyRouter, { setSafetyInitError } from '../services/trust-safety/api/index.js';
+import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-queue/approval-cases.js';
+import { initSafety } from '../agents/core/safety/bootstrap.js';
+import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
 import caseQueueRouter from '../services/case-queue/index.js';
@@ -431,6 +435,16 @@ const db_ops = getDbOps();
 if (!db_ops) {
   console.error('[server] FATAL: No database backend available');
   process.exit(1);
+}
+
+// AI Trust & Safety — engine, containment and agent hooks
+// (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
+try {
+  const safetyRuntime = await initSafety({ getDb: getDbOps });
+  if (safetyRuntime) registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
+} catch (err) {
+  setSafetyInitError(err);
+  console.error(`[safety] FAILED TO INITIALIZE — agents are running WITHOUT the safety engine: ${err.message}`);
 }
 async function isSeeded() {
   try { return (await db_ops.count('sellers')) > 0; } catch { return _isSeededSqlite(); }
@@ -1019,6 +1033,7 @@ app.use('/api/risk-profile', riskProfileRouter);
 
 // Safety Checklist (AI Safety page data source)
 app.use('/api/safety-checklist', safetyChecklistRouter);
+app.use('/api/trust-safety', trustSafetyRouter);
 
 // Observability
 app.use('/api/observability', observabilityRouter);

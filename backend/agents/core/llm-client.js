@@ -13,6 +13,7 @@
 
 import { getLLMCache } from './llm-cache.js';
 import { getCostTracker } from './cost-tracker.js';
+import { getAgentSafetyHooks } from './safety/index.js';
 
 // Dynamic SDK imports
 let Anthropic = null;
@@ -198,6 +199,19 @@ class LLMClient {
           toolUse
         };
 
+        // Safety: llm_output checkpoint (skipped for the safety system's own calls)
+        if (!String(agentId).startsWith('SAFETY_')) {
+          const safety = getAgentSafetyHooks();
+          if (safety) {
+            const guarded = await safety.checkLlmOutput({ agentId, content });
+            if (guarded.blocked) {
+              this.stats.safetyBlocked = (this.stats.safetyBlocked || 0) + 1;
+              return null;
+            }
+            finalResult.content = guarded.content;
+          }
+        }
+
         if (!options.skipCache) {
           const cache = getLLMCache();
           cache.set(model, temperature, systemPrompt, userPrompt, finalResult);
@@ -210,7 +224,7 @@ class LLMClient {
             promptName: options.phase || 'unknown',
             promptVersion: options.promptVersion || '1',
             input: userPrompt,
-            output: content,
+            output: finalResult.content,
             model,
             latencyMs,
             tokens: inputTokens + outputTokens,

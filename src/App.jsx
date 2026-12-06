@@ -62,6 +62,8 @@ import Invoicing from './pages/Invoicing'
 import FinancialPlatform from './pages/FinancialPlatform'
 import DevTools from './pages/DevTools'
 import AISafetyRisks from './pages/AISafetyRisks'
+import TrustSafetyCommandCenter from './pages/TrustSafetyCommandCenter'
+import AgentGuardrails from './pages/AgentGuardrails'
 import DataConnectors from './pages/DataConnectors'
 import PlatformReliability from './pages/PlatformReliability'
 import DeveloperPortal from './pages/DeveloperPortal'
@@ -262,6 +264,8 @@ function App() {
           <Route path="/financial-platform" element={<FinancialPlatform />} />
           <Route path="/dev-tools" element={<DevTools />} />
           <Route path="/education/ai-safety" element={<AISafetyRisks />} />
+          <Route path="/trust-safety" element={<TrustSafetyCommandCenter />} />
+          <Route path="/trust-safety/guardrails" element={<AgentGuardrails />} />
           <Route path="/data-connectors" element={<DataConnectors />} />
           <Route path="/platform/reliability" element={<PlatformReliability />} />
           <Route path="/developer-portal" element={<DeveloperPortal />} />

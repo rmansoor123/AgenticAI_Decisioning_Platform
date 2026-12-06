@@ -1,0 +1,68 @@
+// backend/agents/core/safety/constants.js
+/**
+ * Shared constants and pure helpers for the safety engine.
+ * Domain-agnostic: this package never imports from services/.
+ */
+
+export const ACTIONS = Object.freeze(['allow', 'flag', 'escalate', 'block']);
+export const LIFECYCLE = Object.freeze(['draft', 'shadow', 'flag', 'escalate', 'block', 'retired']);
+export const ENFORCING_MODES = Object.freeze(['shadow', 'flag', 'escalate', 'block']);
+
+export const TRUST = Object.freeze({ TRUSTED: 'TRUSTED', INTERNAL: 'INTERNAL', UNTRUSTED: 'UNTRUSTED' });
+export const TRUST_RANK = Object.freeze({ UNTRUSTED: 0, INTERNAL: 1, TRUSTED: 2 });
+
+export const AGENT_CHECKPOINTS = Object.freeze([
+  'agent_input', 'tool_result', 'llm_output', 'final_decision',
+  'agent_message', 'memory_write', 'retrieval'
+]);
+export const MARKETPLACE_CHECKPOINTS = Object.freeze(['message', 'listing', 'image', 'document', 'review']);
+
+export const KNOWN_LAYERS = Object.freeze([
+  'rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge'
+]);
+
+export const SEVERITY_RANK = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 });
+export const DEFAULT_THRESHOLDS = Object.freeze({ flag: 0.5, escalate: 0.7, block: 0.9 });
+export const DEFAULT_PROMOTION_GATES = Object.freeze({ minSamples: 50, minPrecision: 0.9, minRecall: 0.7 });
+
+export const DEFAULT_BUDGETS_MS = Object.freeze({
+  message: 1500,
+  agent_input: 2000,
+  final_decision: 2000,
+  tool_result: 1000,
+  llm_output: 1000,
+  agent_message: 1000,
+  memory_write: 1000,
+  retrieval: 1000
+});
+
+export function actionRank(action) {
+  return ACTIONS.indexOf(action);
+}
+
+export function scoreToAction(score, thresholds = DEFAULT_THRESHOLDS) {
+  if (score >= thresholds.block) return 'block';
+  if (score >= thresholds.escalate) return 'escalate';
+  if (score >= thresholds.flag) return 'flag';
+  return 'allow';
+}
+
+/** The mode is the ceiling on enforcement; shadow (and draft/retired) never enforce. */
+export function capByMode(action, mode) {
+  if (mode === 'shadow' || !ENFORCING_MODES.includes(mode)) return 'allow';
+  return actionRank(action) <= actionRank(mode) ? action : mode;
+}
+
+export function mostSevere(actions) {
+  let best = 'allow';
+  for (const action of actions) {
+    if (actionRank(action) > actionRank(best)) best = action;
+  }
+  return best;
+}
+
+export function toText(content, maxChars = 20000) {
+  if (content === null || content === undefined) return '';
+  const text = typeof content === 'string' ? content : JSON.stringify(content);
+  return text.length > maxChars ? text.slice(0, maxChars) : text;
+}
