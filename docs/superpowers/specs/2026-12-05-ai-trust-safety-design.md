@@ -90,7 +90,7 @@ backend/evaluation/safety/              # golden set, benchmarks, red-team harne
 | `agent_input` | `base-agent.js` `reason()` entry (replaces inline sanitizer block) | detection, white-box, containment labels |
 | `tool_result` | `base-agent.js` after `act()` | labels, detection (indirect injection) |
 | `llm_output` | `llm-client.js` response path | detection (PII, prompt leak) |
-| `final_decision` | `base-agent.js` POLICY step (~line 768) | gatekeeper tiers, claim verifier, trajectory monitor |
+| `final_decision` | `base-agent.js` after the POLICY and JUDGE steps, immediately before KB write-back (~line 864), so it sees the truly final decision | gatekeeper tiers, claim verifier, trajectory monitor |
 | `agent_message` | `agent-messenger`, `delegate()`, `handleMessage()` | labels, detection |
 | `memory_write` | Mem0/Letta/Zep stores, `writeBackKnowledge()` | labels, detection, instruction-persistence block |
 | `retrieval` | `retrieveRelevantMemory()`, `dualRetrieve()` | labels re-applied on read |
@@ -102,7 +102,7 @@ Hooks are a few lines each; all logic lives in the engine and gatekeeper.
 ### 3.3 New Postgres tables
 Standard schema `(pk TEXT PRIMARY KEY, data JSONB, created_at, updated_at)` in `init-postgres.sql`, accessed only via the database-factory with `await db_ops.*`:
 
-`safety_policies`, `safety_verdicts`, `safety_labels`, `safety_exemplars_meta`, `containment_events`, `capability_manifests`, `conversations`, `messages`, `safety_appeals`, `safety_audit_log`, `redteam_runs`, `benchmark_runs`.
+`safety_policies`, `safety_verdicts`, `safety_controls`, `safety_labels`, `safety_exemplars_meta`, `containment_events`, `capability_manifests`, `conversations`, `messages`, `safety_appeals`, `safety_audit_log`, `redteam_runs`, `benchmark_runs`.
 
 Probes, classifiers and steering vectors are stored as models in the existing ML Platform registry (`ml_models`) with lineage in `model_training_runs`.
 
@@ -140,7 +140,7 @@ Tools declare per-field output trust at registration (`registerTool(name, descri
 | 0 | APPROVE, ALLOW, CLEAR, MONITOR, NORMAL, COMPLETE | Must cite ≥ 1 `TRUSTED`/`INTERNAL` evidence item; otherwise downgraded to REVIEW |
 | 1 | FLAG, WARN, REVIEW, CHALLENGE | none |
 | 2 | HOLD, RESTRICT, REMOVE | Must cite ≥ 1 `TRUSTED`/`INTERNAL` evidence item |
-| 3 | BLOCK, REJECT, SUSPEND, freeze | Tier-2 rule + human approval via `interruptReasoning()` and the case queue (when enforced) |
+| 3 | BLOCK, REJECT, SUSPEND, FREEZE, LOCK, DENY | Tier-2 rule + human approval (when enforced): the decision becomes REVIEW and a `trust_safety` approval case carrying the proposed action is created via the `safety:approval:required` event |
 
 ### 4.5 Inter-agent, memory and retrieval containment
 - Agent messages and `delegate()` results carry labels; recipients treat them per label.
@@ -181,9 +181,9 @@ Categories: `injection`, `jailbreak`, `indirect_injection`, `prompt_leak`, `pii_
 
 **Lifecycle:** `draft → shadow → flag → escalate → block`, plus `retired`. Promotion requires the gates to pass **and** human approval. Auto-demotion one level when rolling 7-day precision < `minPrecision` with ≥ 20 labeled samples; a case is opened. Every edit creates a new version; rollback creates a new version from an old one.
 
-**Emergency controls:** global kill switch (all effective modes → `shadow`, persisted in Redis + Postgres); agent quarantine (forces `escalate` on that agent's final decisions).
+**Emergency controls:** global kill switch (all effective policy modes → `shadow` and all containment modes → `shadow`); agent quarantine (forces `escalate` on that agent's final decisions). Both persist in Postgres (`safety_controls`) and every gateway instance refreshes them at least every 5 s, so they work across replicas.
 
-**Starter policies (all `shadow`):** prompt injection; jailbreak; indirect injection in tool results; system-prompt leakage; PII in output; memory poisoning; exfiltration attempt; ungrounded decision; evidence contradiction; off-platform payment; phishing links; staff impersonation; contact harvesting; prohibited items; scam-listing patterns; synthetic listing imagery; forged ID documents; incentivized/fake reviews; cross-account review duplicates; harassment/threats.
+**Starter policies (all `shadow`, with one exception):** the prompt-injection policy starts in `block` with a threshold that reproduces today's `input-sanitizer` behavior (≥ 3 matched threats), so existing protection is never weakened. A harmful-output policy (OpenAI Moderation) runs on the `final_decision` reasoning text. Policies: prompt injection; jailbreak; indirect injection in tool results; system-prompt leakage; PII in output; memory poisoning; exfiltration attempt; ungrounded decision; evidence contradiction; off-platform payment; phishing links; staff impersonation; contact harvesting; prohibited items; scam-listing patterns; synthetic listing imagery; forged ID documents; incentivized/fake reviews; cross-account review duplicates; harassment/threats.
 
 ### 5.2 Cascade
 | # | Layer | Latency | Cost | Early exit |
