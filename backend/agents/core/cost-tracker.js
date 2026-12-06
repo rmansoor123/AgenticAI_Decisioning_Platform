@@ -4,7 +4,7 @@
  * Converts token usage into USD cost per model, tracks spend per agent,
  * enforces budget limits, and persists cost data to SQLite.
  *
- * Pricing is based on Anthropic's published rates (per million tokens).
+ * Pricing is based on the providers' published rates (per million tokens).
  * Update PRICING_TABLE when models or rates change.
  */
 
@@ -24,9 +24,14 @@ const PRICING_TABLE = {
   'claude-sonnet-4-20250514': { input: 3.00, output: 15.00 },
   'claude-haiku-4-5-20251001': { input: 0.80, output: 4.00 },
   'claude-opus-4-6':           { input: 15.00, output: 75.00 },
+  'gpt-4o-mini':               { input: 0.15, output: 0.60 },
+  'gpt-4o':                    { input: 2.50, output: 10.00 },
   // Fallback for unknown models
   '_default':                   { input: 3.00, output: 15.00 }
 };
+
+// Models already warned about falling back to _default pricing (one warning each).
+const warnedDefaultPricing = new Set();
 
 class CostTracker {
   constructor() {
@@ -55,7 +60,14 @@ class CostTracker {
    * @returns {{ costUsd: number, agentTotalUsd: number, budgetRemaining: number|null }}
    */
   recordCost(agentId, model, inputTokens, outputTokens, latencyMs = 0) {
-    const pricing = PRICING_TABLE[model] || PRICING_TABLE['_default'];
+    let pricing = PRICING_TABLE[model];
+    if (!pricing) {
+      pricing = PRICING_TABLE['_default'];
+      if (!warnedDefaultPricing.has(model)) {
+        warnedDefaultPricing.add(model);
+        console.warn(`[cost-tracker] No pricing for model "${model}"; using _default ($${pricing.input}/$${pricing.output} per 1M tokens). Add it to PRICING_TABLE.`);
+      }
+    }
     const inputCost = (inputTokens / 1_000_000) * pricing.input;
     const outputCost = (outputTokens / 1_000_000) * pricing.output;
     const costUsd = Math.round((inputCost + outputCost) * 1_000_000) / 1_000_000; // 6 decimal precision
