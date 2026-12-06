@@ -10,7 +10,7 @@ let server, base;
 const runtime = {
   registry: {
     list: () => [{ policyId: 'P1', mode: 'shadow' }],
-    get: (id) => (id === 'P1' ? { policyId: 'P1', mode: 'shadow' } : null),
+    get: (id) => (id === 'P1' ? { policyId: 'P1', mode: 'shadow', versions: [{ version: 1 }, { version: 2 }] } : null),
     update: vi.fn(async (id, changes) => ({ policyId: id, ...changes })),
     setMode: vi.fn(async (id, mode, opts) => { if (!opts.overrideGates) throw new PolicyGateError('gates', { passed: false }); return { policyId: id, mode }; }),
     rollback: vi.fn(async (id, version) => ({ policyId: id, version: version + 2 }))
@@ -89,6 +89,69 @@ describe('trust-safety API', () => {
     expect((await res.json()).data.error).toMatch(/Missing safety tables/);
     setSafetyRuntime(runtime);
     setSafetyInitError(null);
+  });
+});
+
+describe('input validation and error handling', () => {
+  const patch = (path, body) => fetch(base + path, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  it('validates policy mode changes', async () => {
+    expect((await post('/policies/NOPE/mode', { mode: 'block', actor: 'a' })).status).toBe(404);
+    expect((await post('/policies/P1/mode', { mode: 'bogus', actor: 'a' })).status).toBe(400);
+    expect((await post('/policies/P1/mode', { actor: 'a' })).status).toBe(400);
+    expect((await post('/policies/P1/mode', { mode: 'block', actor: 'a', overrideGates: true })).status).toBe(400);
+    expect((await post('/policies/P1/mode', { mode: 'block', actor: 'a', overrideGates: true, reason: '  ' })).status).toBe(400);
+  });
+
+  it('validates rollback', async () => {
+    expect((await post('/policies/NOPE/rollback', { version: 1, actor: 'a' })).status).toBe(404);
+    expect((await post('/policies/P1/rollback', { actor: 'a' })).status).toBe(400);
+    expect((await post('/policies/P1/rollback', { version: 'abc', actor: 'a' })).status).toBe(400);
+    expect((await post('/policies/P1/rollback', { version: '', actor: 'a' })).status).toBe(400);
+    expect((await post('/policies/P1/rollback', { version: 1.5, actor: 'a' })).status).toBe(400);
+    expect((await post('/policies/P1/rollback', { version: 99, actor: 'a' })).status).toBe(404);
+    expect((await post('/policies/P1/rollback', { version: 1, actor: 'a' })).status).toBe(200);
+  });
+
+  it('requires PATCH changes to be a plain object', async () => {
+    expect((await patch('/policies/P1', { changes: [1], actor: 'a' })).status).toBe(400);
+    expect((await patch('/policies/P1', { changes: null, actor: 'a' })).status).toBe(400);
+    expect((await patch('/policies/P1', { changes: 'x', actor: 'a' })).status).toBe(400);
+    expect((await patch('/policies/P1', { actor: 'a' })).status).toBe(400);
+  });
+
+  it('validates manifest mode', async () => {
+    expect((await post('/manifests/PAYOUT_RISK/mode', { mode: 'bogus', actor: 'a' })).status).toBe(400);
+    expect((await post('/manifests/PAYOUT_RISK/mode', { actor: 'a' })).status).toBe(400);
+  });
+
+  it('requires a boolean kill-switch value', async () => {
+    runtime.controls.setKillSwitch.mockClear();
+    expect((await post('/controls/kill-switch', { on: 'false', actor: 'a' })).status).toBe(400);
+    expect((await post('/controls/kill-switch', { actor: 'a' })).status).toBe(400);
+    expect(runtime.controls.setKillSwitch).not.toHaveBeenCalled();
+  });
+
+  it('does not leak internal error messages', async () => {
+    const orig = runtime.controls.snapshot;
+    runtime.controls.snapshot = () => { throw new Error('secret db detail'); };
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await fetch(`${base}/controls`);
+    runtime.controls.snapshot = orig;
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).toBe('Internal error');
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('clamps limit', async () => {
+    runtime.verdictStore.list.mockClear();
+    await fetch(`${base}/verdicts?limit=99999`);
+    expect(runtime.verdictStore.list).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 500 }));
+    await fetch(`${base}/verdicts?limit=abc`);
+    expect(runtime.verdictStore.list).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 100 }));
+    await fetch(`${base}/verdicts?limit=-5`);
+    expect(runtime.verdictStore.list).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 100 }));
   });
 });
 
