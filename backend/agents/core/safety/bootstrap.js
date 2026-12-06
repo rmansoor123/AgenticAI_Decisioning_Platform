@@ -5,6 +5,16 @@
  * cache, Kafka verdict stream, Langfuse traces, OpenAI moderation, the
  * quarantined reader on the platform LLM client, and the egress guard.
  */
+import OpenAI from 'openai';
+import { createSafetyBudget } from './budget.js';
+import { createEvalServiceVectorClient } from './layers/vector-client.js';
+import { SimilarityLayer } from './layers/similarity-layer.js';
+import { LlamaGuardLayer, probeOllamaModel } from './layers/llama-guard-layer.js';
+import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
+import { GroundingLayer } from './layers/grounding-layer.js';
+import { ClaimVerifier } from './grounding/claim-verifier.js';
+import { ExemplarStore } from './exemplar-store.js';
+import { getCostTracker } from '../cost-tracker.js';
 import { PolicyRegistry, createDbPolicyStore } from './policy-registry.js';
 import { SafetyControls, createDbControlsStore } from './controls.js';
 import { SafetyCascade } from './safety-cascade.js';
@@ -24,7 +34,7 @@ import { setSafetyRuntime, getSafetyRuntime } from './index.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
 
-const REQUIRED_TABLES = ['safety_policies', 'safety_verdicts', 'safety_controls', 'containment_events', 'capability_manifests'];
+const REQUIRED_TABLES = ['safety_policies', 'safety_verdicts', 'safety_controls', 'containment_events', 'capability_manifests', 'safety_exemplars_meta', 'safety_eval_runs'];
 
 async function verifyTables(getDb) {
   const missing = [];
@@ -38,6 +48,49 @@ async function verifyTables(getDb) {
   if (missing.length) {
     throw new Error(`Missing safety tables: ${missing.join(', ')}. Apply backend/shared/common/init-postgres.sql (see Task 1 Step 5).`);
   }
+}
+
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer }) {
+  const layers = [new RulesLayer()];
+  const layerStatus = [{ name: 'rules', installed: true, reason: null }];
+  const note = (name, installed, reason = null) => {
+    layerStatus.push({ name, installed, reason });
+    if (!installed || reason) console.warn(`[safety] ${name} layer ${installed ? 'installed with warning' : 'NOT installed'}: ${reason}`);
+  };
+
+  const moderation = moderationFactory();
+  if (moderation) { layers.push(moderation); note('moderation', true); }
+  else note('moderation', false, 'OPENAI_API_KEY missing');
+
+  let vectorReason = null;
+  try { await vectorClient.health(); } catch (err) {
+    vectorReason = `vector service unreachable at startup (${err.message}); installed behind its circuit breaker — start the eval service on :8000`;
+  }
+  layers.push(new SimilarityLayer({ vectorClient }));
+  note('similarity', true, vectorReason);
+
+  const lgModel = env.SAFETY_LLAMA_GUARD_MODEL || 'llama-guard3:8b';
+  const ollamaBase = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
+  if (await probeOllama({ baseUrl: ollamaBase, model: lgModel })) {
+    layers.push(new LlamaGuardLayer({ client: makeOpenAI({ baseURL: ollamaBase, apiKey: 'ollama', timeout: 5000, maxRetries: 0 }), model: lgModel }));
+    note('llama_guard', true);
+  } else {
+    note('llama_guard', false, `model ${lgModel} not available at ${ollamaBase} — run: ollama pull ${lgModel}`);
+  }
+
+  const key = env.OPENAI_API_KEY;
+  if (key && key !== 'your_openai_key') {
+    const model = env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini';
+    const openai = makeOpenAI({ apiKey: key, timeout: 10000, maxRetries: 1 });
+    layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model }));
+    note('llm_judge', true);
+    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model }) }));
+    note('grounding', true);
+  } else {
+    note('llm_judge', false, 'OPENAI_API_KEY missing');
+    note('grounding', false, 'OPENAI_API_KEY missing');
+  }
+  return { layers, layerStatus };
 }
 
 export async function initSafety({ getDb }) {
@@ -54,15 +107,15 @@ export async function initSafety({ getDb }) {
   const controls = new SafetyControls({ store: createDbControlsStore(getDb) });
   await controls.init();
 
-  const layers = [new RulesLayer()];
-  const moderation = createModerationLayer();
-  if (moderation) layers.push(moderation);
-  else console.warn('[safety] OPENAI_API_KEY missing — moderation layer NOT installed');
+  const redisProvider = () => (isRedisAvailable() ? getRedisClient() : null);
+  const budget = createSafetyBudget(redisProvider);
+  const vectorClient = createEvalServiceVectorClient();
+  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker() });
 
   const cascade = new SafetyCascade({
     layers,
     cache: new VerdictCache({
-      redisProvider: () => (isRedisAvailable() ? getRedisClient() : null),
+      redisProvider,
       ttlSeconds: Number(process.env.SAFETY_CACHE_TTL_SECONDS || 86400)
     })
   });
@@ -93,6 +146,7 @@ export async function initSafety({ getDb }) {
     }
   });
   const engine = new SafetyEngine({ registry, cascade, controls, verdictStore });
+  const exemplars = new ExemplarStore({ getDb, vectorClient });
 
   const manifests = new ManifestRegistry({ store: createDbManifestStore(getDb) });
   await manifests.init();
@@ -105,8 +159,8 @@ export async function initSafety({ getDb }) {
   const { default: axios } = await import('axios');
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
-  const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus });
+  const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

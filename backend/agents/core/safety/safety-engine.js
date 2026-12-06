@@ -22,7 +22,7 @@ export class SafetyEngine {
     this.clock = clock;
   }
 
-  async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false }) {
+  async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false, policyIds = null, forceAllLayers = false, budgetMs = null }) {
     const started = this.clock();
     let base = { checkpoint, contentType, agentId, dryRun };
     try {
@@ -45,9 +45,13 @@ export class SafetyEngine {
       await this.controls.refreshIfStale();
       await this.registry.refreshIfStale?.();
       const killSwitch = this.controls.isKillSwitchOn();
-      const policies = this.registry.match(checkpoint, contentType);
+      const selected = dryRun && Array.isArray(policyIds);
+      const policies = selected
+        ? policyIds.map(id => this.registry.get(id)).filter(Boolean)
+        : this.registry.match(checkpoint, contentType);
+      const budget = dryRun && Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : (this.budgets[checkpoint] ?? 2000);
       const cascadeResult = policies.length
-        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: this.budgets[checkpoint] ?? 2000 })
+        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: budget, forceAllLayers: dryRun && forceAllLayers === true })
         : EMPTY_RESULT;
 
       const verdict = this.resolve(base, policies, cascadeResult, { killSwitch, latencyMs: this.clock() - started });
