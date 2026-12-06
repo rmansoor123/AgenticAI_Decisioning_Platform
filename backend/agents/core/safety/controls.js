@@ -42,6 +42,7 @@ export class SafetyControls {
       await this.refresh();
     } catch (err) {
       console.warn('[safety-controls] refresh failed, keeping last known state:', err.message);
+      this.loadedAt = this.clock();
     }
   }
 
@@ -59,6 +60,7 @@ export class SafetyControls {
 
   async setKillSwitch(on, { actor, reason = '' } = {}) {
     if (!actor) throw new Error('actor is required to change the kill switch');
+    await this.refresh();
     this.state = { ...this.state, killSwitch: { on: Boolean(on), actor, reason, at: new Date(this.clock()).toISOString() } };
     await this.store.save(this.state);
     return this.snapshot();
@@ -67,6 +69,7 @@ export class SafetyControls {
   async quarantine(agentId, { actor, reason = '' } = {}) {
     if (!actor) throw new Error('actor is required to quarantine an agent');
     if (!agentId) throw new Error('agentId is required');
+    await this.refresh();
     this.state = {
       ...this.state,
       quarantined: { ...this.state.quarantined, [agentId]: { actor, reason, at: new Date(this.clock()).toISOString() } }
@@ -77,6 +80,7 @@ export class SafetyControls {
 
   async release(agentId, { actor } = {}) {
     if (!actor) throw new Error('actor is required to release an agent');
+    await this.refresh();
     const { [agentId]: _released, ...rest } = this.state.quarantined;
     this.state = { ...this.state, quarantined: rest };
     await this.store.save(this.state);

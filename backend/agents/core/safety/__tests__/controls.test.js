@@ -46,4 +46,21 @@ describe('SafetyControls', () => {
     await b.refreshIfStale();
     expect(b.isKillSwitchOn()).toBe(true);
   });
+
+  it('avoids lost updates: A quarantines X, B quarantines Y, final state has both', async () => {
+    const store = memoryStore();
+    let now = 0;
+    const a = new SafetyControls({ store, refreshMs: 5000, clock: () => now });
+    const b = new SafetyControls({ store, refreshMs: 5000, clock: () => now });
+    await a.init(); await b.init();
+    await a.quarantine('X', { actor: 'alice', reason: 'test' });
+    // B starts stale, never refreshed yet
+    expect(b.isQuarantined('X')).toBe(false);
+    // B quarantines Y (without refresh, B would lose A's X, but with refresh it won't)
+    await b.quarantine('Y', { actor: 'bob', reason: 'test' });
+    // Check final stored state has both
+    const finalState = store.peek();
+    expect(finalState.quarantined.X).toBeDefined();
+    expect(finalState.quarantined.Y).toBeDefined();
+  });
 });

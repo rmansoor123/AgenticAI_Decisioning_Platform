@@ -74,16 +74,35 @@ function snapshot(policy) {
 }
 
 export class PolicyRegistry {
-  constructor({ store, now = () => new Date().toISOString() }) {
+  constructor({ store, now = () => new Date().toISOString(), refreshMs = 5000, clock = () => Date.now() }) {
     this.store = store;
     this.now = now;
+    this.refreshMs = refreshMs;
+    this.clock = clock;
     this.policies = new Map();
+    this.loadedAt = 0;
   }
 
   async init() {
     const rows = await this.store.loadAll();
     for (const policy of rows) {
       if (policy?.policyId) this.policies.set(policy.policyId, normalizePolicy(policy));
+    }
+    this.loadedAt = this.clock();
+  }
+
+  async refreshIfStale() {
+    if (this.clock() - this.loadedAt < this.refreshMs) return;
+    try {
+      const rows = await this.store.loadAll();
+      this.policies.clear();
+      for (const policy of rows) {
+        if (policy?.policyId) this.policies.set(policy.policyId, normalizePolicy(policy));
+      }
+      this.loadedAt = this.clock();
+    } catch (err) {
+      console.warn('[policy-registry] refresh failed, keeping last known state:', err.message);
+      this.loadedAt = this.clock();
     }
   }
 
@@ -112,10 +131,18 @@ export class PolicyRegistry {
     );
   }
 
-  async update(policyId, changes, { actor, reason = '' } = {}) {
-    const current = this.policies.get(policyId);
-    if (!current) throw new Error(`Policy not found: ${policyId}`);
+  async update(policyId, changes, { actor, reason = '', _viaSetMode = false } = {}) {
     if (!actor) throw new Error('actor is required for policy changes');
+    if ('mode' in changes && !_viaSetMode) throw new Error('mode changes must go through setMode');
+
+    // Re-read from store if available to avoid stale copies
+    let current = this.policies.get(policyId);
+    if (this.store.load) {
+      const reloaded = await this.store.load(policyId);
+      if (reloaded) current = normalizePolicy(reloaded);
+    }
+    if (!current) throw new Error(`Policy not found: ${policyId}`);
+
     const { policyId: _id, version: _version, versions: _versions, createdAt: _created, ...allowed } = changes;
     const next = validatePolicy(normalizePolicy({
       ...current,
@@ -148,15 +175,16 @@ export class PolicyRegistry {
         if (!reason) throw new Error('reason is required when overriding promotion gates');
       }
     }
-    return this.update(policyId, { mode }, { actor, reason: reason || `mode ${current.mode} -> ${mode}` });
+    return this.update(policyId, { mode }, { actor, reason: reason || `mode ${current.mode} -> ${mode}`, _viaSetMode: true });
   }
 
   async rollback(policyId, toVersion, { actor } = {}) {
+    if (!Number.isInteger(toVersion)) throw new Error('version must be an integer');
     const current = this.policies.get(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     const snap = current.versions.find(v => v.version === toVersion);
     if (!snap) throw new Error(`Version ${toVersion} not found for ${policyId}`);
-    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, ...fields } = snap;
+    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, ...fields } = snap;
     return this.update(policyId, fields, { actor, reason: `rollback to v${toVersion}` });
   }
 }
@@ -166,6 +194,10 @@ export function createDbPolicyStore(getDb) {
     async loadAll() {
       const rows = await getDb().getAll('safety_policies', 1000, 0);
       return rows.map(row => row.data);
+    },
+    async load(policyId) {
+      const row = await getDb().getById('safety_policies', 'policy_id', policyId);
+      return row?.data || null;
     },
     async save(policy) {
       await getDb().insert('safety_policies', 'policy_id', policy.policyId, policy);

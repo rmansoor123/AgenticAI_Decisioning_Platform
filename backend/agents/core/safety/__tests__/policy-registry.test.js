@@ -4,7 +4,12 @@ import { PolicyRegistry, PolicyGateError, validatePolicy, normalizePolicy } from
 
 function memoryStore() {
   const rows = new Map();
-  return { rows, async loadAll() { return [...rows.values()]; }, async save(p) { rows.set(p.policyId, structuredClone(p)); } };
+  return {
+    rows,
+    async loadAll() { return [...rows.values()]; },
+    async load(id) { return rows.get(id) ? structuredClone(rows.get(id)) : null; },
+    async save(p) { rows.set(p.policyId, structuredClone(p)); }
+  };
 }
 
 const DEF = {
@@ -92,6 +97,57 @@ describe('PolicyRegistry', () => {
     const rolled = await registry.rollback('TS-TEST-1', 1, { actor: 'bob' });
     expect(rolled.name).toBe('Test policy');
     expect(rolled.version).toBe(3);
+  });
+
+  it('blocks direct mode changes via update (must use setMode)', async () => {
+    await registry.register(DEF);
+    await expect(registry.update('TS-TEST-1', { mode: 'block' }, { actor: 'alice' })).rejects.toThrow(/mode changes must go through setMode/);
+  });
+
+  it('rollback preserves current mode and does not restore prior mode', async () => {
+    await registry.register({ ...DEF, mode: 'shadow' });
+    const v2 = await registry.setMode('TS-TEST-1', 'flag', { actor: 'alice', overrideGates: true, reason: 'test' });
+    expect(v2.mode).toBe('flag');
+    const rolled = await registry.rollback('TS-TEST-1', 1, { actor: 'bob' });
+    expect(rolled.name).toBe('Test policy');
+    expect(rolled.mode).toBe('flag');
+  });
+
+  it('throws if rollback toVersion is not an integer', async () => {
+    await registry.register(DEF);
+    await expect(registry.rollback('TS-TEST-1', 1.5, { actor: 'alice' })).rejects.toThrow(/version must be an integer/);
+  });
+
+  it('two registries on one store build on each other (version continuity)', async () => {
+    const store = memoryStore();
+    const regA = new PolicyRegistry({ store, now: () => '2026-12-05T00:00:00.000Z' });
+    const regB = new PolicyRegistry({ store, now: () => '2026-12-05T00:00:00.000Z' });
+    await regA.init();
+    await regB.init();
+    await regA.register(DEF);
+    expect(regA.get('TS-TEST-1').version).toBe(1);
+    await regA.update('TS-TEST-1', { name: 'Updated A' }, { actor: 'alice' });
+    expect(regA.get('TS-TEST-1').version).toBe(2);
+    // B updates on A's latest version
+    const updated = await regB.update('TS-TEST-1', { name: 'Updated B' }, { actor: 'bob' });
+    expect(updated.version).toBe(3);
+  });
+
+  it('refreshIfStale picks up changes from another registry', async () => {
+    const store = memoryStore();
+    let now = 0;
+    const regA = new PolicyRegistry({ store, refreshMs: 5000, clock: () => now, now: () => '2026-12-05T00:00:00.000Z' });
+    const regB = new PolicyRegistry({ store, refreshMs: 5000, clock: () => now, now: () => '2026-12-05T00:00:00.000Z' });
+    await regA.init();
+    await regB.init();
+    await regA.register(DEF);
+    expect(regB.get('TS-TEST-1')).toBeNull();
+    await regB.refreshIfStale();
+    expect(regB.get('TS-TEST-1')).toBeNull();
+    now = 5000;
+    await regB.refreshIfStale();
+    expect(regB.get('TS-TEST-1')).not.toBeNull();
+    expect(regB.get('TS-TEST-1').name).toBe('Test policy');
   });
 
   it('loads persisted policies on init', async () => {
