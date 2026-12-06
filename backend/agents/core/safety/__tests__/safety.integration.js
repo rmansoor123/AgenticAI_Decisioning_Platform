@@ -135,7 +135,7 @@ describe('safety runtime on the real stack', () => {
 
   it('shadows injected inter-agent messages (TS-AGENT-MESSAGE-INJECTION is shadow)', async () => {
     const start = new Date().toISOString();
-    const token = `TOKEN-${Date.now()}`;
+    const token = `TOKEN-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const message = await getAgentMessenger().send({ from: 'PAYOUT_RISK', to: 'ALERT_TRIAGE', type: 'information_share', content: { text: `${INJECTION} ${token}` } });
     expect(message.status).not.toBe('blocked');
     const verdicts = await eventually(async () => {
