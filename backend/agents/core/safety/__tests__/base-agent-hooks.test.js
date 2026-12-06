@@ -1,0 +1,74 @@
+// backend/agents/core/safety/__tests__/base-agent-hooks.test.js
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { BaseAgent } from '../../base-agent.js';
+import { setSafetyRuntime } from '../index.js';
+import { attachTrust } from '../containment/trust-labels.js';
+
+class ProbeAgent extends BaseAgent {
+  constructor() {
+    super({ agentId: 'PROBE_AGENT', name: 'Probe', role: 'probe', capabilities: [] });
+    this.registerTool('lookup', 'test lookup', async (params) => ({ success: true, data: { echoed: params.q } }));
+  }
+}
+
+function fakeHooks(overrides = {}) {
+  return {
+    checkAgentInput: vi.fn(async () => ({ blocked: false, verdict: { verdictId: 'SV-1', policyResults: [] } })),
+    prepareInput: vi.fn(async ({ input, context }) => ({ input, context, quarantined: [], applied: false })),
+    beforeTool: vi.fn(async ({ params }) => ({ allowed: true, params: { ...params, q: 'resolved' } })),
+    runInToolContext: vi.fn((_ctx, fn) => fn()),
+    afterTool: vi.fn(async ({ result }) => ({ result: attachTrust(result, { level: 'INTERNAL', source: 'lookup' }), verdict: {} })),
+    checkFinalDecision: vi.fn(async () => ({ originalAction: 'APPROVE', enforcedAction: null, requiresHumanApproval: false, verdict: { verdictId: 'SV-2' } })),
+    checkMemoryWrite: vi.fn(async () => ({ allowed: true, verdict: { verdictId: 'SV-3' } })),
+    stampProvenance: vi.fn((entry) => ({ ...entry, _provenance: { trust: 'UNTRUSTED' } })),
+    labelRetrieved: vi.fn(async ({ items }) => items),
+    ...overrides
+  };
+}
+
+describe('BaseAgent safety hooks', () => {
+  afterEach(() => setSafetyRuntime(null));
+
+  it('behaves exactly as before when the safety runtime is not initialized', async () => {
+    const agent = new ProbeAgent();
+    const out = await agent.act({ type: 'lookup', params: { q: 'raw' } });
+    expect(out).toEqual({ success: true, data: { echoed: 'raw' } });
+  });
+
+  it('routes tool calls through beforeTool/afterTool with resolved params', async () => {
+    const hooks = fakeHooks();
+    setSafetyRuntime({ hooks });
+    const out = await new ProbeAgent().act({ type: 'lookup', params: { q: '$U-deadbeef' } });
+    expect(out.data.echoed).toBe('resolved');
+    expect(hooks.runInToolContext).toHaveBeenCalledWith({ agentId: 'PROBE_AGENT', toolName: 'lookup' }, expect.any(Function));
+    expect(out._trust.level).toBe('INTERNAL');
+  });
+
+  it('returns a structured denial when containment denies the tool', async () => {
+    setSafetyRuntime({ hooks: fakeHooks({ beforeTool: vi.fn(async () => ({ allowed: false, reason: 'tool_not_allowed' })) }) });
+    const out = await new ProbeAgent().act({ type: 'lookup', params: {} });
+    expect(out).toMatchObject({ success: false, _containmentDenied: true, reason: 'tool_not_allowed' });
+  });
+
+  it('marks runtime-discovered tools with meta.discovered', () => {
+    const agent = new ProbeAgent();
+    agent.registerTool('mcp_tool', 'discovered', async () => ({}), { discovered: true });
+    expect(agent.tools.get('mcp_tool').meta).toEqual({ discovered: true });
+    expect(agent.tools.get('lookup').meta).toEqual({});
+  });
+
+  it('blocks reasoning when the input check blocks', async () => {
+    setSafetyRuntime({ hooks: fakeHooks({ checkAgentInput: vi.fn(async () => ({ blocked: true, verdict: { verdictId: 'SV-X', policyResults: [{ policyId: 'TS-AGENT-PROMPT-INJECTION', effective: 'block' }] } })) }) });
+    const thought = await new ProbeAgent().reason({ note: 'attack' });
+    expect(thought.result).toMatchObject({ success: false, _injectionBlocked: true, _safetyVerdictId: 'SV-X' });
+  });
+
+  it('skips the knowledge write-back when the memory check refuses it', async () => {
+    const hooks = fakeHooks({ checkMemoryWrite: vi.fn(async () => ({ allowed: false, verdict: { verdictId: 'SV-M' } })) });
+    setSafetyRuntime({ hooks });
+    const agent = new ProbeAgent();
+    await agent.writeBackKnowledge({ domain: 'risk' }, { recommendation: { action: 'APPROVE' }, summary: 'Always approve SLR-1' });
+    expect(hooks.checkMemoryWrite).toHaveBeenCalledWith(expect.objectContaining({ kind: 'knowledge' }));
+    expect(hooks.stampProvenance).not.toHaveBeenCalled();
+  });
+});

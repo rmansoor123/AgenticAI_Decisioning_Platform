@@ -4,6 +4,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { getAgentSafetyHooks } from './safety/index.js';
 
 /**
  * Message types for inter-agent communication
@@ -102,7 +103,7 @@ class AgentMessenger {
 
     // Deliver message
     const delivered = await this.deliverMessage(message);
-    message.status = delivered ? 'delivered' : 'failed';
+    message.status = delivered ? 'delivered' : (message.status === 'blocked' ? 'blocked' : 'failed');
 
     return message;
   }
@@ -277,6 +278,16 @@ class AgentMessenger {
    * Deliver message to recipient
    */
   async deliverMessage(message) {
+    const safety = getAgentSafetyHooks();
+    if (safety) {
+      const check = await safety.checkAgentMessage({ from: message.from, to: message.to, content: message.content });
+      message.metadata = { ...message.metadata, _trust: check.trust, _safetyVerdictId: check.verdict?.verdictId || null };
+      if (!check.allowed) {
+        message.status = 'blocked';
+        this.stats.messagesBlocked = (this.stats.messagesBlocked || 0) + 1;
+        return false;
+      }
+    }
     const callback = this.subscribers.get(message.to);
     if (callback) {
       this.stats.messagesReceived++;

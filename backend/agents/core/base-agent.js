@@ -41,6 +41,8 @@ import { getEvalTracker } from './eval-tracker.js';
 import { getPromptRegistry } from './prompt-registry.js';
 import { getConfidenceCalibrator } from './confidence-calibrator.js';
 import { getCitationTracker } from './citation-tracker.js';
+import { getAgentSafetyHooks } from './safety/index.js';
+import { TRUST } from './safety/constants.js';
 import { getAgentJudge } from './agent-judge.js';
 import { getToolDiscovery } from './tool-discovery.js';
 import { buildDefaultGraph } from './reasoning-graph.js';
@@ -195,8 +197,8 @@ export class BaseAgent {
   }
 
   // Register a tool the agent can use
-  registerTool(name, description, handler) {
-    this.tools.set(name, { name, description, handler });
+  registerTool(name, description, handler, meta = {}) {
+    this.tools.set(name, { name, description, handler, meta });
   }
 
   // Core reasoning loop - "Think, Act, Observe"
@@ -250,27 +252,49 @@ export class BaseAgent {
       chainOfThought: null
     };
 
-      // Scan input for prompt injection
-      const sanitizer = getInputSanitizer();
-      const inputText = typeof input === 'string' ? input : JSON.stringify(input);
-      const scanResult = sanitizer.scan(inputText);
-      if (!scanResult.safe) {
-        thought._injectionScan = scanResult;
-        if (scanResult.riskLevel === 'HIGH') {
-          // Block high-risk injection attempts entirely
+      // Safety: agent_input checkpoint + quarantined reader (privileged agents).
+      // Falls back to the legacy sanitizer when the safety runtime is not initialized.
+      const safety = getAgentSafetyHooks();
+      if (safety) {
+        const inputCheck = await safety.checkAgentInput({ agentId: this.agentId, input });
+        if (inputCheck.blocked) {
+          const blockingPolicies = inputCheck.verdict.policyResults.filter(r => r.effective === 'block').map(r => r.policyId);
           thought.result = {
             success: false,
-            error: 'Input blocked: potential prompt injection detected',
+            error: 'Input blocked by safety policy',
             _injectionBlocked: true,
-            _threats: scanResult.threats
+            _safetyVerdictId: inputCheck.verdict.verdictId,
+            _threats: blockingPolicies
           };
-          this.emitEvent('agent:injection:blocked', {
-            agentId: this.agentId,
-            threats: scanResult.threats,
-            riskLevel: scanResult.riskLevel
-          });
+          this.emitEvent('agent:injection:blocked', { agentId: this.agentId, threats: blockingPolicies, verdictId: inputCheck.verdict.verdictId });
           this.thoughtLog.push(thought);
           return thought;
+        }
+        const prepared = await safety.prepareInput({ agentId: this.agentId, input, context });
+        input = prepared.input;
+        context = prepared.context;
+        if (prepared.quarantined.length) thought._quarantine = { applied: prepared.applied, paths: prepared.quarantined.map(q => q.path) };
+      } else {
+        const sanitizer = getInputSanitizer();
+        const inputText = typeof input === 'string' ? input : JSON.stringify(input);
+        const scanResult = sanitizer.scan(inputText);
+        if (!scanResult.safe) {
+          thought._injectionScan = scanResult;
+          if (scanResult.riskLevel === 'HIGH') {
+            thought.result = {
+              success: false,
+              error: 'Input blocked: potential prompt injection detected',
+              _injectionBlocked: true,
+              _threats: scanResult.threats
+            };
+            this.emitEvent('agent:injection:blocked', {
+              agentId: this.agentId,
+              threats: scanResult.threats,
+              riskLevel: scanResult.riskLevel
+            });
+            this.thoughtLog.push(thought);
+            return thought;
+          }
         }
       }
 
@@ -861,6 +885,30 @@ export class BaseAgent {
         });
       }
 
+      // Step 5.4: SAFETY — final_decision checkpoint (after POLICY and JUDGE, so it sees the final decision)
+      const safetyHooks = getAgentSafetyHooks();
+      if (safetyHooks && thought.result) {
+        const fd = await safetyHooks.checkFinalDecision({ agentId: this.agentId, thought, input });
+        thought.result._safety = {
+          verdictId: fd.verdict?.verdictId || null,
+          wouldBeAction: fd.verdict?.wouldBeAction || 'allow',
+          containmentReason: fd.decision?.reason || null,
+          requiresHumanApproval: fd.requiresHumanApproval
+        };
+        if (fd.enforcedAction) {
+          thought.result.recommendation = { ...(thought.result.recommendation || {}), action: fd.enforcedAction, safetyOverride: true };
+          thought.result.decision = fd.enforcedAction;
+          thought.result.safetyOverride = { originalAction: fd.originalAction, reason: fd.reason, verdictId: fd.verdict?.verdictId || null };
+          this.emitEvent('agent:safety:override', {
+            agentId: this.agentId,
+            originalAction: fd.originalAction,
+            enforcedAction: fd.enforcedAction,
+            reason: fd.reason,
+            verdictId: fd.verdict?.verdictId || null
+          });
+        }
+      }
+
       // Step 5.5: Write decision back to knowledge base
       await this.writeBackKnowledge(input, thought.result);
 
@@ -1150,7 +1198,7 @@ export class BaseAgent {
                 const toolDiscovery = getToolDiscovery();
                 const discovered = await toolDiscovery.discoverTools(action.tool);
                 if (discovered.length > 0) {
-                  this.registerTool(discovered[0].name, discovered[0].description, discovered[0].handler);
+                  this.registerTool(discovered[0].name, discovered[0].description, discovered[0].handler, { discovered: true });
                 }
               } catch (e) {
                 // Discovery failed; tool will be filtered out below
@@ -1188,11 +1236,18 @@ export class BaseAgent {
 
   // Execute an action
   async act(action) {
-    if (this.tools.has(action.type)) {
-      const tool = this.tools.get(action.type);
-      return await tool.handler(action.params);
+    if (!this.tools.has(action.type)) return { executed: false, reason: 'Unknown action type' };
+    const tool = this.tools.get(action.type);
+    const safety = getAgentSafetyHooks();
+    if (!safety) return await tool.handler(action.params);
+
+    const pre = await safety.beforeTool({ agentId: this.agentId, toolName: action.type, params: action.params, tool });
+    if (!pre.allowed) {
+      return { success: false, error: `Tool call denied by containment: ${pre.reason}`, reason: pre.reason, _containmentDenied: true };
     }
-    return { executed: false, reason: 'Unknown action type' };
+    const raw = await safety.runInToolContext({ agentId: this.agentId, toolName: action.type }, () => tool.handler(pre.params));
+    const post = await safety.afterTool({ agentId: this.agentId, toolName: action.type, result: raw });
+    return post.result;
   }
 
   /**
@@ -1504,14 +1559,15 @@ Select follow-up tools to investigate the concerns.`;
       const isUnusual = (decision === 'APPROVE' && riskScore > 50) || (decision === 'REJECT' && riskScore < 30);
       const importance = isUnusual ? 0.8 : (riskScore > 70 ? 0.6 : 0.4);
 
-      this.memoryStore.saveLongTerm(this.agentId, 'insight', {
+      this._guardMemoryWrite('long_term', {
         decision,
         riskScore,
         summary: thought.result?.summary || '',
         actionCount: thought.actions?.length || 0,
         wasUnusual: isUnusual,
         timestamp: thought.timestamp
-      }, importance).catch?.(() => {});
+      }).then(payload => payload && this.memoryStore.saveLongTerm(this.agentId, 'insight', payload, importance))
+        .catch(() => {});
     }
 
     // Save temporal fact if entity ID present in context (fire-and-forget)
@@ -1522,12 +1578,12 @@ Select follow-up tools to investigate the concerns.`;
         const entityType = thought.result?.sellerId ? 'seller'
           : thought.result?.transactionId ? 'transaction' : 'entity';
         try {
-          const saveResult = this.temporalMemory.saveTemporalFact(entityId, entityType, {
+          this._guardMemoryWrite('temporal', {
             text: `${decision}: ${thought.result?.summary || ''}`,
             confidence: thought.result?.confidence || 0.5,
             riskScore: thought.result?.overallRisk?.score || thought.result?.riskScore || 0,
-          }, { agentId: this.agentId });
-          if (saveResult?.catch) saveResult.catch(() => {});
+          }).then(payload => payload && this.temporalMemory.saveTemporalFact(entityId, entityType, payload, { agentId: this.agentId }))
+            .catch(() => {});
         } catch (_) { /* fire-and-forget */ }
       }
     }
@@ -1562,6 +1618,14 @@ Select follow-up tools to investigate the concerns.`;
       }
     }
 
+    const safety = getAgentSafetyHooks();
+    if (safety) {
+      return {
+        recent: inMemory,
+        learned: await safety.labelRetrieved({ agentId: this.agentId, items: longTerm }),
+        temporal: await safety.labelRetrieved({ agentId: this.agentId, items: temporal })
+      };
+    }
     return { recent: inMemory, learned: longTerm, temporal };
   }
 
@@ -1623,9 +1687,11 @@ Select follow-up tools to investigate the concerns.`;
     }
 
     // Sort by score descending, take top 5
-    return results
+    const top = results
       .sort((a, b) => (b._score || 0) - (a._score || 0))
       .slice(0, 5);
+    const safety = getAgentSafetyHooks();
+    return safety ? await safety.labelRetrieved({ agentId: this.agentId, items: top }) : top;
   }
 
   /**
@@ -1646,7 +1712,7 @@ Select follow-up tools to investigate the concerns.`;
     }[domain] || 'decisions';
 
     const text = `Decision: ${decision}. ${result?.summary || ''}. Risk: ${result?.riskScore || result?.overallRisk?.score || 'unknown'}.`;
-    const knowledgeEntry = {
+    let knowledgeEntry = {
       text,
       category: domain,
       sellerId: input?.sellerId || null,
@@ -1656,6 +1722,12 @@ Select follow-up tools to investigate the concerns.`;
       source: this.agentId,
       timestamp: new Date().toISOString()
     };
+    const safety = getAgentSafetyHooks();
+    if (safety) {
+      const check = await safety.checkMemoryWrite({ agentId: this.agentId, kind: 'knowledge', content: text, trust: TRUST.UNTRUSTED });
+      if (!check.allowed) return;
+      knowledgeEntry = safety.stampProvenance(knowledgeEntry, { agentId: this.agentId, trust: TRUST.UNTRUSTED, verdictId: check.verdict?.verdictId || null });
+    }
 
     // Write to local knowledge base
     try {
@@ -1714,7 +1786,7 @@ Select follow-up tools to investigate the concerns.`;
     // 3. Save outcome to long-term memory
     const importance = wasCorrect === false ? 0.8 : 0.5;
     const type = wasCorrect === false ? 'correction' : 'insight';
-    this.memoryStore.saveLongTerm(this.agentId, type, {
+    this._guardMemoryWrite('long_term', {
       decisionId,
       originalAction: originalDecision.action,
       originalRiskScore: originalDecision.riskScore,
@@ -1724,7 +1796,8 @@ Select follow-up tools to investigate the concerns.`;
         ? `Decision ${originalDecision.action} at risk ${originalDecision.riskScore} was WRONG (outcome: ${outcome})`
         : `Decision ${originalDecision.action} at risk ${originalDecision.riskScore} was correct (outcome: ${outcome})`,
       timestamp: new Date().toISOString()
-    }, importance).catch?.(() => {});
+    }, TRUST.TRUSTED).then(payload => payload && this.memoryStore.saveLongTerm(this.agentId, type, payload, importance))
+      .catch(() => {});
 
     // 4. Emit feedback event
     this.emitEvent('agent:feedback:processed', {
@@ -1755,16 +1828,27 @@ Select follow-up tools to investigate the concerns.`;
     };
   }
 
+  /**
+   * Safety: memory_write checkpoint. Resolves to the provenance-stamped
+   * payload, or null when the write is refused.
+   */
+  async _guardMemoryWrite(kind, payload, trust = TRUST.UNTRUSTED) {
+    const safety = getAgentSafetyHooks();
+    if (!safety) return payload;
+    const check = await safety.checkMemoryWrite({ agentId: this.agentId, kind, content: payload, trust });
+    if (!check.allowed) return null;
+    return safety.stampProvenance(payload, { agentId: this.agentId, trust, verdictId: check.verdict?.verdictId || null });
+  }
+
   consolidateToLongTerm(memory) {
     // Store important patterns in long-term memory
     const key = `memory_${Date.now()}`;
     this.memory.longTerm.set(key, memory);
 
     // Also persist to long-term memory store (fire-and-forget for async backends)
-    this.memoryStore.saveLongTerm(this.agentId, 'insight', {
-      ...memory,
-      consolidatedAt: new Date().toISOString()
-    }, 0.5).catch?.(() => {});
+    this._guardMemoryWrite('long_term', { ...memory, consolidatedAt: new Date().toISOString() })
+      .then(payload => payload && this.memoryStore.saveLongTerm(this.agentId, 'insight', payload, 0.5))
+      .catch(() => {});
   }
 
   // ============================================================================
