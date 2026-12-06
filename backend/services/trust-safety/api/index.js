@@ -1,0 +1,167 @@
+// backend/services/trust-safety/api/index.js
+/**
+ * AI Trust & Safety API — /api/trust-safety
+ * Every mutating route requires an "actor" (recorded on the change).
+ */
+import express from 'express';
+import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
+import { PolicyGateError } from '../../../agents/core/safety/policy-registry.js';
+
+const router = express.Router();
+let initError = null;
+
+export function setSafetyInitError(err) {
+  initError = err;
+}
+
+function runtimeOr503(res) {
+  const runtime = getSafetyRuntime();
+  if (!runtime) {
+    res.status(503).json({ success: false, data: { enabled: false, error: initError?.message || 'Safety runtime not initialized' } });
+    return null;
+  }
+  return runtime;
+}
+
+function requireActor(req, res) {
+  const actor = req.body?.actor || req.query?.actor;
+  if (!actor || typeof actor !== 'string') {
+    res.status(400).json({ success: false, error: 'actor is required' });
+    return null;
+  }
+  return actor;
+}
+
+const handle = (fn) => async (req, res) => {
+  try {
+    await fn(req, res);
+  } catch (err) {
+    if (err instanceof PolicyGateError) return res.status(409).json({ success: false, error: err.message, gates: err.details });
+    console.error('[trust-safety] request failed:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+router.get('/status', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: { enabled: true, layers: rt.cascade.installedLayerNames(), policyCount: rt.registry.list().length, controls: rt.controls.snapshot() } });
+}));
+
+router.get('/stats', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: { verdicts: rt.verdictStore.getStats(), containment: rt.events.getStats() } });
+}));
+
+router.get('/verdicts/recent', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.verdictStore.getRecent(Number(req.query.limit) || 50) });
+}));
+
+router.get('/verdicts', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const { checkpoint, action, agentId, policyId } = req.query;
+  res.json({ success: true, data: await rt.verdictStore.list({ limit: Number(req.query.limit) || 100, checkpoint, action, agentId, policyId }) });
+}));
+
+router.get('/verdicts/:verdictId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const verdict = await rt.verdictStore.get(req.params.verdictId);
+  if (!verdict) return res.status(404).json({ success: false, error: 'Verdict not found' });
+  res.json({ success: true, data: verdict });
+}));
+
+router.post('/check', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const { checkpoint, content, contentType, agentId } = req.body || {};
+  if (!checkpoint || content === undefined) return res.status(400).json({ success: false, error: 'checkpoint and content are required' });
+  const verdict = await rt.engine.check({ checkpoint, content, contentType: contentType || (typeof content === 'string' ? 'text' : 'json'), agentId: agentId || null, dryRun: true });
+  res.json({ success: true, data: verdict });
+}));
+
+router.get('/policies', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.registry.list() });
+}));
+
+router.get('/policies/:policyId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const policy = rt.registry.get(req.params.policyId);
+  if (!policy) return res.status(404).json({ success: false, error: 'Policy not found' });
+  res.json({ success: true, data: policy });
+}));
+
+router.patch('/policies/:policyId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!rt.registry.get(req.params.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const changes = req.body.changes || {};
+  if (Object.prototype.hasOwnProperty.call(changes, 'mode')) return res.status(400).json({ success: false, error: 'mode changes must use POST /policies/:policyId/mode' });
+  res.json({ success: true, data: await rt.registry.update(req.params.policyId, changes, { actor, reason: req.body.reason || '' }) });
+}));
+
+router.post('/policies/:policyId/mode', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  const { mode, reason = '', overrideGates = false } = req.body || {};
+  res.json({ success: true, data: await rt.registry.setMode(req.params.policyId, mode, { actor, reason, overrideGates }) });
+}));
+
+router.post('/policies/:policyId/rollback', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  res.json({ success: true, data: await rt.registry.rollback(req.params.policyId, Number(req.body.version), { actor }) });
+}));
+
+router.get('/controls', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.controls.snapshot() });
+}));
+
+router.post('/controls/kill-switch', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  res.json({ success: true, data: await rt.controls.setKillSwitch(Boolean(req.body.on), { actor, reason: req.body.reason || '' }) });
+}));
+
+router.post('/controls/quarantine', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!req.body.agentId) return res.status(400).json({ success: false, error: 'agentId is required' });
+  res.json({ success: true, data: await rt.controls.quarantine(req.body.agentId, { actor, reason: req.body.reason || '' }) });
+}));
+
+router.delete('/controls/quarantine/:agentId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  res.json({ success: true, data: await rt.controls.release(req.params.agentId, { actor }) });
+}));
+
+router.get('/containment/recent', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.events.getRecent(Number(req.query.limit) || 50) });
+}));
+
+router.get('/containment/events', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: await rt.events.list({ limit: Number(req.query.limit) || 100, agentId: req.query.agentId, type: req.query.type }) });
+}));
+
+router.get('/manifests', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.manifests.list() });
+}));
+
+router.post('/manifests/:agentId/mode', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  res.json({ success: true, data: await rt.manifests.setMode(req.params.agentId, req.body.mode, { actor }) });
+}));
+
+router.post('/manifests/:agentId/discovered-tools', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!req.body.toolName) return res.status(400).json({ success: false, error: 'toolName is required' });
+  res.json({ success: true, data: await rt.manifests.approveDiscoveredTool(req.params.agentId, req.body.toolName, { actor }) });
+}));
+
+export default router;

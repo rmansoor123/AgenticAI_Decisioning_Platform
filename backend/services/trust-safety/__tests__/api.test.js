@@ -1,0 +1,106 @@
+// backend/services/trust-safety/__tests__/api.test.js
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import express from 'express';
+import router, { setSafetyInitError } from '../api/index.js';
+import { registerApprovalCaseSubscriber } from '../review-queue/approval-cases.js';
+import { setSafetyRuntime } from '../../../agents/core/safety/index.js';
+import { PolicyGateError } from '../../../agents/core/safety/policy-registry.js';
+
+let server, base;
+const runtime = {
+  registry: {
+    list: () => [{ policyId: 'P1', mode: 'shadow' }],
+    get: (id) => (id === 'P1' ? { policyId: 'P1', mode: 'shadow' } : null),
+    update: vi.fn(async (id, changes) => ({ policyId: id, ...changes })),
+    setMode: vi.fn(async (id, mode, opts) => { if (!opts.overrideGates) throw new PolicyGateError('gates', { passed: false }); return { policyId: id, mode }; }),
+    rollback: vi.fn(async (id, version) => ({ policyId: id, version: version + 2 }))
+  },
+  controls: {
+    snapshot: () => ({ killSwitch: { on: false }, quarantined: {} }),
+    setKillSwitch: vi.fn(async (on, { actor }) => ({ killSwitch: { on, actor }, quarantined: {} })),
+    quarantine: vi.fn(async (agentId) => ({ killSwitch: { on: false }, quarantined: { [agentId]: {} } })),
+    release: vi.fn(async () => ({ killSwitch: { on: false }, quarantined: {} }))
+  },
+  cascade: { installedLayerNames: () => ['rules', 'moderation'] },
+  engine: { check: vi.fn(async (args) => ({ verdictId: 'SV-DRY', dryRun: args.dryRun, action: 'allow' })) },
+  verdictStore: { getStats: () => ({ total: 3 }), getRecent: () => [{ verdictId: 'SV-1' }], list: vi.fn(async () => [{ verdictId: 'SV-1' }]), get: vi.fn(async (id) => (id === 'SV-1' ? { verdictId: 'SV-1' } : null)) },
+  events: { getStats: () => ({ violations: 1 }), getRecent: () => [], list: vi.fn(async () => []) },
+  manifests: { list: () => [{ agentId: 'PAYOUT_RISK' }], setMode: vi.fn(async (id, mode) => ({ agentId: id, mode })), approveDiscoveredTool: vi.fn(async (id, tool) => ({ agentId: id, approvedDiscoveredTools: [tool] })) }
+};
+
+beforeAll(async () => {
+  setSafetyRuntime(runtime);
+  const app = express();
+  app.use(express.json());
+  app.use('/api/trust-safety', router);
+  server = app.listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api/trust-safety`;
+});
+afterAll(() => { server.close(); setSafetyRuntime(null); });
+
+const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+describe('trust-safety API', () => {
+  it('reports status', async () => {
+    const res = await (await fetch(`${base}/status`)).json();
+    expect(res.data).toMatchObject({ enabled: true, layers: ['rules', 'moderation'], policyCount: 1 });
+  });
+
+  it('runs dry-run checks', async () => {
+    const res = await (await post('/check', { checkpoint: 'agent_input', content: 'x' })).json();
+    expect(res.data.dryRun).toBe(true);
+    expect((await post('/check', { content: 'x' })).status).toBe(400);
+  });
+
+  it('requires an actor on every mutation', async () => {
+    expect((await post('/controls/kill-switch', { on: true })).status).toBe(400);
+    expect((await post('/controls/kill-switch', { on: true, actor: 'alice', reason: 'test' })).status).toBe(200);
+    expect((await fetch(`${base}/policies/P1`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes: { name: 'x' } }) })).status).toBe(400);
+  });
+
+  it('rejects mode changes through PATCH', async () => {
+    const res = await fetch(`${base}/policies/P1`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes: { mode: 'block' }, actor: 'alice' }) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/POST \/policies\/:policyId\/mode/);
+    expect(runtime.registry.update).not.toHaveBeenCalledWith('P1', expect.objectContaining({ mode: 'block' }), expect.anything());
+  });
+
+  it('returns 409 when promotion gates fail', async () => {
+    const res = await post('/policies/P1/mode', { mode: 'block', actor: 'alice' });
+    expect(res.status).toBe(409);
+    expect((await post('/policies/P1/mode', { mode: 'block', actor: 'alice', overrideGates: true, reason: 'incident' })).status).toBe(200);
+  });
+
+  it('returns 404 for unknown verdicts and policies', async () => {
+    expect((await fetch(`${base}/verdicts/SV-NOPE`)).status).toBe(404);
+    expect((await fetch(`${base}/policies/NOPE`)).status).toBe(404);
+  });
+
+  it('manages containment manifests', async () => {
+    expect((await post('/manifests/PAYOUT_RISK/mode', { mode: 'enforce', actor: 'alice' })).status).toBe(200);
+    expect((await post('/manifests/PAYOUT_RISK/discovered-tools', { toolName: 'mcp_x', actor: 'alice' })).status).toBe(200);
+  });
+
+  it('returns 503 with the init error when the runtime is missing', async () => {
+    setSafetyRuntime(null);
+    setSafetyInitError(new Error('Missing safety tables: safety_policies'));
+    const res = await fetch(`${base}/status`);
+    expect(res.status).toBe(503);
+    expect((await res.json()).data.error).toMatch(/Missing safety tables/);
+    setSafetyRuntime(runtime);
+    setSafetyInitError(null);
+  });
+});
+
+describe('approval case subscriber', () => {
+  it('creates a trust_safety case for every approval request', async () => {
+    const handlers = {};
+    const eventBus = { subscribe: (type, fn) => { handlers[type] = fn; } };
+    const db = { insert: vi.fn(async () => {}) };
+    registerApprovalCaseSubscriber({ eventBus, getDb: () => db });
+    await handlers['safety:approval:required']({ agentId: 'PAYOUT_RISK', proposedAction: 'REJECT', enforcedAction: 'REVIEW', sellerId: 'S1', riskScore: 85, verdictId: 'SV-9', reason: 'tier3_human_approval' });
+    expect(db.insert).toHaveBeenCalledWith('cases', 'case_id', expect.stringMatching(/^CASE-[0-9A-F]{8}$/), expect.objectContaining({
+      type: 'trust_safety', checkpoint: 'SAFETY_APPROVAL', status: 'OPEN', priority: 'CRITICAL', proposedAction: 'REJECT', decision: 'REVIEW', sellerId: 'S1'
+    }));
+  });
+});
