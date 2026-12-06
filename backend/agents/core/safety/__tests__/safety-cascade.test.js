@@ -94,4 +94,33 @@ describe('SafetyCascade', () => {
     const bumped = await run(cascade, [{ ...pol('A', ['rules']), version: 2 }]);
     expect(bumped.cacheHit).toBe(false);
   });
+
+  it('isolates cached verdicts from caller mutation', async () => {
+    const rules = stubLayer('rules', () => 0.4);
+    const cascade = new SafetyCascade({ layers: [rules], cache: new VerdictCache(), breakerFor: okBreaker });
+    const first = await run(cascade, [pol('A', ['rules'])]);
+    first.perPolicy.A.score = 99;
+    const second = await run(cascade, [pol('A', ['rules'])]);
+    expect(second.cacheHit).toBe(true);
+    expect(second.perPolicy.A.score).toBe(0.4);
+  });
+
+  it('treats a hung cache lookup as a miss within budget', async () => {
+    const rules = stubLayer('rules', () => 0.4);
+    const cache = { get: () => new Promise(() => {}), set: async () => {} };
+    const cascade = new SafetyCascade({ layers: [rules], cache, breakerFor: okBreaker });
+    const t = Date.now();
+    const out = await run(cascade, [pol('A', ['rules'])], { budgetMs: 100 });
+    expect(out.cacheHit).toBe(false);
+    expect(Date.now() - t).toBeLessThan(500);
+  });
+
+  it('treats a synchronous evaluate throw as a degraded layer', async () => {
+    const breaker = okBreaker();
+    const layer = { name: 'moderation', expensive: false, supports: () => true, evaluate: () => { throw new Error('sync'); } };
+    const cascade = new SafetyCascade({ layers: [layer], breakerFor: () => breaker });
+    const out = await run(cascade, [pol('A', ['moderation'])]);
+    expect(out.degraded).toEqual(['moderation']);
+    expect(breaker.recordFailure).toHaveBeenCalled();
+  });
 });

@@ -34,7 +34,7 @@ export class VerdictCache {
       this.memory.delete(key);
       return null;
     }
-    return entry.value;
+    return structuredClone(entry.value);
   }
 
   async set(key, value) {
@@ -50,6 +50,6 @@ export class VerdictCache {
     if (this.memory.size >= this.maxMemoryEntries) {
       this.memory.delete(this.memory.keys().next().value);
     }
-    this.memory.set(key, { value, expiresAt: Date.now() + this.ttlSeconds * 1000 });
+    this.memory.set(key, { value: structuredClone(value), expiresAt: Date.now() + this.ttlSeconds * 1000 });
   }
 }

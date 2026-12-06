@@ -47,10 +47,13 @@ export class SafetyCascade {
 
   async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000 }) {
     const cacheKey = this.cache
-      ? VerdictCache.key([checkpoint, contentType, toText(content), policies.map(p => `${p.policyId}@${p.version}`).sort().join(',')])
+      ? VerdictCache.key([checkpoint, contentType, toText(content), policies.map(p => `${p.policyId}@${p.version}`).sort().join(','), this.installedLayerNames().join(',')])
       : null;
     if (cacheKey) {
-      const cached = await this.cache.get(cacheKey);
+      let cached = null;
+      try {
+        cached = await withTimeout(Promise.resolve().then(() => this.cache.get(cacheKey)), Math.min(50, budgetMs), 'cache');
+      } catch { cached = null; }
       if (cached) return { ...cached, cacheHit: true, continuation: null };
     }
 
@@ -67,8 +70,12 @@ export class SafetyCascade {
     let continuation = null;
     if (first.partial) {
       continuation = (async () => {
-        if (first.inflight) await this._settleInflight(state, first.inflight);
-        await this._execute(first.remaining, state, args, Infinity);
+        try {
+          if (first.inflight) await this._settleInflight(state, first.inflight);
+          await this._execute(first.remaining, state, args, Infinity);
+        } catch (err) {
+          if (!state.degraded.includes('cascade')) state.degraded.push('cascade');
+        }
         return { ...this._snapshot(state, false), cacheHit: false, continuation: null };
       })();
     } else if (cacheKey && state.degraded.length === 0) {
@@ -100,7 +107,7 @@ export class SafetyCascade {
       if (remaining <= 0) return { partial: true, remaining: layers.slice(i), inflight: null };
 
       const started = this.clock();
-      const evaluation = layer.evaluate(args.content, { ...args, policies: pending });
+      const evaluation = Promise.resolve().then(() => layer.evaluate(args.content, { ...args, policies: pending }));
       try {
         const out = deadline === Infinity ? await evaluation : await withTimeout(evaluation, remaining, layer.name);
         breaker.recordSuccess();
