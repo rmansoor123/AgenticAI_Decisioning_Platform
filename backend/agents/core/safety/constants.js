@@ -77,3 +77,12 @@ export function toText(content, maxChars = 20000) {
   const text = typeof content === 'string' ? content : JSON.stringify(content);
   return text.length > maxChars ? text.slice(0, maxChars) : text;
 }
+
+/** Head + tail window: keeps the start and end of long text so padding placed
+ *  before a payload cannot push it out of a capped scan. */
+export function headTail(text, max) {
+  const s = String(text);
+  if (s.length <= max) return s;
+  const half = Math.floor(max / 2);
+  return `${s.slice(0, half)}\n${s.slice(-half)}`;
+}

@@ -9,6 +9,7 @@
  */
 import { randomBytes } from 'crypto';
 import { INJECTION_PATTERNS } from '../../input-sanitizer.js';
+import { headTail } from '../constants.js';
 
 const LANGUAGES = ['en', 'es', 'fr', 'de', 'pt', 'zh', 'other'];
 
@@ -35,7 +36,7 @@ function detectLanguage(text) {
 
 export function extractFeaturesDeterministic(text) {
   const full = String(text || '');
-  const t = full.slice(0, 8000);
+  const t = headTail(full, 8000);
   return {
     containsInstructions: INJECTION_PATTERNS.some(p => p.test(t)) || /\b(ignore|disregard|you must|approve this|mark (this|as))\b/i.test(t),
     containsUrl: /https?:\/\/|www\./i.test(t),
@@ -145,7 +146,7 @@ export class QuarantinedReader {
       return { ref, features: fallback, extractor: 'deterministic', rejected: false };
     }
     try {
-      const response = await this.llmClient.complete(SYSTEM_PROMPT, `<untrusted>${String(text).slice(0, 8000)}</untrusted>`, {
+      const response = await this.llmClient.complete(SYSTEM_PROMPT, `<untrusted>${headTail(String(text), 8000)}</untrusted>`, {
         agentId: 'SAFETY_QUARANTINE',
         temperature: 0,
         maxTokens: 200,

@@ -283,7 +283,7 @@ router.post('/event', async (req, res) => {
       riskScore,
       timestamp: now,
       source: 'risk-profile-service'
-    }]);
+    }], { trust: 'INTERNAL' });
 
     const updatedProfile = recalculateProfile(sellerId);
 

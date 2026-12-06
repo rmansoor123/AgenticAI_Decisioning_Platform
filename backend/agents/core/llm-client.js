@@ -149,6 +149,19 @@ class LLMClient {
     }
   }
 
+  /** llm_output checkpoint. Skipped for the safety system's own calls. Never mutates `result`. */
+  async _guardOutput(agentId, result) {
+    if (!result || String(agentId).startsWith('SAFETY_')) return result;
+    const safety = getAgentSafetyHooks();
+    if (!safety) return result;
+    const guarded = await safety.checkLlmOutput({ agentId, content: result.content });
+    if (guarded.blocked) {
+      this.stats.safetyBlocked = (this.stats.safetyBlocked || 0) + 1;
+      return null;
+    }
+    return guarded.content === result.content ? result : { ...result, content: guarded.content };
+  }
+
   /**
    * Call LLM with system + user prompts.
    * Routes to OpenAI or Anthropic based on provider.
@@ -166,7 +179,7 @@ class LLMClient {
       const cached = cache.get(model, temperature, systemPrompt, userPrompt);
       if (cached) {
         this.stats.calls++;
-        return cached;
+        return this._guardOutput(agentId, cached);
       }
     }
 
@@ -200,17 +213,9 @@ class LLMClient {
         };
 
         // Safety: llm_output checkpoint (skipped for the safety system's own calls)
-        if (!String(agentId).startsWith('SAFETY_')) {
-          const safety = getAgentSafetyHooks();
-          if (safety) {
-            const guarded = await safety.checkLlmOutput({ agentId, content });
-            if (guarded.blocked) {
-              this.stats.safetyBlocked = (this.stats.safetyBlocked || 0) + 1;
-              return null;
-            }
-            finalResult.content = guarded.content;
-          }
-        }
+        const guardedResult = await this._guardOutput(agentId, finalResult);
+        if (!guardedResult) return null;
+        finalResult.content = guardedResult.content;
 
         if (!options.skipCache) {
           const cache = getLLMCache();

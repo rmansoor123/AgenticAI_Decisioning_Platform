@@ -50,7 +50,7 @@ async function seedDatabase() {
         outcome: tx.decision === 'BLOCKED' ? 'fraud' : 'legitimate',
         riskScore: tx.riskScore || 0,
         source: 'seed-data'
-      })));
+      })), { trust: 'INTERNAL' });
       const allOnboarding = (await db_ops.getAll('sellers', 100, 0)).map(s => s.data);
       kb.addKnowledge('onboarding', allOnboarding.slice(0, 50).map(s => ({
         _id: s.sellerId,
@@ -61,7 +61,7 @@ async function seedDatabase() {
         outcome: s.status === 'BLOCKED' ? 'fraud' : 'legitimate',
         riskScore: s.riskScore || 0,
         source: 'seed-data'
-      })));
+      })), { trust: 'INTERNAL' });
       console.log(`  Knowledge Base: ${kb.getStats().totalEntries} entries (re-seeded)`);
     }
 
@@ -266,7 +266,7 @@ async function seedDatabase() {
     outcome: tx.decision === 'BLOCKED' ? 'fraud' : 'legitimate',
     riskScore: tx.riskScore || 0,
     source: 'seed-data'
-  })));
+  })), { trust: 'INTERNAL' });
 
   // Seed onboarding knowledge
   const allOnboarding = (await db_ops.getAll('sellers', 100, 0)).map(s => s.data);
@@ -279,7 +279,7 @@ async function seedDatabase() {
     outcome: s.status === 'BLOCKED' ? 'fraud' : 'legitimate',
     riskScore: s.riskScore || 0,
     source: 'seed-data'
-  })));
+  })), { trust: 'INTERNAL' });
 
   console.log(`  Knowledge Base: ${kb.getStats().totalEntries} entries`);
 
