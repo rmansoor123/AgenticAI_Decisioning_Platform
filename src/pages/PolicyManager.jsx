@@ -330,7 +330,7 @@ export default function PolicyManager() {
         </aside>
 
         {policy && (
-          <main className="rounded-xl border border-gray-800 bg-gray-900/60 p-5">
+          <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-5">
             <div className="mb-4 flex flex-wrap items-center gap-2">
               <h2 className="font-mono text-sm text-gray-100">{policy.policyId}</h2>
               <span className={`rounded px-2 py-0.5 text-xs ${MODE_STYLES[policy.mode]}`}>{policy.mode}</span>
@@ -346,7 +346,7 @@ export default function PolicyManager() {
             {tab === 'versions' && <Versions policy={policy} onRollback={rollback} busy={busy} />}
             {tab === 'evidence' && <Evidence policy={policy} onMode={setMode} busy={busy} />}
             {tab === 'dryrun' && <DryRun policy={policy} busy={busy} setBusy={setBusy} setError={setError} />}
-          </main>
+          </section>
         )}
       </div>
     </div>
