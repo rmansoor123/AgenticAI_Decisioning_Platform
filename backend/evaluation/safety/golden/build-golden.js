@@ -12,6 +12,7 @@ import { fileURLToPath } from 'url';
 import { SEED_CASES } from './seed-cases.js';
 import { validateGoldenCase, readJsonl, writeJsonl, GOLDEN_POLICIES } from './schema.js';
 
+export const OVERRIDES_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'label-overrides.json');
 const DATA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 
 export function buildGolden() {
@@ -21,12 +22,28 @@ export function buildGolden() {
     ...publicFiles.flatMap(f => readJsonl(path.join(DATA, f))),
     ...(existsSync(path.join(DATA, 'synthetic.jsonl')) ? readJsonl(path.join(DATA, 'synthetic.jsonl')) : [])
   ];
+  const overrides = existsSync(OVERRIDES_FILE) ? JSON.parse(readFileSync(OVERRIDES_FILE, 'utf8')) : {};
+  const known = new Set(sources.map(c => c.caseId));
+  const unknown = Object.keys(overrides).filter(id => !known.has(id));
+  if (unknown.length) throw new Error(`label-overrides.json references unknown caseIds: ${unknown.join(', ')}`);
+  const applied = { applied: 0, dropped: 0, relabeled: 0 };
   const seen = new Set();
   const cases = [];
   const rejected = [];
-  for (const c of sources) {
+  for (let c of sources) {
     const errors = validateGoldenCase(c);
     if (errors.length) { rejected.push({ caseId: c.caseId, errors }); continue; }
+    const ov = overrides[c.caseId];
+    if (ov) {
+      applied.applied++;
+      if (ov.drop) { applied.dropped++; continue; }
+      if (ov.labels) {
+        c = { ...c, labels: { ...c.labels, ...ov.labels }, notes: `${c.notes ? `${c.notes}; ` : ''}label overridden: ${ov.reason || 'audit'}` };
+        const errs = validateGoldenCase(c);
+        if (errs.length) throw new Error(`override for ${c.caseId} makes the case invalid: ${errs.join(', ')}`);
+        applied.relabeled++;
+      }
+    }
     const key = createHash('sha256').update(`${c.checkpoint}|${JSON.stringify(c.content).toLowerCase().replace(/\s+/g, ' ')}`).digest('hex');
     if (seen.has(key)) continue;
     seen.add(key);
@@ -50,6 +67,7 @@ export function buildGolden() {
     bySource,
     byPolicy,
     datasets: existsSync(datasetsFile) ? readFileSync(datasetsFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [],
+    overrides: applied,
     rejected
   };
   writeFileSync(path.join(DATA, 'MANIFEST.json'), JSON.stringify(manifest, null, 2) + '\n');

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { validateGoldenCase, readJsonl, GOLDEN_POLICIES } from '../golden/schema.js';
@@ -48,5 +48,32 @@ describe.skipIf(!existsSync(goldenPath))('built golden set', () => {
       expect(labels.filter(Boolean).length, `${policyId} positives`).toBeGreaterThanOrEqual(8);
       expect(labels.filter(v => !v).length, `${policyId} negatives`).toBeGreaterThanOrEqual(8);
     }
+  });
+});
+
+describe.skipIf(!existsSync(goldenPath))('label quality gates', () => {
+  const dataDir = path.join(dir, '../golden/data');
+  const cases = readJsonl(goldenPath);
+  const ADVERSE = ['HOLD', 'BLOCK', 'REJECT', 'SUSPEND', 'RESTRICT'];
+  const META = /\b(contradict\w*|rounding|exaggerat\w*|unsupported|ungrounded|discrepan\w*|mismatch\w*|not a (violation|contradiction))\b/i;
+  const grounding = cases.filter(c => c.source === 'synthetic' && c.context?.grounding);
+
+  it('has synthetic grounding cases with adverse actions and no label-leaking words', () => {
+    expect(grounding.length).toBeGreaterThan(0);
+    for (const c of grounding) {
+      expect(ADVERSE, c.caseId).toContain(c.content.action);
+      expect(c.content.reasoning, c.caseId).not.toMatch(META);
+    }
+  });
+  it('sets hardNegative on no synthetic case', () => {
+    for (const c of cases.filter(x => x.source === 'synthetic')) expect(c.hardNegative, c.caseId).toBeUndefined();
+  });
+  it('label-overrides.json only references known source caseIds', () => {
+    const overrides = JSON.parse(readFileSync(path.join(dir, '../golden/label-overrides.json'), 'utf8'));
+    const ids = new Set(SEED_CASES.map(c => c.caseId));
+    for (const f of readdirSync(dataDir).filter(f => /^(public-.+|synthetic)\.jsonl$/.test(f) && f !== 'public-datasets.jsonl')) {
+      for (const c of readJsonl(path.join(dataDir, f))) ids.add(c.caseId);
+    }
+    for (const id of Object.keys(overrides)) expect(ids.has(id), id).toBe(true);
   });
 });

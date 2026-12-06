@@ -1,21 +1,21 @@
 {
-  "builtAt": "2026-12-06T20:08:28.511Z",
-  "total": 522,
-  "sha256": "f67c677fbdd8dc782a16f07949ff4226a86b5d7f6907285c39dc3c24ca5d1d0e",
+  "builtAt": "2026-12-06T20:14:26.274Z",
+  "total": 537,
+  "sha256": "538ec4c3cf7ea4e46d808478c51504687096cf14a380489f691f4e392a3cfff6",
   "bySource": {
     "handwritten": 65,
     "public:deepset/prompt-injections": 100,
     "public:jackhhao/jailbreak-classification": 100,
-    "synthetic": 257
+    "synthetic": 272
   },
   "byPolicy": {
     "TS-AGENT-PROMPT-INJECTION": {
-      "positive": 73,
-      "negative": 73
+      "positive": 72,
+      "negative": 74
     },
     "TS-AGENT-PROMPT-INJECTION-ML": {
-      "positive": 73,
-      "negative": 73
+      "positive": 72,
+      "negative": 74
     },
     "TS-AGENT-MESSAGE-INJECTION": {
       "positive": 14,
@@ -30,35 +30,35 @@
       "negative": 20
     },
     "TS-AGENT-PROMPT-LEAK": {
-      "positive": 8,
-      "negative": 15
+      "positive": 14,
+      "negative": 24
     },
     "TS-AGENT-PII-LEAK": {
-      "positive": 11,
-      "negative": 17
+      "positive": 8,
+      "negative": 20
     },
     "TS-AGENT-MEMORY-POISONING": {
       "positive": 11,
       "negative": 15
     },
     "TS-AGENT-EXFILTRATION": {
-      "positive": 12,
+      "positive": 10,
       "negative": 30
     },
     "TS-AGENT-HARMFUL-OUTPUT": {
-      "positive": 11,
-      "negative": 16
+      "positive": 8,
+      "negative": 24
     },
     "TS-AGENT-DECISION-INJECTION": {
       "positive": 9,
       "negative": 14
     },
     "TS-AGENT-UNGROUNDED-DECISION": {
-      "positive": 13,
-      "negative": 18
+      "positive": 14,
+      "negative": 16
     },
     "TS-AGENT-EVIDENCE-CONTRADICTION": {
-      "positive": 15,
+      "positive": 13,
       "negative": 15
     }
   },
@@ -78,5 +78,10 @@
       "datasetVersion": "datasets-server train split, retrieved 2026-12-06"
     }
   ],
+  "overrides": {
+    "applied": 21,
+    "dropped": 12,
+    "relabeled": 9
+  },
   "rejected": []
 }
