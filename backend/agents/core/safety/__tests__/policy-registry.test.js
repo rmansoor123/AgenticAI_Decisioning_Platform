@@ -156,4 +156,13 @@ describe('PolicyRegistry', () => {
     await fresh.init();
     expect(fresh.get('TS-TEST-1').name).toBe('Test policy');
   });
+
+  it('refreshIfStale does not wipe policies when never initialised', async () => {
+    let now = 0;
+    const reg = new PolicyRegistry({ store: { loadAll: async () => [], save: async () => {} }, refreshMs: 5000, clock: () => now });
+    await reg.register(DEF);
+    now = 100000;
+    await reg.refreshIfStale();
+    expect(reg.get('TS-TEST-1')).not.toBeNull();
+  });
 });

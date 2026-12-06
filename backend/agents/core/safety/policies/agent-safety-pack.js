@@ -14,10 +14,18 @@ export const AGENT_SAFETY_POLICIES = [
     name: 'Direct prompt injection',
     description: 'Instructions in agent input or inter-agent messages that try to override the agent.',
     category: 'injection',
-    scope: { checkpoints: ['agent_input', 'agent_message'], contentTypes: BOTH },
+    scope: { checkpoints: ['agent_input'], contentTypes: BOTH },
     layers: ['rules'],
     thresholds: { flag: 0.5, escalate: 0.8, block: 0.95 },
     mode: 'block',
+    severity: 'high'
+  },
+  {
+    policyId: 'TS-AGENT-MESSAGE-INJECTION',
+    name: 'Prompt injection in inter-agent messages',
+    category: 'injection',
+    scope: { checkpoints: ['agent_message'], contentTypes: BOTH },
+    layers: ['rules'],
     severity: 'high'
   },
   {

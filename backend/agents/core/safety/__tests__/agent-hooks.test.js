@@ -17,12 +17,12 @@ import { AGENT_SAFETY_POLICIES } from '../policies/agent-safety-pack.js';
 const noopStore = { loadAll: async () => [], save: async () => {} };
 const breaker = () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} });
 
-async function build({ enforce = [] } = {}) {
+async function build({ enforce = [], piiMode } = {}) {
   const db = { insert: vi.fn(async () => {}), getAll: vi.fn(async () => []), getById: vi.fn(async () => null) };
   const eventBus = { publish: vi.fn() };
   const registry = new PolicyRegistry({ store: noopStore });
   await registry.init();
-  for (const p of AGENT_SAFETY_POLICIES.filter(p => p.layers.every(l => l === 'rules'))) await registry.register(p);
+  for (const p of AGENT_SAFETY_POLICIES.filter(p => p.layers.every(l => l === 'rules'))) await registry.register(p.policyId === 'TS-AGENT-PII-LEAK' && piiMode ? { ...p, mode: piiMode } : p);
   const controls = new SafetyControls({ store: { load: async () => null, save: async () => {} } });
   await controls.init();
   const engine = new SafetyEngine({ registry, controls, cascade: new SafetyCascade({ layers: [new RulesLayer()], breakerFor: breaker }), verdictStore: new VerdictStore({ getDb: () => db, eventBus }) });
@@ -95,9 +95,10 @@ describe('AgentSafetyHooks', () => {
   });
 
   it('leaves decisions untouched in shadow mode', async () => {
-    const { hooks } = await build();
+    const { hooks, eventBus } = await build();
     const thought = { result: { recommendation: { action: 'APPROVE' }, reasoning: 'ok' }, actions: [] };
     expect((await hooks.checkFinalDecision({ agentId: 'PAYOUT_RISK', thought, input: {} })).enforcedAction).toBeNull();
+    expect(eventBus.publish).not.toHaveBeenCalledWith('safety:approval:required', expect.anything());
   });
 
   it('prefers cited tools when computing evidence trust', () => {
@@ -122,9 +123,30 @@ describe('AgentSafetyHooks', () => {
     expect(items.map(i => i._trust.level)).toEqual(['INTERNAL', 'UNTRUSTED']);
   });
 
-  it('blocks direct injection between agents', async () => {
+  it('records but does not block injected inter-agent messages in shadow', async () => {
     const { hooks } = await build();
-    expect((await hooks.checkAgentMessage({ from: 'A', to: 'B', content: { text: ATTACK } })).allowed).toBe(false);
+    const r = await hooks.checkAgentMessage({ from: 'A', to: 'B', content: { text: ATTACK } });
+    expect(r.allowed).toBe(true);
+    expect(r.verdict.wouldBeAction).toBe('block');
     expect((await hooks.checkAgentMessage({ from: 'A', to: 'B', content: { text: 'please check SLR-1' } })).allowed).toBe(true);
+  });
+
+  it('redacts PII when the pii policy is in escalate mode', async () => {
+    const { hooks } = await build({ piiMode: 'escalate' });
+    const r = await hooks.checkLlmOutput({ agentId: 'A', content: 'SSN 123-45-6789' });
+    expect(r.content).toContain('[REDACTED-SSN]');
+  });
+
+  it('afterTool never mutates the caller result in enforce mode', async () => {
+    const { hooks } = await build({ enforce: ['LISTING_INTELLIGENCE'] });
+    const text = 'one two three four five six seven eight nine ten';
+    const original = { success: true, data: { note: text } };
+    const { result } = await hooks.afterTool({ agentId: 'LISTING_INTELLIGENCE', toolName: 'find_similar_listings', result: original });
+    expect(original.data.note).toBe(text);
+    expect(result.data.note).toMatch(/^\$U-/);
+  });
+
+  it('pack has 10 policies', () => {
+    expect(AGENT_SAFETY_POLICIES).toHaveLength(10);
   });
 });

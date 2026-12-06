@@ -80,7 +80,7 @@ export class PolicyRegistry {
     this.refreshMs = refreshMs;
     this.clock = clock;
     this.policies = new Map();
-    this.loadedAt = 0;
+    this.loadedAt = null; // null = never initialised
   }
 
   async init() {
@@ -92,6 +92,7 @@ export class PolicyRegistry {
   }
 
   async refreshIfStale() {
+    if (this.loadedAt === null) return;
     if (this.clock() - this.loadedAt < this.refreshMs) return;
     try {
       const rows = await this.store.loadAll();

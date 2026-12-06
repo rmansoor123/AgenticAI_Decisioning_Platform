@@ -4,7 +4,7 @@
  * few lines that call one of these methods; all policy logic lives in the
  * engine and gatekeeper.
  */
-import { TRUST } from './constants.js';
+import { TRUST, actionRank } from './constants.js';
 import { attachTrust, getTrust, getAt, setAt, expandPath, findFreeText } from './containment/trust-labels.js';
 import { getToolManifest } from './containment/tool-manifests.js';
 import { runInToolContext } from './containment/egress-guard.js';
@@ -81,24 +81,26 @@ export class AgentSafetyHooks {
     }
     if (!result || typeof result !== 'object') return { result, verdict };
 
-    attachTrust(result, { level: manifest.outputTrust, source: toolName });
+    let out = result;
     const agent = this.manifests.getAgent(agentId);
     if (agent.privileged && this.gatekeeper.modeFor(agentId) === 'enforce') {
-      const explicit = manifest.untrustedFields.flatMap(spec => expandPath(result, spec));
-      const heuristic = findFreeText(result.data ?? {}).map(p => `data.${p}`);
+      out = structuredClone(result);
+      const explicit = manifest.untrustedFields.flatMap(spec => expandPath(out, spec));
+      const heuristic = findFreeText(out.data ?? {}).map(p => `data.${p}`);
       for (const path of new Set([...explicit, ...heuristic])) {
-        const value = getAt(result, path);
-        if (typeof value === 'string' && value.length > 0) setAt(result, path, this.refStore.put(value));
+        const value = getAt(out, path);
+        if (typeof value === 'string' && value.length > 0) setAt(out, path, this.refStore.put(value));
       }
     }
-    return { result, verdict };
+    attachTrust(out, { level: manifest.outputTrust, source: toolName });
+    return { result: out, verdict };
   }
 
   async checkLlmOutput({ agentId, content }) {
     if (typeof content !== 'string' || content.length === 0) return { content, blocked: false, verdict: null };
     const verdict = await this.engine.check({ checkpoint: 'llm_output', content, contentType: 'text', agentId });
     if (verdict.action === 'block') return { content: null, blocked: true, verdict };
-    const piiFlagged = verdict.policyResults.some(r => r.category === 'pii_leak' && r.effective === 'flag');
+    const piiFlagged = verdict.policyResults.some(r => r.category === 'pii_leak' && actionRank(r.effective) >= actionRank('flag'));
     return { content: piiFlagged ? redactPII(content) : content, blocked: false, verdict };
   }
 
