@@ -35,9 +35,17 @@ function Overview({ policy, onSave, busy }) {
   const [reason, setReason] = useState('')
   useEffect(() => { setDraft(policy); setReason('') }, [policy])
   const set = (k, v) => setDraft(d => ({ ...d, [k]: v }))
-  const setT = (k, v) => setDraft(d => ({ ...d, thresholds: { ...d.thresholds, [k]: Number(v) } }))
+  // Thresholds are kept as the raw input text so an empty field is rejected, never saved as 0.
+  const setT = (k, v) => setDraft(d => ({ ...d, thresholds: { ...d.thresholds, [k]: v } }))
+  const thresholdErrors = Object.fromEntries(['flag', 'escalate', 'block'].map(k => {
+    const raw = String(draft.thresholds[k] ?? '').trim()
+    const n = Number(raw)
+    return [k, raw === '' ? 'Required' : (!Number.isFinite(n) || n < 0 || n > 1) ? 'Must be a number from 0 to 1' : null]
+  }).filter(([, e]) => e))
+  const hasThresholdErrors = Object.keys(thresholdErrors).length > 0
   const toggleLayer = (l) => set('layers', draft.layers.includes(l) ? draft.layers.filter(x => x !== l) : [...draft.layers, l])
-  const changes = { name: draft.name, description: draft.description, severity: draft.severity, failMode: draft.failMode, thresholds: draft.thresholds, layers: draft.layers }
+  const thresholds = Object.fromEntries(Object.entries(draft.thresholds).map(([k, v]) => [k, Number(v)]))
+  const changes = { name: draft.name, description: draft.description, severity: draft.severity, failMode: draft.failMode, thresholds, layers: draft.layers }
   return (
     <div className="space-y-4">
       <div className="grid gap-4 md:grid-cols-2">
@@ -52,7 +60,10 @@ function Overview({ policy, onSave, busy }) {
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         {['flag', 'escalate', 'block'].map(k => (
-          <Field key={k} label={`${k} threshold`}><input type="number" step="0.01" min="0" max="1" className={inputCls} value={draft.thresholds[k]} onChange={e => setT(k, e.target.value)} /></Field>
+          <Field key={k} label={`${k} threshold`}>
+            <input type="number" step="0.01" min="0" max="1" aria-invalid={Boolean(thresholdErrors[k])} className={thresholdErrors[k] ? inputCls.replace('border-gray-700', 'border-red-500') : inputCls} value={draft.thresholds[k] ?? ''} onChange={e => setT(k, e.target.value)} />
+            {thresholdErrors[k] && <span className="mt-1 block text-xs text-red-400">{thresholdErrors[k]}</span>}
+          </Field>
         ))}
       </div>
       <Field label="Layers">
@@ -65,7 +76,7 @@ function Overview({ policy, onSave, busy }) {
       <p className="text-xs text-gray-500">Scope: {policy.scope.checkpoints.join(', ')} · {(policy.scope.contentTypes || []).join(', ')} · category {policy.category} · v{policy.version} · pack v{policy.packVersion}</p>
       <div className="flex gap-2">
         <input className={inputCls} placeholder="Reason for change (recorded in version history)" value={reason} onChange={e => setReason(e.target.value)} />
-        <button disabled={busy} onClick={() => onSave(changes, reason)} className="flex shrink-0 items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50"><Save className="h-4 w-4" />Save version</button>
+        <button disabled={busy || hasThresholdErrors} title={hasThresholdErrors ? 'Fix the threshold errors first' : undefined} onClick={() => { if (!hasThresholdErrors) onSave(changes, reason) }} className="flex shrink-0 items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50"><Save className="h-4 w-4" />Save version</button>
       </div>
     </div>
   )
@@ -156,8 +167,8 @@ function Evidence({ policy, onMode, busy }) {
   }
   return (
     <div className="space-y-5">
-      <div className="grid gap-3 sm:grid-cols-3">
-        {[['Precision', pct(m.precision), `gate ≥ ${pct(g.minPrecision)}`], ['Recall', pct(m.recall), `gate ≥ ${pct(g.minRecall)}`], ['Samples', m.sampleSize ?? 0, `gate ≥ ${g.minSamples}`]].map(([label, value, gate]) => (
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {[['Precision', pct(m.precision), `gate ≥ ${pct(g.minPrecision)}`], ['Recall', pct(m.recall), `gate ≥ ${pct(g.minRecall)}`], ['Samples', m.sampleSize ?? 0, `gate ≥ ${g.minSamples}`], ['In-domain samples', m.inDomainSamples ?? 0, `gate ≥ ${g.minInDomainSamples ?? 20}`]].map(([label, value, gate]) => (
           <div key={label} className="rounded-xl border border-gray-800 bg-gray-950 p-3">
             <div className="text-xs uppercase tracking-wide text-gray-500">{label}</div>
             <div className="mt-1 text-xl font-semibold tabular-nums text-gray-100">{value}</div>
@@ -204,7 +215,7 @@ function Evidence({ policy, onMode, busy }) {
           )}
         </div>
         {gates && (
-          <p className="text-xs text-amber-300">Gates not met — samples {String(gates.checks?.samples)}, precision {String(gates.checks?.precision)}, recall {String(gates.checks?.recall)}. Run <span className="font-mono">npm run eval:safety</span> or label more cases, or override with a reason.</p>
+          <p className="text-xs text-amber-300">Gates not met — samples {String(gates.checks?.samples)}, precision {String(gates.checks?.precision)}, recall {String(gates.checks?.recall)}, fresh {String(gates.checks?.fresh)}, in-domain {String(gates.checks?.inDomain)}. Metrics are stale (fresh false) when layers, thresholds, constitution, scope, severity, category, categories or fail mode changed since they were measured. Run <span className="font-mono">npm run eval:safety</span> or label more cases, or override with a reason.</p>
         )}
       </div>
     </div>
