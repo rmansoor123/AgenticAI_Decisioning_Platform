@@ -130,6 +130,12 @@ describe('SafetyEngine', () => {
     expect(v.contentPreview).not.toContain('4111');
   });
 
+  it('redacts a PII token that straddles the 200-char preview boundary', async () => {
+    const v = await engine([], {}).check({ checkpoint: 'agent_input', content: `${'x'.repeat(195)} 4111 1111 1111 1111 ${'y'.repeat(500)}` });
+    expect(v.contentPreview.length).toBeLessThanOrEqual(200);
+    expect(v.contentPreview).not.toMatch(/4111|1111/);
+  });
+
   it('tracks late verdicts in stats', async () => {
     const continuation = Promise.resolve({ perPolicy: { P1: { score: 0.95, evidence: [], layerScores: {} } }, layers: [], degraded: [], costUsd: 0, partial: false });
     const e = engine([policy({ policyId: 'P1', mode: 'block' })], { P1: { score: 0.1, evidence: [], layerScores: {} } }, { cascadeExtra: { partial: true, continuation } });

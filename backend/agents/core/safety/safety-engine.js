@@ -33,7 +33,7 @@ export class SafetyEngine {
         contentType,
         agentId,
         contentHash: createHash('sha256').update(text).digest('hex').slice(0, 16),
-        contentPreview: redactPII(text).slice(0, 200),
+        contentPreview: redactPII(text.slice(0, 400)).slice(0, 200),
         createdAt: new Date(started).toISOString(),
         dryRun
       };

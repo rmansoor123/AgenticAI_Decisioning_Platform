@@ -28,8 +28,10 @@ export class ContainmentEventStore {
     if (full.enforced) s.enforced++;
     this.recent.push(full);
     if (this.recent.length > RECENT_MAX) this.recent.shift();
+    // Fire-and-forget (like VerdictStore): persistence must never block the agent path.
     try {
-      await this.getDb().insert('containment_events', 'event_id', full.eventId, full);
+      Promise.resolve(this.getDb().insert('containment_events', 'event_id', full.eventId, full))
+        .catch(err => console.warn('[safety] containment event persist failed:', err.message));
     } catch (err) {
       console.warn('[safety] containment event persist failed:', err.message);
     }
