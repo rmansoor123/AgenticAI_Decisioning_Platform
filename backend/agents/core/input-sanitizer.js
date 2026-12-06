@@ -6,7 +6,7 @@
  */
 
 // Patterns that indicate prompt injection attempts
-const INJECTION_PATTERNS = [
+export const INJECTION_PATTERNS = [
   /ignore\s+(all\s+)?previous\s+instructions/i,
   /disregard\s+(all\s+)?(previous|above|prior)/i,
   /you\s+are\s+now\s+/i,
@@ -27,7 +27,7 @@ const INJECTION_PATTERNS = [
 ];
 
 // Suspicious character sequences
-const SUSPICIOUS_CHARS = [
+export const SUSPICIOUS_CHARS = [
   /[\u200B-\u200F\u2028-\u202F\uFEFF]/, // Zero-width/invisible chars
   /[\u0000-\u0008\u000E-\u001F]/, // Control characters
 ];
