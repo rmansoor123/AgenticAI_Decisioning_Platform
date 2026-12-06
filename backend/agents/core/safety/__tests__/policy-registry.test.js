@@ -175,12 +175,13 @@ describe('PolicyRegistry promotion-gate bypasses', () => {
     await registry.register(DEF);
   });
 
-  it('requires gates for draft -> block and retired -> flag', async () => {
+  it('requires gates for draft -> block and retired -> flag, but not retired -> shadow', async () => {
     await registry.setMode('TS-TEST-1', 'draft', { actor: 'alice' });
     await expect(registry.setMode('TS-TEST-1', 'block', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
     await registry.setMode('TS-TEST-1', 'retired', { actor: 'alice' });
     await expect(registry.setMode('TS-TEST-1', 'flag', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
-    await expect(registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
+    // b1: leaving retired/draft for shadow never enforces, so it is not a promotion
+    expect((await registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).mode).toBe('shadow');
   });
 
   it('refuses metrics / promotionGates changes via update', async () => {

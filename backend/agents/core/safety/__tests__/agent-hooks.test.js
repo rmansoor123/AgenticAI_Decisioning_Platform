@@ -22,7 +22,8 @@ async function build({ enforce = [], piiMode } = {}) {
   const eventBus = { publish: vi.fn() };
   const registry = new PolicyRegistry({ store: noopStore });
   await registry.init();
-  for (const p of AGENT_SAFETY_POLICIES.filter(p => p.layers.every(l => l === 'rules'))) await registry.register(p.policyId === 'TS-AGENT-PII-LEAK' && piiMode ? { ...p, mode: piiMode } : p);
+  // b1 pack policies add semantic layers; these unit tests run the rules layer only, so keep policies that include it and reduce them to rules.
+  for (const p of AGENT_SAFETY_POLICIES.filter(p => p.layers.includes('rules') && p.policyId !== 'TS-AGENT-PROMPT-INJECTION-ML')) await registry.register({ ...p, layers: ['rules'], ...(p.policyId === 'TS-AGENT-PII-LEAK' && piiMode ? { mode: piiMode } : {}) });
   const controls = new SafetyControls({ store: { load: async () => null, save: async () => {} } });
   await controls.init();
   const engine = new SafetyEngine({ registry, controls, cascade: new SafetyCascade({ layers: [new RulesLayer()], breakerFor: breaker }), verdictStore: new VerdictStore({ getDb: () => db, eventBus }) });
@@ -146,8 +147,8 @@ describe('AgentSafetyHooks', () => {
     expect(result.data.note).toMatch(/^\$U-/);
   });
 
-  it('pack has 10 policies', () => {
-    expect(AGENT_SAFETY_POLICIES).toHaveLength(10);
+  it('pack has 13 policies', () => {
+    expect(AGENT_SAFETY_POLICIES).toHaveLength(13);
   });
 
   it('reads the action from an object-shaped decision', async () => {
