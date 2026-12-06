@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { ShieldAlert, Power, AlertTriangle, Activity, Clock, DollarSign, RefreshCw } from 'lucide-react'
 import { safeJson } from '../utils/api'
+import { loadActor, saveActor, loadAdminToken, saveAdminToken, adminHeaders } from '../components/trust-safety/adminToken'
 
 const API = '/api/trust-safety'
 const WS_URL = 'ws://localhost:3001/ws'
@@ -10,13 +11,6 @@ const ACTION_STYLES = {
   flag: 'bg-amber-500/15 text-amber-300',
   escalate: 'bg-orange-500/15 text-orange-300',
   block: 'bg-red-500/15 text-red-300'
-}
-
-function loadActor() {
-  try { return localStorage.getItem('ts-actor') || '' } catch { return '' }
-}
-function saveActor(value) {
-  try { localStorage.setItem('ts-actor', value) } catch { /* storage unavailable */ }
 }
 
 function Stat({ icon, label, value, tone = 'text-gray-100' }) {
@@ -36,6 +30,7 @@ export default function TrustSafetyCommandCenter() {
   const [error, setError] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const [actor, setActor] = useState(loadActor)
+  const [adminToken, setAdminToken] = useState(loadAdminToken)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState(false)
@@ -87,7 +82,7 @@ export default function TrustSafetyCommandCenter() {
       saveActor(actor.trim())
       const res = await fetch(`${API}/controls/kill-switch`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: adminHeaders(),
         body: JSON.stringify({ on: !killOn, actor: actor.trim(), reason })
       }).then(safeJson)
       if (!res.success) throw new Error(res.error)
@@ -143,6 +138,8 @@ export default function TrustSafetyCommandCenter() {
         {confirming && !unavailable && (
           <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_2fr_auto_auto]">
             <input value={actor} onChange={e => setActor(e.target.value)} placeholder="Your name" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white" />
+            <input type="password" value={adminToken} onChange={e => { setAdminToken(e.target.value); saveAdminToken(e.target.value) }}
+              placeholder="Admin token" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
             <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (recorded)" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white" />
             <button disabled={!actor.trim() || busy} onClick={toggleKillSwitch} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-40">Confirm</button>
             <button onClick={() => setConfirming(false)} className="rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300">Cancel</button>

@@ -32,6 +32,7 @@ const runtime = {
 };
 
 beforeAll(async () => {
+  process.env.SAFETY_ADMIN_TOKEN = 'test-admin-token';
   setSafetyRuntime(runtime);
   const app = express();
   app.use(express.json());
@@ -39,9 +40,9 @@ beforeAll(async () => {
   server = app.listen(0);
   base = `http://127.0.0.1:${server.address().port}/api/trust-safety`;
 });
-afterAll(() => { server.close(); setSafetyRuntime(null); });
+afterAll(() => { server.close(); setSafetyRuntime(null); delete process.env.SAFETY_ADMIN_TOKEN; });
 
-const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-safety-admin-token': 'test-admin-token' }, body: JSON.stringify(body) });
 
 describe('trust-safety API', () => {
   it('reports status', async () => {
@@ -58,11 +59,11 @@ describe('trust-safety API', () => {
   it('requires an actor on every mutation', async () => {
     expect((await post('/controls/kill-switch', { on: true })).status).toBe(400);
     expect((await post('/controls/kill-switch', { on: true, actor: 'alice', reason: 'test' })).status).toBe(200);
-    expect((await fetch(`${base}/policies/P1`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes: { name: 'x' } }) })).status).toBe(400);
+    expect((await fetch(`${base}/policies/P1`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-safety-admin-token': 'test-admin-token' }, body: JSON.stringify({ changes: { name: 'x' } }) })).status).toBe(400);
   });
 
   it('rejects mode changes through PATCH', async () => {
-    const res = await fetch(`${base}/policies/P1`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changes: { mode: 'block' }, actor: 'alice' }) });
+    const res = await fetch(`${base}/policies/P1`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-safety-admin-token': 'test-admin-token' }, body: JSON.stringify({ changes: { mode: 'block' }, actor: 'alice' }) });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/POST \/policies\/:policyId\/mode/);
     expect(runtime.registry.update).not.toHaveBeenCalledWith('P1', expect.objectContaining({ mode: 'block' }), expect.anything());
@@ -96,7 +97,7 @@ describe('trust-safety API', () => {
 });
 
 describe('input validation and error handling', () => {
-  const patch = (path, body) => fetch(base + path, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const patch = (path, body) => fetch(base + path, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-safety-admin-token': 'test-admin-token' }, body: JSON.stringify(body) });
 
   it('validates policy mode changes', async () => {
     expect((await post('/policies/NOPE/mode', { mode: 'block', actor: 'a' })).status).toBe(404);

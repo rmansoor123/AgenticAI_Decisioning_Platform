@@ -6,9 +6,11 @@
 import express from 'express';
 import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
 import { LIFECYCLE } from '../../../agents/core/safety/constants.js';
-import { PolicyGateError } from '../../../agents/core/safety/policy-registry.js';
+import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
+import { requireSafetyAdmin } from './admin-auth.js';
 
 const router = express.Router();
+router.use(requireSafetyAdmin());
 let initError = null;
 
 export function setSafetyInitError(err) {
@@ -53,7 +55,16 @@ const handle = (fn) => async (req, res) => {
 
 router.get('/status', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
-  res.json({ success: true, data: { enabled: true, layers: rt.cascade.installedLayerNames(), policyCount: rt.registry.list().length, controls: rt.controls.snapshot() } });
+  let spentTodayUsd = null;
+  try { spentTodayUsd = rt.budget ? await rt.budget.spentToday() : null; } catch { spentTodayUsd = null; }
+  res.json({ success: true, data: {
+    enabled: true,
+    layers: rt.cascade.installedLayerNames(),
+    layerStatus: rt.layerStatus || [],
+    budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd } : null,
+    policyCount: rt.registry.list().length,
+    controls: rt.controls.snapshot()
+  } });
 }));
 
 router.get('/stats', handle(async (_req, res) => {
@@ -93,6 +104,94 @@ router.get('/policies', handle(async (_req, res) => {
   res.json({ success: true, data: rt.registry.list() });
 }));
 
+const POLICY_ID = /^[A-Z0-9][A-Z0-9_-]{1,63}$/;
+const MAX_DRY_RUN_CHARS = 20000;
+
+router.post('/policies', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  const policy = body.policy;
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return bad(res, 'policy must be an object');
+  if (typeof policy.policyId !== 'string' || !POLICY_ID.test(policy.policyId)) return bad(res, 'policyId must be 2-64 characters of A-Z, 0-9, _ or -');
+  try {
+    res.status(201).json({ success: true, data: await rt.registry.create(policy, { actor }) });
+  } catch (err) {
+    const msg = typeof err?.message === 'string' ? err.message : '';
+    if (msg.startsWith('Policy already exists')) return res.status(409).json({ success: false, error: msg.slice(0, 200) });
+    if (msg.startsWith('Invalid policy')) return bad(res, msg.slice(0, 300));
+    throw err;
+  }
+}));
+
+router.get('/policies/:policyId/versions', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const policy = rt.registry.get(req.params.policyId);
+  if (!policy) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const summary = (v) => ({ version: v.version, mode: v.mode, supersededAt: v.supersededAt || null, supersededBy: v.supersededBy || null, changeReason: v.changeReason || null });
+  const versions = [summary({ ...policy, supersededAt: null }), ...(policy.versions || []).map(summary)].sort((a, b) => b.version - a.version);
+  res.json({ success: true, data: { current: policy.version, versions } });
+}));
+
+router.get('/policies/:policyId/diff', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const from = Number(req.query.from);
+  const to = Number(req.query.to);
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return bad(res, 'from and to must be integer versions');
+  if (!rt.registry.get(req.params.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const a = rt.registry.getVersion(req.params.policyId, from);
+  const b = rt.registry.getVersion(req.params.policyId, to);
+  if (!a || !b) return res.status(404).json({ success: false, error: 'Version not found' });
+  res.json({ success: true, data: diffVersions(a, b) });
+}));
+
+router.post('/policies/:policyId/dry-run', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const policy = rt.registry.get(req.params.policyId);
+  if (!policy) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const { content } = body;
+  if (content === undefined || content === null || content === '') return bad(res, 'content is required');
+  const size = typeof content === 'string' ? content.length : JSON.stringify(content).length;
+  if (size > MAX_DRY_RUN_CHARS) return bad(res, `content must be at most ${MAX_DRY_RUN_CHARS} characters`);
+  const checkpoint = typeof body.checkpoint === 'string' ? body.checkpoint : policy.scope.checkpoints[0];
+  const contentType = body.contentType || (typeof content === 'string' ? 'text' : 'json');
+  const verdict = await rt.engine.check({ checkpoint, content, contentType, dryRun: true, policyIds: [policy.policyId], forceAllLayers: true, budgetMs: 30000 });
+  res.json({ success: true, data: verdict });
+}));
+
+router.post('/exemplars', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!rt.registry.get(body.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  if (!['violation', 'benign'].includes(body.label)) return bad(res, 'label must be violation or benign');
+  if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 4000) return bad(res, 'text must be 1-4000 characters');
+  const exemplar = await rt.exemplars.add({ policyId: body.policyId, text: body.text, label: body.label, source: typeof body.source === 'string' ? body.source.slice(0, 64) : 'manual', verdictId: typeof body.verdictId === 'string' ? body.verdictId : null, actor });
+  res.status(201).json({ success: true, data: exemplar });
+}));
+
+router.get('/exemplars', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const policyId = typeof req.query.policyId === 'string' ? req.query.policyId : undefined;
+  res.json({ success: true, data: await rt.exemplars.list({ policyId, limit: parseLimit(req.query.limit, 100) }) });
+}));
+
+const rowData = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
+
+router.get('/eval/runs', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const rows = await rt.getDb().getAll('safety_eval_runs', parseLimit(req.query.limit, 20), 0);
+  res.json({ success: true, data: rows.map(rowData).filter(Boolean) });
+}));
+
+router.get('/eval/runs/:runId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const run = rowData(await rt.getDb().getById('safety_eval_runs', 'run_id', req.params.runId));
+  if (!run) return res.status(404).json({ success: false, error: 'Eval run not found' });
+  res.json({ success: true, data: run });
+}));
+
 router.get('/policies/:policyId', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const policy = rt.registry.get(req.params.policyId);
@@ -129,7 +228,7 @@ router.post('/policies/:policyId/mode', handle(async (req, res) => {
   const reason = typeof body.reason === 'string' ? body.reason : '';
   if (!LIFECYCLE.includes(mode)) return bad(res, `mode must be one of: ${LIFECYCLE.join(', ')}`);
   if (overrideGates === true && !reason.trim()) return bad(res, 'reason is required when overrideGates is true');
-  res.json({ success: true, data: await rt.registry.setMode(req.params.policyId, mode, { actor, reason, overrideGates }) });
+  res.json({ success: true, data: await rt.registry.setMode(req.params.policyId, mode, { actor, reason, overrideGates: overrideGates === true }) });
 }));
 
 router.post('/policies/:policyId/rollback', handle(async (req, res) => {

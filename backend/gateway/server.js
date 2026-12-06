@@ -408,7 +408,12 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 const PORT = process.env.PORT || 3001;
 
 // Middleware
-app.use(cors());
+// Trust & safety API: browser access only from the configured UI origins (its
+// mutations also need X-Safety-Admin-Token). All other routes keep open CORS.
+const SAFETY_CORS_ORIGINS = (process.env.SAFETY_CORS_ORIGINS || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean);
+app.use(cors((req, callback) => callback(null, req.path.startsWith('/api/trust-safety')
+  ? { origin: SAFETY_CORS_ORIGINS, allowedHeaders: ['Content-Type', 'X-Safety-Admin-Token'], methods: ['GET', 'POST', 'PATCH', 'DELETE'] }
+  : {})));
 app.use(express.json({ limit: '10mb' }));
 
 // Request logging + SLA tracking
