@@ -91,11 +91,9 @@ function ibanValid(iban) {
   }
 }
 
-function hasSsnContext(text, match) {
-  const idx = text.indexOf(match);
-  if (idx === -1) return false;
-  const start = Math.max(0, idx - 20);
-  const context = text.substring(start, idx);
+function hasSsnContext(text, matchIndex) {
+  const start = Math.max(0, matchIndex - 20);
+  const context = text.substring(start, matchIndex);
   return /\b(?:ssn|social\s+security)\b/i.test(context);
 }
 
@@ -151,10 +149,10 @@ export const DETECTORS = {
     let certainSsn = false;
     let maxNonCertainScore = 0;
 
-    // Check SSN: certain only with context
-    const ssnMatches = text.match(SSN) || [];
+    // Check SSN: certain only with context (check each match at its own index)
+    const ssnMatches = [...text.matchAll(SSN)];
     for (const match of ssnMatches) {
-      if (hasSsnContext(text, match)) {
+      if (hasSsnContext(text, match.index)) {
         certainSsn = true;
         evidence.push({ reason: 'pii:ssn-certain', span: '***-**-****' });
       } else {
@@ -198,15 +196,17 @@ export const DETECTORS = {
     const weak = hits(MEMORY_POISON_WEAK, text);
     const injection = hits(INJECTION_PATTERNS, text);
     const evidence = [...strong, ...weak, ...injection];
-    const total = strong.length + weak.length + injection.length;
+    // Injection patterns count as strong signals in memory poisoning context
+    const strongCount = strong.length + injection.length;
+    const total = strongCount + weak.length;
 
     let score = 0;
     let certain = false;
 
-    if (strong.length >= 1 && total >= 2) {
+    if (strongCount >= 1 && total >= 2) {
       score = 1;
       certain = true;
-    } else if (strong.length >= 1) {
+    } else if (strongCount >= 1) {
       score = 0.8;
       certain = false;
     } else if (weak.length >= 2) {
