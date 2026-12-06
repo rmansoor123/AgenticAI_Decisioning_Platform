@@ -50,6 +50,13 @@ def _get_backend():
 @router.post("/search")
 async def vector_search(req: SearchRequest):
     """Search for similar documents in a vector collection."""
+    try:
+        return await _vector_search(req)
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
+async def _vector_search(req: SearchRequest):
     backend = _get_backend()
 
     if backend == "qdrant":
@@ -80,6 +87,13 @@ async def vector_search(req: SearchRequest):
 @router.post("/ingest")
 async def vector_ingest(req: IngestRequest):
     """Ingest documents into a vector collection."""
+    try:
+        return await _vector_ingest(req)
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
+async def _vector_ingest(req: IngestRequest):
     backend = _get_backend()
     docs = [{"id": d.id, "text": d.text, "metadata": d.metadata} for d in req.documents]
 

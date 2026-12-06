@@ -17,6 +17,7 @@ import platformUpgrade from './011-platform-upgrade.js';
 import lifecycleTables from './012-lifecycle-tables.js';
 import safetyChecklist from './013-safety-checklist.js';
 import aiTrustSafety from './014-ai-trust-safety.js';
+import aiTrustSafetyB1 from './015-ai-trust-safety-b1.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -32,7 +33,8 @@ const migrations = [
   { version: '011', name: 'platform-upgrade', migration: platformUpgrade },
   { version: '012', name: 'lifecycle-tables', migration: lifecycleTables },
   { version: '013', name: 'safety-checklist', migration: safetyChecklist },
-  { version: '014', name: 'ai-trust-safety', migration: aiTrustSafety }
+  { version: '014', name: 'ai-trust-safety', migration: aiTrustSafety },
+  { version: '015', name: 'ai-trust-safety-b1', migration: aiTrustSafetyB1 }
 ];
 
 /**

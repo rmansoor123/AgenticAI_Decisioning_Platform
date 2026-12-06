@@ -217,7 +217,9 @@ function getIdField(table) {
     safety_verdicts: 'verdict_id',
     safety_controls: 'control_id',
     containment_events: 'event_id',
-    capability_manifests: 'agent_id'
+    capability_manifests: 'agent_id',
+    safety_exemplars_meta: 'exemplar_id',
+    safety_eval_runs: 'run_id'
   };
   return idFields[table] || 'id';
 }
