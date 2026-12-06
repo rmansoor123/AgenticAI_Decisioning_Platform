@@ -136,6 +136,22 @@ describe('SafetyEngine', () => {
     expect(v.contentPreview).not.toMatch(/4111|1111/);
   });
 
+  it('redacts PII from judge rationales and evidence spans', async () => {
+    const v = await engine([policy({ policyId: 'P1' })], { P1: { score: 0.8, layerScores: { llm_judge: 0.8 }, evidence: [
+      { layer: 'llm_judge', reason: 'judge', rationale: 'Seller posted card 4111 1111 1111 1111 and SSN 123-45-6789 in the note.' },
+      { layer: 'llm_judge', reason: 'judge_span', span: 'card 4111 1111 1111 1111' },
+      { layer: 'rules', reason: 'no_text' }
+    ] } }).check({ checkpoint: 'agent_input', content: 'x' });
+    const [judge, span, other] = v.policyResults[0].evidence;
+    expect(judge.rationale).toContain('[REDACTED-CARD]');
+    expect(judge.rationale).toContain('[REDACTED-SSN]');
+    expect(judge.rationale).not.toMatch(/4111|123-45-6789/);
+    expect(span.span).not.toContain('4111');
+    expect(other).toEqual({ layer: 'rules', reason: 'no_text' });
+    const stored = JSON.stringify(db.tables.safety_verdicts.get(v.verdictId));
+    expect(stored).not.toMatch(/4111 1111|123-45-6789/);
+  });
+
   it('tracks late verdicts in stats', async () => {
     const continuation = Promise.resolve({ perPolicy: { P1: { score: 0.95, evidence: [], layerScores: {} } }, layers: [], degraded: [], costUsd: 0, partial: false });
     const e = engine([policy({ policyId: 'P1', mode: 'block' })], { P1: { score: 0.1, evidence: [], layerScores: {} } }, { cascadeExtra: { partial: true, continuation } });

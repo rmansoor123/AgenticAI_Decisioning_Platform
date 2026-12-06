@@ -9,6 +9,15 @@ import { randomUUID, createHash } from 'crypto';
 import { redactPII } from './layers/rules-layer.js';
 import { DEFAULT_BUDGETS_MS, SEVERITY_RANK, actionRank, capByMode, mostSevere, scoreToAction, toText } from './constants.js';
 
+/** Evidence is persisted and shown in the UI: redact PII in quoted spans and judge rationales. */
+function redactEvidence(e) {
+  if (!e || typeof e !== 'object') return e;
+  const out = { ...e };
+  if (typeof out.span === 'string') out.span = redactPII(out.span);
+  if (typeof out.rationale === 'string') out.rationale = redactPII(out.rationale);
+  return out;
+}
+
 const EMPTY_RESULT = { perPolicy: {}, layers: [], degraded: [], partial: false, cacheHit: false, costUsd: 0, continuation: null };
 
 export class SafetyEngine {
@@ -115,7 +124,7 @@ export class SafetyEngine {
         effective,
         failClosed,
         layerScores: st.layerScores,
-        evidence: (st.evidence || []).slice(0, 10).map(e => (e && typeof e.span === 'string' ? { ...e, span: redactPII(e.span) } : e))
+        evidence: (st.evidence || []).slice(0, 10).map(redactEvidence)
       };
     });
 

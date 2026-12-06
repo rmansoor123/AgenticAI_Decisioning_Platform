@@ -15,7 +15,8 @@ import { initSafety } from '../../agents/core/safety/bootstrap.js';
 import { SafetyCascade } from '../../agents/core/safety/safety-cascade.js';
 import { DEFAULT_BUDGETS_MS } from '../../agents/core/safety/constants.js';
 import { readJsonl } from './golden/schema.js';
-import { summarize, combineGroups } from './metrics.js';
+import { summarize } from './metrics.js';
+import { erroredCase, partitionResults, planMetricsRecording } from './recording.js';
 
 const DATA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'golden/data');
 
@@ -92,10 +93,9 @@ async function main() {
     const cascade = new SafetyCascade({ layers });
     const raw = await pool(cases, concurrency, async (c) => {
       try { return await evaluateCase(rt, cascade, c, { forced: Boolean(layerName), layerName }); }
-      catch (err) { return { caseId: c.caseId, error: err.message }; }
+      catch (err) { return erroredCase(c.caseId, err); }
     });
-    const errored = raw.filter(r => r && r.error);
-    const records = raw.filter(r => r && !r.error);
+    const { records, errored } = partitionResults(raw);
     const scoped = layerName ? policyIds.filter(id => rt.registry.get(id).layers.includes(layerName)) : policyIds;
     summaries[name] = { ...summarize(records, scoped), errors: errored.length };
     if (errored.length) console.warn(`${name}: ${errored.length} case(s) errored, excluded from metrics (first: ${errored[0].caseId}: ${errored[0].error})`);
@@ -122,18 +122,15 @@ async function main() {
       avgScore: full.macroF1, minScore: f1s.length ? Math.min(...f1s) : 0, maxScore: f1s.length ? Math.max(...f1s) : 0,
       evalCount: cases.length, scoreTrend: 'stable'
     });
-    if (process.argv.includes('--no-record-metrics')) {
-      console.log('recordMetrics skipped (--no-record-metrics)');
-    } else if (limit > 0) {
-      console.log('NOTICE: --limit set, skipping registry.recordMetrics (partial golden set must not feed promotion gates)');
-    } else {
-      // Only the non-synthetic slice (handwritten + public) may feed promotion gates.
-      for (const [policyId, m] of Object.entries(full.perPolicy)) {
-        const slice = combineGroups(m.bySource, ['handwritten', 'public']);
-        if (slice.n === 0) continue;
-        await rt.registry.recordMetrics(policyId, { precision: slice.precision, recall: slice.recall, f1: slice.f1, sampleSize: slice.n }, { source: `golden-set:${runId}:non-synthetic` });
-      }
-    }
+  }
+  // Only a clean full run (no errors, nothing degraded) over the whole golden set
+  // may feed promotion gates, and only its non-synthetic slice (recording.js).
+  const plan = planMetricsRecording(full, { runId, goldenSha: manifest.sha256, limit, noRecord: process.argv.includes('--no-record-metrics') });
+  if (!plan.record) {
+    console.log(`NOTICE: registry.recordMetrics skipped: ${plan.reason}`);
+  } else {
+    for (const e of plan.entries) await rt.registry.recordMetrics(e.policyId, e.metrics, { source: e.source });
+    console.log(`registry.recordMetrics: recorded ${plan.entries.length} polic(ies) from ${plan.entries[0]?.source ?? runId}`);
   }
   console.log(`\nrun ${runId} saved — total cost $${costUsd.toFixed(4)}`);
   console.table(Object.fromEntries(Object.entries(full?.perPolicy || {}).map(([id, m]) => [id, { n: m.all.n, precision: m.all.precision, recall: m.all.recall, f1: m.all.f1 }])));
