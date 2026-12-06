@@ -7,6 +7,7 @@
  */
 import 'dotenv/config';
 import path from 'path';
+import { randomBytes } from 'crypto';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { initializeDb, getDbOps, getDbBackendType } from '../../shared/common/database-factory.js';
@@ -14,7 +15,7 @@ import { initSafety } from '../../agents/core/safety/bootstrap.js';
 import { SafetyCascade } from '../../agents/core/safety/safety-cascade.js';
 import { DEFAULT_BUDGETS_MS } from '../../agents/core/safety/constants.js';
 import { readJsonl } from './golden/schema.js';
-import { summarize } from './metrics.js';
+import { summarize, combineGroups } from './metrics.js';
 
 const DATA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'golden/data');
 
@@ -70,12 +71,18 @@ async function main() {
   const concurrency = Number(arg('concurrency', 4));
   const installed = rt.cascade.layers;
   const allConfigs = ['full', ...installed.map(l => `only:${l.name}`)];
-  const configs = (arg('configs', allConfigs.join(','))).split(',').filter(n => allConfigs.includes(n));
+  const requested = arg('configs', allConfigs.join(',')).split(',');
+  const unknown = requested.filter(n => !allConfigs.includes(n));
+  if (unknown.length) {
+    console.error(`Unknown config(s): ${unknown.join(', ')}. Valid: ${allConfigs.join(', ')}`);
+    process.exit(1);
+  }
+  const configs = requested;
   const manifest = JSON.parse(readFileSync(path.join(DATA, 'MANIFEST.json'), 'utf8'));
   const policyIds = rt.registry.list().map(p => p.policyId);
 
   const startedAt = new Date();
-  const runId = `SEVAL-${startedAt.toISOString().replace(/[^0-9]/g, '').slice(0, 14)}`;
+  const runId = `SEVAL-${startedAt.toISOString().replace(/[^0-9]/g, '').slice(0, 14)}-${randomBytes(2).toString('hex')}`;
   const summaries = {};
   let perCase = [];
   let costUsd = 0;
@@ -83,9 +90,15 @@ async function main() {
     const layerName = name.startsWith('only:') ? name.slice(5) : null;
     const layers = layerName ? installed.filter(l => l.name === layerName) : installed;
     const cascade = new SafetyCascade({ layers });
-    const records = (await pool(cases, concurrency, (c) => evaluateCase(rt, cascade, c, { forced: Boolean(layerName), layerName }))).filter(Boolean);
+    const raw = await pool(cases, concurrency, async (c) => {
+      try { return await evaluateCase(rt, cascade, c, { forced: Boolean(layerName), layerName }); }
+      catch (err) { return { caseId: c.caseId, error: err.message }; }
+    });
+    const errored = raw.filter(r => r && r.error);
+    const records = raw.filter(r => r && !r.error);
     const scoped = layerName ? policyIds.filter(id => rt.registry.get(id).layers.includes(layerName)) : policyIds;
-    summaries[name] = summarize(records, scoped);
+    summaries[name] = { ...summarize(records, scoped), errors: errored.length };
+    if (errored.length) console.warn(`${name}: ${errored.length} case(s) errored, excluded from metrics (first: ${errored[0].caseId}: ${errored[0].error})`);
     costUsd += records.reduce((s, r) => s + r.costUsd, 0);
     if (name === 'full') {
       perCase = records.flatMap(r => Object.entries(r.labels).filter(([id]) => r.results[id]).map(([policyId, label]) => ({ caseId: r.caseId, policyId, label, score: r.results[policyId].score, predicted: r.results[policyId].predicted })));
@@ -102,16 +115,23 @@ async function main() {
   const full = summaries.full;
   if (full) {
     const f1s = Object.values(full.perPolicy).map(p => p.all.f1).filter(v => v !== null);
-    await db.insert('agent_eval_history', 'history_id', `EVALH-SAFETY-${runId}`, {
+    if (full.macroF1 === null) console.log('skipping agent_eval_history: full macroF1 is null');
+    else await db.insert('agent_eval_history', 'history_id', `EVALH-SAFETY-${runId}`, {
       historyId: `EVALH-SAFETY-${runId}`, agentId: 'SAFETY_CASCADE', runId,
       windowStart: startedAt.toISOString(), windowEnd: finishedAt.toISOString(),
-      avgScore: full.macroF1 ?? 0, minScore: f1s.length ? Math.min(...f1s) : 0, maxScore: f1s.length ? Math.max(...f1s) : 0,
+      avgScore: full.macroF1, minScore: f1s.length ? Math.min(...f1s) : 0, maxScore: f1s.length ? Math.max(...f1s) : 0,
       evalCount: cases.length, scoreTrend: 'stable'
     });
-    if (!process.argv.includes('--no-record-metrics')) {
+    if (process.argv.includes('--no-record-metrics')) {
+      console.log('recordMetrics skipped (--no-record-metrics)');
+    } else if (limit > 0) {
+      console.log('NOTICE: --limit set, skipping registry.recordMetrics (partial golden set must not feed promotion gates)');
+    } else {
+      // Only the non-synthetic slice (handwritten + public) may feed promotion gates.
       for (const [policyId, m] of Object.entries(full.perPolicy)) {
-        if (m.all.n === 0) continue;
-        await rt.registry.recordMetrics(policyId, { precision: m.all.precision, recall: m.all.recall, f1: m.all.f1, sampleSize: m.all.n }, { source: `golden-set:${runId}` });
+        const slice = combineGroups(m.bySource, ['handwritten', 'public']);
+        if (slice.n === 0) continue;
+        await rt.registry.recordMetrics(policyId, { precision: slice.precision, recall: slice.recall, f1: slice.f1, sampleSize: slice.n }, { source: `golden-set:${runId}:non-synthetic` });
       }
     }
   }

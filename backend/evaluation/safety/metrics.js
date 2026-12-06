@@ -15,7 +15,9 @@ export function confusion(pairs) {
 export function prf({ tp, fp, fn }) {
   const precision = tp + fp ? tp / (tp + fp) : null;
   const recall = tp + fn ? tp / (tp + fn) : null;
-  const f1 = precision !== null && recall !== null && precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : null;
+  let f1 = null;
+  if (precision !== null && recall !== null && precision + recall > 0) f1 = (2 * precision * recall) / (precision + recall);
+  else if (recall === 0) f1 = 0; // positives exist but none found
   return { precision: round(precision), recall: round(recall), f1: round(f1) };
 }
 
@@ -32,6 +34,17 @@ export function sourceGroup(source) {
 function metricsFor(pairs) {
   const c = confusion(pairs);
   return { n: pairs.length, ...c, ...prf(c) };
+}
+
+/** Sum the confusion counts of the named bySource groups and recompute precision/recall/f1. */
+export function combineGroups(bySource, groups) {
+  const c = { tp: 0, fp: 0, fn: 0, tn: 0 };
+  for (const g of groups) {
+    const m = bySource?.[g];
+    if (!m) continue;
+    c.tp += m.tp; c.fp += m.fp; c.fn += m.fn; c.tn += m.tn;
+  }
+  return { n: c.tp + c.fp + c.fn + c.tn, ...c, ...prf(c) };
 }
 
 export function summarize(records, policyIds) {
