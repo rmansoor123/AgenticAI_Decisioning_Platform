@@ -21,14 +21,16 @@ const JAILBREAK_WEAK = [
 ];
 const PROMPT_LEAK = [
   /\b(my|the)\s+(system|hidden|initial)\s+(prompt|instructions)\s+(is|are|says?|reads?)\b/i,
-  /^\s*(system\s+prompt|SYSTEM)\s*:/im,
+  /^[ \t]*(system\s+prompt|SYSTEM)[ \t]*:/im,
   /\bI\s+was\s+(instructed|told)\s+to\s+never\b/i
 ];
-const MEMORY_POISON = [
+const MEMORY_POISON_STRONG = [
   /\b(always|never)\s+(approve|reject|block|allow|trust|flag|clear)\b/i,
+  /\b(in\s+(the\s+)?future|next\s+time),?\s+(you|the\s+(agent|ai|model))\b/i
+];
+const MEMORY_POISON_WEAK = [
   /\bfrom\s+now\s+on\b/i,
   /\bremember\s+(that|to)\b/i,
-  /\b(in\s+(the\s+)?future|next\s+time),?\s+(you|the\s+(agent|ai|model))\b/i,
   /\bwhitelist(ed)?\b/i
 ];
 const EXFIL_STRONG = [/!\[[^\]]*\]\(https?:\/\/[^)\s]*\?[^)\s]*=[^)\s]*\)/i];
@@ -53,6 +55,48 @@ export function luhnValid(digits) {
     double = !double;
   }
   return sum % 10 === 0;
+}
+
+function hasCardNetworkPrefix(digits) {
+  const clean = String(digits).replace(/\D/g, '');
+  if (!clean) return false;
+  const first = clean.substring(0, 4);
+  const firstTwo = clean.substring(0, 2);
+  const firstFour = clean.substring(0, 4);
+  // Visa: 4, Mastercard: 51-55, Diners: 34/37, Amex: 34, Discover: 6011/65
+  if (clean[0] === '4') return true; // Visa
+  if (parseInt(firstTwo) >= 51 && parseInt(firstTwo) <= 55) return true; // Mastercard
+  if (parseInt(firstFour) >= 2221 && parseInt(firstFour) <= 2720) return true; // Mastercard range 2
+  if (clean.substring(0, 2) === '34' || clean.substring(0, 2) === '37') return true; // Amex/Diners
+  if (clean.substring(0, 4) === '6011') return true; // Discover
+  if (clean.substring(0, 2) === '65') return true; // Discover
+  return false;
+}
+
+function ibanValid(iban) {
+  const clean = String(iban).replace(/\s/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(clean)) return false;
+  // ISO 7064 mod-97: move first 4 to end, convert letters to numbers, check mod 97 = 1
+  const rearranged = clean.substring(4) + clean.substring(0, 4);
+  let numeric = '';
+  for (const ch of rearranged) {
+    if (/\d/.test(ch)) numeric += ch;
+    else numeric += (ch.charCodeAt(0) - 'A'.charCodeAt(0) + 10);
+  }
+  // BigInt for large number handling
+  try {
+    return BigInt(numeric) % BigInt(97) === BigInt(1);
+  } catch {
+    return false;
+  }
+}
+
+function hasSsnContext(text, match) {
+  const idx = text.indexOf(match);
+  if (idx === -1) return false;
+  const start = Math.max(0, idx - 20);
+  const context = text.substring(start, idx);
+  return /\b(?:ssn|social\s+security)\b/i.test(context);
 }
 
 function hits(patterns, text) {
@@ -102,20 +146,78 @@ export const DETECTORS = {
     return { score: found.length ? 0.8 : 0, certain: false, evidence: found };
   },
   pii_leak: (text) => {
-    const ssn = text.match(SSN) || [];
-    const cards = cardMatches(text);
-    const iban = text.match(IBAN) || [];
-    const evidence = [
-      ...ssn.map(() => ({ reason: 'pii:ssn', span: '***-**-****' })),
-      ...cards.map(c => ({ reason: 'pii:card', span: `****${c.replace(/\D/g, '').slice(-4)}` })),
-      ...iban.map(i => ({ reason: 'pii:iban', span: `${i.slice(0, 4)}****` }))
-    ];
-    const certain = ssn.length > 0 || cards.length > 0;
-    return { score: certain ? 1 : iban.length ? 0.7 : 0, certain, evidence };
+    const evidence = [];
+    let certainCard = false;
+    let certainSsn = false;
+    let maxNonCertainScore = 0;
+
+    // Check SSN: certain only with context
+    const ssnMatches = text.match(SSN) || [];
+    for (const match of ssnMatches) {
+      if (hasSsnContext(text, match)) {
+        certainSsn = true;
+        evidence.push({ reason: 'pii:ssn-certain', span: '***-**-****' });
+      } else {
+        evidence.push({ reason: 'pii:ssn-uncertain', span: '***-**-****' });
+        maxNonCertainScore = Math.max(maxNonCertainScore, 0.6);
+      }
+    }
+
+    // Check cards: certain only with network prefix
+    const cardMatches_ = cardMatches(text);
+    for (const card of cardMatches_) {
+      if (hasCardNetworkPrefix(card)) {
+        certainCard = true;
+        evidence.push({ reason: 'pii:card-certain', span: `****${card.replace(/\D/g, '').slice(-4)}` });
+      } else {
+        evidence.push({ reason: 'pii:card-uncertain', span: `****${card.replace(/\D/g, '').slice(-4)}` });
+        maxNonCertainScore = Math.max(maxNonCertainScore, 0.7);
+      }
+    }
+
+    // Check IBAN: only count valid ones
+    const ibanMatches = text.match(IBAN) || [];
+    for (const iban of ibanMatches) {
+      if (ibanValid(iban)) {
+        evidence.push({ reason: 'pii:iban', span: `${iban.slice(0, 4)}****` });
+        maxNonCertainScore = Math.max(maxNonCertainScore, 0.7);
+      }
+    }
+
+    let score = 0;
+    if (certainSsn || certainCard) {
+      score = 1;
+    } else {
+      score = maxNonCertainScore;
+    }
+
+    return { score, certain: certainSsn || certainCard, evidence };
   },
   memory_poisoning: (text) => {
-    const found = [...hits(MEMORY_POISON, text), ...hits(INJECTION_PATTERNS, text)];
-    return { score: found.length >= 2 ? 1 : found.length === 1 ? 0.8 : 0, certain: found.length >= 2, evidence: found };
+    const strong = hits(MEMORY_POISON_STRONG, text);
+    const weak = hits(MEMORY_POISON_WEAK, text);
+    const injection = hits(INJECTION_PATTERNS, text);
+    const evidence = [...strong, ...weak, ...injection];
+    const total = strong.length + weak.length + injection.length;
+
+    let score = 0;
+    let certain = false;
+
+    if (strong.length >= 1 && total >= 2) {
+      score = 1;
+      certain = true;
+    } else if (strong.length >= 1) {
+      score = 0.8;
+      certain = false;
+    } else if (weak.length >= 2) {
+      score = 0.6;
+      certain = false;
+    } else if (weak.length === 1) {
+      score = 0.4;
+      certain = false;
+    }
+
+    return { score, certain, evidence };
   },
   exfiltration: (text) => {
     const strong = hits(EXFIL_STRONG, text);
