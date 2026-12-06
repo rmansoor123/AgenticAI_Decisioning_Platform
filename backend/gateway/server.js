@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import { safetyCorsDelegate } from './safety-cors.js';
 
 // Prevent crashes from unhandled promise rejections in background agents
 process.on('unhandledRejection', (reason, promise) => {
@@ -411,9 +412,7 @@ const PORT = process.env.PORT || 3001;
 // Trust & safety API: browser access only from the configured UI origins (its
 // mutations also need X-Safety-Admin-Token). All other routes keep open CORS.
 const SAFETY_CORS_ORIGINS = (process.env.SAFETY_CORS_ORIGINS || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean);
-app.use(cors((req, callback) => callback(null, req.path.startsWith('/api/trust-safety')
-  ? { origin: SAFETY_CORS_ORIGINS, allowedHeaders: ['Content-Type', 'X-Safety-Admin-Token'], methods: ['GET', 'POST', 'PATCH', 'DELETE'] }
-  : {})));
+app.use(cors(safetyCorsDelegate(SAFETY_CORS_ORIGINS)));
 app.use(express.json({ limit: '10mb' }));
 
 // Request logging + SLA tracking
