@@ -5,6 +5,7 @@
  * labeled evidence (or an explicit, reasoned override). Domain packs register
  * their policies at startup; an existing policy is never overwritten by a pack.
  */
+import { createHash } from 'crypto';
 import { LIFECYCLE, KNOWN_LAYERS, DEFAULT_THRESHOLDS, DEFAULT_PROMOTION_GATES } from './constants.js';
 
 // draft and retired rank with shadow: leaving them for shadow never enforces, so it
@@ -70,13 +71,35 @@ export function validatePolicy(policy) {
   return policy;
 }
 
+/** Fields that change what a policy detects; editing any of them invalidates its metrics. */
+export const BEHAVIOUR_FIELDS = Object.freeze(['layers', 'thresholds', 'constitution', 'scope', 'severity', 'category', 'llamaGuardCategories', 'moderationCategories', 'failMode']);
+
+function stableJson(value) {
+  if (value === undefined || value === null) return 'null';
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter(k => value[k] !== undefined).map(k => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** sha256 (first 16 hex) of the policy's behaviour fields; stored with metrics so gates can tell stale evidence. */
+export function policyFingerprint(policy) {
+  const behaviour = Object.fromEntries(BEHAVIOUR_FIELDS.map(f => [f, policy?.[f] ?? null]));
+  return createHash('sha256').update(stableJson(behaviour)).digest('hex').slice(0, 16);
+}
+
 export function evaluateGates(policy) {
-  const gates = policy.promotionGates;
-  const metrics = policy.metrics;
+  const gates = { ...DEFAULT_PROMOTION_GATES, ...(policy.promotionGates || {}) };
+  const metrics = policy.metrics || {};
   const checks = {
     samples: metrics.sampleSize >= gates.minSamples,
-    precision: metrics.precision !== null && metrics.precision >= gates.minPrecision,
-    recall: metrics.recall !== null && metrics.recall >= gates.minRecall
+    precision: metrics.precision != null && metrics.precision >= gates.minPrecision,
+    recall: metrics.recall != null && metrics.recall >= gates.minRecall,
+    // Metrics must have been measured on the policy as it is now (I3).
+    fresh: typeof metrics.policyFingerprint === 'string' && metrics.policyFingerprint === policyFingerprint(policy),
+    // In-domain evidence required (user decision 2026-12-06).
+    inDomain: (metrics.inDomainSamples ?? 0) >= gates.minInDomainSamples
   };
   return { passed: Object.values(checks).every(Boolean), checks, metrics, gates };
 }
@@ -105,7 +128,7 @@ export function diffVersions(a, b, prefix = '') {
 
 function pickMetrics(m) {
   const out = {};
-  for (const k of ['precision', 'recall', 'f1', 'sampleSize']) if (m[k] !== undefined) out[k] = m[k];
+  for (const k of ['precision', 'recall', 'f1', 'sampleSize', 'inDomainSamples']) if (m[k] !== undefined) out[k] = m[k];
   return out;
 }
 
@@ -193,6 +216,9 @@ export class PolicyRegistry {
     if (!unit(metrics.recall)) throw new Error('recall must be null or in [0, 1]');
     if (metrics.f1 !== undefined && !unit(metrics.f1)) throw new Error('f1 must be null or in [0, 1]');
     if (!Number.isInteger(metrics.sampleSize) || metrics.sampleSize < 0) throw new Error('sampleSize must be a non-negative integer');
+    if (metrics.inDomainSamples !== undefined && (!Number.isInteger(metrics.inDomainSamples) || metrics.inDomainSamples < 0)) {
+      throw new Error('inDomainSamples must be a non-negative integer');
+    }
     const current = this.policies.get(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     return this.update(policyId, {
@@ -240,6 +266,10 @@ export class PolicyRegistry {
     if (!current) throw new Error(`Policy not found: ${policyId}`);
 
     const { policyId: _id, version: _version, versions: _versions, createdAt: _created, ...allowed } = changes;
+    if (_viaMetrics && allowed.metrics) {
+      // Fingerprint the behaviour of the version the metrics are attached to.
+      allowed.metrics = { ...allowed.metrics, policyFingerprint: policyFingerprint(current) };
+    }
     const next = validatePolicy(normalizePolicy({
       ...current,
       ...allowed,

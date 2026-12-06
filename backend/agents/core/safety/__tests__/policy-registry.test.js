@@ -86,7 +86,9 @@ describe('PolicyRegistry', () => {
   });
 
   it('promotes without override when gates pass, and demotes freely', async () => {
-    await registry.register({ ...DEF, metrics: { sampleSize: 60, precision: 0.95, recall: 0.8 } });
+    await registry.register(DEF);
+    // Gates need fresh (fingerprinted) metrics and >= 20 in-domain samples.
+    await registry.recordMetrics('TS-TEST-1', { sampleSize: 60, precision: 0.95, recall: 0.8, inDomainSamples: 20 }, { source: 'test' });
     expect((await registry.setMode('TS-TEST-1', 'block', { actor: 'alice' })).mode).toBe('block');
     expect((await registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).mode).toBe('shadow');
   });

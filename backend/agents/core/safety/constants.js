@@ -34,7 +34,9 @@ export class LayerSkippedError extends Error {
 
 export const SEVERITY_RANK = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 });
 export const DEFAULT_THRESHOLDS = Object.freeze({ flag: 0.5, escalate: 0.7, block: 0.9 });
-export const DEFAULT_PROMOTION_GATES = Object.freeze({ minSamples: 50, minPrecision: 0.9, minRecall: 0.7 });
+// minInDomainSamples (user decision 2026-12-06): promotion needs at least 20
+// labelled in-domain samples (handwritten golden cases; production reviews from b2).
+export const DEFAULT_PROMOTION_GATES = Object.freeze({ minSamples: 50, minPrecision: 0.9, minRecall: 0.7, minInDomainSamples: 20 });
 
 export const DEFAULT_BUDGETS_MS = Object.freeze({
   message: 1500,
