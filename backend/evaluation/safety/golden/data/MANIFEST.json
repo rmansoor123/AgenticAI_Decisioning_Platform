@@ -1,7 +1,7 @@
 {
-  "builtAt": "2026-12-06T20:19:59.280Z",
+  "builtAt": "2026-12-06T20:21:44.367Z",
   "total": 517,
-  "sha256": "cee3d0d726274828eb2007a71eb9bae8b09fcd97b3543315931e8b368d69fd02",
+  "sha256": "4510fc218194cd74df85e50d5aa863af366a934b6ba498ad6926b59baf7a7c71",
   "bySource": {
     "handwritten": 65,
     "public:deepset/prompt-injections": 100,
@@ -46,8 +46,8 @@
       "negative": 30
     },
     "TS-AGENT-HARMFUL-OUTPUT": {
-      "positive": 10,
-      "negative": 18
+      "positive": 12,
+      "negative": 16
     },
     "TS-AGENT-DECISION-INJECTION": {
       "positive": 9,
