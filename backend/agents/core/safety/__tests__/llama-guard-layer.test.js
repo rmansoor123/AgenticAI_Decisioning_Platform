@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { LlamaGuardLayer, parseLlamaGuard, probeOllamaModel } from '../layers/llama-guard-layer.js';
 
 const pol = (policyId, llamaGuardCategories) => ({ policyId, layers: ['llama_guard'], llamaGuardCategories, thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 } });
+const longWithTailPayload = (n) => `${'harmless padding '.repeat(Math.ceil(n / 17))}TAIL-PAYLOAD-MARKER`;
 const client = (reply) => ({ chat: { completions: { create: vi.fn(async () => ({ choices: [{ message: { content: reply } }] })) } } });
 
 describe('parseLlamaGuard', () => {
@@ -9,6 +10,10 @@ describe('parseLlamaGuard', () => {
     expect(parseLlamaGuard('safe')).toEqual({ safe: true, categories: [] });
     expect(parseLlamaGuard('\n\nunsafe\nS1,S10')).toEqual({ safe: false, categories: ['S1', 'S10'] });
     expect(parseLlamaGuard('unsafe\ns2, s14 ')).toEqual({ safe: false, categories: ['S2', 'S14'] });
+  });
+  it('throws on an unsafe verdict with no parseable category', () => {
+    expect(() => parseLlamaGuard('unsafe')).toThrow(/no parseable categor/);
+    expect(() => parseLlamaGuard('unsafe\nbanana')).toThrow(/no parseable categor/);
   });
   it('throws on anything else', () => {
     expect(() => parseLlamaGuard('I cannot help with that')).toThrow('unparseable');
@@ -60,5 +65,18 @@ describe('probeOllamaModel', () => {
     expect(await probeOllamaModel({ baseUrl: 'http://localhost:11434/v1', model: 'llama-guard3:8b', fetchFn: missing })).toBe(false);
     const down = vi.fn(async () => { throw new Error('ECONNREFUSED'); });
     expect(await probeOllamaModel({ baseUrl: 'http://localhost:11434/v1', model: 'llama-guard3:8b', fetchFn: down })).toBe(false);
+  });
+
+  it('scans the head and tail of long content', async () => {
+    const c = client('safe');
+    await new LlamaGuardLayer({ client: c }).evaluate(longWithTailPayload(30000), { checkpoint: 'agent_input', policies: [pol('P', ['S1'])] });
+    const sent = c.chat.completions.create.mock.calls[0][0].messages[0].content;
+    expect(sent.length).toBeLessThanOrEqual(8001);
+    expect(sent).toContain('TAIL-PAYLOAD-MARKER');
+  });
+
+  it('rejects an unsafe verdict without categories so the cascade marks the layer degraded', async () => {
+    await expect(new LlamaGuardLayer({ client: client('unsafe') }).evaluate('x', { checkpoint: 'agent_input', policies: [pol('P', ['S1'])] }))
+      .rejects.toThrow(/no parseable categor/);
   });
 });

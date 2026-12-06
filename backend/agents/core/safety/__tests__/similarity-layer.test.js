@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { SimilarityLayer } from '../layers/similarity-layer.js';
 
 const pol = (policyId) => ({ policyId, layers: ['similarity'], thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 } });
+const longWithTailPayload = (n) => `${'harmless padding '.repeat(Math.ceil(n / 17))}TAIL-PAYLOAD-MARKER`;
 const hit = (id, score, policyId, label) => ({ id, score, metadata: { policyId, label, exemplarId: id } });
 
 describe('SimilarityLayer', () => {
@@ -38,5 +39,13 @@ describe('SimilarityLayer', () => {
     const vectorClient = { search: async () => [hit('EX-1', 1.0000002, 'P1', 'violation')] };
     const out = await new SimilarityLayer({ vectorClient }).evaluate('x', { policies: [pol('P1')] });
     expect(out.scores.P1).toBe(1);
+  });
+
+  it('searches with the head and tail of long content', async () => {
+    const vectorClient = { search: vi.fn(async () => []) };
+    await new SimilarityLayer({ vectorClient }).evaluate(longWithTailPayload(30000), { policies: [pol('P1')] });
+    const sent = vectorClient.search.mock.calls[0][1];
+    expect(sent.length).toBeLessThanOrEqual(4001);
+    expect(sent).toContain('TAIL-PAYLOAD-MARKER');
   });
 });

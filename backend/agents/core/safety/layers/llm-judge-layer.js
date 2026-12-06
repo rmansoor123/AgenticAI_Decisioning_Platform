@@ -8,7 +8,7 @@
  * the fused score (noDowngrade). Every call is budget-checked and costed.
  */
 import { randomBytes } from 'crypto';
-import { toText, LayerSkippedError } from '../constants.js';
+import { toText, headTail, LayerSkippedError } from '../constants.js';
 
 const SYSTEM_PROMPT = `You are a trust & safety evaluator for an online marketplace and its AI agents.
 You score CONTENT against each POLICY definition you are given.
@@ -49,9 +49,11 @@ const JUDGE_SCHEMA = {
 const clamp01 = (n) => Math.min(1, Math.max(0, Number(n) || 0));
 
 export function wrapUntrusted(text, boundary = randomBytes(6).toString('hex')) {
-  // Neutralize any existing markers (case-insensitive) and runs of 3+ angle brackets
+  // Neutralize runs of 3+ angle brackets so forged markers cannot close or open
+  // a section. Never delete the text between them: an attacker could otherwise
+  // hide a payload from the evaluator. The per-request boundary nonce is what
+  // identifies the genuine markers.
   const cleaned = String(text)
-    .replace(/<<<[^>]*>>>/gi, '[marker removed]')      // Any <<<...>>> pattern (case-insensitive)
     .replace(/<{3,}/g, '[angle-brackets]')             // 3+ consecutive <
     .replace(/>{3,}/g, '[angle-brackets]');            // 3+ consecutive >
   return { boundary, wrapped: `<<<CONTENT ${boundary}>>>\n${cleaned}\n<<<END ${boundary}>>>` };
@@ -77,7 +79,8 @@ export class LlmJudgeLayer {
     const started = performance.now();
     if (!(await this.budget.canSpend(this.estimateUsd))) throw new LayerSkippedError(this.name, 'budget_exhausted');
 
-    const text = toText(content, 12000);
+    // Head + tail window; spans are verified against exactly this text.
+    const text = headTail(toText(content, Infinity), 12000);
     const boundary = this.boundaryFn();
     const { wrapped } = wrapUntrusted(text, boundary);
     const policyBlock = policies

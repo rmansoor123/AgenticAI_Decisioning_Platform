@@ -6,7 +6,7 @@
  * 'violation' | 'benign', exemplarId }. A benign exemplar closer than any
  * violation and above certainAt is a certain negative (hard-negative memory).
  */
-import { toText } from '../constants.js';
+import { toText, headTail } from '../constants.js';
 
 export const SAFETY_EXEMPLAR_COLLECTION = 'safety_exemplars';
 
@@ -31,7 +31,7 @@ export class SimilarityLayer {
     const scores = {};
     const certain = {};
     const evidence = {};
-    const text = toText(content, 4000);
+    const text = headTail(toText(content, Infinity), 4000);
     if (!text.trim()) return { scores, certain, evidence, latencyMs: 0, costUsd: 0 };
 
     const hits = await this.vectorClient.search(this.collection, text, this.topK);

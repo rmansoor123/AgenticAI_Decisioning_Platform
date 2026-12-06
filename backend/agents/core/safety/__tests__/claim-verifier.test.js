@@ -63,6 +63,23 @@ describe('ClaimVerifier', () => {
     expect(verifyPrompt).toContain('<<<CONTENT');
   });
 
+  it('names the per-call boundary in each system prompt', async () => {
+    const client = sequencedClient(
+      { claims: [{ text: 'velocity is 42', citedEvidenceIds: ['E1'] }] },
+      { verdicts: [{ claimIndex: 0, label: 'supported', confidence: 0.9 }] }
+    );
+    const boundaries = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'];
+    const boundaryFn = vi.fn(() => boundaries.shift());
+    await new ClaimVerifier({ client, budget: budget(), costTracker, boundaryFn }).verify({ rationale: 'velocity 42', evidence });
+    const [extract, verify] = client.chat.completions.create.mock.calls.map(c => c[0].messages);
+    expect(extract[0].content).toContain('<<<CONTENT aaaaaaaaaaaa>>>');
+    expect(extract[0].content).toContain('<<<END aaaaaaaaaaaa>>>');
+    expect(extract[1].content).toContain('<<<CONTENT aaaaaaaaaaaa>>>');
+    expect(verify[0].content).toContain('<<<CONTENT bbbbbbbbbbbb>>>');
+    expect(verify[0].content).toContain('<<<END bbbbbbbbbbbb>>>');
+    expect(verify[1].content).toContain('<<<CONTENT bbbbbbbbbbbb>>>');
+  });
+
   it('uses confident NLI results and only sends the rest to the LLM', async () => {
     const client = sequencedClient(
       { claims: [{ text: 'velocity is 42', citedEvidenceIds: ['E1'] }, { text: 'business is Acme Bags', citedEvidenceIds: ['E2'] }] },

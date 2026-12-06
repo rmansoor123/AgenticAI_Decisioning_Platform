@@ -39,4 +39,13 @@ describe('ModerationLayer', () => {
     const client = { moderations: { create: vi.fn(async () => { throw new Error('503'); }) } };
     await expect(new ModerationLayer({ client }).evaluate('x', { policies: [harmful] })).rejects.toThrow('503');
   });
+
+  it('sends the head and tail of long content', async () => {
+    const client = fakeClient({ harassment: 0 });
+    const content = `${'harmless padding '.repeat(3000)}TAIL-PAYLOAD-MARKER`;
+    await new ModerationLayer({ client }).evaluate(content, { policies: [harmful] });
+    const { input } = client.moderations.create.mock.calls[0][0];
+    expect(input.length).toBeLessThanOrEqual(32001);
+    expect(input).toContain('TAIL-PAYLOAD-MARKER');
+  });
 });

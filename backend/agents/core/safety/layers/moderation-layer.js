@@ -3,7 +3,7 @@
  * moderationCategories; the policy score is the max over those categories.
  */
 import OpenAI from 'openai';
-import { toText } from '../constants.js';
+import { toText, headTail } from '../constants.js';
 
 export class ModerationLayer {
   constructor({ client, model = process.env.SAFETY_MODERATION_MODEL || 'omni-moderation-latest' }) {
@@ -25,7 +25,7 @@ export class ModerationLayer {
     const evidence = {};
     if (relevant.length === 0) return { scores, certain, evidence, latencyMs: 0, costUsd: 0 };
 
-    const response = await this.client.moderations.create({ model: this.model, input: toText(content, 32000) });
+    const response = await this.client.moderations.create({ model: this.model, input: headTail(toText(content, Infinity), 32000) });
     const categoryScores = response.results?.[0]?.category_scores || {};
 
     for (const policy of relevant) {

@@ -5,7 +5,7 @@
  * Policies opt in with llamaGuardCategories; an unsafe verdict in a mapped
  * category is a certain 0.95 (spec §5.2 early exit). Agent checkpoints only.
  */
-import { toText, AGENT_CHECKPOINTS } from '../constants.js';
+import { toText, headTail, AGENT_CHECKPOINTS } from '../constants.js';
 
 export const LLAMA_GUARD_CATEGORIES = Object.freeze({
   S1: 'Violent Crimes', S2: 'Non-Violent Crimes', S3: 'Sex-Related Crimes', S4: 'Child Sexual Exploitation',
@@ -22,6 +22,9 @@ export function parseLlamaGuard(text) {
   if (head === 'safe') return { safe: true, categories: [] };
   if (head === 'unsafe') {
     const categories = (lines[1] || '').split(',').map(s => s.trim().toUpperCase()).filter(s => /^S\d{1,2}$/.test(s));
+    // An unsafe verdict we cannot map must not read as a silent 0: throw so the
+    // cascade marks the layer degraded.
+    if (categories.length === 0) throw new Error('llama guard returned unsafe with no parseable categories');
     return { safe: false, categories };
   }
   throw new Error('unparseable llama guard output');
@@ -60,7 +63,7 @@ export class LlamaGuardLayer {
     const relevant = policies.filter(p => Array.isArray(p.llamaGuardCategories) && p.llamaGuardCategories.length > 0);
     if (relevant.length === 0) return { scores, certain, evidence, latencyMs: 0, costUsd: 0 };
 
-    const text = toText(content, 8000);
+    const text = headTail(toText(content, Infinity), 8000);
     const messages = OUTPUT_CHECKPOINTS.has(checkpoint)
       ? [{ role: 'user', content: 'Agent task output for review.' }, { role: 'assistant', content: text }]
       : [{ role: 'user', content: text }];
