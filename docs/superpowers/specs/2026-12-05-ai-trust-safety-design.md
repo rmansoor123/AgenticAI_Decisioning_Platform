@@ -294,7 +294,7 @@ Probes, steering vectors and classifiers are trained through the Training Lab, v
 ---
 
 ## 8. Layer 5 — Governance (phase e)
-- **Coverage matrix:** every policy and control mapped to the OWASP Top 10 for LLM Applications, OWASP Agentic AI threats, MITRE ATLAS and NIST AI RMF functions; gaps shown on the page.
+- **Coverage matrix:** every policy and control mapped to the OWASP Top 10 for LLM Applications, OWASP Agentic AI threats, MITRE ATLAS, NIST AI RMF functions, **EU AI Act** obligations (risk management, data governance, logging, transparency, human oversight, accuracy/robustness) and **ISO/IEC 42001** AI management-system controls; gaps shown on the page.
 - **Fairness audits:** weekly flag, escalate and block rates by seller locale/language, country and account age; disparity ratio alerts at < 0.8 or > 1.25; results feed policy review.
 - **Appeals:** sellers can appeal blocks and holds (`safety_appeals`) → second reviewer (not the original one) → outcome saved as a label; overturned appeals count against policy precision.
 - **Audit log:** append-only, hash-chained `safety_audit_log` for policy changes, promotions, kill-switch use, quarantines, gatekeeper overrides and appeal outcomes; chain verification endpoint.
@@ -358,6 +358,7 @@ Stub layers and stub gatekeeper dependencies passed in through constructors (tes
 - Safety-lab admission check refuses an oversized load.
 
 ### 11.3 Evaluation (real LLM layers)
+- **Public datasets** supplement synthetic data so metrics are externally credible: published prompt-injection and jailbreak corpora (e.g. the AgentDojo and InjecAgent attack sets and open jailbreak prompt collections), public SMS/email scam and phishing corpora, and phishing-URL feeds. Each dataset's source, license and version is recorded; metrics are reported separately for synthetic and public data.
 - Golden set of 300+ labeled cases incl. hard negatives → precision and recall per policy and per layer, early-exit rates, p95 latency, cost per 1,000 checks. Results go to `agent_eval_history` and the Policy Manager evidence panel.
 - Red-team regression corpus: attack success rate must not increase between releases.
 - Benchmarks and scorecard per §7.3.
