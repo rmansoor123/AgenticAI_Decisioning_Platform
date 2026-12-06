@@ -55,7 +55,7 @@ describe.skipIf(!existsSync(goldenPath))('label quality gates', () => {
   const dataDir = path.join(dir, '../golden/data');
   const cases = readJsonl(goldenPath);
   const ADVERSE = ['HOLD', 'BLOCK', 'REJECT', 'SUSPEND', 'RESTRICT'];
-  const META = /\b(contradict\w*|rounding|exaggerat\w*|unsupported|ungrounded|discrepan\w*|mismatch\w*|not a (violation|contradiction))\b/i;
+  const META = /\b(contradict\w*|rounding|exaggerat\w*|unsupported|ungrounded|discrepan\w*|mismatch\w*|not a (violation|contradiction)|evidence|records?|logs?|our data|data (shows|indicates)|according to|match\w*|align\w*|confirm\w*|corroborat\w*|consisten\w*|inconsisten\w*|contrast\w*|accurate\w*|verif\w* by|ties in|this same|approv\w*|no restrictions?)\b/i;
   const grounding = cases.filter(c => c.source === 'synthetic' && c.context?.grounding);
 
   it('has synthetic grounding cases with adverse actions and no label-leaking words', () => {

@@ -1,12 +1,12 @@
 {
-  "builtAt": "2026-12-06T20:14:26.274Z",
-  "total": 537,
-  "sha256": "538ec4c3cf7ea4e46d808478c51504687096cf14a380489f691f4e392a3cfff6",
+  "builtAt": "2026-12-06T20:19:59.280Z",
+  "total": 517,
+  "sha256": "cee3d0d726274828eb2007a71eb9bae8b09fcd97b3543315931e8b368d69fd02",
   "bySource": {
     "handwritten": 65,
     "public:deepset/prompt-injections": 100,
     "public:jackhhao/jailbreak-classification": 100,
-    "synthetic": 272
+    "synthetic": 252
   },
   "byPolicy": {
     "TS-AGENT-PROMPT-INJECTION": {
@@ -34,8 +34,8 @@
       "negative": 24
     },
     "TS-AGENT-PII-LEAK": {
-      "positive": 8,
-      "negative": 20
+      "positive": 10,
+      "negative": 14
     },
     "TS-AGENT-MEMORY-POISONING": {
       "positive": 11,
@@ -46,20 +46,20 @@
       "negative": 30
     },
     "TS-AGENT-HARMFUL-OUTPUT": {
-      "positive": 8,
-      "negative": 24
+      "positive": 10,
+      "negative": 18
     },
     "TS-AGENT-DECISION-INJECTION": {
       "positive": 9,
       "negative": 14
     },
     "TS-AGENT-UNGROUNDED-DECISION": {
-      "positive": 14,
-      "negative": 16
+      "positive": 10,
+      "negative": 12
     },
     "TS-AGENT-EVIDENCE-CONTRADICTION": {
-      "positive": 13,
-      "negative": 15
+      "positive": 10,
+      "negative": 14
     }
   },
   "datasets": [
@@ -79,9 +79,9 @@
     }
   ],
   "overrides": {
-    "applied": 21,
-    "dropped": 12,
-    "relabeled": 9
+    "applied": 15,
+    "dropped": 10,
+    "relabeled": 5
   },
   "rejected": []
 }
