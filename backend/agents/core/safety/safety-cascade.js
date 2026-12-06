@@ -10,6 +10,13 @@
  *    otherwise the max score across layers.
  *  - Budget overrun returns a partial result plus a continuation that
  *    finishes the remaining layers (the in-flight layer is awaited, not re-run).
+ *  - Background expensive layers (user decision 2026-12-06): on a non-forced
+ *    run, an expensive layer whose pending policies are all shadow, draft or
+ *    retired is deferred to the continuation, so it lands as a late verdict and
+ *    never delays the agent step. Later layers still run synchronously, so a
+ *    policy in flag/escalate/block mode is never held back by a deferred layer.
+ *    The engine does not pass kill-switch state to the cascade, so deferral is
+ *    decided on policy modes only.
  */
 import { toText, LayerSkippedError } from './constants.js';
 import { VerdictCache } from './verdict-cache.js';
@@ -32,6 +39,9 @@ function withTimeout(promise, ms, layerName) {
 }
 
 export const ALWAYS_ESCALATE_SEVERITIES = Object.freeze(['high', 'critical']);
+
+/** Policy modes whose expensive layers may run in the background (late verdict). */
+export const BACKGROUND_MODES = Object.freeze(new Set(['shadow', 'draft', 'retired']));
 
 function inUncertaintyBand(score, thresholds) {
   return score >= Math.max(0, thresholds.flag - 0.2) && score < thresholds.block;
@@ -84,7 +94,7 @@ export class SafetyCascade {
         const deadline = this.clock() + this.continuationTimeoutMs;
         try {
           if (first.inflight) await this._settleInflight(state, first.inflight, deadline);
-          const rest = await this._execute(first.remaining, state, args, deadline);
+          const rest = await this._execute(first.remaining, state, args, deadline, { allowDefer: false });
           if (rest.partial) this._markDegraded(state, 'continuation_timeout', 'continuation exceeded its timeout');
         } catch {
           if (!state.degraded.includes('cascade')) state.degraded.push('cascade');
@@ -114,12 +124,22 @@ export class SafetyCascade {
     return pending;
   }
 
-  async _execute(layers, state, args, deadline) {
+  _shouldDefer(layer, pending, args, allowDefer) {
+    return allowDefer && !args.forceAllLayers && layer.expensive === true
+      && pending.every(p => BACKGROUND_MODES.has(p.mode));
+  }
+
+  async _execute(layers, state, args, deadline, { allowDefer = true } = {}) {
+    const deferred = [];
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i];
       if (!layer.supports(args.checkpoint, args.contentType)) continue;
       const pending = this._pendingFor(layer, state, args.policies, args.forceAllLayers);
       if (pending.length === 0) continue;
+      if (this._shouldDefer(layer, pending, args, allowDefer)) {
+        deferred.push(layer);
+        continue;
+      }
 
       const breaker = this.breakerFor(layer.name);
       if (!breaker.canExecute()) {
@@ -128,7 +148,7 @@ export class SafetyCascade {
       }
 
       const remaining = deadline - this.clock();
-      if (remaining <= 0) return { partial: true, remaining: layers.slice(i), inflight: null };
+      if (remaining <= 0) return { partial: true, remaining: [...deferred, ...layers.slice(i)], inflight: null };
 
       const started = this.clock();
       const evaluation = Promise.resolve().then(() => layer.evaluate(args.content, { ...args, policies: pending }));
@@ -138,7 +158,7 @@ export class SafetyCascade {
         this._applyOutput(state, layer, pending, out, started);
       } catch (err) {
         if (err instanceof LayerTimeoutError) {
-          return { partial: true, remaining: layers.slice(i + 1), inflight: { layer, pending, promise: evaluation, started, breaker } };
+          return { partial: true, remaining: [...deferred, ...layers.slice(i + 1)], inflight: { layer, pending, promise: evaluation, started, breaker } };
         }
         if (err instanceof LayerSkippedError) {
           this._markDegraded(state, layer.name, err.reason);
@@ -148,6 +168,7 @@ export class SafetyCascade {
         this._markDegraded(state, layer.name, err.message);
       }
     }
+    if (deferred.length) return { partial: true, remaining: deferred, inflight: null };
     return { partial: false, remaining: [], inflight: null };
   }
 
