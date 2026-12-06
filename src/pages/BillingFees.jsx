@@ -185,7 +185,7 @@ export default function BillingFees() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 text-white p-6 space-y-8">
+    <div className="bg-gray-950 text-white space-y-8">
       {/* Header */}
       <div>
         <h1 className="text-3xl font-bold">Billing & Fees</h1>

@@ -433,6 +433,19 @@ CREATE TABLE IF NOT EXISTS capability_manifests (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ
 );
+CREATE TABLE IF NOT EXISTS safety_exemplars_meta (
+    exemplar_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_safety_exemplars_policy ON safety_exemplars_meta ((data->>'policyId'));
+CREATE TABLE IF NOT EXISTS safety_eval_runs (
+    run_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,

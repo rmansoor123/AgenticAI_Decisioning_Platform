@@ -127,7 +127,9 @@ export default function Layout({ children, wsConnected }) {
       color: 'text-rose-400',
       children: [
         { name: 'Command Center', href: '/trust-safety' },
-        { name: 'Agent Guardrails', href: '/trust-safety/guardrails' }
+        { name: 'Agent Guardrails', href: '/trust-safety/guardrails' },
+        { name: 'Policy Manager', href: '/trust-safety/policies' },
+        { name: 'Cascade Inspector', href: '/trust-safety/inspector' }
       ]
     },
     {

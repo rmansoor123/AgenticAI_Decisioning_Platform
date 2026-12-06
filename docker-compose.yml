@@ -142,11 +142,15 @@ services:
       timeout: 5s
       retries: 5
 
-  # Ollama - local open-source LLM (default provider)
-  # GPU: add deploy.resources.reservations block if NVIDIA GPU available
-  # To pull model after start: docker exec -it <container> ollama pull qwen2.5:7b
+  # Ollama - local open-source LLM.
+  # On macOS Ollama runs NATIVELY (brew services start ollama) so it can use the
+  # Apple GPU (Metal); Docker on macOS is CPU-only (~20x slower for Llama Guard).
+  # This container is therefore opt-in: docker compose --profile docker-ollama up -d
+  # (it binds :11434, so stop the native service first). Native settings:
+  # OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_KEEP_ALIVE=30m, OLLAMA_CONTEXT_LENGTH=8192.
   ollama:
     image: ollama/ollama:latest
+    profiles: ["docker-ollama"]
     ports:
       - "11434:11434"
     volumes:

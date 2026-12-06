@@ -9,6 +9,15 @@ import { randomUUID, createHash } from 'crypto';
 import { redactPII } from './layers/rules-layer.js';
 import { DEFAULT_BUDGETS_MS, SEVERITY_RANK, actionRank, capByMode, mostSevere, scoreToAction, toText } from './constants.js';
 
+/** Evidence is persisted and shown in the UI: redact PII in quoted spans and judge rationales. */
+function redactEvidence(e) {
+  if (!e || typeof e !== 'object') return e;
+  const out = { ...e };
+  if (typeof out.span === 'string') out.span = redactPII(out.span);
+  if (typeof out.rationale === 'string') out.rationale = redactPII(out.rationale);
+  return out;
+}
+
 const EMPTY_RESULT = { perPolicy: {}, layers: [], degraded: [], partial: false, cacheHit: false, costUsd: 0, continuation: null };
 
 export class SafetyEngine {
@@ -22,7 +31,7 @@ export class SafetyEngine {
     this.clock = clock;
   }
 
-  async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false }) {
+  async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false, policyIds = null, forceAllLayers = false, budgetMs = null }) {
     const started = this.clock();
     let base = { checkpoint, contentType, agentId, dryRun };
     try {
@@ -45,9 +54,13 @@ export class SafetyEngine {
       await this.controls.refreshIfStale();
       await this.registry.refreshIfStale?.();
       const killSwitch = this.controls.isKillSwitchOn();
-      const policies = this.registry.match(checkpoint, contentType);
+      const selected = dryRun && Array.isArray(policyIds);
+      const policies = selected
+        ? policyIds.map(id => this.registry.get(id)).filter(Boolean)
+        : this.registry.match(checkpoint, contentType);
+      const budget = dryRun && Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : (this.budgets[checkpoint] ?? 2000);
       const cascadeResult = policies.length
-        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: this.budgets[checkpoint] ?? 2000 })
+        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: budget, forceAllLayers: dryRun && forceAllLayers === true })
         : EMPTY_RESULT;
 
       const verdict = this.resolve(base, policies, cascadeResult, { killSwitch, latencyMs: this.clock() - started });
@@ -111,7 +124,7 @@ export class SafetyEngine {
         effective,
         failClosed,
         layerScores: st.layerScores,
-        evidence: (st.evidence || []).slice(0, 10).map(e => (e && typeof e.span === 'string' ? { ...e, span: redactPII(e.span) } : e))
+        evidence: (st.evidence || []).slice(0, 10).map(redactEvidence)
       };
     });
 

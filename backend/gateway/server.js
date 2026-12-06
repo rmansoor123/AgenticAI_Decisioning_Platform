@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import { safetyCorsDelegate } from './safety-cors.js';
 
 // Prevent crashes from unhandled promise rejections in background agents
 process.on('unhandledRejection', (reason, promise) => {
@@ -49,7 +50,7 @@ async function seedDatabase() {
         outcome: tx.decision === 'BLOCKED' ? 'fraud' : 'legitimate',
         riskScore: tx.riskScore || 0,
         source: 'seed-data'
-      })));
+      })), { trust: 'INTERNAL' });
       const allOnboarding = (await db_ops.getAll('sellers', 100, 0)).map(s => s.data);
       kb.addKnowledge('onboarding', allOnboarding.slice(0, 50).map(s => ({
         _id: s.sellerId,
@@ -60,7 +61,7 @@ async function seedDatabase() {
         outcome: s.status === 'BLOCKED' ? 'fraud' : 'legitimate',
         riskScore: s.riskScore || 0,
         source: 'seed-data'
-      })));
+      })), { trust: 'INTERNAL' });
       console.log(`  Knowledge Base: ${kb.getStats().totalEntries} entries (re-seeded)`);
     }
 
@@ -265,7 +266,7 @@ async function seedDatabase() {
     outcome: tx.decision === 'BLOCKED' ? 'fraud' : 'legitimate',
     riskScore: tx.riskScore || 0,
     source: 'seed-data'
-  })));
+  })), { trust: 'INTERNAL' });
 
   // Seed onboarding knowledge
   const allOnboarding = (await db_ops.getAll('sellers', 100, 0)).map(s => s.data);
@@ -278,7 +279,7 @@ async function seedDatabase() {
     outcome: s.status === 'BLOCKED' ? 'fraud' : 'legitimate',
     riskScore: s.riskScore || 0,
     source: 'seed-data'
-  })));
+  })), { trust: 'INTERNAL' });
 
   console.log(`  Knowledge Base: ${kb.getStats().totalEntries} entries`);
 
@@ -408,7 +409,10 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 const PORT = process.env.PORT || 3001;
 
 // Middleware
-app.use(cors());
+// Trust & safety API: browser access only from the configured UI origins (its
+// mutations also need X-Safety-Admin-Token). All other routes keep open CORS.
+const SAFETY_CORS_ORIGINS = (process.env.SAFETY_CORS_ORIGINS || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean);
+app.use(cors(safetyCorsDelegate(SAFETY_CORS_ORIGINS)));
 app.use(express.json({ limit: '10mb' }));
 
 // Request logging + SLA tracking

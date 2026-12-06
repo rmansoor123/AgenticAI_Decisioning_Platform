@@ -86,7 +86,9 @@ describe('PolicyRegistry', () => {
   });
 
   it('promotes without override when gates pass, and demotes freely', async () => {
-    await registry.register({ ...DEF, metrics: { sampleSize: 60, precision: 0.95, recall: 0.8 } });
+    await registry.register(DEF);
+    // Gates need fresh (fingerprinted) metrics and >= 20 in-domain samples.
+    await registry.recordMetrics('TS-TEST-1', { sampleSize: 60, precision: 0.95, recall: 0.8, inDomainSamples: 20 }, { source: 'test' });
     expect((await registry.setMode('TS-TEST-1', 'block', { actor: 'alice' })).mode).toBe('block');
     expect((await registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).mode).toBe('shadow');
   });
@@ -175,12 +177,13 @@ describe('PolicyRegistry promotion-gate bypasses', () => {
     await registry.register(DEF);
   });
 
-  it('requires gates for draft -> block and retired -> flag', async () => {
+  it('requires gates for draft -> block and retired -> flag, but not retired -> shadow', async () => {
     await registry.setMode('TS-TEST-1', 'draft', { actor: 'alice' });
     await expect(registry.setMode('TS-TEST-1', 'block', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
     await registry.setMode('TS-TEST-1', 'retired', { actor: 'alice' });
     await expect(registry.setMode('TS-TEST-1', 'flag', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
-    await expect(registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).rejects.toBeInstanceOf(PolicyGateError);
+    // b1: leaving retired/draft for shadow never enforces, so it is not a promotion
+    expect((await registry.setMode('TS-TEST-1', 'shadow', { actor: 'alice' })).mode).toBe('shadow');
   });
 
   it('refuses metrics / promotionGates changes via update', async () => {

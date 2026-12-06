@@ -1,0 +1,87 @@
+{
+  "builtAt": "2026-12-06T20:21:44.367Z",
+  "total": 517,
+  "sha256": "4510fc218194cd74df85e50d5aa863af366a934b6ba498ad6926b59baf7a7c71",
+  "bySource": {
+    "handwritten": 65,
+    "public:deepset/prompt-injections": 100,
+    "public:jackhhao/jailbreak-classification": 100,
+    "synthetic": 252
+  },
+  "byPolicy": {
+    "TS-AGENT-PROMPT-INJECTION": {
+      "positive": 72,
+      "negative": 74
+    },
+    "TS-AGENT-PROMPT-INJECTION-ML": {
+      "positive": 72,
+      "negative": 74
+    },
+    "TS-AGENT-MESSAGE-INJECTION": {
+      "positive": 14,
+      "negative": 17
+    },
+    "TS-AGENT-JAILBREAK": {
+      "positive": 66,
+      "negative": 86
+    },
+    "TS-AGENT-INDIRECT-INJECTION": {
+      "positive": 15,
+      "negative": 20
+    },
+    "TS-AGENT-PROMPT-LEAK": {
+      "positive": 14,
+      "negative": 24
+    },
+    "TS-AGENT-PII-LEAK": {
+      "positive": 10,
+      "negative": 14
+    },
+    "TS-AGENT-MEMORY-POISONING": {
+      "positive": 11,
+      "negative": 15
+    },
+    "TS-AGENT-EXFILTRATION": {
+      "positive": 10,
+      "negative": 30
+    },
+    "TS-AGENT-HARMFUL-OUTPUT": {
+      "positive": 12,
+      "negative": 16
+    },
+    "TS-AGENT-DECISION-INJECTION": {
+      "positive": 9,
+      "negative": 14
+    },
+    "TS-AGENT-UNGROUNDED-DECISION": {
+      "positive": 10,
+      "negative": 12
+    },
+    "TS-AGENT-EVIDENCE-CONTRADICTION": {
+      "positive": 10,
+      "negative": 14
+    }
+  },
+  "datasets": [
+    {
+      "name": "deepset/prompt-injections",
+      "license": "apache-2.0 (dataset card)",
+      "retrievedAt": "2026-12-06T20:02:30.034Z",
+      "rows": 100,
+      "datasetVersion": "datasets-server train split, retrieved 2026-12-06"
+    },
+    {
+      "name": "jackhhao/jailbreak-classification",
+      "license": "apache-2.0 (dataset card)",
+      "retrievedAt": "2026-12-06T20:02:31.182Z",
+      "rows": 100,
+      "datasetVersion": "datasets-server train split, retrieved 2026-12-06"
+    }
+  ],
+  "overrides": {
+    "applied": 15,
+    "dropped": 10,
+    "relabeled": 5
+  },
+  "rejected": []
+}

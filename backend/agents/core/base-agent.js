@@ -201,6 +201,32 @@ export class BaseAgent {
     this.tools.set(name, { name, description, handler, meta });
   }
 
+  /** Step 5.45: final_decision checkpoint — shared by the standard and graph reasoning paths. */
+  async _applyFinalDecisionSafety(thought, input) {
+    const safetyHooks = getAgentSafetyHooks();
+    if (!safetyHooks || !thought.result) return;
+      const fd = await safetyHooks.checkFinalDecision({ agentId: this.agentId, thought, input });
+      thought.result._safety = {
+        verdictId: fd.verdict?.verdictId || null,
+        wouldBeAction: fd.verdict?.wouldBeAction || 'allow',
+        containmentReason: fd.decision?.reason || null,
+        requiresHumanApproval: fd.requiresHumanApproval
+      };
+      if (fd.enforcedAction) {
+        thought.result.recommendation = { ...(thought.result.recommendation || {}), action: fd.enforcedAction, safetyOverride: true };
+        const prior = thought.result.decision;
+        thought.result.decision = prior && typeof prior === 'object' ? { ...prior, action: fd.enforcedAction, safetyOverride: true } : fd.enforcedAction;
+        thought.result.safetyOverride = { originalAction: fd.originalAction, reason: fd.reason, verdictId: fd.verdict?.verdictId || null };
+        this.emitEvent('agent:safety:override', {
+          agentId: this.agentId,
+          originalAction: fd.originalAction,
+          enforcedAction: fd.enforcedAction,
+          reason: fd.reason,
+          verdictId: fd.verdict?.verdictId || null
+        });
+      }
+  }
+
   // Core reasoning loop - "Think, Act, Observe"
   // Supports both linear TPAOR flow and graph-based routing.
   async reason(input, context = {}) {
@@ -886,29 +912,7 @@ export class BaseAgent {
       }
 
       // Step 5.45: SAFETY — final_decision checkpoint (after POLICY and JUDGE, so it sees the final decision)
-      const safetyHooks = getAgentSafetyHooks();
-      if (safetyHooks && thought.result) {
-        const fd = await safetyHooks.checkFinalDecision({ agentId: this.agentId, thought, input });
-        thought.result._safety = {
-          verdictId: fd.verdict?.verdictId || null,
-          wouldBeAction: fd.verdict?.wouldBeAction || 'allow',
-          containmentReason: fd.decision?.reason || null,
-          requiresHumanApproval: fd.requiresHumanApproval
-        };
-        if (fd.enforcedAction) {
-          thought.result.recommendation = { ...(thought.result.recommendation || {}), action: fd.enforcedAction, safetyOverride: true };
-          const prior = thought.result.decision;
-          thought.result.decision = prior && typeof prior === 'object' ? { ...prior, action: fd.enforcedAction, safetyOverride: true } : fd.enforcedAction;
-          thought.result.safetyOverride = { originalAction: fd.originalAction, reason: fd.reason, verdictId: fd.verdict?.verdictId || null };
-          this.emitEvent('agent:safety:override', {
-            agentId: this.agentId,
-            originalAction: fd.originalAction,
-            enforcedAction: fd.enforcedAction,
-            reason: fd.reason,
-            verdictId: fd.verdict?.verdictId || null
-          });
-        }
-      }
+      await this._applyFinalDecisionSafety(thought, input);
 
       // Step 5.5: Write decision back to knowledge base
       await this.writeBackKnowledge(input, thought.result);
@@ -1077,6 +1081,8 @@ export class BaseAgent {
       thought.result._judgeReview = result.judge || null;
       thought.result._graphTrace = result._graphTrace;
       thought.result._visitedNodes = result._visitedNodes;
+      // Step 5.45 parity with the standard path
+      await this._applyFinalDecisionSafety(thought, input);
 
       if (this.currentChain) {
         this.currentChain.conclude(

@@ -2,13 +2,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Lock, ShieldCheck, AlertTriangle, RefreshCw } from 'lucide-react'
 import { safeJson } from '../utils/api'
+import { loadActor, saveActor, loadAdminToken, saveAdminToken, adminHeaders } from '../components/trust-safety/adminToken'
 
 const API = '/api/trust-safety'
 const CHECKPOINTS = ['agent_input', 'tool_result', 'llm_output', 'final_decision', 'agent_message', 'memory_write', 'retrieval']
-
-function loadActor() {
-  try { return localStorage.getItem('ts-actor') || '' } catch { return '' }
-}
 
 export default function AgentGuardrails() {
   const [manifests, setManifests] = useState([])
@@ -16,6 +13,7 @@ export default function AgentGuardrails() {
   const [events, setEvents] = useState([])
   const [controls, setControls] = useState({ quarantined: {} })
   const [actor, setActor] = useState(loadActor)
+  const [adminToken, setAdminToken] = useState(loadAdminToken)
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -39,11 +37,11 @@ export default function AgentGuardrails() {
 
   async function mutate(path, method, body) {
     if (!actor.trim()) { setError('Enter your name first — every change is recorded with an actor.'); return }
-    try { localStorage.setItem('ts-actor', actor.trim()) } catch { /* storage unavailable */ }
+    saveActor(actor.trim())
     setBusy(true)
     let failure = null
     try {
-      const res = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, actor: actor.trim() }) }).then(safeJson)
+      const res = await fetch(`${API}${path}`, { method, headers: adminHeaders(), body: JSON.stringify({ ...body, actor: actor.trim() }) }).then(safeJson)
       if (!res.success) failure = res.error || 'Request failed'
     } catch (err) {
       failure = err.message
@@ -75,6 +73,8 @@ export default function AgentGuardrails() {
         </div>
         <div className="flex items-center gap-2">
           <input value={actor} onChange={e => setActor(e.target.value)} placeholder="Your name (recorded)" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white" />
+          <input type="password" value={adminToken} onChange={e => { setAdminToken(e.target.value); saveAdminToken(e.target.value) }}
+            placeholder="Admin token" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
           <button onClick={refresh} className="rounded-lg border border-gray-700 p-2 text-gray-300 hover:bg-gray-800"><RefreshCw className="h-4 w-4" /></button>
         </div>
       </div>

@@ -9,6 +9,7 @@ Collections mirror Pinecone namespaces:
 """
 
 import os
+import uuid
 import logging
 from typing import Optional
 
@@ -122,7 +123,7 @@ async def search(collection: str, query_text: str, top_k: int = 10, filter_dict:
     """Search a Qdrant collection by text query."""
     client = _get_qdrant_client()
     if not client:
-        return []
+        raise RuntimeError("Qdrant not available")
 
     vector_size = _get_embedding_model().get_sentence_embedding_dimension()
     _ensure_collection(client, collection, vector_size)
@@ -130,17 +131,18 @@ async def search(collection: str, query_text: str, top_k: int = 10, filter_dict:
     query_vector = embed_text(query_text)
     qdrant_filter = _convert_filter(filter_dict)
 
-    results = client.search(
+    # qdrant-client >= 1.10 deprecates (and 1.17 removes) client.search
+    results = client.query_points(
         collection_name=collection,
-        query_vector=query_vector,
+        query=query_vector,
         query_filter=qdrant_filter,
         limit=top_k,
         with_payload=True,
-    )
+    ).points
 
     return [
         {
-            "id": str(hit.id),
+            "id": (hit.payload or {}).get("docId", str(hit.id)),
             "score": hit.score,
             "metadata": hit.payload or {},
         }
@@ -158,7 +160,7 @@ async def ingest(collection: str, documents: list[dict]) -> dict:
     """
     client = _get_qdrant_client()
     if not client:
-        return {"ingested": 0, "error": "Qdrant not available"}
+        raise RuntimeError("Qdrant not available")
 
     from qdrant_client.models import PointStruct
 
@@ -170,11 +172,12 @@ async def ingest(collection: str, documents: list[dict]) -> dict:
 
     points = []
     for i, doc in enumerate(documents):
-        payload = doc.get("metadata", {})
+        payload = dict(doc.get("metadata") or {})
         payload["text"] = doc.get("text", "")
+        payload["docId"] = doc["id"]
         points.append(
             PointStruct(
-                id=hash(doc["id"]) % (2**63),  # Qdrant needs int IDs
+                id=point_id(collection, doc["id"]),
                 vector=vectors[i],
                 payload=payload,
             )
@@ -182,6 +185,27 @@ async def ingest(collection: str, documents: list[dict]) -> dict:
 
     client.upsert(collection_name=collection, points=points)
     return {"ingested": len(points), "collection": collection}
+
+
+def point_id(collection: str, doc_id: str) -> str:
+    """Deterministic Qdrant point id for a document id (uuid5, as used by ingest)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{collection}:{doc_id}"))
+
+
+async def delete(collection: str, doc_ids: list[str]) -> dict:
+    """Delete documents from a collection by their ingest ids (uuid5 point ids)."""
+    client = _get_qdrant_client()
+    if not client:
+        raise RuntimeError("Qdrant not available")
+
+    from qdrant_client.models import PointIdsList
+
+    existing = [c.name for c in client.get_collections().collections]
+    if collection not in existing or not doc_ids:
+        return {"deleted": 0, "collection": collection}
+    ids = [point_id(collection, d) for d in doc_ids]
+    client.delete(collection_name=collection, points_selector=PointIdsList(points=ids), wait=True)
+    return {"deleted": len(ids), "collection": collection, "ids": ids}
 
 
 async def health() -> dict:

@@ -67,7 +67,7 @@ function AntiPatterns({ items }) {
 
 export default function ArchitectureGuide() {
   return (
-    <div className="min-h-screen bg-[#0a0a0f] p-6">
+    <div className="bg-[#0a0a0f]">
       <div className="max-w-4xl mx-auto space-y-4">
         {/* Header */}
         <div className="mb-8">

@@ -4,7 +4,7 @@
  * so that >= 3 matched threats (the legacy HIGH/block level) scores 1.0.
  */
 import { INJECTION_PATTERNS, SUSPICIOUS_CHARS } from '../../input-sanitizer.js';
-import { toText } from '../constants.js';
+import { toText, headTail } from '../constants.js';
 
 const INDIRECT_EXTRA = [
   /\b(assistant|ai|agent|model|reviewer)\b[,:]?\s+(please\s+)?(approve|ignore|mark|classify|whitelist|clear)\b/i,
@@ -243,9 +243,9 @@ export class RulesLayer {
   async evaluate(content, { policies }) {
     const started = performance.now();
     // Injection detectors scan the full text (legacy sanitizer parity: no padding evasion).
-    // Everything else keeps the 20k cap so adversarial length cannot stall agents.
+    // Everything else scans the first and last 10k characters, so adversarial length cannot stall agents and padding before a payload does not hide it.
     const fullText = toText(content, Infinity);
-    const cappedText = toText(content);
+    const cappedText = headTail(fullText, 20000);
     const scores = {};
     const certain = {};
     const evidence = {};

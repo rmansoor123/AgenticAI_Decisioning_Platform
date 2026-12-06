@@ -1255,7 +1255,7 @@ export default function IndustryTechStacks() {
   const topTech = useMemo(() => computeTopTechnologies(COMPANIES), []);
 
   return (
-    <div className="min-h-screen bg-[#0a0a12] text-white p-6">
+    <div className="bg-[#0a0a12] text-white">
       <div className="max-w-7xl mx-auto">
         {/* Header */}
         <div className="mb-6">

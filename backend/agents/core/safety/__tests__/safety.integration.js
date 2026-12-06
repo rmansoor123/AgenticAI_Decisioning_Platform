@@ -66,7 +66,7 @@ describe('safety runtime on the real stack', () => {
     const row = await getDbOps().getById('safety_policies', 'policy_id', 'TS-AGENT-PROMPT-INJECTION');
     expect(row.data).toMatchObject({ mode: 'block' });
     expect(rt.registry.list().length).toBeGreaterThanOrEqual(10);
-    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'moderation']);
+    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
   });
 
   it('blocks direct injection and persists the verdict', async () => {

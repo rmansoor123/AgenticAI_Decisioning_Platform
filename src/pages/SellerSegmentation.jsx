@@ -472,7 +472,7 @@ export default function SellerSegmentation() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-[#0a0a12] p-6">
+      <div className="bg-[#0a0a12]">
         <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-4 text-red-400">
           <AlertTriangle size={16} className="inline mr-2" />
           {error}
@@ -484,7 +484,7 @@ export default function SellerSegmentation() {
   const benefitTier = selectedBenefitTier && tierBenefits ? tierBenefits[selectedBenefitTier] : null
 
   return (
-    <div className="min-h-screen bg-[#0a0a12] text-gray-200 p-6 space-y-6">
+    <div className="bg-[#0a0a12] text-gray-200 space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>

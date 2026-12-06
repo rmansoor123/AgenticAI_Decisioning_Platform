@@ -2,14 +2,23 @@
 /**
  * Safety Cascade — runs layers in order with early exit.
  *  - A policy stops being evaluated once any layer is certain about it.
- *  - Expensive layers run only for policies in the uncertainty band
- *    [flag - 0.2, block).
+ *  - Expensive layers run for a policy that no earlier layer was certain
+ *    about when it is high/critical severity (ALWAYS_ESCALATE_SEVERITIES), or
+ *    when its score is in the uncertainty band [flag - 0.2, block). Low and
+ *    medium policies use the band rule only.
  *  - Score fusion: a certain layer wins; otherwise the LLM judge overrides;
  *    otherwise the max score across layers.
  *  - Budget overrun returns a partial result plus a continuation that
  *    finishes the remaining layers (the in-flight layer is awaited, not re-run).
+ *  - Background expensive layers (user decision 2026-12-06): on a non-forced
+ *    run, an expensive layer whose pending policies are all shadow, draft or
+ *    retired is deferred to the continuation, so it lands as a late verdict and
+ *    never delays the agent step. Later layers still run synchronously, so a
+ *    policy in flag/escalate/block mode is never held back by a deferred layer.
+ *    The engine does not pass kill-switch state to the cascade, so deferral is
+ *    decided on policy modes only.
  */
-import { toText } from './constants.js';
+import { toText, LayerSkippedError } from './constants.js';
 import { VerdictCache } from './verdict-cache.js';
 import { getCircuitBreaker } from '../circuit-breaker.js';
 
@@ -29,25 +38,37 @@ function withTimeout(promise, ms, layerName) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+export const ALWAYS_ESCALATE_SEVERITIES = Object.freeze(['high', 'critical']);
+
+/** Policy modes whose expensive layers may run in the background (late verdict). */
+export const BACKGROUND_MODES = Object.freeze(new Set(['shadow', 'draft', 'retired']));
+
 function inUncertaintyBand(score, thresholds) {
   return score >= Math.max(0, thresholds.flag - 0.2) && score < thresholds.block;
 }
 
 export class SafetyCascade {
-  constructor({ layers = [], cache = null, breakerFor = (name) => getCircuitBreaker(`safety:${name}`), clock = () => Date.now() } = {}) {
+  constructor({ layers = [], cache = null, breakerFor = (name) => getCircuitBreaker(`safety:${name}`), clock = () => Date.now(), continuationTimeoutMs = 30000 } = {}) {
     this.layers = layers;
     this.cache = cache;
     this.breakerFor = breakerFor;
     this.clock = clock;
+    this.continuationTimeoutMs = continuationTimeoutMs;
   }
 
   installedLayerNames() {
     return this.layers.map(layer => layer.name);
   }
 
-  async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000 }) {
-    const cacheKey = this.cache
-      ? VerdictCache.key([checkpoint, contentType, toText(content, Infinity), policies.map(p => `${p.policyId}@${p.version}`).sort().join(','), this.installedLayerNames().join(',')])
+  async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000, forceAllLayers = false }) {
+    const useCache = this.cache && !forceAllLayers;
+    const cacheKey = useCache
+      ? VerdictCache.key([
+        checkpoint, contentType, toText(content, Infinity),
+        policies.map(p => `${p.policyId}@${p.version}`).sort().join(','),
+        this.installedLayerNames().join(','),
+        String(context?.cacheDiscriminator ?? '')
+      ])
       : null;
     if (cacheKey) {
       let cached = null;
@@ -63,39 +84,62 @@ export class SafetyCascade {
       degraded: [],
       costUsd: 0
     };
-    const args = { checkpoint, contentType, content, context, policies };
+    const args = { checkpoint, contentType, content, context, policies, forceAllLayers };
     const first = await this._execute(this.layers, state, args, this.clock() + budgetMs);
     const result = this._snapshot(state, first.partial);
 
     let continuation = null;
     if (first.partial) {
       continuation = (async () => {
+        const deadline = this.clock() + this.continuationTimeoutMs;
         try {
-          if (first.inflight) await this._settleInflight(state, first.inflight);
-          await this._execute(first.remaining, state, args, Infinity);
-        } catch (err) {
+          if (first.inflight) await this._settleInflight(state, first.inflight, deadline);
+          const rest = await this._execute(first.remaining, state, args, deadline, { allowDefer: false });
+          if (rest.partial) this._markDegraded(state, 'continuation_timeout', 'continuation exceeded its timeout');
+        } catch {
           if (!state.degraded.includes('cascade')) state.degraded.push('cascade');
         }
-        return { ...this._snapshot(state, false), cacheHit: false, continuation: null };
+        const final = this._snapshot(state, false);
+        if (cacheKey && final.degraded.length === 0) await this._cacheSet(cacheKey, final);
+        return { ...final, cacheHit: false, continuation: null };
       })();
     } else if (cacheKey && state.degraded.length === 0) {
-      await this.cache.set(cacheKey, result);
+      await this._cacheSet(cacheKey, result);
     }
     return { ...result, cacheHit: false, continuation };
   }
 
-  _pendingFor(layer, state, policies) {
+  async _cacheSet(key, value) {
+    try {
+      await withTimeout(Promise.resolve().then(() => this.cache.set(key, value)), 50, 'cache');
+    } catch { /* cache is best-effort */ }
+  }
+
+  _pendingFor(layer, state, policies, force = false) {
     let pending = policies.filter(p => p.layers.includes(layer.name) && !state.perPolicy[p.policyId].certain);
-    if (layer.expensive) pending = pending.filter(p => inUncertaintyBand(state.perPolicy[p.policyId].score, p.thresholds));
+    if (layer.expensive && !force) {
+      pending = pending.filter(p => ALWAYS_ESCALATE_SEVERITIES.includes(p.severity)
+        || inUncertaintyBand(state.perPolicy[p.policyId].score, p.thresholds));
+    }
     return pending;
   }
 
-  async _execute(layers, state, args, deadline) {
+  _shouldDefer(layer, pending, args, allowDefer) {
+    return allowDefer && !args.forceAllLayers && layer.expensive === true
+      && pending.every(p => BACKGROUND_MODES.has(p.mode));
+  }
+
+  async _execute(layers, state, args, deadline, { allowDefer = true } = {}) {
+    const deferred = [];
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i];
       if (!layer.supports(args.checkpoint, args.contentType)) continue;
-      const pending = this._pendingFor(layer, state, args.policies);
+      const pending = this._pendingFor(layer, state, args.policies, args.forceAllLayers);
       if (pending.length === 0) continue;
+      if (this._shouldDefer(layer, pending, args, allowDefer)) {
+        deferred.push(layer);
+        continue;
+      }
 
       const breaker = this.breakerFor(layer.name);
       if (!breaker.canExecute()) {
@@ -104,7 +148,7 @@ export class SafetyCascade {
       }
 
       const remaining = deadline - this.clock();
-      if (remaining <= 0) return { partial: true, remaining: layers.slice(i), inflight: null };
+      if (remaining <= 0) return { partial: true, remaining: [...deferred, ...layers.slice(i)], inflight: null };
 
       const started = this.clock();
       const evaluation = Promise.resolve().then(() => layer.evaluate(args.content, { ...args, policies: pending }));
@@ -114,21 +158,34 @@ export class SafetyCascade {
         this._applyOutput(state, layer, pending, out, started);
       } catch (err) {
         if (err instanceof LayerTimeoutError) {
-          return { partial: true, remaining: layers.slice(i + 1), inflight: { layer, pending, promise: evaluation, started, breaker } };
+          return { partial: true, remaining: [...deferred, ...layers.slice(i + 1)], inflight: { layer, pending, promise: evaluation, started, breaker } };
+        }
+        if (err instanceof LayerSkippedError) {
+          this._markDegraded(state, layer.name, err.reason);
+          continue;
         }
         breaker.recordFailure();
         this._markDegraded(state, layer.name, err.message);
       }
     }
+    if (deferred.length) return { partial: true, remaining: deferred, inflight: null };
     return { partial: false, remaining: [], inflight: null };
   }
 
-  async _settleInflight(state, { layer, pending, promise, started, breaker }) {
+  async _settleInflight(state, { layer, pending, promise, started, breaker }, deadline = Infinity) {
     try {
-      const out = await promise;
+      const remaining = deadline - this.clock();
+      const out = deadline === Infinity ? await promise : await withTimeout(promise, Math.max(0, remaining), layer.name);
       breaker.recordSuccess();
       this._applyOutput(state, layer, pending, out, started);
     } catch (err) {
+      if (err instanceof LayerSkippedError) { this._markDegraded(state, layer.name, err.reason); return; }
+      if (err instanceof LayerTimeoutError) {
+        // Continuation deadline hit: no breaker failure.
+        this._markDegraded(state, layer.name, 'continuation_timeout');
+        if (!state.degraded.includes('continuation_timeout')) state.degraded.push('continuation_timeout');
+        return;
+      }
       breaker.recordFailure();
       this._markDegraded(state, layer.name, err.message);
     }
@@ -162,7 +219,7 @@ export class SafetyCascade {
         st.score = score;
         st.certain = true;
       } else if (layerName === 'llm_judge') {
-        st.score = score;
+        st.score = out.noDowngrade ? Math.max(st.score, score) : score;
         st.judged = true;
       } else if (!st.judged) {
         st.score = Math.max(st.score, score);

@@ -5,6 +5,7 @@ based on VECTOR_BACKEND env var.
 Endpoints:
   POST /vector/search   — Search a collection by text query
   POST /vector/ingest   — Ingest documents into a collection
+  POST /vector/delete   — Delete documents (by the ids they were ingested with)
   POST /vector/embed    — Embed text(s) into vectors
   GET  /vector/health   — Health check for vector backend
 """
@@ -39,6 +40,11 @@ class IngestRequest(BaseModel):
     documents: list[IngestDocument]
 
 
+class DeleteRequest(BaseModel):
+    collection: str
+    ids: list[str]
+
+
 class EmbedRequest(BaseModel):
     texts: list[str]
 
@@ -50,6 +56,13 @@ def _get_backend():
 @router.post("/search")
 async def vector_search(req: SearchRequest):
     """Search for similar documents in a vector collection."""
+    try:
+        return await _vector_search(req)
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
+async def _vector_search(req: SearchRequest):
     backend = _get_backend()
 
     if backend == "qdrant":
@@ -80,6 +93,13 @@ async def vector_search(req: SearchRequest):
 @router.post("/ingest")
 async def vector_ingest(req: IngestRequest):
     """Ingest documents into a vector collection."""
+    try:
+        return await _vector_ingest(req)
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
+async def _vector_ingest(req: IngestRequest):
     backend = _get_backend()
     docs = [{"id": d.id, "text": d.text, "metadata": d.metadata} for d in req.documents]
 
@@ -102,6 +122,19 @@ async def vector_ingest(req: IngestRequest):
 
     else:
         raise HTTPException(status_code=400, detail=f"Unknown vector backend: {backend}")
+
+
+@router.post("/delete")
+async def vector_delete(req: DeleteRequest):
+    """Delete documents from a collection by the ids they were ingested with."""
+    backend = _get_backend()
+    if backend != "qdrant":
+        raise HTTPException(status_code=501, detail=f"delete is not implemented for vector backend {backend}")
+    try:
+        from services.qdrant_service import delete
+        return await delete(req.collection, req.ids)
+    except RuntimeError as err:
+        raise HTTPException(status_code=503, detail=str(err))
 
 
 @router.post("/embed")

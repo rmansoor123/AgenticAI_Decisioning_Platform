@@ -10,6 +10,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { db_ops } from '../../shared/common/database.js';
 import { getChunker } from './chunker.js';
+import { getAgentSafetyHooks } from './safety/index.js';
+import { TRUST } from './safety/constants.js';
 
 // ── Valid namespaces ─────────────────────────────────────────────────────────
 const VALID_NAMESPACES = new Set([
@@ -107,13 +109,26 @@ class KnowledgeBase {
    * @param {Array<Object>} records - Array of record objects
    * @returns {Array<string>} Array of knowledgeId values for inserted records
    */
-  async addKnowledge(namespace, records) {
+  async addKnowledge(namespace, records, { trust = TRUST.UNTRUSTED } = {}) {
     if (!VALID_NAMESPACES.has(namespace)) {
       throw new Error(`Invalid namespace: "${namespace}". Must be one of: ${[...VALID_NAMESPACES].join(', ')}`);
     }
 
     if (!Array.isArray(records) || records.length === 0) {
       return [];
+    }
+
+    const safety = trust === TRUST.UNTRUSTED ? getAgentSafetyHooks() : null;
+    if (safety) {
+      const allowed = [];
+      for (const record of records) {
+        if (record?._provenance) { allowed.push(record); continue; }
+        const agentId = record?.agentId || 'KNOWLEDGE_BASE';
+        const check = await safety.checkMemoryWrite({ agentId, kind: 'knowledge', content: String(record?.text || ''), trust });
+        if (check.allowed) allowed.push(safety.stampProvenance(record, { agentId, trust, verdictId: check.verdict?.verdictId || null }));
+      }
+      records = allowed;
+      if (records.length === 0) return [];
     }
 
     const ids = [];
@@ -140,7 +155,8 @@ class KnowledgeBase {
         // Parent document retrieval fields (set when entry is a chunk)
         parentDocumentId: record.parentDocumentId || null,
         chunkIndex: record.chunkIndex !== undefined ? record.chunkIndex : null,
-        totalChunks: record.totalChunks !== undefined ? record.totalChunks : null
+        totalChunks: record.totalChunks !== undefined ? record.totalChunks : null,
+        _provenance: record._provenance || null
       };
 
       await db_ops.insert('knowledge_entries', 'knowledge_id', knowledgeId, entry);
