@@ -822,6 +822,8 @@ Spec: `docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md` · Plan: `do
 - **Policies:** `policies/agent-safety-pack.js` (10 starter policies); all start in `shadow` except `TS-AGENT-PROMPT-INJECTION` (`block`, legacy sanitizer parity, covers `agent_input` only). Inter-agent messages are covered by the shadow policy `TS-AGENT-MESSAGE-INJECTION`. Promotion needs evidence gates or an override with a reason.
 - **Containment:** per-agent `shadow | enforce` in `capability_manifests`; the 6 privileged agents (onboarding, payout, ATO, payment, listing, alert triage) quarantine free text behind `$U-` refs. Tool results carry non-enumerable `_trust` labels. Tier-3 decisions need human approval in enforce mode (`trust_safety` cases).
 - **Emergency:** kill switch and agent quarantine at `/api/trust-safety/controls/*` (actor required).
+- **Kill switch:** forces every policy (including the legacy-parity injection block) and all containment into shadow.
+- **Security note:** /api/trust-safety mutations are unauthenticated and CORS is open (platform-wide posture); add auth before production use.
 - **Tables:** `safety_policies`, `safety_verdicts`, `safety_controls`, `containment_events`, `capability_manifests`. Existing Postgres volumes need `init-postgres.sql` applied via `psql` (idempotent).
 - **UI:** `/trust-safety` (Command Center), `/trust-safety/guardrails` (Agent Guardrails).
 - **Tests:** `npx vitest run backend/agents/core/safety backend/services/trust-safety` (unit) · `npm run test:integration:safety` (real stack).
