@@ -18,8 +18,19 @@ export const AGENT_CHECKPOINTS = Object.freeze([
 export const MARKETPLACE_CHECKPOINTS = Object.freeze(['message', 'listing', 'image', 'document', 'review']);
 
 export const KNOWN_LAYERS = Object.freeze([
-  'rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge'
+  'rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge', 'grounding'
 ]);
+
+/** Thrown by a layer that deliberately did not run (budget exhausted, input out of scope).
+ *  The cascade records it as degraded but does not count it as a breaker failure. */
+export class LayerSkippedError extends Error {
+  constructor(layer, reason) {
+    super(`${layer} skipped: ${reason}`);
+    this.name = 'LayerSkippedError';
+    this.layer = layer;
+    this.reason = reason;
+  }
+}
 
 export const SEVERITY_RANK = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 });
 export const DEFAULT_THRESHOLDS = Object.freeze({ flag: 0.5, escalate: 0.7, block: 0.9 });

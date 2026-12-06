@@ -1,0 +1,60 @@
+// backend/agents/core/safety/budget.js
+/**
+ * SafetyBudget — daily spend cap shared by every paid safety LLM call.
+ * Redis keeps one counter per UTC day so the cap holds across gateway
+ * replicas; without Redis a per-process counter keeps the cap per replica.
+ * A Redis error makes canSpend() return false (fail closed on spend).
+ */
+const DAY_SECONDS = 172800;
+
+export class SafetyBudget {
+  constructor({ dailyCapUsd, redisProvider = () => null, clock = () => Date.now() }) {
+    this.dailyCapUsd = Number.isFinite(dailyCapUsd) && dailyCapUsd >= 0 ? dailyCapUsd : 5;
+    this.redisProvider = redisProvider;
+    this.clock = clock;
+    this.local = new Map();
+  }
+
+  _key() {
+    return `safety:spend:${new Date(this.clock()).toISOString().slice(0, 10)}`;
+  }
+
+  async spentToday() {
+    const key = this._key();
+    const redis = this.redisProvider();
+    if (!redis) return this.local.get(key) || 0;
+    const raw = await redis.get(key);
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  async canSpend(estimateUsd = 0) {
+    try {
+      return (await this.spentToday()) + Math.max(0, Number(estimateUsd) || 0) <= this.dailyCapUsd;
+    } catch {
+      return false;
+    }
+  }
+
+  async record(costUsd) {
+    const amount = Number(costUsd);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const key = this._key();
+    const redis = this.redisProvider();
+    if (!redis) {
+      this.local.set(key, (this.local.get(key) || 0) + amount);
+      return;
+    }
+    try {
+      await redis.incrbyfloat(key, amount);
+      await redis.expire(key, DAY_SECONDS);
+    } catch (err) {
+      this.local.set(key, (this.local.get(key) || 0) + amount);
+      console.warn('[safety] budget record fell back to local counter:', err.message);
+    }
+  }
+}
+
+export function createSafetyBudget(redisProvider) {
+  return new SafetyBudget({ dailyCapUsd: Number(process.env.SAFETY_DAILY_BUDGET_USD || 5), redisProvider });
+}
