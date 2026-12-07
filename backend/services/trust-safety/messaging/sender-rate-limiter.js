@@ -1,0 +1,19 @@
+// backend/services/trust-safety/messaging/sender-rate-limiter.js
+/** Per-sender sliding 60 s window for message sends (anti-spam). */
+export class SenderRateLimiter {
+  constructor({ perMinute = Number(process.env.MESSAGES_PER_MINUTE_PER_SENDER || 20), clock = () => Date.now() } = {}) {
+    this.perMinute = perMinute;
+    this.clock = clock;
+    this.windows = new Map();
+  }
+
+  tryAcquire(senderId) {
+    if (!(this.perMinute > 0)) return true;
+    const now = this.clock();
+    const calls = (this.windows.get(senderId) || []).filter(t => now - t < 60_000);
+    if (calls.length >= this.perMinute) { this.windows.set(senderId, calls); return false; }
+    calls.push(now);
+    this.windows.set(senderId, calls);
+    return true;
+  }
+}
