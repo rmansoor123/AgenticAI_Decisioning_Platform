@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PolicyRegistry, PolicyGateError, diffVersions } from '../policy-registry.js';
+import { PolicyRegistry, PolicyGateError, diffVersions, evaluateGates } from '../policy-registry.js';
 
 function memStore(initial = []) {
   const rows = new Map(initial.map(p => [p.policyId, structuredClone(p)]));
@@ -131,5 +131,21 @@ describe('PolicyRegistry b1', () => {
     const p = await r.recordMetrics('P1', { precision: 0.5, recall: 0.5, sampleSize: 10 }, { source: 's2' });
     expect(p.metrics.inDomainSamples).toBeUndefined();
     expect(p.metrics.source).toBe('s2');
+  });
+  it('production evidence counts toward in-domain samples only while the policy is unchanged', async () => {
+    const r = await registryWith();
+    await r.register(base);
+    await r.recordMetrics('P1', { precision: 0.95, recall: 0.8, sampleSize: 80, inDomainSamples: 10 }, { source: 'golden' });
+    await r.recordProductionEvidence('P1', { samples: 12, precision: 0.92, recall: 0.75, windowDays: 7 });
+    expect(evaluateGates(r.get('P1')).checks.inDomain).toBe(true);
+    const same = await r.recordProductionEvidence('P1', { samples: 12, precision: 0.92, recall: 0.75, windowDays: 7 });
+    expect(same.version).toBe(r.get('P1').version);
+    await r.update('P1', { thresholds: { flag: 0.4 } }, { actor: 'ana' });
+    expect(evaluateGates(r.get('P1')).checks.inDomain).toBe(false);
+    // A production refresh after the edit must not make the old golden metrics look fresh.
+    await r.recordProductionEvidence('P1', { samples: 30, precision: 0.95, recall: 0.9, windowDays: 7 });
+    const gates = evaluateGates(r.get('P1'));
+    expect(gates.checks.fresh).toBe(false);
+    expect(gates.checks.inDomain).toBe(true);
   });
 });

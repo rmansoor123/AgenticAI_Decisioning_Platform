@@ -7,6 +7,7 @@ import express from 'express';
 import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
 import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
+import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
 import { requireSafetyAdmin } from './admin-auth.js';
 
 const router = express.Router();
@@ -424,6 +425,21 @@ router.get('/labels', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const policyId = typeof req.query.policyId === 'string' ? req.query.policyId : undefined;
   res.json({ success: true, data: await rt.labelStore.list({ policyId, limit: parseLimit(req.query.limit, 200) }) });
+}));
+
+router.get('/labels/metrics', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const windowDays = Math.min(90, Math.max(1, Number(req.query.windowDays) || 7));
+  const nowMs = Date.now();
+  const labels = await rt.labelStore.list({ sinceIso: new Date(nowMs - windowDays * 86_400_000).toISOString(), limit: 20000 });
+  res.json({ success: true, data: rt.registry.list().map(p => ({ policyId: p.policyId, mode: p.mode, ...rollingMetrics(labels, { policyId: p.policyId, nowMs, windowDays }) })) });
+}));
+
+router.post('/auto-demotion/run', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!rt.autoDemoter) return res.status(503).json({ success: false, error: 'auto-demotion not running' });
+  res.json({ success: true, data: await rt.autoDemoter.run() });
 }));
 
 export default router;

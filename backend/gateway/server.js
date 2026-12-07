@@ -365,6 +365,7 @@ import { initSafety } from '../agents/core/safety/bootstrap.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
 import { getSafetyRuntime } from '../agents/core/safety/index.js';
+import { AutoDemoter, startAutoDemotion } from '../agents/core/safety/auto-demotion.js';
 import { MessagingService } from '../services/trust-safety/messaging/messaging-service.js';
 import { MessagingStore } from '../services/trust-safety/messaging/messaging-store.js';
 import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rate-limiter.js';
@@ -454,7 +455,20 @@ if (!db_ops) {
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
   const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
-  if (safetyRuntime) registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
+  if (safetyRuntime) {
+    registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
+    const autoDemoter = new AutoDemoter({
+      registry: safetyRuntime.registry,
+      labelStore: safetyRuntime.labelStore,
+      onDemoted: async (d) => {
+        await createSafetyReviewCase(getDbOps, { kind: 'policy_demotion', entityId: d.policyId, entityType: 'policy', content: d.reason });
+        getSafetyEventBus().publish('safety:policy:demoted', d);
+      }
+    });
+    safetyRuntime.autoDemoter = autoDemoter;
+    const intervalMs = Number(process.env.SAFETY_AUTO_DEMOTION_INTERVAL_MS) || 3_600_000;
+    startAutoDemotion({ demoter: autoDemoter, intervalMs });
+  }
 } catch (err) {
   setSafetyInitError(err);
   console.error(`[safety] FAILED TO INITIALIZE — agents are running WITHOUT the safety engine: ${err.message}`);

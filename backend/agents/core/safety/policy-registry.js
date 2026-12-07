@@ -99,7 +99,7 @@ export function evaluateGates(policy) {
     // Metrics must have been measured on the policy as it is now (I3).
     fresh: typeof metrics.policyFingerprint === 'string' && metrics.policyFingerprint === policyFingerprint(policy),
     // In-domain evidence required (user decision 2026-12-06).
-    inDomain: (metrics.inDomainSamples ?? 0) >= gates.minInDomainSamples
+    inDomain: ((metrics.inDomainSamples ?? 0) + (metrics.production && metrics.production.policyFingerprint === policyFingerprint(policy) ? (metrics.production.samples || 0) : 0)) >= gates.minInDomainSamples
   };
   return { passed: Object.values(checks).every(Boolean), checks, metrics, gates };
 }
@@ -228,6 +228,16 @@ export class PolicyRegistry {
     }, { actor, reason: `metrics from ${source}`, _viaMetrics: true });
   }
 
+  async recordProductionEvidence(policyId, { samples, precision, recall, windowDays = 7 }, { actor = 'evidence-pipeline' } = {}) {
+    const current = this.policies.get(policyId);
+    if (!current) throw new Error(`Policy not found: ${policyId}`);
+    if (!Number.isInteger(samples) || samples < 0) throw new Error('samples must be a non-negative integer');
+    const prev = current.metrics?.production;
+    if (prev && prev.samples === samples && prev.precision === precision && prev.recall === recall && prev.policyFingerprint === policyFingerprint(current)) return current;
+    const production = { samples, precision, recall, windowDays, policyFingerprint: policyFingerprint(current), measuredAt: this.now() };
+    return this.update(policyId, { metrics: { ...current.metrics, production } }, { actor, reason: `production evidence (${samples} labels)`, _viaMetrics: true, _keepFingerprint: true });
+  }
+
   getVersion(policyId, version) {
     const current = this.policies.get(policyId);
     if (!current) return null;
@@ -252,7 +262,7 @@ export class PolicyRegistry {
     );
   }
 
-  async update(policyId, changes, { actor, reason = '', _viaSetMode = false, _viaMetrics = false } = {}) {
+  async update(policyId, changes, { actor, reason = '', _viaSetMode = false, _viaMetrics = false, _keepFingerprint = false } = {}) {
     if (!actor) throw new Error('actor is required for policy changes');
     if (!_viaMetrics && ('metrics' in changes || 'promotionGates' in changes)) {
       throw new Error('metrics and promotionGates are managed by the evidence pipeline');
@@ -268,7 +278,7 @@ export class PolicyRegistry {
     if (!current) throw new Error(`Policy not found: ${policyId}`);
 
     const { policyId: _id, version: _version, versions: _versions, createdAt: _created, ...allowed } = changes;
-    if (_viaMetrics && allowed.metrics) {
+    if (_viaMetrics && allowed.metrics && !_keepFingerprint) {
       // Fingerprint the behaviour of the version the metrics are attached to.
       allowed.metrics = { ...allowed.metrics, policyFingerprint: policyFingerprint(current) };
     }

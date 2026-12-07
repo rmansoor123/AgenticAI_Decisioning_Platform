@@ -18,7 +18,8 @@ const db = {
 const labels = [];
 let labelSeq = 0;
 const runtime = {
-  registry: { get: (id) => (['TS-MSG-OFFPLATFORM-PAY', 'P2'].includes(id) ? { policyId: id } : null), list: () => [] },
+  registry: { get: (id) => (['TS-MSG-OFFPLATFORM-PAY', 'P2'].includes(id) ? { policyId: id } : null), list: () => [{ policyId: 'TS-MSG-OFFPLATFORM-PAY', mode: 'shadow' }] },
+  autoDemoter: { run: vi.fn(async () => ({ refreshed: ['X'], demoted: [] })) },
   verdictStore: { get: vi.fn(async (id) => (id === 'SV-1' ? { verdictId: 'SV-1', checkpoint: 'message', policyResults: [{ policyId: 'TS-MSG-OFFPLATFORM-PAY', wouldBe: 'flag' }, { policyId: 'P2', wouldBe: 'allow' }] } : null)) },
   labelStore: {
     add: vi.fn(async (l) => { const rec = { labelId: `LBL-${++labelSeq}`, ...l }; labels.push(rec); return rec; }),
@@ -148,5 +149,14 @@ describe('review queue API', () => {
   it('POST /labels without the admin token is 401', async () => {
     const res = await fetch(`${base}/labels`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actor: 'a', verdictId: 'SV-1', policyId: 'P2', label: 'benign' }) });
     expect(res.status).toBe(401);
+  });
+  it('serves rolling label metrics and runs auto-demotion on demand', async () => {
+    const { data } = await (await fetch(`${base}/labels/metrics`)).json();
+    expect(data[0]).toMatchObject({ policyId: 'TS-MSG-OFFPLATFORM-PAY', mode: 'shadow', samples: expect.any(Number) });
+    const run = await (await send('POST', '/auto-demotion/run', { actor: 'ana' })).json();
+    expect(run.data).toEqual({ refreshed: ['X'], demoted: [] });
+    const anon = await fetch(`${base}/auto-demotion/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actor: 'ana' }) });
+    expect([401, 403]).toContain(anon.status);
+    expect(runtime.autoDemoter.run).toHaveBeenCalledTimes(1);
   });
 });
