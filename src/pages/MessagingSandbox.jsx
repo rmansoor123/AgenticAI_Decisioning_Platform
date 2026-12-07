@@ -43,7 +43,9 @@ function VerdictChip({ verdict }) {
   if (!verdict) return null
   if (verdict.error) return <p className="mt-1 text-[10px] text-gray-500">Verdict unavailable</p>
   const policy = verdict.triggeredPolicyId || null
-  const shadowOnly = !policy && verdict.wouldBeAction !== 'allow'
+  const wouldBePolicy = !policy && verdict.wouldBeAction !== 'allow'
+    ? [...(verdict.policyResults || [])].filter(r => r.wouldBe === verdict.wouldBeAction).sort((a, b) => (b.score || 0) - (a.score || 0))[0]?.policyId || null
+    : null
   const chipCls = (a) => `rounded px-1.5 py-0.5 ${ACTION_STYLES[a] || 'bg-gray-700 text-gray-300'}`
   return (
     <p className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-gray-400">
@@ -51,7 +53,7 @@ function VerdictChip({ verdict }) {
         ? <><span className={chipCls(verdict.originalAction)}>{verdict.originalAction}</span><span>→ late</span><span className={chipCls(verdict.action)}>{verdict.action}</span></>
         : <span className={chipCls(verdict.action)}>{verdict.action}</span>}
       <span>· would-be <span className={chipCls(verdict.wouldBeAction)}>{verdict.wouldBeAction}</span></span>
-      {policy ? <span className="font-mono">· {policy}</span> : <span>· {shadowOnly ? 'no policy enforced (shadow)' : 'no policy triggered'}</span>}
+      {policy ? <span className="font-mono">· {policy}</span> : <span>· {verdict.wouldBeAction === 'allow' ? 'no policy triggered' : wouldBePolicy ? <>by <span className="font-mono">{wouldBePolicy}</span> (shadow)</> : 'no policy enforced (shadow)'}</span>}
     </p>
   )
 }
@@ -155,7 +157,7 @@ export default function MessagingSandbox() {
       ])
       if (seq !== seqRef.current || currentIdRef.current !== id) return // stale response
       setBuyerView(b); setSellerView(s); setConversation(c); convRef.current = c
-      shownVerdictIds.current = new Set(s.map(m => m.verdictId).filter(Boolean))
+      shownVerdictIds.current = new Set([...b, ...s].map(m => m.verdictId).filter(Boolean))
       shownVerdictIds.current.forEach(v => loadVerdict(v))
     } catch (e) { if (currentIdRef.current === id) setError(e.message) }
   }, [loadVerdict])
