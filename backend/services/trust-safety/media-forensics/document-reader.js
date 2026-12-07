@@ -62,7 +62,7 @@ export class DocumentReader {
     if (!out || typeof out !== 'object' || Array.isArray(out)) throw new DocumentReadError('malformed', 'unexpected shape');
     const date = (v) => (typeof v === 'string' && ISO_DATE.test(v) ? v : null);
     return {
-      mrzLines: (Array.isArray(out.mrzLines) ? out.mrzLines : []).slice(0, 3).map(l => String(l).slice(0, 60)),
+      mrzLines: (Array.isArray(out.mrzLines) ? out.mrzLines : []).filter(l => typeof l === 'string').slice(0, 3).map(l => String(l).slice(0, 60)),
       fullName: str(out.fullName),
       dateOfBirth: date(out.dateOfBirth),
       documentNumber: str(out.documentNumber),

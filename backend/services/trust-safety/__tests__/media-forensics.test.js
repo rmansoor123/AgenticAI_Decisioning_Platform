@@ -24,8 +24,11 @@ describe('parseMedia', () => {
   it('accepts image/jpg as an alias and canonicalises base64', () => {
     const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64');
     expect(parseMedia(`data:image/jpg;base64,${jpg}`).mimeType).toBe('image/jpeg');
-    const noisy = parseMedia(`data:image/png;base64,${PNG_1x1}`);
-    expect(noisy.dataUrl).toBe(`data:image/png;base64,${noisy.dataBase64}`);
+    const unpadded = PNG_1x1.replace(/=+$/, '');
+    expect(unpadded).not.toBe(PNG_1x1);
+    const r = parseMedia(`data:image/png;base64,${unpadded}`);
+    expect(r.dataBase64).toBe(PNG_1x1);
+    expect(r.dataUrl).toBe(`data:image/png;base64,${PNG_1x1}`);
   });
   it('rejects 200k adversarial characters quickly', () => {
     const t = performance.now();

@@ -91,3 +91,17 @@ describe('PhashIndex (memory)', () => {
     expect((await idx.clusters({ limit: 5 })).truncated).toBe(true);
   });
 });
+
+describe('PhashIndex clusters (event loop)', () => {
+  it('compares each pair once and yields during long runs', async () => {
+    const idx = new PhashIndex();
+    for (let i = 0; i < 250; i++) await idx.add({ imageId: `M${String(i).padStart(3, '0')}`, sellerId: `S${i}`, phash: 'aaaaaaaaaaaaaaaa' });
+    // 250*249/2 = 31125 unique pairs; counted once despite 8 shared bands. A cap just above it must not truncate.
+    expect((await idx.clusters({ maxComparisons: 31125 })).truncated).toBe(false);
+    expect((await idx.clusters({ maxComparisons: 31124 })).truncated).toBe(true);
+  });
+  it('hamming matches a reference popcount across halves', () => {
+    expect(hamming('00000000ffffffff', '0000000000000000')).toBe(32);
+    expect(hamming('8000000000000001', '0000000000000000')).toBe(2);
+  });
+});

@@ -3,11 +3,15 @@
  *  bands of 8 bits: any two hashes within Hamming distance 7 share at least one band (pigeonhole). */
 const BANDS = 8;
 
+const popcount32 = (v) => {
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+};
 export function hamming(a, b) {
-  let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`);
-  let n = 0;
-  while (x) { n += Number(x & 1n); x >>= 1n; }
-  return n;
+  const hi = (parseInt(a.slice(0, 8), 16) ^ parseInt(b.slice(0, 8), 16)) >>> 0;
+  const lo = (parseInt(a.slice(8, 16), 16) ^ parseInt(b.slice(8, 16), 16)) >>> 0;
+  return popcount32(hi) + popcount32(lo);
 }
 const bandsOf = (phash) => Array.from({ length: BANDS }, (_, i) => phash.slice(i * 2, i * 2 + 2));
 const valid = (h) => typeof h === 'string' && /^[0-9a-f]{16}$/.test(h);
@@ -114,20 +118,23 @@ export class PhashIndex {
       return { entries: all.slice(0, limit).map(([imageId, v]) => ({ imageId, ...JSON.parse(v) })), truncated: all.length > limit };
     }
     const entries = [];
+    const seen = new Set();
     let truncated = false;
     let cursor = '0';
     do {
       const [next, flat] = await redis.hscan(`${this.keyPrefix}:entries`, cursor, 'COUNT', SCAN_COUNT);
       cursor = String(next);
       for (let i = 0; i < flat.length; i += 2) {
+        if (seen.has(flat[i])) continue;
         if (entries.length >= limit) { truncated = true; break; }
+        seen.add(flat[i]);
         entries.push({ imageId: flat[i], ...JSON.parse(flat[i + 1]) });
       }
     } while (cursor !== '0' && !truncated);
     return { entries, truncated };
   }
 
-  async clusters({ maxDistance = 6, limit = 5000, maxComparisons = 2_000_000 } = {}) {
+  async clusters({ maxDistance = 6, limit = 5000, maxComparisons = 300_000 } = {}) {
     const { entries: all, truncated: entriesTruncated } = await this._all(limit);
     let truncated = entriesTruncated;
     const parent = new Map(all.map(e => [e.imageId, e.imageId]));
@@ -139,11 +146,17 @@ export class PhashIndex {
       byBand.get(k).push(e);
     }
     let comparisons = 0;
+    const seenPairs = new Set();
     outer:
     for (const group of byBand.values()) {
       for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
+        const [x, y] = group[i].imageId < group[j].imageId ? [group[i].imageId, group[j].imageId] : [group[j].imageId, group[i].imageId];
+        const pk = `${x}|${y}`;
+        if (seenPairs.has(pk)) continue;
         if (comparisons >= maxComparisons) { truncated = true; break outer; }
+        seenPairs.add(pk);
         comparisons++;
+        if (comparisons % 20000 === 0) await new Promise(r => setImmediate(r));
         if (hamming(group[i].phash, group[j].phash) <= maxDistance) parent.set(find(group[i].imageId), find(group[j].imageId));
       }
     }

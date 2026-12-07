@@ -62,4 +62,9 @@ describe('MRZ', () => {
     expect(crossCheck(m, {})).toEqual({ mismatches: ['expiryDate'], expired: false });
     expect(crossCheck(null, { lastName: 'x' })).toEqual({ mismatches: [], expired: false });
   });
+  it('matches decomposed (NFD) diacritics', () => {
+    const m = { surname: 'MUELLER', givenNames: 'JOERG', dateOfBirth: '740812', expiryDate: '300101', documentNumber: 'X' };
+    expect(crossCheck(m, { lastName: 'Mu\u0308ller' }).mismatches).toEqual([]);
+    expect(crossCheck({ ...m, expiryDate: undefined }, {})).toEqual({ mismatches: ['expiryDate'], expired: false });
+  });
 });

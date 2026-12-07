@@ -75,7 +75,7 @@ const onlyAZ = (s) => s.replace(/[^A-Z]/g, '');
 
 /** Both accepted forms of a declared name: ICAO transliteration and plain diacritic stripping. */
 function nameForms(raw) {
-  const upper = String(raw || '').toUpperCase();
+  const upper = String(raw || '').normalize('NFC').toUpperCase();
   // Transliterate precomposed letters before NFD would split them.
   const translit = onlyAZ(upper.replace(/[ÄÖÜßØÅÆ]/g, (c) => TRANSLIT[c]).normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
   const plain = onlyAZ(upper.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
@@ -98,8 +98,9 @@ export function crossCheck(mrz, declared = {}, { now = new Date() } = {}) {
   if (declared.documentNumber && String(declared.documentNumber).toUpperCase().replace(/[^A-Z0-9]/g, '') !== mrz.documentNumber) mismatches.push('documentNumber');
   const exp = yymmdd(declared.expiryDate);
   if (exp && exp !== mrz.expiryDate) mismatches.push('expiryDate');
-  const yy = Number(mrz.expiryDate.slice(0, 2)), mm = Number(mrz.expiryDate.slice(2, 4)), dd = Number(mrz.expiryDate.slice(4, 6));
-  if (!/^\d{6}$/.test(mrz.expiryDate) || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
+  const expStr = typeof mrz.expiryDate === 'string' ? mrz.expiryDate : '';
+  const yy = Number(expStr.slice(0, 2)), mm = Number(expStr.slice(2, 4)), dd = Number(expStr.slice(4, 6));
+  if (!/^\d{6}$/.test(expStr) || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
     if (!mismatches.includes('expiryDate')) mismatches.push('expiryDate');
     return { mismatches, expired: false };
   }
