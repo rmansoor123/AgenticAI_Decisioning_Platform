@@ -224,6 +224,10 @@ export class MessagingService {
     const fresh = await this.store.getConversation(conv.conversationId);
     const risk = { ...fresh.riskState };
     const now = this.clock();
+    // Migrating a legacy array on an already-restricted conversation: that episode's seller event predates per-role tracking, so don't emit another.
+    if (Array.isArray(risk.flagTimestamps) && fresh.status === 'restricted' && !risk.sellerRiskEventAt) {
+      risk.sellerRiskEventAt = risk.restrictedAt || new Date(now).toISOString();
+    }
     if (counted) {
       const flags = flagsByRole(risk);
       for (const r of ROLES) flags[r] = flags[r].filter(t => now - t < DAY_MS);

@@ -97,7 +97,8 @@ router.get('/verdicts', handle(async (req, res) => {
   const { checkpoint, action, agentId, policyId } = req.query;
   const admin = isSafetyAdmin(req);
   if (!admin && isPrivate(checkpoint)) return adminRequired(res);
-  const list = await rt.verdictStore.list({ limit: parseLimit(req.query.limit, 100), checkpoint, action, agentId, policyId });
+  // Private (message) verdicts are dropped before `limit`, so non-admins still get up to `limit` agent verdicts.
+  const list = await rt.verdictStore.list({ limit: parseLimit(req.query.limit, 100), checkpoint, action, agentId, policyId, ...(admin ? {} : { filter: v => !isPrivate(v.checkpoint) }) });
   res.json({ success: true, data: admin ? list : list.filter(v => !isPrivate(v.checkpoint)) });
 }));
 
@@ -228,8 +229,8 @@ router.patch('/policies/:policyId', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const actor = requireActor(req, res); if (!actor) return;
   if (!rt.registry.get(req.params.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
-  const changes = body.changes;
-  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return bad(res, 'changes must be an object');
+  if (!body.changes || typeof body.changes !== 'object' || Array.isArray(body.changes)) return bad(res, 'changes must be an object');
+  const { lastAutoDemotedAt: _systemManaged, ...changes } = body.changes; // system-managed (auto-demotion)
   if (Object.prototype.hasOwnProperty.call(changes, 'mode')) return res.status(400).json({ success: false, error: 'mode changes must use POST /policies/:policyId/mode' });
   if (Object.prototype.hasOwnProperty.call(changes, 'metrics') || Object.prototype.hasOwnProperty.call(changes, 'promotionGates')) {
     return bad(res, 'metrics and promotionGates are managed by the evidence pipeline');

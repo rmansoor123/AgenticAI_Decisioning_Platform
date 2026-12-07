@@ -141,13 +141,14 @@ export class VerdictStore {
     return this.recent.slice(-limit).reverse();
   }
 
-  async list({ limit = 100, checkpoint, action, agentId, policyId } = {}) {
+  async list({ limit = 100, checkpoint, action, agentId, policyId, filter = null } = {}) {
     const rows = await this.getDb().getAll('safety_verdicts', Math.min(limit * 5, 2000), 0);
     return rows.map(r => r.data)
       .filter(v => (!checkpoint || v.checkpoint === checkpoint)
         && (!action || v.action === action || v.wouldBeAction === action)
         && (!agentId || v.agentId === agentId)
-        && (!policyId || v.policyResults?.some(r => r.policyId === policyId)))
+        && (!policyId || v.policyResults?.some(r => r.policyId === policyId))
+        && (!filter || filter(v)))
       .slice(0, limit);
   }
 

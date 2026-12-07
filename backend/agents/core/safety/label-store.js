@@ -41,6 +41,8 @@ export class LabelStore {
     return rows
       .map(data)
       .filter(Boolean)
+      .filter(l => (!policyId || l.policyId === policyId) && (!caseId || l.caseId === caseId) && (!verdictId || l.verdictId === verdictId)
+        && (!sinceIso || String(l.createdAt) >= sinceIso)) // second guard: the in-memory fallback ignores WHERE
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, limit);
   }

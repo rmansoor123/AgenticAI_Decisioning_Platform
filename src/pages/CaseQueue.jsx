@@ -1,8 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { User, Filter } from 'lucide-react';
 import { safeJson } from '../utils/api'
+import { adminHeaders } from '../components/trust-safety/adminToken'
 
 const API_BASE = '/api';
+const ADMIN_HINT = 'Set the safety admin token on any Trust & Safety page';
+const HIDDEN_HINT = 'Content hidden — set the safety admin token on any Trust & Safety page';
 
 const PRIORITY_COLORS = {
   CRITICAL: 'bg-red-500/20 text-red-400 border-red-500/30',
@@ -27,6 +30,7 @@ export default function CaseQueue() {
   const [filterPriority, setFilterPriority] = useState('');
   const [filterCheckpoint, setFilterCheckpoint] = useState('');
   const [noteText, setNoteText] = useState('');
+  const [actionError, setActionError] = useState(null);
 
   const fetchCases = useCallback(async () => {
     try {
@@ -36,8 +40,8 @@ export default function CaseQueue() {
       if (filterCheckpoint) params.set('checkpoint', filterCheckpoint);
 
       const [casesRes, statsRes] = await Promise.all([
-        fetch(`${API_BASE}/cases?${params}`),
-        fetch(`${API_BASE}/cases/stats`)
+        fetch(`${API_BASE}/cases?${params}`, { headers: adminHeaders() }),
+        fetch(`${API_BASE}/cases/stats`, { headers: adminHeaders() })
       ]);
 
       const casesData = await casesRes.json();
@@ -61,7 +65,7 @@ export default function CaseQueue() {
 
   const fetchCaseDetail = async (caseId) => {
     try {
-      const res = await fetch(`${API_BASE}/cases/${caseId}`);
+      const res = await fetch(`${API_BASE}/cases/${caseId}`, { headers: adminHeaders() });
       const data = await safeJson(res);
       if (data.success) setCaseDetail(data.data);
     } catch (error) {
@@ -79,15 +83,22 @@ export default function CaseQueue() {
     }
   };
 
+  const checkAction = (res) => {
+    if (res.status === 401) { setActionError(`Not authorised: ${ADMIN_HINT}`); return false; }
+    setActionError(null);
+    return true;
+  };
+
   const updateStatus = async (caseId, status, resolution) => {
     try {
       const body = { status };
       if (resolution) body.resolution = resolution;
-      await fetch(`${API_BASE}/cases/${caseId}/status`, {
+      const res = await fetch(`${API_BASE}/cases/${caseId}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminHeaders(),
         body: JSON.stringify(body)
       });
+      if (!checkAction(res)) return;
       fetchCases();
       if (selectedCase === caseId) fetchCaseDetail(caseId);
     } catch (error) {
@@ -97,11 +108,12 @@ export default function CaseQueue() {
 
   const assignCase = async (caseId) => {
     try {
-      await fetch(`${API_BASE}/cases/${caseId}/assign`, {
+      const res = await fetch(`${API_BASE}/cases/${caseId}/assign`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminHeaders(),
         body: JSON.stringify({ assignee: 'current-analyst@fraud-team.com' })
       });
+      if (!checkAction(res)) return;
       fetchCases();
       if (selectedCase === caseId) fetchCaseDetail(caseId);
     } catch (error) {
@@ -112,11 +124,12 @@ export default function CaseQueue() {
   const addNote = async (caseId) => {
     if (!noteText.trim()) return;
     try {
-      await fetch(`${API_BASE}/cases/${caseId}/notes`, {
+      const res = await fetch(`${API_BASE}/cases/${caseId}/notes`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminHeaders(),
         body: JSON.stringify({ author: 'analyst@fraud-team.com', text: noteText })
       });
+      if (!checkAction(res)) return;
       setNoteText('');
       fetchCaseDetail(caseId);
     } catch (error) {
@@ -281,6 +294,19 @@ export default function CaseQueue() {
           </div>
 
           {/* Seller Info */}
+          {actionError && (
+            <div role="alert" className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{actionError}</div>
+          )}
+
+          {caseDetail.redacted ? (
+            <div className="text-sm text-yellow-400 bg-yellow-500/10 border border-yellow-500/30 rounded-lg px-3 py-2">{HIDDEN_HINT}</div>
+          ) : caseDetail.content ? (
+            <div>
+              <div className="text-xs text-gray-500 mb-1">Content</div>
+              <div className="text-sm text-gray-200 whitespace-pre-wrap bg-[#0f1320] rounded-lg p-3">{caseDetail.content}</div>
+            </div>
+          ) : null}
+
           {caseDetail.seller && (
             <div className="bg-[#0f1320] rounded-lg p-3">
               <div className="text-xs text-gray-500 mb-2">Seller Information</div>

@@ -51,6 +51,7 @@ export class MessagingStore {
     const rows = await this.getDb().query('conversations', where.join(' AND '), params, limit);
     return rows.map(data)
       .filter(Boolean)
+      .filter(c => (!sellerId || c.sellerId === sellerId) && (!buyerId || c.buyerId === buyerId)) // second guard: the in-memory fallback ignores WHERE
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, limit);
   }
@@ -94,7 +95,7 @@ export class MessagingStore {
     if (!conversationId) return [];
     const rows = await this.getDb().query('messages', "data->>'conversationId' = ?", [conversationId], limit);
     return rows.map(data)
-      .filter(Boolean)
+      .filter(m => m && m.conversationId === conversationId)
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   }
 
@@ -116,6 +117,9 @@ export class MessagingStore {
     const rows = await this.getDb().query('messages', where.join(' AND '), params, scanLimit);
     return rows.map(data)
       .filter(Boolean)
+      .filter(m => m.deliveryState === state
+        && (!(Array.isArray(reasons) && reasons.length) || reasons.includes(m.holdReason))
+        && (!olderThanIso || (m.updatedAt || m.createdAt) <= olderThanIso)) // second guard: the in-memory fallback ignores WHERE
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
       .slice(0, limit);
   }
@@ -133,6 +137,6 @@ export class MessagingStore {
   async findByVerdictId(verdictId) {
     if (!verdictId) return null;
     const rows = await this.getDb().query('messages', "data->>'verdictId' = ?", [verdictId], 1);
-    return data(rows[0]) || null;
+    return rows.map(data).find(m => m && m.verdictId === verdictId) || null; // second guard: the in-memory fallback ignores WHERE
   }
 }

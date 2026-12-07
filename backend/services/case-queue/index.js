@@ -1,8 +1,29 @@
 import express from 'express';
 import { randomUUID } from 'crypto';
 import { db_ops } from '../../shared/common/database.js';
+import { isSafetyAdmin } from '../trust-safety/api/admin-auth.js';
 
 const router = express.Router();
+
+// Trust & Safety cases carry (PII-redacted) private buyer<->seller message text, so
+// reads without the admin token get a redacted copy and mutations are refused.
+const isSafetyCase = (c) => c?.type === 'trust_safety';
+const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
+function redactSafetyCase(c) {
+  if (!isSafetyCase(c)) return c;
+  const out = { ...c };
+  for (const f of MESSAGE_FIELDS) delete out[f];
+  out.redacted = true;
+  return out;
+}
+const forRequest = (c, req) => (isSafetyCase(c) && !isSafetyAdmin(req) ? redactSafetyCase(c) : c);
+const denyUnlessAdmin = (record, req, res) => {
+  if (isSafetyCase(record?.data) && !isSafetyAdmin(req)) {
+    res.status(401).json({ success: false, error: 'safety_admin_required' });
+    return true;
+  }
+  return false;
+};
 
 // POST / — Create a new case (used by all services or direct submission)
 router.post('/', async (req, res) => {
@@ -70,7 +91,7 @@ router.get('/', async (req, res) => {
     const total = cases.length;
     cases = cases.slice(parseInt(offset), parseInt(offset) + parseInt(limit));
 
-    res.json({ success: true, data: cases, total });
+    res.json({ success: true, data: cases.map(c => forRequest(c, req)), total });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -126,7 +147,7 @@ router.get('/:caseId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Case not found' });
     }
 
-    const caseData = { ...record.data };
+    const caseData = { ...forRequest(record.data, req) };
 
     // Enrich with seller info
     if (caseData.sellerId) {
@@ -170,6 +191,7 @@ router.patch('/:caseId/status', async (req, res) => {
     if (!record) {
       return res.status(404).json({ success: false, error: 'Case not found' });
     }
+    if (denyUnlessAdmin(record, req, res)) return;
 
     const updated = {
       ...record.data,
@@ -205,6 +227,7 @@ router.patch('/:caseId/assign', async (req, res) => {
     if (!record) {
       return res.status(404).json({ success: false, error: 'Case not found' });
     }
+    if (denyUnlessAdmin(record, req, res)) return;
 
     const updated = {
       ...record.data,
@@ -232,6 +255,7 @@ router.post('/:caseId/notes', async (req, res) => {
     if (!record) {
       return res.status(404).json({ success: false, error: 'Case not found' });
     }
+    if (denyUnlessAdmin(record, req, res)) return;
 
     const note = { author, text, timestamp: new Date().toISOString() };
     const updated = {
