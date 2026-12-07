@@ -856,7 +856,7 @@ Task briefs in `.superpowers/sdd/2026-12-06-ai-trust-safety-phase-b2a/`.
 
 - **Domain packs:** `initSafety({ getDb, packs })`; the marketplace pack lives in `backend/services/trust-safety/policies/` and its detectors receive the cascade `context`. Five `TS-MSG-*` policies, all start in shadow. Live startup logs `18 policies ... packs=[marketplace]`. Start the gateway from the repo root (dotenv reads `.env` from the current directory).
 - **Message flow:** `/api/messaging` (gated by `MESSAGING_API_ENABLED`, default true). Each message is persisted pending, checked on the `message` checkpoint (previous 10 delivered messages, sender role and URL findings as context; the cache discriminator is a sha256 of those), then delivered, flagged (delivered with a banner), held (review case, or `pending_safety_check` when an enforcing policy is waiting on a late layer) or blocked. Per-conversation and per-message locks serialise updates; store validation raises `MessagingError('invalid_request', 400)`.
-- **Restriction:** 3 flags in 24 h restrict the conversation (no links or attachments) and emit a seller risk event (only for sellers that exist).
+- **Restriction:** 3 effective flags in 24 h (shadow would-be flags never restrict) restrict the conversation (no links or attachments) and emit a seller risk event (only for sellers that exist).
 - **URL safety:** deterministic signals (blocklist, brand lookalikes/homoglyphs, punycode, IP hosts, shorteners, credential paths); URLhaus reputation is optional (`URLHAUS_AUTH_KEY`).
 - **Late verdicts:** a held-pending message is released or blocked when `safety:verdict:late` arrives (matched by verdictId). A stale-hold sweep (`attach()` returns `{ stop }`) re-opens review for holds stranded in `pending_safety_check` / `review_case_failed`.
 - **Projection:** the recipient sees only delivered messages; `verdictId` is shown only to the sender with a valid `X-Safety-Admin-Token`. `GET /conversations` needs `sellerId` or `buyerId`; `GET /conversations/:id` and `/messages` need a participant `viewerId`.
@@ -865,7 +865,7 @@ Task briefs in `.superpowers/sdd/2026-12-06-ai-trust-safety-phase-b2a/`.
 - **Pages:** `/trust-safety/messaging` (Messaging Sandbox: buyer/seller panes, scenarios, verdict chips with the admin token) and `/trust-safety/review` (Review Queue).
 - **Env vars:** `MESSAGING_API_ENABLED`, `MESSAGES_PER_MINUTE_PER_SENDER`, `SAFETY_LLM_CALLS_PER_MINUTE`, `SAFETY_AUTO_DEMOTION_INTERVAL_MS`, `URLHAUS_AUTH_KEY`, `VECTOR_DELETE_COLLECTIONS`.
 - **Known limits:** messaging has no user authentication (sandbox personas). Late-verdict release is matched by verdictId in-process and is not reconciled after a gateway restart (the sweep only reopens review). Locks are in-process; multi-instance needs a DB compare-and-set.
-- **Tests:** unit `npx vitest run backend/agents/core/safety backend/services/trust-safety`; `npm run test:integration:safety` now also runs `messaging-b2a.integration.js` (test conversations use a `SEL-b2arun...` seller and are deleted afterwards; labels removed).
+- **Tests:** unit `npx vitest run backend/agents/core/safety backend/services/trust-safety`; `npm run test:integration:safety` now also runs `messaging-b2a.integration.js` (test conversations use a `SEL-b2arun...` seller and are deleted afterwards; labels removed and verified; test verdicts remain in `safety_verdicts`, their bodies carry the RUN token).
 
 
 ## Documentation

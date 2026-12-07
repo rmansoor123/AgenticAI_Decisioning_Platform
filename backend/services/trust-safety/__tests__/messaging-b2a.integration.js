@@ -16,7 +16,7 @@ const created = { labels: [] };
 const lateEvents = new Map();
 
 // Late events are collected from the start so one that lands before the test asks is not missed.
-const waitForLate = async (verdictId, ms = 30000) => {
+const waitForLate = async (verdictId, ms = 60000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (lateEvents.has(verdictId)) return lateEvents.get(verdictId);
@@ -38,15 +38,24 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  try { unsubLate?.(); } catch { /* ignore */ }
-  for (const id of created.labels) await rt.labelStore.remove(id).catch(() => {});
+  try { unsubLate?.(); } catch (err) { console.warn('[b2a cleanup] unsubscribe failed:', err.message); }
+  for (const id of created.labels) {
+    await rt.labelStore.remove(id).catch((err) => console.warn(`[b2a cleanup] label ${id} delete failed:`, err.message));
+  }
   try {
     const msgs = await store.listMessages(conv.conversationId);
-    for (const m of msgs) await getDbOps().delete('messages', 'message_id', m.messageId).catch(() => {});
-    await getDbOps().delete('conversations', 'conversation_id', conv.conversationId).catch(() => {});
-  } catch { /* ignore */ }
+    for (const m of msgs) {
+      await getDbOps().delete('messages', 'message_id', m.messageId).catch((err) => console.warn(`[b2a cleanup] message ${m.messageId} delete failed:`, err.message));
+    }
+    await getDbOps().delete('conversations', 'conversation_id', conv.conversationId).catch((err) => console.warn('[b2a cleanup] conversation delete failed:', err.message));
+  } catch (err) { console.warn('[b2a cleanup] message cleanup failed:', err.message); }
+  // Verify: no label carrying this run's marker may remain (test verdicts stay in safety_verdicts by design).
+  const remaining = (await rt.labelStore.list({ policyId: 'TS-MSG-OFFPLATFORM-PAY' })).filter(l => l.note === RUN);
+  if (remaining.length) throw new Error(`b2a cleanup left ${remaining.length} label(s): ${remaining.map(l => l.labelId).join(', ')}`);
 });
 
+// Held / blocked / label-supersede transitions need an enforcing policy; they are covered by unit tests
+// (messaging-service.test.js, api-review tests), not live, because this suite never changes a policy mode.
 describe('b2a messaging on the real stack', () => {
   it('registers the marketplace pack in shadow', () => {
     const msgPolicies = rt.registry.list().filter(p => p.policyId.startsWith('TS-MSG-'));
@@ -57,6 +66,8 @@ describe('b2a messaging on the real stack', () => {
   it('delivers a benign message', async () => {
     const m = await svc.send({ conversationId: conv.conversationId, senderId: 'BUYER-P-004', body: `Is the bag still available? (${RUN})` });
     expect(m.deliveryState).toBe('delivered');
+    const verdict = await rt.verdictStore.get(m.verdictId);
+    for (const r of verdict.policyResults) expect(r.wouldBe, r.policyId).toBe('allow');
   });
 
   it('detects off-platform payment in shadow, delivers, and completes the judge as a late verdict', async () => {
@@ -86,10 +97,15 @@ describe('b2a messaging on the real stack', () => {
     const m = (await store.listMessages(conv.conversationId)).find(x => x.body.includes('Zelle'));
     const verdict = await rt.verdictStore.get(m.verdictId);
     const pr = verdict.policyResults.find(r => r.policyId === 'TS-MSG-OFFPLATFORM-PAY');
-    const policy = rt.registry.get ? rt.registry.get('TS-MSG-OFFPLATFORM-PAY') : null;
-    const label = await rt.labelStore.add({ verdictId: verdict.verdictId, policyId: 'TS-MSG-OFFPLATFORM-PAY', policyVersion: policy?.version ?? null, label: 'violation', predicted: pr.wouldBe !== 'allow', checkpoint: 'message', reviewer: 'integration-test', source: 'integration-test', note: RUN });
+    // policyVersion null: this label can never match a fingerprint-aware promotion gate, so it is not real gate evidence.
+    const label = await rt.labelStore.add({ verdictId: verdict.verdictId, policyId: 'TS-MSG-OFFPLATFORM-PAY', policyVersion: null, label: 'violation', predicted: pr.wouldBe !== 'allow', checkpoint: 'message', reviewer: 'integration-test', source: 'integration-test', note: RUN });
     created.labels.push(label.labelId);
     const labels = await rt.labelStore.list({ policyId: 'TS-MSG-OFFPLATFORM-PAY' });
+    expect(labels.some(l => l.labelId === label.labelId)).toBe(true);
     expect(rollingMetrics(labels, { policyId: 'TS-MSG-OFFPLATFORM-PAY' }).tp).toBeGreaterThanOrEqual(1);
+    const current = rt.registry.get('TS-MSG-OFFPLATFORM-PAY');
+    const fingerprints = rt.registry.fingerprintsByVersion('TS-MSG-OFFPLATFORM-PAY');
+    const aware = rollingMetrics(labels.filter(l => l.labelId === label.labelId), { policyId: 'TS-MSG-OFFPLATFORM-PAY', fingerprints, currentVersion: current.version });
+    expect(aware.samples).toBe(0);
   });
 });
