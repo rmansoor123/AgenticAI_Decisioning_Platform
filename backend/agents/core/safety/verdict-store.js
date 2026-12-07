@@ -5,7 +5,7 @@
  * safety_verdicts, publishes on the event bus, produces to Kafka and sends a
  * Langfuse trace with one span per layer.
  */
-import { PRIVATE_CONTENT_CHECKPOINTS } from './constants.js';
+import { PRIVATE_CONTENT_CHECKPOINTS, ALWAYS_PERSIST_CHECKPOINTS } from './constants.js';
 
 const RECENT_MAX = 500;
 const LATENCY_SAMPLES = 500;
@@ -59,7 +59,8 @@ export class VerdictStore {
   }
 
   shouldPersist(v) {
-    return v.wouldBeAction !== 'allow' || v.action !== 'allow' || v.degraded.length > 0 || v.partial || v.quarantined;
+    return ALWAYS_PERSIST_CHECKPOINTS.includes(v.checkpoint)
+      || v.wouldBeAction !== 'allow' || v.action !== 'allow' || v.degraded.length > 0 || v.partial || v.quarantined;
   }
 
   _publish(topic, payload) {

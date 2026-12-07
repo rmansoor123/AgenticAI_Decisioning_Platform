@@ -97,10 +97,12 @@ describe('RulesLayer', () => {
     expect(out.scores['P-X']).toBe(0.8);
   });
 
-  it('supports text and json only', () => {
+  it('supports text, json and media descriptors (b2b scan checkpoints)', () => {
     const layer = new RulesLayer();
     expect(layer.supports('agent_input', 'json')).toBe(true);
-    expect(layer.supports('image', 'image')).toBe(false);
+    expect(layer.supports('image', 'image')).toBe(true);
+    expect(layer.supports('document', 'document')).toBe(true);
+    expect(layer.supports('image', 'audio')).toBe(false);
   });
 });
 

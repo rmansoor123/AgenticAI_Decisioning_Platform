@@ -45,7 +45,8 @@ export function normalizePolicy(def) {
     version: def.version || 1,
     packVersion: def.packVersion || 1,
     versions: def.versions || [],
-    mode: def.mode || 'shadow'
+    mode: def.mode || 'shadow',
+    judgeSoleCap: def.judgeSoleCap ?? null
   };
 }
 
@@ -76,12 +77,16 @@ export function validatePolicy(policy) {
     || policy.pendingPackLayers.some(l => !KNOWN_LAYERS.includes(l)))) {
     errors.push('pendingPackLayers must be known layer names');
   }
+  if (policy.judgeSoleCap !== null && policy.judgeSoleCap !== undefined
+    && !(typeof policy.judgeSoleCap === 'number' && policy.judgeSoleCap > 0 && policy.judgeSoleCap < 1)) {
+    errors.push('judgeSoleCap must be null or a number in (0,1)');
+  }
   if (errors.length) throw new Error(`Invalid policy ${policy.policyId || '?'}: ${errors.join('; ')}`);
   return policy;
 }
 
 /** Fields that change what a policy detects; editing any of them invalidates its metrics. */
-export const BEHAVIOUR_FIELDS = Object.freeze(['layers', 'thresholds', 'constitution', 'scope', 'severity', 'category', 'llamaGuardCategories', 'moderationCategories', 'failMode']);
+export const BEHAVIOUR_FIELDS = Object.freeze(['layers', 'thresholds', 'constitution', 'scope', 'severity', 'category', 'llamaGuardCategories', 'moderationCategories', 'failMode', 'judgeSoleCap']);
 
 function stableJson(value) {
   if (value === undefined || value === null) return 'null';
@@ -94,7 +99,10 @@ function stableJson(value) {
 
 /** sha256 (first 16 hex) of the policy's behaviour fields; stored with metrics so gates can tell stale evidence. */
 export function policyFingerprint(policy) {
-  const behaviour = Object.fromEntries(BEHAVIOUR_FIELDS.map(f => [f, policy?.[f] ?? null]));
+  // judgeSoleCap (b2b) is hashed only when set, so every policy stored before it existed keeps its fingerprint.
+  const behaviour = Object.fromEntries(BEHAVIOUR_FIELDS
+    .filter(f => f !== 'judgeSoleCap' || (policy?.judgeSoleCap !== null && policy?.judgeSoleCap !== undefined))
+    .map(f => [f, policy?.[f] ?? null]));
   return createHash('sha256').update(stableJson(behaviour)).digest('hex').slice(0, 16);
 }
 

@@ -7,7 +7,7 @@
  */
 import { randomUUID, createHash } from 'crypto';
 import { redactPII } from './layers/rules-layer.js';
-import { DEFAULT_BUDGETS_MS, SEVERITY_RANK, actionRank, capByMode, mostSevere, scoreToAction, toText } from './constants.js';
+import { DEFAULT_BUDGETS_MS, SCAN_CHECKPOINTS, SEVERITY_RANK, actionRank, capByMode, mostSevere, scoreToAction, toText } from './constants.js';
 
 /** Evidence is persisted and shown in the UI: redact PII in quoted spans and judge rationales. */
 function redactEvidence(e) {
@@ -60,7 +60,7 @@ export class SafetyEngine {
         : this.registry.match(checkpoint, contentType);
       const budget = dryRun && Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : (this.budgets[checkpoint] ?? 2000);
       const cascadeResult = policies.length
-        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: budget, forceAllLayers: dryRun && forceAllLayers === true })
+        ? await this.cascade.run({ checkpoint, contentType, content, context, policies, budgetMs: budget, forceAllLayers: dryRun && forceAllLayers === true, deferExpensive: !SCAN_CHECKPOINTS.includes(checkpoint) })
         : EMPTY_RESULT;
 
       const verdict = this.resolve(base, policies, cascadeResult, { killSwitch, latencyMs: this.clock() - started });

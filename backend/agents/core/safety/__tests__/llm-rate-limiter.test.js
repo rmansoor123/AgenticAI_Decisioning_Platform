@@ -31,3 +31,18 @@ describe('PartitionedRateLimiter (A3)', () => {
     expect(createSafetyRateLimiter({}).forCheckpoint('final_decision').perMinute).toBe(120);
   });
 });
+
+describe('shared scan partition (b2b)', () => {
+  it('registers one scan limiter under every scan checkpoint and reports it once', async () => {
+    const { createSafetyRateLimiter } = await import('../llm-rate-limiter.js');
+    const l = createSafetyRateLimiter({});
+    const scan = l.forCheckpoint('listing');
+    for (const cp of ['image', 'document', 'review']) expect(l.forCheckpoint(cp)).toBe(scan);
+    expect(scan).not.toBe(l.forCheckpoint('message'));
+    expect(scan).not.toBe(l.base);
+    expect(scan.perMinute).toBe(30);
+    expect(createSafetyRateLimiter({ SAFETY_SCAN_LLM_CALLS_PER_MINUTE: '9' }).forCheckpoint('image').perMinute).toBe(9);
+    expect(Object.keys(l.stats().partitions).sort()).toEqual(['message', 'scan']);
+    expect(l.stats().partitions.scan).toEqual({ perMinute: 30, inWindow: 0 });
+  });
+});
