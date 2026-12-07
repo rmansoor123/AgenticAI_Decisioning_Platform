@@ -58,11 +58,13 @@ router.get('/status', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   let spentTodayUsd = null;
   try { spentTodayUsd = rt.budget ? await rt.budget.spentToday() : null; } catch { spentTodayUsd = null; }
+  let partitions = null;
+  try { partitions = typeof rt.budget?.partitionSnapshot === 'function' ? await rt.budget.partitionSnapshot() : null; } catch { partitions = null; }
   res.json({ success: true, data: {
     enabled: true,
     layers: rt.cascade.installedLayerNames(),
     layerStatus: rt.layerStatus || [],
-    budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd } : null,
+    budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd, ...(partitions ? { partitions } : {}) } : null,
     policyCount: rt.registry.list().length,
     controls: rt.controls.snapshot()
   } });

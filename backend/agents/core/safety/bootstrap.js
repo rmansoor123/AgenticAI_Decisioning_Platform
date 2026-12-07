@@ -13,7 +13,7 @@ import { LlamaGuardLayer, probeOllamaModel } from './layers/llama-guard-layer.js
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
-import { SafetyRateLimiter } from './llm-rate-limiter.js';
+import { createSafetyRateLimiter } from './llm-rate-limiter.js';
 import { ExemplarStore } from './exemplar-store.js';
 import { LabelStore } from './label-store.js';
 import { getCostTracker } from '../cost-tracker.js';
@@ -164,7 +164,7 @@ export async function initSafety({ getDb, packs = [] }) {
   const redisProvider = () => { const c = getRedisClient(); return isRedisAvailable() ? c : null; };
   const budget = createSafetyBudget(createSafetyRedisProvider());
   const vectorClient = createEvalServiceVectorClient();
-  const rateLimiter = new SafetyRateLimiter();
+  const rateLimiter = createSafetyRateLimiter();
   const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter });
 
   const cascade = new SafetyCascade({

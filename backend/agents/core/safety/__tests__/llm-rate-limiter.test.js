@@ -17,3 +17,17 @@ describe('SafetyRateLimiter', () => {
     for (let i = 0; i < 1000; i++) expect(rl.tryAcquire()).toBe(true);
   });
 });
+
+describe('PartitionedRateLimiter (A3)', () => {
+  it('exhausting the message window leaves agent checkpoints unaffected', async () => {
+    const { PartitionedRateLimiter, SafetyRateLimiter, createSafetyRateLimiter } = await import('../llm-rate-limiter.js');
+    const l = new PartitionedRateLimiter({ base: new SafetyRateLimiter({ perMinute: 2, clock: () => 0 }), partitions: { message: new SafetyRateLimiter({ perMinute: 1, clock: () => 0 }) } });
+    expect(l.forCheckpoint('message').tryAcquire()).toBe(true);
+    expect(l.forCheckpoint('message').tryAcquire()).toBe(false);
+    expect(l.forCheckpoint('agent_input').tryAcquire()).toBe(true);
+    expect(l.tryAcquire()).toBe(true);
+    expect(createSafetyRateLimiter({ SAFETY_MESSAGE_LLM_CALLS_PER_MINUTE: '7' }).forCheckpoint('message').perMinute).toBe(7);
+    expect(createSafetyRateLimiter({}).forCheckpoint('message').perMinute).toBe(60);
+    expect(createSafetyRateLimiter({}).forCheckpoint('final_decision').perMinute).toBe(120);
+  });
+});

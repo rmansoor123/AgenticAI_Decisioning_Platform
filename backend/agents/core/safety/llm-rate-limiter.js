@@ -29,3 +29,30 @@ export class SafetyRateLimiter {
     return { perMinute: this.perMinute, inWindow: this.calls.length };
   }
 }
+
+/** Checkpoint-partitioned limiter: `message` traffic gets its own window so it cannot starve agent checkpoints. */
+export class PartitionedRateLimiter {
+  constructor({ base, partitions = {} }) {
+    this.base = base;
+    this.partitions = partitions;
+  }
+
+  forCheckpoint(checkpoint) {
+    return (checkpoint && Object.hasOwn(this.partitions, checkpoint)) ? this.partitions[checkpoint] : this.base;
+  }
+
+  tryAcquire() {
+    return this.base.tryAcquire();
+  }
+
+  stats() {
+    return { ...this.base.stats(), partitions: Object.fromEntries(Object.entries(this.partitions).map(([k, l]) => [k, l.stats()])) };
+  }
+}
+
+export function createSafetyRateLimiter(env = process.env) {
+  return new PartitionedRateLimiter({
+    base: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_LLM_CALLS_PER_MINUTE || 120) }),
+    partitions: { message: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_MESSAGE_LLM_CALLS_PER_MINUTE || 60) }) }
+  });
+}
