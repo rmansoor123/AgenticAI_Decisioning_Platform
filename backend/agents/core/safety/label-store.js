@@ -18,13 +18,13 @@ export class LabelStore {
     this.idFn = idFn;
   }
 
-  async add({ verdictId = null, caseId = null, policyId, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '' }) {
+  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '' }) {
     if (typeof policyId !== 'string' || !policyId) throw new Error('policyId is required');
     if (!LABELS.includes(label)) throw new Error(`label must be one of ${LABELS.join(', ')}`);
     if (typeof reviewer !== 'string' || !reviewer) throw new Error('reviewer is required');
     if (predicted !== null && typeof predicted !== 'boolean') throw new Error('predicted must be boolean or null');
     if (typeof note !== 'string' || note.length > 2000) throw new Error('note must be a string of at most 2000 characters');
-    const record = { labelId: this.idFn(), verdictId, caseId, policyId, label, predicted, checkpoint, reviewer, source, note, createdAt: this.now() };
+    const record = { labelId: this.idFn(), verdictId, caseId, policyId, policyVersion, label, predicted, checkpoint, reviewer, source, note, createdAt: this.now() };
     await this.getDb().insert('safety_labels', 'label_id', record.labelId, record);
     return record;
   }

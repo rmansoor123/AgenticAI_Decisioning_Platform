@@ -148,4 +148,39 @@ describe('PolicyRegistry b1', () => {
     expect(gates.checks.fresh).toBe(false);
     expect(gates.checks.inDomain).toBe(true);
   });
+  it('production evidence adds no version or history, and survives a concurrent update', async () => {
+    const r = await registryWith();
+    await r.register(base);
+    const v = r.get('P1').version;
+    await Promise.all([
+      r.recordProductionEvidence('P1', { samples: 5, precision: 0.9, recall: 0.8, positives: 4 }),
+      r.update('P1', { thresholds: { flag: 0.4 } }, { actor: 'ana' })
+    ]);
+    const p = r.get('P1');
+    expect(p.version).toBe(v + 1);
+    expect(p.versions).toHaveLength(1);
+    expect(p.thresholds.flag).toBe(0.4);
+    expect(p.metrics.production.samples).toBe(5);
+  });
+
+  it('maps every version to its fingerprint; mode-only changes keep it', async () => {
+    const r = await registryWith();
+    await r.register(base);
+    await r.setMode('P1', 'shadow', { actor: 'ana' });
+    await r.update('P1', { thresholds: { flag: 0.4 } }, { actor: 'ana' });
+    const fp = r.fingerprintsByVersion('P1');
+    expect(Object.keys(fp).sort()).toEqual(['1', '2', '3']);
+    expect(fp[1]).toBe(fp[2]);
+    expect(fp[3]).not.toBe(fp[2]);
+  });
+
+  it('fresh production precision below the gate blocks promotion', async () => {
+    const r = await registryWith();
+    await r.register({ ...base, mode: 'shadow' });
+    await r.recordMetrics('P1', { precision: 0.95, recall: 0.9, sampleSize: 80, inDomainSamples: 30 }, { source: 'golden' });
+    expect(evaluateGates(r.get('P1')).passed).toBe(true);
+    await r.recordProductionEvidence('P1', { samples: 60, precision: 0.5, recall: 0.9, positives: 60 });
+    expect(evaluateGates(r.get('P1')).checks.precision).toBe(false);
+    await expect(r.setMode('P1', 'flag', { actor: 'ana' })).rejects.toThrow(PolicyGateError);
+  });
 });

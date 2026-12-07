@@ -368,7 +368,7 @@ router.post('/review/cases/:caseId/label', handle(async (req, res) => {
   const pr = verdict?.policyResults?.find(r => r.policyId === body.policyId);
   const supersededLabelIds = await supersedeLabels(rt, { verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId });
   const label = await rt.labelStore.add({
-    verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId, label: body.label,
+    verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId, policyVersion: pr?.version ?? null, label: body.label,
     predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict?.checkpoint || null,
     reviewer: actor, source: 'review_queue', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
   });
@@ -411,7 +411,7 @@ router.post('/labels', handle(async (req, res) => {
   const pr = verdict.policyResults.find(r => r.policyId === body.policyId);
   const supersededLabelIds = await supersedeLabels(rt, { verdictId: verdict.verdictId, caseId: null, policyId: body.policyId });
   const label = await rt.labelStore.add({
-    verdictId: verdict.verdictId, caseId: null, policyId: body.policyId, label: body.label,
+    verdictId: verdict.verdictId, caseId: null, policyId: body.policyId, policyVersion: pr.version ?? null, label: body.label,
     predicted: pr.wouldBe !== 'allow', checkpoint: verdict.checkpoint || null,
     reviewer: actor, source: 'inspector', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
   });

@@ -20,7 +20,7 @@ let labelSeq = 0;
 const runtime = {
   registry: { get: (id) => (['TS-MSG-OFFPLATFORM-PAY', 'P2'].includes(id) ? { policyId: id } : null), list: () => [{ policyId: 'TS-MSG-OFFPLATFORM-PAY', mode: 'shadow' }] },
   autoDemoter: { run: vi.fn(async () => ({ refreshed: ['X'], demoted: [] })) },
-  verdictStore: { get: vi.fn(async (id) => (id === 'SV-1' ? { verdictId: 'SV-1', checkpoint: 'message', policyResults: [{ policyId: 'TS-MSG-OFFPLATFORM-PAY', wouldBe: 'flag' }, { policyId: 'P2', wouldBe: 'allow' }] } : null)) },
+  verdictStore: { get: vi.fn(async (id) => (id === 'SV-1' ? { verdictId: 'SV-1', checkpoint: 'message', policyResults: [{ policyId: 'TS-MSG-OFFPLATFORM-PAY', version: 3, wouldBe: 'flag' }, { policyId: 'P2', wouldBe: 'allow' }] } : null)) },
   labelStore: {
     add: vi.fn(async (l) => { const rec = { labelId: `LBL-${++labelSeq}`, ...l }; labels.push(rec); return rec; }),
     list: vi.fn(async ({ caseId, policyId, verdictId } = {}) => labels.filter(l => (!caseId || l.caseId === caseId) && (!policyId || l.policyId === policyId) && (!verdictId || l.verdictId === verdictId))),
@@ -62,7 +62,7 @@ describe('review queue API', () => {
     const res = await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'ana', label: 'violation', policyId: 'TS-MSG-OFFPLATFORM-PAY', addToExemplars: true, note: 'clear' });
     expect(res.status).toBe(201);
     const { data } = await res.json();
-    expect(runtime.labelStore.add).toHaveBeenCalledWith(expect.objectContaining({ caseId: 'CASE-AAAA0001', verdictId: 'SV-1', policyId: 'TS-MSG-OFFPLATFORM-PAY', label: 'violation', predicted: true, reviewer: 'ana', checkpoint: 'message', source: 'review_queue' }));
+    expect(runtime.labelStore.add).toHaveBeenCalledWith(expect.objectContaining({ caseId: 'CASE-AAAA0001', verdictId: 'SV-1', policyId: 'TS-MSG-OFFPLATFORM-PAY', policyVersion: 3, label: 'violation', predicted: true, reviewer: 'ana', checkpoint: 'message', source: 'review_queue' }));
     expect(data.case).toMatchObject({ status: 'RESOLVED', resolution: { label: 'violation', policyId: 'TS-MSG-OFFPLATFORM-PAY', reviewer: 'ana' } });
     expect(runtime.exemplars.add).toHaveBeenCalledWith(expect.objectContaining({ policyId: 'TS-MSG-OFFPLATFORM-PAY', text: 'pay me on zelle', label: 'violation', source: 'review_queue', actor: 'ana', verdictId: 'SV-1' }));
     expect(runtime.eventBus.publish).toHaveBeenCalledWith('safety:label:recorded', expect.objectContaining({ caseId: 'CASE-AAAA0001', label: 'violation', entityType: 'message', entityId: 'MSG-1' }));

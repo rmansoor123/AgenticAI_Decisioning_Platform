@@ -466,8 +466,8 @@ try {
       }
     });
     safetyRuntime.autoDemoter = autoDemoter;
-    const intervalMs = Number(process.env.SAFETY_AUTO_DEMOTION_INTERVAL_MS) || 3_600_000;
-    startAutoDemotion({ demoter: autoDemoter, intervalMs });
+    const intervalMs = Math.max(60_000, Number(process.env.SAFETY_AUTO_DEMOTION_INTERVAL_MS) || 3_600_000);
+    startAutoDemotion({ demoter: autoDemoter, intervalMs, initialDelayMs: 300_000 });
   }
 } catch (err) {
   setSafetyInitError(err);

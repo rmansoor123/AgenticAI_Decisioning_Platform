@@ -22,10 +22,19 @@ function currentLabels(labels, policyId) {
   return [...keyless, ...latest.values()];
 }
 
-export function rollingMetrics(labels, { policyId, nowMs = Date.now(), windowDays = 7 }) {
+/**
+ * Pass `fingerprints` (version -> fingerprint, from registry.fingerprintsByVersion) and `currentVersion`
+ * to count only labels made on a version with the CURRENT behaviour fingerprint; labels without a
+ * policyVersion then do not count.
+ */
+export function rollingMetrics(labels, { policyId, nowMs = Date.now(), windowDays = 7, fingerprints = null, currentVersion = null }) {
   const since = nowMs - windowDays * 86_400_000;
   const c = { tp: 0, fp: 0, fn: 0, tn: 0 };
   for (const l of currentLabels(labels, policyId)) {
+    if (fingerprints) {
+      const fp = l.policyVersion == null ? undefined : fingerprints[l.policyVersion];
+      if (fp === undefined || fp !== fingerprints[currentVersion]) continue;
+    }
     if (typeof l.predicted !== 'boolean') continue;
     if (l.label !== 'violation' && l.label !== 'benign') continue;
     if (Date.parse(l.createdAt) < since) continue;
