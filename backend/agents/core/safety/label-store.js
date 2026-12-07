@@ -1,0 +1,47 @@
+// backend/agents/core/safety/label-store.js
+/**
+ * LabelStore — human review labels (safety_labels). A label says whether a
+ * policy was right about one verdict: `predicted` is whether the policy's
+ * would-be action was non-allow at decision time; `label` is the reviewer's
+ * ground truth. Labels feed rolling production metrics (label-metrics.js).
+ */
+import { randomUUID } from 'crypto';
+
+export const LABELS = Object.freeze(['violation', 'benign', 'needs_context']);
+
+const data = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
+
+export class LabelStore {
+  constructor({ getDb, now = () => new Date().toISOString(), idFn = () => `LBL-${randomUUID().slice(0, 12).toUpperCase()}` }) {
+    this.getDb = getDb;
+    this.now = now;
+    this.idFn = idFn;
+  }
+
+  async add({ verdictId = null, caseId = null, policyId, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '' }) {
+    if (typeof policyId !== 'string' || !policyId) throw new Error('policyId is required');
+    if (!LABELS.includes(label)) throw new Error(`label must be one of ${LABELS.join(', ')}`);
+    if (typeof reviewer !== 'string' || !reviewer) throw new Error('reviewer is required');
+    if (predicted !== null && typeof predicted !== 'boolean') throw new Error('predicted must be boolean or null');
+    if (typeof note !== 'string' || note.length > 2000) throw new Error('note must be a string of at most 2000 characters');
+    const record = { labelId: this.idFn(), verdictId, caseId, policyId, label, predicted, checkpoint, reviewer, source, note, createdAt: this.now() };
+    await this.getDb().insert('safety_labels', 'label_id', record.labelId, record);
+    return record;
+  }
+
+  async list({ policyId, caseId, sinceIso, limit = 5000 } = {}) {
+    const rows = await this.getDb().getAll('safety_labels', 20000, 0);
+    return rows
+      .map(data)
+      .filter(l => l
+        && (!policyId || l.policyId === policyId)
+        && (!caseId || l.caseId === caseId)
+        && (!sinceIso || l.createdAt >= sinceIso))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .slice(0, limit);
+  }
+
+  async remove(labelId) {
+    return this.getDb().delete('safety_labels', 'label_id', labelId);
+  }
+}

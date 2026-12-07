@@ -34,7 +34,7 @@ import { setSafetyRuntime, getSafetyRuntime } from './index.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
 
-const REQUIRED_TABLES = ['safety_policies', 'safety_verdicts', 'safety_controls', 'containment_events', 'capability_manifests', 'safety_exemplars_meta', 'safety_eval_runs'];
+const REQUIRED_TABLES = ['safety_policies', 'safety_verdicts', 'safety_controls', 'containment_events', 'capability_manifests', 'safety_exemplars_meta', 'safety_eval_runs', 'safety_labels'];
 
 async function verifyTables(getDb) {
   const missing = [];
