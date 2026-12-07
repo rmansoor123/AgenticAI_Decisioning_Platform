@@ -42,13 +42,16 @@ const postJson = (path, body) => api(path, { method: 'POST', headers: adminHeade
 function VerdictChip({ verdict }) {
   if (!verdict) return null
   if (verdict.error) return <p className="mt-1 text-[10px] text-gray-500">Verdict unavailable</p>
-  const top = [...(verdict.policyResults || [])].sort((a, b) => (b.score || 0) - (a.score || 0))[0]
+  const policy = verdict.triggeredPolicyId || null
+  const shadowOnly = !policy && verdict.wouldBeAction !== 'allow'
+  const chipCls = (a) => `rounded px-1.5 py-0.5 ${ACTION_STYLES[a] || 'bg-gray-700 text-gray-300'}`
   return (
     <p className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-gray-400">
-      <span className={`rounded px-1.5 py-0.5 ${ACTION_STYLES[verdict.action] || 'bg-gray-700 text-gray-300'}`}>{verdict.action}</span>
-      <span>· would-be <span className={`rounded px-1.5 py-0.5 ${ACTION_STYLES[verdict.wouldBeAction] || 'bg-gray-700 text-gray-300'}`}>{verdict.wouldBeAction}</span></span>
-      {top && <span className="font-mono">· {top.policyId}</span>}
-      {verdict.late && <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-purple-300">late</span>}
+      {verdict.originalAction
+        ? <><span className={chipCls(verdict.originalAction)}>{verdict.originalAction}</span><span>→ late</span><span className={chipCls(verdict.action)}>{verdict.action}</span></>
+        : <span className={chipCls(verdict.action)}>{verdict.action}</span>}
+      <span>· would-be <span className={chipCls(verdict.wouldBeAction)}>{verdict.wouldBeAction}</span></span>
+      {policy ? <span className="font-mono">· {policy}</span> : <span>· {shadowOnly ? 'no policy enforced (shadow)' : 'no policy triggered'}</span>}
     </p>
   )
 }
