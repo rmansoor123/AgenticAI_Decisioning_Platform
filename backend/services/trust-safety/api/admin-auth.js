@@ -23,3 +23,10 @@ export function requireSafetyAdmin({ getToken = () => process.env.SAFETY_ADMIN_T
     return next();
   };
 }
+
+/** True when the request carries a valid admin token (no response side effects). */
+export function isSafetyAdmin(req, { getToken = () => process.env.SAFETY_ADMIN_TOKEN } = {}) {
+  const expected = getToken();
+  const given = req.get('x-safety-admin-token');
+  return Boolean(expected && given && timingSafeEqual(digest(given), digest(expected)));
+}

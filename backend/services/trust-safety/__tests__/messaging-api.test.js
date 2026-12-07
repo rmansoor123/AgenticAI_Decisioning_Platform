@@ -56,6 +56,70 @@ describe('messaging API', () => {
     expect((await post(`/conversations/${conv.conversationId}/messages`, { senderId: 'SEL-2', body: '' })).status).toBe(400);
     expect((await fetch(`${base}/conversations/${conv.conversationId}/messages`)).status).toBe(400);
     expect((await fetch(`${base}/conversations/${conv.conversationId}/messages?viewerId=STRANGER`)).status).toBe(403);
-    expect((await fetch(`${base}/conversations/CONV-NOPE`)).status).toBe(404);
+    expect((await fetch(`${base}/conversations/CONV-NOPE?viewerId=x`)).status).toBe(404);
+  });
+});
+
+describe('messaging API hardening', () => {
+  const getJson = async (path, headers = {}) => { const r = await fetch(base + path, { headers }); return { status: r.status, body: await r.json() }; };
+
+  it('maps non-MessagingError to a generic 500', async () => {
+    const boom = new MessagingStore({ getDb: () => ({ getAll: async () => { throw new TypeError('The "x" argument must be of type string'); } }) });
+    const svc = new MessagingService({ store: boom, getEngine: () => null });
+    const app = express(); app.use(express.json()); app.use('/m', createMessagingRouter({ service: svc, store: boom }));
+    const s = app.listen(0);
+    try {
+      const r = await fetch(`http://127.0.0.1:${s.address().port}/m/conversations?buyerId=B`);
+      const text = await r.text();
+      expect(r.status).toBe(500);
+      expect(JSON.parse(text).error).toBe('Internal error');
+      expect(text).not.toContain('argument');
+    } finally { s.close(); }
+  });
+
+  it('validates list and create params', async () => {
+    expect((await getJson('/conversations')).status).toBe(400);
+    expect((await getJson('/conversations?sellerId=a&sellerId=b')).status).toBe(400);
+    expect((await getJson('/conversations?buyerId[x]=1')).status).toBe(400);
+    expect((await post('/conversations', { sellerId: 'S9', buyerId: 'B9', listingId: 5 })).status).toBe(400);
+    expect((await post('/conversations', { sellerId: 'S9', buyerId: 'B9', transactionId: 'x'.repeat(65) })).status).toBe(400);
+    const bad = await (await post('/conversations', { sellerId: 'S9' })).json();
+    expect(bad.error).toBe('invalid_request');
+  });
+
+  it('requires a participant viewerId on GET /conversations/:id', async () => {
+    const conv = (await (await post('/conversations', { sellerId: 'S10', buyerId: 'B10' })).json()).data;
+    expect((await getJson(`/conversations/${conv.conversationId}`)).status).toBe(400);
+    expect((await getJson(`/conversations/${conv.conversationId}?viewerId=NOPE`)).status).toBe(403);
+    expect((await getJson(`/conversations/${conv.conversationId}?viewerId=B10`)).status).toBe(200);
+  });
+
+  it('projects per viewer and exposes verdictId only to admins', async () => {
+    const prev = process.env.SAFETY_ADMIN_TOKEN;
+    process.env.SAFETY_ADMIN_TOKEN = 'tok';
+    try {
+      const store = new MessagingStore({ getDb: (() => { const d = fakeDb(); return () => d; })() });
+      const engine = { check: vi.fn(async () => ({ verdictId: 'SV-9', action: 'escalate', partial: false, policyResults: [] })) };
+      const svc = new MessagingService({ store, getEngine: () => engine });
+      const app = express(); app.use(express.json()); app.use('/m', createMessagingRouter({ service: svc, store }));
+      const s = app.listen(0); const b = `http://127.0.0.1:${s.address().port}/m`;
+      try {
+        const conv = (await (await fetch(b + '/conversations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'S', buyerId: 'B' }) })).json()).data;
+        const send = (headers = {}) => fetch(`${b}/conversations/${conv.conversationId}/messages`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ senderId: 'S', body: 'hello there' }) }).then(r => r.json());
+        const plain = (await send()).data;
+        expect(plain.deliveryState).toBe('held');
+        expect(plain.verdictId).toBeUndefined();
+        expect(plain.holdReason).toBe('review');
+        const admin = (await send({ 'x-safety-admin-token': 'tok' })).data;
+        expect(admin.verdictId).toBe('SV-9');
+        const recipient = (await (await fetch(`${b}/conversations/${conv.conversationId}/messages?viewerId=B`)).json()).data;
+        expect(recipient).toEqual([]);
+        const sender = (await (await fetch(`${b}/conversations/${conv.conversationId}/messages?viewerId=S`)).json()).data;
+        expect(sender).toHaveLength(2);
+        expect(JSON.stringify(sender)).not.toContain('verdictId');
+        const adminView = (await (await fetch(`${b}/conversations/${conv.conversationId}/messages?viewerId=S`, { headers: { 'x-safety-admin-token': 'tok' } })).json()).data;
+        expect(adminView[0].verdictId).toBe('SV-9');
+      } finally { s.close(); }
+    } finally { if (prev === undefined) delete process.env.SAFETY_ADMIN_TOKEN; else process.env.SAFETY_ADMIN_TOKEN = prev; }
   });
 });

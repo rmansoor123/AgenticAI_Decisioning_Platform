@@ -7,6 +7,9 @@
  * conversation (no links/attachments) and raise a seller risk event.
  */
 import { createHash } from 'crypto';
+import { MessagingError } from './errors.js';
+
+export { MessagingError };
 
 const ENFORCING = new Set(['flag', 'escalate', 'block']);
 const URL_SCHEME = /\b(?:https?:\/\/|www\.)\S{1,2048}/i;
@@ -26,15 +29,6 @@ const hasUrl = (text) => URL_SCHEME.test(text) || bareDomain(text) || URL_IPV4.t
 const MAX_BODY = 4000;
 export const FLAG_RESTRICT_THRESHOLD = 3;
 const DAY_MS = 86_400_000;
-
-export class MessagingError extends Error {
-  constructor(code, status, message = code) {
-    super(message);
-    this.name = 'MessagingError';
-    this.code = code;
-    this.status = status;
-  }
-}
 
 export class MessagingService {
   constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, policyName = null, clock = () => Date.now() }) {
@@ -239,7 +233,16 @@ export class MessagingService {
     return { stop: () => { if (timer) clearInterval(timer); } };
   }
 
-  viewFor(messages, viewerId) {
-    return messages.filter(m => m.senderId === viewerId || m.deliveryState === 'delivered');
+  /** Per-viewer projection. Recipients see only delivered public fields; senders also see their own state. verdictId only with includeVerdict (admin). */
+  projectFor(message, viewerId, { includeVerdict = false } = {}) {
+    const base = { messageId: message.messageId, conversationId: message.conversationId, senderRole: message.senderRole, body: message.body, attachments: message.attachments || [], createdAt: message.createdAt, banner: message.banner || null };
+    if (message.senderId !== viewerId) return message.deliveryState === 'delivered' ? base : null;
+    const out = { ...base, deliveryState: message.deliveryState, senderNotice: message.senderNotice || null, holdReason: message.holdReason ? (message.holdReason === 'review' ? 'review' : 'checking') : null };
+    if (includeVerdict) out.verdictId = message.verdictId ?? null;
+    return out;
+  }
+
+  viewFor(messages, viewerId, opts = {}) {
+    return messages.map(m => this.projectFor(m, viewerId, opts)).filter(Boolean);
   }
 }

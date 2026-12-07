@@ -1049,20 +1049,31 @@ app.use('/api/safety-checklist', safetyChecklistRouter);
 app.use('/api/trust-safety', trustSafetyRouter);
 
 // Marketplace messaging (spec 9.1)
-const messagingStore = new MessagingStore({ getDb: getDbOps });
-const messagingService = new MessagingService({
-  store: messagingStore,
-  getEngine: () => getSafetyRuntime()?.engine || null,
-  eventBus: getSafetyEventBus(),
-  emitRiskEvent: emitMessagingRiskEvent,
-  createReviewCase: (args) => createSafetyReviewCase(getDbOps, args),
-  rateLimiter: new SenderRateLimiter(),
-  enrichUrls,
-  getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
-  policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null
-});
-messagingService.attach(getSafetyEventBus());
-app.use('/api/messaging', createMessagingRouter({ service: messagingService, store: messagingStore }));
+if (process.env.MESSAGING_API_ENABLED !== 'false') {
+  const messagingStore = new MessagingStore({ getDb: getDbOps });
+  const messagingService = new MessagingService({
+    store: messagingStore,
+    getEngine: () => getSafetyRuntime()?.engine || null,
+    eventBus: getSafetyEventBus(),
+    // Only emit for sellers that exist; sandbox sellers must not pollute risk profiles.
+    emitRiskEvent: async (event) => {
+      if (!(await getDbOps().getById('sellers', 'seller_id', event.sellerId))) {
+        console.log(`[messaging] risk event skipped: unknown seller ${event.sellerId}`);
+        return;
+      }
+      return emitMessagingRiskEvent(event);
+    },
+    createReviewCase: (args) => createSafetyReviewCase(getDbOps, args),
+    rateLimiter: new SenderRateLimiter(),
+    enrichUrls,
+    getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
+    policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null
+  });
+  messagingService.attach(getSafetyEventBus());
+  app.use('/api/messaging', createMessagingRouter({ service: messagingService, store: messagingStore }));
+} else {
+  console.log('[messaging] API disabled');
+}
 
 // Observability
 app.use('/api/observability', observabilityRouter);

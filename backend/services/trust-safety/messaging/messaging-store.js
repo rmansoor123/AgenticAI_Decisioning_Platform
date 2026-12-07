@@ -3,6 +3,9 @@
  * MessagingStore — buyer↔seller conversations and messages (spec §9.1).
  */
 import { randomBytes } from 'crypto';
+import { MessagingError } from './errors.js';
+
+const bad = (msg) => new MessagingError('invalid_request', 400, msg);
 
 const ROLES = ['buyer', 'seller'];
 const MAX_BODY = 4000;
@@ -18,9 +21,12 @@ export class MessagingStore {
   }
 
   async createConversation({ sellerId, buyerId, listingId = null, transactionId = null }) {
-    if (typeof sellerId !== 'string' || !sellerId) throw new Error('sellerId is required');
-    if (typeof buyerId !== 'string' || !buyerId) throw new Error('buyerId is required');
-    if (sellerId === buyerId) throw new Error('sellerId and buyerId must differ');
+    if (typeof sellerId !== 'string' || !sellerId) throw bad('sellerId is required');
+    if (typeof buyerId !== 'string' || !buyerId) throw bad('buyerId is required');
+    if (sellerId === buyerId) throw bad('sellerId and buyerId must differ');
+    for (const [k, v] of [['listingId', listingId], ['transactionId', transactionId]]) {
+      if (v !== null && (typeof v !== 'string' || v.length > 64)) throw bad(`${k} must be a string of at most 64 characters or null`);
+    }
     const conversation = {
       conversationId: this.idFn('CONV'), sellerId, buyerId, listingId, transactionId,
       status: 'open', riskState: { flagTimestamps: [], wouldBeFlags: 0, restrictedAt: null }, createdAt: this.now()
@@ -50,10 +56,10 @@ export class MessagingStore {
   }
 
   async addMessage({ conversationId, senderId, senderRole, body, attachments = [] }) {
-    if (!ROLES.includes(senderRole)) throw new Error('senderRole must be buyer or seller');
-    if (typeof body !== 'string' || !body.trim()) throw new Error('body is required');
-    if (body.length > MAX_BODY) throw new Error(`body must be at most ${MAX_BODY} characters`);
-    if (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS) throw new Error(`attachments must be an array of at most ${MAX_ATTACHMENTS}`);
+    if (!ROLES.includes(senderRole)) throw bad('senderRole must be buyer or seller');
+    if (typeof body !== 'string' || !body.trim()) throw bad('body is required');
+    if (body.length > MAX_BODY) throw bad(`body must be at most ${MAX_BODY} characters`);
+    if (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS) throw bad(`attachments must be an array of at most ${MAX_ATTACHMENTS}`);
     const message = {
       messageId: this.idFn('MSG'), conversationId, senderId, senderRole, body, attachments,
       deliveryState: 'pending', holdReason: null, verdictId: null, banner: null, senderNotice: null,
