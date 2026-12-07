@@ -88,3 +88,109 @@ describe('enrichUrls', () => {
     expect(r.maxScore).toBe(1);
   });
 });
+
+describe('REGRESSION: Fix Round 1 - Host Normalization & Public Suffix', () => {
+  it('normalizes host: lowercase, strip trailing dot, case-insensitive blocklist', () => {
+    expect(analyzeUrl('https://EVIL.test./x', { blocklist: ['evil.test'] })).toMatchObject({ score: 1 });
+    expect(analyzeUrl('https://EVIL.test./x', { blocklist: ['EVIL.TEST'] })).toMatchObject({ score: 1 });
+  });
+
+  it('recognizes brand on foreign TLDs (not .com)', () => {
+    expect(analyzeUrl('https://paypal.net/').signals).toContain('brand_on_foreign_tld:paypal');
+    expect(analyzeUrl('https://paypal.co.uk/').signals).toContain('brand_on_foreign_tld:paypal');
+    expect(analyzeUrl('https://amazon.de/').signals).toContain('brand_on_foreign_tld:amazon');
+  });
+
+  it('recognizes brand in subdomain (brand.com inside evil host)', () => {
+    expect(analyzeUrl('https://paypal.com.evil.test/login').signals).toEqual(expect.arrayContaining(['brand_in_subdomain:paypal', 'credential_path']));
+    expect(analyzeUrl('https://paypal.com.evil.test/login').score).toBe(1);
+    expect(analyzeUrl('https://paypal.com-secure.evil.test/').signals).toContain('brand_in_subdomain:paypal');
+    expect(analyzeUrl('https://secure.paypal.evil.com/').signals).toContain('brand_in_subdomain:paypal');
+  });
+
+  it('extracts userinfo from URL and flags brand in userinfo', () => {
+    expect(analyzeUrl('https://paypal.com@evil.test/login').signals).toEqual(expect.arrayContaining(['userinfo_brand:paypal']));
+    expect(analyzeUrl('https://paypal.com@evil.test/login').score).toBeGreaterThanOrEqual(0.95);
+    expect(analyzeUrl('https://paypal.com:443@evil.test/').signals).toContain('userinfo_brand:paypal');
+  });
+
+  it('allows LEGIT_NEAR domains without lookalike signal', () => {
+    // These are legitimate domains that happen to be near brand names
+    expect(analyzeUrl('https://apply.com/').score).toBe(0);
+    expect(analyzeUrl('https://case.com/').score).toBe(0);
+    expect(analyzeUrl('https://cups.com/').score).toBe(0);
+    expect(analyzeUrl('https://string.com/').score).toBe(0);
+    expect(analyzeUrl('https://strike.com/').score).toBe(0);
+    expect(analyzeUrl('https://amazing.com/').score).toBe(0);
+    expect(analyzeUrl('https://toggle.com/').score).toBe(0);
+    expect(analyzeUrl('https://mapple.com/').score).toBe(0);
+    expect(analyzeUrl('https://belle.com/').score).toBe(0);
+    expect(analyzeUrl('https://zeller.com/').score).toBe(0);
+  });
+
+  it('handles multi-suffixes correctly (co.uk, com.au, etc.)', () => {
+    expect(analyzeUrl('https://paypal.co.uk/').signals).toContain('brand_on_foreign_tld:paypal');
+    expect(analyzeUrl('https://paypal.com.au/').signals).toContain('brand_on_foreign_tld:paypal');
+  });
+
+  it('recognizes infrastructure domains as non-suspicious', () => {
+    expect(analyzeUrl('https://amazonaws.com/').score).toBe(0);
+    expect(analyzeUrl('https://googleapis.com/').score).toBe(0);
+    expect(analyzeUrl('https://google-analytics.com/').score).toBe(0);
+    expect(analyzeUrl('https://googleusercontent.com/').score).toBe(0);
+    expect(analyzeUrl('https://microsoftonline.com/').score).toBe(0);
+    expect(analyzeUrl('https://paypalobjects.com/').score).toBe(0);
+    expect(analyzeUrl('https://ebaystatic.com/').score).toBe(0);
+    expect(analyzeUrl('https://apple-cloudkit.com/').score).toBe(0);
+  });
+
+  it('allows brand-specific official TLDs (USPS.gov, DHL.de, etc.)', () => {
+    expect(analyzeUrl('https://usps.gov/').score).toBe(0);
+    expect(analyzeUrl('https://dhl.de/').score).toBe(0);
+    expect(analyzeUrl('https://amazon.co.uk/').score).toBe(0);
+  });
+
+  it('recognizes lookalike on foreign TLD', () => {
+    expect(analyzeUrl('https://paypa1.co.uk/login').signals).toEqual(expect.arrayContaining(['lookalike:paypal', 'credential_path']));
+    expect(analyzeUrl('https://paypa1.co.uk/login').score).toBe(1);
+  });
+});
+
+describe('REGRESSION: Fix Round 1 - extractUrls Enhancements', () => {
+  it('deduplicates URLs by host before 20-URL cap', () => {
+    const r = extractUrls('https://a.com '.repeat(20) + 'https://paypa1.com/login');
+    expect(r.some(u => u.host === 'paypa1.com')).toBe(true);
+    // Should have at most 20 unique hosts, not 20 of the same host
+    const hosts = new Set(r.map(u => u.host));
+    expect(hosts.size).toBeLessThanOrEqual(20);
+  });
+
+  it('scans head+tail instead of just first 20k chars', () => {
+    const r = extractUrls('x'.repeat(30000) + ' https://paypa1.com/login');
+    expect(r.some(u => u.host === 'paypa1.com')).toBe(true);
+  });
+
+  it('extracts bare domains without scheme', () => {
+    const r = extractUrls('visit paypal.com.evil.test/login now');
+    expect(r.some(u => u.host === 'paypal.com.evil.test')).toBe(true);
+  });
+
+  it('does not extract email addresses', () => {
+    const r = extractUrls('mail me at a@paypa1.com');
+    expect(r.length).toBe(0);
+  });
+
+  it('returns truncated flag when text > 20k or >20 unique hosts', () => {
+    const r1 = analyzeUrls('x'.repeat(30000) + ' https://paypa1.com/login');
+    expect(r1.truncated).toBe(true);
+  });
+});
+
+describe('REGRESSION: Fix Round 1 - Levenshtein Performance', () => {
+  it('handles 2000-char single-label distance in <500ms', () => {
+    const started = performance.now();
+    // Test with a long label against a brand (this stresses the algorithm)
+    levenshtein('a'.repeat(2000), 'paypal');
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
