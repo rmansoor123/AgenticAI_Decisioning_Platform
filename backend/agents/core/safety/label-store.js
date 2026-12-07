@@ -29,13 +29,14 @@ export class LabelStore {
     return record;
   }
 
-  async list({ policyId, caseId, sinceIso, limit = 5000 } = {}) {
+  async list({ policyId, caseId, verdictId, sinceIso, limit = 5000 } = {}) {
     const rows = await this.getDb().getAll('safety_labels', 20000, 0);
     return rows
       .map(data)
       .filter(l => l
         && (!policyId || l.policyId === policyId)
         && (!caseId || l.caseId === caseId)
+        && (!verdictId || l.verdictId === verdictId)
         && (!sinceIso || l.createdAt >= sinceIso))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, limit);

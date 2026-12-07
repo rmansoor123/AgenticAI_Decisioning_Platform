@@ -336,6 +336,23 @@ router.get('/review/cases/:caseId', handle(async (req, res) => {
   res.json({ success: true, data: { case: c, verdict, labels } });
 }));
 
+// Labels are unique per (verdictId, policyId), or (caseId, policyId) when there is no verdict; latest wins.
+async function supersedeLabels(rt, { verdictId, caseId, policyId }) {
+  const existing = verdictId
+    ? await rt.labelStore.list({ verdictId, policyId })
+    : (await rt.labelStore.list({ caseId, policyId })).filter(l => !l.verdictId);
+  const ids = [];
+  for (const l of existing) { await rt.labelStore.remove(l.labelId); ids.push(l.labelId); }
+  return ids;
+}
+
+function validatePolicyForVerdict(rt, body, verdict) {
+  if (!REVIEW_LABELS.includes(body.label)) return { status: 400, error: `label must be one of ${REVIEW_LABELS.join(', ')}` };
+  if (typeof body.policyId !== 'string' || !rt.registry.get(body.policyId)) return { status: 404, error: 'Policy not found' };
+  if (verdict && !verdict.policyResults?.some(r => r.policyId === body.policyId)) return { status: 400, error: 'policy did not evaluate this verdict' };
+  return null;
+}
+
 router.post('/review/cases/:caseId/label', handle(async (req, res) => {
   const body = req.body || {};
   const rt = runtimeOr503(res); if (!rt) return;
@@ -345,25 +362,38 @@ router.post('/review/cases/:caseId/label', handle(async (req, res) => {
   const c = await loadSafetyCase(rt, req.params.caseId);
   if (!c) return res.status(404).json({ success: false, error: 'Case not found' });
   const verdict = c.verdictId ? await rt.verdictStore.get(c.verdictId) : null;
+  const invalid = validatePolicyForVerdict(rt, body, verdict);
+  if (invalid) return res.status(invalid.status).json({ success: false, error: invalid.error });
   const pr = verdict?.policyResults?.find(r => r.policyId === body.policyId);
+  const supersededLabelIds = await supersedeLabels(rt, { verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId });
   const label = await rt.labelStore.add({
     verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId, label: body.label,
     predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict?.checkpoint || null,
     reviewer: actor, source: 'review_queue', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
   });
-  const updated = {
-    ...c,
-    status: body.label === 'needs_context' ? 'IN_REVIEW' : 'RESOLVED',
-    resolution: { label: body.label, policyId: body.policyId, reviewer: actor, at: new Date().toISOString() },
-    updatedAt: new Date().toISOString()
-  };
+  const at = new Date().toISOString();
+  const updated = { ...c, updatedAt: at };
+  if (body.label === 'needs_context') {
+    updated.status = 'IN_REVIEW';
+    updated.lastReview = { label: body.label, policyId: body.policyId, reviewer: actor, at };
+  } else {
+    updated.status = 'RESOLVED';
+    updated.resolution = { label: body.label, policyId: body.policyId, reviewer: actor, at };
+  }
   await rt.getDb().insert('cases', 'case_id', c.caseId, updated);
   let exemplar = null;
+  let exemplarError = null;
   if (body.addToExemplars === true && body.label !== 'needs_context' && c.content) {
-    exemplar = await rt.exemplars.add({ policyId: body.policyId, text: c.content, label: body.label === 'violation' ? 'violation' : 'benign', source: 'review_queue', actor, verdictId: c.verdictId || null });
+    try {
+      exemplar = await rt.exemplars.add({ policyId: body.policyId, text: c.content, label: body.label === 'violation' ? 'violation' : 'benign', source: 'review_queue', actor, verdictId: c.verdictId || null });
+    } catch (e) { exemplarError = String(e?.message || e); }
   }
-  rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: c.caseId, verdictId: c.verdictId || null, policyId: body.policyId, label: body.label, entityType: c.entityType || null, entityId: c.entityId || null });
-  res.status(201).json({ success: true, data: { label, case: updated, exemplar } });
+  try {
+    rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: c.caseId, verdictId: c.verdictId || null, policyId: body.policyId, label: body.label, entityType: c.entityType || null, entityId: c.entityId || null });
+  } catch { /* event delivery must not fail an already-written label */ }
+  const data = { label, case: updated, exemplar, supersededLabelIds };
+  if (exemplarError) data.exemplarError = exemplarError;
+  res.status(201).json({ success: true, data });
 }));
 
 router.post('/labels', handle(async (req, res) => {
@@ -375,14 +405,19 @@ router.post('/labels', handle(async (req, res) => {
   if (typeof body.verdictId !== 'string') return bad(res, 'verdictId is required');
   const verdict = await rt.verdictStore.get(body.verdictId);
   if (!verdict) return res.status(404).json({ success: false, error: 'Verdict not found' });
-  const pr = verdict.policyResults?.find(r => r.policyId === body.policyId);
+  const invalid = validatePolicyForVerdict(rt, body, verdict);
+  if (invalid) return res.status(invalid.status).json({ success: false, error: invalid.error });
+  const pr = verdict.policyResults.find(r => r.policyId === body.policyId);
+  const supersededLabelIds = await supersedeLabels(rt, { verdictId: verdict.verdictId, caseId: null, policyId: body.policyId });
   const label = await rt.labelStore.add({
     verdictId: verdict.verdictId, caseId: null, policyId: body.policyId, label: body.label,
-    predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict.checkpoint || null,
+    predicted: pr.wouldBe !== 'allow', checkpoint: verdict.checkpoint || null,
     reviewer: actor, source: 'inspector', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
   });
-  rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: null, verdictId: verdict.verdictId, policyId: body.policyId, label: body.label, entityType: null, entityId: null });
-  res.status(201).json({ success: true, data: { label } });
+  try {
+    rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: null, verdictId: verdict.verdictId, policyId: body.policyId, label: body.label, entityType: null, entityId: null });
+  } catch { /* event delivery must not fail an already-written label */ }
+  res.status(201).json({ success: true, data: { label, supersededLabelIds } });
 }));
 
 router.get('/labels', handle(async (req, res) => {

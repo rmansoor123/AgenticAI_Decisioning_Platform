@@ -54,4 +54,13 @@ describe('LabelStore', () => {
     await s.remove(l.labelId);
     expect(db.rows.size).toBe(0);
   });
+
+  it('filters by verdictId', async () => {
+    const st = store(fakeDb());
+    await st.add({ verdictId: 'SV-1', policyId: 'P', label: 'benign', reviewer: 'a' });
+    await st.add({ verdictId: 'SV-2', policyId: 'P', label: 'violation', reviewer: 'a' });
+    const r = await st.list({ verdictId: 'SV-2' });
+    expect(r).toHaveLength(1);
+    expect(r[0].verdictId).toBe('SV-2');
+  });
 });
