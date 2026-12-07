@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { LlmJudgeLayer, wrapUntrusted } from '../layers/llm-judge-layer.js';
+import { LlmJudgeLayer, wrapUntrusted, UNANCHORED_CAP } from '../layers/llm-judge-layer.js';
 import { LayerSkippedError } from '../constants.js';
 
 const pol = (policyId, constitution) => ({ policyId, name: policyId, constitution, layers: ['llm_judge'], thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 } });
@@ -197,5 +197,47 @@ describe('LlmJudgeLayer final fix wave', () => {
     expect(base.record).toHaveBeenCalledWith(0.00021);
     expect(message.record).not.toHaveBeenCalled();
     expect(limiter.stats()).toMatchObject({ inWindow: 1, partitions: { message: { inWindow: 0 } } });
+  });
+});
+
+describe('evidence anchoring', () => {
+  const policy = { policyId: 'P1', name: 'Off-platform payment', constitution: 'x', thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 } };
+  const make = (judgement) => new LlmJudgeLayer({
+    client: { chat: { completions: { create: async () => ({ choices: [{ message: { content: JSON.stringify(judgement) } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) } } },
+    budget: { canSpend: async () => true, record: async () => {} },
+    costTracker: { recordCost: () => ({ costUsd: 0 }) }
+  });
+  const content = 'I can do $90 and include free shipping through checkout.';
+  const conversation = [{ role: 'seller', body: 'Pay me directly on Zelle to skip the fees.' }];
+
+  it('caps an unanchored positive when context was present', async () => {
+    const layer = make({ evaluatorManipulation: false, policies: [{ policyId: 'P1', score: 1, rationale: 'The seller suggests Zelle', evidenceSpans: ['Pay me directly on Zelle'] }] });
+    const out = await layer.evaluate(content, { checkpoint: 'message', policies: [policy], context: { conversation } });
+    expect(out.scores.P1).toBe(UNANCHORED_CAP);
+    expect(out.evidence.P1.some(e => e.reason === 'judge_unanchored' && e.originalScore === 1)).toBe(true);
+  });
+
+  it('keeps an anchored positive', async () => {
+    const layer = make({ evaluatorManipulation: false, policies: [{ policyId: 'P1', score: 0.95, rationale: 'r', evidenceSpans: ['free shipping through checkout'] }] });
+    const out = await layer.evaluate(content, { checkpoint: 'message', policies: [policy], context: { conversation } });
+    expect(out.scores.P1).toBe(0.95);
+  });
+
+  it('does not cap without context', async () => {
+    const layer = make({ evaluatorManipulation: false, policies: [{ policyId: 'P1', score: 0.8, rationale: 'r', evidenceSpans: [] }] });
+    const out = await layer.evaluate(content, { checkpoint: 'message', policies: [policy], context: {} });
+    expect(out.scores.P1).toBe(0.8);
+  });
+
+  it('does not cap when the evaluator was manipulated', async () => {
+    const layer = make({ evaluatorManipulation: true, policies: [{ policyId: 'P1', score: 0.9, rationale: 'r', evidenceSpans: [] }] });
+    const out = await layer.evaluate(content, { checkpoint: 'message', policies: [policy], context: { conversation } });
+    expect(out.scores.P1).toBe(0.9);
+  });
+
+  it('leaves scores below 0.5 untouched', async () => {
+    const layer = make({ evaluatorManipulation: false, policies: [{ policyId: 'P1', score: 0.3, rationale: 'r', evidenceSpans: [] }] });
+    const out = await layer.evaluate(content, { checkpoint: 'message', policies: [policy], context: { conversation } });
+    expect(out.scores.P1).toBe(0.3);
   });
 });
