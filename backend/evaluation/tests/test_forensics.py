@@ -125,3 +125,10 @@ def test_rejects_decoded_format_mismatch():
     assert post(buf.getvalue(), "image/jpeg").status_code == 415
     buf = io.BytesIO(); gradient().save(buf, "PNG")
     assert post(buf.getvalue(), "image/jpeg").status_code == 415
+
+def test_mpo_jpeg_is_treated_as_jpeg():
+    buf = io.BytesIO(); gradient().save(buf, "MPO", save_all=True, append_images=[gradient()])
+    assert Image.open(io.BytesIO(buf.getvalue())).format == "MPO"
+    body = post(buf.getvalue()).json()
+    assert body["format"] == "JPEG" and body["ela"]["computed"] is True
+    assert len(body["hashes"]["phash"]) == 16 and "no_exif" in body["exif"]["anomalies"]

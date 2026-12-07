@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import os
-import warnings
 from datetime import datetime, timedelta
 
 import imagehash
@@ -141,23 +140,19 @@ def c2pa_signals(raw: bytes, mime: str) -> tuple[dict, list]:
 def analyze(req: AnalyzeRequest):
     raw = _decode(req)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            img = Image.open(io.BytesIO(raw))  # header only; pixels decode at load()
-            if img.format not in ALLOWED_MIME.values() or img.format != ALLOWED_MIME[req.mimeType]:
-                raise HTTPException(status_code=415, detail="image format does not match mimeType")
-            if img.width * img.height > Image.MAX_IMAGE_PIXELS:
-                raise HTTPException(status_code=413, detail="image too large")
-            img.load()
+        img = Image.open(io.BytesIO(raw))  # header only; pixels decode at load()
+        fmt = "JPEG" if img.format == "MPO" else img.format  # MPO = JPEG with an MPF segment
+        if fmt not in ALLOWED_MIME.values() or fmt != ALLOWED_MIME[req.mimeType]:
+            raise HTTPException(status_code=415, detail="image format does not match mimeType")
+        if img.width * img.height > Image.MAX_IMAGE_PIXELS:
+            raise HTTPException(status_code=413, detail="image too large")
+        img.load()
     except HTTPException:
         raise
-    except Image.DecompressionBombWarning:
-        raise HTTPException(status_code=413, detail="image too large")
     except Image.DecompressionBombError:
         raise HTTPException(status_code=413, detail="image too large")
     except Exception:
         raise HTTPException(status_code=400, detail="undecodable image")
-    fmt = img.format
     c2pa_result, errors = c2pa_signals(raw, req.mimeType)
     return {
         "format": fmt, "width": img.width, "height": img.height, "bytes": len(raw),
