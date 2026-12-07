@@ -119,4 +119,10 @@ describe('ClaimVerifier', () => {
     const out = await new ClaimVerifier({ client, budget: budget(), costTracker }).verify({ rationale: 'r', evidence });
     expect(out.claims[0]).toMatchObject({ label: 'unsupported', method: 'llm', confidence: 0 });
   });
+
+  it('skips with rate_limited when the limiter refuses', async () => {
+    const client = sequencedClient({ claims: [] });
+    await expect(new ClaimVerifier({ client, budget: budget(), costTracker, rateLimiter: { tryAcquire: () => false } }).verify({ rationale: 'r', evidence })).rejects.toMatchObject({ name: 'LayerSkippedError', reason: 'rate_limited' });
+    expect(client.chat.completions.create).not.toHaveBeenCalled();
+  });
 });

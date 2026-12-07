@@ -119,4 +119,9 @@ describe('trust-safety API b1', () => {
     expect((await (await fetch(`${base}/eval/runs/RUN-1`)).json()).data.runId).toBe('RUN-1');
     expect((await fetch(`${base}/eval/runs/RUN-404`)).status).toBe(404);
   });
+
+  it('POST /check forces all layers for dry runs', async () => {
+    const { data } = await (await send('POST', '/check', { checkpoint: 'message', content: 'hello' })).json();
+    expect(data).toMatchObject({ dryRun: true, forceAllLayers: true });
+  });
 });

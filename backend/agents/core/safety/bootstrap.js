@@ -13,6 +13,7 @@ import { LlamaGuardLayer, probeOllamaModel } from './layers/llama-guard-layer.js
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
+import { SafetyRateLimiter } from './llm-rate-limiter.js';
 import { ExemplarStore } from './exemplar-store.js';
 import { getCostTracker } from '../cost-tracker.js';
 import { PolicyRegistry, createDbPolicyStore } from './policy-registry.js';
@@ -50,7 +51,7 @@ async function verifyTables(getDb) {
   }
 }
 
-export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {} }) {
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null }) {
   const layers = [new RulesLayer({ extraDetectors })];
   const layerStatus = [{ name: 'rules', installed: true, reason: null }];
   const note = (name, installed, reason = null) => {
@@ -82,9 +83,9 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   if (key && key !== 'your_openai_key') {
     const model = env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini';
     const openai = makeOpenAI({ apiKey: key, timeout: 10000, maxRetries: 1 });
-    layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model }));
+    layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model, rateLimiter }));
     note('llm_judge', true);
-    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model }) }));
+    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model, rateLimiter }) }));
     note('grounding', true);
   } else {
     note('llm_judge', false, 'OPENAI_API_KEY missing');
@@ -162,7 +163,8 @@ export async function initSafety({ getDb, packs = [] }) {
   const redisProvider = () => { const c = getRedisClient(); return isRedisAvailable() ? c : null; };
   const budget = createSafetyBudget(createSafetyRedisProvider());
   const vectorClient = createEvalServiceVectorClient();
-  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors });
+  const rateLimiter = new SafetyRateLimiter();
+  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter });
 
   const cascade = new SafetyCascade({
     layers,
@@ -212,7 +214,7 @@ export async function initSafety({ getDb, packs = [] }) {
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

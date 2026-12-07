@@ -19,6 +19,8 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_DELETE = {c.strip() for c in os.getenv("VECTOR_DELETE_COLLECTIONS", "safety_exemplars").split(",") if c.strip()}
+
 router = APIRouter(prefix="/vector", tags=["vector"])
 
 
@@ -127,6 +129,8 @@ async def _vector_ingest(req: IngestRequest):
 @router.post("/delete")
 async def vector_delete(req: DeleteRequest):
     """Delete documents from a collection by the ids they were ingested with."""
+    if req.collection not in ALLOWED_DELETE:
+        raise HTTPException(status_code=403, detail=f"delete not permitted for collection {req.collection}")
     backend = _get_backend()
     if backend != "qdrant":
         raise HTTPException(status_code=501, detail=f"delete is not implemented for vector backend {backend}")

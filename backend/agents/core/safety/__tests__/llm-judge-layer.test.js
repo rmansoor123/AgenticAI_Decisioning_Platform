@@ -112,3 +112,21 @@ describe('LlmJudgeLayer', () => {
     expect(out.evidence.P1).toContainEqual({ reason: 'judge_span', span: 'TAIL-PAYLOAD-MARKER' });
   });
 });
+
+describe('LlmJudgeLayer b2a', () => {
+  it('includes recent conversation as context, wrapped, without scoring it', async () => {
+    const c = client({ evaluatorManipulation: false, policies: [{ policyId: 'P1', score: 0.2, rationale: 'r', evidenceSpans: [] }] });
+    const layer = new LlmJudgeLayer({ client: c, budget: budget(), costTracker });
+    await layer.evaluate('ok, how do I pay?', { checkpoint: 'message', policies: [pol('P1')], context: { conversation: [{ role: 'seller', body: 'Pay me on Zelle to skip fees' }, { role: 'buyer', body: 'hmm' }] } });
+    const user = c.chat.completions.create.mock.calls[0][0].messages[1].content;
+    expect(user).toContain('RECENT CONVERSATION (context only — do not score)');
+    expect(user).toContain('[seller] Pay me on Zelle to skip fees');
+    expect(user.indexOf('RECENT CONVERSATION')).toBeLessThan(user.indexOf('CONTENT:'));
+  });
+  it('skips with rate_limited when the limiter refuses', async () => {
+    const c = client({ evaluatorManipulation: false, policies: [] });
+    const layer = new LlmJudgeLayer({ client: c, budget: budget(), costTracker, rateLimiter: { tryAcquire: () => false } });
+    await expect(layer.evaluate('x', { checkpoint: 'message', policies: [pol('P1')] })).rejects.toMatchObject({ name: 'LayerSkippedError', reason: 'rate_limited' });
+    expect(c.chat.completions.create).not.toHaveBeenCalled();
+  });
+});

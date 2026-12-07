@@ -123,4 +123,13 @@ describe('PolicyRegistry b1', () => {
     ]));
     expect(diffVersions(v1, v2).find(d => d.path.startsWith('updated'))).toBeUndefined();
   });
+
+  it('recordMetrics replaces earlier metric fields instead of inheriting them', async () => {
+    const r = await registryWith();
+    await r.register(base);
+    await r.recordMetrics('P1', { precision: 0.9, recall: 0.8, sampleSize: 60, inDomainSamples: 25 }, { source: 's1' });
+    const p = await r.recordMetrics('P1', { precision: 0.5, recall: 0.5, sampleSize: 10 }, { source: 's2' });
+    expect(p.metrics.inDomainSamples).toBeUndefined();
+    expect(p.metrics.source).toBe('s2');
+  });
 });

@@ -221,8 +221,10 @@ export class PolicyRegistry {
     }
     const current = this.policies.get(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
+    const next = { ...pickMetrics(metrics), source, measuredAt: this.now() };
+    if (current.metrics?.production) next.production = current.metrics.production;
     return this.update(policyId, {
-      metrics: { ...current.metrics, ...pickMetrics(metrics), source, measuredAt: this.now() }
+      metrics: next
     }, { actor, reason: `metrics from ${source}`, _viaMetrics: true });
   }
 

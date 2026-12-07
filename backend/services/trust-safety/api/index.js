@@ -95,7 +95,7 @@ router.post('/check', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const { checkpoint, content, contentType, agentId } = body || {};
   if (!checkpoint || content === undefined) return res.status(400).json({ success: false, error: 'checkpoint and content are required' });
-  const verdict = await rt.engine.check({ checkpoint, content, contentType: contentType || (typeof content === 'string' ? 'text' : 'json'), agentId: agentId || null, dryRun: true });
+  const verdict = await rt.engine.check({ checkpoint, content, contentType: contentType || (typeof content === 'string' ? 'text' : 'json'), agentId: agentId || null, dryRun: true, forceAllLayers: true });
   res.json({ success: true, data: verdict });
 }));
 
