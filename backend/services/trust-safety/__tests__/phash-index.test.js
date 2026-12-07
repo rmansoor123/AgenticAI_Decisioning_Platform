@@ -105,3 +105,14 @@ describe('PhashIndex clusters (event loop)', () => {
     expect(hamming('8000000000000001', '0000000000000000')).toBe(2);
   });
 });
+
+describe('PhashIndex clusters yielding', () => {
+  it('yields during skipped-pair iterations too (700 identical hashes)', async () => {
+    const idx = new PhashIndex();
+    for (let i = 0; i < 700; i++) await idx.add({ imageId: `M${String(i).padStart(3, '0')}`, sellerId: `S${i}`, phash: 'aaaaaaaaaaaaaaaa' });
+    let yields = 0;
+    await idx.clusters({ yieldFn: async () => { yields++; } });
+    // 8 bands * 244,650 pairs = 1,957,200 iterations -> about 97 yields
+    expect(yields).toBeGreaterThanOrEqual(90);
+  });
+});

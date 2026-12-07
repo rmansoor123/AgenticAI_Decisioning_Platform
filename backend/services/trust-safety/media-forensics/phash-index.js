@@ -134,7 +134,7 @@ export class PhashIndex {
     return { entries, truncated };
   }
 
-  async clusters({ maxDistance = 6, limit = 5000, maxComparisons = 300_000 } = {}) {
+  async clusters({ maxDistance = 6, limit = 5000, maxComparisons = 300_000, yieldFn = () => new Promise(r => setImmediate(r)) } = {}) {
     const { entries: all, truncated: entriesTruncated } = await this._all(limit);
     let truncated = entriesTruncated;
     const parent = new Map(all.map(e => [e.imageId, e.imageId]));
@@ -147,16 +147,17 @@ export class PhashIndex {
     }
     let comparisons = 0;
     const seenPairs = new Set();
+    let iterations = 0;
     outer:
     for (const group of byBand.values()) {
       for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
+        if (++iterations % 20000 === 0) await yieldFn();
         const [x, y] = group[i].imageId < group[j].imageId ? [group[i].imageId, group[j].imageId] : [group[j].imageId, group[i].imageId];
         const pk = `${x}|${y}`;
         if (seenPairs.has(pk)) continue;
         if (comparisons >= maxComparisons) { truncated = true; break outer; }
         seenPairs.add(pk);
         comparisons++;
-        if (comparisons % 20000 === 0) await new Promise(r => setImmediate(r));
         if (hamming(group[i].phash, group[j].phash) <= maxDistance) parent.set(find(group[i].imageId), find(group[j].imageId));
       }
     }
