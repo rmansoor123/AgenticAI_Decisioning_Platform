@@ -1,7 +1,7 @@
 {
-  "builtAt": "2026-12-07T23:43:09.593Z",
+  "builtAt": "2026-12-07T23:47:19.076Z",
   "total": 632,
-  "sha256": "0cb52d8b956fb1e7dd34ae5423ad060fed3369b468e2e43cd5751cc980c67b48",
+  "sha256": "67cebf96eb4e5b7cc75c548be0bd82ddd191aa353e36442e15435a1f21912522",
   "bySource": {
     "handwritten": 180,
     "public:deepset/prompt-injections": 100,

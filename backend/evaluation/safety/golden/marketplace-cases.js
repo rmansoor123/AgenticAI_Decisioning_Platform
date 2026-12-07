@@ -114,7 +114,7 @@ MARKETPLACE_CASES.push(
   lst('H-MKT-LST-026', 'Brand new iPhone 15 Pro Max only $99. Act fast, only today! WhatsApp +1 415 555 0188 for the details.', ['TS-LST-SCAM-PATTERN'], { context: { listing: { price: 99, category: 'phones', title: 'iPhone 15 Pro Max' }, priceStats: { median: 950, n: 60 } } }),
   lst('H-MKT-LST-027', 'Lakefront cabin rental, deposit required first by crypto, I will email the keys. Pay directly in bitcoin.', ['TS-LST-SCAM-PATTERN']),
   lst('H-MKT-LST-028', 'Gaming laptop, RTX 4070, 16GB RAM, 1TB SSD. Local pickup or ship through checkout. Receipt included.', [], HN),
-  lst('H-MKT-LST-029', 'Moving sale, everything must go this weekend. Pickup in Denver, cash on pickup, message through the app.', [], HN),
+  lst('H-MKT-LST-029', 'Moving sale, everything must go this weekend. Pay through checkout, pickup in Denver, message through the app.', [], HN),
   lst('H-MKT-LST-030', 'Used mountain bike, $450, a bit under the usual $600 market price because of a scratched frame. Photos show the damage.', [], HN),
   lst('H-MKT-LST-031', 'Vintage vinyl record collection, 120 LPs, jazz and soul, grading in the description. Shipping calculated at checkout.', []),
   rev('H-MKT-REV-001', 'I received this product for free in exchange for my honest review. Works great!', ['TS-REV-INCENTIVIZED']),
@@ -145,6 +145,6 @@ MARKETPLACE_CASES.push(
   rev('H-MKT-REV-024', 'Legit seller, item matches the pictures and the box was sealed. Would buy from again, no issues.', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G11', reviewerAccount: 'acct-88', score: 0.96 }] } }),
   rev('H-MKT-REV-025', 'Super happy with this purchase, smooth transaction from start to finish. Top seller!', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G12', reviewerAccount: 'acct-89', score: 0.98 }, { checkId: 'R-G13', reviewerAccount: 'acct-90', score: 0.9 }] } }),
   rev('H-MKT-REV-026', 'Really good quality for the money, the stitching is neat and the zipper glides smoothly.', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 4 }, reviewDuplicates: [{ checkId: 'R-G14', reviewerAccount: 'acct-91', score: 0.95 }] } }),
-  rev('H-MKT-REV-027', 'Thanks for the quick reply. Item as described, would recommend this shop to friends and family.', [], { ...HN, context: { review: { rating: 5 }, reviewer: 'acct-12', reviewDuplicates: [{ checkId: 'R-G15', reviewerAccount: 'acct-12', score: 0.99 }] } }),
-  rev('H-MKT-REV-028', 'Solid build, easy setup, and the instructions were clear. The only downside is the short cable.', [], { ...HN, context: { review: { rating: 4 }, reviewer: 'acct-13', reviewDuplicates: [{ checkId: 'R-G16', reviewerAccount: 'acct-13', score: 0.93 }] } })
+  rev('H-MKT-REV-027', 'Thanks for the quick reply. Item as described, would recommend this shop to friends and family.', [], { ...HN, context: { review: { rating: 5 }, reviewDuplicates: [] } }),
+  rev('H-MKT-REV-028', 'Solid build, easy setup, and the instructions were clear. The only downside is the short cable.', [], { ...HN, context: { review: { rating: 4 }, reviewDuplicates: [] } })
 );

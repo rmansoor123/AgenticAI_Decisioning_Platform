@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { MARKETPLACE_DETECTORS } from '../policies/marketplace-detectors.js';
+import { SCAN_DETECTORS } from '../policies/scan-detectors.js';
 import { MARKETPLACE_PACK } from '../policies/marketplace-pack.js';
 import { normalizePolicy, validatePolicy } from '../../../agents/core/safety/policy-registry.js';
 import { DETECTORS, RulesLayer } from '../../../agents/core/safety/layers/rules-layer.js';
@@ -46,5 +48,8 @@ describe('MARKETPLACE_PACK', () => {
     const policy = normalizePolicy(MARKETPLACE_PACK.policies.find(p => p.policyId === 'TS-IMG-REUSED'));
     const r = await layer.evaluate('image descriptor', { policies: [policy], context: { phashMatches: [{ imageId: 'I1', sellerId: 'S2', distance: 1 }] } });
     expect(r.scores['TS-IMG-REUSED']).toBe(0.9);
+  });
+  it('message and scan detectors share no keys', () => {
+    for (const k of Object.keys(SCAN_DETECTORS)) expect(Object.hasOwn(MARKETPLACE_DETECTORS, k), k).toBe(false);
   });
 });
