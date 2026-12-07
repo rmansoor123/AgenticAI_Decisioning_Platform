@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { validateGoldenCase, readJsonl, GOLDEN_POLICIES } from '../golden/schema.js';
+import { validateGoldenCase, readJsonl, GOLDEN_POLICIES, MEDIA_POLICIES_EXEMPT_UNTIL_B3 } from '../golden/schema.js';
 import { SEED_CASES } from '../golden/seed-cases.js';
 import { MARKETPLACE_CASES } from '../golden/marketplace-cases.js';
 
@@ -44,7 +44,7 @@ describe.skipIf(!existsSync(goldenPath))('built golden set', () => {
     for (const c of cases) expect(validateGoldenCase(c), c.caseId).toEqual([]);
   });
   it('covers every pack policy with >= 8 positives and >= 8 negatives', () => {
-    for (const policyId of Object.keys(GOLDEN_POLICIES)) {
+    for (const policyId of Object.keys(GOLDEN_POLICIES).filter(id => !MEDIA_POLICIES_EXEMPT_UNTIL_B3.includes(id))) {
       const labels = cases.map(c => c.labels[policyId]).filter(v => v !== undefined);
       expect(labels.filter(Boolean).length, `${policyId} positives`).toBeGreaterThanOrEqual(8);
       expect(labels.filter(v => !v).length, `${policyId} negatives`).toBeGreaterThanOrEqual(8);
@@ -98,5 +98,34 @@ describe('marketplace golden cases', () => {
   });
   it('rejects a non-object context', () => {
     expect(validateGoldenCase({ ...MARKETPLACE_CASES[0], context: 'x' })).toContain('context must be an object');
+  });
+});
+
+describe('listing and review golden cases', () => {
+  const LR = ['TS-LST-PROHIBITED-ITEM', 'TS-LST-SCAM-PATTERN', 'TS-REV-INCENTIVIZED', 'TS-REV-CROSS-ACCOUNT-DUP'];
+  it('has at least 10 listing and 8 review cases, all valid', () => {
+    const lst = MARKETPLACE_CASES.filter(c => c.checkpoint === 'listing');
+    const rev = MARKETPLACE_CASES.filter(c => c.checkpoint === 'review');
+    expect(lst.length).toBeGreaterThanOrEqual(10);
+    expect(rev.length).toBeGreaterThanOrEqual(8);
+    for (const c of [...lst, ...rev]) expect(validateGoldenCase(c), c.caseId).toEqual([]);
+  });
+  it('gives every listing and review policy at least 8 positives and 8 negatives', () => {
+    for (const id of LR) {
+      const labels = MARKETPLACE_CASES.map(c => c.labels[id]).filter(v => v !== undefined);
+      expect(labels.filter(Boolean).length, `${id} positives`).toBeGreaterThanOrEqual(8);
+      expect(labels.filter(v => !v).length, `${id} negatives`).toBeGreaterThanOrEqual(8);
+    }
+  });
+  it('cross-account-duplicate positives carry a >= 0.9 duplicate from another account', () => {
+    const pos = MARKETPLACE_CASES.filter(c => c.labels['TS-REV-CROSS-ACCOUNT-DUP'] === true);
+    for (const c of pos) {
+      const dups = c.context?.reviewDuplicates || [];
+      expect(dups.some(d => d.score >= 0.9 && d.reviewerAccount !== c.context.reviewer), c.caseId).toBe(true);
+    }
+  });
+  it('exempts exactly the three media policies from the floor', () => {
+    expect([...MEDIA_POLICIES_EXEMPT_UNTIL_B3].sort()).toEqual(['TS-DOC-FORGED-ID', 'TS-IMG-REUSED', 'TS-IMG-SYNTHETIC']);
+    for (const id of MEDIA_POLICIES_EXEMPT_UNTIL_B3) expect(GOLDEN_POLICIES[id].scope.contentTypes.every(t => t === 'image' || t === 'document')).toBe(true);
   });
 });

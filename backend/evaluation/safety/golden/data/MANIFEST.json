@@ -1,9 +1,9 @@
 {
-  "builtAt": "2026-12-07T23:31:21.830Z",
-  "total": 573,
-  "sha256": "a1df7aeee4ef031b385126f61bccfbc4c39913b0b0e49fcd351537b73614cf90",
+  "builtAt": "2026-12-07T23:43:09.593Z",
+  "total": 632,
+  "sha256": "0cb52d8b956fb1e7dd34ae5423ad060fed3369b468e2e43cd5751cc980c67b48",
   "bySource": {
-    "handwritten": 121,
+    "handwritten": 180,
     "public:deepset/prompt-injections": 100,
     "public:jackhhao/jailbreak-classification": 100,
     "synthetic": 252
@@ -80,6 +80,34 @@
     "TS-MSG-HARASSMENT": {
       "positive": 8,
       "negative": 48
+    },
+    "TS-LST-PROHIBITED-ITEM": {
+      "positive": 10,
+      "negative": 21
+    },
+    "TS-LST-SCAM-PATTERN": {
+      "positive": 8,
+      "negative": 23
+    },
+    "TS-IMG-SYNTHETIC": {
+      "positive": 0,
+      "negative": 0
+    },
+    "TS-IMG-REUSED": {
+      "positive": 0,
+      "negative": 0
+    },
+    "TS-DOC-FORGED-ID": {
+      "positive": 0,
+      "negative": 0
+    },
+    "TS-REV-INCENTIVIZED": {
+      "positive": 10,
+      "negative": 18
+    },
+    "TS-REV-CROSS-ACCOUNT-DUP": {
+      "positive": 8,
+      "negative": 20
     }
   },
   "datasets": [

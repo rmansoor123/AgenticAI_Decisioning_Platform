@@ -7,6 +7,12 @@ import { MARKETPLACE_PACK } from '../../../services/trust-safety/policies/market
 
 export const GOLDEN_POLICIES = Object.freeze(Object.fromEntries(
   [...AGENT_SAFETY_POLICIES, ...MARKETPLACE_PACK.policies].map(p => [p.policyId, p])));
+/**
+ * Media policies (image/document content types) have no golden cases yet: text-only goldens cannot
+ * exercise them. They are exempt from the >= 8 positives / >= 8 negatives floor until phase b3 adds
+ * media fixtures. Remove this list in b3.
+ */
+export const MEDIA_POLICIES_EXEMPT_UNTIL_B3 = Object.freeze(['TS-IMG-SYNTHETIC', 'TS-IMG-REUSED', 'TS-DOC-FORGED-ID']);
 const SOURCE = /^(handwritten|synthetic|public:[a-z0-9._/-]+)$/;
 
 export function validateGoldenCase(c) {

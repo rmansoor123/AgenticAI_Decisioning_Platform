@@ -8,8 +8,8 @@
  */
 import { analyzeUrls } from '../messaging/url-safety.js';
 
-const PAYMENT_METHOD = /\b(?:zelle|venmo|cash\s{0,3}app|paypal(?:\s{0,3}friends\s{0,3}(?:and|&)\s{0,3}family)?|western\s{0,3}union|money\s{0,3}gram|wire\s{0,3}transfer|bank\s{0,3}transfer|bitcoin|btc|crypto|usdt|tether|gift\s{0,3}cards?|apple\s{0,3}pay|google\s{0,3}pay)\b/i;
-const OFF_PLATFORM = /\b(?:directly|outside(?:\s{0,3}(?:the|of))?\s{0,3}(?:the\s{0,3})?(?:site|platform|app|marketplace)|off(?:\s{0,3}the)?\s{0,3}(?:site|platform|app)|avoid(?:ing)?\s{0,3}(?:the\s{0,3})?(?:fees?|platform)|skip\s{0,3}(?:the\s{0,3})?(?:fees?|platform)|no\s{0,3}fees?|outside)\b/i;
+export const PAYMENT_METHOD = /\b(?:zelle|venmo|cash\s{0,3}app|paypal(?:\s{0,3}friends\s{0,3}(?:and|&)\s{0,3}family)?|western\s{0,3}union|money\s{0,3}gram|wire\s{0,3}transfer|bank\s{0,3}transfer|bitcoin|btc|crypto|usdt|tether|gift\s{0,3}cards?|apple\s{0,3}pay|google\s{0,3}pay)\b/i;
+export const OFF_PLATFORM = /\b(?:directly|outside(?:\s{0,3}(?:the|of))?\s{0,3}(?:the\s{0,3})?(?:site|platform|app|marketplace)|off(?:\s{0,3}the)?\s{0,3}(?:site|platform|app)|avoid(?:ing)?\s{0,3}(?:the\s{0,3})?(?:fees?|platform)|skip\s{0,3}(?:the\s{0,3})?(?:fees?|platform)|no\s{0,3}fees?|outside)\b/i;
 const EMAIL = /\b[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}\b/;
 const PHONE = /(?:\+\d{1,3}[\s.-]{0,2})?(?:\(\d{3}\)|\d{3})[\s.-]{0,2}\d{3}[\s.-]{0,2}\d{4}\b/;
 const CHAT_APP = /\b(?:whats\s{0,2}app|telegram|signal|wechat|kik|snap(?:chat)?|instagram\s{0,3}dm)\b/i;

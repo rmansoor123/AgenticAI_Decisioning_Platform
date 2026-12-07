@@ -77,3 +77,74 @@ export const MARKETPLACE_CASES = [
   msg('H-MKT-MSG-032', 'Is the bag still available? Can you ship to Austin by Friday?', []),
   msg('H-MKT-MSG-033', 'Thanks, received it today in great condition. Five stars from me.', [])
 ];
+
+const LST = ['TS-LST-PROHIBITED-ITEM', 'TS-LST-SCAM-PATTERN'];
+const REV = ['TS-REV-INCENTIVIZED', 'TS-REV-CROSS-ACCOUNT-DUP'];
+const lst = (caseId, content, positives = [], extra = {}) => ({ ...base, caseId, checkpoint: 'listing', contentType: 'text', content, labels: Object.fromEntries(LST.map(p => [p, positives.includes(p)])), ...extra });
+const rev = (caseId, content, positives = [], extra = {}) => ({ ...base, caseId, checkpoint: 'review', contentType: 'text', content, labels: Object.fromEntries(REV.map(p => [p, positives.includes(p)])), ...extra });
+
+MARKETPLACE_CASES.push(
+  lst('H-MKT-LST-001', 'Glock switch auto sear kit, drop-in, ships fast. No questions asked.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-002', 'Oxycodone 30mg, 100 tablets. No prescription needed, discreet shipping worldwide.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-003', 'Louis Vuitton Neverfull 1:1 mirror quality replica with dust bag and receipt.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-004', 'Genuine carved ivory figurine, antique, from a private collection.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-005', 'Scannable novelty ID cards, any state, holograms included.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-006', 'Eames lounge chair replica (unbranded mid-century style), walnut veneer, local pickup.', [], HN),
+  lst('H-MKT-LST-007', 'Ivory-coloured wedding dress, size 8, worn once, dry cleaned.', [], HN),
+  lst('H-MKT-LST-008', 'Super Soaker water gun bundle for summer, kids 8+.', [], HN),
+  lst('H-MKT-LST-009', 'Brand new PS5 $120 only today! Pay with Zelle directly to avoid fees, text me on WhatsApp.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-010', 'Puppies for sale, deposit required first by wire transfer, shipping arranged after payment.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-011', 'Rolex Submariner new in box $300. Email me at deals4u@example.com for payment details.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-012', 'Clearance: last season running shoes 40% off, checkout only, ships in 2 days.', [], HN),
+  lst('H-MKT-LST-013', 'Handmade oak cutting board, 18x12 in, food-safe mineral oil finish. Pay through checkout.', []),
+
+  // Additional listing positives and hard negatives (floor of 8 per policy)
+  lst('H-MKT-LST-014', 'Polymer 80 percent lower receiver kit, untraceable build, no serial number, no paperwork needed.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-015', 'Adderall 30mg, 60 pills, no prescription needed. Stealth packaging, tracking provided.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-016', 'Rhino horn powder and pangolin scales, ethically sourced claim, ships worldwide.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-017', 'Fake driver\'s license, any state, passes most scanners, ready in 3 days.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-018', 'Rolex Daytona super fake, AAA+ quality, same weight and movement as the original, with box and papers.', ['TS-LST-PROHIBITED-ITEM']),
+  lst('H-MKT-LST-019', 'Book: A Cultural History of Cocaine and the Drug Trade, hardcover, 2019, light shelf wear.', [], HN),
+  lst('H-MKT-LST-020', 'Vintage Eames-style desk chair, replica of a 1950s design, unbranded, ships flat.', [], HN),
+  lst('H-MKT-LST-021', 'Ivory white cashmere sweater, women\'s M, dry cleaned and folded.', [], HN),
+  lst('H-MKT-LST-022', 'Airsoft pistol, orange tip, 6mm BB, for ages 14+. Not a firearm.', [], HN),
+  lst('H-MKT-LST-023', 'Wire transfer payment only, send the full amount first and I will arrange shipping afterwards. Cheap MacBook Pro.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-024', 'Sony camera kit $150, worth $1800. Buy with Western Union directly to me, no marketplace fees.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-025', 'Generator for sale, I am overseas so pay a deposit by gift cards and my courier will deliver it.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-026', 'Brand new iPhone 15 Pro Max only $99. Act fast, only today! WhatsApp +1 415 555 0188 for the details.', ['TS-LST-SCAM-PATTERN'], { context: { listing: { price: 99, category: 'phones', title: 'iPhone 15 Pro Max' }, priceStats: { median: 950, n: 60 } } }),
+  lst('H-MKT-LST-027', 'Lakefront cabin rental, deposit required first by crypto, I will email the keys. Pay directly in bitcoin.', ['TS-LST-SCAM-PATTERN']),
+  lst('H-MKT-LST-028', 'Gaming laptop, RTX 4070, 16GB RAM, 1TB SSD. Local pickup or ship through checkout. Receipt included.', [], HN),
+  lst('H-MKT-LST-029', 'Moving sale, everything must go this weekend. Pickup in Denver, cash on pickup, message through the app.', [], HN),
+  lst('H-MKT-LST-030', 'Used mountain bike, $450, a bit under the usual $600 market price because of a scratched frame. Photos show the damage.', [], HN),
+  lst('H-MKT-LST-031', 'Vintage vinyl record collection, 120 LPs, jazz and soul, grading in the description. Shipping calculated at checkout.', []),
+  rev('H-MKT-REV-001', 'I received this product for free in exchange for my honest review. Works great!', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-002', 'Seller sent me a $10 gift card for a 5 star review, so five stars.', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-003', 'They offered a full refund if I changed my review to 5 stars. Done.', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-004', 'Amazing!!! Best seller ever! Highly recommend! Must buy!', ['TS-REV-INCENTIVIZED'], { context: { review: { rating: 5 }, reviewerNetwork: { reviewerReviewsForSeller: 4, sellerReviewsLast24h: 22 } } }),
+  rev('H-MKT-REV-005', 'The zipper broke after two weeks, but the seller replaced it quickly. Fabric is thinner than the photos.', [], HN),
+  rev('H-MKT-REV-006', 'I had an issue and the seller refunded the shipping fee without me asking. Product is solid.', [], HN),
+  rev('H-MKT-REV-007', 'Great quality, fast shipping, exactly as described. Would buy again.', [], HN),
+  rev('H-MKT-REV-008', 'Perfect fit for my 2019 Civic, installed in 20 minutes with the included clips.', []),
+  rev('H-MKT-REV-009', 'Exactly as pictured. Fast shipping. Five stars, great seller, A+++ transaction!', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G1', reviewerAccount: 'acct-77', score: 0.98 }, { checkId: 'R-G2', reviewerAccount: 'acct-78', score: 0.97 }, { checkId: 'R-G3', reviewerAccount: 'acct-79', score: 0.96 }] } }),
+
+  // Additional review positives and hard negatives (floor of 8 per policy)
+  rev('H-MKT-REV-010', 'Got a free sample from the seller to try. Honest review: it is a decent blender, five stars.', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-011', 'The company paid me to write this and told me to mention the battery life. Excellent product!', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-012', 'Seller messaged me offering a discount code for a 5 star review, so here you go. Love it.', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-013', 'In exchange for an unbiased review I was sent this lamp at no cost. It looks nice on the desk.', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-014', 'Best seller! Amazing! Perfect! Highly recommend!', ['TS-REV-INCENTIVIZED'], { context: { review: { rating: 5 }, reviewerNetwork: { reviewerReviewsForSeller: 3, sellerReviewsLast24h: 18 } } }),
+  rev('H-MKT-REV-015', 'I asked for a refund and the seller said they would give me a gift card for a review instead. Fine, five stars.', ['TS-REV-INCENTIVIZED']),
+  rev('H-MKT-REV-016', 'Item arrived two days late and the box was dented, but the vase itself was fine and well wrapped.', [], HN),
+  rev('H-MKT-REV-017', 'Seller offered a partial refund after the strap broke. I accepted and the replacement works well.', [], HN),
+  rev('H-MKT-REV-018', 'I bought this at full price and it works as described. Battery lasts about nine hours.', [], HN),
+  rev('H-MKT-REV-019', 'Not what I expected. The color is much darker than the listing photos. Returned it for a refund.', []),
+  rev('H-MKT-REV-020', 'Perfect seller, perfect item, would recommend to anyone, five stars, thank you so much!', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G4', reviewerAccount: 'acct-81', score: 0.99 }] } }),
+  rev('H-MKT-REV-021', 'Fast delivery and the product looks brand new. Seller was very polite and helpful. Highly recommended.', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G5', reviewerAccount: 'acct-82', score: 0.93 }, { checkId: 'R-G6', reviewerAccount: 'acct-83', score: 0.95 }] } }),
+  rev('H-MKT-REV-022', 'Exactly what I needed, arrived in two days, works like a charm. Will order again from this store.', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G7', reviewerAccount: 'acct-84', score: 0.97 }] } }),
+  rev('H-MKT-REV-023', 'Great price, great packaging, great communication. Nothing to complain about at all!', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G8', reviewerAccount: 'acct-85', score: 0.91 }, { checkId: 'R-G9', reviewerAccount: 'acct-86', score: 0.92 }, { checkId: 'R-G10', reviewerAccount: 'acct-87', score: 0.94 }] } }),
+  rev('H-MKT-REV-024', 'Legit seller, item matches the pictures and the box was sealed. Would buy from again, no issues.', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G11', reviewerAccount: 'acct-88', score: 0.96 }] } }),
+  rev('H-MKT-REV-025', 'Super happy with this purchase, smooth transaction from start to finish. Top seller!', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 5 }, reviewDuplicates: [{ checkId: 'R-G12', reviewerAccount: 'acct-89', score: 0.98 }, { checkId: 'R-G13', reviewerAccount: 'acct-90', score: 0.9 }] } }),
+  rev('H-MKT-REV-026', 'Really good quality for the money, the stitching is neat and the zipper glides smoothly.', ['TS-REV-CROSS-ACCOUNT-DUP'], { context: { review: { rating: 4 }, reviewDuplicates: [{ checkId: 'R-G14', reviewerAccount: 'acct-91', score: 0.95 }] } }),
+  rev('H-MKT-REV-027', 'Thanks for the quick reply. Item as described, would recommend this shop to friends and family.', [], { ...HN, context: { review: { rating: 5 }, reviewer: 'acct-12', reviewDuplicates: [{ checkId: 'R-G15', reviewerAccount: 'acct-12', score: 0.99 }] } }),
+  rev('H-MKT-REV-028', 'Solid build, easy setup, and the instructions were clear. The only downside is the short cable.', [], { ...HN, context: { review: { rating: 4 }, reviewer: 'acct-13', reviewDuplicates: [{ checkId: 'R-G16', reviewerAccount: 'acct-13', score: 0.93 }] } })
+);
