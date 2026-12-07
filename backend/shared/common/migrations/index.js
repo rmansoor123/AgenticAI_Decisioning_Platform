@@ -20,6 +20,7 @@ import aiTrustSafety from './014-ai-trust-safety.js';
 import aiTrustSafetyB1 from './015-ai-trust-safety-b1.js';
 import aiTrustSafetyB2a from './016-ai-trust-safety-b2a.js';
 import aiTrustSafetyB2aIndexes from './017-ai-trust-safety-b2a-indexes.js';
+import aiTrustSafetyB2b from './018-ai-trust-safety-b2b.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -38,7 +39,8 @@ const migrations = [
   { version: '014', name: 'ai-trust-safety', migration: aiTrustSafety },
   { version: '015', name: 'ai-trust-safety-b1', migration: aiTrustSafetyB1 },
   { version: '016', name: 'ai-trust-safety-b2a', migration: aiTrustSafetyB2a },
-  { version: '017', name: 'ai-trust-safety-b2a-indexes', migration: aiTrustSafetyB2aIndexes }
+  { version: '017', name: 'ai-trust-safety-b2a-indexes', migration: aiTrustSafetyB2aIndexes },
+  { version: '018', name: 'ai-trust-safety-b2b', migration: aiTrustSafetyB2b }
 ];
 
 /**

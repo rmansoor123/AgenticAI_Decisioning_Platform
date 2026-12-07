@@ -6,7 +6,11 @@
 import { randomBytes } from 'crypto';
 import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 
-const CHECKPOINT_BY_KIND = { message: 'MESSAGE_REVIEW', agent_decision: 'SAFETY_APPROVAL', policy_demotion: 'POLICY_DEMOTION', other: 'SAFETY_REVIEW' };
+const CHECKPOINT_BY_KIND = {
+  message: 'MESSAGE_REVIEW', agent_decision: 'SAFETY_APPROVAL', policy_demotion: 'POLICY_DEMOTION', other: 'SAFETY_REVIEW',
+  // b2b async scan checkpoints (kind = scan checkpoint)
+  listing: 'LISTING_SAFETY_REVIEW', image: 'IMAGE_SAFETY_REVIEW', document: 'DOCUMENT_SAFETY_REVIEW', review: 'REVIEW_SAFETY_REVIEW'
+};
 // An automatic enforcement change needs prompt human attention regardless of any verdict score.
 const MIN_PRIORITY_BY_KIND = { policy_demotion: 'HIGH' };
 const PRIORITY_ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];

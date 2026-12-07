@@ -31,6 +31,8 @@ export function fakeQueryDb({ slow = false } = {}) {
     calls,
     insert: async (n, _pk, id, data) => { calls.push({ op: 'insert', table: n }); await tick(); t(n).set(id, { data: structuredClone(data) }); },
     getById: async (n, _pk, id) => { calls.push({ op: 'getById', table: n }); await tick(); return t(n).get(id) || null; },
+    // Like SQL UPDATE: replaces data of an existing row only (no upsert).
+    update: async (n, _pk, id, data) => { calls.push({ op: 'update', table: n }); await tick(); if (t(n).has(id)) t(n).get(id).data = structuredClone(data); },
     getAll: async (n) => { calls.push({ op: 'getAll', table: n }); return [...t(n).values()].reverse(); },
     delete: async (n, _pk, id) => { calls.push({ op: 'delete', table: n }); t(n).delete(id); },
     query: async (n, where = '', params = [], limit = 100) => {
