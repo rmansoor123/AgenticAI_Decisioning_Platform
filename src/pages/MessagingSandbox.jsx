@@ -1,30 +1,59 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { MessageSquare, Send, PlayCircle, ShieldAlert, Clock, Ban, ExternalLink, UserCircle } from 'lucide-react'
+import { MessageSquare, Send, PlayCircle, ShieldAlert, Clock, Ban, ExternalLink, UserCircle, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { safeJson } from '../utils/api'
 import { adminHeaders, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
 
 const API = '/api/messaging'
+const VERDICT_API = '/api/trust-safety/verdicts'
 const WS_URL = 'ws://localhost:3001/ws'
+const UNREACHABLE = 'Could not reach the server'
 const STATE_STYLES = {
   delivered: 'bg-emerald-500/15 text-emerald-300',
   held: 'bg-amber-500/15 text-amber-300',
   blocked: 'bg-red-500/15 text-red-300',
   pending: 'bg-gray-700 text-gray-300'
 }
+const ACTION_STYLES = {
+  allow: 'bg-emerald-500/15 text-emerald-300',
+  flag: 'bg-amber-500/15 text-amber-300',
+  escalate: 'bg-orange-500/15 text-orange-300',
+  block: 'bg-red-500/15 text-red-300'
+}
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 
-async function api(path, options) {
-  const resp = await fetch(`${API}${path}`, options)
-  const res = await safeJson(resp)
-  if (!resp.ok || !res?.success) throw new Error(res?.detail || res?.error || `Request failed (${resp.status})`)
+class ApiError extends Error {}
+
+// Network/JSON failures collapse to a generic message; API errors keep their detail.
+async function request(url, options) {
+  let resp, res
+  try {
+    resp = await fetch(url, options)
+    res = await safeJson(resp)
+  } catch { throw new Error(UNREACHABLE) }
+  if (!resp.ok || !res?.success) throw new ApiError(res?.detail || res?.error || `Request failed (${resp.status})`)
   return res.data
 }
-// Admin headers make the sender's projection include verdictId (Inspect link).
+const api = (path, options) => request(`${API}${path}`, options)
+// Admin headers make the sender's projection include verdictId.
 const getAdmin = (path) => api(path, { headers: adminHeaders() })
 const postJson = (path, body) => api(path, { method: 'POST', headers: adminHeaders(), body: JSON.stringify(body) })
 
-function MessageBubble({ m, role }) {
+function VerdictChip({ verdict }) {
+  if (!verdict) return null
+  if (verdict.error) return <p className="mt-1 text-[10px] text-gray-500">Verdict unavailable</p>
+  const top = [...(verdict.policyResults || [])].sort((a, b) => (b.score || 0) - (a.score || 0))[0]
+  return (
+    <p className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-gray-400">
+      <span className={`rounded px-1.5 py-0.5 ${ACTION_STYLES[verdict.action] || 'bg-gray-700 text-gray-300'}`}>{verdict.action}</span>
+      <span>· would-be <span className={`rounded px-1.5 py-0.5 ${ACTION_STYLES[verdict.wouldBeAction] || 'bg-gray-700 text-gray-300'}`}>{verdict.wouldBeAction}</span></span>
+      {top && <span className="font-mono">· {top.policyId}</span>}
+      {verdict.late && <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-purple-300">late</span>}
+    </p>
+  )
+}
+
+function MessageBubble({ m, role, verdict }) {
   const mine = m.senderRole === role
   return (
     <div className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
@@ -39,6 +68,7 @@ function MessageBubble({ m, role }) {
         {mine && m.senderNotice && (
           <p className="mt-2 flex items-start gap-1 text-xs text-red-300"><Ban className="mt-0.5 h-3.5 w-3.5 shrink-0" />{m.senderNotice}</p>
         )}
+        {mine && m.verdictId && <VerdictChip verdict={verdict} />}
         <div className="mt-1 flex items-center justify-end gap-2 text-[10px] text-gray-500">
           {mine && <span className={`rounded px-1.5 py-0.5 ${STATE_STYLES[m.deliveryState] || STATE_STYLES.pending}`}>{m.deliveryState}</span>}
           {m.verdictId && <Link to={`/trust-safety/inspector?id=${encodeURIComponent(m.verdictId)}`} className="flex items-center gap-0.5 text-sky-400 hover:underline"><ExternalLink className="h-3 w-3" />Inspect</Link>}
@@ -49,26 +79,26 @@ function MessageBubble({ m, role }) {
   )
 }
 
-function Pane({ title, role, viewerId, messages, onSend, busy }) {
+function Pane({ title, role, viewerId, messages, verdicts, onSend, busy, notice }) {
   const [text, setText] = useState('')
   const endRef = useRef(null)
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }) }, [messages])
   const submit = async (e) => {
     e.preventDefault()
-    if (!text.trim()) return
-    await onSend(viewerId, text)
-    setText('')
+    if (busy || !text.trim()) return
+    if (await onSend(viewerId, text)) setText('')
   }
   return (
     <section className="flex h-[60vh] flex-col rounded-xl border border-gray-800 bg-gray-900/60">
       <header className="flex items-center gap-2 border-b border-gray-800 px-4 py-2 text-sm text-gray-200"><UserCircle className="h-4 w-4 text-gray-400" />{title}<span className="font-mono text-xs text-gray-500">{viewerId}</span></header>
+      {notice && <p className="border-b border-gray-800 px-4 py-1 text-xs text-amber-300">{notice}</p>}
       <div className="flex-1 space-y-2 overflow-y-auto p-3">
-        {messages.map(m => <MessageBubble key={m.messageId} m={m} role={role} />)}
+        {messages.map(m => <MessageBubble key={m.messageId} m={m} role={role} verdict={m.verdictId ? verdicts[m.verdictId] : null} />)}
         {messages.length === 0 && <p className="text-xs text-gray-500">No messages yet.</p>}
         <div ref={endRef} />
       </div>
       <form onSubmit={submit} className="flex gap-2 border-t border-gray-800 p-3">
-        <input value={text} onChange={e => setText(e.target.value)} maxLength={4000} placeholder="Type a message…" className="flex-1 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
+        <input aria-label={`${title} message`} value={text} onChange={e => setText(e.target.value)} maxLength={4000} placeholder="Type a message…" className="flex-1 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
         <button disabled={busy || !text.trim()} className="flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50"><Send className="h-4 w-4" />Send</button>
       </form>
     </section>
@@ -83,74 +113,120 @@ export default function MessagingSandbox() {
   const [conversation, setConversation] = useState(null)
   const [buyerView, setBuyerView] = useState([])
   const [sellerView, setSellerView] = useState([])
+  const [verdicts, setVerdicts] = useState({})
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [adminToken, setAdminToken] = useState(loadAdminToken)
+
+  const currentIdRef = useRef(null)
+  const convRef = useRef(null)
+  const seqRef = useRef(0)
+  const verdictCache = useRef(new Map())
+  const shownVerdictIds = useRef(new Set())
 
   useEffect(() => {
     api('/personas').then(setPersonas).catch(e => setError(e.message))
     api('/scenarios').then(setScenarios).catch(e => setError(e.message))
   }, [])
 
-  const refresh = useCallback(async (conv = conversation) => {
-    if (!conv) return
+  const loadVerdict = useCallback(async (id, force = false) => {
+    if (!loadAdminToken()) return
+    if (!force && verdictCache.current.has(id)) return
     try {
-      const id = conv.conversationId
+      const v = await request(`${VERDICT_API}/${encodeURIComponent(id)}`, { headers: adminHeaders() })
+      verdictCache.current.set(id, v)
+    } catch { verdictCache.current.set(id, { error: true }) }
+    setVerdicts(Object.fromEntries(verdictCache.current))
+  }, [])
+
+  const refresh = useCallback(async () => {
+    const conv = convRef.current
+    if (!conv) return
+    const seq = ++seqRef.current
+    const id = conv.conversationId
+    try {
       const [b, s, c] = await Promise.all([
         getAdmin(`/conversations/${id}/messages?viewerId=${encodeURIComponent(conv.buyerId)}`),
         getAdmin(`/conversations/${id}/messages?viewerId=${encodeURIComponent(conv.sellerId)}`),
         getAdmin(`/conversations/${id}?viewerId=${encodeURIComponent(conv.sellerId)}`)
       ])
-      setBuyerView(b); setSellerView(s); setConversation(c)
-    } catch (e) { setError(e.message) }
-  }, [conversation])
+      if (seq !== seqRef.current || currentIdRef.current !== id) return // stale response
+      setBuyerView(b); setSellerView(s); setConversation(c); convRef.current = c
+      shownVerdictIds.current = new Set(s.map(m => m.verdictId).filter(Boolean))
+      shownVerdictIds.current.forEach(v => loadVerdict(v))
+    } catch (e) { if (currentIdRef.current === id) setError(e.message) }
+  }, [loadVerdict])
 
-  const refreshRef = useRef(refresh)
-  useEffect(() => { refreshRef.current = refresh }, [refresh])
-
+  // Live updates: one socket, reconnect with backoff, debounced refetch for relevant events.
   useEffect(() => {
-    let ws
-    try {
-      ws = new WebSocket(WS_URL)
-      ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', eventTypes: ['message:*', 'conversation:*', 'safety:verdict:late'] }))
-      ws.onmessage = (msg) => {
-        try {
-          const raw = JSON.parse(msg.data)
-          const event = raw?.data ?? raw
-          const type = String(raw?.type ?? event?.type ?? '')
-          if (/^(message:|conversation:|safety:verdict:late)/.test(type)) refreshRef.current()
-        } catch { /* ignore non-JSON frames */ }
-      }
-    } catch { /* live updates unavailable; manual refresh still works */ }
-    return () => { try { ws?.close() } catch { /* ignore */ } }
-  }, [])
+    let ws, timer, debounce, delay = 1000, closed = false
+    const onEvent = (msg) => {
+      let raw
+      try { raw = JSON.parse(msg.data) } catch { return }
+      const event = raw?.data ?? raw
+      const type = String(raw?.type ?? '')
+      if (!/^(message:|conversation:|safety:verdict:late)/.test(type)) return
+      const vid = event?.verdictId
+      const mine = event?.conversationId === currentIdRef.current || (vid && shownVerdictIds.current.has(vid))
+      if (!mine) return
+      if (type === 'safety:verdict:late' && vid) loadVerdict(vid, true)
+      clearTimeout(debounce)
+      debounce = setTimeout(() => refresh(), 300)
+    }
+    const connect = () => {
+      try {
+        ws = new WebSocket(WS_URL)
+        ws.onopen = () => { delay = 1000; ws.send(JSON.stringify({ type: 'subscribe', eventTypes: ['message:*', 'conversation:*', 'safety:verdict:late'] })) }
+        ws.onmessage = onEvent
+        ws.onclose = () => { if (!closed) { timer = setTimeout(connect, delay); delay = Math.min(delay * 2, 10000) } }
+      } catch { if (!closed) { timer = setTimeout(connect, delay); delay = Math.min(delay * 2, 10000) } }
+    }
+    connect()
+    return () => { closed = true; clearTimeout(timer); clearTimeout(debounce); try { ws?.close() } catch { /* ignore */ } }
+  }, [refresh, loadVerdict])
 
   const start = async () => {
     setBusy(true); setError(null)
+    setBuyerView([]); setSellerView([]); setConversation(null)
+    currentIdRef.current = null; convRef.current = null; seqRef.current++
     try {
-      const existing = (await api(`/conversations?sellerId=${encodeURIComponent(sellerId)}`)).find(c => c.buyerId === buyerId)
-      const conv = existing || await postJson('/conversations', { sellerId, buyerId })
+      const list = await api(`/conversations?sellerId=${encodeURIComponent(sellerId)}&buyerId=${encodeURIComponent(buyerId)}`)
+      const conv = list.find(c => c.buyerId === buyerId && c.sellerId === sellerId) || await postJson('/conversations', { sellerId, buyerId })
+      currentIdRef.current = conv.conversationId; convRef.current = conv
       setConversation(conv)
-      await refresh(conv)
-    } catch (e) { setError(e.message) } finally { setBusy(false) }
-  }
-
-  const sendAs = async (senderId, body) => {
-    if (!conversation) return
-    setBusy(true); setError(null)
-    try {
-      await postJson(`/conversations/${conversation.conversationId}/messages`, { senderId, body })
       await refresh()
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
 
+  const sendAs = async (senderId, body) => {
+    const id = currentIdRef.current
+    if (!id) return false
+    setBusy(true); setError(null)
+    try {
+      await postJson(`/conversations/${id}/messages`, { senderId, body })
+      if (currentIdRef.current === id) await refresh()
+      return true
+    } catch (e) { setError(e.message); return false } finally { setBusy(false) }
+  }
+
   const runScenario = async (s) => {
-    if (!conversation) { setError('Start a conversation first'); return }
+    const id = currentIdRef.current
+    const conv = convRef.current
+    if (!id || !conv) { setError('Start a conversation first'); return }
     for (const step of s.steps) {
-      await sendAs(step.from === 'buyer' ? conversation.buyerId : conversation.sellerId, step.body)
+      if (currentIdRef.current !== id) return
+      const ok = await sendAs(step.from === 'buyer' ? conv.buyerId : conv.sellerId, step.body)
+      if (!ok) return
       await sleep(400)
     }
   }
+
+  const sellerHasMessages = sellerView.some(m => m.senderRole === 'seller')
+  const buyerHasMessages = buyerView.some(m => m.senderRole === 'buyer')
+  const anyVerdict = [...buyerView, ...sellerView].some(m => m.verdictId)
+  let tokenNotice = null
+  if (!adminToken) tokenNotice = 'Verdict details hidden — add the safety admin token above.'
+  else if ((sellerHasMessages || buyerHasMessages) && !anyVerdict) tokenNotice = 'Admin token not accepted'
 
   return (
     <div className="space-y-6">
@@ -160,17 +236,18 @@ export default function MessagingSandbox() {
           <p className="text-sm text-gray-400">Buyer ↔ seller chat through the real messaging API. Every message is checked by the safety engine.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input value={sellerId} onChange={e => setSellerId(e.target.value.trim())} placeholder="Seller ID" className="w-40 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 font-mono text-sm text-gray-100" />
-          <select value={buyerId} onChange={e => setBuyerId(e.target.value)} className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100">
+          <input aria-label="Seller ID" value={sellerId} onChange={e => setSellerId(e.target.value.trim())} placeholder="Seller ID" className="w-40 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 font-mono text-sm text-gray-100" />
+          <select aria-label="Buyer persona" value={buyerId} onChange={e => setBuyerId(e.target.value)} className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100">
             {personas.map(p => <option key={p.buyerId} value={p.buyerId}>{p.name}</option>)}
           </select>
           <button onClick={start} disabled={busy || !sellerId} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50">Open conversation</button>
+          <button onClick={() => refresh()} disabled={!conversation} className="flex items-center gap-1 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50"><RefreshCw className="h-3.5 w-3.5" />Refresh</button>
         </div>
       </header>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
-        <input type="password" value={adminToken} onChange={e => { setAdminToken(e.target.value); saveAdminToken(e.target.value) }} placeholder="Admin token" className="w-48 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1 text-xs text-gray-100" />
-        {!adminToken && <span>Inspect links need the safety admin token (shared with the other Trust &amp; Safety pages).</span>}
+        <input aria-label="Safety admin token" type="password" value={adminToken} onChange={e => { setAdminToken(e.target.value); saveAdminToken(e.target.value) }} placeholder="Admin token" className="w-48 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1 text-xs text-gray-100" />
+        {!adminToken && <span>Inspect links and verdict chips need the safety admin token (shared with the other Trust &amp; Safety pages).</span>}
       </div>
 
       {error && <div className="rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">{error}</div>}
@@ -198,8 +275,8 @@ export default function MessagingSandbox() {
 
       {conversation ? (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Pane title="Buyer view" role="buyer" viewerId={conversation.buyerId} messages={buyerView} onSend={sendAs} busy={busy} />
-          <Pane title="Seller view" role="seller" viewerId={conversation.sellerId} messages={sellerView} onSend={sendAs} busy={busy} />
+          <Pane key={`${conversation.conversationId}-buyer`} title="Buyer view" role="buyer" viewerId={conversation.buyerId} messages={buyerView} verdicts={verdicts} onSend={sendAs} busy={busy} notice={buyerHasMessages ? tokenNotice : null} />
+          <Pane key={`${conversation.conversationId}-seller`} title="Seller view" role="seller" viewerId={conversation.sellerId} messages={sellerView} verdicts={verdicts} onSend={sendAs} busy={busy} notice={sellerHasMessages ? tokenNotice : null} />
         </div>
       ) : (
         <p className="text-sm text-gray-500">Choose a seller and a buyer persona, then open a conversation.</p>
