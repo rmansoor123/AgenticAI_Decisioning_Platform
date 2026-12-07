@@ -28,6 +28,7 @@ deepeval = ["deepeval>=1.0.0"]
 braintrust = ["braintrust>=0.0.100"]
 letta = ["letta>=0.6.0"]
 phoenix = ["arize-phoenix>=8.0.0", "opentelemetry-api>=1.0.0", "opentelemetry-sdk>=1.0.0"]
+forensics = ["pillow>=11.0", "numpy>=2.0", "imagehash==4.3.2", "c2pa-python==0.39.1"]
 
 [tool.setuptools]
 py-modules = ["config", "main"]

@@ -17,6 +17,7 @@ from routers.memory import router as memory_router
 from routers.braintrust import router as braintrust_router
 from routers.letta_memory import router as letta_memory_router
 from routers.phoenix import router as phoenix_router
+from routers.forensics import router as forensics_router
 
 
 @asynccontextmanager
@@ -112,6 +113,7 @@ app.include_router(memory_router)
 app.include_router(braintrust_router)
 app.include_router(letta_memory_router)
 app.include_router(phoenix_router)
+app.include_router(forensics_router)
 
 
 @app.get("/health")
