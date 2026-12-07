@@ -115,3 +115,13 @@ def test_c2pa_ai_generated_manifest():
     assert body["c2pa"]["aiGenerated"] is True
     assert body["c2pa"]["validationState"] in ("Valid", "Trusted")
     assert "signingCredential.untrusted" in body["c2pa"]["issues"]
+
+def test_rejects_oversized_pixel_count():
+    buf = io.BytesIO(); Image.new("1", (6500, 6400)).save(buf, "PNG")
+    assert post(buf.getvalue(), "image/png").status_code == 413
+
+def test_rejects_decoded_format_mismatch():
+    buf = io.BytesIO(); gradient().save(buf, "GIF")
+    assert post(buf.getvalue(), "image/jpeg").status_code == 415
+    buf = io.BytesIO(); gradient().save(buf, "PNG")
+    assert post(buf.getvalue(), "image/jpeg").status_code == 415
