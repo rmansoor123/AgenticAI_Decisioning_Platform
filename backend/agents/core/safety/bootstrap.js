@@ -15,6 +15,7 @@ import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
 import { SafetyRateLimiter } from './llm-rate-limiter.js';
 import { ExemplarStore } from './exemplar-store.js';
+import { LabelStore } from './label-store.js';
 import { getCostTracker } from '../cost-tracker.js';
 import { PolicyRegistry, createDbPolicyStore } from './policy-registry.js';
 import { SafetyControls, createDbControlsStore } from './controls.js';
@@ -201,6 +202,7 @@ export async function initSafety({ getDb, packs = [] }) {
   });
   const engine = new SafetyEngine({ registry, cascade, controls, verdictStore });
   const exemplars = new ExemplarStore({ getDb, vectorClient });
+  const labelStore = new LabelStore({ getDb });
 
   const manifests = new ManifestRegistry({ store: createDbManifestStore(getDb) });
   await manifests.init();
@@ -214,7 +216,7 @@ export async function initSafety({ getDb, packs = [] }) {
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

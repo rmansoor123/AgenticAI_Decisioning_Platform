@@ -307,4 +307,88 @@ router.post('/manifests/:agentId/discovered-tools', handle(async (req, res) => {
   res.json({ success: true, data: await rt.manifests.approveDiscoveredTool(req.params.agentId, body.toolName, { actor }) });
 }));
 
+const PRIORITY_RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+const caseData = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
+const REVIEW_LABELS = ['violation', 'benign', 'needs_context'];
+
+async function loadSafetyCase(rt, caseId) {
+  const c = caseData(await rt.getDb().getById('cases', 'case_id', caseId));
+  return c && c.type === 'trust_safety' ? c : null;
+}
+
+router.get('/review/cases', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const status = typeof req.query.status === 'string' ? req.query.status : null;
+  const rows = await rt.getDb().getAll('cases', 5000, 0);
+  const list = rows.map(caseData)
+    .filter(c => c && c.type === 'trust_safety' && (!status || c.status === status))
+    .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, parseLimit(req.query.limit, 200));
+  res.json({ success: true, data: list });
+}));
+
+router.get('/review/cases/:caseId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const c = await loadSafetyCase(rt, req.params.caseId);
+  if (!c) return res.status(404).json({ success: false, error: 'Case not found' });
+  const verdict = c.verdictId ? await rt.verdictStore.get(c.verdictId) : null;
+  const labels = await rt.labelStore.list({ caseId: c.caseId });
+  res.json({ success: true, data: { case: c, verdict, labels } });
+}));
+
+router.post('/review/cases/:caseId/label', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!REVIEW_LABELS.includes(body.label)) return bad(res, `label must be one of ${REVIEW_LABELS.join(', ')}`);
+  if (typeof body.policyId !== 'string' || !rt.registry.get(body.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const c = await loadSafetyCase(rt, req.params.caseId);
+  if (!c) return res.status(404).json({ success: false, error: 'Case not found' });
+  const verdict = c.verdictId ? await rt.verdictStore.get(c.verdictId) : null;
+  const pr = verdict?.policyResults?.find(r => r.policyId === body.policyId);
+  const label = await rt.labelStore.add({
+    verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId, label: body.label,
+    predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict?.checkpoint || null,
+    reviewer: actor, source: 'review_queue', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
+  });
+  const updated = {
+    ...c,
+    status: body.label === 'needs_context' ? 'IN_REVIEW' : 'RESOLVED',
+    resolution: { label: body.label, policyId: body.policyId, reviewer: actor, at: new Date().toISOString() },
+    updatedAt: new Date().toISOString()
+  };
+  await rt.getDb().insert('cases', 'case_id', c.caseId, updated);
+  let exemplar = null;
+  if (body.addToExemplars === true && body.label !== 'needs_context' && c.content) {
+    exemplar = await rt.exemplars.add({ policyId: body.policyId, text: c.content, label: body.label === 'violation' ? 'violation' : 'benign', source: 'review_queue', actor, verdictId: c.verdictId || null });
+  }
+  rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: c.caseId, verdictId: c.verdictId || null, policyId: body.policyId, label: body.label, entityType: c.entityType || null, entityId: c.entityId || null });
+  res.status(201).json({ success: true, data: { label, case: updated, exemplar } });
+}));
+
+router.post('/labels', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!REVIEW_LABELS.includes(body.label)) return bad(res, `label must be one of ${REVIEW_LABELS.join(', ')}`);
+  if (typeof body.policyId !== 'string' || !rt.registry.get(body.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  if (typeof body.verdictId !== 'string') return bad(res, 'verdictId is required');
+  const verdict = await rt.verdictStore.get(body.verdictId);
+  if (!verdict) return res.status(404).json({ success: false, error: 'Verdict not found' });
+  const pr = verdict.policyResults?.find(r => r.policyId === body.policyId);
+  const label = await rt.labelStore.add({
+    verdictId: verdict.verdictId, caseId: null, policyId: body.policyId, label: body.label,
+    predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict.checkpoint || null,
+    reviewer: actor, source: 'inspector', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
+  });
+  rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: null, verdictId: verdict.verdictId, policyId: body.policyId, label: body.label, entityType: null, entityId: null });
+  res.status(201).json({ success: true, data: { label } });
+}));
+
+router.get('/labels', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const policyId = typeof req.query.policyId === 'string' ? req.query.policyId : undefined;
+  res.json({ success: true, data: await rt.labelStore.list({ policyId, limit: parseLimit(req.query.limit, 200) }) });
+}));
+
 export default router;
