@@ -10,6 +10,7 @@ import { existsSync, readdirSync, writeFileSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { SEED_CASES } from './seed-cases.js';
+import { MARKETPLACE_CASES } from './marketplace-cases.js';
 import { validateGoldenCase, readJsonl, writeJsonl, GOLDEN_POLICIES } from './schema.js';
 
 export const OVERRIDES_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'label-overrides.json');
@@ -19,6 +20,7 @@ export function buildGolden() {
   const publicFiles = existsSync(DATA) ? readdirSync(DATA).filter(f => /^public-.+\.jsonl$/.test(f) && f !== 'public-datasets.jsonl') : [];
   const sources = [
     ...SEED_CASES,
+    ...MARKETPLACE_CASES,
     ...publicFiles.flatMap(f => readJsonl(path.join(DATA, f))),
     ...(existsSync(path.join(DATA, 'synthetic.jsonl')) ? readJsonl(path.join(DATA, 'synthetic.jsonl')) : [])
   ];

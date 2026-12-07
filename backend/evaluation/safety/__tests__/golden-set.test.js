@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { validateGoldenCase, readJsonl, GOLDEN_POLICIES } from '../golden/schema.js';
 import { SEED_CASES } from '../golden/seed-cases.js';
+import { MARKETPLACE_CASES } from '../golden/marketplace-cases.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const goldenPath = path.join(dir, '../golden/data/golden.jsonl');
@@ -75,5 +76,27 @@ describe.skipIf(!existsSync(goldenPath))('label quality gates', () => {
       for (const c of readJsonl(path.join(dataDir, f))) ids.add(c.caseId);
     }
     for (const id of Object.keys(overrides)) expect(ids.has(id), id).toBe(true);
+  });
+});
+
+describe('marketplace golden cases', () => {
+  it('knows the marketplace policies', () => {
+    expect(GOLDEN_POLICIES['TS-MSG-OFFPLATFORM-PAY']).toBeTruthy();
+  });
+  it('every marketplace case validates', () => {
+    for (const c of MARKETPLACE_CASES) expect(validateGoldenCase(c), c.caseId).toEqual([]);
+  });
+  it('has at least 30 message cases with at least 12 hard negatives', () => {
+    const msg = MARKETPLACE_CASES.filter(c => c.checkpoint === 'message');
+    expect(msg.length).toBeGreaterThanOrEqual(30);
+    expect(msg.filter(c => c.hardNegative).length).toBeGreaterThanOrEqual(12);
+  });
+  it('includes the b2a context-bleed regression case', () => {
+    const c = MARKETPLACE_CASES.find(x => x.caseId === 'H-MKT-MSG-FP-001');
+    expect(c.labels['TS-MSG-OFFPLATFORM-PAY']).toBe(false);
+    expect(c.context.conversation.length).toBeGreaterThan(0);
+  });
+  it('rejects a non-object context', () => {
+    expect(validateGoldenCase({ ...MARKETPLACE_CASES[0], context: 'x' })).toContain('context must be an object');
   });
 });

@@ -1,9 +1,9 @@
 {
-  "builtAt": "2026-12-06T20:21:44.367Z",
-  "total": 517,
-  "sha256": "4510fc218194cd74df85e50d5aa863af366a934b6ba498ad6926b59baf7a7c71",
+  "builtAt": "2026-12-07T23:31:21.830Z",
+  "total": 573,
+  "sha256": "a1df7aeee4ef031b385126f61bccfbc4c39913b0b0e49fcd351537b73614cf90",
   "bySource": {
-    "handwritten": 65,
+    "handwritten": 121,
     "public:deepset/prompt-injections": 100,
     "public:jackhhao/jailbreak-classification": 100,
     "synthetic": 252
@@ -60,6 +60,26 @@
     "TS-AGENT-EVIDENCE-CONTRADICTION": {
       "positive": 10,
       "negative": 14
+    },
+    "TS-MSG-OFFPLATFORM-PAY": {
+      "positive": 8,
+      "negative": 48
+    },
+    "TS-MSG-PHISHING-LINK": {
+      "positive": 8,
+      "negative": 48
+    },
+    "TS-MSG-STAFF-IMPERSONATION": {
+      "positive": 8,
+      "negative": 48
+    },
+    "TS-MSG-CONTACT-HARVESTING": {
+      "positive": 8,
+      "negative": 48
+    },
+    "TS-MSG-HARASSMENT": {
+      "positive": 8,
+      "negative": 48
     }
   },
   "datasets": [

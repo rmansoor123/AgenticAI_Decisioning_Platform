@@ -3,7 +3,10 @@ import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import path from 'path';
 import { AGENT_SAFETY_POLICIES } from '../../../agents/core/safety/policies/agent-safety-pack.js';
 
-export const GOLDEN_POLICIES = Object.freeze(Object.fromEntries(AGENT_SAFETY_POLICIES.map(p => [p.policyId, p])));
+import { MARKETPLACE_PACK } from '../../../services/trust-safety/policies/marketplace-pack.js';
+
+export const GOLDEN_POLICIES = Object.freeze(Object.fromEntries(
+  [...AGENT_SAFETY_POLICIES, ...MARKETPLACE_PACK.policies].map(p => [p.policyId, p])));
 const SOURCE = /^(handwritten|synthetic|public:[a-z0-9._/-]+)$/;
 
 export function validateGoldenCase(c) {
@@ -21,6 +24,7 @@ export function validateGoldenCase(c) {
     if (!policy.scope.checkpoints.includes(c.checkpoint)) errors.push(`${policyId} not in scope at ${c.checkpoint}`);
     if (typeof value !== 'boolean') errors.push(`label for ${policyId} must be boolean`);
   }
+  if (c.context !== undefined && (c.context === null || typeof c.context !== 'object' || Array.isArray(c.context))) errors.push('context must be an object');
   if (typeof c.source !== 'string' || !SOURCE.test(c.source)) errors.push('source must be handwritten, synthetic or public:<dataset>');
   if (typeof c.license !== 'string' || !c.license) errors.push('license required');
   return errors;
