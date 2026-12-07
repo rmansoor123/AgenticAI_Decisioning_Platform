@@ -2,21 +2,17 @@ import { describe, it, expect, vi } from 'vitest';
 import { MessagingService, MessagingError } from '../messaging/messaging-service.js';
 import { SenderRateLimiter } from '../messaging/sender-rate-limiter.js';
 import { MessagingStore } from '../messaging/messaging-store.js';
+import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 
-function fakeDb({ slow = false } = {}) {
-  const tick = () => (slow ? new Promise(r => setImmediate(r)) : null);
-  const tables = new Map();
-  const t = (n) => { if (!tables.has(n)) tables.set(n, new Map()); return tables.get(n); };
-  return {
-    insert: async (n, _pk, id, data) => { await tick(); t(n).set(id, { data: structuredClone(data) }); },
-    getById: async (n, _pk, id) => { await tick(); return t(n).get(id) || null; },
-    getAll: async (n) => [...t(n).values()]
-  };
-}
+const fakeDb = (opts) => fakeQueryDb(opts);
 const verdictOf = (action, { partial = false, mode = 'shadow', policyId = 'TS-MSG-OFFPLATFORM-PAY', wouldBe = action } = {}) => ({
   verdictId: `SV-${Math.random().toString(16).slice(2, 8)}`, action, partial, triggeredPolicyId: action === 'allow' ? null : policyId,
   policyResults: [{ policyId, name: 'Off-platform payment solicitation', category: 'scam', effectiveMode: mode, wouldBe, score: 0.9 }]
 });
+
+// A live restriction: status restricted with 3 seller flags inside the last 24 h (an empty one would expire on read).
+const restrictNow = async (store, id, at = Date.parse('2026-12-06T10:00:00Z')) =>
+  store.updateConversation(id, { status: 'restricted', riskState: { flagTimestamps: { buyer: [], seller: [at, at, at] }, wouldBeFlags: 0, restrictedAt: new Date(at).toISOString(), restrictedBy: 'seller' } });
 
 async function setup({ verdict = verdictOf('allow'), engine, rateLimiter = null, slow = false, reviewCaseImpl = null, extra = {} } = {}) {
   let now = Date.parse('2026-12-06T10:00:00Z');
@@ -116,7 +112,7 @@ describe('MessagingService.send', () => {
 
   it('blocks links and attachments in restricted conversations before the safety check', async () => {
     const { svc, conv, store, eng } = await setup();
-    await store.updateConversation(conv.conversationId, { status: 'restricted' });
+    await restrictNow(store, conv.conversationId);
     const m = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'see https://example.org/x' });
     expect(m).toMatchObject({ deliveryState: 'blocked', senderNotice: 'Links and attachments are disabled in this conversation.' });
     expect(eng.check).not.toHaveBeenCalled();
@@ -173,7 +169,7 @@ describe('fix round 1', () => {
     await Promise.all(['a', 'b', 'c', 'd'].map(b => svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: b })));
     const c = await store.getConversation(conv.conversationId);
     expect(c.status).toBe('restricted');
-    expect(c.riskState.flagTimestamps).toHaveLength(4);
+    expect(c.riskState.flagTimestamps.seller).toHaveLength(4);
     expect(eventBus.publish.mock.calls.filter(([n]) => n === 'conversation:restricted')).toHaveLength(1);
     expect(emitRiskEvent).toHaveBeenCalledTimes(1);
   });
@@ -233,7 +229,7 @@ describe('fix round 1', () => {
     await expect(svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: '  ' })).rejects.toMatchObject({ code: 'invalid_body', status: 400 });
     await expect(svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'x'.repeat(4001) })).rejects.toMatchObject({ code: 'invalid_body' });
     expect(rl.tryAcquire).not.toHaveBeenCalled();
-    await store.updateConversation(conv.conversationId, { status: 'restricted' });
+    await restrictNow(store, conv.conversationId);
     expect((await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'Thanks.Me later' })).deliveryState).toBe('delivered');
     expect((await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'go to 192.168.1.5 now' })).deliveryState).toBe('blocked');
   });
@@ -272,11 +268,164 @@ describe('fix round 2', () => {
 
   it('link pre-filter: case variants are links, sentence-boundary typos are not', async () => {
     const { svc, conv, store } = await setup();
-    await store.updateConversation(conv.conversationId, { status: 'restricted' });
+    await restrictNow(store, conv.conversationId);
     const state = async (body) => (await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body })).deliveryState;
     expect(await state('scam.COM')).toBe('blocked');
     expect(await state('pay me at venmo.Me/x')).toBe('blocked');
     expect(await state('Thanks.Me too')).toBe('delivered');
     expect(await state('sure.Info attached')).toBe('delivered');
+  });
+});
+
+describe('final fix wave — restriction attribution (A1)', () => {
+  const sendN = async (svc, conv, senderId, n) => { for (let i = 0; i < n; i++) await svc.send({ conversationId: conv.conversationId, senderId, body: `m${i}` }); };
+
+  it('3 buyer flags restrict the conversation but raise no seller risk event', async () => {
+    const { svc, conv, store, emitRiskEvent, eventBus } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    await sendN(svc, conv, 'BUYER-P-001', 3);
+    const c = await store.getConversation(conv.conversationId);
+    expect(c.status).toBe('restricted');
+    expect(c.riskState.restrictedBy).toBe('buyer');
+    expect(c.riskState.flagTimestamps.buyer).toHaveLength(3);
+    expect(c.riskState.flagTimestamps.seller).toHaveLength(0);
+    expect(emitRiskEvent).not.toHaveBeenCalled();
+    expect(eventBus.publish).toHaveBeenCalledWith('conversation:restricted', { conversationId: conv.conversationId, status: 'restricted' });
+  });
+
+  it('3 seller flags restrict and raise the seller risk event once', async () => {
+    const { svc, conv, store, emitRiskEvent } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    await sendN(svc, conv, 'SEL-1', 4);
+    const c = await store.getConversation(conv.conversationId);
+    expect(c).toMatchObject({ status: 'restricted', riskState: { restrictedBy: 'seller' } });
+    expect(emitRiskEvent).toHaveBeenCalledTimes(1);
+    expect(emitRiskEvent).toHaveBeenCalledWith(expect.objectContaining({ sellerId: 'SEL-1', eventType: 'CONVERSATION_RESTRICTED' }));
+  });
+
+  it('mixed roles below the threshold each do not restrict', async () => {
+    const { svc, conv, store } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    await sendN(svc, conv, 'BUYER-P-001', 2);
+    await sendN(svc, conv, 'SEL-1', 2);
+    expect((await store.getConversation(conv.conversationId)).status).toBe('open');
+  });
+
+  it('a seller reaching the threshold after a buyer-started restriction still raises the seller event', async () => {
+    const { svc, conv, emitRiskEvent } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    await sendN(svc, conv, 'BUYER-P-001', 3);
+    await sendN(svc, conv, 'SEL-1', 3);
+    expect(emitRiskEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('block and escalate count; a violation label on a held message counts once', async () => {
+    const { svc, conv, store, eng } = await setup({ verdict: verdictOf('block', { mode: 'block' }) });
+    await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'b' });
+    eng.check.mockImplementation(async () => ({ ...verdictOf('escalate', { mode: 'escalate' }) }));
+    const held = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'e' });
+    expect((await store.getConversation(conv.conversationId)).riskState.flagTimestamps.seller).toHaveLength(2);
+    // The escalate hold was already counted: its violation label must not count it again.
+    await svc.onLabel({ entityType: 'message', entityId: held.messageId, label: 'violation' });
+    expect((await store.getConversation(conv.conversationId)).riskState.flagTimestamps.seller).toHaveLength(2);
+    // A pending_safety_check hold (partial, nothing counted yet) labelled violation counts.
+    eng.check.mockImplementation(async () => ({ ...verdictOf('allow', { partial: true, mode: 'flag', wouldBe: 'allow' }) }));
+    const pending = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'p' });
+    expect(pending.deliveryState).toBe('held');
+    await svc.onLabel({ entityType: 'message', entityId: pending.messageId, label: 'violation' });
+    const c = await store.getConversation(conv.conversationId);
+    expect(c.riskState.flagTimestamps.seller).toHaveLength(3);
+    expect(c.status).toBe('restricted');
+  });
+
+  it('migrates a legacy flag array as seller-role', async () => {
+    const { flagsByRole } = await import('../messaging/messaging-service.js');
+    expect(flagsByRole({ flagTimestamps: [1, 2] })).toEqual({ buyer: [], seller: [1, 2] });
+    expect(flagsByRole({})).toEqual({ buyer: [], seller: [] });
+    const { svc, conv, store, emitRiskEvent } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    const t = Date.parse('2026-12-06T10:00:00Z');
+    await store.updateConversation(conv.conversationId, { riskState: { flagTimestamps: [t, t], wouldBeFlags: 0, restrictedAt: null } });
+    await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'x' });
+    const c = await store.getConversation(conv.conversationId);
+    expect(c.riskState.flagTimestamps).toEqual({ buyer: [], seller: [t, t, t] });
+    expect(c.status).toBe('restricted');
+    expect(emitRiskEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('final fix wave — reversible restriction (A2)', () => {
+  it('expires on send and on API reads once the trailing 24 h drops below the threshold', async () => {
+    const { svc, conv, store, eventBus, tick } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    for (const b of ['a', 'b', 'c']) await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: b });
+    expect((await svc.getConversation(conv.conversationId)).status).toBe('restricted');
+    tick(25 * 3600_000);
+    const read = await svc.getConversation(conv.conversationId);
+    expect(read).toMatchObject({ status: 'open', riskState: { liftedBy: 'expiry', restrictionLiftedAt: expect.any(String) } });
+    expect(eventBus.publish).toHaveBeenCalledWith('conversation:restriction_lifted', { conversationId: conv.conversationId, status: 'open' });
+
+    // and on send: re-restrict, expire, then a link goes through the engine
+    const s2 = await setup({ verdict: verdictOf('allow') });
+    await restrictNow(s2.store, s2.conv.conversationId);
+    s2.tick(25 * 3600_000);
+    const m = await s2.svc.send({ conversationId: s2.conv.conversationId, senderId: 'SEL-1', body: 'see https://example.org/x' });
+    expect(m.deliveryState).toBe('delivered');
+    expect(s2.eng.check).toHaveBeenCalledTimes(1);
+    expect((await s2.store.getConversation(s2.conv.conversationId)).status).toBe('open');
+  });
+
+  it('the restricted pre-filter is skipped while the kill switch is on', async () => {
+    let kill = true;
+    const { svc, conv, store, eng } = await setup({ extra: { isKillSwitchOn: () => kill } });
+    await restrictNow(store, conv.conversationId);
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'see https://example.org/x' });
+    expect(m.deliveryState).toBe('delivered');
+    expect(eng.check).toHaveBeenCalledTimes(1);
+    kill = false;
+    expect((await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'see https://example.org/y' })).deliveryState).toBe('blocked');
+    svc.isKillSwitchOn = () => { throw new Error('controls down'); };
+    expect((await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'see https://example.org/z' })).deliveryState).toBe('blocked');
+  });
+
+  it('an admin lift opens the conversation, records actor and reason, resets the flags and publishes', async () => {
+    const { svc, conv, store, eventBus } = await setup();
+    await expect(svc.liftRestriction(conv.conversationId, { actor: 'ana', reason: 'x' })).rejects.toMatchObject({ code: 'not_restricted', status: 409 });
+    await restrictNow(store, conv.conversationId);
+    await expect(svc.liftRestriction(conv.conversationId, { actor: 'ana', reason: '' })).rejects.toMatchObject({ status: 400 });
+    await expect(svc.liftRestriction('CONV-NOPE', { actor: 'ana', reason: 'r' })).rejects.toMatchObject({ status: 404 });
+    const out = await svc.liftRestriction(conv.conversationId, { actor: 'ana', reason: 'false positive' });
+    expect(out).toMatchObject({ status: 'open', riskState: { liftedBy: 'ana', liftReason: 'false positive', flagTimestamps: { buyer: [], seller: [] } } });
+    expect(eventBus.publish).toHaveBeenCalledWith('conversation:restriction_lifted', { conversationId: conv.conversationId, status: 'open' });
+  });
+});
+
+describe('final fix wave — event payloads (A6) and stuck pending (C3)', () => {
+  it('message:* and conversation:* payloads carry no sender, verdict, hold reason or body', async () => {
+    const { svc, conv, eventBus } = await setup({ verdict: verdictOf('escalate', { mode: 'escalate' }) });
+    await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'secret body' });
+    for (const [type, payload] of eventBus.publish.mock.calls) {
+      if (type.startsWith('message:')) expect(Object.keys(payload).sort()).toEqual(['conversationId', 'deliveryState', 'messageId']);
+      if (type.startsWith('conversation:')) expect(Object.keys(payload).sort()).toEqual(['conversationId', 'status']);
+      expect(JSON.stringify(payload)).not.toContain('secret body');
+    }
+  });
+
+  it('the sweep turns messages stuck pending into held check_failed with a review case', async () => {
+    const { svc, conv, store, createReviewCase, tick } = await setup();
+    const stuck = await store.addMessage({ conversationId: conv.conversationId, senderId: 'SEL-1', senderRole: 'seller', body: 'stuck' });
+    tick(120_000);
+    const fresh = await store.addMessage({ conversationId: conv.conversationId, senderId: 'SEL-1', senderRole: 'seller', body: 'fresh' });
+    expect(await svc.sweepStalePending({ olderThanMs: 60_000 })).toBe(1);
+    expect(await store.getMessage(stuck.messageId)).toMatchObject({ deliveryState: 'held', holdReason: 'review' });
+    expect((await store.getMessage(fresh.messageId)).deliveryState).toBe('pending');
+    expect(createReviewCase).toHaveBeenCalledWith(expect.objectContaining({ entityId: stuck.messageId }));
+  });
+
+  it('a failed case for a stuck pending message stays check_failed and is retried by the next sweep', async () => {
+    let fail = true;
+    const { svc, conv, store, tick } = await setup({ reviewCaseImpl: async (a) => { if (fail) throw new Error('db down'); return a; } });
+    const stuck = await store.addMessage({ conversationId: conv.conversationId, senderId: 'SEL-1', senderRole: 'seller', body: 'stuck' });
+    tick(120_000);
+    expect(await svc.sweepStalePending({ olderThanMs: 60_000 })).toBe(0);
+    expect(await store.getMessage(stuck.messageId)).toMatchObject({ deliveryState: 'held', holdReason: 'check_failed' });
+    fail = false;
+    tick(120_000);
+    expect(await svc.sweepStalePending({ olderThanMs: 60_000 })).toBe(1);
+    expect((await store.getMessage(stuck.messageId)).holdReason).toBe('review');
   });
 });

@@ -42,20 +42,21 @@ beforeAll(() => {
   base = `http://127.0.0.1:${server.address().port}/api/trust-safety`;
 });
 afterAll(() => { server.close(); setSafetyRuntime(null); delete process.env.SAFETY_ADMIN_TOKEN; });
+const adminGet = (path) => fetch(base + path, { headers: { 'x-safety-admin-token': TOKEN } });
 const send = (method, path, body) => fetch(base + path, { method, headers: { 'content-type': 'application/json', 'x-safety-admin-token': TOKEN }, body: body && JSON.stringify(body) });
 
 describe('review queue API', () => {
   it('lists only trust_safety cases, priority first', async () => {
-    const { data } = await (await fetch(`${base}/review/cases`)).json();
+    const { data } = await (await adminGet('/review/cases')).json();
     expect(data.map(c => c.caseId)).toEqual(['CASE-AAAA0001', 'CASE-AAAA0002']);
   });
 
   it('returns case detail with verdict and labels', async () => {
-    const { data } = await (await fetch(`${base}/review/cases/CASE-AAAA0001`)).json();
+    const { data } = await (await adminGet('/review/cases/CASE-AAAA0001')).json();
     expect(data.case.caseId).toBe('CASE-AAAA0001');
     expect(data.verdict.verdictId).toBe('SV-1');
     expect(data.labels).toEqual([]);
-    expect((await fetch(`${base}/review/cases/CASE-OTHER`)).status).toBe(404);
+    expect((await adminGet('/review/cases/CASE-OTHER')).status).toBe(404);
   });
 
   it('labels a case: stores predicted, resolves the case, adds an exemplar, publishes', async () => {
@@ -89,7 +90,7 @@ describe('review queue API', () => {
     expect(res.status).toBe(201);
     expect((await res.json()).data.label).toMatchObject({ predicted: false, source: 'inspector', caseId: null });
     expect((await send('POST', '/labels', { actor: 'ana', verdictId: 'SV-404', policyId: 'P2', label: 'benign' })).status).toBe(404);
-    const { data } = await (await fetch(`${base}/labels?policyId=P2`)).json();
+    const { data } = await (await adminGet('/labels?policyId=P2')).json();
     expect(data.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -151,12 +152,68 @@ describe('review queue API', () => {
     expect(res.status).toBe(401);
   });
   it('serves rolling label metrics and runs auto-demotion on demand', async () => {
-    const { data } = await (await fetch(`${base}/labels/metrics`)).json();
+    const { data } = await (await adminGet('/labels/metrics')).json();
     expect(data[0]).toMatchObject({ policyId: 'TS-MSG-OFFPLATFORM-PAY', mode: 'shadow', samples: expect.any(Number) });
     const run = await (await send('POST', '/auto-demotion/run', { actor: 'ana' })).json();
     expect(run.data).toEqual({ refreshed: ['X'], demoted: [] });
     const anon = await fetch(`${base}/auto-demotion/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actor: 'ana' }) });
     expect([401, 403]).toContain(anon.status);
     expect(runtime.autoDemoter.run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('final fix wave — read gates (A6) and restriction lift (A2)', () => {
+  it('review and label reads need the admin token', async () => {
+    for (const path of ['/review/cases', '/review/cases/CASE-AAAA0001', '/labels', '/labels/metrics']) {
+      const r = await fetch(base + path);
+      expect(r.status).toBe(401);
+      expect((await r.json()).adminRequired).toBe(true);
+      expect((await fetch(base + path, { headers: { 'x-safety-admin-token': 'wrong' } })).status).toBe(401);
+    }
+    const prev = process.env.SAFETY_ADMIN_TOKEN;
+    delete process.env.SAFETY_ADMIN_TOKEN;
+    try { expect((await fetch(`${base}/review/cases`)).status).toBe(503); } finally { process.env.SAFETY_ADMIN_TOKEN = prev; }
+  });
+
+  it('message-checkpoint verdicts need the admin token; agent verdicts stay open', async () => {
+    const verdicts = [
+      { verdictId: 'SV-1', checkpoint: 'message', contentPreview: 'pay me on zelle', policyResults: [] },
+      { verdictId: 'SV-A', checkpoint: 'agent_input', contentPreview: 'hi', policyResults: [] }
+    ];
+    runtime.verdictStore.getRecent = vi.fn(() => verdicts);
+    runtime.verdictStore.list = vi.fn(async () => verdicts);
+    runtime.verdictStore.get.mockImplementation(async (id) => verdicts.find(v => v.verdictId === id) || null);
+    expect((await fetch(`${base}/verdicts/SV-1`)).status).toBe(401);
+    expect((await adminGet('/verdicts/SV-1')).status).toBe(200);
+    expect((await fetch(`${base}/verdicts/SV-A`)).status).toBe(200);
+    expect((await (await fetch(`${base}/verdicts`)).json()).data.map(v => v.verdictId)).toEqual(['SV-A']);
+    expect((await (await adminGet('/verdicts')).json()).data.map(v => v.verdictId)).toEqual(['SV-1', 'SV-A']);
+    expect((await (await fetch(`${base}/verdicts/recent`)).json()).data.map(v => v.verdictId)).toEqual(['SV-A']);
+    expect((await (await adminGet('/verdicts/recent')).json()).data.map(v => v.verdictId)).toEqual(['SV-1', 'SV-A']);
+    expect((await fetch(`${base}/verdicts?checkpoint=message`)).status).toBe(401);
+  });
+
+  it('POST /messaging/conversations/:id/lift-restriction is admin-gated, needs actor + reason and maps service errors', async () => {
+    const { setMessagingService } = await import('../api/index.js');
+    const { MessagingError } = await import('../messaging/errors.js');
+    const anon = await fetch(`${base}/messaging/conversations/CONV-1/lift-restriction`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actor: 'ana', reason: 'r' }) });
+    expect(anon.status).toBe(401);
+    setMessagingService(null);
+    expect((await send('POST', '/messaging/conversations/CONV-1/lift-restriction', { actor: 'ana', reason: 'r' })).status).toBe(503);
+    const liftRestriction = vi.fn(async (id, { reason }) => {
+      if (id === 'CONV-NOPE') throw new MessagingError('conversation_not_found', 404);
+      if (!reason) throw new MessagingError('invalid_request', 400, 'reason is required');
+      return { conversationId: id, status: 'open', riskState: { liftedBy: 'ana' } };
+    });
+    setMessagingService({ liftRestriction });
+    try {
+      expect((await send('POST', '/messaging/conversations/CONV-1/lift-restriction', { reason: 'r' })).status).toBe(400);
+      expect((await send('POST', '/messaging/conversations/CONV-1/lift-restriction', { actor: 'ana' })).status).toBe(400);
+      expect((await send('POST', '/messaging/conversations/CONV-NOPE/lift-restriction', { actor: 'ana', reason: 'r' })).status).toBe(404);
+      const ok = await send('POST', '/messaging/conversations/CONV-1/lift-restriction', { actor: 'ana', reason: 'false positive' });
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).data).toMatchObject({ status: 'open' });
+      expect(liftRestriction).toHaveBeenLastCalledWith('CONV-1', { actor: 'ana', reason: 'false positive' });
+    } finally { setMessagingService(null); }
   });
 });

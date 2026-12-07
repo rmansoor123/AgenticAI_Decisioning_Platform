@@ -462,6 +462,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages ((data->>'conversationId'));
 CREATE INDEX IF NOT EXISTS idx_messages_verdict ON messages ((data->>'verdictId'));
+CREATE INDEX IF NOT EXISTS idx_messages_state_reason ON messages ((data->>'deliveryState'), (data->>'holdReason'));
 CREATE TABLE IF NOT EXISTS safety_labels (
     label_id TEXT PRIMARY KEY,
     data JSONB NOT NULL DEFAULT '{}',
@@ -469,6 +470,8 @@ CREATE TABLE IF NOT EXISTS safety_labels (
     updated_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_safety_labels_policy ON safety_labels ((data->>'policyId'));
+CREATE INDEX IF NOT EXISTS idx_safety_labels_verdict ON safety_labels ((data->>'verdictId'));
+CREATE INDEX IF NOT EXISTS idx_safety_labels_case ON safety_labels ((data->>'caseId'));
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,

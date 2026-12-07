@@ -4,12 +4,9 @@ import { createMessagingRouter } from '../messaging/api.js';
 import { MessagingService } from '../messaging/messaging-service.js';
 import { MessagingStore } from '../messaging/messaging-store.js';
 import { BUYER_PERSONAS, SCENARIOS } from '../messaging/personas.js';
+import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 
-function fakeDb() {
-  const tables = new Map();
-  const t = (n) => { if (!tables.has(n)) tables.set(n, new Map()); return tables.get(n); };
-  return { insert: async (n, _pk, id, d) => { t(n).set(id, { data: structuredClone(d) }); }, getById: async (n, _pk, id) => t(n).get(id) || null, getAll: async (n) => [...t(n).values()] };
-}
+const fakeDb = () => fakeQueryDb();
 
 let server, base;
 const verdict = { verdictId: 'SV-1', action: 'allow', partial: false, policyResults: [] };
@@ -64,7 +61,7 @@ describe('messaging API hardening', () => {
   const getJson = async (path, headers = {}) => { const r = await fetch(base + path, { headers }); return { status: r.status, body: await r.json() }; };
 
   it('maps non-MessagingError to a generic 500', async () => {
-    const boom = new MessagingStore({ getDb: () => ({ getAll: async () => { throw new TypeError('The "x" argument must be of type string'); } }) });
+    const boom = new MessagingStore({ getDb: () => ({ query: async () => { throw new TypeError('The "x" argument must be of type string'); } }) });
     const svc = new MessagingService({ store: boom, getEngine: () => null });
     const app = express(); app.use(express.json()); app.use('/m', createMessagingRouter({ service: svc, store: boom }));
     const s = app.listen(0);
@@ -121,5 +118,44 @@ describe('messaging API hardening', () => {
         expect(adminView[0].verdictId).toBe('SV-9');
       } finally { s.close(); }
     } finally { if (prev === undefined) delete process.env.SAFETY_ADMIN_TOKEN; else process.env.SAFETY_ADMIN_TOKEN = prev; }
+  });
+});
+
+describe('messaging API per-IP limits and restriction expiry (A3, A2)', () => {
+  it('limits conversation creation and sends per IP with 429 rate_limited', async () => {
+    const { createIpLimits } = await import('../messaging/api.js');
+    const store = new MessagingStore({ getDb: (() => { const d = fakeDb(); return () => d; })() });
+    const svc = new MessagingService({ store, getEngine: () => ({ check: vi.fn(async () => verdict) }) });
+    const app = express(); app.use(express.json());
+    app.use('/m', createMessagingRouter({ service: svc, store, ipLimits: createIpLimits({ conversationsPerMinute: 2, sendsPerMinute: 3, clock: () => 0 }) }));
+    const s = app.listen(0); const b = `http://127.0.0.1:${s.address().port}/m`;
+    const p = (path, body) => fetch(b + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    try {
+      const conv = (await (await p('/conversations', { sellerId: 'S', buyerId: 'B' })).json()).data;
+      expect((await p('/conversations', { sellerId: 'S', buyerId: 'B2' })).status).toBe(201);
+      const limited = await p('/conversations', { sellerId: 'S', buyerId: 'B3' });
+      expect(limited.status).toBe(429);
+      expect((await limited.json()).error).toBe('rate_limited');
+      for (let k = 0; k < 3; k++) expect((await p(`/conversations/${conv.conversationId}/messages`, { senderId: 'B', body: `hi ${k}` })).status).toBe(201);
+      expect((await p(`/conversations/${conv.conversationId}/messages`, { senderId: 'B', body: 'again' })).status).toBe(429);
+    } finally { s.close(); }
+    const defaults = createIpLimits();
+    expect([defaults.create.perMinute, defaults.send.perMinute]).toEqual([10, 60]);
+  });
+
+  it('GET /conversations/:id applies restriction expiry', async () => {
+    const db = fakeDb();
+    let now = Date.parse('2026-12-06T10:00:00Z');
+    const store = new MessagingStore({ getDb: () => db });
+    const svc = new MessagingService({ store, getEngine: () => null, clock: () => now });
+    const conv = await store.createConversation({ sellerId: 'S', buyerId: 'B' });
+    await store.updateConversation(conv.conversationId, { status: 'restricted', riskState: { flagTimestamps: { buyer: [], seller: [now, now, now] }, restrictedBy: 'seller' } });
+    const app = express(); app.use(express.json()); app.use('/m', createMessagingRouter({ service: svc, store, ipLimits: null }));
+    const s = app.listen(0); const b = `http://127.0.0.1:${s.address().port}/m`;
+    try {
+      expect((await (await fetch(`${b}/conversations/${conv.conversationId}?viewerId=B`)).json()).data.status).toBe('restricted');
+      now += 25 * 3600_000;
+      expect((await (await fetch(`${b}/conversations/${conv.conversationId}?viewerId=B`)).json()).data).toMatchObject({ status: 'open', riskState: { liftedBy: 'expiry' } });
+    } finally { s.close(); }
   });
 });

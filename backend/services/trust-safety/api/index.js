@@ -5,17 +5,26 @@
  */
 import express from 'express';
 import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
-import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
+import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS, PRIVATE_CONTENT_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
 import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
-import { requireSafetyAdmin } from './admin-auth.js';
+import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
 
 const router = express.Router();
 router.use(requireSafetyAdmin());
+const adminRead = requireSafetyAdminRead();
+const isPrivate = (checkpoint) => PRIVATE_CONTENT_CHECKPOINTS.includes(checkpoint);
+const adminRequired = (res) => res.status(401).json({ success: false, error: 'admin token required: message verdicts expose private messages', adminRequired: true });
 let initError = null;
 
 export function setSafetyInitError(err) {
   initError = err;
+}
+
+// Messaging service (set by the gateway when MESSAGING_API_ENABLED); admin restriction lifts go through this router's admin gate.
+let messagingService = null;
+export function setMessagingService(service) {
+  messagingService = service;
 }
 
 function runtimeOr503(res) {
@@ -75,21 +84,28 @@ router.get('/stats', handle(async (_req, res) => {
   res.json({ success: true, data: { verdicts: rt.verdictStore.getStats(), containment: rt.events.getStats() } });
 }));
 
+// Message-checkpoint verdicts carry private message text: listed only with the admin token.
 router.get('/verdicts/recent', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
-  res.json({ success: true, data: rt.verdictStore.getRecent(parseLimit(req.query.limit, 50)) });
+  const admin = isSafetyAdmin(req);
+  const recent = rt.verdictStore.getRecent(admin ? parseLimit(req.query.limit, 50) : 500).filter(v => admin || !isPrivate(v.checkpoint));
+  res.json({ success: true, data: recent.slice(0, parseLimit(req.query.limit, 50)) });
 }));
 
 router.get('/verdicts', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const { checkpoint, action, agentId, policyId } = req.query;
-  res.json({ success: true, data: await rt.verdictStore.list({ limit: parseLimit(req.query.limit, 100), checkpoint, action, agentId, policyId }) });
+  const admin = isSafetyAdmin(req);
+  if (!admin && isPrivate(checkpoint)) return adminRequired(res);
+  const list = await rt.verdictStore.list({ limit: parseLimit(req.query.limit, 100), checkpoint, action, agentId, policyId });
+  res.json({ success: true, data: admin ? list : list.filter(v => !isPrivate(v.checkpoint)) });
 }));
 
 router.get('/verdicts/:verdictId', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const verdict = await rt.verdictStore.get(req.params.verdictId);
   if (!verdict) return res.status(404).json({ success: false, error: 'Verdict not found' });
+  if (isPrivate(verdict.checkpoint) && !isSafetyAdmin(req)) return adminRequired(res);
   res.json({ success: true, data: verdict });
 }));
 
@@ -319,7 +335,7 @@ async function loadSafetyCase(rt, caseId) {
   return c && c.type === 'trust_safety' ? c : null;
 }
 
-router.get('/review/cases', handle(async (req, res) => {
+router.get('/review/cases', adminRead, handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const status = typeof req.query.status === 'string' ? req.query.status : null;
   const rows = await rt.getDb().getAll('cases', 5000, 0);
@@ -330,7 +346,7 @@ router.get('/review/cases', handle(async (req, res) => {
   res.json({ success: true, data: list });
 }));
 
-router.get('/review/cases/:caseId', handle(async (req, res) => {
+router.get('/review/cases/:caseId', adminRead, handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const c = await loadSafetyCase(rt, req.params.caseId);
   if (!c) return res.status(404).json({ success: false, error: 'Case not found' });
@@ -423,18 +439,30 @@ router.post('/labels', handle(async (req, res) => {
   res.status(201).json({ success: true, data: { label, supersededLabelIds } });
 }));
 
-router.get('/labels', handle(async (req, res) => {
+router.get('/labels', adminRead, handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const policyId = typeof req.query.policyId === 'string' ? req.query.policyId : undefined;
   res.json({ success: true, data: await rt.labelStore.list({ policyId, limit: parseLimit(req.query.limit, 200) }) });
 }));
 
-router.get('/labels/metrics', handle(async (req, res) => {
+router.get('/labels/metrics', adminRead, handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const windowDays = Math.min(90, Math.max(1, Number(req.query.windowDays) || 7));
   const nowMs = Date.now();
   const labels = await rt.labelStore.list({ sinceIso: new Date(nowMs - windowDays * 86_400_000).toISOString(), limit: 20000 });
   res.json({ success: true, data: rt.registry.list().map(p => ({ policyId: p.policyId, mode: p.mode, ...rollingMetrics(labels, { policyId: p.policyId, nowMs, windowDays }) })) });
+}));
+
+router.post('/messaging/conversations/:id/lift-restriction', handle(async (req, res) => {
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!messagingService) return res.status(503).json({ success: false, error: 'messaging is not enabled' });
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+  try {
+    res.json({ success: true, data: await messagingService.liftRestriction(req.params.id, { actor, reason }) });
+  } catch (err) {
+    if (err?.name === 'MessagingError' && Number.isInteger(err.status)) return res.status(err.status).json({ success: false, error: err.code, detail: err.message });
+    throw err;
+  }
 }));
 
 router.post('/auto-demotion/run', handle(async (req, res) => {

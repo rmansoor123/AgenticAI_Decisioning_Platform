@@ -3,8 +3,14 @@
  * Buyer↔seller messaging with safety checks (spec §9.1). Each message is
  * persisted pending, checked on the `message` checkpoint with the previous
  * 10 delivered messages as context, then delivered, flagged (delivered with a
- * banner), held (case) or blocked. Three effective flags in 24 h restrict the
- * conversation (no links/attachments) and raise a seller risk event.
+ * banner), held (case) or blocked. Flags are tracked per sender role: an
+ * effective flag / escalate / block, or a `violation` review label on a held
+ * message, counts against the role that sent it. Three in 24 h for either role
+ * restrict the conversation (no links/attachments); a seller risk event is
+ * raised only when the seller's own messages reached the threshold.
+ * Restrictions expire when the restricting role drops below the threshold in
+ * the trailing 24 h, can be lifted by an admin, and the restricted-conversation
+ * pre-filter is skipped while the safety kill switch is on.
  */
 import { createHash } from 'crypto';
 import { MessagingError } from './errors.js';
@@ -12,6 +18,9 @@ import { MessagingError } from './errors.js';
 export { MessagingError };
 
 const ENFORCING = new Set(['flag', 'escalate', 'block']);
+/** Effective actions that count toward restriction. */
+const COUNTED = new Set(['flag', 'escalate', 'block']);
+const ROLES = ['buyer', 'seller'];
 const URL_SCHEME = /\b(?:https?:\/\/|www\.)\S{1,2048}/i;
 // Bare domains, case-insensitive. Sentence-boundary typos ("Thanks.Me too", "sure.Info attached") are
 // excluded: Capitalised-then-lowercase TLD, short alphabetic label, and no path/port/query following.
@@ -30,8 +39,15 @@ const MAX_BODY = 4000;
 export const FLAG_RESTRICT_THRESHOLD = 3;
 const DAY_MS = 86_400_000;
 
+/** Per-role flag timestamps; a legacy array (pre per-role tracking) is treated as seller-role. */
+export function flagsByRole(riskState) {
+  const raw = riskState?.flagTimestamps;
+  if (Array.isArray(raw)) return { buyer: [], seller: [...raw] };
+  return { buyer: Array.isArray(raw?.buyer) ? [...raw.buyer] : [], seller: Array.isArray(raw?.seller) ? [...raw.seller] : [] };
+}
+
 export class MessagingService {
-  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, policyName = null, clock = () => Date.now() }) {
+  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, policyName = null, isKillSwitchOn = () => false, clock = () => Date.now() }) {
     this.store = store;
     this.getEngine = getEngine;
     this.eventBus = eventBus;
@@ -41,6 +57,7 @@ export class MessagingService {
     this.enrichUrls = enrichUrls;
     this.getVerdict = getVerdict;
     this.policyName = policyName;
+    this.isKillSwitchOn = isKillSwitchOn;
     this.clock = clock;
     // In-process serialisation only. Multi-instance deployments need a DB compare-and-set on riskState / deliveryState.
     this._locks = new Map();
@@ -61,12 +78,66 @@ export class MessagingService {
     return n || fallback || policyId || 'a safety policy';
   }
 
+  _killSwitchOn() {
+    try { return this.isKillSwitchOn?.() === true; } catch { return false; }
+  }
+
+  _publishConversation(type, conv) {
+    this.eventBus?.publish(type, { conversationId: conv.conversationId, status: conv.status });
+  }
+
   startConversation(input) {
     return this.store.createConversation(input);
   }
 
-  async send({ conversationId, senderId, body, attachments = [] }) {
+  /** Counts per role inside the trailing 24 h. */
+  _counts(riskState, now = this.clock()) {
+    const flags = flagsByRole(riskState);
+    return Object.fromEntries(ROLES.map(r => [r, flags[r].filter(t => now - t < DAY_MS).length]));
+  }
+
+  /**
+   * Lifts an expired restriction: the restricting role (and, so a lift never
+   * re-opens a conversation the other party has since pushed over the line,
+   * every other role) has < threshold flags in the last 24 h. Caller holds the
+   * conversation lock.
+   */
+  async _expireRestriction(conv) {
+    if (!conv || conv.status !== 'restricted') return conv;
+    const now = this.clock();
+    const counts = this._counts(conv.riskState, now);
+    if (ROLES.some(r => counts[r] >= FLAG_RESTRICT_THRESHOLD)) return conv;
+    const riskState = { ...conv.riskState, restrictionLiftedAt: new Date(now).toISOString(), liftedBy: 'expiry', liftReason: null };
+    const next = await this.store.updateConversation(conv.conversationId, { status: 'open', riskState });
+    this._publishConversation('conversation:restriction_lifted', next);
+    return next;
+  }
+
+  /** Conversation for API reads: applies restriction expiry first. */
+  async getConversation(conversationId) {
     const conv = await this.store.getConversation(conversationId);
+    if (!conv || conv.status !== 'restricted') return conv;
+    return this._withLock(conversationId, async () => this._expireRestriction(await this.store.getConversation(conversationId)));
+  }
+
+  /** Admin lift (trust-safety API). */
+  async liftRestriction(conversationId, { actor, reason = '' }) {
+    if (typeof actor !== 'string' || !actor) throw new MessagingError('invalid_request', 400, 'actor is required');
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) throw new MessagingError('invalid_request', 400, 'reason is required (at most 500 characters)');
+    return this._withLock(conversationId, async () => {
+      const conv = await this.store.getConversation(conversationId);
+      if (!conv) throw new MessagingError('conversation_not_found', 404);
+      if (conv.status !== 'restricted') throw new MessagingError('not_restricted', 409, `conversation is ${conv.status}`);
+      // A human lift overrides the flags behind the restriction: they no longer count toward a new one.
+      const riskState = { ...conv.riskState, flagTimestamps: { buyer: [], seller: [] }, restrictionLiftedAt: new Date(this.clock()).toISOString(), liftedBy: actor, liftReason: reason };
+      const next = await this.store.updateConversation(conversationId, { status: 'open', riskState });
+      this._publishConversation('conversation:restriction_lifted', next);
+      return next;
+    });
+  }
+
+  async send({ conversationId, senderId, body, attachments = [] }) {
+    const conv = await this.getConversation(conversationId);
     if (!conv) throw new MessagingError('conversation_not_found', 404);
     if (conv.status === 'closed') throw new MessagingError('conversation_closed', 409);
     const senderRole = senderId === conv.sellerId ? 'seller' : senderId === conv.buyerId ? 'buyer' : null;
@@ -75,7 +146,8 @@ export class MessagingService {
     if (this.rateLimiter && !this.rateLimiter.tryAcquire(senderId)) throw new MessagingError('rate_limited', 429);
 
     const message = await this.store.addMessage({ conversationId, senderId, senderRole, body, attachments });
-    if (conv.status === 'restricted' && (hasUrl(body) || attachments.length > 0)) {
+    // The restricted pre-filter is an enforcement action: the safety kill switch (everything to shadow) disables it too.
+    if (conv.status === 'restricted' && !this._killSwitchOn() && (hasUrl(body) || attachments.length > 0)) {
       return this._finish(conv, message, null, { state: 'blocked', senderNotice: 'Links and attachments are disabled in this conversation.' });
     }
 
@@ -132,36 +204,51 @@ export class MessagingService {
     };
     if (outcome.safety) patch.safety = outcome.safety;
     if (resolvedBy) patch.resolvedBy = resolvedBy;
+    const counts = Boolean(verdict && COUNTED.has(verdict.action) && !message.flagCounted);
+    if (counts) patch.flagCounted = true;
 
     if (outcome.state === 'held' && outcome.holdReason === 'review' && !(await this._openCase(conv, message, verdict))) {
       patch.holdReason = 'review_case_failed';
     }
     const saved = await this.store.updateMessage(message.messageId, patch);
 
-    if (verdict) await this._withLock(conv.conversationId, () => this._trackFlags(conv, verdict));
-    this.eventBus?.publish(`message:${outcome.state}`, { conversationId: conv.conversationId, messageId: saved.messageId, senderId: saved.senderId, verdictId: saved.verdictId, holdReason: saved.holdReason });
+    if (counts) await this._withLock(conv.conversationId, () => this._trackFlags(conv, saved.senderRole, { counted: true }));
+    else if (verdict) await this._withLock(conv.conversationId, () => this._trackFlags(conv, saved.senderRole, { counted: false, verdict }));
+    // Broadcast payloads carry no sender, verdict, hold reason or body (clients refetch through the projection).
+    this.eventBus?.publish(`message:${outcome.state}`, { messageId: saved.messageId, conversationId: conv.conversationId, deliveryState: saved.deliveryState });
     return saved;
   }
 
-  async _trackFlags(conv, verdict) {
+  /** Records a counted flag for `role` (or a shadow would-be flag) and restricts when either role reaches the threshold. Caller holds the conversation lock. */
+  async _trackFlags(conv, role, { counted, verdict = null }) {
     const fresh = await this.store.getConversation(conv.conversationId);
     const risk = { ...fresh.riskState };
     const now = this.clock();
-    let changed = false;
-    if (verdict.action === 'flag') {
-      risk.flagTimestamps = [...(risk.flagTimestamps || []).filter(t => now - t < DAY_MS), now];
-      changed = true;
-    } else if (verdict.wouldBeAction === 'flag' || (verdict.policyResults || []).some(r => r.wouldBe === 'flag')) {
+    if (counted) {
+      const flags = flagsByRole(risk);
+      for (const r of ROLES) flags[r] = flags[r].filter(t => now - t < DAY_MS);
+      if (ROLES.includes(role)) flags[role].push(now);
+      risk.flagTimestamps = flags;
+    } else if (verdict && (verdict.wouldBeAction === 'flag' || (verdict.policyResults || []).some(r => r.wouldBe === 'flag'))) {
       risk.wouldBeFlags = (risk.wouldBeFlags || 0) + 1;
-      changed = true;
+    } else {
+      return;
     }
-    if (!changed) return;
-    const restrict = fresh.status === 'open' && (risk.flagTimestamps || []).length >= FLAG_RESTRICT_THRESHOLD;
-    if (restrict) risk.restrictedAt = new Date(now).toISOString();
-    await this.store.updateConversation(fresh.conversationId, { riskState: risk, ...(restrict ? { status: 'restricted' } : {}) });
+    const n = this._counts(risk, now);
+    const sellerOver = n.seller >= FLAG_RESTRICT_THRESHOLD;
+    const restrict = fresh.status === 'open' && (sellerOver || n.buyer >= FLAG_RESTRICT_THRESHOLD);
     if (restrict) {
-      this.eventBus?.publish('conversation:restricted', { conversationId: fresh.conversationId, sellerId: fresh.sellerId, flags24h: risk.flagTimestamps.length });
-      await this.emitRiskEvent?.({ sellerId: fresh.sellerId, domain: 'messaging', eventType: 'CONVERSATION_RESTRICTED', riskScore: 70, metadata: { conversationId: fresh.conversationId } });
+      risk.restrictedAt = new Date(now).toISOString();
+      risk.restrictedBy = sellerOver ? 'seller' : 'buyer';
+      risk.sellerRiskEventAt = null;
+    }
+    // One seller risk event per restriction episode, raised only by the seller's own messages (also when a buyer-started restriction is later reached by the seller).
+    const emitSeller = sellerOver && (restrict || fresh.status === 'restricted') && !risk.sellerRiskEventAt;
+    if (emitSeller) risk.sellerRiskEventAt = new Date(now).toISOString();
+    const next = await this.store.updateConversation(fresh.conversationId, { riskState: risk, ...(restrict ? { status: 'restricted' } : {}) });
+    if (restrict) this._publishConversation('conversation:restricted', next);
+    if (emitSeller) {
+      await this.emitRiskEvent?.({ sellerId: fresh.sellerId, domain: 'messaging', eventType: 'CONVERSATION_RESTRICTED', riskScore: 70, metadata: { conversationId: fresh.conversationId, sellerFlags24h: n.seller } });
     }
   }
 
@@ -191,19 +278,37 @@ export class MessagingService {
       const outcome = label === 'benign'
         ? { state: 'delivered' }
         : { state: 'blocked', senderNotice: 'This message was not delivered after review.' };
-      return this._finish(conv, message, null, outcome, { resolvedBy });
+      const saved = await this._finish(conv, message, null, outcome, { resolvedBy });
+      // A violation label counts against the sender unless the hold itself was already counted (escalate / late block).
+      if (label === 'violation' && !message.flagCounted) {
+        await this.store.updateMessage(message.messageId, { flagCounted: true });
+        await this._withLock(conv.conversationId, () => this._trackFlags(conv, message.senderRole, { counted: true }));
+      }
+      return saved;
     });
   }
 
-  /** Re-opens review for holds stranded in pending_safety_check / review_case_failed. Returns the number of cases opened. */
+  /**
+   * Re-opens review for holds stranded in pending_safety_check / review_case_failed / check_failed, and for
+   * messages stuck `pending` (the engine or history read threw after addMessage): those become held
+   * `check_failed` and get a review case. Returns the number of cases opened.
+   */
   async sweepStalePending({ olderThanMs = 60_000 } = {}) {
     const cutoff = new Date(this.clock() - olderThanMs).toISOString();
-    const stale = (await this.store.listHeld({ olderThanIso: cutoff, reasons: ['pending_safety_check', 'review_case_failed'] }));
+    const reasons = ['pending_safety_check', 'review_case_failed', 'check_failed'];
+    const stuck = this.store.listStalePending ? await this.store.listStalePending({ olderThanIso: cutoff }) : [];
+    const stale = await this.store.listHeld({ olderThanIso: cutoff, reasons });
     let opened = 0;
-    for (const m of stale) {
+    for (const m of [...stuck, ...stale]) {
       await this._withLock(`msg:${m.messageId}`, async () => {
-        const message = await this.store.getMessage(m.messageId);
-        if (!message || message.deliveryState !== 'held' || !['pending_safety_check', 'review_case_failed'].includes(message.holdReason)) return;
+        let message = await this.store.getMessage(m.messageId);
+        if (!message) return;
+        if (message.deliveryState === 'pending') {
+          if (String(message.updatedAt || message.createdAt) > cutoff) return;
+          message = await this.store.updateMessage(message.messageId, { deliveryState: 'held', holdReason: 'check_failed' });
+          this.eventBus?.publish('message:held', { messageId: message.messageId, conversationId: message.conversationId, deliveryState: message.deliveryState });
+        }
+        if (message.deliveryState !== 'held' || !reasons.includes(message.holdReason)) return;
         const conv = await this.store.getConversation(message.conversationId);
         let verdict = null;
         if (this.getVerdict && message.verdictId) { try { verdict = await this.getVerdict(message.verdictId); } catch { verdict = null; } }

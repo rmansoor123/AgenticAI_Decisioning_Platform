@@ -359,7 +359,7 @@ import feedbackRouter from '../services/feedback/index.js';
 import { getEvalTracker } from '../agents/core/eval-tracker.js';
 import riskProfileRouter from '../services/risk-profile/index.js';
 import safetyChecklistRouter from '../services/safety-checklist/index.js';
-import trustSafetyRouter, { setSafetyInitError } from '../services/trust-safety/api/index.js';
+import trustSafetyRouter, { setSafetyInitError, setMessagingService } from '../services/trust-safety/api/index.js';
 import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-queue/approval-cases.js';
 import { initSafety } from '../agents/core/safety/bootstrap.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
@@ -1086,9 +1086,12 @@ if (process.env.MESSAGING_API_ENABLED !== 'false') {
     rateLimiter: new SenderRateLimiter(),
     enrichUrls,
     getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
-    policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null
+    policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null,
+    // Kill switch (everything to shadow) also disables the restricted-conversation link/attachment pre-filter.
+    isKillSwitchOn: () => getSafetyRuntime()?.controls?.isKillSwitchOn?.() === true
   });
   messagingService.attach(getSafetyEventBus());
+  setMessagingService(messagingService);
   app.use('/api/messaging', createMessagingRouter({ service: messagingService, store: messagingStore }));
 } else {
   console.log('[messaging] API disabled');

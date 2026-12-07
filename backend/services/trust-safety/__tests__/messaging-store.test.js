@@ -1,16 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { MessagingStore } from '../messaging/messaging-store.js';
+import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 
-function fakeDb() {
-  const tables = new Map();
-  const t = (name) => { if (!tables.has(name)) tables.set(name, new Map()); return tables.get(name); };
-  return {
-    tables,
-    insert: async (name, _pk, id, data) => { t(name).set(id, { data: structuredClone(data) }); },
-    getById: async (name, _pk, id) => t(name).get(id) || null,
-    getAll: async (name) => [...t(name).values()]
-  };
-}
+const fakeDb = () => fakeQueryDb();
 let i = 0;
 const make = () => {
   const db = fakeDb();
@@ -22,7 +14,7 @@ describe('MessagingStore', () => {
   it('creates and reads conversations', async () => {
     const { store } = make();
     const c = await store.createConversation({ sellerId: 'SEL-1', buyerId: 'BUYER-P-001', listingId: 'LST-9' });
-    expect(c).toMatchObject({ conversationId: expect.stringMatching(/^CONV-/), sellerId: 'SEL-1', buyerId: 'BUYER-P-001', listingId: 'LST-9', status: 'open', riskState: { flagTimestamps: [], wouldBeFlags: 0, restrictedAt: null } });
+    expect(c).toMatchObject({ conversationId: expect.stringMatching(/^CONV-/), sellerId: 'SEL-1', buyerId: 'BUYER-P-001', listingId: 'LST-9', status: 'open', riskState: { flagTimestamps: { buyer: [], seller: [] }, wouldBeFlags: 0, restrictedAt: null, restrictedBy: null } });
     expect(await store.getConversation(c.conversationId)).toEqual(c);
     expect(await store.getConversation('nope')).toBeNull();
   });
@@ -60,5 +52,41 @@ describe('MessagingStore', () => {
     await store.createConversation({ sellerId: 'S2', buyerId: 'B1' });
     expect(await store.listConversations({ buyerId: 'B1' })).toHaveLength(2);
     expect(await store.listConversations({ sellerId: 'S2' })).toHaveLength(1);
+  });
+});
+
+describe('MessagingStore indexed lookups (A7)', () => {
+  it('uses indexed query() calls, never getAll scans', async () => {
+    const { db, store } = make();
+    const c = await store.createConversation({ sellerId: 'S1', buyerId: 'B1' });
+    const m = await store.addMessage({ conversationId: c.conversationId, senderId: 'B1', senderRole: 'buyer', body: 'x' });
+    await store.updateMessage(m.messageId, { deliveryState: 'held', holdReason: 'pending_safety_check', verdictId: 'SV-7' });
+    db.calls.length = 0;
+    await store.listMessages(c.conversationId, { limit: 50 });
+    await store.findByVerdictId('SV-7');
+    await store.listHeld({ olderThanIso: '2099-01-01T00:00:00.000Z', reasons: ['pending_safety_check', 'review_case_failed'] });
+    await store.listStalePending({ olderThanIso: '2099-01-01T00:00:00.000Z' });
+    await store.listConversations({ sellerId: 'S1', buyerId: 'B1' });
+    expect(db.calls.some(x => x.op === 'getAll')).toBe(false);
+    const q = db.calls.filter(x => x.op === 'query').map(({ table, where, params, limit }) => ({ table, where, params, limit }));
+    expect(q).toEqual([
+      { table: 'messages', where: "data->>'conversationId' = ?", params: [c.conversationId], limit: 50 },
+      { table: 'messages', where: "data->>'verdictId' = ?", params: ['SV-7'], limit: 1 },
+      { table: 'messages', where: "data->>'deliveryState' = ? AND data->>'holdReason' IN (?, ?) AND COALESCE(data->>'updatedAt', data->>'createdAt') <= ?", params: ['held', 'pending_safety_check', 'review_case_failed', '2099-01-01T00:00:00.000Z'], limit: 2000 },
+      { table: 'messages', where: "data->>'deliveryState' = ? AND COALESCE(data->>'updatedAt', data->>'createdAt') <= ?", params: ['pending', '2099-01-01T00:00:00.000Z'], limit: 2000 },
+      { table: 'conversations', where: "data->>'sellerId' = ? AND data->>'buyerId' = ?", params: ['S1', 'B1'], limit: 50 }
+    ]);
+  });
+
+  it('listMessages returns the latest `limit` messages, oldest first', async () => {
+    const { store } = make();
+    const c = await store.createConversation({ sellerId: 'S', buyerId: 'B' });
+    const ids = [];
+    for (let k = 0; k < 5; k++) ids.push((await store.addMessage({ conversationId: c.conversationId, senderId: 'B', senderRole: 'buyer', body: `m${k}` })).messageId);
+    const other = await store.createConversation({ sellerId: 'S2', buyerId: 'B2' });
+    await store.addMessage({ conversationId: other.conversationId, senderId: 'B2', senderRole: 'buyer', body: 'other' });
+    expect((await store.listMessages(c.conversationId, { limit: 3 })).map(m => m.messageId)).toEqual(ids.slice(2));
+    expect(await store.listMessages(null)).toEqual([]);
+    expect(await store.listConversations({})).toEqual([]);
   });
 });

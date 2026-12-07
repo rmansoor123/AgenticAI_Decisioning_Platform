@@ -1,6 +1,9 @@
 // backend/services/trust-safety/messaging/messaging-store.js
 /**
  * MessagingStore — buyer↔seller conversations and messages (spec §9.1).
+ * Lookups are indexed queries through the database factory's query()
+ * (expression indexes on data->>'field', migration 017 / init-postgres.sql);
+ * query() returns rows newest first (ORDER BY created_at DESC).
  */
 import { randomBytes } from 'crypto';
 import { MessagingError } from './errors.js';
@@ -29,7 +32,7 @@ export class MessagingStore {
     }
     const conversation = {
       conversationId: this.idFn('CONV'), sellerId, buyerId, listingId, transactionId,
-      status: 'open', riskState: { flagTimestamps: [], wouldBeFlags: 0, restrictedAt: null }, createdAt: this.now()
+      status: 'open', riskState: { flagTimestamps: { buyer: [], seller: [] }, wouldBeFlags: 0, restrictedAt: null, restrictedBy: null }, createdAt: this.now()
     };
     await this.getDb().insert('conversations', 'conversation_id', conversation.conversationId, conversation);
     return conversation;
@@ -40,9 +43,14 @@ export class MessagingStore {
   }
 
   async listConversations({ sellerId, buyerId, limit = 50 } = {}) {
-    const rows = await this.getDb().getAll('conversations', 5000, 0);
+    const where = [];
+    const params = [];
+    if (sellerId) { where.push("data->>'sellerId' = ?"); params.push(sellerId); }
+    if (buyerId) { where.push("data->>'buyerId' = ?"); params.push(buyerId); }
+    if (where.length === 0) return [];
+    const rows = await this.getDb().query('conversations', where.join(' AND '), params, limit);
     return rows.map(data)
-      .filter(c => c && (!sellerId || c.sellerId === sellerId) && (!buyerId || c.buyerId === buyerId))
+      .filter(Boolean)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, limit);
   }
@@ -81,26 +89,50 @@ export class MessagingStore {
     return next;
   }
 
+  /** The latest `limit` messages of a conversation, oldest first. */
   async listMessages(conversationId, { limit = 200 } = {}) {
-    const rows = await this.getDb().getAll('messages', 20000, 0);
+    if (!conversationId) return [];
+    const rows = await this.getDb().query('messages', "data->>'conversationId' = ?", [conversationId], limit);
     return rows.map(data)
-      .filter(m => m && m.conversationId === conversationId)
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-      .slice(-limit);
+      .filter(Boolean)
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   }
 
-  /** Held messages last updated at or before `olderThanIso` (bounded scan, like listMessages). */
-  async listHeld({ olderThanIso = null, reasons = null, limit = 200 } = {}) {
-    const rows = await this.getDb().getAll('messages', 20000, 0);
+  /**
+   * Messages in `state` (optionally with one of `reasons`) last updated at or before `olderThanIso`,
+   * oldest first. Bounded: reads at most `scanLimit` matching rows (newest first) per call.
+   */
+  async listByState({ state, reasons = null, olderThanIso = null, limit = 200, scanLimit = 2000 } = {}) {
+    const where = ["data->>'deliveryState' = ?"];
+    const params = [state];
+    if (Array.isArray(reasons) && reasons.length) {
+      where.push(`data->>'holdReason' IN (${reasons.map(() => '?').join(', ')})`);
+      params.push(...reasons);
+    }
+    if (olderThanIso) {
+      where.push("COALESCE(data->>'updatedAt', data->>'createdAt') <= ?");
+      params.push(olderThanIso);
+    }
+    const rows = await this.getDb().query('messages', where.join(' AND '), params, scanLimit);
     return rows.map(data)
-      .filter(m => m && m.deliveryState === 'held' && (!reasons || reasons.includes(m.holdReason)) && (!olderThanIso || String(m.updatedAt || m.createdAt) <= olderThanIso))
+      .filter(Boolean)
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
       .slice(0, limit);
   }
 
+  /** Held messages last updated at or before `olderThanIso`. */
+  listHeld({ olderThanIso = null, reasons = null, limit = 200 } = {}) {
+    return this.listByState({ state: 'held', reasons, olderThanIso, limit });
+  }
+
+  /** Messages stuck `pending` (the check never finished) last updated at or before `olderThanIso`. */
+  listStalePending({ olderThanIso, limit = 200 } = {}) {
+    return this.listByState({ state: 'pending', olderThanIso, limit });
+  }
+
   async findByVerdictId(verdictId) {
     if (!verdictId) return null;
-    const rows = await this.getDb().getAll('messages', 20000, 0);
-    return rows.map(data).find(m => m && m.verdictId === verdictId) || null;
+    const rows = await this.getDb().query('messages', "data->>'verdictId' = ?", [verdictId], 1);
+    return data(rows[0]) || null;
   }
 }

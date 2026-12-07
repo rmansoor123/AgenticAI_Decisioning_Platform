@@ -29,15 +29,18 @@ export class LabelStore {
     return record;
   }
 
+  /** Indexed query (expression indexes on policyId / verdictId / caseId); newest first, at most `limit`. */
   async list({ policyId, caseId, verdictId, sinceIso, limit = 5000 } = {}) {
-    const rows = await this.getDb().getAll('safety_labels', 20000, 0);
+    const where = [];
+    const params = [];
+    for (const [field, value] of [['policyId', policyId], ['caseId', caseId], ['verdictId', verdictId]]) {
+      if (value) { where.push(`data->>'${field}' = ?`); params.push(value); }
+    }
+    if (sinceIso) { where.push("data->>'createdAt' >= ?"); params.push(sinceIso); }
+    const rows = await this.getDb().query('safety_labels', where.join(' AND '), params, limit);
     return rows
       .map(data)
-      .filter(l => l
-        && (!policyId || l.policyId === policyId)
-        && (!caseId || l.caseId === caseId)
-        && (!verdictId || l.verdictId === verdictId)
-        && (!sinceIso || l.createdAt >= sinceIso))
+      .filter(Boolean)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, limit);
   }

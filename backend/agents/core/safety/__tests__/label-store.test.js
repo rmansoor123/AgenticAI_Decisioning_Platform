@@ -1,15 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { LabelStore, LABELS } from '../label-store.js';
+import { fakeQueryDb } from './helpers/fake-query-db.js';
 
 function fakeDb() {
-  const rows = new Map();
-  return {
-    rows,
-    insert: async (_t, _pk, id, data) => { rows.set(id, { data: structuredClone(data) }); },
-    getAll: async () => [...rows.values()],
-    getById: async (_t, _pk, id) => rows.get(id) || null,
-    delete: async (_t, _pk, id) => { rows.delete(id); }
-  };
+  const db = fakeQueryDb();
+  db.rows = db.tables.get('safety_labels') || new Map();
+  db.tables.set('safety_labels', db.rows);
+  return db;
 }
 let n = 0;
 const store = (db, now = () => '2026-12-06T10:00:00.000Z') => new LabelStore({ getDb: () => db, now, idFn: () => `LBL-${++n}` });
@@ -62,5 +59,28 @@ describe('LabelStore', () => {
     const r = await st.list({ verdictId: 'SV-2' });
     expect(r).toHaveLength(1);
     expect(r[0].verdictId).toBe('SV-2');
+  });
+});
+
+describe('LabelStore indexed list (A7)', () => {
+  it('filters through one indexed query, newest first', async () => {
+    const db = fakeDb();
+    let t = Date.parse('2026-12-06T10:00:00Z');
+    const s = new LabelStore({ getDb: () => db, now: () => new Date(t++).toISOString(), idFn: () => `LBL-Q${t}` });
+    await s.add({ verdictId: 'SV-1', caseId: 'C1', policyId: 'P1', label: 'violation', reviewer: 'a' });
+    await s.add({ verdictId: 'SV-2', caseId: 'C2', policyId: 'P1', label: 'benign', reviewer: 'a' });
+    await s.add({ verdictId: 'SV-3', caseId: 'C1', policyId: 'P2', label: 'benign', reviewer: 'a' });
+    db.calls.length = 0;
+    expect((await s.list({ policyId: 'P1' })).map(l => l.verdictId)).toEqual(['SV-2', 'SV-1']);
+    expect((await s.list({ caseId: 'C1', policyId: 'P2' })).map(l => l.verdictId)).toEqual(['SV-3']);
+    expect((await s.list({ verdictId: 'SV-1' }))).toHaveLength(1);
+    expect((await s.list({ sinceIso: '2026-12-06T10:00:00.001Z', limit: 5 })).map(l => l.verdictId)).toEqual(['SV-3', 'SV-2']);
+    expect(db.calls.some(c => c.op === 'getAll')).toBe(false);
+    expect(db.calls.filter(c => c.op === 'query').map(c => [c.where, c.params, c.limit])).toEqual([
+      ["data->>'policyId' = ?", ['P1'], 5000],
+      ["data->>'policyId' = ? AND data->>'caseId' = ?", ['P2', 'C1'], 5000],
+      ["data->>'verdictId' = ?", ['SV-1'], 5000],
+      ["data->>'createdAt' >= ?", ['2026-12-06T10:00:00.001Z'], 5]
+    ]);
   });
 });
