@@ -364,6 +364,14 @@ import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-
 import { initSafety } from '../agents/core/safety/bootstrap.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
+import { getSafetyRuntime } from '../agents/core/safety/index.js';
+import { MessagingService } from '../services/trust-safety/messaging/messaging-service.js';
+import { MessagingStore } from '../services/trust-safety/messaging/messaging-store.js';
+import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rate-limiter.js';
+import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
+import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
+import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
+import { emitRiskEvent as emitMessagingRiskEvent } from '../services/risk-profile/emit-event.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
 import caseQueueRouter from '../services/case-queue/index.js';
@@ -1039,6 +1047,22 @@ app.use('/api/risk-profile', riskProfileRouter);
 // Safety Checklist (AI Safety page data source)
 app.use('/api/safety-checklist', safetyChecklistRouter);
 app.use('/api/trust-safety', trustSafetyRouter);
+
+// Marketplace messaging (spec 9.1)
+const messagingStore = new MessagingStore({ getDb: getDbOps });
+const messagingService = new MessagingService({
+  store: messagingStore,
+  getEngine: () => getSafetyRuntime()?.engine || null,
+  eventBus: getSafetyEventBus(),
+  emitRiskEvent: emitMessagingRiskEvent,
+  createReviewCase: (args) => createSafetyReviewCase(getDbOps, args),
+  rateLimiter: new SenderRateLimiter(),
+  enrichUrls,
+  getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
+  policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null
+});
+messagingService.attach(getSafetyEventBus());
+app.use('/api/messaging', createMessagingRouter({ service: messagingService, store: messagingStore }));
 
 // Observability
 app.use('/api/observability', observabilityRouter);
