@@ -1,0 +1,57 @@
+// Test helper: an in-memory db_ops double that implements query(table, where, params, limit)
+// for the subset of SQL the safety / messaging stores emit, and records every call so tests
+// can assert indexed lookups (no getAll scans). Rows come back newest first (ORDER BY created_at DESC).
+const FIELD = String.raw`data->>'(\w+)'`;
+const CLAUSES = [
+  [new RegExp(`^${FIELD} = \\?$`), (m) => ({ fields: [m[1]], op: 'eq', arity: 1 })],
+  [new RegExp(`^${FIELD} >= \\?$`), (m) => ({ fields: [m[1]], op: 'gte', arity: 1 })],
+  [new RegExp(`^${FIELD} IN \\(((?:\\?, )*\\?)\\)$`), (m) => ({ fields: [m[1]], op: 'in', arity: m[2].split(',').length })],
+  [new RegExp(`^COALESCE\\(${FIELD}, ${FIELD}\\) <= \\?$`), (m) => ({ fields: [m[1], m[2]], op: 'lte', arity: 1 })]
+];
+
+function compile(where) {
+  if (!where) return [];
+  return where.split(' AND ').map((part) => {
+    const clause = part.trim().replace(/^\((.*)\)$/, '$1');
+    for (const [re, build] of CLAUSES) {
+      const m = re.exec(clause);
+      if (m) return build(m);
+    }
+    throw new Error(`fake-query-db: unsupported clause "${clause}"`);
+  });
+}
+
+export function fakeQueryDb({ slow = false } = {}) {
+  const tick = () => (slow ? new Promise(r => setImmediate(r)) : null);
+  const tables = new Map();
+  const calls = [];
+  const t = (n) => { if (!tables.has(n)) tables.set(n, new Map()); return tables.get(n); };
+  return {
+    tables,
+    calls,
+    insert: async (n, _pk, id, data) => { calls.push({ op: 'insert', table: n }); await tick(); t(n).set(id, { data: structuredClone(data) }); },
+    getById: async (n, _pk, id) => { calls.push({ op: 'getById', table: n }); await tick(); return t(n).get(id) || null; },
+    getAll: async (n) => { calls.push({ op: 'getAll', table: n }); return [...t(n).values()].reverse(); },
+    delete: async (n, _pk, id) => { calls.push({ op: 'delete', table: n }); t(n).delete(id); },
+    query: async (n, where = '', params = [], limit = 100) => {
+      calls.push({ op: 'query', table: n, where, params: [...params], limit });
+      await tick();
+      const clauses = compile(where);
+      const rows = [...t(n).values()].reverse().filter(({ data }) => {
+        let i = 0;
+        return clauses.every((c) => {
+          const args = params.slice(i, i + c.arity);
+          i += c.arity;
+          const v = c.fields.map(f => data[f]).find(x => x !== null && x !== undefined);
+          const s = v === null || v === undefined ? null : String(v);
+          if (c.op === 'eq') return s === String(args[0]);
+          if (c.op === 'in') return s !== null && args.map(String).includes(s);
+          if (c.op === 'gte') return s !== null && s >= String(args[0]);
+          if (c.op === 'lte') return s !== null && s <= String(args[0]);
+          return false;
+        });
+      });
+      return rows.slice(0, limit);
+    }
+  };
+}

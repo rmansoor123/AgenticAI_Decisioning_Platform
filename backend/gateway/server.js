@@ -359,10 +359,20 @@ import feedbackRouter from '../services/feedback/index.js';
 import { getEvalTracker } from '../agents/core/eval-tracker.js';
 import riskProfileRouter from '../services/risk-profile/index.js';
 import safetyChecklistRouter from '../services/safety-checklist/index.js';
-import trustSafetyRouter, { setSafetyInitError } from '../services/trust-safety/api/index.js';
+import trustSafetyRouter, { setSafetyInitError, setMessagingService } from '../services/trust-safety/api/index.js';
 import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-queue/approval-cases.js';
 import { initSafety } from '../agents/core/safety/bootstrap.js';
+import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
+import { getSafetyRuntime } from '../agents/core/safety/index.js';
+import { AutoDemoter, startAutoDemotion } from '../agents/core/safety/auto-demotion.js';
+import { MessagingService } from '../services/trust-safety/messaging/messaging-service.js';
+import { MessagingStore } from '../services/trust-safety/messaging/messaging-store.js';
+import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rate-limiter.js';
+import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
+import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
+import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
+import { emitRiskEvent as emitMessagingRiskEvent } from '../services/risk-profile/emit-event.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
 import caseQueueRouter from '../services/case-queue/index.js';
@@ -444,8 +454,21 @@ if (!db_ops) {
 // AI Trust & Safety — engine, containment and agent hooks
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
-  const safetyRuntime = await initSafety({ getDb: getDbOps });
-  if (safetyRuntime) registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
+  const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
+  if (safetyRuntime) {
+    registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
+    const autoDemoter = new AutoDemoter({
+      registry: safetyRuntime.registry,
+      labelStore: safetyRuntime.labelStore,
+      onDemoted: async (d) => {
+        await createSafetyReviewCase(getDbOps, { kind: 'policy_demotion', entityId: d.policyId, entityType: 'policy', content: d.reason });
+        getSafetyEventBus().publish('safety:policy:demoted', d);
+      }
+    });
+    safetyRuntime.autoDemoter = autoDemoter;
+    const intervalMs = Math.max(60_000, Number(process.env.SAFETY_AUTO_DEMOTION_INTERVAL_MS) || 3_600_000);
+    startAutoDemotion({ demoter: autoDemoter, intervalMs, initialDelayMs: 300_000 });
+  }
 } catch (err) {
   setSafetyInitError(err);
   console.error(`[safety] FAILED TO INITIALIZE — agents are running WITHOUT the safety engine: ${err.message}`);
@@ -1038,6 +1061,41 @@ app.use('/api/risk-profile', riskProfileRouter);
 // Safety Checklist (AI Safety page data source)
 app.use('/api/safety-checklist', safetyChecklistRouter);
 app.use('/api/trust-safety', trustSafetyRouter);
+
+// Marketplace messaging (spec 9.1)
+if (process.env.MESSAGING_API_ENABLED !== 'false') {
+  const messagingStore = new MessagingStore({ getDb: getDbOps });
+  const messagingService = new MessagingService({
+    store: messagingStore,
+    getEngine: () => getSafetyRuntime()?.engine || null,
+    eventBus: getSafetyEventBus(),
+    // Only emit for sellers that exist; sandbox sellers must not pollute risk profiles.
+    // Never throws: a failed lookup must not fail the send that triggered it.
+    emitRiskEvent: async (event) => {
+      try {
+        if (!(await getDbOps().getById('sellers', 'seller_id', event.sellerId))) {
+          console.log(`[messaging] risk event skipped: unknown seller ${event.sellerId}`);
+          return;
+        }
+        return await emitMessagingRiskEvent(event);
+      } catch (err) {
+        console.warn(`[messaging] risk event failed for seller ${event.sellerId}: ${err.message}`);
+      }
+    },
+    createReviewCase: (args) => createSafetyReviewCase(getDbOps, args),
+    rateLimiter: new SenderRateLimiter(),
+    enrichUrls,
+    getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
+    policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null,
+    // Kill switch (everything to shadow) also disables the restricted-conversation link/attachment pre-filter.
+    isKillSwitchOn: () => getSafetyRuntime()?.controls?.isKillSwitchOn?.() === true
+  });
+  messagingService.attach(getSafetyEventBus());
+  setMessagingService(messagingService);
+  app.use('/api/messaging', createMessagingRouter({ service: messagingService, store: messagingStore }));
+} else {
+  console.log('[messaging] API disabled');
+}
 
 // Observability
 app.use('/api/observability', observabilityRouter);

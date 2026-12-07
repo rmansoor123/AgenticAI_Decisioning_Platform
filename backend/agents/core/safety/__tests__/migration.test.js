@@ -28,3 +28,20 @@ describe('014-ai-trust-safety migration', () => {
     }
   });
 });
+
+describe('017-ai-trust-safety-b2a-indexes migration', () => {
+  it('creates idempotent expression indexes (SQLite) matching the Postgres twin and init-postgres.sql', async () => {
+    const m = await import('../../../../shared/common/migrations/017-ai-trust-safety-b2a-indexes.js');
+    const { readFileSync } = await import('fs');
+    const statements = [];
+    m.up({ exec: (sql) => statements.push(sql) });
+    expect(statements).toContain("CREATE INDEX IF NOT EXISTS idx_messages_state_reason ON messages (json_extract(data, '$.deliveryState'), json_extract(data, '$.holdReason'))");
+    expect(statements.every(s => s.startsWith('CREATE INDEX IF NOT EXISTS'))).toBe(true);
+    const pg = readFileSync(new URL('../../../../shared/common/migrations/017-ai-trust-safety-b2a-indexes.pg.sql', import.meta.url), 'utf8');
+    const init = readFileSync(new URL('../../../../shared/common/init-postgres.sql', import.meta.url), 'utf8');
+    for (const [name] of m.INDEXES) {
+      expect(pg).toContain(`CREATE INDEX IF NOT EXISTS ${name} `);
+      expect(init).toContain(`CREATE INDEX IF NOT EXISTS ${name} `);
+    }
+  });
+});

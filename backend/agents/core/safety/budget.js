@@ -1,6 +1,7 @@
 // backend/agents/core/safety/budget.js
 /**
- * SafetyBudget — daily spend cap shared by every paid safety LLM call.
+ * SafetyBudget — daily spend cap for paid safety LLM calls (one per partition;
+ * see PartitionedSafetyBudget below).
  * Redis keeps one counter per UTC day so the cap holds across gateway
  * replicas; without Redis a per-process counter keeps the cap per replica.
  * The provider may be async. Spend counted while Redis was unreachable is flushed
@@ -9,15 +10,16 @@
 const DAY_SECONDS = 172800;
 
 export class SafetyBudget {
-  constructor({ dailyCapUsd, redisProvider = () => null, clock = () => Date.now() }) {
-    this.dailyCapUsd = Number.isFinite(dailyCapUsd) && dailyCapUsd >= 0 ? dailyCapUsd : 5;
+  constructor({ dailyCapUsd, redisProvider = () => null, clock = () => Date.now(), keyPrefix = 'safety:spend', defaultCapUsd = 5 }) {
+    this.dailyCapUsd = Number.isFinite(dailyCapUsd) && dailyCapUsd >= 0 ? dailyCapUsd : defaultCapUsd;
     this.redisProvider = redisProvider;
     this.clock = clock;
+    this.keyPrefix = keyPrefix;
     this.local = new Map();
   }
 
   _key() {
-    return `safety:spend:${new Date(this.clock()).toISOString().slice(0, 10)}`;
+    return `${this.keyPrefix}:${new Date(this.clock()).toISOString().slice(0, 10)}`;
   }
 
   async spentToday() {
@@ -67,6 +69,45 @@ export class SafetyBudget {
   }
 }
 
-export function createSafetyBudget(redisProvider) {
-  return new SafetyBudget({ dailyCapUsd: Number(process.env.SAFETY_DAILY_BUDGET_USD || 5), redisProvider });
+/**
+ * Checkpoint-partitioned budget. Callers that know their checkpoint select a
+ * partition with forCheckpoint() (partitionFor in constants.js); everything
+ * else (and every checkpoint without its own partition) uses the base budget.
+ * Untrusted end-user traffic (the `message` checkpoint) gets its own cap so it
+ * can never exhaust the budget agent checkpoints depend on.
+ */
+export class PartitionedSafetyBudget {
+  constructor({ base, partitions = {} }) {
+    this.base = base;
+    this.partitions = partitions;
+  }
+
+  forCheckpoint(checkpoint) {
+    return (checkpoint && Object.hasOwn(this.partitions, checkpoint)) ? this.partitions[checkpoint] : this.base;
+  }
+
+  get dailyCapUsd() { return this.base.dailyCapUsd; }
+  spentToday() { return this.base.spentToday(); }
+  canSpend(estimateUsd) { return this.base.canSpend(estimateUsd); }
+  record(costUsd) { return this.base.record(costUsd); }
+
+  /** { [checkpoint]: { capUsd, spentTodayUsd } } for the dedicated partitions. */
+  async partitionSnapshot() {
+    const out = {};
+    for (const [checkpoint, b] of Object.entries(this.partitions)) {
+      let spentTodayUsd = null;
+      try { spentTodayUsd = await b.spentToday(); } catch { spentTodayUsd = null; }
+      out[checkpoint] = { capUsd: b.dailyCapUsd, spentTodayUsd };
+    }
+    return out;
+  }
+}
+
+export function createSafetyBudget(redisProvider, env = process.env) {
+  return new PartitionedSafetyBudget({
+    base: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_DAILY_BUDGET_USD || 5), redisProvider }),
+    partitions: {
+      message: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_MESSAGE_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:message', defaultCapUsd: 2 })
+    }
+  });
 }

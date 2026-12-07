@@ -27,7 +27,8 @@ const DOMAIN_WEIGHTS = {
   item_setup: 0.07,
   pricing: 0.08,
   profile_updates: 0.07,
-  returns: 0.07
+  returns: 0.07,
+  messaging: 0.03
 };
 
 // ── Core Functions ───────────────────────────────────────────────────────────

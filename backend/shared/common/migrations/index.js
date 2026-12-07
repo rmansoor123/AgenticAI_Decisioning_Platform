@@ -18,6 +18,8 @@ import lifecycleTables from './012-lifecycle-tables.js';
 import safetyChecklist from './013-safety-checklist.js';
 import aiTrustSafety from './014-ai-trust-safety.js';
 import aiTrustSafetyB1 from './015-ai-trust-safety-b1.js';
+import aiTrustSafetyB2a from './016-ai-trust-safety-b2a.js';
+import aiTrustSafetyB2aIndexes from './017-ai-trust-safety-b2a-indexes.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -34,7 +36,9 @@ const migrations = [
   { version: '012', name: 'lifecycle-tables', migration: lifecycleTables },
   { version: '013', name: 'safety-checklist', migration: safetyChecklist },
   { version: '014', name: 'ai-trust-safety', migration: aiTrustSafety },
-  { version: '015', name: 'ai-trust-safety-b1', migration: aiTrustSafetyB1 }
+  { version: '015', name: 'ai-trust-safety-b1', migration: aiTrustSafetyB1 },
+  { version: '016', name: 'ai-trust-safety-b2a', migration: aiTrustSafetyB2a },
+  { version: '017', name: 'ai-trust-safety-b2a-indexes', migration: aiTrustSafetyB2aIndexes }
 ];
 
 /**

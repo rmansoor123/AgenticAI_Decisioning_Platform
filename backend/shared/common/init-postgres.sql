@@ -446,6 +446,32 @@ CREATE TABLE IF NOT EXISTS safety_eval_runs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ
 );
+CREATE TABLE IF NOT EXISTS conversations (
+    conversation_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_seller ON conversations ((data->>'sellerId'));
+CREATE INDEX IF NOT EXISTS idx_conversations_buyer ON conversations ((data->>'buyerId'));
+CREATE TABLE IF NOT EXISTS messages (
+    message_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages ((data->>'conversationId'));
+CREATE INDEX IF NOT EXISTS idx_messages_verdict ON messages ((data->>'verdictId'));
+CREATE INDEX IF NOT EXISTS idx_messages_state_reason ON messages ((data->>'deliveryState'), (data->>'holdReason'));
+CREATE TABLE IF NOT EXISTS safety_labels (
+    label_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_safety_labels_policy ON safety_labels ((data->>'policyId'));
+CREATE INDEX IF NOT EXISTS idx_safety_labels_verdict ON safety_labels ((data->>'verdictId'));
+CREATE INDEX IF NOT EXISTS idx_safety_labels_case ON safety_labels ((data->>'caseId'));
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,

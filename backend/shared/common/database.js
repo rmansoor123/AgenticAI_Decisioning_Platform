@@ -219,7 +219,10 @@ function getIdField(table) {
     containment_events: 'event_id',
     capability_manifests: 'agent_id',
     safety_exemplars_meta: 'exemplar_id',
-    safety_eval_runs: 'run_id'
+    safety_eval_runs: 'run_id',
+    conversations: 'conversation_id',
+    messages: 'message_id',
+    safety_labels: 'label_id'
   };
   return idFields[table] || 'id';
 }

@@ -83,7 +83,7 @@ export function aggregateClaims(results) {
 }
 
 export class ClaimVerifier {
-  constructor({ client, budget, costTracker, model = process.env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini', nli = null, nliMinConfidence = 0.7, maxClaims = 8, estimateUsd = 0.001, boundaryFn = () => randomBytes(6).toString('hex') }) {
+  constructor({ client, budget, costTracker, model = process.env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini', nli = null, nliMinConfidence = 0.7, maxClaims = 8, estimateUsd = 0.001, boundaryFn = () => randomBytes(6).toString('hex'), rateLimiter = null }) {
     this.client = client;
     this.budget = budget;
     this.costTracker = costTracker;
@@ -93,10 +93,12 @@ export class ClaimVerifier {
     this.maxClaims = maxClaims;
     this.estimateUsd = estimateUsd;
     this.boundaryFn = boundaryFn;
+    this.rateLimiter = rateLimiter;
   }
 
   /** One structured call; `data` is wrapped in a fresh per-call boundary that the system prompt names. */
   async _call(promptFor, prefix, data, schema) {
+    if (this.rateLimiter && !this.rateLimiter.tryAcquire()) throw new LayerSkippedError('grounding', 'rate_limited');
     const boundary = this.boundaryFn();
     const system = promptFor(boundary);
     const user = `${prefix}${wrapUntrusted(data, boundary).wrapped}`;

@@ -5,6 +5,8 @@
  * safety_verdicts, publishes on the event bus, produces to Kafka and sends a
  * Langfuse trace with one span per layer.
  */
+import { PRIVATE_CONTENT_CHECKPOINTS } from './constants.js';
+
 const RECENT_MAX = 500;
 const LATENCY_SAMPLES = 500;
 const ACTION_KEYS = ['allow', 'flag', 'escalate', 'block'];
@@ -85,7 +87,8 @@ export class VerdictStore {
       this._background('verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict));
       this._background('trace', () => this._trace(verdict));
     }
-    this._publish('safety:verdict', slim);
+    // Broadcast streams never carry private content (e.g. buyer/seller messages); the stored verdict keeps it for admins.
+    this._publish('safety:verdict', PRIVATE_CONTENT_CHECKPOINTS.includes(slim.checkpoint) ? { ...slim, contentPreview: null } : slim);
     this._background('Kafka produce', () => this._produce(verdict));
   }
 
@@ -138,13 +141,14 @@ export class VerdictStore {
     return this.recent.slice(-limit).reverse();
   }
 
-  async list({ limit = 100, checkpoint, action, agentId, policyId } = {}) {
+  async list({ limit = 100, checkpoint, action, agentId, policyId, filter = null } = {}) {
     const rows = await this.getDb().getAll('safety_verdicts', Math.min(limit * 5, 2000), 0);
     return rows.map(r => r.data)
       .filter(v => (!checkpoint || v.checkpoint === checkpoint)
         && (!action || v.action === action || v.wouldBeAction === action)
         && (!agentId || v.agentId === agentId)
-        && (!policyId || v.policyResults?.some(r => r.policyId === policyId)))
+        && (!policyId || v.policyResults?.some(r => r.policyId === policyId))
+        && (!filter || filter(v)))
       .slice(0, limit);
   }
 

@@ -5,16 +5,26 @@
  */
 import express from 'express';
 import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
-import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
+import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS, PRIVATE_CONTENT_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
-import { requireSafetyAdmin } from './admin-auth.js';
+import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
+import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
 
 const router = express.Router();
 router.use(requireSafetyAdmin());
+const adminRead = requireSafetyAdminRead();
+const isPrivate = (checkpoint) => PRIVATE_CONTENT_CHECKPOINTS.includes(checkpoint);
+const adminRequired = (res) => res.status(401).json({ success: false, error: 'admin token required: message verdicts expose private messages', adminRequired: true });
 let initError = null;
 
 export function setSafetyInitError(err) {
   initError = err;
+}
+
+// Messaging service (set by the gateway when MESSAGING_API_ENABLED); admin restriction lifts go through this router's admin gate.
+let messagingService = null;
+export function setMessagingService(service) {
+  messagingService = service;
 }
 
 function runtimeOr503(res) {
@@ -57,11 +67,13 @@ router.get('/status', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   let spentTodayUsd = null;
   try { spentTodayUsd = rt.budget ? await rt.budget.spentToday() : null; } catch { spentTodayUsd = null; }
+  let partitions = null;
+  try { partitions = typeof rt.budget?.partitionSnapshot === 'function' ? await rt.budget.partitionSnapshot() : null; } catch { partitions = null; }
   res.json({ success: true, data: {
     enabled: true,
     layers: rt.cascade.installedLayerNames(),
     layerStatus: rt.layerStatus || [],
-    budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd } : null,
+    budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd, ...(partitions ? { partitions } : {}) } : null,
     policyCount: rt.registry.list().length,
     controls: rt.controls.snapshot()
   } });
@@ -72,21 +84,29 @@ router.get('/stats', handle(async (_req, res) => {
   res.json({ success: true, data: { verdicts: rt.verdictStore.getStats(), containment: rt.events.getStats() } });
 }));
 
+// Message-checkpoint verdicts carry private message text: listed only with the admin token.
 router.get('/verdicts/recent', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
-  res.json({ success: true, data: rt.verdictStore.getRecent(parseLimit(req.query.limit, 50)) });
+  const admin = isSafetyAdmin(req);
+  const recent = rt.verdictStore.getRecent(admin ? parseLimit(req.query.limit, 50) : 500).filter(v => admin || !isPrivate(v.checkpoint));
+  res.json({ success: true, data: recent.slice(0, parseLimit(req.query.limit, 50)) });
 }));
 
 router.get('/verdicts', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const { checkpoint, action, agentId, policyId } = req.query;
-  res.json({ success: true, data: await rt.verdictStore.list({ limit: parseLimit(req.query.limit, 100), checkpoint, action, agentId, policyId }) });
+  const admin = isSafetyAdmin(req);
+  if (!admin && isPrivate(checkpoint)) return adminRequired(res);
+  // Private (message) verdicts are dropped before `limit`, so non-admins still get up to `limit` agent verdicts.
+  const list = await rt.verdictStore.list({ limit: parseLimit(req.query.limit, 100), checkpoint, action, agentId, policyId, ...(admin ? {} : { filter: v => !isPrivate(v.checkpoint) }) });
+  res.json({ success: true, data: admin ? list : list.filter(v => !isPrivate(v.checkpoint)) });
 }));
 
 router.get('/verdicts/:verdictId', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const verdict = await rt.verdictStore.get(req.params.verdictId);
   if (!verdict) return res.status(404).json({ success: false, error: 'Verdict not found' });
+  if (isPrivate(verdict.checkpoint) && !isSafetyAdmin(req)) return adminRequired(res);
   res.json({ success: true, data: verdict });
 }));
 
@@ -95,7 +115,7 @@ router.post('/check', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const { checkpoint, content, contentType, agentId } = body || {};
   if (!checkpoint || content === undefined) return res.status(400).json({ success: false, error: 'checkpoint and content are required' });
-  const verdict = await rt.engine.check({ checkpoint, content, contentType: contentType || (typeof content === 'string' ? 'text' : 'json'), agentId: agentId || null, dryRun: true });
+  const verdict = await rt.engine.check({ checkpoint, content, contentType: contentType || (typeof content === 'string' ? 'text' : 'json'), agentId: agentId || null, dryRun: true, forceAllLayers: true });
   res.json({ success: true, data: verdict });
 }));
 
@@ -209,8 +229,8 @@ router.patch('/policies/:policyId', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const actor = requireActor(req, res); if (!actor) return;
   if (!rt.registry.get(req.params.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
-  const changes = body.changes;
-  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return bad(res, 'changes must be an object');
+  if (!body.changes || typeof body.changes !== 'object' || Array.isArray(body.changes)) return bad(res, 'changes must be an object');
+  const { lastAutoDemotedAt: _systemManaged, ...changes } = body.changes; // system-managed (auto-demotion)
   if (Object.prototype.hasOwnProperty.call(changes, 'mode')) return res.status(400).json({ success: false, error: 'mode changes must use POST /policies/:policyId/mode' });
   if (Object.prototype.hasOwnProperty.call(changes, 'metrics') || Object.prototype.hasOwnProperty.call(changes, 'promotionGates')) {
     return bad(res, 'metrics and promotionGates are managed by the evidence pipeline');
@@ -305,6 +325,152 @@ router.post('/manifests/:agentId/discovered-tools', handle(async (req, res) => {
   const actor = requireActor(req, res); if (!actor) return;
   if (!body.toolName) return res.status(400).json({ success: false, error: 'toolName is required' });
   res.json({ success: true, data: await rt.manifests.approveDiscoveredTool(req.params.agentId, body.toolName, { actor }) });
+}));
+
+const PRIORITY_RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+const caseData = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
+const REVIEW_LABELS = ['violation', 'benign', 'needs_context'];
+
+async function loadSafetyCase(rt, caseId) {
+  const c = caseData(await rt.getDb().getById('cases', 'case_id', caseId));
+  return c && c.type === 'trust_safety' ? c : null;
+}
+
+router.get('/review/cases', adminRead, handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const status = typeof req.query.status === 'string' ? req.query.status : null;
+  const rows = await rt.getDb().getAll('cases', 5000, 0);
+  const list = rows.map(caseData)
+    .filter(c => c && c.type === 'trust_safety' && (!status || c.status === status))
+    .sort((a, b) => (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, parseLimit(req.query.limit, 200));
+  res.json({ success: true, data: list });
+}));
+
+router.get('/review/cases/:caseId', adminRead, handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const c = await loadSafetyCase(rt, req.params.caseId);
+  if (!c) return res.status(404).json({ success: false, error: 'Case not found' });
+  const verdict = c.verdictId ? await rt.verdictStore.get(c.verdictId) : null;
+  const labels = await rt.labelStore.list({ caseId: c.caseId });
+  res.json({ success: true, data: { case: c, verdict, labels } });
+}));
+
+// Labels are unique per (verdictId, policyId), or (caseId, policyId) when there is no verdict; latest wins.
+async function supersedeLabels(rt, { verdictId, caseId, policyId }) {
+  const existing = verdictId
+    ? await rt.labelStore.list({ verdictId, policyId })
+    : (await rt.labelStore.list({ caseId, policyId })).filter(l => !l.verdictId);
+  const ids = [];
+  for (const l of existing) { await rt.labelStore.remove(l.labelId); ids.push(l.labelId); }
+  return ids;
+}
+
+function validatePolicyForVerdict(rt, body, verdict) {
+  if (!REVIEW_LABELS.includes(body.label)) return { status: 400, error: `label must be one of ${REVIEW_LABELS.join(', ')}` };
+  if (typeof body.policyId !== 'string' || !rt.registry.get(body.policyId)) return { status: 404, error: 'Policy not found' };
+  if (verdict && !verdict.policyResults?.some(r => r.policyId === body.policyId)) return { status: 400, error: 'policy did not evaluate this verdict' };
+  return null;
+}
+
+router.post('/review/cases/:caseId/label', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!REVIEW_LABELS.includes(body.label)) return bad(res, `label must be one of ${REVIEW_LABELS.join(', ')}`);
+  if (typeof body.policyId !== 'string' || !rt.registry.get(body.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const c = await loadSafetyCase(rt, req.params.caseId);
+  if (!c) return res.status(404).json({ success: false, error: 'Case not found' });
+  const verdict = c.verdictId ? await rt.verdictStore.get(c.verdictId) : null;
+  const invalid = validatePolicyForVerdict(rt, body, verdict);
+  if (invalid) return res.status(invalid.status).json({ success: false, error: invalid.error });
+  const pr = verdict?.policyResults?.find(r => r.policyId === body.policyId);
+  const supersededLabelIds = await supersedeLabels(rt, { verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId });
+  const label = await rt.labelStore.add({
+    verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId, policyVersion: pr?.version ?? null, label: body.label,
+    predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict?.checkpoint || null,
+    reviewer: actor, source: 'review_queue', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
+  });
+  const at = new Date().toISOString();
+  const updated = { ...c, updatedAt: at };
+  if (body.label === 'needs_context') {
+    updated.status = 'IN_REVIEW';
+    updated.lastReview = { label: body.label, policyId: body.policyId, reviewer: actor, at };
+  } else {
+    updated.status = 'RESOLVED';
+    updated.resolution = { label: body.label, policyId: body.policyId, reviewer: actor, at };
+  }
+  await rt.getDb().insert('cases', 'case_id', c.caseId, updated);
+  let exemplar = null;
+  let exemplarError = null;
+  if (body.addToExemplars === true && body.label !== 'needs_context' && c.content) {
+    try {
+      exemplar = await rt.exemplars.add({ policyId: body.policyId, text: c.content, label: body.label === 'violation' ? 'violation' : 'benign', source: 'review_queue', actor, verdictId: c.verdictId || null });
+    } catch (e) { exemplarError = String(e?.message || e); }
+  }
+  try {
+    rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: c.caseId, verdictId: c.verdictId || null, policyId: body.policyId, label: body.label, entityType: c.entityType || null, entityId: c.entityId || null });
+  } catch { /* event delivery must not fail an already-written label */ }
+  const data = { label, case: updated, exemplar, supersededLabelIds };
+  if (exemplarError) data.exemplarError = exemplarError;
+  res.status(201).json({ success: true, data });
+}));
+
+router.post('/labels', handle(async (req, res) => {
+  const body = req.body || {};
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!REVIEW_LABELS.includes(body.label)) return bad(res, `label must be one of ${REVIEW_LABELS.join(', ')}`);
+  if (typeof body.policyId !== 'string' || !rt.registry.get(body.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  if (typeof body.verdictId !== 'string') return bad(res, 'verdictId is required');
+  const verdict = await rt.verdictStore.get(body.verdictId);
+  if (!verdict) return res.status(404).json({ success: false, error: 'Verdict not found' });
+  const invalid = validatePolicyForVerdict(rt, body, verdict);
+  if (invalid) return res.status(invalid.status).json({ success: false, error: invalid.error });
+  const pr = verdict.policyResults.find(r => r.policyId === body.policyId);
+  const supersededLabelIds = await supersedeLabels(rt, { verdictId: verdict.verdictId, caseId: null, policyId: body.policyId });
+  const label = await rt.labelStore.add({
+    verdictId: verdict.verdictId, caseId: null, policyId: body.policyId, policyVersion: pr.version ?? null, label: body.label,
+    predicted: pr.wouldBe !== 'allow', checkpoint: verdict.checkpoint || null,
+    reviewer: actor, source: 'inspector', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
+  });
+  try {
+    rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: null, verdictId: verdict.verdictId, policyId: body.policyId, label: body.label, entityType: null, entityId: null });
+  } catch { /* event delivery must not fail an already-written label */ }
+  res.status(201).json({ success: true, data: { label, supersededLabelIds } });
+}));
+
+router.get('/labels', adminRead, handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const policyId = typeof req.query.policyId === 'string' ? req.query.policyId : undefined;
+  res.json({ success: true, data: await rt.labelStore.list({ policyId, limit: parseLimit(req.query.limit, 200) }) });
+}));
+
+router.get('/labels/metrics', adminRead, handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const windowDays = Math.min(90, Math.max(1, Number(req.query.windowDays) || 7));
+  const nowMs = Date.now();
+  const labels = await rt.labelStore.list({ sinceIso: new Date(nowMs - windowDays * 86_400_000).toISOString(), limit: 20000 });
+  res.json({ success: true, data: rt.registry.list().map(p => ({ policyId: p.policyId, mode: p.mode, ...rollingMetrics(labels, { policyId: p.policyId, nowMs, windowDays }) })) });
+}));
+
+router.post('/messaging/conversations/:id/lift-restriction', handle(async (req, res) => {
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!messagingService) return res.status(503).json({ success: false, error: 'messaging is not enabled' });
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+  try {
+    res.json({ success: true, data: await messagingService.liftRestriction(req.params.id, { actor, reason }) });
+  } catch (err) {
+    if (err?.name === 'MessagingError' && Number.isInteger(err.status)) return res.status(err.status).json({ success: false, error: err.code, detail: err.message });
+    throw err;
+  }
+}));
+
+router.post('/auto-demotion/run', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const actor = requireActor(req, res); if (!actor) return;
+  if (!rt.autoDemoter) return res.status(503).json({ success: false, error: 'auto-demotion not running' });
+  res.json({ success: true, data: await rt.autoDemoter.run() });
 }));
 
 export default router;

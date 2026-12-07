@@ -13,7 +13,9 @@ import { LlamaGuardLayer, probeOllamaModel } from './layers/llama-guard-layer.js
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
+import { createSafetyRateLimiter } from './llm-rate-limiter.js';
 import { ExemplarStore } from './exemplar-store.js';
+import { LabelStore } from './label-store.js';
 import { getCostTracker } from '../cost-tracker.js';
 import { PolicyRegistry, createDbPolicyStore } from './policy-registry.js';
 import { SafetyControls, createDbControlsStore } from './controls.js';
@@ -21,7 +23,7 @@ import { SafetyCascade } from './safety-cascade.js';
 import { VerdictCache } from './verdict-cache.js';
 import { VerdictStore } from './verdict-store.js';
 import { SafetyEngine } from './safety-engine.js';
-import { RulesLayer } from './layers/rules-layer.js';
+import { RulesLayer, DETECTORS } from './layers/rules-layer.js';
 import { createModerationLayer } from './layers/moderation-layer.js';
 import { AGENT_SAFETY_POLICIES } from './policies/agent-safety-pack.js';
 import { ManifestRegistry, createDbManifestStore } from './containment/capability-manifest.js';
@@ -34,7 +36,7 @@ import { setSafetyRuntime, getSafetyRuntime } from './index.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
 
-const REQUIRED_TABLES = ['safety_policies', 'safety_verdicts', 'safety_controls', 'containment_events', 'capability_manifests', 'safety_exemplars_meta', 'safety_eval_runs'];
+const REQUIRED_TABLES = ['safety_policies', 'safety_verdicts', 'safety_controls', 'containment_events', 'capability_manifests', 'safety_exemplars_meta', 'safety_eval_runs', 'safety_labels'];
 
 async function verifyTables(getDb) {
   const missing = [];
@@ -50,8 +52,8 @@ async function verifyTables(getDb) {
   }
 }
 
-export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer }) {
-  const layers = [new RulesLayer()];
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null }) {
+  const layers = [new RulesLayer({ extraDetectors })];
   const layerStatus = [{ name: 'rules', installed: true, reason: null }];
   const note = (name, installed, reason = null) => {
     layerStatus.push({ name, installed, reason });
@@ -82,9 +84,9 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   if (key && key !== 'your_openai_key') {
     const model = env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini';
     const openai = makeOpenAI({ apiKey: key, timeout: 10000, maxRetries: 1 });
-    layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model }));
+    layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model, rateLimiter }));
     note('llm_judge', true);
-    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model }) }));
+    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model, rateLimiter }) }));
     note('grounding', true);
   } else {
     note('llm_judge', false, 'OPENAI_API_KEY missing');
@@ -118,7 +120,28 @@ export function createSafetyRedisProvider({ getClient = getRedisClient, isAvaila
   };
 }
 
-export async function initSafety({ getDb }) {
+/** Validates every pack up front (nothing is registered if any pack is bad). */
+export function mergePacks(packs, { coreDetectorNames = [], existingPolicyIds = [] } = {}) {
+  const core = new Set(coreDetectorNames);
+  const extraDetectors = {};
+  const seen = new Set(existingPolicyIds);
+  const policies = [];
+  for (const pack of packs) {
+    for (const [name, fn] of Object.entries(pack.detectors || {})) {
+      if (core.has(name)) throw new Error(`Detector "${name}" (pack ${pack.name}) would override a core detector`);
+      if (Object.hasOwn(extraDetectors, name)) throw new Error(`Detector "${name}" defined by more than one pack`);
+      extraDetectors[name] = fn;
+    }
+    for (const def of pack.policies || []) {
+      if (seen.has(def.policyId)) throw new Error(`Policy ${def.policyId} defined twice (pack ${pack.name})`);
+      seen.add(def.policyId);
+      policies.push(def);
+    }
+  }
+  return { extraDetectors, policies };
+}
+
+export async function initSafety({ getDb, packs = [] }) {
   if (process.env.SAFETY_ENABLED === 'false') {
     console.warn('[safety] SAFETY_ENABLED=false — safety engine disabled; agents run without guardrails');
     return null;
@@ -128,6 +151,11 @@ export async function initSafety({ getDb }) {
   const registry = new PolicyRegistry({ store: createDbPolicyStore(getDb) });
   await registry.init();
   for (const def of AGENT_SAFETY_POLICIES) await registry.register(def);
+  const { extraDetectors, policies: packPolicies } = mergePacks(packs, {
+    coreDetectorNames: Object.keys(DETECTORS),
+    existingPolicyIds: AGENT_SAFETY_POLICIES.map(p => p.policyId)
+  });
+  for (const def of packPolicies) await registry.register(def);
 
   const controls = new SafetyControls({ store: createDbControlsStore(getDb) });
   await controls.init();
@@ -136,7 +164,8 @@ export async function initSafety({ getDb }) {
   const redisProvider = () => { const c = getRedisClient(); return isRedisAvailable() ? c : null; };
   const budget = createSafetyBudget(createSafetyRedisProvider());
   const vectorClient = createEvalServiceVectorClient();
-  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker() });
+  const rateLimiter = createSafetyRateLimiter();
+  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter });
 
   const cascade = new SafetyCascade({
     layers,
@@ -173,6 +202,7 @@ export async function initSafety({ getDb }) {
   });
   const engine = new SafetyEngine({ registry, cascade, controls, verdictStore });
   const exemplars = new ExemplarStore({ getDb, vectorClient });
+  const labelStore = new LabelStore({ getDb });
 
   const manifests = new ManifestRegistry({ store: createDbManifestStore(getDb) });
   await manifests.init();
@@ -186,7 +216,7 @@ export async function initSafety({ getDb }) {
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
-  console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore });
+  console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

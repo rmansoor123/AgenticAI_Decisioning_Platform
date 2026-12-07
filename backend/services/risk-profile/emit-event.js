@@ -23,7 +23,9 @@ const DOMAIN_WEIGHTS = {
   review:             0.02,
   behavioral:         0.02,
   buyer_trust:        0.01,
-  policy_enforcement: 0.01
+  policy_enforcement: 0.01,
+  // Messaging safety (restricted conversations); additive, no existing events use it
+  messaging:          0.03
 };
 
 function calculateDecayedScore(originalScore, createdAt) {

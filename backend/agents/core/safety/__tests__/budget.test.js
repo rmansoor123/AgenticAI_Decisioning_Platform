@@ -108,3 +108,26 @@ describe('SafetyBudget', () => {
     expect(budget.local.get('safety:spend:2026-12-06')).toBeCloseTo(0.7);
   });
 });
+
+describe('PartitionedSafetyBudget (A3)', () => {
+  it('exhausting the message partition leaves agent checkpoints unaffected', async () => {
+    const { PartitionedSafetyBudget, SafetyBudget, createSafetyBudget } = await import('../budget.js');
+    const { partitionFor } = await import('../constants.js');
+    const b = new PartitionedSafetyBudget({
+      base: new SafetyBudget({ dailyCapUsd: 5 }),
+      partitions: { message: new SafetyBudget({ dailyCapUsd: 0.01, keyPrefix: 'safety:spend:message' }) }
+    });
+    await partitionFor(b, 'message').record(0.01);
+    expect(await partitionFor(b, 'message').canSpend(0.001)).toBe(false);
+    expect(await partitionFor(b, 'agent_input').canSpend(0.001)).toBe(true);
+    expect(await b.canSpend(0.001)).toBe(true);
+    expect(await b.spentToday()).toBe(0);
+    expect(await b.partitionSnapshot()).toEqual({ message: { capUsd: 0.01, spentTodayUsd: 0.01 } });
+    const created = createSafetyBudget(() => null, { SAFETY_DAILY_BUDGET_USD: '5', SAFETY_MESSAGE_DAILY_BUDGET_USD: '2' });
+    expect(created.dailyCapUsd).toBe(5);
+    expect(created.forCheckpoint('message').dailyCapUsd).toBe(2);
+    expect(created.forCheckpoint('message')._key()).toMatch(/^safety:spend:message:\d{4}-\d{2}-\d{2}$/);
+    expect(created.forCheckpoint('llm_output')._key()).toMatch(/^safety:spend:\d{4}-/);
+    expect(createSafetyBudget(() => null, {}).forCheckpoint('message').dailyCapUsd).toBe(2);
+  });
+});

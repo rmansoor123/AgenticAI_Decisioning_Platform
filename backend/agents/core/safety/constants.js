@@ -32,11 +32,22 @@ export class LayerSkippedError extends Error {
   }
 }
 
+/** Selects a checkpoint partition of a budget / rate limiter when the resource is partitioned (PartitionedSafetyBudget, PartitionedRateLimiter); otherwise the resource itself. */
+export function partitionFor(resource, checkpoint) {
+  return resource && typeof resource.forCheckpoint === 'function' ? resource.forCheckpoint(checkpoint) : resource;
+}
+
+/** Checkpoints whose content is private between participants (verdict previews are withheld from broadcast streams). */
+export const PRIVATE_CONTENT_CHECKPOINTS = Object.freeze(['message']);
+
 export const SEVERITY_RANK = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 });
 export const DEFAULT_THRESHOLDS = Object.freeze({ flag: 0.5, escalate: 0.7, block: 0.9 });
 // minInDomainSamples (user decision 2026-12-06): promotion needs at least 20
 // labelled in-domain samples (handwritten golden cases; production reviews from b2).
-export const DEFAULT_PROMOTION_GATES = Object.freeze({ minSamples: 50, minPrecision: 0.9, minRecall: 0.7, minInDomainSamples: 20 });
+// minProductionPositives: labelled production positives (tp + fp) needed before production
+// precision counts — the same floor auto-demotion uses, so a demoted policy cannot be
+// re-promoted on the evidence that demoted it.
+export const DEFAULT_PROMOTION_GATES = Object.freeze({ minSamples: 50, minPrecision: 0.9, minRecall: 0.7, minInDomainSamples: 20, minProductionPositives: 20 });
 
 export const DEFAULT_BUDGETS_MS = Object.freeze({
   message: 1500,

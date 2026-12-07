@@ -65,6 +65,8 @@ import AISafetyRisks from './pages/AISafetyRisks'
 import TrustSafetyCommandCenter from './pages/TrustSafetyCommandCenter'
 import AgentGuardrails from './pages/AgentGuardrails'
 import CascadeInspector from './pages/CascadeInspector'
+import MessagingSandbox from './pages/MessagingSandbox'
+import SafetyReviewQueue from './pages/SafetyReviewQueue'
 import PolicyManager from './pages/PolicyManager'
 import DataConnectors from './pages/DataConnectors'
 import PlatformReliability from './pages/PlatformReliability'
@@ -270,6 +272,8 @@ function App() {
           <Route path="/trust-safety/guardrails" element={<AgentGuardrails />} />
           <Route path="/trust-safety/policies" element={<PolicyManager />} />
           <Route path="/trust-safety/inspector" element={<CascadeInspector />} />
+          <Route path="/trust-safety/messaging" element={<MessagingSandbox />} />
+          <Route path="/trust-safety/review" element={<SafetyReviewQueue />} />
           <Route path="/data-connectors" element={<DataConnectors />} />
           <Route path="/platform/reliability" element={<PlatformReliability />} />
           <Route path="/developer-portal" element={<DeveloperPortal />} />
