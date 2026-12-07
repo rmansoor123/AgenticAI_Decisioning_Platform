@@ -183,4 +183,43 @@ describe('PolicyRegistry b1', () => {
     expect(evaluateGates(r.get('P1')).checks.precision).toBe(false);
     await expect(r.setMode('P1', 'flag', { actor: 'ana' })).rejects.toThrow(PolicyGateError);
   });
+
+  it('C1: production precision blocks promotion from 20 positives (minProductionPositives), not 50', async () => {
+    const r = await registryWith();
+    await r.register({ ...base, mode: 'shadow' });
+    await r.recordMetrics('P1', { precision: 0.95, recall: 0.9, sampleSize: 80, inDomainSamples: 30 }, { source: 'golden' });
+    await r.recordProductionEvidence('P1', { samples: 25, precision: 0.5, recall: 0.9, positives: 19 });
+    expect(evaluateGates(r.get('P1')).checks.precision).toBe(true);
+    await r.recordProductionEvidence('P1', { samples: 25, precision: 0.5, recall: 0.9, positives: 20 });
+    expect(evaluateGates(r.get('P1')).checks.precision).toBe(false);
+    expect(evaluateGates(r.get('P1')).gates.minProductionPositives).toBe(20);
+  });
+
+  it('D1: setMode({ expectedFrom }) checks the stored mode and a strictly downward move under the lock', async () => {
+    const { PolicyModeConflictError } = await import('../policy-registry.js');
+    const store = memStore();
+    const r = new PolicyRegistry({ store });
+    await r.init();
+    await r.register({ ...base, mode: 'flag' });
+    await expect(r.setMode('P1', 'shadow', { actor: 'a', expectedFrom: 'block' })).rejects.toThrow(PolicyModeConflictError);
+    await expect(r.setMode('P1', 'escalate', { actor: 'a', expectedFrom: 'flag', overrideGates: true, reason: 'x' })).rejects.toThrow('not a demotion');
+    store.rows.set('P1', { ...store.rows.get('P1'), mode: 'shadow' });
+    await expect(r.setMode('P1', 'shadow', { actor: 'a', expectedFrom: 'flag' })).rejects.toThrow(PolicyModeConflictError);
+    store.rows.set('P1', { ...store.rows.get('P1'), mode: 'flag' });
+    const out = await r.setMode('P1', 'shadow', { actor: 'auto-demotion', expectedFrom: 'flag', markAutoDemoted: true });
+    expect(out).toMatchObject({ mode: 'shadow', lastAutoDemotedAt: expect.any(String) });
+  });
+
+  it('D1: recordMetrics keeps production evidence from the record re-read inside the lock', async () => {
+    const store = memStore();
+    const r = new PolicyRegistry({ store });
+    await r.init();
+    await r.register(base);
+    // Production evidence written by another instance: in the store, not in this registry's cache.
+    const stored = store.rows.get('P1');
+    store.rows.set('P1', { ...stored, metrics: { ...stored.metrics, production: { samples: 9, precision: 0.4, recall: 1, positives: 9, windowDays: 7, policyFingerprint: 'x', measuredAt: 't' } } });
+    expect(r.get('P1').metrics.production).toBeUndefined();
+    const p = await r.recordMetrics('P1', { precision: 0.9, recall: 0.9, sampleSize: 60, production: { samples: 1 } }, { source: 'golden' });
+    expect(p.metrics.production).toMatchObject({ samples: 9, precision: 0.4 });
+  });
 });

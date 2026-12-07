@@ -102,7 +102,40 @@ describe('AutoDemoter', () => {
 
   it('does not re-demote within the cooldown unless enough new positives arrived', async () => {
     const recent = new Date(now - 1800000).toISOString();
-    const { demoter, registry } = setup([{ policyId: 'A', mode: 'escalate', updatedBy: 'auto-demotion', updatedAt: recent }], labels('A', 5, 20));
+    const { demoter, registry } = setup([{ policyId: 'A', mode: 'escalate', lastAutoDemotedAt: recent, updatedBy: 'ana', updatedAt: recent }], labels('A', 5, 20));
+    await demoter.run();
+    expect(registry.setMode).not.toHaveBeenCalled();
+  });
+
+  it('D1: a human edit after an auto-demotion does not end the cooldown (lastAutoDemotedAt, not updatedBy)', async () => {
+    const recent = new Date(now - 1800000).toISOString();
+    const { demoter, registry } = setup([{ policyId: 'A', mode: 'escalate', lastAutoDemotedAt: recent, updatedBy: 'human-editor', updatedAt: new Date(now - 60000).toISOString() }], labels('A', 5, 20));
+    await demoter.run();
+    expect(registry.setMode).not.toHaveBeenCalled();
+    const old = setup([{ policyId: 'B', mode: 'escalate', lastAutoDemotedAt: new Date(now - 2 * 86_400_000).toISOString() }], labels('B', 5, 20));
+    await old.demoter.run();
+    expect(old.registry.setMode).toHaveBeenCalledWith('B', 'flag', expect.objectContaining({ expectedFrom: 'escalate', markAutoDemoted: true }));
+  });
+
+  it('D1: a mode changed under the lock (stale snapshot) is skipped, never promoted', async () => {
+    const rows = new Map();
+    const store = { loadAll: async () => [...rows.values()], load: async (id) => structuredClone(rows.get(id) || null), save: async (p) => { rows.set(p.policyId, structuredClone(p)); } };
+    const r = new PolicyRegistry({ store });
+    await r.init();
+    await r.register({ policyId: 'R2', name: 'R', category: 'scam', scope: { checkpoints: ['message'] }, layers: ['rules'], mode: 'block' });
+    // Another instance (or a human) moves it to shadow after the demoter's snapshot, just before setMode runs.
+    const orig = r.setMode.bind(r);
+    r.setMode = async (...args) => { rows.set('R2', { ...rows.get('R2'), mode: 'shadow' }); return orig(...args); };
+    const demoter = new AutoDemoter({ registry: r, labelStore: { list: async () => labels('R2', 5, 20) }, clock: () => now });
+    const out = await demoter.run();
+    expect(out.demoted).toEqual([]);
+    expect(out.errors).toEqual([]);
+    expect(out.skipped).toEqual([expect.objectContaining({ policyId: 'R2', reason: expect.stringContaining('expected block') })]);
+    expect(rows.get('R2').mode).toBe('shadow');
+  });
+
+  it('D1/C1: the demotion floor follows promotionGates.minProductionPositives', async () => {
+    const { demoter, registry } = setup([{ policyId: 'A', mode: 'block', promotionGates: { minPrecision: 0.9, minProductionPositives: 30 } }], labels('A', 5, 20));
     await demoter.run();
     expect(registry.setMode).not.toHaveBeenCalled();
   });
@@ -121,6 +154,7 @@ describe('AutoDemoter', () => {
     expect(p.mode).toBe('escalate');
     expect(p.versions.at(-1)).toMatchObject({ mode: 'block', supersededBy: 'auto-demotion', changeReason: expect.stringContaining('precision') });
     expect(p.versions).toHaveLength(1); // production evidence added no history
+    expect(p.lastAutoDemotedAt).toEqual(expect.any(String));
     expect(p.metrics.production.positives).toBe(25);
   });
 

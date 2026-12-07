@@ -7,12 +7,13 @@
  * behaviour (same fingerprint) count.
  */
 import { rollingMetrics } from './label-metrics.js';
-import { MODE_RANK } from './policy-registry.js';
+import { MODE_RANK, PolicyModeConflictError } from './policy-registry.js';
+import { DEFAULT_PROMOTION_GATES } from './constants.js';
 
 export const DEMOTE_ONE = Object.freeze({ block: 'escalate', escalate: 'flag', flag: 'shadow' });
 
 export class AutoDemoter {
-  constructor({ registry, labelStore, onDemoted = async () => {}, clock = () => Date.now(), minSamples = 20, windowDays = 7, cooldownMs = 86_400_000 }) {
+  constructor({ registry, labelStore, onDemoted = async () => {}, clock = () => Date.now(), minSamples = DEFAULT_PROMOTION_GATES.minProductionPositives, windowDays = 7, cooldownMs = 86_400_000 }) {
     this.registry = registry;
     this.labelStore = labelStore;
     this.onDemoted = onDemoted;
@@ -34,6 +35,7 @@ export class AutoDemoter {
     const labels = await this.labelStore.list({ sinceIso: new Date(nowMs - this.windowDays * 86_400_000).toISOString(), limit: 20000 });
     const refreshed = [];
     const demoted = [];
+    const skipped = [];
     const errors = [];
     for (const policy of this.registry.list()) {
       let stage = 'evidence';
@@ -46,13 +48,16 @@ export class AutoDemoter {
         await this.registry.recordProductionEvidence(policy.policyId, { samples: m.samples, precision: m.precision, recall: m.recall, positives, windowDays: this.windowDays });
         refreshed.push(policy.policyId);
         const minPrecision = policy.promotionGates?.minPrecision ?? 0.9;
-        if (!(positives >= this.minSamples && m.precision !== null && m.precision < minPrecision)) continue;
+        // Same positives floor as the production-precision promotion block (minProductionPositives).
+        const floor = policy.promotionGates?.minProductionPositives ?? this.minSamples;
+        if (!(positives >= floor && m.precision !== null && m.precision < minPrecision)) continue;
 
-        // Cooldown: a recent auto-demotion needs fresh positives since it before another.
-        if (policy.updatedBy === 'auto-demotion' && policy.updatedAt && nowMs - Date.parse(policy.updatedAt) < this.cooldownMs) {
-          const since = Date.parse(policy.updatedAt);
+        // Cooldown (dedicated lastAutoDemotedAt; human edits do not end it): fresh positives since the last auto-demotion are needed before another.
+        const last = Date.parse(policy.lastAutoDemotedAt || '');
+        if (Number.isFinite(last) && nowMs - last < this.cooldownMs) {
+          const since = last;
           const fresh = metricsFor(labels.filter(l => Date.parse(l.createdAt) > since));
-          if (fresh.tp + fresh.fp < this.minSamples) continue;
+          if (fresh.tp + fresh.fp < floor) continue;
         }
 
         stage = 'demote';
@@ -60,7 +65,13 @@ export class AutoDemoter {
         const to = DEMOTE_ONE[current.mode];
         if (!to || !(MODE_RANK[to] < MODE_RANK[current.mode])) continue;
         const reason = `auto-demotion: ${this.windowDays}-day precision ${m.precision} < ${minPrecision} over ${positives} labelled positives (${m.samples} samples)`;
-        await this.registry.setMode(policy.policyId, to, { actor: 'auto-demotion', reason });
+        try {
+          // Rank and expected mode are re-checked inside the registry lock against the stored record.
+          await this.registry.setMode(policy.policyId, to, { actor: 'auto-demotion', reason, expectedFrom: current.mode, markAutoDemoted: true });
+        } catch (err) {
+          if (err instanceof PolicyModeConflictError) { skipped.push({ policyId: policy.policyId, reason: err.message }); continue; }
+          throw err;
+        }
         const record = { policyId: policy.policyId, from: current.mode, to, precision: m.precision, samples: m.samples };
         demoted.push(record);
         stage = 'onDemoted';
@@ -70,7 +81,7 @@ export class AutoDemoter {
         errors.push({ policyId: policy.policyId, stage, message: err.message });
       }
     }
-    return { refreshed, demoted, errors };
+    return { refreshed, demoted, skipped, errors };
   }
 }
 

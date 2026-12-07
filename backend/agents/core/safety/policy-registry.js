@@ -20,6 +20,15 @@ export class PolicyGateError extends Error {
   }
 }
 
+/** setMode({ expectedFrom }) found the stored mode changed, or the move is not strictly downward. Nothing was written. */
+export class PolicyModeConflictError extends Error {
+  constructor(message, details) {
+    super(message);
+    this.name = 'PolicyModeConflictError';
+    this.details = details;
+  }
+}
+
 export function normalizePolicy(def) {
   return {
     description: '',
@@ -92,7 +101,8 @@ export function policyFingerprint(policy) {
 function productionBelowPrecision(policy, metrics, gates) {
   const prod = metrics.production;
   return !!prod && prod.policyFingerprint === policyFingerprint(policy)
-    && (prod.positives ?? 0) >= gates.minSamples && prod.precision != null && prod.precision < gates.minPrecision;
+    && (prod.positives ?? 0) >= (gates.minProductionPositives ?? DEFAULT_PROMOTION_GATES.minProductionPositives)
+    && prod.precision != null && prod.precision < gates.minPrecision;
 }
 
 export function evaluateGates(policy) {
@@ -116,7 +126,7 @@ function snapshot(policy) {
   return structuredClone(rest);
 }
 
-const DIFF_IGNORED = new Set(['versions', 'updatedAt', 'updatedBy', 'supersededAt', 'supersededBy', 'changeReason', 'createdAt']);
+const DIFF_IGNORED = new Set(['versions', 'updatedAt', 'updatedBy', 'supersededAt', 'supersededBy', 'changeReason', 'createdAt', 'lastAutoDemotedAt']);
 
 export function diffVersions(a, b, prefix = '') {
   const out = [];
@@ -230,7 +240,7 @@ export class PolicyRegistry {
     const current = this.policies.get(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     const next = { ...pickMetrics(metrics), source, measuredAt: this.now() };
-    if (current.metrics?.production) next.production = current.metrics.production;
+    // metrics.production is carried over inside the lock, from the re-read record (_update).
     return this.update(policyId, {
       metrics: next
     }, { actor, reason: `metrics from ${source}`, _viaMetrics: true });
@@ -327,8 +337,10 @@ export class PolicyRegistry {
 
     const { policyId: _id, version: _version, versions: _versions, createdAt: _created, ...allowed } = changes;
     if (_viaMetrics && allowed.metrics) {
-      // Fingerprint the behaviour of the version the metrics are attached to.
-      allowed.metrics = { ...allowed.metrics, policyFingerprint: policyFingerprint(current) };
+      // Fingerprint the behaviour of the version the metrics are attached to; keep the production
+      // evidence of the record as re-read under the lock (never a stale cached copy).
+      const { production: _ignored, ...rest } = allowed.metrics;
+      allowed.metrics = { ...rest, policyFingerprint: policyFingerprint(current), ...(current.metrics?.production ? { production: current.metrics.production } : {}) };
     }
     const next = validatePolicy(normalizePolicy({
       ...current,
@@ -356,9 +368,18 @@ export class PolicyRegistry {
     return this._lock(policyId, () => this._setMode(policyId, mode, opts));
   }
 
-  async _setMode(policyId, mode, { actor, reason = '', overrideGates = false } = {}) {
+  /**
+   * expectedFrom (auto-demotion): checked here, under the per-policy lock, against the re-read record —
+   * the stored mode must still equal expectedFrom and the move must be strictly downward, otherwise
+   * PolicyModeConflictError and nothing is written. markAutoDemoted stamps lastAutoDemotedAt (cooldown).
+   */
+  async _setMode(policyId, mode, { actor, reason = '', overrideGates = false, expectedFrom, markAutoDemoted = false } = {}) {
     const current = await this._current(policyId);
     if (!current) throw new Error(`Policy not found: ${policyId}`);
+    if (expectedFrom !== undefined) {
+      if (current.mode !== expectedFrom) throw new PolicyModeConflictError(`${policyId} is ${current.mode}, expected ${expectedFrom}`, { stored: current.mode, expectedFrom, to: mode });
+      if (!(MODE_RANK[mode] < MODE_RANK[current.mode])) throw new PolicyModeConflictError(`${policyId}: ${current.mode} -> ${mode} is not a demotion`, { stored: current.mode, expectedFrom, to: mode });
+    }
     const promoting = MODE_RANK[mode] > MODE_RANK[current.mode];
     if (promoting) {
       const gate = evaluateGates(current);
@@ -367,7 +388,8 @@ export class PolicyRegistry {
         if (!reason) throw new Error('reason is required when overriding promotion gates');
       }
     }
-    return this._update(policyId, { mode }, { actor, reason: reason || `mode ${current.mode} -> ${mode}`, _viaSetMode: true });
+    const changes = markAutoDemoted ? { mode, lastAutoDemotedAt: this.now() } : { mode };
+    return this._update(policyId, changes, { actor, reason: reason || `mode ${current.mode} -> ${mode}`, _viaSetMode: true });
   }
 
   async rollback(policyId, toVersion, { actor } = {}) {
@@ -376,7 +398,7 @@ export class PolicyRegistry {
     if (!current) throw new Error(`Policy not found: ${policyId}`);
     const snap = current.versions.find(v => v.version === toVersion);
     if (!snap) throw new Error(`Version ${toVersion} not found for ${policyId}`);
-    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, promotionGates, ...fields } = snap;
+    const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, promotionGates, lastAutoDemotedAt, ...fields } = snap;
     return this.update(policyId, fields, { actor, reason: `rollback to v${toVersion}` });
   }
 }
