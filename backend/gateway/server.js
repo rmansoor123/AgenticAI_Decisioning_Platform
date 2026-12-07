@@ -362,6 +362,7 @@ import safetyChecklistRouter from '../services/safety-checklist/index.js';
 import trustSafetyRouter, { setSafetyInitError } from '../services/trust-safety/api/index.js';
 import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-queue/approval-cases.js';
 import { initSafety } from '../agents/core/safety/bootstrap.js';
+import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
@@ -444,7 +445,7 @@ if (!db_ops) {
 // AI Trust & Safety — engine, containment and agent hooks
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
-  const safetyRuntime = await initSafety({ getDb: getDbOps });
+  const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
   if (safetyRuntime) registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
 } catch (err) {
   setSafetyInitError(err);

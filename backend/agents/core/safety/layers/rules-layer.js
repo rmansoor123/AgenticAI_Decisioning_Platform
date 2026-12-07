@@ -231,16 +231,20 @@ export const DETECTORS = {
 const FULL_SCAN_DETECTORS = new Set(['injection', 'indirect_injection']);
 
 export class RulesLayer {
-  constructor() {
+  constructor({ extraDetectors = {} } = {}) {
     this.name = 'rules';
     this.expensive = false;
+    for (const name of Object.keys(extraDetectors)) {
+      if (Object.hasOwn(DETECTORS, name)) throw new Error(`Pack detector "${name}" would override a core detector`);
+    }
+    this.detectors = { ...DETECTORS, ...extraDetectors };
   }
 
   supports(_checkpoint, contentType) {
     return contentType === 'text' || contentType === 'json';
   }
 
-  async evaluate(content, { policies }) {
+  async evaluate(content, { policies, context = {} }) {
     const started = performance.now();
     // Injection detectors scan the full text (legacy sanitizer parity: no padding evasion).
     // Everything else scans the first and last 10k characters, so adversarial length cannot stall agents and padding before a payload does not hide it.
@@ -251,9 +255,9 @@ export class RulesLayer {
     const evidence = {};
     for (const policy of policies) {
       const detectorName = policy.rules?.detector || policy.category;
-      const detector = DETECTORS[detectorName];
+      const detector = this.detectors[detectorName];
       if (!detector) continue;
-      const result = detector(FULL_SCAN_DETECTORS.has(detectorName) ? fullText : cappedText);
+      const result = detector(FULL_SCAN_DETECTORS.has(detectorName) ? fullText : cappedText, context);
       scores[policy.policyId] = result.score;
       certain[policy.policyId] = result.certain;
       evidence[policy.policyId] = result.evidence;
