@@ -194,3 +194,72 @@ describe('REGRESSION: Fix Round 1 - Levenshtein Performance', () => {
     expect(performance.now() - started).toBeLessThan(500);
   });
 });
+
+describe('REGRESSION: Fix Round 2 - BRAND_OFFICIAL Expansion (C)', () => {
+  it('recognizes amazon regional TLDs as official', () => {
+    expect(analyzeUrl('https://amazon.de/').score).toBe(0);
+    expect(analyzeUrl('https://amazon.co.jp/').score).toBe(0);
+  });
+});
+
+describe('REGRESSION: Fix Round 2 - Bare Two-Label Domain Extraction (G1)', () => {
+  it('extracts two-label bare domains (paypa1.com)', () => {
+    const r1 = extractUrls('visit paypa1.com now');
+    expect(r1.some(u => u.host === 'paypa1.com')).toBe(true);
+  });
+
+  it('analyzes bare two-label domain with credential path', () => {
+    const r = analyzeUrl('paypa1.com/login', {});
+    expect(r.signals).toContain('lookalike:paypal');
+    expect(r.signals).toContain('credential_path');
+    expect(r.score).toBe(1);
+  });
+
+  it('analyzes bare domain on foreign TLD', () => {
+    const r = analyzeUrl('paypal.net/login', {});
+    expect(r.signals).toContain('brand_on_foreign_tld:paypal');
+    expect(r.signals).toContain('credential_path');
+    expect(r.score).toBe(1);
+  });
+
+  it('extracts bare domain followed by punctuation', () => {
+    const r = extractUrls('paypa1.com, ok');
+    expect(r.some(u => u.host === 'paypa1.com')).toBe(true);
+  });
+
+  it('does not extract bare domain from email', () => {
+    const r = extractUrls('mail me at a@paypa1.com');
+    expect(r.length).toBe(0);
+  });
+
+  it('does not extract text that looks like domain but is not (e.g. abbreviation)', () => {
+    const r = extractUrls('e.g. this is fine.');
+    expect(r.length).toBe(0);
+  });
+});
+
+describe('REGRESSION: Fix Round 2 - Cap Flooding & 100-Host Analysis (G2)', () => {
+  it('analyzes up to 100 unique hosts, finding late-arriving paypa1', () => {
+    // Build text with 30 distinct hosts, then paypa1
+    const hosts = Array.from({ length: 30 }, (_, i) => `https://s${i}.com`).join(' ');
+    const text = `${hosts} https://paypa1.com/login`;
+    const r = analyzeUrls(text);
+    expect(r.findings.some(f => f.host === 'paypa1.com')).toBe(true);
+    expect(r.truncated).toBe(false);
+  });
+
+  it('sets truncated=true when >100 unique hosts present', () => {
+    // Build text with 120 distinct hosts
+    const hosts = Array.from({ length: 120 }, (_, i) => `https://s${i}.com`).join(' ');
+    const text = `${hosts} https://paypa1.com/login`;
+    const r = analyzeUrls(text);
+    expect(r.truncated).toBe(true);
+  });
+
+  it('handles 50,000 repetitions of same domain in <500ms (ReDoS protection)', () => {
+    const started = performance.now();
+    const text = 'https://a.com '.repeat(50000);
+    analyzeUrls(text);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});

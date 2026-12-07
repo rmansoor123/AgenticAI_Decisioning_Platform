@@ -17,7 +17,7 @@ const INFRA_ALLOWLIST = Object.freeze(['amazonaws.com', 'googleapis.com', 'googl
 const BRAND_OFFICIAL = Object.freeze({
   usps: ['com', 'gov'],
   dhl: ['com', 'de'],
-  amazon: ['com', 'co.uk'],
+  amazon: ['com', 'co.uk', 'de', 'co.jp'],
   google: ['com'],
   ups: ['com'],
   default: ['com']
@@ -25,7 +25,7 @@ const BRAND_OFFICIAL = Object.freeze({
 const LEGIT_NEAR = Object.freeze(['apply','string','strike','amazing','toggle','googles','stripes','case','cups','belle','zeller','mapple']);
 
 const SCHEME_RE = /^https?:\/\//i;
-const BARE_DOMAIN_RE = /[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,6}\.(com|net|org|io|co|app|xyz|info|biz|shop|top|online|site|me|ly|uk|au|de|fr|in|jp|br|test|local|example|invalid)(?:\/[^\s<>"'()]*)?/gi;
+const BARE_DOMAIN_RE = /[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,6}\.(com|net|org|io|co|app|xyz|info|biz|shop|top|online|site|me|ly|uk|au|de|fr|in|jp|br|test|local|example|invalid)(?:\/[^\s<>"'()]*)?/gi;
 const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"'()]{1,2048}/gi;
 const CREDENTIAL_PATH = /\/(?:login|log-in|signin|sign-in|verify|verification|account|wallet|secure|update|confirm)\b/i;
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -107,15 +107,12 @@ function normalizeGlyphs(label) {
 
 export function extractUrls(text) {
   const textStr = String(text ?? '');
-  const truncated = textStr.length > MAX_TEXT;
+  const textExceedsMax = textStr.length > MAX_TEXT;
 
   // Scan head and tail if text > MAX_TEXT
-  let scanText = textStr;
-  if (textStr.length > MAX_TEXT) {
-    scanText = textStr.slice(0, HEAD_TAIL_SIZE) + '\n' + textStr.slice(-HEAD_TAIL_SIZE);
-  } else {
-    scanText = textStr.slice(0, MAX_TEXT);
-  }
+  const scanText = textExceedsMax
+    ? textStr.slice(0, HEAD_TAIL_SIZE) + '\n' + textStr.slice(-HEAD_TAIL_SIZE)
+    : textStr.slice(0, MAX_TEXT);
 
   const allUrls = [];
   const seenHosts = new Set();
@@ -159,16 +156,26 @@ export function extractUrls(text) {
     // Single host: return up to 20 URLs
     out.push(...allUrls.slice(0, 20));
   } else {
-    // Multiple hosts: deduplicate by host, ensuring all unique hosts within cap
+    // Multiple hosts: deduplicate by host, cap at 100 unique hosts
     const hostToUrl = new Map();
     for (const item of allUrls) {
       if (!hostToUrl.has(item.host)) {
         hostToUrl.set(item.host, item);
       }
     }
-    // Convert back to array, capped at 20
-    out.push(...Array.from(hostToUrl.values()).slice(0, 20));
+    // Convert back to array, capped at 100 unique hosts
+    out.push(...Array.from(hostToUrl.values()).slice(0, 100));
   }
+
+  // Attach metadata for analyzeUrls to check (non-enumerable so it doesn't affect comparisons)
+  Object.defineProperty(out, 'uniqueHostCount', {
+    value: uniqueHosts.size,
+    enumerable: false
+  });
+  Object.defineProperty(out, 'textExceedsMax', {
+    value: textExceedsMax,
+    enumerable: false
+  });
 
   return out;
 }
@@ -305,11 +312,9 @@ export function analyzeUrl(url, { blocklist = [], brands = PROTECTED_BRANDS } = 
 }
 
 export function analyzeUrls(text, opts = {}) {
-  const textStr = String(text ?? '');
-  const truncated = textStr.length > MAX_TEXT;
-  const findings = extractUrls(text).map(({ url }) => analyzeUrl(url, opts));
-  const hosts = new Set(findings.map(f => f.host));
-  const truncatedFlag = truncated || hosts.size > 20;
+  const urlResults = extractUrls(text);
+  const findings = urlResults.map(({ url }) => analyzeUrl(url, opts));
+  const truncatedFlag = urlResults.textExceedsMax || urlResults.uniqueHostCount > 100;
   return { findings, maxScore: findings.reduce((m, f) => Math.max(m, f.score), 0), truncated: truncatedFlag };
 }
 
