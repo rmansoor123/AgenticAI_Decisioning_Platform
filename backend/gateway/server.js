@@ -1056,12 +1056,17 @@ if (process.env.MESSAGING_API_ENABLED !== 'false') {
     getEngine: () => getSafetyRuntime()?.engine || null,
     eventBus: getSafetyEventBus(),
     // Only emit for sellers that exist; sandbox sellers must not pollute risk profiles.
+    // Never throws: a failed lookup must not fail the send that triggered it.
     emitRiskEvent: async (event) => {
-      if (!(await getDbOps().getById('sellers', 'seller_id', event.sellerId))) {
-        console.log(`[messaging] risk event skipped: unknown seller ${event.sellerId}`);
-        return;
+      try {
+        if (!(await getDbOps().getById('sellers', 'seller_id', event.sellerId))) {
+          console.log(`[messaging] risk event skipped: unknown seller ${event.sellerId}`);
+          return;
+        }
+        return await emitMessagingRiskEvent(event);
+      } catch (err) {
+        console.warn(`[messaging] risk event failed for seller ${event.sellerId}: ${err.message}`);
       }
-      return emitMessagingRiskEvent(event);
     },
     createReviewCase: (args) => createSafetyReviewCase(getDbOps, args),
     rateLimiter: new SenderRateLimiter(),
