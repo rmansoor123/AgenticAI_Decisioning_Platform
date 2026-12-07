@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { RulesLayer } from '../layers/rules-layer.js';
-import { buildLayers } from '../bootstrap.js';
+import { buildLayers, mergePacks } from '../bootstrap.js';
 
 const pol = (policyId, category) => ({ policyId, category, layers: ['rules'], thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 } });
 
@@ -34,5 +34,21 @@ describe('buildLayers extraDetectors', () => {
     const rules = layers.find(l => l.name === 'rules');
     const out = await rules.evaluate('x', { policies: [pol('P', 'scam')] });
     expect(out.scores.P).toBe(0.6);
+  });
+});
+
+describe('mergePacks', () => {
+  const f = () => ({ score: 0, certain: false, evidence: [] });
+  const opts = { coreDetectorNames: ['injection'], existingPolicyIds: ['A'] };
+  it('merges detectors and policies', () => {
+    const r = mergePacks([{ name: 'p1', detectors: { scam: f }, policies: [{ policyId: 'X' }] }, { name: 'p2', detectors: { other: f }, policies: [{ policyId: 'Y' }] }], opts);
+    expect(Object.keys(r.extraDetectors)).toEqual(['scam', 'other']);
+    expect(r.policies.map(p => p.policyId)).toEqual(['X', 'Y']);
+  });
+  it('throws on duplicate detectors, core collisions and duplicate policy ids', () => {
+    expect(() => mergePacks([{ name: 'a', detectors: { s: f } }, { name: 'b', detectors: { s: f } }], opts)).toThrow('more than one pack');
+    expect(() => mergePacks([{ name: 'a', detectors: { injection: f } }], opts)).toThrow('core detector');
+    expect(() => mergePacks([{ name: 'a', policies: [{ policyId: 'A' }] }], opts)).toThrow('defined twice');
+    expect(() => mergePacks([{ name: 'a', policies: [{ policyId: 'Z' }] }, { name: 'b', policies: [{ policyId: 'Z' }] }], opts)).toThrow('defined twice');
   });
 });

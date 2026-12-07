@@ -52,8 +52,8 @@ export const MARKETPLACE_DETECTORS = {
     const flagged = result.findings.filter(f => f.score > 0);
     const evidence = flagged.flatMap(f => f.signals.map(s => ({ reason: `url:${s}`, span: f.url.slice(0, 120) }))).slice(0, 5);
     let score = result.maxScore || 0;
-    if (result.truncated) {
-      // A flood of links is itself suspicious; the analyzer only inspected part of it.
+    if (result.truncated && result.findings.length > 0) {
+      // A flood of links is itself suspicious; only when links were actually found (long link-free text is also reported truncated).
       score = Math.max(score, 0.5);
       evidence.push({ reason: 'url:truncated' });
     }

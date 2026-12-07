@@ -65,3 +65,13 @@ describe('ReDoS', () => {
     expect(performance.now() - started).toBeLessThan(500 * inputs.length);
   });
 });
+
+describe('phishing through the rules layer', () => {
+  it('scores 0 for a long link-free message', async () => {
+    const { RulesLayer } = await import('../../../agents/core/safety/layers/rules-layer.js');
+    const layer = new RulesLayer({ extraDetectors: D });
+    const pol = { policyId: 'P', category: 'phishing', layers: ['rules'] };
+    const out = await layer.evaluate('hello '.repeat(5000), { policies: [pol] });
+    expect(out.scores.P).toBe(0);
+  });
+});
