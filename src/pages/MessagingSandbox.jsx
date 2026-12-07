@@ -22,7 +22,9 @@ const ACTION_STYLES = {
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 
-class ApiError extends Error {}
+class ApiError extends Error {
+  constructor(message, { adminRequired = false } = {}) { super(message); this.adminRequired = adminRequired }
+}
 
 // Network/JSON failures collapse to a generic message; API errors keep their detail.
 async function request(url, options) {
@@ -31,7 +33,7 @@ async function request(url, options) {
     resp = await fetch(url, options)
     res = await safeJson(resp)
   } catch { throw new Error(UNREACHABLE) }
-  if (!resp.ok || !res?.success) throw new ApiError(res?.detail || res?.error || `Request failed (${resp.status})`)
+  if (!resp.ok || !res?.success) throw new ApiError(res?.detail || res?.error || `Request failed (${resp.status})`, { adminRequired: res?.adminRequired === true || resp.status === 401 })
   return res.data
 }
 const api = (path, options) => request(`${API}${path}`, options)
@@ -41,7 +43,7 @@ const postJson = (path, body) => api(path, { method: 'POST', headers: adminHeade
 
 function VerdictChip({ verdict }) {
   if (!verdict) return null
-  if (verdict.error) return <p className="mt-1 text-[10px] text-gray-500">Verdict unavailable</p>
+  if (verdict.error) return <p className="mt-1 text-[10px] text-gray-500">{verdict.adminRequired ? 'Verdict hidden — admin token required' : 'Verdict unavailable (retried on refresh)'}</p>
   const policy = verdict.triggeredPolicyId || null
   const wouldBePolicy = !policy && verdict.wouldBeAction !== 'allow'
     ? [...(verdict.policyResults || [])].filter(r => r.wouldBe === verdict.wouldBeAction).sort((a, b) => (b.score || 0) - (a.score || 0))[0]?.policyId || null
@@ -49,7 +51,7 @@ function VerdictChip({ verdict }) {
   const chipCls = (a) => `rounded px-1.5 py-0.5 ${ACTION_STYLES[a] || 'bg-gray-700 text-gray-300'}`
   return (
     <p className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-gray-400">
-      {verdict.originalAction
+      {verdict.originalAction && verdict.originalAction !== verdict.action
         ? <><span className={chipCls(verdict.originalAction)}>{verdict.originalAction}</span><span>→ late</span><span className={chipCls(verdict.action)}>{verdict.action}</span></>
         : <span className={chipCls(verdict.action)}>{verdict.action}</span>}
       <span>· would-be <span className={chipCls(verdict.wouldBeAction)}>{verdict.wouldBeAction}</span></span>
@@ -120,13 +122,17 @@ export default function MessagingSandbox() {
   const [sellerView, setSellerView] = useState([])
   const [verdicts, setVerdicts] = useState({})
   const [error, setError] = useState(null)
-  const [busy, setBusy] = useState(false)
+  const [opening, setOpening] = useState(false)
+  // Sends / scenarios are busy per conversation: a stale scenario in an old conversation never blocks the current one.
+  const [busyId, setBusyId] = useState(null)
   const [adminToken, setAdminToken] = useState(loadAdminToken)
 
   const currentIdRef = useRef(null)
   const convRef = useRef(null)
   const seqRef = useRef(0)
+  // Only successful verdict fetches are cached; failures are shown but retried on the next refresh.
   const verdictCache = useRef(new Map())
+  const verdictFailures = useRef(new Map())
   const shownVerdictIds = useRef(new Set())
 
   useEffect(() => {
@@ -140,8 +146,9 @@ export default function MessagingSandbox() {
     try {
       const v = await request(`${VERDICT_API}/${encodeURIComponent(id)}`, { headers: adminHeaders() })
       verdictCache.current.set(id, v)
-    } catch { verdictCache.current.set(id, { error: true }) }
-    setVerdicts(Object.fromEntries(verdictCache.current))
+      verdictFailures.current.delete(id)
+    } catch (e) { verdictFailures.current.set(id, { error: true, adminRequired: e?.adminRequired === true }) }
+    setVerdicts({ ...Object.fromEntries(verdictFailures.current), ...Object.fromEntries(verdictCache.current) })
   }, [])
 
   const refresh = useCallback(async () => {
@@ -191,27 +198,28 @@ export default function MessagingSandbox() {
   }, [refresh, loadVerdict])
 
   const start = async () => {
-    setBusy(true); setError(null)
+    setOpening(true); setError(null)
     setBuyerView([]); setSellerView([]); setConversation(null)
     currentIdRef.current = null; convRef.current = null; seqRef.current++
+    shownVerdictIds.current = new Set()
     try {
       const list = await api(`/conversations?sellerId=${encodeURIComponent(sellerId)}&buyerId=${encodeURIComponent(buyerId)}`)
       const conv = list.find(c => c.buyerId === buyerId && c.sellerId === sellerId) || await postJson('/conversations', { sellerId, buyerId })
       currentIdRef.current = conv.conversationId; convRef.current = conv
       setConversation(conv)
       await refresh()
-    } catch (e) { setError(e.message) } finally { setBusy(false) }
+    } catch (e) { setError(e.message) } finally { setOpening(false) }
   }
 
   const sendAs = async (senderId, body) => {
     const id = currentIdRef.current
     if (!id) return false
-    setBusy(true); setError(null)
+    setBusyId(id); setError(null)
     try {
       await postJson(`/conversations/${id}/messages`, { senderId, body })
       if (currentIdRef.current === id) await refresh()
       return true
-    } catch (e) { setError(e.message); return false } finally { setBusy(false) }
+    } catch (e) { if (currentIdRef.current === id) setError(e.message); return false } finally { setBusyId(cur => (cur === id ? null : cur)) }
   }
 
   const runScenario = async (s) => {
@@ -226,6 +234,13 @@ export default function MessagingSandbox() {
     }
   }
 
+  const busy = opening || (busyId !== null && busyId === conversation?.conversationId)
+  const risk = conversation?.riskState || {}
+  const flagCount = (role) => {
+    const f = risk.flagTimestamps
+    const list = Array.isArray(f) ? (role === 'seller' ? f : []) : (f?.[role] || [])
+    return list.filter(t => Date.now() - t < 86_400_000).length
+  }
   const sellerHasMessages = sellerView.some(m => m.senderRole === 'seller')
   const buyerHasMessages = buyerView.some(m => m.senderRole === 'buyer')
   const anyVerdict = [...buyerView, ...sellerView].some(m => m.verdictId)
@@ -245,7 +260,7 @@ export default function MessagingSandbox() {
           <select aria-label="Buyer persona" value={buyerId} onChange={e => setBuyerId(e.target.value)} className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100">
             {personas.map(p => <option key={p.buyerId} value={p.buyerId}>{p.name}</option>)}
           </select>
-          <button onClick={start} disabled={busy || !sellerId} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50">Open conversation</button>
+          <button onClick={start} disabled={opening || !sellerId} className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm text-white hover:bg-sky-500 disabled:opacity-50">Open conversation</button>
           <button onClick={() => refresh()} disabled={!conversation} className="flex items-center gap-1 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50"><RefreshCw className="h-3.5 w-3.5" />Refresh</button>
         </div>
       </header>
@@ -261,8 +276,10 @@ export default function MessagingSandbox() {
         <div className="flex flex-wrap items-center gap-3 text-xs text-gray-400">
           <span className="font-mono text-gray-300">{conversation.conversationId}</span>
           <span className={`rounded px-2 py-0.5 ${conversation.status === 'restricted' ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'}`}>{conversation.status}</span>
-          <span>flags (24 h): {conversation.riskState?.flagTimestamps?.length || 0}</span>
-          <span>would-be flags (shadow): {conversation.riskState?.wouldBeFlags || 0}</span>
+          {conversation.status === 'restricted' && risk.restrictedBy && <span>restricted by {risk.restrictedBy} flags</span>}
+          {conversation.status === 'open' && risk.liftedBy && <span>restriction lifted ({risk.liftedBy === 'expiry' ? 'expired' : `by ${risk.liftedBy}`})</span>}
+          <span>flags (24 h): seller {flagCount('seller')} · buyer {flagCount('buyer')}</span>
+          <span>would-be flags (shadow): {risk.wouldBeFlags || 0}</span>
         </div>
       )}
 

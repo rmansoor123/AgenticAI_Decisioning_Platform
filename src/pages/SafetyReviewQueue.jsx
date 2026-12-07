@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { ClipboardCheck, CheckCircle2, XCircle, HelpCircle, RefreshCw, TrendingDown } from 'lucide-react'
+import { ClipboardCheck, CheckCircle2, XCircle, HelpCircle, RefreshCw, TrendingDown, Lock, Check } from 'lucide-react'
 import { safeJson } from '../utils/api'
 import VerdictView from '../components/trust-safety/VerdictView'
 import { adminHeaders, loadActor, saveActor, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
@@ -9,20 +9,26 @@ const UNREACHABLE = 'Could not reach the server'
 const PRIORITY = { CRITICAL: 'bg-red-500/15 text-red-300', HIGH: 'bg-orange-500/15 text-orange-300', MEDIUM: 'bg-amber-500/15 text-amber-300', LOW: 'bg-gray-700 text-gray-300' }
 const pct = (v) => (v === null || v === undefined ? '—' : `${(v * 100).toFixed(1)}%`)
 
+class RequestError extends Error {
+  constructor(message, { adminRequired = false } = {}) { super(message); this.adminRequired = adminRequired }
+}
+
 // Network/JSON failures collapse to a generic message; API errors keep their detail.
-async function request(path, options) {
+async function request(url, options) {
   let resp, res
   try {
-    resp = await fetch(`${API}${path}`, options)
+    resp = await fetch(url, options)
     res = await safeJson(resp)
-  } catch { throw new Error(UNREACHABLE) }
-  if (!resp.ok || !res?.success) throw new Error(res?.detail || res?.error || `Request failed (${resp.status})`)
+  } catch { throw new RequestError(UNREACHABLE) }
+  if (!resp.ok || !res?.success) throw new RequestError(res?.detail || res?.error || `Request failed (${resp.status})`, { adminRequired: res?.adminRequired === true || resp.status === 401 })
   return res.data
 }
-const getJson = (path) => request(path)
-const postJson = (path, body) => request(path, { method: 'POST', headers: adminHeaders(), body: JSON.stringify(body) })
+// Review cases, labels and label metrics expose private messages: every read sends the admin token.
+const getJson = (path) => request(`${API}${path}`, { headers: adminHeaders() })
+const postJson = (path, body) => request(`${API}${path}`, { method: 'POST', headers: adminHeaders(), body: JSON.stringify(body) })
+const isMessageCase = (c) => c?.entityType === 'message'
 
-function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNotice }) {
+function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNotice, isCurrent }) {
   const policies = useMemo(() => {
     if (detail.verdict) {
       return [...(detail.verdict.policyResults || [])].sort((a, b) => (b.score || 0) - (a.score || 0)).map(r => r.policyId)
@@ -42,23 +48,30 @@ function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNoti
     if (busyRef.current) return
     if (!actor.trim()) { setError('Enter your name as reviewer first'); return }
     if (!policyId) { setError('Choose the policy this label is about'); return }
+    const caseId = detail.case.caseId
     busyRef.current = true; setBusy(true); setError(null); setNotice(null)
     try {
-      const data = await postJson(`/review/cases/${encodeURIComponent(detail.case.caseId)}/label`, { actor, label, policyId, note, addToExemplars: addToExemplars && label !== 'needs_context' })
+      const data = await postJson(`/review/cases/${encodeURIComponent(caseId)}/label`, { actor, label, policyId, note, addToExemplars: addToExemplars && label !== 'needs_context' })
+      // The reviewer may have switched cases while this was in flight: do not report into the new case.
+      if (!isCurrent(caseId)) { await onLabelled(caseId); return }
       setNote(''); setAddToExemplars(false)
       const bits = [`Recorded "${label}" for ${policyId}.`]
       if (data?.supersededLabelIds?.length) bits.push(`Replaced ${data.supersededLabelIds.length} earlier label(s) for this policy.`)
       if (data?.exemplar) bits.push('Added to exemplars.')
       if (data?.exemplarError) bits.push(`Label saved, but the exemplar was not added: ${data.exemplarError}`)
       setNotice(bits.join(' '))
-      await onLabelled(detail.case.caseId)
-    } catch (e) { setError(e.message) } finally { busyRef.current = false; setBusy(false) }
+      await onLabelled(caseId)
+    } catch (e) { if (isCurrent(caseId)) setError(e.message) } finally { busyRef.current = false; setBusy(false) }
   }
 
   const noVerdict = !detail.verdict
+  const messageCase = isMessageCase(detail.case)
+  const resolved = detail.case.status === 'RESOLVED'
   return (
     <section className="space-y-3 rounded-xl border border-gray-800 bg-gray-900/60 p-4">
-      <h3 className="text-sm font-semibold text-gray-200">Label</h3>
+      <h3 className="text-sm font-semibold text-gray-200">{resolved ? 'Relabel' : 'Label'}</h3>
+      {resolved && <p className="text-xs text-gray-400">Resolved as {detail.case.resolution?.label || '—'} by {detail.case.resolution?.reviewer || '—'}. A new label for the same policy replaces the earlier one.</p>}
+      {!messageCase && <p className="text-xs text-gray-400">This is not a message case, so violation / false-positive labels do not apply. Use “Needs context” or acknowledge it below.</p>}
       {noVerdict && <p className="text-xs text-amber-300/80">This case has no stored verdict, so its label has no policy version and will not count as promotion-gate evidence.</p>}
       <form onSubmit={e => e.preventDefault()} className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -66,15 +79,42 @@ function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNoti
             {policies.length === 0 && <option value="">No policies</option>}
             {policies.map(id => <option key={id} value={id}>{id}</option>)}
           </select>
-          <label className="flex items-center gap-1 text-xs text-gray-400"><input type="checkbox" checked={addToExemplars} onChange={e => setAddToExemplars(e.target.checked)} />Add to exemplars (violation / false positive only)</label>
+          {messageCase && <label className="flex items-center gap-1 text-xs text-gray-400"><input type="checkbox" checked={addToExemplars} onChange={e => setAddToExemplars(e.target.checked)} />Add to exemplars (violation / false positive only)</label>}
         </div>
         <textarea aria-label="Label note" value={note} onChange={e => setNote(e.target.value)} maxLength={2000} rows={2} placeholder="Note (optional)" className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={busy} onClick={() => submit('violation')} className="flex items-center gap-1 rounded-lg border border-red-700 px-3 py-1.5 text-sm text-red-200 hover:bg-red-950/40 disabled:opacity-50"><XCircle className="h-4 w-4" />Confirm violation</button>
-          <button type="button" disabled={busy} onClick={() => submit('benign')} className="flex items-center gap-1 rounded-lg border border-emerald-700 px-3 py-1.5 text-sm text-emerald-200 hover:bg-emerald-950/40 disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />False positive</button>
+          {messageCase && <button type="button" disabled={busy} onClick={() => submit('violation')} className="flex items-center gap-1 rounded-lg border border-red-700 px-3 py-1.5 text-sm text-red-200 hover:bg-red-950/40 disabled:opacity-50"><XCircle className="h-4 w-4" />Confirm violation</button>}
+          {messageCase && <button type="button" disabled={busy} onClick={() => submit('benign')} className="flex items-center gap-1 rounded-lg border border-emerald-700 px-3 py-1.5 text-sm text-emerald-200 hover:bg-emerald-950/40 disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />False positive</button>}
           <button type="button" disabled={busy} onClick={() => submit('needs_context')} className="flex items-center gap-1 rounded-lg border border-gray-600 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50"><HelpCircle className="h-4 w-4" />Needs context</button>
         </div>
       </form>
+    </section>
+  )
+}
+
+// Non-message cases (policy demotions, agent approvals) are resolved with a note through the case API.
+function AcknowledgeForm({ detail, actor, onDone, setError, setNotice, isCurrent }) {
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async () => {
+    if (busy) return
+    if (!actor.trim()) { setError('Enter your name as reviewer first'); return }
+    if (!note.trim()) { setError('Add a note saying what you checked'); return }
+    const caseId = detail.case.caseId
+    setBusy(true); setError(null); setNotice(null)
+    try {
+      const base = `/api/cases/${encodeURIComponent(caseId)}`
+      await request(`${base}/notes`, { method: 'POST', headers: adminHeaders(), body: JSON.stringify({ author: actor, text: `Acknowledged: ${note.trim()}` }) })
+      await request(`${base}/status`, { method: 'PATCH', headers: adminHeaders(), body: JSON.stringify({ status: 'RESOLVED' }) })
+      if (isCurrent(caseId)) { setNote(''); setNotice(`Acknowledged ${caseId}.`) }
+      await onDone(caseId)
+    } catch (e) { if (isCurrent(caseId)) setError(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <section className="space-y-2 rounded-xl border border-gray-800 bg-gray-900/60 p-4">
+      <h3 className="text-sm font-semibold text-gray-200">Acknowledge</h3>
+      <textarea aria-label="Acknowledgement note" value={note} onChange={e => setNote(e.target.value)} maxLength={2000} rows={2} placeholder="What did you check? (required)" className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
+      <button type="button" disabled={busy} onClick={submit} className="flex items-center gap-1 rounded-lg border border-sky-700 px-3 py-1.5 text-sm text-sky-200 hover:bg-sky-950/40 disabled:opacity-50"><Check className="h-4 w-4" />Acknowledge and resolve</button>
     </section>
   )
 }
@@ -87,6 +127,10 @@ export default function SafetyReviewQueue() {
   const [metrics, setMetrics] = useState([])
   const [policyOptions, setPolicyOptions] = useState([])
   const [error, setError] = useState(null)
+  const [listError, setListError] = useState(null)
+  const [metricsError, setMetricsError] = useState(null)
+  const [policiesError, setPoliciesError] = useState(null)
+  const [needsAdmin, setNeedsAdmin] = useState(false)
   const [notice, setNotice] = useState(null)
   const [actor, setActor] = useState(loadActor)
   const [adminToken, setAdminToken] = useState(loadAdminToken)
@@ -98,32 +142,38 @@ export default function SafetyReviewQueue() {
   const casesSeq = useRef(0)
   const demotingRef = useRef(false)
 
+  const noteAdmin = (e) => { if (e?.adminRequired) setNeedsAdmin(true) }
   const loadCases = useCallback(async () => {
     const seq = ++casesSeq.current
+    if (!loadAdminToken()) { setNeedsAdmin(true); setCases([]); return }
     try {
       const data = await getJson(`/review/cases?status=${encodeURIComponent(status)}`)
-      if (seq === casesSeq.current) setCases(data)
-    } catch (e) { if (seq === casesSeq.current) setError(e.message) }
-  }, [status])
+      if (seq === casesSeq.current) { setCases(data); setListError(null); setNeedsAdmin(false) }
+    } catch (e) { if (seq === casesSeq.current) { noteAdmin(e); setListError(e.message) } }
+  }, [status, adminToken]) // eslint-disable-line react-hooks/exhaustive-deps
   const loadMetrics = useCallback(async () => {
-    try { setMetrics((await getJson('/labels/metrics')).filter(m => m.samples > 0)) } catch (e) { setError(e.message) }
-  }, [])
+    if (!loadAdminToken()) { setMetrics([]); return }
+    try { setMetrics((await getJson('/labels/metrics')).filter(m => m.samples > 0)); setMetricsError(null) } catch (e) { noteAdmin(e); setMetricsError(e.message) }
+  }, [adminToken]) // eslint-disable-line react-hooks/exhaustive-deps
   const openCase = useCallback(async (caseId) => {
     const seq = ++detailSeq.current
     selectedRef.current = caseId
-    setSelected(caseId); setError(null)
+    setSelected(caseId); setError(null); setNotice(null)
     try {
       const data = await getJson(`/review/cases/${encodeURIComponent(caseId)}`)
       if (seq === detailSeq.current && selectedRef.current === caseId) setDetail(data)
     } catch (e) {
-      if (seq === detailSeq.current && selectedRef.current === caseId) { setError(e.message); setDetail(null) }
+      if (seq === detailSeq.current && selectedRef.current === caseId) { noteAdmin(e); setError(e.message); setDetail(null) }
     }
   }, [])
+  const isCurrent = useCallback((caseId) => selectedRef.current === caseId, [])
 
   useEffect(() => { loadCases() }, [loadCases])
   useEffect(() => { loadMetrics() }, [loadMetrics])
   useEffect(() => {
-    getJson('/policies').then(list => setPolicyOptions(list.map(p => p.policyId))).catch(() => { /* selector falls back to the case's own policy */ })
+    getJson('/policies')
+      .then(list => { setPolicyOptions(list.map(p => p.policyId)); setPoliciesError(null) })
+      .catch(e => setPoliciesError(`Could not load the policy list (${e.message}); the selector offers only this case's policies.`))
   }, [])
 
   const afterLabel = async (caseId) => {
@@ -154,8 +204,16 @@ export default function SafetyReviewQueue() {
         </div>
       </header>
 
+      {needsAdmin && (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-sm text-amber-200">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Admin token required. Review cases, labels and label metrics contain private buyer–seller messages, so they load only with a valid safety admin token. Enter it above.</span>
+        </div>
+      )}
       {error && <div role="alert" className="rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">{error}</div>}
-      {notice && <div className="rounded-lg border border-emerald-800 bg-emerald-950/30 p-3 text-sm text-emerald-300">{notice}</div>}
+      {!needsAdmin && listError && <div role="alert" className="rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">Cases: {listError}</div>}
+      {policiesError && <div role="status" className="rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-200">{policiesError}</div>}
+      {notice && <div role="status" className="rounded-lg border border-emerald-800 bg-emerald-950/30 p-3 text-sm text-emerald-300">{notice}</div>}
 
       <div className="grid gap-6 lg:grid-cols-[20rem_1fr]">
         <aside className="rounded-xl border border-gray-800 bg-gray-900/60 p-2">
@@ -168,13 +226,13 @@ export default function SafetyReviewQueue() {
           <ul className="max-h-[70vh] space-y-1 overflow-y-auto">
             {cases.map(c => (
               <li key={c.caseId}>
-                <button onClick={() => openCase(c.caseId)} className={`w-full rounded-lg px-3 py-2 text-left hover:bg-gray-800 ${selected === c.caseId ? 'bg-gray-800' : ''}`}>
+                <button onClick={() => openCase(c.caseId)} aria-current={selected === c.caseId ? 'true' : undefined} className={`w-full rounded-lg px-3 py-2 text-left hover:bg-gray-800 ${selected === c.caseId ? 'bg-gray-800' : ''}`}>
                   <span className="flex items-center justify-between gap-2"><span className="font-mono text-xs text-gray-200">{c.caseId}</span><span className={`rounded px-1.5 py-0.5 text-[10px] ${PRIORITY[c.priority] || PRIORITY.LOW}`}>{c.priority}</span></span>
                   <span className="block truncate text-xs text-gray-500">{c.checkpoint} · {c.triggeredPolicyId || c.reason || '—'}</span>
                 </button>
               </li>
             ))}
-            {cases.length === 0 && <li className="px-3 py-2 text-xs text-gray-500">No {status.toLowerCase().replace('_', ' ')} cases.</li>}
+            {cases.length === 0 && <li className="px-3 py-2 text-xs text-gray-500">{needsAdmin ? 'Admin token required.' : `No ${status.toLowerCase().replace('_', ' ')} cases.`}</li>}
           </ul>
         </aside>
 
@@ -192,12 +250,13 @@ export default function SafetyReviewQueue() {
                 {detail.case.content && <p className="mt-3 whitespace-pre-wrap break-words rounded bg-gray-950 p-3 text-sm text-gray-200">{detail.case.content}</p>}
                 {detail.case.reasoning && <p className="mt-2 text-xs text-gray-500">{detail.case.reasoning}</p>}
               </section>
-              {detail.case.status !== 'RESOLVED' && <LabelForm key={detail.case.caseId} detail={detail} policyOptions={policyOptions} actor={actor} onLabelled={afterLabel} setError={setError} setNotice={setNotice} />}
+              {(detail.case.status !== 'RESOLVED' || isMessageCase(detail.case)) && <LabelForm key={detail.case.caseId} detail={detail} policyOptions={policyOptions} actor={actor} onLabelled={afterLabel} setError={setError} setNotice={setNotice} isCurrent={isCurrent} />}
+              {!isMessageCase(detail.case) && detail.case.status !== 'RESOLVED' && <AcknowledgeForm key={`ack-${detail.case.caseId}`} detail={detail} actor={actor} onDone={afterLabel} setError={setError} setNotice={setNotice} isCurrent={isCurrent} />}
               {detail.labels.length > 0 && (
                 <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
                   <h3 className="mb-2 text-sm font-semibold text-gray-200">Labels</h3>
                   <ul className="space-y-1 text-xs text-gray-300">
-                    {detail.labels.map(l => <li key={l.labelId}><span className="font-mono text-gray-500">{l.policyId}{l.policyVersion != null ? ` v${l.policyVersion}` : ''}</span> · {l.label} · predicted {String(l.predicted)} · {l.reviewer} · {new Date(l.createdAt).toLocaleString()}{l.note ? ` — ${l.note}` : ''}</li>)}
+                    {detail.labels.map(l => <li key={l.labelId}><span className="font-mono text-gray-500">{l.policyId}{l.policyVersion != null ? ` v${l.policyVersion}` : ''}</span> · {l.label} · predicted {l.predicted === null || l.predicted === undefined ? 'n/a' : String(l.predicted)} · {l.reviewer} · {new Date(l.createdAt).toLocaleString()}{l.note ? ` — ${l.note}` : ''}</li>)}
                   </ul>
                 </section>
               )}
@@ -217,9 +276,10 @@ export default function SafetyReviewQueue() {
                 <button disabled={demoting} onClick={() => setConfirmDemotion(true)} className="flex items-center gap-1 rounded-lg border border-gray-700 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50"><TrendingDown className="h-3.5 w-3.5" />Run auto-demotion now</button>
               )}
             </div>
+            {metricsError && !needsAdmin && <p role="alert" className="mb-2 text-xs text-red-300">Metrics: {metricsError}</p>}
             {demotionResult && (
               <div className="mb-2 space-y-1 text-xs text-gray-400">
-                <p>Refreshed {(demotionResult.refreshed || []).length} policies; demoted {demoted.length ? demoted.map(d => `${d.policyId} ${d.from}→${d.to}`).join(', ') : 'none'}.</p>
+                <p>Refreshed {(demotionResult.refreshed || []).length} policies; demoted {demoted.length ? demoted.map(d => `${d.policyId} ${d.from}→${d.to}`).join(', ') : 'none'}{(demotionResult.skipped || []).length ? `; skipped ${demotionResult.skipped.map(x => x.policyId).join(', ')} (mode changed meanwhile)` : ''}.</p>
                 {dErrors.length > 0 && <p className="text-amber-300">Errors: {dErrors.map(e => `${e.policyId} (${e.stage})`).join(', ')}</p>}
               </div>
             )}
@@ -231,7 +291,7 @@ export default function SafetyReviewQueue() {
                     <td className="py-1.5 font-mono">{m.policyId}</td><td>{m.mode}</td><td>{m.samples}</td><td>{pct(m.precision)}</td><td>{pct(m.recall)}</td><td className="text-gray-500">{m.tp}/{m.fp}/{m.fn}/{m.tn}</td>
                   </tr>
                 ))}
-                {metrics.length === 0 && <tr><td colSpan={6} className="py-2 text-gray-500">No labels in the last 7 days.</td></tr>}
+                {metrics.length === 0 && <tr><td colSpan={6} className="py-2 text-gray-500">{needsAdmin ? 'Admin token required.' : 'No labels in the last 7 days.'}</td></tr>}
               </tbody>
             </table>
           </section>
