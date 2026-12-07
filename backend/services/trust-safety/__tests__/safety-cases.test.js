@@ -22,7 +22,7 @@ describe('createSafetyReviewCase', () => {
 
   it('maps kinds to checkpoints and handles a missing verdict', async () => {
     const c = await createSafetyReviewCase(() => fakeDb(), { kind: 'policy_demotion', entityId: 'TS-X', entityType: 'policy', content: 'precision fell' });
-    expect(c).toMatchObject({ checkpoint: 'POLICY_DEMOTION', riskScore: 0, priority: 'LOW', verdictId: null });
+    expect(c).toMatchObject({ checkpoint: 'POLICY_DEMOTION', riskScore: 0, priority: 'HIGH', verdictId: null }); // C2: demotions are at least HIGH
     await expect(createSafetyReviewCase(() => fakeDb(), { kind: 'nope', entityId: 'x', entityType: 'y' })).rejects.toThrow('kind');
   });
 });

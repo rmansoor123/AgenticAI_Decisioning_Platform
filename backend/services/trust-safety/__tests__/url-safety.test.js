@@ -267,3 +267,49 @@ describe('REGRESSION: Fix Round 2 - Cap Flooding & 100-Host Analysis (G2)', () =
     expect(performance.now() - started).toBeLessThan(500);
   });
 });
+
+describe('final fix wave — lookalike brand in a hyphenated label token (D2)', () => {
+  it('flags homoglyph / edit-distance brands in any hyphen-separated token', () => {
+    expect(analyzeUrl('https://paypa1-secure.com/login').signals).toEqual(expect.arrayContaining(['lookalike:paypal', 'credential_path']));
+    expect(analyzeUrl('https://paypa1-secure.com/login').score).toBe(1);
+    expect(analyzeUrl('https://secure-amaz0n-login.net/').signals).toContain('lookalike:amazon');
+    expect(analyzeUrl('http://verify-micros0ft-account.co.uk/x').signals).toContain('lookalike:microsoft');
+    expect(analyzeUrl('https://my-paypai-help.com/').signals).toContain('lookalike:paypal');
+    expect(analyzeUrl('paypa1-secure.com/login').signals).toContain('lookalike:paypal');
+  });
+
+  it('does not flag benign hyphenated domains', () => {
+    for (const u of ['https://pay-later-shop.com/', 'https://strip-mall-deals.com/', 'https://upside-down-tees.com/', 'https://zelda-fans.net/', 'https://apply-now-jobs.com/', 'https://google-ish-not.example']) {
+      expect(analyzeUrl(u).signals.filter(s => s.startsWith('lookalike:'))).toEqual([]);
+    }
+    expect(analyzeUrl('https://pay-later-shop.com/').score).toBe(0);
+  });
+
+  it('keeps the existing brand-in-domain rule for brand-prefixed tokens (amazonia-tours.com) — not a lookalike', () => {
+    const r = analyzeUrl('https://amazonia-tours.com/');
+    expect(r.signals).toEqual(['brand_in_domain:amazon']);
+  });
+
+  it('stays bounded on long hyphenated labels', () => {
+    const label = Array.from({ length: 30 }, () => 'paypa').join('-').slice(0, 63);
+    const started = performance.now();
+    for (let i = 0; i < 2000; i++) analyzeUrl(`https://${label}.com/`);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('final fix wave — URLhaus timeout on the send path (C4)', () => {
+  it('never waits longer than 1000 ms', async () => {
+    const { URLHAUS_MAX_TIMEOUT_MS } = await import('../messaging/url-safety.js');
+    expect(URLHAUS_MAX_TIMEOUT_MS).toBeLessThanOrEqual(1000);
+    const seen = [];
+    const realTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = (ms) => { seen.push(ms); return realTimeout.call(AbortSignal, ms); };
+    try {
+      const ok = async () => ({ ok: true, json: async () => ({ query_status: 'no_results' }) });
+      await checkUrlReputation('https://x.test', { fetchFn: ok, authKey: 'k' });
+      await checkUrlReputation('https://x.test', { fetchFn: ok, authKey: 'k', timeoutMs: 5000 });
+    } finally { AbortSignal.timeout = realTimeout; }
+    expect(seen).toEqual([1000, 1000]);
+  });
+});

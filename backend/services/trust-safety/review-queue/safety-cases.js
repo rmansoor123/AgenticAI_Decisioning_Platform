@@ -7,6 +7,10 @@ import { randomBytes } from 'crypto';
 import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 
 const CHECKPOINT_BY_KIND = { message: 'MESSAGE_REVIEW', agent_decision: 'SAFETY_APPROVAL', policy_demotion: 'POLICY_DEMOTION', other: 'SAFETY_REVIEW' };
+// An automatic enforcement change needs prompt human attention regardless of any verdict score.
+const MIN_PRIORITY_BY_KIND = { policy_demotion: 'HIGH' };
+const PRIORITY_ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const atLeast = (p, floor) => (floor && PRIORITY_ORDER.indexOf(floor) > PRIORITY_ORDER.indexOf(p) ? floor : p);
 
 export function priorityFor(riskScore) {
   if (riskScore >= 80) return 'CRITICAL';
@@ -24,7 +28,7 @@ export async function createSafetyReviewCase(getDb, { kind, verdict = null, sell
     caseId: `CASE-${randomBytes(4).toString('hex').toUpperCase()}`,
     type: 'trust_safety',
     checkpoint,
-    priority: priorityFor(riskScore),
+    priority: atLeast(priorityFor(riskScore), MIN_PRIORITY_BY_KIND[kind]),
     status: 'OPEN',
     sellerId,
     entityId,

@@ -22,7 +22,8 @@ const BRAND_OFFICIAL = Object.freeze({
   ups: ['com'],
   default: ['com']
 });
-const LEGIT_NEAR = Object.freeze(['apply','string','strike','amazing','toggle','googles','stripes','case','cups','belle','zeller','mapple']);
+const LEGIT_NEAR = Object.freeze(['apply','string','strike','amazing','toggle','googles','stripes','case','cups','belle','zeller','mapple','strip','striped']);
+const MAX_LABEL_TOKENS = 8;
 
 const SCHEME_RE = /^https?:\/\//i;
 const BARE_DOMAIN_RE = /[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,6}\.(com|net|org|io|co|app|xyz|info|biz|shop|top|online|site|me|ly|uk|au|de|fr|in|jp|br|test|local|example|invalid)(?:\/[^\s<>"'()]*)?/gi;
@@ -103,6 +104,24 @@ function isInfrastructureHost(host) {
 
 function normalizeGlyphs(label) {
   return HOMOGLYPHS.reduce((s, [re, rep]) => s.replace(re, rep), label);
+}
+
+/** Lookalike test for one label or token: homoglyph-normalised equality, or a small edit distance for longer brands. */
+function isLookalike(token, brand) {
+  if (!token || token === brand) return false;
+  if (normalizeGlyphs(token) === brand) return true;
+  if (brand.length < 6 || LEGIT_NEAR.includes(token)) return false;
+  const maxDist = brand.length >= 9 ? 2 : 1;
+  return Math.abs(token.length - brand.length) <= 1 && token.length > 3 && levenshtein(token, brand) <= maxDist;
+}
+
+/**
+ * Hyphen-separated tokens of the registrable label (e.g. paypa1-secure -> [paypa1, secure]); bounded to
+ * MAX_LABEL_TOKENS tokens of a label that is itself at most 63 characters (dots already split the host).
+ */
+function labelTokens(label) {
+  if (!label.includes('-')) return [];
+  return label.split('-').filter(Boolean).slice(0, MAX_LABEL_TOKENS);
 }
 
 export function extractUrls(text) {
@@ -291,6 +310,12 @@ export function analyzeUrl(url, { blocklist = [], brands = PROTECTED_BRANDS } = 
       }
     }
 
+    // Lookalike / homoglyph brand in any hyphen-separated token of the registrable label (paypa1-secure.com, secure-amaz0n-login.net)
+    if (labelTokens(label).some(t => isLookalike(t, brand))) {
+      signals.push(`lookalike:${brand}`);
+      break;
+    }
+
     // Brand in domain (token or prefix) - but skip LEGIT_NEAR domains
     if (!LEGIT_NEAR.includes(label)) {
       const tokens = label.split(/[-_.0-9]/);
@@ -318,7 +343,10 @@ export function analyzeUrls(text, opts = {}) {
   return { findings, maxScore: findings.reduce((m, f) => Math.max(m, f.score), 0), truncated: truncatedFlag };
 }
 
-export async function checkUrlReputation(url, { fetchFn = fetch, authKey = process.env.URLHAUS_AUTH_KEY, timeoutMs = 2000 } = {}) {
+/** URLhaus lookups run on the message send path: never wait longer than this. */
+export const URLHAUS_MAX_TIMEOUT_MS = 1000;
+
+export async function checkUrlReputation(url, { fetchFn = fetch, authKey = process.env.URLHAUS_AUTH_KEY, timeoutMs = URLHAUS_MAX_TIMEOUT_MS } = {}) {
   if (!authKey) return { listed: null, source: 'urlhaus' };
 
   // For schemeless URLs, prefix http:// before sending to URLhaus
@@ -329,7 +357,7 @@ export async function checkUrlReputation(url, { fetchFn = fetch, authKey = proce
       method: 'POST',
       headers: { 'Auth-Key': authKey, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ url: urlToCheck }).toString(),
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: AbortSignal.timeout(Math.min(Math.max(1, Number(timeoutMs) || URLHAUS_MAX_TIMEOUT_MS), URLHAUS_MAX_TIMEOUT_MS))
     });
     if (!resp.ok) return { listed: null, source: 'urlhaus' };
     const body = await resp.json();

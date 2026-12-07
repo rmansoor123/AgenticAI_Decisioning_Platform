@@ -39,10 +39,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try { unsubLate?.(); } catch (err) { console.warn('[b2a cleanup] unsubscribe failed:', err.message); }
+  // beforeAll failed before the runtime existed: nothing was written; let its error surface instead of masking it here.
+  if (!rt) { console.warn('[b2a cleanup] safety runtime not initialised; skipping cleanup'); return; }
   for (const id of created.labels) {
     await rt.labelStore.remove(id).catch((err) => console.warn(`[b2a cleanup] label ${id} delete failed:`, err.message));
   }
-  try {
+  if (store && conv) try {
     const msgs = await store.listMessages(conv.conversationId);
     for (const m of msgs) {
       await getDbOps().delete('messages', 'message_id', m.messageId).catch((err) => console.warn(`[b2a cleanup] message ${m.messageId} delete failed:`, err.message));
@@ -83,7 +85,7 @@ describe('b2a messaging on the real stack', () => {
   });
 
   it('flags a lookalike phishing link', async () => {
-    const m = await svc.send({ conversationId: conv.conversationId, senderId: conv.buyerId, body: `Confirm the payment at https://paypa1.com/login (${RUN})` });
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: conv.buyerId, body: `Confirm the payment at https://paypa1-secure.com/login (${RUN})` });
     const verdict = await rt.verdictStore.get(m.verdictId);
     expect(['flag', 'escalate', 'block']).toContain(verdict.policyResults.find(r => r.policyId === 'TS-MSG-PHISHING-LINK').wouldBe);
   });
