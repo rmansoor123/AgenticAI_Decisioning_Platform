@@ -45,4 +45,21 @@ describe('MRZ', () => {
     expect(bad.mismatches.sort()).toEqual(['dateOfBirth', 'documentNumber', 'name']);
     expect(bad.expired).toBe(true);
   });
+  it('handles diacritics in declared names', () => {
+    const m = { surname: 'MUELLER', givenNames: 'JOERG', dateOfBirth: '740812', expiryDate: '300101', documentNumber: 'X' };
+    expect(crossCheck(m, { lastName: 'Müller', firstName: 'Jörg' }).mismatches).toEqual([]);
+    expect(crossCheck({ ...m, surname: 'MULLER' }, { lastName: 'Müller' }).mismatches).toEqual([]);
+    expect(crossCheck(m, { lastName: 'Müller' }, {}).mismatches).toEqual([]);
+    expect(crossCheck({ ...m, surname: 'SCHMIDT' }, { lastName: 'Müller' }).mismatches).toEqual(['name']);
+    expect(crossCheck(m, { lastName: '', firstName: '  ' }).mismatches).toEqual([]);
+  });
+  it('compares surname and given names separately', () => {
+    const m = parseMrz(TD3);
+    expect(crossCheck(m, { lastName: 'Anna', firstName: 'Eriksson' }, { now: new Date('2011-01-01') }).mismatches).toEqual(['name']);
+  });
+  it('handles an invalid expiry and a null mrz', () => {
+    const m = { surname: 'A', givenNames: 'B', dateOfBirth: '740812', expiryDate: '301345', documentNumber: 'X' };
+    expect(crossCheck(m, {})).toEqual({ mismatches: ['expiryDate'], expired: false });
+    expect(crossCheck(null, { lastName: 'x' })).toEqual({ mismatches: [], expired: false });
+  });
 });

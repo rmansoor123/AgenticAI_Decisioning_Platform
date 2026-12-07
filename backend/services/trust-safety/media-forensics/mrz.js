@@ -69,20 +69,40 @@ function parseTd1([a, b, c]) {
   };
 }
 
-const letters = (s) => String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
+const TRANSLIT = { 'Ä': 'AE', 'Ö': 'OE', 'Ü': 'UE', 'ß': 'SS', 'Ø': 'OE', 'Å': 'AA', 'Æ': 'AE' };
 const yymmdd = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(String(iso || '')) ? `${iso.slice(2, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}` : null);
+const onlyAZ = (s) => s.replace(/[^A-Z]/g, '');
+
+/** Both accepted forms of a declared name: ICAO transliteration and plain diacritic stripping. */
+function nameForms(raw) {
+  const upper = String(raw || '').toUpperCase();
+  // Transliterate precomposed letters before NFD would split them.
+  const translit = onlyAZ(upper.replace(/[ÄÖÜßØÅÆ]/g, (c) => TRANSLIT[c]).normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  const plain = onlyAZ(upper.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  return [...new Set([translit, plain].filter(Boolean))];
+}
+const nameMatches = (declared, mrzField) => {
+  const forms = nameForms(declared);
+  if (forms.length === 0) return true; // empty after normalisation: skipped
+  const target = onlyAZ(String(mrzField || '').toUpperCase());
+  return forms.some(f => target.includes(f));
+};
 
 export function crossCheck(mrz, declared = {}, { now = new Date() } = {}) {
+  if (!mrz) return { mismatches: [], expired: false };
+  declared = declared || {};
   const mismatches = [];
-  const mrzName = letters(`${mrz.surname}${mrz.givenNames}`);
-  if (declared.lastName && !mrzName.includes(letters(declared.lastName))) mismatches.push('name');
-  else if (declared.firstName && !mrzName.includes(letters(declared.firstName))) mismatches.push('name');
+  if (!nameMatches(declared.lastName, mrz.surname) || !nameMatches(declared.firstName, mrz.givenNames)) mismatches.push('name');
   const dob = yymmdd(declared.dateOfBirth);
   if (dob && dob !== mrz.dateOfBirth) mismatches.push('dateOfBirth');
   if (declared.documentNumber && String(declared.documentNumber).toUpperCase().replace(/[^A-Z0-9]/g, '') !== mrz.documentNumber) mismatches.push('documentNumber');
   const exp = yymmdd(declared.expiryDate);
   if (exp && exp !== mrz.expiryDate) mismatches.push('expiryDate');
-  const yy = Number(mrz.expiryDate.slice(0, 2));
-  const expiry = new Date(Date.UTC(2000 + yy, Number(mrz.expiryDate.slice(2, 4)) - 1, Number(mrz.expiryDate.slice(4, 6)), 23, 59, 59));
+  const yy = Number(mrz.expiryDate.slice(0, 2)), mm = Number(mrz.expiryDate.slice(2, 4)), dd = Number(mrz.expiryDate.slice(4, 6));
+  if (!/^\d{6}$/.test(mrz.expiryDate) || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
+    if (!mismatches.includes('expiryDate')) mismatches.push('expiryDate');
+    return { mismatches, expired: false };
+  }
+  const expiry = new Date(Date.UTC(2000 + yy, mm - 1, dd, 23, 59, 59));
   return { mismatches, expired: Number.isFinite(expiry.getTime()) && expiry < now };
 }

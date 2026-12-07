@@ -17,7 +17,8 @@ function sniff(buf) {
 export function parseMedia(input) {
   if (typeof input !== 'string' || input.length === 0) throw new MediaError('invalid', 'media must be a base64 string or data URL');
   const m = DATA_URL.exec(input.slice(0, 80));
-  const declared = m ? m[1].toLowerCase() : null;
+  let declared = m ? m[1].toLowerCase() : null;
+  if (declared === 'image/jpg') declared = 'image/jpeg';
   const b64 = m ? input.slice(m[0].length) : input;
   if (b64.length > Math.ceil(MAX_MEDIA_BYTES * 4 / 3) + 4) throw new MediaError('too_large');
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw new MediaError('invalid', 'invalid base64');
@@ -26,7 +27,8 @@ export function parseMedia(input) {
   const mimeType = sniff(buf);
   if (!mimeType) throw new MediaError('unsupported_type');
   if (declared && declared !== mimeType) throw new MediaError('mime_mismatch');
-  return { mimeType, dataBase64: b64, bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex'), dataUrl: `data:${mimeType};base64,${b64}` };
+  const canonical = buf.toString('base64');
+  return { mimeType, dataBase64: canonical, bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex'), dataUrl: `data:${mimeType};base64,${canonical}` };
 }
 
 export function mediaDescriptor({ kind, sha256, mimeType, bytes, sellerId, imageType }) {

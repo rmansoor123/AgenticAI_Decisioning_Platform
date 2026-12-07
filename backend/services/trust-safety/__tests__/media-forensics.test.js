@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseMedia, mediaDescriptor, MediaError, MAX_MEDIA_BYTES } from '../media-forensics/media.js';
 import { createForensicsClient, ForensicsUnavailableError } from '../media-forensics/forensics-client.js';
-import { DocumentReader } from '../media-forensics/document-reader.js';
+import { DocumentReader, DocumentReadError } from '../media-forensics/document-reader.js';
 
 const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -20,6 +20,19 @@ describe('parseMedia', () => {
   it('rejects unsupported types and oversize input', () => {
     expect(() => parseMedia(Buffer.from('GIF89a....').toString('base64'))).toThrow(/unsupported/);
     expect(() => parseMedia('A'.repeat(Math.ceil(MAX_MEDIA_BYTES * 4 / 3) + 8))).toThrow(/too_large/);
+  });
+  it('accepts image/jpg as an alias and canonicalises base64', () => {
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64');
+    expect(parseMedia(`data:image/jpg;base64,${jpg}`).mimeType).toBe('image/jpeg');
+    const noisy = parseMedia(`data:image/png;base64,${PNG_1x1}`);
+    expect(noisy.dataUrl).toBe(`data:image/png;base64,${noisy.dataBase64}`);
+  });
+  it('rejects 200k adversarial characters quickly', () => {
+    const t = performance.now();
+    for (const input of ['A'.repeat(200000) + '!', 'data:image/png;base64,' + '='.repeat(200000), 'data:' + 'a'.repeat(200000)]) {
+      try { parseMedia(input); } catch { /* expected */ }
+    }
+    expect(performance.now() - t).toBeLessThan(500);
   });
   it('builds a byte-free descriptor', () => {
     expect(mediaDescriptor({ kind: 'image', sha256: 'ab', mimeType: 'image/png', bytes: 3, sellerId: 'S-1', imageType: 'SELFIE' }))
@@ -58,5 +71,30 @@ describe('DocumentReader', () => {
   it('refuses when the budget is exhausted', async () => {
     const reader = new DocumentReader({ client: {}, budget: { canSpend: async () => false }, costTracker: {} });
     await expect(reader.read({ dataUrl: 'data:image/png;base64,AA' })).rejects.toThrow(/budget_exhausted/);
+  });
+  const readWith = (message, finish = 'stop') => new DocumentReader({
+    client: { chat: { completions: { create: async () => ({ choices: [{ message, finish_reason: finish }], usage: {} }) } } },
+    budget: { canSpend: async () => true, record: async () => {} },
+    costTracker: { recordCost: () => ({ costUsd: 0 }) }
+  }).read({ dataUrl: `data:image/png;base64,${PNG_1x1}` });
+  it('throws DocumentReadError on refusal, empty, truncated or invalid output', async () => {
+    await expect(readWith({ refusal: 'no', content: null })).rejects.toMatchObject({ name: 'DocumentReadError', reason: 'refused' });
+    await expect(readWith({ content: null })).rejects.toMatchObject({ reason: 'malformed' });
+    await expect(readWith({ content: '{"mrzLines":[' }, 'length')).rejects.toMatchObject({ reason: 'malformed' });
+    await expect(readWith({ content: 'not json' })).rejects.toBeInstanceOf(DocumentReadError);
+  });
+  it('sanitises parsed fields', async () => {
+    const out = await readWith({ content: JSON.stringify({ mrzLines: ['a', 'b', 'c', 'd'].map(x => x.repeat(100)), fullName: 'N'.repeat(500), dateOfBirth: '12/05/1990', documentNumber: 5, expiryDate: '2030-01-01', documentType: 'BOGUS' }) });
+    expect(out.mrzLines).toHaveLength(3);
+    expect(out.mrzLines[0]).toHaveLength(60);
+    expect(out.fullName).toHaveLength(120);
+    expect(out.dateOfBirth).toBeNull();
+    expect(out.documentNumber).toBeNull();
+    expect(out.expiryDate).toBe('2030-01-01');
+    expect(out.documentType).toBeNull();
+  });
+  it('rejects a bad dataUrl before calling the model', async () => {
+    const reader = new DocumentReader({ client: {}, budget: { canSpend: async () => true }, costTracker: {} });
+    await expect(reader.read({ dataUrl: 'data:text/html;base64,AA' })).rejects.toMatchObject({ reason: 'malformed' });
   });
 });

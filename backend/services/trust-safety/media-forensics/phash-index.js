@@ -12,34 +12,29 @@ export function hamming(a, b) {
 const bandsOf = (phash) => Array.from({ length: BANDS }, (_, i) => phash.slice(i * 2, i * 2 + 2));
 const valid = (h) => typeof h === 'string' && /^[0-9a-f]{16}$/.test(h);
 
+const SCAN_COUNT = 500;
+const HMGET_BATCH = 500;
+
+/** Redis errors propagate when a client is provided; memory mode is only used when the provider returns null. */
 export class PhashIndex {
-  constructor({ redisProvider = () => null, keyPrefix = 'safety:phash', maxCandidates = 2000 } = {}) {
+  constructor({ redisProvider = () => null, keyPrefix = 'safety:phash', maxCandidates = 20000 } = {}) {
     this.redisProvider = redisProvider;
     this.keyPrefix = keyPrefix;
     this.maxCandidates = maxCandidates;
     this.memEntries = new Map();
     this.memBands = new Map();
-    this.warned = false;
   }
 
-  _redis() {
-    try { return this.redisProvider() || null; } catch { return null; }
-  }
-
-  _warn(err) {
-    if (!this.warned) { this.warned = true; console.warn('[phash-index] redis unavailable, using memory:', err.message); }
-  }
+  _redis() { return this.redisProvider() || null; }
 
   async add({ imageId, sellerId, phash }) {
     if (!valid(phash) || !imageId) throw new Error('add requires imageId and a 16-hex phash');
     const entry = JSON.stringify({ sellerId: sellerId ?? null, phash });
     const redis = this._redis();
     if (redis) {
-      try {
-        await redis.hset(`${this.keyPrefix}:entries`, imageId, entry);
-        for (const [i, band] of bandsOf(phash).entries()) await redis.sadd(`${this.keyPrefix}:band:${i}:${band}`, imageId);
-        return;
-      } catch (err) { this._warn(err); }
+      await redis.hset(`${this.keyPrefix}:entries`, imageId, entry);
+      for (const [i, band] of bandsOf(phash).entries()) await redis.sadd(`${this.keyPrefix}:band:${i}:${band}`, imageId);
+      return;
     }
     this.memEntries.set(imageId, entry);
     for (const [i, band] of bandsOf(phash).entries()) {
@@ -49,54 +44,92 @@ export class PhashIndex {
     }
   }
 
-  async _candidates(phash) {
+  /** Collects candidate ids band by band (smallest bands first so a hot band cannot crowd out rare ones), capped at maxCandidates. */
+  async _candidates(phash, redis) {
     const ids = new Set();
-    const redis = this._redis();
+    let truncated = false;
+    const bands = [];
     for (const [i, band] of bandsOf(phash).entries()) {
-      let members = [];
+      const key = redis ? `${this.keyPrefix}:band:${i}:${band}` : `${i}:${band}`;
+      const size = redis ? Number(await redis.scard(key)) || 0 : (this.memBands.get(key)?.size || 0);
+      bands.push({ key, size });
+    }
+    bands.sort((a, b) => a.size - b.size);
+    const take = (id) => {
+      if (ids.has(id)) return true;
+      if (ids.size >= this.maxCandidates) { truncated = true; return false; }
+      ids.add(id);
+      return true;
+    };
+    for (const { key, size } of bands) {
+      if (size === 0) continue;
       if (redis) {
-        try { members = await redis.smembers(`${this.keyPrefix}:band:${i}:${band}`); } catch (err) { this._warn(err); members = [...(this.memBands.get(`${i}:${band}`) || [])]; }
-      } else members = [...(this.memBands.get(`${i}:${band}`) || [])];
-      for (const m of members) { ids.add(m); if (ids.size >= this.maxCandidates) return [...ids]; }
+        let cursor = '0';
+        do {
+          const [next, members] = await redis.sscan(key, cursor, 'COUNT', SCAN_COUNT);
+          cursor = String(next);
+          for (const m of members) if (!take(m)) break;
+          if (truncated) break;
+        } while (cursor !== '0');
+      } else {
+        for (const m of this.memBands.get(key)) if (!take(m)) break;
+      }
+      if (truncated) break;
     }
-    return [...ids];
+    return { ids: [...ids], truncated };
   }
 
-  async _entries(ids) {
-    if (ids.length === 0) return [];
+  async _entries(ids, redis) {
+    const out = [];
+    for (let o = 0; o < ids.length; o += HMGET_BATCH) {
+      const batch = ids.slice(o, o + HMGET_BATCH);
+      const raw = redis ? await redis.hmget(`${this.keyPrefix}:entries`, ...batch) : batch.map(id => this.memEntries.get(id) ?? null);
+      batch.forEach((imageId, i) => { if (raw[i]) out.push({ imageId, ...JSON.parse(raw[i]) }); });
+    }
+    return out;
+  }
+
+  async findSimilarDetailed(phash, { excludeSellerId = null, maxDistance = 6, limit = 20 } = {}) {
+    if (!valid(phash)) return { matches: [], truncated: false };
     const redis = this._redis();
-    let raw;
-    if (redis) {
-      try { raw = await redis.hmget(`${this.keyPrefix}:entries`, ...ids); } catch (err) { this._warn(err); }
-    }
-    raw = raw || ids.map(id => this.memEntries.get(id) ?? null);
-    return ids.map((imageId, i) => (raw[i] ? { imageId, ...JSON.parse(raw[i]) } : null)).filter(Boolean);
-  }
-
-  async findSimilar(phash, { excludeSellerId = null, maxDistance = 6, limit = 20 } = {}) {
-    if (!valid(phash)) return [];
-    const entries = await this._entries(await this._candidates(phash));
-    return entries
+    const { ids, truncated } = await this._candidates(phash, redis);
+    const entries = await this._entries(ids, redis);
+    const matches = entries
       .filter(e => excludeSellerId === null || e.sellerId !== excludeSellerId)
       .map(e => ({ ...e, distance: hamming(phash, e.phash) }))
       .filter(e => e.distance <= maxDistance)
       .sort((x, y) => x.distance - y.distance || x.imageId.localeCompare(y.imageId))
       .slice(0, limit);
+    return { matches, truncated };
+  }
+
+  async findSimilar(phash, opts = {}) {
+    return (await this.findSimilarDetailed(phash, opts)).matches;
   }
 
   async _all(limit) {
     const redis = this._redis();
-    if (redis) {
-      try {
-        const all = await redis.hgetall(`${this.keyPrefix}:entries`);
-        return Object.entries(all || {}).slice(0, limit).map(([imageId, v]) => ({ imageId, ...JSON.parse(v) }));
-      } catch (err) { this._warn(err); }
+    if (!redis) {
+      const all = [...this.memEntries];
+      return { entries: all.slice(0, limit).map(([imageId, v]) => ({ imageId, ...JSON.parse(v) })), truncated: all.length > limit };
     }
-    return [...this.memEntries].slice(0, limit).map(([imageId, v]) => ({ imageId, ...JSON.parse(v) }));
+    const entries = [];
+    let truncated = false;
+    let cursor = '0';
+    do {
+      const [next, flat] = await redis.hscan(`${this.keyPrefix}:entries`, cursor, 'COUNT', SCAN_COUNT);
+      cursor = String(next);
+      for (let i = 0; i < flat.length; i += 2) {
+        if (entries.length >= limit) { truncated = true; break; }
+        entries.push({ imageId: flat[i], ...JSON.parse(flat[i + 1]) });
+      }
+    } while (cursor !== '0' && !truncated);
+    return { entries, truncated };
   }
 
-  async clusters({ maxDistance = 6, limit = 5000 } = {}) {
-    const all = await this._all(limit);
+  async clusters({ maxDistance = 6, limit = 5000, maxComparisons = 2_000_000 } = {}) {
+    const { entries: all, truncated: entriesTruncated } = await this._all(limit);
+    let truncated = entriesTruncated;
     const parent = new Map(all.map(e => [e.imageId, e.imageId]));
     const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
     const byBand = new Map();
@@ -105,8 +138,12 @@ export class PhashIndex {
       if (!byBand.has(k)) byBand.set(k, []);
       byBand.get(k).push(e);
     }
+    let comparisons = 0;
+    outer:
     for (const group of byBand.values()) {
-      for (let i = 0; i < group.length && i < 200; i++) for (let j = i + 1; j < group.length && j < 200; j++) {
+      for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
+        if (comparisons >= maxComparisons) { truncated = true; break outer; }
+        comparisons++;
         if (hamming(group[i].phash, group[j].phash) <= maxDistance) parent.set(find(group[i].imageId), find(group[j].imageId));
       }
     }
@@ -116,9 +153,10 @@ export class PhashIndex {
       if (!groups.has(r)) groups.set(r, []);
       groups.get(r).push(e);
     }
-    return [...groups.values()]
-      .map(members => ({ members, sellerCount: new Set(members.map(m => m.sellerId)).size }))
+    const clusters = [...groups.values()]
+      .map(members => ({ members, sellerCount: new Set(members.map(m => m.sellerId).filter(s => s !== null && s !== undefined)).size }))
       .filter(c => c.sellerCount >= 2)
       .sort((a, b) => b.members.length - a.members.length);
+    return { clusters, truncated };
   }
 }
