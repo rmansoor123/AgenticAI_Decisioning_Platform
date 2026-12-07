@@ -98,7 +98,11 @@ describe('REGRESSION: Fix Round 1 - Host Normalization & Public Suffix', () => {
   it('recognizes brand on foreign TLDs (not .com)', () => {
     expect(analyzeUrl('https://paypal.net/').signals).toContain('brand_on_foreign_tld:paypal');
     expect(analyzeUrl('https://paypal.co.uk/').signals).toContain('brand_on_foreign_tld:paypal');
-    expect(analyzeUrl('https://amazon.de/').signals).toContain('brand_on_foreign_tld:amazon');
+    expect(analyzeUrl('https://google.org/').signals).toContain('brand_on_foreign_tld:google');
+    expect(analyzeUrl('https://amazon.fr/').signals).toContain('brand_on_foreign_tld:amazon');
+    // Official regional TLDs score 0
+    expect(analyzeUrl('https://amazon.de/').score).toBe(0);
+    expect(analyzeUrl('https://amazon.co.jp/').score).toBe(0);
   });
 
   it('recognizes brand in subdomain (brand.com inside evil host)', () => {
