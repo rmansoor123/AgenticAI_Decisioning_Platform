@@ -1,7 +1,10 @@
 // backend/services/trust-safety/policies/marketplace-detectors.js
 /**
  * Deterministic message detectors for the marketplace pack. Bounded regexes,
- * scores in [0, 1], never `certain` (the judge settles uncertain cases).
+ * scores in [0, 1], never `certain` (the judge settles uncertain cases) —
+ * except phishing with no URL at all: a link-free message cannot carry a
+ * phishing link, so it is settled without waiting on (or failing closed on)
+ * the judge.
  */
 import { analyzeUrls } from '../messaging/url-safety.js';
 
@@ -49,6 +52,7 @@ export const MARKETPLACE_DETECTORS = {
 
   phishing(text, context = {}) {
     const result = context.urlFindings && Array.isArray(context.urlFindings.findings) ? context.urlFindings : analyzeUrls(text);
+    if (result.findings.length === 0) return { score: 0, certain: true, evidence: [] };
     const flagged = result.findings.filter(f => f.score > 0);
     const evidence = flagged.flatMap(f => f.signals.map(s => ({ reason: `url:${s}`, span: f.url.slice(0, 120) }))).slice(0, 5);
     let score = result.maxScore || 0;

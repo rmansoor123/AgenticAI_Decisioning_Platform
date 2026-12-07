@@ -49,6 +49,12 @@ describe('phishing', () => {
     expect(D.phishing('log in at https://paypal-secure-verify.com/login now').score).toBe(1);
     expect(D.phishing('photos at https://www.example.org/album').score).toBe(0);
   });
+  it('settles a link-free message as certain (A4): no wait on — or fail-closed hold for — the judge', () => {
+    expect(D.phishing('Is the blue one still available?')).toEqual({ score: 0, certain: true, evidence: [] });
+    expect(D.phishing('see link', { urlFindings: { findings: [], maxScore: 0 } })).toMatchObject({ score: 0, certain: true });
+    expect(D.phishing('hello '.repeat(5000))).toMatchObject({ score: 0, certain: true });
+    expect(D.phishing('photos at https://www.example.org/album').certain).toBe(false);
+  });
   it('treats a truncated link flood as suspicious', () => {
     const text = Array.from({ length: 120 }, (_, i) => `https://s${i}.com`).join(' ');
     const r = D.phishing(text);
@@ -73,5 +79,6 @@ describe('phishing through the rules layer', () => {
     const pol = { policyId: 'P', category: 'phishing', layers: ['rules'] };
     const out = await layer.evaluate('hello '.repeat(5000), { policies: [pol] });
     expect(out.scores.P).toBe(0);
+    expect(out.certain.P).toBe(true);
   });
 });
