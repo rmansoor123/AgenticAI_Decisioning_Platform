@@ -1,0 +1,62 @@
+import { describe, it, expect } from 'vitest';
+import { parseMedia, mediaDescriptor, MediaError, MAX_MEDIA_BYTES } from '../media-forensics/media.js';
+import { createForensicsClient, ForensicsUnavailableError } from '../media-forensics/forensics-client.js';
+import { DocumentReader } from '../media-forensics/document-reader.js';
+
+const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+describe('parseMedia', () => {
+  it('parses a data URL and a bare base64 PNG', () => {
+    const a = parseMedia(`data:image/png;base64,${PNG_1x1}`);
+    const b = parseMedia(PNG_1x1);
+    expect(a.mimeType).toBe('image/png');
+    expect(b.mimeType).toBe('image/png');
+    expect(a.sha256).toBe(b.sha256);
+    expect(a.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+  });
+  it('rejects a mime that disagrees with the bytes', () => {
+    expect(() => parseMedia(`data:image/jpeg;base64,${PNG_1x1}`)).toThrow(MediaError);
+  });
+  it('rejects unsupported types and oversize input', () => {
+    expect(() => parseMedia(Buffer.from('GIF89a....').toString('base64'))).toThrow(/unsupported/);
+    expect(() => parseMedia('A'.repeat(Math.ceil(MAX_MEDIA_BYTES * 4 / 3) + 8))).toThrow(/too_large/);
+  });
+  it('builds a byte-free descriptor', () => {
+    expect(mediaDescriptor({ kind: 'image', sha256: 'ab', mimeType: 'image/png', bytes: 3, sellerId: 'S-1', imageType: 'SELFIE' }))
+      .toBe('image sha256=ab mime=image/png bytes=3 seller=S-1 type=SELFIE');
+  });
+});
+
+describe('forensics client', () => {
+  it('returns parsed JSON', async () => {
+    const c = createForensicsClient({ baseUrl: 'http://x', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ format: 'PNG' }) }) });
+    expect((await c.analyze({ dataBase64: 'x', mimeType: 'image/png' })).format).toBe('PNG');
+  });
+  it('maps 5xx and network errors to ForensicsUnavailableError and 4xx to MediaError', async () => {
+    const down = createForensicsClient({ fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
+    await expect(down.analyze({ dataBase64: 'x', mimeType: 'image/png' })).rejects.toBeInstanceOf(ForensicsUnavailableError);
+    const five = createForensicsClient({ fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }) });
+    await expect(five.analyze({ dataBase64: 'x', mimeType: 'image/png' })).rejects.toBeInstanceOf(ForensicsUnavailableError);
+    const four = createForensicsClient({ fetchImpl: async () => ({ ok: false, status: 415, json: async () => ({}) }) });
+    await expect(four.analyze({ dataBase64: 'x', mimeType: 'image/png' })).rejects.toBeInstanceOf(MediaError);
+  });
+});
+
+describe('DocumentReader', () => {
+  it('sends the image with high detail and records cost under SAFETY_DOC_READER', async () => {
+    let seen; const costs = [];
+    const reader = new DocumentReader({
+      client: { chat: { completions: { create: async (req) => { seen = req; return { choices: [{ message: { content: JSON.stringify({ mrzLines: ['A'], fullName: 'X', dateOfBirth: null, documentNumber: null, expiryDate: null, documentType: 'PASSPORT' }) } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }; } } } },
+      budget: { canSpend: async () => true, record: async () => {} },
+      costTracker: { recordCost: (...a) => { costs.push(a[0]); return { costUsd: 0 }; } }
+    });
+    const out = await reader.read({ dataUrl: `data:image/png;base64,${PNG_1x1}` });
+    expect(out.documentType).toBe('PASSPORT');
+    expect(seen.messages[1].content.find(p => p.type === 'image_url').image_url.detail).toBe('high');
+    expect(costs).toEqual(['SAFETY_DOC_READER']);
+  });
+  it('refuses when the budget is exhausted', async () => {
+    const reader = new DocumentReader({ client: {}, budget: { canSpend: async () => false }, costTracker: {} });
+    await expect(reader.read({ dataUrl: 'data:image/png;base64,AA' })).rejects.toThrow(/budget_exhausted/);
+  });
+});
