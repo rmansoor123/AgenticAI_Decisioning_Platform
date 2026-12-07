@@ -3,12 +3,13 @@ import { MessagingService, MessagingError } from '../messaging/messaging-service
 import { SenderRateLimiter } from '../messaging/sender-rate-limiter.js';
 import { MessagingStore } from '../messaging/messaging-store.js';
 
-function fakeDb() {
+function fakeDb({ slow = false } = {}) {
+  const tick = () => (slow ? new Promise(r => setImmediate(r)) : null);
   const tables = new Map();
   const t = (n) => { if (!tables.has(n)) tables.set(n, new Map()); return tables.get(n); };
   return {
-    insert: async (n, _pk, id, data) => { t(n).set(id, { data: structuredClone(data) }); },
-    getById: async (n, _pk, id) => t(n).get(id) || null,
+    insert: async (n, _pk, id, data) => { await tick(); t(n).set(id, { data: structuredClone(data) }); },
+    getById: async (n, _pk, id) => { await tick(); return t(n).get(id) || null; },
     getAll: async (n) => [...t(n).values()]
   };
 }
@@ -17,15 +18,15 @@ const verdictOf = (action, { partial = false, mode = 'shadow', policyId = 'TS-MS
   policyResults: [{ policyId, name: 'Off-platform payment solicitation', category: 'scam', effectiveMode: mode, wouldBe, score: 0.9 }]
 });
 
-async function setup({ verdict = verdictOf('allow'), engine, rateLimiter = null } = {}) {
+async function setup({ verdict = verdictOf('allow'), engine, rateLimiter = null, slow = false, reviewCaseImpl = null, extra = {} } = {}) {
   let now = Date.parse('2026-12-06T10:00:00Z');
-  const store = new MessagingStore({ getDb: (() => { const db = fakeDb(); return () => db; })(), now: () => new Date(now).toISOString() });
+  const store = new MessagingStore({ getDb: (() => { const db = fakeDb({ slow }); return () => db; })(), now: () => new Date(now).toISOString() });
   // A fresh verdictId per check, as the real engine does (late verdicts are matched by id).
   const eng = engine || { check: vi.fn(async () => ({ ...verdict, verdictId: `SV-${Math.random().toString(16).slice(2, 10)}` })) };
   const eventBus = { publish: vi.fn(), subscribe: vi.fn() };
   const emitRiskEvent = vi.fn(async () => {});
-  const createReviewCase = vi.fn(async (args) => ({ caseId: 'CASE-1', ...args }));
-  const svc = new MessagingService({ store, getEngine: () => eng, eventBus, emitRiskEvent, createReviewCase, rateLimiter, enrichUrls: async () => ({ findings: [], maxScore: 0 }), clock: () => now });
+  const createReviewCase = vi.fn(reviewCaseImpl || (async (args) => ({ caseId: 'CASE-1', ...args })));
+  const svc = new MessagingService({ store, getEngine: () => eng, eventBus, emitRiskEvent, createReviewCase, rateLimiter, enrichUrls: async () => ({ findings: [], maxScore: 0 }), clock: () => now, ...extra });
   const conv = await svc.startConversation({ sellerId: 'SEL-1', buyerId: 'BUYER-P-001' });
   return { svc, store, eng, eventBus, emitRiskEvent, createReviewCase, conv, tick: (ms) => { now += ms; } };
 }
@@ -110,7 +111,7 @@ describe('MessagingService.send', () => {
     await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'one' });
     await expect(svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'two' })).rejects.toMatchObject({ code: 'rate_limited', status: 429 });
     await store.updateConversation(conv.conversationId, { status: 'closed' });
-    await expect(svc.send({ conversationId: conv.conversationId, senderId: 'BUYER-P-001', body: 'x' })).rejects.toBeInstanceOf(MessagingError);
+    await expect(svc.send({ conversationId: conv.conversationId, senderId: 'BUYER-P-001', body: 'x' })).rejects.toMatchObject({ code: 'conversation_closed', status: 409 });
   });
 
   it('blocks links and attachments in restricted conversations before the safety check', async () => {
@@ -163,5 +164,93 @@ describe('viewFor', () => {
     ];
     expect(svc.viewFor(msgs, 'BUYER-P-001').map(m => m.messageId)).toEqual(['M1', 'M3']);
     expect(svc.viewFor(msgs, 'SEL-1').map(m => m.messageId)).toEqual(['M1', 'M2']);
+  });
+});
+
+describe('fix round 1', () => {
+  it('serialises concurrent flagged sends (restricts once, counts all flags)', async () => {
+    const { svc, conv, store, eventBus, emitRiskEvent } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }), slow: true });
+    await Promise.all(['a', 'b', 'c', 'd'].map(b => svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: b })));
+    const c = await store.getConversation(conv.conversationId);
+    expect(c.status).toBe('restricted');
+    expect(c.riskState.flagTimestamps).toHaveLength(4);
+    expect(eventBus.publish.mock.calls.filter(([n]) => n === 'conversation:restricted')).toHaveLength(1);
+    expect(emitRiskEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('a label release keeps the verdictId and records resolvedBy', async () => {
+    const { svc, conv, store } = await setup({ verdict: verdictOf('escalate', { mode: 'escalate' }) });
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'a' });
+    await svc.onLabel({ entityType: 'message', entityId: m.messageId, label: 'benign' });
+    const after = await store.getMessage(m.messageId);
+    expect(after.verdictId).toBe(m.verdictId);
+    expect(after.resolvedBy).toMatchObject({ source: 'review_label', label: 'benign' });
+  });
+
+  it('a failing review case leaves the message held as review_case_failed and send still resolves', async () => {
+    const { svc, conv } = await setup({ verdict: verdictOf('escalate', { mode: 'escalate' }), reviewCaseImpl: async () => { throw new Error('db down'); } });
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'a' });
+    expect(m).toMatchObject({ deliveryState: 'held', holdReason: 'review_case_failed' });
+  });
+
+  it('sweepStalePending opens a case for old pending holds and leaves fresh ones', async () => {
+    const { svc, conv, store, createReviewCase, tick } = await setup({ verdict: verdictOf('allow', { partial: true, mode: 'flag', wouldBe: 'allow' }) });
+    const old = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'old' });
+    tick(120_000);
+    const fresh = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'fresh' });
+    expect(await svc.sweepStalePending({ olderThanMs: 60_000 })).toBe(1);
+    expect((await store.getMessage(old.messageId)).holdReason).toBe('review');
+    expect((await store.getMessage(fresh.messageId)).holdReason).toBe('pending_safety_check');
+    expect(createReviewCase).toHaveBeenCalledTimes(1);
+  });
+
+  it('cache discriminator differs for identical history but different sender role', async () => {
+    const { svc, store, eng } = await setup();
+    const c = await svc.startConversation({ sellerId: 'S2', buyerId: 'B2' });
+    // restrict nothing; two sends with empty delivered history is impossible after delivery, so mark messages pending
+    const m1 = await store.addMessage({ conversationId: c.conversationId, senderId: 'S2', senderRole: 'seller', body: 'x' });
+    await store.updateMessage(m1.messageId, { deliveryState: 'blocked' });
+    await svc.send({ conversationId: c.conversationId, senderId: 'S2', body: 'same' });
+    const c2 = await svc.startConversation({ sellerId: 'S3', buyerId: 'B3' });
+    await svc.send({ conversationId: c2.conversationId, senderId: 'B3', body: 'same' });
+    const calls = eng.check.mock.calls.slice(-2).map(x => x[0].context);
+    expect(calls[0].conversation).toEqual(calls[1].conversation);
+    expect(calls[0].cacheDiscriminator).not.toBe(calls[1].cacheDiscriminator);
+  });
+
+  it('late flag banner names the event policy; policyName is used in notices', async () => {
+    const { svc, conv, store } = await setup({ verdict: verdictOf('allow', { partial: true, mode: 'flag', wouldBe: 'allow' }), extra: { policyName: (id) => (id === 'TS-X' ? 'Nice Name' : null) } });
+    const held = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'x' });
+    await svc.onLateVerdict({ verdictId: held.verdictId, lateAction: 'flag', triggeredPolicyId: 'TS-X' });
+    const after = await store.getMessage(held.messageId);
+    expect(after.banner.policyId).toBe('TS-X');
+    expect(svc.decide({ action: 'block', triggeredPolicyId: 'TS-X', policyResults: [] }).senderNotice).toContain('Nice Name');
+  });
+
+  it('rejects invalid bodies before spending a rate-limit token; URL hint rules', async () => {
+    const rl = { tryAcquire: vi.fn(() => true) };
+    const { svc, conv, store } = await setup({ rateLimiter: rl });
+    await expect(svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: '  ' })).rejects.toMatchObject({ code: 'invalid_body', status: 400 });
+    await expect(svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'x'.repeat(4001) })).rejects.toMatchObject({ code: 'invalid_body' });
+    expect(rl.tryAcquire).not.toHaveBeenCalled();
+    await store.updateConversation(conv.conversationId, { status: 'restricted' });
+    expect((await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'Thanks.Me later' })).deliveryState).toBe('delivered');
+    expect((await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'go to 192.168.1.5 now' })).deliveryState).toBe('blocked');
+  });
+
+  it('attach unwraps event.data and ignores non-message late verdicts', async () => {
+    const { svc } = await setup();
+    const handlers = {};
+    const bus = { subscribe: (n, h) => { handlers[n] = h; } };
+    svc.onLateVerdict = vi.fn(async () => {});
+    svc.onLabel = vi.fn(async () => {});
+    const h = svc.attach(bus, { sweepIntervalMs: 0 });
+    handlers['safety:verdict:late']({ data: { verdictId: 'V1', checkpoint: 'agent_input', lateAction: 'block' } });
+    handlers['safety:verdict:late']({ data: { verdictId: 'V2', checkpoint: 'message', lateAction: 'block' } });
+    handlers['safety:label:recorded']({ data: { entityType: 'message', entityId: 'M1', label: 'benign' } });
+    expect(svc.onLateVerdict).toHaveBeenCalledTimes(1);
+    expect(svc.onLateVerdict).toHaveBeenCalledWith(expect.objectContaining({ verdictId: 'V2' }));
+    expect(svc.onLabel).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'M1' }));
+    h.stop();
   });
 });

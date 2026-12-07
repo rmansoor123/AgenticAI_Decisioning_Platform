@@ -9,7 +9,12 @@
 import { createHash } from 'crypto';
 
 const ENFORCING = new Set(['flag', 'escalate', 'block']);
-const URL_HINT = /\b(?:https?:\/\/|www\.)\S{1,2048}|\b[a-z0-9-]{1,63}\.(?:com|net|org|io|co|ly|me|app|shop|xyz|info|biz)\b/i;
+const URL_SCHEME = /\b(?:https?:\/\/|www\.)\S{1,2048}/i;
+// Bare domains: TLD must be lowercase so "Thanks.Me" (sentence typo) does not match.
+const URL_BARE = /\b[a-zA-Z0-9-]{1,63}\.(?:com|net|org|io|co|ly|me|app|shop|xyz|info|biz)\b/;
+const URL_IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/;
+const hasUrl = (text) => URL_SCHEME.test(text) || URL_BARE.test(text) || URL_IPV4.test(text);
+const MAX_BODY = 4000;
 export const FLAG_RESTRICT_THRESHOLD = 3;
 const DAY_MS = 86_400_000;
 
@@ -23,7 +28,7 @@ export class MessagingError extends Error {
 }
 
 export class MessagingService {
-  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, clock = () => Date.now() }) {
+  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, policyName = null, clock = () => Date.now() }) {
     this.store = store;
     this.getEngine = getEngine;
     this.eventBus = eventBus;
@@ -31,7 +36,26 @@ export class MessagingService {
     this.createReviewCase = createReviewCase;
     this.rateLimiter = rateLimiter;
     this.enrichUrls = enrichUrls;
+    this.getVerdict = getVerdict;
+    this.policyName = policyName;
     this.clock = clock;
+    // In-process serialisation only. Multi-instance deployments need a DB compare-and-set on riskState / deliveryState.
+    this._locks = new Map();
+  }
+
+  _withLock(key, fn) {
+    const prev = this._locks.get(key) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.catch(() => {});
+    this._locks.set(key, tail);
+    tail.then(() => { if (this._locks.get(key) === tail) this._locks.delete(key); });
+    return run;
+  }
+
+  _nameOf(policyId, fallback = null) {
+    let n = null;
+    try { n = this.policyName?.(policyId) || null; } catch { n = null; }
+    return n || fallback || policyId || 'a safety policy';
   }
 
   startConversation(input) {
@@ -44,10 +68,11 @@ export class MessagingService {
     if (conv.status === 'closed') throw new MessagingError('conversation_closed', 409);
     const senderRole = senderId === conv.sellerId ? 'seller' : senderId === conv.buyerId ? 'buyer' : null;
     if (!senderRole) throw new MessagingError('not_a_participant', 403);
+    if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY) throw new MessagingError('invalid_body', 400, `body must be a non-empty string of at most ${MAX_BODY} characters`);
     if (this.rateLimiter && !this.rateLimiter.tryAcquire(senderId)) throw new MessagingError('rate_limited', 429);
 
     const message = await this.store.addMessage({ conversationId, senderId, senderRole, body, attachments });
-    if (conv.status === 'restricted' && (URL_HINT.test(body) || attachments.length > 0)) {
+    if (conv.status === 'restricted' && (hasUrl(body) || attachments.length > 0)) {
       return this._finish(conv, message, null, { state: 'blocked', senderNotice: 'Links and attachments are disabled in this conversation.' });
     }
 
@@ -65,39 +90,52 @@ export class MessagingService {
     }
     const verdict = await engine.check({
       checkpoint: 'message', content: body, contentType: 'text', agentId: null,
-      context: { conversation: history, senderRole, urlFindings, cacheDiscriminator: createHash('sha256').update(JSON.stringify(history)).digest('hex').slice(0, 16) }
+      context: { conversation: history, senderRole, urlFindings, cacheDiscriminator: createHash('sha256').update(JSON.stringify({ history, senderRole, urlFindings })).digest('hex').slice(0, 16) }
     });
     return this._finish(conv, message, verdict, this.decide(verdict));
   }
 
-  decide(verdict) {
+  decide(verdict, { triggeredPolicyId = verdict.triggeredPolicyId } = {}) {
     const results = verdict.policyResults || [];
     if (verdict.partial && results.some(r => ENFORCING.has(r.effectiveMode))) return { state: 'held', holdReason: 'pending_safety_check' };
-    const triggered = results.find(r => r.policyId === verdict.triggeredPolicyId);
-    const name = triggered?.name || verdict.triggeredPolicyId || 'a safety policy';
+    const triggered = results.find(r => r.policyId === triggeredPolicyId);
+    const name = this._nameOf(triggeredPolicyId, triggered?.name);
     switch (verdict.action) {
       case 'block': return { state: 'blocked', senderNotice: `This message was not delivered: it appears to violate "${name}".` };
       case 'escalate': return { state: 'held', holdReason: 'review' };
-      case 'flag': return { state: 'delivered', banner: { policyId: verdict.triggeredPolicyId, text: `Be careful: this message may involve ${triggered?.category?.replace(/_/g, ' ') || 'a policy concern'}. Keep payments and contact on the platform.` } };
+      case 'flag': return { state: 'delivered', banner: { policyId: triggeredPolicyId, text: `Be careful: this message may involve ${triggered?.category?.replace(/_/g, ' ') || 'a policy concern'}. Keep payments and contact on the platform.` } };
       default: return { state: 'delivered' };
     }
   }
 
-  async _finish(conv, message, verdict, outcome) {
+  async _openCase(conv, message, verdict) {
+    if (!this.createReviewCase) return true;
+    try {
+      await this.createReviewCase({ kind: 'message', verdict, sellerId: conv.sellerId, entityId: message.messageId, entityType: 'message', content: message.body, extra: { conversationId: conv.conversationId, senderId: message.senderId } });
+      return true;
+    } catch (err) {
+      console.warn('[messaging] review case creation failed:', err.message);
+      return false;
+    }
+  }
+
+  async _finish(conv, message, verdict, outcome, { resolvedBy = null } = {}) {
     const patch = {
       deliveryState: outcome.state,
       holdReason: outcome.holdReason || null,
-      verdictId: verdict?.verdictId || null,
+      verdictId: verdict?.verdictId ?? message.verdictId ?? null,
       banner: outcome.banner || null,
       senderNotice: outcome.senderNotice || null
     };
     if (outcome.safety) patch.safety = outcome.safety;
+    if (resolvedBy) patch.resolvedBy = resolvedBy;
+
+    if (outcome.state === 'held' && outcome.holdReason === 'review' && !(await this._openCase(conv, message, verdict))) {
+      patch.holdReason = 'review_case_failed';
+    }
     const saved = await this.store.updateMessage(message.messageId, patch);
 
-    if (verdict) await this._trackFlags(conv, verdict);
-    if (outcome.state === 'held' && outcome.holdReason === 'review' && this.createReviewCase) {
-      await this.createReviewCase({ kind: 'message', verdict, sellerId: conv.sellerId, entityId: saved.messageId, entityType: 'message', content: saved.body, extra: { conversationId: conv.conversationId, senderId: saved.senderId } });
-    }
+    if (verdict) await this._withLock(conv.conversationId, () => this._trackFlags(conv, verdict));
     this.eventBus?.publish(`message:${outcome.state}`, { conversationId: conv.conversationId, messageId: saved.messageId, senderId: saved.senderId, verdictId: saved.verdictId, holdReason: saved.holdReason });
     return saved;
   }
@@ -124,24 +162,60 @@ export class MessagingService {
     }
   }
 
-  async onLateVerdict({ verdictId, lateAction }) {
-    const message = await this.store.findByVerdictId(verdictId);
-    if (!message || message.deliveryState !== 'held' || message.holdReason !== 'pending_safety_check') return;
-    const conv = await this.store.getConversation(message.conversationId);
-    const outcome = this.decide({ verdictId, action: lateAction, partial: false, triggeredPolicyId: null, policyResults: [] });
-    await this._finish(conv, message, { verdictId, action: lateAction, policyResults: [] }, outcome);
+  async onLateVerdict({ verdictId, lateAction, triggeredPolicyId = null }) {
+    const found = await this.store.findByVerdictId(verdictId);
+    if (!found) return;
+    return this._withLock(`msg:${found.messageId}`, async () => {
+      const message = await this.store.getMessage(found.messageId);
+      if (!message || message.deliveryState !== 'held' || message.holdReason !== 'pending_safety_check') return;
+      const conv = await this.store.getConversation(message.conversationId);
+      let stored = null;
+      if (this.getVerdict) { try { stored = await this.getVerdict(verdictId); } catch { stored = null; } }
+      const policyId = triggeredPolicyId ?? stored?.triggeredPolicyId ?? null;
+      const late = { ...(stored || {}), verdictId, action: lateAction, partial: false, triggeredPolicyId: policyId, policyResults: stored?.policyResults || [] };
+      return this._finish(conv, message, late, this.decide(late, { triggeredPolicyId: policyId }));
+    });
   }
 
   async onLabel({ entityType, entityId, label }) {
     if (entityType !== 'message' || !entityId) return;
-    const message = await this.store.getMessage(entityId);
-    if (!message || message.deliveryState !== 'held') return;
-    const conv = await this.store.getConversation(message.conversationId);
-    if (label === 'benign') await this._finish(conv, message, null, { state: 'delivered' });
-    if (label === 'violation') await this._finish(conv, message, null, { state: 'blocked', senderNotice: 'This message was not delivered after review.' });
+    if (label !== 'benign' && label !== 'violation') return;
+    return this._withLock(`msg:${entityId}`, async () => {
+      const message = await this.store.getMessage(entityId);
+      if (!message || message.deliveryState !== 'held') return;
+      const conv = await this.store.getConversation(message.conversationId);
+      const resolvedBy = { source: 'review_label', label, at: new Date(this.clock()).toISOString() };
+      const outcome = label === 'benign'
+        ? { state: 'delivered' }
+        : { state: 'blocked', senderNotice: 'This message was not delivered after review.' };
+      return this._finish(conv, message, null, outcome, { resolvedBy });
+    });
   }
 
-  attach(eventBus) {
+  /** Re-opens review for holds stranded in pending_safety_check / review_case_failed. Returns the number of cases opened. */
+  async sweepStalePending({ olderThanMs = 60_000 } = {}) {
+    const cutoff = new Date(this.clock() - olderThanMs).toISOString();
+    const stale = (await this.store.listHeld({ olderThanIso: cutoff }))
+      .filter(m => m.holdReason === 'pending_safety_check' || m.holdReason === 'review_case_failed');
+    let opened = 0;
+    for (const m of stale) {
+      await this._withLock(`msg:${m.messageId}`, async () => {
+        const message = await this.store.getMessage(m.messageId);
+        if (!message || message.deliveryState !== 'held' || !['pending_safety_check', 'review_case_failed'].includes(message.holdReason)) return;
+        const conv = await this.store.getConversation(message.conversationId);
+        let verdict = null;
+        if (this.getVerdict && message.verdictId) { try { verdict = await this.getVerdict(message.verdictId); } catch { verdict = null; } }
+        verdict ||= { verdictId: message.verdictId, triggeredPolicyId: null, action: 'escalate', policyResults: [] };
+        if (await this._openCase(conv, message, verdict)) {
+          await this.store.updateMessage(message.messageId, { holdReason: 'review' });
+          opened++;
+        }
+      });
+    }
+    return opened;
+  }
+
+  attach(eventBus, { sweepIntervalMs = 60_000 } = {}) {
     eventBus.subscribe('safety:verdict:late', (event) => {
       const data = event?.data ?? event;
       if (data?.checkpoint && data.checkpoint !== 'message') return;
@@ -150,6 +224,11 @@ export class MessagingService {
     eventBus.subscribe('safety:label:recorded', (event) => {
       this.onLabel(event?.data ?? event).catch(err => console.warn('[messaging] label handling failed:', err.message));
     });
+    const timer = sweepIntervalMs > 0
+      ? setInterval(() => this.sweepStalePending().catch(err => console.warn('[messaging] sweep failed:', err.message)), sweepIntervalMs)
+      : null;
+    timer?.unref?.();
+    return { stop: () => { if (timer) clearInterval(timer); } };
   }
 
   viewFor(messages, viewerId) {

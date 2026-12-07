@@ -7,9 +7,17 @@ export class SenderRateLimiter {
     this.windows = new Map();
   }
 
+  /** Drop senders whose window has emptied so the map cannot grow without bound. */
+  prune(now = this.clock()) {
+    for (const [id, calls] of this.windows) {
+      if (!calls.some(t => now - t < 60_000)) this.windows.delete(id);
+    }
+  }
+
   tryAcquire(senderId) {
     if (!(this.perMinute > 0)) return true;
     const now = this.clock();
+    if (this.windows.size > 1000) this.prune(now);
     const calls = (this.windows.get(senderId) || []).filter(t => now - t < 60_000);
     if (calls.length >= this.perMinute) { this.windows.set(senderId, calls); return false; }
     calls.push(now);

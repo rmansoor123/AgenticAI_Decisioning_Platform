@@ -83,6 +83,15 @@ export class MessagingStore {
       .slice(-limit);
   }
 
+  /** Held messages last updated at or before `olderThanIso` (bounded scan, like listMessages). */
+  async listHeld({ olderThanIso = null, limit = 200 } = {}) {
+    const rows = await this.getDb().getAll('messages', 20000, 0);
+    return rows.map(data)
+      .filter(m => m && m.deliveryState === 'held' && (!olderThanIso || String(m.updatedAt || m.createdAt) <= olderThanIso))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      .slice(0, limit);
+  }
+
   async findByVerdictId(verdictId) {
     if (!verdictId) return null;
     const rows = await this.getDb().getAll('messages', 20000, 0);
