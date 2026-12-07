@@ -10,10 +10,19 @@ import { createHash } from 'crypto';
 
 const ENFORCING = new Set(['flag', 'escalate', 'block']);
 const URL_SCHEME = /\b(?:https?:\/\/|www\.)\S{1,2048}/i;
-// Bare domains: TLD must be lowercase so "Thanks.Me" (sentence typo) does not match.
-const URL_BARE = /\b[a-zA-Z0-9-]{1,63}\.(?:com|net|org|io|co|ly|me|app|shop|xyz|info|biz)\b/;
+// Bare domains, case-insensitive. Sentence-boundary typos ("Thanks.Me too", "sure.Info attached") are
+// excluded: Capitalised-then-lowercase TLD, short alphabetic label, and no path/port/query following.
+const URL_BARE = /\b([a-zA-Z0-9-]{1,63})\.(com|net|org|io|co|ly|me|app|shop|xyz|info|biz)\b([/:?#]?)/gi;
+const bareDomain = (text) => {
+  for (const m of text.matchAll(URL_BARE)) {
+    const [, label, tld, follow] = m;
+    const sentenceBoundary = /^[A-Z][a-z]+$/.test(tld) && /^[A-Za-z]{1,12}$/.test(label) && !follow;
+    if (!sentenceBoundary) return true;
+  }
+  return false;
+};
 const URL_IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/;
-const hasUrl = (text) => URL_SCHEME.test(text) || URL_BARE.test(text) || URL_IPV4.test(text);
+const hasUrl = (text) => URL_SCHEME.test(text) || bareDomain(text) || URL_IPV4.test(text);
 const MAX_BODY = 4000;
 export const FLAG_RESTRICT_THRESHOLD = 3;
 const DAY_MS = 86_400_000;
@@ -195,8 +204,7 @@ export class MessagingService {
   /** Re-opens review for holds stranded in pending_safety_check / review_case_failed. Returns the number of cases opened. */
   async sweepStalePending({ olderThanMs = 60_000 } = {}) {
     const cutoff = new Date(this.clock() - olderThanMs).toISOString();
-    const stale = (await this.store.listHeld({ olderThanIso: cutoff }))
-      .filter(m => m.holdReason === 'pending_safety_check' || m.holdReason === 'review_case_failed');
+    const stale = (await this.store.listHeld({ olderThanIso: cutoff, reasons: ['pending_safety_check', 'review_case_failed'] }));
     let opened = 0;
     for (const m of stale) {
       await this._withLock(`msg:${m.messageId}`, async () => {

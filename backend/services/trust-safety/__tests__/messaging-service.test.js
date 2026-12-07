@@ -254,3 +254,29 @@ describe('fix round 1', () => {
     h.stop();
   });
 });
+
+describe('fix round 2', () => {
+  it('sweep is not starved by many old review holds', async () => {
+    const { svc, conv, store, createReviewCase, tick } = await setup();
+    for (let i = 0; i < 250; i++) {
+      const m = await store.addMessage({ conversationId: conv.conversationId, senderId: 'SEL-1', senderRole: 'seller', body: `r${i}` });
+      await store.updateMessage(m.messageId, { deliveryState: 'held', holdReason: 'review' });
+    }
+    const p = await store.addMessage({ conversationId: conv.conversationId, senderId: 'SEL-1', senderRole: 'seller', body: 'pending' });
+    await store.updateMessage(p.messageId, { deliveryState: 'held', holdReason: 'pending_safety_check' });
+    tick(120_000);
+    expect(await svc.sweepStalePending({ olderThanMs: 60_000 })).toBe(1);
+    expect((await store.getMessage(p.messageId)).holdReason).toBe('review');
+    expect(createReviewCase).toHaveBeenCalledTimes(1);
+  });
+
+  it('link pre-filter: case variants are links, sentence-boundary typos are not', async () => {
+    const { svc, conv, store } = await setup();
+    await store.updateConversation(conv.conversationId, { status: 'restricted' });
+    const state = async (body) => (await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body })).deliveryState;
+    expect(await state('scam.COM')).toBe('blocked');
+    expect(await state('pay me at venmo.Me/x')).toBe('blocked');
+    expect(await state('Thanks.Me too')).toBe('delivered');
+    expect(await state('sure.Info attached')).toBe('delivered');
+  });
+});
