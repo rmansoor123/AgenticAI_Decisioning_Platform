@@ -51,7 +51,7 @@ async function writeRequest(url, body) {
   let resp, res
   try {
     resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    if (resp.status === 413) throw new RequestError('The upload is larger than the gateway accepts (10 MB request body). Use a smaller file.')
+    if (resp.status === 413) throw new RequestError('The upload is larger than the gateway accepts (images up to 8 MB). Use a smaller file.')
     res = await safeJson(resp)
   } catch (e) { throw e instanceof RequestError ? e : new RequestError(UNREACHABLE) }
   if (!resp.ok || res?.success === false) throw new RequestError(res?.detail || res?.error || `Request failed (${resp.status})`)
@@ -357,7 +357,7 @@ function ListingImageForm({ listingId, setListingId, onView }) {
       <input aria-label="Listing id for image" value={listingId} onChange={e => setListingId(e.target.value)} placeholder="Listing id (LST-…)" className={`${inputCls} font-mono`} />
       <input aria-label="Listing image file" type="file" accept={UPLOAD_TYPES.join(',')} onChange={e => setFile(e.target.files?.[0] || null)} className="block w-full text-xs text-gray-400 file:mr-3 file:rounded file:border-0 file:bg-gray-800 file:px-3 file:py-1.5 file:text-gray-200" />
       <input aria-label="Image caption" value={caption} onChange={e => setCaption(e.target.value)} maxLength={200} placeholder="Caption (optional)" className={inputCls} />
-      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP, up to about 7 MB (gateway request limit).</p>
+      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP, up to 8 MB.</p>
       <button disabled={busy} className={btnCls}><Upload className="h-4 w-4" />{busy ? 'Uploading…' : 'Upload image'}</button>
       <FormError error={error} />
       <SubmitResult result={result} onView={onView} />
@@ -424,7 +424,7 @@ function IdVerificationForm({ sellerId, onView }) {
       <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-200"><IdCard className="h-4 w-4 text-gray-400" />ID verification</h3>
       <label className="block space-y-1 text-xs text-gray-400">Selfie<input aria-label="Selfie file" type="file" accept={UPLOAD_TYPES.join(',')} onChange={e => setSelfie(e.target.files?.[0] || null)} className={fileCls} /></label>
       <label className="block space-y-1 text-xs text-gray-400">ID document<input aria-label="ID document file" type="file" accept={UPLOAD_TYPES.join(',')} onChange={e => setIdDoc(e.target.files?.[0] || null)} className={fileCls} /></label>
-      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP. ID verification sends both images in one request, so up to about 3.5 MB each. The selfie is scanned as an image, the ID as a document.</p>
+      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP. Up to 8 MB each (both images are sent in one request). The selfie is scanned as an image, the ID as a document.</p>
       <button disabled={busy} className={btnCls}><Upload className="h-4 w-4" />{busy ? 'Verifying…' : 'Submit ID verification'}</button>
       <FormError error={error} />
       <SubmitResult result={result} onView={onView} />

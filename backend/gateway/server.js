@@ -426,6 +426,7 @@ import featureStatsRouter from '../streaming/feature-stats-endpoint.js';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from '../api-docs/swagger-config.js';
 import devToolsRouter from '../services/dev-tools/index.js';
+import { mountJsonParsers } from './body-limits.js';
 
 const app = express();
 const server = createServer(app);
@@ -438,7 +439,8 @@ const PORT = process.env.PORT || 3001;
 // mutations also need X-Safety-Admin-Token). All other routes keep open CORS.
 const SAFETY_CORS_ORIGINS = (process.env.SAFETY_CORS_ORIGINS || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean);
 app.use(cors(safetyCorsDelegate(SAFETY_CORS_ORIGINS)));
-app.use(express.json({ limit: '10mb' }));
+// Route-scoped JSON limits for base64 image uploads, then the global 10 MB parser.
+mountJsonParsers(app);
 
 // Request logging + SLA tracking
 app.use((req, res, next) => {
