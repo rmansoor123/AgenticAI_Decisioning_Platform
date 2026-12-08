@@ -6,24 +6,33 @@
  *  - prob <= 0.02 is a certain negative, unless an earlier layer already put the policy at or above its
  *    uncertainty-band floor (flag - 0.2): then it is an ordinary score and later layers still run, so a
  *    classifier negative never erases a rules hit.
+ * A certain violation reports max(probability, prior fused score), so it never lowers an earlier higher score;
+ * evidence keeps the raw probability. Being certain, it also skips the expensive layers (LLM judge) for that
+ * policy, including high/critical ones that otherwise always escalate. No pack sets block above 0.95, so a
+ * certain violation is never inside the uncertainty band [flag - 0.2, block).
  * A policy the model has no label for is a no-op.
  * No active model (lab code no_model) disables the layer (spec §5.2 "missing local models → layer disabled"):
  * empty scores, not degraded, no certainty, and a rate-limited warning. A refused load (admission_refused)
- * is a deliberate skip (LayerSkippedError: degraded, not a breaker failure); any other error (outage,
- * timeout, invalid_response, model_unavailable, http_*) is rethrown (breaker failure + degraded).
+ * and a rejected input (invalid_input: the lab answered) are deliberate skips (LayerSkippedError: degraded,
+ * not a breaker failure); any other error (outage, timeout, invalid_response, model_unavailable, http_*) is
+ * rethrown (breaker failure + degraded).
  *
  * Cache tag: cacheTag() is the active model version and goes into the verdict-cache key. Seed it at startup
  * (constructor `modelVersion` or seedVersion(), from /health); otherwise it is learnt from the first served
  * response. It lags a promotion: the cascade computes the key before calling the lab, so until a response
  * from the new version updates the tag (or it is re-seeded), verdicts cached under the old version can still
- * be served for content seen before the promotion.
+ * be served for content seen before the promotion. A tag that changes during a run (a transient no_model,
+ * a reload swap) makes the cascade skip that run's cache write, so no verdict is stored under the wrong tag.
  */
 import { createHash } from 'crypto';
-import { toText, headTail, LayerSkippedError } from '../constants.js';
+import { toText, headTail, bandFloor, LayerSkippedError } from '../constants.js';
+import { isNoModel } from './safety-lab-client.js';
 
 export const CLASSIFIER_CERTAIN_HIGH = 0.95;
 export const CLASSIFIER_CERTAIN_LOW = 0.02;
 export const CLASSIFIER_MAX_CHARS = 4000;
+/** The lab answered but the layer cannot score this input: degraded, never a breaker failure. */
+const SKIP_CODES = new Set(['admission_refused', 'invalid_input']);
 const NO_MODEL_WARN_INTERVAL_MS = 10 * 60 * 1000;
 const round = (x) => Math.round(x * 1e4) / 1e4;
 
@@ -109,13 +118,13 @@ export class ClassifierLayer {
     try {
       res = await this.client.classify({ text, labels: policies.map(p => p.policyId) });
     } catch (err) {
-      if (err?.code === 'no_model') {
+      if (isNoModel(err)) {
         // Layer disabled, not degraded: no model is active, so nothing is cached under a stale version.
         this.modelVersion = null;
         this._warnNoModel(err);
         return empty();
       }
-      if (err?.code === 'admission_refused') throw new LayerSkippedError('classifier', err.code);
+      if (SKIP_CODES.has(err?.code)) throw new LayerSkippedError('classifier', err.code);
       throw err;
     }
     if (res?.modelVersion) this.modelVersion = String(res.modelVersion);
@@ -127,10 +136,10 @@ export class ClassifierLayer {
       const prob = res?.scores?.[p.policyId];
       if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label unknown to the model: no-op
       const v = Math.min(1, Math.max(0, prob));
-      const bandFloor = Math.max(0, (p.thresholds?.flag ?? 0.5) - 0.2);
+      const prior = Number(priorScores[p.policyId]) || 0;
       const high = v >= this.certainHigh;
-      const low = !high && v <= this.certainLow && (Number(priorScores[p.policyId]) || 0) < bandFloor;
-      scores[p.policyId] = v;
+      const low = !high && v <= this.certainLow && prior < bandFloor(p.thresholds);
+      scores[p.policyId] = high ? Math.max(v, prior) : v;
       certain[p.policyId] = high || low;
       evidence[p.policyId] = [{
         reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',

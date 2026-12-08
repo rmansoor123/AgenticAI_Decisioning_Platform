@@ -17,9 +17,12 @@
  *    policy in flag/escalate/block mode is never held back by a deferred layer.
  *    The engine does not pass kill-switch state to the cascade, so deferral is
  *    decided on policy modes only.
+ *  - Verdict-cache key includes each layer's cacheTag() (the classifier's model version). The tags are
+ *    re-read before the write and the write is skipped if any changed during the run, so a verdict is
+ *    never stored under a model version that did not produce it (e.g. a transient no_model mid-reload).
  *  - Each layer receives priorScores (the fused score before it); the classifier uses it so a certain-negative never erases an earlier in-band hit.
  */
-import { toText, LayerSkippedError } from './constants.js';
+import { toText, bandFloor, LayerSkippedError } from './constants.js';
 import { VerdictCache } from './verdict-cache.js';
 import { getCircuitBreaker } from '../circuit-breaker.js';
 
@@ -45,7 +48,7 @@ export const ALWAYS_ESCALATE_SEVERITIES = Object.freeze(['high', 'critical']);
 export const BACKGROUND_MODES = Object.freeze(new Set(['shadow', 'draft', 'retired']));
 
 function inUncertaintyBand(score, thresholds) {
-  return score >= Math.max(0, thresholds.flag - 0.2) && score < thresholds.block;
+  return score >= bandFloor(thresholds) && score < thresholds.block;
 }
 
 export class SafetyCascade {
@@ -71,11 +74,12 @@ export class SafetyCascade {
 
   async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000, forceAllLayers = false, deferExpensive = true }) {
     const useCache = this.cache && !forceAllLayers;
+    const layerTags = useCache ? this.cacheLayerTags().join(',') : null;
     const cacheKey = useCache
       ? VerdictCache.key([
         checkpoint, contentType, toText(content, Infinity),
         policies.map(p => `${p.policyId}@${p.version}`).sort().join(','),
-        this.cacheLayerTags().join(','),
+        layerTags,
         String(context?.cacheDiscriminator ?? '')
       ])
       : null;
@@ -110,13 +114,18 @@ export class SafetyCascade {
           if (!state.degraded.includes('cascade')) state.degraded.push('cascade');
         }
         const final = this._snapshot(state, false);
-        if (cacheKey && final.degraded.length === 0) await this._cacheSet(cacheKey, final);
+        if (cacheKey && final.degraded.length === 0 && this._tagsStable(layerTags)) await this._cacheSet(cacheKey, final);
         return { ...final, cacheHit: false, continuation: null };
       })();
-    } else if (cacheKey && state.degraded.length === 0) {
+    } else if (cacheKey && state.degraded.length === 0 && this._tagsStable(layerTags)) {
       await this._cacheSet(cacheKey, result);
     }
     return { ...result, cacheHit: false, continuation };
+  }
+
+  /** True when no layer's cache tag changed since the key was built (else the verdict belongs to no single key). */
+  _tagsStable(layerTags) {
+    try { return this.cacheLayerTags().join(',') === layerTags; } catch { return false; }
   }
 
   async _cacheSet(key, value) {

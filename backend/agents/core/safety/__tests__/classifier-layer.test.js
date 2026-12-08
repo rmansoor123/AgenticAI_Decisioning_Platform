@@ -85,6 +85,19 @@ describe('ClassifierLayer', () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
+  it('a certain violation never lowers an earlier higher score', async () => {
+    const out = await new ClassifierLayer({ client: lab({ A: 0.96 }) }).evaluate('x', { policies: [policy('A')], priorScores: { A: 0.99 } });
+    expect(out.certain.A).toBe(true);
+    expect(out.scores.A).toBe(0.99);
+    expect(out.evidence.A[0].probability).toBe(0.96);
+  });
+
+  it('invalid_input is a skip (the lab answered), not a breaker failure', async () => {
+    const client = { classify: async () => { throw new SafetyLabError('x', { code: 'invalid_input' }); } };
+    await expect(new ClassifierLayer({ client }).evaluate('x', { policies: [policy('A')] }))
+      .rejects.toMatchObject({ name: 'LayerSkippedError', reason: 'invalid_input' });
+  });
+
   it('skips (degraded, no breaker failure) on admission refusal; rethrows outages', async () => {
     const failing = (code) => ({ classify: async () => { throw new SafetyLabError('x', { code }); } });
     await expect(new ClassifierLayer({ client: failing('admission_refused') }).evaluate('x', { policies: [policy('A')] }))

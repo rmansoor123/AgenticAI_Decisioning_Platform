@@ -72,4 +72,41 @@ describe('cascade hooks for the classifier', () => {
     expect(cascade.cacheLayerTags()).toEqual(['rules', 'classifier@v2']);
     expect(new SafetyCascade({ layers: [stub('rules', {})] }).cacheLayerTags()).toEqual(['rules']);
   });
+
+  it('skips the cache write when a layer cache tag changes during the run (transient no_model, cold start)', async () => {
+    const sets = [];
+    const cache = { get: async () => null, set: async (k, v) => { sets.push(k); } };
+    let calls = 0;
+    const client = { classify: async () => {
+      calls++;
+      if (calls === 1) throw new SafetyLabError('x', { code: 'no_model' });
+      return { modelVersion: 'v1', scores: { P: 0.4 } };
+    } };
+    const classifier = new ClassifierLayer({ client, modelVersion: 'v1', warn: () => {} });
+    const cascade = new SafetyCascade({ layers: [stub('rules', { P: 0 }), classifier], cache, breakerFor });
+    const args = { checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000, deferExpensive: false };
+
+    const transient = await cascade.run(args);              // key built under classifier@v1, run saw no model
+    expect(transient.degraded).toEqual([]);
+    expect(sets).toHaveLength(0);
+
+    await cascade.run(args);                                // key built untagged, response came from v1
+    expect(sets).toHaveLength(0);
+
+    await cascade.run(args);                                // stable v1: written
+    expect(sets).toHaveLength(1);
+  });
+
+  it('skips the continuation cache write when the tag changed before the continuation finished', async () => {
+    let tag = 'v1';
+    const sets = [];
+    const cache = { get: async () => null, set: async (k) => { sets.push(k); } };
+    const judge = stub('llm_judge', { P: 0.3 }, { expensive: true, evaluate: vi.fn(async () => { tag = 'v2'; return { scores: { P: 0.3 }, certain: {}, evidence: {} }; }) });
+    const cascade = new SafetyCascade({ layers: [stub('rules', { P: 0 }), stub('classifier', { P: 0.4 }, { cacheTag: () => tag }), judge], cache, breakerFor });
+    const out = await cascade.run({ checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000 });   // shadow: judge deferred
+    expect(out.continuation).not.toBe(null);
+    await out.continuation;
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+    expect(sets).toHaveLength(0);
+  });
 });
