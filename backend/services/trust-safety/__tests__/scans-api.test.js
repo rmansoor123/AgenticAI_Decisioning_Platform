@@ -102,7 +102,53 @@ describe('scans API', () => {
     const r = await post('/SCN-I/rescan', { actor: 'ana' });
     expect(r.status).toBe(202);
     expect((await r.json()).data.scanId).toBe('SCN-NEW');
-    expect(requester.requestScan).toHaveBeenCalledWith({ checkpoint: 'image', targetId: 'IMG-1', sellerId: 'S1', reason: 'manual_rescan' });
+    expect(requester.requestScan).toHaveBeenCalledWith({ checkpoint: 'image', targetId: 'IMG-1', sellerId: 'S1', reason: 'manual_rescan', requestedBy: 'ana' });
+  });
+
+  it('rescan validates actor and reason bounds and forwards the note', async () => {
+    requester.requestScan.mockClear();
+    const long = 'x'.repeat(201);
+    for (const body of [{}, { actor: '' }, { actor: long }, { actor: 7 }]) {
+      const r = await post('/SCN-I/rescan', body);
+      expect(r.status).toBe(400);
+      expect((await r.json()).error).toBe('invalid_actor');
+    }
+    for (const reason of ['', long, 5]) {
+      const r = await post('/SCN-I/rescan', { actor: 'ana', reason });
+      expect(r.status).toBe(400);
+      expect((await r.json()).error).toBe('invalid_reason');
+    }
+    expect(requester.requestScan).not.toHaveBeenCalled();
+    await post('/SCN-I/rescan', { actor: 'ana', reason: 'looks wrong' });
+    expect(requester.requestScan).toHaveBeenCalledWith(expect.objectContaining({ requestedBy: 'ana', note: 'looks wrong', reason: 'manual_rescan' }));
+  });
+
+  it('rescan reports deduped: true', async () => {
+    requester.requestScan.mockResolvedValueOnce({ scan: { scanId: 'SCN-OPEN' }, deduped: true });
+    const { data } = await (await post('/SCN-I/rescan', { actor: 'ana' })).json();
+    expect(data).toEqual({ scanId: 'SCN-OPEN', deduped: true });
+  });
+
+  it('clamps limit and maxDistance', async () => {
+    phashIndex.clusters.mockClear();
+    await get('/clusters?maxDistance=99'); await get('/clusters?maxDistance=-1'); await get('/clusters?maxDistance=abc');
+    expect(phashIndex.clusters.mock.calls.map(c => c[0].maxDistance)).toEqual([10, 0, 6]);
+    const spy = vi.spyOn(store, 'list');
+    await get('/?limit=9999'); await get('/?limit=abc'); await get('/?limit=0');
+    expect(spy.mock.calls.map(c => c[0].limit)).toEqual([500, 100, 1]);
+    spy.mockRestore();
+  });
+
+  it('500 on handler errors, logged without leaking details; clusters 503 without a phash index', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const spy = vi.spyOn(store, 'list').mockRejectedValueOnce(new Error('db down'));
+    const r = await get('/');
+    expect(r.status).toBe(500);
+    expect(await r.json()).toEqual({ success: false, error: 'scans_api_error' });
+    expect(err).toHaveBeenCalledWith('[scans-api]', 'GET /', 'db down');
+    spy.mockRestore(); err.mockRestore();
+    const saved = scanning.phashIndex; scanning.phashIndex = undefined;
+    try { expect((await get('/clusters')).status).toBe(503); } finally { scanning.phashIndex = saved; }
   });
 
   it('no response body contains dataBase64 or raw image bytes', async () => {

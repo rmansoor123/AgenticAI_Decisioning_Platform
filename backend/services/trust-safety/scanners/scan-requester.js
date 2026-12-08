@@ -27,13 +27,13 @@ export class ScanRequester {
     return run;
   }
 
-  async requestScan({ checkpoint, targetId, sellerId = null, reason = 'write' } = {}) {
+  async requestScan({ checkpoint, targetId, sellerId = null, reason = 'write', requestedBy, note } = {}) {
     if (!SCAN_CHECKPOINTS.includes(checkpoint)) throw new Error(`checkpoint must be one of ${SCAN_CHECKPOINTS.join(', ')}`);
     if (typeof targetId !== 'string' || !targetId || targetId.length > 128) throw new Error('targetId must be a non-empty string of at most 128 characters');
     return this._withLock(`${checkpoint}:${targetId}`, async () => {
       const open = await this.store.findOpen(checkpoint, targetId);
       if (open) return { scan: open, deduped: true };
-      const created = await this.store.create({ checkpoint, targetId, sellerId, reason });
+      const created = await this.store.create({ checkpoint, targetId, sellerId, reason, ...(requestedBy ? { requestedBy } : {}), ...(note ? { note } : {}) });
       const scan = await this._publish(created);
       return { scan, deduped: false };
     });

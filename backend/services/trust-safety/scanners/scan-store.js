@@ -31,12 +31,14 @@ export class ScanStore {
 
   _now() { return new Date(this.clock()).toISOString(); }
 
-  async create({ checkpoint, targetId, sellerId = null, reason = 'write' }) {
+  async create({ checkpoint, targetId, sellerId = null, reason = 'write', requestedBy, note }) {
     const scan = {
       scanId: `SCN-${randomBytes(6).toString('hex').toUpperCase()}`,
       checkpoint, targetId, sellerId: sellerId ?? null, reason,
       status: 'requested', attempts: 0, publishAttempts: 0, publishedAt: null,
-      requestedAt: this._now()
+      requestedAt: this._now(),
+      ...(requestedBy ? { requestedBy } : {}),
+      ...(note ? { note } : {})
     };
     await this.getDb().insert(TABLE, PK, scan.scanId, scan);
     return scan;

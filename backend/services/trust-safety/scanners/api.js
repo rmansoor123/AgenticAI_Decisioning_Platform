@@ -30,6 +30,8 @@ export function createScansRouter({ getScanning = () => null, getRuntime = getSa
     const scanning = getScanning();
     if (!scanning) return res.status(503).json({ success: false, error: 'scanners_disabled' });
     try { await handler(req, res, scanning); } catch (err) {
+      console.error('[scans-api]', `${method.toUpperCase()} ${path}`, err?.message);
+      if (res.headersSent) return;
       res.status(500).json({ success: false, error: 'scans_api_error' });
     }
   });
@@ -62,6 +64,7 @@ export function createScansRouter({ getScanning = () => null, getRuntime = getSa
   });
 
   route('get', '/clusters', read, async (req, res, { phashIndex }) => {
+    if (!phashIndex) return res.status(503).json({ success: false, error: 'scanners_disabled' });
     const maxDistance = num(req.query.maxDistance, 6, 0, 10);
     const { clusters, truncated } = await phashIndex.clusters({ maxDistance });
     res.json({
@@ -97,12 +100,13 @@ export function createScansRouter({ getScanning = () => null, getRuntime = getSa
   });
 
   route('post', '/:scanId/rescan', write, async (req, res, { scanStore, scanRequester }) => {
-    const actor = req.body?.actor;
-    if (!actor || typeof actor !== 'string') return res.status(400).json({ success: false, error: 'actor is required' });
+    const { actor, reason } = req.body || {};
+    if (typeof actor !== 'string' || actor.length < 1 || actor.length > 200) return res.status(400).json({ success: false, error: 'invalid_actor' });
+    if (reason !== undefined && (typeof reason !== 'string' || reason.length < 1 || reason.length > 200)) return res.status(400).json({ success: false, error: 'invalid_reason' });
     const scan = await scanStore.get(req.params.scanId);
     if (!scan) return res.status(404).json({ success: false, error: 'not_found' });
     const { scan: next, deduped } = await scanRequester.requestScan({
-      checkpoint: scan.checkpoint, targetId: scan.targetId, sellerId: scan.sellerId, reason: 'manual_rescan'
+      checkpoint: scan.checkpoint, targetId: scan.targetId, sellerId: scan.sellerId, reason: 'manual_rescan', requestedBy: actor, ...(reason ? { note: reason } : {})
     });
     res.status(202).json({ success: true, data: { scanId: next.scanId, deduped } });
   });
