@@ -8,7 +8,7 @@
  *
  * Safety-lab at startup (plan b3): the classifier is installed second in the
  * cascade whenever a lab client exists. Its verdict-cache tag is seeded from
- * /health classifier.version (+ its early-exit allowlist fingerprint, FI2); if the lab is down at boot the tag stays empty
+ * /health classifier.modelId (+ its early-exit allowlist fingerprint, FI2); if the lab is down at boot the tag stays empty
  * and is learnt from the first served /classify response — boot never fails on
  * the lab. Post-promotion lag: a model promoted after boot changes the tag only
  * once a response from the new version arrives, so verdicts cached under the old
@@ -75,6 +75,7 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   if (safetyLabClient) {
     let labReason = null;
     let version = null;
+    let modelId = null;
     let earlyExitFingerprint = null;
     let noModel = false;
     try {
@@ -83,13 +84,14 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
         noModel = true;
         labReason = 'safety-lab has no active classifier; layer disabled (no-op, verdicts not degraded) until one is trained — train one: npm run safety:classifier:train -- --promote';
       } else {
+        modelId = health.classifier.modelId;
         version = health.classifier.version ?? null;
         earlyExitFingerprint = health.classifier.earlyExit?.fingerprint ?? null;
       }
     } catch (err) {
       labReason = `safety-lab unreachable at startup (${err.message}); installed behind its circuit breaker, cache tag unseeded — start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab`;
     }
-    const classifier = new ClassifierLayer({ client: safetyLabClient, modelVersion: version, earlyExitFingerprint });
+    const classifier = new ClassifierLayer({ client: safetyLabClient, modelId, modelVersion: version, earlyExitFingerprint });
     if (noModel) classifier.markNoModelWarned();
     layers.push(classifier);
     note('classifier', true, labReason);

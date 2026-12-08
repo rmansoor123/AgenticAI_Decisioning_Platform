@@ -26,8 +26,8 @@
  * not a breaker failure); any other error (outage, timeout, invalid_response, model_unavailable, http_*) is
  * rethrown (breaker failure + degraded).
  *
- * Cache tag: cacheTag() is the active model version and goes into the verdict-cache key. Seed it at startup
- * (constructor `modelVersion` or seedVersion(), from /health); otherwise it is learnt from the first served
+ * Cache tag: cacheTag() is the active modelId (+ the early-exit allowlist fingerprint) and goes into the verdict-cache
+ * key. Seed it at startup (constructor `modelId`/`earlyExitFingerprint`, from /health); otherwise it is learnt from the first served
  * response. It lags a promotion: the cascade computes the key before calling the lab, so until a response
  * from the new version updates the tag (or it is re-seeded), verdicts cached under the old version can still
  * be served for content seen before the promotion. A tag that changes during a run (a transient no_model,
@@ -78,6 +78,7 @@ export class ClassifierLayer {
     certainHigh = CLASSIFIER_CERTAIN_HIGH,
     certainLow = CLASSIFIER_CERTAIN_LOW,
     maxChars = CLASSIFIER_MAX_CHARS,
+    modelId = null,
     modelVersion = null,
     earlyExitFingerprint = null,
     warn = (msg) => console.warn(msg),
@@ -94,8 +95,10 @@ export class ClassifierLayer {
     this.clock = clock;
     this.noModelWarnIntervalMs = noModelWarnIntervalMs;
     this._lastNoModelWarnAt = null;
+    this.modelId = null;
     this.modelVersion = null;
     this.earlyExitFingerprint = null;
+    this.seedModelId(modelId);
     this.seedVersion(modelVersion);
     this.seedEarlyExit(earlyExitFingerprint);
   }
@@ -104,7 +107,12 @@ export class ClassifierLayer {
     return contentType === 'text' || contentType === 'json';
   }
 
-  /** Sets the cache tag before the first call (Task 6 seeds it from safety-lab /health at startup). */
+  /** Sets the cache tag before the first call (bootstrap seeds it from safety-lab /health classifier.modelId). */
+  seedModelId(modelId) {
+    this.modelId = modelId === null || modelId === undefined || modelId === '' ? null : String(modelId);
+  }
+
+  /** The served version, recorded in evidence as provenance (minute resolution, so never the cache tag). */
   seedVersion(version) {
     this.modelVersion = version === null || version === undefined || version === '' ? null : String(version);
   }
@@ -114,11 +122,12 @@ export class ClassifierLayer {
     this.earlyExitFingerprint = fingerprint === null || fingerprint === undefined || fingerprint === '' ? null : String(fingerprint);
   }
 
-  /** Verdict-cache discriminator: a promoted model version, or a new early-exit allowlist for it (FI2 backfill),
-   *  invalidates cached verdicts (see header for the lag). */
+  /** Verdict-cache discriminator: a promoted model (its unique modelId; two versions trained in the same minute share
+   *  a version string), or a new early-exit allowlist for it (FI2 backfill), invalidates cached verdicts (see header
+   *  for the lag). */
   cacheTag() {
-    if (this.modelVersion === null) return null;
-    return this.earlyExitFingerprint ? `${this.modelVersion}+ee:${this.earlyExitFingerprint}` : this.modelVersion;
+    if (this.modelId === null) return null;
+    return this.earlyExitFingerprint ? `${this.modelId}+ee:${this.earlyExitFingerprint}` : this.modelId;
   }
 
   /** Startup already warned that no model is active (bootstrap): the first per-request warning waits one interval. */
@@ -146,6 +155,7 @@ export class ClassifierLayer {
     } catch (err) {
       if (isNoModel(err)) {
         // Layer disabled, not degraded: no model is active, so nothing is cached under a stale version.
+        this.modelId = null;
         this.modelVersion = null;
         this.earlyExitFingerprint = null;
         this._warnNoModel(err);
@@ -154,10 +164,11 @@ export class ClassifierLayer {
       if (SKIP_CODES.has(err?.code)) throw new LayerSkippedError('classifier', err.code);
       throw err;
     }
-    if (res?.modelVersion) {
-      this.modelVersion = String(res.modelVersion);
+    if (res?.modelId) {
+      this.seedModelId(res.modelId);
       this.seedEarlyExit(res.earlyExitFingerprint);
     }
+    if (res?.modelVersion) this.modelVersion = String(res.modelVersion);
     // FI1: certainty only on fully-seen content. Clipped here (head+tail) or truncated by the lab's tokenizer, the
     // model did not read everything, so its score is a signal only and the later layers (judge in the band) run.
     const truncated = clipped || res?.truncated === true;
@@ -185,6 +196,7 @@ export class ClassifierLayer {
       evidence[p.policyId] = [{
         reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',
         probability: round(v),
+        modelId: this.modelId,
         modelVersion: this.modelVersion,
         ...(truncated ? { truncated: true } : {}),
         ...((wouldHigh && !high) || (wouldLow && !low) ? { earlyExit: 'not_allowed' } : {})

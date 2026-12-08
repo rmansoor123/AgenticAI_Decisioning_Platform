@@ -104,9 +104,9 @@ describe('cascade hooks for the classifier', () => {
     const client = { classify: async () => {
       calls++;
       if (calls === 1) throw new SafetyLabError('x', { code: 'no_model' });
-      return { modelVersion: 'v1', scores: { P: 0.4 } };
+      return { modelId: 'M1', modelVersion: 'v1', scores: { P: 0.4 } };
     } };
-    const classifier = new ClassifierLayer({ client, modelVersion: 'v1', warn: () => {} });
+    const classifier = new ClassifierLayer({ client, modelId: 'M1', warn: () => {} });
     const cascade = new SafetyCascade({ layers: [stub('rules', { P: 0 }), classifier], cache, breakerFor });
     const args = { checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000, deferExpensive: false };
 

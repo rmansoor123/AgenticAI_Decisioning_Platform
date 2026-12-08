@@ -121,7 +121,7 @@ describe('ClassifierLayer', () => {
     let now = 0;
     const layer = new ClassifierLayer({
       client: { classify: async () => { throw new SafetyLabError('x', { code: 'no_model' }); } },
-      warn, clock: () => now, modelVersion: 'old'
+      warn, clock: () => now, modelId: 'old'
     });
     const out = await layer.evaluate('x', { policies: [policy('A')] });
     expect(out).toMatchObject({ scores: {}, certain: {}, evidence: {}, costUsd: 0 });
@@ -159,32 +159,37 @@ describe('ClassifierLayer', () => {
     }
   });
 
-  it('exposes the served model version as its cache tag', async () => {
+  it('exposes the served modelId (not the minute-resolution version) as its cache tag (minor 2)', async () => {
     const layer = new ClassifierLayer({ client: lab({ A: 0.5 }, undefined, null) });
     expect(layer.cacheTag()).toBe(null);
-    await layer.evaluate('x', { policies: [policy('A')] });
-    expect(layer.cacheTag()).toBe('202612081200');
+    const out = await layer.evaluate('x', { policies: [policy('A')] });
+    expect(layer.cacheTag()).toBe('SCLF-1');
+    expect(out.evidence.A[0]).toMatchObject({ modelId: 'SCLF-1', modelVersion: '202612081200' });
+    // Two versions trained in the same minute share a version but never a modelId.
+    const other = new ClassifierLayer({ client: { classify: async () => ({ modelId: 'SCLF-2', modelVersion: '202612081200', scores: {} }) } });
+    await other.evaluate('x', { policies: [policy('A')] });
+    expect(other.cacheTag()).toBe('SCLF-2');
   });
 
   it('the cache tag also carries the served early-exit allowlist fingerprint, so a backfill invalidates cached verdicts (FI2)', async () => {
     const layer = new ClassifierLayer({ client: lab({ A: 0.5 }, undefined, 'abc123def456') });
     await layer.evaluate('x', { policies: [policy('A')] });
-    expect(layer.cacheTag()).toBe('202612081200+ee:abc123def456');
-    const seeded = new ClassifierLayer({ client: lab({}), modelVersion: 'v0', earlyExitFingerprint: 'f0' });
-    expect(seeded.cacheTag()).toBe('v0+ee:f0');
+    expect(layer.cacheTag()).toBe('SCLF-1+ee:abc123def456');
+    const seeded = new ClassifierLayer({ client: lab({}), modelId: 'M0', earlyExitFingerprint: 'f0' });
+    expect(seeded.cacheTag()).toBe('M0+ee:f0');
     seeded.seedEarlyExit(null);
-    expect(seeded.cacheTag()).toBe('v0');
+    expect(seeded.cacheTag()).toBe('M0');
   });
 
-  it('can be seeded with the active model version before the first call', async () => {
-    expect(new ClassifierLayer({ client: lab({}), modelVersion: 'v0' }).cacheTag()).toBe('v0');
+  it('can be seeded with the active modelId before the first call', async () => {
+    expect(new ClassifierLayer({ client: lab({}), modelId: 'M0' }).cacheTag()).toBe('M0');
     const layer = new ClassifierLayer({ client: lab({ A: 0.5 }) });
-    layer.seedVersion('v9');
-    expect(layer.cacheTag()).toBe('v9');
-    layer.seedVersion(null);
+    layer.seedModelId('M9');
+    expect(layer.cacheTag()).toBe('M9');
+    layer.seedModelId(null);
     expect(layer.cacheTag()).toBe(null);
-    layer.seedVersion(202612081200);
-    expect(layer.cacheTag()).toBe('202612081200');
+    layer.seedVersion('v9');                                  // the version is provenance only, never the tag
+    expect(layer.cacheTag()).toBe(null);
   });
 });
 

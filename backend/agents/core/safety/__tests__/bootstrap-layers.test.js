@@ -84,12 +84,12 @@ describe('buildLayers — safety-lab (b3)', () => {
     warn.mockRestore();
   });
 
-  it('seeds the classifier cache tag from /health classifier.version; empty when the lab is down at boot (P8)', async () => {
+  it('seeds the classifier cache tag from /health classifier.modelId; empty when the lab is down at boot (P8, minor 2)', async () => {
     const lab = { health: async () => ({ classifier: { modelId: 'SCLF-1', version: '3' } }) };
     const up = await buildLayers({ ...base, safetyLabClient: lab });
-    expect(up.layers.find(l => l.name === 'classifier').cacheTag()).toBe('3');
+    expect(up.layers.find(l => l.name === 'classifier').cacheTag()).toBe('SCLF-1');
     const withAllowlist = { health: async () => ({ classifier: { modelId: 'SCLF-1', version: '3', earlyExit: { fingerprint: 'abc' } } }) };
-    expect((await buildLayers({ ...base, safetyLabClient: withAllowlist })).layers.find(l => l.name === 'classifier').cacheTag()).toBe('3+ee:abc');
+    expect((await buildLayers({ ...base, safetyLabClient: withAllowlist })).layers.find(l => l.name === 'classifier').cacheTag()).toBe('SCLF-1+ee:abc');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const down = await buildLayers({ ...base, safetyLabClient: labDown });
     expect(down.layers.find(l => l.name === 'classifier').cacheTag()).toBe(null);
