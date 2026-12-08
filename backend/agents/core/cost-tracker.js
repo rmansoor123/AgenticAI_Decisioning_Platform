@@ -30,6 +30,18 @@ const PRICING_TABLE = {
   '_default':                   { input: 3.00, output: 15.00 }
 };
 
+/**
+ * Published per-million-token pricing for an exact model id, or null when the table has no entry
+ * (the `_default` fallback is never returned). For callers that must refuse unpriced models.
+ * @param {string} model
+ * @returns {{ input: number, output: number } | null}
+ */
+export function modelPricing(model) {
+  if (model === '_default' || !Object.prototype.hasOwnProperty.call(PRICING_TABLE, model)) return null;
+  const { input, output } = PRICING_TABLE[model];
+  return { input, output };
+}
+
 // Models already warned about falling back to _default pricing (one warning each).
 const warnedDefaultPricing = new Set();
 
