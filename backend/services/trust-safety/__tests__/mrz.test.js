@@ -123,6 +123,11 @@ describe('MRZ', () => {
       const m = parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8898902C3')]);
       expect(m).toMatchObject({ format: 'TD3', valid: true, repaired: true, realigned: true, documentNumber: 'L898902C3', dateOfBirth: '740812' });
     });
+    it('rejects a realignment whose dates are not calendar-plausible (month 20)', () => {
+      const m = parseMrz([TD3[0], TD3[1].replace('F1204159ZE184226B', 'F11204159ZE1184226B')]);
+      expect(m?.expiryDate).not.toBe('112041');
+      if (m) expect(m).toMatchObject({ valid: true, expiryDate: '120415' });
+    });
     it('refuses an ambiguous realignment: two different neighbour-duplicate deletions both validate', () => {
       // DOB 740812 read as 74088122: deleting a duplicated '8' gives 740812 (check 2), deleting a
       // duplicated '2' gives 740881 with check digit 2 — also valid. Two distinct valid parses.

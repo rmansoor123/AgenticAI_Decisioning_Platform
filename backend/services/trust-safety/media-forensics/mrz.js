@@ -128,6 +128,8 @@ function attempt(l) {
 }
 
 const MAX_REALIGN = 2;
+/** A realigned candidate must carry calendar-plausible dates (MM 01-12, DD 01-31). */
+const plausibleDate = (d) => { const m = Number(d.slice(2, 4)), day = Number(d.slice(4, 6)); return m >= 1 && m <= 12 && day >= 1 && day <= 31; };
 /** Deletion-only realignment for a line 1-2 characters longer than its format: the observed
  *  vision-model stutter, a character transcribed twice ("74081222"). Only a character equal to
  *  one of its immediate neighbours in the raw line (look-alikes O/0, I/1, S/5, B/8 count as
@@ -159,7 +161,10 @@ function realign(l) {
       if (r && r.parsed.valid && r.parsed.format === format) valid.set(r.key, r.parsed);
     }
   });
-  return valid.size === 1 ? [...valid.values()][0] : null;
+  if (valid.size !== 1) return null;
+  // Checked after uniqueness, so an implausible candidate still counts towards ambiguity.
+  const [only] = valid.values();
+  return plausibleDate(only.dateOfBirth) && plausibleDate(only.expiryDate) ? only : null;
 }
 
 /** Parse an MRZ. Tolerates miscounted '<' fillers, look-alike characters in letter-only and
@@ -172,7 +177,10 @@ export function parseMrz(input) {
   const base = attempt(l);
   // A structurally sound result (valid or failing a check) is final: realigning a sound failure
   // could turn a correct-length forgery read with one extra filler into a valid parse.
-  if (base) return base.parsed;
+  // A repaired result must also carry calendar-plausible dates: filler repair on an overlong line
+  // can shift digits into a checksum-valid but impossible date (e.g. expiry month 20).
+  const plausible = (p) => plausibleDate(p.dateOfBirth) && plausibleDate(p.expiryDate);
+  if (base && (!base.parsed.repaired || plausible(base.parsed))) return base.parsed;
   const realigned = realign(l);
   return realigned ? { ...realigned, repaired: true, realigned: true } : null;
 }
