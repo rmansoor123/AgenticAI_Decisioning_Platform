@@ -35,6 +35,8 @@ describe('MessagingService.send', () => {
     expect(m).toMatchObject({ deliveryState: 'delivered', senderRole: 'seller', verdictId: expect.stringMatching(/^SV-/) });
     const args = eng.check.mock.calls[1][0];
     expect(args).toMatchObject({ checkpoint: 'message', content: 'Yes, ships tomorrow', contentType: 'text', agentId: null });
+    // The message stores verdictId and the admin view fetches it by id, so the engine must persist even an allowed verdict.
+    expect(args.persist).toBe(true);
     expect(args.context.conversation).toEqual([{ role: 'buyer', body: 'Is it available?' }]);
     expect(args.context.senderRole).toBe('seller');
     expect(args.context.cacheDiscriminator).toMatch(/^[0-9a-f]{16}$/);

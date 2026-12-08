@@ -1,7 +1,8 @@
 // backend/agents/core/safety/verdict-store.js
 /**
  * Verdict Store — counts every verdict, persists the interesting ones
- * (non-allow would-be action, degraded, partial, quarantine) to
+ * (non-allow would-be action, degraded, partial, quarantine, or the caller
+ * asked with persist: true because it keeps the verdictId) to
  * safety_verdicts, publishes on the event bus, produces to Kafka and sends a
  * Langfuse trace with one span per layer.
  */
@@ -79,12 +80,12 @@ export class VerdictStore {
     }
   }
 
-  async record(verdict) {
+  async record(verdict, { persist = false } = {}) {
     this._count(verdict);
     const slim = slimVerdict(verdict);
     this.recent.push(slim);
     if (this.recent.length > RECENT_MAX) this.recent.shift();
-    if (this.shouldPersist(verdict)) {
+    if (persist || this.shouldPersist(verdict)) {
       this._background('verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict));
       this._background('trace', () => this._trace(verdict));
     }

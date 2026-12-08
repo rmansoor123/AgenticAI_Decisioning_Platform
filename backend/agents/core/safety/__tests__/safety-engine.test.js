@@ -152,6 +152,17 @@ describe('SafetyEngine', () => {
     expect(stored).not.toMatch(/4111 1111|123-45-6789/);
   });
 
+  it('persists an allowed, complete verdict when the caller will reference its id (persist: true), and only then', async () => {
+    // b3 integration: a classifier certain-negative ends the cascade, so a benign message verdict is no longer partial;
+    // it was then never stored although the message keeps its verdictId and the admin UI fetches it by id.
+    const allowed = { P1: { score: 0.01, evidence: [], layerScores: { classifier: 0.01 } } };
+    const kept = await engine([policy({ policyId: 'P1' })], allowed).check({ checkpoint: 'message', content: 'is it available?', persist: true });
+    expect(kept).toMatchObject({ action: 'allow', wouldBeAction: 'allow', partial: false });
+    expect(await store.get(kept.verdictId)).toMatchObject({ verdictId: kept.verdictId, checkpoint: 'message' });
+    const dropped = await engine([policy({ policyId: 'P1' })], allowed).check({ checkpoint: 'message', content: 'is it available?' });
+    expect(await store.get(dropped.verdictId)).toBeNull();
+  });
+
   it('tracks late verdicts in stats', async () => {
     const continuation = Promise.resolve({ perPolicy: { P1: { score: 0.95, evidence: [], layerScores: {} } }, layers: [], degraded: [], costUsd: 0, partial: false });
     const e = engine([policy({ policyId: 'P1', mode: 'block' })], { P1: { score: 0.1, evidence: [], layerScores: {} } }, { cascadeExtra: { partial: true, continuation } });

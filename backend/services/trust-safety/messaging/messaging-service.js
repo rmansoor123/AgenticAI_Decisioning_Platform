@@ -168,6 +168,8 @@ export class MessagingService {
     }
     const verdict = await engine.check({
       checkpoint: 'message', content: body, contentType: 'text', agentId: null,
+      // The message keeps verdictId and the admin view fetches the verdict by id: store it even when allowed.
+      persist: true,
       context: { conversation: history, senderRole, urlFindings, cacheDiscriminator: createHash('sha256').update(JSON.stringify({ history, senderRole, urlFindings })).digest('hex').slice(0, 16) }
     });
     const outcome = this.decide(verdict);
