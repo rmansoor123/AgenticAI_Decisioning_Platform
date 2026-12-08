@@ -293,7 +293,7 @@ describe('b2b scanners on the real stack', () => {
     const mrz = scan.summary.mrz;
     const verdict = await verdictFor(scan.verdictId);
     const pr = policyResult(verdict, 'TS-DOC-FORGED-ID');
-    console.log(`[b2b] document MRZ status=${mrz.status} valid=${mrz.valid} repaired=${mrz.repaired} mismatches=${JSON.stringify(mrz.mismatches ?? null)} expired=${mrz.expired} reason=${mrz.reason ?? '-'} -> TS-DOC-FORGED-ID score=${pr.score} wouldBe=${pr.wouldBe}`);
+    console.log(`[b2b] document MRZ status=${mrz.status} valid=${mrz.valid} repaired=${mrz.repaired} realigned=${mrz.realigned === true} mismatches=${JSON.stringify(mrz.mismatches ?? null)} expired=${mrz.expired} reason=${mrz.reason ?? '-'} -> TS-DOC-FORGED-ID score=${pr.score} wouldBe=${pr.wouldBe}`);
     // The reader is told the exact line lengths and parseMrz repairs miscounted fillers:
     // the specimen's MRZ must parse.
     expect(mrz.status).toBe('parsed');

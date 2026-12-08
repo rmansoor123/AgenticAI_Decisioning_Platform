@@ -248,6 +248,14 @@ describe('document preparer', () => {
     expect(p.context.forensicSummary.mrz).toMatchObject({ status: 'parsed', valid: true, repaired: true });
   });
 
+  it('a realigned MRZ (inserted digit) → parsed with realigned: true in context and summary', async () => {
+    const { db, preparers } = setup({ reader: async () => ({ mrzLines: [TD3[0].replace('ERIKSSON', 'ERIKSS0N'), TD3[1].replace('7408122', '74081222')], fullName: 'ANNA MARIA ERIKSSON' }) });
+    await seed(db);
+    const p = await preparers.document(scan('document', 'IMG-D'));
+    expect(p.context.document.mrz).toMatchObject({ status: 'parsed', valid: true, repaired: true, realigned: true, mismatches: [] });
+    expect(p.context.forensicSummary.mrz).toMatchObject({ status: 'parsed', valid: true, repaired: true, realigned: true });
+  });
+
   it('a tampered MRZ → valid: false', async () => {
     const { db, preparers } = setup({ reader: async () => ({ mrzLines: [TD3[0], TD3[1].replace('7408122', '7508122')], fullName: 'ANNA MARIA ERIKSSON' }) });
     await seed(db);

@@ -215,7 +215,7 @@ export function createScanPreparers({ getDb, forensicsClient, phashIndex, docume
     const { mismatches, expired } = crossCheck(parsed, declared);
     const all = [...mismatches];
     if (read.fullName && !printedNameContains(read.fullName, parsed.surname)) all.push('printed_vs_mrz:name');
-    return { mrz: { status: 'parsed', format: parsed.format, valid: parsed.valid, repaired: parsed.repaired, checks: parsed.checks, mismatches: all, expired } };
+    return { mrz: { status: 'parsed', format: parsed.format, valid: parsed.valid, repaired: parsed.repaired, ...(parsed.realigned ? { realigned: true } : {}), checks: parsed.checks, mismatches: all, expired } };
   }
 
   async function document(scan) {
@@ -223,7 +223,7 @@ export function createScanPreparers({ getDb, forensicsClient, phashIndex, docume
     if (!m) return MISSING;
     const { mrz } = await readMrz(m);
     m.forensicSummary.mrz = mrz.status === 'parsed'
-      ? { status: mrz.status, valid: mrz.valid, repaired: mrz.repaired, mismatches: mrz.mismatches, expired: mrz.expired }
+      ? { status: mrz.status, valid: mrz.valid, repaired: mrz.repaired, ...(mrz.realigned ? { realigned: true } : {}), mismatches: mrz.mismatches, expired: mrz.expired }
       : { status: mrz.status, ...(mrz.reason ? { reason: mrz.reason } : {}) };
     return mediaPrepared(m, 'document', { document: { mrz } });
   }

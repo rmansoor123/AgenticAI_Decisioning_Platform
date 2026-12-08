@@ -15,8 +15,10 @@ export function checkDigit(s) {
 
 const ok = (field, digit) => checkDigit(field) === digit;
 const strip = (s) => s.replace(/</g, '');
+/** Split at the FIRST '<<' only, so every given name survives ("ANNA<<MARIA" → "ANNA MARIA"). */
 function names(field) {
-  const [surname = '', given = ''] = field.split('<<');
+  const i = field.indexOf('<<');
+  const surname = i < 0 ? field : field.slice(0, i), given = i < 0 ? '' : field.slice(i + 2);
   return { surname: surname.replace(/</g, ' ').trim(), givenNames: given.replace(/</g, ' ').replace(/\s{2,}/g, ' ').trim() };
 }
 
@@ -31,11 +33,41 @@ const DATE6 = /^\d{6}$/;
 const CHECK_POS = /^[0-9<]$/;
 const SEX = /^[MFX<]$/;
 
-/** Vision models miscount '<' fillers. Repair a name field: collapse runs of 3+ fillers
- *  before a letter to the '<<' separator, drop trailing fillers, re-pad. Overflow → null. */
+/** Vision models miscount '<' fillers. Repair a name field: collapse the FIRST run of 3+
+ *  fillers before a letter to the '<<' surname/given separator; after it, runs of 2+ fillers
+ *  before a letter become a single '<'; drop trailing fillers, re-pad. Overflow → null. */
 function repairName(field, len) {
-  const core = field.replace(/<{3,90}(?=[A-Z])/g, '<<').replace(/<{1,90}$/, '');
+  let core = field.replace(/<{1,90}$/, '');
+  const sep = /<{3,90}(?=[A-Z])/.exec(core);
+  if (sep) {
+    core = core.slice(0, sep.index) + '<<' + core.slice(sep.index + sep[0].length).replace(/<{2,90}(?=[A-Z])/g, '<');
+  }
   return core.length > len ? null : core.padEnd(len, '<');
+}
+
+/** Field-typed look-alike fixes. Letter-only fields (names, issuing state, nationality) map
+ *  digits to letters; digit-only fields (dates, check digits) map letters to digits. Document
+ *  and optional/personal-number fields are alphanumeric and never touched. Check digits are
+ *  never used to choose a substitution. */
+const TO_LETTER = { 0: 'O', 1: 'I', 5: 'S', 8: 'B' };
+const TO_DIGIT = { O: '0', I: '1', S: '5', B: '8' };
+const toLetters = (s) => s.replace(/[0158]/g, (c) => TO_LETTER[c]);
+const toDigits = (s) => s.replace(/[OISB]/g, (c) => TO_DIGIT[c]);
+/** Per format, per line: [start, end) ranges of letter-only and digit-only fields (names are
+ *  fixed before filler repair, in repairLines). */
+const TYPED_FIELDS = {
+  TD3: [{ letters: [[2, 5]], digits: [] }, { letters: [[10, 13]], digits: [[9, 10], [13, 20], [21, 28], [42, 44]] }],
+  TD2: [{ letters: [[2, 5]], digits: [] }, { letters: [[10, 13]], digits: [[9, 10], [13, 20], [21, 28], [35, 36]] }],
+  TD1: [{ letters: [[2, 5]], digits: [[14, 15]] }, { letters: [[15, 18]], digits: [[0, 7], [8, 15], [29, 30]] }, { letters: [], digits: [] }]
+};
+function fixTyped(format, lines) {
+  return lines.map((line, i) => {
+    const { letters, digits } = TYPED_FIELDS[format][i];
+    let out = line;
+    for (const [from, to] of letters) out = out.slice(0, from) + toLetters(out.slice(from, to)) + out.slice(to);
+    for (const [from, to] of digits) out = out.slice(0, from) + toDigits(out.slice(from, to)) + out.slice(to);
+    return out;
+  });
 }
 /** Fixed head + optional field (trailing fillers stripped, re-padded) + fixed tail. */
 function repairOptional(line, head, optLen, tail) {
@@ -45,23 +77,30 @@ function repairOptional(line, head, optLen, tail) {
   return line.slice(0, head) + opt.padEnd(optLen, '<') + line.slice(line.length - tail);
 }
 
+function formatOf(l) {
+  if (l.length === 3) return 'TD1';
+  if (l.length !== 2) return null;
+  const [a, b] = l;
+  if (a.length === 44 && b.length === 44) return 'TD3';
+  if (a.length === 36 && b.length === 36) return 'TD2';
+  return a.startsWith('P') || Math.max(a.length, b.length) >= 40 ? 'TD3' : 'TD2';
+}
+const FORMAT_LEN = { TD1: 30, TD2: 36, TD3: 44 };
+
 function repairLines(l) {
   if (l.length === 3) {
     const [a, b, c] = l;
     if (a.length < 5) return null;
     const a2 = repairOptional(a, 15, 15, 0), b2 = repairOptional(b, 18, 11, 1);
-    const c2 = repairName(c, 30);
+    const c2 = repairName(toLetters(c), 30);
     return a2 && b2 && c2 ? { format: 'TD1', lines: [a2, b2, c2] } : null;
   }
   if (l.length !== 2) return null;
   const [a, b] = l;
-  let format;
-  if (a.length === 44 && b.length === 44) format = 'TD3';
-  else if (a.length === 36 && b.length === 36) format = 'TD2';
-  else format = a.startsWith('P') || Math.max(a.length, b.length) >= 40 ? 'TD3' : 'TD2';
-  const len = format === 'TD3' ? 44 : 36;
+  const format = formatOf(l);
+  const len = FORMAT_LEN[format];
   if (a.length < 5) return null;
-  const name = repairName(a.slice(5), len - 5);
+  const name = repairName(toLetters(a.slice(5)), len - 5);
   const b2 = format === 'TD3' ? repairOptional(b, 28, 14, 2) : repairOptional(b, 28, 7, 1);
   return name && b2 ? { format, lines: [a.slice(0, 5) + name, b2] } : null;
 }
@@ -78,16 +117,57 @@ function structurallySound(format, [a, b]) {
     && checkIdx.every(i => CHECK_POS.test(b[i]));
 }
 
-/** Parse an MRZ. Tolerates miscounted '<' fillers (result carries repaired: true when any
- *  line was adjusted); returns null for anything that is not structurally an MRZ. */
+/** One pass of the pipeline: filler repair → field-typed fixes → structural guard → parse. */
+function attempt(l) {
+  const fixed = repairLines(l);
+  if (!fixed) return null;
+  const lines = fixTyped(fixed.format, fixed.lines);
+  if (!structurallySound(fixed.format, lines)) return null;
+  const parsed = fixed.format === 'TD1' ? parseTd1(lines) : parseTd3or2(lines, fixed.format, FORMAT_LEN[fixed.format]);
+  return { parsed: { ...parsed, repaired: lines.some((x, i) => x !== l[i]) }, key: lines.join('\n') };
+}
+
+const MAX_REALIGN = 2;
+/** Deletion-only realignment for a line 1-2 characters longer than its format (a vision model
+ *  inserted a character). Every distinct 1-character deletion of each such line (and, for a line
+ *  2 over, every 2-character deletion; never more than the excess, which would only add chance
+ *  collisions) runs through the normal pipeline with the other lines unchanged; accepted only
+ *  when EXACTLY ONE distinct result (by fixed lines) is fully valid. It can only ever yield a
+ *  valid parse, never a checksum failure. */
+function realign(l) {
+  const format = formatOf(l);
+  if (!format) return null;
+  const len = FORMAT_LEN[format];
+  const valid = new Map();
+  l.forEach((line, i) => {
+    if (line.length <= len || line.length > len + MAX_REALIGN) return;
+    const candidates = new Set();
+    for (let x = 0; x < line.length; x++) {
+      const one = line.slice(0, x) + line.slice(x + 1);
+      candidates.add(one);
+      if (line.length - len < 2) continue;
+      for (let y = x; y < one.length; y++) candidates.add(one.slice(0, y) + one.slice(y + 1));
+    }
+    for (const c of candidates) {
+      const r = attempt(l.map((x, j) => (j === i ? c : x)));
+      if (r && r.parsed.valid && r.parsed.format === format) valid.set(r.key, r.parsed);
+    }
+  });
+  return valid.size === 1 ? [...valid.values()][0] : null;
+}
+
+/** Parse an MRZ. Tolerates miscounted '<' fillers, look-alike characters in letter-only and
+ *  digit-only fields (repaired: true when any line was adjusted) and a line with 1-2 inserted
+ *  characters (realigned: true, only when exactly one realignment is fully valid); returns null
+ *  for anything that is not structurally an MRZ. */
 export function parseMrz(input) {
   const l = normalize(input);
   if (l.some(x => x.length > MAX_LINE || !LINE_CHARS.test(x))) return null;
-  const fixed = repairLines(l);
-  if (!fixed || !structurallySound(fixed.format, fixed.lines)) return null;
-  const repaired = fixed.lines.some((x, i) => x !== l[i]);
-  const parsed = fixed.format === 'TD1' ? parseTd1(fixed.lines) : parseTd3or2(fixed.lines, fixed.format, fixed.format === 'TD3' ? 44 : 36);
-  return { ...parsed, repaired };
+  const base = attempt(l);
+  if (base?.parsed.valid) return base.parsed;
+  const realigned = realign(l);
+  if (realigned) return { ...realigned, repaired: true, realigned: true };
+  return base ? base.parsed : null;
 }
 
 function parseTd3or2([a, b], format, len) {

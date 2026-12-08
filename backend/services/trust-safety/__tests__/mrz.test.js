@@ -80,8 +80,12 @@ describe('MRZ', () => {
       const m = parseMrz([TD3[0].replace('ERIKSSON<<ANNA', 'ERIKSSON<<<ANNA'), TD3[1]]);
       expect(m).toMatchObject({ surname: 'ERIKSSON', givenNames: 'ANNA MARIA', valid: true, repaired: true });
     });
-    it('returns null (absent) for an extra filler inside the document number', () => {
-      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<902C3')])).toBeNull();
+    it('an extra filler inside the document number is no longer absent: it is realigned', () => {
+      // Was null before deletion-only realignment; exactly one deletion validates.
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<902C3')])).toMatchObject({ valid: true, realigned: true, documentNumber: 'L898902C3' });
+    });
+    it('returns null (absent) for extra fillers 3 over the format inside the document number', () => {
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<<<902C3')])).toBeNull();
     });
     it('parses a TD1 with 31/29/30 lines', () => {
       const m = parseMrz([TD1[0] + '<', TD1[1].replace('UTO<<<<<<<<<<<6', 'UTO<<<<<<<<<<6'), TD1[2]]);
@@ -112,6 +116,87 @@ describe('MRZ', () => {
     it('still reports a genuine checksum failure as valid:false', () => {
       const m = parseMrz([TD3[0] + '<<', TD3[1].replace('7408122', '7508122')]);
       expect(m).toMatchObject({ valid: false, repaired: true });
+    });
+  });
+
+  describe('deletion-only realignment', () => {
+    it('realigns a TD3 line 2 with one inserted digit in the document number', () => {
+      const m = parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8980902C3')]);
+      expect(m).toMatchObject({ format: 'TD3', valid: true, repaired: true, realigned: true, documentNumber: 'L898902C3', dateOfBirth: '740812' });
+    });
+    it('refuses an ambiguous realignment: two different deletions both validate', () => {
+      // 'L' (21) ≡ '1' mod 10, so deleting the inserted '1' (L898902C3) or the 'L' (1898902C3)
+      // both satisfy every check digit; two distinct valid parses → no realignment.
+      const line = TD3[1].replace('L898902C3', 'L1898902C3');
+      expect(parseMrz([TD3[0], line.slice(0, 1) + line.slice(2)])).toMatchObject({ valid: true, documentNumber: 'L898902C3' });
+      expect(parseMrz([TD3[0], line.slice(1)])).toMatchObject({ valid: true, documentNumber: '1898902C3' });
+      expect(parseMrz([TD3[0], line])).toBeNull();
+      // Same for a 'C' → '2' style collision: L8989022C3 → L898902C3 or L89890223.
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8989022C3')])).toBeNull();
+    });
+    it('realigns the live gpt-4o-mini transcription (inserted digit in DOB + ERIKSS0N)', () => {
+      const m = parseMrz([TD3[0].replace('ERIKSSON', 'ERIKSS0N'), TD3[1].replace('7408122', '74081222')]);
+      expect(m).toMatchObject({ valid: true, repaired: true, realigned: true, surname: 'ERIKSSON', givenNames: 'ANNA MARIA', dateOfBirth: '740812', expiryDate: '120415' });
+    });
+    it('an overlong line whose deletions never validate is not valid:true and not realigned', () => {
+      expect(parseMrz([TD3[0], TD3[1].replace('7408122', '75081222')])).toBeNull();
+    });
+    it('an overlong line with a structurally sound but failing normal parse keeps that failure when no deletion validates', () => {
+      // Extra filler in the personal-number area (normal filler repair succeeds) plus a forged DOB:
+      // realignment is attempted but cannot produce a valid parse, so the repaired failure stands.
+      const m = parseMrz([TD3[0], TD3[1].replace('7408122', '7508122').replace('B<<<<<10', 'B<<<<<<10')]);
+      expect(m).toMatchObject({ valid: false, repaired: true });
+      expect(m.checks.dateOfBirth).toBe(false);
+      expect(m.realigned).toBeUndefined();
+    });
+    it('does NOT realign a correct-length MRZ with a wrong check digit (forgery stays certain)', () => {
+      const m = parseMrz([TD3[0], TD3[1].replace('7408122', '7408123')]);
+      expect(m).toMatchObject({ valid: false, repaired: false });
+      expect(m.checks.dateOfBirth).toBe(false);
+      expect(m.realigned).toBeUndefined();
+    });
+    it('does not realign a line more than 2 characters over the format length', () => {
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898999902C3')])).toBeNull();
+    });
+  });
+
+  describe('field-typed character fixes', () => {
+    it('fixes 0→O in the name (ERIKSS0N) and marks repaired', () => {
+      const m = parseMrz([TD3[0].replace('ERIKSSON', 'ERIKSS0N'), TD3[1]]);
+      expect(m).toMatchObject({ surname: 'ERIKSSON', valid: true, repaired: true });
+    });
+    it('fixes letter look-alikes in issuing state and nationality', () => {
+      const m = parseMrz([TD3[0].replace('P<UTO', 'P<UT0'), TD3[1].replace('C36UTO', 'C36UT0')]);
+      expect(m).toMatchObject({ issuingState: 'UTO', nationality: 'UTO', valid: true, repaired: true });
+    });
+    it('fixes O→0 in dates and I/O in check-digit positions', () => {
+      const m = parseMrz([TD3[0], TD3[1].replace('F1204159', 'F12O4159').replace('7408122', '74O8122').replace('B<<<<<10', 'B<<<<<IO')]);
+      expect(m).toMatchObject({ dateOfBirth: '740812', expiryDate: '120415', valid: true, repaired: true });
+    });
+    it('leaves O in the document number untouched', () => {
+      const m = parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8989O2C3')]);
+      expect(m.documentNumber).toBe('L8989O2C3');
+      expect(m.checks.documentNumber).toBe(false);
+      expect(m.realigned).toBeUndefined();
+    });
+    it('fixes the TD1 name, dates and nationality positions', () => {
+      const m = parseMrz([TD1[0], TD1[1].replace('7408122F', '74O8122F').replace('UTO<', 'UT0<'), TD1[2].replace('ERIKSSON', 'ER1KSSON')]);
+      expect(m).toMatchObject({ format: 'TD1', dateOfBirth: '740812', nationality: 'UTO', surname: 'ERIKSSON', valid: true, repaired: true });
+    });
+  });
+
+  describe('name separators', () => {
+    it('keeps all given names when the given-name separator is over-long', () => {
+      const m = parseMrz([TD3[0].replace('ANNA<MARIA<<<', 'ANNA<<<MARIA<'), TD3[1]]);
+      expect(m).toMatchObject({ surname: 'ERIKSSON', givenNames: 'ANNA MARIA', valid: true });
+    });
+    it('collapses only the first 3+ run to the separator; later runs become single fillers', () => {
+      const m = parseMrz([TD3[0].replace('ERIKSSON<<ANNA<MARIA<<<<', 'ERIKSSON<<<ANNA<<<MARIA<'), TD3[1]]);
+      expect(m).toMatchObject({ surname: 'ERIKSSON', givenNames: 'ANNA MARIA', repaired: true });
+    });
+    it('splits a name only at the first << (exact-length line, unrepaired)', () => {
+      const m = parseMrz([TD3[0].replace('ANNA<MARIA<', 'ANNA<<MARIA'), TD3[1]]);
+      expect(m).toMatchObject({ surname: 'ERIKSSON', givenNames: 'ANNA MARIA', repaired: false });
     });
   });
 });
