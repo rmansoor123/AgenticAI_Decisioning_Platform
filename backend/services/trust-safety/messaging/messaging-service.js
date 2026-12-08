@@ -47,7 +47,7 @@ export function flagsByRole(riskState) {
 }
 
 export class MessagingService {
-  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, sampler = null, policyName = null, isKillSwitchOn = () => false, clock = () => Date.now() }) {
+  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, sampler = null, policyName = null, isKillSwitchOn = () => false, clock = () => Date.now(), lateVerdictRetryMs = 300, sleep = (ms) => new Promise(r => setTimeout(r, ms)) }) {
     this.store = store;
     this.getEngine = getEngine;
     this.eventBus = eventBus;
@@ -60,6 +60,8 @@ export class MessagingService {
     this.policyName = policyName;
     this.isKillSwitchOn = isKillSwitchOn;
     this.clock = clock;
+    this.lateVerdictRetryMs = lateVerdictRetryMs;
+    this.sleep = sleep;
     // In-process serialisation only. Multi-instance deployments need a DB compare-and-set on riskState / deliveryState.
     this._locks = new Map();
   }
@@ -282,10 +284,19 @@ export class MessagingService {
       if (message.deliveryState !== 'held') {
         // Not held (e.g. shadow policies finishing in the background): the final verdict feeds the sampled review stream.
         if (this.sampler && this.getVerdict) {
-          let final = null;
-          try { final = await this.getVerdict(verdictId); } catch { final = null; }
-          const conv = final ? await this.store.getConversation(message.conversationId) : null;
-          if (conv) this._sample(conv, message, final);
+          try {
+            const read = async () => { try { return await this.getVerdict(verdictId); } catch { return null; } };
+            let final = await read();
+            // The late event can race the verdict store write: re-read once if it is missing or partial.
+            if (!final || final.partial) {
+              await this.sleep(this.lateVerdictRetryMs);
+              final = (await read()) ?? final;
+            }
+            const conv = final ? await this.store.getConversation(message.conversationId) : null;
+            if (conv) this._sample(conv, message, final);
+          } catch (err) {
+            console.warn('[messaging] late verdict sampling skipped:', String(err?.message || err).slice(0, 200));
+          }
         }
         return;
       }
