@@ -19,7 +19,7 @@ import OpenAI from 'openai';
 import { createSafetyBudget } from './budget.js';
 import { createEvalServiceVectorClient } from './layers/vector-client.js';
 import { SimilarityLayer } from './layers/similarity-layer.js';
-import { LlamaGuardLayer, probeOllamaModel } from './layers/llama-guard-layer.js';
+import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel } from './layers/llama-guard-layer.js';
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
@@ -136,6 +136,23 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
 }
 
 /**
+ * Llama Guard warm-up at gateway start (review minor 10): Ollama unloads the model after its keep-alive and a cold
+ * load (~12 s with the safety-lab resident) exceeds the layer's 5 s timeout, so the first agent check would degrade
+ * llama_guard. Fire-and-forget: initSafety does not await it, and a failure is logged, never thrown. No periodic
+ * keep-alive: pinning the ~5 GB model in memory indefinitely would compete with the safety-lab's admission headroom,
+ * so after Ollama's keep-alive (5 min idle) a later cold start still degrades llama_guard once.
+ * Resolves true (loaded), false (failed) or null (layer not installed).
+ */
+export function warmLlamaGuard({ layers, env = process.env, warmFn = warmOllamaModel, log = (m) => console.warn(m) }) {
+  const lg = layers.find(l => l.name === 'llama_guard');
+  if (!lg) return Promise.resolve(null);
+  const baseUrl = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
+  let started;
+  try { started = Promise.resolve(warmFn({ baseUrl, model: lg.model })); } catch (err) { started = Promise.reject(err); }
+  return started.then(() => true, (err) => { log(`[safety] Llama Guard warm-up failed (${err?.message ?? err}); its first check may degrade llama_guard`); return false; });
+}
+
+/**
  * Async Redis provider for the budget. getRedisClient() starts the connection
  * but isRedisAvailable() stays false until 'ready', so the first call waits
  * briefly (waitMs) for it; later calls do not wait again.
@@ -207,6 +224,7 @@ export async function initSafety({ getDb, packs = [] }) {
   const rateLimiter = createSafetyRateLimiter();
   const safetyLabClient = createSafetyLabClient();
   const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter, safetyLabClient });
+  void warmLlamaGuard({ layers });   // not awaited: boot never waits on Ollama
 
   const cascade = new SafetyCascade({
     layers,

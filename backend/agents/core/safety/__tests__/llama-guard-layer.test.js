@@ -80,3 +80,21 @@ describe('probeOllamaModel', () => {
       .rejects.toThrow(/no parseable categor/);
   });
 });
+
+describe('warmOllamaModel (minor 10)', () => {
+  it('loads the model with an empty generate request (no tokens generated)', async () => {
+    const { warmOllamaModel } = await import('../layers/llama-guard-layer.js');
+    const fetchFn = vi.fn(async () => ({ ok: true, json: async () => ({ done: true }) }));
+    const r = await warmOllamaModel({ baseUrl: 'http://localhost:11434/v1', model: 'llama-guard3:8b', fetchFn });
+    expect(r).toMatchObject({ ok: true, model: 'llama-guard3:8b' });
+    const [url, init] = fetchFn.mock.calls[0];
+    expect(url).toBe('http://localhost:11434/api/generate');
+    expect(JSON.parse(init.body)).toEqual({ model: 'llama-guard3:8b', prompt: '', stream: false });
+  });
+
+  it('throws on an HTTP error', async () => {
+    const { warmOllamaModel } = await import('../layers/llama-guard-layer.js');
+    const fetchFn = vi.fn(async () => ({ ok: false, status: 404 }));
+    await expect(warmOllamaModel({ baseUrl: 'http://x:1/v1', model: 'm', fetchFn })).rejects.toThrow(/HTTP 404/);
+  });
+});

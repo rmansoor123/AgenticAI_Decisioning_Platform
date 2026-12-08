@@ -118,3 +118,27 @@ describe('buildLayers — safety-lab (b3)', () => {
     warn.mockRestore();
   });
 });
+
+describe('warmLlamaGuard (minor 10)', () => {
+  it('starts the warm-up without waiting for it and logs a failure instead of throwing', async () => {
+    const { warmLlamaGuard } = await import('../bootstrap.js');
+    let finish;
+    const warmFn = vi.fn(() => new Promise((_, reject) => { finish = reject; }));
+    const log = vi.fn();
+    const layers = [{ name: 'rules' }, { name: 'llama_guard', model: 'llama-guard3:8b' }];
+    const p = warmLlamaGuard({ layers, env: { OLLAMA_BASE_URL: 'http://localhost:11434/v1' }, warmFn, log });
+    expect(warmFn).toHaveBeenCalledWith({ baseUrl: 'http://localhost:11434/v1', model: 'llama-guard3:8b' });
+    expect(p).toBeInstanceOf(Promise);            // the caller does not await it
+    finish(new Error('Ollama down'));
+    await expect(p).resolves.toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/Llama Guard warm-up failed.*Ollama down/));
+  });
+
+  it('does nothing when Llama Guard is not installed; reports success when the model loads', async () => {
+    const { warmLlamaGuard } = await import('../bootstrap.js');
+    const warmFn = vi.fn(async () => ({ ok: true }));
+    expect(await warmLlamaGuard({ layers: [{ name: 'rules' }], env: {}, warmFn, log: vi.fn() })).toBe(null);
+    expect(warmFn).not.toHaveBeenCalled();
+    expect(await warmLlamaGuard({ layers: [{ name: 'llama_guard', model: 'm' }], env: {}, warmFn, log: vi.fn() })).toBe(true);
+  });
+});
