@@ -138,3 +138,18 @@ def test_overwrite_removes_the_stale_card_before_training_so_a_refused_run_leave
     rc = train_classifier.main(train_args(tmp_path, base, write_meta(tmp_path / "meta.json", ["TS-A"]), out) + ["--overwrite"],
                                available_fn=lambda: GIB)
     assert rc == 3 and not (out / "model_card.json").exists()
+
+
+def test_training_admits_five_times_the_base_weight_size(tmp_path, capsys):
+    from safety_lab.config import ADMISSION_HEADROOM_BYTES
+    from safety_lab.resources import weights_size_bytes
+    base = make_tiny_base(tmp_path / "base")
+    required = 5 * weights_size_bytes(base) + ADMISSION_HEADROOM_BYTES
+    assert train_classifier.TRAINING_MEMORY_FACTOR == 5
+    meta = write_meta(tmp_path / "meta.json", ["TS-A"])
+    # one byte short of 5x weights + headroom is refused, and the refusal names exactly that requirement
+    assert train_classifier.main(train_args(tmp_path, base, meta, tmp_path / "short"), available_fn=lambda: required - 1) == 3
+    refusal = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert refusal["requiredBytes"] == required and refusal["model"] == f"train:{base}"
+    # exactly 5x weights + headroom is admitted
+    assert train_classifier.main(train_args(tmp_path, base, meta, tmp_path / "exact"), available_fn=lambda: required) == 0
