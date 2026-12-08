@@ -18,6 +18,17 @@ from .resources import (AdmissionRefused, ModelManager, admit, apply_mps_memory_
 log = logging.getLogger("safety-lab")
 
 
+async def sweep_forever(manager, interval):
+    """Idle-unload loop. A failing sweep is logged and retried on the next tick; it never ends the loop."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            for name in await asyncio.to_thread(manager.unload_idle):
+                log.warning("[safety-lab] unloaded idle model %s", name)
+        except Exception:  # noqa: BLE001 - the sweep must outlive any single failure
+            log.exception("[safety-lab] idle-unload sweep failed; will retry")
+
+
 class AdmissionCheckRequest(BaseModel):
     sizeBytes: int = Field(gt=0)
 
@@ -34,13 +45,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         if background:
             interval = max(5, min(60, int(idle_seconds) // 4))
 
-            async def sweep():
-                while True:
-                    await asyncio.sleep(interval)
-                    for name in await asyncio.to_thread(manager.unload_idle):
-                        log.warning("[safety-lab] unloaded idle model %s", name)
-
-            task = asyncio.create_task(sweep())
+            task = asyncio.create_task(sweep_forever(manager, interval))
         if warm:
             await asyncio.to_thread(app.state.warm)
         yield

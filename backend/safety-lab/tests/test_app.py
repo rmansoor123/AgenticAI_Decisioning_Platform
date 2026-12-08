@@ -23,3 +23,28 @@ def test_admission_check_dry_run(tmp_path):
     refused = c.post("/admission/check", json={"sizeBytes": 10 ** 15}).json()
     assert refused["admitted"] is False and refused["error"] == "admission_refused"
     assert c.post("/admission/check", json={"sizeBytes": 0}).status_code == 422
+
+
+def test_sweep_survives_an_unload_idle_failure():
+    import asyncio
+
+    from safety_lab.app import sweep_forever
+
+    class Flaky:
+        calls = 0
+
+        def unload_idle(self):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise RuntimeError("boom")
+            return ["m"] if Flaky.calls == 2 else []
+
+    async def run():
+        task = asyncio.create_task(sweep_forever(Flaky(), 0.01))
+        await asyncio.sleep(0.2)
+        alive = not task.done()
+        task.cancel()
+        return alive
+
+    assert asyncio.run(run()) is True
+    assert Flaky.calls >= 3
