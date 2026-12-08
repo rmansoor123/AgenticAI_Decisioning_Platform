@@ -189,4 +189,18 @@ describe('train-classifier CLI entry', () => {
     await expect(cli({ argv: ['node', 'x', '--epochs', '0'], initDb: async () => 'postgres', backendType: () => 'postgres', getDb, run })).rejects.toThrow(/--epochs/);
     await expect(cli({ argv: ['node', 'x', '--max-steps', 'abc'], initDb: async () => 'postgres', backendType: () => 'postgres', getDb, run })).rejects.toThrow(/--max-steps/);
   });
+
+  it('--help/-h prints usage and exits 0, an unknown flag throws; both before any DB access', async () => {
+    for (const argv of [['node', 'x', '--help'], ['node', 'x', '--promote', '-h']]) {
+      const initDb = vi.fn(); const run = vi.fn(); const out = [];
+      expect(await cli({ argv, initDb, backendType: () => 'postgres', getDb: () => ({}), run, log: (m) => out.push(m) })).toBe(0);
+      expect(out.join('\n')).toMatch(/Usage: npm run safety:classifier:train/);
+      expect(initDb).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    }
+    const initDb = vi.fn(); const run = vi.fn();
+    await expect(cli({ argv: ['node', 'x', '--promte'], initDb, backendType: () => 'postgres', getDb: () => ({}), run })).rejects.toThrow(/unknown flag --promte/);
+    await expect(cli({ argv: ['node', 'x', '--epochs'], initDb, backendType: () => 'postgres', getDb: () => ({}), run })).rejects.toThrow(/requires a value/);
+    expect(initDb).not.toHaveBeenCalled();
+  });
 });

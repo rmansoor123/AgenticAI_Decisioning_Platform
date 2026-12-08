@@ -28,6 +28,7 @@ import { buildDataset } from './dataset.js';
 import { GENERATED_FILE } from './generate-training.js';
 import { goldenMetrics, promotionDecision } from './promotion.js';
 import { newClassifierIds, registerClassifierModel, transitionClassifierModel, recordTrainingRun, findActiveClassifier } from './registry.js';
+import { parseFlags } from './cli-args.js';
 import { SAFETY_LAB_DIR, CLASSIFIER_DIR, DATASETS_DIR, readActivePointer, writeActivePointer } from './active-pointer.js';
 
 const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../golden/data/golden.jsonl');
@@ -166,29 +167,42 @@ export async function runClassifierTraining({
   return { ...result, activated: true, exitCode: 0 };
 }
 
-function intOption(argv, name, fallback, min) {
-  const i = argv.indexOf(`--${name}`);
-  if (i < 0) return fallback;
-  const raw = argv[i + 1];
+export const USAGE = `Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--actor name] [--python path]
+  --epochs N           training epochs (default 3, >= 1)
+  --max-steps N        stop after N optimizer steps (default 0 = no limit)
+  --limit-per-label N  cap generated records per policy (default 0 = no cap)
+  --promote            activate the version if the golden gate passes
+  --actor NAME         recorded in ml_models statusHistory (default $USER)
+  --python PATH        python for the safety-lab CLIs (default ${DEFAULT_PYTHON})
+  --help, -h           print this and exit (no DB access)
+Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated).`;
+const CLI_FLAGS = Object.freeze({ epochs: 'value', 'max-steps': 'value', 'limit-per-label': 'value', promote: 'boolean', actor: 'value', python: 'value' });
+
+function intOption(values, name, fallback, min) {
+  const raw = values[name];
+  if (raw === undefined) return fallback;
   const n = Number(raw);
-  if (raw === undefined || !Number.isInteger(n) || n < min) throw new Error(`--${name} must be an integer >= ${min}, got ${raw}`);
+  if (!Number.isInteger(n) || n < min) throw new Error(`--${name} must be an integer >= ${min}, got ${raw}`);
   return n;
 }
 
-/** CLI entry: refuses unless the database factory is on Postgres; returns the process exit code. */
+/** CLI entry: strict flags (--help/-h prints usage), then refuses unless the database factory is on Postgres;
+ *  returns the process exit code. */
 export async function cli({
-  argv = process.argv, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, run = runClassifierTraining
+  argv = process.argv, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, run = runClassifierTraining, log = console.log
 } = {}) {
+  const parsed = parseFlags(argv.slice(2), CLI_FLAGS);
+  if (parsed.help) { log(USAGE); return 0; }
+  const { values } = parsed;
   const options = {
-    epochs: intOption(argv, 'epochs', 3, 1),
-    maxSteps: intOption(argv, 'max-steps', 0, 0),
-    limitPerLabel: intOption(argv, 'limit-per-label', 0, 0),
-    promote: argv.includes('--promote')
+    epochs: intOption(values, 'epochs', 3, 1),
+    maxSteps: intOption(values, 'max-steps', 0, 0),
+    limitPerLabel: intOption(values, 'limit-per-label', 0, 0),
+    promote: values.promote === true
   };
-  const str = (name, fallback) => { const i = argv.indexOf(`--${name}`); return i > 0 && argv[i + 1] ? argv[i + 1] : fallback; };
   await initDb();
   if (backendType() !== 'postgres') throw new Error('classifier training requires DB_BACKEND=postgres (the database factory is not on Postgres)');
-  const result = await run({ getDb, options, actor: str('actor', process.env.USER || 'classifier-trainer'), python: pythonRunner(str('python', DEFAULT_PYTHON)) });
+  const result = await run({ getDb, options, actor: values.actor || process.env.USER || 'classifier-trainer', python: pythonRunner(values.python || DEFAULT_PYTHON) });
   return result.exitCode;
 }
 
