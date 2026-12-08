@@ -26,3 +26,13 @@ describe('createSafetyReviewCase', () => {
     await expect(createSafetyReviewCase(() => fakeDb(), { kind: 'nope', entityId: 'x', entityType: 'y' })).rejects.toThrow('kind');
   });
 });
+
+describe('createSafetyReviewCase scan kinds (b2b)', () => {
+  it('maps the four scan checkpoints to their review checkpoints', async () => {
+    const expected = { listing: 'LISTING_SAFETY_REVIEW', image: 'IMAGE_SAFETY_REVIEW', document: 'DOCUMENT_SAFETY_REVIEW', review: 'REVIEW_SAFETY_REVIEW' };
+    for (const [kind, checkpoint] of Object.entries(expected)) {
+      const c = await createSafetyReviewCase(() => fakeDb(), { kind, verdict, sellerId: 'SEL-1', entityId: 'X-1', entityType: kind, content: 'c', extra: { scanId: 'SCN-1' } });
+      expect(c).toMatchObject({ checkpoint, scanId: 'SCN-1', type: 'trust_safety' });
+    }
+  });
+});

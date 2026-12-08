@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { ClipboardCheck, CheckCircle2, XCircle, HelpCircle, RefreshCw, TrendingDown, Lock, Check } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { ClipboardCheck, CheckCircle2, XCircle, HelpCircle, RefreshCw, TrendingDown, Lock, Check, Image as ImageIcon } from 'lucide-react'
 import { safeJson } from '../utils/api'
 import VerdictView from '../components/trust-safety/VerdictView'
 import { adminHeaders, loadActor, saveActor, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
@@ -27,6 +28,44 @@ async function request(url, options) {
 const getJson = (path) => request(`${API}${path}`, { headers: adminHeaders() })
 const postJson = (path, body) => request(`${API}${path}`, { method: 'POST', headers: adminHeaders(), body: JSON.stringify(body) })
 const isMessageCase = (c) => c?.entityType === 'message'
+// Any case backed by a stored verdict (messages, content scans, sampled cases) takes violation / false-positive labels.
+// Message holds stay labellable without a verdict (e.g. check_failed holds), as in b2a.
+const isLabellable = (c) => isMessageCase(c) || !!c?.verdictId
+const CHECKPOINT_LABELS = {
+  LISTING_SAFETY_REVIEW: 'Listing', IMAGE_SAFETY_REVIEW: 'Image', DOCUMENT_SAFETY_REVIEW: 'Document', REVIEW_SAFETY_REVIEW: 'Review',
+  MESSAGE_REVIEW: 'Message', SAFETY_APPROVAL: 'Agent approval', POLICY_DEMOTION: 'Policy demotion', SAFETY_REVIEW: 'Safety review'
+}
+const checkpointLabel = (cp) => CHECKPOINT_LABELS[cp] || cp || '—'
+const MEDIA_CASE_CHECKPOINTS = ['IMAGE_SAFETY_REVIEW', 'DOCUMENT_SAFETY_REVIEW']
+const hasCaseMedia = (c) => !!c?.scanId && MEDIA_CASE_CHECKPOINTS.includes(c.checkpoint)
+
+function SampledBadge({ c }) {
+  if (!c?.sampled) return null
+  return <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300" title="Randomly sampled from non-holding verdicts for label coverage">Sampled{c.sampleStratum ? ` · ${c.sampleStratum}` : ''}</span>
+}
+
+// Scan media (ID documents are personal data) loads only on an explicit click and is never cached.
+function CaseMedia({ scanId, checkpoint }) {
+  const [media, setMedia] = useState(null)
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const load = async () => {
+    setBusy(true); setError(null)
+    try { setMedia(await getJson(`/scans/${encodeURIComponent(scanId)}/media`)) } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className="mt-3 space-y-2">
+      {media
+        ? (typeof media.dataUrl === 'string' && media.dataUrl.startsWith('data:image/')
+          ? <img src={media.dataUrl} alt="Scanned media" className="max-h-[28rem] max-w-full rounded border border-gray-800" />
+          : <p className="text-xs text-red-300">The media is not a displayable image.</p>)
+        : <button type="button" disabled={busy} onClick={load} className="flex items-center gap-1 rounded-lg border border-gray-700 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50"><ImageIcon className="h-3.5 w-3.5" />{busy ? 'Loading…' : 'Show media'}</button>}
+      {media && <button type="button" onClick={() => setMedia(null)} className="text-[11px] text-gray-400 hover:text-gray-200">Hide media</button>}
+      {!media && checkpoint === 'DOCUMENT_SAFETY_REVIEW' && <p className="text-[11px] text-gray-500">ID document: personal data, loaded only on request.</p>}
+      {error && <p role="alert" className="text-xs text-red-300">Media: {error}</p>}
+    </div>
+  )
+}
 
 function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNotice, isCurrent }) {
   const policies = useMemo(() => {
@@ -65,13 +104,14 @@ function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNoti
   }
 
   const noVerdict = !detail.verdict
+  const labellable = isLabellable(detail.case)
   const messageCase = isMessageCase(detail.case)
   const resolved = detail.case.status === 'RESOLVED'
   return (
     <section className="space-y-3 rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <h3 className="text-sm font-semibold text-gray-200">{resolved ? 'Relabel' : 'Label'}</h3>
       {resolved && <p className="text-xs text-gray-400">Resolved as {detail.case.resolution?.label || '—'} by {detail.case.resolution?.reviewer || '—'}. A new label for the same policy replaces the earlier one.</p>}
-      {!messageCase && <p className="text-xs text-gray-400">This is not a message case, so violation / false-positive labels do not apply. Use “Needs context” or acknowledge it below.</p>}
+      {!labellable && <p className="text-xs text-gray-400">This case has no stored verdict, so violation / false-positive labels do not apply. Use “Needs context” or acknowledge it below.</p>}
       {noVerdict && <p className="text-xs text-amber-300/80">This case has no stored verdict, so its label has no policy version and will not count as promotion-gate evidence.</p>}
       <form onSubmit={e => e.preventDefault()} className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -83,8 +123,8 @@ function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNoti
         </div>
         <textarea aria-label="Label note" value={note} onChange={e => setNote(e.target.value)} maxLength={2000} rows={2} placeholder="Note (optional)" className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
         <div className="flex flex-wrap gap-2">
-          {messageCase && <button type="button" disabled={busy} onClick={() => submit('violation')} className="flex items-center gap-1 rounded-lg border border-red-700 px-3 py-1.5 text-sm text-red-200 hover:bg-red-950/40 disabled:opacity-50"><XCircle className="h-4 w-4" />Confirm violation</button>}
-          {messageCase && <button type="button" disabled={busy} onClick={() => submit('benign')} className="flex items-center gap-1 rounded-lg border border-emerald-700 px-3 py-1.5 text-sm text-emerald-200 hover:bg-emerald-950/40 disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />False positive</button>}
+          {labellable && <button type="button" disabled={busy} onClick={() => submit('violation')} className="flex items-center gap-1 rounded-lg border border-red-700 px-3 py-1.5 text-sm text-red-200 hover:bg-red-950/40 disabled:opacity-50"><XCircle className="h-4 w-4" />Confirm violation</button>}
+          {labellable && <button type="button" disabled={busy} onClick={() => submit('benign')} className="flex items-center gap-1 rounded-lg border border-emerald-700 px-3 py-1.5 text-sm text-emerald-200 hover:bg-emerald-950/40 disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />False positive</button>}
           <button type="button" disabled={busy} onClick={() => submit('needs_context')} className="flex items-center gap-1 rounded-lg border border-gray-600 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-800 disabled:opacity-50"><HelpCircle className="h-4 w-4" />Needs context</button>
         </div>
       </form>
@@ -92,7 +132,7 @@ function LabelForm({ detail, policyOptions, actor, onLabelled, setError, setNoti
   )
 }
 
-// Non-message cases (policy demotions, agent approvals) are resolved with a note through the case API.
+// Cases without a verdict (policy demotions, agent approvals) are resolved with a note through the case API.
 function AcknowledgeForm({ detail, actor, onDone, setError, setNotice, isCurrent }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -141,6 +181,7 @@ export default function SafetyReviewQueue() {
   const detailSeq = useRef(0)
   const casesSeq = useRef(0)
   const demotingRef = useRef(false)
+  const [params] = useSearchParams()
 
   const noteAdmin = (e) => { if (e?.adminRequired) setNeedsAdmin(true) }
   const loadCases = useCallback(async () => {
@@ -169,6 +210,8 @@ export default function SafetyReviewQueue() {
   const isCurrent = useCallback((caseId) => selectedRef.current === caseId, [])
 
   useEffect(() => { loadCases() }, [loadCases])
+  // Deep link from the Content Moderation page: /trust-safety/review?case=<caseId>.
+  useEffect(() => { const id = params.get('case'); if (id && adminToken) openCase(id) }, [params, openCase, adminToken])
   useEffect(() => { loadMetrics() }, [loadMetrics])
   useEffect(() => {
     getJson('/policies')
@@ -228,7 +271,7 @@ export default function SafetyReviewQueue() {
               <li key={c.caseId}>
                 <button onClick={() => openCase(c.caseId)} aria-current={selected === c.caseId ? 'true' : undefined} className={`w-full rounded-lg px-3 py-2 text-left hover:bg-gray-800 ${selected === c.caseId ? 'bg-gray-800' : ''}`}>
                   <span className="flex items-center justify-between gap-2"><span className="font-mono text-xs text-gray-200">{c.caseId}</span><span className={`rounded px-1.5 py-0.5 text-[10px] ${PRIORITY[c.priority] || PRIORITY.LOW}`}>{c.priority}</span></span>
-                  <span className="block truncate text-xs text-gray-500">{c.checkpoint} · {c.triggeredPolicyId || c.reason || '—'}</span>
+                  <span className="flex items-center gap-1 truncate text-xs text-gray-500"><SampledBadge c={c} /><span className="truncate">{checkpointLabel(c.checkpoint)} · {c.triggeredPolicyId || c.reason || '—'}</span></span>
                 </button>
               </li>
             ))}
@@ -243,15 +286,18 @@ export default function SafetyReviewQueue() {
                 <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
                   <span className="font-mono text-sm text-gray-100">{detail.case.caseId}</span>
                   <span className={`rounded px-1.5 py-0.5 ${PRIORITY[detail.case.priority] || PRIORITY.LOW}`}>{detail.case.priority}</span>
-                  <span>{detail.case.checkpoint}</span><span>· {detail.case.status}</span>
+                  <span title={detail.case.checkpoint}>{checkpointLabel(detail.case.checkpoint)}</span><span>· {detail.case.status}</span>
+                  <SampledBadge c={detail.case} />
+                  {detail.case.scanId && <span>· scan <span className="font-mono">{detail.case.scanId}</span></span>}
                   {detail.case.sellerId && <span>· seller {detail.case.sellerId}</span>}
                   {detail.case.entityType && <span>· {detail.case.entityType} {detail.case.entityId}</span>}
                 </div>
                 {detail.case.content && <p className="mt-3 whitespace-pre-wrap break-words rounded bg-gray-950 p-3 text-sm text-gray-200">{detail.case.content}</p>}
                 {detail.case.reasoning && <p className="mt-2 text-xs text-gray-500">{detail.case.reasoning}</p>}
+                {hasCaseMedia(detail.case) && <CaseMedia key={detail.case.caseId} scanId={detail.case.scanId} checkpoint={detail.case.checkpoint} />}
               </section>
-              {(detail.case.status !== 'RESOLVED' || isMessageCase(detail.case)) && <LabelForm key={detail.case.caseId} detail={detail} policyOptions={policyOptions} actor={actor} onLabelled={afterLabel} setError={setError} setNotice={setNotice} isCurrent={isCurrent} />}
-              {!isMessageCase(detail.case) && detail.case.status !== 'RESOLVED' && <AcknowledgeForm key={`ack-${detail.case.caseId}`} detail={detail} actor={actor} onDone={afterLabel} setError={setError} setNotice={setNotice} isCurrent={isCurrent} />}
+              {(detail.case.status !== 'RESOLVED' || isLabellable(detail.case)) && <LabelForm key={detail.case.caseId} detail={detail} policyOptions={policyOptions} actor={actor} onLabelled={afterLabel} setError={setError} setNotice={setNotice} isCurrent={isCurrent} />}
+              {!isLabellable(detail.case) && detail.case.status !== 'RESOLVED' && <AcknowledgeForm key={`ack-${detail.case.caseId}`} detail={detail} actor={actor} onDone={afterLabel} setError={setError} setNotice={setNotice} isCurrent={isCurrent} />}
               {detail.labels.length > 0 && (
                 <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
                   <h3 className="mb-2 text-sm font-semibold text-gray-200">Labels</h3>

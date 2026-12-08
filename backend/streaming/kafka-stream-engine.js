@@ -45,7 +45,9 @@ const TOPIC_EVENT_MAP = {
   'onboarding.features': 'onboarding:features',
   'onboarding.scored': 'onboarding:ml:scored',
   'onboarding.decided': 'onboarding:ml:decided',
-  'onboarding.emitted': 'onboarding:emitted'
+  'onboarding.emitted': 'onboarding:emitted',
+  // Trust & safety async scan requests (payload { scanId } only)
+  'safety.scan.requested': 'safety:scan:requested'
 };
 
 const DEFAULT_TOPICS = Object.keys(TOPIC_EVENT_MAP);

@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_DELETE = {c.strip() for c in os.getenv("VECTOR_DELETE_COLLECTIONS", "safety_exemplars").split(",") if c.strip()}
+ALLOWED_DELETE = {c.strip() for c in os.getenv("VECTOR_DELETE_COLLECTIONS", "safety_exemplars,review_texts").split(",") if c.strip()}
 
 router = APIRouter(prefix="/vector", tags=["vector"])
 

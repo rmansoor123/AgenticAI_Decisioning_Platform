@@ -30,7 +30,8 @@ export class SafetyRateLimiter {
   }
 }
 
-/** Checkpoint-partitioned limiter: `message` traffic gets its own window so it cannot starve agent checkpoints. */
+/** Checkpoint-partitioned limiter: `message` traffic gets its own window so it cannot starve agent checkpoints;
+ *  the four scan checkpoints share one `scan` window. */
 export class PartitionedRateLimiter {
   constructor({ base, partitions = {} }) {
     this.base = base;
@@ -45,14 +46,23 @@ export class PartitionedRateLimiter {
     return this.base.tryAcquire();
   }
 
+  /** A limiter registered under several checkpoints (the shared scan limiter) is reported once, under `scan`. */
   stats() {
-    return { ...this.base.stats(), partitions: Object.fromEntries(Object.entries(this.partitions).map(([k, l]) => [k, l.stats()])) };
+    const seen = new Map();
+    for (const [checkpoint, l] of Object.entries(this.partitions)) seen.set(l, [...(seen.get(l) || []), checkpoint]);
+    const partitions = {};
+    for (const [l, keys] of seen) partitions[keys.length > 1 ? 'scan' : keys[0]] = l.stats();
+    return { ...this.base.stats(), partitions };
   }
 }
 
 export function createSafetyRateLimiter(env = process.env) {
+  const scan = new SafetyRateLimiter({ perMinute: Number(env.SAFETY_SCAN_LLM_CALLS_PER_MINUTE || 30) });
   return new PartitionedRateLimiter({
     base: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_LLM_CALLS_PER_MINUTE || 120) }),
-    partitions: { message: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_MESSAGE_LLM_CALLS_PER_MINUTE || 60) }) }
+    partitions: {
+      message: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_MESSAGE_LLM_CALLS_PER_MINUTE || 60) }),
+      listing: scan, image: scan, document: scan, review: scan
+    }
   });
 }

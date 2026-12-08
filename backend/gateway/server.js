@@ -372,7 +372,22 @@ import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rat
 import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
+import { ReviewSampler } from '../services/trust-safety/review-queue/review-sampler.js';
 import { emitRiskEvent as emitMessagingRiskEvent } from '../services/risk-profile/emit-event.js';
+import OpenAI from 'openai';
+import { getCostTracker } from '../agents/core/cost-tracker.js';
+import { getRedisClient, isRedisAvailable } from '../shared/common/redis-client.js';
+import { createEvalServiceVectorClient } from '../agents/core/safety/layers/vector-client.js';
+import { createScansRouter } from '../services/trust-safety/scanners/api.js';
+import { ScanStore } from '../services/trust-safety/scanners/scan-store.js';
+import { ScanRequester } from '../services/trust-safety/scanners/scan-requester.js';
+import { createScanPreparers } from '../services/trust-safety/scanners/scan-preparers.js';
+import { createScanOutcomes } from '../services/trust-safety/scanners/scan-outcomes.js';
+import { ScanWorker } from '../services/trust-safety/scanners/scan-worker.js';
+import { setScanRequester } from '../services/trust-safety/scanners/scan-hooks.js';
+import { createForensicsClient } from '../services/trust-safety/media-forensics/forensics-client.js';
+import { PhashIndex } from '../services/trust-safety/media-forensics/phash-index.js';
+import { DocumentReader } from '../services/trust-safety/media-forensics/document-reader.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
 import caseQueueRouter from '../services/case-queue/index.js';
@@ -411,6 +426,7 @@ import featureStatsRouter from '../streaming/feature-stats-endpoint.js';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from '../api-docs/swagger-config.js';
 import devToolsRouter from '../services/dev-tools/index.js';
+import { mountJsonParsers } from './body-limits.js';
 
 const app = express();
 const server = createServer(app);
@@ -423,7 +439,8 @@ const PORT = process.env.PORT || 3001;
 // mutations also need X-Safety-Admin-Token). All other routes keep open CORS.
 const SAFETY_CORS_ORIGINS = (process.env.SAFETY_CORS_ORIGINS || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean);
 app.use(cors(safetyCorsDelegate(SAFETY_CORS_ORIGINS)));
-app.use(express.json({ limit: '10mb' }));
+// Route-scoped JSON limits for base64 image uploads, then the global 10 MB parser.
+mountJsonParsers(app);
 
 // Request logging + SLA tracking
 app.use((req, res, next) => {
@@ -1060,7 +1077,16 @@ app.use('/api/risk-profile', riskProfileRouter);
 
 // Safety Checklist (AI Safety page data source)
 app.use('/api/safety-checklist', safetyChecklistRouter);
+// Scans API (admin-gated). Mounted before the generic router; the global safety CORS delegate applies.
+app.use('/api/trust-safety/scans', createScansRouter({ getScanning: () => app.locals.scanning ?? null, getDb: getDbOps }));
 app.use('/api/trust-safety', trustSafetyRouter);
+
+// One shared sampled review stream (spec 9.4): non-holding final verdicts from messaging and the
+// scanners become labelled review cases. Redis dedupe/cap when available, in-memory otherwise.
+const reviewSampler = new ReviewSampler({
+  createReviewCase: (a) => createSafetyReviewCase(getDbOps, a),
+  redisProvider: () => (isRedisAvailable() ? getRedisClient() : null)
+});
 
 // Marketplace messaging (spec 9.1)
 if (process.env.MESSAGING_API_ENABLED !== 'false') {
@@ -1086,6 +1112,7 @@ if (process.env.MESSAGING_API_ENABLED !== 'false') {
     rateLimiter: new SenderRateLimiter(),
     enrichUrls,
     getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
+    sampler: reviewSampler,
     policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null,
     // Kill switch (everything to shadow) also disables the restricted-conversation link/attachment pre-filter.
     isKillSwitchOn: () => getSafetyRuntime()?.controls?.isKillSwitchOn?.() === true
@@ -1095,6 +1122,54 @@ if (process.env.MESSAGING_API_ENABLED !== 'false') {
   app.use('/api/messaging', createMessagingRouter({ service: messagingService, store: messagingStore }));
 } else {
   console.log('[messaging] API disabled');
+}
+
+// Async content scanners: listing, image, document, review (spec 9.2). Write paths enqueue a scan
+// through the transactional outbox (safety_scans) + Kafka `safety.scan.requested`; the worker
+// checks it and applies outcomes only on an effective block (all scan policies start in shadow).
+let scanWorker = null;
+const scanSafetyRuntime = getSafetyRuntime();
+if (process.env.SAFETY_SCANNERS_ENABLED !== 'false' && scanSafetyRuntime) {
+  try {
+    const scanStore = new ScanStore({ getDb: getDbOps });
+    const scanRequester = new ScanRequester({ store: scanStore, getStreaming: getStreamingBackend });
+    const phashIndex = new PhashIndex({ redisProvider: () => (isRedisAvailable() ? getRedisClient() : null) });
+    // No OPENAI_API_KEY: no reader, and documents record mrz { status: 'unavailable' }.
+    const documentReader = process.env.OPENAI_API_KEY
+      ? new DocumentReader({
+        client: new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 1 }),
+        budget: scanSafetyRuntime.budget, rateLimiter: scanSafetyRuntime.rateLimiter, costTracker: getCostTracker()
+      })
+      : null;
+    const preparers = createScanPreparers({
+      getDb: getDbOps, forensicsClient: createForensicsClient(), phashIndex, documentReader,
+      // The runtime's vector client is the 1500 ms similarity-layer client; review duplicate
+      // search runs off the request path and gets its own 3000 ms client.
+      vectorClient: createEvalServiceVectorClient({ timeoutMs: 3000 })
+    });
+    scanWorker = new ScanWorker({
+      store: scanStore,
+      getEngine: () => getSafetyRuntime()?.engine,
+      preparers,
+      outcomes: createScanOutcomes({ getDb: getDbOps }),
+      createReviewCase: (a) => createSafetyReviewCase(getDbOps, a),
+      sampler: reviewSampler,
+      eventBus: getSafetyEventBus(),
+      requester: scanRequester,
+      getStreaming: getStreamingBackend
+    });
+    setScanRequester(scanRequester);
+    await scanWorker.start();
+    app.locals.scanning = { scanStore, scanRequester, phashIndex, scanWorker };
+    console.log('[safety] scanners: listing, image, document, review (Kafka safety.scan.requested)');
+  } catch (err) {
+    setScanRequester(null);
+    scanWorker?.stop();
+    scanWorker = null;
+    console.error(`[safety] scanners FAILED TO START — writes are not scanned: ${err.message}`);
+  }
+} else {
+  console.log('[safety] scanners disabled');
 }
 
 // Observability
@@ -1385,6 +1460,7 @@ process.on('SIGTERM', () => {
   listingIntelligenceAgent.stop();
   profileMutationAgent.stop();
   returnsAbuseAgent.stop();
+  scanWorker?.stop();
   server.close(() => process.exit(0));
 });
 

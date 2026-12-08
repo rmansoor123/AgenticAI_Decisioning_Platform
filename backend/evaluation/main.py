@@ -17,6 +17,11 @@ from routers.memory import router as memory_router
 from routers.braintrust import router as braintrust_router
 from routers.letta_memory import router as letta_memory_router
 from routers.phoenix import router as phoenix_router
+try:
+    from routers.forensics import router as forensics_router
+except Exception as e:  # optional extra "forensics" not installed, or the router failed to load
+    forensics_router = None
+    print(f"[EvalService] forensics router disabled: {e}")
 
 
 @asynccontextmanager
@@ -112,6 +117,8 @@ app.include_router(memory_router)
 app.include_router(braintrust_router)
 app.include_router(letta_memory_router)
 app.include_router(phoenix_router)
+if forensics_router is not None:
+    app.include_router(forensics_router)
 
 
 @app.get("/health")

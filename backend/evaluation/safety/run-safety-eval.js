@@ -12,6 +12,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { initializeDb, getDbOps, getDbBackendType } from '../../shared/common/database-factory.js';
 import { initSafety } from '../../agents/core/safety/bootstrap.js';
+import { MARKETPLACE_PACK } from '../../services/trust-safety/policies/marketplace-pack.js';
 import { SafetyCascade } from '../../agents/core/safety/safety-cascade.js';
 import { DEFAULT_BUDGETS_MS } from '../../agents/core/safety/constants.js';
 import { readJsonl } from './golden/schema.js';
@@ -63,7 +64,7 @@ async function evaluateCase(rt, cascade, c, { forced, layerName }) {
 async function main() {
   await initializeDb();
   if (getDbBackendType() !== 'postgres') throw new Error('eval:safety requires DB_BACKEND=postgres');
-  const rt = await initSafety({ getDb: getDbOps });
+  const rt = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
   if (!rt) throw new Error('safety runtime disabled (SAFETY_ENABLED=false)');
 
   let cases = readJsonl(path.join(DATA, 'golden.jsonl'));

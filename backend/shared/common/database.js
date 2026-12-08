@@ -222,7 +222,9 @@ function getIdField(table) {
     safety_eval_runs: 'run_id',
     conversations: 'conversation_id',
     messages: 'message_id',
-    safety_labels: 'label_id'
+    safety_labels: 'label_id',
+    safety_scans: 'scan_id',
+    review_checks: 'check_id'
   };
   return idFields[table] || 'id';
 }

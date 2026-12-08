@@ -131,3 +131,23 @@ describe('PartitionedSafetyBudget (A3)', () => {
     expect(createSafetyBudget(() => null, {}).forCheckpoint('message').dailyCapUsd).toBe(2);
   });
 });
+
+describe('shared scan partition (b2b)', () => {
+  it('registers one scan budget under every scan checkpoint and reports it once', async () => {
+    const { createSafetyBudget } = await import('../budget.js');
+    const b = createSafetyBudget(() => null, {});
+    const scan = b.forCheckpoint('listing');
+    for (const cp of ['image', 'document', 'review']) expect(b.forCheckpoint(cp)).toBe(scan);
+    expect(scan).not.toBe(b.forCheckpoint('message'));
+    expect(scan).not.toBe(b.base);
+    expect(scan).not.toBe(b.forCheckpoint('agent_input'));
+    expect(scan.dailyCapUsd).toBe(2);
+    expect(scan._key()).toMatch(/^safety:spend:scan:\d{4}-\d{2}-\d{2}$/);
+    await scan.record(0.25);
+    const snap = await b.partitionSnapshot();
+    expect(Object.keys(snap).sort()).toEqual(['message', 'scan']);
+    expect(snap.scan).toEqual({ capUsd: 2, spentTodayUsd: 0.25 });
+    expect(snap.message).toEqual({ capUsd: 2, spentTodayUsd: 0 });
+    expect(createSafetyBudget(() => null, { SAFETY_SCAN_DAILY_BUDGET_USD: '3.5' }).forCheckpoint('review').dailyCapUsd).toBe(3.5);
+  });
+});

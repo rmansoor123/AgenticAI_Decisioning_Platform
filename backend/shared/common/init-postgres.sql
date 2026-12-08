@@ -473,6 +473,25 @@ CREATE INDEX IF NOT EXISTS idx_safety_labels_policy ON safety_labels ((data->>'p
 CREATE INDEX IF NOT EXISTS idx_safety_labels_verdict ON safety_labels ((data->>'verdictId'));
 CREATE INDEX IF NOT EXISTS idx_safety_labels_case ON safety_labels ((data->>'caseId'));
 
+-- AI Trust & Safety phase b2b (migration 018): scan outbox + review_checks + scan lookup indexes
+CREATE TABLE IF NOT EXISTS safety_scans (
+    scan_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS review_checks (
+    check_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_safety_scans_target ON safety_scans ((data->>'targetId'), (data->>'checkpoint'));
+CREATE INDEX IF NOT EXISTS idx_safety_scans_status ON safety_scans ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_safety_scans_seller ON safety_scans ((data->>'sellerId'));
+CREATE INDEX IF NOT EXISTS idx_listings_category ON listings ((data->>'category'));
+CREATE INDEX IF NOT EXISTS idx_review_checks_seller ON review_checks ((data->>'sellerId'));
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

@@ -1,9 +1,11 @@
 import express from 'express';
-import { randomUUID } from 'crypto';
+import { randomUUID, randomBytes } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
 import { generateListing } from '../../../shared/synthetic-data/generators.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { getListingIntelligenceAgent } from '../../../agents/specialized/listing-intelligence-agent.js';
+import { parseMedia, MediaError } from '../../trust-safety/media-forensics/media.js';
+import { afterListingCreate, requestScanSafely, preserveSafetyState } from '../../trust-safety/scanners/scan-hooks.js';
 
 const router = express.Router();
 
@@ -58,7 +60,11 @@ router.post('/listings', async (req, res) => {
     listingData.status = 'EVALUATING';
     listingData.riskAssessment = null;
     listingData.createdAt = new Date().toISOString();
+    // insert upserts: a re-post of an existing listingId must not erase a safety block.
+    const existingListing = (await db_ops.getById('listings', 'listing_id', listingId))?.data;
+    if (existingListing) Object.assign(listingData, preserveSafetyState('listing', existingListing, listingData));
     await db_ops.insert('listings', 'listing_id', listingId, listingData);
+    afterListingCreate({ listingId, sellerId: listingData.sellerId });
 
     // Return HTTP 202 immediately
     res.status(202).json({
@@ -102,12 +108,15 @@ router.post('/listings', async (req, res) => {
         else if (decision === 'FLAG') listingStatus = 'PENDING_REVIEW';
         else listingStatus = 'ACTIVE';
 
-        // Update listing with final decision
-        await db_ops.update('listings', 'listing_id', listingId, {
+        // Update listing with final decision (a safety suspension applied meanwhile is kept)
+        const current = (await db_ops.getById('listings', 'listing_id', listingId))?.data;
+        await db_ops.update('listings', 'listing_id', listingId, preserveSafetyState('listing', current, {
           ...listingData,
+          // An image uploaded while the agent ran bumped the count: keep the stored one.
+          images: current?.images ?? listingData.images,
           status: listingStatus,
           riskAssessment: { riskScore, decision, reasoning, agentId, evaluatedAt: new Date().toISOString() }
-        });
+        }));
 
         // Emit risk event
         emitRiskEvent({
@@ -142,11 +151,13 @@ router.post('/listings', async (req, res) => {
       })
       .catch(async error => {
         console.error(`[ListingService] Agent error for ${listingId}:`, error.message);
-        await db_ops.update('listings', 'listing_id', listingId, {
+        const current = (await db_ops.getById('listings', 'listing_id', listingId))?.data;
+        await db_ops.update('listings', 'listing_id', listingId, preserveSafetyState('listing', current, {
           ...listingData,
+          images: current?.images ?? listingData.images,
           status: 'PENDING_REVIEW',
           riskAssessment: { riskScore: 50, decision: 'FLAG', reasoning: `Agent error: ${error.message}`, agentId: 'LISTING_INTELLIGENCE', evaluatedAt: new Date().toISOString() }
-        });
+        }));
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
             getEventBus().publish('agent:decision:error', {
@@ -169,8 +180,10 @@ router.put('/listings/:listingId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Listing not found' });
     }
 
-    const updated = { ...existing.data, ...req.body, updatedAt: new Date().toISOString() };
+    // A body-merge edit cannot lift a safety block (only the explicit status PATCH is an override).
+    const updated = preserveSafetyState('listing', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() });
     await db_ops.update('listings', 'listing_id', req.params.listingId, updated);
+    requestScanSafely({ checkpoint: 'listing', targetId: req.params.listingId, sellerId: updated.sellerId ?? null, reason: 'update' });
 
     res.json({ success: true, data: updated });
   } catch (error) {
@@ -188,7 +201,8 @@ router.patch('/listings/:listingId/status', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Listing not found' });
     }
 
-    const updated = {
+    // A human status change is an override (forceFields: false) but keeps the safety record.
+    const updated = preserveSafetyState('listing', existing.data, {
       ...existing.data,
       status,
       statusHistory: [
@@ -196,11 +210,50 @@ router.patch('/listings/:listingId/status', async (req, res) => {
         { from: existing.data.status, to: status, reason, timestamp: new Date().toISOString() }
       ],
       updatedAt: new Date().toISOString()
-    };
+    }, { forceFields: false });
 
     await db_ops.update('listings', 'listing_id', req.params.listingId, updated);
 
     res.json({ success: true, data: updated });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Upload a listing image — stored as a seller_images row (imageType LISTING) and scanned async
+router.post('/listings/:listingId/images', async (req, res) => {
+  try {
+    const { listingId } = req.params;
+    const existing = await db_ops.getById('listings', 'listing_id', listingId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Listing not found' });
+    }
+    let parsed;
+    try {
+      parsed = parseMedia(req.body?.image);
+    } catch (err) {
+      if (err instanceof MediaError) return res.status(400).json({ success: false, error: 'invalid_image', code: err.code });
+      throw err;
+    }
+    const listing = existing.data;
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 200) : null;
+    const imageId = `IMG-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const sellerId = listing.sellerId ?? null;
+    await db_ops.insert('seller_images', 'image_id', imageId, {
+      sellerId,
+      listingId,
+      imageType: 'LISTING',
+      imageData: parsed.dataUrl,
+      metadata: { caption, uploadedAt: new Date().toISOString() }
+    });
+    // `images` is a count on synthetic listings; leave any other shape untouched.
+    if (typeof listing.images === 'number' || listing.images === undefined || listing.images === null) {
+      const current = (await db_ops.getById('listings', 'listing_id', listingId))?.data ?? listing;
+      const count = Number.isFinite(current.images) ? current.images : 0;
+      await db_ops.update('listings', 'listing_id', listingId, { ...current, images: count + 1, updatedAt: new Date().toISOString() });
+    }
+    requestScanSafely({ checkpoint: 'image', targetId: imageId, sellerId, reason: 'listing_image_upload' });
+    res.status(201).json({ success: true, data: { imageId } });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

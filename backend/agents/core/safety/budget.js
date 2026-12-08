@@ -91,23 +91,29 @@ export class PartitionedSafetyBudget {
   canSpend(estimateUsd) { return this.base.canSpend(estimateUsd); }
   record(costUsd) { return this.base.record(costUsd); }
 
-  /** { [checkpoint]: { capUsd, spentTodayUsd } } for the dedicated partitions. */
+  /** { [partition]: { capUsd, spentTodayUsd } } for the dedicated partitions. A budget registered
+   *  under several checkpoints (the shared scan budget) is reported once, under `scan`. */
   async partitionSnapshot() {
     const out = {};
-    for (const [checkpoint, b] of Object.entries(this.partitions)) {
+    const seen = new Map();
+    for (const [checkpoint, b] of Object.entries(this.partitions)) seen.set(b, [...(seen.get(b) || []), checkpoint]);
+    for (const [b, keys] of seen) {
       let spentTodayUsd = null;
       try { spentTodayUsd = await b.spentToday(); } catch { spentTodayUsd = null; }
-      out[checkpoint] = { capUsd: b.dailyCapUsd, spentTodayUsd };
+      out[keys.length > 1 ? 'scan' : keys[0]] = { capUsd: b.dailyCapUsd, spentTodayUsd };
     }
     return out;
   }
 }
 
 export function createSafetyBudget(redisProvider, env = process.env) {
+  // One budget shared by the four asynchronous scan checkpoints (listing, image, document, review).
+  const scan = new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_SCAN_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:scan', defaultCapUsd: 2 });
   return new PartitionedSafetyBudget({
     base: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_DAILY_BUDGET_USD || 5), redisProvider }),
     partitions: {
-      message: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_MESSAGE_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:message', defaultCapUsd: 2 })
+      message: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_MESSAGE_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:message', defaultCapUsd: 2 }),
+      listing: scan, image: scan, document: scan, review: scan
     }
   });
 }

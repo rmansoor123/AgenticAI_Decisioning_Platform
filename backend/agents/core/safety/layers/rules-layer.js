@@ -241,7 +241,8 @@ export class RulesLayer {
   }
 
   supports(_checkpoint, contentType) {
-    return contentType === 'text' || contentType === 'json';
+    // For media the scanned text is the descriptor; detectors receive (text, context) as usual.
+    return ['text', 'json', 'image', 'document'].includes(contentType);
   }
 
   async evaluate(content, { policies, context = {} }) {

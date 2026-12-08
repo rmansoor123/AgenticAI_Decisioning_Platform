@@ -60,7 +60,7 @@ export class SafetyCascade {
     return this.layers.map(layer => layer.name);
   }
 
-  async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000, forceAllLayers = false }) {
+  async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000, forceAllLayers = false, deferExpensive = true }) {
     const useCache = this.cache && !forceAllLayers;
     const cacheKey = useCache
       ? VerdictCache.key([
@@ -82,10 +82,11 @@ export class SafetyCascade {
       perPolicy: Object.fromEntries(policies.map(p => [p.policyId, { score: 0, certain: false, judged: false, evidence: [], layerScores: {} }])),
       layers: [],
       degraded: [],
-      costUsd: 0
+      costUsd: 0,
+      policyById: Object.fromEntries(policies.map(p => [p.policyId, p]))
     };
     const args = { checkpoint, contentType, content, context, policies, forceAllLayers };
-    const first = await this._execute(this.layers, state, args, this.clock() + budgetMs);
+    const first = await this._execute(this.layers, state, args, this.clock() + budgetMs, { allowDefer: deferExpensive });
     const result = this._snapshot(state, first.partial);
 
     let continuation = null;
@@ -219,7 +220,18 @@ export class SafetyCascade {
         st.score = score;
         st.certain = true;
       } else if (layerName === 'llm_judge') {
-        st.score = out.noDowngrade ? Math.max(st.score, score) : score;
+        let next = out.noDowngrade ? Math.max(st.score, score) : score;
+        const policy = state.policyById?.[policyId];
+        const cap = policy?.judgeSoleCap;
+        if (typeof cap === 'number' && next > cap) {
+          const corroborated = Object.entries(st.layerScores)
+            .some(([name, v]) => name !== 'llm_judge' && v >= policy.thresholds.flag);
+          if (!corroborated) {
+            next = cap;
+            st.evidence.push({ layer: 'llm_judge', reason: 'judge_sole_cap', cap });
+          }
+        }
+        st.score = next;
         st.judged = true;
       } else if (!st.judged) {
         st.score = Math.max(st.score, score);

@@ -37,8 +37,13 @@ export function partitionFor(resource, checkpoint) {
   return resource && typeof resource.forCheckpoint === 'function' ? resource.forCheckpoint(checkpoint) : resource;
 }
 
+/** Marketplace checkpoints scanned asynchronously by the scan worker (spec §9.2): the whole cascade runs inline. */
+export const SCAN_CHECKPOINTS = Object.freeze(['listing', 'image', 'document', 'review']);
+export const MEDIA_CONTENT_TYPES = Object.freeze(['image', 'document']);
 /** Checkpoints whose content is private between participants (verdict previews are withheld from broadcast streams). */
-export const PRIVATE_CONTENT_CHECKPOINTS = Object.freeze(['message']);
+export const PRIVATE_CONTENT_CHECKPOINTS = Object.freeze(['message', 'image', 'document']);
+/** Verdicts persisted even when allowed (Content Moderation lists every scan). */
+export const ALWAYS_PERSIST_CHECKPOINTS = SCAN_CHECKPOINTS;
 
 export const SEVERITY_RANK = Object.freeze({ low: 0, medium: 1, high: 2, critical: 3 });
 export const DEFAULT_THRESHOLDS = Object.freeze({ flag: 0.5, escalate: 0.7, block: 0.9 });
@@ -57,7 +62,12 @@ export const DEFAULT_BUDGETS_MS = Object.freeze({
   llm_output: 1000,
   agent_message: 1000,
   memory_write: 1000,
-  retrieval: 1000
+  retrieval: 1000,
+  // Scans run in a background worker, so the whole cascade runs inline.
+  listing: 60000,
+  image: 60000,
+  document: 60000,
+  review: 60000
 });
 
 export function actionRank(action) {
