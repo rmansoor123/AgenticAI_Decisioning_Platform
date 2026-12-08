@@ -56,6 +56,9 @@ class NliBatch(BaseModel):
 def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_memory_bytes, clock=time.monotonic,
                idle_seconds=IDLE_UNLOAD_SECONDS, mps_fraction=MPS_MEMORY_FRACTION, admin_token=ADMIN_TOKEN,
                nli_dir_fn=resolve_nli_dir, warm=True, background=True) -> FastAPI:
+    if not admin_token:
+        log.warning("[safety-lab] SAFETY_ADMIN_TOKEN is not set: POST /classifier/reload is open to any local caller; "
+                    "set it in the repo-root .env")
     device = device or pick_device()
     applied_fraction = apply_mps_memory_fraction(mps_fraction, device=device)
     manager = ModelManager(idle_seconds=idle_seconds, available_fn=available_fn, clock=clock)

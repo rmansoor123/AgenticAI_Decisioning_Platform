@@ -1,3 +1,5 @@
+import logging
+
 from fastapi.testclient import TestClient
 
 from safety_lab.app import create_app
@@ -48,3 +50,15 @@ def test_sweep_survives_an_unload_idle_failure():
 
     assert asyncio.run(run()) is True
     assert Flaky.calls >= 3
+
+
+def test_create_app_warns_when_the_admin_token_is_unset(tmp_path, caplog):
+    from safety_lab.app import create_app
+    with caplog.at_level(logging.WARNING, logger="safety-lab"):
+        create_app(models_root=tmp_path, device="cpu", available_fn=lambda: 64 * GIB, warm=False, background=False, admin_token="")
+    assert any("SAFETY_ADMIN_TOKEN" in r.getMessage() for r in caplog.records)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="safety-lab"):
+        create_app(models_root=tmp_path, device="cpu", available_fn=lambda: 64 * GIB, warm=False, background=False, admin_token="secret-x")
+    assert not any("SAFETY_ADMIN_TOKEN" in r.getMessage() for r in caplog.records)
+    assert not any("secret-x" in r.getMessage() for r in caplog.records)
