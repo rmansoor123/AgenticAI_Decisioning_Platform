@@ -210,6 +210,27 @@ describe('seller-onboarding scan hooks', () => {
     expect(table('seller_images').get('IMG-ID')).toMatchObject({ sellerId: 'SLR-T2', safety: SAFETY });
   });
 
+  it('relinking TEMP- images keeps hidden/safety written by a scan outcome', async () => {
+    table('seller_images').set('IMG-SELFIE', { sellerId: 'TEMP-9', imageType: 'SELFIE', hidden: false, safety: SAFETY });
+    table('seller_images').set('IMG-DOC', { sellerId: 'TEMP-9', imageType: 'ID_DOCUMENT', safety: { ...SAFETY, blocked: false } });
+    await send('POST', '/onboarding/sellers', { sellerId: 'SLR-T6', businessName: 'Acme', idVerification: { isValid: true, extractedData: {}, savedImageIds: { selfie: 'IMG-SELFIE', idDocument: 'IMG-DOC' } } });
+    expect(table('seller_images').get('IMG-SELFIE')).toMatchObject({ sellerId: 'SLR-T6', hidden: true, safety: SAFETY });
+    expect(table('seller_images').get('IMG-DOC')).toMatchObject({ sellerId: 'SLR-T6', safety: { ...SAFETY, blocked: false } });
+  });
+
+  it('relinking the ID document requests a document scan against the real seller', async () => {
+    table('seller_images').set('IMG-DOC2', { sellerId: 'TEMP-8', imageType: 'ID_DOCUMENT' });
+    await send('POST', '/onboarding/sellers', { sellerId: 'SLR-T7', businessName: 'Acme', idVerification: { isValid: true, extractedData: {}, savedImageIds: { idDocument: 'IMG-DOC2' } } });
+    await flush();
+    expect(requestScan).toHaveBeenCalledWith({ checkpoint: 'document', targetId: 'IMG-DOC2', sellerId: 'SLR-T7', reason: 'seller_linked' });
+    requestScan.mockClear();
+    // Already linked (not TEMP-): no rescan.
+    table('seller_images').set('IMG-DOC3', { sellerId: 'SLR-T8', imageType: 'ID_DOCUMENT' });
+    await send('POST', '/onboarding/sellers', { sellerId: 'SLR-T8', businessName: 'Acme', idVerification: { isValid: true, extractedData: {}, savedImageIds: { idDocument: 'IMG-DOC3' } } });
+    await flush();
+    expect(requestScan.mock.calls.filter(([a]) => a.reason === 'seller_linked')).toEqual([]);
+  });
+
   it('PUT /sellers/:id cannot re-verify KYC over a document failure', async () => {
     table('sellers').set('SLR-T4', { sellerId: 'SLR-T4', status: 'ACTIVE', kycVerified: false, idVerification: { isValid: false, flags: ['OTHER', 'SAFETY_DOCUMENT_FAILED'], extractedData: { a: 1 } } });
     const res = await send('PUT', '/onboarding/sellers/SLR-T4', { kycVerified: true, idVerification: { isValid: true, extractedData: { a: 2 }, documentType: 'PASSPORT' }, businessName: 'New' });

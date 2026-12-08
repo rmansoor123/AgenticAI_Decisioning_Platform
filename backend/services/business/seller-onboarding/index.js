@@ -5,7 +5,7 @@ import { sellerOnboarding } from '../../../agents/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
-import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument } from '../../trust-safety/scanners/scan-hooks.js';
+import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
 
 const router = express.Router();
 
@@ -108,13 +108,16 @@ router.post('/sellers', async (req, res) => {
       if (selfie) {
         const selfieImg = await db_ops.getById('seller_images', 'image_id', selfie);
         if (selfieImg && selfieImg.data.sellerId?.startsWith('TEMP-')) {
-          await db_ops.update('seller_images', 'image_id', selfie, { ...selfieImg.data, sellerId });
+          await db_ops.update('seller_images', 'image_id', selfie, preserveSafetyState('image', selfieImg.data, { ...selfieImg.data, sellerId }));
         }
       }
       if (idDocument) {
         const idImg = await db_ops.getById('seller_images', 'image_id', idDocument);
         if (idImg && idImg.data.sellerId?.startsWith('TEMP-')) {
-          await db_ops.update('seller_images', 'image_id', idDocument, { ...idImg.data, sellerId });
+          await db_ops.update('seller_images', 'image_id', idDocument, preserveSafetyState('image', idImg.data, { ...idImg.data, sellerId }));
+          // The first document scan ran under the TEMP- id with no seller row to cross-check:
+          // rescan now that the declared data exists.
+          requestScanSafely({ checkpoint: 'document', targetId: idDocument, sellerId, reason: 'seller_linked' });
         }
       }
     }
