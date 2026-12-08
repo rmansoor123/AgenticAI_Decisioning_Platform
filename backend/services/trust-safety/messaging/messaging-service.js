@@ -47,7 +47,7 @@ export function flagsByRole(riskState) {
 }
 
 export class MessagingService {
-  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, policyName = null, isKillSwitchOn = () => false, clock = () => Date.now() }) {
+  constructor({ store, getEngine, eventBus = null, emitRiskEvent = null, createReviewCase = null, rateLimiter = null, enrichUrls = null, getVerdict = null, sampler = null, policyName = null, isKillSwitchOn = () => false, clock = () => Date.now() }) {
     this.store = store;
     this.getEngine = getEngine;
     this.eventBus = eventBus;
@@ -56,6 +56,7 @@ export class MessagingService {
     this.rateLimiter = rateLimiter;
     this.enrichUrls = enrichUrls;
     this.getVerdict = getVerdict;
+    this.sampler = sampler;
     this.policyName = policyName;
     this.isKillSwitchOn = isKillSwitchOn;
     this.clock = clock;
@@ -167,7 +168,23 @@ export class MessagingService {
       checkpoint: 'message', content: body, contentType: 'text', agentId: null,
       context: { conversation: history, senderRole, urlFindings, cacheDiscriminator: createHash('sha256').update(JSON.stringify({ history, senderRole, urlFindings })).digest('hex').slice(0, 16) }
     });
-    return this._finish(conv, message, verdict, this.decide(verdict));
+    const outcome = this.decide(verdict);
+    const saved = await this._finish(conv, message, verdict, outcome);
+    if (verdict && !verdict.partial && outcome.state !== 'held') this._sample(conv, message, verdict);
+    return saved;
+  }
+
+  /** Fire-and-forget: sampling never delays or breaks a send. */
+  _sample(conv, message, verdict) {
+    if (!this.sampler) return;
+    try {
+      Promise.resolve(this.sampler.maybeSample({
+        kind: 'message', verdict, sellerId: conv.sellerId, entityId: message.messageId, entityType: 'message',
+        content: message.body, extra: { conversationId: conv.conversationId, senderId: message.senderId }
+      })).catch(err => console.warn('[messaging] review sampling failed:', err.message));
+    } catch (err) {
+      console.warn('[messaging] review sampling failed:', err.message);
+    }
   }
 
   decide(verdict, { triggeredPolicyId = verdict.triggeredPolicyId } = {}) {
@@ -261,7 +278,18 @@ export class MessagingService {
     if (!found) return;
     return this._withLock(`msg:${found.messageId}`, async () => {
       const message = await this.store.getMessage(found.messageId);
-      if (!message || message.deliveryState !== 'held' || message.holdReason !== 'pending_safety_check') return;
+      if (!message) return;
+      if (message.deliveryState !== 'held') {
+        // Not held (e.g. shadow policies finishing in the background): the final verdict feeds the sampled review stream.
+        if (this.sampler && this.getVerdict) {
+          let final = null;
+          try { final = await this.getVerdict(verdictId); } catch { final = null; }
+          const conv = final ? await this.store.getConversation(message.conversationId) : null;
+          if (conv) this._sample(conv, message, final);
+        }
+        return;
+      }
+      if (message.holdReason !== 'pending_safety_check') return;
       const conv = await this.store.getConversation(message.conversationId);
       let stored = null;
       if (this.getVerdict) { try { stored = await this.getVerdict(verdictId); } catch { stored = null; } }

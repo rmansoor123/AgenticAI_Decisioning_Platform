@@ -429,3 +429,69 @@ describe('final fix wave — event payloads (A6) and stuck pending (C3)', () => 
     expect((await store.getMessage(stuck.messageId)).holdReason).toBe('review');
   });
 });
+
+describe('sampled review stream (Task 9)', () => {
+  const flush = () => new Promise(r => setImmediate(r));
+  const sampler = () => ({ maybeSample: vi.fn(async () => ({ caseId: 'CASE-S', stratum: 'allow' })) });
+
+  it('a delivered, non-partial verdict is sampled once as a message', async () => {
+    const s = sampler();
+    const { svc, conv } = await setup({ extra: { sampler: s } });
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: 'BUYER-P-001', body: 'Is it available?' });
+    await flush();
+    expect(s.maybeSample).toHaveBeenCalledTimes(1);
+    expect(s.maybeSample).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'message', sellerId: 'SEL-1', entityId: m.messageId, entityType: 'message', content: 'Is it available?',
+      verdict: expect.objectContaining({ verdictId: m.verdictId }),
+      extra: { conversationId: conv.conversationId, senderId: 'BUYER-P-001' }
+    }));
+  });
+
+  it('held messages (review and pending_safety_check) are not sampled', async () => {
+    const s = sampler();
+    const a = await setup({ verdict: verdictOf('escalate', { mode: 'escalate' }), extra: { sampler: s } });
+    await a.svc.send({ conversationId: a.conv.conversationId, senderId: 'SEL-1', body: 'x' });
+    const b = await setup({ verdict: verdictOf('allow', { partial: true, mode: 'flag' }), extra: { sampler: s } });
+    const held = await b.svc.send({ conversationId: b.conv.conversationId, senderId: 'SEL-1', body: 'y' });
+    expect(held.holdReason).toBe('pending_safety_check');
+    await flush();
+    expect(s.maybeSample).not.toHaveBeenCalled();
+  });
+
+  it('a partial verdict on a delivered message is not sampled on send, but its late verdict is', async () => {
+    const s = sampler();
+    const final = { verdictId: 'SV-late', action: 'allow', wouldBeAction: 'flag', partial: false, policyResults: [{ policyId: 'P', effectiveMode: 'shadow' }] };
+    const getVerdict = vi.fn(async () => final);
+    const { svc, conv } = await setup({ verdict: verdictOf('allow', { partial: true, mode: 'shadow' }), extra: { sampler: s, getVerdict } });
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'hello' });
+    expect(m.deliveryState).toBe('delivered');
+    await flush();
+    expect(s.maybeSample).not.toHaveBeenCalled();
+    await svc.onLateVerdict({ verdictId: m.verdictId, lateAction: 'allow' });
+    expect(getVerdict).toHaveBeenCalledWith(m.verdictId);
+    expect(s.maybeSample).toHaveBeenCalledTimes(1);
+    expect(s.maybeSample).toHaveBeenCalledWith(expect.objectContaining({ kind: 'message', entityId: m.messageId, verdict: final }));
+    expect((await svc.store.getMessage(m.messageId)).deliveryState).toBe('delivered');
+  });
+
+  it('a failing sampler never breaks a send', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { svc, conv } = await setup({ extra: { sampler: { maybeSample: vi.fn(async () => { throw new Error('boom'); }) } } });
+    await expect(svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'ok' })).resolves.toMatchObject({ deliveryState: 'delivered' });
+    await flush();
+    warn.mockRestore();
+  });
+
+  it('a label on a sampled, delivered message changes nothing on the message', async () => {
+    const s = sampler();
+    const { svc, conv, store } = await setup({ extra: { sampler: s } });
+    const m = await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: 'hello' });
+    const before = await store.getMessage(m.messageId);
+    await svc.onLabel({ entityType: 'message', entityId: m.messageId, label: 'violation' });
+    await svc.onLabel({ entityType: 'message', entityId: m.messageId, label: 'benign' });
+    const after = await store.getMessage(m.messageId);
+    expect(after.deliveryState).toBe('delivered');
+    expect(after).toEqual(before);
+    expect((await store.getConversation(conv.conversationId)).status).toBe('open');
+  });
+});

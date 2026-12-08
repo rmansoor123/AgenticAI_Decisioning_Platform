@@ -372,6 +372,7 @@ import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rat
 import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
+import { ReviewSampler } from '../services/trust-safety/review-queue/review-sampler.js';
 import { emitRiskEvent as emitMessagingRiskEvent } from '../services/risk-profile/emit-event.js';
 import OpenAI from 'openai';
 import { getCostTracker } from '../agents/core/cost-tracker.js';
@@ -1075,6 +1076,13 @@ app.use('/api/risk-profile', riskProfileRouter);
 app.use('/api/safety-checklist', safetyChecklistRouter);
 app.use('/api/trust-safety', trustSafetyRouter);
 
+// One shared sampled review stream (spec 9.4): non-holding final verdicts from messaging and the
+// scanners become labelled review cases. Redis dedupe/cap when available, in-memory otherwise.
+const reviewSampler = new ReviewSampler({
+  createReviewCase: (a) => createSafetyReviewCase(getDbOps, a),
+  redisProvider: () => (isRedisAvailable() ? getRedisClient() : null)
+});
+
 // Marketplace messaging (spec 9.1)
 if (process.env.MESSAGING_API_ENABLED !== 'false') {
   const messagingStore = new MessagingStore({ getDb: getDbOps });
@@ -1099,6 +1107,7 @@ if (process.env.MESSAGING_API_ENABLED !== 'false') {
     rateLimiter: new SenderRateLimiter(),
     enrichUrls,
     getVerdict: (id) => getSafetyRuntime()?.verdictStore?.get(id) ?? null,
+    sampler: reviewSampler,
     policyName: (id) => getSafetyRuntime()?.registry?.get(id)?.name ?? null,
     // Kill switch (everything to shadow) also disables the restricted-conversation link/attachment pre-filter.
     isKillSwitchOn: () => getSafetyRuntime()?.controls?.isKillSwitchOn?.() === true
@@ -1139,7 +1148,7 @@ if (process.env.SAFETY_SCANNERS_ENABLED !== 'false' && scanSafetyRuntime) {
       preparers,
       outcomes: createScanOutcomes({ getDb: getDbOps }),
       createReviewCase: (a) => createSafetyReviewCase(getDbOps, a),
-      sampler: null, // Task 9 replaces this with the shared ReviewSampler.
+      sampler: reviewSampler,
       eventBus: getSafetyEventBus(),
       requester: scanRequester,
       getStreaming: getStreamingBackend
