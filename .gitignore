@@ -46,3 +46,6 @@ backend/coverage
 *.njsproj
 *.sln
 *.sw?
+
+# safety-lab trained classifiers, datasets and ACTIVE.json (plan b3)
+backend/safety-lab/models/

@@ -1,0 +1,84 @@
+import pytest
+
+from safety_lab.config import ADMISSION_HEADROOM_BYTES, GIB, env_number
+from safety_lab.resources import AdmissionRefused, ModelManager, admit, weights_size_bytes
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_admission_requires_model_size_plus_4_gib():
+    assert ADMISSION_HEADROOM_BYTES == 4 * GIB
+    ok = admit("m", 1 * GIB, available_fn=lambda: 5 * GIB)
+    assert ok["requiredBytes"] == 5 * GIB
+    with pytest.raises(AdmissionRefused) as e:
+        admit("m", 1 * GIB, available_fn=lambda: 5 * GIB - 1)
+    body = e.value.as_dict()
+    assert body["error"] == "admission_refused" and body["model"] == "m"
+    assert body["requiredBytes"] == 5 * GIB and body["availableBytes"] == 5 * GIB - 1
+
+
+def test_refuses_an_oversized_load_and_never_calls_the_loader():
+    calls = []
+    mgr = ModelManager(idle_seconds=600, available_fn=lambda: 8 * GIB, clock=FakeClock())
+    mgr.register("huge", "test", loader=lambda: calls.append(1) or object(), size_fn=lambda: 16 * GIB)
+    with pytest.raises(AdmissionRefused):
+        with mgr.use("huge"):
+            pass
+    assert calls == []
+    assert mgr.snapshot()[0]["loaded"] is False
+
+
+def test_lazy_load_reuse_and_idle_unload():
+    clock = FakeClock()
+    loads = []
+    mgr = ModelManager(idle_seconds=600, available_fn=lambda: 64 * GIB, clock=clock)
+    mgr.register("m", "test", loader=lambda: loads.append(1) or {"model": len(loads)}, size_fn=lambda: GIB)
+    with mgr.use("m") as m1:
+        assert m1 == {"model": 1}
+    with mgr.use("m") as m2:
+        assert m2 is m1
+    assert loads == [1]
+    clock.t += 599
+    assert mgr.unload_idle() == []
+    clock.t += 2
+    assert mgr.unload_idle() == ["m"]
+    assert mgr.snapshot()[0]["loaded"] is False
+    with mgr.use("m") as m3:            # reload goes through admission again
+        assert m3 == {"model": 2}
+
+
+def test_unregister_unloads():
+    mgr = ModelManager(idle_seconds=600, available_fn=lambda: 64 * GIB, clock=FakeClock())
+    mgr.register("m", "test", loader=lambda: object(), size_fn=lambda: 1)
+    with mgr.use("m"):
+        pass
+    mgr.unregister("m")
+    assert mgr.snapshot() == []
+    with pytest.raises(KeyError):
+        with mgr.use("m"):
+            pass
+
+
+def test_weights_size_counts_weight_files_only(tmp_path):
+    (tmp_path / "model.safetensors").write_bytes(b"x" * 100)
+    (tmp_path / "config.json").write_text("{}")
+    assert weights_size_bytes(tmp_path) == 100
+    with pytest.raises(FileNotFoundError):
+        weights_size_bytes(tmp_path / "missing")
+
+
+def test_env_number_falls_back_on_bad_values(monkeypatch):
+    monkeypatch.setenv("X_FRACTION", "abc")
+    with pytest.warns(UserWarning):
+        assert env_number("X_FRACTION", 0.45, float, minimum=0.05, maximum=1.0) == 0.45
+    monkeypatch.setenv("X_FRACTION", "1.5")
+    with pytest.warns(UserWarning):
+        assert env_number("X_FRACTION", 0.45, float, minimum=0.05, maximum=1.0) == 0.45
+    monkeypatch.setenv("X_FRACTION", "0.3")
+    assert env_number("X_FRACTION", 0.45, float, minimum=0.05, maximum=1.0) == 0.3

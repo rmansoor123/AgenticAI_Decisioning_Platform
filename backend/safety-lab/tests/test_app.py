@@ -1,0 +1,25 @@
+from fastapi.testclient import TestClient
+
+from safety_lab.app import create_app
+from safety_lab.config import GIB
+
+
+def client(tmp_path, available=64 * GIB):
+    app = create_app(models_root=tmp_path, device="cpu", available_fn=lambda: available, warm=False, background=False)
+    return TestClient(app)
+
+
+def test_health_reports_device_memory_and_no_models(tmp_path):
+    body = client(tmp_path).get("/health").json()
+    assert body["status"] == "ok" and body["service"] == "safety-lab"
+    assert body["device"] == "cpu" and body["mpsMemoryFraction"] is None
+    assert body["memory"]["availableBytes"] == 64 * GIB
+    assert body["idleUnloadSeconds"] >= 30
+
+
+def test_admission_check_dry_run(tmp_path):
+    c = client(tmp_path, available=6 * GIB)
+    assert c.post("/admission/check", json={"sizeBytes": GIB}).json()["admitted"] is True
+    refused = c.post("/admission/check", json={"sizeBytes": 10 ** 15}).json()
+    assert refused["admitted"] is False and refused["error"] == "admission_refused"
+    assert c.post("/admission/check", json={"sizeBytes": 0}).status_code == 422
