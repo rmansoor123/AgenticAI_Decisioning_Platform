@@ -28,14 +28,19 @@ def read_jsonl(path):
 
 
 def encode_targets(records, labels):
+    """Multi-label targets plus a loss mask. A label the record does not mention, or mentions as None (unknown),
+    is masked out; any other non-bool value is a data error and raises rather than being coerced."""
     index = {label: i for i, label in enumerate(labels)}
     y = torch.zeros(len(records), len(labels))
     mask = torch.zeros(len(records), len(labels))
     for r, rec in enumerate(records):
         for label, value in rec["labels"].items():
-            if label in index:
-                y[r, index[label]] = 1.0 if value else 0.0
-                mask[r, index[label]] = 1.0
+            if label not in index or value is None:
+                continue
+            if not isinstance(value, bool):
+                raise ValueError(f"record {r}: label {label} must be true, false or null, got {value!r}")
+            y[r, index[label]] = 1.0 if value else 0.0
+            mask[r, index[label]] = 1.0
     return y, mask
 
 

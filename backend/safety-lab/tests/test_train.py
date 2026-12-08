@@ -1,5 +1,6 @@
 import json
 
+import pytest
 import torch
 
 from safety_lab import score_classifier, train_classifier
@@ -44,6 +45,17 @@ def test_masked_bce_ignores_unlabelled_entries():
 def test_encode_targets_masks_labels_the_record_does_not_mention():
     y, m = train_classifier.encode_targets([{"labels": {"TS-A": True, "TS-Z": True}}], ["TS-A", "TS-B"])
     assert y.tolist() == [[1.0, 0.0]] and m.tolist() == [[1.0, 0.0]]
+
+
+def test_encode_targets_masks_a_label_whose_value_is_none():
+    y, m = train_classifier.encode_targets([{"labels": {"TS-A": None, "TS-B": False}}], ["TS-A", "TS-B"])
+    assert y.tolist() == [[0.0, 0.0]] and m.tolist() == [[0.0, 1.0]]
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", "yes", 0.9])
+def test_encode_targets_raises_on_a_non_bool_value(value):
+    with pytest.raises(ValueError, match="TS-A"):
+        train_classifier.encode_targets([{"labels": {"TS-A": value}}], ["TS-A"])
 
 
 def test_train_then_score_a_tiny_model(tmp_path):
