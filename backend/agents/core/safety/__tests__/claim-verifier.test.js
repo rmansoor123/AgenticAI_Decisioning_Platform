@@ -160,4 +160,35 @@ describe('ClaimVerifier', () => {
     expect(premise.length).toBeLessThanOrEqual(20000);
     expect(premise.split('\n')[0]).toHaveLength(1500);
   });
+
+  it('never sends evidence with an empty text to NLI; that claim goes to the LLM fallback', async () => {
+    const withEmpty = [...evidence, { id: 'E3', source: 'get_notes', trust: 'INTERNAL', text: '' }];
+    const client = sequencedClient(
+      { claims: [{ text: 'velocity is 42', citedEvidenceIds: ['E1'] }, { text: 'the notes say it is fine', citedEvidenceIds: ['E3'] }] },
+      { verdicts: [{ claimIndex: 1, label: 'unsupported', confidence: 0.8 }] }
+    );
+    const nli = { classifyBatch: vi.fn(async (pairs) => pairs.map(() => ({ label: 'supported', confidence: 0.95 }))) };
+    const out = await new ClaimVerifier({ client, budget: budget(), costTracker, nli }).verify({ rationale: 'r', evidence: withEmpty });
+    expect(nli.classifyBatch).toHaveBeenCalledTimes(1);
+    const sent = nli.classifyBatch.mock.calls[0][0];
+    expect(sent).toEqual([{ premise: evidence[0].text, hypothesis: 'velocity is 42' }]);
+    expect(out.claims.map(c => c.method)).toEqual(['nli', 'llm']);
+    expect(out.claims[1]).toMatchObject({ label: 'unsupported', method: 'llm' });
+  });
+
+  it('chunks NLI batches at 32 pairs: maxClaims 40 gives two classifyBatch calls with index alignment preserved', async () => {
+    const claims = Array.from({ length: 40 }, (_, k) => ({ text: `claim ${k}`, citedEvidenceIds: ['E1'] }));
+    const client = sequencedClient({ claims });
+    // Odd-numbered claims are contradicted, even ones supported, decided from the hypothesis text.
+    const nli = { classifyBatch: vi.fn(async (pairs) => pairs.map(p => ({ label: Number(p.hypothesis.split(' ')[1]) % 2 ? 'contradicted' : 'supported', confidence: 0.9 }))) };
+    const out = await new ClaimVerifier({ client, budget: budget(), costTracker, nli, maxClaims: 40 }).verify({ rationale: 'r', evidence });
+    expect(nli.classifyBatch.mock.calls.map(c => c[0].length)).toEqual([32, 8]);
+    expect(out.claims).toHaveLength(40);
+    out.claims.forEach((c, k) => {
+      expect(c.text).toBe(`claim ${k}`);
+      expect(c.method).toBe('nli');
+      expect(c.label).toBe(k % 2 ? 'contradicted' : 'supported');
+    });
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(1);
+  });
 });
