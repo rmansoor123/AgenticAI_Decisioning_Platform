@@ -18,7 +18,7 @@ describe('cascade hooks for the classifier', () => {
   });
 
   it('a certain-benign classifier result skips the judge only when no earlier layer reached the band', async () => {
-    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 } }) } });
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 }, earlyExit: { P: { positive: true, negative: true } } }) } });
     const quietJudge = stub('llm_judge', { P: 0.1 }, { expensive: true });
     const quiet = await run([stub('rules', { P: 0 }), classifier, quietJudge]);
     expect(quiet.perPolicy.P.certain).toBe(true);
@@ -32,7 +32,7 @@ describe('cascade hooks for the classifier', () => {
   });
 
   it('a classifier certain-negative never erases a rules hit when no judge runs', async () => {
-    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 } }) } });
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 }, earlyExit: { P: { positive: true, negative: true } } }) } });
     const out = await run([stub('rules', { P: 0.6 }), classifier]);
     expect(out.perPolicy.P.score).toBe(0.6);
     expect(out.perPolicy.P.certain).toBe(false);
@@ -49,7 +49,7 @@ describe('cascade hooks for the classifier', () => {
   });
 
   it('a certain violation records the raw probability as the layer score; only the fused score takes max(prob, prior)', async () => {
-    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.96 } }) } });
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.96 }, earlyExit: { P: { positive: true, negative: true } } }) } });
     const judge = stub('llm_judge', { P: 0.1 }, { expensive: true });
     const out = await run([stub('rules', { P: 0.99 }), classifier, judge]);
     expect(out.perPolicy.P.layerScores.classifier).toBe(0.96);

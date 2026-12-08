@@ -104,6 +104,18 @@ describe('train-classifier orchestration', () => {
     expect(s.calls).toEqual(['safety_lab.train_classifier', 'safety_lab.score_classifier']);
   });
 
+  it('computes the per-label early-exit allowlist at gate time into the card and the metrics (FI2)', async () => {
+    const s = setup({ quality: 'good' });
+    const r = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    const card = JSON.parse(readFileSync(path.join(s.paths.classifierDir, r.modelId, 'model_card.json'), 'utf8'));
+    expect(card.earlyExit).toMatchObject({ source: 'gate', labels: { P: {
+      positive: { allowed: true, cases: 10, atRisk: 10, errors: 0 }, negative: { allowed: true, cases: 10, atRisk: 10, errors: 0 } } } });
+    expect(card).toMatchObject({ modelId: r.modelId, valLoss: 0.2 });
+    const model = s.db.tables.ml_models.get(r.modelId);
+    expect(model.metrics.golden.earlyExit).toEqual({ fingerprint: card.earlyExit.fingerprint, allowed: { P: { positive: true, negative: true } } });
+    expect(s.logs.join('\n')).toMatch(/early-exit allowlist/);
+  });
+
   it('a failing gate never activates and exits non-zero with a clear message (with or without --promote)', async () => {
     for (const promote of [true, false]) {
       const s = setup({ quality: 'bad' });

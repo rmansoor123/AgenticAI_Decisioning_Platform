@@ -119,3 +119,47 @@ def test_predict_detailed_flags_each_text(lab_root, monkeypatch):
     assert [r["truncated"] for r in rows] == [False, True]
     assert set(rows[0]["scores"]) == {"TS-A", "TS-B"}
     assert model.predict(["hello"])[0] == rows[0]["scores"]
+
+
+def _set_card_early_exit(lab_root, early_exit, model_dir="SCLF-TEST-1"):
+    card_file = lab_root / "safety-classifier" / model_dir / "model_card.json"
+    card = json.loads(card_file.read_text())
+    card["earlyExit"] = early_exit
+    card_file.write_text(json.dumps(card))
+
+
+EARLY_EXIT = {"fingerprint": "abc123def456", "source": "backfill", "computedAt": "2026-12-08T00:00:00Z",
+              "criteria": {"minCases": 10, "maxErrorRate": 0.02},
+              "labels": {"TS-A": {"positive": {"allowed": True, "cases": 12, "atRisk": 40, "errors": 0, "errorRate": 0},
+                                  "negative": {"allowed": False, "cases": 40, "atRisk": 12, "errors": 3, "errorRate": 0.25}},
+                         "TS-B": {"positive": {"allowed": "yes"}, "negative": {"allowed": True}}}}
+
+
+def test_classify_returns_the_served_cards_early_exit_allowlist(lab_root):
+    _set_card_early_exit(lab_root, EARLY_EXIT)
+    c = make_client(lab_root)
+    body = c.post("/classify", json={"text": "hello", "labels": ["TS-A", "TS-B", "TS-X"]}).json()
+    # Only a literal true allows a direction; labels without scores are not listed.
+    assert body["earlyExit"] == {"TS-A": {"positive": True, "negative": False}, "TS-B": {"positive": False, "negative": True}}
+    assert body["earlyExitFingerprint"] == "abc123def456"
+    info = c.get("/health").json()["classifier"]
+    assert info["earlyExit"] == {"fingerprint": "abc123def456", "source": "backfill", "computedAt": "2026-12-08T00:00:00Z",
+                                 "allowed": {"TS-A": {"positive": True, "negative": False},
+                                             "TS-B": {"positive": False, "negative": True}}}
+
+
+def test_a_card_without_an_allowlist_allows_no_early_exit(lab_root):
+    c = make_client(lab_root)
+    body = c.post("/classify", json={"text": "hello"}).json()
+    assert body["earlyExit"] == {"TS-A": {"positive": False, "negative": False}, "TS-B": {"positive": False, "negative": False}}
+    assert body["earlyExitFingerprint"] is None
+    assert c.get("/health").json()["classifier"]["earlyExit"] is None
+
+
+def test_reload_serves_a_backfilled_allowlist(lab_root):
+    c = make_client(lab_root, admin_token="t0ken")
+    assert c.post("/classify", json={"text": "hello"}).json()["earlyExitFingerprint"] is None
+    _set_card_early_exit(lab_root, EARLY_EXIT)
+    r = c.post("/classifier/reload", headers={"X-Safety-Admin-Token": "t0ken"})
+    assert r.status_code == 200 and r.json()["classifier"]["earlyExit"]["fingerprint"] == "abc123def456"
+    assert c.post("/classify", json={"text": "hello", "labels": ["TS-A"]}).json()["earlyExit"] == {"TS-A": {"positive": True, "negative": False}}

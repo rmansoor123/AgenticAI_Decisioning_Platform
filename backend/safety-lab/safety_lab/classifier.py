@@ -39,6 +39,29 @@ def read_active(models_root):
     return {**card, "dir": str(model_dir)}
 
 
+def early_exit_flags(card, labels):
+    """Per label {positive, negative}: may a certain violation (positive) or certain benign (negative) result end the
+    cascade for that policy? Read from the card's earlyExit allowlist (computed by the Node promotion gate, or
+    backfilled from the model's golden scores; ruling FI2). Only a literal true allows a direction; a card without
+    an allowlist allows none."""
+    table = ((card or {}).get("earlyExit") or {}).get("labels") or {}
+
+    def allowed(label, direction):
+        entry = table.get(label)
+        entry = entry.get(direction) if isinstance(entry, dict) else None
+        return isinstance(entry, dict) and entry.get("allowed") is True
+
+    return {l: {"positive": allowed(l, "positive"), "negative": allowed(l, "negative")} for l in labels}
+
+
+def early_exit_summary(card):
+    ee = (card or {}).get("earlyExit")
+    if not isinstance(ee, dict):
+        return None
+    return {"fingerprint": ee.get("fingerprint"), "source": ee.get("source"), "computedAt": ee.get("computedAt"),
+            "allowed": early_exit_flags(card, list(card.get("labels") or []))}
+
+
 class ClassifierModel:
     def __init__(self, model_dir, device, card=None):
         self.card = card or {}          # the model card this instance was loaded from: provenance travels with the weights
@@ -99,10 +122,13 @@ class ClassifierService:
                 continue
             row = detailed["scores"]
             wanted = list(row) if labels is None else list(dict.fromkeys(labels))
+            scored = [l for l in wanted if l in row]
             return {"modelId": card["modelId"], "modelVersion": str(card["version"]),
-                    "scores": {l: round(float(row[l]), 6) for l in wanted if l in row},
+                    "scores": {l: round(float(row[l]), 6) for l in scored},
                     "unknownLabels": [l for l in wanted if l not in row],
-                    "truncated": bool(detailed["truncated"])}
+                    "truncated": bool(detailed["truncated"]),
+                    "earlyExit": early_exit_flags(card, scored),
+                    "earlyExitFingerprint": (card.get("earlyExit") or {}).get("fingerprint")}
         raise NoActiveClassifier()
 
     def info(self):
@@ -112,4 +138,5 @@ class ClassifierService:
         loaded = any(m["name"] == self.SLOT and m["loaded"] for m in self.manager.snapshot())
         return {"modelId": a["modelId"], "version": str(a["version"]), "labels": a["labels"],
                 "constitutionHashes": a.get("constitutionHashes", {}), "trainedAt": a.get("trainedAt"),
-                "baseModel": a.get("baseModel"), "datasetId": a.get("datasetId"), "loaded": loaded}
+                "baseModel": a.get("baseModel"), "datasetId": a.get("datasetId"), "loaded": loaded,
+                "earlyExit": early_exit_summary(a)}

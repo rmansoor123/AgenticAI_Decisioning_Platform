@@ -88,6 +88,8 @@ describe('buildLayers — safety-lab (b3)', () => {
     const lab = { health: async () => ({ classifier: { modelId: 'SCLF-1', version: '3' } }) };
     const up = await buildLayers({ ...base, safetyLabClient: lab });
     expect(up.layers.find(l => l.name === 'classifier').cacheTag()).toBe('3');
+    const withAllowlist = { health: async () => ({ classifier: { modelId: 'SCLF-1', version: '3', earlyExit: { fingerprint: 'abc' } } }) };
+    expect((await buildLayers({ ...base, safetyLabClient: withAllowlist })).layers.find(l => l.name === 'classifier').cacheTag()).toBe('3+ee:abc');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const down = await buildLayers({ ...base, safetyLabClient: labDown });
     expect(down.layers.find(l => l.name === 'classifier').cacheTag()).toBe(null);

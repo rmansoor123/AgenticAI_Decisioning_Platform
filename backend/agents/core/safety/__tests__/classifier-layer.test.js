@@ -4,7 +4,10 @@ import { LayerSkippedError } from '../constants.js';
 import { SafetyLabError } from '../layers/safety-lab-client.js';
 
 const policy = (policyId, flag = 0.5) => ({ policyId, thresholds: { flag, escalate: 0.7, block: 0.9 } });
-const lab = (scores) => ({ classify: vi.fn(async () => ({ modelId: 'SCLF-1', modelVersion: '202612081200', scores, unknownLabels: [] })) });
+const allowAll = (scores) => Object.fromEntries(Object.keys(scores).map(l => [l, { positive: true, negative: true }]));
+/** A lab stub; by default every scored label may exit early in both directions (the FI2 allowlist). */
+const lab = (scores, earlyExit = allowAll(scores), fingerprint = 'fp1') => ({ classify: vi.fn(async () => ({
+  modelId: 'SCLF-1', modelVersion: '202612081200', scores, unknownLabels: [], truncated: false, earlyExit, earlyExitFingerprint: fingerprint })) });
 
 describe('ClassifierLayer', () => {
   it('exits early on >= 0.95 (violation) and <= 0.02 (benign)', async () => {
@@ -57,6 +60,28 @@ describe('ClassifierLayer', () => {
     const short = await layer.evaluate('short', { policies: [policy('A'), policy('B')], priorScores: {} });
     expect(short.certain).toEqual({ A: true, B: true });
     expect(short.evidence.A[0].truncated).toBeUndefined();
+  });
+
+  it('grants certainty only in the directions the served allowlist allows for that label (FI2)', async () => {
+    const client = lab({ A: 0.99, B: 0.001, C: 0.99, D: 0.001 }, {
+      A: { positive: true, negative: false }, B: { positive: true, negative: false },
+      C: { positive: false, negative: true }, D: { positive: false, negative: true }
+    });
+    const out = await new ClassifierLayer({ client }).evaluate('x', { policies: ['A', 'B', 'C', 'D'].map(id => policy(id)), priorScores: {} });
+    expect(out.certain).toEqual({ A: true, B: false, C: false, D: true });
+    expect(out.scores).toEqual({ A: 0.99, B: 0.001, C: 0.99, D: 0.001 });
+    expect(out.noDowngrade.A).toBe(true);
+    expect(out.noDowngrade.C).toBeUndefined();
+    expect(out.evidence.B[0]).toMatchObject({ reason: 'classifier', earlyExit: 'not_allowed' });
+    expect(out.evidence.C[0]).toMatchObject({ reason: 'classifier', earlyExit: 'not_allowed' });
+    expect(out.evidence.A[0].earlyExit).toBeUndefined();
+  });
+
+  it('a lab response without an allowlist grants no certainty (fail closed)', async () => {
+    const client = { classify: vi.fn(async () => ({ modelId: 'SCLF-1', modelVersion: 'v', scores: { A: 0.99, B: 0.001 }, unknownLabels: [] })) };
+    const out = await new ClassifierLayer({ client }).evaluate('x', { policies: [policy('A'), policy('B')], priorScores: {} });
+    expect(out.certain).toEqual({ A: false, B: false });
+    expect(out.scores).toEqual({ A: 0.99, B: 0.001 });
   });
 
   it('is a no-op for labels the model does not know', async () => {
@@ -135,10 +160,20 @@ describe('ClassifierLayer', () => {
   });
 
   it('exposes the served model version as its cache tag', async () => {
-    const layer = new ClassifierLayer({ client: lab({ A: 0.5 }) });
+    const layer = new ClassifierLayer({ client: lab({ A: 0.5 }, undefined, null) });
     expect(layer.cacheTag()).toBe(null);
     await layer.evaluate('x', { policies: [policy('A')] });
     expect(layer.cacheTag()).toBe('202612081200');
+  });
+
+  it('the cache tag also carries the served early-exit allowlist fingerprint, so a backfill invalidates cached verdicts (FI2)', async () => {
+    const layer = new ClassifierLayer({ client: lab({ A: 0.5 }, undefined, 'abc123def456') });
+    await layer.evaluate('x', { policies: [policy('A')] });
+    expect(layer.cacheTag()).toBe('202612081200+ee:abc123def456');
+    const seeded = new ClassifierLayer({ client: lab({}), modelVersion: 'v0', earlyExitFingerprint: 'f0' });
+    expect(seeded.cacheTag()).toBe('v0+ee:f0');
+    seeded.seedEarlyExit(null);
+    expect(seeded.cacheTag()).toBe('v0');
   });
 
   it('can be seeded with the active model version before the first call', async () => {

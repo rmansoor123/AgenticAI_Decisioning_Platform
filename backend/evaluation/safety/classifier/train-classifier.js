@@ -5,7 +5,8 @@
  *  2. ml_models record (TRAINING) + model_training_runs record (RUNNING), via the database factory
  *  3. full fine-tune of ModernBERT-base on MPS (python -m safety_lab.train_classifier; admission-checked)
  *  4. candidate and active version scored on the golden gate slice locally (no LLM cost)
- *  5. metrics recorded; status SHADOW. The golden gate (promotion.js) decides:
+ *  5. metrics recorded, plus the per-label early-exit allowlist (early-exit.js, ruling FI2) written into the
+ *     candidate's model_card.json; status SHADOW. The golden gate (promotion.js) decides:
  *     - gate FAILED: never activated; the CLI exits 2 with the reasons (with or without --promote);
  *     - gate passed, no --promote: stays SHADOW, exit 0;
  *     - gate passed with --promote: SHADOW -> CANARY (gate passed), ACTIVE.json written, CANARY -> PRODUCTION,
@@ -29,6 +30,7 @@ import { liveClassifierPolicies, constitutionHashes } from './labels.js';
 import { buildDataset } from './dataset.js';
 import { GENERATED_FILE } from './generate-training.js';
 import { goldenMetrics, promotionDecision } from './promotion.js';
+import { earlyExitAllowlist, allowedFlags, writeCardEarlyExit } from './early-exit.js';
 import { newClassifierIds, registerClassifierModel, transitionClassifierModel, recordTrainingRun, findActiveClassifier } from './registry.js';
 import { parseFlags } from './cli-args.js';
 import { SAFETY_LAB_DIR, CLASSIFIER_DIR, DATASETS_DIR, readActivePointer, writeActivePointer, clearActivePointer } from './active-pointer.js';
@@ -132,8 +134,14 @@ export async function runClassifierTraining({
   }
 
   const decision = promotionDecision(candidate, active);
+  // Ruling FI2: the per-label early-exit allowlist from the same gate-slice scores, written into the candidate's card
+  // before any activation, so the lab serves it with the weights. The promotion floor itself is unchanged.
+  const earlyExit = earlyExitAllowlist(candidate.perLabel, { source: 'gate', now: now() });
+  writeCardEarlyExit(outDir, earlyExit);
+  const allowed = allowedFlags(earlyExit);
+  log(`early-exit allowlist ${earlyExit.fingerprint}: ${Object.entries(allowed).map(([l, d]) => `${l} +${d.positive ? 'Y' : 'n'}/-${d.negative ? 'Y' : 'n'}`).join(', ')}`);
   const metrics = {
-    golden: { macroF1: candidate.macroF1, earlyExitErrors: candidate.earlyExitErrors, earlyExitErrorRate: candidate.earlyExitErrorRate, pairs: candidate.pairs, sources: candidate.sources, perLabel: candidate.perLabel },
+    golden: { macroF1: candidate.macroF1, earlyExitErrors: candidate.earlyExitErrors, earlyExitErrorRate: candidate.earlyExitErrorRate, pairs: candidate.pairs, sources: candidate.sources, perLabel: candidate.perLabel, earlyExit: { fingerprint: earlyExit.fingerprint, allowed } },
     comparedWith: active ? { modelId: active.modelId, macroF1: active.macroF1, earlyExitErrors: active.earlyExitErrors, pairs: active.pairs, candidateOnShared: { macroF1: candidate.onShared.macroF1, earlyExitErrors: candidate.onShared.earlyExitErrors, pairs: candidate.onShared.pairs },
       candidateOnNew: candidate.onNew ? { labels: Object.keys(candidate.onNew.perLabel), macroF1: candidate.onNew.macroF1, earlyExitErrors: candidate.onNew.earlyExitErrors, earlyExitErrorRate: candidate.onNew.earlyExitErrorRate, pairs: candidate.onNew.pairs } : null } : null,
     valLoss: card.valLoss, valAccuracy: card.valAccuracy

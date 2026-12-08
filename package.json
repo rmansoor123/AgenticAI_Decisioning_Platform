@@ -11,6 +11,7 @@
     "safety:golden:build": "node backend/evaluation/safety/golden/build-golden.js",
     "safety:classifier:generate": "node backend/evaluation/safety/classifier/generate-training.js",
     "safety:classifier:train": "node backend/evaluation/safety/classifier/train-classifier.js",
+    "safety:classifier:backfill-early-exit": "node backend/evaluation/safety/classifier/backfill-early-exit.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

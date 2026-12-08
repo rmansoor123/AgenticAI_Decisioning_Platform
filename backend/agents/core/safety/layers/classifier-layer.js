@@ -14,6 +14,10 @@
  * Certainty only on fully-seen content (ruling FI1): when the layer clipped the content to its head+tail
  * (> maxChars) or the lab reports `truncated` (the tokenized input exceeded the model's max length), the score is
  * returned as a signal but neither direction is certain (evidence carries truncated: true).
+ * Per-label early-exit allowlist (ruling FI2): each /classify response carries `earlyExit` {label: {positive,
+ * negative}} from the served model card. A certain violation needs positive === true and a certain benign needs
+ * negative === true for that label; otherwise the score is a signal only (evidence earlyExit: 'not_allowed').
+ * A response without an allowlist grants no certainty (fail closed).
  * A policy the model has no label for is a no-op.
  * No active model (lab code no_model) disables the layer (spec §5.2 "missing local models → layer disabled"):
  * empty scores, not degraded, no certainty, and a rate-limited warning. A refused load (admission_refused)
@@ -74,6 +78,7 @@ export class ClassifierLayer {
     certainLow = CLASSIFIER_CERTAIN_LOW,
     maxChars = CLASSIFIER_MAX_CHARS,
     modelVersion = null,
+    earlyExitFingerprint = null,
     warn = (msg) => console.warn(msg),
     clock = () => Date.now(),
     noModelWarnIntervalMs = NO_MODEL_WARN_INTERVAL_MS
@@ -89,7 +94,9 @@ export class ClassifierLayer {
     this.noModelWarnIntervalMs = noModelWarnIntervalMs;
     this._lastNoModelWarnAt = null;
     this.modelVersion = null;
+    this.earlyExitFingerprint = null;
     this.seedVersion(modelVersion);
+    this.seedEarlyExit(earlyExitFingerprint);
   }
 
   supports(_checkpoint, contentType) {
@@ -101,9 +108,16 @@ export class ClassifierLayer {
     this.modelVersion = version === null || version === undefined || version === '' ? null : String(version);
   }
 
-  /** Verdict-cache discriminator: a promoted model version invalidates cached verdicts (see header for the lag). */
+  /** Seeds the served early-exit allowlist fingerprint (from /health classifier.earlyExit.fingerprint). */
+  seedEarlyExit(fingerprint) {
+    this.earlyExitFingerprint = fingerprint === null || fingerprint === undefined || fingerprint === '' ? null : String(fingerprint);
+  }
+
+  /** Verdict-cache discriminator: a promoted model version, or a new early-exit allowlist for it (FI2 backfill),
+   *  invalidates cached verdicts (see header for the lag). */
   cacheTag() {
-    return this.modelVersion;
+    if (this.modelVersion === null) return null;
+    return this.earlyExitFingerprint ? `${this.modelVersion}+ee:${this.earlyExitFingerprint}` : this.modelVersion;
   }
 
   /** Startup already warned that no model is active (bootstrap): the first per-request warning waits one interval. */
@@ -132,13 +146,17 @@ export class ClassifierLayer {
       if (isNoModel(err)) {
         // Layer disabled, not degraded: no model is active, so nothing is cached under a stale version.
         this.modelVersion = null;
+        this.earlyExitFingerprint = null;
         this._warnNoModel(err);
         return empty();
       }
       if (SKIP_CODES.has(err?.code)) throw new LayerSkippedError('classifier', err.code);
       throw err;
     }
-    if (res?.modelVersion) this.modelVersion = String(res.modelVersion);
+    if (res?.modelVersion) {
+      this.modelVersion = String(res.modelVersion);
+      this.seedEarlyExit(res.earlyExitFingerprint);
+    }
     // FI1: certainty only on fully-seen content. Clipped here (head+tail) or truncated by the lab's tokenizer, the
     // model did not read everything, so its score is a signal only and the later layers (judge in the band) run.
     const truncated = clipped || res?.truncated === true;
@@ -152,8 +170,12 @@ export class ClassifierLayer {
       if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label unknown to the model: no-op
       const v = Math.min(1, Math.max(0, prob));
       const prior = Number(priorScores[p.policyId]) || 0;
-      const high = !truncated && v >= this.certainHigh;
-      const low = !truncated && !high && v <= this.certainLow && prior < bandFloor(p.thresholds);
+      // FI2: a direction is certain only where the served model card's allowlist allows it for this label.
+      const allow = res?.earlyExit?.[p.policyId];
+      const wouldHigh = !truncated && v >= this.certainHigh;
+      const wouldLow = !truncated && !wouldHigh && v <= this.certainLow && prior < bandFloor(p.thresholds);
+      const high = wouldHigh && allow?.positive === true;
+      const low = wouldLow && allow?.negative === true;
       scores[p.policyId] = v;
       certain[p.policyId] = high || low;
       if (high) noDowngrade[p.policyId] = true;
@@ -161,7 +183,8 @@ export class ClassifierLayer {
         reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',
         probability: round(v),
         modelVersion: this.modelVersion,
-        ...(truncated ? { truncated: true } : {})
+        ...(truncated ? { truncated: true } : {}),
+        ...((wouldHigh && !high) || (wouldLow && !low) ? { earlyExit: 'not_allowed' } : {})
       }];
     }
     return { scores, certain, evidence, noDowngrade, latencyMs: performance.now() - started, costUsd: 0 };
