@@ -27,6 +27,7 @@ import { classifierInputText } from '../../../agents/core/safety/layers/classifi
 import { getCostTracker, modelPricing } from '../../../agents/core/cost-tracker.js';
 import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common/database-factory.js';
 import { liveClassifierPolicies, formatTrainingContent } from './labels.js';
+import { parseFlags } from './cli-args.js';
 import { normalizeForDedupe } from './dataset.js';
 
 export const GENERATED_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'generated.jsonl');
@@ -86,8 +87,19 @@ export function appendJsonl(file, rows) {
   }
 }
 
+export const USAGE = `Usage (controller only, paid): npm run safety:classifier:generate -- --max-usd 3 [--batches 12] [--per-class 10] [--policies A,B]
+  --max-usd N     hard USD cap for this run (default 3)
+  --batches N     batches per policy (default 12)
+  --per-class N   violations and hard negatives per batch (default 10)
+  --policies A,B  only these classifier policies (default: all)
+  --help, -h      print this and exit (no DB access, no API call)`;
+const CLI_FLAGS = Object.freeze({ 'max-usd': 'value', batches: 'value', 'per-class': 'value', policies: 'value' });
+
+/** Strict: an unknown flag throws, --help/-h returns { help: true }; both before any DB access or paid call. */
 export function parseCliArgs(argv) {
-  const arg = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : undefined; };
+  const parsed = parseFlags(argv, CLI_FLAGS);
+  if (parsed.help) return { help: true };
+  const arg = (name) => parsed.values[name];
   const posInt = (name, fallback) => {
     const raw = arg(name);
     if (raw === undefined) return fallback;
@@ -225,6 +237,7 @@ export async function generateTraining({ client, cap, policies, allPolicies = po
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help) { console.log(USAGE); process.exit(0); }
   const key = process.env.OPENAI_API_KEY;
   if (!key || key === 'your_openai_key') throw new Error('OPENAI_API_KEY is required');
   requirePricing(GEN_MODEL); // refuse before touching the DB or the API

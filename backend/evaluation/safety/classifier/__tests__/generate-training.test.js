@@ -192,5 +192,11 @@ describe('fix round: retries, partial progress, resume, CLI safety', () => {
     expect(() => parseCliArgs(['--batches', 'x'])).toThrow(/--batches/);
     expect(() => parseCliArgs(['--per-class', '0'])).toThrow(/--per-class/);
     expect(() => parseCliArgs(['--max-usd', 'abc'])).toThrow(/--max-usd/);
+    expect(parseCliArgs(['--help'])).toEqual({ help: true });
+    expect(parseCliArgs(['--max-usd', '3', '-h'])).toEqual({ help: true });
+    expect(() => parseCliArgs(['--max-usd', '3', '--polices', 'A'])).toThrow(/unknown flag --polices/);
+    expect(() => parseCliArgs(['--dry-run'])).toThrow(/unknown flag/);
+    expect(() => parseCliArgs(['--max-usd'])).toThrow(/requires a value/);
+    expect(() => parseCliArgs(['3'])).toThrow(/unexpected argument/);
   });
 });
