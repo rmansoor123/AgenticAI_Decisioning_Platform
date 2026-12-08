@@ -131,6 +131,7 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Policy Manager', href: '/trust-safety/policies' },
         { name: 'Cascade Inspector', href: '/trust-safety/inspector' },
         { name: 'Messaging Sandbox', href: '/trust-safety/messaging' },
+        { name: 'Content Moderation', href: '/trust-safety/content-moderation' },
         { name: 'Review Queue', href: '/trust-safety/review' }
       ]
     },
