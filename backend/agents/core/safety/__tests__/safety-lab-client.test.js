@@ -1,0 +1,120 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createSafetyLabClient, createNliClient, SafetyLabError, isNoModel } from '../layers/safety-lab-client.js';
+
+const res = (status, body) => new Response(body === undefined ? 'not json' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const fetchReturning = (...items) => {
+  const f = vi.fn();
+  for (const item of items) f.mockImplementationOnce(async () => { if (item instanceof Error) throw item; return item; });
+  return f;
+};
+const breaker = (open = false) => ({ canExecute: vi.fn(() => !open), recordSuccess: vi.fn(), recordFailure: vi.fn() });
+
+describe('createSafetyLabClient', () => {
+  it('posts text and labels to /classify and returns the body', async () => {
+    const fetchImpl = fetchReturning(res(200, { modelId: 'SCLF-1', modelVersion: 'v1', scores: { P: 0.3 }, unknownLabels: [] }));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab:8300/', fetchImpl });
+    const out = await lab.classify({ text: 'hi', labels: ['P'] });
+    expect(out.scores).toEqual({ P: 0.3 });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('http://lab:8300/classify');
+    expect(JSON.parse(init.body)).toEqual({ text: 'hi', labels: ['P'] });
+  });
+
+  it('maps lab errors to SafetyLabError codes', async () => {
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl: fetchReturning(
+      res(503, { detail: { error: 'no_model' } }),
+      res(503, { detail: { error: 'admission_refused', requiredBytes: 9, availableBytes: 1 } }),
+      new TypeError('fetch failed'),
+      res(500)
+    ) });
+    await expect(lab.classify({ text: 'a' })).rejects.toMatchObject({ name: 'SafetyLabError', code: 'no_model', status: 503 });
+    await expect(lab.classify({ text: 'a' })).rejects.toMatchObject({ code: 'admission_refused', detail: { requiredBytes: 9 } });
+    await expect(lab.classify({ text: 'a' })).rejects.toMatchObject({ code: 'unreachable' });
+    await expect(lab.classify({ text: 'a' })).rejects.toMatchObject({ code: 'http_500' });
+  });
+
+  it('maps timeouts, invalid_input, model_unavailable and non-object FastAPI detail', async () => {
+    const timeout = Object.assign(new Error('aborted'), { name: 'TimeoutError' });
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl: fetchReturning(
+      timeout,
+      res(422, { detail: { error: 'invalid_input', message: 'too long' } }),
+      res(503, { detail: { error: 'model_unavailable' } }),
+      res(422, { detail: [{ loc: ['body', 'text'], msg: 'field required' }] })
+    ) });
+    await expect(lab.nliClassify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'timeout' });
+    await expect(lab.nliClassify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'invalid_input', status: 422 });
+    await expect(lab.nliClassify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'model_unavailable' });
+    await expect(lab.nliClassify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'http_422' });
+  });
+
+  it('isNoModel distinguishes the deliberate no_model condition from outages', () => {
+    expect(isNoModel(new SafetyLabError('x', { code: 'no_model', status: 503 }))).toBe(true);
+    expect(isNoModel(new SafetyLabError('x', { code: 'admission_refused' }))).toBe(false);
+    expect(isNoModel(new SafetyLabError('x', { code: 'unreachable' }))).toBe(false);
+    expect(isNoModel(new Error('x'))).toBe(false);
+    expect(isNoModel(null)).toBe(false);
+  });
+
+  it('sends the admin token only on reload, and unwraps NLI batch results', async () => {
+    const fetchImpl = fetchReturning(res(200, { classifier: { modelId: 'SCLF-2' } }), res(200, { results: [{ label: 'supported', confidence: 0.9 }] }));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl, adminToken: 'tok' });
+    await lab.reloadClassifier();
+    expect(fetchImpl.mock.calls[0][1].headers['X-Safety-Admin-Token']).toBe('tok');
+    expect(await lab.nliClassifyBatch([{ premise: 'p', hypothesis: 'h' }])).toEqual([{ label: 'supported', confidence: 0.9 }]);
+    expect(fetchImpl.mock.calls[1][0]).toBe('http://lab/nli/classify/batch');
+    expect(fetchImpl.mock.calls[1][1].headers['X-Safety-Admin-Token']).toBeUndefined();
+  });
+});
+
+describe('createNliClient', () => {
+  it('returns a validated result and records breaker success', async () => {
+    const b = breaker();
+    const nli = createNliClient({ labClient: { nliClassify: async () => ({ label: 'contradicted', confidence: 0.97 }) }, breaker: b });
+    expect(await nli.classify({ premise: 'p', hypothesis: 'h' })).toEqual({ label: 'contradicted', confidence: 0.97 });
+    expect(b.recordSuccess).toHaveBeenCalled();
+  });
+
+  it('fails fast while the breaker is open', async () => {
+    const labClient = { nliClassify: vi.fn() };
+    await expect(createNliClient({ labClient, breaker: breaker(true) }).classify({ premise: 'p', hypothesis: 'h' }))
+      .rejects.toMatchObject({ code: 'circuit_open' });
+    expect(labClient.nliClassify).not.toHaveBeenCalled();
+  });
+
+  it('counts lab failures against the breaker and rejects invalid results', async () => {
+    const b = breaker();
+    const down = createNliClient({ labClient: { nliClassify: async () => { throw new SafetyLabError('down', { code: 'unreachable' }); } }, breaker: b });
+    await expect(down.classify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'unreachable' });
+    expect(b.recordFailure).toHaveBeenCalled();
+    const odd = createNliClient({ labClient: { nliClassify: async () => ({ label: 'entailment', confidence: 0.9 }) }, breaker: breaker() });
+    await expect(odd.classify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'invalid_response' });
+    const short = createNliClient({ labClient: { nliClassifyBatch: async () => [] }, breaker: breaker() });
+    await expect(short.classifyBatch([{ premise: 'p', hypothesis: 'h' }])).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('counts admission_refused, model_unavailable, timeout and http errors as breaker failures', async () => {
+    for (const code of ['admission_refused', 'model_unavailable', 'timeout', 'http_500']) {
+      const b = breaker();
+      const nli = createNliClient({ labClient: { nliClassify: async () => { throw new SafetyLabError('x', { code }); } }, breaker: b });
+      await expect(nli.classify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code });
+      expect(b.recordFailure).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('does not count caller errors (422 invalid_input) or no_model as breaker failures, but still rejects', async () => {
+    for (const code of ['invalid_input', 'no_model']) {
+      const b = breaker();
+      const nli = createNliClient({ labClient: { nliClassify: async () => { throw new SafetyLabError('x', { code, status: code === 'invalid_input' ? 422 : 503 }); }, nliClassifyBatch: async () => { throw new SafetyLabError('x', { code }); } }, breaker: b });
+      await expect(nli.classify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code });
+      await expect(nli.classifyBatch([{ premise: 'p', hypothesis: 'h' }])).rejects.toMatchObject({ code });
+      expect(b.recordFailure).not.toHaveBeenCalled();
+    }
+  });
+
+  it('counts a non-SafetyLabError throw as a breaker failure', async () => {
+    const b = breaker();
+    const nli = createNliClient({ labClient: { nliClassify: async () => { throw new Error('boom'); } }, breaker: b });
+    await expect(nli.classify({ premise: 'p', hypothesis: 'h' })).rejects.toThrow('boom');
+    expect(b.recordFailure).toHaveBeenCalledTimes(1);
+  });
+});
