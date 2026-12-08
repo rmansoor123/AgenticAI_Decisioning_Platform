@@ -40,7 +40,8 @@ def read_active(models_root):
 
 
 class ClassifierModel:
-    def __init__(self, model_dir, device):
+    def __init__(self, model_dir, device, card=None):
+        self.card = card or {}          # the model card this instance was loaded from: provenance travels with the weights
         self.tokenizer = AutoTokenizer.from_pretrained(model_dir)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_dir, reference_compile=False).to(device).eval()
         self.device = device
@@ -67,27 +68,32 @@ class ClassifierService:
         """Re-reads ACTIVE.json. An invalid pointer raises before anything changes (the old model keeps serving)."""
         with self._lock:
             active = read_active(self.models_root)
-            self.manager.unregister(self.SLOT)
-            self.active = active
             if active:
                 model_dir, device = active["dir"], self.device
-                self.manager.register(self.SLOT, "classifier", loader=lambda: ClassifierModel(model_dir, device),
+                self.manager.register(self.SLOT, "classifier", loader=lambda: ClassifierModel(model_dir, device, card=active),
                                       size_fn=lambda: weights_size_bytes(model_dir))
+            else:
+                self.manager.unregister(self.SLOT)
+            self.active = active
             return self.info()
 
     def classify(self, text, labels=None):
-        active = self.active
-        if active is None:
-            raise NoActiveClassifier()
-        try:
-            with self.manager.use(self.SLOT) as model:
-                row = model.predict([text])[0]
-        except KeyError:                  # unregistered by a concurrent reload to "no model"
-            raise NoActiveClassifier()
-        wanted = list(row) if labels is None else list(dict.fromkeys(labels))
-        return {"modelId": active["modelId"], "modelVersion": str(active["version"]),
-                "scores": {l: round(float(row[l]), 6) for l in wanted if l in row},
-                "unknownLabels": [l for l in wanted if l not in row]}
+        """Scores, modelId and modelVersion all come from ONE model instance (its own card), so a concurrent
+        reload can never label one model's scores with another's identity."""
+        for _ in range(3):
+            if self.active is None:
+                raise NoActiveClassifier()
+            try:
+                with self.manager.use(self.SLOT) as model:
+                    row = model.predict([text])[0]
+                    card = model.card
+            except KeyError:              # the slot was swapped or removed by a concurrent reload: look again
+                continue
+            wanted = list(row) if labels is None else list(dict.fromkeys(labels))
+            return {"modelId": card["modelId"], "modelVersion": str(card["version"]),
+                    "scores": {l: round(float(row[l]), 6) for l in wanted if l in row},
+                    "unknownLabels": [l for l in wanted if l not in row]}
+        raise NoActiveClassifier()
 
     def info(self):
         a = self.active

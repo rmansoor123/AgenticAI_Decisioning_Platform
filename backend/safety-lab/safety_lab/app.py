@@ -89,6 +89,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app = FastAPI(title="safety-lab", version="1.0.0", lifespan=lifespan)
     app.state.manager = manager
     app.state.device = device
+    app.state.classifier = classifier
 
     def unavailable(e):
         if isinstance(e, AdmissionRefused):

@@ -103,19 +103,26 @@ class ModelManager:
         self._load_lock = threading.Lock()      # admit + load is one critical section, manager-wide
 
     def register(self, name, kind, loader, size_fn):
-        self.unregister(name)
+        """Installs the slot, replacing any previous one in a single step (a concurrent use() never sees a gap)."""
         with self._guard:
+            old = self._slots.get(name)
             self._slots[name] = _Slot(name=name, kind=kind, loader=loader, size_fn=size_fn)
+        if old is not None:
+            self._retire(old)
 
     def unregister(self, name):
         with self._guard:
             slot = self._slots.pop(name, None)
         if slot is not None:
-            with slot.lock:
-                slot.removed = True
-                if slot.model is not None:
-                    slot.model = None
-                    _release_memory()
+            self._retire(slot)
+
+    @staticmethod
+    def _retire(slot):
+        with slot.lock:
+            slot.removed = True
+            if slot.model is not None:
+                slot.model = None
+                _release_memory()
 
     @contextmanager
     def use(self, name):

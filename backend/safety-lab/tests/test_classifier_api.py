@@ -75,3 +75,24 @@ def test_non_ascii_admin_token_is_401_not_500(lab_root):
     assert r.status_code == 401
     assert c.post("/classifier/reload", headers={"X-Safety-Admin-Token": "wrong"}).status_code == 401
 
+
+def test_classify_provenance_matches_the_model_that_scored_during_a_reload(lab_root):
+    from safety_lab.app import create_app
+    app = create_app(models_root=lab_root, device="cpu", available_fn=lambda: 64 * GIB, warm=False, background=False,
+                     nli_dir_fn=no_nli)
+    c = TestClient(app)
+    assert c.post("/classify", json={"text": "hello"}).json()["modelId"] == "SCLF-TEST-1"
+    svc = app.state.classifier
+    make_tiny_classifier(lab_root / "safety-classifier" / "SCLF-TEST-2", ["TS-A", "TS-C"], model_id="SCLF-TEST-2", version="2")
+    write_active(lab_root, "SCLF-TEST-2", "SCLF-TEST-2")
+    real_use = svc.manager.use
+
+    def reload_between_snapshot_and_use(name):
+        svc.manager.use = real_use           # one-shot: the reload lands after classify read self.active
+        svc.reload()
+        return real_use(name)
+
+    svc.manager.use = reload_between_snapshot_and_use
+    body = c.post("/classify", json={"text": "hello"}).json()
+    assert body["modelId"] == "SCLF-TEST-2" and body["modelVersion"] == "2"
+    assert set(body["scores"]) == {"TS-A", "TS-C"}
