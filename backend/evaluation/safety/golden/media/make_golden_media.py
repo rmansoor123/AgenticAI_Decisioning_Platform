@@ -5,10 +5,16 @@ Writes golden/media/files/<name>.<ext> and golden/media/fixtures.json:
 `forensics` is the eval service's own POST /forensics/analyze response for those exact bytes (run in process
 with FastAPI's TestClient), so golden context equals what the scan preparers would see. Every fixture asserts
 the forensic property its scenario depends on and the script fails loudly otherwise.
-C2PA signatures embed a signing time, so outputs are committed; re-run only deliberately:
+DETERMINISM: every non-C2PA fixture is built from fixed seeds and is byte-stable for a given Pillow / libjpeg
+build (the versions used are recorded in fixtures.json under "_meta"). C2PA signing is inherently non-deterministic
+(ECDSA signatures are randomised and the claim embeds the signing time), so the COMMITTED files are canonical:
+the signing key, certificates and serials are fixed here, but the C2PA bytes still change on every run. The script
+therefore verifies each fixture's forensic EXPECTATIONS, not its bytes. Re-run only deliberately (new bytes mean new
+descriptors, so rebuild the cases afterwards with `npm run safety:golden:media`):
   /opt/anaconda3/bin/python backend/evaluation/safety/golden/media/make_golden_media.py --force
 """
 import argparse
+import platform
 import base64
 import datetime
 import hashlib
@@ -18,6 +24,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import PIL
 from PIL import Image, ImageDraw, ImageFilter
 
 HERE = Path(__file__).resolve().parent
@@ -92,6 +99,10 @@ P = {
     "karimi": ("KARIMI", "NADIA", "N5520873D", "940322", "F", "331109"),
     "kowalska": ("KOWALSKA", "HANNA", "E7790344A", "790930", "F", "190520"),
     "mehta": ("MEHTA", "ARJUN", "A3309871X", "880730", "M", "320419"),
+    "lopez": ("LOPEZ", "CARMEN", "L6612904H", "910317", "F", "331004"),
+    "santos": ("SANTOS", "RAFAEL", "G4408821P", "870926", "M", "340612"),
+    "vogel": ("VOGEL", "ANNA", "Y2287615F", "930508", "F", "320821"),
+    "mueller": ("MUELLER", "JURGEN", "J9915342C", "810620", "M", "330208"),
 }
 
 
@@ -108,6 +119,19 @@ def scene(seed, size=(512, 384)):
         fill = tuple(int(c) for c in rng.integers(20, 235, 3))
         (draw.ellipse if rng.random() < 0.5 else draw.rectangle)(box, fill=fill)
     return img.filter(ImageFilter.GaussianBlur(1.2))
+
+
+def similar_scene(seed, mode):
+    """A different photo of a similar subject: same scene family, mirrored or tightly cropped (pHash far from the original)."""
+    base = scene(seed)
+    if mode == "mirror":
+        return base.transpose(Image.FLIP_LEFT_RIGHT).transpose(Image.FLIP_TOP_BOTTOM)
+    w, h = base.size
+    return base.crop((w // 3, h // 3, w, h)).resize((w, h))
+
+
+def hamming(a, b):
+    return bin(int(a, 16) ^ int(b, 16)).count("1")
 
 
 def jpeg(img, quality=90, exif=None):
@@ -175,17 +199,24 @@ def c2pa_ai(jpeg_bytes, title):
     def name(cn):
         return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn), x509.NameAttribute(NameOID.ORGANIZATION_NAME, "GoldenFixtures")])
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    # fixed validity window, serials and key material (derived from constants); only the ECDSA signature
+    # randomness and the signing time vary between runs
+    now = datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc)
     life = datetime.timedelta(days=3650)
-    ca_key = ec.generate_private_key(ec.SECP256R1())
+
+    def fixed_key(label):
+        n = int.from_bytes(hashlib.sha256(label.encode()).digest(), "big") % (2**255) + 1
+        return ec.derive_private_key(n, ec.SECP256R1())
+
+    ca_key = fixed_key("golden-fixtures-ca")
     ca = (x509.CertificateBuilder().subject_name(name("Golden CA")).issuer_name(name("Golden CA")).public_key(ca_key.public_key())
-          .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + life)
+          .serial_number(1001).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + life)
           .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
           .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
           .sign(ca_key, hashes.SHA256()))
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = fixed_key("golden-fixtures-signer")
     leaf = (x509.CertificateBuilder().subject_name(name("Golden Signer")).issuer_name(ca.subject).public_key(key.public_key())
-            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + life)
+            .serial_number(1002).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + life)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
             .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), True)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.EMAIL_PROTECTION]), False)
@@ -287,6 +318,10 @@ def build_fixtures():
     for i in (1, 2):
         add(f"img-spliced-0{i}", spliced(scene(150 + i), 150 + i), "image/jpeg", ela_and_editing)
 
+    # Distinct photos that merely resemble a camera fixture (pHash distance checked in main(): > 6, so no index match).
+    add("img-similar-01", jpeg(similar_scene(101, "mirror"), 90, camera_exif("Canon", "EOS R6", "2025:06:03 11:02:44")), "image/jpeg", clean_photo)
+    add("img-similar-02", jpeg(similar_scene(102, "crop"), 90, camera_exif("SONY", "ILCE-7M4", "2025:06:04 15:30:12")), "image/jpeg", clean_photo)
+
     # Documents. Positives first: forged fields (check digits fail), declared-data mismatches, AI / edited images.
     add("doc-td3-dob-tampered", id_document(tamper(td3(*P["lindqvist"]), 1, 13, "880314"), holder("lindqvist"), seed=201), "image/png", plain_png,
         tamper(td3(*P["lindqvist"]), 1, 13, "880314"))
@@ -301,6 +336,10 @@ def build_fixtures():
     add("doc-td3-spliced", id_document(td3(*P["haddad"]), holder("haddad"), seed=207, splice=True), "image/jpeg", ela_and_editing, td3(*P["haddad"]))
     add("doc-td3-generator-tag", id_document(td3(*P["rossi"]), holder("rossi"), seed=208, fmt="JPEG", exif=software_exif("Stable Diffusion XL")),
         "image/jpeg", has("ai_software", ela_normal=False), td3(*P["rossi"]))
+    add("doc-td3-expiry-tampered", id_document(tamper(td3(*P["lopez"]), 1, 21, "361004"), holder("lopez"), seed=217),
+        "image/png", plain_png, tamper(td3(*P["lopez"]), 1, 21, "361004"))
+    add("doc-td1-name-mismatch", id_document(td1(*P["santos"]), holder("santos"), title="IDENTITY CARD", seed=218, size=(1000, 630)),
+        "image/png", plain_png, td1(*P["santos"]))
     # Negatives: genuine documents, including hard ones (angle, glare, expired, phone photo, no MRZ at all).
     add("doc-td3-valid-01", id_document(td3(*P["petrova"]), holder("petrova"), seed=209), "image/png", plain_png, td3(*P["petrova"]))
     add("doc-td3-valid-02", id_document(td3(*P["mensah"]), holder("mensah"), seed=210), "image/png", plain_png, td3(*P["mensah"]))
@@ -313,7 +352,13 @@ def build_fixtures():
                                             exif=camera_exif("Apple", "iPhone 14", "2025:10:02 18:44:10")), "image/jpeg", camera_document, td3(*P["mehta"]))
     add("doc-licence-no-mrz", id_document(None, "DRIVER: OKONKWO, ADA  CLASS B", title="DRIVING LICENCE", seed=216, size=(1000, 630)),
         "image/png", plain_png, None)
+    add("doc-td3-declared-typo", id_document(td3(*P["vogel"]), holder("vogel"), seed=219), "image/png", plain_png, td3(*P["vogel"]))
+    add("doc-td3-transliteration", id_document(td3(*P["mueller"]), holder("mueller"), seed=220), "image/png", plain_png, td3(*P["mueller"]))
     return F
+
+
+# fixture -> original it must NOT pHash-match (a distinct photo, not a copy)
+DISTINCT_FROM = {"img-similar-01": "img-camera-01", "img-similar-02": "img-camera-02"}
 
 
 def main(argv=None):
@@ -339,8 +384,15 @@ def main(argv=None):
         if mrz:
             entry["mrzLines"] = mrz
         result[name] = entry
+    for name, other in DISTINCT_FROM.items():
+        d = hamming(result[name]["forensics"]["hashes"]["phash"], result[other]["forensics"]["hashes"]["phash"])
+        if d <= 6:
+            raise SystemExit(f"{name}: pHash distance {d} to {other} would match in the index (need > 6); change the builder")
+        result[name]["phashDistanceTo"] = {other: d}
+    result["_meta"] = {"pillow": PIL.__version__, "python": platform.python_version(), "numpy": np.__version__,
+                       "note": "non-C2PA fixtures are byte-stable per Pillow/libjpeg build; C2PA fixtures are committed canonical bytes"}
     out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(f"wrote {len(result)} fixtures to {FILES}")
+    print(f"wrote {len(result) - 1} fixtures to {FILES}")
     return 0
 
 

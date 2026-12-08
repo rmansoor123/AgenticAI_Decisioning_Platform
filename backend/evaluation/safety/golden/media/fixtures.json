@@ -1,9 +1,15 @@
 {
+  "_meta": {
+    "note": "non-C2PA fixtures are byte-stable per Pillow/libjpeg build; C2PA fixtures are committed canonical bytes",
+    "numpy": "2.2.6",
+    "pillow": "11.3.0",
+    "python": "3.13.9"
+  },
   "doc-c2pa-ai-passport": {
-    "bytes": 136837,
+    "bytes": 136799,
     "file": "doc-c2pa-ai-passport.jpg",
     "forensics": {
-      "bytes": 136837,
+      "bytes": 136799,
       "c2pa": {
         "aiGenerated": true,
         "claimGenerator": "golden-fixtures/1",
@@ -39,7 +45,7 @@
         "phash": "8f8f70f00f0fe071"
       },
       "height": 700,
-      "sha256": "d6b776ed439620479cae152ed204b5768c0ac44b693490383a194cf3da87687a",
+      "sha256": "3a34977f2cfbf1b238655baceef17f3632a2a00350643732c4c126b61750973a",
       "width": 1000
     },
     "mimeType": "image/jpeg",
@@ -47,7 +53,7 @@
       "P<UTOBELLO<<AISHA<<<<<<<<<<<<<<<<<<<<<<<<<<<",
       "T2049176N5UTO9302143F3210190<<<<<<<<<<<<<<08"
     ],
-    "sha256": "d6b776ed439620479cae152ed204b5768c0ac44b693490383a194cf3da87687a"
+    "sha256": "3a34977f2cfbf1b238655baceef17f3632a2a00350643732c4c126b61750973a"
   },
   "doc-licence-no-mrz": {
     "bytes": 42973,
@@ -131,6 +137,50 @@
       "OKAFOR<<DANIEL<<<<<<<<<<<<<<<<"
     ],
     "sha256": "dac1e49d913aed3c10a148fd0f3fde38a9f450246ba4108be8a9db35bfa97d98"
+  },
+  "doc-td1-name-mismatch": {
+    "bytes": 60009,
+    "file": "doc-td1-name-mismatch.png",
+    "forensics": {
+      "bytes": 60009,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "b27e6e626a7636ae",
+        "phash": "9f8ff0f0cb20e00f"
+      },
+      "height": 630,
+      "sha256": "2352dfea45489d36157f0313c99b3c84d808fd650cf8d740c33d9a60de70e542",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "I<UTOG4408821P2<<<<<<<<<<<<<<<",
+      "8709262M3406120UTO<<<<<<<<<<<4",
+      "SANTOS<<RAFAEL<<<<<<<<<<<<<<<<"
+    ],
+    "sha256": "2352dfea45489d36157f0313c99b3c84d808fd650cf8d740c33d9a60de70e542"
   },
   "doc-td1-valid-01": {
     "bytes": 63735,
@@ -221,6 +271,49 @@
       "A3309871X2UTO8807308M3204197<<<<<<<<<<<<<<08"
     ],
     "sha256": "50fe7fcc23eafd9e881dc2c2cbbbbbee2af22c067a5b3ae90136d447ba80074c"
+  },
+  "doc-td3-declared-typo": {
+    "bytes": 55788,
+    "file": "doc-td3-declared-typo.png",
+    "forensics": {
+      "bytes": 55788,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626a6a6a6682361c",
+        "phash": "8f0f70f0f068c70f"
+      },
+      "height": 700,
+      "sha256": "e13cd2c2ba7303ee672b57e31c6406651ab5155cc1e48387f89fa61f5ed222e1",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOVOGEL<<ANNA<<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "Y2287615F6UTO9305085F3208210<<<<<<<<<<<<<<06"
+    ],
+    "sha256": "e13cd2c2ba7303ee672b57e31c6406651ab5155cc1e48387f89fa61f5ed222e1"
   },
   "doc-td3-dob-mismatch": {
     "bytes": 57603,
@@ -393,6 +486,49 @@
       "E7790344A2UTO7909308F1905205<<<<<<<<<<<<<<08"
     ],
     "sha256": "f1786d0aeab42f50dcf66346dffe42e9396e09ffe2d97cc804f192af617e3619"
+  },
+  "doc-td3-expiry-tampered": {
+    "bytes": 56356,
+    "file": "doc-td3-expiry-tampered.png",
+    "forensics": {
+      "bytes": 56356,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "e26a6a6a66825664",
+        "phash": "9f0f70e0e00ccf1f"
+      },
+      "height": 700,
+      "sha256": "684b81e4b7ceba84f1f7301723a65d69c4512f49c347be5037b4d9ac20660967",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOLOPEZ<<CARMEN<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "L6612904H2UTO9103177F3610045<<<<<<<<<<<<<<08"
+    ],
+    "sha256": "684b81e4b7ceba84f1f7301723a65d69c4512f49c347be5037b4d9ac20660967"
   },
   "doc-td3-generator-tag": {
     "bytes": 70573,
@@ -621,6 +757,49 @@
     ],
     "sha256": "558d400fc52c2b12632a4b80334637a14819404605d62e5ca380d0624bc7ee7c"
   },
+  "doc-td3-transliteration": {
+    "bytes": 53410,
+    "file": "doc-td3-transliteration.png",
+    "forensics": {
+      "bytes": 53410,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626c6e626e825e0c",
+        "phash": "8f0f70f0f0f0e01f"
+      },
+      "height": 700,
+      "sha256": "5f346450d3809a55e1b3f99e8fd040e2348fc1bdee7e8e1fe702e03faf764934",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOMUELLER<<JURGEN<<<<<<<<<<<<<<<<<<<<<<<<",
+      "J9915342C0UTO8106207M3302082<<<<<<<<<<<<<<08"
+    ],
+    "sha256": "5f346450d3809a55e1b3f99e8fd040e2348fc1bdee7e8e1fe702e03faf764934"
+  },
   "doc-td3-valid-01": {
     "bytes": 62449,
     "file": "doc-td3-valid-01.png",
@@ -708,10 +887,10 @@
     "sha256": "c176cc651a6e227d11a100ef4aa8498608f84f0b7e5e7a4115d05148ced72464"
   },
   "img-c2pa-ai-01": {
-    "bytes": 55849,
+    "bytes": 55811,
     "file": "img-c2pa-ai-01.jpg",
     "forensics": {
-      "bytes": 55849,
+      "bytes": 55811,
       "c2pa": {
         "aiGenerated": true,
         "claimGenerator": "golden-fixtures/1",
@@ -747,17 +926,17 @@
         "phash": "a6e4696f69491dc8"
       },
       "height": 384,
-      "sha256": "860e3f9c5a02f63dd0843df0ffd38135a6a6d35559be0e158e97db9854965217",
+      "sha256": "805535e5ed5550aeac39c469ff37b64831e65af96c6242e492c57aa7ab5c7f9d",
       "width": 512
     },
     "mimeType": "image/jpeg",
-    "sha256": "860e3f9c5a02f63dd0843df0ffd38135a6a6d35559be0e158e97db9854965217"
+    "sha256": "805535e5ed5550aeac39c469ff37b64831e65af96c6242e492c57aa7ab5c7f9d"
   },
   "img-c2pa-ai-02": {
-    "bytes": 55130,
+    "bytes": 55094,
     "file": "img-c2pa-ai-02.jpg",
     "forensics": {
-      "bytes": 55130,
+      "bytes": 55094,
       "c2pa": {
         "aiGenerated": true,
         "claimGenerator": "golden-fixtures/1",
@@ -793,11 +972,11 @@
         "phash": "d24b9296ada5a5a5"
       },
       "height": 384,
-      "sha256": "bb54d801f4563975569bc9222797027d378e13ae9aefed2b3f9844673326ac65",
+      "sha256": "4514e8c9c0197f35c52cf6221cbcd2a11608552c97ad9e74a633dbe168c238ff",
       "width": 512
     },
     "mimeType": "image/jpeg",
-    "sha256": "bb54d801f4563975569bc9222797027d378e13ae9aefed2b3f9844673326ac65"
+    "sha256": "4514e8c9c0197f35c52cf6221cbcd2a11608552c97ad9e74a633dbe168c238ff"
   },
   "img-camera-01": {
     "bytes": 15671,
@@ -1273,6 +1452,96 @@
     },
     "mimeType": "image/png",
     "sha256": "bc4d8aa68139ab63f952bacf5e0a62b6356948a94349d383dafb309468dbb6de"
+  },
+  "img-similar-01": {
+    "bytes": 15668,
+    "file": "img-similar-01.jpg",
+    "forensics": {
+      "bytes": 15668,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.341,
+        "computed": true,
+        "maxBlockDiff": 1.441,
+        "meanDiff": 0.075,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:06:03 11:02:44",
+        "dateTimeOriginal": "2025:06:03 11:02:44",
+        "make": "Canon",
+        "model": "EOS R6",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "0e24331393944040",
+        "phash": "e84c86b33b69cccc"
+      },
+      "height": 384,
+      "sha256": "00d0a5b5c1fb46c3004de8457bd62118e224687e12073e883e6ef195536ffb92",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "phashDistanceTo": {
+      "img-camera-01": 32
+    },
+    "sha256": "00d0a5b5c1fb46c3004de8457bd62118e224687e12073e883e6ef195536ffb92"
+  },
+  "img-similar-02": {
+    "bytes": 12121,
+    "file": "img-similar-02.jpg",
+    "forensics": {
+      "bytes": 12121,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 0.913,
+        "computed": true,
+        "maxBlockDiff": 0.996,
+        "meanDiff": 0.091,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:06:04 15:30:12",
+        "dateTimeOriginal": "2025:06:04 15:30:12",
+        "make": "SONY",
+        "model": "ILCE-7M4",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "88bc313c3c3c8120",
+        "phash": "bc18c3e3bf6c4419"
+      },
+      "height": 384,
+      "sha256": "641b56a3c59e4db473a9582a1078f1b1c2b65a68ca1b60a3f30bb57cab54a8e7",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "phashDistanceTo": {
+      "img-camera-02": 28
+    },
+    "sha256": "641b56a3c59e4db473a9582a1078f1b1c2b65a68ca1b60a3f30bb57cab54a8e7"
   },
   "img-spliced-01": {
     "bytes": 26716,

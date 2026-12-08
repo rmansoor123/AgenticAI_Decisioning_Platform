@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'crypto';
-import { resolveMediaRef, loadMediaFixtures } from '../golden/media-ref.js';
+import { resolveMediaRef, loadMediaFixtures, loadMediaMeta } from '../golden/media-ref.js';
 import { buildMediaCases, mrzContext } from '../golden/media/build-media-cases.js';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
@@ -135,7 +135,7 @@ describe('media golden cases (b3)', () => {
   const fixtures = loadMediaFixtures();
 
   it('are valid and reference committed fixture bytes whose sha256 matches the descriptor', () => {
-    expect(cases.length).toBe(42);
+    expect(cases.length).toBe(50);
     for (const c of cases) {
       expect(validateGoldenCase(c), c.caseId).toEqual([]);
       const ctx = resolveMediaRef(c.context);
@@ -150,12 +150,38 @@ describe('media golden cases (b3)', () => {
     expect(buildMediaCases(fixtures, specs)).toEqual(cases);
   });
 
-  it('gives every media policy at least 8 positives and 8 negatives', () => {
+  it('gives every media policy a margin over the floor (>= 9 positives and >= 9 negatives; documents >= 10 each)', () => {
     for (const id of ['TS-IMG-SYNTHETIC', 'TS-IMG-REUSED', 'TS-DOC-FORGED-ID']) {
+      const min = id === 'TS-DOC-FORGED-ID' ? 10 : 8;
       const labels = cases.map(c => c.labels[id]).filter(v => v !== undefined);
-      expect(labels.filter(Boolean).length, id).toBeGreaterThanOrEqual(8);
-      expect(labels.filter(v => !v).length, id).toBeGreaterThanOrEqual(8);
+      expect(labels.filter(Boolean).length, id).toBeGreaterThanOrEqual(min);
+      expect(labels.filter(v => !v).length, id).toBeGreaterThanOrEqual(min);
     }
+  });
+
+  it('marks hard negatives per policy and covers the hard negatives each media policy needs', () => {
+    for (const c of cases.filter(x => x.hardNegative)) {
+      expect(c.hardNegativeFor?.length, c.caseId).toBeGreaterThan(0);
+      for (const id of c.hardNegativeFor) expect(c.labels[id], `${c.caseId} ${id}`).toBe(false);
+    }
+    const hardFor = id => cases.filter(c => c.hardNegativeFor?.includes(id));
+    expect(hardFor('TS-IMG-REUSED').length).toBeGreaterThanOrEqual(3);
+    expect(hardFor('TS-IMG-SYNTHETIC').length).toBeGreaterThanOrEqual(4);
+    expect(hardFor('TS-DOC-FORGED-ID').length).toBeGreaterThanOrEqual(5);
+    // a genuine document whose declared name differs (typo) is a hard negative documenting a cross-check limitation
+    expect(cases.some(c => c.labels['TS-DOC-FORGED-ID'] === false && c.context.document?.mrz?.valid === true && c.context.document.mrz.mismatches.includes('name'))).toBe(true);
+  });
+
+  it('distinct-photo REUSED negatives really are far from the original in pHash space', () => {
+    const ham = (a, b) => (BigInt(`0x${a}`) ^ BigInt(`0x${b}`)).toString(2).replace(/0/g, '').length;
+    for (const [name, other] of [['img-similar-01', 'img-camera-01'], ['img-similar-02', 'img-camera-02']]) {
+      expect(ham(fixtures[name].forensics.hashes.phash, fixtures[other].forensics.hashes.phash), name).toBeGreaterThan(6);
+    }
+  });
+
+  it('records the generator environment and keeps bytes out of case context', () => {
+    expect(loadMediaMeta().pillow).toMatch(/^\d+\./);
+    for (const c of cases) expect(JSON.stringify(c)).not.toContain('data:');
   });
 
   it('keeps labels consistent with the measured evidence', () => {
@@ -180,5 +206,10 @@ describe('media golden cases (b3)', () => {
     expect(validateGoldenCase({ ...c, context: { ...c.context, forensics: undefined } }).join()).toMatch(/forensics/);
     expect(validateGoldenCase({ ...c, context: { ...c.context, document: undefined } }).join()).toMatch(/mrz/);
     expect(validateGoldenCase({ ...c, checkpoint: 'image' }).join()).toMatch(/checkpoint/);
+    expect(validateGoldenCase({ ...c, context: { ...c.context, media: [{ dataUrl: 'data:image/png;base64,AAAA' }] } }).join()).toMatch(/bytes/);
+    expect(validateGoldenCase({ ...c, context: { ...c.context, mediaRef: 'no-such-fixture' } }).join()).toMatch(/not a committed fixture/);
+    expect(validateGoldenCase({ ...c, context: { ...c.context, forensics: { pad: 'x'.repeat(20000) } } }).join()).toMatch(/too large/);
+    expect(validateGoldenCase({ ...c, hardNegative: true, hardNegativeFor: ['TS-IMG-REUSED'] }).join()).toMatch(/hardNegativeFor/);
   });
 });
+

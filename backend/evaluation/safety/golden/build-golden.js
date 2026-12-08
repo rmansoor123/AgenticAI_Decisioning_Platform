@@ -64,6 +64,7 @@ export function buildGolden() {
     bySource[c.source] = (bySource[c.source] || 0) + 1;
     for (const [id, v] of Object.entries(c.labels)) byPolicy[id][v ? 'positive' : 'negative']++;
   }
+  const marketplaceCases = cases.filter(c => MARKETPLACE_CHECKPOINTS.includes(c.checkpoint)).length;
   const body = cases.map(c => JSON.stringify(c)).join('\n') + '\n';
   writeJsonl(path.join(DATA, 'golden.jsonl'), cases);
   const datasetsFile = path.join(DATA, 'public-datasets.jsonl');
@@ -74,7 +75,7 @@ export function buildGolden() {
     bySource,
     byPolicy,
     datasets: existsSync(datasetsFile) ? readFileSync(datasetsFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [],
-    marketplaceCases: cases.filter(c => MARKETPLACE_CHECKPOINTS.includes(c.checkpoint)).length,
+    marketplaceCases,
     overrides: applied,
     rejected
   };
@@ -82,8 +83,7 @@ export function buildGolden() {
 
   const problems = [];
   if (cases.length < 300) problems.push(`only ${cases.length} cases (need >= 300)`);
-  const marketplace = cases.filter(c => MARKETPLACE_CHECKPOINTS.includes(c.checkpoint)).length;
-  if (marketplace < MIN_MARKETPLACE_CASES) problems.push(`only ${marketplace} marketplace cases (need >= ${MIN_MARKETPLACE_CASES})`);
+  if (marketplaceCases < MIN_MARKETPLACE_CASES) problems.push(`only ${marketplaceCases} marketplace cases (need >= ${MIN_MARKETPLACE_CASES})`);
   for (const [id, n] of Object.entries(byPolicy)) {
     if (n.positive < 8 || n.negative < 8) problems.push(`${id}: ${n.positive} positive / ${n.negative} negative (need >= 8 each)`);
   }
