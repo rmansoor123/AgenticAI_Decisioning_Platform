@@ -104,6 +104,22 @@ describe('seller-listing scan hooks', () => {
     expect(requestScan).toHaveBeenCalledWith({ checkpoint: 'listing', targetId: 'LST-T1', sellerId: 'SEL-1', reason: 'update' });
   });
 
+  it('PUT /listings/:id with a body status cannot lift a safety suspension', async () => {
+    table('listings').set('LST-T1', { ...listingBody, status: 'SUSPENDED', safety: SAFETY });
+    const res = await send('PUT', '/listing/listings/LST-T1', { status: 'ACTIVE', title: 'Camera v2', safety: { blocked: false } });
+    expect(res.status).toBe(200);
+    expect(table('listings').get('LST-T1')).toMatchObject({ status: 'SUSPENDED', title: 'Camera v2', safety: SAFETY });
+  });
+
+  it('re-POSTing an existing listingId does not erase a safety suspension', async () => {
+    table('listings').set('LST-T1', { ...listingBody, status: 'SUSPENDED', safety: SAFETY });
+    expect((await send('POST', '/listing/listings', { ...listingBody, title: 'Camera again' })).status).toBe(202);
+    expect(table('listings').get('LST-T1')).toMatchObject({ status: 'SUSPENDED', title: 'Camera again', safety: SAFETY });
+    agentGate.listing.resolve({ result: { recommendation: { action: 'APPROVE' }, overallRisk: { score: 5 } } });
+    await flush();
+    expect(table('listings').get('LST-T1')).toMatchObject({ status: 'SUSPENDED', safety: SAFETY, riskAssessment: { decision: 'APPROVE' } });
+  });
+
   it('PATCH status by a human overrides the suspension but keeps the safety record', async () => {
     table('listings').set('LST-T1', { ...listingBody, status: 'SUSPENDED', safety: SAFETY });
     const res = await send('PATCH', '/listing/listings/LST-T1/status', { status: 'ACTIVE', reason: 'appeal upheld' });
@@ -149,6 +165,15 @@ describe('review-integrity scan hooks', () => {
     expect(requestScan).toHaveBeenCalledWith({ checkpoint: 'review', targetId: checkId, sellerId: 'SEL-1', reason: 'submit' });
   });
 
+  it('PATCH /:id/status applies the human status and keeps safety (flat row, not nested)', async () => {
+    table('review_checks').set('REV-1', { check_id: 'REV-1', sellerId: 'SEL-1', status: 'REMOVE', safety: SAFETY });
+    const res = await send('PATCH', '/review/REV-1/status', { status: 'APPROVE' });
+    expect(res.status).toBe(200);
+    const row = table('review_checks').get('REV-1');
+    expect(row).toMatchObject({ check_id: 'REV-1', status: 'APPROVE', safety: SAFETY });
+    expect(row).not.toHaveProperty('data');
+  });
+
   it('the agent decision does not overwrite a safety removal', async () => {
     const { checkId } = await (await send('POST', '/review', { sellerId: 'SEL-1', reviewId: 'R1', reviewerAccount: 'acct', rating: 5, reviewText: 'great' })).json();
     table('review_checks').set(checkId, { ...table('review_checks').get(checkId), status: 'REMOVE', safety: SAFETY });
@@ -183,6 +208,22 @@ describe('seller-onboarding scan hooks', () => {
     await send('POST', '/onboarding/sellers', { sellerId: 'SLR-T2', businessName: 'Acme', idVerification: { isValid: true, extractedData: {}, savedImageIds: { idDocument: 'IMG-ID' } } });
     expect(table('sellers').get('SLR-T2')).toMatchObject({ kycVerified: false, idVerification: { isValid: false, flags: ['SAFETY_DOCUMENT_FAILED'] } });
     expect(table('seller_images').get('IMG-ID')).toMatchObject({ sellerId: 'SLR-T2', safety: SAFETY });
+  });
+
+  it('PUT /sellers/:id cannot re-verify KYC over a document failure', async () => {
+    table('sellers').set('SLR-T4', { sellerId: 'SLR-T4', status: 'ACTIVE', kycVerified: false, idVerification: { isValid: false, flags: ['OTHER', 'SAFETY_DOCUMENT_FAILED'], extractedData: { a: 1 } } });
+    const res = await send('PUT', '/onboarding/sellers/SLR-T4', { kycVerified: true, idVerification: { isValid: true, extractedData: { a: 2 }, documentType: 'PASSPORT' }, businessName: 'New' });
+    expect(res.status).toBe(200);
+    expect(table('sellers').get('SLR-T4')).toEqual(expect.objectContaining({
+      businessName: 'New', kycVerified: false,
+      idVerification: { isValid: false, extractedData: { a: 2 }, documentType: 'PASSPORT', flags: ['SAFETY_DOCUMENT_FAILED'] }
+    }));
+  });
+
+  it('PUT /sellers/:id keeps an existing flag list unique', async () => {
+    table('sellers').set('SLR-T5', { sellerId: 'SLR-T5', kycVerified: false, idVerification: { isValid: false, flags: ['SAFETY_DOCUMENT_FAILED'] } });
+    await send('PUT', '/onboarding/sellers/SLR-T5', { kycVerified: true, idVerification: { isValid: true, flags: ['SAFETY_DOCUMENT_FAILED', 'X'] } });
+    expect(table('sellers').get('SLR-T5').idVerification).toEqual({ isValid: false, flags: ['SAFETY_DOCUMENT_FAILED', 'X'] });
   });
 
   it('PATCH status by a human stands and keeps the document failure', async () => {

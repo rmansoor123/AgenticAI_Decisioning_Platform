@@ -253,7 +253,8 @@ router.patch('/:id/status', async (req, res) => {
       return res.status(400).json({ success: false, error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
     }
 
-    const updated = { ...record, status, updatedAt: new Date().toISOString() };
+    // A human status change is an override (forceFields: false) but keeps the safety record.
+    const updated = preserveSafetyState('review', record.data, { ...record.data, status, updatedAt: new Date().toISOString() }, { forceFields: false });
     await db_ops.update('review_checks', 'check_id', req.params.id, updated);
 
     res.json({ success: true, data: updated });

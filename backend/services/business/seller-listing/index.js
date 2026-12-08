@@ -60,6 +60,9 @@ router.post('/listings', async (req, res) => {
     listingData.status = 'EVALUATING';
     listingData.riskAssessment = null;
     listingData.createdAt = new Date().toISOString();
+    // insert upserts: a re-post of an existing listingId must not erase a safety block.
+    const existingListing = (await db_ops.getById('listings', 'listing_id', listingId))?.data;
+    if (existingListing) Object.assign(listingData, preserveSafetyState('listing', existingListing, listingData));
     await db_ops.insert('listings', 'listing_id', listingId, listingData);
     afterListingCreate({ listingId, sellerId: listingData.sellerId });
 
@@ -174,8 +177,8 @@ router.put('/listings/:listingId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Listing not found' });
     }
 
-    // A direct edit is a human write: it may change status, but never the stored safety record.
-    const updated = preserveSafetyState('listing', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() }, { forceFields: false });
+    // A body-merge edit cannot lift a safety block (only the explicit status PATCH is an override).
+    const updated = preserveSafetyState('listing', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() });
     await db_ops.update('listings', 'listing_id', req.params.listingId, updated);
     requestScanSafely({ checkpoint: 'listing', targetId: req.params.listingId, sellerId: updated.sellerId ?? null, reason: 'update' });
 

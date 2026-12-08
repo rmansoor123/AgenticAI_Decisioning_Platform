@@ -284,8 +284,8 @@ router.put('/sellers/:sellerId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
 
-    // A direct edit is a human write: it may change fields, but never the stored safety record.
-    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() }, { forceFields: false });
+    // A body-merge edit cannot lift a document failure (only the explicit status PATCH is an override).
+    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() });
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });
