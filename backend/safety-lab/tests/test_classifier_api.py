@@ -96,3 +96,26 @@ def test_classify_provenance_matches_the_model_that_scored_during_a_reload(lab_r
     body = c.post("/classify", json={"text": "hello"}).json()
     assert body["modelId"] == "SCLF-TEST-2" and body["modelVersion"] == "2"
     assert set(body["scores"]) == {"TS-A", "TS-C"}
+
+
+def test_classify_reports_truncated_when_the_input_exceeds_the_max_tokens(lab_root, monkeypatch):
+    import safety_lab.classifier as classifier_module
+    monkeypatch.setattr(classifier_module, "CLASSIFIER_MAX_TOKENS", 8)
+    c = make_client(lab_root)
+    short = c.post("/classify", json={"text": "pay me on zelle"}).json()     # 4 words + [CLS]/[SEP] = 6 tokens
+    assert short["truncated"] is False
+    exact = c.post("/classify", json={"text": "pay me on zelle wire money"}).json()   # 8 tokens: fully seen
+    assert exact["truncated"] is False
+    long = c.post("/classify", json={"text": "pay me on zelle wire money the item is great"}).json()
+    assert long["truncated"] is True
+    assert set(long) >= {"modelId", "modelVersion", "scores", "unknownLabels"}
+
+
+def test_predict_detailed_flags_each_text(lab_root, monkeypatch):
+    import safety_lab.classifier as classifier_module
+    monkeypatch.setattr(classifier_module, "CLASSIFIER_MAX_TOKENS", 8)
+    model = classifier_module.ClassifierModel(lab_root / "safety-classifier" / "SCLF-TEST-1", "cpu")
+    rows = model.predict_detailed(["hello", "pay me on zelle wire money the item is great"])
+    assert [r["truncated"] for r in rows] == [False, True]
+    assert set(rows[0]["scores"]) == {"TS-A", "TS-B"}
+    assert model.predict(["hello"])[0] == rows[0]["scores"]

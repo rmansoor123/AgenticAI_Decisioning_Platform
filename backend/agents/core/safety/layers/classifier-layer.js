@@ -11,6 +11,9 @@
  * never lowers an earlier higher score. Being certain, it also skips the expensive layers (LLM judge) for that
  * policy, including high/critical ones that otherwise always escalate. No pack sets block above 0.95, so a
  * certain violation is never inside the uncertainty band [flag - 0.2, block).
+ * Certainty only on fully-seen content (ruling FI1): when the layer clipped the content to its head+tail
+ * (> maxChars) or the lab reports `truncated` (the tokenized input exceeded the model's max length), the score is
+ * returned as a signal but neither direction is certain (evidence carries truncated: true).
  * A policy the model has no label for is a no-op.
  * No active model (lab code no_model) disables the layer (spec §5.2 "missing local models → layer disabled"):
  * empty scores, not degraded, no certainty, and a rate-limited warning. A refused load (admission_refused)
@@ -117,7 +120,9 @@ export class ClassifierLayer {
 
   async evaluate(content, { policies, priorScores = {} }) {
     const started = performance.now();
-    const text = classifierInputText(content, { maxChars: this.maxChars });
+    const full = toText(content, Infinity);
+    const clipped = full.length > this.maxChars;
+    const text = headTail(full, this.maxChars);
     if (!text.trim() || !policies?.length) return empty();
 
     let res;
@@ -134,6 +139,9 @@ export class ClassifierLayer {
       throw err;
     }
     if (res?.modelVersion) this.modelVersion = String(res.modelVersion);
+    // FI1: certainty only on fully-seen content. Clipped here (head+tail) or truncated by the lab's tokenizer, the
+    // model did not read everything, so its score is a signal only and the later layers (judge in the band) run.
+    const truncated = clipped || res?.truncated === true;
 
     const scores = {};
     const certain = {};
@@ -144,15 +152,16 @@ export class ClassifierLayer {
       if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label unknown to the model: no-op
       const v = Math.min(1, Math.max(0, prob));
       const prior = Number(priorScores[p.policyId]) || 0;
-      const high = v >= this.certainHigh;
-      const low = !high && v <= this.certainLow && prior < bandFloor(p.thresholds);
+      const high = !truncated && v >= this.certainHigh;
+      const low = !truncated && !high && v <= this.certainLow && prior < bandFloor(p.thresholds);
       scores[p.policyId] = v;
       certain[p.policyId] = high || low;
       if (high) noDowngrade[p.policyId] = true;
       evidence[p.policyId] = [{
         reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',
         probability: round(v),
-        modelVersion: this.modelVersion
+        modelVersion: this.modelVersion,
+        ...(truncated ? { truncated: true } : {})
       }];
     }
     return { scores, certain, evidence, noDowngrade, latencyMs: performance.now() - started, costUsd: 0 };

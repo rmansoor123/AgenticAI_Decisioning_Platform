@@ -48,10 +48,18 @@ class ClassifierModel:
         self.labels = [self.model.config.id2label[i] for i in range(self.model.config.num_labels)]
 
     @torch.inference_mode()
-    def predict(self, texts):
-        enc = self.tokenizer(texts, padding=True, truncation=True, max_length=CLASSIFIER_MAX_TOKENS, return_tensors="pt").to(self.device)
+    def predict_detailed(self, texts):
+        """Per text: {scores: {label: prob}, truncated: bool}. truncated means the tokenized input (special tokens
+        included) exceeded CLASSIFIER_MAX_TOKENS, so the model scored only its first CLASSIFIER_MAX_TOKENS tokens;
+        the Node layer then grants no certainty in either direction (it has not seen the whole content)."""
+        max_tokens = CLASSIFIER_MAX_TOKENS
+        lengths = [len(ids) for ids in self.tokenizer(texts, truncation=False, verbose=False)["input_ids"]]
+        enc = self.tokenizer(texts, padding=True, truncation=True, max_length=max_tokens, return_tensors="pt").to(self.device)
         probs = torch.sigmoid(self.model(**enc).logits.float()).cpu().tolist()
-        return [dict(zip(self.labels, row)) for row in probs]
+        return [{"scores": dict(zip(self.labels, row)), "truncated": n > max_tokens} for row, n in zip(probs, lengths)]
+
+    def predict(self, texts):
+        return [r["scores"] for r in self.predict_detailed(texts)]
 
 
 class ClassifierService:
@@ -85,14 +93,16 @@ class ClassifierService:
                 raise NoActiveClassifier()
             try:
                 with self.manager.use(self.SLOT) as model:
-                    row = model.predict([text])[0]
+                    detailed = model.predict_detailed([text])[0]
                     card = model.card
             except KeyError:              # the slot was swapped or removed by a concurrent reload: look again
                 continue
+            row = detailed["scores"]
             wanted = list(row) if labels is None else list(dict.fromkeys(labels))
             return {"modelId": card["modelId"], "modelVersion": str(card["version"]),
                     "scores": {l: round(float(row[l]), 6) for l in wanted if l in row},
-                    "unknownLabels": [l for l in wanted if l not in row]}
+                    "unknownLabels": [l for l in wanted if l not in row],
+                    "truncated": bool(detailed["truncated"])}
         raise NoActiveClassifier()
 
     def info(self):
