@@ -1,0 +1,143 @@
+// backend/agents/core/safety/layers/classifier-layer.js
+/**
+ * Constitutional classifier layer (spec §5.2 layer 2, §5.3): a multi-label ModernBERT model served by the
+ * native safety-lab service. Early exit:
+ *  - prob >= 0.95 is a certain violation;
+ *  - prob <= 0.02 is a certain negative, unless an earlier layer already put the policy at or above its
+ *    uncertainty-band floor (flag - 0.2): then it is an ordinary score and later layers still run, so a
+ *    classifier negative never erases a rules hit.
+ * A policy the model has no label for is a no-op.
+ * No active model (lab code no_model) disables the layer (spec §5.2 "missing local models → layer disabled"):
+ * empty scores, not degraded, no certainty, and a rate-limited warning. A refused load (admission_refused)
+ * is a deliberate skip (LayerSkippedError: degraded, not a breaker failure); any other error (outage,
+ * timeout, invalid_response, model_unavailable, http_*) is rethrown (breaker failure + degraded).
+ *
+ * Cache tag: cacheTag() is the active model version and goes into the verdict-cache key. Seed it at startup
+ * (constructor `modelVersion` or seedVersion(), from /health); otherwise it is learnt from the first served
+ * response. It lags a promotion: the cascade computes the key before calling the lab, so until a response
+ * from the new version updates the tag (or it is re-seeded), verdicts cached under the old version can still
+ * be served for content seen before the promotion.
+ */
+import { createHash } from 'crypto';
+import { toText, headTail, LayerSkippedError } from '../constants.js';
+
+export const CLASSIFIER_CERTAIN_HIGH = 0.95;
+export const CLASSIFIER_CERTAIN_LOW = 0.02;
+export const CLASSIFIER_MAX_CHARS = 4000;
+const NO_MODEL_WARN_INTERVAL_MS = 10 * 60 * 1000;
+const round = (x) => Math.round(x * 1e4) / 1e4;
+
+/** Exactly what the classifier sees, in training (Task 10), golden scoring (Task 11) and serving. */
+export function classifierInputText(content, { maxChars = CLASSIFIER_MAX_CHARS } = {}) {
+  return headTail(toText(content, Infinity), maxChars);
+}
+
+/** sha256 (first 16 hex) of a constitution; each trained model stores one per label so drift is visible. */
+export function constitutionHash(text) {
+  return createHash('sha256').update(String(text ?? '')).digest('hex').slice(0, 16);
+}
+
+/** Policies routed to the classifier whose constitution changed since training, or that the model lacks. */
+export function classifierStaleness(classifier, policies = []) {
+  const routed = policies.filter(p => Array.isArray(p.layers) && p.layers.includes('classifier'));
+  if (!classifier) return { changed: [], untrained: routed.map(p => p.policyId).sort() };
+  const labels = new Set(classifier.labels || []);
+  const hashes = classifier.constitutionHashes || {};
+  const changed = [];
+  const untrained = [];
+  for (const p of routed) {
+    if (!labels.has(p.policyId)) untrained.push(p.policyId);
+    else if (hashes[p.policyId] !== constitutionHash(p.constitution)) changed.push(p.policyId);
+  }
+  return { changed: changed.sort(), untrained: untrained.sort() };
+}
+
+const empty = () => ({ scores: {}, certain: {}, evidence: {}, latencyMs: 0, costUsd: 0 });
+
+export class ClassifierLayer {
+  constructor({
+    client,
+    certainHigh = CLASSIFIER_CERTAIN_HIGH,
+    certainLow = CLASSIFIER_CERTAIN_LOW,
+    maxChars = CLASSIFIER_MAX_CHARS,
+    modelVersion = null,
+    warn = (msg) => console.warn(msg),
+    clock = () => Date.now(),
+    noModelWarnIntervalMs = NO_MODEL_WARN_INTERVAL_MS
+  }) {
+    this.name = 'classifier';
+    this.expensive = false;
+    this.client = client;
+    this.certainHigh = certainHigh;
+    this.certainLow = certainLow;
+    this.maxChars = maxChars;
+    this.warn = warn;
+    this.clock = clock;
+    this.noModelWarnIntervalMs = noModelWarnIntervalMs;
+    this._lastNoModelWarnAt = null;
+    this.modelVersion = null;
+    this.seedVersion(modelVersion);
+  }
+
+  supports(_checkpoint, contentType) {
+    return contentType === 'text' || contentType === 'json';
+  }
+
+  /** Sets the cache tag before the first call (Task 6 seeds it from safety-lab /health at startup). */
+  seedVersion(version) {
+    this.modelVersion = version === null || version === undefined || version === '' ? null : String(version);
+  }
+
+  /** Verdict-cache discriminator: a promoted model version invalidates cached verdicts (see header for the lag). */
+  cacheTag() {
+    return this.modelVersion;
+  }
+
+  _warnNoModel(err) {
+    const now = this.clock();
+    if (this._lastNoModelWarnAt !== null && now - this._lastNoModelWarnAt < this.noModelWarnIntervalMs) return;
+    this._lastNoModelWarnAt = now;
+    this.warn(`[safety] classifier layer disabled: safety-lab has no active classifier model (${err?.message ?? 'no_model'})`);
+  }
+
+  async evaluate(content, { policies, priorScores = {} }) {
+    const started = performance.now();
+    const text = classifierInputText(content, { maxChars: this.maxChars });
+    if (!text.trim() || !policies?.length) return empty();
+
+    let res;
+    try {
+      res = await this.client.classify({ text, labels: policies.map(p => p.policyId) });
+    } catch (err) {
+      if (err?.code === 'no_model') {
+        // Layer disabled, not degraded: no model is active, so nothing is cached under a stale version.
+        this.modelVersion = null;
+        this._warnNoModel(err);
+        return empty();
+      }
+      if (err?.code === 'admission_refused') throw new LayerSkippedError('classifier', err.code);
+      throw err;
+    }
+    if (res?.modelVersion) this.modelVersion = String(res.modelVersion);
+
+    const scores = {};
+    const certain = {};
+    const evidence = {};
+    for (const p of policies) {
+      const prob = res?.scores?.[p.policyId];
+      if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label unknown to the model: no-op
+      const v = Math.min(1, Math.max(0, prob));
+      const bandFloor = Math.max(0, (p.thresholds?.flag ?? 0.5) - 0.2);
+      const high = v >= this.certainHigh;
+      const low = !high && v <= this.certainLow && (Number(priorScores[p.policyId]) || 0) < bandFloor;
+      scores[p.policyId] = v;
+      certain[p.policyId] = high || low;
+      evidence[p.policyId] = [{
+        reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',
+        probability: round(v),
+        modelVersion: this.modelVersion
+      }];
+    }
+    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: 0 };
+  }
+}

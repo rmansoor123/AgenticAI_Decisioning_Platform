@@ -1,0 +1,132 @@
+import { describe, it, expect, vi } from 'vitest';
+import { ClassifierLayer, classifierInputText, constitutionHash, classifierStaleness, CLASSIFIER_CERTAIN_HIGH, CLASSIFIER_CERTAIN_LOW, CLASSIFIER_MAX_CHARS } from '../layers/classifier-layer.js';
+import { LayerSkippedError } from '../constants.js';
+import { SafetyLabError } from '../layers/safety-lab-client.js';
+
+const policy = (policyId, flag = 0.5) => ({ policyId, thresholds: { flag, escalate: 0.7, block: 0.9 } });
+const lab = (scores) => ({ classify: vi.fn(async () => ({ modelId: 'SCLF-1', modelVersion: '202612081200', scores, unknownLabels: [] })) });
+
+describe('ClassifierLayer', () => {
+  it('exits early on >= 0.95 (violation) and <= 0.02 (benign)', async () => {
+    expect([CLASSIFIER_CERTAIN_HIGH, CLASSIFIER_CERTAIN_LOW, CLASSIFIER_MAX_CHARS]).toEqual([0.95, 0.02, 4000]);
+    const layer = new ClassifierLayer({ client: lab({ A: 0.97, B: 0.01, C: 0.6 }) });
+    expect(layer.name).toBe('classifier');
+    expect(layer.expensive).toBe(false);
+    expect([layer.supports('message', 'text'), layer.supports('message', 'json'), layer.supports('image', 'image')]).toEqual([true, true, false]);
+    const out = await layer.evaluate('pay me on zelle', { policies: [policy('A'), policy('B'), policy('C')], priorScores: {} });
+    expect(out.scores).toEqual({ A: 0.97, B: 0.01, C: 0.6 });
+    expect(out.certain).toEqual({ A: true, B: true, C: false });
+    expect(out.evidence.A[0]).toMatchObject({ reason: 'classifier_certain_violation', probability: 0.97, modelVersion: '202612081200' });
+    expect(out.evidence.B[0].reason).toBe('classifier_certain_benign');
+    expect(out.evidence.C[0].reason).toBe('classifier');
+    expect(out.costUsd).toBe(0);
+  });
+
+  it('does not exit early on a low probability once an earlier layer reached the uncertainty band', async () => {
+    const layer = new ClassifierLayer({ client: lab({ A: 0.01 }) });
+    const inBand = await layer.evaluate('x', { policies: [policy('A')], priorScores: { A: 0.3 } });   // flag 0.5 - 0.2
+    expect(inBand.certain.A).toBe(false);
+    expect(inBand.evidence.A[0].reason).toBe('classifier');
+    const below = await layer.evaluate('x', { policies: [policy('A')], priorScores: { A: 0.29 } });
+    expect(below.certain.A).toBe(true);
+  });
+
+  it('a high probability is certain regardless of prior scores', async () => {
+    const out = await new ClassifierLayer({ client: lab({ A: 0.96 }) }).evaluate('x', { policies: [policy('A')], priorScores: { A: 0.8 } });
+    expect(out.certain.A).toBe(true);
+  });
+
+  it('is a no-op for labels the model does not know', async () => {
+    const out = await new ClassifierLayer({ client: lab({ A: 0.5 }) }).evaluate('x', { policies: [policy('A'), policy('NEW')] });
+    expect(Object.keys(out.scores)).toEqual(['A']);
+    expect(out.certain.NEW).toBeUndefined();
+  });
+
+  it('sends the head and tail of long content and the pending policy ids', async () => {
+    const client = lab({});
+    await new ClassifierLayer({ client }).evaluate({ text: 'a'.repeat(10000) + 'END' }, { policies: [policy('A'), policy('B')] });
+    const { text, labels } = client.classify.mock.calls[0][0];
+    expect(text.length).toBeLessThanOrEqual(4001);
+    expect(text.endsWith('END"}')).toBe(true);
+    expect(labels).toEqual(['A', 'B']);
+    expect(classifierInputText({ text: 'hi' })).toBe('{"text":"hi"}');
+  });
+
+  it('evaluate sends exactly classifierInputText(content, { maxChars })', async () => {
+    const client = lab({});
+    const content = 'b'.repeat(500) + 'TAIL';
+    await new ClassifierLayer({ client, maxChars: 100 }).evaluate(content, { policies: [policy('A')] });
+    expect(client.classify.mock.calls[0][0].text).toBe(classifierInputText(content, { maxChars: 100 }));
+    expect(classifierInputText(content, { maxChars: 100 }).length).toBeLessThanOrEqual(101);
+    expect(classifierInputText('c'.repeat(9000))).toBe(classifierInputText('c'.repeat(9000), { maxChars: CLASSIFIER_MAX_CHARS }));
+  });
+
+  it('does not call the lab for empty content', async () => {
+    const client = lab({});
+    const out = await new ClassifierLayer({ client }).evaluate('   ', { policies: [policy('A')] });
+    expect(out.scores).toEqual({});
+    expect(client.classify).not.toHaveBeenCalled();
+  });
+
+  it('no_model is a no-op (layer disabled): empty scores, no throw, one rate-limited warning', async () => {
+    const warn = vi.fn();
+    let now = 0;
+    const layer = new ClassifierLayer({
+      client: { classify: async () => { throw new SafetyLabError('x', { code: 'no_model' }); } },
+      warn, clock: () => now, modelVersion: 'old'
+    });
+    const out = await layer.evaluate('x', { policies: [policy('A')] });
+    expect(out).toMatchObject({ scores: {}, certain: {}, evidence: {}, costUsd: 0 });
+    await layer.evaluate('x', { policies: [policy('A')] });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(layer.cacheTag()).toBe(null);   // no active model: verdicts are cached under the untagged key
+    now += 11 * 60 * 1000;
+    await layer.evaluate('x', { policies: [policy('A')] });
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips (degraded, no breaker failure) on admission refusal; rethrows outages', async () => {
+    const failing = (code) => ({ classify: async () => { throw new SafetyLabError('x', { code }); } });
+    await expect(new ClassifierLayer({ client: failing('admission_refused') }).evaluate('x', { policies: [policy('A')] }))
+      .rejects.toBeInstanceOf(LayerSkippedError);
+    await expect(new ClassifierLayer({ client: failing('admission_refused') }).evaluate('x', { policies: [policy('A')] }))
+      .rejects.toMatchObject({ reason: 'admission_refused' });
+    for (const code of ['unreachable', 'timeout', 'invalid_response', 'model_unavailable', 'http_500']) {
+      await expect(new ClassifierLayer({ client: failing(code) }).evaluate('x', { policies: [policy('A')] }))
+        .rejects.toMatchObject({ code });
+    }
+  });
+
+  it('exposes the served model version as its cache tag', async () => {
+    const layer = new ClassifierLayer({ client: lab({ A: 0.5 }) });
+    expect(layer.cacheTag()).toBe(null);
+    await layer.evaluate('x', { policies: [policy('A')] });
+    expect(layer.cacheTag()).toBe('202612081200');
+  });
+
+  it('can be seeded with the active model version before the first call', async () => {
+    expect(new ClassifierLayer({ client: lab({}), modelVersion: 'v0' }).cacheTag()).toBe('v0');
+    const layer = new ClassifierLayer({ client: lab({ A: 0.5 }) });
+    layer.seedVersion('v9');
+    expect(layer.cacheTag()).toBe('v9');
+    layer.seedVersion(null);
+    expect(layer.cacheTag()).toBe(null);
+    layer.seedVersion(202612081200);
+    expect(layer.cacheTag()).toBe('202612081200');
+  });
+});
+
+describe('constitutionHash and classifierStaleness', () => {
+  const policies = [
+    { policyId: 'A', layers: ['rules', 'classifier'], constitution: 'alpha' },
+    { policyId: 'B', layers: ['rules', 'classifier'], constitution: 'beta v2' },
+    { policyId: 'C', layers: ['classifier'], constitution: 'gamma' },
+    { policyId: 'D', layers: ['rules'], constitution: 'delta' }
+  ];
+  it('reports changed constitutions and untrained labels', () => {
+    expect(constitutionHash('alpha')).toMatch(/^[0-9a-f]{16}$/);
+    const info = { labels: ['A', 'B'], constitutionHashes: { A: constitutionHash('alpha'), B: constitutionHash('beta') } };
+    expect(classifierStaleness(info, policies)).toEqual({ changed: ['B'], untrained: ['C'] });
+    expect(classifierStaleness(null, policies)).toEqual({ changed: [], untrained: ['A', 'B', 'C'] });
+  });
+});

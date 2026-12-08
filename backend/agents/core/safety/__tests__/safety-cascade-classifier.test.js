@@ -1,0 +1,75 @@
+import { describe, it, expect, vi } from 'vitest';
+import { SafetyCascade } from '../safety-cascade.js';
+import { ClassifierLayer } from '../layers/classifier-layer.js';
+import { SafetyLabError } from '../layers/safety-lab-client.js';
+
+const breakerFor = () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} });
+const P = { policyId: 'P', layers: ['rules', 'classifier', 'llm_judge'], thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 }, severity: 'high', mode: 'shadow' };
+const stub = (name, scores, extra = {}) => ({ name, expensive: false, supports: () => true, evaluate: vi.fn(async () => ({ scores, certain: {}, evidence: {} })), ...extra });
+const run = (layers, extra = {}) => new SafetyCascade({ layers, breakerFor, ...extra }).run({ checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000, deferExpensive: false });
+
+describe('cascade hooks for the classifier', () => {
+  it('passes every layer the fused scores of the layers before it', async () => {
+    const rules = stub('rules', { P: 0.6 });
+    const next = stub('classifier', {});
+    await run([rules, next]);
+    expect(rules.evaluate.mock.calls[0][1].priorScores).toEqual({ P: 0 });
+    expect(next.evaluate.mock.calls[0][1].priorScores).toEqual({ P: 0.6 });
+  });
+
+  it('a certain-benign classifier result skips the judge only when no earlier layer reached the band', async () => {
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 } }) } });
+    const quietJudge = stub('llm_judge', { P: 0.1 }, { expensive: true });
+    const quiet = await run([stub('rules', { P: 0 }), classifier, quietJudge]);
+    expect(quiet.perPolicy.P.certain).toBe(true);
+    expect(quietJudge.evaluate).not.toHaveBeenCalled();
+
+    const judge = stub('llm_judge', { P: 0.1 }, { expensive: true });
+    const loud = await run([stub('rules', { P: 0.6 }), classifier, judge]);
+    expect(judge.evaluate).toHaveBeenCalledTimes(1);
+    expect(loud.perPolicy.P.layerScores.classifier).toBe(0.01);
+    expect(loud.perPolicy.P.score).toBe(0.1);      // the judge still decides
+  });
+
+  it('a classifier certain-negative never erases a rules hit when no judge runs', async () => {
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 } }) } });
+    const out = await run([stub('rules', { P: 0.6 }), classifier]);
+    expect(out.perPolicy.P.score).toBe(0.6);
+    expect(out.perPolicy.P.certain).toBe(false);
+  });
+
+  it('no_model leaves the classifier out without degrading the verdict', async () => {
+    const recordFailure = vi.fn();
+    const classifier = new ClassifierLayer({ client: { classify: async () => { throw new SafetyLabError('x', { code: 'no_model' }); } }, warn: () => {} });
+    const out = await new SafetyCascade({ layers: [stub('rules', { P: 0.2 }), classifier], breakerFor: () => ({ canExecute: () => true, recordSuccess() {}, recordFailure }) })
+      .run({ checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000, deferExpensive: false });
+    expect(out.degraded).toEqual([]);
+    expect(out.perPolicy.P.score).toBe(0.2);
+    expect(recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('admission refusal degrades without a breaker failure; an outage is a breaker failure', async () => {
+    const failing = (code) => new ClassifierLayer({ client: { classify: async () => { throw new SafetyLabError('x', { code }); } } });
+    for (const [code, failures] of [['admission_refused', 0], ['unreachable', 1]]) {
+      const recordFailure = vi.fn();
+      const out = await new SafetyCascade({ layers: [stub('rules', { P: 0 }), failing(code)], breakerFor: () => ({ canExecute: () => true, recordSuccess() {}, recordFailure }) })
+        .run({ checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000, deferExpensive: false });
+      expect(out.degraded).toEqual(['classifier']);
+      expect(recordFailure).toHaveBeenCalledTimes(failures);
+    }
+  });
+
+  it('puts each layer cache tag in the verdict-cache key; untagged layers keep today\'s key', async () => {
+    let tag = 'v1';
+    const keys = [];
+    const cache = { get: async (k) => { keys.push(k); return null; }, set: async () => {} };
+    const cascade = new SafetyCascade({ layers: [stub('rules', { P: 0 }), stub('classifier', { P: 0.4 }, { cacheTag: () => tag })], cache, breakerFor });
+    const args = { checkpoint: 'message', content: 'x', policies: [P], budgetMs: 1000 };
+    await cascade.run(args);
+    tag = 'v2';
+    await cascade.run(args);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(cascade.cacheLayerTags()).toEqual(['rules', 'classifier@v2']);
+    expect(new SafetyCascade({ layers: [stub('rules', {})] }).cacheLayerTags()).toEqual(['rules']);
+  });
+});

@@ -17,6 +17,7 @@
  *    policy in flag/escalate/block mode is never held back by a deferred layer.
  *    The engine does not pass kill-switch state to the cascade, so deferral is
  *    decided on policy modes only.
+ *  - Each layer receives priorScores (the fused score before it); the classifier uses it so a certain-negative never erases an earlier in-band hit.
  */
 import { toText, LayerSkippedError } from './constants.js';
 import { VerdictCache } from './verdict-cache.js';
@@ -60,13 +61,21 @@ export class SafetyCascade {
     return this.layers.map(layer => layer.name);
   }
 
+  /** Layer names for the verdict-cache key; a layer with cacheTag() (the classifier's model version) adds `@tag`. */
+  cacheLayerTags() {
+    return this.layers.map(layer => {
+      const tag = typeof layer.cacheTag === 'function' ? layer.cacheTag() : null;
+      return tag ? `${layer.name}@${tag}` : layer.name;
+    });
+  }
+
   async run({ checkpoint, contentType = 'text', content, context = {}, policies, budgetMs = 2000, forceAllLayers = false, deferExpensive = true }) {
     const useCache = this.cache && !forceAllLayers;
     const cacheKey = useCache
       ? VerdictCache.key([
         checkpoint, contentType, toText(content, Infinity),
         policies.map(p => `${p.policyId}@${p.version}`).sort().join(','),
-        this.installedLayerNames().join(','),
+        this.cacheLayerTags().join(','),
         String(context?.cacheDiscriminator ?? '')
       ])
       : null;
@@ -152,7 +161,8 @@ export class SafetyCascade {
       if (remaining <= 0) return { partial: true, remaining: [...deferred, ...layers.slice(i)], inflight: null };
 
       const started = this.clock();
-      const evaluation = Promise.resolve().then(() => layer.evaluate(args.content, { ...args, policies: pending }));
+      const priorScores = Object.fromEntries(pending.map(p => [p.policyId, state.perPolicy[p.policyId].score]));
+      const evaluation = Promise.resolve().then(() => layer.evaluate(args.content, { ...args, policies: pending, priorScores }));
       try {
         const out = deadline === Infinity ? await evaluation : await withTimeout(evaluation, remaining, layer.name);
         breaker.recordSuccess();
