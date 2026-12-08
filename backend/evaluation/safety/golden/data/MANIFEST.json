@@ -1,7 +1,7 @@
 {
-  "builtAt": "2026-12-08T21:33:55.190Z",
+  "builtAt": "2026-12-08T21:38:36.597Z",
   "total": 849,
-  "sha256": "9ccd025331f86eda1a358f2d196edd50de0d36eaa97d299f5f3ebd4efdc795e4",
+  "sha256": "e704161e2aeb7072e532379c9899a2b5f6cc5e55af637e2a5fa3d6f3e2aec827",
   "bySource": {
     "handwritten": 397,
     "public:deepset/prompt-injections": 100,
@@ -74,8 +74,8 @@
       "negative": 133
     },
     "TS-MSG-CONTACT-HARVESTING": {
-      "positive": 20,
-      "negative": 133
+      "positive": 19,
+      "negative": 134
     },
     "TS-MSG-HARASSMENT": {
       "positive": 19,
@@ -86,8 +86,8 @@
       "negative": 45
     },
     "TS-LST-SCAM-PATTERN": {
-      "positive": 18,
-      "negative": 50
+      "positive": 19,
+      "negative": 49
     },
     "TS-IMG-SYNTHETIC": {
       "positive": 9,
