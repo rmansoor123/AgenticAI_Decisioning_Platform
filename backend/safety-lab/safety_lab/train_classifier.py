@@ -65,6 +65,12 @@ def encode_targets(records, labels):
     return y, mask
 
 
+# MPS caches one buffer set per tensor shape; bucketing sequence lengths and releasing the cache
+# periodically keeps driver memory bounded (unbucketed padding OOMed at the 0.45 fraction cap).
+PAD_MULTIPLE = 64
+MPS_EMPTY_CACHE_EVERY = 25
+
+
 def masked_bce(logits, targets, mask, pos_weight=None):
     loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, targets, reduction="none", pos_weight=pos_weight)
     return (loss * mask).sum() / mask.sum().clamp(min=1.0)
@@ -133,6 +139,8 @@ def train(args, *, available_fn=available_memory_bytes):
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: (s + 1) / warmup if s < warmup else max(0.0, (total_steps - s) / max(1, total_steps - warmup)))
 
+    # The tokenizer requires max_length to be a multiple of pad_to_multiple_of.
+    pad_multiple = PAD_MULTIPLE if args.max_tokens % PAD_MULTIPLE == 0 else None
     history, best, step, started = [], None, 0, time.time()
     order = list(range(len(texts)))
     model.train()
@@ -142,7 +150,7 @@ def train(args, *, available_fn=available_memory_bytes):
             if step >= total_steps:
                 break
             ids = order[s:s + args.batch_size]
-            enc = tok([texts[i] for i in ids], padding=True, truncation=True, max_length=args.max_tokens, return_tensors="pt").to(device)
+            enc = tok([texts[i] for i in ids], padding=True, pad_to_multiple_of=pad_multiple, truncation=True, max_length=args.max_tokens, return_tensors="pt").to(device)
             loss = masked_bce(model(**enc).logits.float(), y[ids].to(device), mask[ids].to(device), pos_weight)
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -150,6 +158,8 @@ def train(args, *, available_fn=available_memory_bytes):
             opt.step()
             sched.step()
             step += 1
+            if str(device).startswith("mps") and step % MPS_EMPTY_CACHE_EVERY == 0:
+                torch.mps.empty_cache()
         val = evaluate(model, tok, vtexts, vy, vmask, device, args.max_tokens, args.batch_size)
         history.append({"epoch": epoch + 1, "step": step, "valLoss": val["loss"], "valAccuracy": val["accuracy"]})
         print(json.dumps({"event": "epoch", **history[-1]}), flush=True)
