@@ -373,6 +373,19 @@ import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
 import { emitRiskEvent as emitMessagingRiskEvent } from '../services/risk-profile/emit-event.js';
+import OpenAI from 'openai';
+import { getCostTracker } from '../agents/core/cost-tracker.js';
+import { getRedisClient, isRedisAvailable } from '../shared/common/redis-client.js';
+import { createEvalServiceVectorClient } from '../agents/core/safety/layers/vector-client.js';
+import { ScanStore } from '../services/trust-safety/scanners/scan-store.js';
+import { ScanRequester } from '../services/trust-safety/scanners/scan-requester.js';
+import { createScanPreparers } from '../services/trust-safety/scanners/scan-preparers.js';
+import { createScanOutcomes } from '../services/trust-safety/scanners/scan-outcomes.js';
+import { ScanWorker } from '../services/trust-safety/scanners/scan-worker.js';
+import { setScanRequester } from '../services/trust-safety/scanners/scan-hooks.js';
+import { createForensicsClient } from '../services/trust-safety/media-forensics/forensics-client.js';
+import { PhashIndex } from '../services/trust-safety/media-forensics/phash-index.js';
+import { DocumentReader } from '../services/trust-safety/media-forensics/document-reader.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
 import caseQueueRouter from '../services/case-queue/index.js';
@@ -1097,6 +1110,54 @@ if (process.env.MESSAGING_API_ENABLED !== 'false') {
   console.log('[messaging] API disabled');
 }
 
+// Async content scanners: listing, image, document, review (spec 9.2). Write paths enqueue a scan
+// through the transactional outbox (safety_scans) + Kafka `safety.scan.requested`; the worker
+// checks it and applies outcomes only on an effective block (all scan policies start in shadow).
+let scanWorker = null;
+const scanSafetyRuntime = getSafetyRuntime();
+if (process.env.SAFETY_SCANNERS_ENABLED !== 'false' && scanSafetyRuntime) {
+  try {
+    const scanStore = new ScanStore({ getDb: getDbOps });
+    const scanRequester = new ScanRequester({ store: scanStore, getStreaming: getStreamingBackend });
+    const phashIndex = new PhashIndex({ redisProvider: () => (isRedisAvailable() ? getRedisClient() : null) });
+    // No OPENAI_API_KEY: no reader, and documents record mrz { status: 'unavailable' }.
+    const documentReader = process.env.OPENAI_API_KEY
+      ? new DocumentReader({
+        client: new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 1 }),
+        budget: scanSafetyRuntime.budget, rateLimiter: scanSafetyRuntime.rateLimiter, costTracker: getCostTracker()
+      })
+      : null;
+    const preparers = createScanPreparers({
+      getDb: getDbOps, forensicsClient: createForensicsClient(), phashIndex, documentReader,
+      // The runtime's vector client is the 1500 ms similarity-layer client; review duplicate
+      // search runs off the request path and gets its own 3000 ms client.
+      vectorClient: createEvalServiceVectorClient({ timeoutMs: 3000 })
+    });
+    scanWorker = new ScanWorker({
+      store: scanStore,
+      getEngine: () => getSafetyRuntime()?.engine,
+      preparers,
+      outcomes: createScanOutcomes({ getDb: getDbOps }),
+      createReviewCase: (a) => createSafetyReviewCase(getDbOps, a),
+      sampler: null, // Task 9 replaces this with the shared ReviewSampler.
+      eventBus: getSafetyEventBus(),
+      requester: scanRequester,
+      getStreaming: getStreamingBackend
+    });
+    setScanRequester(scanRequester);
+    await scanWorker.start();
+    app.locals.scanning = { scanStore, scanRequester, phashIndex, scanWorker };
+    console.log('[safety] scanners: listing, image, document, review (Kafka safety.scan.requested)');
+  } catch (err) {
+    setScanRequester(null);
+    scanWorker?.stop();
+    scanWorker = null;
+    console.error(`[safety] scanners FAILED TO START — writes are not scanned: ${err.message}`);
+  }
+} else {
+  console.log('[safety] scanners disabled');
+}
+
 // Observability
 app.use('/api/observability', observabilityRouter);
 
@@ -1385,6 +1446,7 @@ process.on('SIGTERM', () => {
   listingIntelligenceAgent.stop();
   profileMutationAgent.stop();
   returnsAbuseAgent.stop();
+  scanWorker?.stop();
   server.close(() => process.exit(0));
 });
 

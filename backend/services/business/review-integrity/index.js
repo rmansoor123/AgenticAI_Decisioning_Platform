@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { getReviewIntegrityAgent } from '../../../agents/specialized/review-integrity-agent.js';
+import { afterReviewSubmit, preserveSafetyState } from '../../trust-safety/scanners/scan-hooks.js';
 
 const router = express.Router();
 
@@ -107,6 +108,7 @@ router.post('/', async (req, res) => {
     };
 
     await db_ops.insert('review_checks', 'check_id', checkId, record);
+    afterReviewSubmit({ checkId, sellerId });
 
     res.status(202).json({
       success: true,
@@ -143,7 +145,9 @@ router.post('/', async (req, res) => {
         const reasoning = agentResult.result?.reasoning || rec?.reason || 'Agent evaluation complete';
         const agentId = agentResult.result?.agentId || 'review-integrity-agent';
 
-        await db_ops.update('review_checks', 'check_id', checkId, {
+        // A safety removal applied meanwhile is kept.
+        const current = (await db_ops.getById('review_checks', 'check_id', checkId))?.data;
+        await db_ops.update('review_checks', 'check_id', checkId, preserveSafetyState('review', current, {
           ...record,
           status: decision,
           riskScore,
@@ -154,7 +158,7 @@ router.post('/', async (req, res) => {
             agentId,
             evaluatedAt: new Date().toISOString()
           }
-        });
+        }));
 
         emitRiskEvent({
           sellerId,
@@ -202,7 +206,8 @@ router.post('/', async (req, res) => {
       .catch(async error => {
         console.error(`[ReviewIntegrity] Agent error for ${checkId}:`, error.message);
 
-        await db_ops.update('review_checks', 'check_id', checkId, {
+        const current = (await db_ops.getById('review_checks', 'check_id', checkId))?.data;
+        await db_ops.update('review_checks', 'check_id', checkId, preserveSafetyState('review', current, {
           ...record,
           status: 'FLAG',
           riskScore: 75,
@@ -213,7 +218,7 @@ router.post('/', async (req, res) => {
             agentId: 'review-integrity-agent',
             evaluatedAt: new Date().toISOString()
           }
-        });
+        }));
 
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {

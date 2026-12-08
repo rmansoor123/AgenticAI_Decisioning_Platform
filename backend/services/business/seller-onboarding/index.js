@@ -5,6 +5,7 @@ import { sellerOnboarding } from '../../../agents/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
+import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument } from '../../trust-safety/scanners/scan-hooks.js';
 
 const router = express.Router();
 
@@ -91,6 +92,14 @@ router.post('/sellers', async (req, res) => {
 
     // Store seller immediately with EVALUATING status
     sellerData.status = 'EVALUATING';
+    // Safety state survives a re-submit: a stored document failure is re-imposed, and an ID image
+    // the document scan already blocked (scanned under its TEMP- seller id) fails KYC here.
+    const existingSeller = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
+    Object.assign(sellerData, preserveSafetyState('seller', existingSeller, sellerData));
+    const linkedIdDocument = sellerData.idVerification?.savedImageIds?.idDocument;
+    if (linkedIdDocument && isBlockedIdDocument((await db_ops.getById('seller_images', 'image_id', linkedIdDocument))?.data)) {
+      Object.assign(sellerData, applyDocumentFailure(sellerData));
+    }
     await db_ops.insert('sellers', 'seller_id', sellerId, sellerData);
 
     // Update image seller_id references if images were saved with temp ID
@@ -167,7 +176,9 @@ router.post('/sellers', async (req, res) => {
         else if (decision.action === 'APPROVE') updatedData.status = 'ACTIVE';
         else updatedData.status = 'UNDER_REVIEW';
 
-        await db_ops.update('sellers', 'seller_id', sellerId, updatedData);
+        // A document failure applied meanwhile is kept.
+        const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
+        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, updatedData));
 
         // Emit risk events
         emitRiskEvent({
@@ -244,7 +255,8 @@ router.post('/sellers', async (req, res) => {
       .catch(async error => {
         console.error(`[Onboarding Agent] Error evaluating ${sellerId}:`, error.message);
         // Update seller status to reflect failure
-        await db_ops.update('sellers', 'seller_id', sellerId, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message });
+        const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
+        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message }));
         // Emit error event
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
@@ -272,7 +284,8 @@ router.put('/sellers/:sellerId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
 
-    const updated = { ...existing.data, ...req.body, updatedAt: new Date().toISOString() };
+    // A direct edit is a human write: it may change fields, but never the stored safety record.
+    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() }, { forceFields: false });
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });
@@ -291,7 +304,8 @@ router.patch('/sellers/:sellerId/status', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
 
-    const updated = {
+    // A human status change is an override (forceFields: false) but keeps the safety record.
+    const updated = preserveSafetyState('seller', existing.data, {
       ...existing.data,
       status,
       statusHistory: [
@@ -299,7 +313,7 @@ router.patch('/sellers/:sellerId/status', async (req, res) => {
         { from: existing.data.status, to: status, reason, timestamp: new Date().toISOString() }
       ],
       updatedAt: new Date().toISOString()
-    };
+    }, { forceFields: false });
 
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
@@ -546,6 +560,7 @@ router.post('/id-verification', async (req, res) => {
         selfie: selfieImageId,
         idDocument: idImageId
       };
+      afterIdVerification({ sellerId, selfieImageId, idImageId });
     }
 
     res.json({
