@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import router from '../api/index.js';
 import { setSafetyRuntime } from '../../../agents/core/safety/index.js';
@@ -47,5 +47,38 @@ describe('GET /status safetyLab (b3)', () => {
   it('is null when the runtime has no lab client', async () => {
     setSafetyRuntime(runtime(undefined));
     expect((await (await fetch(`${base}/status`)).json()).data.safetyLab).toBe(null);
+  });
+});
+
+describe('GET /status lab health memoisation', () => {
+  it('shares one lab call between concurrent and rapid polls, then refreshes after 5 s', async () => {
+    let calls = 0;
+    setSafetyRuntime(runtime({ health: async () => { calls++; await new Promise(r => setTimeout(r, 20)); return { device: 'mps', models: [], classifier: null }; } }));
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    try {
+      await Promise.all([fetch(`${base}/status`), fetch(`${base}/status`), fetch(`${base}/status`)]);
+      await fetch(`${base}/status`);
+      expect(calls).toBe(1);
+      now.mockReturnValue(t0 + 5001);
+      await fetch(`${base}/status`);
+      expect(calls).toBe(2);
+    } finally { now.mockRestore(); }
+  });
+
+  it('does not keep an error longer than 5 s', async () => {
+    let calls = 0;
+    setSafetyRuntime(runtime({ health: async () => { calls++; throw new Error('down'); } }));
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    try {
+      const a = await (await fetch(`${base}/status`)).json();
+      await fetch(`${base}/status`);
+      expect(a.data.safetyLab.reachable).toBe(false);
+      expect(calls).toBe(1);
+      now.mockReturnValue(t0 + 5001);
+      await fetch(`${base}/status`);
+      expect(calls).toBe(2);
+    } finally { now.mockRestore(); }
   });
 });
