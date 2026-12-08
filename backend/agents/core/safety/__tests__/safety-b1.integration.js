@@ -32,6 +32,16 @@ beforeAll(async () => {
   for (const layer of ['similarity', 'llama_guard', 'llm_judge', 'grounding']) {
     if (!installed.includes(layer)) throw new Error(`layer ${layer} not installed: ${JSON.stringify(rt.layerStatus)} — see plan Task 0 setup`);
   }
+  // Ollama unloads Llama Guard after its keep-alive. A cold load took 11.6 s with the safety-lab resident (b3), past
+  // the layer's 5 s client timeout, so the layer degraded and llama_guard had no score. Load it first: the test is
+  // about Llama Guard's classification, not its cold start.
+  const lg = rt.cascade.layers.find(l => l.name === 'llama_guard');
+  const ollamaRoot = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434/v1').replace(/\/v1\/?$/, '');
+  const warm = await fetch(`${ollamaRoot}/api/generate`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: lg.model, prompt: '', stream: false }), signal: AbortSignal.timeout(110000)
+  });
+  if (!warm.ok) throw new Error(`could not load ${lg.model} in Ollama: HTTP ${warm.status}`);
 });
 
 // Exemplars added by this suite go into the production collection that the
