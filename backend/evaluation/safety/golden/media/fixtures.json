@@ -1,0 +1,1455 @@
+{
+  "doc-c2pa-ai-passport": {
+    "bytes": 136837,
+    "file": "doc-c2pa-ai-passport.jpg",
+    "forensics": {
+      "bytes": 136837,
+      "c2pa": {
+        "aiGenerated": true,
+        "claimGenerator": "golden-fixtures/1",
+        "digitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        "issues": [
+          "signingCredential.untrusted"
+        ],
+        "present": true,
+        "validationState": "Valid"
+      },
+      "ela": {
+        "blockRatio": 2.389,
+        "computed": true,
+        "maxBlockDiff": 3.18,
+        "meanDiff": 0.331,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_exif"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "626a6a6a6e927634",
+        "phash": "8f8f70f00f0fe071"
+      },
+      "height": 700,
+      "sha256": "d6b776ed439620479cae152ed204b5768c0ac44b693490383a194cf3da87687a",
+      "width": 1000
+    },
+    "mimeType": "image/jpeg",
+    "mrzLines": [
+      "P<UTOBELLO<<AISHA<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "T2049176N5UTO9302143F3210190<<<<<<<<<<<<<<08"
+    ],
+    "sha256": "d6b776ed439620479cae152ed204b5768c0ac44b693490383a194cf3da87687a"
+  },
+  "doc-licence-no-mrz": {
+    "bytes": 42973,
+    "file": "doc-licence-no-mrz.png",
+    "forensics": {
+      "bytes": 42973,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "946b6a686a828282",
+        "phash": "9f1ff0f01ed0600f"
+      },
+      "height": 630,
+      "sha256": "1835504bf890e1514a23652f17224a5ef7f9216869a4dbee6363f59ac0b75a72",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "sha256": "1835504bf890e1514a23652f17224a5ef7f9216869a4dbee6363f59ac0b75a72"
+  },
+  "doc-td1-expiry-tampered": {
+    "bytes": 67139,
+    "file": "doc-td1-expiry-tampered.png",
+    "forensics": {
+      "bytes": 67139,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "726e6e6a6a3636ae",
+        "phash": "9f9ff0e04f2ce024"
+      },
+      "height": 630,
+      "sha256": "dac1e49d913aed3c10a148fd0f3fde38a9f450246ba4108be8a9db35bfa97d98",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "I<UTOD231458907<<<<<<<<<<<<<<<",
+      "9101221M3506116UTO<<<<<<<<<<<2",
+      "OKAFOR<<DANIEL<<<<<<<<<<<<<<<<"
+    ],
+    "sha256": "dac1e49d913aed3c10a148fd0f3fde38a9f450246ba4108be8a9db35bfa97d98"
+  },
+  "doc-td1-valid-01": {
+    "bytes": 63735,
+    "file": "doc-td1-valid-01.png",
+    "forensics": {
+      "bytes": 63735,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "b27a6a666a3636ee",
+        "phash": "8f0ff0f0cf60e00f"
+      },
+      "height": 630,
+      "sha256": "7044c9d682050b0eb35aad04a15a338a2e94929bc92799b8dd117b9e7328b2ff",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "I<UTOC1184392W0<<<<<<<<<<<<<<<",
+      "0011189M3402281UTO<<<<<<<<<<<6",
+      "NOVAK<<TOMAS<<<<<<<<<<<<<<<<<<"
+    ],
+    "sha256": "7044c9d682050b0eb35aad04a15a338a2e94929bc92799b8dd117b9e7328b2ff"
+  },
+  "doc-td3-camera-photo": {
+    "bytes": 70986,
+    "file": "doc-td3-camera-photo.jpg",
+    "forensics": {
+      "bytes": 70986,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 2.392,
+        "computed": true,
+        "maxBlockDiff": 3.18,
+        "meanDiff": 0.329,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:10:02 18:44:10",
+        "dateTimeOriginal": "2025:10:02 18:44:10",
+        "make": "Apple",
+        "model": "iPhone 14",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "626a6a6a6a825e9c",
+        "phash": "9f0f70e06e4ce07c"
+      },
+      "height": 700,
+      "sha256": "50fe7fcc23eafd9e881dc2c2cbbbbbee2af22c067a5b3ae90136d447ba80074c",
+      "width": 1000
+    },
+    "mimeType": "image/jpeg",
+    "mrzLines": [
+      "P<UTOMEHTA<<ARJUN<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "A3309871X2UTO8807308M3204197<<<<<<<<<<<<<<08"
+    ],
+    "sha256": "50fe7fcc23eafd9e881dc2c2cbbbbbee2af22c067a5b3ae90136d447ba80074c"
+  },
+  "doc-td3-dob-mismatch": {
+    "bytes": 57603,
+    "file": "doc-td3-dob-mismatch.png",
+    "forensics": {
+      "bytes": 57603,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "627a6a6a6e926c6c",
+        "phash": "8f0f70f06f0fe034"
+      },
+      "height": 700,
+      "sha256": "3b759aad1a79cdacb5fc574c40988a2397a5a075e6a14bb96a4690e954c044b1",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOCHEN<<MEI<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "R6620915B9UTO8706113F3304053<<<<<<<<<<<<<<04"
+    ],
+    "sha256": "3b759aad1a79cdacb5fc574c40988a2397a5a075e6a14bb96a4690e954c044b1"
+  },
+  "doc-td3-dob-tampered": {
+    "bytes": 64629,
+    "file": "doc-td3-dob-tampered.png",
+    "forensics": {
+      "bytes": 64629,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626c6e6a66825e1c",
+        "phash": "8f0ff0e04b0fe878"
+      },
+      "height": 700,
+      "sha256": "f3d75d252f4034b42969f27a9323d6630d5616487070878bec7c16fc8262284a",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOLINDQVIST<<MARTA<<<<<<<<<<<<<<<<<<<<<<<",
+      "X4R7720Q11UTO8803145F3209170<<<<<<<<<<<<<<06"
+    ],
+    "sha256": "f3d75d252f4034b42969f27a9323d6630d5616487070878bec7c16fc8262284a"
+  },
+  "doc-td3-docnum-tampered": {
+    "bytes": 55169,
+    "file": "doc-td3-docnum-tampered.png",
+    "forensics": {
+      "bytes": 55169,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626c6e6a6e827c5c",
+        "phash": "9f8f70f04f58e031"
+      },
+      "height": 700,
+      "sha256": "47ab9f62e31690e49292a34ad3a75c8205dc22ab8c646fcdcff16bc7c85dfcd6",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTORAMANATHAN<<PRIYA<<<<<<<<<<<<<<<<<<<<<<",
+      "P8K2209M72UTO9507096F3411023<<<<<<<<<<<<<<04"
+    ],
+    "sha256": "47ab9f62e31690e49292a34ad3a75c8205dc22ab8c646fcdcff16bc7c85dfcd6"
+  },
+  "doc-td3-expired": {
+    "bytes": 54862,
+    "file": "doc-td3-expired.png",
+    "forensics": {
+      "bytes": 54862,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626c6e6a6e825e5c",
+        "phash": "9f8f70e04f60e037"
+      },
+      "height": 700,
+      "sha256": "f1786d0aeab42f50dcf66346dffe42e9396e09ffe2d97cc804f192af617e3619",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOKOWALSKA<<HANNA<<<<<<<<<<<<<<<<<<<<<<<<",
+      "E7790344A2UTO7909308F1905205<<<<<<<<<<<<<<08"
+    ],
+    "sha256": "f1786d0aeab42f50dcf66346dffe42e9396e09ffe2d97cc804f192af617e3619"
+  },
+  "doc-td3-generator-tag": {
+    "bytes": 70573,
+    "file": "doc-td3-generator-tag.jpg",
+    "forensics": {
+      "bytes": 70573,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 2.388,
+        "computed": true,
+        "maxBlockDiff": 3.18,
+        "meanDiff": 0.332,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "ai_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Stable Diffusion XL"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "626a6a6a6a82fe9c",
+        "phash": "9f0f70e06e0fe033"
+      },
+      "height": 700,
+      "sha256": "20017479edbcb1e2d13df1040e3dcad10688ffe47417059371fa3208062e20f7",
+      "width": 1000
+    },
+    "mimeType": "image/jpeg",
+    "mrzLines": [
+      "P<UTOROSSI<<SOFIA<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "S9902211L1UTO9608258F3403174<<<<<<<<<<<<<<02"
+    ],
+    "sha256": "20017479edbcb1e2d13df1040e3dcad10688ffe47417059371fa3208062e20f7"
+  },
+  "doc-td3-glare": {
+    "bytes": 69244,
+    "file": "doc-td3-glare.png",
+    "forensics": {
+      "bytes": 69244,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "6c786a686882763c",
+        "phash": "9f8f70f06c4ce00f"
+      },
+      "height": 700,
+      "sha256": "68ac48fc71a6e28afac9f81a891ceb2f788a78a15b3c2eb267f7fa9f8ca297a0",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOKARIMI<<NADIA<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "N5520873D4UTO9403224F3311097<<<<<<<<<<<<<<02"
+    ],
+    "sha256": "68ac48fc71a6e28afac9f81a891ceb2f788a78a15b3c2eb267f7fa9f8ca297a0"
+  },
+  "doc-td3-name-mismatch": {
+    "bytes": 63180,
+    "file": "doc-td3-name-mismatch.png",
+    "forensics": {
+      "bytes": 63180,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626c6e6a6e827c1c",
+        "phash": "8f0f70f0680fe03f"
+      },
+      "height": 700,
+      "sha256": "d3524242466ee759f86c5b1e51da8e93f61a25f05b8291f4316a11c7e1e859ed",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOFERREIRA<<LUCAS<<<<<<<<<<<<<<<<<<<<<<<<",
+      "K5531207T6UTO8202154M3112308<<<<<<<<<<<<<<02"
+    ],
+    "sha256": "d3524242466ee759f86c5b1e51da8e93f61a25f05b8291f4316a11c7e1e859ed"
+  },
+  "doc-td3-rotated": {
+    "bytes": 132377,
+    "file": "doc-td3-rotated.png",
+    "forensics": {
+      "bytes": 132377,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "fe7a6a6a6a82b480",
+        "phash": "959f60a02e1e633f"
+      },
+      "height": 770,
+      "sha256": "7ec3ec203206fcdbfd14e3b39d6585e2cc669e0bce3c932cfb02d6b683494f35",
+      "width": 1048
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOBERG<<JONAS<<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "B4471230K8UTO9001114M3207040<<<<<<<<<<<<<<00"
+    ],
+    "sha256": "7ec3ec203206fcdbfd14e3b39d6585e2cc669e0bce3c932cfb02d6b683494f35"
+  },
+  "doc-td3-spliced": {
+    "bytes": 90461,
+    "file": "doc-td3-spliced.jpg",
+    "forensics": {
+      "bytes": 90461,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 5.38,
+        "computed": true,
+        "maxBlockDiff": 7.387,
+        "meanDiff": 0.373,
+        "suspicious": true
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "editing_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Adobe Photoshop 25.0"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "626a626c6c927c0c",
+        "phash": "9f0ff0e0620ecc1f"
+      },
+      "height": 700,
+      "sha256": "558d400fc52c2b12632a4b80334637a14819404605d62e5ca380d0624bc7ee7c",
+      "width": 1000
+    },
+    "mimeType": "image/jpeg",
+    "mrzLines": [
+      "P<UTOHADDAD<<OMAR<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "H3378125Q0UTO8405036M3308305<<<<<<<<<<<<<<00"
+    ],
+    "sha256": "558d400fc52c2b12632a4b80334637a14819404605d62e5ca380d0624bc7ee7c"
+  },
+  "doc-td3-valid-01": {
+    "bytes": 62449,
+    "file": "doc-td3-valid-01.png",
+    "forensics": {
+      "bytes": 62449,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626e6e6a6e825e34",
+        "phash": "8f0f70f04c0fe03f"
+      },
+      "height": 700,
+      "sha256": "86cf4b4c5dbfc16192e5f80bb07a4e6d672501e3c2c704b88ab1bbda16b66693",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOPETROVA<<ELENA<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "V1203398S9UTO8604172F3301269<<<<<<<<<<<<<<06"
+    ],
+    "sha256": "86cf4b4c5dbfc16192e5f80bb07a4e6d672501e3c2c704b88ab1bbda16b66693"
+  },
+  "doc-td3-valid-02": {
+    "bytes": 52705,
+    "file": "doc-td3-valid-02.png",
+    "forensics": {
+      "bytes": 52705,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "626a6a6a6a825e5c",
+        "phash": "9f0f70e0e05ce03f"
+      },
+      "height": 700,
+      "sha256": "c176cc651a6e227d11a100ef4aa8498608f84f0b7e5e7a4115d05148ced72464",
+      "width": 1000
+    },
+    "mimeType": "image/png",
+    "mrzLines": [
+      "P<UTOMENSAH<<KWAME<<<<<<<<<<<<<<<<<<<<<<<<<<",
+      "M7712045G4UTO9209080M3412156<<<<<<<<<<<<<<08"
+    ],
+    "sha256": "c176cc651a6e227d11a100ef4aa8498608f84f0b7e5e7a4115d05148ced72464"
+  },
+  "img-c2pa-ai-01": {
+    "bytes": 55849,
+    "file": "img-c2pa-ai-01.jpg",
+    "forensics": {
+      "bytes": 55849,
+      "c2pa": {
+        "aiGenerated": true,
+        "claimGenerator": "golden-fixtures/1",
+        "digitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        "issues": [
+          "signingCredential.untrusted"
+        ],
+        "present": true,
+        "validationState": "Valid"
+      },
+      "ela": {
+        "blockRatio": 1.725,
+        "computed": true,
+        "maxBlockDiff": 1.867,
+        "meanDiff": 0.082,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_exif"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "460c7c8c6766661d",
+        "phash": "a6e4696f69491dc8"
+      },
+      "height": 384,
+      "sha256": "860e3f9c5a02f63dd0843df0ffd38135a6a6d35559be0e158e97db9854965217",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "860e3f9c5a02f63dd0843df0ffd38135a6a6d35559be0e158e97db9854965217"
+  },
+  "img-c2pa-ai-02": {
+    "bytes": 55130,
+    "file": "img-c2pa-ai-02.jpg",
+    "forensics": {
+      "bytes": 55130,
+      "c2pa": {
+        "aiGenerated": true,
+        "claimGenerator": "golden-fixtures/1",
+        "digitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        "issues": [
+          "signingCredential.untrusted"
+        ],
+        "present": true,
+        "validationState": "Valid"
+      },
+      "ela": {
+        "blockRatio": 1.411,
+        "computed": true,
+        "maxBlockDiff": 1.488,
+        "meanDiff": 0.055,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_exif"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "29290123c4ccccdc",
+        "phash": "d24b9296ada5a5a5"
+      },
+      "height": 384,
+      "sha256": "bb54d801f4563975569bc9222797027d378e13ae9aefed2b3f9844673326ac65",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "bb54d801f4563975569bc9222797027d378e13ae9aefed2b3f9844673326ac65"
+  },
+  "img-camera-01": {
+    "bytes": 15671,
+    "file": "img-camera-01.jpg",
+    "forensics": {
+      "bytes": 15671,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.427,
+        "computed": true,
+        "maxBlockDiff": 1.535,
+        "meanDiff": 0.076,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:01:11 10:21:07",
+        "dateTimeOriginal": "2025:01:11 10:21:07",
+        "make": "Canon",
+        "model": "EOS R6",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "8021d6363733180d",
+        "phash": "bde693186cc19966"
+      },
+      "height": 384,
+      "sha256": "81fd5e5ef6470fea5b91781d2e6b20a74b414f0c1c3635f2e66845ddc74af2f1",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "81fd5e5ef6470fea5b91781d2e6b20a74b414f0c1c3635f2e66845ddc74af2f1"
+  },
+  "img-camera-02": {
+    "bytes": 15235,
+    "file": "img-camera-02.jpg",
+    "forensics": {
+      "bytes": 15235,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.764,
+        "computed": true,
+        "maxBlockDiff": 1.934,
+        "meanDiff": 0.096,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:02:12 10:22:07",
+        "dateTimeOriginal": "2025:02:12 10:22:07",
+        "make": "SONY",
+        "model": "ILCE-7M4",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "1141268c0d0e0e90",
+        "phash": "b659c9265a99a64b"
+      },
+      "height": 384,
+      "sha256": "fb715c0408fed1a636160168c6bfaa6fa699d61fc96d9217c6b814fd5e151a84",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "fb715c0408fed1a636160168c6bfaa6fa699d61fc96d9217c6b814fd5e151a84"
+  },
+  "img-camera-03": {
+    "bytes": 15380,
+    "file": "img-camera-03.jpg",
+    "forensics": {
+      "bytes": 15380,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 2.373,
+        "computed": true,
+        "maxBlockDiff": 2.598,
+        "meanDiff": 0.095,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:03:13 10:23:07",
+        "dateTimeOriginal": "2025:03:13 10:23:07",
+        "make": "Apple",
+        "model": "iPhone 15 Pro",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "609291b166961696",
+        "phash": "a0d22d2f1facf0f0"
+      },
+      "height": 384,
+      "sha256": "fb1fdd559604365fbdfb5b65af2ddba0d89f5c84052360a989c9efe0619e10da",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "fb1fdd559604365fbdfb5b65af2ddba0d89f5c84052360a989c9efe0619e10da"
+  },
+  "img-camera-04": {
+    "bytes": 16140,
+    "file": "img-camera-04.jpg",
+    "forensics": {
+      "bytes": 16140,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.591,
+        "computed": true,
+        "maxBlockDiff": 1.723,
+        "meanDiff": 0.083,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": "2025:04:14 10:24:07",
+        "dateTimeOriginal": "2025:04:14 10:24:07",
+        "make": "Google",
+        "model": "Pixel 8",
+        "present": true,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "18c0c87c6e662452",
+        "phash": "97d3c96c3c923364"
+      },
+      "height": 384,
+      "sha256": "d6247b225d46c695de6e001d6c09feaceb24ab272d08216edf433954f2ebef40",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "d6247b225d46c695de6e001d6c09feaceb24ab272d08216edf433954f2ebef40"
+  },
+  "img-gen-dalle": {
+    "bytes": 16510,
+    "file": "img-gen-dalle.jpg",
+    "forensics": {
+      "bytes": 16510,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.235,
+        "computed": true,
+        "maxBlockDiff": 1.305,
+        "meanDiff": 0.056,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "ai_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "DALL-E 3"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "65a89a4a65548024",
+        "phash": "8f38f8ce8f313123"
+      },
+      "height": 384,
+      "sha256": "405d45dfed32ee0b8a5a911253b05ac8da84e2de24384ca61914df2cec3d74ff",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "405d45dfed32ee0b8a5a911253b05ac8da84e2de24384ca61914df2cec3d74ff"
+  },
+  "img-gen-firefly": {
+    "bytes": 16355,
+    "file": "img-gen-firefly.jpg",
+    "forensics": {
+      "bytes": 16355,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.339,
+        "computed": true,
+        "maxBlockDiff": 1.473,
+        "meanDiff": 0.1,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "ai_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Adobe Firefly 3"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "16165393991e7861",
+        "phash": "b9c48731c21fa4bb"
+      },
+      "height": 384,
+      "sha256": "817bd6d8a586ac7e2f57c1fa27361cb70d2cccca63604ef61463e01f01cbf4d0",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "817bd6d8a586ac7e2f57c1fa27361cb70d2cccca63604ef61463e01f01cbf4d0"
+  },
+  "img-gen-midjourney": {
+    "bytes": 15192,
+    "file": "img-gen-midjourney.jpg",
+    "forensics": {
+      "bytes": 15192,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.683,
+        "computed": true,
+        "maxBlockDiff": 1.828,
+        "meanDiff": 0.086,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "ai_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Midjourney v6"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "2022243230707864",
+        "phash": "fefc63820021cede"
+      },
+      "height": 384,
+      "sha256": "304bb039059166b0b03c3a35d79c2406daa8e8afead61b96ea36653ef22a5386",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "304bb039059166b0b03c3a35d79c2406daa8e8afead61b96ea36653ef22a5386"
+  },
+  "img-gen-sdxl": {
+    "bytes": 15715,
+    "file": "img-gen-sdxl.jpg",
+    "forensics": {
+      "bytes": 15715,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.649,
+        "computed": true,
+        "maxBlockDiff": 1.84,
+        "meanDiff": 0.116,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "ai_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Stable Diffusion XL"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "0cb14e4e4e432103",
+        "phash": "e3954848b7ae5355"
+      },
+      "height": 384,
+      "sha256": "5163ca11b335c0b31c9753ef0ba438109456504c563a76cd991ed5813a6368de",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "5163ca11b335c0b31c9753ef0ba438109456504c563a76cd991ed5813a6368de"
+  },
+  "img-lightroom-01": {
+    "bytes": 15286,
+    "file": "img-lightroom-01.jpg",
+    "forensics": {
+      "bytes": 15286,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 0.736,
+        "computed": true,
+        "maxBlockDiff": 0.762,
+        "meanDiff": 0.035,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "editing_software"
+        ],
+        "dateTime": "2025:05:01 09:15:00",
+        "dateTimeOriginal": "2025:05:01 09:15:00",
+        "make": "Nikon",
+        "model": "Z 6II",
+        "present": true,
+        "software": "Adobe Lightroom Classic 13.2"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "71723443434b4330",
+        "phash": "cb949c63b438b66a"
+      },
+      "height": 384,
+      "sha256": "a0d4df01dab618934d0c6968ed3d41116587d26292cceb265d610d278ff4b063",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "a0d4df01dab618934d0c6968ed3d41116587d26292cceb265d610d278ff4b063"
+  },
+  "img-lightroom-02": {
+    "bytes": 13893,
+    "file": "img-lightroom-02.jpg",
+    "forensics": {
+      "bytes": 13893,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.472,
+        "computed": true,
+        "maxBlockDiff": 1.605,
+        "meanDiff": 0.09,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "editing_software"
+        ],
+        "dateTime": "2025:05:02 09:15:00",
+        "dateTimeOriginal": "2025:05:02 09:15:00",
+        "make": "Nikon",
+        "model": "Z 6II",
+        "present": true,
+        "software": "Adobe Lightroom Classic 13.2"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "87667463c3c3c9c0",
+        "phash": "861ef1e13d0e9e91"
+      },
+      "height": 384,
+      "sha256": "834b926f59d517c8874bd9a72d792bf13d6c4c64ffb57d3f449a9bce546deaaa",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "834b926f59d517c8874bd9a72d792bf13d6c4c64ffb57d3f449a9bce546deaaa"
+  },
+  "img-screenshot-01": {
+    "bytes": 20007,
+    "file": "img-screenshot-01.png",
+    "forensics": {
+      "bytes": 20007,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "computed": false,
+        "reason": "not_jpeg"
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "PNG",
+      "hashes": {
+        "dhash": "8038583060408000",
+        "phash": "9f3360664e716317"
+      },
+      "height": 500,
+      "sha256": "bc4d8aa68139ab63f952bacf5e0a62b6356948a94349d383dafb309468dbb6de",
+      "width": 800
+    },
+    "mimeType": "image/png",
+    "sha256": "bc4d8aa68139ab63f952bacf5e0a62b6356948a94349d383dafb309468dbb6de"
+  },
+  "img-spliced-01": {
+    "bytes": 26716,
+    "file": "img-spliced-01.jpg",
+    "forensics": {
+      "bytes": 26716,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 4.761,
+        "computed": true,
+        "maxBlockDiff": 7.637,
+        "meanDiff": 0.604,
+        "suspicious": true
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "editing_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Adobe Photoshop 25.0"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "0646266869651988",
+        "phash": "e66d39c6c3190cb3"
+      },
+      "height": 384,
+      "sha256": "4042fb6da455a134cfb27fce314648b5e17b5fac796ea695718753dbc3739299",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "4042fb6da455a134cfb27fce314648b5e17b5fac796ea695718753dbc3739299"
+  },
+  "img-spliced-02": {
+    "bytes": 25587,
+    "file": "img-spliced-02.jpg",
+    "forensics": {
+      "bytes": 25587,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 4.677,
+        "computed": true,
+        "maxBlockDiff": 7.34,
+        "meanDiff": 0.57,
+        "suspicious": true
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_camera_make",
+          "editing_software"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": true,
+        "software": "Adobe Photoshop 25.0"
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "1a9d868e4e464f46",
+        "phash": "a5904bcb966f8566"
+      },
+      "height": 384,
+      "sha256": "747d76b206340e6cc8936b1a3eeeee53e72a17f5b0153b1d88e31bfae6d42b4d",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "747d76b206340e6cc8936b1a3eeeee53e72a17f5b0153b1d88e31bfae6d42b4d"
+  },
+  "img-stripped-01": {
+    "bytes": 10833,
+    "file": "img-stripped-01.jpg",
+    "forensics": {
+      "bytes": 10833,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.49,
+        "computed": true,
+        "maxBlockDiff": 1.906,
+        "meanDiff": 0.28,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_exif"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "2d4d122d34181806",
+        "phash": "9bb6c29b26e0996c"
+      },
+      "height": 384,
+      "sha256": "2cd1c87befa4fe906b3b64514798217cd40967cc4e3d98efcd0b311fcf7392f8",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "2cd1c87befa4fe906b3b64514798217cd40967cc4e3d98efcd0b311fcf7392f8"
+  },
+  "img-stripped-02": {
+    "bytes": 10373,
+    "file": "img-stripped-02.jpg",
+    "forensics": {
+      "bytes": 10373,
+      "c2pa": {
+        "aiGenerated": false,
+        "claimGenerator": null,
+        "digitalSourceType": null,
+        "issues": [],
+        "present": false,
+        "validationState": null
+      },
+      "ela": {
+        "blockRatio": 1.846,
+        "computed": true,
+        "maxBlockDiff": 2.348,
+        "meanDiff": 0.272,
+        "suspicious": false
+      },
+      "errors": [],
+      "exif": {
+        "anomalies": [
+          "no_exif"
+        ],
+        "dateTime": null,
+        "dateTimeOriginal": null,
+        "make": null,
+        "model": null,
+        "present": false,
+        "software": null
+      },
+      "format": "JPEG",
+      "hashes": {
+        "dhash": "481819138f3430c2",
+        "phash": "bee1943ee11c1ee0"
+      },
+      "height": 384,
+      "sha256": "941a42f28887b16e6dd55322a809eb8709ed45c46f80cccb41921150606ca758",
+      "width": 512
+    },
+    "mimeType": "image/jpeg",
+    "sha256": "941a42f28887b16e6dd55322a809eb8709ed45c46f80cccb41921150606ca758"
+  }
+}

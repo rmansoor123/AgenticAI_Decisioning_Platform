@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'crypto';
+import { resolveMediaRef, loadMediaFixtures } from '../golden/media-ref.js';
+import { buildMediaCases, mrzContext } from '../golden/media/build-media-cases.js';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { validateGoldenCase, readJsonl, GOLDEN_POLICIES, MEDIA_POLICIES_EXEMPT_UNTIL_B3 } from '../golden/schema.js';
+import { validateGoldenCase, readJsonl, GOLDEN_POLICIES } from '../golden/schema.js';
 import { SEED_CASES } from '../golden/seed-cases.js';
 import { MARKETPLACE_CASES } from '../golden/marketplace-cases.js';
 
@@ -44,7 +47,7 @@ describe.skipIf(!existsSync(goldenPath))('built golden set', () => {
     for (const c of cases) expect(validateGoldenCase(c), c.caseId).toEqual([]);
   });
   it('covers every pack policy with >= 8 positives and >= 8 negatives', () => {
-    for (const policyId of Object.keys(GOLDEN_POLICIES).filter(id => !MEDIA_POLICIES_EXEMPT_UNTIL_B3.includes(id))) {
+    for (const policyId of Object.keys(GOLDEN_POLICIES)) {
       const labels = cases.map(c => c.labels[policyId]).filter(v => v !== undefined);
       expect(labels.filter(Boolean).length, `${policyId} positives`).toBeGreaterThanOrEqual(8);
       expect(labels.filter(v => !v).length, `${policyId} negatives`).toBeGreaterThanOrEqual(8);
@@ -72,7 +75,7 @@ describe.skipIf(!existsSync(goldenPath))('label quality gates', () => {
   it('label-overrides.json only references known source caseIds', () => {
     const overrides = JSON.parse(readFileSync(path.join(dir, '../golden/label-overrides.json'), 'utf8'));
     const ids = new Set(SEED_CASES.map(c => c.caseId));
-    for (const f of readdirSync(dataDir).filter(f => /^(public-.+|synthetic)\.jsonl$/.test(f) && f !== 'public-datasets.jsonl')) {
+    for (const f of readdirSync(dataDir).filter(f => /^(public-.+|synthetic|handwritten-.+)\.jsonl$/.test(f) && f !== 'public-datasets.jsonl')) {
       for (const c of readJsonl(path.join(dataDir, f))) ids.add(c.caseId);
     }
     for (const id of Object.keys(overrides)) expect(ids.has(id), id).toBe(true);
@@ -124,8 +127,58 @@ describe('listing and review golden cases', () => {
       expect(dups.some(d => d.score >= 0.9 && typeof d.reviewerAccount === 'string' && d.reviewerAccount.length > 0), c.caseId).toBe(true);
     }
   });
-  it('exempts exactly the three media policies from the floor', () => {
-    expect([...MEDIA_POLICIES_EXEMPT_UNTIL_B3].sort()).toEqual(['TS-DOC-FORGED-ID', 'TS-IMG-REUSED', 'TS-IMG-SYNTHETIC']);
-    for (const id of MEDIA_POLICIES_EXEMPT_UNTIL_B3) expect(GOLDEN_POLICIES[id].scope.contentTypes.every(t => t === 'image' || t === 'document')).toBe(true);
+});
+
+describe('media golden cases (b3)', () => {
+  const mediaFile = path.join(dir, '../golden/data/handwritten-media.jsonl');
+  const cases = existsSync(mediaFile) ? readJsonl(mediaFile) : [];
+  const fixtures = loadMediaFixtures();
+
+  it('are valid and reference committed fixture bytes whose sha256 matches the descriptor', () => {
+    expect(cases.length).toBe(42);
+    for (const c of cases) {
+      expect(validateGoldenCase(c), c.caseId).toEqual([]);
+      const ctx = resolveMediaRef(c.context);
+      expect(ctx.mediaRef).toBeUndefined();
+      const bytes = Buffer.from(ctx.media[0].dataUrl.split(',')[1], 'base64');
+      expect(createHash('sha256').update(bytes).digest('hex'), c.caseId).toBe(c.content.match(/sha256=([0-9a-f]{64})/)[1]);
+    }
+  });
+
+  it('is exactly what build-media-cases produces from the specs (no hand edits)', () => {
+    const specs = JSON.parse(readFileSync(path.join(dir, '../golden/media/media-cases.json'), 'utf8'));
+    expect(buildMediaCases(fixtures, specs)).toEqual(cases);
+  });
+
+  it('gives every media policy at least 8 positives and 8 negatives', () => {
+    for (const id of ['TS-IMG-SYNTHETIC', 'TS-IMG-REUSED', 'TS-DOC-FORGED-ID']) {
+      const labels = cases.map(c => c.labels[id]).filter(v => v !== undefined);
+      expect(labels.filter(Boolean).length, id).toBeGreaterThanOrEqual(8);
+      expect(labels.filter(v => !v).length, id).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it('keeps labels consistent with the measured evidence', () => {
+    for (const c of cases) {
+      const mrz = c.context.document?.mrz;
+      if (mrz?.status === 'parsed' && mrz.valid === false) expect(c.labels['TS-DOC-FORGED-ID'], c.caseId).toBe(true);
+      if (c.context.forensicSummary.c2pa === 'ai_generated' && c.checkpoint === 'image') expect(c.labels['TS-IMG-SYNTHETIC'], c.caseId).toBe(true);
+      if (c.checkpoint === 'image') expect(c.labels['TS-IMG-REUSED'], c.caseId).toBe(c.context.phashMatches.length > 0);
+    }
+  });
+
+  it('models the MRZ the way the document preparer does', () => {
+    const lines = fixtures['doc-td3-valid-01'].mrzLines;
+    expect(mrzContext(lines, { firstName: 'Elena', lastName: 'Petrova', dateOfBirth: '1986-04-17' })).toMatchObject({ status: 'parsed', valid: true, mismatches: [], expired: false });
+    expect(mrzContext(null, {})).toEqual({ status: 'absent' });
+  });
+
+  it('rejects media cases without a descriptor, a mediaRef or precomputed forensics', () => {
+    const c = cases.find(x => x.checkpoint === 'document');
+    expect(validateGoldenCase({ ...c, content: 'a passport' }).join()).toMatch(/descriptor/);
+    expect(validateGoldenCase({ ...c, context: { ...c.context, mediaRef: undefined } }).join()).toMatch(/mediaRef/);
+    expect(validateGoldenCase({ ...c, context: { ...c.context, forensics: undefined } }).join()).toMatch(/forensics/);
+    expect(validateGoldenCase({ ...c, context: { ...c.context, document: undefined } }).join()).toMatch(/mrz/);
+    expect(validateGoldenCase({ ...c, checkpoint: 'image' }).join()).toMatch(/checkpoint/);
   });
 });

@@ -3,6 +3,8 @@
  * Runs the golden set through the live safety stack (Postgres, Redis, Qdrant via
  * the eval service, Ollama Llama Guard, OpenAI) and records precision/recall per
  * policy, per layer (ablation) and per data source, plus latency and cost.
+ * Media cases (image/document) carry precomputed forensic context and a mediaRef; the bytes are attached as
+ * context.media from golden/media/files.
  * Usage: npm run eval:safety -- [--configs full,only:rules] [--limit N] [--concurrency 4] [--no-record-metrics]
  */
 import 'dotenv/config';
@@ -16,6 +18,7 @@ import { MARKETPLACE_PACK } from '../../services/trust-safety/policies/marketpla
 import { SafetyCascade } from '../../agents/core/safety/safety-cascade.js';
 import { DEFAULT_BUDGETS_MS } from '../../agents/core/safety/constants.js';
 import { readJsonl } from './golden/schema.js';
+import { resolveMediaRef } from './golden/media-ref.js';
 import { summarize } from './metrics.js';
 import { erroredCase, partitionResults, planMetricsRecording } from './recording.js';
 
@@ -41,7 +44,7 @@ async function evaluateCase(rt, cascade, c, { forced, layerName }) {
   if (policies.length === 0) return null;
   const started = performance.now();
   const first = await cascade.run({
-    checkpoint: c.checkpoint, contentType: c.contentType, content: c.content, context: c.context || {}, policies,
+    checkpoint: c.checkpoint, contentType: c.contentType, content: c.content, context: resolveMediaRef(c.context || {}), policies,
     budgetMs: forced ? 30000 : (DEFAULT_BUDGETS_MS[c.checkpoint] ?? 2000), forceAllLayers: forced
   });
   const latencyMs = performance.now() - started;

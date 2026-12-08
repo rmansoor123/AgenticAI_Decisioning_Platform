@@ -3,7 +3,7 @@
  * Merges handwritten, public and synthetic cases into data/golden.jsonl,
  * validates every case, de-duplicates by content, and writes MANIFEST.json.
  * Exits non-zero if the set is under 300 cases or any pack policy has fewer
- * than 8 positive or 8 negative labels (media policies are exempt until phase b3).
+ * than 8 positive or 8 negative labels and at least 300 cases at marketplace checkpoints.
  */
 import { createHash } from 'crypto';
 import { existsSync, readdirSync, writeFileSync, readFileSync } from 'fs';
@@ -11,16 +11,21 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { SEED_CASES } from './seed-cases.js';
 import { MARKETPLACE_CASES } from './marketplace-cases.js';
-import { validateGoldenCase, readJsonl, writeJsonl, GOLDEN_POLICIES, MEDIA_POLICIES_EXEMPT_UNTIL_B3 } from './schema.js';
+import { validateGoldenCase, readJsonl, writeJsonl, GOLDEN_POLICIES } from './schema.js';
 
+import { MARKETPLACE_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
+
+export const MIN_MARKETPLACE_CASES = 300;
 export const OVERRIDES_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'label-overrides.json');
 const DATA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 
 export function buildGolden() {
   const publicFiles = existsSync(DATA) ? readdirSync(DATA).filter(f => /^public-.+\.jsonl$/.test(f) && f !== 'public-datasets.jsonl') : [];
+  const handwrittenFiles = existsSync(DATA) ? readdirSync(DATA).filter(f => /^handwritten-.+\.jsonl$/.test(f)).sort() : [];
   const sources = [
     ...SEED_CASES,
     ...MARKETPLACE_CASES,
+    ...handwrittenFiles.flatMap(f => readJsonl(path.join(DATA, f))),
     ...publicFiles.flatMap(f => readJsonl(path.join(DATA, f))),
     ...(existsSync(path.join(DATA, 'synthetic.jsonl')) ? readJsonl(path.join(DATA, 'synthetic.jsonl')) : [])
   ];
@@ -69,6 +74,7 @@ export function buildGolden() {
     bySource,
     byPolicy,
     datasets: existsSync(datasetsFile) ? readFileSync(datasetsFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [],
+    marketplaceCases: cases.filter(c => MARKETPLACE_CHECKPOINTS.includes(c.checkpoint)).length,
     overrides: applied,
     rejected
   };
@@ -76,8 +82,9 @@ export function buildGolden() {
 
   const problems = [];
   if (cases.length < 300) problems.push(`only ${cases.length} cases (need >= 300)`);
+  const marketplace = cases.filter(c => MARKETPLACE_CHECKPOINTS.includes(c.checkpoint)).length;
+  if (marketplace < MIN_MARKETPLACE_CASES) problems.push(`only ${marketplace} marketplace cases (need >= ${MIN_MARKETPLACE_CASES})`);
   for (const [id, n] of Object.entries(byPolicy)) {
-    if (MEDIA_POLICIES_EXEMPT_UNTIL_B3.includes(id)) continue; // media goldens arrive in phase b3
     if (n.positive < 8 || n.negative < 8) problems.push(`${id}: ${n.positive} positive / ${n.negative} negative (need >= 8 each)`);
   }
   return { manifest, problems };
