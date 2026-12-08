@@ -50,8 +50,8 @@ describe('document_forgery', () => {
     const r = D.document_forgery('d', { document: { mrz: { status: 'parsed', valid: true, checks: {}, mismatches: ['name', 'dateOfBirth'], expired: false } } });
     expect(r.score).toBeCloseTo(0.8);
   });
-  it('scores an expired document at 0.5 and forensic edits at 0.45', () => {
-    expect(D.document_forgery('d', { document: { mrz: { status: 'parsed', valid: true, checks: {}, mismatches: [], expired: true } } }).score).toBe(0.5);
+  it('scores an expired document at 0.45 (below flag: not forgery evidence) and forensic edits at 0.45', () => {
+    expect(D.document_forgery('d', { document: { mrz: { status: 'parsed', valid: true, checks: {}, mismatches: [], expired: true } } }).score).toBe(0.45);
     expect(D.document_forgery('d', { document: { mrz: { status: 'absent' } }, forensics: f({ ela: { computed: true, suspicious: true } }) }).score).toBe(0.45);
   });
 });

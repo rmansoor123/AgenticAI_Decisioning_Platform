@@ -59,7 +59,9 @@ function document_forgery(_text, context = {}) {
   if (checksumFailed) { score = 0.75; evidence.push({ reason: 'mrz_checksum_failed_after_repair', span: failedChecks() }); }
   const mismatches = mrz?.status === 'parsed' ? (mrz.mismatches || []) : [];
   if (mismatches.length) { score = Math.max(score, Math.min(0.9, 0.6 + 0.1 * mismatches.length)); evidence.push({ reason: 'declared_field_mismatch', span: mismatches.join(', ') }); }
-  if (mrz?.status === 'parsed' && mrz.expired) { score = Math.max(score, 0.5); evidence.push({ reason: 'document_expired' }); }
+  // Expiry is not forgery evidence: 0.45 stays below flag, so it never counts as corroboration
+  // for the vision judge (judgeSoleCap still applies to an expired-only document).
+  if (mrz?.status === 'parsed' && mrz.expired) { score = Math.max(score, 0.45); evidence.push({ reason: 'document_expired' }); }
   const anomalies = f?.exif?.anomalies || [];
   if (anomalies.includes('ai_software')) { score = Math.max(score, 0.8); evidence.push({ reason: 'exif_ai_software' }); }
   if (anomalies.includes('editing_software')) { score = Math.max(score, 0.45); evidence.push({ reason: 'exif_editing_software' }); }

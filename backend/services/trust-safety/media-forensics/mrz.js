@@ -128,12 +128,13 @@ function attempt(l) {
 }
 
 const MAX_REALIGN = 2;
-/** Deletion-only realignment for a line 1-2 characters longer than its format (a vision model
- *  inserted a character). Every distinct 1-character deletion of each such line (and, for a line
- *  2 over, every 2-character deletion; never more than the excess, which would only add chance
- *  collisions) runs through the normal pipeline with the other lines unchanged; accepted only
- *  when EXACTLY ONE distinct result (by fixed lines) is fully valid. It can only ever yield a
- *  valid parse, never a checksum failure. */
+/** Deletion-only realignment for a line 1-2 characters longer than its format: the observed
+ *  vision-model stutter, a character transcribed twice ("74081222"). Only a character equal to
+ *  one of its immediate neighbours in the raw line (look-alikes O/0, I/1, S/5, B/8 count as
+ *  equal) may be deleted. Every distinct deletion of up
+ *  to the excess (never more: extra deletions only add chance collisions) runs through the normal
+ *  pipeline with the other lines unchanged; accepted only when EXACTLY ONE distinct result (by
+ *  fixed lines) is fully valid. It can only ever yield a valid parse, never a checksum failure. */
 function realign(l) {
   const format = formatOf(l);
   if (!format) return null;
@@ -141,12 +142,17 @@ function realign(l) {
   const valid = new Map();
   l.forEach((line, i) => {
     if (line.length <= len || line.length > len + MAX_REALIGN) return;
+    // Look-alikes count as equal (a stutter can be read as "8B"), so the field-typed fixes cannot
+    // turn a non-duplicate deletion into the only valid candidate.
+    const same = (x, y) => y !== undefined && (TO_DIGIT[x] ?? x) === (TO_DIGIT[y] ?? y);
+    const dup = (k) => same(line[k], line[k - 1]) || same(line[k], line[k + 1]);
+    const del = (...ks) => [...line].filter((_, k) => !ks.includes(k)).join('');
     const candidates = new Set();
     for (let x = 0; x < line.length; x++) {
-      const one = line.slice(0, x) + line.slice(x + 1);
-      candidates.add(one);
+      if (!dup(x)) continue;
+      candidates.add(del(x));
       if (line.length - len < 2) continue;
-      for (let y = x; y < one.length; y++) candidates.add(one.slice(0, y) + one.slice(y + 1));
+      for (let y = x + 1; y < line.length; y++) if (dup(y)) candidates.add(del(x, y));
     }
     for (const c of candidates) {
       const r = attempt(l.map((x, j) => (j === i ? c : x)));
@@ -157,17 +163,18 @@ function realign(l) {
 }
 
 /** Parse an MRZ. Tolerates miscounted '<' fillers, look-alike characters in letter-only and
- *  digit-only fields (repaired: true when any line was adjusted) and a line with 1-2 inserted
- *  characters (realigned: true, only when exactly one realignment is fully valid); returns null
- *  for anything that is not structurally an MRZ. */
+ *  digit-only fields (repaired: true when any line was adjusted) and, when the normal path is not
+ *  structurally an MRZ, a line with 1-2 duplicated characters (realigned: true, only when exactly
+ *  one realignment is fully valid); returns null for anything that is not structurally an MRZ. */
 export function parseMrz(input) {
   const l = normalize(input);
   if (l.some(x => x.length > MAX_LINE || !LINE_CHARS.test(x))) return null;
   const base = attempt(l);
-  if (base?.parsed.valid) return base.parsed;
+  // A structurally sound result (valid or failing a check) is final: realigning a sound failure
+  // could turn a correct-length forgery read with one extra filler into a valid parse.
+  if (base) return base.parsed;
   const realigned = realign(l);
-  if (realigned) return { ...realigned, repaired: true, realigned: true };
-  return base ? base.parsed : null;
+  return realigned ? { ...realigned, repaired: true, realigned: true } : null;
 }
 
 function parseTd3or2([a, b], format, len) {

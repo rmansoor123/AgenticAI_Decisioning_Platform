@@ -80,9 +80,8 @@ describe('MRZ', () => {
       const m = parseMrz([TD3[0].replace('ERIKSSON<<ANNA', 'ERIKSSON<<<ANNA'), TD3[1]]);
       expect(m).toMatchObject({ surname: 'ERIKSSON', givenNames: 'ANNA MARIA', valid: true, repaired: true });
     });
-    it('an extra filler inside the document number is no longer absent: it is realigned', () => {
-      // Was null before deletion-only realignment; exactly one deletion validates.
-      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<902C3')])).toMatchObject({ valid: true, realigned: true, documentNumber: 'L898902C3' });
+    it('returns null (absent) for an extra filler inside the document number (not a neighbour duplicate)', () => {
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<902C3')])).toBeNull();
     });
     it('returns null (absent) for extra fillers 3 over the format inside the document number', () => {
       expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<<<902C3')])).toBeNull();
@@ -120,19 +119,22 @@ describe('MRZ', () => {
   });
 
   describe('deletion-only realignment', () => {
-    it('realigns a TD3 line 2 with one inserted digit in the document number', () => {
-      const m = parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8980902C3')]);
+    it('realigns a TD3 line 2 with one duplicated digit in the document number', () => {
+      const m = parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8898902C3')]);
       expect(m).toMatchObject({ format: 'TD3', valid: true, repaired: true, realigned: true, documentNumber: 'L898902C3', dateOfBirth: '740812' });
     });
-    it('refuses an ambiguous realignment: two different deletions both validate', () => {
-      // 'L' (21) ≡ '1' mod 10, so deleting the inserted '1' (L898902C3) or the 'L' (1898902C3)
-      // both satisfy every check digit; two distinct valid parses → no realignment.
-      const line = TD3[1].replace('L898902C3', 'L1898902C3');
-      expect(parseMrz([TD3[0], line.slice(0, 1) + line.slice(2)])).toMatchObject({ valid: true, documentNumber: 'L898902C3' });
-      expect(parseMrz([TD3[0], line.slice(1)])).toMatchObject({ valid: true, documentNumber: '1898902C3' });
+    it('refuses an ambiguous realignment: two different neighbour-duplicate deletions both validate', () => {
+      // DOB 740812 read as 74088122: deleting a duplicated '8' gives 740812 (check 2), deleting a
+      // duplicated '2' gives 740881 with check digit 2 — also valid. Two distinct valid parses.
+      const line = TD3[1].replace('7408122', '74088122');
+      expect(parseMrz([TD3[0], line.replace('74088122', '7408122')])).toMatchObject({ valid: true, dateOfBirth: '740812' });
+      expect(parseMrz([TD3[0], line.replace('74088122', '7408812')])).toMatchObject({ valid: true, dateOfBirth: '740881' });
       expect(parseMrz([TD3[0], line])).toBeNull();
-      // Same for a 'C' → '2' style collision: L8989022C3 → L898902C3 or L89890223.
-      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8989022C3')])).toBeNull();
+      // A look-alike stutter ('B' next to '8') counts as a duplicate, so 740B8122 is the same
+      // ambiguity, not a unique (wrong) 740881.
+      expect(parseMrz([TD3[0], line.replace('74088122', '740B8122')])).toBeNull();
+      // A non-duplicate insertion is never a candidate ('L' ≡ '1' mod 10 would otherwise collide).
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L1898902C3')])).toBeNull();
     });
     it('realigns the live gpt-4o-mini transcription (inserted digit in DOB + ERIKSS0N)', () => {
       const m = parseMrz([TD3[0].replace('ERIKSSON', 'ERIKSS0N'), TD3[1].replace('7408122', '74081222')]);
@@ -148,6 +150,17 @@ describe('MRZ', () => {
       expect(m).toMatchObject({ valid: false, repaired: true });
       expect(m.checks.dateOfBirth).toBe(false);
       expect(m.realigned).toBeUndefined();
+    });
+    it('does NOT realign a sound-but-failing parse: personal-number forgery + one extra filler stays valid:false (I1)', () => {
+      // ZE184226B forged to ZE284226B, check digits not updated; the reader adds one '<'.
+      // Before the fix, deleting a personal-number character made the checks verify.
+      const m = parseMrz([TD3[0], TD3[1].replace('ZE184226B<<<<<10', 'ZE284226B<<<<<<10')]);
+      expect(m).toMatchObject({ valid: false, repaired: true });
+      expect(m.realigned).toBeUndefined();
+    });
+    it('only deletes a character that duplicates a neighbour (I2): a non-duplicate insertion stays absent', () => {
+      // L8980902C3 would realign uniquely by deleting the inserted '0', but '0' sits between '8' and '9'.
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L8980902C3')])).toBeNull();
     });
     it('does NOT realign a correct-length MRZ with a wrong check digit (forgery stays certain)', () => {
       const m = parseMrz([TD3[0], TD3[1].replace('7408122', '7408123')]);

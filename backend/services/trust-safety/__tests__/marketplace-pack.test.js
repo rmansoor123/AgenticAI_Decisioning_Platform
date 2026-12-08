@@ -5,6 +5,7 @@ import { MARKETPLACE_PACK } from '../policies/marketplace-pack.js';
 import { normalizePolicy, validatePolicy } from '../../../agents/core/safety/policy-registry.js';
 import { DETECTORS, RulesLayer } from '../../../agents/core/safety/layers/rules-layer.js';
 import { SCAN_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
+import { SafetyCascade } from '../../../agents/core/safety/safety-cascade.js';
 
 describe('MARKETPLACE_PACK', () => {
   it('has the five message policies first, all valid and shadow', () => {
@@ -51,5 +52,25 @@ describe('MARKETPLACE_PACK', () => {
   });
   it('message and scan detectors share no keys', () => {
     for (const k of Object.keys(SCAN_DETECTORS)) expect(Object.hasOwn(MARKETPLACE_DETECTORS, k), k).toBe(false);
+  });
+});
+
+describe('TS-DOC-FORGED-ID judge corroboration (concern 5)', () => {
+  // Same stub pattern as scan-checkpoints.test.js (judgeSoleCap).
+  const breakerFor = () => ({ canExecute: () => true, recordSuccess: () => {}, recordFailure: () => {} });
+  const judge = (score) => ({
+    name: 'llm_judge', expensive: true, supports: () => true,
+    evaluate: async () => ({ scores: { 'TS-DOC-FORGED-ID': score }, certain: {}, evidence: {}, latencyMs: 1, costUsd: 0 })
+  });
+  const expiredOnly = { document: { mrz: { status: 'parsed', valid: true, repaired: false, checks: {}, mismatches: [], expired: true } } };
+  it('an expired-only document scores 0.45 in the rules layer and cannot corroborate a 0.95 judge (capped ≤ 0.89)', async () => {
+    const policy = normalizePolicy(MARKETPLACE_PACK.policies.find(p => p.policyId === 'TS-DOC-FORGED-ID'));
+    const rules = new RulesLayer({ extraDetectors: MARKETPLACE_PACK.detectors });
+    const cascade = new SafetyCascade({ layers: [rules, judge(0.95)], breakerFor });
+    const out = await cascade.run({ checkpoint: 'document', contentType: 'document', content: 'document sha256=x', context: expiredOnly, policies: [policy], budgetMs: 5000, deferExpensive: false, forceAllLayers: true });
+    const r = out.perPolicy['TS-DOC-FORGED-ID'];
+    expect(r.layerScores.rules).toBe(0.45);
+    expect(r.score).toBeLessThanOrEqual(0.89);
+    expect(r.evidence).toContainEqual({ layer: 'llm_judge', reason: 'judge_sole_cap', cap: 0.89 });
   });
 });
