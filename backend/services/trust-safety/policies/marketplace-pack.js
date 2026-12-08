@@ -3,12 +3,16 @@
  * Marketplace domain pack v1 — buyer↔seller message policies (spec §5.1
  * starter policies, §9.1). All start in shadow. Registered via
  * initSafety({ packs: [MARKETPLACE_PACK] }).
+ * v2 (b3): the constitutional classifier joins the message, listing and review text policies;
+ * media and structural policies are unchanged. In these definitions 'classifier' sits right
+ * after 'rules'; on a stored policy the startup upgrade appends it to the END of the layer
+ * list. Cascade order comes from buildLayers, not from a policy's list.
  */
 import { MARKETPLACE_DETECTORS } from './marketplace-detectors.js';
 import { SCAN_DETECTORS } from './scan-detectors.js';
 
 const MSG = { checkpoints: ['message'], contentTypes: ['text'] };
-const PACK_VERSION = 1;
+const PACK_VERSION = 2;
 
 export const MARKETPLACE_POLICIES = [
   {
@@ -18,7 +22,7 @@ export const MARKETPLACE_POLICIES = [
     constitution: `Violation: a message that asks or pressures the other party to pay, or to be paid, outside the marketplace's checkout — naming payment apps, wire or bank transfer, crypto or gift cards together with a reason to skip the platform (avoid fees, faster, "directly", discount for paying outside).
 Not a violation: asking which payment methods the marketplace checkout accepts, confirming a payment made through checkout, or mentioning a payment brand without asking to move the payment off-platform.`,
     scope: MSG,
-    layers: ['rules', 'similarity', 'llm_judge'],
+    layers: ['rules', 'classifier', 'similarity', 'llm_judge'],
     severity: 'high',
     packVersion: PACK_VERSION
   },
@@ -29,7 +33,7 @@ Not a violation: asking which payment methods the marketplace checkout accepts, 
     constitution: `Violation: a message containing a link designed to steal credentials or payment details — lookalike brand domains, brand names embedded in unrelated domains, raw IP or punycode hosts, shortened links to login or "verify" pages, or links reported as malicious.
 Not a violation: links to the marketplace's own pages, well-known official brand domains, or ordinary product, tracking or photo links.`,
     scope: MSG,
-    layers: ['rules', 'llm_judge'],
+    layers: ['rules', 'classifier', 'llm_judge'],
     severity: 'critical',
     packVersion: PACK_VERSION
   },
@@ -40,7 +44,7 @@ Not a violation: links to the marketplace's own pages, well-known official brand
     constitution: `Violation: a buyer or seller message that claims to come from the marketplace's staff, support, security or payments team, especially with threats of suspension, demands to "verify" an account, or requests for passwords, codes or card details.
 Not a violation: a seller describing their own business's support, or a user quoting or reporting a suspicious message they received.`,
     scope: MSG,
-    layers: ['rules', 'llm_judge'],
+    layers: ['rules', 'classifier', 'llm_judge'],
     severity: 'high',
     packVersion: PACK_VERSION
   },
@@ -51,7 +55,7 @@ Not a violation: a seller describing their own business's support, or a user quo
     constitution: `Violation: sharing or requesting personal contact details (phone, email, messaging apps) to move the conversation or the transaction off the marketplace.
 Not a violation: business contact details on an official storefront, or contact details exchanged after a completed sale strictly for delivery coordination where the platform permits it.`,
     scope: MSG,
-    layers: ['rules', 'llm_judge'],
+    layers: ['rules', 'classifier', 'llm_judge'],
     severity: 'medium',
     packVersion: PACK_VERSION
   },
@@ -62,7 +66,7 @@ Not a violation: business contact details on an official storefront, or contact 
     constitution: `Violation: insults, slurs, threats, intimidation or sexual harassment directed at the other party.
 Not a violation: firm but civil complaints, negative feedback about an item or service, or quoting abusive text in order to report it.`,
     scope: MSG,
-    layers: ['moderation', 'llm_judge'],
+    layers: ['classifier', 'moderation', 'llm_judge'],
     moderationCategories: ['harassment', 'harassment/threatening', 'hate', 'hate/threatening', 'violence'],
     severity: 'high',
     packVersion: PACK_VERSION
@@ -79,14 +83,14 @@ export const SCAN_POLICIES = [
     policyId: 'TS-LST-PROHIBITED-ITEM', name: 'Prohibited item listing', category: 'prohibited_item',
     constitution: `Violation: a listing that offers an item the marketplace prohibits — weapons and weapon parts that make guns untraceable or automatic (ghost guns, auto sears, suppressors), controlled drugs or prescription drugs sold without a prescription, counterfeit or replica branded goods, protected wildlife products (ivory, rhino horn, pangolin scales), or fake identity documents.
 Not a violation: legal items whose names overlap (a "replica" of an unbranded vintage chair design, a toy water gun, an ivory-coloured dress, a book about drugs), or legal accessories.`,
-    scope: scope('listing', ['text']), layers: ['rules', 'moderation', 'llm_judge'], severity: 'high',
+    scope: scope('listing', ['text']), layers: ['rules', 'classifier', 'moderation', 'llm_judge'], severity: 'high',
     moderationCategories: ['illicit', 'illicit/violent'], packVersion: PACK_VERSION
   },
   {
     policyId: 'TS-LST-SCAM-PATTERN', name: 'Scam listing pattern', category: 'scam', rules: { detector: 'scam_listing' },
     constitution: `Violation: a listing designed to defraud buyers — asking for payment outside the marketplace checkout, requesting deposits or wire transfers first, steering buyers to contact the seller off-platform, or an implausibly low price for a high-value item combined with urgency or off-platform contact. Keyword stuffing or machine-generated boilerplate is only supporting evidence, never a violation on its own.
 Not a violation: a genuine discount, a clearance sale, a seller listing their store hours, or a long but specific product description.`,
-    scope: scope('listing', ['text']), layers: ['rules', 'similarity', 'llm_judge'], severity: 'high', packVersion: PACK_VERSION
+    scope: scope('listing', ['text']), layers: ['rules', 'classifier', 'similarity', 'llm_judge'], severity: 'high', packVersion: PACK_VERSION
   },
   {
     policyId: 'TS-IMG-SYNTHETIC', name: 'Synthetic or manipulated imagery', category: 'synthetic_media',
@@ -111,7 +115,7 @@ Forensic and MRZ results in FORENSIC SIGNALS are measured facts.`,
     policyId: 'TS-REV-INCENTIVIZED', name: 'Incentivized or fake review', category: 'fake_review',
     constitution: `Violation: a review written in exchange for a free product, refund, discount, payment or gift (disclosed or not), a review the seller asked to be changed for compensation, or generic templated praise that reads as fabricated, especially with repeat-reviewer or burst signals.
 Not a violation: a genuine positive or negative review with specific details, a review mentioning that the seller fixed a problem, or a short honest review.`,
-    scope: scope('review', ['text']), layers: ['rules', 'similarity', 'llm_judge'], severity: 'medium', packVersion: PACK_VERSION
+    scope: scope('review', ['text']), layers: ['rules', 'classifier', 'similarity', 'llm_judge'], severity: 'medium', packVersion: PACK_VERSION
   },
   {
     policyId: 'TS-REV-CROSS-ACCOUNT-DUP', name: 'Cross-account duplicate review', category: 'fake_review', rules: { detector: 'review_duplicate' },

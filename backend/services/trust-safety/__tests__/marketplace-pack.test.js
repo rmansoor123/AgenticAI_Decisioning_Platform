@@ -18,7 +18,7 @@ describe('MARKETPLACE_PACK', () => {
       expect(def.mode ?? 'shadow').toBe('shadow');
       expect(def.scope.checkpoints).toEqual(['message']);
       expect(def.constitution.length).toBeGreaterThan(80);
-      expect(def.packVersion).toBe(1);
+      expect(def.packVersion).toBe(2);
     }
   });
   it('every rules-layer policy has a detector, and detectors do not collide with core', () => {
@@ -27,12 +27,12 @@ describe('MARKETPLACE_PACK', () => {
     }
     for (const name of Object.keys(MARKETPLACE_PACK.detectors)) expect(DETECTORS[name]).toBeUndefined();
   });
-  it('has 12 policies, all valid, shadow and packVersion 1', () => {
+  it('has 12 policies, all valid, shadow and packVersion 2', () => {
     expect(MARKETPLACE_PACK.policies).toHaveLength(12);
     for (const def of MARKETPLACE_PACK.policies) {
       expect(() => validatePolicy(normalizePolicy(def)), def.policyId).not.toThrow();
       expect(def.mode ?? 'shadow').toBe('shadow');
-      expect(def.packVersion).toBe(1);
+      expect(def.packVersion).toBe(2);
     }
   });
   it('scan policies sit on scan checkpoints and the synthetic policy caps the judge', () => {
@@ -72,5 +72,13 @@ describe('TS-DOC-FORGED-ID judge corroboration (concern 5)', () => {
     expect(r.layerScores.rules).toBe(0.45);
     expect(r.score).toBeLessThanOrEqual(0.89);
     expect(r.evidence).toContainEqual({ layer: 'llm_judge', reason: 'judge_sole_cap', cap: 0.89 });
+  });
+  it('routes the eight marketplace text policies to the classifier (b3)', () => {
+    const routed = MARKETPLACE_PACK.policies.filter(p => p.layers.includes('classifier')).map(p => p.policyId).sort();
+    expect(routed).toEqual(['TS-LST-PROHIBITED-ITEM', 'TS-LST-SCAM-PATTERN', 'TS-MSG-CONTACT-HARVESTING', 'TS-MSG-HARASSMENT',
+      'TS-MSG-OFFPLATFORM-PAY', 'TS-MSG-PHISHING-LINK', 'TS-MSG-STAFF-IMPERSONATION', 'TS-REV-INCENTIVIZED']);
+    for (const p of MARKETPLACE_PACK.policies) {
+      if (p.scope.contentTypes.some(t => t === 'image' || t === 'document')) expect(p.layers, p.policyId).not.toContain('classifier');
+    }
   });
 });
