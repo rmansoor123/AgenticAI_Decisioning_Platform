@@ -137,7 +137,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
 
     @app.post("/classifier/reload")
     def reload_classifier(x_safety_admin_token: str | None = Header(default=None)):
-        if admin_token and not hmac.compare_digest(x_safety_admin_token or "", admin_token):
+        if admin_token and not hmac.compare_digest((x_safety_admin_token or "").encode("utf-8"), admin_token.encode("utf-8")):
             raise HTTPException(status_code=401, detail={"error": "admin_token_required"})
         try:
             info = classifier.reload()

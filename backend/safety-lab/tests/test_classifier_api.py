@@ -67,3 +67,11 @@ def test_reload_rejects_a_model_card_that_does_not_match(lab_root):
     c = make_client(lab_root)
     (lab_root / "safety-classifier" / "ACTIVE.json").write_text(json.dumps({"modelId": "OTHER", "dir": "SCLF-TEST-1"}))
     assert c.post("/classifier/reload").status_code == 409
+
+
+def test_non_ascii_admin_token_is_401_not_500(lab_root):
+    c = make_client(lab_root, admin_token="t0ken")
+    r = c.post("/classifier/reload", headers={"X-Safety-Admin-Token": "café".encode("latin-1")})
+    assert r.status_code == 401
+    assert c.post("/classifier/reload", headers={"X-Safety-Admin-Token": "wrong"}).status_code == 401
+
