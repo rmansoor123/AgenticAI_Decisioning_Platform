@@ -221,7 +221,7 @@ npm run dev                                   # frontend :5173
 cd backend/evaluation && uvicorn main:app --port 8000
 
 # Safety lab (AI Trust & Safety b3: classifier + NLI; native, bound to 127.0.0.1)
-cd backend/safety-lab && /opt/anaconda3/bin/python -m uvicorn --factory safety_lab.app:create_app --host 127.0.0.1 --port 8300
+cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab
 ```
 
 ---
@@ -919,7 +919,7 @@ Task briefs in `.superpowers/sdd/2026-12-08-ai-trust-safety-phase-b3/`. Code: `b
 
 - **Service:**
   - `backend/safety-lab/` has its own `pyproject.toml`; it runs on the `/opt/anaconda3` Python 3.13 (torch 2.10, transformers 5.0; no peft/accelerate/nnsight). It is a native host process, NOT a Docker service, so it can use the Apple MPS GPU.
-  - Start (bound to localhost only): `cd backend/safety-lab && /opt/anaconda3/bin/python -m uvicorn --factory safety_lab.app:create_app --host 127.0.0.1 --port 8300`. Keep it running with the gateway.
+  - Start: `cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab` (`safety_lab/__main__.py`: defaults 127.0.0.1:8300, `--port` to change; it refuses any non-loopback `--host` with exit 2, so the lab never listens beyond localhost). Keep it running with the gateway.
   - Routes: `GET /health`, `POST /classify`, `POST /nli/classify`, `POST /nli/classify/batch`, `POST /classifier/reload` (needs `X-Safety-Admin-Token` when `SAFETY_ADMIN_TOKEN` is set), `POST /admission/check` (dry run, loads nothing).
   - Pinned models: `answerdotai/ModernBERT-base` @ `8949b909` (classifier base) and `cross-encoder/nli-deberta-v3-base` @ `6c749ce3` (NLI labels mapped by name, never by index).
   - With no trained classifier the lab boots normally and `/classify` returns 503 `no_model`. The gateway then treats the classifier layer as a **no-op** (empty scores, NOT degraded) and logs one startup warning; `no_model` and `invalid_input` never trip the `safety:classifier` / `safety:nli` breakers. An unreachable lab is different: the layer stays installed behind its breaker and verdicts record `classifier` as degraded.

@@ -61,7 +61,7 @@ describe('buildLayers — safety-lab (b3)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { layers, layerStatus } = await buildLayers({ ...base, safetyLabClient: labDown });
     expect(layers.map(l => l.name)).toContain('classifier');
-    expect(layerStatus.find(s => s.name === 'classifier').reason).toContain('uvicorn --factory safety_lab.app:create_app');
+    expect(layerStatus.find(s => s.name === 'classifier').reason).toContain('python -m safety_lab');
     warn.mockRestore();
   });
 

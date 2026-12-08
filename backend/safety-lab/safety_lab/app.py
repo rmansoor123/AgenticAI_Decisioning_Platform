@@ -1,7 +1,7 @@
 """safety-lab — native FastAPI service (Apple MPS) serving the constitutional classifier and the NLI
-cross-encoder (AI Trust & Safety b3; white-box methods arrive in phase c). Bind to 127.0.0.1 only.
-Run (from backend/safety-lab):
-  /opt/anaconda3/bin/python -m uvicorn --factory safety_lab.app:create_app --host 127.0.0.1 --port 8300
+cross-encoder (AI Trust & Safety b3; white-box methods arrive in phase c). Loopback only: the launcher
+(safety_lab/__main__.py, defaults 127.0.0.1:8300) refuses any non-loopback --host. Run (from backend/safety-lab):
+  /opt/anaconda3/bin/python -m safety_lab
 """
 import asyncio
 import hmac

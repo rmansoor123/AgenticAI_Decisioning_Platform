@@ -87,7 +87,7 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
         earlyExitFingerprint = health.classifier.earlyExit?.fingerprint ?? null;
       }
     } catch (err) {
-      labReason = `safety-lab unreachable at startup (${err.message}); installed behind its circuit breaker, cache tag unseeded — start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m uvicorn --factory safety_lab.app:create_app --host 127.0.0.1 --port 8300`;
+      labReason = `safety-lab unreachable at startup (${err.message}); installed behind its circuit breaker, cache tag unseeded — start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab`;
     }
     const classifier = new ClassifierLayer({ client: safetyLabClient, modelVersion: version, earlyExitFingerprint });
     if (noModel) classifier.markNoModelWarned();
