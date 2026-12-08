@@ -99,6 +99,7 @@ class ModelManager:
         self.clock = clock
         self._slots: dict[str, _Slot] = {}
         self._guard = threading.Lock()
+        self._load_lock = threading.Lock()      # admit + load is one critical section, manager-wide
 
     def register(self, name, kind, loader, size_fn):
         self.unregister(name)
@@ -121,10 +122,11 @@ class ModelManager:
             raise KeyError(name)
         with slot.lock:
             if slot.model is None:
-                size = int(slot.size_fn())
-                admit(name, size, available_fn=self.available_fn)
-                slot.model = slot.loader()
-                slot.size_bytes = size
+                with self._load_lock:   # two cold loads must not both pass admission against the same free memory
+                    size = int(slot.size_fn())
+                    admit(name, size, available_fn=self.available_fn)
+                    slot.model = slot.loader()
+                    slot.size_bytes = size
             slot.last_used = self.clock()
             yield slot.model
             slot.last_used = self.clock()

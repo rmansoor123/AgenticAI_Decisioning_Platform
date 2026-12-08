@@ -82,3 +82,44 @@ def test_env_number_falls_back_on_bad_values(monkeypatch):
         assert env_number("X_FRACTION", 0.45, float, minimum=0.05, maximum=1.0) == 0.45
     monkeypatch.setenv("X_FRACTION", "0.3")
     assert env_number("X_FRACTION", 0.45, float, minimum=0.05, maximum=1.0) == 0.3
+
+
+def test_concurrent_cold_loads_cannot_both_pass_admission_against_the_same_free_memory():
+    import threading
+    state = {"resident": 0, "peak_overlap": 0}
+    in_load = threading.Event()
+    release = threading.Event()
+    free = 10 * GIB
+
+    def available():
+        return free - state["resident"]
+
+    def make_loader():
+        def load():
+            in_load.set()
+            release.wait(2)
+            state["resident"] += 3 * GIB       # memory is consumed only once the load completes
+            return object()
+        return load
+
+    mgr = ModelManager(idle_seconds=600, available_fn=available, clock=FakeClock())
+    mgr.register("a", "test", loader=make_loader(), size_fn=lambda: 3 * GIB)
+    mgr.register("b", "test", loader=make_loader(), size_fn=lambda: 3 * GIB)   # each needs 7 GiB; free is 10
+    results = {}
+
+    def run(name):
+        try:
+            with mgr.use(name):
+                results[name] = "loaded"
+        except AdmissionRefused:
+            results[name] = "refused"
+
+    ta, tb = threading.Thread(target=run, args=("a",)), threading.Thread(target=run, args=("b",))
+    ta.start()
+    assert in_load.wait(2)
+    tb.start()
+    release.set()
+    ta.join(5)
+    tb.join(5)
+    assert sorted(results.values()) == ["loaded", "refused"]
+
