@@ -43,10 +43,17 @@ export function createSafetyLabClient({
       });
     } catch (err) {
       const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
-      throw new SafetyLabError(`safety-lab ${path} ${timeout ? 'timed out' : `unreachable: ${err?.message}`}`, { code: timeout ? 'timeout' : 'unreachable' });
+      throw new SafetyLabError(`safety-lab ${path} ${timeout ? 'timed out' : `unreachable: ${String(err?.message ?? err).split(root).join('<lab>')}`}`, { code: timeout ? 'timeout' : 'unreachable' });
     }
     let json = null;
-    try { json = await resp.json(); } catch { json = null; }
+    let bodyErr = null;
+    try { json = await resp.json(); } catch (err) { bodyErr = err; }
+    const aborted = bodyErr?.name === 'TimeoutError' || bodyErr?.name === 'AbortError';
+    if (resp.ok && bodyErr) {
+      // A 2xx whose body cannot be read is never a success: surface it, do not return null.
+      throw new SafetyLabError(`safety-lab ${path} ${aborted ? 'timed out reading the response' : 'returned an unparseable body'}`,
+        { status: resp.status, code: aborted ? 'timeout' : 'invalid_response' });
+    }
     if (!resp.ok) {
       const detail = json?.detail && typeof json.detail === 'object' && !Array.isArray(json.detail) ? json.detail : null;
       const code = typeof detail?.error === 'string' ? detail.error : `http_${resp.status}`;

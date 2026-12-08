@@ -66,6 +66,47 @@ describe('createSafetyLabClient', () => {
   });
 });
 
+describe('2xx body failures never return null', () => {
+  const badJson = () => new Response('<html>oops', { status: 200, headers: { 'content-type': 'application/json' } });
+  const abortedBody = (name) => ({ ok: true, status: 200, json: async () => { throw Object.assign(new Error('aborted'), { name }); } });
+  const calls = {
+    classify: (lab) => lab.classify({ text: 'a' }),
+    health: (lab) => lab.health(),
+    reloadClassifier: (lab) => lab.reloadClassifier(),
+    admissionCheck: (lab) => lab.admissionCheck(100),
+    nliClassify: (lab) => lab.nliClassify({ premise: 'p', hypothesis: 'h' })
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    it(`${name}: unparseable 2xx body throws invalid_response`, async () => {
+      const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl: fetchReturning(badJson()) });
+      await expect(call(lab)).rejects.toMatchObject({ name: 'SafetyLabError', code: 'invalid_response', status: 200 });
+    });
+    it(`${name}: body read aborted by the timeout throws timeout`, async () => {
+      for (const n of ['TimeoutError', 'AbortError']) {
+        const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl: fetchReturning(abortedBody(n)) });
+        await expect(call(lab)).rejects.toMatchObject({ code: 'timeout' });
+      }
+    });
+  }
+
+  it('passes an abort signal on every request and does not leak the base URL in unreachable messages', async () => {
+    const fetchImpl = fetchReturning(res(200, {}), new TypeError('failed to fetch http://lab:8300/health'));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab:8300', fetchImpl });
+    await lab.health();
+    expect(fetchImpl.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    const err = await lab.health().catch(e => e);
+    expect(err.code).toBe('unreachable');
+    expect(err.message).not.toContain('http://lab:8300');
+  });
+
+  it('timeout counts as a breaker failure', async () => {
+    const b = breaker();
+    const lab = { nliClassify: async () => { throw new SafetyLabError('t', { code: 'timeout' }); } };
+    await expect(createNliClient({ labClient: lab, breaker: b }).classify({ premise: 'p', hypothesis: 'h' })).rejects.toMatchObject({ code: 'timeout' });
+    expect(b.recordFailure).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('createNliClient', () => {
   it('returns a validated result and records breaker success', async () => {
     const b = breaker();
