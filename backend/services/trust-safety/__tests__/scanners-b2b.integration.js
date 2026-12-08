@@ -291,14 +291,16 @@ describe('b2b scanners on the real stack', () => {
     await insertImage(imageId, SEL, fixtures.passportPng, 'image/png', 'ID_DOCUMENT');
     const scan = await requestAndWait('document', imageId, SEL);
     const mrz = scan.summary.mrz;
-    // The model's transcription may vary: a refusal or a read failure leaves mrz unavailable, no MRZ found is absent.
-    expect(['parsed', 'absent', 'unavailable']).toContain(mrz.status);
     const verdict = await verdictFor(scan.verdictId);
     const pr = policyResult(verdict, 'TS-DOC-FORGED-ID');
-    console.log(`[b2b] document MRZ status=${mrz.status} valid=${mrz.valid} mismatches=${JSON.stringify(mrz.mismatches ?? null)} expired=${mrz.expired} reason=${mrz.reason ?? '-'} -> TS-DOC-FORGED-ID score=${pr.score} wouldBe=${pr.wouldBe}`);
+    console.log(`[b2b] document MRZ status=${mrz.status} valid=${mrz.valid} repaired=${mrz.repaired} mismatches=${JSON.stringify(mrz.mismatches ?? null)} expired=${mrz.expired} reason=${mrz.reason ?? '-'} -> TS-DOC-FORGED-ID score=${pr.score} wouldBe=${pr.wouldBe}`);
+    // The reader is told the exact line lengths and parseMrz repairs miscounted fillers:
+    // the specimen's MRZ must parse.
+    expect(mrz.status).toBe('parsed');
+    expect(scan.policyScores).toHaveProperty('TS-DOC-FORGED-ID');
     expect(pr.effective).toBe('allow');
     expect(scan.outcome.applied).toBe(false);
-    if (mrz.status === 'parsed' && mrz.valid) {
+    if (mrz.valid) {
       // The specimen expired 2012-04-15.
       expect(mrz.expired).toBe(true);
       expect(pr.evidence.some(e => e.reason === 'document_expired')).toBe(true);

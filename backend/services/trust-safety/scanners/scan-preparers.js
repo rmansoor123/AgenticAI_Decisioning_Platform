@@ -18,6 +18,7 @@ const MAX_LISTING_CHARS = 8000;
 const DUPLICATE_MIN_SCORE = 0.9;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MISSING = Object.freeze({ missing: true });
+const MAX_OWNER_LOOKUPS = 20;
 
 const data = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
 const sha16 = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
@@ -133,6 +134,19 @@ export function createScanPreparers({ getDb, forensicsClient, phashIndex, docume
     };
   }
 
+  /** The index stores the seller at indexing time; onboarding images are indexed under a
+   *  TEMP- id and later relinked. Resolve each match's current owner from its seller_images
+   *  row (first MAX_OWNER_LOOKUPS matches) and drop the seller's own images and unlinked
+   *  TEMP- uploads, so neither counts as cross-seller reuse. */
+  async function currentOwners(matches, sellerId) {
+    const resolved = await Promise.all(matches.map(async (m, i) => {
+      if (i >= MAX_OWNER_LOOKUPS) return m;
+      const owner = data(await db().getById('seller_images', 'image_id', m.imageId))?.sellerId ?? m.sellerId;
+      return owner === m.sellerId ? m : { ...m, sellerId: owner };
+    }));
+    return resolved.filter(m => !(m.sellerId != null && (m.sellerId === sellerId || String(m.sellerId).startsWith('TEMP-'))));
+  }
+
   /** Shared image/document preparation. Throws MediaError on unusable bytes (non-retryable). */
   async function media(scan, kind) {
     const row = data(await db().getById('seller_images', 'image_id', scan.targetId));
@@ -151,7 +165,8 @@ export function createScanPreparers({ getDb, forensicsClient, phashIndex, docume
     let phashMatches = [];
     if (phash) {
       try {
-        phashMatches = (await phashIndex.findSimilar(phash, { excludeSellerId: sellerId })).filter(m => m.imageId !== scan.targetId);
+        const raw = (await phashIndex.findSimilar(phash, { excludeSellerId: sellerId })).filter(m => m.imageId !== scan.targetId);
+        phashMatches = await currentOwners(raw, sellerId);
       } catch (err) {
         console.warn('[scan-preparers] pHash lookup failed:', String(err?.message || err).slice(0, 200));
         phashMatches = [];
@@ -200,7 +215,7 @@ export function createScanPreparers({ getDb, forensicsClient, phashIndex, docume
     const { mismatches, expired } = crossCheck(parsed, declared);
     const all = [...mismatches];
     if (read.fullName && !printedNameContains(read.fullName, parsed.surname)) all.push('printed_vs_mrz:name');
-    return { mrz: { status: 'parsed', format: parsed.format, valid: parsed.valid, checks: parsed.checks, mismatches: all, expired } };
+    return { mrz: { status: 'parsed', format: parsed.format, valid: parsed.valid, repaired: parsed.repaired, checks: parsed.checks, mismatches: all, expired } };
   }
 
   async function document(scan) {
@@ -208,7 +223,7 @@ export function createScanPreparers({ getDb, forensicsClient, phashIndex, docume
     if (!m) return MISSING;
     const { mrz } = await readMrz(m);
     m.forensicSummary.mrz = mrz.status === 'parsed'
-      ? { status: mrz.status, valid: mrz.valid, mismatches: mrz.mismatches, expired: mrz.expired }
+      ? { status: mrz.status, valid: mrz.valid, repaired: mrz.repaired, mismatches: mrz.mismatches, expired: mrz.expired }
       : { status: mrz.status, ...(mrz.reason ? { reason: mrz.reason } : {}) };
     return mediaPrepared(m, 'document', { document: { mrz } });
   }

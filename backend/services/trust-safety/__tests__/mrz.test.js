@@ -67,4 +67,51 @@ describe('MRZ', () => {
     expect(crossCheck(m, { lastName: 'Mu\u0308ller' }).mismatches).toEqual([]);
     expect(crossCheck({ ...m, expiryDate: undefined }, {})).toEqual({ mismatches: ['expiryDate'], expired: false });
   });
+
+  describe('filler-count tolerance', () => {
+    const TD2 = ['I<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<', 'D231458907UTO7408122F1204159<<<<<<<6'];
+    it('parses a TD3 specimen with miscounted fillers (50/46) as valid and repaired', () => {
+      const l1 = TD3[0] + '<'.repeat(6), l2 = TD3[1].replace('B<<<<<10', 'B<<<<<<<10');
+      expect([l1.length, l2.length]).toEqual([50, 46]);
+      const m = parseMrz([l1, l2]);
+      expect(m).toMatchObject({ format: 'TD3', valid: true, repaired: true, documentNumber: 'L898902C3', surname: 'ERIKSSON', givenNames: 'ANNA MARIA' });
+    });
+    it('collapses an over-long name separator', () => {
+      const m = parseMrz([TD3[0].replace('ERIKSSON<<ANNA', 'ERIKSSON<<<ANNA'), TD3[1]]);
+      expect(m).toMatchObject({ surname: 'ERIKSSON', givenNames: 'ANNA MARIA', valid: true, repaired: true });
+    });
+    it('returns null (absent) for an extra filler inside the document number', () => {
+      expect(parseMrz([TD3[0], TD3[1].replace('L898902C3', 'L898<902C3')])).toBeNull();
+    });
+    it('parses a TD1 with 31/29/30 lines', () => {
+      const m = parseMrz([TD1[0] + '<', TD1[1].replace('UTO<<<<<<<<<<<6', 'UTO<<<<<<<<<<6'), TD1[2]]);
+      expect(m).toMatchObject({ format: 'TD1', valid: true, repaired: true, documentNumber: 'D23145890' });
+    });
+    it('reads two ~36-char lines as TD2', () => {
+      expect(parseMrz(TD2)).toMatchObject({ format: 'TD2', valid: true, repaired: false });
+      const m = parseMrz([TD2[0] + '<', TD2[1].replace('<<<<<<<6', '<<<<<<6')]);
+      expect(m).toMatchObject({ format: 'TD2', valid: true, repaired: true });
+    });
+    it('leaves exact-length input untouched (repaired: false)', () => {
+      expect(parseMrz(TD3)).toEqual({
+        format: 'TD3', documentType: 'P', issuingState: 'UTO', documentNumber: 'L898902C3', nationality: 'UTO',
+        dateOfBirth: '740812', sex: 'F', expiryDate: '120415', surname: 'ERIKSSON', givenNames: 'ANNA MARIA',
+        checks: { documentNumber: true, dateOfBirth: true, expiryDate: true, personalNumber: true, composite: true },
+        valid: true, repaired: false
+      });
+      expect(parseMrz(TD1).repaired).toBe(false);
+    });
+    it('rejects any line over 90 characters', () => {
+      expect(parseMrz([TD3[0] + '<'.repeat(47), TD3[1]])).toBeNull();
+    });
+    it('returns null on name overflow and on structural failures', () => {
+      expect(parseMrz([TD3[0].replace(/<+$/, '') + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', TD3[1]])).toBeNull();
+      expect(parseMrz([TD3[0], TD3[1].replace('F1204159', 'Q1204159')])).toBeNull();
+      expect(parseMrz([TD3[0], TD3[1].replace('ZE184226B<<<<<', 'ZE184226B<<<<<ABCDEFGHIJKLMNOP')])).toBeNull();
+    });
+    it('still reports a genuine checksum failure as valid:false', () => {
+      const m = parseMrz([TD3[0] + '<<', TD3[1].replace('7408122', '7508122')]);
+      expect(m).toMatchObject({ valid: false, repaired: true });
+    });
+  });
 });

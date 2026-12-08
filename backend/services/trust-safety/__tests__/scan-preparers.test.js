@@ -177,6 +177,42 @@ describe('image preparer', () => {
     expect(p.context.forensicSummary.reusedAcrossSellers).toBe(0);
   });
 
+  describe('pHash owner resolution', () => {
+    const match = (imageId, sellerId) => ({ imageId, sellerId, phash: PHASH, distance: 0 });
+    it('same hash under two TEMP- onboarding ids → no match', async () => {
+      const { db, preparers } = setup({ findSimilar: async () => [match('IMG-B', 'TEMP-B')] });
+      await db.insert('seller_images', 'image_id', 'IMG-A', { ...image, sellerId: 'TEMP-A' });
+      await db.insert('seller_images', 'image_id', 'IMG-B', { ...image, sellerId: 'TEMP-B' });
+      const p = await preparers.image(scan('image', 'IMG-A'));
+      expect(p.context.phashMatches).toEqual([]);
+      expect(p.context.forensicSummary.reusedAcrossSellers).toBe(0);
+    });
+    it('a match indexed under TEMP- but relinked to the same seller → no match', async () => {
+      const { db, preparers } = setup({ findSimilar: async () => [match('IMG-B', 'TEMP-X')] });
+      await db.insert('seller_images', 'image_id', 'IMG-A', { ...image, sellerId: 'SEL-1' });
+      await db.insert('seller_images', 'image_id', 'IMG-B', { ...image, sellerId: 'SEL-1' });
+      const p = await preparers.image(scan('image', 'IMG-A'));
+      expect(p.context.phashMatches).toEqual([]);
+    });
+    it('a match owned by another real seller → match with the current owner', async () => {
+      const { db, preparers } = setup({ findSimilar: async () => [match('IMG-B', 'TEMP-Y')] });
+      await db.insert('seller_images', 'image_id', 'IMG-A', { ...image, sellerId: 'SEL-1' });
+      await db.insert('seller_images', 'image_id', 'IMG-B', { ...image, sellerId: 'SEL-2' });
+      const p = await preparers.image(scan('image', 'IMG-A'));
+      expect(p.context.phashMatches).toEqual([match('IMG-B', 'SEL-2')]);
+      expect(p.context.forensicSummary.reusedAcrossSellers).toBe(1);
+    });
+    it('looks up at most 20 owners', async () => {
+      const many = Array.from({ length: 25 }, (_, i) => match(`IMG-${i}`, `SEL-${i + 10}`));
+      const { db, preparers } = setup({ findSimilar: async () => many });
+      await db.insert('seller_images', 'image_id', 'IMG-A', { ...image, sellerId: 'SEL-1' });
+      const spy = vi.spyOn(db, 'getById');
+      const p = await preparers.image(scan('image', 'IMG-A'));
+      expect(spy.mock.calls.filter(c => c[0] === 'seller_images').length).toBe(1 + 20);
+      expect(p.context.phashMatches).toHaveLength(25);
+    });
+  });
+
   it('invalid media throws MediaError', async () => {
     const { db, preparers } = setup();
     await db.insert('seller_images', 'image_id', 'IMG-1', { sellerId: 'SEL-1', imageData: 'not-an-image' });
@@ -200,8 +236,16 @@ describe('document preparer', () => {
     expect(p.contentType).toBe('document');
     expect(p.content).toMatch(/^document sha256=/);
     expect(p.context.document.mrz).toMatchObject({ status: 'parsed', format: 'TD3', valid: true, mismatches: [], expired: true });
-    expect(p.context.forensicSummary.mrz).toEqual({ status: 'parsed', valid: true, mismatches: [], expired: true });
+    expect(p.context.forensicSummary.mrz).toEqual({ status: 'parsed', valid: true, repaired: false, mismatches: [], expired: true });
     expect(JSON.stringify(p.summary)).not.toMatch(/base64/);
+  });
+
+  it('a filler-miscounted MRZ → parsed with repaired: true in context and summary', async () => {
+    const { db, preparers } = setup({ reader: async () => ({ mrzLines: [TD3[0] + '<'.repeat(6), TD3[1].replace('B<<<<<10', 'B<<<<<<<10')], fullName: 'ANNA MARIA ERIKSSON' }) });
+    await seed(db);
+    const p = await preparers.document(scan('document', 'IMG-D'));
+    expect(p.context.document.mrz).toMatchObject({ status: 'parsed', valid: true, repaired: true });
+    expect(p.context.forensicSummary.mrz).toMatchObject({ status: 'parsed', valid: true, repaired: true });
   });
 
   it('a tampered MRZ → valid: false', async () => {

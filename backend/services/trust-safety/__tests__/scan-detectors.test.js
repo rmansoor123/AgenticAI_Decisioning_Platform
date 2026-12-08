@@ -34,6 +34,13 @@ describe('image_reuse', () => {
 });
 
 describe('document_forgery', () => {
+  it('a checksum failure after filler repair → 0.75, not certain', () => {
+    const r = D.document_forgery('d', { document: { mrz: { status: 'parsed', valid: false, repaired: true, checks: { dateOfBirth: false }, mismatches: [], expired: false } } });
+    expect(r).toMatchObject({ score: 0.75, certain: false });
+    expect(r.evidence[0]).toMatchObject({ reason: 'mrz_checksum_failed_after_repair', span: 'dateOfBirth' });
+    const unrepaired = D.document_forgery('d', { document: { mrz: { status: 'parsed', valid: false, repaired: false, checks: { dateOfBirth: false }, mismatches: [], expired: false } } });
+    expect(unrepaired).toMatchObject({ score: 0.92, certain: true });
+  });
   it('is certain on a failed MRZ checksum', () => {
     const r = D.document_forgery('d', { document: { mrz: { status: 'parsed', valid: false, checks: { dateOfBirth: false, composite: false }, mismatches: [], expired: false } } });
     expect(r).toMatchObject({ score: 0.92, certain: true });

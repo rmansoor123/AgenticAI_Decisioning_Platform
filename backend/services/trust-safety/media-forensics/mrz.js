@@ -25,12 +25,69 @@ function normalize(lines) {
   return arr.map(l => String(l).toUpperCase().replace(/«/g, '<').replace(/\s/g, '')).filter(Boolean);
 }
 
+const MAX_LINE = 90;
+const LINE_CHARS = /^[A-Z0-9<]+$/;
+const DATE6 = /^\d{6}$/;
+const CHECK_POS = /^[0-9<]$/;
+const SEX = /^[MFX<]$/;
+
+/** Vision models miscount '<' fillers. Repair a name field: collapse runs of 3+ fillers
+ *  before a letter to the '<<' separator, drop trailing fillers, re-pad. Overflow → null. */
+function repairName(field, len) {
+  const core = field.replace(/<{3,90}(?=[A-Z])/g, '<<').replace(/<{1,90}$/, '');
+  return core.length > len ? null : core.padEnd(len, '<');
+}
+/** Fixed head + optional field (trailing fillers stripped, re-padded) + fixed tail. */
+function repairOptional(line, head, optLen, tail) {
+  if (line.length < head + tail) return null;
+  const opt = line.slice(head, line.length - tail).replace(/<{1,90}$/, '');
+  if (opt.length > optLen) return null;
+  return line.slice(0, head) + opt.padEnd(optLen, '<') + line.slice(line.length - tail);
+}
+
+function repairLines(l) {
+  if (l.length === 3) {
+    const [a, b, c] = l;
+    if (a.length < 5) return null;
+    const a2 = repairOptional(a, 15, 15, 0), b2 = repairOptional(b, 18, 11, 1);
+    const c2 = repairName(c, 30);
+    return a2 && b2 && c2 ? { format: 'TD1', lines: [a2, b2, c2] } : null;
+  }
+  if (l.length !== 2) return null;
+  const [a, b] = l;
+  let format;
+  if (a.length === 44 && b.length === 44) format = 'TD3';
+  else if (a.length === 36 && b.length === 36) format = 'TD2';
+  else format = a.startsWith('P') || Math.max(a.length, b.length) >= 40 ? 'TD3' : 'TD2';
+  const len = format === 'TD3' ? 44 : 36;
+  if (a.length < 5) return null;
+  const name = repairName(a.slice(5), len - 5);
+  const b2 = format === 'TD3' ? repairOptional(b, 28, 14, 2) : repairOptional(b, 28, 7, 1);
+  return name && b2 ? { format, lines: [a.slice(0, 5) + name, b2] } : null;
+}
+
+/** Structural sanity before any checksum: a transcription that fails this is "absent",
+ *  never a checksum failure (which would read as forgery). */
+function structurallySound(format, [a, b]) {
+  if (format === 'TD1') {
+    return DATE6.test(b.slice(0, 6)) && DATE6.test(b.slice(8, 14)) && SEX.test(b[7])
+      && [a[14], b[6], b[14], b[29]].every(c => CHECK_POS.test(c));
+  }
+  const checkIdx = format === 'TD3' ? [9, 19, 27, 42, 43] : [9, 19, 27, 35];
+  return DATE6.test(b.slice(13, 19)) && DATE6.test(b.slice(21, 27)) && SEX.test(b[20])
+    && checkIdx.every(i => CHECK_POS.test(b[i]));
+}
+
+/** Parse an MRZ. Tolerates miscounted '<' fillers (result carries repaired: true when any
+ *  line was adjusted); returns null for anything that is not structurally an MRZ. */
 export function parseMrz(input) {
   const l = normalize(input);
-  if (l.length === 2 && l[0].length === 44 && l[1].length === 44) return parseTd3or2(l, 'TD3', 44);
-  if (l.length === 2 && l[0].length === 36 && l[1].length === 36) return parseTd3or2(l, 'TD2', 36);
-  if (l.length === 3 && l.every(x => x.length === 30)) return parseTd1(l);
-  return null;
+  if (l.some(x => x.length > MAX_LINE || !LINE_CHARS.test(x))) return null;
+  const fixed = repairLines(l);
+  if (!fixed || !structurallySound(fixed.format, fixed.lines)) return null;
+  const repaired = fixed.lines.some((x, i) => x !== l[i]);
+  const parsed = fixed.format === 'TD1' ? parseTd1(fixed.lines) : parseTd3or2(fixed.lines, fixed.format, fixed.format === 'TD3' ? 44 : 36);
+  return { ...parsed, repaired };
 }
 
 function parseTd3or2([a, b], format, len) {

@@ -42,15 +42,21 @@ function image_reuse(_text, context = {}) {
 function document_forgery(_text, context = {}) {
   const mrz = context.document?.mrz;
   const f = context.forensics;
-  if (mrz?.status === 'parsed' && mrz.valid === false) {
-    const failed = Object.entries(mrz.checks || {}).filter(([, v]) => v === false).map(([k]) => k);
-    return { score: 0.92, certain: true, evidence: [{ reason: 'mrz_checksum_failed', span: failed.join(', ').slice(0, 120) }] };
+  const checksumFailed = mrz?.status === 'parsed' && mrz.valid === false;
+  const failedChecks = () => Object.entries(mrz.checks || {}).filter(([, v]) => v === false).map(([k]) => k).join(', ').slice(0, 120);
+  // An unrepaired checksum failure is certain (0.92). This is deliberately strict for shadow
+  // mode — revisit before promotion (transcription errors on exact-length lines also land here).
+  if (checksumFailed && !mrz.repaired) {
+    return { score: 0.92, certain: true, evidence: [{ reason: 'mrz_checksum_failed', span: failedChecks() }] };
   }
   if (f?.c2pa?.present && f.c2pa.aiGenerated && AI_SOURCE.includes(f.c2pa.validationState)) {
     return { score: 0.95, certain: true, evidence: [{ reason: 'c2pa_ai_generated' }] };
   }
   let score = 0;
   const evidence = [];
+  // The filler count was repaired before parsing, so the failure may be a transcription error:
+  // escalate band, not certain — the judge corroborates.
+  if (checksumFailed) { score = 0.75; evidence.push({ reason: 'mrz_checksum_failed_after_repair', span: failedChecks() }); }
   const mismatches = mrz?.status === 'parsed' ? (mrz.mismatches || []) : [];
   if (mismatches.length) { score = Math.max(score, Math.min(0.9, 0.6 + 0.1 * mismatches.length)); evidence.push({ reason: 'declared_field_mismatch', span: mismatches.join(', ') }); }
   if (mrz?.status === 'parsed' && mrz.expired) { score = Math.max(score, 0.5); evidence.push({ reason: 'document_expired' }); }

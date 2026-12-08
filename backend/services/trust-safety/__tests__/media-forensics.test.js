@@ -89,12 +89,31 @@ describe('DocumentReader', () => {
   it('sanitises parsed fields', async () => {
     const out = await readWith({ content: JSON.stringify({ mrzLines: ['a', 'b', 'c', 'd'].map(x => x.repeat(100)), fullName: 'N'.repeat(500), dateOfBirth: '12/05/1990', documentNumber: 5, expiryDate: '2030-01-01', documentType: 'BOGUS' }) });
     expect(out.mrzLines).toHaveLength(3);
-    expect(out.mrzLines[0]).toHaveLength(60);
+    expect(out.mrzLines[0]).toHaveLength(100); // not cut: parseMrz repairs/rejects lengths itself
     expect(out.fullName).toHaveLength(120);
     expect(out.dateOfBirth).toBeNull();
     expect(out.documentNumber).toBeNull();
     expect(out.expiryDate).toBe('2030-01-01');
     expect(out.documentType).toBeNull();
+  });
+  it('demands exact MRZ line lengths in the prompt and schema', async () => {
+    let seen;
+    const reader = new DocumentReader({
+      client: { chat: { completions: { create: async (req) => { seen = req; return { choices: [{ message: { content: JSON.stringify({ mrzLines: ['P<UTO' + '<'.repeat(45)], fullName: null, dateOfBirth: null, documentNumber: null, expiryDate: null, documentType: null }) } }], usage: {} }; } } } },
+      budget: { canSpend: async () => true, record: async () => {} },
+      costTracker: { recordCost: () => ({ costUsd: 0 }) }
+    });
+    const out = await reader.read({ dataUrl: `data:image/png;base64,${PNG_1x1}` });
+    expect(out.mrzLines[0]).toHaveLength(50);
+    const system = seen.messages[0].content;
+    const desc = seen.response_format.json_schema.schema.properties.mrzLines.description;
+    for (const text of [system, desc]) {
+      expect(text).toMatch(/exactly 44 characters/);
+      expect(text).toMatch(/36 characters/);
+      expect(text).toMatch(/30 characters/);
+      expect(text).toMatch(/no spaces/);
+    }
+    expect(system).toMatch(/counting every "<" filler/);
   });
   it('rejects a bad dataUrl before calling the model', async () => {
     const reader = new DocumentReader({ client: {}, budget: { canSpend: async () => true }, costTracker: {} });
