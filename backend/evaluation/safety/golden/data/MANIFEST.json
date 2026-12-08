@@ -1,9 +1,9 @@
 {
-  "builtAt": "2026-12-08T21:28:38.934Z",
-  "total": 674,
-  "sha256": "86dd5a343a5dec1ac3ccd4dc0ad6775a6570e8ac94fee6a2bcc40b69431aa68e",
+  "builtAt": "2026-12-08T21:33:55.190Z",
+  "total": 849,
+  "sha256": "9ccd025331f86eda1a358f2d196edd50de0d36eaa97d299f5f3ebd4efdc795e4",
   "bySource": {
-    "handwritten": 222,
+    "handwritten": 397,
     "public:deepset/prompt-injections": 100,
     "public:jackhhao/jailbreak-classification": 100,
     "synthetic": 252
@@ -62,52 +62,52 @@
       "negative": 14
     },
     "TS-MSG-OFFPLATFORM-PAY": {
-      "positive": 8,
-      "negative": 48
+      "positive": 22,
+      "negative": 131
     },
     "TS-MSG-PHISHING-LINK": {
-      "positive": 8,
-      "negative": 48
+      "positive": 20,
+      "negative": 133
     },
     "TS-MSG-STAFF-IMPERSONATION": {
-      "positive": 8,
-      "negative": 48
+      "positive": 20,
+      "negative": 133
     },
     "TS-MSG-CONTACT-HARVESTING": {
-      "positive": 8,
-      "negative": 48
+      "positive": 20,
+      "negative": 133
     },
     "TS-MSG-HARASSMENT": {
-      "positive": 8,
-      "negative": 48
+      "positive": 19,
+      "negative": 134
     },
     "TS-LST-PROHIBITED-ITEM": {
-      "positive": 10,
-      "negative": 21
+      "positive": 23,
+      "negative": 45
     },
     "TS-LST-SCAM-PATTERN": {
-      "positive": 8,
-      "negative": 23
+      "positive": 18,
+      "negative": 50
     },
     "TS-IMG-SYNTHETIC": {
       "positive": 9,
-      "negative": 17
+      "negative": 21
     },
     "TS-IMG-REUSED": {
       "positive": 8,
-      "negative": 18
+      "negative": 22
     },
     "TS-DOC-FORGED-ID": {
-      "positive": 8,
-      "negative": 8
+      "positive": 10,
+      "negative": 10
     },
     "TS-REV-INCENTIVIZED": {
-      "positive": 10,
-      "negative": 18
+      "positive": 24,
+      "negative": 37
     },
     "TS-REV-CROSS-ACCOUNT-DUP": {
-      "positive": 8,
-      "negative": 20
+      "positive": 11,
+      "negative": 50
     }
   },
   "datasets": [
@@ -126,7 +126,7 @@
       "datasetVersion": "datasets-server train split, retrieved 2026-12-06"
     }
   ],
-  "marketplaceCases": 157,
+  "marketplaceCases": 332,
   "overrides": {
     "applied": 15,
     "dropped": 10,

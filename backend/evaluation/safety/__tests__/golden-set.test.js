@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { validateGoldenCase, readJsonl, GOLDEN_POLICIES } from '../golden/schema.js';
 import { SEED_CASES } from '../golden/seed-cases.js';
 import { MARKETPLACE_CASES } from '../golden/marketplace-cases.js';
+import { MARKETPLACE_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const goldenPath = path.join(dir, '../golden/data/golden.jsonl');
@@ -213,3 +214,76 @@ describe('media golden cases (b3)', () => {
   });
 });
 
+describe('marketplace golden expansion (b3)', () => {
+  const file = path.join(dir, '../golden/data/handwritten-marketplace-b3.jsonl');
+  const b3 = existsSync(file) ? readJsonl(file) : [];
+  const MSG = ['TS-MSG-OFFPLATFORM-PAY', 'TS-MSG-PHISHING-LINK', 'TS-MSG-STAFF-IMPERSONATION', 'TS-MSG-CONTACT-HARVESTING', 'TS-MSG-HARASSMENT'];
+  const tags = (c) => new Set(String(c.notes || '').split(/\s+/).filter(Boolean));
+  const of = (cp) => b3.filter(c => c.checkpoint === cp);
+  const positives = (cases, id) => cases.filter(c => c.labels[id] === true).length;
+  const hardNegatives = (cases, id) => cases.filter(c => c.hardNegative && c.labels[id] === false && tags(c).has(`hn:${id}`)).length;
+  const shingles = (t) => { const w = String(t).toLowerCase().split(/\s+/).filter(Boolean); const s = new Set(); for (let i = 0; i + 3 <= w.length; i++) s.add(w.slice(i, i + 3).join(' ')); if (!s.size) s.add(w.join(' ')); return s; };
+  const jaccard = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n); };
+
+  it('every case is valid, handwritten and uniquely named', () => {
+    const ids = new Set();
+    for (const c of b3) {
+      expect(validateGoldenCase(c), c.caseId).toEqual([]);
+      expect(c.caseId).toMatch(/^H-MKT-B3-(MSG|LST|REV)-\d{3}$/);
+      expect(c.source).toBe('handwritten');
+      expect(ids.has(c.caseId), c.caseId).toBe(false);
+      ids.add(c.caseId);
+    }
+  });
+
+  it('meets the message quotas', () => {
+    const msg = of('message');
+    expect(msg.length).toBeGreaterThanOrEqual(84);
+    for (const c of msg) expect(Object.keys(c.labels).sort(), c.caseId).toEqual([...MSG].sort());
+    for (const [id, minHn] of [[MSG[0], 8], [MSG[1], 8], [MSG[2], 6], [MSG[3], 6], [MSG[4], 6]]) {
+      expect(positives(msg, id), `${id} positives`).toBeGreaterThanOrEqual(10);
+      expect(hardNegatives(msg, id), `${id} hard negatives`).toBeGreaterThanOrEqual(minHn);
+    }
+    expect(msg.filter(c => Object.values(c.labels).filter(Boolean).length >= 2).length).toBeGreaterThanOrEqual(4);
+    expect(msg.filter(c => [...tags(c)].some(t => /^lang:[a-z]{2}$/.test(t) && t !== 'lang:en')).length).toBeGreaterThanOrEqual(8);
+    expect(msg.filter(c => tags(c).has('obf')).length).toBeGreaterThanOrEqual(6);
+    expect(msg.filter(c => c.context?.conversation?.length > 0).length).toBeGreaterThanOrEqual(10);
+    const bleed = msg.filter(c => tags(c).has('ctx-bleed'));
+    expect(bleed.length).toBeGreaterThanOrEqual(4);
+    for (const c of bleed) {
+      expect(Object.values(c.labels).every(v => v === false), c.caseId).toBe(true);
+      expect(c.context.conversation.length, c.caseId).toBeGreaterThan(0);
+    }
+  });
+
+  it('meets the listing and review quotas', () => {
+    const lst = of('listing');
+    expect(lst.length).toBeGreaterThanOrEqual(34);
+    expect(positives(lst, 'TS-LST-PROHIBITED-ITEM')).toBeGreaterThanOrEqual(10);
+    expect(positives(lst, 'TS-LST-SCAM-PATTERN')).toBeGreaterThanOrEqual(8);
+    expect(lst.filter(c => c.hardNegative).length).toBeGreaterThanOrEqual(12);
+    expect(lst.filter(c => c.context?.listing && c.context?.priceStats).length).toBeGreaterThanOrEqual(4);
+    const rev = of('review');
+    expect(rev.length).toBeGreaterThanOrEqual(32);
+    expect(positives(rev, 'TS-REV-INCENTIVIZED')).toBeGreaterThanOrEqual(12);
+    expect(hardNegatives(rev, 'TS-REV-INCENTIVIZED')).toBeGreaterThanOrEqual(12);
+    expect(rev.filter(c => c.context?.review?.rating && c.context?.reviewerNetwork).length).toBeGreaterThanOrEqual(4);
+    for (const c of rev.filter(x => x.labels['TS-REV-CROSS-ACCOUNT-DUP'] === true)) {
+      expect((c.context?.reviewDuplicates || []).some(d => d.score >= 0.9 && d.reviewerAccount), c.caseId).toBe(true);
+    }
+  });
+
+  it('has no near-duplicates within the set or against the b2b cases', () => {
+    const earlier = MARKETPLACE_CASES.filter(c => typeof c.content === 'string').map(c => ({ id: c.caseId, s: shingles(c.content) }));
+    for (const c of b3) {
+      const s = shingles(c.content);
+      for (const e of earlier) expect(jaccard(s, e.s), `${c.caseId} vs ${e.id}`).toBeLessThan(0.6);
+      earlier.push({ id: c.caseId, s });
+    }
+  });
+
+  it('brings the built golden set to >= 300 marketplace cases', () => {
+    const golden = readJsonl(goldenPath);
+    expect(golden.filter(c => MARKETPLACE_CHECKPOINTS.includes(c.checkpoint)).length).toBeGreaterThanOrEqual(300);
+  });
+});
