@@ -200,6 +200,10 @@ export class ClaimVerifier {
           : { ...claims[i], label: 'unsupported', confidence: 0, method: 'llm' };
       }
     }
-    return { ...aggregateClaims(results), costUsd };
+    // The extractor reads untrusted evidence previews, so an injected tool result may try to make it return no
+    // claims (no claims, no contradiction). Zero claims from a rationale that states numeric facts is suspicious:
+    // flag it so the grounding layer records it as evidence.
+    const noClaimsFromNumericRationale = claims.length === 0 && /\d/.test(String(rationale));
+    return { ...aggregateClaims(results), noClaimsFromNumericRationale, costUsd };
   }
 }

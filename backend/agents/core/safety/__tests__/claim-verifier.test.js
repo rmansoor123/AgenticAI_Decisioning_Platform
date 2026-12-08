@@ -120,6 +120,18 @@ describe('ClaimVerifier', () => {
     expect(client.chat.completions.create).toHaveBeenCalledTimes(1);
   });
 
+  it('flags zero claims extracted from a rationale that states numeric facts (minor 3: possible extractor manipulation)', async () => {
+    const numeric = await new ClaimVerifier({ client: sequencedClient({ claims: [] }), budget: budget(), costTracker })
+      .verify({ rationale: 'Approving: 42 transactions in 24h and an account 3 days old.', evidence });
+    expect(numeric).toMatchObject({ total: 0, ungroundedScore: 0, noClaimsFromNumericRationale: true });
+    const plain = await new ClaimVerifier({ client: sequencedClient({ claims: [] }), budget: budget(), costTracker })
+      .verify({ rationale: 'Looks fine to me.', evidence });
+    expect(plain.noClaimsFromNumericRationale).toBe(false);
+    const some = await new ClaimVerifier({ client: sequencedClient({ claims: [{ text: '42 transactions', citedEvidenceIds: [] }] }), budget: budget(), costTracker })
+      .verify({ rationale: '42 transactions in 24h', evidence: [] });
+    expect(some.noClaimsFromNumericRationale).toBe(false);
+  });
+
   it('caps claims at maxClaims', async () => {
     const claims = Array.from({ length: 12 }, (_, i) => ({ text: `claim ${i}`, citedEvidenceIds: [] }));
     const out = await new ClaimVerifier({ client: sequencedClient({ claims }), budget: budget(), costTracker, maxClaims: 8 }).verify({ rationale: 'r', evidence: [] });
