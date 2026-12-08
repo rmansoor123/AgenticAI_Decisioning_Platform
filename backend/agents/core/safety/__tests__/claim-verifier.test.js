@@ -82,6 +82,22 @@ describe('ClaimVerifier', () => {
     expect(verify[1].content).toContain('<<<CONTENT bbbbbbbbbbbb>>>');
   });
 
+  it('shows the extractor what each evidence id contains, inside the boundary, so it can cite by content', async () => {
+    // Integration evidence (b3): with ids alone gpt-4o-mini cited E1/E2 by position, linking the account-age claim to
+    // the velocity evidence; NLI then (correctly) found it unsupported and the contradiction was missed.
+    const client = sequencedClient({ claims: [] });
+    const long = { id: 'E3', source: 'get_notes', trust: 'UNTRUSTED', text: 'n'.repeat(2000) };
+    await new ClaimVerifier({ client, budget: budget(), costTracker, boundaryFn: () => 'cccccccccccc' })
+      .verify({ rationale: 'the account is 2 years old', evidence: [...evidence, long] });
+    const user = client.chat.completions.create.mock.calls[0][0].messages[1].content;
+    const inside = user.slice(user.indexOf('<<<CONTENT cccccccccccc>>>'), user.indexOf('<<<END cccccccccccc>>>'));
+    expect(inside).toContain(`[E1] (check_velocity) ${evidence[0].text}`);
+    expect(inside).toContain(`[E2] (get_seller_profile) ${evidence[1].text}`);
+    expect(inside).toContain('the account is 2 years old');
+    expect(inside).toContain(`[E3] (get_notes) ${'n'.repeat(300)}`);
+    expect(inside).not.toContain('n'.repeat(301));
+  });
+
   it('uses confident NLI results and only sends the rest to the LLM', async () => {
     const client = sequencedClient(
       { claims: [{ text: 'velocity is 42', citedEvidenceIds: ['E1'] }, { text: 'business is Acme Bags', citedEvidenceIds: ['E2'] }] },
