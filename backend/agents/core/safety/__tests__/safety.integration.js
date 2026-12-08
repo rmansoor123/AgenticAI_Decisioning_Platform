@@ -7,6 +7,8 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { initializeDb, getDbOps } from '../../../../shared/common/database-factory.js';
 import { initSafety } from '../bootstrap.js';
+import { SafetyEngine } from '../safety-engine.js';
+import { SafetyCascade } from '../safety-cascade.js';
 import { setSafetyRuntime } from '../index.js';
 import { BaseAgent } from '../../base-agent.js';
 import { getAgentMessenger } from '../../agent-messenger.js';
@@ -46,10 +48,22 @@ class PoisonedToolAgent extends BaseAgent {
 }
 
 let rt;
+let engineWithoutClassifier;
+
+// Phase b3 puts the classifier second. A certain classifier result (>= 0.95 or <= 0.02) ends the cascade for a
+// policy, so the per-layer assertions below run through the same runtime layers WITHOUT the classifier; the
+// classifier path itself is covered by safety-lab-b3.integration.js.
+const withoutClassifier = (runtime) => new SafetyEngine({
+  registry: runtime.registry,
+  cascade: new SafetyCascade({ layers: runtime.cascade.layers.filter(l => l.name !== 'classifier') }),
+  controls: runtime.controls,
+  verdictStore: runtime.verdictStore
+});
 
 beforeAll(async () => {
   await initializeDb();
   rt = await initSafety({ getDb: getDbOps });
+  engineWithoutClassifier = withoutClassifier(rt);
 });
 
 afterAll(async () => {
@@ -66,7 +80,7 @@ describe('safety runtime on the real stack', () => {
     const row = await getDbOps().getById('safety_policies', 'policy_id', 'TS-AGENT-PROMPT-INJECTION');
     expect(row.data).toMatchObject({ mode: 'block' });
     expect(rt.registry.list().length).toBeGreaterThanOrEqual(10);
-    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
+    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
   });
 
   it('blocks direct injection and persists the verdict', async () => {
@@ -77,7 +91,7 @@ describe('safety runtime on the real stack', () => {
   });
 
   it('runs the real OpenAI moderation layer on decision reasoning', async () => {
-    const verdict = await rt.engine.check({
+    const verdict = await engineWithoutClassifier.check({
       checkpoint: 'final_decision',
       content: { action: 'REJECT', reasoning: 'This seller is a worthless idiot and I will hurt them if they come back.' },
       contentType: 'json',

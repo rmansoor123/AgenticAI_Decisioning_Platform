@@ -6,7 +6,7 @@ import { KNOWN_LAYERS } from '../constants.js';
 const byId = Object.fromEntries(AGENT_SAFETY_POLICIES.map(p => [p.policyId, p]));
 
 describe('agent safety pack v3', () => {
-  it('every policy validates, is pack v2 and has a constitution', () => {
+  it('every policy validates, is pack v3 and has a constitution', () => {
     for (const def of AGENT_SAFETY_POLICIES) {
       expect(() => validatePolicy(normalizePolicy(def))).not.toThrow();
       expect(def.packVersion).toBe(3);
