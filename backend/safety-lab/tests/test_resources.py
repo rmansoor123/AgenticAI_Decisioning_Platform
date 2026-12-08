@@ -89,7 +89,8 @@ def test_concurrent_cold_loads_cannot_both_pass_admission_against_the_same_free_
     state = {"resident": 0, "peak_overlap": 0}
     in_load = threading.Event()
     release = threading.Event()
-    free = 10 * GIB
+    free = 9 * GIB
+    b_sized = threading.Event()
 
     def available():
         return free - state["resident"]
@@ -104,7 +105,7 @@ def test_concurrent_cold_loads_cannot_both_pass_admission_against_the_same_free_
 
     mgr = ModelManager(idle_seconds=600, available_fn=available, clock=FakeClock())
     mgr.register("a", "test", loader=make_loader(), size_fn=lambda: 3 * GIB)
-    mgr.register("b", "test", loader=make_loader(), size_fn=lambda: 3 * GIB)   # each needs 7 GiB; free is 10
+    mgr.register("b", "test", loader=make_loader(), size_fn=lambda: b_sized.set() or 3 * GIB)   # each needs 7 GiB; free is 9
     results = {}
 
     def run(name):
@@ -118,6 +119,7 @@ def test_concurrent_cold_loads_cannot_both_pass_admission_against_the_same_free_
     ta.start()
     assert in_load.wait(2)
     tb.start()
+    b_sized.wait(0.5)          # without the manager-wide lock b reaches admission here, while a is still loading
     release.set()
     ta.join(5)
     tb.join(5)
