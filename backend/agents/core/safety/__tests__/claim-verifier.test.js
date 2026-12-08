@@ -125,4 +125,39 @@ describe('ClaimVerifier', () => {
     await expect(new ClaimVerifier({ client, budget: budget(), costTracker, rateLimiter: { tryAcquire: () => false } }).verify({ rationale: 'r', evidence })).rejects.toMatchObject({ name: 'LayerSkippedError', reason: 'rate_limited' });
     expect(client.chat.completions.create).not.toHaveBeenCalled();
   });
+  it('verifies all linked claims with one NLI batch call when the client offers one', async () => {
+    const client = sequencedClient(
+      { claims: [{ text: 'velocity is 42', citedEvidenceIds: ['E1'] }, { text: 'business is Acme Bags', citedEvidenceIds: ['E2'] }, { text: 'banned before', citedEvidenceIds: [] }] },
+      { verdicts: [{ claimIndex: 1, label: 'supported', confidence: 0.8 }] }
+    );
+    const nli = { classify: vi.fn(), classifyBatch: vi.fn(async (pairs) => {
+      expect(pairs).toHaveLength(2);
+      expect(pairs[0]).toEqual({ premise: evidence[0].text, hypothesis: 'velocity is 42' });
+      return [{ label: 'supported', confidence: 0.95 }, { label: 'contradicted', confidence: 0.55 }];
+    }) };
+    const out = await new ClaimVerifier({ client, budget: budget(), costTracker, nli }).verify({ rationale: 'r', evidence });
+    expect(out.claims.map(c => c.method)).toEqual(['nli', 'llm', 'no_evidence']);
+    expect(nli.classify).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the LLM for every claim when the NLI batch fails', async () => {
+    const client = sequencedClient(
+      { claims: [{ text: 'velocity is 42', citedEvidenceIds: ['E1'] }] },
+      { verdicts: [{ claimIndex: 0, label: 'supported', confidence: 0.9 }] }
+    );
+    const nli = { classifyBatch: vi.fn(async () => { throw new Error('lab down'); }) };
+    const out = await new ClaimVerifier({ client, budget: budget(), costTracker, nli }).verify({ rationale: 'r', evidence });
+    expect(out.claims[0]).toMatchObject({ method: 'llm', label: 'supported' });
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds the NLI premise like the LLM path: 1500 chars per evidence text, 20000 in total (P4)', async () => {
+    const big = Array.from({ length: 20 }, (_, k) => ({ id: `B${k}`, source: 's', trust: 'trusted', text: `${k}`.padEnd(5000, 'x') }));
+    const client = sequencedClient({ claims: [{ text: 'claim', citedEvidenceIds: big.map(e => e.id) }] });
+    const nli = { classifyBatch: vi.fn(async (pairs) => pairs.map(() => ({ label: 'supported', confidence: 0.9 }))) };
+    await new ClaimVerifier({ client, budget: budget(), costTracker, nli }).verify({ rationale: 'r', evidence: big });
+    const { premise } = nli.classifyBatch.mock.calls[0][0][0];
+    expect(premise.length).toBeLessThanOrEqual(20000);
+    expect(premise.split('\n')[0]).toHaveLength(1500);
+  });
 });

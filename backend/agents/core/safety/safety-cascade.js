@@ -6,7 +6,7 @@
  *    about when it is high/critical severity (ALWAYS_ESCALATE_SEVERITIES), or
  *    when its score is in the uncertainty band [flag - 0.2, block). Low and
  *    medium policies use the band rule only.
- *  - Score fusion: a certain layer wins; otherwise the LLM judge overrides;
+ *  - Score fusion: a certain layer wins (never lowering the prior score when it sets noDowngrade); otherwise the LLM judge overrides;
  *    otherwise the max score across layers.
  *  - Budget overrun returns a partial result plus a continuation that
  *    finishes the remaining layers (the in-flight layer is awaited, not re-run).
@@ -46,6 +46,12 @@ export const ALWAYS_ESCALATE_SEVERITIES = Object.freeze(['high', 'critical']);
 
 /** Policy modes whose expensive layers may run in the background (late verdict). */
 export const BACKGROUND_MODES = Object.freeze(new Set(['shadow', 'draft', 'retired']));
+
+/** A layer's noDowngrade is either a boolean for its whole output or a per-policy map. */
+function noDowngradeFor(out, policyId) {
+  const nd = out?.noDowngrade;
+  return nd === true || (nd !== null && typeof nd === 'object' && nd[policyId] === true);
+}
 
 function inUncertaintyBand(score, thresholds) {
   return score >= bandFloor(thresholds) && score < thresholds.block;
@@ -236,10 +242,11 @@ export class SafetyCascade {
       st.layerScores[layerName] = score;
       st.evidence.push(...(out.evidence?.[policyId] || []).map(e => ({ layer: layerName, ...e })));
       if (out.certain?.[policyId]) {
-        st.score = score;
+        // A certain layer wins; with noDowngrade (e.g. a certain classifier violation) it never lowers the prior score.
+        st.score = noDowngradeFor(out, policyId) ? Math.max(st.score, score) : score;
         st.certain = true;
       } else if (layerName === 'llm_judge') {
-        let next = out.noDowngrade ? Math.max(st.score, score) : score;
+        let next = noDowngradeFor(out, policyId) ? Math.max(st.score, score) : score;
         const policy = state.policyById?.[policyId];
         const cap = policy?.judgeSoleCap;
         if (typeof cap === 'number' && next > cap) {

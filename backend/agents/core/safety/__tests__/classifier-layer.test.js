@@ -85,10 +85,11 @@ describe('ClassifierLayer', () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
-  it('a certain violation never lowers an earlier higher score', async () => {
+  it('a certain violation reports the raw probability and asks the cascade not to lower the fused score', async () => {
     const out = await new ClassifierLayer({ client: lab({ A: 0.96 }) }).evaluate('x', { policies: [policy('A')], priorScores: { A: 0.99 } });
     expect(out.certain.A).toBe(true);
-    expect(out.scores.A).toBe(0.99);
+    expect(out.scores.A).toBe(0.96);
+    expect(out.noDowngrade).toEqual({ A: true });
     expect(out.evidence.A[0].probability).toBe(0.96);
   });
 

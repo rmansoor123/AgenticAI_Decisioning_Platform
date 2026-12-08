@@ -8,6 +8,7 @@ import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
 import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS, PRIVATE_CONTENT_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
 import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
+import { classifierStaleness } from '../../../agents/core/safety/layers/classifier-layer.js';
 import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
 
 const router = express.Router();
@@ -69,13 +70,28 @@ router.get('/status', handle(async (_req, res) => {
   try { spentTodayUsd = rt.budget ? await rt.budget.spentToday() : null; } catch { spentTodayUsd = null; }
   let partitions = null;
   try { partitions = typeof rt.budget?.partitionSnapshot === 'function' ? await rt.budget.partitionSnapshot() : null; } catch { partitions = null; }
+  let safetyLab = null;
+  if (rt.safetyLabClient) {
+    const policies = rt.registry.list();
+    try {
+      const h = await rt.safetyLabClient.health({ timeoutMs: 1500 });
+      safetyLab = {
+        reachable: true, device: h.device, mpsMemoryFraction: h.mpsMemoryFraction, idleUnloadSeconds: h.idleUnloadSeconds,
+        memory: h.memory, models: h.models, classifier: h.classifier, nli: h.nli,
+        staleness: classifierStaleness(h.classifier, policies)
+      };
+    } catch (err) {
+      safetyLab = { reachable: false, error: String(err?.message || err).slice(0, 200), staleness: classifierStaleness(null, policies) };
+    }
+  }
   res.json({ success: true, data: {
     enabled: true,
     layers: rt.cascade.installedLayerNames(),
     layerStatus: rt.layerStatus || [],
     budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd, ...(partitions ? { partitions } : {}) } : null,
     policyCount: rt.registry.list().length,
-    controls: rt.controls.snapshot()
+    controls: rt.controls.snapshot(),
+    safetyLab
   } });
 }));
 

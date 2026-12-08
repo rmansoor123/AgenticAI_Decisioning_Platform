@@ -48,6 +48,20 @@ describe('cascade hooks for the classifier', () => {
     expect(recordFailure).not.toHaveBeenCalled();
   });
 
+  it('a certain violation records the raw probability as the layer score; only the fused score takes max(prob, prior)', async () => {
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.96 } }) } });
+    const judge = stub('llm_judge', { P: 0.1 }, { expensive: true });
+    const out = await run([stub('rules', { P: 0.99 }), classifier, judge]);
+    expect(out.perPolicy.P.layerScores.classifier).toBe(0.96);
+    expect(out.perPolicy.P.score).toBe(0.99);
+    expect(out.perPolicy.P.certain).toBe(true);
+    expect(judge.evaluate).not.toHaveBeenCalled();
+
+    const higher = await run([stub('rules', { P: 0.3 }), classifier]);
+    expect(higher.perPolicy.P.layerScores.classifier).toBe(0.96);
+    expect(higher.perPolicy.P.score).toBe(0.96);
+  });
+
   it('admission refusal degrades without a breaker failure; an outage is a breaker failure', async () => {
     const failing = (code) => new ClassifierLayer({ client: { classify: async () => { throw new SafetyLabError('x', { code }); } } });
     for (const [code, failures] of [['admission_refused', 0], ['unreachable', 1]]) {

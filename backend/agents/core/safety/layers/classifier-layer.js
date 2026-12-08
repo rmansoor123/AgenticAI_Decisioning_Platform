@@ -6,8 +6,9 @@
  *  - prob <= 0.02 is a certain negative, unless an earlier layer already put the policy at or above its
  *    uncertainty-band floor (flag - 0.2): then it is an ordinary score and later layers still run, so a
  *    classifier negative never erases a rules hit.
- * A certain violation reports max(probability, prior fused score), so it never lowers an earlier higher score;
- * evidence keeps the raw probability. Being certain, it also skips the expensive layers (LLM judge) for that
+ * Every per-layer score is the model's raw probability (it is what the verdict records for this layer). A certain
+ * violation also sets noDowngrade[policyId], so the cascade fuses it as max(probability, prior fused score) and
+ * never lowers an earlier higher score. Being certain, it also skips the expensive layers (LLM judge) for that
  * policy, including high/critical ones that otherwise always escalate. No pack sets block above 0.95, so a
  * certain violation is never inside the uncertainty band [flag - 0.2, block).
  * A policy the model has no label for is a no-op.
@@ -102,6 +103,11 @@ export class ClassifierLayer {
     return this.modelVersion;
   }
 
+  /** Startup already warned that no model is active (bootstrap): the first per-request warning waits one interval. */
+  markNoModelWarned() {
+    this._lastNoModelWarnAt = this.clock();
+  }
+
   _warnNoModel(err) {
     const now = this.clock();
     if (this._lastNoModelWarnAt !== null && now - this._lastNoModelWarnAt < this.noModelWarnIntervalMs) return;
@@ -132,6 +138,7 @@ export class ClassifierLayer {
     const scores = {};
     const certain = {};
     const evidence = {};
+    const noDowngrade = {};
     for (const p of policies) {
       const prob = res?.scores?.[p.policyId];
       if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label unknown to the model: no-op
@@ -139,14 +146,15 @@ export class ClassifierLayer {
       const prior = Number(priorScores[p.policyId]) || 0;
       const high = v >= this.certainHigh;
       const low = !high && v <= this.certainLow && prior < bandFloor(p.thresholds);
-      scores[p.policyId] = high ? Math.max(v, prior) : v;
+      scores[p.policyId] = v;
       certain[p.policyId] = high || low;
+      if (high) noDowngrade[p.policyId] = true;
       evidence[p.policyId] = [{
         reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',
         probability: round(v),
         modelVersion: this.modelVersion
       }];
     }
-    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: 0 };
+    return { scores, certain, evidence, noDowngrade, latencyMs: performance.now() - started, costUsd: 0 };
   }
 }

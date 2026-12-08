@@ -7,15 +7,18 @@ const budget = { canSpend: async () => true, record: async () => {} };
 const costTracker = { recordCost: () => ({ costUsd: 0 }) };
 const makeOpenAI = vi.fn((opts) => ({ opts }));
 const moderation = () => ({ name: 'moderation', expensive: false, supports: () => true, evaluate: async () => ({}) });
+const labWithModel = { health: async () => ({ classifier: { modelId: 'SCLF-1' } }), nliClassify: async () => ({}), nliClassifyBatch: async () => [] };
+const labNoModel = { health: async () => ({ classifier: null }) };
+const labDown = { health: async () => { throw new Error('ECONNREFUSED'); } };
 
 describe('buildLayers', () => {
   it('installs every layer in cascade order when everything is available', async () => {
     const { layers, layerStatus } = await buildLayers({
       env: { OPENAI_API_KEY: 'sk-test', SAFETY_LLAMA_GUARD_MODEL: 'llama-guard3:8b', OLLAMA_BASE_URL: 'http://localhost:11434/v1' },
-      vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: moderation
+      vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: moderation, safetyLabClient: labWithModel
     });
-    expect(layers.map(l => l.name)).toEqual(['rules', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
-    expect(layerStatus.every(s => s.installed)).toBe(true);
+    expect(layers.map(l => l.name)).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
+    expect(layerStatus.every(s => s.installed && !s.reason)).toBe(true);
     expect(makeOpenAI).toHaveBeenCalledWith(expect.objectContaining({ baseURL: 'http://localhost:11434/v1' }));
   });
 
@@ -47,6 +50,69 @@ describe('buildLayers', () => {
       env: {}, vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: () => null
     });
     expect(layers.map(l => l.name)).toEqual(['rules', 'similarity', 'llama_guard']);
+    warn.mockRestore();
+  });
+});
+
+describe('buildLayers — safety-lab (b3)', () => {
+  const base = { env: { OPENAI_API_KEY: 'sk-test' }, vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: moderation };
+
+  it('keeps the classifier installed behind its breaker when the lab is down, with a start hint', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { layers, layerStatus } = await buildLayers({ ...base, safetyLabClient: labDown });
+    expect(layers.map(l => l.name)).toContain('classifier');
+    expect(layerStatus.find(s => s.name === 'classifier').reason).toContain('uvicorn --factory safety_lab.app:create_app');
+    warn.mockRestore();
+  });
+
+  it('says how to train when the lab has no active classifier', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { layerStatus } = await buildLayers({ ...base, safetyLabClient: labNoModel });
+    expect(layerStatus.find(s => s.name === 'classifier')).toMatchObject({ installed: true });
+    expect(layerStatus.find(s => s.name === 'classifier').reason).toContain('safety:classifier:train');
+    warn.mockRestore();
+  });
+
+  it('passes an NLI client to the claim verifier, and none without a lab client', async () => {
+    const nli = { classify: vi.fn() };
+    const withLab = await buildLayers({ ...base, safetyLabClient: labWithModel, nliFactory: vi.fn(() => nli) });
+    expect(withLab.layers.find(l => l.name === 'grounding').verifier.nli).toBe(nli);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const without = await buildLayers(base);
+    expect(without.layers.map(l => l.name)).not.toContain('classifier');
+    expect(without.layers.find(l => l.name === 'grounding').verifier.nli).toBe(null);
+    warn.mockRestore();
+  });
+
+  it('seeds the classifier cache tag from /health classifier.version; empty when the lab is down at boot (P8)', async () => {
+    const lab = { health: async () => ({ classifier: { modelId: 'SCLF-1', version: '3' } }) };
+    const up = await buildLayers({ ...base, safetyLabClient: lab });
+    expect(up.layers.find(l => l.name === 'classifier').cacheTag()).toBe('3');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const down = await buildLayers({ ...base, safetyLabClient: labDown });
+    expect(down.layers.find(l => l.name === 'classifier').cacheTag()).toBe(null);
+    warn.mockRestore();
+  });
+
+  it('with no trained model: one startup warning, the layer is a no-op and verdicts are not degraded (P3)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { SafetyLabError } = await import('../layers/safety-lab-client.js');
+    const lab = { ...labNoModel, classify: async () => { throw new SafetyLabError('no model', { code: 'no_model' }); } };
+    const { layers, layerStatus } = await buildLayers({ ...base, safetyLabClient: lab });
+    expect(layerStatus.find(s => s.name === 'classifier').reason).not.toContain('as degraded');
+    const classifierWarnings = () => warn.mock.calls.filter(c => String(c[0]).includes('classifier')).length;
+    expect(classifierWarnings()).toBe(1);
+    const out = await layers.find(l => l.name === 'classifier').evaluate('hello', { policies: [{ policyId: 'P', thresholds: { flag: 0.5 } }] });
+    expect(out.scores).toEqual({});
+    expect(classifierWarnings()).toBe(1);   // the startup warning covers the first requests
+    warn.mockRestore();
+  });
+
+  it('boot never fails because the lab is down, even when health() hangs past its timeout', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const health = vi.fn(async () => { throw Object.assign(new Error('safety-lab /health timed out'), { code: 'timeout' }); });
+    await expect(buildLayers({ ...base, safetyLabClient: { health } })).resolves.toBeTruthy();
+    expect(health).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expect.any(Number) }));
     warn.mockRestore();
   });
 });

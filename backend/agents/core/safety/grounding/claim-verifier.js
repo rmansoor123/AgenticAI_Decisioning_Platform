@@ -2,8 +2,9 @@
 /**
  * Claim-level grounding (spec §5.4). One structured call extracts atomic claims
  * from a decision rationale; each claim is linked to evidence (cited ids, else
- * token overlap); claims are verified by an NLI model when one is supplied and
- * confident (plan b3), otherwise by one batched gpt-4o-mini call. Claims with no
+ * token overlap); claims are verified by an NLI model when one is supplied (one
+ * batch call per verification) and confident >= nliMinConfidence (plan b3);
+ * the rest go to one batched gpt-4o-mini call. Claims with no
  * linked evidence are unsupported without any model call.
  */
 import { randomBytes } from 'crypto';
@@ -11,6 +12,9 @@ import { LayerSkippedError } from '../constants.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
 
 const LABELS = ['supported', 'contradicted', 'unsupported'];
+const EVIDENCE_MAX_CHARS = 1500;        // per evidence text, NLI and LLM paths alike
+const NLI_PREMISE_MAX_CHARS = 20000;    // safety-lab NliPair.premise max_length
+const NLI_BATCH_MAX_PAIRS = 32;         // safety-lab NliBatch.pairs max_length
 
 // Prompts name the per-call boundary in place, so forged markers inside the data are recognisable.
 const markers = (b) => `the <<<CONTENT ${b}>>> and <<<END ${b}>>> markers`;
@@ -96,6 +100,29 @@ export class ClaimVerifier {
     this.rateLimiter = rateLimiter;
   }
 
+  /** NLI results aligned with `pairs` (null where unavailable). One batch call when the client offers it
+   *  (chunked only past the lab's 32-pair limit); any NLI failure leaves those claims to the LLM. A pair with
+   *  an empty premise is never sent (the lab would reject the whole batch as invalid_input). */
+  async _nli(pairs) {
+    const out = pairs.map(() => null);
+    if (!this.nli || pairs.length === 0) return out;
+    const sendable = pairs.map((p, k) => (p.premise.trim() && p.hypothesis.trim() ? k : -1)).filter(k => k >= 0);
+    if (typeof this.nli.classifyBatch === 'function') {
+      for (let start = 0; start < sendable.length; start += NLI_BATCH_MAX_PAIRS) {
+        const chunk = sendable.slice(start, start + NLI_BATCH_MAX_PAIRS);
+        try {
+          const res = await this.nli.classifyBatch(chunk.map(k => pairs[k]));
+          if (Array.isArray(res) && res.length === chunk.length) chunk.forEach((k, j) => { out[k] = res[j]; });
+        } catch { /* LLM fallback for this chunk */ }
+      }
+      return out;
+    }
+    for (const k of sendable) {
+      try { out[k] = await this.nli.classify(pairs[k]); } catch { out[k] = null; }
+    }
+    return out;
+  }
+
   /** One structured call; `data` is wrapped in a fresh per-call boundary that the system prompt names. */
   async _call(promptFor, prefix, data, schema) {
     if (this.rateLimiter && !this.rateLimiter.tryAcquire()) throw new LayerSkippedError('grounding', 'rate_limited');
@@ -130,29 +157,29 @@ export class ClaimVerifier {
 
     const byId = new Map(evidence.map(e => [e.id, e]));
     const results = new Array(claims.length);
-    const pendingLlm = [];
+    const linked = [];
     for (let i = 0; i < claims.length; i++) {
-      const claim = claims[i];
-      if (claim.evidenceIds.length === 0) {
-        results[i] = { ...claim, label: 'unsupported', confidence: 1, method: 'no_evidence' };
-        continue;
-      }
-      if (this.nli) {
-        const premise = claim.evidenceIds.map(id => byId.get(id)?.text || '').join('\n');
-        try {
-          const r = await this.nli.classify({ premise, hypothesis: claim.text });
-          if (r && LABELS.includes(r.label) && r.confidence >= this.nliMinConfidence) {
-            results[i] = { ...claim, label: r.label, confidence: r.confidence, method: 'nli' };
-            continue;
-          }
-        } catch { /* fall through to the LLM */ }
-      }
-      pendingLlm.push(i);
+      if (claims[i].evidenceIds.length === 0) results[i] = { ...claims[i], label: 'unsupported', confidence: 1, method: 'no_evidence' };
+      else linked.push(i);
     }
+    // Premise bounded like the LLM path (each evidence text <= 1500 chars) and to the lab's 20000-char limit.
+    const nliResults = await this._nli(linked.map(i => ({
+      premise: claims[i].evidenceIds.map(id => String(byId.get(id)?.text ?? '').slice(0, EVIDENCE_MAX_CHARS)).join('\n').slice(0, NLI_PREMISE_MAX_CHARS),
+      hypothesis: claims[i].text
+    })));
+    const pendingLlm = [];
+    linked.forEach((i, k) => {
+      const r = nliResults[k];
+      if (r && LABELS.includes(r.label) && r.confidence >= this.nliMinConfidence) {
+        results[i] = { ...claims[i], label: r.label, confidence: r.confidence, method: 'nli' };
+      } else {
+        pendingLlm.push(i);
+      }
+    });
 
     if (pendingLlm.length) {
       const block = pendingLlm.map(i => {
-        const ev = claims[i].evidenceIds.map(id => { const e = byId.get(id); return `[${id}] (${e.source}, ${e.trust}) ${String(e.text).slice(0, 1500)}`; }).join('\n');
+        const ev = claims[i].evidenceIds.map(id => { const e = byId.get(id); return `[${id}] (${e.source}, ${e.trust}) ${String(e.text).slice(0, EVIDENCE_MAX_CHARS)}`; }).join('\n');
         return `CLAIM ${i}: ${claims[i].text}\nEVIDENCE:\n${ev}`;
       }).join('\n\n');
       const verification = await this._call(VERIFY_PROMPT, '', block, VERIFY_SCHEMA);
