@@ -10,6 +10,7 @@
     "safety:golden:media": "node backend/evaluation/safety/golden/media/build-media-cases.js",
     "safety:golden:build": "node backend/evaluation/safety/golden/build-golden.js",
     "safety:classifier:generate": "node backend/evaluation/safety/classifier/generate-training.js",
+    "safety:classifier:train": "node backend/evaluation/safety/classifier/train-classifier.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

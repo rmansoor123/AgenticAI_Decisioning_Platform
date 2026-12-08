@@ -1,0 +1,197 @@
+// backend/evaluation/safety/classifier/train-classifier.js
+/**
+ * Trains, evaluates and (with --promote) activates a constitutional-classifier version (spec §5.3, §6.4).
+ *  1. dataset: generated data + deterministic augmentations, golden overlaps removed (dataset.js)
+ *  2. ml_models record (TRAINING) + model_training_runs record (RUNNING), via the database factory
+ *  3. full fine-tune of ModernBERT-base on MPS (python -m safety_lab.train_classifier; admission-checked)
+ *  4. candidate and active version scored on the golden gate slice locally (no LLM cost)
+ *  5. metrics recorded; status SHADOW. The golden gate (promotion.js) decides:
+ *     - gate FAILED: never activated; the CLI exits 2 with the reasons (with or without --promote);
+ *     - gate passed, no --promote: stays SHADOW, exit 0;
+ *     - gate passed with --promote: SHADOW -> CANARY (gate passed), ACTIVE.json written, CANARY -> PRODUCTION,
+ *       the previous PRODUCTION version -> RETIRED, safety-lab /classifier/reload.
+ *  Status moves follow the ML governance lifecycle (services/ml-platform/governance/lifecycle.js).
+ *  A failure before the metrics are recorded marks the run FAILED and the model TRAINING -> RETIRED.
+ * Requires DB_BACKEND=postgres (refuses otherwise). Run from the repo root.
+ * Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--actor name] [--python path]
+ */
+import 'dotenv/config';
+import { spawnSync } from 'child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common/database-factory.js';
+import { createSafetyLabClient } from '../../../agents/core/safety/layers/safety-lab-client.js';
+import { readJsonl, writeJsonl } from '../golden/schema.js';
+import { liveClassifierPolicies, constitutionHashes } from './labels.js';
+import { buildDataset } from './dataset.js';
+import { GENERATED_FILE } from './generate-training.js';
+import { goldenMetrics, promotionDecision } from './promotion.js';
+import { newClassifierIds, registerClassifierModel, transitionClassifierModel, recordTrainingRun, findActiveClassifier } from './registry.js';
+import { SAFETY_LAB_DIR, CLASSIFIER_DIR, DATASETS_DIR, readActivePointer, writeActivePointer } from './active-pointer.js';
+
+const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../golden/data/golden.jsonl');
+const REPO_ROOT = path.resolve(SAFETY_LAB_DIR, '../..');
+export const DEFAULT_PATHS = Object.freeze({
+  generatedFile: GENERATED_FILE, goldenFile: GOLDEN, classifierDir: CLASSIFIER_DIR, datasetsDir: DATASETS_DIR, repoRoot: REPO_ROOT
+});
+export const DEFAULT_PYTHON = '/opt/anaconda3/bin/python';
+export const GATE_FAILED_EXIT_CODE = 2;
+
+/** Runs `python -m <module> ...` in backend/safety-lab; throws on a non-zero exit (3 = admission refused). */
+export function pythonRunner(pythonBin = DEFAULT_PYTHON) {
+  return (args) => {
+    const r = spawnSync(pythonBin, args, { cwd: SAFETY_LAB_DIR, stdio: 'inherit', env: { ...process.env, TRANSFORMERS_VERBOSITY: 'error' } });
+    if (r.error) throw new Error(`python ${args[1]} could not start: ${r.error.message}`);
+    if (r.status !== 0) throw new Error(`python ${args[1]} exited with ${r.status}${r.status === 3 ? ' (admission refused)' : ''}`);
+  };
+}
+
+/**
+ * The pipeline. Dependencies are injected so the orchestration is unit-testable with stubs; the CLI passes the
+ * database factory's getDbOps, the real python runner and the safety-lab client.
+ * Returns { exitCode, modelId, runId, decision, activated }.
+ */
+export async function runClassifierTraining({
+  getDb, options = {}, actor = 'classifier-trainer', paths = DEFAULT_PATHS, python = pythonRunner(), safetyLab = createSafetyLabClient(),
+  loadPolicies = liveClassifierPolicies, log = console.log, warn = console.warn, clock = () => new Date()
+}) {
+  const { epochs = 3, maxSteps = 0, limitPerLabel = 0, promote = false } = options;
+  const now = () => clock().toISOString();
+  if (!existsSync(paths.generatedFile)) {
+    throw new Error(`no training data at ${paths.generatedFile}: the controller runs npm run safety:classifier:generate -- --max-usd 3 first`);
+  }
+  const policies = await loadPolicies(getDb);
+  const labels = policies.map(p => p.policyId);
+  const hashes = constitutionHashes(policies);
+  const golden = readJsonl(paths.goldenFile);
+
+  const ds = buildDataset({ generated: readJsonl(paths.generatedFile), golden, labels, limitPerLabel });
+  log(`dataset ${ds.datasetId}: ${JSON.stringify(ds.stats)}`);
+  const dsDir = path.join(paths.datasetsDir, ds.datasetId);
+  mkdirSync(dsDir, { recursive: true });
+  const trainFile = path.join(dsDir, 'train.jsonl');
+  const valFile = path.join(dsDir, 'val.jsonl');
+  const goldenFile = path.join(dsDir, 'golden-eval.jsonl');
+  writeJsonl(trainFile, ds.train);
+  writeJsonl(valFile, ds.val);
+  writeJsonl(goldenFile, ds.goldenEval);
+
+  const score = (modelDir, out) => {
+    python(['-m', 'safety_lab.score_classifier', '--model-dir', modelDir, '--input', goldenFile, '--out', out]);
+    return new Map(readJsonl(out).map(r => [r.caseId, r.scores]));
+  };
+
+  const pointer = readActivePointer(paths.classifierDir);
+  const registered = await findActiveClassifier(getDb);
+  if (pointer && registered && registered.modelId !== pointer.modelId) {
+    warn(`[classifier] ACTIVE.json serves ${pointer.modelId} but ml_models marks ${registered.modelId} PRODUCTION; ACTIVE.json is the baseline`);
+  }
+  const { modelId, runId, version } = newClassifierIds(clock());
+  const outDir = path.join(paths.classifierDir, modelId);
+  await registerClassifierModel(getDb, { modelId, version, labels, constitutionHashes: hashes, datasetId: ds.datasetId, baseModel: 'answerdotai/ModernBERT-base', parentModelId: pointer?.modelId ?? null, actor, now: now() });
+  const run = { runId, modelId, status: 'RUNNING', datasetId: ds.datasetId, trainingDataCount: ds.train.length, validationDataCount: ds.val.length, epochs, startedAt: now(), device: 'mps' };
+  await recordTrainingRun(getDb, run);
+  const metaFile = path.join(dsDir, `${modelId}.meta.json`);
+  writeFileSync(metaFile, JSON.stringify({ modelId, version, labels, constitutionHashes: hashes, datasetId: ds.datasetId }));
+
+  let card, candidate, active = null;
+  try {
+    python(['-m', 'safety_lab.train_classifier', '--train', trainFile, '--val', valFile, '--meta', metaFile, '--out', outDir,
+      '--epochs', String(epochs), '--max-steps', String(maxSteps)]);
+    card = JSON.parse(readFileSync(path.join(outDir, 'model_card.json'), 'utf8'));
+    const candScores = score(outDir, path.join(outDir, 'golden-scores.jsonl'));
+    candidate = { modelId, ...goldenMetrics(candScores, ds.goldenEval, labels) };
+    if (pointer) {
+      const activeCard = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
+      const shared = labels.filter(l => activeCard.labels.includes(l));
+      const activeScores = score(pointer.absDir, path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`));
+      active = { modelId: pointer.modelId, ...goldenMetrics(activeScores, ds.goldenEval, shared) };
+      candidate.onShared = goldenMetrics(candScores, ds.goldenEval, shared);
+    }
+  } catch (err) {
+    await recordTrainingRun(getDb, { ...run, status: 'FAILED', completedAt: now(), error: err.message });
+    await transitionClassifierModel(getDb, modelId, { status: 'RETIRED', reason: `training or evaluation failed: ${err.message}`, actor, now: now() });
+    throw err;
+  }
+
+  const decision = promotionDecision(candidate, active);
+  const metrics = {
+    golden: { macroF1: candidate.macroF1, earlyExitErrors: candidate.earlyExitErrors, earlyExitErrorRate: candidate.earlyExitErrorRate, pairs: candidate.pairs, sources: candidate.sources, perLabel: candidate.perLabel },
+    comparedWith: active ? { modelId: active.modelId, macroF1: active.macroF1, earlyExitErrors: active.earlyExitErrors, candidateOnShared: { macroF1: candidate.onShared.macroF1, earlyExitErrors: candidate.onShared.earlyExitErrors } } : null,
+    valLoss: card.valLoss, valAccuracy: card.valAccuracy
+  };
+  await recordTrainingRun(getDb, { ...run, status: 'COMPLETED', completedAt: now(), finalLoss: card.valLoss, finalAccuracy: card.valAccuracy, metrics, steps: card.steps, bestEpoch: card.bestEpoch, trainingSeconds: card.trainingSeconds, device: card.device });
+  const relDir = path.relative(paths.repoRoot, outDir);
+  await transitionClassifierModel(getDb, modelId, {
+    status: 'SHADOW', reason: 'trained; golden metrics recorded', actor, now: now(),
+    patch: {
+      metrics: { f1Score: candidate.macroF1, ...metrics },
+      trainingData: { samples: ds.train.length, validationSamples: ds.val.length, datasets: [`dataset_${ds.datasetId}`], stats: ds.stats },
+      artifacts: { modelPath: relDir, modelCard: `${relDir}/model_card.json` },
+      promotion: decision, lastRetrained: now()
+    }
+  });
+  const baseline = active ? `active ${active.modelId}` : 'the first-model floor (no active version)';
+  log(`candidate ${modelId}: macroF1=${candidate.macroF1} earlyExitErrors=${candidate.earlyExitErrors} (rate ${candidate.earlyExitErrorRate}) vs ${baseline}`);
+  const result = { modelId, runId, decision, activated: false };
+
+  if (!decision.promote) {
+    log(`golden gate FAILED for ${modelId} vs ${baseline}: ${decision.reasons.join('; ')}. ${modelId} stays SHADOW and was not activated.`);
+    return { ...result, exitCode: GATE_FAILED_EXIT_CODE };
+  }
+  if (!promote) {
+    log(`golden gate passed; ${modelId} stays SHADOW and was not activated (pass --promote to activate it)`);
+    return { ...result, exitCode: 0 };
+  }
+
+  await transitionClassifierModel(getDb, modelId, { status: 'CANARY', reason: `golden gate passed vs ${baseline}`, actor, now: now() });
+  writeActivePointer({ modelId, dirName: modelId }, paths.classifierDir);
+  await transitionClassifierModel(getDb, modelId, { status: 'PRODUCTION', reason: 'activated: ACTIVE.json points at this version', actor, now: now() });
+  for (const previous of new Set([pointer?.modelId, registered?.modelId].filter(id => id && id !== modelId))) {
+    try {
+      await transitionClassifierModel(getDb, previous, { status: 'RETIRED', reason: `superseded by ${modelId}`, actor, now: now() });
+    } catch (err) {
+      warn(`[classifier] could not retire ${previous}: ${err.message}`);
+    }
+  }
+  try {
+    const r = await safetyLab.reloadClassifier();
+    const served = r?.classifier?.modelId;
+    if (served === modelId) log(`safety-lab now serves ${served}`);
+    else warn(`[classifier] safety-lab reload serves ${served ?? 'no model'}, expected ${modelId}`);
+  } catch (err) {
+    warn(`[classifier] safety-lab reload failed (${err.message}); it loads ACTIVE.json at its next start`);
+  }
+  return { ...result, activated: true, exitCode: 0 };
+}
+
+function intOption(argv, name, fallback, min) {
+  const i = argv.indexOf(`--${name}`);
+  if (i < 0) return fallback;
+  const raw = argv[i + 1];
+  const n = Number(raw);
+  if (raw === undefined || !Number.isInteger(n) || n < min) throw new Error(`--${name} must be an integer >= ${min}, got ${raw}`);
+  return n;
+}
+
+/** CLI entry: refuses unless the database factory is on Postgres; returns the process exit code. */
+export async function cli({
+  argv = process.argv, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, run = runClassifierTraining
+} = {}) {
+  const options = {
+    epochs: intOption(argv, 'epochs', 3, 1),
+    maxSteps: intOption(argv, 'max-steps', 0, 0),
+    limitPerLabel: intOption(argv, 'limit-per-label', 0, 0),
+    promote: argv.includes('--promote')
+  };
+  const str = (name, fallback) => { const i = argv.indexOf(`--${name}`); return i > 0 && argv[i + 1] ? argv[i + 1] : fallback; };
+  await initDb();
+  if (backendType() !== 'postgres') throw new Error('classifier training requires DB_BACKEND=postgres (the database factory is not on Postgres)');
+  const result = await run({ getDb, options, actor: str('actor', process.env.USER || 'classifier-trainer'), python: pythonRunner(str('python', DEFAULT_PYTHON)) });
+  return result.exitCode;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  cli().then((code) => process.exit(code)).catch((err) => { console.error(err); process.exit(1); });
+}
