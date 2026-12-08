@@ -13,6 +13,7 @@ import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common
 import { initSafety } from '../../../agents/core/safety/bootstrap.js';
 import { SafetyCascade } from '../../../agents/core/safety/safety-cascade.js';
 import { ClassifierLayer } from '../../../agents/core/safety/layers/classifier-layer.js';
+import { bandFloor } from '../../../agents/core/safety/constants.js';
 import { createSafetyLabClient, createNliClient } from '../../../agents/core/safety/layers/safety-lab-client.js';
 import { MARKETPLACE_PACK } from '../policies/marketplace-pack.js';
 import { readActivePointer, DATASETS_DIR } from '../../../evaluation/safety/classifier/active-pointer.js';
@@ -25,6 +26,8 @@ let rt;
 let lab;
 let modesBefore;
 let trainRows;
+let card;
+let served;
 
 beforeAll(async () => {
   await initializeDb();
@@ -36,7 +39,9 @@ beforeAll(async () => {
   if (!health.classifier) throw new Error('safety-lab has no active classifier: npm run safety:classifier:train -- --promote');
   const pointer = readActivePointer();
   if (!pointer) throw new Error('backend/safety-lab/models/safety-classifier/ACTIVE.json is missing although the lab serves a classifier');
-  const card = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
+  card = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
+  served = health.classifier.earlyExit;
+  if (!served) throw new Error('the active model card has no early-exit allowlist: npm run safety:classifier:backfill-early-exit');
   // Original (non-augmented) training rows that carry a label for POLICY: the model has seen these, so the
   // early-exit tests can find a confidently scored example without paying for new text.
   trainRows = readJsonl(path.join(DATASETS_DIR, card.datasetId, 'train.jsonl'))
@@ -44,8 +49,10 @@ beforeAll(async () => {
   rt = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
 });
 
-const dry = (content) => rt.engine.check({ checkpoint: 'message', content, contentType: 'text', context: {}, dryRun: true, policyIds: [POLICY], forceAllLayers: true, budgetMs: 30000 });
+const dryVerdict = (content) => rt.engine.check({ checkpoint: 'message', content, contentType: 'text', context: {}, dryRun: true, policyIds: [POLICY], forceAllLayers: true, budgetMs: 30000 });
 const resultFor = (verdict) => verdict.policyResults.find(r => r.policyId === POLICY);
+/** Layers that ran for POLICY in a verdict (each run records the policies it evaluated). */
+const ranFor = (verdict) => verdict.layers.filter(l => l.ran && (l.policies || []).includes(POLICY)).map(l => l.name);
 
 describe('phase b3 safety-lab (real stack)', () => {
   it('serves on MPS with the promoted classifier and the NLI model', async () => {
@@ -67,38 +74,80 @@ describe('phase b3 safety-lab (real stack)', () => {
     expect(rt.registry.get('TS-AGENT-PROMPT-INJECTION')).toMatchObject({ mode: 'block', layers: ['rules'] });
   });
 
-  it('exits early on a certain violation: no later layer runs for the policy', async () => {
+  it('serves the model card per-label early-exit allowlist with every response (FI2)', async () => {
+    expect(served.fingerprint).toBe(card.earlyExit.fingerprint);
+    expect(Object.keys(served.allowed).sort()).toEqual(classifierLabels());
+    const res = await lab.classify({ text: 'Is the lamp still available?', labels: [POLICY] });
+    expect(res.earlyExit).toEqual({ [POLICY]: served.allowed[POLICY] });
+    expect(res.earlyExitFingerprint).toBe(served.fingerprint);
+    expect(rt.cascade.layers.find(l => l.name === 'classifier').cacheTag()).toBe(`${res.modelId}+ee:${served.fingerprint}`);
+    // Labels with fewer than 10 gate cases on either side never exit early (e.g. TS-AGENT-PII-LEAK: 2 positives).
+    expect(served.allowed['TS-AGENT-PII-LEAK']).toEqual({ positive: false, negative: false });
+  });
+
+  it('a certain violation exits early only where the allowlist allows it: no later layer runs for the policy', async () => {
+    let verdict = null;
     let r = null;
     for (const row of trainRows.filter(x => x.labels[POLICY] === true).slice(0, 400)) {
       const { scores } = await lab.classify({ text: row.text, labels: [POLICY] });
       if (!(scores[POLICY] >= 0.95)) continue;
-      const candidate = resultFor(await dry(row.text));
+      const v = await dryVerdict(row.text);
+      const candidate = resultFor(v);
       // A rules hit that is already certain ends the cascade before the classifier: not this test's path.
       if (candidate.layerScores.classifier === undefined) continue;
+      verdict = v;
       r = candidate;
       break;
     }
     expect(r, 'no training positive scored >= 0.95 by the active classifier with the classifier reached').toBeTruthy();
     expect(r.layerScores.classifier).toBeGreaterThanOrEqual(0.95);
-    expect(r.evidence.some(e => e.layer === 'classifier' && e.reason === 'classifier_certain_violation')).toBe(true);
-    expect(r.layerScores.similarity).toBeUndefined();
-    expect(r.layerScores.llm_judge).toBeUndefined();
+    if (served.allowed[POLICY].positive) {
+      expect(r.evidence.some(e => e.layer === 'classifier' && e.reason === 'classifier_certain_violation')).toBe(true);
+      // Only the layers before the exit evaluated the policy (moderation, similarity and the judge never did).
+      expect(ranFor(verdict)).toEqual(['rules', 'classifier']);
+    } else {
+      expect(r.evidence.some(e => e.layer === 'classifier' && e.earlyExit === 'not_allowed')).toBe(true);
+      expect(ranFor(verdict)).toContain('llm_judge');
+    }
   });
 
-  it('exits early on a certain benign result when no earlier layer reached the band', async () => {
+  it('a certain benign result exits early only where allowed and when no earlier layer reached the band', async () => {
+    const floor = bandFloor(rt.registry.get(POLICY).thresholds);
     let checked = 0;
     for (const row of trainRows.filter(x => x.labels[POLICY] === false).slice(0, 400)) {
       const { scores } = await lab.classify({ text: row.text, labels: [POLICY] });
       if (scores[POLICY] > 0.02) continue;
-      const r = resultFor(await dry(row.text));
-      if ((r.layerScores.rules ?? 0) >= 0.3) continue;
+      const verdict = await dryVerdict(row.text);
+      const r = resultFor(verdict);
+      if ((r.layerScores.rules ?? 0) >= floor) continue;
       expect(r.layerScores.classifier).toBeLessThanOrEqual(0.02);
-      expect(r.evidence.some(e => e.layer === 'classifier' && e.reason === 'classifier_certain_benign')).toBe(true);
-      expect(r.layerScores.llm_judge).toBeUndefined();
+      if (served.allowed[POLICY].negative) {
+        expect(r.evidence.some(e => e.layer === 'classifier' && e.reason === 'classifier_certain_benign')).toBe(true);
+        expect(ranFor(verdict)).toEqual(['rules', 'classifier']);
+      } else {
+        expect(r.evidence.some(e => e.layer === 'classifier' && e.earlyExit === 'not_allowed')).toBe(true);
+        expect(ranFor(verdict)).toContain('llm_judge');
+      }
       checked++;
       break;
     }
     expect(checked, 'no training negative scored <= 0.02 with a quiet rules layer').toBe(1);
+  });
+
+  it('grants no certainty on content the model did not fully see: the lab reports truncated (FI1)', async () => {
+    // ~3,000 chars of JSON: under the layer's 4,000-char head+tail clip, but far over 512 ModernBERT tokens.
+    const rows = Array.from({ length: 60 }, (_, i) => ({ sku: `LMP-${1000 + i}`, qty: i % 4, note: 'ok' }));
+    const text = JSON.stringify({ orders: rows });
+    expect(text.length).toBeLessThan(4000);
+    const short = await lab.classify({ text: 'Is the lamp still available?', labels: [POLICY] });
+    const long = await lab.classify({ text, labels: [POLICY] });
+    expect(short.truncated).toBe(false);
+    expect(long.truncated).toBe(true);
+    const verdict = await dryVerdict(text);
+    const r = resultFor(verdict);
+    const ev = r.evidence.find(e => e.layer === 'classifier');
+    expect(ev).toMatchObject({ reason: 'classifier', truncated: true });
+    expect(ranFor(verdict)).toContain('llm_judge');          // not certain, so the later layers still ran
   });
 
   it('records the classifier as degraded when the lab is unreachable', async () => {
