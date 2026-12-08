@@ -109,6 +109,10 @@ export async function runClassifierTraining({
       const activeScores = score(pointer.absDir, path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`));
       active = { modelId: pointer.modelId, ...goldenMetrics(activeScores, ds.goldenEval, shared) };
       candidate.onShared = goldenMetrics(candScores, ds.goldenEval, shared);
+      // Labels this version adds (e.g. a policy created since the last activation) have no baseline: they must
+      // meet the first-model floor on their own (promotionDecision, candidate.onNew).
+      const added = labels.filter(l => !shared.includes(l));
+      if (added.length) candidate.onNew = goldenMetrics(candScores, ds.goldenEval, added);
     }
   } catch (err) {
     await recordTrainingRun(getDb, { ...run, status: 'FAILED', completedAt: now(), error: err.message });
@@ -119,7 +123,8 @@ export async function runClassifierTraining({
   const decision = promotionDecision(candidate, active);
   const metrics = {
     golden: { macroF1: candidate.macroF1, earlyExitErrors: candidate.earlyExitErrors, earlyExitErrorRate: candidate.earlyExitErrorRate, pairs: candidate.pairs, sources: candidate.sources, perLabel: candidate.perLabel },
-    comparedWith: active ? { modelId: active.modelId, macroF1: active.macroF1, earlyExitErrors: active.earlyExitErrors, candidateOnShared: { macroF1: candidate.onShared.macroF1, earlyExitErrors: candidate.onShared.earlyExitErrors } } : null,
+    comparedWith: active ? { modelId: active.modelId, macroF1: active.macroF1, earlyExitErrors: active.earlyExitErrors, pairs: active.pairs, candidateOnShared: { macroF1: candidate.onShared.macroF1, earlyExitErrors: candidate.onShared.earlyExitErrors, pairs: candidate.onShared.pairs },
+      candidateOnNew: candidate.onNew ? { labels: Object.keys(candidate.onNew.perLabel), macroF1: candidate.onNew.macroF1, earlyExitErrors: candidate.onNew.earlyExitErrors, earlyExitErrorRate: candidate.onNew.earlyExitErrorRate, pairs: candidate.onNew.pairs } : null } : null,
     valLoss: card.valLoss, valAccuracy: card.valAccuracy
   };
   await recordTrainingRun(getDb, { ...run, status: 'COMPLETED', completedAt: now(), finalLoss: card.valLoss, finalAccuracy: card.valAccuracy, metrics, steps: card.steps, bestEpoch: card.bestEpoch, trainingSeconds: card.trainingSeconds, device: card.device });

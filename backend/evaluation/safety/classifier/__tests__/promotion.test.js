@@ -37,3 +37,49 @@ describe('promotionDecision', () => {
     expect(promotionDecision({ macroF1: null }, null).promote).toBe(false);
   });
 });
+
+describe('labels new since the active version (review fix: they must meet the first-model floor)', () => {
+  const active = { modelId: 'SCLF-OLD', macroF1: 0.8, earlyExitErrors: 0, pairs: 20 };
+  const onShared = { macroF1: 0.85, earlyExitErrors: 0, pairs: 20 };
+  // 50 handwritten cases for new label N: tp 3, fp 2, fn 2 (one of them scored 0.01 = early exit), tn 43
+  // -> precision = recall = F1 = 0.6 and early-exit rate 1/50 = 0.02: exactly at the floor.
+  const atFloor = [
+    ...[0.9, 0.9, 0.9].map((s, i) => ({ id: `tp${i}`, y: true, s })),
+    ...[0.8, 0.8].map((s, i) => ({ id: `fp${i}`, y: false, s })),
+    ...[0.3, 0.01].map((s, i) => ({ id: `fn${i}`, y: true, s })),
+    ...Array.from({ length: 43 }, (_, i) => ({ id: `tn${i}`, y: false, s: 0.1 }))
+  ];
+  const newCases = atFloor.map(r => ({ caseId: r.id, source: 'handwritten', labels: { N: r.y } }));
+  const newScores = (f = (r) => r.s) => new Map(atFloor.map(r => [r.id, { N: f(r) }]));
+
+  it('a new label at F1 0 blocks activation even when the shared labels are better', () => {
+    const onNew = goldenMetrics(newScores(() => 0.1), newCases, ['N']);
+    expect(onNew.perLabel.N.f1).toBe(0);
+    const d = promotionDecision({ macroF1: 0.5, earlyExitErrors: 0, onShared, onNew }, active);
+    expect(d.promote).toBe(false);
+    expect(d.reasons.join(' ')).toMatch(/new labels? N: macroF1 0 < first-model floor 0\.6/);
+  });
+
+  it('a new label exactly at the floor passes', () => {
+    const onNew = goldenMetrics(newScores(), newCases, ['N']);
+    expect(onNew).toMatchObject({ macroF1: 0.6, earlyExitErrors: 1, pairs: 50, earlyExitErrorRate: 0.02 });
+    expect(promotionDecision({ macroF1: 0.7, earlyExitErrors: 1, onShared, onNew }, active)).toMatchObject({ promote: true, reasons: [] });
+  });
+
+  it('a new label above the early-exit ceiling blocks activation', () => {
+    const onNew = goldenMetrics(newScores(r => (r.id === 'tn0' ? 0.99 : r.s)), newCases, ['N']);
+    expect(onNew.earlyExitErrorRate).toBe(0.04);
+    expect(promotionDecision({ macroF1: 0.7, onShared, onNew }, active).reasons.join(' ')).toMatch(/early-exit error rate 0\.04 > 0\.02/);
+  });
+
+  it('a new label that is not measurable on the gate slice blocks activation', () => {
+    const onlyPositives = goldenMetrics(new Map([['a', { N: 0.9 }]]), [{ caseId: 'a', source: 'handwritten', labels: { N: true } }], ['N']);
+    expect(promotionDecision({ macroF1: 0.9, onShared, onNew: onlyPositives }, active).reasons.join(' ')).toMatch(/not measurable on the gate slice: N/);
+    const noCases = goldenMetrics(new Map(), [], ['N']);
+    expect(promotionDecision({ macroF1: 0.9, onShared, onNew: noCases }, active).promote).toBe(false);
+  });
+
+  it('refuses when the two versions were scored on different numbers of shared pairs', () => {
+    expect(promotionDecision({ macroF1: 0.9, onShared: { ...onShared, pairs: 19 } }, active).reasons.join(' ')).toMatch(/pairs differ/);
+  });
+});

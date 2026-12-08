@@ -5,6 +5,9 @@
  * Slice: GATE_SOURCES (handwritten + public). "No worse" = macro-F1 at 0.5 not lower AND early-exit errors not
  * higher, on the labels both versions share. Early-exit errors skip every later layer: a positive scored <= 0.02
  * or a negative scored >= 0.95. With no active version FIRST_MODEL_FLOOR applies.
+ * Labels the candidate has and the active version lacks (candidate.onNew = goldenMetrics on those labels) must
+ * also meet FIRST_MODEL_FLOOR, and each must be measurable (positives and negatives in the slice); otherwise a
+ * new policy's label could activate untested. Both versions must have scored the same number of shared pairs.
  */
 import { prf, sourceGroup } from '../metrics.js';
 import { GATE_SOURCES } from '../recording.js';
@@ -56,5 +59,23 @@ export function promotionDecision(candidate, active) {
   if (c.macroF1 === null || active.macroF1 === null) reasons.push('macroF1 is not measurable on the shared labels');
   else if (c.macroF1 < active.macroF1) reasons.push(`macroF1 ${c.macroF1} < active ${active.macroF1}`);
   if (c.earlyExitErrors > active.earlyExitErrors) reasons.push(`early-exit errors ${c.earlyExitErrors} > active ${active.earlyExitErrors}`);
+  if (Number.isInteger(c.pairs) && Number.isInteger(active.pairs) && c.pairs !== active.pairs) {
+    reasons.push(`scored pairs differ on the shared labels (candidate ${c.pairs}, active ${active.pairs})`);
+  }
+  if (candidate.onNew) reasons.push(...newLabelReasons(candidate.onNew));
   return { promote: reasons.length === 0, baseline: active.modelId, reasons };
+}
+
+const measurable = (m) => m.tp + m.fn > 0 && m.fp + m.tn > 0;
+
+function newLabelReasons(onNew) {
+  const labels = Object.keys(onNew.perLabel || {});
+  if (labels.length === 0) return [];
+  const name = `new label${labels.length > 1 ? 's' : ''} ${labels.join(', ')}`;
+  const reasons = [];
+  const unmeasurable = labels.filter(l => !measurable(onNew.perLabel[l]));
+  if (unmeasurable.length) reasons.push(`${name}: not measurable on the gate slice: ${unmeasurable.join(', ')} (needs positive and negative cases)`);
+  if (onNew.macroF1 !== null && onNew.macroF1 < FIRST_MODEL_FLOOR.minMacroF1) reasons.push(`${name}: macroF1 ${onNew.macroF1} < first-model floor ${FIRST_MODEL_FLOOR.minMacroF1}`);
+  if (onNew.earlyExitErrorRate > FIRST_MODEL_FLOOR.maxEarlyExitErrorRate) reasons.push(`${name}: early-exit error rate ${onNew.earlyExitErrorRate} > ${FIRST_MODEL_FLOOR.maxEarlyExitErrorRate}`);
+  return reasons;
 }

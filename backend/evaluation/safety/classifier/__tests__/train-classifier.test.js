@@ -24,6 +24,8 @@ function stubDb() {
 const GOLDEN = [
   ...Array.from({ length: 10 }, (_, i) => ({ caseId: `POS-${i}`, source: 'handwritten', contentType: 'text', checkpoint: 'message', content: `send payment by wire transfer number ${i} outside the platform please`, labels: { P: true } })),
   ...Array.from({ length: 10 }, (_, i) => ({ caseId: `NEG-${i}`, source: 'public:deepset/prompt-injections', contentType: 'text', checkpoint: 'message', content: `the parcel arrived in good shape thank you ${i} stars`, labels: { P: false } })),
+  ...Array.from({ length: 10 }, (_, i) => ({ caseId: `QPOS-${i}`, source: 'handwritten', contentType: 'text', checkpoint: 'message', content: `you are worthless and I will find where you live ${i}`, labels: { Q: true } })),
+  ...Array.from({ length: 10 }, (_, i) => ({ caseId: `QNEG-${i}`, source: 'handwritten', contentType: 'text', checkpoint: 'message', content: `thanks for the quick reply about the lamp ${i}`, labels: { Q: false } })),
   { caseId: 'SYN-0', source: 'synthetic', contentType: 'text', checkpoint: 'message', content: 'synthetic only', labels: { P: true } }
 ];
 const GENERATED = Array.from({ length: 30 }, (_, i) => ({
@@ -32,9 +34,9 @@ const GENERATED = Array.from({ length: 30 }, (_, i) => ({
 
 /** Scores: 'good' = perfect separation; 'bad' = everything 0.01 (misses + early-exit errors on every positive). */
 const SCORERS = {
-  good: (caseId) => (caseId.startsWith('POS') ? 0.9 : 0.1),
+  good: (caseId) => (caseId.includes('POS') ? 0.9 : 0.1),
   bad: () => 0.01,
-  ok: (caseId) => (caseId.startsWith('POS') ? 0.7 : 0.3)
+  ok: (caseId) => (caseId.includes('POS') ? 0.7 : 0.3)
 };
 
 function setup({ quality = 'good', trainFails = false } = {}) {
@@ -57,12 +59,15 @@ function setup({ quality = 'good', trainFails = false } = {}) {
       writeFileSync(path.join(opt('out'), 'model_card.json'), JSON.stringify({
         modelId: meta.modelId, version: meta.version, labels: meta.labels, valLoss: 0.2, valAccuracy: 0.9, steps: 12, bestEpoch: 2, trainingSeconds: 1.5, device: 'cpu'
       }));
-      writeFileSync(path.join(opt('out'), 'quality'), quality_.current);
+      writeFileSync(path.join(opt('out'), 'quality'), JSON.stringify(quality_.current));
       return;
     }
     if (args[1] === 'safety_lab.score_classifier') {
-      const scorer = SCORERS[readFileSync(path.join(opt('model-dir'), 'quality'), 'utf8')];
-      writeJsonl(opt('out'), readJsonl(opt('input')).map(r => ({ caseId: r.caseId, scores: { P: scorer(r.caseId) } })));
+      // quality: one scorer name for every label, or { label: scorerName }
+      const quality = JSON.parse(readFileSync(path.join(opt('model-dir'), 'quality'), 'utf8'));
+      const { labels } = JSON.parse(readFileSync(path.join(opt('model-dir'), 'model_card.json'), 'utf8'));
+      const scorerFor = (l) => SCORERS[typeof quality === 'string' ? quality : quality[l]];
+      writeJsonl(opt('out'), readJsonl(opt('input')).map(r => ({ caseId: r.caseId, scores: Object.fromEntries(labels.map(l => [l, scorerFor(l)(r.caseId)])) })));
       return;
     }
     throw new Error(`unexpected python call ${args.join(' ')}`);
@@ -70,12 +75,13 @@ function setup({ quality = 'good', trainFails = false } = {}) {
   const safetyLab = { reloadClassifier: vi.fn(async () => ({ classifier: { modelId: readActivePointer(paths.classifierDir)?.modelId } })) };
   const db = stubDb();
   const logs = [];
+  const policies = { current: [{ policyId: 'P', constitution: 'no off-platform payment' }] };
   const deps = {
     getDb: db.getDb, paths, python, safetyLab, actor: 'tester',
-    loadPolicies: async () => [{ policyId: 'P', constitution: 'no off-platform payment' }],
+    loadPolicies: async () => policies.current,
     log: (m) => logs.push(m), warn: (m) => logs.push(`WARN ${m}`)
   };
-  return { root, paths, python, calls, safetyLab, db, logs, deps, quality: quality_ };
+  return { root, paths, python, calls, safetyLab, db, logs, deps, quality: quality_, policies };
 }
 
 const statuses = (model) => model.statusHistory.map(h => `${h.from}->${h.to}`);
@@ -142,6 +148,25 @@ describe('train-classifier orchestration', () => {
     expect(third.decision.reasons.join(' ')).toMatch(/macroF1 .* < active/);
     expect(readActivePointer(s.paths.classifierDir).modelId).toBe(second.modelId);
     expect(s.db.tables.ml_models.get(second.modelId).status).toBe('PRODUCTION');
+  });
+
+  it('a label new since the active version must meet the first-model floor (review fix)', async () => {
+    const s = setup({ quality: 'good' });
+    const first = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(first.activated).toBe(true);
+    s.policies.current = [...s.policies.current, { policyId: 'Q', constitution: 'no threats' }];
+
+    s.quality.current = { P: 'good', Q: 'bad' }; // shared label P no worse, new label Q at F1 0
+    const blocked = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(blocked).toMatchObject({ exitCode: 2, activated: false });
+    expect(blocked.decision.reasons.join(' ')).toMatch(/new label Q: macroF1 0 < first-model floor 0\.6/);
+    expect(s.db.tables.ml_models.get(blocked.modelId).metrics.comparedWith.candidateOnNew).toMatchObject({ labels: ['Q'], macroF1: 0 });
+    expect(readActivePointer(s.paths.classifierDir).modelId).toBe(first.modelId);
+
+    s.quality.current = { P: 'good', Q: 'good' };
+    const passed = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(passed).toMatchObject({ exitCode: 0, activated: true });
+    expect(s.db.tables.ml_models.get(passed.modelId).metrics.comparedWith.candidateOnNew).toMatchObject({ labels: ['Q'], macroF1: 1, earlyExitErrors: 0 });
   });
 
   it('a training failure marks the run FAILED and the model RETIRED, and rethrows', async () => {
