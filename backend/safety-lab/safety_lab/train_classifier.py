@@ -3,7 +3,10 @@ Plain PyTorch loop (no peft/accelerate). Labels a record does not mention are ma
 record generated for one policy never teaches the model anything about the others. The base-model load is
 admitted at 5x its weights (weights + grads + two AdamW moments + activations), spec §6.5.
 Usage (from backend/safety-lab):
-  python -m safety_lab.train_classifier --train T.jsonl --val V.jsonl --meta META.json --out DIR [--epochs 3]
+  python -m safety_lab.train_classifier --train T.jsonl --val V.jsonl --meta META.json --out DIR [--epochs 3] [--overwrite]
+--out must be missing or empty unless --overwrite is given (exit 2 otherwise), so a run never mixes into another
+version's files; with --overwrite the old model_card.json is removed first, so a failed run cannot leave a card that
+describes weights it did not write.
 """
 import argparse
 import json
@@ -21,6 +24,24 @@ from .config import CLASSIFIER_BASE_MODEL, CLASSIFIER_BASE_REVISION, MPS_MEMORY_
 from .resources import AdmissionRefused, admit, apply_mps_memory_fraction, available_memory_bytes, pick_device, weights_size_bytes
 
 TRAINING_MEMORY_FACTOR = 5
+
+
+class OutDirNotEmpty(Exception):
+    def __init__(self, out):
+        super().__init__(f"output directory {out} exists and is not empty; pass --overwrite to write into it")
+        self.out = str(out)
+
+    def as_dict(self):
+        return {"error": "out_dir_not_empty", "out": self.out, "message": str(self)}
+
+
+def prepare_out_dir(out, overwrite):
+    out = Path(out)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        if not overwrite or not out.is_dir():
+            raise OutDirNotEmpty(out)
+        (out / "model_card.json").unlink(missing_ok=True)
+    return out
 
 
 def read_jsonl(path):
@@ -79,6 +100,7 @@ def evaluate(model, tok, texts, y, mask, device, max_tokens, batch_size):
 
 
 def train(args, *, available_fn=available_memory_bytes):
+    out = prepare_out_dir(args.out, args.overwrite)
     meta = json.loads(Path(args.meta).read_text())
     labels = list(meta["labels"])
     if not labels:
@@ -111,7 +133,6 @@ def train(args, *, available_fn=available_memory_bytes):
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: (s + 1) / warmup if s < warmup else max(0.0, (total_steps - s) / max(1, total_steps - warmup)))
 
-    out = Path(args.out)
     history, best, step, started = [], None, 0, time.time()
     order = list(range(len(texts)))
     model.train()
@@ -165,6 +186,7 @@ def parser():
     p.add_argument("--max-steps", type=int, default=0)
     p.add_argument("--seed", type=int, default=13)
     p.add_argument("--device", default=None)
+    p.add_argument("--overwrite", action="store_true", help="allow writing into an existing non-empty --out directory")
     return p
 
 
@@ -175,6 +197,9 @@ def main(argv=None, *, available_fn=available_memory_bytes):
     except AdmissionRefused as e:
         print(json.dumps(e.as_dict()), flush=True)
         return 3
+    except OutDirNotEmpty as e:
+        print(json.dumps(e.as_dict()), flush=True)
+        return 2
     print(json.dumps({"event": "done", "modelId": card["modelId"], "valLoss": card["valLoss"], "steps": card["steps"]}), flush=True)
     return 0
 

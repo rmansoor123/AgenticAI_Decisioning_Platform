@@ -96,3 +96,45 @@ def test_scoring_is_refused_when_memory_is_short(tmp_path):
     golden = write_jsonl(tmp_path / "g.jsonl", [{"caseId": "C1", "text": "hello"}])
     assert score_classifier.main(["--model-dir", str(out), "--input", str(golden), "--out", str(tmp_path / "s.jsonl"),
                                   "--device", "cpu"], available_fn=lambda: GIB) == 3
+
+
+def test_training_refuses_a_non_empty_out_dir_without_overwrite(tmp_path, capsys):
+    base = make_tiny_base(tmp_path / "base")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_text("previous run")
+    rc = train_classifier.main(train_args(tmp_path, base, write_meta(tmp_path / "meta.json", ["TS-A"]), out),
+                               available_fn=lambda: 64 * GIB)
+    assert rc == 2
+    assert '"out_dir_not_empty"' in capsys.readouterr().out
+    assert (out / "keep.txt").read_text() == "previous run" and not (out / "model_card.json").exists()
+
+
+def test_training_writes_into_an_empty_out_dir(tmp_path):
+    base = make_tiny_base(tmp_path / "base")
+    out = tmp_path / "out"
+    out.mkdir()
+    assert train_classifier.main(train_args(tmp_path, base, write_meta(tmp_path / "meta.json", ["TS-A"]), out),
+                                 available_fn=lambda: 64 * GIB) == 0
+    assert (out / "model_card.json").exists()
+
+
+def test_overwrite_allows_a_non_empty_out_dir_and_drops_the_stale_card(tmp_path):
+    base = make_tiny_base(tmp_path / "base")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "model_card.json").write_text(json.dumps({"modelId": "SCLF-STALE"}))
+    rc = train_classifier.main(train_args(tmp_path, base, write_meta(tmp_path / "meta.json", ["TS-A"]), out) + ["--overwrite"],
+                               available_fn=lambda: 64 * GIB)
+    assert rc == 0
+    assert json.loads((out / "model_card.json").read_text())["modelId"] == "SCLF-T"
+
+
+def test_overwrite_removes_the_stale_card_before_training_so_a_refused_run_leaves_none(tmp_path):
+    base = make_tiny_base(tmp_path / "base")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "model_card.json").write_text(json.dumps({"modelId": "SCLF-STALE"}))
+    rc = train_classifier.main(train_args(tmp_path, base, write_meta(tmp_path / "meta.json", ["TS-A"]), out) + ["--overwrite"],
+                               available_fn=lambda: GIB)
+    assert rc == 3 and not (out / "model_card.json").exists()
