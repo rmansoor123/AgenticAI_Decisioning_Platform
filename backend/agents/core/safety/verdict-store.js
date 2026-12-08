@@ -36,6 +36,9 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 }
 
+/** A slim verdict for broadcast: private checkpoints (PRIVATE_CONTENT_CHECKPOINTS) lose their content preview. */
+const broadcastSafe = (slim) => (PRIVATE_CONTENT_CHECKPOINTS.includes(slim.checkpoint) ? { ...slim, contentPreview: null } : slim);
+
 export class VerdictStore {
   constructor({ getDb, eventBus = null, getStreaming = null, traceCollector = null } = {}) {
     this.getDb = getDb;
@@ -89,8 +92,9 @@ export class VerdictStore {
       this._background('verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict));
       this._background('trace', () => this._trace(verdict));
     }
-    // Broadcast streams never carry private content (e.g. buyer/seller messages); the stored verdict keeps it for admins.
-    this._publish('safety:verdict', PRIVATE_CONTENT_CHECKPOINTS.includes(slim.checkpoint) ? { ...slim, contentPreview: null } : slim);
+    // Broadcast streams (event bus and Kafka) never carry private content (e.g. buyer/seller messages); the stored
+    // verdict keeps it for admins.
+    this._publish('safety:verdict', broadcastSafe(slim));
     this._background('Kafka produce', () => this._produce(verdict));
   }
 
@@ -163,7 +167,7 @@ export class VerdictStore {
     if (!this.getStreaming) return;
     try {
       const engine = await this.getStreaming();
-      if (engine?.produce) await engine.produce('safety.verdict', verdict.verdictId, slimVerdict(verdict));
+      if (engine?.produce) await engine.produce('safety.verdict', verdict.verdictId, broadcastSafe(slimVerdict(verdict)));
     } catch (err) {
       console.warn('[safety] Kafka produce failed:', err.message);
     }
