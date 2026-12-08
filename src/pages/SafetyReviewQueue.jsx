@@ -29,7 +29,8 @@ const getJson = (path) => request(`${API}${path}`, { headers: adminHeaders() })
 const postJson = (path, body) => request(`${API}${path}`, { method: 'POST', headers: adminHeaders(), body: JSON.stringify(body) })
 const isMessageCase = (c) => c?.entityType === 'message'
 // Any case backed by a stored verdict (messages, content scans, sampled cases) takes violation / false-positive labels.
-const isLabellable = (c) => !!c?.verdictId
+// Message holds stay labellable without a verdict (e.g. check_failed holds), as in b2a.
+const isLabellable = (c) => isMessageCase(c) || !!c?.verdictId
 const CHECKPOINT_LABELS = {
   LISTING_SAFETY_REVIEW: 'Listing', IMAGE_SAFETY_REVIEW: 'Image', DOCUMENT_SAFETY_REVIEW: 'Document', REVIEW_SAFETY_REVIEW: 'Review',
   MESSAGE_REVIEW: 'Message', SAFETY_APPROVAL: 'Agent approval', POLICY_DEMOTION: 'Policy demotion', SAFETY_REVIEW: 'Safety review'
@@ -210,7 +211,7 @@ export default function SafetyReviewQueue() {
 
   useEffect(() => { loadCases() }, [loadCases])
   // Deep link from the Content Moderation page: /trust-safety/review?case=<caseId>.
-  useEffect(() => { const id = params.get('case'); if (id && loadAdminToken()) openCase(id) }, [params, openCase])
+  useEffect(() => { const id = params.get('case'); if (id && adminToken) openCase(id) }, [params, openCase, adminToken])
   useEffect(() => { loadMetrics() }, [loadMetrics])
   useEffect(() => {
     getJson('/policies')

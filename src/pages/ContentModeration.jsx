@@ -273,15 +273,22 @@ const CATEGORIES = ['Electronics', 'Fashion', 'Home & Garden', 'Sports', 'Automo
 
 function SubmitResult({ result, onView }) {
   if (!result) return null
+  const ok = result.ids.filter(x => typeof x.id === 'string' && x.id)
+  const missing = result.ids.filter(x => !(typeof x.id === 'string' && x.id))
   return (
+    <>
+      {missing.length > 0 && <p role="alert" className="text-xs text-red-300">The server accepted the request but returned no id for {missing.map(x => x.label).join(', ')}; check the Scans tab.</p>}
+      {ok.length > 0 && (
     <div role="status" className="space-y-1 rounded-lg border border-emerald-800 bg-emerald-950/30 p-2 text-xs text-emerald-200">
-      {result.ids.map(({ label, id, checkpoint }) => (
+      {ok.map(({ label, id, checkpoint }) => (
         <p key={id} className="flex flex-wrap items-center gap-2">
           <span>{label}: <span className="font-mono">{id}</span></span>
           <button type="button" onClick={() => onView({ checkpoint, target: id })} className="text-sky-300 hover:underline">View its scans</button>
         </p>
       ))}
     </div>
+      )}
+    </>
   )
 }
 
@@ -350,7 +357,7 @@ function ListingImageForm({ listingId, setListingId, onView }) {
       <input aria-label="Listing id for image" value={listingId} onChange={e => setListingId(e.target.value)} placeholder="Listing id (LST-…)" className={`${inputCls} font-mono`} />
       <input aria-label="Listing image file" type="file" accept={UPLOAD_TYPES.join(',')} onChange={e => setFile(e.target.files?.[0] || null)} className="block w-full text-xs text-gray-400 file:mr-3 file:rounded file:border-0 file:bg-gray-800 file:px-3 file:py-1.5 file:text-gray-200" />
       <input aria-label="Image caption" value={caption} onChange={e => setCaption(e.target.value)} maxLength={200} placeholder="Caption (optional)" className={inputCls} />
-      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP, up to 8 MB.</p>
+      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP, up to about 7 MB (gateway request limit).</p>
       <button disabled={busy} className={btnCls}><Upload className="h-4 w-4" />{busy ? 'Uploading…' : 'Upload image'}</button>
       <FormError error={error} />
       <SubmitResult result={result} onView={onView} />
@@ -417,7 +424,7 @@ function IdVerificationForm({ sellerId, onView }) {
       <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-200"><IdCard className="h-4 w-4 text-gray-400" />ID verification</h3>
       <label className="block space-y-1 text-xs text-gray-400">Selfie<input aria-label="Selfie file" type="file" accept={UPLOAD_TYPES.join(',')} onChange={e => setSelfie(e.target.files?.[0] || null)} className={fileCls} /></label>
       <label className="block space-y-1 text-xs text-gray-400">ID document<input aria-label="ID document file" type="file" accept={UPLOAD_TYPES.join(',')} onChange={e => setIdDoc(e.target.files?.[0] || null)} className={fileCls} /></label>
-      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP, up to 8 MB each. The selfie is scanned as an image, the ID as a document.</p>
+      <p className="text-[11px] text-gray-500">JPEG, PNG or WebP. ID verification sends both images in one request, so up to about 3.5 MB each. The selfie is scanned as an image, the ID as a document.</p>
       <button disabled={busy} className={btnCls}><Upload className="h-4 w-4" />{busy ? 'Verifying…' : 'Submit ID verification'}</button>
       <FormError error={error} />
       <SubmitResult result={result} onView={onView} />
@@ -569,7 +576,8 @@ export default function ContentModeration() {
   const openScan = useCallback(async (scanId) => {
     const seq = ++detailSeq.current
     selectedRef.current = scanId
-    setSelected(scanId); setDetailError(null)
+    // Clear the old panel so the highlighted row and the detail never refer to different scans.
+    setSelected(scanId); setDetailError(null); setDetail(null)
     try {
       const data = await getJson(`/${encodeURIComponent(scanId)}`)
       if (seq === detailSeq.current && selectedRef.current === scanId) setDetail(data)
@@ -674,7 +682,7 @@ export default function ContentModeration() {
           </div>
 
           {detailError && <div role="alert" className="rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">{detailError}</div>}
-          {detail && !needsAdmin ? <ScanDetail key={detail.scan.scanId + (detail.scan.updatedAt || '')} detail={detail} actor={actor} onRescanned={loadScans} /> : !detailError && <p className="text-sm text-gray-500">Select a scan to see its forensic signals and verdict.</p>}
+          {detail && !needsAdmin ? <ScanDetail key={detail.scan.scanId + (detail.scan.updatedAt || '')} detail={detail} actor={actor} onRescanned={loadScans} /> : !detailError && <p className="text-sm text-gray-500">{selected && !needsAdmin ? `Loading ${selected}…` : 'Select a scan to see its forensic signals and verdict.'}</p>}
         </div>
       )}
 
