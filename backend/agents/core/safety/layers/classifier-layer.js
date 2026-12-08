@@ -5,7 +5,8 @@
  *  - prob >= 0.95 is a certain violation;
  *  - prob <= 0.02 is a certain negative, unless an earlier layer already put the policy at or above its
  *    uncertainty-band floor (flag - 0.2): then it is an ordinary score and later layers still run, so a
- *    classifier negative never erases a rules hit.
+ *    classifier negative never erases a rules hit. Below the floor it is certain and fuses as max(probability,
+ *    prior) (noDowngrade), so a sub-band rules score is kept, not replaced by the probability.
  * Every per-layer score is the model's raw probability (it is what the verdict records for this layer). A certain
  * violation also sets noDowngrade[policyId], so the cascade fuses it as max(probability, prior fused score) and
  * never lowers an earlier higher score. Being certain, it also skips the expensive layers (LLM judge) for that
@@ -178,7 +179,9 @@ export class ClassifierLayer {
       const low = wouldLow && allow?.negative === true;
       scores[p.policyId] = v;
       certain[p.policyId] = high || low;
-      if (high) noDowngrade[p.policyId] = true;
+      // Both certain directions fuse as max(probability, prior): a certain negative never lowers a sub-band prior
+      // (e.g. a rules 0.25 stays 0.25), and a certain violation never lowers a higher earlier score.
+      if (high || low) noDowngrade[p.policyId] = true;
       evidence[p.policyId] = [{
         reason: high ? 'classifier_certain_violation' : low ? 'classifier_certain_benign' : 'classifier',
         probability: round(v),

@@ -31,6 +31,16 @@ describe('cascade hooks for the classifier', () => {
     expect(loud.perPolicy.P.score).toBe(0.1);      // the judge still decides
   });
 
+  it('a certain negative keeps a sub-band prior score: the fused score is max(prior, probability) (minor 1)', async () => {
+    const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 }, earlyExit: { P: { positive: true, negative: true } } }) } });
+    const judge = stub('llm_judge', { P: 0.9 }, { expensive: true });
+    const out = await run([stub('rules', { P: 0.25 }), classifier, judge]);   // 0.25 < band floor 0.3
+    expect(out.perPolicy.P.certain).toBe(true);
+    expect(judge.evaluate).not.toHaveBeenCalled();
+    expect(out.perPolicy.P.layerScores.classifier).toBe(0.01);                 // the raw probability is still recorded
+    expect(out.perPolicy.P.score).toBe(0.25);                                   // the rules evidence is not understated
+  });
+
   it('a classifier certain-negative never erases a rules hit when no judge runs', async () => {
     const classifier = new ClassifierLayer({ client: { classify: async () => ({ modelVersion: 'v1', scores: { P: 0.01 }, earlyExit: { P: { positive: true, negative: true } } }) } });
     const out = await run([stub('rules', { P: 0.6 }), classifier]);
