@@ -87,6 +87,7 @@ class _Slot:
     size_bytes: int | None = None
     last_used: float | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
+    removed: bool = False       # set under `lock` by unregister: a use() holding a stale slot must not reload into it
 
 
 class ModelManager:
@@ -111,16 +112,20 @@ class ModelManager:
             slot = self._slots.pop(name, None)
         if slot is not None:
             with slot.lock:
+                slot.removed = True
                 if slot.model is not None:
                     slot.model = None
                     _release_memory()
 
     @contextmanager
     def use(self, name):
-        slot = self._slots.get(name)
+        with self._guard:
+            slot = self._slots.get(name)
         if slot is None:
             raise KeyError(name)
         with slot.lock:
+            if slot.removed:            # unregistered after we fetched the slot
+                raise KeyError(name)
             if slot.model is None:
                 with self._load_lock:   # two cold loads must not both pass admission against the same free memory
                     size = int(slot.size_fn())
@@ -132,7 +137,8 @@ class ModelManager:
             slot.last_used = self.clock()
 
     def unload(self, name):
-        slot = self._slots.get(name)
+        with self._guard:
+            slot = self._slots.get(name)
         if slot is None:
             return False
         with slot.lock:
@@ -145,7 +151,9 @@ class ModelManager:
     def unload_idle(self):
         now = self.clock()
         unloaded = []
-        for slot in list(self._slots.values()):
+        with self._guard:
+            slots = list(self._slots.values())
+        for slot in slots:
             if not slot.lock.acquire(blocking=False):    # in use right now: not idle
                 continue
             try:
@@ -160,6 +168,8 @@ class ModelManager:
 
     def snapshot(self):
         now = self.clock()
+        with self._guard:
+            slots = list(self._slots.values())
         return [{"name": s.name, "kind": s.kind, "loaded": s.model is not None, "sizeBytes": s.size_bytes,
                  "idleSeconds": None if s.last_used is None else round(now - s.last_used, 1)}
-                for s in self._slots.values()]
+                for s in slots]

@@ -125,3 +125,46 @@ def test_concurrent_cold_loads_cannot_both_pass_admission_against_the_same_free_
     tb.join(5)
     assert sorted(results.values()) == ["loaded", "refused"]
 
+
+
+def test_use_after_unregister_raises_instead_of_loading_into_an_orphaned_slot():
+    loads = []
+    mgr = ModelManager(idle_seconds=600, available_fn=lambda: 64 * GIB, clock=FakeClock())
+    mgr.register("m", "test", loader=lambda: loads.append(1) or object(), size_fn=lambda: 1)
+    stale = mgr._slots["m"]
+    mgr.unregister("m")
+    # simulate a use() that fetched its slot before the unregister and only now takes the slot lock
+    mgr._slots["m"] = stale
+    stale_use = mgr.use("m")
+    with pytest.raises(KeyError):
+        with stale_use:
+            pass
+    assert loads == []
+    assert stale.model is None
+
+
+def test_unload_idle_skips_a_slot_held_by_another_thread():
+    import threading
+    clock = FakeClock()
+    mgr = ModelManager(idle_seconds=10, available_fn=lambda: 64 * GIB, clock=clock)
+    mgr.register("m", "test", loader=lambda: object(), size_fn=lambda: 1)
+    with mgr.use("m"):
+        pass
+    clock.t += 100
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with mgr._slots["m"].lock:
+            held.set()
+            done.wait(5)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    assert held.wait(2)
+    try:
+        assert mgr.unload_idle() == []
+        assert mgr.snapshot()[0]["loaded"] is True
+    finally:
+        done.set()
+        t.join(5)
+    assert mgr.unload_idle() == ["m"]
