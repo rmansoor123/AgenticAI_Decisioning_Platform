@@ -132,3 +132,25 @@ def test_mpo_jpeg_is_treated_as_jpeg():
     body = post(buf.getvalue()).json()
     assert body["format"] == "JPEG" and body["ela"]["computed"] is True
     assert len(body["hashes"]["phash"]) == 16 and "no_exif" in body["exif"]["anomalies"]
+
+
+def test_bad_env_values_fall_back_to_defaults(monkeypatch, capsys):
+    import importlib
+    import routers.forensics as forensics
+    monkeypatch.setenv("FORENSICS_ELA_RATIO", "three")
+    monkeypatch.setenv("FORENSICS_ELA_MIN_BLOCK", "nan")
+    monkeypatch.setenv("FORENSICS_MAX_BYTES", "8MB")
+    try:
+        importlib.reload(forensics)
+        assert forensics.ELA_RATIO == 3.0
+        assert forensics.ELA_MIN_BLOCK == 4.0
+        assert forensics.MAX_BYTES == 8 * 1024 * 1024
+        out = capsys.readouterr().out
+        for name in ("FORENSICS_ELA_RATIO", "FORENSICS_ELA_MIN_BLOCK", "FORENSICS_MAX_BYTES"):
+            assert f"invalid {name}" in out
+        monkeypatch.setenv("FORENSICS_ELA_RATIO", "2.5")
+        importlib.reload(forensics)
+        assert forensics.ELA_RATIO == 2.5
+    finally:
+        monkeypatch.undo()
+        importlib.reload(forensics)

@@ -9,6 +9,7 @@ import binascii
 import hashlib
 import io
 import json
+import math
 import os
 from datetime import datetime, timedelta
 
@@ -20,7 +21,24 @@ from pydantic import BaseModel
 
 router = APIRouter(prefix="/forensics", tags=["forensics"])
 
-MAX_BYTES = int(os.getenv("FORENSICS_MAX_BYTES", str(8 * 1024 * 1024)))
+
+
+def _env_number(name, default, cast):
+    """A positive, finite number from the environment; a bad value falls back to the default with a warning."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = cast(raw)
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("must be a positive finite number")
+        return value
+    except (TypeError, ValueError) as e:
+        print(f"[forensics] WARNING: invalid {name}={raw[:40]!r} ({e}); using default {default}")
+        return default
+
+
+MAX_BYTES = _env_number("FORENSICS_MAX_BYTES", 8 * 1024 * 1024, int)
 Image.MAX_IMAGE_PIXELS = 40_000_000
 ALLOWED_MIME = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 AI_SOURCE_SUFFIXES = ("trainedAlgorithmicMedia", "compositeWithTrainedAlgorithmicMedia", "algorithmicMedia", "compositeSynthetic")
@@ -28,8 +46,8 @@ EDITORS = ("photoshop", "gimp", "lightroom", "affinity", "pixelmator", "snapseed
 GENERATORS = ("midjourney", "dall-e", "dall·e", "stable diffusion", "firefly", "imagen", "flux", "leonardo", "novelai")
 ELA_QUALITY = 90
 ELA_BLOCK = 16
-ELA_RATIO = float(os.getenv("FORENSICS_ELA_RATIO", "3.0"))
-ELA_MIN_BLOCK = float(os.getenv("FORENSICS_ELA_MIN_BLOCK", "4.0"))
+ELA_RATIO = _env_number("FORENSICS_ELA_RATIO", 3.0, float)
+ELA_MIN_BLOCK = _env_number("FORENSICS_ELA_MIN_BLOCK", 4.0, float)
 EXIF_TS = "%Y:%m:%d %H:%M:%S"
 
 

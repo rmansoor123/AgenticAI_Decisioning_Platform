@@ -19,7 +19,7 @@ from routers.letta_memory import router as letta_memory_router
 from routers.phoenix import router as phoenix_router
 try:
     from routers.forensics import router as forensics_router
-except ImportError as e:  # optional extra "forensics" not installed
+except Exception as e:  # optional extra "forensics" not installed, or the router failed to load
     forensics_router = None
     print(f"[EvalService] forensics router disabled: {e}")
 
