@@ -274,6 +274,18 @@ describe('ScanWorker.sweep', () => {
   });
 });
 
+describe('ScanWorker sampler failure', () => {
+  it('a rejecting sampler never fails the scan', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t = setup({ sampler: { maybeSample: vi.fn(async () => { throw new Error('sampler down'); }) } });
+    const s = await t.newScan();
+    const done = await t.worker.process(s.scanId);
+    expect(done).toMatchObject({ status: 'done', sampledCaseId: null, attempts: 1 });
+    expect(t.order).toEqual(['check', 'afterCheck']);
+    expect(warn.mock.calls.some(c => String(c[0]).includes('sampling failed'))).toBe(true);
+  });
+});
+
 describe('ScanWorker consumer', () => {
   it('start() joins the consumer group and processes polled { scanId } messages', async () => {
     vi.useFakeTimers();
@@ -294,6 +306,15 @@ describe('ScanWorker consumer', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('start() without streaming warns that scans cannot run', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t = setup();
+    t.worker.getStreaming = async () => null;
+    await t.worker.start();
+    t.worker.stop();
+    expect(warn).toHaveBeenCalledWith('[scan-worker] streaming unavailable; scans cannot run until streaming is available');
   });
 
   it('defaults groupId to safety-scanner', () => {

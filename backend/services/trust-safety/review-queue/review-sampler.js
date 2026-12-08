@@ -25,46 +25,77 @@ export function parseSampleRates(str = 'block:1,escalate:1,flag:0.5,allow:0.02')
 }
 
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
+const DEFAULT_DAILY_CAP = 200;
+
+/** A positive daily cap; unset → 200, invalid (NaN, <= 0) → 200 with a warning. */
+function normalizeCap(raw) {
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_DAILY_CAP;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n;
+  console.warn(`[review-sampler] invalid SAFETY_REVIEW_SAMPLE_DAILY_CAP (${String(raw).slice(0, 40)}); using ${DEFAULT_DAILY_CAP}`);
+  return DEFAULT_DAILY_CAP;
+}
+const verdictKey = (verdictId) => `safety:review-sample:v:${verdictId}`;
+const dayCounterKey = (day) => `safety:review-sample:day:${day}`;
 
 export class ReviewSampler {
   constructor({
     createReviewCase,
     rates = parseSampleRates(process.env.SAFETY_REVIEW_SAMPLE_RATES),
-    dailyCap = Number(process.env.SAFETY_REVIEW_SAMPLE_DAILY_CAP || 200),
+    dailyCap = process.env.SAFETY_REVIEW_SAMPLE_DAILY_CAP,
     redisProvider = () => null,
     random = Math.random,
     clock = Date.now
   } = {}) {
     this.createReviewCase = createReviewCase;
     this.rates = rates;
-    this.dailyCap = dailyCap;
+    this.dailyCap = normalizeCap(dailyCap);
     this.redisProvider = redisProvider;
     this.random = random;
     this.clock = clock;
-    this._seen = new Set();
+    // Memory mode: day → Set of sampled verdictIds, and day → count. Only the current day is kept.
+    this._seen = new Map();
     this._days = new Map();
   }
 
-  async _firstTime(verdictId, redis) {
-    if (redis) return (await redis.set(`safety:review-sample:v:${verdictId}`, '1', 'EX', TTL_SECONDS, 'NX')) === 'OK';
-    if (this._seen.has(verdictId)) return false;
-    this._seen.add(verdictId);
+  _rollDay(day) {
+    for (const k of this._days.keys()) if (k !== day) this._days.delete(k);
+    for (const k of this._seen.keys()) if (k !== day) this._seen.delete(k);
+  }
+
+  async _firstTime(verdictId, redis, day) {
+    if (redis) return (await redis.set(verdictKey(verdictId), '1', 'EX', TTL_SECONDS, 'NX')) === 'OK';
+    this._rollDay(day);
+    if (!this._seen.has(day)) this._seen.set(day, new Set());
+    const seen = this._seen.get(day);
+    if (seen.has(verdictId)) return false;
+    seen.add(verdictId);
     return true;
   }
 
-  async _withinCap(redis) {
-    const day = dayKey(this.clock());
+  async _withinCap(redis, day) {
     if (redis) {
-      const key = `safety:review-sample:day:${day}`;
+      const key = dayCounterKey(day);
       const n = await redis.incr(key);
       if (n === 1) await redis.expire(key, TTL_SECONDS);
       return n <= this.dailyCap;
     }
-    // Keep only the current day so the map cannot grow.
-    for (const k of this._days.keys()) if (k !== day) this._days.delete(k);
+    this._rollDay(day);
     const n = (this._days.get(day) || 0) + 1;
     this._days.set(day, n);
     return n <= this.dailyCap;
+  }
+
+  /** Undo _firstTime + _withinCap after a failed case write, so the verdict can be sampled again. */
+  async _release(verdictId, redis, day) {
+    if (redis) {
+      await redis.del(verdictKey(verdictId));
+      await redis.decr(dayCounterKey(day));
+      return;
+    }
+    this._seen.get(day)?.delete(verdictId);
+    const n = this._days.get(day);
+    if (n) this._days.set(day, n - 1);
   }
 
   async maybeSample({ kind, verdict, sellerId, entityId, entityType, content, extra = {} } = {}) {
@@ -75,12 +106,21 @@ export class ReviewSampler {
       const rate = this.rates[stratum];
       if (!Object.hasOwn(this.rates, stratum) || !(this.random() < rate)) return null;
       const redis = this.redisProvider();
-      if (!(await this._firstTime(verdict.verdictId, redis))) return null;
-      if (!(await this._withinCap(redis))) return null;
-      const created = await this.createReviewCase({
-        kind, verdict, sellerId, entityId, entityType, content,
-        extra: { ...extra, sampled: true, sampleStratum: stratum, sampleRate: rate }
-      });
+      const day = dayKey(this.clock());
+      if (!(await this._firstTime(verdict.verdictId, redis, day))) return null;
+      if (!(await this._withinCap(redis, day))) return null;
+      let created;
+      try {
+        created = await this.createReviewCase({
+          kind, verdict, sellerId, entityId, entityType, content,
+          extra: { ...extra, sampled: true, sampleStratum: stratum, sampleRate: rate }
+        });
+      } catch (err) {
+        try { await this._release(verdict.verdictId, redis, day); } catch (releaseErr) {
+          console.warn('[review-sampler] releasing the sample slot failed:', String(releaseErr?.message || releaseErr).slice(0, 200));
+        }
+        throw err;
+      }
       return { caseId: created?.caseId ?? null, stratum };
     } catch (err) {
       console.warn('[review-sampler] sampling failed:', err.message);

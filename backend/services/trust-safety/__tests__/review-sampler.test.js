@@ -18,6 +18,8 @@ const stubRedis = () => {
     kv,
     set: vi.fn(async (k, v, ...opts) => { if (opts.includes('NX') && kv.has(k)) return null; kv.set(k, v); return 'OK'; }),
     incr: vi.fn(async (k) => { const n = (Number(kv.get(k)) || 0) + 1; kv.set(k, n); return n; }),
+    decr: vi.fn(async (k) => { const n = (Number(kv.get(k)) || 0) - 1; kv.set(k, n); return n; }),
+    del: vi.fn(async (k) => (kv.delete(k) ? 1 : 0)),
     expire: vi.fn(async () => 1)
   };
 };
@@ -136,5 +138,54 @@ describe('ReviewSampler.maybeSample', () => {
       kind: 'message', verdict: v, sellerId: 'SEL-1', entityId: 'M1', entityType: 'message', content: 'hi',
       extra: { conversationId: 'C1', sampled: true, sampleStratum: 'flag', sampleRate: 0.5 }
     });
+  });
+
+  it('a NaN or non-positive daily cap falls back to 200 with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const bad of [NaN, 0, -5, 'abc']) expect(new ReviewSampler({ createReviewCase: vi.fn(), dailyCap: bad }).dailyCap).toBe(200);
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(String(warn.mock.calls[0][0])).toMatch(/SAFETY_REVIEW_SAMPLE_DAILY_CAP/);
+    expect(new ReviewSampler({ createReviewCase: vi.fn(), dailyCap: 7 }).dailyCap).toBe(7);
+    expect(new ReviewSampler({ createReviewCase: vi.fn(), dailyCap: '12' }).dailyCap).toBe(12);
+    warn.mockRestore();
+  });
+
+  it('the in-memory seen set is keyed per day and cleared with the day map', async () => {
+    let now = Date.parse('2026-12-07T23:59:00Z');
+    const { sampler } = make({ clock: () => now });
+    for (let i = 0; i < 5; i++) await sampler.maybeSample(args(verdict('allow')));
+    expect(sampler._seen.get('2026-12-07').size).toBe(5);
+    now = Date.parse('2026-12-08T00:01:00Z');
+    await sampler.maybeSample(args(verdict('allow')));
+    expect([...sampler._seen.keys()]).toEqual(['2026-12-08']);
+    expect([...sampler._days.keys()]).toEqual(['2026-12-08']);
+  });
+
+  it('a failing createReviewCase releases the slot (memory)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let fail = true;
+    const createReviewCase = vi.fn(async () => { if (fail) throw new Error('db down'); return { caseId: 'CASE-2' }; });
+    const sampler = new ReviewSampler({ createReviewCase, random: () => 0, dailyCap: 1 });
+    const v = verdict('allow');
+    expect(await sampler.maybeSample(args(v))).toBeNull();
+    fail = false;
+    expect(await sampler.maybeSample(args(v))).toMatchObject({ caseId: 'CASE-2' });
+    warn.mockRestore();
+  });
+
+  it('a failing createReviewCase releases the slot (Redis DEL + DECR)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const redis = stubRedis();
+    let fail = true;
+    const createReviewCase = vi.fn(async () => { if (fail) throw new Error('db down'); return { caseId: 'CASE-3' }; });
+    const sampler = new ReviewSampler({ createReviewCase, random: () => 0, dailyCap: 1, redisProvider: () => redis, clock: () => Date.parse('2026-12-07T10:00:00Z') });
+    const v = verdict('allow');
+    expect(await sampler.maybeSample(args(v))).toBeNull();
+    expect(redis.del).toHaveBeenCalledWith(`safety:review-sample:v:${v.verdictId}`);
+    expect(redis.decr).toHaveBeenCalledWith('safety:review-sample:day:2026-12-07');
+    expect(redis.kv.get('safety:review-sample:day:2026-12-07')).toBe(0);
+    fail = false;
+    expect(await sampler.maybeSample(args(v))).toMatchObject({ caseId: 'CASE-3' });
+    warn.mockRestore();
   });
 });

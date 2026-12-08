@@ -34,7 +34,7 @@ export class ScanWorker {
       this.group.addConsumer?.(this.consumerId);
       this._every(this.pollMs, () => this._poll(), 'poll');
     } else {
-      console.warn('[scan-worker] streaming unavailable; scans run from the sweep only');
+      console.warn('[scan-worker] streaming unavailable; scans cannot run until streaming is available');
     }
     this._every(this.sweepMs, () => this.sweep(), 'sweep');
   }
@@ -94,7 +94,12 @@ export class ScanWorker {
       let caseId = null;
       let sampledCaseId = null;
       if (verdict.action === 'escalate' || verdict.action === 'block') caseId = (await this.createReviewCase(caseArgs))?.caseId ?? null;
-      else sampledCaseId = (await this.sampler?.maybeSample(caseArgs))?.caseId ?? null;
+      else {
+        // Sampling is best-effort: a failure must not fail (and so retry and duplicate) the scan.
+        try { sampledCaseId = (await this.sampler?.maybeSample(caseArgs))?.caseId ?? null; } catch (err) {
+          console.warn('[scan-worker] sampling failed:', String(err?.message || err).slice(0, 200));
+        }
+      }
       try { await prepared.afterCheck?.(); } catch (err) { console.warn('[scan-worker] afterCheck failed:', String(err?.message || err).slice(0, 200)); }
       current = await this.store.update(scanId, {
         status: 'done', verdictId: verdict.verdictId, action: verdict.action, wouldBeAction: verdict.wouldBeAction,
