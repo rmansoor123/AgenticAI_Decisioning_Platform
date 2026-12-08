@@ -1,0 +1,69 @@
+import json
+
+from fastapi.testclient import TestClient
+
+from safety_lab.app import create_app
+from safety_lab.config import GIB
+from tests.conftest import make_tiny_classifier, write_active
+
+
+def no_nli():
+    raise RuntimeError("NLI is not used in this test")
+
+
+def make_client(root, available=64 * GIB, admin_token=""):
+    return TestClient(create_app(models_root=root, device="cpu", available_fn=lambda: available, warm=False,
+                                 background=False, admin_token=admin_token, nli_dir_fn=no_nli))
+
+
+def test_no_active_model_returns_503_no_model(tmp_path):
+    c = make_client(tmp_path)
+    r = c.post("/classify", json={"text": "pay me on zelle"})
+    assert r.status_code == 503 and r.json()["detail"] == {"error": "no_model"}
+    assert c.get("/health").json()["classifier"] is None
+
+
+def test_scores_known_labels_and_lists_unknown_ones(lab_root):
+    c = make_client(lab_root)
+    body = c.post("/classify", json={"text": "pay me on zelle", "labels": ["TS-A", "TS-X"]}).json()
+    assert body["modelId"] == "SCLF-TEST-1" and body["modelVersion"] == "1"
+    assert list(body["scores"]) == ["TS-A"] and 0 <= body["scores"]["TS-A"] <= 1
+    assert body["unknownLabels"] == ["TS-X"]
+    assert set(c.post("/classify", json={"text": "hello"}).json()["scores"]) == {"TS-A", "TS-B"}
+    models = {m["name"]: m for m in c.get("/health").json()["models"]}
+    assert models["classifier"]["loaded"] is True and models["classifier"]["sizeBytes"] > 0
+
+
+def test_classify_refuses_a_load_that_fails_admission(lab_root):
+    r = make_client(lab_root, available=GIB).post("/classify", json={"text": "hello"})
+    assert r.status_code == 503 and r.json()["detail"]["error"] == "admission_refused"
+
+
+def test_health_describes_the_active_classifier(lab_root):
+    info = make_client(lab_root).get("/health").json()["classifier"]
+    assert info["modelId"] == "SCLF-TEST-1" and info["labels"] == ["TS-A", "TS-B"]
+    assert info["constitutionHashes"]["TS-A"] == "0" * 16 and info["loaded"] is False
+
+
+def test_reload_needs_the_admin_token_and_switches_model(lab_root):
+    c = make_client(lab_root, admin_token="t0ken")
+    make_tiny_classifier(lab_root / "safety-classifier" / "SCLF-TEST-2", ["TS-A", "TS-C"], model_id="SCLF-TEST-2", version="2")
+    write_active(lab_root, "SCLF-TEST-2", "SCLF-TEST-2")
+    assert c.post("/classifier/reload").status_code == 401
+    r = c.post("/classifier/reload", headers={"X-Safety-Admin-Token": "t0ken"})
+    assert r.status_code == 200 and r.json()["classifier"]["modelId"] == "SCLF-TEST-2"
+    assert "TS-C" in c.post("/classify", json={"text": "hello", "labels": ["TS-C"]}).json()["scores"]
+
+
+def test_reload_rejects_a_pointer_outside_the_models_dir_and_keeps_serving(lab_root):
+    c = make_client(lab_root)
+    (lab_root / "safety-classifier" / "ACTIVE.json").write_text(json.dumps({"modelId": "X", "dir": "../../etc"}))
+    r = c.post("/classifier/reload")
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "invalid_active_pointer"
+    assert c.post("/classify", json={"text": "hello"}).json()["modelId"] == "SCLF-TEST-1"
+
+
+def test_reload_rejects_a_model_card_that_does_not_match(lab_root):
+    c = make_client(lab_root)
+    (lab_root / "safety-classifier" / "ACTIVE.json").write_text(json.dumps({"modelId": "OTHER", "dir": "SCLF-TEST-1"}))
+    assert c.post("/classifier/reload").status_code == 409
