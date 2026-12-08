@@ -17,7 +17,7 @@ vi.mock('../../../shared/common/database.js', () => ({
 }));
 
 const agentGate = {};
-const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
 vi.mock('../../../agents/specialized/listing-intelligence-agent.js', () => ({
   getListingIntelligenceAgent: () => ({ reason: () => agentGate.listing.promise })
 }));
@@ -96,6 +96,25 @@ describe('seller-listing scan hooks', () => {
     agentGate.listing.resolve({ result: { recommendation: { action: 'APPROVE' }, overallRisk: { score: 5 } } });
     await flush();
     expect(table('listings').get('LST-T1')).toMatchObject({ status: 'SUSPENDED', safety: SAFETY, riskAssessment: { decision: 'APPROVE' } });
+  });
+
+  it('the agent decision keeps an image count bumped by an upload during evaluation', async () => {
+    await send('POST', '/listing/listings', listingBody);
+    expect((await send('POST', '/listing/listings/LST-T1/images', { image: PNG })).status).toBe(201);
+    expect(table('listings').get('LST-T1').images).toBe(4);
+    agentGate.listing.resolve({ result: { recommendation: { action: 'APPROVE' }, overallRisk: { score: 5 } } });
+    await flush();
+    expect(table('listings').get('LST-T1')).toMatchObject({ status: 'ACTIVE', images: 4 });
+  });
+
+  it('the agent error write keeps the current image count too', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await send('POST', '/listing/listings', listingBody);
+    table('listings').set('LST-T1', { ...table('listings').get('LST-T1'), images: 7 });
+    agentGate.listing.reject(new Error('llm down'));
+    await flush();
+    expect(table('listings').get('LST-T1')).toMatchObject({ status: 'PENDING_REVIEW', images: 7, riskAssessment: { decision: 'FLAG' } });
+    error.mockRestore();
   });
 
   it('PUT /listings/:id requests an update scan', async () => {

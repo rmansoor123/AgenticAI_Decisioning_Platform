@@ -112,6 +112,8 @@ router.post('/listings', async (req, res) => {
         const current = (await db_ops.getById('listings', 'listing_id', listingId))?.data;
         await db_ops.update('listings', 'listing_id', listingId, preserveSafetyState('listing', current, {
           ...listingData,
+          // An image uploaded while the agent ran bumped the count: keep the stored one.
+          images: current?.images ?? listingData.images,
           status: listingStatus,
           riskAssessment: { riskScore, decision, reasoning, agentId, evaluatedAt: new Date().toISOString() }
         }));
@@ -152,6 +154,7 @@ router.post('/listings', async (req, res) => {
         const current = (await db_ops.getById('listings', 'listing_id', listingId))?.data;
         await db_ops.update('listings', 'listing_id', listingId, preserveSafetyState('listing', current, {
           ...listingData,
+          images: current?.images ?? listingData.images,
           status: 'PENDING_REVIEW',
           riskAssessment: { riskScore: 50, decision: 'FLAG', reasoning: `Agent error: ${error.message}`, agentId: 'LISTING_INTELLIGENCE', evaluatedAt: new Date().toISOString() }
         }));
