@@ -14,19 +14,35 @@ export class ScanRequester {
     this.getStreaming = getStreaming;
     this.topic = topic;
     this.clock = clock;
+    this._locks = new Map();
+  }
+
+  /** In-process per-key promise-chain lock (b2a messaging pattern): serialises dedupe + create per target. */
+  _withLock(key, fn) {
+    const prev = this._locks.get(key) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.catch(() => {});
+    this._locks.set(key, tail);
+    tail.then(() => { if (this._locks.get(key) === tail) this._locks.delete(key); });
+    return run;
   }
 
   async requestScan({ checkpoint, targetId, sellerId = null, reason = 'write' } = {}) {
     if (!SCAN_CHECKPOINTS.includes(checkpoint)) throw new Error(`checkpoint must be one of ${SCAN_CHECKPOINTS.join(', ')}`);
     if (typeof targetId !== 'string' || !targetId || targetId.length > 128) throw new Error('targetId must be a non-empty string of at most 128 characters');
-    const open = await this.store.findOpen(checkpoint, targetId);
-    if (open) return { scan: open, deduped: true };
-    const created = await this.store.create({ checkpoint, targetId, sellerId, reason });
-    const scan = await this._publish(created);
-    return { scan, deduped: false };
+    return this._withLock(`${checkpoint}:${targetId}`, async () => {
+      const open = await this.store.findOpen(checkpoint, targetId);
+      if (open) return { scan: open, deduped: true };
+      const created = await this.store.create({ checkpoint, targetId, sellerId, reason });
+      const scan = await this._publish(created);
+      return { scan, deduped: false };
+    });
   }
 
-  /** Publishes the scan again (sweep recovery). Counts the attempt whether or not it succeeds. */
+  /**
+   * Publishes the scan again (sweep recovery). `publishAttempts` counts every produce;
+   * `publishFailures` counts only failed produces (what the sweep's exhaustion uses).
+   */
   republish(scan) {
     return this._publish(scan);
   }
@@ -51,7 +67,7 @@ export class ScanRequester {
       const message = String(err?.message || err).slice(0, 200);
       console.warn(`[scan-requester] publish of ${scan.scanId} failed; left requested for the sweep: ${message}`);
       try {
-        return await this.store.update(scan.scanId, { publishedAt: scan.publishedAt ?? null, publishError: message });
+        return await this.store.update(scan.scanId, { publishedAt: scan.publishedAt ?? null, publishError: message, publishFailures: (scan.publishFailures || 0) + 1 });
       } catch (updateErr) {
         console.warn(`[scan-requester] could not record publish failure for ${scan.scanId}: ${updateErr.message}`);
         return marked;

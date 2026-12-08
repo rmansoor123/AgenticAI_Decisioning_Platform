@@ -18,8 +18,8 @@ class RetryableScanError extends Error {
 }
 
 export class ScanWorker {
-  constructor({ store, getEngine, preparers, outcomes, createReviewCase, sampler = null, eventBus = null, requester, getStreaming = null, groupId = 'safety-scanner', clock = Date.now, pollMs = 500, sweepMs = 60000, staleRequestedMs = 120000, staleProcessingMs = 600000, maxAttempts = 5 }) {
-    Object.assign(this, { store, getEngine, preparers, outcomes, createReviewCase, sampler, eventBus, requester, getStreaming, groupId, clock, pollMs, sweepMs, staleRequestedMs, staleProcessingMs, maxAttempts });
+  constructor({ store, getEngine, preparers, outcomes, createReviewCase, sampler = null, eventBus = null, requester, getStreaming = null, groupId = 'safety-scanner', clock = Date.now, pollMs = 500, sweepMs = 60000, staleRequestedMs = 120000, stalePublishedMs = 1800000, staleProcessingMs = 600000, maxAttempts = 5 }) {
+    Object.assign(this, { store, getEngine, preparers, outcomes, createReviewCase, sampler, eventBus, requester, getStreaming, groupId, clock, pollMs, sweepMs, staleRequestedMs, stalePublishedMs, staleProcessingMs, maxAttempts });
     this.consumerId = `scanner-${pid}`;
     this.timers = [];
     this.busy = false;
@@ -83,7 +83,10 @@ export class ScanWorker {
       const engine = await this.getEngine();
       if (!engine) return this.store.update(scanId, { status: 'skipped', reason: 'safety_disabled', completedAt: now() });
       const verdict = await engine.check({ checkpoint: scan.checkpoint, content: prepared.content, contentType: prepared.contentType, context: prepared.context, agentId: null });
+      if (verdict?.disabled === true) return this.store.update(scanId, { status: 'skipped', reason: 'safety_disabled', completedAt: now() });
       if (verdict?.partial === true) throw new RetryableScanError('partial_verdict');
+      // SafetyEngine.check never throws: an internal failure comes back as allow + degraded ['safety_engine'].
+      if (verdict?.error || (Array.isArray(verdict?.degraded) && verdict.degraded.includes('safety_engine'))) throw new RetryableScanError('engine_failure');
       const outcome = verdict.action === 'block'
         ? await this.outcomes[scan.checkpoint](current, prepared, verdict)
         : { applied: false, kind: null };
@@ -111,6 +114,15 @@ export class ScanWorker {
     }
   }
 
+  /**
+   * True when the scan's last produce succeeded after its last processing attempt: the message is
+   * waiting in the topic, so a republish would only add a duplicate.
+   */
+  static isQueued(scan) {
+    if (!scan.publishedAt || scan.publishError) return false;
+    return !scan.startedAt || Date.parse(scan.publishedAt) > Date.parse(scan.startedAt);
+  }
+
   async sweep() {
     const now = this.clock();
     const result = { republished: 0, reset: 0, failed: 0 };
@@ -128,9 +140,17 @@ export class ScanWorker {
     const requestedCutoff = new Date(now - this.staleRequestedMs).toISOString();
     for (const scan of await this.store.listByStatus('requested', 200, { olderThanIso: requestedCutoff })) {
       const since = Date.parse(scan.publishedAt || scan.requestedAt);
+      if (ScanWorker.isQueued(scan)) {
+        // Published fine and not yet picked up (e.g. a Kafka backlog): wait much longer, never fail it.
+        if (now - since <= this.stalePublishedMs) continue;
+        await this.requester.republish(scan);
+        result.republished++;
+        continue;
+      }
+      // Never published, last produce failed, or returned to `requested` after a processing attempt.
       if (now - since <= this.staleRequestedMs) continue;
-      if ((scan.publishAttempts || 0) >= this.maxAttempts) {
-        await this.store.update(scan.scanId, { status: 'failed', error: 'publish_attempts_exhausted' });
+      if ((scan.publishFailures || 0) >= this.maxAttempts) {
+        await this.store.update(scan.scanId, { status: 'failed', error: 'publish_attempts_exhausted', lastError: scan.error || scan.publishError || null });
         result.failed++;
         continue;
       }
