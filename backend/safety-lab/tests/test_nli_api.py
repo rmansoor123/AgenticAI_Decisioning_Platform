@@ -40,3 +40,13 @@ def test_single_and_batch_endpoints(tmp_path, tiny_nli_dir):
 def test_nli_load_passes_admission(tmp_path, tiny_nli_dir):
     r = make_client(tmp_path, tiny_nli_dir, available=GIB).post("/nli/classify", json={"premise": "a", "hypothesis": "b"})
     assert r.status_code == 503 and r.json()["detail"]["error"] == "admission_refused"
+
+
+def test_over_budget_input_is_422_not_model_unavailable(tmp_path, tiny_nli_dir):
+    c = make_client(tmp_path, tiny_nli_dir)
+    long_hypothesis = "to " * 600                      # 1800 chars (under the 2000 cap) but 600 tokens (over the 512 budget)
+    r = c.post("/nli/classify", json={"premise": "hello", "hypothesis": long_hypothesis})
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "invalid_input"
+    r = c.post("/nli/classify/batch", json={"pairs": [{"premise": "hello", "hypothesis": long_hypothesis}]})
+    assert r.status_code == 422
+    assert c.post("/nli/classify", json={"premise": "hello", "hypothesis": "seller"}).status_code == 200

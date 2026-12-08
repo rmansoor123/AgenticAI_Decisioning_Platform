@@ -14,6 +14,10 @@ def resolve_nli_dir():
     return snapshot_download(NLI_MODEL, revision=NLI_REVISION, allow_patterns=["*.json", "model.safetensors", "spm.model"])
 
 
+class NliInputError(ValueError):
+    """The caller's text cannot be scored (e.g. the hypothesis alone exceeds the token budget): a 422, not an outage."""
+
+
 class NliModel:
     def __init__(self, model_dir, device):
         self.tokenizer = AutoTokenizer.from_pretrained(model_dir)
@@ -27,8 +31,12 @@ class NliModel:
 
     @torch.inference_mode()
     def classify(self, pairs):
-        enc = self.tokenizer([p for p, _ in pairs], [h for _, h in pairs], padding=True, truncation="only_first",
-                             max_length=NLI_MAX_TOKENS, return_tensors="pt").to(self.device)
+        try:
+            enc = self.tokenizer([p for p, _ in pairs], [h for _, h in pairs], padding=True, truncation="only_first",
+                                 max_length=NLI_MAX_TOKENS, return_tensors="pt")
+        except Exception as e:  # noqa: BLE001 - the fast tokenizer raises a bare Exception ("Truncation error"); only tokenizing is guarded
+            raise NliInputError(str(e)[:200]) from e
+        enc = enc.to(self.device)
         probs = torch.softmax(self.model(**enc).logits.float(), dim=-1).cpu()
         out = []
         for row in probs:

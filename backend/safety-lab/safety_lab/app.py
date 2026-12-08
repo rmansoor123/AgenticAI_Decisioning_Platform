@@ -9,13 +9,14 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .classifier import ClassifierService, NoActiveClassifier
 from .config import ADMIN_TOKEN, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION
-from .nli import NliService, resolve_nli_dir
+from .nli import NliInputError, NliService, resolve_nli_dir
 from .resources import (AdmissionRefused, ModelManager, admit, apply_mps_memory_fraction, available_memory_bytes,
                         mps_memory, pick_device, total_memory_bytes)
 
@@ -29,7 +30,7 @@ async def sweep_forever(manager, interval):
         await asyncio.sleep(interval)
         try:
             for name in await asyncio.to_thread(manager.unload_idle):
-                log.warning("[safety-lab] unloaded idle model %s", name)
+                log.info("[safety-lab] unloaded idle model %s", name)
         except Exception:  # noqa: BLE001 - the sweep must outlive any single failure
             log.exception("[safety-lab] idle-unload sweep failed; will retry")
 
@@ -40,7 +41,7 @@ class AdmissionCheckRequest(BaseModel):
 
 class ClassifyRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
-    labels: list[str] | None = Field(default=None, max_length=64)
+    labels: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=64)
 
 
 class NliPair(BaseModel):
@@ -91,6 +92,9 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.device = device
     app.state.classifier = classifier
 
+    def invalid_input(e):
+        return HTTPException(status_code=422, detail={"error": "invalid_input", "message": str(e)[:200]})
+
     def unavailable(e):
         if isinstance(e, AdmissionRefused):
             return HTTPException(status_code=503, detail=e.as_dict())
@@ -126,6 +130,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     def nli_classify(req: NliPair):
         try:
             return nli.classify([(req.premise, req.hypothesis)])[0]
+        except NliInputError as e:
+            raise invalid_input(e)
         except Exception as e:  # noqa: BLE001
             raise unavailable(e)
 
@@ -133,6 +139,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     def nli_classify_batch(req: NliBatch):
         try:
             return {"results": nli.classify([(p.premise, p.hypothesis) for p in req.pairs])}
+        except NliInputError as e:
+            raise invalid_input(e)
         except Exception as e:  # noqa: BLE001
             raise unavailable(e)
 
