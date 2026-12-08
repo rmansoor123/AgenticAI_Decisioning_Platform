@@ -12,6 +12,8 @@
  *       the previous PRODUCTION version -> RETIRED, safety-lab /classifier/reload.
  *  Status moves follow the ML governance lifecycle (services/ml-platform/governance/lifecycle.js).
  *  A failure before the metrics are recorded marks the run FAILED and the model TRAINING -> RETIRED.
+ *  Activation re-reads ACTIVE.json first and refuses (exit 3) if another run changed it; a failed PRODUCTION write
+ *  restores the previous pointer; a failed or mismatched lab reload exits 4 (activated, reload pending).
  * Requires DB_BACKEND=postgres (refuses otherwise). Run from the repo root.
  * Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--actor name] [--python path]
  */
@@ -29,7 +31,7 @@ import { GENERATED_FILE } from './generate-training.js';
 import { goldenMetrics, promotionDecision } from './promotion.js';
 import { newClassifierIds, registerClassifierModel, transitionClassifierModel, recordTrainingRun, findActiveClassifier } from './registry.js';
 import { parseFlags } from './cli-args.js';
-import { SAFETY_LAB_DIR, CLASSIFIER_DIR, DATASETS_DIR, readActivePointer, writeActivePointer } from './active-pointer.js';
+import { SAFETY_LAB_DIR, CLASSIFIER_DIR, DATASETS_DIR, readActivePointer, writeActivePointer, clearActivePointer } from './active-pointer.js';
 
 const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../golden/data/golden.jsonl');
 const REPO_ROOT = path.resolve(SAFETY_LAB_DIR, '../..');
@@ -38,6 +40,8 @@ export const DEFAULT_PATHS = Object.freeze({
 });
 export const DEFAULT_PYTHON = '/opt/anaconda3/bin/python';
 export const GATE_FAILED_EXIT_CODE = 2;
+export const ACTIVE_CHANGED_EXIT_CODE = 3;
+export const RELOAD_PENDING_EXIT_CODE = 4;
 
 /** Runs `python -m <module> ...` in backend/safety-lab; throws on a non-zero exit (3 = admission refused). */
 export function pythonRunner(pythonBin = DEFAULT_PYTHON) {
@@ -88,6 +92,9 @@ export async function runClassifierTraining({
   if (pointer && registered && registered.modelId !== pointer.modelId) {
     warn(`[classifier] ACTIVE.json serves ${pointer.modelId} but ml_models marks ${registered.modelId} PRODUCTION; ACTIVE.json is the baseline`);
   }
+  if (!pointer && registered) {
+    warn(`[classifier] ml_models marks ${registered.modelId} PRODUCTION but there is no ACTIVE.json (the lab serves nothing); the gate uses the first-model floor, and an activation retires ${registered.modelId}`);
+  }
   const { modelId, runId, version } = newClassifierIds(clock());
   const outDir = path.join(paths.classifierDir, modelId);
   await registerClassifierModel(getDb, { modelId, version, labels, constitutionHashes: hashes, datasetId: ds.datasetId, baseModel: 'answerdotai/ModernBERT-base', parentModelId: pointer?.modelId ?? null, actor, now: now() });
@@ -115,9 +122,13 @@ export async function runClassifierTraining({
       if (added.length) candidate.onNew = goldenMetrics(candScores, ds.goldenEval, added);
     }
   } catch (err) {
-    await recordTrainingRun(getDb, { ...run, status: 'FAILED', completedAt: now(), error: err.message });
-    await transitionClassifierModel(getDb, modelId, { status: 'RETIRED', reason: `training or evaluation failed: ${err.message}`, actor, now: now() });
-    throw err;
+    try {
+      await recordTrainingRun(getDb, { ...run, status: 'FAILED', completedAt: now(), error: err.message });
+      await transitionClassifierModel(getDb, modelId, { status: 'RETIRED', reason: `training or evaluation failed: ${err.message}`, actor, now: now() });
+    } catch (bookkeeping) {
+      warn(`[classifier] could not record the failure of ${modelId} (run ${runId}) in the registry: ${bookkeeping.message}`);
+    }
+    throw err; // the training/evaluation error, never the bookkeeping one
   }
 
   const decision = promotionDecision(candidate, active);
@@ -151,9 +162,23 @@ export async function runClassifierTraining({
     return { ...result, exitCode: 0 };
   }
 
+  // Another run may have activated a version since this one read ACTIVE.json; never overwrite it uncompared.
+  const current = readActivePointer(paths.classifierDir);
+  if ((current?.modelId ?? null) !== (pointer?.modelId ?? null)) {
+    log(`not activated: the active version changed during this run (${pointer?.modelId ?? 'none'} -> ${current?.modelId ?? 'none'}); ${modelId} stays SHADOW. Re-run to compare against ${current?.modelId ?? 'no active version'}.`);
+    return { ...result, exitCode: ACTIVE_CHANGED_EXIT_CODE };
+  }
   await transitionClassifierModel(getDb, modelId, { status: 'CANARY', reason: `golden gate passed vs ${baseline}`, actor, now: now() });
   writeActivePointer({ modelId, dirName: modelId }, paths.classifierDir);
-  await transitionClassifierModel(getDb, modelId, { status: 'PRODUCTION', reason: 'activated: ACTIVE.json points at this version', actor, now: now() });
+  try {
+    await transitionClassifierModel(getDb, modelId, { status: 'PRODUCTION', reason: 'activated: ACTIVE.json points at this version', actor, now: now() });
+  } catch (err) {
+    // Keep ACTIVE.json and ml_models consistent: put the pointer back as it was before this activation.
+    if (pointer) writeActivePointer({ modelId: pointer.modelId, dirName: pointer.dir }, paths.classifierDir);
+    else clearActivePointer(paths.classifierDir);
+    warn(`[classifier] ${modelId} could not be marked PRODUCTION (${err.message}); restored ACTIVE.json to ${pointer?.modelId ?? 'none (removed)'}; ${modelId} stays CANARY`);
+    throw err;
+  }
   for (const previous of new Set([pointer?.modelId, registered?.modelId].filter(id => id && id !== modelId))) {
     try {
       await transitionClassifierModel(getDb, previous, { status: 'RETIRED', reason: `superseded by ${modelId}`, actor, now: now() });
@@ -164,12 +189,15 @@ export async function runClassifierTraining({
   try {
     const r = await safetyLab.reloadClassifier();
     const served = r?.classifier?.modelId;
-    if (served === modelId) log(`safety-lab now serves ${served}`);
-    else warn(`[classifier] safety-lab reload serves ${served ?? 'no model'}, expected ${modelId}`);
+    if (served === modelId) {
+      log(`safety-lab now serves ${served}`);
+      return { ...result, activated: true, exitCode: 0 };
+    }
+    warn(`[classifier] safety-lab reload serves ${served ?? 'no model'}, expected ${modelId}; restart the safety-lab or POST /classifier/reload`);
   } catch (err) {
     warn(`[classifier] safety-lab reload failed (${err.message}); it loads ACTIVE.json at its next start`);
   }
-  return { ...result, activated: true, exitCode: 0 };
+  return { ...result, activated: true, exitCode: RELOAD_PENDING_EXIT_CODE };
 }
 
 export const USAGE = `Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--actor name] [--python path]
@@ -180,7 +208,8 @@ export const USAGE = `Usage: npm run safety:classifier:train -- [--epochs 3] [--
   --actor NAME         recorded in ml_models statusHistory (default $USER)
   --python PATH        python for the safety-lab CLIs (default ${DEFAULT_PYTHON})
   --help, -h           print this and exit (no DB access)
-Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated).`;
+Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated), 3 the active version changed during the run (not
+activated), 4 activated but the safety-lab reload failed or serves another model (it loads ACTIVE.json at its next start).`;
 const CLI_FLAGS = Object.freeze({ epochs: 'value', 'max-steps': 'value', 'limit-per-label': 'value', promote: 'boolean', actor: 'value', python: 'value' });
 
 function intOption(values, name, fallback, min) {

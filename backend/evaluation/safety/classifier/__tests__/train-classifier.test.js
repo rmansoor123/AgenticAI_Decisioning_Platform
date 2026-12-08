@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { runClassifierTraining, cli } from '../train-classifier.js';
-import { readActivePointer } from '../active-pointer.js';
+import { readActivePointer, writeActivePointer } from '../active-pointer.js';
 import { readJsonl, writeJsonl } from '../../golden/schema.js';
 
 function stubDb() {
@@ -187,12 +187,71 @@ describe('train-classifier orchestration', () => {
     expect(s.db.ops.insert).not.toHaveBeenCalled();
   });
 
-  it('warns when the lab reload serves a different model than the one activated', async () => {
+  it('exits 4 (activated, reload pending) when the lab reload serves another model or fails (review minor 1)', async () => {
     const s = setup({ quality: 'good' });
     s.safetyLab.reloadClassifier.mockResolvedValueOnce({ classifier: { modelId: 'SCLF-OTHER' } });
     const r = await runClassifierTraining({ ...s.deps, options: { promote: true } });
-    expect(r.exitCode).toBe(0);
+    expect(r).toMatchObject({ exitCode: 4, activated: true });
     expect(s.logs.join('\n')).toMatch(/WARN .*serves SCLF-OTHER/);
+    const s2 = setup({ quality: 'good' });
+    s2.safetyLab.reloadClassifier.mockRejectedValueOnce(new Error('safety-lab /classifier/reload unreachable'));
+    expect(await runClassifierTraining({ ...s2.deps, options: { promote: true } })).toMatchObject({ exitCode: 4, activated: true });
+    expect(s2.logs.join('\n')).toMatch(/WARN .*reload failed/);
+  });
+
+  it('restores the previous ACTIVE.json when the PRODUCTION write fails after the pointer moved (review minor 2)', async () => {
+    const s = setup({ quality: 'ok' });
+    const first = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    s.quality.current = 'good';
+    const update = s.db.ops.update.getMockImplementation();
+    s.db.ops.update.mockImplementation(async (t, f, id, data) => {
+      if (data.status === 'PRODUCTION' && id !== first.modelId) throw new Error('db down');
+      return update(t, f, id, data);
+    });
+    await expect(runClassifierTraining({ ...s.deps, options: { promote: true } })).rejects.toThrow(/db down/);
+    expect(readActivePointer(s.paths.classifierDir).modelId).toBe(first.modelId);
+    expect(s.db.tables.ml_models.get(first.modelId).status).toBe('PRODUCTION');
+    expect(s.logs.join('\n')).toMatch(/restored ACTIVE.json to SCLF-/);
+
+    const s2 = setup({ quality: 'good' });
+    const update2 = s2.db.ops.update.getMockImplementation();
+    s2.db.ops.update.mockImplementation(async (t, f, id, data) => { if (data.status === 'PRODUCTION') throw new Error('db down'); return update2(t, f, id, data); });
+    await expect(runClassifierTraining({ ...s2.deps, options: { promote: true } })).rejects.toThrow(/db down/);
+    expect(readActivePointer(s2.paths.classifierDir)).toBe(null); // there was no pointer before: removed again
+  });
+
+  it('refuses to activate when the active version changed during the run (review minor 3)', async () => {
+    const s = setup({ quality: 'good' });
+    const python = s.python.getMockImplementation();
+    s.python.mockImplementation((args) => {
+      python(args);
+      if (args[1] === 'safety_lab.score_classifier') { // another run activated a version meanwhile
+        mkdirSync(path.join(s.paths.classifierDir, 'SCLF-RACE'), { recursive: true });
+        writeActivePointer({ modelId: 'SCLF-RACE', dirName: 'SCLF-RACE' }, s.paths.classifierDir);
+      }
+    });
+    const r = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(r).toMatchObject({ exitCode: 3, activated: false });
+    expect(s.logs.join('\n')).toMatch(/active version changed during this run/);
+    expect(readActivePointer(s.paths.classifierDir).modelId).toBe('SCLF-RACE');
+    expect(s.db.tables.ml_models.get(r.modelId).status).toBe('SHADOW');
+  });
+
+  it('keeps the original training error when the failure bookkeeping also fails (review minor 5)', async () => {
+    const s = setup({ trainFails: true });
+    const insert = s.db.ops.insert.getMockImplementation();
+    s.db.ops.insert.mockImplementation(async (t, f, id, data) => { if (data.status === 'FAILED') throw new Error('db down'); return insert(t, f, id, data); });
+    await expect(runClassifierTraining({ ...s.deps, options: { promote: true } })).rejects.toThrow(/admission refused/);
+    expect(s.logs.join('\n')).toMatch(/WARN .*could not record the failure.*db down/);
+  });
+
+  it('says so when ml_models has a PRODUCTION classifier but ACTIVE.json is missing (review minor 7)', async () => {
+    const s = setup({ quality: 'good' });
+    s.db.tables.ml_models.set('SCLF-DB', { modelId: 'SCLF-DB', type: 'SAFETY_CLASSIFIER', status: 'PRODUCTION', statusHistory: [] });
+    const r = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(s.logs.join('\n')).toMatch(/WARN .*SCLF-DB PRODUCTION but there is no ACTIVE.json.*first-model floor/);
+    expect(r.activated).toBe(true);
+    expect(s.db.tables.ml_models.get('SCLF-DB').status).toBe('RETIRED');
   });
 });
 

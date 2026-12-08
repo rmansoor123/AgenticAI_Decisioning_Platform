@@ -1,7 +1,7 @@
 // backend/evaluation/safety/classifier/active-pointer.js
 /** The serving pointer the safety-lab reads at boot and on /classifier/reload:
  *  backend/safety-lab/models/safety-classifier/ACTIVE.json = { modelId, dir, activatedAt } (dir relative). */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -28,4 +28,10 @@ export function writeActivePointer({ modelId, dirName }, root = CLASSIFIER_DIR) 
   const tmp = path.join(root, `.ACTIVE.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify({ modelId, dir: dirName, activatedAt: new Date().toISOString() }, null, 2));
   renameSync(tmp, path.join(root, 'ACTIVE.json'));
+}
+
+/** Removes ACTIVE.json (used only to undo an activation whose registry write failed; the lab then serves nothing
+ *  at its next reload, as before that activation). */
+export function clearActivePointer(root = CLASSIFIER_DIR) {
+  rmSync(path.join(root, 'ACTIVE.json'), { force: true });
 }
