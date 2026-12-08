@@ -108,7 +108,7 @@ describe('buildLayers — safety-lab (b3)', () => {
     warn.mockRestore();
   });
 
-  it('boot never fails because the lab is down, even when health() hangs past its timeout', async () => {
+  it('boot never fails because the lab is down, when health() rejects with a timeout error', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const health = vi.fn(async () => { throw Object.assign(new Error('safety-lab /health timed out'), { code: 'timeout' }); });
     await expect(buildLayers({ ...base, safetyLabClient: { health } })).resolves.toBeTruthy();
