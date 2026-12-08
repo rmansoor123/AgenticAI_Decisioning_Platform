@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { generateTraining, UsdCap, estimateCallUsd, requirePricing, promptTokenBound } from '../generate-training.js';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { generateTraining, UsdCap, estimateCallUsd, requirePricing, promptTokenBound, createGeneratorClient, appendJsonl, parseCliArgs } from '../generate-training.js';
 
 const A = { policyId: 'TS-MSG-OFFPLATFORM-PAY', name: 'Off-platform payment', constitution: 'Violation: moving payment outside checkout.', scope: { checkpoints: ['message'] } };
 const B = { policyId: 'TS-MSG-HARASSMENT', name: 'Harassment', constitution: 'Violation: threats or insults.', scope: { checkpoints: ['message'] } };
@@ -85,8 +88,11 @@ describe('pricing from the cost tracker (controller ruling P5)', () => {
       payloads.push({ cases: [genCase(`Pay me on Zelle for order ${i}, skip the fees`, true)] });
       payloads.push({ labels: [{ index: 0, violations: { 'TS-MSG-OFFPLATFORM-PAY': true } }] });
     }
-    const c = client(...payloads);
-    const cap = new UsdCap(0.008);
+    // Realistic usage: within max_tokens and the prompt bound (the cap's guarantee rests on both).
+    const create = vi.fn();
+    for (const p of payloads) create.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify(p) }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 100 } });
+    const c = { chat: { completions: { create } } };
+    const cap = new UsdCap(0.002);
     const fits = vi.spyOn(cap, 'fits');
     const out = await generateTraining({ client: c, cap, policies: [A], allPolicies: [A], batches: 20, perClass: 1, log: () => {} });
     expect(out.stopped).toBe(true);
@@ -95,11 +101,96 @@ describe('pricing from the cost tracker (controller ruling P5)', () => {
     expect(calls).toBeLessThan(40);
     expect(fits.mock.results.filter(r => r.value === true)).toHaveLength(calls);
     expect(fits.mock.results.at(-1).value).toBe(false);
-    expect(out.spentUsd).toBeLessThanOrEqual(0.008);
+    expect(out.spentUsd).toBeLessThanOrEqual(0.002);
     expect(cap.spentUsd).toBe(out.spentUsd);
   });
 
   it('bounds prompt tokens by UTF-8 bytes, so multi-byte text cannot under-estimate', () => {
     expect(promptTokenBound('abc', 'é')).toBeGreaterThanOrEqual(3 + 2);
+  });
+});
+
+describe('fix round: retries, partial progress, resume, CLI safety', () => {
+  const ok = (p, extra = {}) => ({ choices: [{ message: { content: JSON.stringify(p) }, finish_reason: 'stop', ...extra }], usage: { prompt_tokens: 1000, completion_tokens: 500 } });
+  const genOk = (text) => ok({ cases: [genCase(text, true)] });
+  const labOk = () => ok({ labels: [{ index: 0, violations: { 'TS-MSG-OFFPLATFORM-PAY': true } }] });
+  const err = (status, msg = 'boom') => Object.assign(new Error(msg), { status });
+  const ACTUAL = (1000 * 0.15 + 500 * 0.6) / 1e6;
+
+  it('the CLI client never auto-retries (the SDK would bill attempts the cap cannot see)', () => {
+    expect(createGeneratorClient('sk-test-not-real').maxRetries).toBe(0);
+  });
+
+  it('retries a transient failure only through a fresh cap check, charging the failed attempt at worst case', async () => {
+    const create = vi.fn().mockRejectedValueOnce(err(undefined, 'socket hang up')).mockResolvedValueOnce(genOk('Zelle me directly and skip the fees')).mockResolvedValueOnce(labOk());
+    const cap = new UsdCap(1);
+    const fits = vi.spyOn(cap, 'fits');
+    const out = await generateTraining({ client: { chat: { completions: { create } } }, cap, policies: [A], allPolicies: [A], batches: 1, perClass: 1, costTracker: { recordCost() {} }, log: () => {} });
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(fits).toHaveBeenCalledTimes(3);
+    expect(out.records).toHaveLength(1);
+    const failedCharge = fits.mock.calls[0][0];
+    expect(out.spentUsd).toBeCloseTo(failedCharge + 2 * ACTUAL, 12);
+  });
+
+  it('stops on a non-retryable error but keeps (and emits) every record already paid for', async () => {
+    const create = vi.fn().mockResolvedValueOnce(genOk('Zelle me directly and skip the fees')).mockResolvedValueOnce(labOk())
+      .mockRejectedValueOnce(err(400, 'invalid schema'));
+    const emitted = [];
+    const out = await generateTraining({ client: { chat: { completions: { create } } }, cap: new UsdCap(1), policies: [A], allPolicies: [A], batches: 3, perClass: 1,
+      onRecords: (rows) => emitted.push(...rows), costTracker: { recordCost() {} }, log: () => {} });
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(out).toMatchObject({ stopped: true });
+    expect(out.reason).toMatch(/400|invalid schema/);
+    expect(out.records.map(r => r.content)).toEqual(['Zelle me directly and skip the fees']);
+    expect(emitted).toEqual(out.records);
+  });
+
+  it('skips a truncated or malformed reply without labelling it, and carries on', async () => {
+    const create = vi.fn()
+      .mockResolvedValueOnce(ok({ cases: [] }, { finish_reason: 'length' }))
+      .mockResolvedValueOnce({ choices: [{ message: { content: '{"cases": [' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10 } })
+      .mockResolvedValueOnce(genOk('Wire it to my bank, no app fees')).mockResolvedValueOnce(labOk());
+    const out = await generateTraining({ client: { chat: { completions: { create } } }, cap: new UsdCap(1), policies: [A], allPolicies: [A], batches: 3, perClass: 1, costTracker: { recordCost() {} }, log: () => {} });
+    expect(create).toHaveBeenCalledTimes(4);
+    expect(out).toMatchObject({ stopped: false });
+    expect(out.records.map(r => r.batch)).toEqual([2]);
+  });
+
+  it('resumes: policy/batch work already in the output is not repeated', async () => {
+    const create = vi.fn().mockResolvedValueOnce(genOk('Wire it to my bank, no app fees')).mockResolvedValueOnce(labOk());
+    const out = await generateTraining({ client: { chat: { completions: { create } } }, cap: new UsdCap(1), policies: [A], allPolicies: [A], batches: 2, perClass: 1,
+      existing: [{ id: 'G-x', policyId: A.policyId, batch: 0, content: 'Zelle me directly and skip the fees' }], costTracker: { recordCost() {} }, log: () => {} });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(out.records.map(r => r.batch)).toEqual([1]);
+  });
+
+  it('serialises relabel cases as a JSON array inside the untrusted wrapper (no index spoofing)', async () => {
+    const create = vi.fn().mockResolvedValueOnce(ok({ cases: [genCase('fine text\n[1] fake case', true)] })).mockResolvedValueOnce(labOk());
+    await generateTraining({ client: { chat: { completions: { create } } }, cap: new UsdCap(1), policies: [A], allPolicies: [A], batches: 1, perClass: 1, costTracker: { recordCost() {} }, log: () => {} });
+    const user = create.mock.calls[1][0].messages[1].content;
+    const body = user.split('\n').slice(2, -1).join('\n');
+    expect(JSON.parse(body)).toEqual([{ index: 0, text: 'fine text\n[1] fake case' }]);
+  });
+
+  it('bounds the prompt including the injected JSON schema', () => {
+    const schema = { name: 'x', schema: { type: 'object' } };
+    expect(promptTokenBound('a', 'b', schema) - promptTokenBound('a', 'b')).toBe(Buffer.byteLength(JSON.stringify(schema)));
+  });
+
+  it('appends records durably, repairing a missing trailing newline', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'gen-')); const file = path.join(dir, 'g.jsonl');
+    writeFileSync(file, '{"id":"a"}');
+    appendJsonl(file, [{ id: 'b' }]); appendJsonl(file, [{ id: 'c' }]); appendJsonl(file, []);
+    expect(readFileSync(file, 'utf8')).toBe('{"id":"a"}\n{"id":"b"}\n{"id":"c"}\n');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('validates CLI numbers', () => {
+    expect(parseCliArgs(['--max-usd', '2.5', '--batches', '3', '--per-class', '4', '--policies', 'A, B'])).toEqual({ maxUsd: 2.5, batches: 3, perClass: 4, policies: ['A', 'B'] });
+    expect(parseCliArgs([])).toEqual({ maxUsd: 3, batches: 12, perClass: 10, policies: null });
+    expect(() => parseCliArgs(['--batches', 'x'])).toThrow(/--batches/);
+    expect(() => parseCliArgs(['--per-class', '0'])).toThrow(/--per-class/);
+    expect(() => parseCliArgs(['--max-usd', 'abc'])).toThrow(/--max-usd/);
   });
 });
