@@ -378,6 +378,7 @@ import OpenAI from 'openai';
 import { getCostTracker } from '../agents/core/cost-tracker.js';
 import { getRedisClient, isRedisAvailable } from '../shared/common/redis-client.js';
 import { createEvalServiceVectorClient } from '../agents/core/safety/layers/vector-client.js';
+import { createScansRouter } from '../services/trust-safety/scanners/api.js';
 import { ScanStore } from '../services/trust-safety/scanners/scan-store.js';
 import { ScanRequester } from '../services/trust-safety/scanners/scan-requester.js';
 import { createScanPreparers } from '../services/trust-safety/scanners/scan-preparers.js';
@@ -1074,6 +1075,8 @@ app.use('/api/risk-profile', riskProfileRouter);
 
 // Safety Checklist (AI Safety page data source)
 app.use('/api/safety-checklist', safetyChecklistRouter);
+// Scans API (admin-gated). Mounted before the generic router; the global safety CORS delegate applies.
+app.use('/api/trust-safety/scans', createScansRouter({ getScanning: () => app.locals.scanning ?? null, getDb: getDbOps }));
 app.use('/api/trust-safety', trustSafetyRouter);
 
 // One shared sampled review stream (spec 9.4): non-holding final verdicts from messaging and the

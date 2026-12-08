@@ -83,8 +83,8 @@ export class ScanStore {
       .slice(0, limit);
   }
 
-  async list({ checkpoint, status, action, sellerId, limit = 100 } = {}) {
-    const filters = { checkpoint, status, action, sellerId };
+  async list({ checkpoint, status, action, wouldBe, sellerId, limit = 100 } = {}) {
+    const filters = { checkpoint, status, action, wouldBeAction: wouldBe, sellerId };
     const where = [];
     const params = [];
     for (const [field, value] of Object.entries(filters)) {
