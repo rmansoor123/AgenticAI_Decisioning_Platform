@@ -181,10 +181,15 @@ export async function runClassifierTraining({
   try {
     await transitionClassifierModel(getDb, modelId, { status: 'PRODUCTION', reason: 'activated: ACTIVE.json points at this version', actor, now: now() });
   } catch (err) {
-    // Keep ACTIVE.json and ml_models consistent: put the pointer back as it was before this activation.
-    if (pointer) writeActivePointer({ modelId: pointer.modelId, dirName: pointer.dir }, paths.classifierDir);
-    else clearActivePointer(paths.classifierDir);
-    warn(`[classifier] ${modelId} could not be marked PRODUCTION (${err.message}); restored ACTIVE.json to ${pointer?.modelId ?? 'none (removed)'}; ${modelId} stays CANARY`);
+    // Keep ACTIVE.json and ml_models consistent: put the pointer back as it was before this activation. A failing
+    // restore is warned about but never replaces the original PRODUCTION error.
+    try {
+      if (pointer) writeActivePointer({ modelId: pointer.modelId, dirName: pointer.dir }, paths.classifierDir);
+      else clearActivePointer(paths.classifierDir);
+      warn(`[classifier] ${modelId} could not be marked PRODUCTION (${err.message}); restored ACTIVE.json to ${pointer?.modelId ?? 'none (removed)'}; ${modelId} stays CANARY`);
+    } catch (restoreErr) {
+      warn(`[classifier] ${modelId} could not be marked PRODUCTION (${err.message}) and could NOT restore ACTIVE.json to ${pointer?.modelId ?? 'none'} (${restoreErr.message}); ACTIVE.json still points at ${modelId}, which stays CANARY — fix the pointer by hand before the next run`);
+    }
     throw err;
   }
   for (const previous of new Set([pointer?.modelId, registered?.modelId].filter(id => id && id !== modelId))) {

@@ -2,7 +2,7 @@
 /** Orchestration of the train CLI with stubs only: in-memory db_ops, a fake python runner (no torch, no weights),
  *  a fake safety-lab client, temp directories for models and datasets. */
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { runClassifierTraining, cli } from '../train-classifier.js';
@@ -230,6 +230,28 @@ describe('train-classifier orchestration', () => {
     s2.db.ops.update.mockImplementation(async (t, f, id, data) => { if (data.status === 'PRODUCTION') throw new Error('db down'); return update2(t, f, id, data); });
     await expect(runClassifierTraining({ ...s2.deps, options: { promote: true } })).rejects.toThrow(/db down/);
     expect(readActivePointer(s2.paths.classifierDir)).toBe(null); // there was no pointer before: removed again
+  });
+
+  it('keeps the original PRODUCTION error and warns when restoring ACTIVE.json also fails (minor 6)', async () => {
+    const s = setup({ quality: 'ok' });
+    const first = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    s.quality.current = 'good';
+    const update = s.db.ops.update.getMockImplementation();
+    s.db.ops.update.mockImplementation(async (t, f, id, data) => {
+      if (data.status === 'PRODUCTION' && id !== first.modelId) {
+        chmodSync(s.paths.classifierDir, 0o500);      // the restore's tmp write now fails (EACCES)
+        throw new Error('db down');
+      }
+      return update(t, f, id, data);
+    });
+    try {
+      await expect(runClassifierTraining({ ...s.deps, options: { promote: true } })).rejects.toThrow(/db down/);
+    } finally {
+      chmodSync(s.paths.classifierDir, 0o700);
+    }
+    const log = s.logs.join('\n');
+    expect(log).toMatch(/WARN .*could not be marked PRODUCTION \(db down\).*could NOT restore ACTIVE.json/s);
+    expect(log).toMatch(/EACCES|permission denied/i);
   });
 
   it('refuses to activate when the active version changed during the run (review minor 3)', async () => {
