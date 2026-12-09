@@ -72,13 +72,18 @@ export function readCard(modelDir) {
   return JSON.parse(readFileSync(path.join(modelDir, 'model_card.json'), 'utf8'));
 }
 
-/** Rewrites model_card.json with `earlyExit` replaced (tmp + rename, so the lab never reads a half-written card). */
-export function writeCardEarlyExit(modelDir, earlyExit) {
+/** Rewrites model_card.json with `fields` merged in (tmp + rename, so the lab never reads a half-written card). */
+export function writeCardFields(modelDir, fields) {
   const file = path.join(modelDir, 'model_card.json');
   if (!existsSync(file)) throw new Error(`no model card at ${file}`);
-  const card = { ...JSON.parse(readFileSync(file, 'utf8')), earlyExit };
+  const card = { ...JSON.parse(readFileSync(file, 'utf8')), ...fields };
   const tmp = path.join(modelDir, `.model_card.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(card, null, 2));
   renameSync(tmp, file);
   return card;
+}
+
+/** Rewrites model_card.json with `earlyExit` replaced. */
+export function writeCardEarlyExit(modelDir, earlyExit) {
+  return writeCardFields(modelDir, { earlyExit });
 }

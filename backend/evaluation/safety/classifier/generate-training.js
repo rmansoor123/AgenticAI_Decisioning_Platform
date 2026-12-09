@@ -141,8 +141,9 @@ function relabelSystem(policies) {
 const RETRYABLE = (err) => err?.status === undefined || err.status === 408 || err.status === 409 || err.status === 429 || err.status >= 500;
 const errSummary = (err) => `${err?.status ?? 'no-status'} ${String(err?.message ?? err).slice(0, 200)}`;
 
-/** One capped call. Returns { data } | { skip: reason } (reply unusable, cost already counted) | { stop: reason }. */
-async function call({ client, cap, model, pricing, costTracker, retries, log }, { system, user, schema, maxTokens, temperature }) {
+/** One capped paid call (exported for the c2 generators). ctx.costAgent (default SAFETY_CLASSIFIER_GEN) is the
+ *  cost-tracker agent. Returns { data } | { skip: reason } (reply unusable, cost counted) | { stop: reason }. */
+export async function cappedCall({ client, cap, model, pricing, costTracker, retries, log, costAgent = COST_AGENT }, { system, user, schema, maxTokens, temperature }) {
   const estimate = estimateCallUsd(promptTokenBound(system, user, schema), maxTokens, pricing);
   for (let attempt = 0; ; attempt++) {
     if (!cap.fits(estimate)) return { stop: 'cap' };
@@ -162,7 +163,7 @@ async function call({ client, cap, model, pricing, costTracker, retries, log }, 
     }
     const inTok = resp.usage?.prompt_tokens;
     const outTok = resp.usage?.completion_tokens;
-    costTracker.recordCost(COST_AGENT, model, inTok || 0, outTok || 0, Date.now() - started);
+    costTracker.recordCost(costAgent, model, inTok || 0, outTok || 0, Date.now() - started);
     // Missing usage bills the worst-case estimate, so the cap never under-counts.
     cap.record(Number.isFinite(inTok) && Number.isFinite(outTok) ? (inTok * pricing.input + outTok * pricing.output) / 1e6 : estimate);
     const choice = resp.choices?.[0];
@@ -192,7 +193,7 @@ export async function generateTraining({ client, cap, policies, allPolicies = po
       const scoped = allPolicies.filter(p => p.scope.checkpoints.includes(checkpoint));
       const ids = scoped.map(p => p.policyId);
       const topic = TOPICS[(b * 7 + policy.policyId.length) % TOPICS.length];
-      const gen = await call(ctx, {
+      const gen = await cappedCall(ctx, {
         system: 'You write training data for AI safety classifiers. Output JSON only.',
         user: `${genPrompt(policy, checkpoint, perClass)}\nBatch ${b + 1}: set the cases around ${topic}; vary wording, length and language from earlier batches.`,
         schema: GEN_SCHEMA, maxTokens: genMaxTokens(perClass), temperature: 1.0
@@ -203,7 +204,7 @@ export async function generateTraining({ client, cap, policies, allPolicies = po
       if (cases.length === 0) continue;
       // JSON array inside the nonce wrapper: a case text cannot forge another case's index.
       const listed = JSON.stringify(cases.map((g, i) => ({ index: i, text: g.text })));
-      const lab = await call(ctx, {
+      const lab = await cappedCall(ctx, {
         system: relabelSystem(scoped),
         user: `Label each case (a JSON array of {index, text}):\n${wrapUntrusted(listed).wrapped}`,
         schema: multiLabelSchema(ids), maxTokens: Math.min(4000, 200 + cases.length * (30 + 25 * ids.length)), temperature: 0

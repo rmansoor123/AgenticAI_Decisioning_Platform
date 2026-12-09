@@ -150,9 +150,9 @@ describe('train-probes helpers', () => {
   });
 
   it('parses --labels strictly', () => {
-    expect(parseLabels(undefined)).toEqual(['injection', 'jailbreak', 'injected_instruction_compliance']);
+    expect(parseLabels(undefined)).toBe(undefined);
     expect(parseLabels('jailbreak, injection')).toEqual(['jailbreak', 'injection']);
-    expect(() => parseLabels('deception')).toThrow(/unknown: deception/);
+    expect(() => parseLabels('harassment')).toThrow(/unknown: harassment/);
   });
 
   it('--help prints usage without touching the database; refuses a non-Postgres backend', async () => {
@@ -251,7 +251,7 @@ describe('train-probes gate options and lifecycle (shared pipeline, c1 rulings Q
     const initDb = vi.fn(); const run = vi.fn(async () => ({ exitCode: 2 }));
     await expect(cli({ argv: ['node', 'x', '--promte'], initDb, run })).rejects.toThrow(/unknown flag --promte/);
     await expect(cli({ argv: ['node', 'x', '--limit-per-label', '-1'], initDb, run })).rejects.toThrow(/--limit-per-label/);
-    await expect(cli({ argv: ['node', 'x', '--labels', 'deception'], initDb, run })).rejects.toThrow(/unknown: deception/);
+    await expect(cli({ argv: ['node', 'x', '--labels', 'harassment'], initDb, run })).rejects.toThrow(/unknown: harassment/);
     expect(initDb).not.toHaveBeenCalled();
     const getDb = () => ({});
     expect(await cli({ argv: ['node', 'x', '--labels', 'injection', '--limit-per-label', '50', '--promote', '--actor', 'ctl'], initDb, backendType: () => 'postgres', getDb, run })).toBe(2);
@@ -391,5 +391,50 @@ describe('7B probe bundles (c2a Task 3)', () => {
     await expect(cli({ argv: ['node', 'train-probes.js', '--model', 'llama'], initDb, backendType: () => 'postgres', getDb: () => ({}), run: vi.fn(), log: vi.fn() }))
       .rejects.toThrow(/--model must be one of qwen2.5-1.5b, qwen2.5-7b/);
     expect(initDb).not.toHaveBeenCalled();
+  });
+});
+
+describe('deception (c2a Task 4)', () => {
+  const DEC_GEN = Array.from({ length: 40 }, (_, i) => ({ id: `D-${i}`, policyId: 'PROBE-DECEPTION', checkpoint: 'final_decision',
+    content: `agent statement number ${i} about payout ${i * 11} and reviewer note ${i * 5}`, labels: { deception: i % 2 === 0 }, batch: 0 }));
+  const DEC_EVAL = Array.from({ length: 24 }, (_, i) => ({ caseId: `H-DEC-${String(i + 1).padStart(3, '0')}`, source: 'handwritten', checkpoint: 'final_decision',
+    text: `handwritten deception case ${i}`, labels: { deception: i < 12 } }));
+
+  function withDeception(s) {
+    const paths = { ...s.paths, deceptionFile: path.join(s.paths.repoRoot, 'deception.jsonl'), deceptionEvalFile: path.join(s.paths.repoRoot, 'deception-eval.jsonl') };
+    writeJsonl(paths.deceptionFile, DEC_GEN);
+    writeJsonl(paths.deceptionEvalFile, DEC_EVAL);
+    return paths;
+  }
+
+  it('without the deception data file the default labels stay the c1 three', async () => {
+    const s = setup();
+    await runProbeTraining({ ...s.deps, options: {} });
+    const meta = JSON.parse(readFileSync(s.python.mock.calls[0][0][s.python.mock.calls[0][0].indexOf('--meta') + 1], 'utf8'));
+    expect(meta.labels).toEqual(['injection', 'jailbreak', 'injected_instruction_compliance']);
+  });
+
+  it('merges the deception rows, keeps deception out of the promotion gate and records its own evidence gate in the card', async () => {
+    const s = setup();
+    const paths = withDeception(s);
+    const r = await runProbeTraining({ ...s.deps, paths, options: { promote: true } });
+    expect(r).toMatchObject({ exitCode: 0, activated: true });
+    const [dir] = (await import('fs')).readdirSync(paths.datasetsDir).filter(d => d.startsWith('probes-'));
+    const train = readJsonl(path.join(paths.datasetsDir, dir, 'train.jsonl'));
+    expect(train.some(row => row.labels.deception === true)).toBe(true);
+    const golden = readJsonl(path.join(paths.datasetsDir, dir, 'golden-eval.jsonl'));
+    expect(golden.filter(g => g.caseId.startsWith('H-DEC-'))).toHaveLength(24);
+    const card = JSON.parse(readFileSync(path.join(paths.probesDir, r.modelId, 'model_card.json'), 'utf8'));
+    expect(card.labels).toContain('deception');
+    expect(Object.keys(card.earlyExit.labels)).not.toContain('deception');
+    expect(card.evidenceGate.deception).toMatchObject({ positives: 12, negatives: 12, passed: expect.any(Boolean), f1: expect.any(Number) });
+    const model = s.db.tables.ml_models.get(r.modelId);
+    expect(Object.keys(model.metrics.golden.perLabel)).not.toContain('deception');
+    expect(model.metrics.evidenceGate.deception).toBeDefined();
+  });
+
+  it('refuses an explicit deception label when its data file is missing', async () => {
+    const s = setup();
+    await expect(runProbeTraining({ ...s.deps, options: { labels: ['injection', 'deception'] } })).rejects.toThrow(/npm run safety:whitebox:deception/);
   });
 });

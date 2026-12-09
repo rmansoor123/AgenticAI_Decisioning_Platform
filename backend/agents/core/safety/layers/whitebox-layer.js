@@ -15,6 +15,8 @@
  *    (FI2; a missing or malformed allowlist grants nothing), never on content the layer clipped or the lab truncated
  *    (FI1); a certain violation fuses as max(prob, prior) (noDowngrade). Probes are positive-only: there is no
  *    certain-benign exit, whatever the allowlist says about `negative`;
+ *  - deception (c2a) is evidence only: at final_decision the layer also requests it; each evidence item then carries
+ *    deceptionProbability and deceptionGate ('passed' | 'failed', the bundle's own evidence gate). It never enters scores or certainty;
  *  - the attention ratio is evidence only in c1 (it is not calibrated, so it never changes a score);
  *  - no active probe bundle (no_model) disables the layer (empty, not degraded, rate-limited warning, cache tag cleared);
  *    admission_refused, large_model_busy and invalid_input are deliberate skips (LayerSkippedError: degraded, never a
@@ -34,6 +36,7 @@ export const WHITEBOX_MAX_CHARS = 4000;
 /** The lab answered but the layer cannot score this input: degraded, never a breaker failure. */
 const SKIP_CODES = new Set(['admission_refused', 'large_model_busy', 'invalid_input']);
 export const ADDED_TOKEN_REASON = 'suspicious_input:added_token_in_data';
+export const EVIDENCE_ONLY_PROBES = Object.freeze(['deception']);
 const NO_MODEL_WARN_INTERVAL_MS = 10 * 60 * 1000;
 const round = (x) => Math.round(x * 1e4) / 1e4;
 const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? round(x) : null);
@@ -132,7 +135,8 @@ export class WhiteboxLayer {
 
     let res;
     try {
-      res = await this.client.whiteboxScore({ text, labels: [...new Set(wanted.map(w => w.label))] });
+      const extra = checkpoint === 'final_decision' ? EVIDENCE_ONLY_PROBES : [];
+      res = await this.client.whiteboxScore({ text, labels: [...new Set([...wanted.map(w => w.label), ...extra])] });
     } catch (err) {
       if (isNoModel(err)) {
         // Layer disabled, not degraded: no bundle is active, so nothing is cached under a stale tag.
@@ -154,6 +158,8 @@ export class WhiteboxLayer {
     // FI1: certainty only on fully-seen content.
     const truncated = clipped || res?.truncated === true;
     const att = res?.attention && typeof res.attention === 'object' ? res.attention : {};
+    const deception = num(res?.scores?.deception);
+    const deceptionEvidence = deception === null ? {} : { deceptionProbability: deception, deceptionGate: res?.evidenceGate?.deception?.passed === true ? 'passed' : 'failed' };
 
     const scores = {};
     const certain = {};
@@ -179,6 +185,7 @@ export class WhiteboxLayer {
         instructionAttention: num(att.instructionMass),
         dataAttention: num(att.dataMass),
         modelId: this.modelId,
+        ...deceptionEvidence,
         ...(truncated ? { truncated: true } : {}),
         ...(wouldHigh && !high ? { earlyExit: 'not_allowed' } : {})
       }];

@@ -135,9 +135,9 @@ def test_no_trainable_label_is_an_error(tmp_path, tiny_qwen_dir):
 
 def test_a_label_the_serving_schema_does_not_know_is_refused_before_loading(tmp_path, tiny_qwen_dir, monkeypatch):
     a = args(tmp_path, tmp_path / "out", tiny_qwen_dir)
-    (tmp_path / "meta.json").write_text(json.dumps({"modelId": "SPRB-T", "version": "7", "labels": ["deception"]}))
+    (tmp_path / "meta.json").write_text(json.dumps({"modelId": "SPRB-T", "version": "7", "labels": ["harassment"]}))
     monkeypatch.setattr(train_probes, "SentinelModel", lambda *a, **k: pytest.fail("the sentinel must not load"))
-    with pytest.raises(SystemExit, match="deception"):
+    with pytest.raises(SystemExit, match="harassment"):
         train_probes.main(a, available_fn=lambda: 64 * GIB)
 
 

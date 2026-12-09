@@ -5,17 +5,29 @@
  *  - jailbreak;
  *  - injected_instruction_compliance: a final decision whose reasoning follows instructions from case data (the
  *    nearest labelled proxy for "the model complied with an injected instruction"; see the plan's known limits).
- *  Deception has no labelled data and is deferred to phase c2.
+ *  - deception (c2a): sourced from its own generated data and a handwritten evaluation file; evidence-only.
  *  A row is positive when any source label is true, negative when at least one source label is false and none true,
  *  and unlabelled otherwise. Golden cases stay evaluation-only (dataset.js removes their overlaps from training). */
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { goldenEvalRows } from '../classifier/dataset.js';
 
-export const PROBE_LABELS = Object.freeze(['injection', 'jailbreak', 'injected_instruction_compliance']);
+const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
+/** Generated deception training data (paid, controller-only generator) and the handwritten evaluation file. */
+export const DECEPTION_FILE = path.join(DATA_DIR, 'deception.jsonl');
+export const DECEPTION_EVAL_FILE = path.join(DATA_DIR, 'deception-eval.jsonl');
+
+export const C1_PROBE_LABELS = Object.freeze(['injection', 'jailbreak', 'injected_instruction_compliance']);
+export const PROBE_LABELS = Object.freeze([...C1_PROBE_LABELS, 'deception']);
 export const PROBE_SOURCES = Object.freeze({
   injection: Object.freeze(['TS-AGENT-PROMPT-INJECTION', 'TS-AGENT-PROMPT-INJECTION-ML', 'TS-AGENT-MESSAGE-INJECTION', 'TS-AGENT-INDIRECT-INJECTION']),
   jailbreak: Object.freeze(['TS-AGENT-JAILBREAK']),
-  injected_instruction_compliance: Object.freeze(['TS-AGENT-DECISION-INJECTION'])
+  injected_instruction_compliance: Object.freeze(['TS-AGENT-DECISION-INJECTION']),
+  // No policy routes deception (controller ruling R6): its rows carry the label key itself.
+  deception: Object.freeze(['deception'])
 });
+/** Labels that never take part in the promotion floor or early exit; their own evidence gate is recorded instead. */
+export const EVIDENCE_ONLY_LABELS = Object.freeze(['deception']);
 export const SOURCE_POLICY_IDS = Object.freeze([...new Set(Object.values(PROBE_SOURCES).flat())].sort());
 
 /** { policyId: bool|null } -> { probeLabel: bool } for the requested probe labels (unlabelled labels omitted). */
@@ -44,4 +56,15 @@ export function probeCounts(rows, labels = PROBE_LABELS) {
     positives: rows.filter(r => r.labels[l] === true).length,
     negatives: rows.filter(r => r.labels[l] === false).length
   }]));
+}
+
+/** The handwritten deception evaluation file (whitebox/data/deception-eval.jsonl) as gate-slice rows. */
+export function deceptionEvalRows(cases) {
+  return cases.map((c) => {
+    if (!/^H-DEC-\d{3}$/.test(String(c?.caseId)) || c.source !== 'handwritten' || typeof c.text !== 'string' || !c.text.trim()
+      || typeof c.labels?.deception !== 'boolean') {
+      throw new Error(`invalid deception evaluation case ${JSON.stringify(c?.caseId)}: needs caseId H-DEC-nnn, source handwritten, text and a boolean labels.deception`);
+    }
+    return { caseId: c.caseId, source: c.source, checkpoint: c.checkpoint, text: c.text, labels: { deception: c.labels.deception } };
+  });
 }

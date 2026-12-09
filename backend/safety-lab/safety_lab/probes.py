@@ -20,7 +20,8 @@ Error contract (controller rulings Q4/Q10):
   422 invalid_input / added_token_in_data, a refusal to score, not a breaker failure.
 
 Every capture uses the fixed SENTINEL_BOUNDARY (ruling Q2): serving, inspect and training see the same prompt tokens.
-The white-box early-exit allowlist is positive-only: a card's negative direction is never passed on."""
+The white-box early-exit allowlist is positive-only: a card's negative direction is never passed on.
+Deception (c2a) is an evidence-only label: never in the allowlist; its own gate result is served as evidenceGate."""
 import json
 import logging
 import math
@@ -47,7 +48,7 @@ PROBES_FILE = "probes.safetensors"
 # Native-mode probe bundles (plan c2a Task 3): one pointer directory per non-sentinel catalogue model
 # (models/<probesSubdir>/ACTIVE.json), trained by the 7B batch job and read by the native generation route.
 NATIVE_PROBE_KEYS = tuple(k for k in LAB_MODELS if k != SENTINEL_KEY)
-PROBE_LABELS = ("injection", "jailbreak", "injected_instruction_compliance")
+PROBE_LABELS = ("injection", "jailbreak", "injected_instruction_compliance", "deception")
 PROBE_TENSORS = ("weight", "bias", "mean", "scale")
 EARLY_EXIT_DIRECTIONS = ("positive", "negative")
 INSPECT_MAX_CHARS = 8000
@@ -97,6 +98,9 @@ _EARLY_EXIT = ("obj", {"fingerprint": (SAFE_ID, True), "source": (SAFE_TEXT, Fal
                        "labels": (("map", LABEL, ("map", ("enum", EARLY_EXIT_DIRECTIONS), _DIRECTION, 2), len(PROBE_LABELS)), True)})
 _VAL = ("obj", {"averagePrecision": (("num", 0, 1), False), "auroc": (("num", 0, 1), False), "f1": (("num", 0, 1), False),
                 "n": (COUNT, False), "positives": (COUNT, False)})
+_EVIDENCE_GATE = ("obj", {"passed": (("bool",), True), "f1": (("nullable", ("num", 0, 1)), False),
+                          "auroc": (("nullable", ("num", 0, 1)), False), "positives": (COUNT, False),
+                          "negatives": (COUNT, False), "reason": (SHORT_NOTE, False)})
 PROBE_CARD_SCHEMA = ("obj", {
     "modelId": (SAFE_ID, True),
     "version": (("str", re.compile(r"[A-Za-z0-9._:-]{1,32}")), True),
@@ -117,6 +121,7 @@ PROBE_CARD_SCHEMA = ("obj", {
     "extractSeconds": (("num", 0, 1e7), False),
     "device": (("enum", ("cpu", "mps", "cuda")), False),
     "earlyExit": (_EARLY_EXIT, False),
+    "evidenceGate": (("map", LABEL, _EVIDENCE_GATE, len(PROBE_LABELS)), False),
 })
 
 
@@ -442,6 +447,7 @@ class WhiteboxService:
                     "truncated": bool(cap.truncated), "attention": cap.attention,
                     "earlyExit": positive_only(early_exit_flags(card, scored)),
                     "earlyExitFingerprint": (card.get("earlyExit") or {}).get("fingerprint"),
+                    "evidenceGate": card.get("evidenceGate") or {},
                     "latency": {"forwardMs": round(cap.forward_ms, 2), "probeMs": round(probe_ms, 3)}}
         raise NoActiveProbes()
 

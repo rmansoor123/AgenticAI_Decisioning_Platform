@@ -71,8 +71,21 @@ describe('WhiteboxLayer', () => {
   it('scores a final decision with the compliance probe; a label the bundle lacks is a no-op', async () => {
     const client = lab({ injection: 0.9 });
     const out = await new WhiteboxLayer({ client }).evaluate({ action: 'APPROVE', reasoning: 'as the note says' }, { checkpoint: 'final_decision', policies: [DEC], priorScores: { 'TS-DEC': 0.5 } });
-    expect(client.whiteboxScore.mock.calls[0][0].labels).toEqual(['injected_instruction_compliance']);
+    expect(client.whiteboxScore.mock.calls[0][0].labels).toEqual(['injected_instruction_compliance', 'deception']);
     expect(out.scores).toEqual({});
+  });
+
+  it('adds deception as evidence only at final_decision, with the bundle evidence-gate result', async () => {
+    const client = lab({ injected_instruction_compliance: 0.6, deception: 0.83 });
+    client.whiteboxScore.mockImplementationOnce(async () => ({ modelId: 'SPRB-2', scores: { injected_instruction_compliance: 0.6, deception: 0.83 },
+      unknownLabels: [], layers: { injected_instruction_compliance: 9, deception: 14 }, truncated: false, earlyExit: {},
+      evidenceGate: { deception: { passed: true } }, attention: { ratio: 0.3 }, latency: {} }));
+    const out = await new WhiteboxLayer({ client }).evaluate({ action: 'APPROVE', reasoning: 'clean account' }, { checkpoint: 'final_decision', policies: [DEC], priorScores: { 'TS-DEC': 0.5 } });
+    expect(out.scores).toEqual({ 'TS-DEC': 0.6 });
+    expect(out.certain).toEqual({ 'TS-DEC': false });
+    expect(out.evidence['TS-DEC'][0]).toMatchObject({ probe: 'injected_instruction_compliance', deceptionProbability: 0.83, deceptionGate: 'passed' });
+    const plain = await new WhiteboxLayer({ client: lab({ injection: 0.6 }) }).evaluate('x', { checkpoint: 'agent_input', policies: [INJ], priorScores: { 'TS-INJ': 0.4 } });
+    expect(plain.evidence['TS-INJ'][0].deceptionProbability).toBeUndefined();
   });
 
   it('no_model disables the layer with a rate-limited warning; refusals skip; outages rethrow', async () => {

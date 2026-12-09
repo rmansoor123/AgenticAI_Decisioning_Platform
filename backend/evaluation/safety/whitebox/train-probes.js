@@ -36,16 +36,17 @@ import { sourceGroup } from '../metrics.js';
 import { GATE_SOURCES } from '../recording.js';
 import { buildDataset } from '../classifier/dataset.js';
 import { GENERATED_FILE } from '../classifier/generate-training.js';
-import { goldenMetrics } from '../classifier/promotion.js';
-import { EARLY_EXIT_CRITERIA } from '../classifier/early-exit.js';
+import { goldenMetrics, FIRST_MODEL_FLOOR } from '../classifier/promotion.js';
+import { EARLY_EXIT_CRITERIA, writeCardFields } from '../classifier/early-exit.js';
 import { SAFETY_LAB_DIR, PROBES_DIR, DATASETS_DIR } from '../classifier/active-pointer.js';
 import { runTrainingPipeline, trainingCli, intOption, pythonRunner, DEFAULT_PYTHON } from '../training-pipeline.js';
-import { PROBE_LABELS, SOURCE_POLICY_IDS, probeRows, probeGoldenRows, probeCounts } from './probe-labels.js';
+import { PROBE_LABELS, C1_PROBE_LABELS, EVIDENCE_ONLY_LABELS, SOURCE_POLICY_IDS, DECEPTION_FILE, DECEPTION_EVAL_FILE, probeRows, probeGoldenRows, probeCounts, deceptionEvalRows } from './probe-labels.js';
+import { auroc } from './stats.js';
 import { PROBE_MODELS, SENTINEL_KEY, parseModelKey } from './models.js';
 
 const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../golden/data/golden.jsonl');
 export const DEFAULT_PATHS = Object.freeze({
-  generatedFile: GENERATED_FILE, goldenFile: GOLDEN, probesDir: PROBES_DIR, datasetsDir: DATASETS_DIR, repoRoot: path.resolve(SAFETY_LAB_DIR, '../..')
+  generatedFile: GENERATED_FILE, goldenFile: GOLDEN, deceptionFile: DECEPTION_FILE, deceptionEvalFile: DECEPTION_EVAL_FILE, probesDir: PROBES_DIR, datasetsDir: DATASETS_DIR, repoRoot: path.resolve(SAFETY_LAB_DIR, '../..')
 });
 export const SENTINEL_BASE_MODEL = PROBE_MODELS[SENTINEL_KEY].baseModel;
 /** The default paths with the pointer directory of the chosen model (tests pass their own paths). */
@@ -73,12 +74,26 @@ export function attentionAuroc(rows, scored, label = 'injection') {
     .filter(r => GATE_SOURCES.includes(sourceGroup(r.source)) && typeof r.labels?.[label] === 'boolean')
     .map(r => ({ y: r.labels[label], s: scored.get(r.caseId)?.attention?.ratio }))
     .filter(p => typeof p.s === 'number' && Number.isFinite(p.s));
-  const pos = pts.filter(p => p.y).map(p => 1 - p.s);
-  const neg = pts.filter(p => !p.y).map(p => 1 - p.s);
-  if (!pos.length || !neg.length) return { auroc: null, n: pts.length };
-  let wins = 0;
-  for (const a of pos) for (const b of neg) wins += a > b ? 1 : a === b ? 0.5 : 0;
-  return { auroc: Math.round((wins / (pos.length * neg.length)) * 1e4) / 1e4, n: pts.length, positives: pos.length };
+  const value = auroc(pts.map(p => ({ y: p.y, s: 1 - p.s })));
+  return value === null ? { auroc: null, n: pts.length } : { auroc: value, n: pts.length, positives: pts.filter(p => p.y).length };
+}
+
+/** Gate of an evidence-only label (plan-writer ruling 8): never part of the promotion floor or early exit; passed =
+ *  >= 10 gate positives and negatives and F1 at 0.5 >= the first-model floor. Recorded in the card and ml_models. */
+export function evidenceGateFor(scores, rows, labels) {
+  const out = {};
+  for (const label of labels) {
+    const m = goldenMetrics(scores, rows, [label], PROBE_GATE_OPTIONS).perLabel[label];
+    const positives = m.tp + m.fn;
+    const negatives = m.fp + m.tn;
+    const pts = rows.filter(r => GATE_SOURCES.includes(sourceGroup(r.source)) && typeof r.labels?.[label] === 'boolean')
+      .map(r => ({ y: r.labels[label], s: scores.get(r.caseId)?.[label] })).filter(p => typeof p.s === 'number');
+    const f1 = typeof m.f1 === 'number' ? m.f1 : null;
+    const passed = positives >= 10 && negatives >= 10 && f1 !== null && f1 >= FIRST_MODEL_FLOOR.minMacroF1;
+    out[label] = { passed, f1, auroc: auroc(pts), positives, negatives,
+      reason: passed ? 'gate passed' : `needs >= 10 gate positives and negatives and F1 >= ${FIRST_MODEL_FLOOR.minMacroF1}` };
+  }
+  return out;
 }
 
 /**
@@ -90,7 +105,13 @@ export async function runProbeTraining({
   getDb, options = {}, actor = 'probe-trainer', paths = defaultPathsFor(options.model ?? SENTINEL_KEY), python = pythonRunner(), safetyLab = createSafetyLabClient(),
   log = console.log, warn = console.warn, clock = () => new Date()
 }) {
-  const { limitPerLabel = 0, promote = false, allowDropLabels = false, labels = PROBE_LABELS, model = SENTINEL_KEY } = options;
+  const deceptionData = Boolean(paths.deceptionFile) && existsSync(paths.deceptionFile);
+  const { limitPerLabel = 0, promote = false, allowDropLabels = false, model = SENTINEL_KEY } = options;
+  // plan-writer ruling 9: deception joins the default labels once its generated data exists
+  const labels = options.labels ?? (deceptionData ? PROBE_LABELS : C1_PROBE_LABELS);
+  if (labels.includes('deception') && !deceptionData) {
+    throw new Error(`no deception data at ${paths.deceptionFile ?? '(unset)'}: generate it first (controller, paid): npm run safety:whitebox:deception -- --max-usd 1.5`);
+  }
   const target = PROBE_MODELS[parseModelKey(model)];
   const streamedArgs = target.streamed ? ['--streamed'] : [];
   if (!existsSync(paths.generatedFile)) {
@@ -100,11 +121,16 @@ export async function runProbeTraining({
   // Golden cases are evaluation only: buildDataset drops every generated or augmented text that equals or
   // near-duplicates a golden text (de-obfuscated), exactly as for the classifier.
   const ds = buildDataset({ generated: readJsonl(paths.generatedFile), golden, labels: [...SOURCE_POLICY_IDS], limitPerLabel });
-  const train = probeRows(ds.train, labels);
-  const val = probeRows(ds.val, labels);
-  const goldenEval = probeGoldenRows(golden, labels);
-  const datasetId = createHash('sha256').update(JSON.stringify([ds.datasetId, [...labels].sort()])).digest('hex').slice(0, 12);
-  const stats = { source: ds.stats, train: probeCounts(train, labels), val: probeCounts(val, labels), golden: probeCounts(goldenEval, labels) };
+  const decEval = labels.includes('deception') ? deceptionEvalRows(readJsonl(paths.deceptionEvalFile)) : [];
+  // The deception evaluation texts count as golden for leakage: never training data.
+  const dsDec = labels.includes('deception')
+    ? buildDataset({ generated: readJsonl(paths.deceptionFile), golden: [...golden, ...decEval.map(r => ({ content: r.text }))], labels: ['deception'], limitPerLabel, augmentRate: 0 })
+    : null;
+  const train = [...probeRows(ds.train, labels), ...(dsDec ? probeRows(dsDec.train, ['deception']) : [])];
+  const val = [...probeRows(ds.val, labels), ...(dsDec ? probeRows(dsDec.val, ['deception']) : [])];
+  const goldenEval = [...probeGoldenRows(golden, labels), ...decEval];
+  const datasetId = createHash('sha256').update(JSON.stringify([ds.datasetId, dsDec?.datasetId ?? null, [...labels].sort()])).digest('hex').slice(0, 12);
+  const stats = { source: ds.stats, deception: dsDec?.stats ?? null, train: probeCounts(train, labels), val: probeCounts(val, labels), golden: probeCounts(goldenEval, labels) };
   log(`probe dataset ${datasetId}: ${JSON.stringify(stats)}`);
   const dsDir = path.join(paths.datasetsDir, `probes-${datasetId}`);
   mkdirSync(dsDir, { recursive: true });
@@ -116,6 +142,7 @@ export async function runProbeTraining({
   const readScored = (file) => new Map(readJsonl(file).map(r => [r.caseId, r]));
   const scoresOf = (scored) => new Map([...scored].map(([id, r]) => [id, r.scores]));
   let candScored = new Map();
+  let lastEvidenceGate = null;
 
   const trainStep = ({ modelId, version, outDir, pointer }) => {
     const metaFile = path.join(dsDir, `${modelId}.meta.json`);
@@ -124,18 +151,22 @@ export async function runProbeTraining({
     const card = JSON.parse(readFileSync(path.join(outDir, 'model_card.json'), 'utf8'));
     candScored = readScored(path.join(outDir, 'golden-scores.jsonl'));
     const trained = card.labels;
+    const gateLabels = trained.filter(l => !EVIDENCE_ONLY_LABELS.includes(l));
+    const evidenceLabels = trained.filter(l => EVIDENCE_ONLY_LABELS.includes(l));
     const candScores = scoresOf(candScored);
-    const candidate = { modelId, ...goldenMetrics(candScores, goldenEval, trained, PROBE_GATE_OPTIONS) };
+    const candidate = { modelId, ...goldenMetrics(candScores, goldenEval, gateLabels, PROBE_GATE_OPTIONS) };
+    lastEvidenceGate = evidenceLabels.length ? evidenceGateFor(candScores, goldenEval, evidenceLabels) : null;
+    if (lastEvidenceGate) writeCardFields(outDir, { evidenceGate: lastEvidenceGate });
     let active = null;
     if (pointer) {
       const activeCard = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
-      const shared = trained.filter(l => activeCard.labels.includes(l));
+      const shared = gateLabels.filter(l => activeCard.labels.includes(l));
       const out = path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`);
       python(['-m', 'safety_lab.score_probes', '--probes-dir', pointer.absDir, '--input', files.golden, '--out', out, ...streamedArgs]);
       active = { modelId: pointer.modelId, labels: activeCard.labels, ...goldenMetrics(scoresOf(readScored(out)), goldenEval, shared, PROBE_GATE_OPTIONS) };
       candidate.onShared = goldenMetrics(candScores, goldenEval, shared, PROBE_GATE_OPTIONS);
       // Labels this bundle adds have no baseline: they must meet the first-model floor on their own.
-      const added = trained.filter(l => !shared.includes(l));
+      const added = gateLabels.filter(l => !shared.includes(l));
       if (added.length) candidate.onNew = goldenMetrics(candScores, goldenEval, added, PROBE_GATE_OPTIONS);
     }
     return { card, candidate, active };
@@ -146,7 +177,7 @@ export async function runProbeTraining({
     const skipped = card.skipped || {};
     log(`probes trained: ${card.labels.join(', ')}${Object.keys(skipped).length ? `; skipped: ${Object.entries(skipped).map(([l, r]) => `${l} (${r})`).join(', ')}` : ''}; attention AUROC (injection, gate slice) ${attention.auroc} on ${attention.n} cases`);
     return {
-      metrics: { probes: card.probes, skipped, attention },
+      metrics: { probes: card.probes, skipped, attention, ...(lastEvidenceGate ? { evidenceGate: lastEvidenceGate } : {}) },
       run: { device: card.device, extractSeconds: card.extractSeconds },
       model: { labels: card.labels, layers: Object.fromEntries(Object.entries(card.probes).map(([l, p]) => [l, p.layer])), sentinel: card.sentinel }
     };
@@ -168,7 +199,7 @@ export async function runProbeTraining({
 
 export const USAGE = `Usage: npm run safety:whitebox:train -- [--model qwen2.5-1.5b|qwen2.5-7b] [--labels a,b] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
   --model KEY          qwen2.5-1.5b (default, the serving sentinel) or qwen2.5-7b (layer-streamed batch job; run it inside bash scripts/safety-lab-profile.sh run -- ...)
-  --labels L           comma-separated probe labels (default ${PROBE_LABELS.join(',')})
+  --labels L           comma-separated probe labels (default ${C1_PROBE_LABELS.join(',')}, plus deception once whitebox/data/deception.jsonl exists)
   --limit-per-label N  cap generated records per source policy (default 0 = no cap)
   --promote            activate the bundle if the golden gate passes
   --allow-drop-labels  accept a bundle lacking labels the active bundle has (not requested with --labels, or
@@ -182,7 +213,7 @@ activated), 4 activated but the safety-lab reload failed or serves another bundl
 const CLI_FLAGS = Object.freeze({ model: 'value', labels: 'value', 'limit-per-label': 'value', promote: 'boolean', 'allow-drop-labels': 'boolean', actor: 'value', python: 'value' });
 
 export function parseLabels(raw) {
-  if (raw === undefined) return [...PROBE_LABELS];
+  if (raw === undefined) return undefined;
   const labels = [...new Set(String(raw).split(',').map(s => s.trim()).filter(Boolean))];
   const unknown = labels.filter(l => !PROBE_LABELS.includes(l));
   if (!labels.length || unknown.length) throw new Error(`--labels must be a comma-separated subset of ${PROBE_LABELS.join(', ')}${unknown.length ? ` (unknown: ${unknown.join(', ')})` : ''}`);
@@ -198,7 +229,7 @@ export async function cli({
     argv, flags: CLI_FLAGS, usage: USAGE, what: 'probe training', defaultActor: 'probe-trainer', initDb, backendType, getDb, run, log,
     parseOptions: (values) => ({
       ...(values.model !== undefined ? { model: parseModelKey(values.model) } : {}),
-      labels: parseLabels(values.labels),
+      ...(values.labels !== undefined ? { labels: parseLabels(values.labels) } : {}),
       limitPerLabel: intOption(values, 'limit-per-label', 0, 0),
       promote: values.promote === true,
       ...(values['allow-drop-labels'] === true ? { allowDropLabels: true } : {})
