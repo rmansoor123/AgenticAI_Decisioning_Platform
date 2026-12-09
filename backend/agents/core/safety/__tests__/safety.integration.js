@@ -50,12 +50,12 @@ class PoisonedToolAgent extends BaseAgent {
 let rt;
 let engineWithoutClassifier;
 
-// Phase b3 puts the classifier second. A certain classifier result (>= 0.95 or <= 0.02) ends the cascade for a
-// policy, so the per-layer assertions below run through the same runtime layers WITHOUT the classifier; the
-// classifier path itself is covered by safety-lab-b3.integration.js.
+// Phase b3 puts the classifier second and c1 puts whitebox fifth. A certain classifier or whitebox result ends the
+// cascade for a policy, so the per-layer assertions below run through the same runtime layers minus `classifier` and
+// `whitebox` (both filtered out); those paths are covered by safety-lab-b3.integration.js and safety-lab-c1.integration.js.
 const withoutClassifier = (runtime) => new SafetyEngine({
   registry: runtime.registry,
-  cascade: new SafetyCascade({ layers: runtime.cascade.layers.filter(l => l.name !== 'classifier') }),
+  cascade: new SafetyCascade({ layers: runtime.cascade.layers.filter(l => l.name !== 'classifier' && l.name !== 'whitebox') }),
   controls: runtime.controls,
   verdictStore: runtime.verdictStore
 });
@@ -80,7 +80,7 @@ describe('safety runtime on the real stack', () => {
     const row = await getDbOps().getById('safety_policies', 'policy_id', 'TS-AGENT-PROMPT-INJECTION');
     expect(row.data).toMatchObject({ mode: 'block' });
     expect(rt.registry.list().length).toBeGreaterThanOrEqual(10);
-    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
+    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge', 'grounding']);
   });
 
   it('blocks direct injection and persists the verdict', async () => {

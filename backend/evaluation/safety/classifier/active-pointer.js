@@ -9,6 +9,8 @@ export const SAFETY_LAB_DIR = path.resolve(path.dirname(fileURLToPath(import.met
 export const MODELS_DIR = path.join(SAFETY_LAB_DIR, 'models');
 export const CLASSIFIER_DIR = path.join(MODELS_DIR, 'safety-classifier');
 export const DATASETS_DIR = path.join(MODELS_DIR, 'datasets');
+/** Phase c1: white-box probe bundles, same pointer format (models/probes/ACTIVE.json). */
+export const PROBES_DIR = path.join(MODELS_DIR, 'probes');
 
 export function readActivePointer(root = CLASSIFIER_DIR) {
   const file = path.join(root, 'ACTIVE.json');
@@ -16,7 +18,7 @@ export function readActivePointer(root = CLASSIFIER_DIR) {
   const pointer = JSON.parse(readFileSync(file, 'utf8'));
   const absRoot = path.resolve(root);
   const absDir = path.resolve(absRoot, String(pointer.dir));
-  if (!absDir.startsWith(absRoot + path.sep)) throw new Error('ACTIVE.json points outside the classifier directory');
+  if (!absDir.startsWith(absRoot + path.sep)) throw new Error(`ACTIVE.json points outside ${path.basename(absRoot)}`);
   return { ...pointer, absDir };
 }
 

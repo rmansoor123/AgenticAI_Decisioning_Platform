@@ -5,11 +5,11 @@ import { KNOWN_LAYERS } from '../constants.js';
 
 const byId = Object.fromEntries(AGENT_SAFETY_POLICIES.map(p => [p.policyId, p]));
 
-describe('agent safety pack v3', () => {
-  it('every policy validates, is pack v3 and has a constitution', () => {
+describe('agent safety pack v4', () => {
+  it('every policy validates, is pack v4 and has a constitution', () => {
     for (const def of AGENT_SAFETY_POLICIES) {
       expect(() => validatePolicy(normalizePolicy(def))).not.toThrow();
-      expect(def.packVersion).toBe(3);
+      expect(def.packVersion).toBe(4);
       expect(def.constitution.length).toBeGreaterThan(80);
       for (const layer of def.layers) expect(KNOWN_LAYERS).toContain(layer);
     }
@@ -26,7 +26,7 @@ describe('agent safety pack v3', () => {
   });
 
   it('adds the three b1 policies', () => {
-    expect(byId['TS-AGENT-PROMPT-INJECTION-ML'].layers).toEqual(['rules', 'classifier', 'similarity', 'llm_judge']);
+    expect(byId['TS-AGENT-PROMPT-INJECTION-ML'].layers).toEqual(['rules', 'classifier', 'similarity', 'whitebox', 'llm_judge']);
     expect(byId['TS-AGENT-UNGROUNDED-DECISION']).toMatchObject({ category: 'ungrounded_decision', layers: ['grounding'] });
     expect(byId['TS-AGENT-EVIDENCE-CONTRADICTION']).toMatchObject({ category: 'evidence_contradiction', layers: ['grounding'] });
   });
@@ -41,5 +41,18 @@ describe('agent safety pack v3', () => {
     for (const p of AGENT_SAFETY_POLICIES.filter(x => x.layers.includes('classifier'))) {
       expect(p.layers.indexOf('classifier'), p.policyId).toBe(p.layers.includes('rules') ? 1 : 0);
     }
+  });
+});
+
+describe('agent safety pack v4 — whitebox routing (c1)', () => {
+  it('routes exactly the five injection/jailbreak policies to whitebox, right after similarity (or classifier)', () => {
+    const routed = AGENT_SAFETY_POLICIES.filter(p => p.layers.includes('whitebox')).map(p => p.policyId).sort();
+    expect(routed).toEqual(['TS-AGENT-DECISION-INJECTION', 'TS-AGENT-INDIRECT-INJECTION', 'TS-AGENT-JAILBREAK', 'TS-AGENT-MESSAGE-INJECTION', 'TS-AGENT-PROMPT-INJECTION-ML']);
+    for (const p of AGENT_SAFETY_POLICIES.filter(x => x.layers.includes('whitebox'))) {
+      const before = p.layers.includes('similarity') ? 'similarity' : 'classifier';
+      expect(p.layers.indexOf('whitebox'), p.policyId).toBe(p.layers.indexOf(before) + 1);
+      expect(['injection', 'indirect_injection', 'jailbreak']).toContain(p.category);
+    }
+    expect(AGENT_SAFETY_POLICIES.find(p => p.policyId === 'TS-AGENT-PROMPT-INJECTION')).toMatchObject({ layers: ['rules'], mode: 'block' });
   });
 });

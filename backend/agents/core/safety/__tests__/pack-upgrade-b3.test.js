@@ -23,7 +23,7 @@ describe('pack v3 upgrade through register()', () => {
     for (const def of AGENT_SAFETY_POLICIES) {
       const p = r.get(def.policyId);
       expect(p.mode, def.policyId).toBe(def.mode ?? 'shadow');
-      expect(p.packVersion).toBe(3);
+      expect(p.packVersion).toBe(4);
       expect(p.layers.includes('classifier'), def.policyId).toBe(def.layers.includes('classifier'));
       expect(p.pendingPackLayers ?? []).toEqual([]);
     }

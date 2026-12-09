@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import MemoryPanel from '../components/trust-safety/MemoryPanel'
 import { Shield, Activity, AlertTriangle, CheckCircle, XCircle, Clock, Zap, Server, ChevronDown, Plus } from 'lucide-react'
 
 const API_BASE = '/api/platform/reliability'
@@ -241,6 +242,11 @@ export default function PlatformReliability() {
             </table>
           </div>
         ) : null}
+      </div>
+
+      {/* Section 3b: Model memory (spec §6.5: safety-lab and Ollama footprints) */}
+      <div className="space-y-4">
+        <MemoryPanel />
       </div>
 
       {/* Section 4: Degradation Modes */}

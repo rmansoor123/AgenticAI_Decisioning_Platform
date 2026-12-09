@@ -36,7 +36,8 @@ function contentTypeOf(value) {
 }
 
 export class AgentSafetyHooks {
-  constructor({ engine, gatekeeper, manifests, reader, refStore, eventBus = null }) {
+  constructor({ engine, gatekeeper, manifests, reader, refStore, eventBus = null, entropy = null }) {
+    this.entropy = entropy;   // SemanticEntropyEstimator (phase c1) or null (off)
     this.engine = engine;
     this.gatekeeper = gatekeeper;
     this.manifests = manifests;
@@ -127,15 +128,27 @@ export class AgentSafetyHooks {
     const tier = tierOf(originalAction);
     const privileged = this.manifests?.getAgent?.(agentId)?.privileged === true;
     let context = {};
+    let evidence = null;
     if (tier >= 2 || (tier === 0 && privileged)) {
-      const evidence = buildGroundingEvidence(thought);
+      evidence = buildGroundingEvidence(thought);
       context = {
         grounding: { required: true, rationale: reasoning, evidence },
         cacheDiscriminator: createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0, 16)
       };
     }
     const verdict = await this.engine.check({ checkpoint: 'final_decision', content: { action: originalAction, reasoning }, contentType: 'json', agentId, context });
-    const decision = await this.gatekeeper.authorizeDecision({ agentId, action: originalAction, evidenceTrust: computeEvidenceTrust(thought) });
+    // Semantic entropy (spec §5.4 step 5): tier-3 only. In enforce containment the decision waits for it (abstain ->
+    // REVIEW via evaluateDecisionGrounding); otherwise (shadow, or the kill switch) it runs after the decision and is
+    // only recorded, so day-one latency and outcomes are unchanged.
+    let uncertainty = null;
+    if (tier === 3 && this.entropy) {
+      const job = Promise.resolve()
+        .then(() => this.entropy.estimate({ agentId, action: originalAction, evidence: evidence || buildGroundingEvidence(thought) }))
+        .catch(err => ({ status: 'error', abstain: false, reason: String(err?.message || err).slice(0, 200) }));
+      if (this.gatekeeper.modeFor?.(agentId) === 'enforce') uncertainty = await job;
+      else void job.then(u => this.gatekeeper.recordDecisionUncertainty?.({ agentId, action: originalAction, uncertainty: u })).catch(() => {});
+    }
+    const decision = await this.gatekeeper.authorizeDecision({ agentId, action: originalAction, evidenceTrust: computeEvidenceTrust(thought), uncertainty });
 
     let enforcedAction = decision.enforcedAction;
     let reason = decision.reason;
@@ -161,7 +174,7 @@ export class AgentSafetyHooks {
         reasoning: reasoning.slice(0, 2000)
       });
     }
-    return { originalAction, enforcedAction, reason, requiresHumanApproval, verdict, decision };
+    return { originalAction, enforcedAction, reason, requiresHumanApproval, verdict, decision, uncertainty };
   }
 
   async checkMemoryWrite({ agentId, kind, content, trust = TRUST.UNTRUSTED }) {

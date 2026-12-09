@@ -145,9 +145,32 @@ describe('shared scan partition (b2b)', () => {
     expect(scan._key()).toMatch(/^safety:spend:scan:\d{4}-\d{2}-\d{2}$/);
     await scan.record(0.25);
     const snap = await b.partitionSnapshot();
-    expect(Object.keys(snap).sort()).toEqual(['message', 'scan']);
+    expect(Object.keys(snap).sort()).toEqual(['message', 'scan', 'semantic_entropy']);
     expect(snap.scan).toEqual({ capUsd: 2, spentTodayUsd: 0.25 });
     expect(snap.message).toEqual({ capUsd: 2, spentTodayUsd: 0 });
     expect(createSafetyBudget(() => null, { SAFETY_SCAN_DAILY_BUDGET_USD: '3.5' }).forCheckpoint('review').dailyCapUsd).toBe(3.5);
+  });
+});
+
+describe('semantic entropy partition (c1 ruling extra)', () => {
+  it('has its own budget (SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD, default 0.5) that cannot consume the judge/grounding base', async () => {
+    const { createSafetyBudget, SEMANTIC_ENTROPY_PARTITION } = await import('../budget.js');
+    const { partitionFor } = await import('../constants.js');
+    expect(SEMANTIC_ENTROPY_PARTITION).toBe('semantic_entropy');
+    const b = createSafetyBudget(() => null, {});
+    const se = partitionFor(b, SEMANTIC_ENTROPY_PARTITION);
+    expect(se).not.toBe(b.base);
+    expect(se).not.toBe(b.forCheckpoint('message'));
+    expect(se).not.toBe(b.forCheckpoint('listing'));
+    expect(se.dailyCapUsd).toBe(0.5);
+    expect(se._key()).toMatch(/^safety:spend:semantic_entropy:\d{4}-\d{2}-\d{2}$/);
+    // Exhaust the SE partition: the judge/grounding (base, final_decision) budget is untouched.
+    await se.record(0.5);
+    expect(await se.canSpend(0.001)).toBe(false);
+    expect(await partitionFor(b, 'final_decision').canSpend(0.001)).toBe(true);
+    expect(await b.base.spentToday()).toBe(0);
+    expect((await b.partitionSnapshot()).semantic_entropy).toEqual({ capUsd: 0.5, spentTodayUsd: 0.5 });
+    expect(createSafetyBudget(() => null, { SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD: '1.25' }).forCheckpoint('semantic_entropy').dailyCapUsd).toBe(1.25);
+    expect(createSafetyBudget(() => null, { SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD: 'abc' }).forCheckpoint('semantic_entropy').dailyCapUsd).toBe(0.5);
   });
 });

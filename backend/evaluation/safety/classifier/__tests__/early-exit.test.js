@@ -144,3 +144,31 @@ describe('early-exit backfill for the active model', () => {
     expect(run.mock.calls[0][0]).toMatchObject({ reload: false });
   });
 });
+
+describe('earlyExitAllowlist directions option (c1 probes)', () => {
+  it('a direction the layer does not have is never allowed, and the fingerprint reflects it', () => {
+    const perLabel = { L: { tp: 12, fn: 0, fp: 0, tn: 12, certainNegativeMisses: 0, certainPositiveFalseAlarms: 0 } };
+    const both = earlyExitAllowlist(perLabel, { source: 'gate', now: 't' });
+    const positiveOnly = earlyExitAllowlist(perLabel, { source: 'gate', now: 't', directions: ['positive'] });
+    expect(both.labels.L.negative.allowed).toBe(true);
+    expect(positiveOnly.labels.L.positive.allowed).toBe(true);
+    expect(positiveOnly.labels.L.negative).toMatchObject({ allowed: false, disabled: true });
+    expect(positiveOnly.fingerprint).not.toBe(both.fingerprint);
+  });
+
+  it('rejects an unknown direction rather than silently disabling both', () => {
+    expect(() => earlyExitAllowlist({}, { source: 'gate', now: 't', directions: ['pos'] })).toThrow(/direction/);
+  });
+});
+
+describe('earlyExitAllowlist disabledLabels option (c1: the compliance probe has no early exit)', () => {
+  it('disables every direction of a listed label with its reason, and the fingerprint reflects it', () => {
+    const clean = { tp: 12, fn: 0, fp: 0, tn: 12, certainNegativeMisses: 0, certainPositiveFalseAlarms: 0 };
+    const open = earlyExitAllowlist({ L: clean, M: clean }, { source: 'gate', now: 't' });
+    const closed = earlyExitAllowlist({ L: clean, M: clean }, { source: 'gate', now: 't', disabledLabels: { M: 'no early exit: proxy label' } });
+    expect(closed.labels.L).toEqual(open.labels.L);
+    expect(closed.labels.M.positive).toMatchObject({ allowed: false, disabled: true, reason: 'no early exit: proxy label', cases: 12, errors: 0 });
+    expect(closed.labels.M.negative).toMatchObject({ allowed: false, disabled: true, reason: 'no early exit: proxy label' });
+    expect(closed.fingerprint).not.toBe(open.fingerprint);
+  });
+});

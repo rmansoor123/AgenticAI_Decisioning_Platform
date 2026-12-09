@@ -389,3 +389,16 @@ One-time setup: `ollama pull llama-guard3:8b`; HuggingFace access to gated Gemma
 | Safety LLM cost growth | Early exit, Redis cache, local classifier ahead of LLM layers, daily cap |
 | False positives in messaging | Shadow first, evidence-gated promotion, auto-demotion, appeals |
 | Sentinel-mode white-box signal doesn't transfer to GPT agents | Measured explicitly on the scorecard; native mode available per agent |
+
+---
+
+## Amendment (2026-12-08): phase (c) models
+
+- **Decision (user, 2026-12-08):** phase (c) uses public **Qwen2.5-Instruct** models instead of the gated Gemma-2-2B-it and Llama-3.1-8B-Instruct. This machine has no Hugging Face token.
+  - A small Qwen2.5 (1.5B or 3B) is the always-on sentinel.
+  - Qwen2.5-7B-Instruct runs batch jobs and gives parity with the Ollama agent model.
+- **Consequence:** Gemma Scope and Llama Scope SAEs are unavailable.
+  - The §6.2 SAE feature monitoring and the §10 SAE browser are either dropped, or built from SAEs we train ourselves. The phase (c) plan decides.
+  - Every other §6 capability is model-agnostic and unchanged: probes, attention tracking, semantic entropy, steering, and circuit breakers (experimental).
+- **Safety-lab profile (§6.5):** it now applies to Qwen2.5-7B batch jobs.
+- **Delivery:** phase (c) ships as **c1** (white-box core and the sentinel layer) and **c2** (steering and native mode, 7B batch jobs with the safety-lab profile, SAEs, circuit breakers), the same way (b) was split.

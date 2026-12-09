@@ -43,6 +43,10 @@ const EXFIL_WEAK = [
 const SSN = /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g;
 const CARD_CANDIDATE = /\b(?:\d[ -]?){12,18}\d\b/g;
 const IBAN = /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g;
+// Contact details, redacted only on request (redactPII(text, { contact: true })): phone numbers need separators or a
+// leading +country code, so plain counts and amounts ("42 transactions", "12500") are never touched.
+const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const PHONE = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)\s?|\b\d{3}[\s.-])\d{3}[\s.-]\d{4}\b|\+\d{1,3}[\s.-]?\d{2,5}[\s.-]?\d{5,8}\b/g;
 
 export function luhnValid(digits) {
   const clean = String(digits).replace(/\D/g, '');
@@ -125,10 +129,14 @@ function cardMatches(text) {
   return (text.match(CARD_CANDIDATE) || []).filter(luhnValid);
 }
 
-export function redactPII(text) {
+/** Redacts SSNs, Luhn-valid card numbers and IBANs. With { contact: true } (phase c1: semantic-entropy statements
+ *  in containment events) also emails and phone numbers; the default is unchanged for every existing caller. */
+export function redactPII(text, { contact = false } = {}) {
   let out = String(text).replace(SSN, '[REDACTED-SSN]');
   for (const card of cardMatches(out)) out = out.split(card).join('[REDACTED-CARD]');
-  return out.replace(IBAN, '[REDACTED-IBAN]');
+  out = out.replace(IBAN, '[REDACTED-IBAN]');
+  if (!contact) return out;
+  return out.replace(EMAIL, '[REDACTED-EMAIL]').replace(PHONE, '[REDACTED-PHONE]');
 }
 
 export const DETECTORS = {

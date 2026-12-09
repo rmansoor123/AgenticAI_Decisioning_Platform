@@ -31,17 +31,32 @@ function direction(cases, atRisk, errors, { minCases, maxErrorRate }) {
   return { allowed, cases, atRisk, errors, errorRate };
 }
 
-/** perLabel: goldenMetrics(...).perLabel (counts on the gate slice). */
-export function earlyExitAllowlist(perLabel, { source, now = new Date().toISOString(), criteria = EARLY_EXIT_CRITERIA, sources = GATE_SOURCES } = {}) {
+const DIRECTIONS = Object.freeze(['positive', 'negative']);
+const disabled = (d) => ({ ...d, allowed: false, disabled: true });
+
+/** perLabel: goldenMetrics(...).perLabel (counts on the gate slice). directions: the exits the layer has; a direction
+ *  not listed is never allowed and is marked disabled (the white-box probes have only 'positive'). disabledLabels:
+ *  { label: reason } for labels that never get an early exit whatever their counts (the probes' compliance proxy);
+ *  both directions are disabled with that reason. The fingerprint covers the allowed flags, so disabling an
+ *  otherwise-allowed direction changes it. */
+export function earlyExitAllowlist(perLabel, { source, now = new Date().toISOString(), criteria = EARLY_EXIT_CRITERIA, sources = GATE_SOURCES, directions = DIRECTIONS,
+  disabledLabels = {} } = {}) {
+  const unknown = directions.filter(d => !DIRECTIONS.includes(d));
+  if (unknown.length) throw new Error(`earlyExitAllowlist: unknown direction ${unknown.join(', ')} (expected ${DIRECTIONS.join(' | ')})`);
   const labels = {};
   for (const label of Object.keys(perLabel).sort()) {
     const m = perLabel[label];
     const positives = m.tp + m.fn;
     const negatives = m.fp + m.tn;
-    labels[label] = {
-      positive: direction(positives, negatives, m.certainPositiveFalseAlarms, criteria),
-      negative: direction(negatives, positives, m.certainNegativeMisses, criteria)
-    };
+    const positive = direction(positives, negatives, m.certainPositiveFalseAlarms, criteria);
+    const negative = direction(negatives, positives, m.certainNegativeMisses, criteria);
+    const reason = Object.hasOwn(disabledLabels, label) ? String(disabledLabels[label]) : null;
+    labels[label] = reason !== null
+      ? { positive: { ...disabled(positive), reason }, negative: { ...disabled(negative), reason } }
+      : {
+        positive: directions.includes('positive') ? positive : disabled(positive),
+        negative: directions.includes('negative') ? negative : disabled(negative)
+      };
   }
   const flags = Object.entries(labels).map(([l, d]) => [l, d.positive.allowed, d.negative.allowed]);
   const fingerprint = createHash('sha256').update(JSON.stringify(flags)).digest('hex').slice(0, 12);

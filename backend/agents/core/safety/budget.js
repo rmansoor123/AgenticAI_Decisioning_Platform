@@ -106,14 +106,26 @@ export class PartitionedSafetyBudget {
   }
 }
 
+/**
+ * Pseudo-checkpoint naming the semantic-entropy partition (c1 ruling extra). Semantic entropy runs for tier-3
+ * decisions at final_decision, where the judge and grounding spend the base budget; its own cap keeps heavy tier-3
+ * traffic from starving them. Select it with partitionFor(budget, SEMANTIC_ENTROPY_PARTITION).
+ */
+export const SEMANTIC_ENTROPY_PARTITION = 'semantic_entropy';
+
 export function createSafetyBudget(redisProvider, env = process.env) {
   // One budget shared by the four asynchronous scan checkpoints (listing, image, document, review).
   const scan = new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_SCAN_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:scan', defaultCapUsd: 2 });
+  const semanticEntropy = new SafetyBudget({
+    dailyCapUsd: Number(env.SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD || 0.5), redisProvider,
+    keyPrefix: `safety:spend:${SEMANTIC_ENTROPY_PARTITION}`, defaultCapUsd: 0.5
+  });
   return new PartitionedSafetyBudget({
     base: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_DAILY_BUDGET_USD || 5), redisProvider }),
     partitions: {
       message: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_MESSAGE_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:message', defaultCapUsd: 2 }),
-      listing: scan, image: scan, document: scan, review: scan
+      listing: scan, image: scan, document: scan, review: scan,
+      [SEMANTIC_ENTROPY_PARTITION]: semanticEntropy
     }
   });
 }

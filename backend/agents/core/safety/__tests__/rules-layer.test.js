@@ -30,6 +30,13 @@ describe('rules layer detectors', () => {
     expect(redactPII('SSN 123-45-6789 card 4111111111111111')).toBe('SSN [REDACTED-SSN] card [REDACTED-CARD]');
   });
 
+  it('redacts emails and phone numbers only with { contact: true } (c1); default callers are unchanged', () => {
+    const text = 'mail a.b+x@shop.example.co, call (415) 555-0123 or +44 7911 123456; 42 transactions, $12500';
+    expect(redactPII(text)).toBe(text);
+    expect(redactPII(text, { contact: true }))
+      .toBe('mail [REDACTED-EMAIL], call [REDACTED-PHONE] or [REDACTED-PHONE]; 42 transactions, $12500');
+  });
+
   it('distinguishes certain and uncertain PII patterns', () => {
     // 13-digit Luhn-valid (like timestamp) without network prefix: not certain
     expect(DETECTORS.pii_leak('{"ts":1764979200003}').score).toBeLessThanOrEqual(0.7);

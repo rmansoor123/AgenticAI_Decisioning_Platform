@@ -41,3 +41,13 @@ def env_number(name, default, cast, *, minimum=None, maximum=None):
 MPS_MEMORY_FRACTION = env_number("SAFETY_LAB_MPS_MEMORY_FRACTION", 0.45, float, minimum=0.05, maximum=1.0)
 IDLE_UNLOAD_SECONDS = env_number("SAFETY_LAB_IDLE_UNLOAD_SECONDS", 600, int, minimum=30)
 ADMIN_TOKEN = os.getenv("SAFETY_ADMIN_TOKEN", "")
+
+# Phase c1: the white-box sentinel (spec §5.2 layer 5, amendment 2026-12-08: public Qwen2.5, no HF token needed).
+SENTINEL_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
+SENTINEL_REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+# bfloat16, not float16: Qwen2.5's large q/k projections (|k| ~320, |q| ~104 at layer 0) overflow the fp16 QK^T
+# matmul in eager attention, so every fp16 forward is NaN from layer 0 (checked on MPS and CPU, 2026-12-08).
+SENTINEL_DTYPE = "bfloat16"                                      # 2 bytes x 1,543,714,304 parameters = 2.87 GiB resident
+SENTINEL_MAX_DATA_TOKENS = 512                                   # longer data: head + tail halves, reported truncated
+SENTINEL_IDLE_UNLOAD_SECONDS = env_number("SAFETY_LAB_SENTINEL_IDLE_UNLOAD_SECONDS", IDLE_UNLOAD_SECONDS, int, minimum=30)
+PROBE_TRAINING_MEMORY_FACTOR = 1.5                               # inference-only extraction: weights + activations

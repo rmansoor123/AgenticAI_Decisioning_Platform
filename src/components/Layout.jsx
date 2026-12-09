@@ -132,7 +132,8 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Cascade Inspector', href: '/trust-safety/inspector' },
         { name: 'Messaging Sandbox', href: '/trust-safety/messaging' },
         { name: 'Content Moderation', href: '/trust-safety/content-moderation' },
-        { name: 'Review Queue', href: '/trust-safety/review' }
+        { name: 'Review Queue', href: '/trust-safety/review' },
+        { name: 'Safety Lab', href: '/trust-safety/lab' }
       ]
     },
     {

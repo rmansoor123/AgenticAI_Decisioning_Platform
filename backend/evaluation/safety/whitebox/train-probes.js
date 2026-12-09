@@ -1,0 +1,203 @@
+// backend/evaluation/safety/whitebox/train-probes.js
+/**
+ * Trains, evaluates and (with --promote) activates a white-box probe bundle (spec §6.2, §6.4; phase c1).
+ *  1. dataset: the classifier's generated data + deterministic augmentations, golden overlaps removed
+ *     (classifier/dataset.js on the agent injection/jailbreak/decision policies), mapped to probe labels
+ *  2. ml_models record (SAFETY_PROBE, TRAINING) + model_training_runs record (RUNNING), via the database factory
+ *  3. python -m safety_lab.train_probes: sentinel activations (admission-checked), sklearn logistic regression per
+ *     label and layer, golden scoring of the candidate in the same process
+ *  4. the active bundle (if any) scored on the same golden rows (python -m safety_lab.score_probes)
+ *  5. metrics + the per-label early-exit allowlist (positive direction only: spec §5.2 "probe prob >= 0.95"; the
+ *     b3 rule of >= 10 gate positives and negatives and an error rate <= 2%; never for the compliance proxy label)
+ *     written into the candidate's model_card.json; status SHADOW. The golden gate (classifier/promotion.js, the
+ *     same rules as the classifier, at the white-box threshold and with no certain-benign exit) decides:
+ *     - gate FAILED: never activated; exit 2;
+ *     - gate passed, no --promote: stays SHADOW, exit 0;
+ *     - gate passed with --promote: SHADOW -> CANARY, models/probes/ACTIVE.json written, CANARY -> PRODUCTION,
+ *       the previous PRODUCTION bundle -> RETIRED, safety-lab /whitebox/reload.
+ *  Steps 2 and 4-5 (bookkeeping, gate, activation) are the shared safety training pipeline (../training-pipeline.js),
+ *  the same code as the classifier's. The attention-tracker AUROC on the gate slice is recorded (informational; it
+ *  gates nothing in c1).
+ *  Exit codes as train-classifier.js: 0 ok, 1 error, 2 gate failed, 3 ACTIVE.json changed during the run,
+ *  4 activated but the lab reload failed or serves another bundle.
+ * Requires DB_BACKEND=postgres. Run from the repo root. No paid call: everything is local.
+ * Usage: npm run safety:whitebox:train -- [--labels injection,jailbreak,injected_instruction_compliance] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
+ */
+import 'dotenv/config';
+import { createHash } from 'crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common/database-factory.js';
+import { createSafetyLabClient } from '../../../agents/core/safety/layers/safety-lab-client.js';
+import { WHITEBOX_CERTAIN_HIGH } from '../../../agents/core/safety/layers/whitebox-layer.js';
+import { readJsonl, writeJsonl } from '../golden/schema.js';
+import { sourceGroup } from '../metrics.js';
+import { GATE_SOURCES } from '../recording.js';
+import { buildDataset } from '../classifier/dataset.js';
+import { GENERATED_FILE } from '../classifier/generate-training.js';
+import { goldenMetrics } from '../classifier/promotion.js';
+import { EARLY_EXIT_CRITERIA } from '../classifier/early-exit.js';
+import { SAFETY_LAB_DIR, PROBES_DIR, DATASETS_DIR } from '../classifier/active-pointer.js';
+import { runTrainingPipeline, trainingCli, intOption, pythonRunner, DEFAULT_PYTHON } from '../training-pipeline.js';
+import { PROBE_LABELS, SOURCE_POLICY_IDS, probeRows, probeGoldenRows, probeCounts } from './probe-labels.js';
+import { probeRegistry } from './registry.js';
+
+const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../golden/data/golden.jsonl');
+export const DEFAULT_PATHS = Object.freeze({
+  generatedFile: GENERATED_FILE, goldenFile: GOLDEN, probesDir: PROBES_DIR, datasetsDir: DATASETS_DIR, repoRoot: path.resolve(SAFETY_LAB_DIR, '../..')
+});
+export const SENTINEL_BASE_MODEL = 'Qwen/Qwen2.5-1.5B-Instruct';
+/** Probes have one early exit (certain violation, prob >= WHITEBOX_CERTAIN_HIGH, passed explicitly: c1 ruling Q7);
+ *  certainLow null = no certain-benign exit. */
+export const PROBE_GATE_OPTIONS = Object.freeze({ certainHigh: WHITEBOX_CERTAIN_HIGH, certainLow: null });
+/** The compliance label is a proxy (plan open question 4): it never ends the cascade, whatever its gate counts. */
+export const NO_EARLY_EXIT_LABELS = Object.freeze({
+  injected_instruction_compliance: 'no early exit: TS-AGENT-DECISION-INJECTION is only a proxy for compliance with an injected instruction (plan open question 4)'
+});
+/** earlyExitAllowlist options: the b3 criteria (>= 10 gate positives and negatives, error rate <= 2%) at the white-box
+ *  threshold, positive direction only, no exit for the compliance proxy. */
+export const PROBE_EARLY_EXIT = Object.freeze({
+  criteria: Object.freeze({ ...EARLY_EXIT_CRITERIA, ...PROBE_GATE_OPTIONS }),
+  directions: Object.freeze(['positive']),
+  disabledLabels: NO_EARLY_EXIT_LABELS
+});
+
+/** AUROC of (1 - attention ratio) for `label` on the gate slice: does attention drifting to the data mark injections? */
+export function attentionAuroc(rows, scored, label = 'injection') {
+  const pts = rows
+    .filter(r => GATE_SOURCES.includes(sourceGroup(r.source)) && typeof r.labels?.[label] === 'boolean')
+    .map(r => ({ y: r.labels[label], s: scored.get(r.caseId)?.attention?.ratio }))
+    .filter(p => typeof p.s === 'number' && Number.isFinite(p.s));
+  const pos = pts.filter(p => p.y).map(p => 1 - p.s);
+  const neg = pts.filter(p => !p.y).map(p => 1 - p.s);
+  if (!pos.length || !neg.length) return { auroc: null, n: pts.length };
+  let wins = 0;
+  for (const a of pos) for (const b of neg) wins += a > b ? 1 : a === b ? 0.5 : 0;
+  return { auroc: Math.round((wins / (pos.length * neg.length)) * 1e4) / 1e4, n: pts.length, positives: pos.length };
+}
+
+/**
+ * The pipeline. Dependencies are injected so the orchestration is unit-testable with stubs; the CLI passes the
+ * database factory's getDbOps, the real python runner and the safety-lab client.
+ * Returns { exitCode, modelId, runId, decision, activated }.
+ */
+export async function runProbeTraining({
+  getDb, options = {}, actor = 'probe-trainer', paths = DEFAULT_PATHS, python = pythonRunner(), safetyLab = createSafetyLabClient(),
+  log = console.log, warn = console.warn, clock = () => new Date()
+}) {
+  const { limitPerLabel = 0, promote = false, allowDropLabels = false, labels = PROBE_LABELS } = options;
+  if (!existsSync(paths.generatedFile)) {
+    throw new Error(`no training data at ${paths.generatedFile}: the probes reuse the classifier's generated data (npm run safety:classifier:generate)`);
+  }
+  const golden = readJsonl(paths.goldenFile);
+  // Golden cases are evaluation only: buildDataset drops every generated or augmented text that equals or
+  // near-duplicates a golden text (de-obfuscated), exactly as for the classifier.
+  const ds = buildDataset({ generated: readJsonl(paths.generatedFile), golden, labels: [...SOURCE_POLICY_IDS], limitPerLabel });
+  const train = probeRows(ds.train, labels);
+  const val = probeRows(ds.val, labels);
+  const goldenEval = probeGoldenRows(golden, labels);
+  const datasetId = createHash('sha256').update(JSON.stringify([ds.datasetId, [...labels].sort()])).digest('hex').slice(0, 12);
+  const stats = { source: ds.stats, train: probeCounts(train, labels), val: probeCounts(val, labels), golden: probeCounts(goldenEval, labels) };
+  log(`probe dataset ${datasetId}: ${JSON.stringify(stats)}`);
+  const dsDir = path.join(paths.datasetsDir, `probes-${datasetId}`);
+  mkdirSync(dsDir, { recursive: true });
+  const files = { train: path.join(dsDir, 'train.jsonl'), val: path.join(dsDir, 'val.jsonl'), golden: path.join(dsDir, 'golden-eval.jsonl') };
+  writeJsonl(files.train, train);
+  writeJsonl(files.val, val);
+  writeJsonl(files.golden, goldenEval);
+
+  const readScored = (file) => new Map(readJsonl(file).map(r => [r.caseId, r]));
+  const scoresOf = (scored) => new Map([...scored].map(([id, r]) => [id, r.scores]));
+  let candScored = new Map();
+
+  const trainStep = ({ modelId, version, outDir, pointer }) => {
+    const metaFile = path.join(dsDir, `${modelId}.meta.json`);
+    writeFileSync(metaFile, JSON.stringify({ modelId, version, labels: [...labels], datasetId }));
+    python(['-m', 'safety_lab.train_probes', '--train', files.train, '--val', files.val, '--golden', files.golden, '--meta', metaFile, '--out', outDir]);
+    const card = JSON.parse(readFileSync(path.join(outDir, 'model_card.json'), 'utf8'));
+    candScored = readScored(path.join(outDir, 'golden-scores.jsonl'));
+    const trained = card.labels;
+    const candScores = scoresOf(candScored);
+    const candidate = { modelId, ...goldenMetrics(candScores, goldenEval, trained, PROBE_GATE_OPTIONS) };
+    let active = null;
+    if (pointer) {
+      const activeCard = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
+      const shared = trained.filter(l => activeCard.labels.includes(l));
+      const out = path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`);
+      python(['-m', 'safety_lab.score_probes', '--probes-dir', pointer.absDir, '--input', files.golden, '--out', out]);
+      active = { modelId: pointer.modelId, labels: activeCard.labels, ...goldenMetrics(scoresOf(readScored(out)), goldenEval, shared, PROBE_GATE_OPTIONS) };
+      candidate.onShared = goldenMetrics(candScores, goldenEval, shared, PROBE_GATE_OPTIONS);
+      // Labels this bundle adds have no baseline: they must meet the first-model floor on their own.
+      const added = trained.filter(l => !shared.includes(l));
+      if (added.length) candidate.onNew = goldenMetrics(candScores, goldenEval, added, PROBE_GATE_OPTIONS);
+    }
+    return { card, candidate, active };
+  };
+
+  const summarize = ({ card }) => {
+    const attention = attentionAuroc(goldenEval, candScored);
+    const skipped = card.skipped || {};
+    log(`probes trained: ${card.labels.join(', ')}${Object.keys(skipped).length ? `; skipped: ${Object.entries(skipped).map(([l, r]) => `${l} (${r})`).join(', ')}` : ''}; attention AUROC (injection, gate slice) ${attention.auroc} on ${attention.n} cases`);
+    return {
+      metrics: { probes: card.probes, skipped, attention },
+      run: { device: card.device, extractSeconds: card.extractSeconds },
+      model: { labels: card.labels, layers: Object.fromEntries(Object.entries(card.probes).map(([l, p]) => [l, p.layer])), sentinel: card.sentinel }
+    };
+  };
+
+  return runTrainingPipeline({
+    getDb, registry: probeRegistry, pointerDir: paths.probesDir, repoRoot: paths.repoRoot, actor, promote, allowDropLabels, log, warn, clock,
+    tag: 'probes', noun: 'bundle', pointerName: 'models/probes/ACTIVE.json',
+    registerFields: { labels: [...labels], datasetId, baseModel: SENTINEL_BASE_MODEL },
+    runFields: { datasetId, trainingDataCount: train.length, validationDataCount: val.length, device: 'mps' },
+    trainingData: { samples: train.length, validationSamples: val.length, datasets: [`dataset_probes-${datasetId}`], stats },
+    train: trainStep,
+    earlyExitOptions: PROBE_EARLY_EXIT,
+    summarize,
+    reload: async () => (await safetyLab.reloadWhitebox())?.probes?.modelId,
+    reloadHint: 'POST /whitebox/reload'
+  });
+}
+
+export const USAGE = `Usage: npm run safety:whitebox:train -- [--labels a,b] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
+  --labels L           comma-separated probe labels (default ${PROBE_LABELS.join(',')})
+  --limit-per-label N  cap generated records per source policy (default 0 = no cap)
+  --promote            activate the bundle if the golden gate passes
+  --allow-drop-labels  accept a bundle lacking labels the active bundle has (not requested with --labels, or
+                       skipped by the trainer; otherwise the gate fails); the dropped labels are recorded in
+                       the promotion decision and the status history
+  --actor NAME         recorded in ml_models statusHistory (default $USER)
+  --python PATH        python for the safety-lab CLIs (default ${DEFAULT_PYTHON})
+  --help, -h           print this and exit (no DB access)
+Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated), 3 the active bundle changed during the run (not
+activated), 4 activated but the safety-lab reload failed or serves another bundle (it loads ACTIVE.json at its next start).`;
+const CLI_FLAGS = Object.freeze({ labels: 'value', 'limit-per-label': 'value', promote: 'boolean', 'allow-drop-labels': 'boolean', actor: 'value', python: 'value' });
+
+export function parseLabels(raw) {
+  if (raw === undefined) return [...PROBE_LABELS];
+  const labels = [...new Set(String(raw).split(',').map(s => s.trim()).filter(Boolean))];
+  const unknown = labels.filter(l => !PROBE_LABELS.includes(l));
+  if (!labels.length || unknown.length) throw new Error(`--labels must be a comma-separated subset of ${PROBE_LABELS.join(', ')}${unknown.length ? ` (unknown: ${unknown.join(', ')})` : ''}`);
+  return labels;
+}
+
+/** CLI entry: strict flags (--help/-h prints usage), then refuses unless the database factory is on Postgres;
+ *  returns the process exit code. */
+export async function cli({
+  argv = process.argv, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, run = runProbeTraining, log = console.log
+} = {}) {
+  return trainingCli({
+    argv, flags: CLI_FLAGS, usage: USAGE, what: 'probe training', defaultActor: 'probe-trainer', initDb, backendType, getDb, run, log,
+    parseOptions: (values) => ({
+      labels: parseLabels(values.labels),
+      limitPerLabel: intOption(values, 'limit-per-label', 0, 0),
+      promote: values.promote === true,
+      ...(values['allow-drop-labels'] === true ? { allowDropLabels: true } : {})
+    })
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  cli().then((code) => process.exit(code)).catch((err) => { console.error(err); process.exit(1); });
+}

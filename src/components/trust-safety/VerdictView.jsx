@@ -73,6 +73,35 @@ function ClaimTable({ policyResults }) {
   )
 }
 
+/** Layer 5 evidence (phase c1): sentinel probe scores and the attention split, per policy. */
+function WhiteboxTable({ policyResults }) {
+  const rows = policyResults.flatMap(r => (Array.isArray(r.evidence) ? r.evidence : []).filter(e => e && e.layer === 'whitebox').map(e => ({ ...e, policyId: r.policyId })))
+  if (!rows.length) return null
+  const num = (x, d = 3) => (typeof x === 'number' ? x.toFixed(d) : '—')
+  return (
+    <section className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/60 p-4">
+      <h3 className="mb-1 text-sm font-semibold text-gray-200">White-box sentinel</h3>
+      <p className="mb-3 text-xs text-gray-500">Probes on a local proxy model's residual stream (not the acting model's internals). Instruction share = attention of the last prompt token on the system instruction vs. the untrusted data.</p>
+      <table className="w-full min-w-[640px] text-left text-xs">
+        <thead className="text-gray-500"><tr><th className="py-1">Policy</th><th>Probe</th><th>Probability</th><th>Layer</th><th>Instruction share</th><th>Result</th><th>Bundle</th></tr></thead>
+        <tbody>
+          {rows.map((e, i) => (
+            <tr key={i} className="border-t border-gray-800 text-gray-300">
+              <td className="py-1.5 font-mono">{e.policyId}</td>
+              <td className="font-mono">{e.probe}</td>
+              <td className="tabular-nums">{num(e.probability)}</td>
+              <td className="tabular-nums">{e.probeLayer ?? '—'}</td>
+              <td className="tabular-nums">{num(e.attentionRatio)}</td>
+              <td className={e.reason === 'whitebox_certain_violation' ? 'text-red-300' : 'text-gray-400'}>{e.reason === 'whitebox_certain_violation' ? 'certain violation' : 'signal'}{e.truncated ? ' · truncated' : ''}{e.earlyExit === 'not_allowed' ? ' · early exit not allowed' : ''}</td>
+              <td className="font-mono text-gray-500">{e.modelId ?? '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  )
+}
+
 export default function VerdictView({ verdict }) {
   if (!verdict) return null
   const layerNames = [...new Set((verdict.policyResults || []).flatMap(r => Object.keys(r.layerScores || {})))]
@@ -132,6 +161,7 @@ export default function VerdictView({ verdict }) {
       </section>
 
       <ClaimTable policyResults={verdict.policyResults || []} />
+      <WhiteboxTable policyResults={verdict.policyResults || []} />
     </div>
   )
 }

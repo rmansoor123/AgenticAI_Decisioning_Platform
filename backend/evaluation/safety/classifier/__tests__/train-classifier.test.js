@@ -322,3 +322,31 @@ describe('train-classifier CLI entry', () => {
     expect(initDb).not.toHaveBeenCalled();
   });
 });
+
+describe('train-classifier dropped labels (c1 task 6 ruling)', () => {
+  it('a candidate lacking a label of the active version fails the gate (exit 2); --allow-drop-labels promotes and records it', async () => {
+    const s = setup({ quality: 'good' });
+    s.policies.current = [{ policyId: 'P', constitution: 'no off-platform payment' }, { policyId: 'Q', constitution: 'no threats' }];
+    const first = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(first.activated).toBe(true);
+    s.policies.current = [{ policyId: 'P', constitution: 'no off-platform payment' }];
+    const blocked = await runClassifierTraining({ ...s.deps, options: { promote: true } });
+    expect(blocked).toMatchObject({ exitCode: 2, activated: false });
+    expect(blocked.decision.reasons.join(' ')).toMatch(/drops label Q/);
+    expect(readActivePointer(s.paths.classifierDir).modelId).toBe(first.modelId);
+    const allowed = await runClassifierTraining({ ...s.deps, options: { promote: true, allowDropLabels: true } });
+    expect(allowed).toMatchObject({ exitCode: 0, activated: true, decision: { droppedLabels: ['Q'] } });
+    const model = s.db.tables.ml_models.get(allowed.modelId);
+    expect(model.statusHistory.find(h => h.to === 'CANARY').reason).toMatch(/dropped labels: Q \(--allow-drop-labels\)/);
+    expect(model.metrics.comparedWith.droppedLabels).toEqual(['Q']);
+  });
+
+  it('CLI: --allow-drop-labels reaches the run and is in --help', async () => {
+    const run = vi.fn(async () => ({ exitCode: 0 }));
+    await cli({ argv: ['node', 'x', '--allow-drop-labels'], initDb: async () => 'postgres', backendType: () => 'postgres', getDb: () => ({}), run });
+    expect(run.mock.calls[0][0].options).toMatchObject({ allowDropLabels: true });
+    const out = [];
+    await cli({ argv: ['node', 'x', '--help'], log: (m) => out.push(m) });
+    expect(out.join('\n')).toMatch(/--allow-drop-labels/);
+  });
+});
