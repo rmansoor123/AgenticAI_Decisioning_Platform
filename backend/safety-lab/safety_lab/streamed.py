@@ -116,8 +116,11 @@ class StreamedExtractor:
             captured = []
             handle = None
             if attention and idx in self.attention_layers:
+                # .cpu() at once: rows live for the whole group, and on MPS each small resident tensor pins an
+                # allocator block far larger than its few hundred bytes (~0.6 MB/row/layer measured on the 7B,
+                # 2,381 rows x 14 attention layers -> the 12.6 GiB MPS cap). Pooled spans already move to CPU.
                 handle = layer.self_attn.register_forward_hook(
-                    lambda _m, _i, out: captured.append(out[1][0, :, -1, :].float().mean(0)))
+                    lambda _m, _i, out: captured.append(out[1][0, :, -1, :].float().mean(0).cpu()))
             try:
                 for r, h in enumerate(hidden):
                     pos = torch.arange(h.shape[1], device=self.device)[None]
