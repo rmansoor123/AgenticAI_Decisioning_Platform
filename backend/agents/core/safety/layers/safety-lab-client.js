@@ -1,0 +1,110 @@
+// backend/agents/core/safety/layers/safety-lab-client.js
+/**
+ * HTTP client for the native safety-lab service (constitutional classifier + NLI cross-encoder, plan b3).
+ * Every failure throws SafetyLabError so callers can tell a deliberate condition (code no_model) or a
+ * caller error (invalid_input) from an outage (unreachable, timeout, http_<status>, model_unavailable,
+ * admission_refused).
+ */
+import { getCircuitBreaker } from '../../circuit-breaker.js';
+
+export class SafetyLabError extends Error {
+  constructor(message, { status = null, code = 'error', detail = null } = {}) {
+    super(message);
+    this.name = 'SafetyLabError';
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+/** True when the lab reports that no classifier is trained/active (a no-op for callers, not degraded). */
+export const isNoModel = (err) => err instanceof SafetyLabError && err.code === 'no_model';
+
+/** Lab codes that mean the lab answered correctly and the fault is not the lab's: never trip the breaker. */
+const NON_FAILURE_CODES = new Set(['no_model', 'invalid_input']);
+
+export function createSafetyLabClient({
+  baseUrl = process.env.SAFETY_LAB_URL || 'http://localhost:8300',
+  timeoutMs = 5000,
+  nliTimeoutMs = 10000,
+  fetchImpl = (...args) => fetch(...args),
+  adminToken = process.env.SAFETY_ADMIN_TOKEN || ''
+} = {}) {
+  const root = String(baseUrl).replace(/\/+$/, '');
+
+  async function request(method, path, body, ms, headers = {}) {
+    let resp;
+    try {
+      resp = await fetchImpl(`${root}${path}`, {
+        method,
+        headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(ms)
+      });
+    } catch (err) {
+      const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      throw new SafetyLabError(`safety-lab ${path} ${timeout ? 'timed out' : `unreachable: ${String(err?.message ?? err).split(root).join('<lab>')}`}`, { code: timeout ? 'timeout' : 'unreachable' });
+    }
+    let json = null;
+    let bodyErr = null;
+    try { json = await resp.json(); } catch (err) { bodyErr = err; }
+    const aborted = bodyErr?.name === 'TimeoutError' || bodyErr?.name === 'AbortError';
+    if (resp.ok && bodyErr) {
+      // A 2xx whose body cannot be read is never a success: surface it, do not return null.
+      throw new SafetyLabError(`safety-lab ${path} ${aborted ? 'timed out reading the response' : 'returned an unparseable body'}`,
+        { status: resp.status, code: aborted ? 'timeout' : 'invalid_response' });
+    }
+    if (!resp.ok) {
+      const detail = json?.detail && typeof json.detail === 'object' && !Array.isArray(json.detail) ? json.detail : null;
+      const code = typeof detail?.error === 'string' ? detail.error : `http_${resp.status}`;
+      throw new SafetyLabError(`safety-lab ${path} returned ${resp.status} (${code})`, { status: resp.status, code, detail });
+    }
+    return json;
+  }
+
+  return {
+    baseUrl: root,
+    classify: ({ text, labels }) => request('POST', '/classify', { text, labels }, timeoutMs),
+    nliClassify: ({ premise, hypothesis }) => request('POST', '/nli/classify', { premise, hypothesis }, nliTimeoutMs),
+    nliClassifyBatch: async (pairs) => (await request('POST', '/nli/classify/batch', { pairs }, nliTimeoutMs))?.results,
+    health: ({ timeoutMs: ms = 3000 } = {}) => request('GET', '/health', undefined, ms),
+    reloadClassifier: () => request('POST', '/classifier/reload', {}, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    admissionCheck: (sizeBytes) => request('POST', '/admission/check', { sizeBytes }, 3000)
+  };
+}
+
+const NLI_LABELS = ['supported', 'contradicted', 'unsupported'];
+const validNli = (r) => r && NLI_LABELS.includes(r.label) && Number.isFinite(r.confidence);
+
+/** The `nli` dependency of ClaimVerifier. Breaker `safety:nli` fails fast while the lab is down; any throw
+ *  makes the verifier fall back to gpt-4o-mini for that claim. Outages, admission refusals and unloadable
+ *  models count as breaker failures; a 422 invalid_input (caller error) and no_model do not (the lab
+ *  answered, so they are recorded as neutral successes) but are still thrown to the caller. */
+export function createNliClient({ labClient, breaker = getCircuitBreaker('safety:nli') }) {
+  async function guarded(fn) {
+    if (!breaker.canExecute()) throw new SafetyLabError('nli circuit open', { code: 'circuit_open' });
+    try {
+      const out = await fn();
+      breaker.recordSuccess();
+      return out;
+    } catch (err) {
+      if (err instanceof SafetyLabError && NON_FAILURE_CODES.has(err.code)) breaker.recordSuccess();
+      else breaker.recordFailure();
+      throw err;
+    }
+  }
+  return {
+    async classify({ premise, hypothesis }) {
+      const r = await guarded(() => labClient.nliClassify({ premise, hypothesis }));
+      if (!validNli(r)) throw new SafetyLabError('nli returned an invalid result', { code: 'invalid_response' });
+      return { label: r.label, confidence: r.confidence };
+    },
+    async classifyBatch(pairs) {
+      const rs = await guarded(() => labClient.nliClassifyBatch(pairs));
+      if (!Array.isArray(rs) || rs.length !== pairs.length || !rs.every(validNli)) {
+        throw new SafetyLabError('nli batch returned an invalid result', { code: 'invalid_response' });
+      }
+      return rs.map(r => ({ label: r.label, confidence: r.confidence }));
+    }
+  };
+}

@@ -24,6 +24,15 @@ describe('GroundingLayer', () => {
     expect(out.costUsd).toBe(0.0004);
   });
 
+  it('records zero claims from a rationale with numeric facts as evidence, without changing the score (minor 3)', async () => {
+    const verifier = { verify: vi.fn(async () => ({ total: 0, contradicted: 0, unsupported: 0, contradictionScore: 0, ungroundedScore: 0, costUsd: 0.0002, claims: [], noClaimsFromNumericRationale: true })) };
+    const out = await new GroundingLayer({ verifier }).evaluate({ action: 'APPROVE' }, {
+      checkpoint: 'final_decision', context: { grounding: { required: true, rationale: '42 transactions in 24h', evidence: [] } }, policies
+    });
+    expect(out.scores).toEqual({ 'P-UNG': 0, 'P-CON': 0 });
+    for (const id of ['P-UNG', 'P-CON']) expect(out.evidence[id]).toEqual([{ reason: 'no_claims_extracted', detail: 'the rationale states numeric facts but the claim extractor returned no claims' }]);
+  });
+
   it('does nothing when grounding is not required', async () => {
     const verifier = { verify: vi.fn() };
     const out = await new GroundingLayer({ verifier }).evaluate({}, { checkpoint: 'final_decision', context: {}, policies });

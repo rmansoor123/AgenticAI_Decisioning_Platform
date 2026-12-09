@@ -8,6 +8,7 @@ import { getSafetyRuntime } from '../../../agents/core/safety/index.js';
 import { LIFECYCLE, AGENT_CHECKPOINTS, MARKETPLACE_CHECKPOINTS, PRIVATE_CONTENT_CHECKPOINTS } from '../../../agents/core/safety/constants.js';
 import { PolicyGateError, diffVersions } from '../../../agents/core/safety/policy-registry.js';
 import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
+import { classifierStaleness } from '../../../agents/core/safety/layers/classifier-layer.js';
 import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
 
 const router = express.Router();
@@ -63,19 +64,46 @@ const handle = (fn) => async (req, res) => {
   }
 };
 
+// The Command Center polls /status every 10 s and each call would hit the lab: share one health call per 5 s (errors too).
+const LAB_HEALTH_TTL_MS = 5000;
+let labHealthCache = null; // { client, at, promise }
+function memoisedLabHealth(client) {
+  const now = Date.now();
+  if (labHealthCache && labHealthCache.client === client && now - labHealthCache.at < LAB_HEALTH_TTL_MS) return labHealthCache.promise;
+  const promise = Promise.resolve().then(() => client.health({ timeoutMs: 1500 }));
+  promise.catch(() => {}); // the awaiting callers handle it
+  labHealthCache = { client, at: now, promise };
+  return promise;
+}
+
 router.get('/status', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   let spentTodayUsd = null;
   try { spentTodayUsd = rt.budget ? await rt.budget.spentToday() : null; } catch { spentTodayUsd = null; }
   let partitions = null;
   try { partitions = typeof rt.budget?.partitionSnapshot === 'function' ? await rt.budget.partitionSnapshot() : null; } catch { partitions = null; }
+  let safetyLab = null;
+  if (rt.safetyLabClient) {
+    const policies = rt.registry.list();
+    try {
+      const h = await memoisedLabHealth(rt.safetyLabClient);
+      safetyLab = {
+        reachable: true, device: h.device, mpsMemoryFraction: h.mpsMemoryFraction, idleUnloadSeconds: h.idleUnloadSeconds,
+        memory: h.memory, models: h.models, classifier: h.classifier, nli: h.nli,
+        staleness: classifierStaleness(h.classifier, policies)
+      };
+    } catch (err) {
+      safetyLab = { reachable: false, error: String(err?.message || err).slice(0, 200), staleness: classifierStaleness(null, policies) };
+    }
+  }
   res.json({ success: true, data: {
     enabled: true,
     layers: rt.cascade.installedLayerNames(),
     layerStatus: rt.layerStatus || [],
     budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd, ...(partitions ? { partitions } : {}) } : null,
     policyCount: rt.registry.list().length,
-    controls: rt.controls.snapshot()
+    controls: rt.controls.snapshot(),
+    safetyLab
   } });
 }));
 

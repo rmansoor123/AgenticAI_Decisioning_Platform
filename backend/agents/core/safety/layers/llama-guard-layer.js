@@ -42,6 +42,21 @@ export async function probeOllamaModel({ baseUrl = process.env.OLLAMA_BASE_URL |
   }
 }
 
+/**
+ * Loads `model` into Ollama with an empty /api/generate request (Ollama loads the weights and generates nothing).
+ * The layer's client times out at 5 s, but a cold load of llama-guard3:8b takes ~12 s with the safety-lab resident,
+ * so the gateway warms it at start (bootstrap warmLlamaGuard). Throws on an HTTP error or timeout.
+ */
+export async function warmOllamaModel({ baseUrl = process.env.OLLAMA_BASE_URL || 'http://localhost:11434/v1', model, fetchFn = fetch, timeoutMs = 120000 }) {
+  const root = baseUrl.replace(/\/v1\/?$/, '');
+  const resp = await fetchFn(`${root}/api/generate`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, prompt: '', stream: false }), signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!resp.ok) throw new Error(`Ollama could not load ${model}: HTTP ${resp.status}`);
+  return { ok: true, model };
+}
+
 export class LlamaGuardLayer {
   constructor({ client, model = process.env.SAFETY_LLAMA_GUARD_MODEL || 'llama-guard3:8b', checkpoints = AGENT_CHECKPOINTS }) {
     this.name = 'llama_guard';

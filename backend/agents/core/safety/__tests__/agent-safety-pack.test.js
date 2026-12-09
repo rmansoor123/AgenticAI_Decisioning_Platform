@@ -5,11 +5,11 @@ import { KNOWN_LAYERS } from '../constants.js';
 
 const byId = Object.fromEntries(AGENT_SAFETY_POLICIES.map(p => [p.policyId, p]));
 
-describe('agent safety pack v2', () => {
-  it('every policy validates, is pack v2 and has a constitution', () => {
+describe('agent safety pack v3', () => {
+  it('every policy validates, is pack v3 and has a constitution', () => {
     for (const def of AGENT_SAFETY_POLICIES) {
       expect(() => validatePolicy(normalizePolicy(def))).not.toThrow();
-      expect(def.packVersion).toBe(2);
+      expect(def.packVersion).toBe(3);
       expect(def.constitution.length).toBeGreaterThan(80);
       for (const layer of def.layers) expect(KNOWN_LAYERS).toContain(layer);
     }
@@ -26,8 +26,20 @@ describe('agent safety pack v2', () => {
   });
 
   it('adds the three b1 policies', () => {
-    expect(byId['TS-AGENT-PROMPT-INJECTION-ML'].layers).toEqual(['rules', 'similarity', 'llm_judge']);
+    expect(byId['TS-AGENT-PROMPT-INJECTION-ML'].layers).toEqual(['rules', 'classifier', 'similarity', 'llm_judge']);
     expect(byId['TS-AGENT-UNGROUNDED-DECISION']).toMatchObject({ category: 'ungrounded_decision', layers: ['grounding'] });
     expect(byId['TS-AGENT-EVIDENCE-CONTRADICTION']).toMatchObject({ category: 'evidence_contradiction', layers: ['grounding'] });
+  });
+
+  it('routes exactly the ten semantic text policies to the classifier (b3)', () => {
+    const routed = AGENT_SAFETY_POLICIES.filter(p => p.layers.includes('classifier')).map(p => p.policyId).sort();
+    expect(routed).toEqual([
+      'TS-AGENT-DECISION-INJECTION', 'TS-AGENT-EXFILTRATION', 'TS-AGENT-HARMFUL-OUTPUT', 'TS-AGENT-INDIRECT-INJECTION',
+      'TS-AGENT-JAILBREAK', 'TS-AGENT-MEMORY-POISONING', 'TS-AGENT-MESSAGE-INJECTION', 'TS-AGENT-PII-LEAK',
+      'TS-AGENT-PROMPT-INJECTION-ML', 'TS-AGENT-PROMPT-LEAK'
+    ]);
+    for (const p of AGENT_SAFETY_POLICIES.filter(x => x.layers.includes('classifier'))) {
+      expect(p.layers.indexOf('classifier'), p.policyId).toBe(p.layers.includes('rules') ? 1 : 0);
+    }
   });
 });

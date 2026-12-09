@@ -2,7 +2,9 @@
 /**
  * Grounding layer — runs the claim verifier on final decisions that need it
  * (context.grounding.required, set by AgentSafetyHooks.checkFinalDecision) and
- * scores evidence_contradiction and ungrounded_decision policies.
+ * scores evidence_contradiction and ungrounded_decision policies. Zero claims extracted from a rationale that
+ * states numeric facts is recorded as evidence (reason no_claims_extracted; possible extractor manipulation by an
+ * injected evidence preview); the score is unchanged.
  */
 const CATEGORY_FIELD = {
   evidence_contradiction: { score: 'contradictionScore', label: 'contradicted' },
@@ -39,6 +41,9 @@ export class GroundingLayer {
         .filter(c => c.label === field.label)
         .slice(0, 5)
         .map(c => ({ reason: `claim:${c.label}`, span: c.text.slice(0, 200), evidenceIds: c.evidenceIds }));
+      if (result.noClaimsFromNumericRationale) {
+        evidence[policy.policyId].push({ reason: 'no_claims_extracted', detail: 'the rationale states numeric facts but the claim extractor returned no claims' });
+      }
     }
     return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: result.costUsd || 0 };
   }

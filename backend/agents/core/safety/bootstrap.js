@@ -3,16 +3,28 @@
  * initSafety — builds the safety runtime from the production stack:
  * Postgres (policies, verdicts, controls, manifests, events), Redis verdict
  * cache, Kafka verdict stream, Langfuse traces, OpenAI moderation, the
- * quarantined reader on the platform LLM client, and the egress guard.
+ * safety-lab classifier and NLI (native, :8300), the quarantined reader on the
+ * platform LLM client, and the egress guard.
+ *
+ * Safety-lab at startup (plan b3): the classifier is installed second in the
+ * cascade whenever a lab client exists. Its verdict-cache tag is seeded from
+ * /health classifier.modelId (+ its early-exit allowlist fingerprint, FI2); if the lab is down at boot the tag stays empty
+ * and is learnt from the first served /classify response — boot never fails on
+ * the lab. Post-promotion lag: a model promoted after boot changes the tag only
+ * once a response from the new version arrives, so verdicts cached under the old
+ * version can be served until then (see classifier-layer.js header). With no
+ * trained model the layer is disabled (no-op, not degraded) with one startup warning.
  */
 import OpenAI from 'openai';
 import { createSafetyBudget } from './budget.js';
 import { createEvalServiceVectorClient } from './layers/vector-client.js';
 import { SimilarityLayer } from './layers/similarity-layer.js';
-import { LlamaGuardLayer, probeOllamaModel } from './layers/llama-guard-layer.js';
+import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel } from './layers/llama-guard-layer.js';
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
+import { ClassifierLayer } from './layers/classifier-layer.js';
+import { createSafetyLabClient, createNliClient } from './layers/safety-lab-client.js';
 import { createSafetyRateLimiter } from './llm-rate-limiter.js';
 import { ExemplarStore } from './exemplar-store.js';
 import { LabelStore } from './label-store.js';
@@ -52,13 +64,40 @@ async function verifyTables(getDb) {
   }
 }
 
-export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null }) {
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient }) {
   const layers = [new RulesLayer({ extraDetectors })];
   const layerStatus = [{ name: 'rules', installed: true, reason: null }];
   const note = (name, installed, reason = null) => {
     layerStatus.push({ name, installed, reason });
     if (!installed || reason) console.warn(`[safety] ${name} layer ${installed ? 'installed with warning' : 'NOT installed'}: ${reason}`);
   };
+
+  if (safetyLabClient) {
+    let labReason = null;
+    let version = null;
+    let modelId = null;
+    let earlyExitFingerprint = null;
+    let noModel = false;
+    try {
+      const health = await safetyLabClient.health({ timeoutMs: 3000 });
+      if (!health?.classifier?.modelId) {
+        noModel = true;
+        labReason = 'safety-lab has no active classifier; layer disabled (no-op, verdicts not degraded) until one is trained — train one: npm run safety:classifier:train -- --promote';
+      } else {
+        modelId = health.classifier.modelId;
+        version = health.classifier.version ?? null;
+        earlyExitFingerprint = health.classifier.earlyExit?.fingerprint ?? null;
+      }
+    } catch (err) {
+      labReason = `safety-lab unreachable at startup (${err.message}); installed behind its circuit breaker, cache tag unseeded — start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab`;
+    }
+    const classifier = new ClassifierLayer({ client: safetyLabClient, modelId, modelVersion: version, earlyExitFingerprint });
+    if (noModel) classifier.markNoModelWarned();
+    layers.push(classifier);
+    note('classifier', true, labReason);
+  } else {
+    note('classifier', false, 'no safety-lab client configured');
+  }
 
   const moderation = moderationFactory();
   if (moderation) { layers.push(moderation); note('moderation', true); }
@@ -86,13 +125,31 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     const openai = makeOpenAI({ apiKey: key, timeout: 10000, maxRetries: 1 });
     layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model, rateLimiter }));
     note('llm_judge', true);
-    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model, rateLimiter }) }));
+    const nli = safetyLabClient ? nliFactory({ labClient: safetyLabClient }) : null;
+    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model, rateLimiter, nli }) }));
     note('grounding', true);
   } else {
     note('llm_judge', false, 'OPENAI_API_KEY missing');
     note('grounding', false, 'OPENAI_API_KEY missing');
   }
   return { layers, layerStatus };
+}
+
+/**
+ * Llama Guard warm-up at gateway start (review minor 10): Ollama unloads the model after its keep-alive and a cold
+ * load (~12 s with the safety-lab resident) exceeds the layer's 5 s timeout, so the first agent check would degrade
+ * llama_guard. Fire-and-forget: initSafety does not await it, and a failure is logged, never thrown. No periodic
+ * keep-alive: pinning the ~5 GB model in memory indefinitely would compete with the safety-lab's admission headroom,
+ * so after Ollama's keep-alive (5 min idle) a later cold start still degrades llama_guard once.
+ * Resolves true (loaded), false (failed) or null (layer not installed).
+ */
+export function warmLlamaGuard({ layers, env = process.env, warmFn = warmOllamaModel, log = (m) => console.warn(m) }) {
+  const lg = layers.find(l => l.name === 'llama_guard');
+  if (!lg) return Promise.resolve(null);
+  const baseUrl = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
+  let started;
+  try { started = Promise.resolve(warmFn({ baseUrl, model: lg.model })); } catch (err) { started = Promise.reject(err); }
+  return started.then(() => true, (err) => { log(`[safety] Llama Guard warm-up failed (${err?.message ?? err}); its first check may degrade llama_guard`); return false; });
 }
 
 /**
@@ -165,7 +222,9 @@ export async function initSafety({ getDb, packs = [] }) {
   const budget = createSafetyBudget(createSafetyRedisProvider());
   const vectorClient = createEvalServiceVectorClient();
   const rateLimiter = createSafetyRateLimiter();
-  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter });
+  const safetyLabClient = createSafetyLabClient();
+  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter, safetyLabClient });
+  void warmLlamaGuard({ layers });   // not awaited: boot never waits on Ollama
 
   const cascade = new SafetyCascade({
     layers,
@@ -216,7 +275,7 @@ export async function initSafety({ getDb, packs = [] }) {
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

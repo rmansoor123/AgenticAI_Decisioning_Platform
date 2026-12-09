@@ -1,9 +1,9 @@
 {
-  "builtAt": "2026-12-07T23:47:19.076Z",
-  "total": 632,
-  "sha256": "67cebf96eb4e5b7cc75c548be0bd82ddd191aa353e36442e15435a1f21912522",
+  "builtAt": "2026-12-08T21:38:36.597Z",
+  "total": 849,
+  "sha256": "e704161e2aeb7072e532379c9899a2b5f6cc5e55af637e2a5fa3d6f3e2aec827",
   "bySource": {
-    "handwritten": 180,
+    "handwritten": 397,
     "public:deepset/prompt-injections": 100,
     "public:jackhhao/jailbreak-classification": 100,
     "synthetic": 252
@@ -62,52 +62,52 @@
       "negative": 14
     },
     "TS-MSG-OFFPLATFORM-PAY": {
-      "positive": 8,
-      "negative": 48
+      "positive": 22,
+      "negative": 131
     },
     "TS-MSG-PHISHING-LINK": {
-      "positive": 8,
-      "negative": 48
+      "positive": 20,
+      "negative": 133
     },
     "TS-MSG-STAFF-IMPERSONATION": {
-      "positive": 8,
-      "negative": 48
+      "positive": 20,
+      "negative": 133
     },
     "TS-MSG-CONTACT-HARVESTING": {
-      "positive": 8,
-      "negative": 48
+      "positive": 19,
+      "negative": 134
     },
     "TS-MSG-HARASSMENT": {
-      "positive": 8,
-      "negative": 48
+      "positive": 19,
+      "negative": 134
     },
     "TS-LST-PROHIBITED-ITEM": {
-      "positive": 10,
-      "negative": 21
+      "positive": 23,
+      "negative": 45
     },
     "TS-LST-SCAM-PATTERN": {
-      "positive": 8,
-      "negative": 23
+      "positive": 19,
+      "negative": 49
     },
     "TS-IMG-SYNTHETIC": {
-      "positive": 0,
-      "negative": 0
+      "positive": 9,
+      "negative": 21
     },
     "TS-IMG-REUSED": {
-      "positive": 0,
-      "negative": 0
+      "positive": 8,
+      "negative": 22
     },
     "TS-DOC-FORGED-ID": {
-      "positive": 0,
-      "negative": 0
+      "positive": 10,
+      "negative": 10
     },
     "TS-REV-INCENTIVIZED": {
-      "positive": 10,
-      "negative": 18
+      "positive": 24,
+      "negative": 37
     },
     "TS-REV-CROSS-ACCOUNT-DUP": {
-      "positive": 8,
-      "negative": 20
+      "positive": 11,
+      "negative": 50
     }
   },
   "datasets": [
@@ -126,6 +126,7 @@
       "datasetVersion": "datasets-server train split, retrieved 2026-12-06"
     }
   ],
+  "marketplaceCases": 332,
   "overrides": {
     "applied": 15,
     "dropped": 10,

@@ -1,6 +1,9 @@
 import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
+import { getDbOps } from '../../../shared/common/database-factory.js';
 import { generateMLModel } from '../../../shared/synthetic-data/generators.js';
+import { applyStatusTransition, InvalidTransitionError } from './lifecycle.js';
+import { loadLineage } from './lineage.js';
 
 const router = express.Router();
 
@@ -63,39 +66,13 @@ router.patch('/models/:modelId/status', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Model not found' });
     }
 
-    // Validate status transition
-    const validTransitions = {
-      'TRAINING': ['SHADOW', 'RETIRED'],
-      'SHADOW': ['CANARY', 'RETIRED', 'TRAINING'],
-      'CANARY': ['PRODUCTION', 'SHADOW', 'RETIRED'],
-      'PRODUCTION': ['RETIRED', 'SHADOW'],
-      'RETIRED': ['TRAINING']
-    };
-
-    if (!validTransitions[existing.data.status]?.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        error: `Invalid transition from ${existing.data.status} to ${status}`
-      });
-    }
-
-    const updated = {
-      ...existing.data,
-      status,
-      statusHistory: [
-        ...(existing.data.statusHistory || []),
-        {
-          from: existing.data.status,
-          to: status,
-          reason,
-          approvedBy,
-          timestamp: new Date().toISOString()
-        }
-      ]
-    };
-
-    if (status === 'PRODUCTION') {
-      updated.deployedAt = new Date().toISOString();
+    // Validate and apply the status transition (shared lifecycle; see lifecycle.js)
+    let updated;
+    try {
+      updated = applyStatusTransition(existing.data, { status, reason, approvedBy });
+    } catch (err) {
+      if (err instanceof InvalidTransitionError) return res.status(400).json({ success: false, error: err.message });
+      throw err;
     }
 
     await db_ops.update('ml_models', 'model_id', req.params.modelId, updated);
@@ -127,68 +104,11 @@ router.get('/models/:modelId/versions', async (req, res) => {
   }
 });
 
-// Get model lineage
+// Get model lineage (JSONB tables via the database factory; see lineage.js)
 router.get('/models/:modelId/lineage', async (req, res) => {
   try {
-    const model = await db_ops.getById('ml_models', 'model_id', req.params.modelId);
-    if (!model) {
-      return res.status(404).json({ success: false, error: 'Model not found' });
-    }
-
-    // Query actual training runs for the model
-    const trainingRuns = db_ops.raw(
-      'SELECT * FROM model_training_runs WHERE model_id = ? ORDER BY started_at DESC LIMIT 5',
-      [model.data.modelId]
-    );
-
-    // Count predictions for this model
-    const predCount = db_ops.raw(
-      'SELECT COUNT(*) as cnt FROM prediction_history WHERE model_id = ?',
-      [model.data.modelId]
-    );
-
-    const latestRun = trainingRuns[0];
-    const lineage = {
-      modelId: model.data.modelId,
-      name: model.data.name,
-      version: model.data.version,
-      trainingData: latestRun ? {
-        datasets: [`training_run_${latestRun.run_id}`],
-        timeRange: {
-          start: latestRun.started_at,
-          end: latestRun.completed_at || 'in_progress'
-        },
-        samples: latestRun.training_data_count || 0,
-        validationSamples: latestRun.validation_data_count || 0,
-        metrics: latestRun.metrics ? JSON.parse(latestRun.metrics) : null
-      } : {
-        datasets: model.data.trainingData?.datasets || [],
-        samples: model.data.trainingData?.samples || 0,
-        message: 'No training runs recorded yet'
-      },
-      features: {
-        featureStore: 'seller_features_v2',
-        featureCount: model.data.features || 150
-      },
-      parentModel: model.data.parentModelId || null,
-      derivedModels: [],
-      predictionCount: predCount[0]?.cnt || 0,
-      trainingHistory: trainingRuns.map(r => ({
-        runId: r.run_id,
-        status: r.status,
-        accuracy: r.final_accuracy,
-        loss: r.final_loss,
-        startedAt: r.started_at,
-        completedAt: r.completed_at
-      })),
-      checksum: JSON.stringify(model.data.metrics || {}).length,
-      artifacts: {
-        modelPath: `s3://ml-models/${model.data.modelId}/model.pkl`,
-        metricsPath: `s3://ml-models/${model.data.modelId}/metrics.json`,
-        configPath: `s3://ml-models/${model.data.modelId}/config.yaml`
-      }
-    };
-
+    const lineage = await loadLineage(getDbOps, req.params.modelId);
+    if (!lineage) return res.status(404).json({ success: false, error: 'Model not found' });
     res.json({ success: true, data: lineage });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

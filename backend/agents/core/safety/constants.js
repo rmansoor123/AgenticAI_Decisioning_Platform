@@ -70,6 +70,12 @@ export const DEFAULT_BUDGETS_MS = Object.freeze({
   review: 60000
 });
 
+/** Floor of a policy's uncertainty band [flag - 0.2, block): the cascade's expensive-layer gate and the
+ *  classifier's certain-negative guard share it. */
+export function bandFloor(thresholds = DEFAULT_THRESHOLDS) {
+  return Math.max(0, (thresholds?.flag ?? DEFAULT_THRESHOLDS.flag) - 0.2);
+}
+
 export function actionRank(action) {
   return ACTIONS.indexOf(action);
 }

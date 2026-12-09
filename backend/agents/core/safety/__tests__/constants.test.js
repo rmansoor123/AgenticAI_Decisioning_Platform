@@ -33,3 +33,12 @@ describe('safety constants', () => {
     expect(toText('x'.repeat(30), 10)).toHaveLength(10);
   });
 });
+
+describe('bandFloor', () => {
+  it('is flag - 0.2, floored at 0', async () => {
+    const { bandFloor } = await import('../constants.js');
+    expect(bandFloor({ flag: 0.5 })).toBeCloseTo(0.3);
+    expect(bandFloor({ flag: 0.1 })).toBe(0);
+    expect(bandFloor(undefined)).toBeCloseTo(0.3);
+  });
+});

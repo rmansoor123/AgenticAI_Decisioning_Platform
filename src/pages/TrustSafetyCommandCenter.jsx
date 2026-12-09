@@ -1,6 +1,7 @@
 // src/pages/TrustSafetyCommandCenter.jsx
 import { useState, useEffect, useCallback } from 'react'
 import { ShieldAlert, Power, AlertTriangle, Activity, Clock, DollarSign, RefreshCw } from 'lucide-react'
+import SafetyLabCard from '../components/trust-safety/SafetyLabCard'
 import { safeJson } from '../utils/api'
 import { loadActor, saveActor, loadAdminToken, saveAdminToken, adminHeaders } from '../components/trust-safety/adminToken'
 
@@ -197,6 +198,7 @@ export default function TrustSafetyCommandCenter() {
               <div className="flex justify-between"><dt className="text-gray-400">Containment violations</dt><dd className="tabular-nums text-gray-100">{stats?.containment?.violations ?? 0}</dd></div>
             </dl>
           </div>
+          <SafetyLabCard lab={status?.safetyLab} />
         </div>
       </div>
     </div>

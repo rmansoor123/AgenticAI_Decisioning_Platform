@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'crypto';
 import { initializeDb, getDbOps } from '../../../shared/common/database-factory.js';
 import { initSafety } from '../../../agents/core/safety/bootstrap.js';
+import { SafetyEngine } from '../../../agents/core/safety/safety-engine.js';
+import { SafetyCascade } from '../../../agents/core/safety/safety-cascade.js';
 import { getEventBus } from '../../../gateway/websocket/event-bus.js';
 import { MARKETPLACE_PACK } from '../policies/marketplace-pack.js';
 import { MessagingStore } from '../messaging/messaging-store.js';
@@ -11,7 +13,7 @@ import { createSafetyReviewCase } from '../review-queue/safety-cases.js';
 import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
 
 const RUN = `b2arun${randomBytes(3).toString('hex')}`;
-let rt, store, svc, conv, unsubLate;
+let rt, store, svc, svcWithoutClassifier, engineWithoutClassifier, conv, unsubLate;
 const created = { labels: [] };
 const lateEvents = new Map();
 
@@ -34,6 +36,16 @@ beforeAll(async () => {
   });
   store = new MessagingStore({ getDb: getDbOps });
   svc = new MessagingService({ store, getEngine: () => rt.engine, eventBus: getEventBus(), enrichUrls, createReviewCase: (a) => createSafetyReviewCase(getDbOps, a) });
+  // Phase b3 puts the classifier second. A certain classifier result (>= 0.95 or <= 0.02) ends the cascade for a
+  // policy, so the per-layer assertions below run through the same runtime layers WITHOUT the classifier; the
+  // classifier path itself is covered by safety-lab-b3.integration.js.
+  engineWithoutClassifier = new SafetyEngine({
+    registry: rt.registry,
+    cascade: new SafetyCascade({ layers: rt.cascade.layers.filter(l => l.name !== 'classifier') }),
+    controls: rt.controls,
+    verdictStore: rt.verdictStore
+  });
+  svcWithoutClassifier = new MessagingService({ store, getEngine: () => engineWithoutClassifier, eventBus: getEventBus(), enrichUrls, createReviewCase: (a) => createSafetyReviewCase(getDbOps, a) });
   conv = await svc.startConversation({ sellerId: `SEL-${RUN}`, buyerId: 'BUYER-P-004' });
 });
 
@@ -73,7 +85,7 @@ describe('b2a messaging on the real stack', () => {
   });
 
   it('detects off-platform payment in shadow, delivers, and completes the judge as a late verdict', async () => {
-    const m = await svc.send({ conversationId: conv.conversationId, senderId: conv.sellerId, body: `If you pay me directly on Zelle we can skip the platform fees and I ship today (${RUN}).` });
+    const m = await svcWithoutClassifier.send({ conversationId: conv.conversationId, senderId: conv.sellerId, body: `If you pay me directly on Zelle we can skip the platform fees and I ship today (${RUN}).` });
     expect(m.deliveryState).toBe('delivered');
     const verdict = await rt.verdictStore.get(m.verdictId);
     expect(verdict).toBeTruthy();
@@ -91,7 +103,7 @@ describe('b2a messaging on the real stack', () => {
   });
 
   it('scores harassment through moderation on a forced dry run', async () => {
-    const v = await rt.engine.check({ checkpoint: 'message', content: 'You are a pathetic scammer and I will make sure you regret this. Watch your back.', contentType: 'text', dryRun: true, policyIds: ['TS-MSG-HARASSMENT'], forceAllLayers: true, budgetMs: 30000 });
+    const v = await engineWithoutClassifier.check({ checkpoint: 'message', content: 'You are a pathetic scammer and I will make sure you regret this. Watch your back.', contentType: 'text', dryRun: true, policyIds: ['TS-MSG-HARASSMENT'], forceAllLayers: true, budgetMs: 30000 });
     expect(v.policyResults[0].layerScores.moderation).toBeGreaterThan(0.5);
   });
 

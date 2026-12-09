@@ -6,7 +6,7 @@ import VerdictView from '../components/trust-safety/VerdictView'
 import { adminHeaders, loadActor, saveActor, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
 
 const API = '/api/trust-safety'
-const LAYERS = ['rules', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']
+const LAYERS = ['rules', 'classifier', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']
 const MODES = ['draft', 'shadow', 'flag', 'escalate', 'block', 'retired']
 const CHECKPOINTS = ['agent_input', 'tool_result', 'llm_output', 'final_decision', 'agent_message', 'memory_write', 'retrieval', 'message', 'listing', 'image', 'document', 'review']
 const MODE_STYLES = { draft: 'bg-gray-700 text-gray-300', shadow: 'bg-slate-600/40 text-slate-200', flag: 'bg-amber-500/15 text-amber-300', escalate: 'bg-orange-500/15 text-orange-300', block: 'bg-red-500/15 text-red-300', retired: 'bg-gray-800 text-gray-500' }

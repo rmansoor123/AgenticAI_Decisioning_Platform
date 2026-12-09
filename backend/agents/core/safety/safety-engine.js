@@ -3,7 +3,8 @@
  * Safety Engine — single entry point: check() → Verdict.
  * Mode caps enforcement; kill switch forces shadow; fail-closed policies
  * escalate when a required layer is degraded; quarantined agents have every
- * final decision escalated.
+ * final decision escalated. persist: true stores even an allowed, complete
+ * verdict, for callers that keep the verdictId and fetch it later (messages).
  */
 import { randomUUID, createHash } from 'crypto';
 import { redactPII } from './layers/rules-layer.js';
@@ -31,7 +32,7 @@ export class SafetyEngine {
     this.clock = clock;
   }
 
-  async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false, policyIds = null, forceAllLayers = false, budgetMs = null }) {
+  async check({ checkpoint, content, contentType = 'text', agentId = null, context = {}, dryRun = false, policyIds = null, forceAllLayers = false, budgetMs = null, persist = false }) {
     const started = this.clock();
     let base = { checkpoint, contentType, agentId, dryRun };
     try {
@@ -75,7 +76,7 @@ export class SafetyEngine {
       }
       if (dryRun) return verdict;
 
-      await this.verdictStore.record(verdict);
+      await this.verdictStore.record(verdict, { persist: persist === true });
       return verdict;
     } catch (err) {
       console.error('[safety] engine failure:', err);
