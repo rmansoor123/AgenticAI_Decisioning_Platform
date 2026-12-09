@@ -6,7 +6,6 @@ cross-encoder (AI Trust & Safety b3) and the white-box sentinel: Qwen2.5-1.5B-In
 """
 import asyncio
 import hmac
-import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -15,16 +14,15 @@ from typing import Annotated
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from .classifier import ClassifierService, NoActiveClassifier
+from .classifier import POINTER_ERRORS, ClassifierService, NoActiveClassifier
 from .config import ADMIN_TOKEN, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION
 from .nli import NliInputError, NliService, resolve_nli_dir
-from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, NoActiveProbes, WhiteboxService
+from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, AddedTokenInData, NoActiveProbes, WhiteboxService, bounded_reason
 from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
                         available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
 from .sentinel import resolve_sentinel_dir
 
 log = logging.getLogger("safety-lab")
-POINTER_ERRORS = (ValueError, OSError, KeyError, json.JSONDecodeError)
 ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect")
 
 
@@ -84,10 +82,10 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     whitebox = WhiteboxService(manager, models_root, device, dir_fn=sentinel_dir_fn)
     try:
         whitebox.reload()
-    except POINTER_ERRORS as e:
-        log.warning("[safety-lab] probes ACTIVE.json ignored: %s", e)
     except RuntimeError as e:       # sentinel unresolvable: retried on the next /whitebox request (503 until then)
-        log.warning("[safety-lab] white-box sentinel unavailable at startup: %s", e)
+        log.warning("[safety-lab] white-box sentinel unavailable at startup: %s", bounded_reason(e))
+    except Exception as e:  # noqa: BLE001 - a bad probe pointer/card never stops the lab: classifier and NLI serve on
+        log.warning("[safety-lab] probes disabled: %s", bounded_reason(e))
 
     def warm_models():
         # The sentinel (~2.9 GiB) is warmed only when a probe bundle is active: without one the layer is a no-op.
@@ -118,8 +116,11 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.classifier = classifier
     app.state.whitebox = whitebox
 
-    def invalid_input(e):
-        return HTTPException(status_code=422, detail={"error": "invalid_input", "message": str(e)[:200]})
+    def invalid_input(e, code=None):
+        detail = {"error": "invalid_input", "message": str(e)[:200]}
+        if code:
+            detail["code"] = code
+        return HTTPException(status_code=422, detail=detail)
 
     def unavailable(e):
         if isinstance(e, (AdmissionRefused, LargeModelBusy)):
@@ -182,6 +183,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
             return whitebox.score(req.text, req.labels)
         except NoActiveProbes:
             raise HTTPException(status_code=503, detail={"error": "no_model"})
+        except AddedTokenInData as e:   # a refusal to score, not a model fault (no breaker failure)
+            raise invalid_input(e, "added_token_in_data")
         except ValueError as e:          # text with no tokens
             raise invalid_input(e)
         except Exception as e:  # noqa: BLE001 - admission refusal, large model busy or a load fault (RuntimeError)
@@ -192,6 +195,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         require_admin(x_safety_admin_token)
         try:
             return whitebox.inspect(req.text)
+        except AddedTokenInData as e:
+            raise invalid_input(e, "added_token_in_data")
         except ValueError as e:
             raise invalid_input(e)
         except Exception as e:  # noqa: BLE001

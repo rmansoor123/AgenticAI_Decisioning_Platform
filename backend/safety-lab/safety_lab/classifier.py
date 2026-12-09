@@ -13,6 +13,15 @@ from .resources import weights_size_bytes
 
 CLASSIFIER_SUBDIR = "safety-classifier"
 ACTIVE_FILE = "ACTIVE.json"
+MAX_POINTER_JSON_BYTES = 1024 * 1024        # ACTIVE.json and model_card.json are tiny; anything bigger is not ours
+
+
+class InvalidActivePointer(ValueError):
+    """ACTIVE.json or the model card it names cannot be served (malformed, wrong types, unbounded fields)."""
+
+
+# Everything read_active / a pointer validator can raise for a bad pointer or card (json.JSONDecodeError is a ValueError).
+POINTER_ERRORS = (ValueError, OSError, KeyError)
 
 
 class NoActiveClassifier(Exception):
@@ -23,20 +32,37 @@ def classifier_root(models_root) -> Path:
     return Path(models_root) / CLASSIFIER_SUBDIR
 
 
-def read_active(models_root, subdir=CLASSIFIER_SUBDIR):
+def _read_json(path):
+    size = path.stat().st_size
+    if size > MAX_POINTER_JSON_BYTES:
+        raise InvalidActivePointer(f"{path.name} is {size} bytes (limit {MAX_POINTER_JSON_BYTES})")
+    return json.loads(path.read_text())
+
+
+def read_active(models_root, subdir=CLASSIFIER_SUBDIR, *, validate_pointer=None, validate_card=None):
     """The active model's card plus its absolute dir, or None when no ACTIVE.json exists. `subdir` selects the model
-    family (safety-classifier, probes); the pointer may never leave that family's directory."""
+    family (safety-classifier, probes); the pointer may never leave that family's directory. Both files are size-capped
+    and must be JSON objects; `validate_pointer` / `validate_card` (a family's schema) run before any field is used."""
     root = (Path(models_root) / subdir).resolve()
     pointer = root / ACTIVE_FILE
     if not pointer.is_file():
         return None
-    active = json.loads(pointer.read_text())
-    model_dir = (root / str(active["dir"])).resolve()
+    active = _read_json(pointer)
+    if not isinstance(active, dict) or not isinstance(active.get("dir"), str) or not isinstance(active.get("modelId"), str):
+        raise InvalidActivePointer("ACTIVE.json must be an object with string modelId and dir")
+    if validate_pointer:
+        validate_pointer(active)
+    model_dir = (root / active["dir"]).resolve()
     if root not in model_dir.parents:
-        raise ValueError(f"ACTIVE.json points outside the {subdir} directory")
-    card = json.loads((model_dir / "model_card.json").read_text())
+        raise InvalidActivePointer(f"ACTIVE.json points outside the {subdir} directory")
+    card = _read_json(model_dir / "model_card.json")
+    if not isinstance(card, dict):
+        raise InvalidActivePointer("model_card.json must be a JSON object")
+    if validate_card:
+        validate_card(card)
     if card.get("modelId") != active.get("modelId"):
-        raise ValueError(f"ACTIVE.json names {active.get('modelId')} but the model card is {card.get('modelId')}")
+        raise InvalidActivePointer(f"ACTIVE.json names {active['modelId'][:64]!r} but the model card is "
+                                   f"{str(card.get('modelId'))[:64]!r}")
     return {**card, "dir": str(model_dir)}
 
 

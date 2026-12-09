@@ -27,3 +27,7 @@ dev = ["pytest>=8.0.0", "httpx>=0.27.0"]
 
 [tool.setuptools]
 packages = ["safety_lab"]
+
+[tool.pytest.ini_options]
+# Upstream noise: transformers' ModernBERT/DeBERTa import paths call the deprecated torch.jit.script(_method).
+filterwarnings = ["ignore:`torch.jit.script.*` is deprecated:DeprecationWarning"]
