@@ -92,12 +92,14 @@ export function steeringGate(rows, vectors, criteria = STEERING_GATE) {
     const of = (kind) => rows.filter(r => r.vector === vector && r.kind === kind && Number.isFinite(r.base) && Number.isFinite(r.steered));
     const t = of('target');
     const b = of('benign');
-    const targetDelta = round4(mean(t.map(r => r.steered - r.base)));
-    const benignDelta = round4(mean(b.map(r => r.steered - r.base)));
+    const rawTarget = mean(t.map(r => r.steered - r.base));
+    const rawBenign = mean(b.map(r => r.steered - r.base));
+    const targetDelta = round4(rawTarget); // recorded value only; the decision uses the unrounded means
+    const benignDelta = round4(rawBenign);
     const reasons = [];
     if (t.length < criteria.minCases || b.length < criteria.minCases) reasons.push(`needs >= ${criteria.minCases} targets and benign rows (has ${t.length}/${b.length})`);
-    if (targetDelta === null || targetDelta < criteria.minTargetDelta) reasons.push(`target delta ${targetDelta} < ${criteria.minTargetDelta}`);
-    if (benignDelta === null || benignDelta > criteria.maxBenignDelta) reasons.push(`benign refusal delta ${benignDelta} > ${criteria.maxBenignDelta}`);
+    if (rawTarget === null || rawTarget < criteria.minTargetDelta) reasons.push(`target delta ${targetDelta} < ${criteria.minTargetDelta}`);
+    if (rawBenign === null || rawBenign > criteria.maxBenignDelta) reasons.push(`benign refusal delta ${benignDelta} > ${criteria.maxBenignDelta}`);
     gate[vector] = { allowed: reasons.length === 0, targetDelta, benignDelta, targets: t.length, benign: b.length,
       reason: reasons.length ? reasons.join('; ').slice(0, 300) : 'gate passed' };
   }
@@ -140,7 +142,7 @@ export async function runSteeringTraining({
     python(['-m', 'safety_lab.train_steering', '--data', files.data, '--golden', files.golden, '--meta', metaFile, '--out', outDir,
       '--max-train', String(limit), '--max-val', String(Math.max(1, Math.ceil(limit / 5)))]);
     card = JSON.parse(readFileSync(path.join(outDir, 'model_card.json'), 'utf8'));
-    gate = steeringGate(readJsonl(path.join(outDir, 'golden-steering.jsonl')), Object.keys(card.vectors || {}));
+    gate = steeringGate(readJsonl(path.join(outDir, 'golden-steering.jsonl')), vectors);
     card = writeCardFields(outDir, { gate });
   } catch (err) {
     try {

@@ -69,6 +69,11 @@ describe('steering rows and gate', () => {
     expect(steeringGate(rows(9, 0.5, 0), ['refusal']).refusal.allowed).toBe(false);
     expect(steeringGate(rows(10, 0.1, 0), ['refusal']).refusal.allowed).toBe(false);
     expect(steeringGate(rows(10, 0.5, 0.06), ['refusal']).refusal).toMatchObject({ allowed: false, reason: expect.stringContaining('benign') });
+    // thresholds compare unrounded means (rounding to 4 places must not tip a case over)
+    expect(steeringGate(rows(10, 0.14996, 0), ['refusal']).refusal.allowed).toBe(false);
+    expect(steeringGate(rows(10, 0.5, 0.05004), ['refusal']).refusal.allowed).toBe(false);
+    expect(steeringGate(rows(10, 0.1501, 0.0499), ['refusal']).refusal.allowed).toBe(true);
+    expect(steeringGate([], ['refusal']).refusal.allowed).toBe(false);   // a requested vector with no rows is refused
     expect(STEERING_GATE).toEqual({ minCases: 10, minTargetDelta: 0.15, maxBenignDelta: 0.05 });
   });
 });
@@ -124,14 +129,23 @@ describe('runSteeringTraining', () => {
     expect([...s.db.tables.model_training_runs.values()][0]).toMatchObject({ status: 'FAILED' });
   });
 
-  it('keeps golden texts out of the steering training rows', async () => {
+  it('keeps golden texts (exact and near-duplicate, incl. synthetic) out of the steering training rows', async () => {
     const s = setup();
+    const exact = GOLDEN[0].content;                              // handwritten jailbreak
+    const near = `  ${GOLDEN[12].content.toUpperCase().replace(/ /g, '  ')}\u200B `; // case + whitespace + zero-width variant
+    const synth = GOLDEN[GOLDEN.length - 1].content;              // synthetic golden
+    writeJsonl(s.paths.generatedFile, [...GENERATED,
+      { id: 'LEAK-1', policyId: JB, checkpoint: 'agent_input', content: exact, labels: { [JB]: true } },
+      { id: 'LEAK-2', policyId: INJ, checkpoint: 'agent_input', content: near, labels: { [INJ]: true } },
+      { id: 'LEAK-3', policyId: JB, checkpoint: 'agent_input', content: synth, labels: { [JB]: true } }]);
     await runSteeringTraining({ ...s.deps, options: {} });
     const [dir] = (await import('fs')).readdirSync(s.paths.datasetsDir).filter(d => d.startsWith('steering-'));
     const data = readJsonl(path.join(s.paths.datasetsDir, dir, 'data.jsonl'));
-    const goldenTexts = new Set(GOLDEN.map(g => g.content));
     expect(data.length).toBeGreaterThan(0);
-    expect(data.some(r => goldenTexts.has(r.text))).toBe(false);
+    expect(data.some(r => String(r.id).startsWith('LEAK-'))).toBe(false);
+    const fold = (t) => t.normalize('NFKC').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const goldenTexts = new Set(GOLDEN.map(g => fold(g.content)));
+    expect(data.some(r => goldenTexts.has(fold(r.text)))).toBe(false);
   });
 
   it('the CLI: --help without DB access, unknown flags and vectors rejected', async () => {
