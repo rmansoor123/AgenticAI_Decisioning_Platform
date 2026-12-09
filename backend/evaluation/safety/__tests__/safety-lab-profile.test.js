@@ -73,7 +73,11 @@ describe('safety-lab profile script', () => {
     const { code } = await run(['run', '--', 'sh', '-c', 'exit 7'], f.env).done;
     expect(code).toBe(7);
     const calls = f.calls();
-    expect(calls).toContain(`compose -f ${path.resolve(path.dirname(SCRIPT), '..', 'docker-compose.yml')} stop ${SERVICES}`);
+    const compose = path.resolve(path.dirname(SCRIPT), '..', 'docker-compose.yml');
+    const lines = calls.split('\n').filter(Boolean);
+    expect(lines.filter(l => l.startsWith('docker') && / stop /.test(l))).toEqual([`docker compose -f ${compose} stop ${SERVICES}`]);
+    expect(lines.filter(l => / up /.test(l))).toEqual([`docker compose -f ${compose} up -d --no-recreate --wait --wait-timeout 5 ${SERVICES}`]);
+    for (const l of lines.filter(l => l.startsWith('docker'))) expect(l).not.toMatch(/postgres|redis|qdrant|kafka|neo4j|ollama|grafana/);
     expect(calls).toContain('ollama stop qwen2.5:7b');
     expect(calls).toContain('ollama stop llama-guard3:8b');
     expect(calls).toContain(`up -d --no-recreate --wait --wait-timeout 5 ${SERVICES}`);
@@ -82,17 +86,46 @@ describe('safety-lab profile script', () => {
     expect(existsSync(f.marker)).toBe(false);
   });
 
-  it('resumes when the script is terminated mid-job and exits 143', async () => {
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const signalCase = (sig, expected, ignoreTerm = false) => async () => {
     const f = fakes();
-    const { child, done } = run(['run', '--', 'sleep', '30'], f.env);
-    await waitFor(() => f.calls().includes('ollama stop'));
-    child.kill('SIGTERM');
+    const jobPid = path.join(f.dir, 'job.pid');
+    const gcPid = path.join(f.dir, 'gc.pid');
+    const trapPart = ignoreTerm ? "trap '' TERM; " : '';
+    const jobSh = `${trapPart}sleep 60 & echo $! > ${gcPid}; echo $$ > ${jobPid}; wait`;
+    const { child, done } = run(['run', '--', 'sh', '-c', jobSh], f.env);
+    await waitFor(() => existsSync(jobPid) && existsSync(gcPid));
     const t0 = Date.now();
+    child.kill(sig);
     const { code } = await done;
-    expect(code).toBe(143);
-    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(code).toBe(expected);
+    expect(code).not.toBe(0);
+    if (!ignoreTerm) expect(Date.now() - t0).toBeLessThan(5000);
     expect(f.calls()).toContain(`up -d --no-recreate --wait --wait-timeout 5 ${SERVICES}`);
     expect(existsSync(f.marker)).toBe(false);
+    await waitFor(() => !alive(Number(readFileSync(jobPid, 'utf8'))) && !alive(Number(readFileSync(gcPid, 'utf8'))), 3000);
+  };
+  it('resumes and kills the whole job group when the script is terminated mid-job (143)', signalCase('SIGTERM', 143));
+  it('resumes and kills the whole job group on interrupt (130)', signalCase('SIGINT', 130));
+  it('escalates to KILL when the job ignores TERM, then still resumes', async () => {
+    const f = fakes();
+    f.env.SAFETY_PROFILE_KILL_GRACE = '1';
+    const jobPid = path.join(f.dir, 'job.pid');
+    const { child, done } = run(['run', '--', 'sh', '-c', `trap '' TERM; echo $$ > ${jobPid}; while :; do sleep 1; done`], f.env);
+    await waitFor(() => existsSync(jobPid));
+    child.kill('SIGTERM');
+    const { code } = await done;
+    expect(code).toBe(143);
+    expect(f.calls()).toContain(' up ');
+    await waitFor(() => !alive(Number(readFileSync(jobPid, 'utf8'))), 3000);
+  });
+
+  it('a successful job exits 0; `run --` with no command is a usage error', async () => {
+    const f = fakes();
+    expect((await run(['run', '--', 'true'], f.env).done).code).toBe(0);
+    const g = fakes();
+    expect((await run(['run', '--'], g.env).done).code).toBe(2);
+    expect(g.calls()).toBe('');
   });
 
   it('refuses to start while a marker exists (a job is active or was interrupted)', async () => {

@@ -11,6 +11,7 @@ OLLAMA="${SAFETY_PROFILE_OLLAMA:-ollama}"
 PYTHON="${SAFETY_PROFILE_PYTHON:-/opt/anaconda3/bin/python}"
 STATE_DIR="${SAFETY_PROFILE_STATE_DIR:-$REPO_ROOT/backend/safety-lab/models}"
 WAIT_TIMEOUT="${SAFETY_PROFILE_WAIT_TIMEOUT:-300}"
+KILL_GRACE="${SAFETY_PROFILE_KILL_GRACE:-20}"
 MARKER="$STATE_DIR/.safety-lab-profile"
 SERVICES="pinot weaviate chromadb letta phoenix"
 COMPOSE_FILE="$REPO_ROOT/docker-compose.yml"
@@ -58,17 +59,28 @@ unload_ollama() {
 
 finish() {
   local rc=$?
-  trap - EXIT INT TERM
+  trap '' INT TERM HUP
   if [ "$STOPPING" = 1 ]; then
+    log "restart in progress; do not interrupt"
     resume || rc=5
   fi
   exit "$rc"
 }
 
 on_signal() {
-  log "received SIG$1; stopping the job"
+  log "received SIG$1; stopping the job (process group $CHILD)"
+  trap '' INT TERM HUP
   if [ -n "$CHILD" ]; then
-    kill -TERM "$CHILD" 2>/dev/null
+    kill -TERM -- "-$CHILD" 2>/dev/null
+    local i=0 max=$((KILL_GRACE * 4))
+    while kill -0 -- "-$CHILD" 2>/dev/null && [ "$i" -lt "$max" ]; do
+      sleep 0.25
+      i=$((i + 1))
+    done
+    if kill -0 -- "-$CHILD" 2>/dev/null; then
+      log "job ignored TERM for ${KILL_GRACE}s; sending KILL"
+      kill -KILL -- "-$CHILD" 2>/dev/null
+    fi
     wait "$CHILD" 2>/dev/null
   fi
   exit "$2"
@@ -85,6 +97,7 @@ run_job() {
   trap finish EXIT
   trap 'on_signal INT 130' INT
   trap 'on_signal TERM 143' TERM
+  trap 'on_signal HUP 129' HUP
   STOPPING=1
   log "available memory before: $(available) bytes"
   # shellcheck disable=SC2086
@@ -95,8 +108,10 @@ run_job() {
   unload_ollama
   log "available memory after stopping: $(available) bytes"
   log "running: $*"
+  set -m # job gets its own process group so a signal reaches its grandchildren too
   "$@" < /dev/null &
   CHILD=$!
+  set +m
   wait "$CHILD"
   local rc=$?
   CHILD=""
