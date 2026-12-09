@@ -1,7 +1,7 @@
 // backend/agents/core/safety/layers/safety-lab-client.js
 /**
  * HTTP client for the native safety-lab service (constitutional classifier + NLI cross-encoder, plan b3; white-box
- * sentinel probes and attention, plan c1).
+ * sentinel probes and attention, plan c1; steering reload and native generation, plan c2a).
  * Every failure throws SafetyLabError so callers can tell a deliberate condition (code no_model) or a
  * caller error (invalid_input) from an outage (unreachable, timeout, http_<status>, model_unavailable,
  * admission_refused, large_model_busy). A 422 keeps the lab's sub-code in `detail.code` (e.g. the white-box
@@ -75,6 +75,7 @@ export function createSafetyLabClient({
     reloadClassifier: () => request('POST', '/classifier/reload', {}, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     whiteboxScore: ({ text, labels }) => request('POST', '/whitebox/score', { text, labels }, whiteboxTimeoutMs),
     whiteboxInspect: ({ text }) => request('POST', '/whitebox/inspect', { text }, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    reloadSteering: () => request('POST', '/steering/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     reloadWhitebox: () => request('POST', '/whitebox/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     admissionCheck: (sizeBytes) => request('POST', '/admission/check', { sizeBytes }, 3000)
   };

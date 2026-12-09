@@ -186,3 +186,14 @@ describe('createSafetyLabClient — whitebox (c1)', () => {
     await expect(lab.whiteboxScore({ text: 't', labels: ['injection'] })).rejects.toMatchObject({ status: 422, code: 'invalid_input', detail: { code: 'added_token_in_data' } });
   });
 });
+
+describe('c2a lab client methods', () => {
+  it('reloadSteering posts with the admin token', async () => {
+    const fetchImpl = fetchReturning(res(200, { steering: { modelId: 'SSTV-1' } }));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl, adminToken: 'tok' });
+    expect(await lab.reloadSteering()).toEqual({ steering: { modelId: 'SSTV-1' } });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('http://lab/steering/reload');
+    expect(init.headers['X-Safety-Admin-Token']).toBe('tok');
+  });
+});
