@@ -5,12 +5,13 @@ import { createModelRegistry } from '../model-registry.js';
 
 export const CLASSIFIER_MODEL_NAME = 'safety-constitutional-classifier';
 export const CLASSIFIER_MODEL_TYPE = 'SAFETY_CLASSIFIER';
-const registry = createModelRegistry({ name: CLASSIFIER_MODEL_NAME, type: CLASSIFIER_MODEL_TYPE, idPrefix: 'SCLF' });
+/** The registry instance (the shared training pipeline, ../training-pipeline.js, drives it directly). */
+export const classifierRegistry = createModelRegistry({ name: CLASSIFIER_MODEL_NAME, type: CLASSIFIER_MODEL_TYPE, idPrefix: 'SCLF' });
 
-export const newClassifierIds = (now = new Date()) => registry.newIds(now);
+export const newClassifierIds = (now = new Date()) => classifierRegistry.newIds(now);
 export const registerClassifierModel = (getDb, { modelId, version, labels, constitutionHashes, datasetId, baseModel, parentModelId = null, actor, now }) =>
-  registry.register(getDb, { modelId, version, baseModel, labels, constitutionHashes, datasetId, parentModelId, actor, now });
+  classifierRegistry.register(getDb, { modelId, version, baseModel, labels, constitutionHashes, datasetId, parentModelId, actor, now });
 /** Throws InvalidTransitionError (nothing written) when the governance table does not allow the move. */
-export const transitionClassifierModel = (getDb, modelId, opts) => registry.transition(getDb, modelId, opts);
-export const recordTrainingRun = (getDb, run) => registry.recordRun(getDb, run);
-export const findActiveClassifier = (getDb) => registry.findActive(getDb);
+export const transitionClassifierModel = (getDb, modelId, opts) => classifierRegistry.transition(getDb, modelId, opts);
+export const recordTrainingRun = (getDb, run) => classifierRegistry.recordRun(getDb, run);
+export const findActiveClassifier = (getDb) => classifierRegistry.findActive(getDb);

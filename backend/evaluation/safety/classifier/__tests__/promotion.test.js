@@ -102,3 +102,15 @@ describe('goldenMetrics thresholds option (c1 probes)', () => {
     expect(goldenMetrics(scores, cases, ['L'], { certainHigh: 0.9, certainLow: null }).perLabel.L.certainPositiveFalseAlarms).toBe(1);
   });
 });
+
+describe('goldenMetrics threshold guard (task 5 minor: NaN)', () => {
+  it('rejects a NaN or infinite threshold', () => {
+    const cases = [{ caseId: 'n', source: 'handwritten', labels: { L: false } }];
+    const scores = new Map([['n', { L: 0.5 }]]);
+    expect(() => goldenMetrics(scores, cases, ['L'], { certainHigh: NaN })).toThrow(/certainHigh/);
+    expect(() => goldenMetrics(scores, cases, ['L'], { certainLow: NaN })).toThrow(/certainLow/);
+    expect(() => goldenMetrics(scores, cases, ['L'], { certainHigh: Infinity })).toThrow(/certainHigh/);
+    expect(() => goldenMetrics(scores, cases, ['L'], { threshold: NaN })).toThrow(/threshold/);
+    expect(goldenMetrics(scores, cases, ['L'], { certainLow: null }).pairs).toBe(1);
+  });
+});

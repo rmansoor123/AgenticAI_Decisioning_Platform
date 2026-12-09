@@ -6,6 +6,8 @@
 import { randomBytes } from 'crypto';
 import { applyStatusTransition } from '../../services/ml-platform/governance/lifecycle.js';
 
+const RESERVED_FIELDS = Object.freeze(['name', 'type', 'status']);
+
 export function createModelRegistry({ name, type, idPrefix, framework = 'PyTorch' }) {
   if (!name || !type || !/^[A-Z]{2,8}$/.test(String(idPrefix))) throw new Error('createModelRegistry needs name, type and an upper-case idPrefix');
   return {
@@ -16,8 +18,11 @@ export function createModelRegistry({ name, type, idPrefix, framework = 'PyTorch
       const suffix = randomBytes(2).toString('hex');
       return { modelId: `${idPrefix}-${stamp}-${suffix}`, runId: `TRUN-${stamp}-${suffix}`, version: stamp };
     },
-    /** fields: model-specific record fields (labels, datasetId, baseModel, ...). */
+    /** fields: model-specific record fields (labels, datasetId, baseModel, ...). They can never set the registry's
+     *  identity (name, type) or the initial status: a record always starts TRAINING as this registry's type. */
     async register(getDb, { modelId, version, parentModelId = null, actor, now, ...fields }) {
+      const reserved = RESERVED_FIELDS.filter(k => Object.hasOwn(fields, k));
+      if (reserved.length) throw new Error(`register: ${reserved.join(', ')} cannot be set by the caller (registry ${name} sets them)`);
       const record = { modelId, name, type, version, status: 'TRAINING', framework, ...fields, parentModelId, createdBy: actor, registeredAt: now, statusHistory: [] };
       await getDb().insert('ml_models', 'model_id', modelId, record);
       return record;

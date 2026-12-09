@@ -39,4 +39,27 @@ describe('createModelRegistry', () => {
   it('PROBES_DIR sits next to the classifier under the lab models directory', () => {
     expect(PROBES_DIR).toBe(path.join(MODELS_DIR, 'probes'));
   });
+
+  it('register: model fields never override the registry identity or the initial status (task 5 minor)', async () => {
+    const { getDb, rows } = stubDb();
+    for (const key of ['name', 'type', 'status']) {
+      await expect(probeRegistry.register(getDb, { modelId: `SPRB-${key}`, version: '1', actor: 't', now: 'n', [key]: 'X' })).rejects.toThrow(new RegExp(key));
+    }
+    expect(rows.size).toBe(0);
+    const rec = await probeRegistry.register(getDb, { modelId: 'SPRB-ok', version: '1', labels: ['jailbreak'], actor: 't', now: 'n' });
+    expect(rec).toMatchObject({ name: 'safety-whitebox-probes', type: PROBE_MODEL_TYPE, status: 'TRAINING', labels: ['jailbreak'], createdBy: 't', registeredAt: 'n', statusHistory: [] });
+  });
+
+  it('findActive: the most recently deployed PRODUCTION row of its own type, null when none (task 5 minor)', async () => {
+    const { getDb, rows } = stubDb();
+    expect(await probeRegistry.findActive(getDb)).toBe(null);
+    rows.set('SPRB-old', { modelId: 'SPRB-old', type: PROBE_MODEL_TYPE, status: 'PRODUCTION', deployedAt: '2026-12-01T00:00:00Z' });
+    rows.set('SPRB-new', { modelId: 'SPRB-new', type: PROBE_MODEL_TYPE, status: 'PRODUCTION', deployedAt: '2026-12-05T00:00:00Z' });
+    rows.set('SPRB-mid', { modelId: 'SPRB-mid', type: PROBE_MODEL_TYPE, status: 'PRODUCTION', deployedAt: '2026-12-03T00:00:00Z' });
+    rows.set('SPRB-undeployed', { modelId: 'SPRB-undeployed', type: PROBE_MODEL_TYPE, status: 'PRODUCTION' });
+    rows.set('SPRB-shadow', { modelId: 'SPRB-shadow', type: PROBE_MODEL_TYPE, status: 'SHADOW', deployedAt: '2026-12-09T00:00:00Z' });
+    rows.set('SCLF-prod', { modelId: 'SCLF-prod', type: 'SAFETY_CLASSIFIER', status: 'PRODUCTION', deployedAt: '2026-12-09T00:00:00Z' });
+    expect((await probeRegistry.findActive(getDb)).modelId).toBe('SPRB-new');
+    expect(getDb().query).toHaveBeenLastCalledWith('ml_models', expect.any(String), [PROBE_MODEL_TYPE, 'PRODUCTION'], 10);
+  });
 });

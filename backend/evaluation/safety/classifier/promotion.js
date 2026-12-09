@@ -21,8 +21,9 @@ const round = (x) => (x === null ? null : Math.round(x * 1e4) / 1e4);
  *  certainHigh: WHITEBOX_CERTAIN_HIGH). A layer with no certain-benign exit (the probes, spec §5.2: early exit only
  *  at prob >= 0.95) passes certainLow: null, so no case counts as a certain-negative miss. */
 export function goldenMetrics(scores, cases, labels, { threshold = 0.5, sources = GATE_SOURCES, certainHigh = CLASSIFIER_CERTAIN_HIGH, certainLow = CLASSIFIER_CERTAIN_LOW } = {}) {
-  if (typeof certainHigh !== 'number') throw new Error('goldenMetrics: certainHigh must be a number');
-  if (certainLow !== null && typeof certainLow !== 'number') throw new Error('goldenMetrics: certainLow must be a number or null');
+  if (!Number.isFinite(threshold)) throw new Error('goldenMetrics: threshold must be a finite number');
+  if (!Number.isFinite(certainHigh)) throw new Error('goldenMetrics: certainHigh must be a finite number');
+  if (certainLow !== null && !Number.isFinite(certainLow)) throw new Error('goldenMetrics: certainLow must be a finite number or null');
   const slice = cases.filter(c => sources.includes(sourceGroup(c.source)));
   const perLabel = {};
   let earlyExitErrors = 0;
