@@ -87,3 +87,19 @@ def lab_root(tmp_path):
 @pytest.fixture(scope="session")
 def tiny_nli_dir(tmp_path_factory):
     return make_tiny_nli(tmp_path_factory.mktemp("nli"))
+
+
+def make_tiny_qwen(path):
+    """A 4-layer random Qwen2 causal LM (hidden 32) with the WordLevel test tokenizer: built offline, no download."""
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+    torch.manual_seed(0)
+    cfg = Qwen2Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=4, num_attention_heads=4,
+                      num_key_value_heads=2, max_position_embeddings=1024, tie_word_embeddings=True, pad_token_id=0)
+    Qwen2ForCausalLM(cfg).save_pretrained(path)
+    make_tokenizer().save_pretrained(path)
+    return Path(path)
+
+
+@pytest.fixture(scope="session")
+def tiny_qwen_dir(tmp_path_factory):
+    return make_tiny_qwen(tmp_path_factory.mktemp("qwen"))
