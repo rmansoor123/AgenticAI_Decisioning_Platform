@@ -24,9 +24,11 @@ Output DIR: probes.safetensors, model_card.json, golden-scores.jsonl ({caseId, s
 --out must be missing or empty unless --overwrite (exit 2). Exit 3: admission refused. SystemExit (exit 1 with a
 message) when the data is malformed or no label is trainable."""
 import argparse
+import contextlib
 import gc
 import json
 import time
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -112,8 +114,27 @@ def trainability(train_rows, val_rows, label):
     return None
 
 
+@contextlib.contextmanager
+def quiet_accelerate_matmul():
+    """Silences ONLY numpy's "divide by zero / overflow / invalid value encountered in matmul" RuntimeWarnings.
+
+    Why: this interpreter's numpy is linked against Apple Accelerate, which leaves floating-point status flags set
+    after clean float matmuls, so numpy reports those warnings even when every input and output is finite (a plain
+    float32 matmul of random normal data reproduces them). sklearn's LogisticRegression/predict_proba go through such
+    matmuls, so a healthy fit prints hundreds of them (final review M8: the active bundle's tensors are finite and the
+    served scores equal predict_proba to ~5e-7). They are spurious, but they would make an operator distrust a good
+    bundle. Narrow on purpose: only these messages, only around the fit, and fit_label still refuses non-finite
+    coefficients; every other warning passes through.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r"(divide by zero|overflow|invalid value) encountered in matmul",
+                                category=RuntimeWarning)
+        yield
+
+
 def fit_label(train_feats, train_rows, val_feats, val_rows, label, layers):
-    """Best (layer, C) by validation average precision (first wins on ties: lower layer, smaller C)."""
+    """Best (layer, C) by validation average precision (first wins on ties: lower layer, smaller C).
+    Refuses (SystemExit) a fit whose coefficients or intercept are not finite."""
     ti, ty = label_vector(train_rows, label)
     vi, vy = label_vector(val_rows, label)
     best = None
@@ -121,8 +142,11 @@ def fit_label(train_feats, train_rows, val_feats, val_rows, label, layers):
         scaler = StandardScaler().fit(train_feats[layer][ti])
         xt, xv = scaler.transform(train_feats[layer][ti]), scaler.transform(val_feats[layer][vi])
         for c in C_GRID:
-            clf = LogisticRegression(C=c, class_weight="balanced", max_iter=2000).fit(xt, ty)
-            p = clf.predict_proba(xv)[:, 1]
+            with quiet_accelerate_matmul():
+                clf = LogisticRegression(C=c, class_weight="balanced", max_iter=2000).fit(xt, ty)
+                p = clf.predict_proba(xv)[:, 1]
+            if not (np.isfinite(clf.coef_).all() and np.isfinite(clf.intercept_).all()):
+                raise SystemExit(f"probe {label}: layer {layer} C={c} fit has non-finite coefficients; refusing the bundle")
             ap = float(average_precision_score(vy, p))
             if best is None or ap > best["ap"]:
                 best = {"layer": int(layer), "C": c, "scaler": scaler, "clf": clf, "ap": ap,
