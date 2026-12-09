@@ -112,3 +112,23 @@ describe('budget partition (c1 ruling extra)', () => {
     expect(out.status).toBe('ok');
   });
 });
+
+describe('timeout timer (review M3)', () => {
+  it('unrefs the race timer so a pending estimate never keeps a short-lived process alive', async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const handles = [];
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => {
+      const h = realSetTimeout(fn, ms, ...rest);
+      if (ms === 7777) { h.unref = vi.fn(h.unref.bind(h)); handles.push(h); }
+      return h;
+    });
+    try {
+      const c = client(Array.from({ length: 3 }, () => choice('BLOCK', 'The case should be BLOCK because velocity is extreme.')));
+      await new SemanticEntropyEstimator({ client: c, budget: budget(), costTracker, samples: 3, timeoutMs: 7777 }).estimate({ action: 'BLOCK', evidence: EVIDENCE });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(handles).toHaveLength(1);
+    expect(handles[0].unref).toHaveBeenCalledTimes(1);
+  });
+});

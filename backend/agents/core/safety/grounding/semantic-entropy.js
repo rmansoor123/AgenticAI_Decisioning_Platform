@@ -86,6 +86,7 @@ export class SemanticEntropyEstimator {
     try {
       const work = this._estimate({ agentId, action, evidence, base, budget });
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('semantic entropy timed out')), this.timeoutMs); });
+      timer.unref?.();   // review M3: never keep a short-lived process (a script, a test runner) alive for up to timeoutMs
       return await Promise.race([work, timeout]);
     } catch (err) {
       return { ...base, status: 'error', reason: String(err?.message || err).slice(0, 200) };
