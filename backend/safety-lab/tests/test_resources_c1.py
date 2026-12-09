@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from safety_lab.config import GIB
-from safety_lab.resources import (AdmissionRefused, LargeModelBusy, ModelManager, resident_size_bytes,
+from safety_lab.resources import (AdmissionRefused, LargeModelBusy, MalformedSafetensors, ModelManager, resident_size_bytes,
                                   safetensors_param_count)
 
 
@@ -106,7 +106,7 @@ def test_nested_use_of_two_large_models_in_one_thread_is_refused_not_evicted():
     assert {s["name"]: s["loaded"] for s in mgr.snapshot()} == {"llm-a": True, "llm-b": False}
 
 
-def test_a_large_load_still_passes_admission_after_eviction():
+def test_a_refused_large_load_leaves_the_idle_large_model_loaded():
     mgr = ModelManager(idle_seconds=600, available_fn=lambda: 5 * GIB, clock=FakeClock())
     mgr.register("llm-a", "sentinel", lambda: "a", size_fn=lambda: GIB, large=True)
     mgr.register("llm-b", "batch", lambda: "b", size_fn=lambda: 3 * GIB, large=True)
@@ -115,7 +115,65 @@ def test_a_large_load_still_passes_admission_after_eviction():
     with pytest.raises(AdmissionRefused):
         with mgr.use("llm-b"):
             pass
-    assert {s["name"]: s["loaded"] for s in mgr.snapshot()} == {"llm-a": False, "llm-b": False}
+    assert {s["name"]: s["loaded"] for s in mgr.snapshot()} == {"llm-a": True, "llm-b": False}
+
+
+def test_a_failing_size_function_leaves_the_idle_large_model_loaded():
+    mgr = ModelManager(idle_seconds=600, available_fn=lambda: 64 * GIB, clock=FakeClock())
+    mgr.register("llm-a", "sentinel", lambda: "a", size_fn=lambda: GIB, large=True)
+
+    def bad_size():
+        raise MalformedSafetensors("bad header")
+    mgr.register("llm-b", "batch", lambda: "b", size_fn=bad_size, large=True)
+    with mgr.use("llm-a"):
+        pass
+    with pytest.raises(MalformedSafetensors):
+        with mgr.use("llm-b"):
+            pass
+    assert {s["name"]: s["loaded"] for s in mgr.snapshot()} == {"llm-a": True, "llm-b": False}
+
+
+def test_admission_counts_the_memory_the_eviction_will_release_and_evicts_only_after_it_passes():
+    seen = []
+    state = {"a_loaded": False}
+    mgr = ModelManager(idle_seconds=600, clock=FakeClock(),
+                       available_fn=lambda: (seen.append(dict(state)) or 8 * GIB) + 0)
+    mgr.register("llm-a", "sentinel", lambda: "a", size_fn=lambda: 3 * GIB, large=True)
+    mgr.register("llm-b", "batch", lambda: "b", size_fn=lambda: 6 * GIB, large=True)   # needs 10 GiB: 8 free + 3 evictable
+    with mgr.use("llm-a"):
+        pass
+    with mgr.use("llm-b") as b:
+        assert b == "b"
+    assert {s["name"]: s["loaded"] for s in mgr.snapshot()} == {"llm-a": False, "llm-b": True}
+
+
+def test_malformed_safetensors_headers_raise_one_typed_error(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    f = d / "model.safetensors"
+    f.write_bytes(struct.pack("<Q", 2 ** 63) + b"{}")                      # oversized length
+    with pytest.raises(MalformedSafetensors):
+        safetensors_param_count(d)
+    f.write_bytes(struct.pack("<Q", 100) + b"{}")                          # truncated
+    with pytest.raises(MalformedSafetensors):
+        safetensors_param_count(d)
+    f.write_bytes(b"abc")                                                   # shorter than the prefix
+    with pytest.raises(MalformedSafetensors):
+        safetensors_param_count(d)
+    for raw in (b"{not json", b"[1]", b'{"a": {"dtype": "F32"}}', b'{"a": {"shape": [2, -1]}}',
+                b'{"a": {"shape": "x"}}', b'{"a": {"shape": [1.5]}}'):
+        f.write_bytes(struct.pack("<Q", len(raw)) + raw)
+        with pytest.raises(MalformedSafetensors):
+            safetensors_param_count(d)
+
+
+def test_unload_idle_skips_a_model_held_by_the_calling_thread():
+    clock = FakeClock()
+    mgr = ModelManager(idle_seconds=10, available_fn=lambda: 64 * GIB, clock=clock)
+    mgr.register("llm-a", "sentinel", lambda: "a", size_fn=lambda: GIB, large=True)
+    with mgr.use("llm-a"):
+        clock.t += 100
+        assert mgr.unload_idle() == []
 
 
 def test_per_slot_idle_unload_times():

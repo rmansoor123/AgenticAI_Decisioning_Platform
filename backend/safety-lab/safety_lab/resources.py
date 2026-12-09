@@ -17,6 +17,7 @@ import torch
 from .config import ADMISSION_HEADROOM_BYTES
 
 WEIGHT_SUFFIXES = (".safetensors", ".bin")
+MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 
 
@@ -31,6 +32,10 @@ class AdmissionRefused(Exception):
     def as_dict(self):
         return {"error": "admission_refused", "model": self.name,
                 "requiredBytes": self.required_bytes, "availableBytes": self.available_bytes}
+
+
+class MalformedSafetensors(ValueError):
+    """A .safetensors header that cannot be trusted for sizing (bad length, truncated, bad JSON or shapes)."""
 
 
 class LargeModelBusy(Exception):
@@ -69,10 +74,30 @@ def safetensors_param_count(model_dir) -> int:
         raise FileNotFoundError(f"no .safetensors files under {model_dir}")
     total = 0
     for f in files:
-        with open(f, "rb") as fh:
-            (n,) = struct.unpack("<Q", fh.read(8))
-            header = json.loads(fh.read(n))
-        total += sum(math.prod(t["shape"]) for k, t in header.items() if k != "__metadata__")
+        try:
+            size = f.stat().st_size
+            with open(f, "rb") as fh:
+                head = fh.read(8)
+                if len(head) != 8:
+                    raise ValueError("file shorter than the 8-byte length prefix")
+                (n,) = struct.unpack("<Q", head)
+                if n > min(size - 8, MAX_SAFETENSORS_HEADER_BYTES):
+                    raise ValueError(f"header length {n} exceeds the file ({size} bytes) or the {MAX_SAFETENSORS_HEADER_BYTES} cap")
+                raw = fh.read(n)
+                if len(raw) != n:
+                    raise ValueError("truncated header")
+            header = json.loads(raw)
+            if not isinstance(header, dict):
+                raise ValueError("header is not a JSON object")
+            for k, t in header.items():
+                if k == "__metadata__":
+                    continue
+                shape = t.get("shape") if isinstance(t, dict) else None
+                if not isinstance(shape, list) or any(type(d) is not int or d < 0 for d in shape):
+                    raise ValueError(f"tensor {k!r} has no valid shape")
+                total += math.prod(shape)
+        except (ValueError, OSError, struct.error, OverflowError) as e:   # JSONDecodeError is a ValueError
+            raise MalformedSafetensors(f"malformed safetensors header: {f.name}: {e}") from e
     return total
 
 
@@ -183,10 +208,11 @@ class ModelManager:
                 raise KeyError(name)
             if slot.model is None:
                 with self._load_lock:   # two cold loads must not both pass admission against the same free memory
+                    size = int(slot.size_fn())      # sized first: a sizing failure must not cost a loaded model
                     if slot.large:
-                        self._evict_other_large(slot)
-                    size = int(slot.size_fn())
-                    admit(name, size, available_fn=self.available_fn)
+                        self._admit_large(slot, size)
+                    else:
+                        admit(name, size, available_fn=self.available_fn)
                     slot.model = slot.loader()
                     slot.size_bytes = size
             slot.last_used = self.clock()
@@ -197,19 +223,27 @@ class ModelManager:
                 slot.users -= 1
                 slot.last_used = self.clock()
 
-    def _evict_other_large(self, slot):
-        """Called under _load_lock. Unloads every other loaded large slot; one held by another use() is busy."""
+    def _admit_large(self, slot, size):
+        """Called under _load_lock. Refuses (LargeModelBusy) if any other loaded large slot is in use; admits the load
+        against the memory as it would be once the idle ones are evicted, and evicts only after admission passes."""
         with self._guard:
             others = [s for s in self._slots.values() if s is not slot and s.large and s.model is not None]
-        for other in others:
-            if not other.lock.acquire(blocking=False):
-                raise LargeModelBusy(slot.name, other.name)
-            try:
+        held = []
+        try:
+            for other in others:
+                if not other.lock.acquire(blocking=False):
+                    raise LargeModelBusy(slot.name, other.name)
+                held.append(other)
                 if other.users:          # held re-entrantly by this very thread: still in use
                     raise LargeModelBusy(slot.name, other.name)
+            freed = sum(o.size_bytes or 0 for o in held)
+            admit(slot.name, size, available_fn=lambda: int(self.available_fn()) + freed)
+            for other in held:
                 other.model = None
-            finally:
+        finally:
+            for other in held:
                 other.lock.release()
+        if held:
             _release_memory()
 
     def unload(self, name):
@@ -234,7 +268,7 @@ class ModelManager:
                 continue
             try:
                 idle = self.idle_seconds if slot.idle_seconds is None else slot.idle_seconds
-                if slot.model is not None and slot.last_used is not None and now - slot.last_used >= idle:
+                if slot.model is not None and not slot.users and slot.last_used is not None and now - slot.last_used >= idle:
                     slot.model = None
                     unloaded.append(slot.name)
             finally:
