@@ -111,7 +111,7 @@ export default function SafetyLab() {
       <Card icon={<FlaskConical className="h-4 w-4" />} title="Probe registry">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-xs">
-            <thead className="text-gray-500"><tr><th className="py-1">Bundle</th><th>Status</th><th>Labels</th><th>Golden macro-F1</th><th>Early exit (≥ 0.95)</th><th>Attention AUROC</th><th>Registered</th><th>Evidence-only</th></tr></thead>
+            <thead className="text-gray-500"><tr><th className="py-1">Bundle</th><th>Model</th><th>Status</th><th>Labels</th><th>Golden macro-F1</th><th>Early exit (≥ 0.95)</th><th>Attention AUROC</th><th>Registered</th><th>Evidence-only</th></tr></thead>
             <tbody>
               {arr(probes?.bundles).filter(b => b && typeof b === 'object').map(b => (
                 <tr key={b.modelId} className="border-t border-gray-800 text-gray-300">
