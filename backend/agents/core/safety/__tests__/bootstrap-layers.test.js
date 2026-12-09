@@ -19,7 +19,31 @@ describe('buildLayers', () => {
     });
     expect(layers.map(l => l.name)).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge', 'grounding']);
     expect(layerStatus.every(s => s.installed && !s.reason)).toBe(true);
-    expect(makeOpenAI).toHaveBeenCalledWith(expect.objectContaining({ baseURL: 'http://localhost:11434/v1' }));
+    expect(makeOpenAI).not.toHaveBeenCalledWith(expect.objectContaining({ baseURL: 'http://localhost:11434/v1' }));
+    expect(layers.find(l => l.name === 'llama_guard').keepAlive).toBe('5m');
+  });
+
+  it('Llama Guard uses the native Ollama chat client with SAFETY_LLAMA_GUARD_KEEP_ALIVE (FI1 c1)', async () => {
+    const makeOllamaChat = vi.fn((opts) => ({ ollama: opts }));
+    const { layers } = await buildLayers({
+      env: { SAFETY_LLAMA_GUARD_KEEP_ALIVE: '2m', OLLAMA_BASE_URL: 'http://localhost:11434/v1' },
+      vectorClient: okVector, budget, costTracker, makeOpenAI, makeOllamaChat, probeOllama: async () => true, moderationFactory: () => null
+    });
+    const lg = layers.find(l => l.name === 'llama_guard');
+    expect(makeOllamaChat).toHaveBeenCalledWith({ baseUrl: 'http://localhost:11434/v1', timeoutMs: 5000 });
+    expect(lg.client).toEqual({ ollama: { baseUrl: 'http://localhost:11434/v1', timeoutMs: 5000 } });
+    expect(lg.keepAlive).toBe('2m');
+  });
+
+  it('an invalid SAFETY_LLAMA_GUARD_KEEP_ALIVE keeps the layer on the 5m default with a warning (FI1 c1)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { layers } = await buildLayers({
+      env: { SAFETY_LLAMA_GUARD_KEEP_ALIVE: 'forever' }, vectorClient: okVector, budget, costTracker, makeOpenAI,
+      makeOllamaChat: () => ({}), probeOllama: async () => true, moderationFactory: () => null
+    });
+    expect(layers.find(l => l.name === 'llama_guard').keepAlive).toBe('5m');
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/SAFETY_LLAMA_GUARD_KEEP_ALIVE.*5m/));
+    warn.mockRestore();
   });
 
   it('skips Llama Guard with a pull hint when the model is missing', async () => {
@@ -127,7 +151,7 @@ describe('warmLlamaGuard (minor 10)', () => {
     const log = vi.fn();
     const layers = [{ name: 'rules' }, { name: 'llama_guard', model: 'llama-guard3:8b' }];
     const p = warmLlamaGuard({ layers, env: { OLLAMA_BASE_URL: 'http://localhost:11434/v1' }, warmFn, log });
-    expect(warmFn).toHaveBeenCalledWith({ baseUrl: 'http://localhost:11434/v1', model: 'llama-guard3:8b' });
+    expect(warmFn).toHaveBeenCalledWith({ baseUrl: 'http://localhost:11434/v1', model: 'llama-guard3:8b', keepAlive: '5m' });
     expect(p).toBeInstanceOf(Promise);            // the caller does not await it
     finish(new Error('Ollama down'));
     await expect(p).resolves.toBe(false);
@@ -140,6 +164,13 @@ describe('warmLlamaGuard (minor 10)', () => {
     expect(await warmLlamaGuard({ layers: [{ name: 'rules' }], env: {}, warmFn, log: vi.fn() })).toBe(null);
     expect(warmFn).not.toHaveBeenCalled();
     expect(await warmLlamaGuard({ layers: [{ name: 'llama_guard', model: 'm' }], env: {}, warmFn, log: vi.fn() })).toBe(true);
+  });
+
+  it('the warm-up passes the layer keep_alive so b3 warm-up no longer pins Llama Guard for 30m (FI1 c1)', async () => {
+    const { warmLlamaGuard } = await import('../bootstrap.js');
+    const warmFn = vi.fn(async () => ({ ok: true }));
+    await warmLlamaGuard({ layers: [{ name: 'llama_guard', model: 'm', keepAlive: 90 }], env: {}, warmFn, log: vi.fn() });
+    expect(warmFn).toHaveBeenCalledWith({ baseUrl: 'http://localhost:11434/v1', model: 'm', keepAlive: 90 });
   });
 });
 

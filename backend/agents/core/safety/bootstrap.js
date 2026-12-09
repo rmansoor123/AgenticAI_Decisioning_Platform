@@ -27,7 +27,7 @@ import OpenAI from 'openai';
 import { createSafetyBudget } from './budget.js';
 import { createEvalServiceVectorClient } from './layers/vector-client.js';
 import { SimilarityLayer } from './layers/similarity-layer.js';
-import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel } from './layers/llama-guard-layer.js';
+import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel, createOllamaChatClient, parseKeepAlive, DEFAULT_LLAMA_GUARD_KEEP_ALIVE } from './layers/llama-guard-layer.js';
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
@@ -74,7 +74,7 @@ async function verifyTables(getDb) {
   }
 }
 
-export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient, entropyFactory = createSemanticEntropyEstimator }) {
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, makeOllamaChat = createOllamaChatClient, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient, entropyFactory = createSemanticEntropyEstimator }) {
   const layers = [new RulesLayer({ extraDetectors })];
   const layerStatus = [{ name: 'rules', installed: true, reason: null }];
   const note = (name, installed, reason = null) => {
@@ -141,7 +141,15 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   const lgModel = env.SAFETY_LLAMA_GUARD_MODEL || 'llama-guard3:8b';
   const ollamaBase = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
   if (await probeOllama({ baseUrl: ollamaBase, model: lgModel })) {
-    layers.push(new LlamaGuardLayer({ client: makeOpenAI({ baseURL: ollamaBase, apiKey: 'ollama', timeout: 5000, maxRetries: 0 }), model: lgModel }));
+    // Native /api/chat (not the OpenAI-compatible /v1, which ignores keep_alive): FI1 c1.
+    let keepAlive;
+    try {
+      keepAlive = parseKeepAlive(env.SAFETY_LLAMA_GUARD_KEEP_ALIVE);
+    } catch {
+      console.warn(`[safety] SAFETY_LLAMA_GUARD_KEEP_ALIVE is not a duration (e.g. 5m) or a number of seconds; using ${DEFAULT_LLAMA_GUARD_KEEP_ALIVE}`);
+      keepAlive = DEFAULT_LLAMA_GUARD_KEEP_ALIVE;
+    }
+    layers.push(new LlamaGuardLayer({ client: makeOllamaChat({ baseUrl: ollamaBase, timeoutMs: 5000 }), model: lgModel, keepAlive }));
     note('llama_guard', true);
   } else {
     note('llama_guard', false, `model ${lgModel} not available at ${ollamaBase} — run: ollama pull ${lgModel}`);
@@ -171,8 +179,10 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
  * Llama Guard warm-up at gateway start (review minor 10): Ollama unloads the model after its keep-alive and a cold
  * load (~12 s with the safety-lab resident) exceeds the layer's 5 s timeout, so the first agent check would degrade
  * llama_guard. Fire-and-forget: initSafety does not await it, and a failure is logged, never thrown. No periodic
- * keep-alive: pinning the ~5 GB model in memory indefinitely would compete with the safety-lab's admission headroom,
- * so after Ollama's keep-alive (5 min idle) a later cold start still degrades llama_guard once.
+ * keep-alive: pinning the ~5 GB model in memory indefinitely would compete with the safety-lab's admission headroom.
+ * The warm-up passes the layer's per-request keep_alive (SAFETY_LLAMA_GUARD_KEEP_ALIVE, default 5m; FI1 c1), so the
+ * model unloads after that idle time instead of the server-wide OLLAMA_KEEP_ALIVE, and a later cold start still
+ * degrades llama_guard once.
  * Resolves true (loaded), false (failed) or null (layer not installed).
  */
 export function warmLlamaGuard({ layers, env = process.env, warmFn = warmOllamaModel, log = (m) => console.warn(m) }) {
@@ -180,7 +190,7 @@ export function warmLlamaGuard({ layers, env = process.env, warmFn = warmOllamaM
   if (!lg) return Promise.resolve(null);
   const baseUrl = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
   let started;
-  try { started = Promise.resolve(warmFn({ baseUrl, model: lg.model })); } catch (err) { started = Promise.reject(err); }
+  try { started = Promise.resolve(warmFn({ baseUrl, model: lg.model, keepAlive: lg.keepAlive ?? DEFAULT_LLAMA_GUARD_KEEP_ALIVE })); } catch (err) { started = Promise.reject(err); }
   return started.then(() => true, (err) => { log(`[safety] Llama Guard warm-up failed (${err?.message ?? err}); its first check may degrade llama_guard`); return false; });
 }
 
