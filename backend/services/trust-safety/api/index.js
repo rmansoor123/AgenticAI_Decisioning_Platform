@@ -10,6 +10,8 @@ import { PolicyGateError, diffVersions } from '../../../agents/core/safety/polic
 import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
 import { classifierStaleness } from '../../../agents/core/safety/layers/classifier-layer.js';
 import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
+import { fetchOllamaFootprint } from './memory.js';
+import { probeRegistry } from '../../../evaluation/safety/whitebox/registry.js';
 
 const router = express.Router();
 router.use(requireSafetyAdmin());
@@ -89,7 +91,7 @@ router.get('/status', handle(async (_req, res) => {
       const h = await memoisedLabHealth(rt.safetyLabClient);
       safetyLab = {
         reachable: true, device: h.device, mpsMemoryFraction: h.mpsMemoryFraction, idleUnloadSeconds: h.idleUnloadSeconds,
-        memory: h.memory, models: h.models, classifier: h.classifier, nli: h.nli,
+        memory: h.memory, models: h.models, classifier: h.classifier, nli: h.nli, sentinel: h.sentinel ?? null, probes: h.probes ?? null,
         staleness: classifierStaleness(h.classifier, policies)
       };
     } catch (err) {
@@ -103,8 +105,58 @@ router.get('/status', handle(async (_req, res) => {
     budget: rt.budget ? { capUsd: rt.budget.dailyCapUsd, spentTodayUsd, ...(partitions ? { partitions } : {}) } : null,
     policyCount: rt.registry.list().length,
     controls: rt.controls.snapshot(),
-    safetyLab
+    safetyLab,
+    semanticEntropy: rt.entropy ? { samples: rt.entropy.samples, threshold: rt.entropy.threshold, nli: Boolean(rt.entropy.nli) } : null
   } });
+}));
+
+// ---- Safety Lab (phase c1): memory, probe registry, activation/attention inspection ----
+
+/** safety-lab + Ollama footprints (spec 6.5 memory panel). Lab health is memoised for 5 s; Ollama is read live. */
+router.get('/lab/memory', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  let safetyLab = { reachable: false, error: 'no safety-lab client' };
+  if (rt.safetyLabClient) {
+    try {
+      const h = await memoisedLabHealth(rt.safetyLabClient);
+      const models = Array.isArray(h.models) ? h.models : [];
+      safetyLab = { reachable: true, device: h.device, mpsMemoryFraction: h.mpsMemoryFraction, memory: h.memory, models,
+        residentBytes: models.filter(m => m.loaded).reduce((a, m) => a + (Number(m.sizeBytes) || 0), 0) };
+    } catch (err) {
+      safetyLab = { reachable: false, error: String(err?.message || err).slice(0, 200) };
+    }
+  }
+  res.json({ success: true, data: { safetyLab, ollama: await fetchOllamaFootprint(), measuredAt: new Date().toISOString() } });
+}));
+
+/** Probe bundles in ml_models (type SAFETY_PROBE), newest first, plus what the lab serves. */
+router.get('/lab/probes', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const bundles = (await probeRegistry.list(rt.getDb, 50)).map(m => ({
+    modelId: m.modelId, version: m.version, status: m.status, labels: m.labels, layers: m.layers ?? null, baseModel: m.baseModel,
+    registeredAt: m.registeredAt, deployedAt: m.deployedAt ?? null, macroF1: m.metrics?.golden?.macroF1 ?? null,
+    earlyExit: m.metrics?.golden?.earlyExit?.allowed ?? null, attentionAuroc: m.metrics?.attention?.auroc ?? null, skipped: m.metrics?.skipped ?? {}
+  }));
+  let served = null;
+  if (rt.safetyLabClient) {
+    try { served = (await memoisedLabHealth(rt.safetyLabClient)).probes ?? null; } catch { served = null; }
+  }
+  res.json({ success: true, data: { bundles, served } });
+}));
+
+/** Per-token attention and probe activations for a submitted text (admin: this router's POST gate). Loads nothing
+ *  beyond the sentinel the lab already serves; the text is not stored or logged. */
+router.post('/lab/inspect', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const text = req.body?.text;
+  if (typeof text !== 'string' || !text.trim() || text.length > 8000) return bad(res, 'text must be a non-empty string of at most 8000 characters');
+  if (!rt.safetyLabClient) return res.status(503).json({ success: false, error: 'no safety-lab client' });
+  try {
+    res.json({ success: true, data: await rt.safetyLabClient.whiteboxInspect({ text }) });
+  } catch (err) {
+    const status = err?.status === 422 ? 422 : 503;
+    res.status(status).json({ success: false, error: String(err?.message || err).slice(0, 200), code: err?.code ?? null });
+  }
 }));
 
 router.get('/stats', handle(async (_req, res) => {
