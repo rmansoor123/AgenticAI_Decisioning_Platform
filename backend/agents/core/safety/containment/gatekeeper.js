@@ -80,6 +80,19 @@ export class Gatekeeper {
       reason: uncertainty.abstain === true ? 'high_semantic_entropy' : null, detail: { action: String(action || '').toUpperCase(), ...summarizeUncertainty(uncertainty) } });
   }
 
+  /** Native-mode white-box observation (plan c2a, plan-writer ruling 5): telemetry only — no violation, no enforcement.
+   *  Only numbers and ids are kept (no prompt or output text). */
+  async recordNativeWhitebox({ agentId, model, whitebox = null, steering = null, truncated = false }) {
+    const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : null);
+    const scores = Object.fromEntries(Object.entries(whitebox?.scores && typeof whitebox.scores === 'object' ? whitebox.scores : {})
+      .filter(([, v]) => typeof v === 'number' && Number.isFinite(v)).slice(0, 16).map(([k, v]) => [String(k).slice(0, 64), num(v)]));
+    const list = (v) => (Array.isArray(v) ? v.slice(0, 4).map(x => String(x).slice(0, 64)) : []);
+    return this.events.record({ type: 'native_whitebox', agentId, mode: this.modeFor(agentId), violation: false, enforced: false, reason: null,
+      detail: { model: String(model || '').slice(0, 32), probesModelId: whitebox?.modelId ? String(whitebox.modelId).slice(0, 64) : null, scores,
+        attentionRatio: num(whitebox?.attention?.ratio), span: 'user_turn', truncated: truncated === true,
+        steering: steering ? { modelId: steering.modelId ? String(steering.modelId).slice(0, 64) : null, applied: list(steering.applied), notAllowed: list(steering.notAllowed) } : null } });
+  }
+
   async authorizeEgress({ agentId, toolName, host }) {
     const tool = getToolManifest(toolName);
     const allowlist = tool.egressDomains || GLOBAL_EGRESS_ALLOWLIST;

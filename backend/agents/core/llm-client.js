@@ -9,11 +9,15 @@
  * - Usage/latency stats tracking
  * - Response caching (hash-based, TTL-aware)
  * - Cost tracking with per-agent attribution
+ * - Native mode (plan c2a, off by default): agents listed in SAFETY_NATIVE_AGENTS get their own client served by the
+ *   safety-lab's local Qwen (POST /native/generate); every other agent keeps the shared singleton, unchanged
  */
 
 import { getLLMCache } from './llm-cache.js';
 import { getCostTracker } from './cost-tracker.js';
 import { getAgentSafetyHooks } from './safety/index.js';
+import { parseNativeConfig, createNativeTransport } from './safety/native-mode.js';
+import { createSafetyLabClient } from './safety/layers/safety-lab-client.js';
 
 // Dynamic SDK imports
 let Anthropic = null;
@@ -49,11 +53,15 @@ const MAX_RETRIES = 5;
 const BASE_DELAY_MS = 1000;
 const RATE_LIMIT_DELAY_MS = 15000;
 
-class LLMClient {
-  constructor() {
+export class LLMClient {
+  /** provider defaults to LLM_PROVIDER (the shared singleton); 'native' is a per-agent client served by the safety-lab
+   *  (plan c2a native mode) — `native` is its transport and `agentId` its cost/guard identity. */
+  constructor({ provider = LLM_PROVIDER, model = MODEL, native = null, agentId = null, useLlm = process.env.USE_LLM === 'true' } = {}) {
     this.client = null;
     this.enabled = false;
-    this.provider = LLM_PROVIDER;
+    this.provider = provider;
+    this.model = model;
+    this.agentId = agentId;
     this.stats = {
       calls: 0,
       totalTokens: 0,
@@ -62,14 +70,14 @@ class LLMClient {
     };
     this.repairStats = { attempts: 0, successes: 0 };
 
-    const useLLM = process.env.USE_LLM === 'true';
-
-    if (!useLLM) {
+    if (!useLlm) {
       console.log('LLM Client disabled (USE_LLM not true). Agents use hardcoded logic.');
       return;
     }
 
-    if (this.provider === 'groq') {
+    if (this.provider === 'native') {
+      this._initNative(native);
+    } else if (this.provider === 'groq') {
       this._initGroq();
     } else if (this.provider === 'openai') {
       this._initOpenAI();
@@ -80,13 +88,23 @@ class LLMClient {
     }
   }
 
+  _initNative(native) {
+    if (native && typeof native.generate === 'function') {
+      this.client = native;
+      this.enabled = true;
+      console.log(`LLM Client initialized (native ${this.model} via the safety-lab) for ${this.agentId}`);
+    } else {
+      console.warn(`LLM Client: native mode for ${this.agentId} has no transport; the agent uses hardcoded logic.`);
+    }
+  }
+
   _initOpenAI() {
     const apiKey = process.env.OPENAI_API_KEY;
     if (OpenAI && apiKey && apiKey !== 'your_openai_key') {
       try {
         this.client = new OpenAI({ apiKey });
         this.enabled = true;
-        console.log(`LLM Client initialized (OpenAI, model: ${MODEL})`);
+        console.log(`LLM Client initialized (OpenAI, model: ${this.model})`);
       } catch (e) {
         console.warn('LLM Client: Failed to initialize OpenAI SDK:', e.message);
       }
@@ -104,7 +122,7 @@ class LLMClient {
       try {
         this.client = new OpenAI({ baseURL: 'https://api.groq.com/openai/v1', apiKey });
         this.enabled = true;
-        console.log(`LLM Client initialized (Groq, model: ${MODEL})`);
+        console.log(`LLM Client initialized (Groq, model: ${this.model})`);
       } catch (e) {
         console.warn('LLM Client: Failed to initialize Groq:', e.message);
       }
@@ -122,7 +140,7 @@ class LLMClient {
       try {
         this.client = new OpenAI({ baseURL, apiKey: 'ollama' });
         this.enabled = true;
-        console.log(`LLM Client initialized (Ollama, model: ${MODEL}, baseURL: ${baseURL})`);
+        console.log(`LLM Client initialized (Ollama, model: ${this.model}, baseURL: ${baseURL})`);
       } catch (e) {
         console.warn('LLM Client: Failed to initialize Ollama via OpenAI SDK:', e.message);
       }
@@ -137,7 +155,7 @@ class LLMClient {
       try {
         this.client = new Anthropic({ apiKey });
         this.enabled = true;
-        console.log(`LLM Client initialized (Anthropic Claude, model: ${MODEL})`);
+        console.log(`LLM Client initialized (Anthropic Claude, model: ${this.model})`);
       } catch (e) {
         console.warn('LLM Client: Failed to initialize Anthropic SDK:', e.message);
       }
@@ -169,12 +187,13 @@ class LLMClient {
   async complete(systemPrompt, userPrompt, options = {}) {
     if (!this.enabled) return null;
 
-    const model = options.model || MODEL;
+    const model = this.provider === 'native' ? this.model : (options.model || this.model);   // native: the lab model is fixed per agent
     const temperature = options.temperature ?? TEMPERATURE;
-    const agentId = options.agentId || 'SYSTEM';
+    const agentId = options.agentId || this.agentId || 'SYSTEM';
+    const skipCache = options.skipCache || this.provider === 'native';   // native: every call is a probed forward pass
 
     // Check cache first
-    if (!options.skipCache) {
+    if (!skipCache) {
       const cache = getLLMCache();
       const cached = cache.get(model, temperature, systemPrompt, userPrompt);
       if (cached) {
@@ -189,7 +208,9 @@ class LLMClient {
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
       try {
         let result;
-        if (this.provider === 'groq' || this.provider === 'openai' || this.provider === 'ollama') {
+        if (this.provider === 'native') {
+          result = await this.client.generate({ system: systemPrompt, user: userPrompt, maxTokens: options.maxTokens, temperature });
+        } else if (this.provider === 'groq' || this.provider === 'openai' || this.provider === 'ollama') {
           result = await this._callOpenAI(model, temperature, systemPrompt, userPrompt, options);
         } else {
           result = await this._callAnthropic(model, temperature, systemPrompt, userPrompt, options);
@@ -217,7 +238,7 @@ class LLMClient {
         if (!guardedResult) return null;
         finalResult.content = guardedResult.content;
 
-        if (!options.skipCache) {
+        if (!skipCache) {
           const cache = getLLMCache();
           cache.set(model, temperature, systemPrompt, userPrompt, finalResult);
         }
@@ -409,7 +430,7 @@ class LLMClient {
     const stats = {
       enabled: this.enabled,
       provider: this.provider,
-      model: MODEL,
+      model: this.model,
       ...this.stats,
       avgLatencyMs: this.stats.calls > 0
         ? Math.round(this.stats.totalLatencyMs / this.stats.calls)
@@ -424,14 +445,48 @@ class LLMClient {
   }
 }
 
-// Singleton
+// Singleton (the configured provider) + per-agent native clients (plan c2a, controller ruling R2: off by default)
 let instance = null;
+let nativeConfig = null;
+const nativeClients = new Map();
 
-export function getLLMClient() {
-  if (!instance) {
-    instance = new LLMClient();
+/** The native-mode config, parsed from process.env once and cached (F11: the gateway boot report in initSafety and the
+ *  per-agent clients read this one parse). Invalid entries are logged here, once. */
+export function getNativeConfig() {
+  if (!nativeConfig) {
+    nativeConfig = parseNativeConfig(process.env);
+    for (const e of nativeConfig.errors) console.warn(`[safety] native mode: ${e}`);
   }
+  return nativeConfig;
+}
+
+/** The native LLM client of one agent entry from parseNativeConfig. */
+export function createNativeLLMClient(entry, config, { labClient = createSafetyLabClient({ nativeTimeoutMs: config.timeoutMs }), useLlm } = {}) {
+  const native = createNativeTransport({
+    labClient, agentId: entry.agentId, model: entry.model, steering: entry.steering, maxTokens: config.maxTokens,
+    onWhitebox: (obs) => getAgentSafetyHooks()?.recordNativeWhitebox?.(obs)
+  });
+  return new LLMClient({ provider: 'native', model: native.model, native, agentId: entry.agentId, ...(useLlm === undefined ? {} : { useLlm }) });
+}
+
+/** getLLMClient() and getLLMClient(id) for an agent not listed in SAFETY_NATIVE_AGENTS return the shared singleton,
+ *  exactly as before; a listed agent gets its own native client. */
+export function getLLMClient(agentId = null) {
+  if (agentId) {
+    const entry = getNativeConfig().agents.get(agentId);
+    if (entry) {
+      if (!nativeClients.has(agentId)) nativeClients.set(agentId, createNativeLLMClient(entry, getNativeConfig()));
+      return nativeClients.get(agentId);
+    }
+  }
+  if (!instance) instance = new LLMClient();
   return instance;
+}
+
+/** Tests only: forget the parsed native config and the per-agent clients (the singleton is kept). */
+export function resetNativeClients() {
+  nativeConfig = null;
+  nativeClients.clear();
 }
 
 export default { getLLMClient };

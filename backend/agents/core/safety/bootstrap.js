@@ -22,12 +22,16 @@
  * SAFETY_SEMANTIC_ENTROPY_SAMPLES >= 2 (see grounding/semantic-entropy.js). It is not a cascade layer and is not in
  * layerStatus; it shares the grounding layer's OpenAI client, the SafetyBudget/SafetyRateLimiter and the lab NLI
  * client (safety:nli breaker).
+ *
+ * Phase c2a: native mode is reported at boot (`native` on the runtime); `SAFETY_LLAMA_GUARD_KEEP_ALIVE` <= 0 logs a warning.
+ * The native config is parsed once, by llm-client.js getNativeConfig() (which also logs invalid entries, once); the
+ * per-agent native clients and this report read that one parse (F11).
  */
 import OpenAI from 'openai';
 import { createSafetyBudget } from './budget.js';
 import { createEvalServiceVectorClient } from './layers/vector-client.js';
 import { SimilarityLayer } from './layers/similarity-layer.js';
-import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel, createOllamaChatClient, parseKeepAlive, DEFAULT_LLAMA_GUARD_KEEP_ALIVE } from './layers/llama-guard-layer.js';
+import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel, createOllamaChatClient, parseKeepAlive, keepAliveWarning, DEFAULT_LLAMA_GUARD_KEEP_ALIVE } from './layers/llama-guard-layer.js';
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
@@ -149,6 +153,8 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
       console.warn(`[safety] SAFETY_LLAMA_GUARD_KEEP_ALIVE is not a duration (e.g. 5m) or a number of seconds; using ${DEFAULT_LLAMA_GUARD_KEEP_ALIVE}`);
       keepAlive = DEFAULT_LLAMA_GUARD_KEEP_ALIVE;
     }
+    const keepAliveRisk = keepAliveWarning(keepAlive);
+    if (keepAliveRisk) console.warn(`[safety] SAFETY_LLAMA_GUARD_KEEP_ALIVE=${keepAlive}: ${keepAliveRisk}`);
     layers.push(new LlamaGuardLayer({ client: makeOllamaChat({ baseUrl: ollamaBase, timeoutMs: 5000 }), model: lgModel, keepAlive }));
     note('llama_guard', true);
   } else {
@@ -310,14 +316,20 @@ export async function initSafety({ getDb, packs = [] }) {
   const events = new ContainmentEventStore({ getDb, eventBus });
   const gatekeeper = new Gatekeeper({ manifests, controls, events });
   const refStore = new RefStore();
-  const { getLLMClient } = await import('../llm-client.js');
+  const { getLLMClient, getNativeConfig } = await import('../llm-client.js');
   const reader = new QuarantinedReader({ llmClient: getLLMClient(), refStore });
 
   const { default: axios } = await import('axios');
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
+  // Native mode (plan c2a): only reported here; llm-client.js builds the per-agent clients from the same parse.
+  const nativeConfig = getNativeConfig();
+  const native = { agents: [...nativeConfig.agents.values()].map(a => ({ ...a, steering: [...a.steering] })), maxTokens: nativeConfig.maxTokens, timeoutMs: nativeConfig.timeoutMs };
+  console.log(native.agents.length
+    ? `[safety] native mode ON for ${native.agents.map(a => `${a.agentId}=${a.model}${a.steering.length ? `+${a.steering.join('+')}` : ''}`).join(', ')}`
+    : '[safety] native mode off (SAFETY_NATIVE_AGENTS names no agent)');
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, entropy });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy, native });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

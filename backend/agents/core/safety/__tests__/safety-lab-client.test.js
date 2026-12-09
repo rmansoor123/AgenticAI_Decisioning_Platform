@@ -196,4 +196,12 @@ describe('c2a lab client methods', () => {
     expect(url).toBe('http://lab/steering/reload');
     expect(init.headers['X-Safety-Admin-Token']).toBe('tok');
   });
+
+  it('nativeGenerate posts to /native/generate with the native timeout', async () => {
+    const fetchImpl = fetchReturning(res(200, { content: 'x' }));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl, nativeTimeoutMs: 1234 });
+    expect(await lab.nativeGenerate({ agentId: 'A', user: 'u' })).toEqual({ content: 'x' });
+    expect(fetchImpl.mock.calls[0][0]).toBe('http://lab/native/generate');
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ agentId: 'A', user: 'u' });
+  });
 });

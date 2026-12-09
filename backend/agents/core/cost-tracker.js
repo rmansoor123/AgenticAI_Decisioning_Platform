@@ -25,6 +25,9 @@ const PRICING_TABLE = {
   'claude-haiku-4-5-20251001': { input: 0.80, output: 4.00 },
   'claude-opus-4-6':           { input: 15.00, output: 75.00 },
   'gpt-4o-mini':               { input: 0.15, output: 0.60 },
+  // local models served by the safety-lab (native mode, c2a)
+  'native:qwen2.5-1.5b':       { input: 0, output: 0 },
+  'native:qwen2.5-7b':         { input: 0, output: 0 },
   'gpt-4o':                    { input: 2.50, output: 10.00 },
   // Fallback for unknown models
   '_default':                   { input: 3.00, output: 15.00 }

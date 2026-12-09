@@ -111,6 +111,11 @@ export class AgentSafetyHooks {
     return { result: out, verdict };
   }
 
+  /** Native mode (plan c2a): the acting local model's own probe readout, recorded as telemetry (evidence only). */
+  async recordNativeWhitebox(observation) {
+    return this.gatekeeper.recordNativeWhitebox?.(observation);
+  }
+
   async checkLlmOutput({ agentId, content }) {
     if (typeof content !== 'string' || content.length === 0) return { content, blocked: false, verdict: null };
     const verdict = await this.engine.check({ checkpoint: 'llm_output', content, contentType: 'text', agentId });

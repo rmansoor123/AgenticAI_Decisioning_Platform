@@ -31,6 +31,8 @@ export function createSafetyLabClient({
   nliTimeoutMs = 10000,
   // A warm sentinel forward pass is 50-400 ms (spec §5.2); a cold load after an idle unload takes seconds.
   whiteboxTimeoutMs = 10000,
+  // native generation: up to 1024 new tokens on the local model
+  nativeTimeoutMs = 120000,
   fetchImpl = (...args) => fetch(...args),
   adminToken = process.env.SAFETY_ADMIN_TOKEN || ''
 } = {}) {
@@ -77,6 +79,7 @@ export function createSafetyLabClient({
     whiteboxInspect: ({ text }) => request('POST', '/whitebox/inspect', { text }, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     reloadSteering: () => request('POST', '/steering/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     reloadWhitebox: () => request('POST', '/whitebox/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    nativeGenerate: (body) => request('POST', '/native/generate', body, nativeTimeoutMs),
     admissionCheck: (sizeBytes) => request('POST', '/admission/check', { sizeBytes }, 3000)
   };
 }

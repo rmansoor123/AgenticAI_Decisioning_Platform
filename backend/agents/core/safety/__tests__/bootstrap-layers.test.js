@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { buildLayers } from '../bootstrap.js';
+import { keepAliveWarning } from '../layers/llama-guard-layer.js';
 
 const okVector = { health: async () => ({ status: 'ok' }) };
 const downVector = { health: async () => { throw new Error('ECONNREFUSED'); } };
@@ -220,5 +221,26 @@ describe('buildLayers — whitebox (c1)', () => {
     const health = vi.fn(labWithModel.health);
     await buildLayers({ ...base, safetyLabClient: { ...labWithModel, health } });
     expect(health).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('keep-alive boot warning (c1 residual minor)', () => {
+  it('warns for 0 and negative keep_alive values only', () => {
+    expect(keepAliveWarning('5m')).toBe(null);
+    expect(keepAliveWarning(300)).toBe(null);
+    expect(keepAliveWarning(0)).toMatch(/every check is cold/);
+    expect(keepAliveWarning('0s')).toMatch(/every check is cold/);
+    expect(keepAliveWarning('0h0m')).toMatch(/every check is cold/);
+    expect(keepAliveWarning(-1)).toMatch(/pins Llama Guard/);
+    expect(keepAliveWarning('-1m')).toMatch(/pins Llama Guard/);
+  });
+
+  it('buildLayers logs it for SAFETY_LLAMA_GUARD_KEEP_ALIVE=0 and keeps the operator value', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { layers } = await buildLayers({ env: { SAFETY_LLAMA_GUARD_KEEP_ALIVE: '0' }, vectorClient: okVector, budget, costTracker, makeOpenAI,
+      makeOllamaChat: () => ({}), probeOllama: async () => true, moderationFactory: () => null });
+    expect(layers.find(l => l.name === 'llama_guard').keepAlive).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/SAFETY_LLAMA_GUARD_KEEP_ALIVE.*every check is cold/));
+    warn.mockRestore();
   });
 });

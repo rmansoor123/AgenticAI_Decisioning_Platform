@@ -45,6 +45,22 @@ export function parseKeepAlive(value) {
   throw new Error('invalid Llama Guard keep_alive: expected a duration such as "5m", "30s" or "1h30m", or a number of seconds');
 }
 
+const ZERO_DURATION = /^(0+(\.0+)?(ns|us|µs|ms|s|m|h))+$/i;
+
+/** Boot warning for valid but risky keep_alive values (c1 residual minor): 0 unloads Llama Guard after every check (each
+ *  check is cold and degrades llama_guard); a negative value pins it in Ollama memory forever (undoing the 5m default). */
+export function keepAliveWarning(value) {
+  if (typeof value === 'number') {
+    if (value < 0) return 'a negative keep_alive pins Llama Guard in Ollama memory forever; the 5m default unloads it when idle';
+    if (value === 0) return 'keep_alive 0 unloads Llama Guard after every check, so every check is cold and degrades llama_guard';
+    return null;
+  }
+  const v = String(value ?? '').trim();
+  if (v.startsWith('-')) return 'a negative keep_alive pins Llama Guard in Ollama memory forever; the 5m default unloads it when idle';
+  if (ZERO_DURATION.test(v)) return 'keep_alive 0 unloads Llama Guard after every check, so every check is cold and degrades llama_guard';
+  return null;
+}
+
 /**
  * Minimal Ollama native-chat client with the subset of the OpenAI chat.completions.create shape the layer uses
  * (model, messages, temperature, max_tokens, keep_alive). No retries; one timeout per call (the old OpenAI client used

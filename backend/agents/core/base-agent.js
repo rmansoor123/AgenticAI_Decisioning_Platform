@@ -119,7 +119,7 @@ export class BaseAgent {
     this.traceCollector = null;     // lazy-init via _ensureServicesInit()
     this.decisionLogger = null;     // lazy-init via _ensureServicesInit()
     this._servicesReady = false;
-    this.llmClient = getLLMClient();
+    this.llmClient = getLLMClient(this.agentId);   // native mode (c2a): a listed agent gets its own client
     this.outcomeSimulator = getOutcomeSimulator();
     this.thresholdManager = getThresholdManager();
     this.policyEngine = getPolicyEngine();
