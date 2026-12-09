@@ -23,16 +23,17 @@ def classifier_root(models_root) -> Path:
     return Path(models_root) / CLASSIFIER_SUBDIR
 
 
-def read_active(models_root):
-    """The active model's card plus its absolute dir, or None when no ACTIVE.json exists."""
-    root = classifier_root(models_root).resolve()
+def read_active(models_root, subdir=CLASSIFIER_SUBDIR):
+    """The active model's card plus its absolute dir, or None when no ACTIVE.json exists. `subdir` selects the model
+    family (safety-classifier, probes); the pointer may never leave that family's directory."""
+    root = (Path(models_root) / subdir).resolve()
     pointer = root / ACTIVE_FILE
     if not pointer.is_file():
         return None
     active = json.loads(pointer.read_text())
     model_dir = (root / str(active["dir"])).resolve()
     if root not in model_dir.parents:
-        raise ValueError("ACTIVE.json points outside the classifier directory")
+        raise ValueError(f"ACTIVE.json points outside the {subdir} directory")
     card = json.loads((model_dir / "model_card.json").read_text())
     if card.get("modelId") != active.get("modelId"):
         raise ValueError(f"ACTIVE.json names {active.get('modelId')} but the model card is {card.get('modelId')}")

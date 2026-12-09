@@ -1,5 +1,6 @@
 """safety-lab — native FastAPI service (Apple MPS) serving the constitutional classifier and the NLI
-cross-encoder (AI Trust & Safety b3; white-box methods arrive in phase c). Loopback only: the launcher
+cross-encoder (AI Trust & Safety b3) and the white-box sentinel: Qwen2.5-1.5B-Instruct probes and attention
+(/whitebox/score, /whitebox/inspect, /whitebox/reload; phase c1). Loopback only: the launcher
 (safety_lab/__main__.py, defaults 127.0.0.1:8300) refuses any non-loopback --host. Run (from backend/safety-lab):
   /opt/anaconda3/bin/python -m safety_lab
 """
@@ -17,11 +18,14 @@ from pydantic import BaseModel, Field
 from .classifier import ClassifierService, NoActiveClassifier
 from .config import ADMIN_TOKEN, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION
 from .nli import NliInputError, NliService, resolve_nli_dir
-from .resources import (AdmissionRefused, ModelManager, admit, apply_mps_memory_fraction, available_memory_bytes,
-                        mps_memory, pick_device, total_memory_bytes)
+from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, NoActiveProbes, WhiteboxService
+from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
+                        available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
+from .sentinel import resolve_sentinel_dir
 
 log = logging.getLogger("safety-lab")
 POINTER_ERRORS = (ValueError, OSError, KeyError, json.JSONDecodeError)
+ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect")
 
 
 async def sweep_forever(manager, interval):
@@ -53,12 +57,21 @@ class NliBatch(BaseModel):
     pairs: list[NliPair] = Field(min_length=1, max_length=32)
 
 
+class WhiteboxScoreRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    labels: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=len(PROBE_LABELS))
+
+
+class WhiteboxInspectRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=INSPECT_MAX_CHARS)
+
+
 def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_memory_bytes, clock=time.monotonic,
                idle_seconds=IDLE_UNLOAD_SECONDS, mps_fraction=MPS_MEMORY_FRACTION, admin_token=ADMIN_TOKEN,
-               nli_dir_fn=resolve_nli_dir, warm=True, background=True) -> FastAPI:
+               nli_dir_fn=resolve_nli_dir, sentinel_dir_fn=resolve_sentinel_dir, warm=True, background=True) -> FastAPI:
     if not admin_token:
-        log.warning("[safety-lab] SAFETY_ADMIN_TOKEN is not set: POST /classifier/reload is open to any local caller; "
-                    "set it in the repo-root .env")
+        log.warning("[safety-lab] SAFETY_ADMIN_TOKEN is not set: %s are open to any local caller; "
+                    "set it in the repo-root .env", ", ".join(ADMIN_ROUTES))
     device = device or pick_device()
     applied_fraction = apply_mps_memory_fraction(mps_fraction, device=device)
     manager = ModelManager(idle_seconds=idle_seconds, available_fn=available_fn, clock=clock)
@@ -68,9 +81,18 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     except POINTER_ERRORS as e:
         log.warning("[safety-lab] ACTIVE.json ignored: %s", e)
     nli = NliService(manager, device, dir_fn=nli_dir_fn)
+    whitebox = WhiteboxService(manager, models_root, device, dir_fn=sentinel_dir_fn)
+    try:
+        whitebox.reload()
+    except POINTER_ERRORS as e:
+        log.warning("[safety-lab] probes ACTIVE.json ignored: %s", e)
+    except RuntimeError as e:       # sentinel unresolvable: retried on the next /whitebox request (503 until then)
+        log.warning("[safety-lab] white-box sentinel unavailable at startup: %s", e)
 
     def warm_models():
-        for slot in ([ClassifierService.SLOT] if classifier.active else []) + [NliService.SLOT]:
+        # The sentinel (~2.9 GiB) is warmed only when a probe bundle is active: without one the layer is a no-op.
+        wb = [WhiteboxService.PROBES_SLOT, WhiteboxService.SENTINEL_SLOT] if whitebox.active else []
+        for slot in ([ClassifierService.SLOT] if classifier.active else []) + [NliService.SLOT] + wb:
             try:
                 with manager.use(slot):
                     pass
@@ -94,12 +116,13 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.manager = manager
     app.state.device = device
     app.state.classifier = classifier
+    app.state.whitebox = whitebox
 
     def invalid_input(e):
         return HTTPException(status_code=422, detail={"error": "invalid_input", "message": str(e)[:200]})
 
     def unavailable(e):
-        if isinstance(e, AdmissionRefused):
+        if isinstance(e, (AdmissionRefused, LargeModelBusy)):
             return HTTPException(status_code=503, detail=e.as_dict())
         log.warning("[safety-lab] model unavailable: %s", e)
         return HTTPException(status_code=503, detail={"error": "model_unavailable", "message": str(e)[:200]})
@@ -110,7 +133,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
                 "mpsMemoryFraction": applied_fraction, "idleUnloadSeconds": int(idle_seconds),
                 "memory": {"availableBytes": int(available_fn()), "totalBytes": total_memory_bytes(),
                            "mps": mps_memory() if device == "mps" else None},
-                "models": manager.snapshot(), "classifier": classifier.info(), "nli": nli.info()}
+                "models": manager.snapshot(), "classifier": classifier.info(), "nli": nli.info(),
+                **whitebox.info()}
 
     @app.post("/admission/check")
     def admission_check(req: AdmissionCheckRequest):
@@ -147,10 +171,53 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         except Exception as e:  # noqa: BLE001
             raise unavailable(e)
 
+    def require_admin(given):
+        """Constant-time compare; neither the configured nor the presented token is ever logged or echoed."""
+        if admin_token and not hmac.compare_digest((given or "").encode("utf-8"), admin_token.encode("utf-8")):
+            raise HTTPException(status_code=401, detail={"error": "admin_token_required"})
+
+    @app.post("/whitebox/score")
+    def whitebox_score(req: WhiteboxScoreRequest):
+        try:
+            return whitebox.score(req.text, req.labels)
+        except NoActiveProbes:
+            raise HTTPException(status_code=503, detail={"error": "no_model"})
+        except ValueError as e:          # text with no tokens
+            raise invalid_input(e)
+        except Exception as e:  # noqa: BLE001 - admission refusal, large model busy or a load fault (RuntimeError)
+            raise unavailable(e)
+
+    @app.post("/whitebox/inspect")
+    def whitebox_inspect(req: WhiteboxInspectRequest, x_safety_admin_token: str | None = Header(default=None)):
+        require_admin(x_safety_admin_token)
+        try:
+            return whitebox.inspect(req.text)
+        except ValueError as e:
+            raise invalid_input(e)
+        except Exception as e:  # noqa: BLE001
+            raise unavailable(e)
+
+    @app.post("/whitebox/reload")
+    def reload_whitebox(x_safety_admin_token: str | None = Header(default=None)):
+        require_admin(x_safety_admin_token)
+        try:
+            info = whitebox.reload()
+        except POINTER_ERRORS as e:      # invalid pointer or bundle (ruling Q4/Q10): the previous bundle keeps serving
+            raise HTTPException(status_code=409, detail={"error": "invalid_active_pointer", "message": str(e)[:200]})
+        except RuntimeError as e:        # sentinel unresolvable
+            raise unavailable(e)
+        if info["probes"]:
+            try:
+                with manager.use(WhiteboxService.PROBES_SLOT):
+                    with manager.use(WhiteboxService.SENTINEL_SLOT):
+                        pass
+            except Exception as e:  # noqa: BLE001
+                raise unavailable(e)
+        return whitebox.info()
+
     @app.post("/classifier/reload")
     def reload_classifier(x_safety_admin_token: str | None = Header(default=None)):
-        if admin_token and not hmac.compare_digest((x_safety_admin_token or "").encode("utf-8"), admin_token.encode("utf-8")):
-            raise HTTPException(status_code=401, detail={"error": "admin_token_required"})
+        require_admin(x_safety_admin_token)
         try:
             info = classifier.reload()
         except POINTER_ERRORS as e:
