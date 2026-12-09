@@ -37,8 +37,8 @@ beforeAll(async () => {
   store = new MessagingStore({ getDb: getDbOps });
   svc = new MessagingService({ store, getEngine: () => rt.engine, eventBus: getEventBus(), enrichUrls, createReviewCase: (a) => createSafetyReviewCase(getDbOps, a) });
   // Phase b3 puts the classifier second. A certain classifier result (>= 0.95 or <= 0.02) ends the cascade for a
-  // policy, so the per-layer assertions below run through the same runtime layers WITHOUT the classifier; the
-  // classifier path itself is covered by safety-lab-b3.integration.js.
+  // policy, so the per-layer assertions below run through the same runtime layers minus `classifier` (covered by
+  // safety-lab-b3.integration.js). c1's `whitebox` runs at agent checkpoints only, so it never sees `message`.
   engineWithoutClassifier = new SafetyEngine({
     registry: rt.registry,
     cascade: new SafetyCascade({ layers: rt.cascade.layers.filter(l => l.name !== 'classifier') }),

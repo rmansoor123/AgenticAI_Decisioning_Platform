@@ -51,8 +51,8 @@ let rt;
 let engineWithoutClassifier;
 
 // Phase b3 puts the classifier second and c1 puts whitebox fifth. A certain classifier or whitebox result ends the
-// cascade for a policy, so the per-layer assertions below run through the same runtime layers WITHOUT the classifier
-// and whitebox layers; those paths are covered by safety-lab-b3.integration.js and safety-lab-c1.integration.js.
+// cascade for a policy, so the per-layer assertions below run through the same runtime layers minus `classifier` and
+// `whitebox` (both filtered out); those paths are covered by safety-lab-b3.integration.js and safety-lab-c1.integration.js.
 const withoutClassifier = (runtime) => new SafetyEngine({
   registry: runtime.registry,
   cascade: new SafetyCascade({ layers: runtime.cascade.layers.filter(l => l.name !== 'classifier' && l.name !== 'whitebox') }),

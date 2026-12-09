@@ -14,8 +14,8 @@ const check = (engine, policyIds, checkpoint, content, context = {}) =>
   engine.check({ checkpoint, content, contentType: typeof content === 'string' ? 'text' : 'json', context, dryRun: true, policyIds, forceAllLayers: true, budgetMs: 30000 });
 const dry = (...args) => check(rt.engine, ...args);
 // Phase b3 puts the classifier second and c1 puts whitebox fifth. A certain classifier or whitebox result ends the
-// cascade for a policy, so the per-layer assertions below run through the same runtime layers WITHOUT the classifier
-// and whitebox layers; those paths are covered by safety-lab-b3.integration.js and safety-lab-c1.integration.js.
+// cascade for a policy, so the per-layer assertions below run through the same runtime layers minus `classifier` and
+// `whitebox` (both filtered out); those paths are covered by safety-lab-b3.integration.js and safety-lab-c1.integration.js.
 const dryLayer = (...args) => check(engineWithoutClassifier, ...args);
 const result = (v, id) => v.policyResults.find(r => r.policyId === id);
 
