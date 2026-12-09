@@ -172,7 +172,8 @@ export class WhiteboxLayer {
         reason: high ? 'whitebox_certain_violation' : 'whitebox_probe',
         probe: label,
         probability: round(v),
-        layer: res?.layers?.[label] ?? null,
+        // Transformer layer the probe reads. Not `layer`: the cascade tags merged evidence { layer: 'whitebox', ...e }.
+        probeLayer: res?.layers?.[label] ?? null,
         // Attention Tracker split: evidence only in c1, never part of the score.
         attentionRatio: num(att.ratio),
         instructionAttention: num(att.instructionMass),

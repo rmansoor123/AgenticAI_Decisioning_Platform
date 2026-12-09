@@ -90,7 +90,7 @@ function WhiteboxTable({ policyResults }) {
               <td className="py-1.5 font-mono">{e.policyId}</td>
               <td className="font-mono">{e.probe}</td>
               <td className="tabular-nums">{num(e.probability)}</td>
-              <td className="tabular-nums">{e.layer ?? '—'}</td>
+              <td className="tabular-nums">{e.probeLayer ?? '—'}</td>
               <td className="tabular-nums">{num(e.attentionRatio)}</td>
               <td className={e.reason === 'whitebox_certain_violation' ? 'text-red-300' : 'text-gray-400'}>{e.reason === 'whitebox_certain_violation' ? 'certain violation' : 'signal'}{e.truncated ? ' · truncated' : ''}{e.earlyExit === 'not_allowed' ? ' · early exit not allowed' : ''}</td>
               <td className="font-mono text-gray-500">{e.modelId ?? '—'}</td>
