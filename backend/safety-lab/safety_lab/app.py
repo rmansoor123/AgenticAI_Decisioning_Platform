@@ -1,6 +1,7 @@
 """safety-lab — native FastAPI service (Apple MPS) serving the constitutional classifier and the NLI
 cross-encoder (AI Trust & Safety b3) and the white-box sentinel: Qwen2.5-1.5B-Instruct probes and attention
-(/whitebox/score, /whitebox/inspect, /whitebox/reload; phase c1). Loopback only: the launcher
+(/whitebox/score, /whitebox/inspect, /whitebox/reload; phase c1), and native-mode generation (`/native/generate`) and
+steering bundles (`/steering/reload`; phase c2a). Loopback only: the launcher
 (safety_lab/__main__.py, defaults 127.0.0.1:8300) refuses any non-loopback --host. Run (from backend/safety-lab):
   /opt/anaconda3/bin/python -m safety_lab
 """
@@ -15,13 +16,15 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .classifier import POINTER_ERRORS, ClassifierService, NoActiveClassifier
-from .config import ADMIN_TOKEN, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION
+from .config import ADMIN_TOKEN, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION, SENTINEL_KEY
+from .models import resolve_model_dir
+from .native import NATIVE_MAX_NEW_TOKENS, NativeService, mps_cap_bytes
 from .nli import NliInputError, NliService, resolve_nli_dir
 from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, AddedTokenInData, NoActiveProbes, WhiteboxService, bounded_reason
 from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
                         available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
 from .sentinel import resolve_sentinel_dir
-from .steering import SteeringService
+from .steering import STEERING_VECTORS, SteeringService
 
 log = logging.getLogger("safety-lab")
 ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect", "POST /steering/reload")
@@ -65,9 +68,20 @@ class WhiteboxInspectRequest(BaseModel):
     text: str = Field(min_length=1, max_length=INSPECT_MAX_CHARS)
 
 
+class NativeGenerateRequest(BaseModel):
+    agentId: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")
+    system: str = Field(default="", max_length=20000)
+    user: str = Field(min_length=1, max_length=60000)
+    model: str = Field(default=SENTINEL_KEY, max_length=32)
+    maxTokens: int = Field(default=512, ge=1, le=NATIVE_MAX_NEW_TOKENS)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    steering: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=len(STEERING_VECTORS))
+
+
 def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_memory_bytes, clock=time.monotonic,
                idle_seconds=IDLE_UNLOAD_SECONDS, mps_fraction=MPS_MEMORY_FRACTION, admin_token=ADMIN_TOKEN,
-               nli_dir_fn=resolve_nli_dir, sentinel_dir_fn=resolve_sentinel_dir, warm=True, background=True) -> FastAPI:
+               nli_dir_fn=resolve_nli_dir, sentinel_dir_fn=resolve_sentinel_dir, native_dir_fn=resolve_model_dir,
+               mps_cap_fn=mps_cap_bytes, warm=True, background=True) -> FastAPI:
     if not admin_token:
         log.warning("[safety-lab] SAFETY_ADMIN_TOKEN is not set: %s are open to any local caller; "
                     "set it in the repo-root .env", ", ".join(ADMIN_ROUTES))
@@ -92,6 +106,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         steering.reload()
     except Exception as e:  # noqa: BLE001 - a bad steering pointer never stops the lab
         log.warning("[safety-lab] steering disabled: %s", bounded_reason(e))
+    native = NativeService(manager, whitebox, steering, device, dir_fn=native_dir_fn, mps_cap_fn=mps_cap_fn)
 
     def warm_models():
         # The sentinel (~2.9 GiB) is warmed only when a probe bundle is active: without one the layer is a no-op.
@@ -122,6 +137,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.classifier = classifier
     app.state.whitebox = whitebox
     app.state.steering = steering
+    app.state.native = native
 
     def invalid_input(e, code=None):
         detail = {"error": "invalid_input", "message": str(e)[:200]}
@@ -142,7 +158,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
                 "memory": {"availableBytes": int(available_fn()), "totalBytes": total_memory_bytes(),
                            "mps": mps_memory() if device == "mps" else None},
                 "models": manager.snapshot(), "classifier": classifier.info(), "nli": nli.info(),
-                "steering": steering.info(), **whitebox.info()}
+                "steering": steering.info(), "native": native.info(), **whitebox.info()}
 
     @app.post("/admission/check")
     def admission_check(req: AdmissionCheckRequest):
@@ -195,6 +211,19 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         except ValueError as e:          # text with no tokens
             raise invalid_input(e)
         except Exception as e:  # noqa: BLE001 - admission refusal, large model busy or a load fault (RuntimeError)
+            raise unavailable(e)
+
+    @app.post("/native/generate")
+    def native_generate(req: NativeGenerateRequest):
+        """Native mode (loopback only, like /whitebox/score): the agent's own call on a local Qwen, probed and gated-steered."""
+        try:
+            return native.generate(agent_id=req.agentId, system=req.system, user=req.user, model=req.model,
+                                   max_tokens=req.maxTokens, temperature=req.temperature, steering=req.steering)
+        except AddedTokenInData as e:
+            raise invalid_input(e, "added_token_in_data")
+        except ValueError as e:          # unknown model or vector, steering on a non-sentinel model, empty prompt
+            raise invalid_input(e)
+        except Exception as e:  # noqa: BLE001 - admission refusal, large model busy or a load fault
             raise unavailable(e)
 
     @app.post("/whitebox/inspect")
