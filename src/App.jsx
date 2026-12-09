@@ -63,6 +63,7 @@ import FinancialPlatform from './pages/FinancialPlatform'
 import DevTools from './pages/DevTools'
 import AISafetyRisks from './pages/AISafetyRisks'
 import TrustSafetyCommandCenter from './pages/TrustSafetyCommandCenter'
+import SafetyLab from './pages/SafetyLab'
 import AgentGuardrails from './pages/AgentGuardrails'
 import CascadeInspector from './pages/CascadeInspector'
 import MessagingSandbox from './pages/MessagingSandbox'
@@ -276,6 +277,7 @@ function App() {
           <Route path="/trust-safety/messaging" element={<MessagingSandbox />} />
           <Route path="/trust-safety/review" element={<SafetyReviewQueue />} />
           <Route path="/trust-safety/content-moderation" element={<ContentModeration />} />
+          <Route path="/trust-safety/lab" element={<SafetyLab />} />
           <Route path="/data-connectors" element={<DataConnectors />} />
           <Route path="/platform/reliability" element={<PlatformReliability />} />
           <Route path="/developer-portal" element={<DeveloperPortal />} />
