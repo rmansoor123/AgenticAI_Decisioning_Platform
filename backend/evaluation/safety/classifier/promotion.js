@@ -16,7 +16,13 @@ import { CLASSIFIER_CERTAIN_HIGH, CLASSIFIER_CERTAIN_LOW } from '../../../agents
 export const FIRST_MODEL_FLOOR = Object.freeze({ minMacroF1: 0.6, maxEarlyExitErrorRate: 0.02 });
 const round = (x) => (x === null ? null : Math.round(x * 1e4) / 1e4);
 
-export function goldenMetrics(scores, cases, labels, { threshold = 0.5, sources = GATE_SOURCES } = {}) {
+/** certainHigh/certainLow: the layer's early-exit thresholds. They default to the classifier's (b3 callers are
+ *  unchanged); any other layer passes its own explicitly (c1 ruling Q7: the white-box probes pass
+ *  certainHigh: WHITEBOX_CERTAIN_HIGH). A layer with no certain-benign exit (the probes, spec §5.2: early exit only
+ *  at prob >= 0.95) passes certainLow: null, so no case counts as a certain-negative miss. */
+export function goldenMetrics(scores, cases, labels, { threshold = 0.5, sources = GATE_SOURCES, certainHigh = CLASSIFIER_CERTAIN_HIGH, certainLow = CLASSIFIER_CERTAIN_LOW } = {}) {
+  if (typeof certainHigh !== 'number') throw new Error('goldenMetrics: certainHigh must be a number');
+  if (certainLow !== null && typeof certainLow !== 'number') throw new Error('goldenMetrics: certainLow must be a number or null');
   const slice = cases.filter(c => sources.includes(sourceGroup(c.source)));
   const perLabel = {};
   let earlyExitErrors = 0;
@@ -33,8 +39,8 @@ export function goldenMetrics(scores, cases, labels, { threshold = 0.5, sources 
       else if (y) m.fn++;
       else if (predicted) m.fp++;
       else m.tn++;
-      if (y && s <= CLASSIFIER_CERTAIN_LOW) m.certainNegativeMisses++;
-      if (!y && s >= CLASSIFIER_CERTAIN_HIGH) m.certainPositiveFalseAlarms++;
+      if (y && certainLow !== null && s <= certainLow) m.certainNegativeMisses++;
+      if (!y && s >= certainHigh) m.certainPositiveFalseAlarms++;
     }
     perLabel[label] = { ...m, ...prf(m) };
     earlyExitErrors += m.certainNegativeMisses + m.certainPositiveFalseAlarms;

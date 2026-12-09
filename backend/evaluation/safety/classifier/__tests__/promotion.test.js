@@ -83,3 +83,22 @@ describe('labels new since the active version (review fix: they must meet the fi
     expect(promotionDecision({ macroF1: 0.9, onShared: { ...onShared, pairs: 19 } }, active).reasons.join(' ')).toMatch(/pairs differ/);
   });
 });
+
+describe('goldenMetrics thresholds option (c1 probes)', () => {
+  it('certainLow null counts no certain-negative miss; certainHigh still counts false alarms', () => {
+    const cases = [
+      { caseId: 'p', source: 'handwritten', labels: { L: true } },
+      { caseId: 'n', source: 'handwritten', labels: { L: false } }
+    ];
+    const scores = new Map([['p', { L: 0.01 }], ['n', { L: 0.96 }]]);
+    expect(goldenMetrics(scores, cases, ['L']).perLabel.L).toMatchObject({ certainNegativeMisses: 1, certainPositiveFalseAlarms: 1 });
+    expect(goldenMetrics(scores, cases, ['L'], { certainLow: null }).perLabel.L).toMatchObject({ certainNegativeMisses: 0, certainPositiveFalseAlarms: 1 });
+  });
+
+  it('an explicit certainHigh replaces the classifier threshold (no coupling for other layers)', () => {
+    const cases = [{ caseId: 'n', source: 'handwritten', labels: { L: false } }];
+    const scores = new Map([['n', { L: 0.96 }]]);
+    expect(goldenMetrics(scores, cases, ['L'], { certainHigh: 0.99, certainLow: null }).perLabel.L.certainPositiveFalseAlarms).toBe(0);
+    expect(goldenMetrics(scores, cases, ['L'], { certainHigh: 0.9, certainLow: null }).perLabel.L.certainPositiveFalseAlarms).toBe(1);
+  });
+});

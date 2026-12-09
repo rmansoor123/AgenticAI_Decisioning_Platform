@@ -144,3 +144,19 @@ describe('early-exit backfill for the active model', () => {
     expect(run.mock.calls[0][0]).toMatchObject({ reload: false });
   });
 });
+
+describe('earlyExitAllowlist directions option (c1 probes)', () => {
+  it('a direction the layer does not have is never allowed, and the fingerprint reflects it', () => {
+    const perLabel = { L: { tp: 12, fn: 0, fp: 0, tn: 12, certainNegativeMisses: 0, certainPositiveFalseAlarms: 0 } };
+    const both = earlyExitAllowlist(perLabel, { source: 'gate', now: 't' });
+    const positiveOnly = earlyExitAllowlist(perLabel, { source: 'gate', now: 't', directions: ['positive'] });
+    expect(both.labels.L.negative.allowed).toBe(true);
+    expect(positiveOnly.labels.L.positive.allowed).toBe(true);
+    expect(positiveOnly.labels.L.negative).toMatchObject({ allowed: false, disabled: true });
+    expect(positiveOnly.fingerprint).not.toBe(both.fingerprint);
+  });
+
+  it('rejects an unknown direction rather than silently disabling both', () => {
+    expect(() => earlyExitAllowlist({}, { source: 'gate', now: 't', directions: ['pos'] })).toThrow(/direction/);
+  });
+});
