@@ -15,7 +15,10 @@
  * version can be served until then (see classifier-layer.js header). With no
  * trained model the layer is disabled (no-op, not degraded) with one startup warning.
  *
- * Phase c1: A SemanticEntropyEstimator is handed to the agent hooks for tier-3 decisions when
+ * Phase c1: the whitebox layer (sentinel probes + attention) is installed fifth, between similarity and
+ * llama_guard, whenever a lab client exists; its cache tag is seeded from /health probes.modelId (one /health call
+ * serves both lab layers). With no active probe bundle it is a no-op with one startup warning.
+ * A SemanticEntropyEstimator is handed to the agent hooks for tier-3 decisions when
  * SAFETY_SEMANTIC_ENTROPY_SAMPLES >= 2 (see grounding/semantic-entropy.js). It is not a cascade layer and is not in
  * layerStatus; it shares the grounding layer's OpenAI client, the SafetyBudget/SafetyRateLimiter and the lab NLI
  * client (safety:nli breaker).
@@ -30,6 +33,7 @@ import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
 import { createSemanticEntropyEstimator } from './grounding/semantic-entropy.js';
 import { ClassifierLayer } from './layers/classifier-layer.js';
+import { WhiteboxLayer } from './layers/whitebox-layer.js';
 import { createSafetyLabClient, createNliClient } from './layers/safety-lab-client.js';
 import { createSafetyRateLimiter } from './llm-rate-limiter.js';
 import { ExemplarStore } from './exemplar-store.js';
@@ -78,6 +82,8 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     if (!installed || reason) console.warn(`[safety] ${name} layer ${installed ? 'installed with warning' : 'NOT installed'}: ${reason}`);
   };
 
+  let labHealth = null;      // one /health call at boot serves the classifier and the whitebox layer
+  let labDownReason = null;
   if (safetyLabClient) {
     let labReason = null;
     let version = null;
@@ -86,6 +92,7 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     let noModel = false;
     try {
       const health = await safetyLabClient.health({ timeoutMs: 3000 });
+      labHealth = health;
       if (!health?.classifier?.modelId) {
         noModel = true;
         labReason = 'safety-lab has no active classifier; layer disabled (no-op, verdicts not degraded) until one is trained — train one: npm run safety:classifier:train -- --promote';
@@ -95,7 +102,7 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
         earlyExitFingerprint = health.classifier.earlyExit?.fingerprint ?? null;
       }
     } catch (err) {
-      labReason = `safety-lab unreachable at startup (${err.message}); installed behind its circuit breaker, cache tag unseeded — start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab`;
+      labDownReason = labReason = `safety-lab unreachable at startup (${err.message}); installed behind its circuit breaker, cache tag unseeded — start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab`;
     }
     const classifier = new ClassifierLayer({ client: safetyLabClient, modelId, modelVersion: version, earlyExitFingerprint });
     if (noModel) classifier.markNoModelWarned();
@@ -115,6 +122,21 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   }
   layers.push(new SimilarityLayer({ vectorClient }));
   note('similarity', true, vectorReason);
+
+  // Layer 5 (phase c1): the white-box sentinel, between similarity and Llama Guard.
+  if (safetyLabClient) {
+    const probes = labHealth?.probes ?? null;
+    const whitebox = new WhiteboxLayer({ client: safetyLabClient, modelId: probes?.modelId ?? null, earlyExitFingerprint: probes?.earlyExit?.fingerprint ?? null });
+    let reason = labDownReason;
+    if (!reason && !probes?.modelId) {
+      whitebox.markNoModelWarned();
+      reason = 'safety-lab has no active probe bundle; layer disabled (no-op, verdicts not degraded) until one is trained — train one: npm run safety:whitebox:train -- --promote';
+    }
+    layers.push(whitebox);
+    note('whitebox', true, reason);
+  } else {
+    note('whitebox', false, 'no safety-lab client configured');
+  }
 
   const lgModel = env.SAFETY_LLAMA_GUARD_MODEL || 'llama-guard3:8b';
   const ollamaBase = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';

@@ -7,7 +7,7 @@ const budget = { canSpend: async () => true, record: async () => {} };
 const costTracker = { recordCost: () => ({ costUsd: 0 }) };
 const makeOpenAI = vi.fn((opts) => ({ opts }));
 const moderation = () => ({ name: 'moderation', expensive: false, supports: () => true, evaluate: async () => ({}) });
-const labWithModel = { health: async () => ({ classifier: { modelId: 'SCLF-1' } }), nliClassify: async () => ({}), nliClassifyBatch: async () => [] };
+const labWithModel = { health: async () => ({ classifier: { modelId: 'SCLF-1' }, probes: { modelId: 'SPRB-1', earlyExit: { fingerprint: 'fp7' } } }), nliClassify: async () => ({}), nliClassifyBatch: async () => [] };
 const labNoModel = { health: async () => ({ classifier: null }) };
 const labDown = { health: async () => { throw new Error('ECONNREFUSED'); } };
 
@@ -17,7 +17,7 @@ describe('buildLayers', () => {
       env: { OPENAI_API_KEY: 'sk-test', SAFETY_LLAMA_GUARD_MODEL: 'llama-guard3:8b', OLLAMA_BASE_URL: 'http://localhost:11434/v1' },
       vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: moderation, safetyLabClient: labWithModel
     });
-    expect(layers.map(l => l.name)).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
+    expect(layers.map(l => l.name)).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge', 'grounding']);
     expect(layerStatus.every(s => s.installed && !s.reason)).toBe(true);
     expect(makeOpenAI).toHaveBeenCalledWith(expect.objectContaining({ baseURL: 'http://localhost:11434/v1' }));
   });
@@ -157,5 +157,37 @@ describe('buildLayers — semantic entropy (c1)', () => {
     const noKey = await buildLayers({ ...base, env: { SAFETY_SEMANTIC_ENTROPY_SAMPLES: '5' } });
     expect(noKey.entropy).toBe(null);
     log.mockRestore();
+  });
+});
+
+describe('buildLayers — whitebox (c1)', () => {
+  const base = { env: { OPENAI_API_KEY: 'sk-test' }, vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: moderation };
+
+  it('installs whitebox between similarity and llama_guard with its cache tag seeded from /health probes', async () => {
+    const { layers, layerStatus } = await buildLayers({ ...base, safetyLabClient: labWithModel });
+    const names = layers.map(l => l.name);
+    expect(names.indexOf('whitebox')).toBe(names.indexOf('similarity') + 1);
+    expect(names.indexOf('llama_guard')).toBe(names.indexOf('whitebox') + 1);
+    expect(layers.find(l => l.name === 'whitebox').cacheTag()).toBe('SPRB-1+ee:fp7');
+    expect(layerStatus.find(s => s.name === 'whitebox')).toEqual({ name: 'whitebox', installed: true, reason: null });
+  });
+
+  it('says how to train when the lab has no active probe bundle, and stays installed when the lab is down', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const noBundle = await buildLayers({ ...base, safetyLabClient: labNoModel });
+    expect(noBundle.layerStatus.find(s => s.name === 'whitebox').reason).toContain('safety:whitebox:train');
+    const down = await buildLayers({ ...base, safetyLabClient: labDown });
+    expect(down.layers.map(l => l.name)).toContain('whitebox');
+    expect(down.layerStatus.find(s => s.name === 'whitebox').reason).toContain('python -m safety_lab');
+    const none = await buildLayers({ ...base });
+    expect(none.layers.map(l => l.name)).not.toContain('whitebox');
+    expect(none.layerStatus.find(s => s.name === 'whitebox')).toMatchObject({ installed: false });
+    warn.mockRestore();
+  });
+
+  it('calls the lab /health once at boot for both lab layers', async () => {
+    const health = vi.fn(labWithModel.health);
+    await buildLayers({ ...base, safetyLabClient: { ...labWithModel, health } });
+    expect(health).toHaveBeenCalledTimes(1);
   });
 });

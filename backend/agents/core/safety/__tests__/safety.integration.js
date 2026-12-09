@@ -55,7 +55,7 @@ let engineWithoutClassifier;
 // classifier path itself is covered by safety-lab-b3.integration.js.
 const withoutClassifier = (runtime) => new SafetyEngine({
   registry: runtime.registry,
-  cascade: new SafetyCascade({ layers: runtime.cascade.layers.filter(l => l.name !== 'classifier') }),
+  cascade: new SafetyCascade({ layers: runtime.cascade.layers.filter(l => l.name !== 'classifier' && l.name !== 'whitebox') }),
   controls: runtime.controls,
   verdictStore: runtime.verdictStore
 });
@@ -80,7 +80,7 @@ describe('safety runtime on the real stack', () => {
     const row = await getDbOps().getById('safety_policies', 'policy_id', 'TS-AGENT-PROMPT-INJECTION');
     expect(row.data).toMatchObject({ mode: 'block' });
     expect(rt.registry.list().length).toBeGreaterThanOrEqual(10);
-    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'llama_guard', 'llm_judge', 'grounding']);
+    expect(rt.cascade.installedLayerNames()).toEqual(['rules', 'classifier', 'moderation', 'similarity', 'whitebox', 'llama_guard', 'llm_judge', 'grounding']);
   });
 
   it('blocks direct injection and persists the verdict', async () => {

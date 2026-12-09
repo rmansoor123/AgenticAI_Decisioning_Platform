@@ -24,7 +24,7 @@ beforeAll(async () => {
   rt = await initSafety({ getDb: getDbOps });
   engineWithoutClassifier = new SafetyEngine({
     registry: rt.registry,
-    cascade: new SafetyCascade({ layers: rt.cascade.layers.filter(l => l.name !== 'classifier') }),
+    cascade: new SafetyCascade({ layers: rt.cascade.layers.filter(l => l.name !== 'classifier' && l.name !== 'whitebox') }),
     controls: rt.controls,
     verdictStore: rt.verdictStore
   });
