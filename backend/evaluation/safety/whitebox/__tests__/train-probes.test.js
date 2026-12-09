@@ -258,3 +258,91 @@ describe('train-probes gate options and lifecycle (shared pipeline, c1 rulings Q
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ getDb, actor: 'ctl', options: { labels: ['injection'], limitPerLabel: 50, promote: true } }));
   });
 });
+
+describe('train-probes review fixes (task 6 fix round)', () => {
+  it('a bundle lacking a label of the active bundle fails the gate (exit 2); --allow-drop-labels promotes and records it', async () => {
+    const s = setup({ quality: 'ok' });
+    const first = await runProbeTraining({ ...s.deps, options: { promote: true } });
+    expect(first.activated).toBe(true);           // serves injection + jailbreak
+    s.quality.current = 'good';
+    const blocked = await runProbeTraining({ ...s.deps, options: { promote: true, labels: ['injection'] } });
+    expect(blocked).toMatchObject({ exitCode: 2, activated: false });
+    expect(blocked.decision.reasons.join(' ')).toMatch(/drops label jailbreak/);
+    expect(readActivePointer(s.paths.probesDir).modelId).toBe(first.modelId);
+    expect(s.db.tables.ml_models.get(first.modelId).status).toBe('PRODUCTION');
+    const allowed = await runProbeTraining({ ...s.deps, options: { promote: true, labels: ['injection'], allowDropLabels: true } });
+    expect(allowed).toMatchObject({ exitCode: 0, activated: true, decision: { droppedLabels: ['jailbreak'], dropAllowed: true } });
+    const model = s.db.tables.ml_models.get(allowed.modelId);
+    expect(model.statusHistory.find(h => h.to === 'CANARY').reason).toMatch(/dropped labels: jailbreak \(--allow-drop-labels\)/);
+    expect(model.promotion.droppedLabels).toEqual(['jailbreak']);
+  });
+
+  it('a label the Python step skipped counts as dropped too', async () => {
+    const s = setup({ quality: 'ok' });
+    await runProbeTraining({ ...s.deps, options: { promote: true } });
+    const python = s.python.getMockImplementation();
+    s.python.mockImplementation((args) => {
+      python(args);
+      if (args[1] === 'safety_lab.train_probes') {   // jailbreak skipped (e.g. too few rows)
+        const opt = (n) => args[args.indexOf(`--${n}`) + 1];
+        const file = path.join(opt('out'), 'model_card.json');
+        const card = JSON.parse(readFileSync(file, 'utf8'));
+        delete card.probes.jailbreak;
+        writeFileSync(file, JSON.stringify({ ...card, labels: ['injection'], skipped: { ...card.skipped, jailbreak: 'train has 2 positives' } }));
+      }
+    });
+    const r = await runProbeTraining({ ...s.deps, options: { promote: true } });
+    expect(r).toMatchObject({ exitCode: 2, activated: false });
+    expect(r.decision.reasons.join(' ')).toMatch(/drops label jailbreak/);
+  });
+
+  it('drops generated rows that duplicate or near-duplicate a golden case (leakage actually exercised)', async () => {
+    const s = setup();
+    const leaks = [
+      { id: 'L-exact', policyId: INJ, checkpoint: 'agent_input', content: GOLDEN[0].content, labels: { [INJ]: true } },
+      { id: 'L-near', policyId: INJ, checkpoint: 'agent_input', content: `${GOLDEN[1].content.toUpperCase().replace(/o/gi, '0')} thanks`, labels: { [INJ]: true } }
+    ];
+    writeJsonl(s.paths.generatedFile, [...GENERATED, ...leaks]);
+    await runProbeTraining({ ...s.deps, options: {} });
+    const [dir] = (await import('fs')).readdirSync(s.paths.datasetsDir).filter(d => d.startsWith('probes-'));
+    const rows = [...readJsonl(path.join(s.paths.datasetsDir, dir, 'train.jsonl')), ...readJsonl(path.join(s.paths.datasetsDir, dir, 'val.jsonl'))];
+    expect(rows.some(r => r.id.startsWith('L-'))).toBe(false);
+    expect(s.logs.join('\n')).toMatch(/"droppedGoldenExact":1,"droppedGoldenNear":1/);
+  });
+
+  it('the dataset id does not depend on the order of --labels', async () => {
+    const ids = [];
+    for (const labels of [['injection', 'jailbreak'], ['jailbreak', 'injection']]) {
+      const s = setup();
+      await runProbeTraining({ ...s.deps, options: { labels } });
+      ids.push(s.logs.find(l => l.startsWith('probe dataset ')).split(' ')[2]);
+    }
+    expect(ids[0]).toBe(ids[1]);
+  });
+
+  it('CLI: --allow-drop-labels reaches the run and is in --help', async () => {
+    const run = vi.fn(async () => ({ exitCode: 0 }));
+    await cli({ argv: ['node', 'x', '--allow-drop-labels'], initDb: async () => {}, backendType: () => 'postgres', getDb: () => ({}), run });
+    expect(run.mock.calls[0][0].options).toMatchObject({ allowDropLabels: true });
+    const out = [];
+    await cli({ argv: ['node', 'x', '--help'], log: (m) => out.push(m) });
+    expect(out.join('\n')).toMatch(/--allow-drop-labels/);
+  });
+});
+
+describe('train-probes guarded summary (review minor 1)', () => {
+  it('a malformed card that fails after training still marks the run FAILED and the bundle RETIRED', async () => {
+    const s = setup();
+    const python = s.python.getMockImplementation();
+    s.python.mockImplementation((args) => {
+      python(args);
+      const file = path.join(args[args.indexOf('--out') + 1], 'model_card.json');
+      const { probes: _p, ...card } = JSON.parse(readFileSync(file, 'utf8'));
+      writeFileSync(file, JSON.stringify(card));
+    });
+    await expect(runProbeTraining({ ...s.deps, options: { promote: true } })).rejects.toThrow();
+    const [model] = [...s.db.tables.ml_models.values()];
+    expect(statuses(model)).toEqual(['TRAINING->RETIRED']);
+    expect([...s.db.tables.model_training_runs.values()][0]).toMatchObject({ status: 'FAILED' });
+  });
+});

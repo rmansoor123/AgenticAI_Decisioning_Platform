@@ -18,7 +18,7 @@
  *  Activation re-reads ACTIVE.json first and refuses (exit 3) if another run changed it; a failed PRODUCTION write
  *  restores the previous pointer; a failed or mismatched lab reload exits 4 (activated, reload pending).
  * Requires DB_BACKEND=postgres (refuses otherwise). Run from the repo root.
- * Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--actor name] [--python path]
+ * Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
  */
 import 'dotenv/config';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
@@ -52,7 +52,7 @@ export async function runClassifierTraining({
   getDb, options = {}, actor = 'classifier-trainer', paths = DEFAULT_PATHS, python = pythonRunner(), safetyLab = createSafetyLabClient(),
   loadPolicies = liveClassifierPolicies, log = console.log, warn = console.warn, clock = () => new Date()
 }) {
-  const { epochs = 3, maxSteps = 0, limitPerLabel = 0, promote = false } = options;
+  const { epochs = 3, maxSteps = 0, limitPerLabel = 0, promote = false, allowDropLabels = false } = options;
   if (!existsSync(paths.generatedFile)) {
     throw new Error(`no training data at ${paths.generatedFile}: the controller runs npm run safety:classifier:generate -- --max-usd 3 first`);
   }
@@ -92,7 +92,7 @@ export async function runClassifierTraining({
       const activeCard = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
       const shared = labels.filter(l => activeCard.labels.includes(l));
       const activeScores = score(pointer.absDir, path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`));
-      active = { modelId: pointer.modelId, ...goldenMetrics(activeScores, ds.goldenEval, shared) };
+      active = { modelId: pointer.modelId, labels: activeCard.labels, ...goldenMetrics(activeScores, ds.goldenEval, shared) };
       candidate.onShared = goldenMetrics(candScores, ds.goldenEval, shared);
       // Labels this version adds (e.g. a policy created since the last activation) have no baseline: they must
       // meet the first-model floor on their own (promotionDecision, candidate.onNew).
@@ -103,8 +103,8 @@ export async function runClassifierTraining({
   };
 
   return runTrainingPipeline({
-    getDb, registry: classifierRegistry, pointerDir: paths.classifierDir, repoRoot: paths.repoRoot, actor, promote, log, warn, clock,
-    tag: 'classifier', noun: 'version', pointerName: 'ACTIVE.json',
+    getDb, registry: classifierRegistry, pointerDir: paths.classifierDir, repoRoot: paths.repoRoot, actor, promote, allowDropLabels, log, warn, clock,
+    tag: 'classifier', noun: 'version', pointerName: 'ACTIVE.json', nothingServed: 'no model',
     registerFields: { baseModel: 'answerdotai/ModernBERT-base', labels, constitutionHashes: hashes, datasetId: ds.datasetId },
     runFields: { datasetId: ds.datasetId, trainingDataCount: ds.train.length, validationDataCount: ds.val.length, epochs, device: 'mps' },
     trainingData: { samples: ds.train.length, validationSamples: ds.val.length, datasets: [`dataset_${ds.datasetId}`], stats: ds.stats },
@@ -118,17 +118,19 @@ export async function runClassifierTraining({
   });
 }
 
-export const USAGE = `Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--actor name] [--python path]
+export const USAGE = `Usage: npm run safety:classifier:train -- [--epochs 3] [--max-steps 0] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
   --epochs N           training epochs (default 3, >= 1)
   --max-steps N        stop after N optimizer steps (default 0 = no limit)
   --limit-per-label N  cap generated records per policy (default 0 = no cap)
   --promote            activate the version if the golden gate passes
+  --allow-drop-labels  accept a version lacking labels the active version has (otherwise the gate fails);
+                       the dropped labels are recorded in the promotion decision and the status history
   --actor NAME         recorded in ml_models statusHistory (default $USER)
   --python PATH        python for the safety-lab CLIs (default ${DEFAULT_PYTHON})
   --help, -h           print this and exit (no DB access)
 Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated), 3 the active version changed during the run (not
 activated), 4 activated but the safety-lab reload failed or serves another model (it loads ACTIVE.json at its next start).`;
-const CLI_FLAGS = Object.freeze({ epochs: 'value', 'max-steps': 'value', 'limit-per-label': 'value', promote: 'boolean', actor: 'value', python: 'value' });
+const CLI_FLAGS = Object.freeze({ epochs: 'value', 'max-steps': 'value', 'limit-per-label': 'value', promote: 'boolean', 'allow-drop-labels': 'boolean', actor: 'value', python: 'value' });
 
 /** CLI entry: strict flags (--help/-h prints usage), then refuses unless the database factory is on Postgres;
  *  returns the process exit code. */
@@ -141,7 +143,8 @@ export async function cli({
       epochs: intOption(values, 'epochs', 3, 1),
       maxSteps: intOption(values, 'max-steps', 0, 0),
       limitPerLabel: intOption(values, 'limit-per-label', 0, 0),
-      promote: values.promote === true
+      promote: values.promote === true,
+      ...(values['allow-drop-labels'] === true ? { allowDropLabels: true } : {})
     })
   });
 }

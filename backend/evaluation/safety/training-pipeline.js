@@ -8,8 +8,9 @@
  *     disagree or when the registry marks a PRODUCTION model that nothing serves
  *  2. ml_models record (TRAINING) + model_training_runs record (RUNNING), via the database factory (awaited db_ops)
  *  3. `train` (trains, scores the candidate and the active model on the golden gate slice). Any failure here marks
- *     the run FAILED and the model TRAINING -> RETIRED, then rethrows the original error (never the bookkeeping one)
- *  4. golden gate (classifier/promotion.js) + per-label early-exit allowlist (classifier/early-exit.js) written into
+ *     the run FAILED and the model TRAINING -> RETIRED (so does a failure in the gate/allowlist/summary step), then rethrows the original error (never the bookkeeping one)
+ *  4. golden gate (classifier/promotion.js; a candidate lacking a label the active model has fails unless
+ *     --allow-drop-labels) + per-label early-exit allowlist (classifier/early-exit.js) written into
  *     the candidate's model_card.json; metrics recorded; status SHADOW
  *  5. gate FAILED: exit 2. Gate passed without --promote: stays SHADOW, exit 0. With --promote: refuses (exit 3) if
  *     the pointer changed during the run; SHADOW -> CANARY, pointer written, CANARY -> PRODUCTION (a failed write
@@ -43,7 +44,8 @@ const DIRECTION_SIGN = Object.freeze({ positive: '+', negative: '-' });
 
 /**
  * The shared pipeline. Model-specific parts are injected:
- *  - promote: activate when the gate passes (--promote)
+ *  - promote: activate when the gate passes (--promote); allowDropLabels: accept a candidate lacking labels the
+ *    active model has (--allow-drop-labels; otherwise the gate fails)
  *  - registry: a createModelRegistry(...) instance; pointerDir: the directory holding ACTIVE.json and the model dirs
  *  - tag: the warning prefix ('classifier' -> "[classifier] ..."); noun: 'version' | 'bundle'; pointerName: how logs
  *    name the pointer file
@@ -51,17 +53,18 @@ const DIRECTION_SIGN = Object.freeze({ positive: '+', negative: '-' });
  *  - runFields: model_training_runs fields (datasetId, trainingDataCount, validationDataCount, device, ...)
  *  - trainingData: the ml_models trainingData summary
  *  - train({ modelId, runId, version, outDir, pointer }) -> { card, candidate, active } (candidate/active are
- *    goldenMetrics results with modelId, plus candidate.onShared/onNew when there is an active model)
+ *    goldenMetrics results with modelId, plus candidate.onShared/onNew when there is an active model; active.labels
+ *    is the active card's full label list, card.labels the candidate's trained labels)
  *  - earlyExitOptions: earlyExitAllowlist options (criteria, directions, disabledLabels)
  *  - summarize({ card, candidate, active, earlyExit, allowed }) -> { metrics, run, model }: extra ml_models metrics,
  *    extra COMPLETED-run fields and extra ml_models fields
  *  - reload() -> the modelId the lab serves after its reload (throws when the lab cannot be reached); reloadHint:
- *    the admin call that reloads it by hand
+ *    the admin call that reloads it by hand; nothingServed: how the reload warning names an empty lab
  * Returns { exitCode, modelId, runId, decision, activated }.
  */
 export async function runTrainingPipeline({
-  getDb, registry, pointerDir, repoRoot, actor, promote = false, log = console.log, warn = console.warn, clock = () => new Date(),
-  tag, noun = 'version', pointerName = 'ACTIVE.json',
+  getDb, registry, pointerDir, repoRoot, actor, promote = false, allowDropLabels = false, log = console.log, warn = console.warn, clock = () => new Date(),
+  tag, noun = 'version', pointerName = 'ACTIVE.json', nothingServed = `no ${noun}`,
   registerFields = {}, runFields = {}, trainingData, train, earlyExitOptions = {}, summarize = () => ({}), reload, reloadHint
 }) {
   const now = () => clock().toISOString();
@@ -81,9 +84,25 @@ export async function runTrainingPipeline({
   const run = { runId, modelId, status: 'RUNNING', ...runFields, startedAt: now() };
   await registry.recordRun(getDb, run);
 
-  let card, candidate, active;
+  // Everything from training to the summary is guarded: any failure marks the run FAILED and the model RETIRED.
+  let card, candidate, active, decision, earlyExit, allowed, extra;
   try {
     ({ card, candidate, active = null } = await train({ modelId, runId, version, outDir, pointer }));
+    if (!Array.isArray(card?.labels)) throw new Error(`model card of ${modelId} has no labels list`);
+    if (active) {
+      if (!Array.isArray(active.labels)) throw new Error('the train step must return the active model\'s labels (active.labels)');
+      // A label the active model serves and the candidate lacks (not requested, or skipped by the trainer).
+      candidate.droppedLabels = active.labels.filter(l => !card.labels.includes(l));
+    }
+    decision = promotionDecision(candidate, active, { allowDropLabels });
+    // Ruling FI2: the per-label early-exit allowlist from the same gate-slice scores, written into the candidate's
+    // card before any activation, so the lab serves it with the weights. The promotion floor itself is unchanged.
+    earlyExit = earlyExitAllowlist(candidate.perLabel, { source: 'gate', now: now(), ...earlyExitOptions });
+    writeCardEarlyExit(outDir, earlyExit);
+    allowed = allowedFlags(earlyExit);
+    const directions = earlyExitOptions.directions ?? ['positive', 'negative'];
+    log(`early-exit allowlist ${earlyExit.fingerprint}: ${Object.entries(allowed).map(([l, d]) => `${l} ${directions.map(dir => `${DIRECTION_SIGN[dir]}${d[dir] ? 'Y' : 'n'}`).join('/')}`).join(', ')}`);
+    extra = summarize({ card, candidate, active, earlyExit, allowed }) || {};
   } catch (err) {
     try {
       await registry.recordRun(getDb, { ...run, status: 'FAILED', completedAt: now(), error: err.message });
@@ -94,19 +113,11 @@ export async function runTrainingPipeline({
     throw err; // the training/evaluation error, never the bookkeeping one
   }
 
-  const decision = promotionDecision(candidate, active);
-  // Ruling FI2: the per-label early-exit allowlist from the same gate-slice scores, written into the candidate's card
-  // before any activation, so the lab serves it with the weights. The promotion floor itself is unchanged.
-  const earlyExit = earlyExitAllowlist(candidate.perLabel, { source: 'gate', now: now(), ...earlyExitOptions });
-  writeCardEarlyExit(outDir, earlyExit);
-  const allowed = allowedFlags(earlyExit);
-  const directions = earlyExitOptions.directions ?? ['positive', 'negative'];
-  log(`early-exit allowlist ${earlyExit.fingerprint}: ${Object.entries(allowed).map(([l, d]) => `${l} ${directions.map(dir => `${DIRECTION_SIGN[dir]}${d[dir] ? 'Y' : 'n'}`).join('/')}`).join(', ')}`);
-  const extra = summarize({ card, candidate, active, earlyExit, allowed }) || {};
   const metrics = {
     golden: { macroF1: candidate.macroF1, earlyExitErrors: candidate.earlyExitErrors, earlyExitErrorRate: candidate.earlyExitErrorRate, pairs: candidate.pairs, sources: candidate.sources, perLabel: candidate.perLabel, earlyExit: { fingerprint: earlyExit.fingerprint, allowed } },
     comparedWith: active ? { modelId: active.modelId, macroF1: active.macroF1, earlyExitErrors: active.earlyExitErrors, pairs: active.pairs, candidateOnShared: { macroF1: candidate.onShared.macroF1, earlyExitErrors: candidate.onShared.earlyExitErrors, pairs: candidate.onShared.pairs },
-      candidateOnNew: candidate.onNew ? { labels: Object.keys(candidate.onNew.perLabel), macroF1: candidate.onNew.macroF1, earlyExitErrors: candidate.onNew.earlyExitErrors, earlyExitErrorRate: candidate.onNew.earlyExitErrorRate, pairs: candidate.onNew.pairs } : null } : null,
+      candidateOnNew: candidate.onNew ? { labels: Object.keys(candidate.onNew.perLabel), macroF1: candidate.onNew.macroF1, earlyExitErrors: candidate.onNew.earlyExitErrors, earlyExitErrorRate: candidate.onNew.earlyExitErrorRate, pairs: candidate.onNew.pairs } : null,
+      droppedLabels: candidate.droppedLabels ?? [] } : null,
     ...extra.metrics
   };
   await registry.recordRun(getDb, { ...run, status: 'COMPLETED', completedAt: now(), metrics, ...extra.run });
@@ -140,10 +151,11 @@ export async function runTrainingPipeline({
     log(`not activated: the active ${noun} changed during this run (${pointer?.modelId ?? 'none'} -> ${current?.modelId ?? 'none'}); ${modelId} stays SHADOW. Re-run to compare against ${current?.modelId ?? `no active ${noun}`}.`);
     return { ...result, exitCode: ACTIVE_CHANGED_EXIT_CODE };
   }
-  await registry.transition(getDb, modelId, { status: 'CANARY', reason: `golden gate passed vs ${baseline}`, actor, now: now() });
+  const dropNote = decision.droppedLabels?.length ? `; dropped labels: ${decision.droppedLabels.join(', ')} (--allow-drop-labels)` : '';
+  await registry.transition(getDb, modelId, { status: 'CANARY', reason: `golden gate passed vs ${baseline}${dropNote}`, actor, now: now() });
   writeActivePointer({ modelId, dirName: modelId }, pointerDir);
   try {
-    await registry.transition(getDb, modelId, { status: 'PRODUCTION', reason: `activated: ${pointerName} points at this ${noun}`, actor, now: now() });
+    await registry.transition(getDb, modelId, { status: 'PRODUCTION', reason: `activated: ${pointerName} points at this ${noun}${dropNote}`, actor, now: now() });
   } catch (err) {
     // Keep the pointer and ml_models consistent: put the pointer back as it was before this activation. A failing
     // restore is warned about but never replaces the original PRODUCTION error.
@@ -169,7 +181,7 @@ export async function runTrainingPipeline({
       log(`safety-lab now serves ${served}`);
       return { ...result, activated: true, exitCode: 0 };
     }
-    warn(`${prefix} safety-lab reload serves ${served ?? `no ${noun}`}, expected ${modelId}; restart the safety-lab or ${reloadHint}`);
+    warn(`${prefix} safety-lab reload serves ${served ?? nothingServed}, expected ${modelId}; restart the safety-lab or ${reloadHint}`);
   } catch (err) {
     warn(`${prefix} safety-lab reload failed (${err.message}); it loads ${pointerName} at its next start`);
   }

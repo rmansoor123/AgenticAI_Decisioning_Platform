@@ -114,3 +114,16 @@ describe('goldenMetrics threshold guard (task 5 minor: NaN)', () => {
     expect(goldenMetrics(scores, cases, ['L'], { certainLow: null }).pairs).toBe(1);
   });
 });
+
+describe('labels the active version has and the candidate lacks (c1 task 6 ruling: dropped labels)', () => {
+  const m = { macroF1: 0.9, earlyExitErrors: 0, pairs: 10 };
+  it('fails the gate unless dropping them is explicitly allowed, and records them in the decision', () => {
+    const blocked = promotionDecision({ ...m, onShared: m, droppedLabels: ['Q'] }, { modelId: 'A', ...m });
+    expect(blocked.promote).toBe(false);
+    expect(blocked.reasons.join(' ')).toMatch(/drops label Q .*--allow-drop-labels/);
+    expect(blocked.droppedLabels).toEqual(['Q']);
+    const allowed = promotionDecision({ ...m, onShared: m, droppedLabels: ['Q', 'R'] }, { modelId: 'A', ...m }, { allowDropLabels: true });
+    expect(allowed).toMatchObject({ promote: true, reasons: [], droppedLabels: ['Q', 'R'], dropAllowed: true });
+    expect(promotionDecision({ ...m, onShared: m, droppedLabels: [] }, { modelId: 'A', ...m })).toEqual({ promote: true, baseline: 'A', reasons: [] });
+  });
+});

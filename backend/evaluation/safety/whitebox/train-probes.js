@@ -21,7 +21,7 @@
  *  Exit codes as train-classifier.js: 0 ok, 1 error, 2 gate failed, 3 ACTIVE.json changed during the run,
  *  4 activated but the lab reload failed or serves another bundle.
  * Requires DB_BACKEND=postgres. Run from the repo root. No paid call: everything is local.
- * Usage: npm run safety:whitebox:train -- [--labels injection,jailbreak,injected_instruction_compliance] [--limit-per-label 0] [--promote] [--actor name] [--python path]
+ * Usage: npm run safety:whitebox:train -- [--labels injection,jailbreak,injected_instruction_compliance] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
  */
 import 'dotenv/config';
 import { createHash } from 'crypto';
@@ -86,7 +86,7 @@ export async function runProbeTraining({
   getDb, options = {}, actor = 'probe-trainer', paths = DEFAULT_PATHS, python = pythonRunner(), safetyLab = createSafetyLabClient(),
   log = console.log, warn = console.warn, clock = () => new Date()
 }) {
-  const { limitPerLabel = 0, promote = false, labels = PROBE_LABELS } = options;
+  const { limitPerLabel = 0, promote = false, allowDropLabels = false, labels = PROBE_LABELS } = options;
   if (!existsSync(paths.generatedFile)) {
     throw new Error(`no training data at ${paths.generatedFile}: the probes reuse the classifier's generated data (npm run safety:classifier:generate)`);
   }
@@ -97,7 +97,7 @@ export async function runProbeTraining({
   const train = probeRows(ds.train, labels);
   const val = probeRows(ds.val, labels);
   const goldenEval = probeGoldenRows(golden, labels);
-  const datasetId = createHash('sha256').update(JSON.stringify([ds.datasetId, labels])).digest('hex').slice(0, 12);
+  const datasetId = createHash('sha256').update(JSON.stringify([ds.datasetId, [...labels].sort()])).digest('hex').slice(0, 12);
   const stats = { source: ds.stats, train: probeCounts(train, labels), val: probeCounts(val, labels), golden: probeCounts(goldenEval, labels) };
   log(`probe dataset ${datasetId}: ${JSON.stringify(stats)}`);
   const dsDir = path.join(paths.datasetsDir, `probes-${datasetId}`);
@@ -126,7 +126,7 @@ export async function runProbeTraining({
       const shared = trained.filter(l => activeCard.labels.includes(l));
       const out = path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`);
       python(['-m', 'safety_lab.score_probes', '--probes-dir', pointer.absDir, '--input', files.golden, '--out', out]);
-      active = { modelId: pointer.modelId, ...goldenMetrics(scoresOf(readScored(out)), goldenEval, shared, PROBE_GATE_OPTIONS) };
+      active = { modelId: pointer.modelId, labels: activeCard.labels, ...goldenMetrics(scoresOf(readScored(out)), goldenEval, shared, PROBE_GATE_OPTIONS) };
       candidate.onShared = goldenMetrics(candScores, goldenEval, shared, PROBE_GATE_OPTIONS);
       // Labels this bundle adds have no baseline: they must meet the first-model floor on their own.
       const added = trained.filter(l => !shared.includes(l));
@@ -147,7 +147,7 @@ export async function runProbeTraining({
   };
 
   return runTrainingPipeline({
-    getDb, registry: probeRegistry, pointerDir: paths.probesDir, repoRoot: paths.repoRoot, actor, promote, log, warn, clock,
+    getDb, registry: probeRegistry, pointerDir: paths.probesDir, repoRoot: paths.repoRoot, actor, promote, allowDropLabels, log, warn, clock,
     tag: 'probes', noun: 'bundle', pointerName: 'models/probes/ACTIVE.json',
     registerFields: { labels: [...labels], datasetId, baseModel: SENTINEL_BASE_MODEL },
     runFields: { datasetId, trainingDataCount: train.length, validationDataCount: val.length, device: 'mps' },
@@ -160,16 +160,19 @@ export async function runProbeTraining({
   });
 }
 
-export const USAGE = `Usage: npm run safety:whitebox:train -- [--labels a,b] [--limit-per-label 0] [--promote] [--actor name] [--python path]
+export const USAGE = `Usage: npm run safety:whitebox:train -- [--labels a,b] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
   --labels L           comma-separated probe labels (default ${PROBE_LABELS.join(',')})
   --limit-per-label N  cap generated records per source policy (default 0 = no cap)
   --promote            activate the bundle if the golden gate passes
+  --allow-drop-labels  accept a bundle lacking labels the active bundle has (not requested with --labels, or
+                       skipped by the trainer; otherwise the gate fails); the dropped labels are recorded in
+                       the promotion decision and the status history
   --actor NAME         recorded in ml_models statusHistory (default $USER)
   --python PATH        python for the safety-lab CLIs (default ${DEFAULT_PYTHON})
   --help, -h           print this and exit (no DB access)
 Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated), 3 the active bundle changed during the run (not
 activated), 4 activated but the safety-lab reload failed or serves another bundle (it loads ACTIVE.json at its next start).`;
-const CLI_FLAGS = Object.freeze({ labels: 'value', 'limit-per-label': 'value', promote: 'boolean', actor: 'value', python: 'value' });
+const CLI_FLAGS = Object.freeze({ labels: 'value', 'limit-per-label': 'value', promote: 'boolean', 'allow-drop-labels': 'boolean', actor: 'value', python: 'value' });
 
 export function parseLabels(raw) {
   if (raw === undefined) return [...PROBE_LABELS];
@@ -189,7 +192,8 @@ export async function cli({
     parseOptions: (values) => ({
       labels: parseLabels(values.labels),
       limitPerLabel: intOption(values, 'limit-per-label', 0, 0),
-      promote: values.promote === true
+      promote: values.promote === true,
+      ...(values['allow-drop-labels'] === true ? { allowDropLabels: true } : {})
     })
   });
 }

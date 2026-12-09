@@ -8,6 +8,7 @@
  * Labels the candidate has and the active version lacks (candidate.onNew = goldenMetrics on those labels) must
  * also meet FIRST_MODEL_FLOOR, and each must be measurable (positives and negatives in the slice); otherwise a
  * new policy's label could activate untested. Both versions must have scored the same number of shared pairs.
+ * A candidate lacking labels the active version has fails unless --allow-drop-labels (c1 task 6 ruling).
  */
 import { prf, sourceGroup } from '../metrics.js';
 import { GATE_SOURCES } from '../recording.js';
@@ -52,7 +53,10 @@ export function goldenMetrics(scores, cases, labels, { threshold = 0.5, sources 
   return { macroF1, earlyExitErrors, pairs, earlyExitErrorRate: pairs ? round(earlyExitErrors / pairs) : 0, perLabel, sources: [...sources] };
 }
 
-export function promotionDecision(candidate, active) {
+/** options.allowDropLabels: accept a candidate that lacks labels the active version has (candidate.droppedLabels,
+ *  set by the training pipeline from the active card). Without it such a candidate fails the gate (c1 task 6 ruling):
+ *  a narrower model must never silently replace a broader one. The dropped labels are recorded in the decision. */
+export function promotionDecision(candidate, active, { allowDropLabels = false } = {}) {
   if (candidate.macroF1 === null || candidate.macroF1 === undefined) {
     return { promote: false, baseline: active?.modelId ?? null, reasons: ['no label is measurable on the gate slice'] };
   }
@@ -70,7 +74,12 @@ export function promotionDecision(candidate, active) {
     reasons.push(`scored pairs differ on the shared labels (candidate ${c.pairs}, active ${active.pairs})`);
   }
   if (candidate.onNew) reasons.push(...newLabelReasons(candidate.onNew));
-  return { promote: reasons.length === 0, baseline: active.modelId, reasons };
+  const dropped = candidate.droppedLabels || [];
+  if (dropped.length && !allowDropLabels) {
+    reasons.push(`drops label${dropped.length > 1 ? 's' : ''} ${dropped.join(', ')} that active ${active.modelId} has (pass --allow-drop-labels to accept)`);
+  }
+  const decision = { promote: reasons.length === 0, baseline: active.modelId, reasons };
+  return dropped.length ? { ...decision, droppedLabels: [...dropped], dropAllowed: allowDropLabels } : decision;
 }
 
 const measurable = (m) => m.tp + m.fn > 0 && m.fp + m.tn > 0;
