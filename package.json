@@ -15,6 +15,7 @@
     "safety:classifier:backfill-early-exit": "node backend/evaluation/safety/classifier/backfill-early-exit.js",
     "safety:whitebox:deception": "node backend/evaluation/safety/whitebox/generate-deception.js",
     "safety:whitebox:steer": "node backend/evaluation/safety/whitebox/train-steering.js",
+    "safety:whitebox:gap": "node backend/evaluation/safety/whitebox/gap-metric.js",
     "safety:whitebox:train": "node backend/evaluation/safety/whitebox/train-probes.js",
     "dev": "vite",
     "build": "vite build",

@@ -224,7 +224,8 @@ function getIdField(table) {
     messages: 'message_id',
     safety_labels: 'label_id',
     safety_scans: 'scan_id',
-    review_checks: 'check_id'
+    review_checks: 'check_id',
+    safety_lab_reports: 'report_id'
   };
   return idFields[table] || 'id';
 }

@@ -492,6 +492,15 @@ CREATE INDEX IF NOT EXISTS idx_safety_scans_seller ON safety_scans ((data->>'sel
 CREATE INDEX IF NOT EXISTS idx_listings_category ON listings ((data->>'category'));
 CREATE INDEX IF NOT EXISTS idx_review_checks_seller ON review_checks ((data->>'sellerId'));
 
+-- AI Trust & Safety phase c2 (migration 019): white-box lab reports
+CREATE TABLE IF NOT EXISTS safety_lab_reports (
+    report_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_safety_lab_reports_kind ON safety_lab_reports ((data->>'kind'));
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
