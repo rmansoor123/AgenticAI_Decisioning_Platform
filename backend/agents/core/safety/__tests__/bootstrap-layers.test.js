@@ -142,3 +142,20 @@ describe('warmLlamaGuard (minor 10)', () => {
     expect(await warmLlamaGuard({ layers: [{ name: 'llama_guard', model: 'm' }], env: {}, warmFn, log: vi.fn() })).toBe(true);
   });
 });
+
+describe('buildLayers — semantic entropy (c1)', () => {
+  const base = { vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => true, moderationFactory: moderation };
+
+  it('is off by default and on with SAFETY_SEMANTIC_ENTROPY_SAMPLES, sharing the lab NLI client', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const off = await buildLayers({ ...base, env: { OPENAI_API_KEY: 'sk-test' }, safetyLabClient: labWithModel });
+    expect(off.entropy).toBe(null);
+    const nli = { classifyBatch: vi.fn() };
+    const on = await buildLayers({ ...base, env: { OPENAI_API_KEY: 'sk-test', SAFETY_SEMANTIC_ENTROPY_SAMPLES: '5' }, safetyLabClient: labWithModel, nliFactory: () => nli });
+    expect(on.entropy).toMatchObject({ samples: 5, threshold: 0.5, nli });
+    expect(on.layers.map(l => l.name)).not.toContain('semantic_entropy');
+    const noKey = await buildLayers({ ...base, env: { SAFETY_SEMANTIC_ENTROPY_SAMPLES: '5' } });
+    expect(noKey.entropy).toBe(null);
+    log.mockRestore();
+  });
+});

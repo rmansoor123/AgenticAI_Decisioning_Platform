@@ -14,6 +14,11 @@
  * once a response from the new version arrives, so verdicts cached under the old
  * version can be served until then (see classifier-layer.js header). With no
  * trained model the layer is disabled (no-op, not degraded) with one startup warning.
+ *
+ * Phase c1: A SemanticEntropyEstimator is handed to the agent hooks for tier-3 decisions when
+ * SAFETY_SEMANTIC_ENTROPY_SAMPLES >= 2 (see grounding/semantic-entropy.js). It is not a cascade layer and is not in
+ * layerStatus; it shares the grounding layer's OpenAI client, the SafetyBudget/SafetyRateLimiter and the lab NLI
+ * client (safety:nli breaker).
  */
 import OpenAI from 'openai';
 import { createSafetyBudget } from './budget.js';
@@ -23,6 +28,7 @@ import { LlamaGuardLayer, probeOllamaModel, warmOllamaModel } from './layers/lla
 import { LlmJudgeLayer } from './layers/llm-judge-layer.js';
 import { GroundingLayer } from './layers/grounding-layer.js';
 import { ClaimVerifier } from './grounding/claim-verifier.js';
+import { createSemanticEntropyEstimator } from './grounding/semantic-entropy.js';
 import { ClassifierLayer } from './layers/classifier-layer.js';
 import { createSafetyLabClient, createNliClient } from './layers/safety-lab-client.js';
 import { createSafetyRateLimiter } from './llm-rate-limiter.js';
@@ -64,7 +70,7 @@ async function verifyTables(getDb) {
   }
 }
 
-export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient }) {
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient, entropyFactory = createSemanticEntropyEstimator }) {
   const layers = [new RulesLayer({ extraDetectors })];
   const layerStatus = [{ name: 'rules', installed: true, reason: null }];
   const note = (name, installed, reason = null) => {
@@ -120,6 +126,7 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
   }
 
   const key = env.OPENAI_API_KEY;
+  let entropy = null;
   if (key && key !== 'your_openai_key') {
     const model = env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini';
     const openai = makeOpenAI({ apiKey: key, timeout: 10000, maxRetries: 1 });
@@ -128,11 +135,14 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     const nli = safetyLabClient ? nliFactory({ labClient: safetyLabClient }) : null;
     layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model, rateLimiter, nli }) }));
     note('grounding', true);
+    // Not a cascade layer: the agent hooks call it for tier-3 decisions (off unless SAFETY_SEMANTIC_ENTROPY_SAMPLES >= 2).
+    entropy = entropyFactory({ env, client: openai, nli, budget, costTracker, rateLimiter, model });
+    if (entropy) console.log(`[safety] semantic entropy on for tier-3 decisions: ${entropy.samples} samples, threshold ${entropy.threshold}, NLI ${nli ? 'on' : 'off (action-only clusters)'}`);
   } else {
     note('llm_judge', false, 'OPENAI_API_KEY missing');
     note('grounding', false, 'OPENAI_API_KEY missing');
   }
-  return { layers, layerStatus };
+  return { layers, layerStatus, entropy };
 }
 
 /**
@@ -223,7 +233,7 @@ export async function initSafety({ getDb, packs = [] }) {
   const vectorClient = createEvalServiceVectorClient();
   const rateLimiter = createSafetyRateLimiter();
   const safetyLabClient = createSafetyLabClient();
-  const { layers, layerStatus } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter, safetyLabClient });
+  const { layers, layerStatus, entropy } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter, safetyLabClient });
   void warmLlamaGuard({ layers });   // not awaited: boot never waits on Ollama
 
   const cascade = new SafetyCascade({
@@ -274,8 +284,8 @@ export async function initSafety({ getDb, packs = [] }) {
   const { default: axios } = await import('axios');
   installEgressGuard(gatekeeper, { axiosInstance: axios });
 
-  const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient });
+  const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, entropy });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }
