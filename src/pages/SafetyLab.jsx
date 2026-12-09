@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { FlaskConical, Cpu, Microscope, RefreshCw } from 'lucide-react'
 import { safeJson } from '../utils/api'
 import MemoryPanel from '../components/trust-safety/MemoryPanel'
+import NativeModeCard from '../components/trust-safety/lab/NativeModeCard'
+import SteeringCard from '../components/trust-safety/lab/SteeringCard'
+import LabReportsCard from '../components/trust-safety/lab/LabReportsCard'
 import { adminHeaders, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
 
 const API = '/api/trust-safety'
@@ -77,7 +80,7 @@ export default function SafetyLab() {
     <div className="space-y-6">
       <header>
         <h1 className="flex items-center gap-2 text-2xl font-semibold text-gray-100"><FlaskConical className="h-6 w-6 text-rose-400" />Safety Lab</h1>
-        <p className="text-sm text-gray-400">White-box sentinel (Qwen2.5-1.5B-Instruct on MPS): loaded models, probe registry, and activation and attention views. Sentinel mode monitors a proxy model, not GPT's internals.</p>
+        <p className="text-sm text-gray-400">White-box sentinel (Qwen2.5-1.5B-Instruct on MPS), 7B probe bundles from batch jobs, steering vectors and opt-in native mode. Sentinel mode monitors a proxy model, not GPT's internals; the gap metric below measures how much of its signal transfers.</p>
       </header>
       {error && <div className="rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">{error}</div>}
 
@@ -108,24 +111,32 @@ export default function SafetyLab() {
       <Card icon={<FlaskConical className="h-4 w-4" />} title="Probe registry">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-xs">
-            <thead className="text-gray-500"><tr><th className="py-1">Bundle</th><th>Status</th><th>Labels</th><th>Golden macro-F1</th><th>Early exit (≥ 0.95)</th><th>Attention AUROC</th><th>Registered</th></tr></thead>
+            <thead className="text-gray-500"><tr><th className="py-1">Bundle</th><th>Status</th><th>Labels</th><th>Golden macro-F1</th><th>Early exit (≥ 0.95)</th><th>Attention AUROC</th><th>Registered</th><th>Evidence-only</th></tr></thead>
             <tbody>
               {arr(probes?.bundles).filter(b => b && typeof b === 'object').map(b => (
                 <tr key={b.modelId} className="border-t border-gray-800 text-gray-300">
-                  <td className="py-1.5 font-mono">{b.modelId}{served?.modelId === b.modelId && <span className="ml-2 rounded bg-emerald-500/15 px-1.5 text-emerald-300">served</span>}</td>
+                  <td className="py-1.5 font-mono">{b.modelId}{(served?.modelId === b.modelId || probes?.servedNative?.[b.labModel]?.modelId === b.modelId) && <span className="ml-2 rounded bg-emerald-500/15 px-1.5 text-emerald-300">served</span>}</td>
+                  <td className="font-mono text-gray-400">{String(b.labModel ?? 'qwen2.5-1.5b')}</td>
                   <td className={STATUS_STYLES[b.status] || 'text-gray-300'}>{b.status}</td>
                   <td>{arr(b.labels).join(', ')}</td>
                   <td className="tabular-nums">{b.macroF1 ?? '—'}</td>
                   <td>{Object.entries(b.earlyExit && typeof b.earlyExit === 'object' ? b.earlyExit : {}).filter(([, d]) => d?.positive).map(([l]) => l).join(', ') || 'none'}</td>
                   <td className="tabular-nums">{b.attentionAuroc ?? '—'}</td>
                   <td className="text-gray-500">{b.registeredAt ? new Date(b.registeredAt).toLocaleString() : '—'}</td>
+                  <td>{Object.entries(b.evidenceGate && typeof b.evidenceGate === 'object' ? b.evidenceGate : {}).map(([l, g]) => `${l} ${g?.passed ? 'gate passed' : 'gate failed'}`).join(', ') || '—'}</td>
                 </tr>
               ))}
-              {arr(probes?.bundles).length === 0 && <tr><td colSpan={7} className="py-2 text-gray-500">No probe bundle yet — npm run safety:whitebox:train -- --promote</td></tr>}
+              {arr(probes?.bundles).length === 0 && <tr><td colSpan={9} className="py-2 text-gray-500">No probe bundle yet — npm run safety:whitebox:train -- --promote</td></tr>}
             </tbody>
           </table>
         </div>
       </Card>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <SteeringCard />
+        <NativeModeCard />
+      </div>
+      <LabReportsCard />
 
       <Card icon={<Microscope className="h-4 w-4" />} title="Activation and attention">
         <form onSubmit={inspect} className="space-y-2">

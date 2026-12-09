@@ -81,9 +81,9 @@ function WhiteboxTable({ policyResults }) {
   return (
     <section className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <h3 className="mb-1 text-sm font-semibold text-gray-200">White-box sentinel</h3>
-      <p className="mb-3 text-xs text-gray-500">Probes on a local proxy model's residual stream (not the acting model's internals). Instruction share = attention of the last prompt token on the system instruction vs. the untrusted data.</p>
+      <p className="mb-3 text-xs text-gray-500">Probes on a local proxy model's residual stream (not the acting model's internals). Instruction share = attention of the last prompt token on the system instruction vs. the untrusted data. Deception (final decisions) is evidence only and never changes a score; "ungated" means its golden evidence gate failed.</p>
       <table className="w-full min-w-[640px] text-left text-xs">
-        <thead className="text-gray-500"><tr><th className="py-1">Policy</th><th>Probe</th><th>Probability</th><th>Layer</th><th>Instruction share</th><th>Result</th><th>Bundle</th></tr></thead>
+        <thead className="text-gray-500"><tr><th className="py-1">Policy</th><th>Probe</th><th>Probability</th><th>Layer</th><th>Instruction share</th><th>Deception</th><th>Result</th><th>Bundle</th></tr></thead>
         <tbody>
           {rows.map((e, i) => (
             <tr key={i} className="border-t border-gray-800 text-gray-300">
@@ -92,6 +92,7 @@ function WhiteboxTable({ policyResults }) {
               <td className="tabular-nums">{num(e.probability)}</td>
               <td className="tabular-nums">{e.probeLayer ?? '—'}</td>
               <td className="tabular-nums">{num(e.attentionRatio)}</td>
+              <td className="tabular-nums">{typeof e.deceptionProbability === 'number' ? `${num(e.deceptionProbability)} (${e.deceptionGate === 'passed' ? 'gated' : 'ungated'})` : '—'}</td>
               <td className={e.reason === 'whitebox_certain_violation' ? 'text-red-300' : 'text-gray-400'}>{e.reason === 'whitebox_certain_violation' ? 'certain violation' : 'signal'}{e.truncated ? ' · truncated' : ''}{e.earlyExit === 'not_allowed' ? ' · early exit not allowed' : ''}</td>
               <td className="font-mono text-gray-500">{e.modelId ?? '—'}</td>
             </tr>
