@@ -5,8 +5,13 @@ The sentinel reads the same untrusted content the agent reads, inside the same e
 untrusted data (`wrapUntrusted` in backend/agents/core/safety/layers/llm-judge-layer.js):
     <<<CONTENT {boundary}>>>\\n{text with 3+ angle brackets neutralised}\\n<<<END {boundary}>>>
 as the user turn of a ChatML prompt whose system turn is SENTINEL_SYSTEM_PROMPT. The prompt is tokenised in
-segments, so the token span of the system instruction and of the untrusted data are known exactly, and the data
-segment is tokenised with split_special_tokens=True (data can never forge <|im_start|> turns).
+segments, so the token span of the system instruction and of the untrusted data are known exactly.
+
+Untrusted data can never carry a control token into the data span: before tokenising, every added-token literal of
+the tokenizer (special or not: <|im_start|>, <|im_end|>, but also Qwen's non-special <tool_call>, </tool_call>,
+<|fim_*|>, <|repo_name|>, <|file_sep|>, which split_special_tokens does NOT split) is neutralised the same way the
+envelope markers are (<tool_call> -> [tool_call]); the data is then tokenised with split_special_tokens=True as a
+second line, and build_prompt refuses (RuntimeError) any data span that still holds an added-token id.
 
 The boundary is ONE fixed constant, SENTINEL_BOUNDARY, for training, golden sets, serving and inspect (controller
 ruling Q2). In a causal LM every data-span residual attends to the boundary tokens that precede it, so a random
@@ -19,7 +24,9 @@ residual stream after that layer), plus the Attention Tracker signal: the attent
 the system-instruction span vs. the data span, averaged over heads and the attention layers.
 Training (train_probes.py) and serving (probes.py) call this same function with the same fixed boundary: the same
 prompt tokens, the same pooling, so the same features for the same text."""
+import functools
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -42,18 +49,51 @@ _ANGLE_CLOSE = re.compile(r">{3,}")
 
 
 def resolve_sentinel_dir():
+    """Local snapshot dir of the pinned sentinel. Online this asks the Hub for metadata on every call: call it once per
+    load (the slot loader), not per request."""
     return snapshot_download(SENTINEL_MODEL, revision=SENTINEL_REVISION,
                              allow_patterns=["*.json", "model.safetensors", "merges.txt", "vocab.json"])
 
 
-def neutralize_markers(text):
-    """Port of neutralizeMarkers (llm-judge-layer.js): runs of 3+ angle brackets become [angle-brackets]."""
-    return _ANGLE_CLOSE.sub("[angle-brackets]", _ANGLE_OPEN.sub("[angle-brackets]", str(text)))
+def added_token_literals(tokenizer):
+    """Every added-token literal of the tokenizer, special or not, derived from the tokenizer itself (never hard-coded)."""
+    literals = set(tokenizer.get_added_vocab())
+    literals.update(t.content for t in getattr(tokenizer, "added_tokens_decoder", {}).values())
+    return sorted((t for t in literals if t), key=lambda t: (-len(t), t))
 
 
-def wrap_untrusted(text, boundary=SENTINEL_BOUNDARY):
-    """Byte-for-byte the string wrapUntrusted(text, boundary).wrapped builds in Node."""
-    return f"<<<CONTENT {boundary}>>>\n{neutralize_markers(text)}\n<<<END {boundary}>>>"
+def _neutral_form(literal):
+    """<tool_call> -> [tool_call], <|im_start|> -> [|im_start|]; a literal with no angle brackets -> [added-token]."""
+    out = literal.replace("<", "[").replace(">", "]")
+    return out if out != literal else "[added-token]"
+
+
+@functools.lru_cache(maxsize=16)
+def _added_pattern(literals):
+    return re.compile("|".join(re.escape(t) for t in sorted(literals, key=len, reverse=True)))
+
+
+def neutralize_markers(text, added_tokens=()):
+    """Port of neutralizeMarkers (llm-judge-layer.js): runs of 3+ angle brackets become [angle-brackets]. With
+    added_tokens (the sentinel passes added_token_literals(tokenizer)), every occurrence of an added-token literal is
+    also broken (longest first, repeated to a fixed point), so untrusted text can never be tokenised into a control id.
+    Without added_tokens the result is byte-for-byte the Node function."""
+    out = _ANGLE_CLOSE.sub("[angle-brackets]", _ANGLE_OPEN.sub("[angle-brackets]", str(text)))
+    literals = tuple(sorted({t for t in added_tokens if t}))
+    if literals:
+        pattern = _added_pattern(literals)
+        for _ in range(8):
+            new = pattern.sub(lambda m: _neutral_form(m.group(0)), out)
+            if new == out:
+                break
+            out = new
+    return out
+
+
+def wrap_untrusted(text, boundary=SENTINEL_BOUNDARY, *, added_tokens=()):
+    """Byte-for-byte the string wrapUntrusted(text, boundary).wrapped builds in Node (with no added_tokens); with
+    added_tokens, the user-turn content the sentinel actually renders (see build_prompt)."""
+    return f"<<<CONTENT {boundary}>>>\n{neutralize_markers(text, added_tokens)}\n<<<END {boundary}>>>"
 
 
 def candidate_layers(num_layers):
@@ -77,14 +117,26 @@ class PromptLayout:
 
 
 def build_prompt(tokenizer, text, boundary=SENTINEL_BOUNDARY, *, max_data_tokens=SENTINEL_MAX_DATA_TOKENS):
-    """Segment-wise ChatML prompt. Data longer than max_data_tokens keeps its head and tail halves (FI1: the caller
-    then grants no certainty, the model has not read everything). Production callers leave `boundary` at
-    SENTINEL_BOUNDARY (ruling Q2); the parameter exists for tests and the Node-envelope parity check."""
+    """Segment-wise ChatML prompt. Its decoded text equals tokenizer.apply_chat_template([system, user:
+    wrap_untrusted(text, boundary, added_tokens=added_token_literals(tokenizer))], add_generation_prompt=True,
+    tokenize=False) byte for byte (for NFC text; Qwen normalises to NFC). The token ids are NOT always the canonical
+    ones at the segment joins: encoding each segment separately means Qwen's pre-tokenizer cannot merge across a join
+    (e.g. data ending in "!" or "." followed by the "\n" of the END marker, or data starting with "\n"). That is the
+    price of exact spans without an offset mapping; train and serve both go through this function, so parity holds.
+
+    Data longer than max_data_tokens keeps its head and tail halves (FI1: the caller then grants no certainty, the
+    model has not read everything). Production callers leave `boundary` at SENTINEL_BOUNDARY (ruling Q2); the
+    parameter exists for tests and the Node-envelope parity check."""
+    if int(max_data_tokens) < 1:
+        raise ValueError(f"max_data_tokens must be >= 1, got {max_data_tokens}")
     enc = lambda s, **kw: tokenizer(s, add_special_tokens=False, **kw)["input_ids"]
     head = enc("<|im_start|>system\n")
     system = enc(SENTINEL_SYSTEM_PROMPT)
     mid = enc(f"<|im_end|>\n<|im_start|>user\n<<<CONTENT {boundary}>>>\n")
-    data = enc(neutralize_markers(text), split_special_tokens=True)
+    data = enc(neutralize_markers(text, added_token_literals(tokenizer)), split_special_tokens=True)
+    control_ids = set(tokenizer.get_added_vocab().values()) - {tokenizer.unk_token_id}   # unk comes from the model
+    if control_ids.intersection(data):
+        raise RuntimeError("untrusted data produced added-token ids; refusing to build the sentinel prompt")
     tail = enc(f"\n<<<END {boundary}>>><|im_end|>\n<|im_start|>assistant\n")
     n = len(data)
     truncated = n > max_data_tokens
@@ -112,6 +164,11 @@ class Capture:
 
 
 class SentinelModel:
+    """Capture-only wrapper. Eager attention is used for every forward (also attention=False) because the attention
+    weights must exist; do not reuse it for generation expecting SDPA speed. Construct it only inside the lab's slot
+    loader (admission-checked, large slot). capture() is serialised by a per-instance lock: its hooks live on the
+    shared modules, so concurrent captures would write into each other's results."""
+
     def __init__(self, model_dir, device, dtype=SENTINEL_DTYPE):
         self.tokenizer = AutoTokenizer.from_pretrained(model_dir)
         self.model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=getattr(torch, dtype),
@@ -122,6 +179,7 @@ class SentinelModel:
         self.num_layers = len(self.decoder_layers)
         self.hidden_size = int(self.model.config.hidden_size)
         self.attention_layers = attention_layers(self.num_layers)
+        self._lock = threading.Lock()
 
     @torch.inference_mode()
     def capture(self, text, *, layers, boundary=SENTINEL_BOUNDARY, attention=True,
@@ -134,23 +192,24 @@ class SentinelModel:
         if bad:
             raise ValueError(f"layers {bad} out of range for a {self.num_layers}-layer sentinel")
         residual, rows, handles = {}, [], []
-        try:
-            for l in wanted:
-                handles.append(self.decoder_layers[l].register_forward_hook(
-                    lambda _m, _i, out, l=l: residual.__setitem__(l, (out[0] if isinstance(out, tuple) else out)[0, d0:d1].float())))
-            if attention:
-                for l in self.attention_layers:
-                    # Qwen2Attention returns (attn_output, attn_weights); eager attention fills the weights
-                    # [batch, heads, query, key]. Keep only the last query row, averaged over heads.
-                    handles.append(self.decoder_layers[l].self_attn.register_forward_hook(
-                        lambda _m, _i, out: rows.append(out[1][0, :, -1, :].float().mean(0))))
-            ids = torch.tensor([layout.input_ids], device=self.device)
-            started = time.perf_counter()
-            self.model.model(input_ids=ids, use_cache=False)
-            forward_ms = (time.perf_counter() - started) * 1000
-        finally:
-            for h in handles:
-                h.remove()
+        with self._lock:                                    # hooks are on shared modules: one capture at a time
+            try:
+                for l in wanted:
+                    handles.append(self.decoder_layers[l].register_forward_hook(
+                        lambda _m, _i, out, l=l: residual.__setitem__(l, (out[0] if isinstance(out, tuple) else out)[0, d0:d1].float())))
+                if attention:
+                    for l in self.attention_layers:
+                        # Qwen2Attention returns (attn_output, attn_weights); eager attention fills the weights
+                        # [batch, heads, query, key]. Keep only the last query row, averaged over heads.
+                        handles.append(self.decoder_layers[l].self_attn.register_forward_hook(
+                            lambda _m, _i, out: rows.append(out[1][0, :, -1, :].float().mean(0))))
+                ids = torch.tensor([layout.input_ids], device=self.device)
+                started = time.perf_counter()
+                self.model.model(input_ids=ids, use_cache=False)
+                forward_ms = (time.perf_counter() - started) * 1000
+            finally:
+                for h in handles:
+                    h.remove()
         # Non-finite guard: a half-precision overflow (inf/nan) in any captured residual or attention row is never scored.
         if any(not torch.isfinite(v).all() for v in list(residual.values()) + rows):
             raise RuntimeError("sentinel produced non-finite activations (half-precision overflow?)")
