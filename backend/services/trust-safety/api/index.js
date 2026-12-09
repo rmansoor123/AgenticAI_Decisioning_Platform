@@ -11,7 +11,9 @@ import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
 import { classifierStaleness } from '../../../agents/core/safety/layers/classifier-layer.js';
 import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
 import { fetchOllamaFootprint } from './memory.js';
-import { probeRegistry } from '../../../evaluation/safety/whitebox/registry.js';
+import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evaluation/safety/whitebox/registry.js';
+import { listLabReports, LAB_REPORT_KINDS } from '../../../evaluation/safety/lab-reports.js';
+import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
 const router = express.Router();
 router.use(requireSafetyAdmin());
@@ -92,6 +94,7 @@ router.get('/status', handle(async (_req, res) => {
       safetyLab = {
         reachable: true, device: h.device, mpsMemoryFraction: h.mpsMemoryFraction, idleUnloadSeconds: h.idleUnloadSeconds,
         memory: h.memory, models: h.models, classifier: h.classifier, nli: h.nli, sentinel: h.sentinel ?? null, probes: h.probes ?? null,
+        steering: h.steering ?? null, nativeProbes: h.nativeProbes ?? null, native: h.native ?? null,
         staleness: classifierStaleness(h.classifier, policies)
       };
     } catch (err) {
@@ -106,6 +109,7 @@ router.get('/status', handle(async (_req, res) => {
     policyCount: rt.registry.list().length,
     controls: rt.controls.snapshot(),
     safetyLab,
+    native: rt.native ?? null,
     semanticEntropy: rt.entropy ? { samples: rt.entropy.samples, threshold: rt.entropy.threshold, nli: Boolean(rt.entropy.nli) } : null
   } });
 }));
@@ -129,19 +133,73 @@ router.get('/lab/memory', handle(async (_req, res) => {
   res.json({ success: true, data: { safetyLab, ollama: await fetchOllamaFootprint(), measuredAt: new Date().toISOString() } });
 }));
 
-/** Probe bundles in ml_models (type SAFETY_PROBE), newest first, plus what the lab serves. */
+/** Probe bundles in ml_models — the sentinel's (SAFETY_PROBE) and the 7B batch bundles (SAFETY_PROBE_7B) — newest first,
+ *  plus what the lab serves (the sentinel bundle and the native-mode bundles). */
 router.get('/lab/probes', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
-  const bundles = (await probeRegistry.list(rt.getDb, 50)).map(m => ({
-    modelId: m.modelId, version: m.version, status: m.status, labels: m.labels, layers: m.layers ?? null, baseModel: m.baseModel,
+  const view = (labModel) => (m) => ({
+    modelId: m.modelId, version: m.version, status: m.status, labModel: m.labModel ?? labModel, labels: m.labels, layers: m.layers ?? null, baseModel: m.baseModel,
     registeredAt: m.registeredAt, deployedAt: m.deployedAt ?? null, macroF1: m.metrics?.golden?.macroF1 ?? null,
-    earlyExit: m.metrics?.golden?.earlyExit?.allowed ?? null, attentionAuroc: m.metrics?.attention?.auroc ?? null, skipped: m.metrics?.skipped ?? {}
+    earlyExit: m.metrics?.golden?.earlyExit?.allowed ?? null, attentionAuroc: m.metrics?.attention?.auroc ?? null, skipped: m.metrics?.skipped ?? {},
+    evidenceGate: m.metrics?.evidenceGate ?? null
+  });
+  const bundles = [...(await probeRegistry.list(rt.getDb, 50)).map(view('qwen2.5-1.5b')), ...(await probe7bRegistry.list(rt.getDb, 50)).map(view('qwen2.5-7b'))]
+    .sort((a, b) => String(b.registeredAt || '').localeCompare(String(a.registeredAt || '')));
+  let served = null;
+  let servedNative = null;
+  if (rt.safetyLabClient) {
+    try {
+      const h = await memoisedLabHealth(rt.safetyLabClient);
+      served = h.probes ?? null;
+      servedNative = h.nativeProbes ?? null;
+    } catch { /* lab down: nothing served */ }
+  }
+  res.json({ success: true, data: { bundles, served, servedNative } });
+}));
+
+/** Steering bundles (SAFETY_STEERING) with their golden steering gate, plus the bundle the lab serves (plan c2a). */
+router.get('/lab/steering', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const bundles = (await steeringRegistry.list(rt.getDb, 50)).map(m => ({
+    modelId: m.modelId, version: m.version, status: m.status, vectors: m.vectors ?? null, allowedVectors: m.allowedVectors ?? [],
+    gate: m.metrics?.gate ?? null, registeredAt: m.registeredAt, deployedAt: m.deployedAt ?? null
   }));
   let served = null;
   if (rt.safetyLabClient) {
-    try { served = (await memoisedLabHealth(rt.safetyLabClient)).probes ?? null; } catch { served = null; }
+    try { served = (await memoisedLabHealth(rt.safetyLabClient)).steering ?? null; } catch { served = null; }
   }
   res.json({ success: true, data: { bundles, served } });
+}));
+
+/** Native mode (plan c2a): the configured agents (off by default), the lab's native models and the recent
+ *  native_whitebox telemetry (model ids and probe numbers only; no prompt or output text). */
+router.get('/lab/native', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  let served = null;
+  if (rt.safetyLabClient) {
+    try { served = (await memoisedLabHealth(rt.safetyLabClient)).native ?? null; } catch { served = null; }
+  }
+  res.json({ success: true, data: {
+    config: rt.native ?? { agents: [], maxTokens: null, timeoutMs: null },
+    served,
+    stats: rt.events?.getStats?.()?.native ?? { events: 0, byAgent: {} },
+    recent: rt.events?.getRecent?.(parseLimit(req.query.limit, 50), { type: NATIVE_TYPE }) ?? []
+  } });
+}));
+
+const isMissingTable = (err) => err?.code === '42P01' || /safety_lab_reports.*(does not exist|no such table)|no such table.*safety_lab_reports/i.test(String(err?.message || ''));
+
+/** Stored lab results (safety_lab_reports): the gap metric (c2a), circuit breakers and semantic-entropy calibration (c2b). */
+router.get('/lab/reports', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const kind = typeof req.query.kind === 'string' && req.query.kind ? req.query.kind : null;
+  if (kind && !LAB_REPORT_KINDS.includes(kind)) return bad(res, `kind must be one of ${LAB_REPORT_KINDS.join(', ')}`);
+  try {
+    res.json({ success: true, data: await listLabReports(rt.getDb, { kind, limit: parseLimit(req.query.limit, 20) }) });
+  } catch (err) {
+    if (isMissingTable(err)) return res.status(503).json({ success: false, error: 'safety_lab_reports missing: apply migration 019' });
+    throw err;
+  }
 }));
 
 /** Per-token attention and probe activations for a submitted text (admin: this router's POST gate). Loads nothing
