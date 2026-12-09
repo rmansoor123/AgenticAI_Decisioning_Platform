@@ -358,11 +358,11 @@ def test_a_swapped_probes_slot_is_retried_and_any_other_key_error_is_a_model_fau
     raised = []
 
     def flaky(name, key):
-        def use(slot):
+        def use(slot, **kw):
             if slot == name and not raised:
                 raised.append(slot)
                 raise KeyError(key)
-            return real_use(slot)
+            return real_use(slot, **kw)
         return use
 
     monkeypatch.setattr(manager, "use", flaky("probes", "probes"))

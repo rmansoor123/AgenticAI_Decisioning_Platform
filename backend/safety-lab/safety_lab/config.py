@@ -50,4 +50,20 @@ SENTINEL_REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
 SENTINEL_DTYPE = "bfloat16"                                      # 2 bytes x 1,543,714,304 parameters = 2.87 GiB resident
 SENTINEL_MAX_DATA_TOKENS = 512                                   # longer data: head + tail halves, reported truncated
 SENTINEL_IDLE_UNLOAD_SECONDS = env_number("SAFETY_LAB_SENTINEL_IDLE_UNLOAD_SECONDS", IDLE_UNLOAD_SECONDS, int, minimum=30)
+SENTINEL_SLOT_WAIT_SECONDS = 8.0   # plan-writer ruling 6: below the Node whitebox timeout (10 s)
 PROBE_TRAINING_MEMORY_FACTOR = 1.5                               # inference-only extraction: weights + activations
+
+
+# Phase c2: the lab's model catalogue (plan c2a). A key names one pinned model; CLIs, cards, pointers and Node use the
+# key. No env var selects a model id or revision. parameters = the safetensors header count (checked in Task 0).
+LAB_MODELS = {
+    "qwen2.5-1.5b": {"model": SENTINEL_MODEL, "revision": SENTINEL_REVISION, "dtype": SENTINEL_DTYPE,
+                     "parameters": 1543714304, "probesSubdir": "probes"},
+    "qwen2.5-7b": {"model": "Qwen/Qwen2.5-7B-Instruct", "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+                   "dtype": "bfloat16", "parameters": 7615616512, "probesSubdir": "probes-qwen2.5-7b"},
+}
+SENTINEL_KEY = "qwen2.5-1.5b"
+# Layer-streamed batch extraction (plan-writer ruling 2): the hidden states of one row group stay resident between
+# layers; a group holds at most this many bytes of them. Admission = (embedding + largest layer + group) x factor.
+STREAMED_MAX_BUFFER_BYTES = int(env_number("SAFETY_LAB_STREAMED_BUFFER_GIB", 4, float, minimum=0.25, maximum=64) * GIB)
+STREAMED_MEMORY_FACTOR = 1.25

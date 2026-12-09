@@ -3,6 +3,7 @@ and one large model at a time (phase c1)."""
 import gc
 import json
 import math
+import re
 import struct
 import threading
 import time
@@ -41,10 +42,15 @@ class MalformedSafetensors(ValueError):
 class LargeModelBusy(Exception):
     """Spec §6.5 "one large model loaded at a time": another large model is loaded AND in use, so it cannot be evicted."""
 
-    def __init__(self, name, loaded):
-        super().__init__(f"cannot load {name}: large model {loaded} is loaded and in use (one large model at a time)")
+    def __init__(self, name, loaded, message=None):
+        super().__init__(message or f"cannot load {name}: large model {loaded} is loaded and in use (one large model at a time)")
         self.name = name
         self.loaded = loaded
+
+    @classmethod
+    def waiting(cls, name):
+        """The slot itself is busy past the bounded wait (ModelManager.use timeout): no other large model is named."""
+        return cls(name, None, f"model slot {name} is busy: another request held it past the wait bound")
 
     def as_dict(self):
         return {"error": "large_model_busy", "model": self.name, "loadedLarge": self.loaded}
@@ -67,12 +73,12 @@ def weights_size_bytes(model_dir) -> int:
     return sum(p.stat().st_size for p in files)
 
 
-def safetensors_param_count(model_dir) -> int:
-    """Parameter count from the safetensors headers (8-byte little-endian length + JSON); no tensor is read."""
+def safetensors_shapes(model_dir) -> dict:
+    """{tensor name: shape} from the safetensors headers (8-byte little-endian length + JSON); no tensor is read."""
     files = sorted(p for p in Path(model_dir).rglob("*.safetensors") if p.is_file()) if Path(model_dir).is_dir() else []
     if not files:
         raise FileNotFoundError(f"no .safetensors files under {model_dir}")
-    total = 0
+    shapes = {}
     for f in files:
         try:
             size = f.stat().st_size
@@ -95,10 +101,33 @@ def safetensors_param_count(model_dir) -> int:
                 shape = t.get("shape") if isinstance(t, dict) else None
                 if not isinstance(shape, list) or any(type(d) is not int or d < 0 for d in shape):
                     raise ValueError(f"tensor {k!r} has no valid shape")
-                total += math.prod(shape)
+                shapes[k] = shape
         except (ValueError, OSError, struct.error, OverflowError) as e:   # JSONDecodeError is a ValueError
             raise MalformedSafetensors(f"malformed safetensors header: {f.name}: {e}") from e
-    return total
+    return shapes
+
+
+def safetensors_param_count(model_dir) -> int:
+    """Parameter count from the safetensors headers; no tensor is read."""
+    return sum(math.prod(s) for s in safetensors_shapes(model_dir).values())
+
+
+_LAYER_TENSOR = re.compile(r"model\.layers\.(\d+)\.")
+
+
+def streamed_weight_bytes(model_dir, dtype) -> int:
+    """Weight bytes resident during a layer-streamed pass: the embedding table plus the largest decoder layer."""
+    if dtype not in DTYPE_BYTES:
+        raise ValueError(f"unknown dtype {dtype!r}; one of {sorted(DTYPE_BYTES)}")
+    shapes = safetensors_shapes(model_dir)
+    per_layer = {}
+    for name, shape in shapes.items():
+        m = _LAYER_TENSOR.match(name)
+        if m:
+            per_layer[int(m.group(1))] = per_layer.get(int(m.group(1)), 0) + math.prod(shape)
+    if "model.embed_tokens.weight" not in shapes or not per_layer:
+        raise MalformedSafetensors("not a decoder-only checkpoint: no model.embed_tokens.weight or no model.layers.*")
+    return (math.prod(shapes["model.embed_tokens.weight"]) + max(per_layer.values())) * DTYPE_BYTES[dtype]
 
 
 def resident_size_bytes(model_dir, dtype=None) -> int:
@@ -198,12 +227,16 @@ class ModelManager:
                 _release_memory()
 
     @contextmanager
-    def use(self, name):
+    def use(self, name, *, timeout=None):
+        """timeout (seconds) bounds the wait for a slot another caller is using: past it, LargeModelBusy
+        (503 large_model_busy); None waits forever (the c1 behaviour)."""
         with self._guard:
             slot = self._slots.get(name)
         if slot is None:
             raise KeyError(name)
-        with slot.lock:
+        if not slot.lock.acquire(timeout=-1 if timeout is None else max(0.0, float(timeout))):
+            raise LargeModelBusy.waiting(name)
+        try:
             if slot.removed:            # unregistered after we fetched the slot
                 raise KeyError(name)
             if slot.model is None:
@@ -222,6 +255,8 @@ class ModelManager:
             finally:
                 slot.users -= 1
                 slot.last_used = self.clock()
+        finally:
+            slot.lock.release()
 
     def _admit_large(self, slot, size):
         """Called under _load_lock. Refuses (LargeModelBusy) if any other loaded large slot is in use; admits the load

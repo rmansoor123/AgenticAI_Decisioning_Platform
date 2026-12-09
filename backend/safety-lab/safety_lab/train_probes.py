@@ -18,7 +18,7 @@ bounds the per-shape buffer growth that OOMed the b3 training run. There are no 
 
 Usage (from backend/safety-lab):
   python -m safety_lab.train_probes --train T.jsonl --val V.jsonl --golden G.jsonl --meta META.json --out DIR
-      [--model-dir D] [--dtype bfloat16] [--device mps|cpu] [--overwrite]
+      [--model qwen2.5-1.5b|qwen2.5-7b] [--streamed] [--model-dir D] [--dtype ...] [--device mps|cpu] [--overwrite]
 Rows: {id|caseId, text, labels: {label: true|false|null}}; meta: {modelId, version, labels, datasetId}.
 Output DIR: probes.safetensors, model_card.json, golden-scores.jsonl ({caseId, scores, attention, truncated}).
 --out must be missing or empty unless --overwrite (exit 2). Exit 3: admission refused. SystemExit (exit 1 with a
@@ -39,13 +39,15 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
-from .config import MPS_MEMORY_FRACTION, PROBE_TRAINING_MEMORY_FACTOR, SENTINEL_DTYPE, SENTINEL_MODEL, SENTINEL_REVISION
+from .config import LAB_MODELS, MPS_MEMORY_FRACTION, PROBE_TRAINING_MEMORY_FACTOR, SENTINEL_KEY
 from .probes import PROBE_LABELS, PROBES_FILE, ProbeBundle, validate_probe_card
 from .resources import AdmissionRefused, admit, apply_mps_memory_fraction, available_memory_bytes, pick_device, resident_size_bytes
-from .sentinel import SentinelModel, candidate_layers, resolve_sentinel_dir
+from .models import card_identity, model_spec, resolve_model_dir
+from .sentinel import SentinelModel, candidate_layers
+from .streamed import StreamedExtractor
 from .train_classifier import OutDirNotEmpty, prepare_out_dir, read_jsonl
 
-C_GRID = (0.01, 0.1, 1.0)
+C_GRID = (0.001, 0.01, 0.1, 1.0)  # final review M9: c1's three probes all chose 0.01, the old lower edge
 MIN_CLASS_ROWS = 5          # a label needs >= 5 positives and >= 5 negatives in train and >= 1 of each in val
 MPS_EMPTY_CACHE_EVERY = 25  # rows between MPS allocator cache releases (see module docstring)
 GOLDEN_FILE = "golden-scores.jsonl"
@@ -60,21 +62,23 @@ def release_memory(device):
 
 
 def extract(sentinel, rows, layers, *, log_every=200):
-    """Features {layer: float32 [n, hidden]} plus per-row attention and truncation, in row order. Every row goes
-    through sentinel.capture with the default (fixed) boundary: the serving call."""
-    feats = {l: [] for l in layers}
-    extra = []
-    for i, row in enumerate(rows):
-        cap = sentinel.capture(row["text"], layers=layers)
-        for l in layers:
-            feats[l].append(cap.pooled[l].numpy())
-        extra.append({"attention": cap.attention, "truncated": bool(cap.truncated)})
-        if (i + 1) % MPS_EMPTY_CACHE_EVERY == 0:
-            release_memory(sentinel.device)
-        if log_every and (i + 1) % log_every == 0:
-            print(json.dumps({"extracted": i + 1, "of": len(rows)}), flush=True)
-    release_memory(sentinel.device)
-    return {l: np.stack(v) if v else np.zeros((0, sentinel.hidden_size), np.float32) for l, v in feats.items()}, extra
+    """Features {layer: float32 [n, hidden]} plus per-row attention and truncation, in row order. A whole-model
+    sentinel captures row by row (the serving call); a StreamedExtractor captures all rows layer by layer. Both use
+    the fixed boundary and produce the same features (test_models_streamed.py)."""
+    if hasattr(sentinel, "capture_many"):
+        caps = sentinel.capture_many([row["text"] for row in rows], layers=layers, log_every=log_every)
+    else:
+        caps = []
+        for i, row in enumerate(rows):
+            caps.append(sentinel.capture(row["text"], layers=layers))
+            if (i + 1) % MPS_EMPTY_CACHE_EVERY == 0:
+                release_memory(sentinel.device)
+            if log_every and (i + 1) % log_every == 0:
+                print(json.dumps({"extracted": i + 1, "of": len(rows)}), flush=True)
+        release_memory(sentinel.device)
+    feats = {l: np.stack([c.pooled[l].numpy() for c in caps]) if caps else np.zeros((0, sentinel.hidden_size), np.float32)
+             for l in layers}
+    return feats, [{"attention": c.attention, "truncated": bool(c.truncated)} for c in caps]
 
 
 def row_id(row):
@@ -180,7 +184,7 @@ def write_jsonl(path, rows):
             f.write(json.dumps(row) + "\n")
 
 
-def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_sentinel_dir):
+def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_model_dir):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--train", required=True)
     p.add_argument("--val", required=True)
@@ -188,8 +192,10 @@ def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_senti
     p.add_argument("--meta", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--model-dir", default=None, help="sentinel weights dir (default: the pinned HF snapshot)")
-    p.add_argument("--dtype", default=SENTINEL_DTYPE, choices=("bfloat16", "float16", "float32"),
-                   help="must match the serving dtype for the bundle to be served (ruling Q10)")
+    p.add_argument("--model", default=SENTINEL_KEY, choices=sorted(LAB_MODELS), help="catalogue key of the model to probe")
+    p.add_argument("--streamed", action="store_true", help="layer-streamed extraction (7B batch jobs, plan-writer ruling 2)")
+    p.add_argument("--dtype", default=None, choices=("bfloat16", "float16", "float32"),
+                   help="default: the catalogue dtype of --model; must match the serving dtype for the bundle to be served")
     p.add_argument("--device", default=None, choices=DEVICES)
     p.add_argument("--overwrite", action="store_true", help="allow writing into an existing non-empty --out directory")
     a = p.parse_args(argv)
@@ -214,18 +220,26 @@ def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_senti
     if not trainable:                                  # decided from the labels alone: no model load wasted
         raise SystemExit(f"no label could be trained: {skipped}")
 
+    spec = model_spec(a.model)
+    dtype = a.dtype or spec["dtype"]
     device = a.device or pick_device()
-    model_dir = a.model_dir or str(dir_fn())
+    model_dir = a.model_dir or str(dir_fn(a.model))
     try:
-        admit(f"train-probes:{SENTINEL_MODEL}", int(resident_size_bytes(model_dir, a.dtype) * PROBE_TRAINING_MEMORY_FACTOR),
-              available_fn=available_fn)
+        if a.streamed:
+            sentinel = StreamedExtractor(model_dir, device, dtype=dtype)       # tokenizer + config only: no weights yet
+            texts = [r["text"] for r in train_rows + val_rows + golden_rows]
+            admit(f"train-probes:{spec['model']}:streamed", sentinel.admission_bytes(texts), available_fn=available_fn)
+        else:
+            admit(f"train-probes:{spec['model']}", int(resident_size_bytes(model_dir, dtype) * PROBE_TRAINING_MEMORY_FACTOR),
+                  available_fn=available_fn)
     except AdmissionRefused as e:
         print(json.dumps(e.as_dict()), flush=True)
         return 3
     apply_mps_memory_fraction(MPS_MEMORY_FRACTION, device=device)
     out.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    sentinel = SentinelModel(model_dir, device, dtype=a.dtype)
+    if not a.streamed:
+        sentinel = SentinelModel(model_dir, device, dtype=dtype)
     layers = candidate_layers(sentinel.num_layers)
     train_feats, _ = extract(sentinel, train_rows, layers)
     val_feats, _ = extract(sentinel, val_rows, layers)
@@ -240,7 +254,7 @@ def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_senti
     card = {"modelId": meta["modelId"], "version": str(meta["version"]), "labels": list(probes), "probes": probes,
             "skipped": skipped, "datasetId": meta.get("datasetId"), "candidateLayers": layers,
             "attentionLayers": list(sentinel.attention_layers), "hiddenSize": sentinel.hidden_size,
-            "sentinel": {"model": SENTINEL_MODEL, "revision": SENTINEL_REVISION, "dtype": a.dtype},
+            "sentinel": card_identity(a.model, dtype),
             "trainCount": len(train_rows), "valCount": len(val_rows), "extractSeconds": extract_seconds,
             "device": device, "trainedAt": datetime.now(timezone.utc).isoformat()}
     validate_probe_card(card)                          # the serving schema: a card the lab would refuse is never written

@@ -34,7 +34,8 @@ from safetensors.torch import load_file
 
 from .classifier import (ACTIVE_FILE, POINTER_ERRORS, InvalidActivePointer, early_exit_flags, early_exit_summary,
                          read_active)
-from .config import SENTINEL_DTYPE, SENTINEL_IDLE_UNLOAD_SECONDS, SENTINEL_MODEL, SENTINEL_REVISION
+from .config import (SENTINEL_DTYPE, SENTINEL_IDLE_UNLOAD_SECONDS, SENTINEL_MODEL, SENTINEL_REVISION,
+                     SENTINEL_SLOT_WAIT_SECONDS)
 from .resources import resident_size_bytes, weights_size_bytes
 from .sentinel import SentinelModel, resolve_sentinel_dir
 
@@ -289,6 +290,15 @@ def _as_load_fault(what, fn):
         raise RuntimeError(f"{what} failed to load: {str(e)[:300]}") from e
 
 
+_monotonic = time.monotonic        # module-level so tests can drive the slot-wait clock
+
+
+def _slot_wait(deadline):
+    """Seconds left of a request's ONE slot-wait budget (controller ruling F7): probes then sentinel together wait at
+    most SENTINEL_SLOT_WAIT_SECONDS, under the Node whitebox timeout (10 s)."""
+    return max(0.0, deadline - _monotonic())
+
+
 def _capture(sentinel, text, **kw):
     """sentinel.capture, with the added-token refusal typed as AddedTokenInData (422), not a model fault."""
     try:
@@ -387,14 +397,15 @@ class WhiteboxService:
         """Probe scores + attention split for one text. Scores, modelId and the early-exit allowlist come from ONE
         bundle instance (its own card). Lock order is always probes, then sentinel."""
         self._retry_faulted_reload()
+        deadline = _monotonic() + SENTINEL_SLOT_WAIT_SECONDS
         for _ in range(3):
             if self.active is None:
                 raise NoActiveProbes()
             try:
-                with self.manager.use(self.PROBES_SLOT) as bundle:
+                with self.manager.use(self.PROBES_SLOT, timeout=_slot_wait(deadline)) as bundle:
                     wanted = list(bundle.labels) if labels is None else list(dict.fromkeys(labels))
                     scored = [l for l in wanted if l in bundle.probes]
-                    with self.manager.use(self.SENTINEL_SLOT) as sentinel:
+                    with self.manager.use(self.SENTINEL_SLOT, timeout=_slot_wait(deadline)) as sentinel:
                         cap = _capture(sentinel, text, layers=bundle.layers_for(scored))
                     started = time.perf_counter()
                     scores = bundle.score(cap.pooled, scored)
@@ -420,18 +431,19 @@ class WhiteboxService:
         if len(text) > INSPECT_MAX_CHARS:
             raise ValueError(f"inspect text is limited to {INSPECT_MAX_CHARS} characters")
         self._retry_faulted_reload()
+        deadline = _monotonic() + SENTINEL_SLOT_WAIT_SECONDS
         for _ in range(2):          # one retry when a concurrent reload swaps the probes slot
             if self.active is None:
                 break
             try:
-                with self.manager.use(self.PROBES_SLOT) as bundle:
-                    with self.manager.use(self.SENTINEL_SLOT) as sentinel:
+                with self.manager.use(self.PROBES_SLOT, timeout=_slot_wait(deadline)) as bundle:
+                    with self.manager.use(self.SENTINEL_SLOT, timeout=_slot_wait(deadline)) as sentinel:
                         cap = _capture(sentinel, text, layers=bundle.layers_for(bundle.labels), keep_tokens=True)
                     return self._inspection(cap, bundle.score(cap.pooled, bundle.labels),
                                             bundle.token_scores(cap.token_states, bundle.labels), bundle.card)
             except KeyError as e:
                 self._slot_gone(e)
-        with self.manager.use(self.SENTINEL_SLOT) as sentinel:
+        with self.manager.use(self.SENTINEL_SLOT, timeout=_slot_wait(deadline)) as sentinel:
             cap = _capture(sentinel, text, layers=[], keep_tokens=True)
         return self._inspection(cap, {}, {}, None)
 
