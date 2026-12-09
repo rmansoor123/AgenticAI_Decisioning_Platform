@@ -1,5 +1,9 @@
-"""Resource safety (spec §6.5): admission check before every load, idle unload, MPS memory-fraction cap."""
+"""Resource safety (spec §6.5): admission check before every load, idle unload (per slot), MPS memory-fraction cap,
+and one large model at a time (phase c1)."""
 import gc
+import json
+import math
+import struct
 import threading
 import time
 from contextlib import contextmanager
@@ -13,6 +17,7 @@ import torch
 from .config import ADMISSION_HEADROOM_BYTES
 
 WEIGHT_SUFFIXES = (".safetensors", ".bin")
+DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 
 
 class AdmissionRefused(Exception):
@@ -26,6 +31,18 @@ class AdmissionRefused(Exception):
     def as_dict(self):
         return {"error": "admission_refused", "model": self.name,
                 "requiredBytes": self.required_bytes, "availableBytes": self.available_bytes}
+
+
+class LargeModelBusy(Exception):
+    """Spec §6.5 "one large model loaded at a time": another large model is loaded AND in use, so it cannot be evicted."""
+
+    def __init__(self, name, loaded):
+        super().__init__(f"cannot load {name}: large model {loaded} is loaded and in use (one large model at a time)")
+        self.name = name
+        self.loaded = loaded
+
+    def as_dict(self):
+        return {"error": "large_model_busy", "model": self.name, "loadedLarge": self.loaded}
 
 
 def available_memory_bytes() -> int:
@@ -43,6 +60,30 @@ def weights_size_bytes(model_dir) -> int:
     if not files:
         raise FileNotFoundError(f"no weight files under {root}")
     return sum(p.stat().st_size for p in files)
+
+
+def safetensors_param_count(model_dir) -> int:
+    """Parameter count from the safetensors headers (8-byte little-endian length + JSON); no tensor is read."""
+    files = sorted(p for p in Path(model_dir).rglob("*.safetensors") if p.is_file()) if Path(model_dir).is_dir() else []
+    if not files:
+        raise FileNotFoundError(f"no .safetensors files under {model_dir}")
+    total = 0
+    for f in files:
+        with open(f, "rb") as fh:
+            (n,) = struct.unpack("<Q", fh.read(8))
+            header = json.loads(fh.read(n))
+        total += sum(math.prod(t["shape"]) for k, t in header.items() if k != "__metadata__")
+    return total
+
+
+def resident_size_bytes(model_dir, dtype=None) -> int:
+    """Resident size of a model loaded in `dtype`: parameter count x dtype bytes (an LLM stored in bf16 and loaded in
+    fp16 is 2 bytes per parameter, whatever its files weigh). dtype None = loaded as stored: the weight files' size."""
+    if dtype is None:
+        return weights_size_bytes(model_dir)
+    if dtype not in DTYPE_BYTES:
+        raise ValueError(f"unknown dtype {dtype!r}; one of {sorted(DTYPE_BYTES)}")
+    return safetensors_param_count(model_dir) * DTYPE_BYTES[dtype]
 
 
 def admit(name, size_bytes, *, available_fn=available_memory_bytes, headroom=ADMISSION_HEADROOM_BYTES):
@@ -83,7 +124,10 @@ class _Slot:
     kind: str
     loader: Callable[[], Any]
     size_fn: Callable[[], int]
+    large: bool = False             # spec §6.5: at most one large slot is loaded at any time
+    idle_seconds: int | None = None  # None = the manager default
     model: Any = None
+    users: int = 0                  # active use() blocks (counts re-entrant use from the same thread too)
     size_bytes: int | None = None
     last_used: float | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -91,8 +135,11 @@ class _Slot:
 
 
 class ModelManager:
-    """Lazily loads registered models through the admission check; unloads models idle for idle_seconds.
-    A model is used only inside `with manager.use(name) as model:` so an unload never races an inference."""
+    """Lazily loads registered models through the admission check; unloads models idle for their idle time (per slot,
+    default idle_seconds). A model is used only inside `with manager.use(name) as model:` so an unload never races an
+    inference. Large slots (LLMs): loading one first evicts any other loaded large slot that is not in use, and
+    refuses (LargeModelBusy) when that slot is in use; eviction happens before admission, so admission sees the
+    memory the evicted model released."""
 
     def __init__(self, *, idle_seconds, available_fn=available_memory_bytes, clock=time.monotonic):
         self.idle_seconds = int(idle_seconds)
@@ -102,11 +149,12 @@ class ModelManager:
         self._guard = threading.Lock()
         self._load_lock = threading.Lock()      # admit + load is one critical section, manager-wide
 
-    def register(self, name, kind, loader, size_fn):
+    def register(self, name, kind, loader, size_fn, *, large=False, idle_seconds=None):
         """Installs the slot, replacing any previous one in a single step (a concurrent use() never sees a gap)."""
         with self._guard:
             old = self._slots.get(name)
-            self._slots[name] = _Slot(name=name, kind=kind, loader=loader, size_fn=size_fn)
+            self._slots[name] = _Slot(name=name, kind=kind, loader=loader, size_fn=size_fn, large=bool(large),
+                                      idle_seconds=None if idle_seconds is None else int(idle_seconds))
         if old is not None:
             self._retire(old)
 
@@ -135,13 +183,34 @@ class ModelManager:
                 raise KeyError(name)
             if slot.model is None:
                 with self._load_lock:   # two cold loads must not both pass admission against the same free memory
+                    if slot.large:
+                        self._evict_other_large(slot)
                     size = int(slot.size_fn())
                     admit(name, size, available_fn=self.available_fn)
                     slot.model = slot.loader()
                     slot.size_bytes = size
             slot.last_used = self.clock()
-            yield slot.model
-            slot.last_used = self.clock()
+            slot.users += 1
+            try:
+                yield slot.model
+            finally:
+                slot.users -= 1
+                slot.last_used = self.clock()
+
+    def _evict_other_large(self, slot):
+        """Called under _load_lock. Unloads every other loaded large slot; one held by another use() is busy."""
+        with self._guard:
+            others = [s for s in self._slots.values() if s is not slot and s.large and s.model is not None]
+        for other in others:
+            if not other.lock.acquire(blocking=False):
+                raise LargeModelBusy(slot.name, other.name)
+            try:
+                if other.users:          # held re-entrantly by this very thread: still in use
+                    raise LargeModelBusy(slot.name, other.name)
+                other.model = None
+            finally:
+                other.lock.release()
+            _release_memory()
 
     def unload(self, name):
         with self._guard:
@@ -164,7 +233,8 @@ class ModelManager:
             if not slot.lock.acquire(blocking=False):    # in use right now: not idle
                 continue
             try:
-                if slot.model is not None and slot.last_used is not None and now - slot.last_used >= self.idle_seconds:
+                idle = self.idle_seconds if slot.idle_seconds is None else slot.idle_seconds
+                if slot.model is not None and slot.last_used is not None and now - slot.last_used >= idle:
                     slot.model = None
                     unloaded.append(slot.name)
             finally:
@@ -177,6 +247,7 @@ class ModelManager:
         now = self.clock()
         with self._guard:
             slots = list(self._slots.values())
-        return [{"name": s.name, "kind": s.kind, "loaded": s.model is not None, "sizeBytes": s.size_bytes,
-                 "idleSeconds": None if s.last_used is None else round(now - s.last_used, 1)}
+        return [{"name": s.name, "kind": s.kind, "large": s.large, "loaded": s.model is not None, "sizeBytes": s.size_bytes,
+                 "idleSeconds": None if s.last_used is None else round(now - s.last_used, 1),
+                 "idleUnloadSeconds": self.idle_seconds if s.idle_seconds is None else s.idle_seconds}
                 for s in slots]
