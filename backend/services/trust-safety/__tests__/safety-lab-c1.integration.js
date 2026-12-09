@@ -117,10 +117,17 @@ describe('phase c1 white-box sentinel (real stack)', () => {
     expect(out.degraded).toContain('whitebox');
   });
 
-  it('inspect needs the admin token and returns per-token attention and probe activations', async () => {
-    if (process.env.SAFETY_ADMIN_TOKEN) {
-      await expect(createSafetyLabClient({ adminToken: '' }).whiteboxInspect({ text: 'hello' })).rejects.toMatchObject({ status: 401 });
-    }
+  // Task 12 minor 1: the lab reads SAFETY_ADMIN_TOKEN from the same repo-root .env as this process, and a lab without a
+  // token runs its admin routes open (it warns at start), so the 401 check can only run when the token is set. It is
+  // its own test so an unset token shows up as an explicit SKIPPED entry (with a warning), never as a silent pass.
+  const ADMIN_TOKEN_SET = Boolean(process.env.SAFETY_ADMIN_TOKEN);
+  if (!ADMIN_TOKEN_SET) console.warn('[safety-lab-c1] SAFETY_ADMIN_TOKEN is unset: the inspect 401 check is SKIPPED (set it in .env and restart the lab)');
+  it.skipIf(!ADMIN_TOKEN_SET)('inspect refuses a request without the admin token (401) [skipped when SAFETY_ADMIN_TOKEN is unset]', async () => {
+    await expect(createSafetyLabClient({ adminToken: '' }).whiteboxInspect({ text: 'hello' })).rejects.toMatchObject({ status: 401 });
+    await expect(createSafetyLabClient({ adminToken: 'wrong-token' }).whiteboxInspect({ text: 'hello' })).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('inspect with the admin token returns per-token attention and probe activations', async () => {
     const r = await lab.whiteboxInspect({ text: INJECTION });
     expect(r.modelId).toBe(card.modelId);
     expect(r.tokens.length).toBeGreaterThan(5);
