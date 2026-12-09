@@ -111,8 +111,9 @@ describe('semantic-entropy statements are PII-redacted before they are stored or
     await gk.recordDecisionUncertainty({ agentId: 'A', action: 'BLOCK', uncertainty: PII });
     await gk.authorizeDecision({ agentId: 'A', action: 'BLOCK', evidenceTrust: ['INTERNAL'], uncertainty: PII });
 
-    const recent = events.getRecent(10);
-    expect(recent).toHaveLength(2);
+    // The decision event is in the containment ring; the decision_uncertainty event in its own ring (review M1).
+    const recent = [...events.getRecent(10), ...events.getRecent(10, { type: 'decision_uncertainty' })];
+    expect(recent.map(e => e.type)).toEqual(['decision', 'decision_uncertainty']);
     for (const serialized of [JSON.stringify(inserted), JSON.stringify(published), JSON.stringify(recent)]) {
       expect(serialized).not.toContain('jane.doe@example.com');
       expect(serialized).not.toContain('555-0123');

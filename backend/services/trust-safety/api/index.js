@@ -378,7 +378,8 @@ router.delete('/controls/quarantine/:agentId', handle(async (req, res) => {
 
 router.get('/containment/recent', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
-  res.json({ success: true, data: rt.events.getRecent(parseLimit(req.query.limit, 50)) });
+  // ?type=decision_uncertainty reads the semantic-entropy ring (kept apart from containment events, review M1).
+  res.json({ success: true, data: rt.events.getRecent(parseLimit(req.query.limit, 50), { type: typeof req.query.type === 'string' ? req.query.type : undefined }) });
 }));
 
 router.get('/containment/events', handle(async (req, res) => {
