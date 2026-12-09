@@ -85,3 +85,30 @@ describe('createSemanticEntropyEstimator', () => {
     expect(createSemanticEntropyEstimator({ env: { SAFETY_SEMANTIC_ENTROPY_SAMPLES: '5', SAFETY_SEMANTIC_ENTROPY_THRESHOLD: 'x' }, ...deps }).threshold).toBe(0.5);
   });
 });
+
+describe('budget partition (c1 ruling extra)', () => {
+  it('checks and records spend on the semantic_entropy partition, never the judge/grounding base', async () => {
+    const { createSafetyBudget } = await import('../budget.js');
+    const b = createSafetyBudget(() => null, { SAFETY_DAILY_BUDGET_USD: '5', SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD: '0.5' });
+    const c = client(Array.from({ length: 5 }, () => choice('BLOCK', 'The case should be BLOCK because velocity is extreme.')));
+    const est = new SemanticEntropyEstimator({ client: c, nli: null, budget: b, costTracker, samples: 5 });
+    expect((await est.estimate({ action: 'BLOCK', evidence: EVIDENCE })).status).toBe('ok');
+    expect(await b.forCheckpoint('semantic_entropy').spentToday()).toBeCloseTo(0.0002);
+    expect(await b.base.spentToday()).toBe(0);
+
+    await b.forCheckpoint('semantic_entropy').record(0.5);   // SE partition exhausted
+    const skipped = await est.estimate({ action: 'BLOCK', evidence: EVIDENCE });
+    expect(skipped).toMatchObject({ status: 'skipped', reason: 'budget_exhausted', abstain: false });
+    expect(c.chat.completions.create).toHaveBeenCalledTimes(1);
+    expect(await b.forCheckpoint('final_decision').canSpend(0.01)).toBe(true);   // judge/grounding still have budget
+  });
+
+  it('a judge/grounding budget that is exhausted does not stop semantic entropy (separate caps)', async () => {
+    const { createSafetyBudget } = await import('../budget.js');
+    const b = createSafetyBudget(() => null, { SAFETY_DAILY_BUDGET_USD: '0.001' });
+    await b.base.record(0.001);
+    const c = client(Array.from({ length: 3 }, () => choice('BLOCK', 'The case should be BLOCK because velocity is extreme.')));
+    const out = await new SemanticEntropyEstimator({ client: c, nli: null, budget: b, costTracker, samples: 3 }).estimate({ action: 'BLOCK', evidence: EVIDENCE });
+    expect(out.status).toBe('ok');
+  });
+});

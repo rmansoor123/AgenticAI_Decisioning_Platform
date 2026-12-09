@@ -9,11 +9,13 @@
  * against each cluster's first member). If NLI is unavailable the clusters fall back to the action alone
  * (method 'action'). Entropy H = -sum p log p over cluster sizes, normalised by log N; normalisedEntropy >= threshold
  * means the model is uncertain about this decision: abstain (the caller maps that to REVIEW through
- * evaluateDecisionGrounding). Budget-checked (SAFETY_DAILY_BUDGET_USD), rate-limited and cost-tracked under
+ * evaluateDecisionGrounding). Budget-checked on its own partition (SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD, default
+ * $0.5/day, so it cannot consume the judge/grounding budget), rate-limited and cost-tracked under
  * SAFETY_SEMANTIC_ENTROPY. Never throws: failures return { status: 'skipped'|'error', abstain: false }.
  */
 import { randomBytes } from 'crypto';
 import { partitionFor } from '../constants.js';
+import { SEMANTIC_ENTROPY_PARTITION } from '../budget.js';
 import { ACTION_TIERS } from '../containment/action-tiers.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
 
@@ -76,7 +78,7 @@ export class SemanticEntropyEstimator {
    *    agreesWithDecision, method, costUsd, reason? } */
   async estimate({ agentId, action, evidence = [] }) {
     const base = { abstain: false, samples: 0, clusters: [], entropy: null, normalizedEntropy: null, majorityAction: null, agreesWithDecision: null, method: null, costUsd: 0 };
-    const budget = partitionFor(this.budget, 'final_decision');
+    const budget = partitionFor(this.budget, SEMANTIC_ENTROPY_PARTITION);
     const limiter = partitionFor(this.rateLimiter, 'final_decision');
     if (!(await budget.canSpend(this.estimateUsdPerSample * this.samples))) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
     if (limiter && !limiter.tryAcquire()) return { ...base, status: 'skipped', reason: 'rate_limited' };
