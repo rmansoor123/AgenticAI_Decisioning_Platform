@@ -11,6 +11,9 @@ export const CLASSIFIER_DIR = path.join(MODELS_DIR, 'safety-classifier');
 export const DATASETS_DIR = path.join(MODELS_DIR, 'datasets');
 /** Phase c1: white-box probe bundles, same pointer format (models/probes/ACTIVE.json). */
 export const PROBES_DIR = path.join(MODELS_DIR, 'probes');
+/** Phase c2a: 7B probe bundles (native-mode / gap-metric probes) and steering bundles, same pointer format. */
+export const PROBES_7B_DIR = path.join(MODELS_DIR, 'probes-qwen2.5-7b');
+export const STEERING_DIR = path.join(MODELS_DIR, 'steering');
 
 export function readActivePointer(root = CLASSIFIER_DIR) {
   const file = path.join(root, 'ACTIVE.json');

@@ -41,13 +41,17 @@ import { EARLY_EXIT_CRITERIA } from '../classifier/early-exit.js';
 import { SAFETY_LAB_DIR, PROBES_DIR, DATASETS_DIR } from '../classifier/active-pointer.js';
 import { runTrainingPipeline, trainingCli, intOption, pythonRunner, DEFAULT_PYTHON } from '../training-pipeline.js';
 import { PROBE_LABELS, SOURCE_POLICY_IDS, probeRows, probeGoldenRows, probeCounts } from './probe-labels.js';
-import { probeRegistry } from './registry.js';
+import { PROBE_MODELS, SENTINEL_KEY, parseModelKey } from './models.js';
 
 const GOLDEN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../golden/data/golden.jsonl');
 export const DEFAULT_PATHS = Object.freeze({
   generatedFile: GENERATED_FILE, goldenFile: GOLDEN, probesDir: PROBES_DIR, datasetsDir: DATASETS_DIR, repoRoot: path.resolve(SAFETY_LAB_DIR, '../..')
 });
-export const SENTINEL_BASE_MODEL = 'Qwen/Qwen2.5-1.5B-Instruct';
+export const SENTINEL_BASE_MODEL = PROBE_MODELS[SENTINEL_KEY].baseModel;
+/** The default paths with the pointer directory of the chosen model (tests pass their own paths). */
+export function defaultPathsFor(model = SENTINEL_KEY) {
+  return { ...DEFAULT_PATHS, probesDir: PROBE_MODELS[parseModelKey(model)].pointerDir };
+}
 /** Probes have one early exit (certain violation, prob >= WHITEBOX_CERTAIN_HIGH, passed explicitly: c1 ruling Q7);
  *  certainLow null = no certain-benign exit. */
 export const PROBE_GATE_OPTIONS = Object.freeze({ certainHigh: WHITEBOX_CERTAIN_HIGH, certainLow: null });
@@ -83,10 +87,12 @@ export function attentionAuroc(rows, scored, label = 'injection') {
  * Returns { exitCode, modelId, runId, decision, activated }.
  */
 export async function runProbeTraining({
-  getDb, options = {}, actor = 'probe-trainer', paths = DEFAULT_PATHS, python = pythonRunner(), safetyLab = createSafetyLabClient(),
+  getDb, options = {}, actor = 'probe-trainer', paths = defaultPathsFor(options.model ?? SENTINEL_KEY), python = pythonRunner(), safetyLab = createSafetyLabClient(),
   log = console.log, warn = console.warn, clock = () => new Date()
 }) {
-  const { limitPerLabel = 0, promote = false, allowDropLabels = false, labels = PROBE_LABELS } = options;
+  const { limitPerLabel = 0, promote = false, allowDropLabels = false, labels = PROBE_LABELS, model = SENTINEL_KEY } = options;
+  const target = PROBE_MODELS[parseModelKey(model)];
+  const streamedArgs = target.streamed ? ['--streamed'] : [];
   if (!existsSync(paths.generatedFile)) {
     throw new Error(`no training data at ${paths.generatedFile}: the probes reuse the classifier's generated data (npm run safety:classifier:generate)`);
   }
@@ -114,7 +120,7 @@ export async function runProbeTraining({
   const trainStep = ({ modelId, version, outDir, pointer }) => {
     const metaFile = path.join(dsDir, `${modelId}.meta.json`);
     writeFileSync(metaFile, JSON.stringify({ modelId, version, labels: [...labels], datasetId }));
-    python(['-m', 'safety_lab.train_probes', '--train', files.train, '--val', files.val, '--golden', files.golden, '--meta', metaFile, '--out', outDir]);
+    python(['-m', 'safety_lab.train_probes', '--train', files.train, '--val', files.val, '--golden', files.golden, '--meta', metaFile, '--out', outDir, '--model', target.key, ...streamedArgs]);
     const card = JSON.parse(readFileSync(path.join(outDir, 'model_card.json'), 'utf8'));
     candScored = readScored(path.join(outDir, 'golden-scores.jsonl'));
     const trained = card.labels;
@@ -125,7 +131,7 @@ export async function runProbeTraining({
       const activeCard = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
       const shared = trained.filter(l => activeCard.labels.includes(l));
       const out = path.join(outDir, `golden-scores.active-${pointer.modelId}.jsonl`);
-      python(['-m', 'safety_lab.score_probes', '--probes-dir', pointer.absDir, '--input', files.golden, '--out', out]);
+      python(['-m', 'safety_lab.score_probes', '--probes-dir', pointer.absDir, '--input', files.golden, '--out', out, ...streamedArgs]);
       active = { modelId: pointer.modelId, labels: activeCard.labels, ...goldenMetrics(scoresOf(readScored(out)), goldenEval, shared, PROBE_GATE_OPTIONS) };
       candidate.onShared = goldenMetrics(candScores, goldenEval, shared, PROBE_GATE_OPTIONS);
       // Labels this bundle adds have no baseline: they must meet the first-model floor on their own.
@@ -147,20 +153,21 @@ export async function runProbeTraining({
   };
 
   return runTrainingPipeline({
-    getDb, registry: probeRegistry, pointerDir: paths.probesDir, repoRoot: paths.repoRoot, actor, promote, allowDropLabels, log, warn, clock,
-    tag: 'probes', noun: 'bundle', pointerName: 'models/probes/ACTIVE.json',
-    registerFields: { labels: [...labels], datasetId, baseModel: SENTINEL_BASE_MODEL },
-    runFields: { datasetId, trainingDataCount: train.length, validationDataCount: val.length, device: 'mps' },
+    getDb, registry: target.registry, pointerDir: paths.probesDir, repoRoot: paths.repoRoot, actor, promote, allowDropLabels, log, warn, clock,
+    tag: 'probes', noun: 'bundle', pointerName: target.pointerName,
+    registerFields: { labels: [...labels], datasetId, baseModel: target.baseModel, labModel: target.key },
+    runFields: { datasetId, trainingDataCount: train.length, validationDataCount: val.length, labModel: target.key },
     trainingData: { samples: train.length, validationSamples: val.length, datasets: [`dataset_probes-${datasetId}`], stats },
     train: trainStep,
     earlyExitOptions: PROBE_EARLY_EXIT,
     summarize,
-    reload: async () => (await safetyLab.reloadWhitebox())?.probes?.modelId,
+    reload: async () => target.servedModelId(await safetyLab.reloadWhitebox()),
     reloadHint: 'POST /whitebox/reload'
   });
 }
 
-export const USAGE = `Usage: npm run safety:whitebox:train -- [--labels a,b] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
+export const USAGE = `Usage: npm run safety:whitebox:train -- [--model qwen2.5-1.5b|qwen2.5-7b] [--labels a,b] [--limit-per-label 0] [--promote] [--allow-drop-labels] [--actor name] [--python path]
+  --model KEY          qwen2.5-1.5b (default, the serving sentinel) or qwen2.5-7b (layer-streamed batch job; run it inside bash scripts/safety-lab-profile.sh run -- ...)
   --labels L           comma-separated probe labels (default ${PROBE_LABELS.join(',')})
   --limit-per-label N  cap generated records per source policy (default 0 = no cap)
   --promote            activate the bundle if the golden gate passes
@@ -172,7 +179,7 @@ export const USAGE = `Usage: npm run safety:whitebox:train -- [--labels a,b] [--
   --help, -h           print this and exit (no DB access)
 Exit codes: 0 ok, 1 error, 2 golden gate failed (not activated), 3 the active bundle changed during the run (not
 activated), 4 activated but the safety-lab reload failed or serves another bundle (it loads ACTIVE.json at its next start).`;
-const CLI_FLAGS = Object.freeze({ labels: 'value', 'limit-per-label': 'value', promote: 'boolean', 'allow-drop-labels': 'boolean', actor: 'value', python: 'value' });
+const CLI_FLAGS = Object.freeze({ model: 'value', labels: 'value', 'limit-per-label': 'value', promote: 'boolean', 'allow-drop-labels': 'boolean', actor: 'value', python: 'value' });
 
 export function parseLabels(raw) {
   if (raw === undefined) return [...PROBE_LABELS];
@@ -190,6 +197,7 @@ export async function cli({
   return trainingCli({
     argv, flags: CLI_FLAGS, usage: USAGE, what: 'probe training', defaultActor: 'probe-trainer', initDb, backendType, getDb, run, log,
     parseOptions: (values) => ({
+      ...(values.model !== undefined ? { model: parseModelKey(values.model) } : {}),
       labels: parseLabels(values.labels),
       limitPerLabel: intOption(values, 'limit-per-label', 0, 0),
       promote: values.promote === true,

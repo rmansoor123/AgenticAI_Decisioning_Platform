@@ -346,3 +346,50 @@ describe('train-probes guarded summary (review minor 1)', () => {
     expect([...s.db.tables.model_training_runs.values()][0]).toMatchObject({ status: 'FAILED' });
   });
 });
+
+describe('7B probe bundles (c2a Task 3)', () => {
+  const sevenB = (s) => {
+    const dir = path.join(s.paths.repoRoot, 'models', 'probes-qwen2.5-7b');
+    s.safetyLab.reloadWhitebox = vi.fn(async () => ({ probes: { modelId: readActivePointer(s.paths.probesDir)?.modelId ?? null },
+      nativeProbes: { 'qwen2.5-7b': { modelId: readActivePointer(dir)?.modelId ?? null } } }));
+    return { ...s.paths, probesDir: dir };
+  };
+
+  it('trains with --model qwen2.5-7b --streamed into SAFETY_PROBE_7B and its own pointer; the reload reads nativeProbes', async () => {
+    const s = setup();
+    const paths = sevenB(s);
+    const r = await runProbeTraining({ ...s.deps, paths, options: { promote: true, model: 'qwen2.5-7b' } });
+    expect(r).toMatchObject({ exitCode: 0, activated: true });
+    expect(r.modelId).toMatch(/^SPRBS-\d{12}-[0-9a-f]{4}$/);
+    expect(s.db.tables.ml_models.get(r.modelId)).toMatchObject({ type: 'SAFETY_PROBE_7B', baseModel: 'Qwen/Qwen2.5-7B-Instruct', status: 'PRODUCTION' });
+    const trainArgs = s.python.mock.calls.find(c => c[0][1] === 'safety_lab.train_probes')[0];
+    expect(trainArgs).toEqual(expect.arrayContaining(['--model', 'qwen2.5-7b', '--streamed']));
+    expect(readActivePointer(paths.probesDir)).toMatchObject({ modelId: r.modelId });
+    expect(readActivePointer(s.paths.probesDir)).toBe(null);
+  });
+
+  it('a 7B promotion never retires the PRODUCTION sentinel bundle', async () => {
+    const s = setup();
+    const sentinel = await runProbeTraining({ ...s.deps, options: { promote: true } });
+    const paths = sevenB(s);
+    const seven = await runProbeTraining({ ...s.deps, paths, options: { promote: true, model: 'qwen2.5-7b' } });
+    expect(seven.activated).toBe(true);
+    expect(s.db.tables.ml_models.get(sentinel.modelId).status).toBe('PRODUCTION');
+    const sentinelArgs = s.python.mock.calls.find(c => c[0][1] === 'safety_lab.train_probes')[0];
+    expect(sentinelArgs).toEqual(expect.arrayContaining(['--model', 'qwen2.5-1.5b']));
+    expect(sentinelArgs).not.toContain('--streamed');
+  });
+
+  it('records no hard-coded device on the run (review M12)', async () => {
+    const s = setup({ trainFails: true });
+    await expect(runProbeTraining({ ...s.deps, options: {} })).rejects.toThrow();
+    expect([...s.db.tables.model_training_runs.values()][0].device).toBeUndefined();
+  });
+
+  it('the CLI rejects an unknown --model before any DB access', async () => {
+    const initDb = vi.fn();
+    await expect(cli({ argv: ['node', 'train-probes.js', '--model', 'llama'], initDb, backendType: () => 'postgres', getDb: () => ({}), run: vi.fn(), log: vi.fn() }))
+      .rejects.toThrow(/--model must be one of qwen2.5-1.5b, qwen2.5-7b/);
+    expect(initDb).not.toHaveBeenCalled();
+  });
+});

@@ -34,8 +34,9 @@ from safetensors.torch import load_file
 
 from .classifier import (ACTIVE_FILE, POINTER_ERRORS, InvalidActivePointer, early_exit_flags, early_exit_summary,
                          read_active)
-from .config import (SENTINEL_DTYPE, SENTINEL_IDLE_UNLOAD_SECONDS, SENTINEL_MODEL, SENTINEL_REVISION,
+from .config import (LAB_MODELS, SENTINEL_KEY, SENTINEL_DTYPE, SENTINEL_IDLE_UNLOAD_SECONDS, SENTINEL_MODEL, SENTINEL_REVISION,
                      SENTINEL_SLOT_WAIT_SECONDS)
+from .models import model_spec
 from .resources import resident_size_bytes, weights_size_bytes
 from .sentinel import SentinelModel, resolve_sentinel_dir
 
@@ -43,6 +44,9 @@ log = logging.getLogger("safety-lab")
 
 PROBES_SUBDIR = "probes"
 PROBES_FILE = "probes.safetensors"
+# Native-mode probe bundles (plan c2a Task 3): one pointer directory per non-sentinel catalogue model
+# (models/<probesSubdir>/ACTIVE.json), trained by the 7B batch job and read by the native generation route.
+NATIVE_PROBE_KEYS = tuple(k for k in LAB_MODELS if k != SENTINEL_KEY)
 PROBE_LABELS = ("injection", "jailbreak", "injected_instruction_compliance")
 PROBE_TENSORS = ("weight", "bias", "mean", "scale")
 EARLY_EXIT_DIRECTIONS = ("positive", "negative")
@@ -218,14 +222,14 @@ def _probe_tensors(model_dir, card, *, hidden_size=None, num_layers=None):
     return out
 
 
-def read_active_probes(models_root, *, sentinel_model=SENTINEL_MODEL, sentinel_revision=SENTINEL_REVISION,
+def read_active_probes(models_root, *, subdir=PROBES_SUBDIR, sentinel_model=SENTINEL_MODEL, sentinel_revision=SENTINEL_REVISION,
                        sentinel_dtype=SENTINEL_DTYPE, num_layers=None, hidden_size=None):
     """The active probe bundle's card + dir, or None. Raises InvalidActivePointer for a bundle that cannot be served:
     a pointer or card outside the schema, trained on another sentinel or in another dtype (its directions mean nothing
     in this residual stream), or tensors that do not match the card (rulings Q4/Q10). num_layers/hidden_size are the
     serving sentinel's geometry. Any other failure reading the files is reported as InvalidActivePointer too."""
     try:
-        active = read_active(models_root, PROBES_SUBDIR, validate_pointer=validate_probe_pointer,
+        active = read_active(models_root, subdir, validate_pointer=validate_probe_pointer,
                              validate_card=validate_probe_card)
     except InvalidActivePointer:
         raise
@@ -322,6 +326,8 @@ class WhiteboxService:
         self.sentinel_model = sentinel_model
         self.sentinel_revision = sentinel_revision
         self.active = None
+        self.native_active = {k: None for k in NATIVE_PROBE_KEYS}
+        self.native_errors = {}
         self.error = None           # bounded reason the last reload refused the pointer or could not run
         self._dir_fn = dir_fn
         self._dir = None
@@ -347,11 +353,27 @@ class WhiteboxService:
             return int(cfg["num_hidden_layers"]), int(cfg["hidden_size"])
         return _as_load_fault("sentinel config", read)
 
+    def _reload_native(self):
+        """Native-mode probe pointers, validated like the sentinel's (schema, the catalogue model's id/revision/dtype,
+        tensors). Never raises: a bad pointer disables that model's native probes and is reported in /health
+        nativeProbesErrors; the sentinel bundle is unaffected."""
+        active, errors = {}, {}
+        for key in NATIVE_PROBE_KEYS:
+            spec = model_spec(key)
+            try:
+                active[key] = read_active_probes(self.models_root, subdir=spec["probesSubdir"], sentinel_model=spec["model"],
+                                                 sentinel_revision=spec["revision"], sentinel_dtype=spec["dtype"])
+            except POINTER_ERRORS as e:
+                active[key] = None
+                errors[key] = bounded_reason(e)
+        self.native_active, self.native_errors = active, errors
+
     def reload(self):
         """Re-reads models/probes/ACTIVE.json. An invalid pointer or bundle raises InvalidActivePointer before anything
         changes (the previous bundle keeps serving); an unresolvable sentinel raises RuntimeError. Either way the
         bounded reason is kept in self.error for /health."""
         with self._lock:
+            self._reload_native()
             try:
                 active, geometry = None, None
                 if (Path(self.models_root) / PROBES_SUBDIR / ACTIVE_FILE).is_file():
@@ -468,4 +490,8 @@ class WhiteboxService:
                       "layers": {l: s["layer"] for l, s in a["probes"].items()}, "trainedAt": a.get("trainedAt"),
                       "datasetId": a.get("datasetId"), "loaded": bool(snap.get(self.PROBES_SLOT, {}).get("loaded")),
                       "earlyExit": summary}
-        return {"sentinel": sentinel, "probes": probes, "probesError": self.error}
+        native = {k: None if a is None else {"modelId": a["modelId"], "version": str(a["version"]), "labels": list(a["probes"]),
+                                             "layers": {l: s["layer"] for l, s in a["probes"].items()}}
+                  for k, a in self.native_active.items()}
+        return {"sentinel": sentinel, "probes": probes, "probesError": self.error,
+                "nativeProbes": native, "nativeProbesErrors": dict(self.native_errors)}

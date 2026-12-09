@@ -106,13 +106,13 @@ def tiny_qwen_dir(tmp_path_factory):
 
 
 def make_tiny_probes(models_root, labels=("injection", "jailbreak"), *, layer=1, hidden=32, model_id="SPRB-TEST-1",
-                     version="1", early_exit=None, sentinel=None, activate=True):
+                     version="1", early_exit=None, sentinel=None, activate=True, subdir="probes", extra_card=None):
     """A probe bundle with random directions for the tiny Qwen (hidden 32) under models_root/probes/<model_id>.
     The card's sentinel dtype defaults to SENTINEL_DTYPE (ruling Q10: a bundle extracted in another dtype is refused)."""
     from safetensors.torch import save_file
     from safety_lab.config import SENTINEL_DTYPE, SENTINEL_MODEL, SENTINEL_REVISION
     torch.manual_seed(1)
-    out = Path(models_root) / "probes" / model_id
+    out = Path(models_root) / subdir / model_id
     out.mkdir(parents=True, exist_ok=True)
     tensors = {}
     for l in labels:
@@ -126,9 +126,10 @@ def make_tiny_probes(models_root, labels=("injection", "jailbreak"), *, layer=1,
             "trainedAt": "2026-12-08T00:00:00Z", "datasetId": "ds-probe"}
     if early_exit is not None:
         card["earlyExit"] = early_exit
+    card.update(extra_card or {})
     (out / "model_card.json").write_text(json.dumps(card))
     if activate:
-        (Path(models_root) / "probes" / "ACTIVE.json").write_text(json.dumps({"modelId": model_id, "dir": model_id}))
+        (Path(models_root) / subdir / "ACTIVE.json").write_text(json.dumps({"modelId": model_id, "dir": model_id}))
     return out
 
 
