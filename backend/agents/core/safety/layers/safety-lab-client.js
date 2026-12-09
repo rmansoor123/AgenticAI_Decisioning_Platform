@@ -1,9 +1,11 @@
 // backend/agents/core/safety/layers/safety-lab-client.js
 /**
- * HTTP client for the native safety-lab service (constitutional classifier + NLI cross-encoder, plan b3).
+ * HTTP client for the native safety-lab service (constitutional classifier + NLI cross-encoder, plan b3; white-box
+ * sentinel probes and attention, plan c1).
  * Every failure throws SafetyLabError so callers can tell a deliberate condition (code no_model) or a
  * caller error (invalid_input) from an outage (unreachable, timeout, http_<status>, model_unavailable,
- * admission_refused).
+ * admission_refused, large_model_busy). A 422 keeps the lab's sub-code in `detail.code` (e.g. the white-box
+ * refusal `added_token_in_data`).
  */
 import { getCircuitBreaker } from '../../circuit-breaker.js';
 
@@ -27,6 +29,8 @@ export function createSafetyLabClient({
   baseUrl = process.env.SAFETY_LAB_URL || 'http://localhost:8300',
   timeoutMs = 5000,
   nliTimeoutMs = 10000,
+  // A warm sentinel forward pass is 50-400 ms (spec §5.2); a cold load after an idle unload takes seconds.
+  whiteboxTimeoutMs = 10000,
   fetchImpl = (...args) => fetch(...args),
   adminToken = process.env.SAFETY_ADMIN_TOKEN || ''
 } = {}) {
@@ -69,6 +73,9 @@ export function createSafetyLabClient({
     nliClassifyBatch: async (pairs) => (await request('POST', '/nli/classify/batch', { pairs }, nliTimeoutMs))?.results,
     health: ({ timeoutMs: ms = 3000 } = {}) => request('GET', '/health', undefined, ms),
     reloadClassifier: () => request('POST', '/classifier/reload', {}, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    whiteboxScore: ({ text, labels }) => request('POST', '/whitebox/score', { text, labels }, whiteboxTimeoutMs),
+    whiteboxInspect: ({ text }) => request('POST', '/whitebox/inspect', { text }, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    reloadWhitebox: () => request('POST', '/whitebox/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     admissionCheck: (sizeBytes) => request('POST', '/admission/check', { sizeBytes }, 3000)
   };
 }

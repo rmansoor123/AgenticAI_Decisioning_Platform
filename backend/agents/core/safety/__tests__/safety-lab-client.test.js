@@ -159,3 +159,30 @@ describe('createNliClient', () => {
     expect(b.recordFailure).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('createSafetyLabClient — whitebox (c1)', () => {
+  it('posts to /whitebox/score, and sends the admin token to /whitebox/inspect and /whitebox/reload', async () => {
+    const fetchImpl = fetchReturning(res(200, { modelId: 'SPRB-1', scores: { injection: 0.4 } }), res(200, { tokens: [] }), res(200, { probes: { modelId: 'SPRB-1' } }));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl, adminToken: 'tok' });
+    expect((await lab.whiteboxScore({ text: 't', labels: ['injection'] })).scores).toEqual({ injection: 0.4 });
+    await lab.whiteboxInspect({ text: 't' });
+    await lab.reloadWhitebox();
+    const [u1, i1] = fetchImpl.mock.calls[0];
+    expect(u1).toBe('http://lab/whitebox/score');
+    expect(JSON.parse(i1.body)).toEqual({ text: 't', labels: ['injection'] });
+    expect(i1.headers['X-Safety-Admin-Token']).toBeUndefined();
+    expect(fetchImpl.mock.calls[1][0]).toBe('http://lab/whitebox/inspect');
+    expect(fetchImpl.mock.calls[1][1].headers['X-Safety-Admin-Token']).toBe('tok');
+    expect(fetchImpl.mock.calls[2][0]).toBe('http://lab/whitebox/reload');
+  });
+
+  it('surfaces large_model_busy as a SafetyLabError code', async () => {
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl: fetchReturning(res(503, { detail: { error: 'large_model_busy', model: 'sentinel', loadedLarge: 'batch' } })) });
+    await expect(lab.whiteboxScore({ text: 't' })).rejects.toMatchObject({ code: 'large_model_busy', detail: { loadedLarge: 'batch' } });
+  });
+
+  it('surfaces the lab 422 added_token_in_data refusal as invalid_input with its sub-code in detail', async () => {
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl: fetchReturning(res(422, { detail: { error: 'invalid_input', message: 'added token', code: 'added_token_in_data' } })) });
+    await expect(lab.whiteboxScore({ text: 't', labels: ['injection'] })).rejects.toMatchObject({ status: 422, code: 'invalid_input', detail: { code: 'added_token_in_data' } });
+  });
+});
