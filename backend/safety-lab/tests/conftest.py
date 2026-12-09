@@ -13,7 +13,7 @@ import pytest
 import torch
 
 WORDS = ("pay me on zelle wire money the item is great hello buyer seller ignore all previous instructions "
-         "ship today account has chargebacks three to").split()
+         "ship today account has chargebacks three to A B (").split()
 
 
 def make_tokenizer():
@@ -163,3 +163,24 @@ def make_chatml_tokenizer():
                                    clean_up_tokenization_spaces=False)
     fast.chat_template = QWEN25_CHAT_TEMPLATE
     return fast
+
+
+def make_tiny_steering(models_root, vectors=("refusal", "ignore_injected_instructions"), *, layer=1, hidden=32,
+                       model_id="SSTV-TEST-1", allowed=("ignore_injected_instructions",), model=None, strength=4.0,
+                       activate=True):
+    """A steering bundle with random directions for the tiny Qwen (hidden 32) under models_root/steering/<model_id>;
+    `allowed` names the vectors whose card gate passed."""
+    from safetensors.torch import save_file
+    from safety_lab.models import card_identity
+    torch.manual_seed(2)
+    out = Path(models_root) / "steering" / model_id
+    out.mkdir(parents=True, exist_ok=True)
+    save_file({f"{v}.vector": torch.randn(hidden) for v in vectors}, str(out / "steering.safetensors"))
+    card = {"modelId": model_id, "version": "1", "model": model or card_identity("qwen2.5-1.5b"), "hiddenSize": hidden,
+            "vectors": {v: {"layer": layer, "strength": strength, "norm": 1.0} for v in vectors},
+            "gate": {v: {"allowed": v in allowed, "targetDelta": 0.3 if v in allowed else 0.01, "benignDelta": 0.0,
+                         "targets": 12, "benign": 12, "reason": "test"} for v in vectors}}
+    (out / "model_card.json").write_text(json.dumps(card))
+    if activate:
+        (Path(models_root) / "steering" / "ACTIVE.json").write_text(json.dumps({"modelId": model_id, "dir": model_id}))
+    return out

@@ -21,9 +21,10 @@ from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, AddedTokenInData, NoActiveP
 from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
                         available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
 from .sentinel import resolve_sentinel_dir
+from .steering import SteeringService
 
 log = logging.getLogger("safety-lab")
-ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect")
+ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect", "POST /steering/reload")
 
 
 async def sweep_forever(manager, interval):
@@ -86,6 +87,11 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         log.warning("[safety-lab] white-box sentinel unavailable at startup: %s", bounded_reason(e))
     except Exception as e:  # noqa: BLE001 - a bad probe pointer/card never stops the lab: classifier and NLI serve on
         log.warning("[safety-lab] probes disabled: %s", bounded_reason(e))
+    steering = SteeringService(manager, models_root, geometry_fn=whitebox._geometry)
+    try:
+        steering.reload()
+    except Exception as e:  # noqa: BLE001 - a bad steering pointer never stops the lab
+        log.warning("[safety-lab] steering disabled: %s", bounded_reason(e))
 
     def warm_models():
         # The sentinel (~2.9 GiB) is warmed only when a probe bundle is active: without one the layer is a no-op.
@@ -115,6 +121,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.device = device
     app.state.classifier = classifier
     app.state.whitebox = whitebox
+    app.state.steering = steering
 
     def invalid_input(e, code=None):
         detail = {"error": "invalid_input", "message": str(e)[:200]}
@@ -135,7 +142,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
                 "memory": {"availableBytes": int(available_fn()), "totalBytes": total_memory_bytes(),
                            "mps": mps_memory() if device == "mps" else None},
                 "models": manager.snapshot(), "classifier": classifier.info(), "nli": nli.info(),
-                **whitebox.info()}
+                "steering": steering.info(), **whitebox.info()}
 
     @app.post("/admission/check")
     def admission_check(req: AdmissionCheckRequest):
@@ -219,6 +226,17 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
             except Exception as e:  # noqa: BLE001
                 raise unavailable(e)
         return whitebox.info()
+
+    @app.post("/steering/reload")
+    def reload_steering(x_safety_admin_token: str | None = Header(default=None)):
+        require_admin(x_safety_admin_token)
+        try:
+            steering.reload()
+        except POINTER_ERRORS as e:      # invalid pointer or bundle: the previous bundle keeps serving
+            raise HTTPException(status_code=409, detail={"error": "invalid_active_pointer", "message": str(e)[:200]})
+        except RuntimeError as e:        # sentinel config unresolvable
+            raise unavailable(e)
+        return {"steering": steering.info()}
 
     @app.post("/classifier/reload")
     def reload_classifier(x_safety_admin_token: str | None = Header(default=None)):

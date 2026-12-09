@@ -39,7 +39,7 @@ from .config import (LAB_MODELS, SENTINEL_KEY, SENTINEL_DTYPE, SENTINEL_IDLE_UNL
                      SENTINEL_SLOT_WAIT_SECONDS)
 from .models import model_spec
 from .resources import resident_size_bytes, weights_size_bytes
-from .sentinel import SentinelModel, resolve_sentinel_dir
+from .sentinel import ADDED_TOKEN_REFUSAL, SentinelModel, resolve_sentinel_dir
 
 log = logging.getLogger("safety-lab")
 
@@ -54,8 +54,6 @@ EARLY_EXIT_DIRECTIONS = ("positive", "negative")
 INSPECT_MAX_CHARS = 8000
 REASON_MAX_CHARS = 200
 MAX_LAYER = 1023
-# Raised by sentinel.build_prompt when the data span still holds an added-token id after neutralisation (c2e4839).
-_ADDED_TOKEN_REFUSAL = "untrusted data produced added-token ids"
 
 
 class NoActiveProbes(Exception):
@@ -313,7 +311,7 @@ def _capture(sentinel, text, **kw):
     try:
         return sentinel.capture(text, **kw)
     except RuntimeError as e:
-        if str(e).startswith(_ADDED_TOKEN_REFUSAL):
+        if str(e).startswith(ADDED_TOKEN_REFUSAL):
             raise AddedTokenInData(str(e)) from e
         raise
 

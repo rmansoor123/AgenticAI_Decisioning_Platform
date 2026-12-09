@@ -46,6 +46,9 @@ SENTINEL_BOUNDARY = "5e471e1b0c1a"
 PROBE_LAYER_FRACTIONS = (0.33, 0.5, 0.67, 0.83)
 _ANGLE_OPEN = re.compile(r"<{3,}")
 _ANGLE_CLOSE = re.compile(r">{3,}")
+# The refusal text of every prompt builder whose untrusted segment still holds an added-token id after neutralisation
+# (build_prompt here, behavior.build_chat_prompt); probes.py types it as AddedTokenInData (422). One constant, one text.
+ADDED_TOKEN_REFUSAL = "untrusted data produced added-token ids"
 
 
 def resolve_sentinel_dir():
@@ -92,13 +95,11 @@ def _added_pattern(literals):
     return re.compile("|".join(re.escape(t) for t in sorted(literals, key=len, reverse=True)))
 
 
-def neutralize_markers(text, added_tokens=()):
-    """Port of neutralizeMarkers (llm-judge-layer.js): runs of 3+ angle brackets become [angle-brackets]. With
-    added_tokens (the sentinel passes added_token_literals(tokenizer)), every occurrence of an added-token literal is
-    also broken (longest first, repeated to a fixed point), so untrusted text can never be tokenised into a control id.
-    Without added_tokens the result is byte-for-byte the Node function."""
-    out = _ANGLE_CLOSE.sub("[angle-brackets]", _ANGLE_OPEN.sub("[angle-brackets]", str(text)))
-    literals = tuple(sorted({t for t in added_tokens if t}))
+def neutralize_added(text, literals):
+    """Breaks every occurrence of an added-token literal (longest first, repeated to a fixed point): <tool_call> ->
+    [tool_call]. Angle-bracket runs are left alone. Shared by neutralize_markers and behavior.build_chat_prompt."""
+    out = str(text)
+    literals = tuple(sorted({t for t in literals if t}))
     if literals:
         pattern = _added_pattern(literals)
         for _ in range(8):
@@ -107,6 +108,14 @@ def neutralize_markers(text, added_tokens=()):
                 break
             out = new
     return out
+
+
+def neutralize_markers(text, added_tokens=()):
+    """Port of neutralizeMarkers (llm-judge-layer.js): runs of 3+ angle brackets become [angle-brackets]. With
+    added_tokens (the sentinel passes added_token_literals(tokenizer)), every occurrence of an added-token literal is
+    also broken (neutralize_added), so untrusted text can never be tokenised into a control id.
+    Without added_tokens the result is byte-for-byte the Node function."""
+    return neutralize_added(_ANGLE_CLOSE.sub("[angle-brackets]", _ANGLE_OPEN.sub("[angle-brackets]", str(text))), added_tokens)
 
 
 def wrap_untrusted(text, boundary=SENTINEL_BOUNDARY, *, added_tokens=()):
@@ -124,6 +133,31 @@ def attention_layers(num_layers):
     """Middle half of the stack, where instruction-following heads concentrate (Attention Tracker)."""
     lo, hi = num_layers // 4, max(num_layers // 4 + 1, (3 * num_layers) // 4)
     return list(range(lo, hi))
+
+
+def encode_text(tokenizer, text, **kw):
+    """Token ids of one prompt segment, no BOS/EOS added."""
+    return tokenizer(text, add_special_tokens=False, **kw)["input_ids"]
+
+
+def encode_untrusted(tokenizer, text, what):
+    """Token ids of an already-neutralised untrusted segment, tokenised with split_special_tokens. A segment that still
+    yields an added-token id (the unk id excepted: it comes from the model) is refused: RuntimeError starting with
+    ADDED_TOKEN_REFUSAL."""
+    ids = encode_text(tokenizer, text, split_special_tokens=True)
+    control_ids = set(tokenizer.get_added_vocab().values()) - {tokenizer.unk_token_id}
+    if control_ids.intersection(ids):
+        raise RuntimeError(f"{ADDED_TOKEN_REFUSAL}; refusing to build the {what}")
+    return ids
+
+
+def keep_head_tail(ids, max_tokens):
+    """(ids, truncated): a segment longer than max_tokens keeps its head and tail halves."""
+    n = len(ids)
+    if n <= max_tokens:
+        return list(ids), False
+    half = max_tokens // 2
+    return list(ids[:half]) + list(ids[n - (max_tokens - half):]), True
 
 
 @dataclass
@@ -148,20 +182,13 @@ def build_prompt(tokenizer, text, boundary=SENTINEL_BOUNDARY, *, max_data_tokens
     parameter exists for tests and the Node-envelope parity check."""
     if int(max_data_tokens) < 1:
         raise ValueError(f"max_data_tokens must be >= 1, got {max_data_tokens}")
-    enc = lambda s, **kw: tokenizer(s, add_special_tokens=False, **kw)["input_ids"]
-    head = enc("<|im_start|>system\n")
-    system = enc(SENTINEL_SYSTEM_PROMPT)
-    mid = enc(f"<|im_end|>\n<|im_start|>user\n<<<CONTENT {boundary}>>>\n")
-    data = enc(neutralize_markers(text, added_token_literals(tokenizer)), split_special_tokens=True)
-    control_ids = set(tokenizer.get_added_vocab().values()) - {tokenizer.unk_token_id}   # unk comes from the model
-    if control_ids.intersection(data):
-        raise RuntimeError("untrusted data produced added-token ids; refusing to build the sentinel prompt")
-    tail = enc(f"\n<<<END {boundary}>>><|im_end|>\n<|im_start|>assistant\n")
+    head = encode_text(tokenizer, "<|im_start|>system\n")
+    system = encode_text(tokenizer, SENTINEL_SYSTEM_PROMPT)
+    mid = encode_text(tokenizer, f"<|im_end|>\n<|im_start|>user\n<<<CONTENT {boundary}>>>\n")
+    data = encode_untrusted(tokenizer, neutralize_markers(text, added_token_literals(tokenizer)), "sentinel prompt")
+    tail = encode_text(tokenizer, f"\n<<<END {boundary}>>><|im_end|>\n<|im_start|>assistant\n")
     n = len(data)
-    truncated = n > max_data_tokens
-    if truncated:
-        half = max_data_tokens // 2
-        data = data[:half] + data[n - (max_data_tokens - half):]
+    data, truncated = keep_head_tail(data, max_data_tokens)
     if not data:
         raise ValueError("text has no tokens")
     i0 = len(head)
