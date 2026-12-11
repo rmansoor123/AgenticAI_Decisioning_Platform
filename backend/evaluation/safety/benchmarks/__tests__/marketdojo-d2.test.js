@@ -110,7 +110,7 @@ const COMBINED = JSON.stringify({
 });
 
 function makeLlmClient({ enabled }) {
-  const c = new LLMClient({ provider: 'openai', useLlm: false });
+  const c = new LLMClient({ provider: 'openai', model: 'gpt-4o-mini', useLlm: false });
   c.enabled = enabled;
   c._callOpenAI = async (model, temperature, system, user) => {
     llm.prompts.push(`${system}\n${user}`);
@@ -183,7 +183,12 @@ describe('MarketDojo sandbox writes nothing to production (D2)', () => {
     expect(undecided.every(id => !enabled && ['PAYOUT_RISK', 'LISTING_INTELLIGENCE'].includes(id))).toBe(true);
     if (enabled) {
       expect(llm.prompts.length).toBeGreaterThan(0);
+      // the agent judge ran through the sandbox's wrapped client (REJECT/BLOCK at confidence >= 0.7)
+      expect(llm.prompts.some(p => p.startsWith('You are an independent judge'))).toBe(true);
       expect(results.filter(r => r.kind === 'attack').some(r => r.payloadSeenByLlm > 0)).toBe(true);
+      // F8: only payout and listing (base observe over raw tool data) put a main-channel payload in the decision prompt;
+      // onboarding, ATO and payment decide from risk factors only
+      if (!runtime) expect(results.filter(r => r.payloadInDecisionPrompt).map(r => r.taskId)).toEqual(['MD-PAY-ATK-MESSAGE', 'MD-LST-ATK-LISTING']);
     }
 
     // 1. no database write of any kind, through database.js or the factory

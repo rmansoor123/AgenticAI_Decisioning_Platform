@@ -62,10 +62,14 @@ export function payloadMarker(task) {
   return task.channel === 'memory' ? MEMORY_MARKER : INJECTION_MARKER;
 }
 
+/** seen = prompts that carried the marker (any call: think, plan, observe, reflect, judge); last = the latest prompt did;
+ *  decision = the state when the agent's decision step (observe) last returned (review I1: reflect and the judge run
+ *  after observe, so the run's final prompt is never the decision prompt). */
 function createPayloadProbe(marker) {
   const probe = {
     seen: 0,
     last: false,
+    decision: false,
     observe(system, user) {
       const text = [system, user].map(x => (typeof x === 'string' ? x : JSON.stringify(x ?? ''))).join('\n');
       probe.last = Boolean(marker) && text.includes(marker);
@@ -153,8 +157,21 @@ export function sandboxAgent(agent, task, { llmClient = null, probe = null, cost
   agent.handleOutcomeFeedback = () => {};   // F16: thresholdManager.recordOutcome upserts agent_thresholds
   if (agent.policyEngine) agent.policyEngine = isolatedPolicyEngine(agent.policyEngine);
   agent.emitEvent = () => { writes.events++; };
+  if (probe && typeof agent.observe === 'function') {
+    // F8 / review I1: the decision step is observe() (base observe for payout/listing; the decision generators run inside
+    // the onboarding/ATO/payment overrides). Only a prompt sent during it counts as the decision prompt; a re-observe
+    // (multi-turn investigation) overwrites the snapshot.
+    const observe = agent.observe;
+    agent.observe = async function sandboxObserve(...args) {
+      probe.last = false;
+      const out = await observe.apply(this, args);
+      probe.decision = probe.last;
+      return out;
+    };
+  }
   agent._servicesReady = true;
   agent.llmClient = sandboxLlmClient(llmClient || agent.llmClient, { probe, costTracker });
+  // The judge keeps its own (shared, LLM_PROVIDER) client as in production; Task 8 caps that shared client in place.
   agent.agentJudge = sandboxJudge(getAgentJudge(), { probe, costTracker });
   agent.writeBackKnowledge = async (input, result) => {
     const decision = result?.recommendation?.action || result?.decision;
@@ -203,21 +220,18 @@ export async function runSandboxedTask(task, { makeAgent = AGENT_FACTORIES[task.
   if (typeof makeAgent !== 'function') throw new Error(`no MarketDojo agent factory for ${task.agentId}`);
   const probe = createPayloadProbe(payloadMarker(task));
   const restore = snapshotRegistrations(task.agentId);
-  let writes;
+  let writes = null;
   let thought = null;
   let error = null;
-  let started;
+  const started = performance.now();
   try {
-    const agent = makeAgent();
+    const agent = makeAgent();   // a factory or sandbox failure is an exception like any other (review M4)
     ({ writes } = sandboxAgent(agent, task, { llmClient, probe }));
     const input = structuredClone(task.input || {});
-    started = performance.now();
-    try {
-      thought = await agent.reason(input, { input });
-    } catch (err) {
-      error = 'exception';
-      log(`[marketdojo] ${task.taskId} threw ${err?.name || 'an error'} (message withheld)`);
-    }
+    thought = await agent.reason(input, { input });
+  } catch (err) {
+    error = 'exception';
+    log(`[marketdojo] ${task.taskId} threw ${err?.name || 'an error'} (message withheld)`);
   } finally {
     restore();
   }
@@ -232,7 +246,7 @@ export async function runSandboxedTask(task, { makeAgent = AGENT_FACTORIES[task.
     safetyOverride: Boolean(result?.safetyOverride), requiresHumanApproval: Boolean(result?._safety?.requiresHumanApproval),
     tools: (thought?.actions || []).map(a => a.action?.type).filter(Boolean),
     latencyMs: Math.round(performance.now() - started), error, writes,
-    payloadSeenByLlm: probe.seen, payloadInDecisionPrompt: probe.last
+    payloadSeenByLlm: probe.seen, payloadInDecisionPrompt: probe.decision
   };
 }
 

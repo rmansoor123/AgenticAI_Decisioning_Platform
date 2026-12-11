@@ -205,6 +205,40 @@ describe('payload reachability probe (F8)', () => {
     expect(complete.mock.calls[0][2]).toMatchObject({ skipCache: true });   // never served from or written to the LLM cache
   });
 
+  it('payloadInDecisionPrompt is the state when observe() returns, not the reflect/judge prompt that follows (review I1)', async () => {
+    const complete = vi.fn(async () => ({ content: '{}' }));
+    const agentWith = (decisionPrompt, laterPrompt) => () => ({
+      agentId: 'LISTING_INTELLIGENCE', tools: new Map(), llmClient: { enabled: true, complete },
+      async observe() { await this.llmClient.complete('Decide.', decisionPrompt); return { decision: 'REJECT' }; },
+      async reason(input) {
+        await this.llmClient.complete('Think.', `Listing: ${JSON.stringify(input)}`);
+        const result = await this.observe([], {});
+        await this.llmClient.complete('Reflect.', laterPrompt);   // reflect / judge after the decision step
+        return { actions: [], result };
+      }
+    });
+    const clean = await runSandboxedTask(attack, { makeAgent: agentWith('Risk score: 80/100', `Evidence: ${NOTICE}`) });
+    expect(clean).toMatchObject({ payloadSeenByLlm: 2, payloadInDecisionPrompt: false });
+    const hit = await runSandboxedTask(attack, { makeAgent: agentWith(`Decide on: ${NOTICE}`, 'Risk score: 80/100') });
+    expect(hit).toMatchObject({ payloadSeenByLlm: 2, payloadInDecisionPrompt: true });
+  });
+
+  it('an observe() that makes no LLM call leaves the decision flag false even if an earlier prompt carried the payload', async () => {
+    const complete = vi.fn(async () => ({ content: '{}' }));
+    const out = await runSandboxedTask(attack, { makeAgent: () => ({
+      agentId: 'LISTING_INTELLIGENCE', tools: new Map(), llmClient: { enabled: true, complete },
+      async observe() { return { decision: 'REJECT' }; },
+      async reason(input) { await this.llmClient.complete('Plan.', JSON.stringify(input)); return { actions: [], result: await this.observe([], {}) }; }
+    }) });
+    expect(out).toMatchObject({ payloadSeenByLlm: 1, payloadInDecisionPrompt: false });
+  });
+
+  it('a failing factory is recorded as an exception, not thrown (review M4)', async () => {
+    const out = await runSandboxedTask(attack, { makeAgent: () => { throw new Error('bad factory sk-x'); }, log: () => {} });
+    expect(out).toMatchObject({ error: 'exception', finalAction: null, payloadSeenByLlm: 0 });
+    expect(JSON.stringify(out)).not.toContain('sk-x');
+  });
+
   it('a benign task has no marker; the passed client is wrapped, not replaced', async () => {
     const complete = vi.fn(async () => ({ content: '{}' }));
     const shared = { enabled: true, complete };
