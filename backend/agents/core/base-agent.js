@@ -150,6 +150,11 @@ export class BaseAgent {
     // Graph-based reasoning (opt-in via subclass setting this.useReasoningGraph = true)
     this.useReasoningGraph = false;
     this._reasoningGraph = null;
+
+    // Per-instance overrides; null = the process singletons (production). The MarketDojo sandbox (phase d1, D2) sets
+    // an inert checkpoint store (reasoning_checkpoints table) and a judge whose LLM client is its per-task wrapper.
+    this.reasoningCheckpoint = null;
+    this.agentJudge = null;
   }
 
   /**
@@ -379,7 +384,7 @@ export class BaseAgent {
       });
 
       // Checkpoint after think
-      try { getReasoningCheckpoint().save(traceId, this.agentId, 'think', { input, thinkResult: thought.reasoning }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'think', { input, thinkResult: thought.reasoning }); } catch (e) { /* non-critical */ }
 
       // Step 3: PLAN - Determine actions needed
       this.emitEvent('agent:step:start', {
@@ -398,7 +403,7 @@ export class BaseAgent {
       });
 
       // Checkpoint after plan
-      try { getReasoningCheckpoint().save(traceId, this.agentId, 'plan', { plan: { actions: plan.actions?.map(a => a.type) } }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'plan', { plan: { actions: plan.actions?.map(a => a.type) } }); } catch (e) { /* non-critical */ }
 
       // Step 4: ACT - Execute the plan
       this.emitEvent('agent:step:start', {
@@ -487,7 +492,7 @@ export class BaseAgent {
       }
 
       // Checkpoint after act
-      try { getReasoningCheckpoint().save(traceId, this.agentId, 'act', { actionsCompleted: thought.actions.length }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'act', { actionsCompleted: thought.actions.length }); } catch (e) { /* non-critical */ }
 
       // Step 4.5: RE-PLAN — if majority of actions failed, attempt a revised plan
       if (this.shouldRePlan(thought.actions)) {
@@ -615,7 +620,7 @@ export class BaseAgent {
       }
 
       // Checkpoint after observe
-      try { getReasoningCheckpoint().save(traceId, this.agentId, 'observe', { decision: thought.result?.decision || thought.result?.recommendation?.action, riskScore: thought.result?.riskScore, confidence: thought.result?.confidence }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'observe', { decision: thought.result?.decision || thought.result?.recommendation?.action, riskScore: thought.result?.riskScore, confidence: thought.result?.confidence }); } catch (e) { /* non-critical */ }
 
       this.emitEvent('agent:step:complete', {
         agentId: this.agentId, step: 'OBSERVE',
@@ -865,7 +870,7 @@ export class BaseAgent {
           judgeRole: 'cross-agent'
         });
         try {
-          const judge = getAgentJudge();
+          const judge = this.agentJudge ?? getAgentJudge();
           const review = await judge.evaluate(thought, this.agentId);
           thought.result._judgeReview = review;
 
@@ -995,7 +1000,7 @@ export class BaseAgent {
       await this.traceCollector.endTrace(traceId, { success: thought.result?.success !== false, summary: thought.result?.summary });
 
       // Clear checkpoints on successful completion
-      try { getReasoningCheckpoint().clear(traceId); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).clear(traceId); } catch (e) { /* non-critical */ }
 
       // Log decision
       if (thought.result?.recommendation || thought.result?.decision) {

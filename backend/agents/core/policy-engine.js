@@ -193,10 +193,11 @@ class PolicyEngine {
       }
     }
 
-    // Emit policy events
+    // Emit policy events (`this.eventBus` is unset in production; the MarketDojo sandbox's copy sets null, D2)
+    const bus = this.eventBus === undefined ? eventBus : this.eventBus;
     for (const v of allViolations) {
-      if (eventBus) {
-        eventBus.publish('policy:violation', {
+      if (bus) {
+        bus.publish('policy:violation', {
           ...v,
           agentDecision: decision.action,
           riskScore: context.riskScore

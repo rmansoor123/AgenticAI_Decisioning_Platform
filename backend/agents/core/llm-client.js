@@ -223,7 +223,9 @@ export class LLMClient {
         this.stats.totalTokens += inputTokens + outputTokens;
         this.stats.totalLatencyMs += latencyMs;
 
-        const costTracker = getCostTracker();
+        // `this.costTracker` is unset on every production client; the MarketDojo sandbox (phase d1) sets a private,
+        // non-persisting tracker on its per-task wrapper so benchmark spend never reaches agent_costs (D2).
+        const costTracker = this.costTracker ?? getCostTracker();
         costTracker.recordCost(agentId, model, inputTokens, outputTokens, latencyMs);
 
         const finalResult = {
@@ -243,8 +245,8 @@ export class LLMClient {
           cache.set(model, temperature, systemPrompt, userPrompt, finalResult);
         }
 
-        // Fire-and-forget: track in PromptLayer
-        try {
+        // Fire-and-forget: track in PromptLayer (off only on MarketDojo sandbox wrappers, promptTracking === false; D2)
+        if (this.promptTracking !== false) try {
           const { trackPromptCall } = await import('./promptlayer-client.js');
           trackPromptCall({
             promptName: options.phase || 'unknown',
