@@ -12,9 +12,14 @@
  * The lab probes the acting model's own forward pass; onWhitebox receives the observation (the gateway records it as
  * `native_whitebox` containment telemetry: evidence only, never a score, a violation or a block).
  * The kill switch does not switch native mode off: remove the agent from SAFETY_NATIVE_AGENTS and restart.
+ * Breaker `safety:native` (plan d1, c2a final-review T8 M1): outages and invalid replies trip it; caller errors and
+ * deliberate lab answers (invalid_input, no_model, large_model_busy, admission_refused) do not; while open, calls fail
+ * fast with code circuit_open (the agent falls back at once). The timeout stays SAFETY_NATIVE_TIMEOUT_MS.
  * Domain-agnostic: no import from services/ or evaluation/.
  */
 import { STEERING_VECTORS } from './steering-vectors.js';
+import { getCircuitBreaker } from '../circuit-breaker.js';
+import { NON_FAILURE_CODES } from './layers/safety-lab-client.js';
 import { ADDED_TOKEN_REASON } from './layers/whitebox-layer.js';
 
 export const NATIVE_MODELS = Object.freeze(['qwen2.5-1.5b', 'qwen2.5-7b']);
@@ -76,10 +81,14 @@ export class NativeCallError extends Error {
   }
 }
 
-export function createNativeTransport({ labClient, agentId, model = NATIVE_DEFAULT_MODEL, steering = [], maxTokens = 512, onWhitebox = () => {} }) {
+const BREAKER_NEUTRAL = new Set([...NON_FAILURE_CODES, 'large_model_busy', 'admission_refused']);
+
+export function createNativeTransport({ labClient, agentId, model = NATIVE_DEFAULT_MODEL, steering = [], maxTokens = 512, onWhitebox = () => {}, breaker = getCircuitBreaker('safety:native') }) {
   return {
     model: `native:${model}`,
+    breaker,
     async generate({ system, user, maxTokens: wanted, temperature = 0 }) {
+      if (!breaker.canExecute()) throw new NativeCallError(`native ${model} circuit open for ${agentId}`, 'circuit_open');
       let res;
       try {
         res = await labClient.nativeGenerate({
@@ -88,6 +97,7 @@ export function createNativeTransport({ labClient, agentId, model = NATIVE_DEFAU
           temperature: Math.max(0, Math.min(2, Number(temperature) || 0)), steering
         });
       } catch (err) {
+        if (BREAKER_NEUTRAL.has(err?.code)) breaker.recordSuccess(); else breaker.recordFailure();
         if (err?.code === 'invalid_input' && err?.detail?.code === 'added_token_in_data') {
           // same signal as the cascade (whitebox layer): chat control tokens in agent input; telemetry only
           const refusal = { agentId, model, whitebox: null, steering: null, truncated: false, refused: ADDED_TOKEN_REASON };
@@ -95,7 +105,11 @@ export function createNativeTransport({ labClient, agentId, model = NATIVE_DEFAU
         }
         throw new NativeCallError(`native ${model} call failed for ${agentId}: ${err?.code ?? 'error'}`, err?.code ?? 'error');
       }
-      if (typeof res?.content !== 'string') throw new NativeCallError('native generation returned no content', 'invalid_response');
+      if (typeof res?.content !== 'string') {
+        breaker.recordFailure();
+        throw new NativeCallError('native generation returned no content', 'invalid_response');
+      }
+      breaker.recordSuccess();
       const observation = { agentId, model, whitebox: res.whitebox ?? null, steering: res.steering ?? null, truncated: res.truncated === true };
       Promise.resolve().then(() => onWhitebox(observation)).catch(() => {});      // telemetry never fails the call
       return { content: res.content, inputTokens: Number(res.usage?.inputTokens) || 0, outputTokens: Number(res.usage?.outputTokens) || 0, toolUse: null };

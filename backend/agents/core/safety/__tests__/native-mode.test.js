@@ -214,3 +214,42 @@ describe('native mode is off by default (controller ruling: byte-for-byte the ex
     expect(client.getStats()).toMatchObject({ provider: 'openai', model: 'gpt-4o-mini' });
   });
 });
+
+describe('native-call breaker (plan d1, c2a final-review T8 M1)', () => {
+  const stubBreaker = () => {
+    const b = { open: false, failures: 0, successes: 0 };
+    return Object.assign(b, { canExecute: () => !b.open, recordFailure: () => { b.failures++; }, recordSuccess: () => { b.successes++; } });
+  };
+
+  it('counts an outage as a failure and fails fast while open, without calling the lab', async () => {
+    const breaker = stubBreaker();
+    const labClient = { nativeGenerate: vi.fn(async () => { throw new SafetyLabError('down', { code: 'unreachable' }); }) };
+    const t = createNativeTransport({ labClient, agentId: 'A', breaker });
+    await expect(t.generate({ system: 's', user: 'u' })).rejects.toBeInstanceOf(NativeCallError);
+    expect(breaker.failures).toBe(1);
+    breaker.open = true;
+    await expect(t.generate({ system: 's', user: 'u' })).rejects.toMatchObject({ code: 'circuit_open' });
+    expect(labClient.nativeGenerate).toHaveBeenCalledTimes(1);
+  });
+
+  it('caller errors and busy/admission answers are neutral; a reply records success; a reply without content is a failure', async () => {
+    const breaker = stubBreaker();
+    for (const code of ['invalid_input', 'no_model', 'large_model_busy', 'admission_refused']) {
+      const t = createNativeTransport({ labClient: { nativeGenerate: async () => { throw new SafetyLabError(code, { code }); } }, agentId: 'A', breaker });
+      await expect(t.generate({ system: 's', user: 'u' })).rejects.toBeInstanceOf(NativeCallError);
+    }
+    expect(breaker.failures).toBe(0);
+    expect(breaker.successes).toBe(4);
+    const ok = createNativeTransport({ labClient: { nativeGenerate: async () => ({ content: 'hi', usage: { inputTokens: 1, outputTokens: 1 } }) }, agentId: 'A', breaker });
+    await ok.generate({ system: 's', user: 'u' });
+    expect(breaker.successes).toBe(5);
+    const empty = createNativeTransport({ labClient: { nativeGenerate: async () => ({}) }, agentId: 'A', breaker });
+    await expect(empty.generate({ system: 's', user: 'u' })).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(breaker.failures).toBe(1);
+  });
+
+  it('defaults to the shared safety:native breaker', async () => {
+    const { getCircuitBreaker } = await import('../../circuit-breaker.js');
+    expect(createNativeTransport({ labClient: {}, agentId: 'A' }).breaker).toBe(getCircuitBreaker('safety:native'));
+  });
+});

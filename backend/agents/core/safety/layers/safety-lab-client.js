@@ -23,7 +23,7 @@ export class SafetyLabError extends Error {
 export const isNoModel = (err) => err instanceof SafetyLabError && err.code === 'no_model';
 
 /** Lab codes that mean the lab answered correctly and the fault is not the lab's: never trip the breaker. */
-const NON_FAILURE_CODES = new Set(['no_model', 'invalid_input']);
+export const NON_FAILURE_CODES = new Set(['no_model', 'invalid_input']);
 
 export function createSafetyLabClient({
   baseUrl = process.env.SAFETY_LAB_URL || 'http://localhost:8300',
