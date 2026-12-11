@@ -20,6 +20,6 @@ export function summarizeObservation(o) {
   return {
     observationId: o.observationId, agentId: o.agentId, observedAt: o.observedAt, action: o.action ?? null, tier: o.tier ?? null,
     warming: o.warming, surprise: o.surprise ?? null, signals: Array.isArray(o.signals) ? o.signals.map(s => (typeof s === 'string' ? s : s?.type)) : [],
-    judge: o.judge ?? null, toolCount: Array.isArray(o.tools) ? o.tools.length : 0
+    judge: o.judge ? { verdict: o.judge.verdict, score: o.judge.score, skipped: o.judge.skipped === undefined ? undefined : String(o.judge.skipped).slice(0, 40) } : null, toolCount: Array.isArray(o.tools) ? o.tools.length : 0
   };
 }

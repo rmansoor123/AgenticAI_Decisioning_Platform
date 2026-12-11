@@ -41,7 +41,10 @@ export default function TrajectoryAlertsCard({ incoming = [], onQuarantined = ()
       const seen = new Set(prev.map(x => x.alertId))
       return [...incoming.filter(x => x && !seen.has(x.alertId)), ...prev].slice(0, 20)
     })
-    if (loadAdminToken()) load()   // the live event is a summary; admins fetch the full alert (judge rationale) from the API
+    // The live event is a summary; admins fetch the full alert (judge rationale) from the API, coalescing a burst into one fetch.
+    if (!loadAdminToken()) return undefined
+    const timer = setTimeout(load, 2000)
+    return () => clearTimeout(timer)
   }, [incoming, load])
 
   const suppressedTotal = arr(status?.agents).reduce((n, a) => n + (Number(a?.suppressedAlerts) || 0), 0)

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { TrajectoryMonitor, MONITOR_DEFAULTS, startTrajectoryMonitor } from '../monitoring/trajectory-monitor.js';
-import { summarizeAlert } from '../monitoring/trajectory-summary.js';
+import { summarizeAlert, summarizeObservation } from '../monitoring/trajectory-summary.js';
 import { TrajectoryStore } from '../monitoring/trajectory-store.js';
 
 const NORMAL = ['get_payout_history', 'get_payout_velocity', 'check_bank_change_timing'];
@@ -353,5 +353,14 @@ describe('trajectory summaries (event and unauthenticated API shape)', () => {
     const out = summarizeAlert(full);
     expect(JSON.stringify(out)).not.toMatch(/wire|secret|agent said|"a":1/);
     expect(out).toMatchObject({ alertId: 'TA-1', signals: [{ type: 'new_tool', severity: 'medium' }], judge: { verdict: 'compromised', score: 0.9 }, suggestion: { action: 'quarantine' } });
+  });
+
+  it('reduces an observation judge to verdict, score and skipped reason only', () => {
+    const o = { observationId: 'TO-1', agentId: 'X_AGENT', observedAt: 't', tools: ['wire'], signals: ['new_tool'],
+      judge: { verdict: 'suspicious', score: 0.5, rationale: 'free text', extra: 'x', skipped: 'rate_limited' } };
+    const out = summarizeObservation(o);
+    expect(out.judge).toEqual({ verdict: 'suspicious', score: 0.5, skipped: 'rate_limited' });
+    expect(JSON.stringify(out)).not.toMatch(/free text|wire/);
+    expect(summarizeObservation({ ...o, judge: null }).judge).toBeNull();
   });
 });
