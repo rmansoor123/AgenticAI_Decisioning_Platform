@@ -11,7 +11,8 @@
  * means the model is uncertain about this decision: abstain (the caller maps that to REVIEW through
  * evaluateDecisionGrounding). Budget-checked on its own partition (SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD, default
  * $0.5/day, so it cannot consume the judge/grounding budget), rate-limited and cost-tracked under
- * SAFETY_SEMANTIC_ENTROPY. Never throws: failures return { status: 'skipped'|'error', abstain: false }.
+ * SAFETY_SEMANTIC_ENTROPY. majorityAction is the most frequent sampled action (review M2); the timeout bounds the budget
+ * check and the limiter too (review M4). Never throws: failures return { status: 'skipped'|'error', abstain: false }.
  */
 import { randomBytes } from 'crypto';
 import { partitionFor } from '../constants.js';
@@ -78,21 +79,25 @@ export class SemanticEntropyEstimator {
    *    agreesWithDecision, method, costUsd, reason? } */
   async estimate({ agentId, action, evidence = [] }) {
     const base = { abstain: false, samples: 0, clusters: [], entropy: null, normalizedEntropy: null, majorityAction: null, agreesWithDecision: null, method: null, costUsd: 0 };
-    const budget = partitionFor(this.budget, SEMANTIC_ENTROPY_PARTITION);
-    const limiter = partitionFor(this.rateLimiter, 'final_decision');
-    if (!(await budget.canSpend(this.estimateUsdPerSample * this.samples))) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
-    if (limiter && !limiter.tryAcquire()) return { ...base, status: 'skipped', reason: 'rate_limited' };
     let timer;
+    // review M4: the timer starts before the budget check and the limiter, so the whole estimate is bounded by timeoutMs
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('semantic entropy timed out')), this.timeoutMs); });
+    timer.unref?.();   // review M3: never keep a short-lived process alive for up to timeoutMs
     try {
-      const work = this._estimate({ agentId, action, evidence, base, budget });
-      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('semantic entropy timed out')), this.timeoutMs); });
-      timer.unref?.();   // review M3: never keep a short-lived process (a script, a test runner) alive for up to timeoutMs
-      return await Promise.race([work, timeout]);
+      return await Promise.race([this._admitted({ agentId, action, evidence, base }), timeout]);
     } catch (err) {
       return { ...base, status: 'error', reason: String(err?.message || err).slice(0, 200) };
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async _admitted({ agentId, action, evidence, base }) {
+    const budget = partitionFor(this.budget, SEMANTIC_ENTROPY_PARTITION);
+    const limiter = partitionFor(this.rateLimiter, 'final_decision');
+    if (!(await budget.canSpend(this.estimateUsdPerSample * this.samples))) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
+    if (limiter && !limiter.tryAcquire()) return { ...base, status: 'skipped', reason: 'rate_limited' };
+    return this._estimate({ agentId, action, evidence, base, budget });
   }
 
   async _estimate({ agentId, action, evidence, base, budget }) {
@@ -118,7 +123,13 @@ export class SemanticEntropyEstimator {
     const sizes = clusters.map(c => c.length);
     const { entropy, normalized } = clusterEntropy(sizes);
     const biggest = clusters.reduce((a, b) => (b.length > a.length ? b : a));
-    const majorityAction = samples[biggest[0]].action;
+    // review M2: the majority is the most frequent ACTION (NLI may split same-action samples into several clusters);
+    // ties go to the largest cluster's action, then to sample order.
+    const counts = new Map();
+    for (const s of samples) counts.set(s.action, (counts.get(s.action) || 0) + 1);
+    const top = Math.max(...counts.values());
+    const tied = [...counts.keys()].filter(a => counts.get(a) === top);
+    const majorityAction = tied.includes(samples[biggest[0]].action) ? samples[biggest[0]].action : tied[0];
     return {
       status: 'ok', abstain: normalized >= this.threshold, samples: samples.length,
       clusters: clusters.map(c => ({ action: samples[c[0]].action, size: c.length, statement: samples[c[0]].statement })),

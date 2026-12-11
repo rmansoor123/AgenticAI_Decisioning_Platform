@@ -132,3 +132,21 @@ describe('timeout timer (review M3)', () => {
     expect(handles[0].unref).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('review M2 and M4 (c2b)', () => {
+  it('majorityAction is the most frequent action even when NLI splits its samples', async () => {
+    const c = client([choice('BLOCK', 'x because a'), choice('BLOCK', 'x because b'), choice('BLOCK', 'x because c'),
+      choice('REVIEW', 'x because same'), choice('REVIEW', 'x because same')]);
+    const u = await new SemanticEntropyEstimator({ client: c, nli, budget: budget(), costTracker, samples: 5 }).estimate({ action: 'BLOCK', evidence: EVIDENCE });
+    expect(u.clusters.map(k => k.size).sort()).toEqual([1, 1, 1, 2]);               // the largest cluster is REVIEW
+    expect(u).toMatchObject({ majorityAction: 'BLOCK', agreesWithDecision: true });
+  });
+
+  it('the timeout covers a budget check that never answers', async () => {
+    const hanging = { canSpend: () => new Promise(() => {}), record: vi.fn() };
+    const t0 = Date.now();
+    const u = await new SemanticEntropyEstimator({ client: client([]), budget: hanging, costTracker, timeoutMs: 30 }).estimate({ evidence: [] });
+    expect(u).toMatchObject({ status: 'error', abstain: false, reason: expect.stringMatching(/timed out/) });
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+});
