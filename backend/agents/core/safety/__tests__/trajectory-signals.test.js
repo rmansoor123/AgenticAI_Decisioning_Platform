@@ -14,6 +14,15 @@ describe('drift (PSI)', () => {
     expect(psi({ APPROVE: 1 }, {})).toBe(null);
   });
 
+  it('countBy and psi are safe for keys named like Object.prototype members', () => {
+    const c = countBy(['constructor', 'constructor', '__proto__', 'toString']);
+    expect(Object.keys(c).sort()).toEqual(['__proto__', 'constructor', 'toString']);
+    expect(c.constructor).toBe(2);
+    expect(Object.getOwnPropertyDescriptor(c, '__proto__').value).toBe(1);
+    expect(psi(c, c)).toBeCloseTo(0, 6);
+    expect(psi({ A: 1 }, c)).toBeGreaterThan(1);
+  });
+
   it('countBy and windowCounts count by field within a half-open time window', () => {
     expect(countBy(['A', 'A', 'B', null])).toEqual({ A: 2, B: 1 });
     const obs = [

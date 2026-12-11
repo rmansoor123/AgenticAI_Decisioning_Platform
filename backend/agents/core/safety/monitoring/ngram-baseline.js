@@ -10,15 +10,30 @@ export const START = '<s>';
 export const END = '</s>';
 const SEP = '␟';
 const SURPRISE_RING = 500;
+// Memory bounds per agent baseline (persisted via toJSON, updated on the live decision path). A trigram model can hold
+// ~V^3 grams, so both axes are capped. MAX_TOOLS: once the vocabulary is full, further new tools are learnt as the single
+// OTHER token (scoring still treats them as unseen, by their own name). MAX_GRAMS: once full, NEW grams are not added
+// (existing grams keep counting); this is the simplest deterministic option and keeps early, routine behaviour intact.
+export const MAX_TOOLS = 256;
+export const MAX_GRAMS = 5000;
+export const OTHER = '__other__';
+
+const topEntries = (obj, limit) => {
+  const entries = Object.entries(obj && typeof obj === 'object' ? obj : {})
+    .filter(([, v]) => Number.isFinite(v) && v > 0);
+  if (entries.length <= limit) return entries;
+  return entries.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, limit);
+};
 
 export class NgramBaseline {
   constructor({ n = 3, k = 0.1, counts = {}, contexts = {}, tools = [], runs = 0, surprises = [] } = {}) {
     if (!Number.isInteger(n) || n < 1 || n > 5) throw new Error('n must be an integer in [1, 5]');
+    if (typeof k !== 'number' || !Number.isFinite(k) || k <= 0) throw new Error('k must be a finite number > 0');
     this.n = n;
     this.k = k;
-    this.counts = new Map(Object.entries(counts));      // gram (context + SEP + token, or token) -> count
-    this.contexts = new Map(Object.entries(contexts));  // context ('' for unigrams) -> number of continuations seen
-    this.tools = new Set(tools);
+    this.counts = new Map(topEntries(counts, MAX_GRAMS));      // gram (context + SEP + token, or token) -> count
+    this.contexts = new Map(topEntries(contexts, MAX_GRAMS));  // context ('' for unigrams) -> number of continuations seen
+    this.tools = new Set((Array.isArray(tools) ? tools : []).slice(0, MAX_TOOLS));
     this.runs = runs;
     this.surprises = surprises.slice(-SURPRISE_RING);
   }
@@ -55,16 +70,24 @@ export class NgramBaseline {
 
   observe(tools) {
     const score = this.runs > 0 ? this.surprise(tools) : null;
-    const toks = NgramBaseline.tokens(tools);
+    const learnt = [];
+    for (const t of tools) {
+      const name = String(t);
+      if (!this.tools.has(name) && this.tools.size >= MAX_TOOLS) { learnt.push(OTHER); continue; }
+      this.tools.add(name);
+      learnt.push(name);
+    }
+    const toks = NgramBaseline.tokens(learnt);
     for (let i = 1; i < toks.length; i++) {
       for (let len = 0; len <= Math.min(i, this.n - 1); len++) {
         const ctx = toks.slice(i - len, i).join(SEP);
-        this.contexts.set(ctx, (this.contexts.get(ctx) || 0) + 1);
         const gram = ctx ? `${ctx}${SEP}${toks[i]}` : toks[i];
+        if (!this.counts.has(gram) && this.counts.size >= MAX_GRAMS) continue;
+        if (!this.contexts.has(ctx) && this.contexts.size >= MAX_GRAMS) continue;
+        this.contexts.set(ctx, (this.contexts.get(ctx) || 0) + 1);
         this.counts.set(gram, (this.counts.get(gram) || 0) + 1);
       }
     }
-    for (const t of tools) this.tools.add(String(t));
     this.runs++;
     if (score !== null) {
       this.surprises.push(score);

@@ -6,7 +6,8 @@ export function countBy(values) {
   const out = {};
   for (const v of values) {
     if (v === null || v === undefined) continue;
-    out[v] = (out[v] || 0) + 1;
+    const key = String(v);
+    Object.defineProperty(out, key, { value: (Object.hasOwn(out, key) ? out[key] : 0) + 1, enumerable: true, writable: true, configurable: true });
   }
   return out;
 }
@@ -19,8 +20,8 @@ export function psi(expected, actual, { eps = 1e-4 } = {}) {
   if (!te || !ta) return null;
   let value = 0;
   for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
-    const pe = Math.max((expected[key] || 0) / te, eps);
-    const pa = Math.max((actual[key] || 0) / ta, eps);
+    const pe = Math.max((Object.hasOwn(expected, key) ? expected[key] : 0) / te, eps);
+    const pa = Math.max((Object.hasOwn(actual, key) ? actual[key] : 0) / ta, eps);
     value += (pa - pe) * Math.log(pa / pe);
   }
   return value;

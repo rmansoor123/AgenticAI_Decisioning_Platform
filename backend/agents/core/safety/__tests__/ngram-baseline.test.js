@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NgramBaseline, START, END } from '../monitoring/ngram-baseline.js';
+import { NgramBaseline, START, END, MAX_TOOLS, MAX_GRAMS } from '../monitoring/ngram-baseline.js';
 
 const NORMAL = ['get_payout_history', 'get_payout_velocity', 'check_bank_change_timing'];
 
@@ -51,5 +51,34 @@ describe('NgramBaseline', () => {
   it('rejects an invalid order', () => {
     expect(() => new NgramBaseline({ n: 0 })).toThrow(/n must be/);
     expect(() => new NgramBaseline({ n: 6 })).toThrow(/n must be/);
+  });
+
+  it('rejects a non-positive or non-finite k', () => {
+    for (const k of [0, -1, NaN, Infinity, '0.1']) expect(() => new NgramBaseline({ k })).toThrow(/k must be/);
+  });
+
+  it('stays within the tool and gram caps over 2000 runs on 400 tools, and unseen-tool runs stay finite and surprising', () => {
+    const b = new NgramBaseline();
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let i = 0; i < 2000; i++) b.observe(Array.from({ length: 5 }, () => `tool_${Math.floor(rnd() * 400)}`));
+    expect(b.tools.size).toBeLessThanOrEqual(MAX_TOOLS);
+    expect(b.counts.size).toBeLessThanOrEqual(MAX_GRAMS);
+    expect(b.contexts.size).toBeLessThanOrEqual(MAX_GRAMS);
+    const unseen = b.surprise(['never_seen_a', 'never_seen_b']);
+    expect(Number.isFinite(unseen)).toBe(true);
+    expect(unseen).toBeGreaterThan(b.surprise([...b.tools].slice(0, 2)));
+    expect(b.unseenTools(['never_seen_a'])).toEqual(['never_seen_a']);
+  });
+
+  it('trims an oversize baseline on load', () => {
+    const counts = {}; const contexts = {};
+    for (let i = 0; i < MAX_GRAMS + 500; i++) { counts[`g${i}`] = 1 + (i % 7); contexts[`c${i}`] = 1; }
+    const tools = Array.from({ length: MAX_TOOLS + 50 }, (_, i) => `t${i}`);
+    const b = NgramBaseline.fromJSON({ counts, contexts, tools, runs: 3 });
+    expect(b.counts.size).toBe(MAX_GRAMS);
+    expect(b.contexts.size).toBe(MAX_GRAMS);
+    expect(b.tools.size).toBe(MAX_TOOLS);
+    expect(NgramBaseline.fromJSON({ counts: 'x', contexts: null }).counts.size).toBe(0);
   });
 });
