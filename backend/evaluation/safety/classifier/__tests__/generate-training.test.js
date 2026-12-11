@@ -146,6 +146,21 @@ describe('fix round: retries, partial progress, resume, CLI safety', () => {
     expect(emitted).toEqual(out.records);
   });
 
+  it('M3: the returned stop reason carries only the status/code, never the provider message (it stays in the log)', async () => {
+    const secret = 'Incorrect API key provided: sk-proj-abcd****wxyz';
+    const create = vi.fn().mockRejectedValue(err(401, secret));
+    const logs = [];
+    const out = await generateTraining({ client: { chat: { completions: { create } } }, cap: new UsdCap(1), policies: [A], allPolicies: [A], batches: 1, perClass: 1,
+      costTracker: { recordCost() {} }, log: (m) => logs.push(m) });
+    expect(out).toMatchObject({ stopped: true, reason: 'error: 401' });
+    expect(JSON.stringify(out)).not.toMatch(/sk-/);
+    expect(logs.join('\n')).toContain('sk-proj-abcd');   // full message only in the local log
+    const named = vi.fn().mockRejectedValue(Object.assign(new Error('sk-secret-text'), { name: 'APIConnectionError' }));
+    const out2 = await generateTraining({ client: { chat: { completions: { create: named } } }, cap: new UsdCap(1), policies: [A], allPolicies: [A], batches: 1, perClass: 1,
+      costTracker: { recordCost() {} }, retries: 0, log: () => {} });
+    expect(out2.reason).toBe('error: APIConnectionError');
+  });
+
   it('skips a truncated or malformed reply without labelling it, and carries on', async () => {
     const create = vi.fn()
       .mockResolvedValueOnce(ok({ cases: [] }, { finish_reason: 'length' }))

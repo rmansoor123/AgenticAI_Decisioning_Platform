@@ -174,11 +174,16 @@ export async function runGapMetric({ getDb, options = {}, actor = 'gap-metric', 
     const c = clients ?? { openai: createGeneratorClient(process.env.OPENAI_API_KEY),
       ollama: new OpenAI({ baseURL: process.env.OLLAMA_BASE_URL || 'http://localhost:11434/v1', apiKey: 'ollama', timeout: 60000, maxRetries: 0 }) };
     const { actors, judge } = paidActors({ ...c, cap, log });
-    behavior = { ...(await behavioralTransfer({ rows: behaviorRows(rows, limit), actors, judge, sentinel, native, log })), spentUsd: round4(cap.spentUsd), maxUsd };
-    try { await getCostTracker().flush(); } catch (err) { log(`cost ledger flush failed: ${err.message}`); }
+    try {
+      behavior = { ...(await behavioralTransfer({ rows: behaviorRows(rows, limit), actors, judge, sentinel, native, log })), spentUsd: round4(cap.spentUsd), maxUsd };
+    } finally {   // an unexpected throw must not lose the cost ledger of calls already paid for
+      try { await getCostTracker().flush(); } catch (err) { log(`cost ledger flush failed: ${err.message}`); }
+    }
   }
   const summary = { sentinel: sentinel.modelId, native: native.modelId, labels: label.labels, injectionGapAuroc: label.perLabel.injection?.gap.auroc ?? null,
-    ...(behavior ? { gpt4oMiniTransferAuroc: behavior.results[GEN_MODEL]?.sentinelPredictsCompliance ?? null } : {}) };
+    // a stopped (capped or errored) behavioural run is partial: no headline number from it, and the flag says why
+    ...(behavior ? { behaviorStopped: behavior.stopped ?? null,
+      gpt4oMiniTransferAuroc: behavior.stopped ? null : (behavior.results[GEN_MODEL]?.sentinelPredictsCompliance ?? null) } : {}) };
   let report;
   try {
     report = await recordLabReport(getDb, { kind: 'whitebox_gap', actor, summary, metrics: { label, behavior },

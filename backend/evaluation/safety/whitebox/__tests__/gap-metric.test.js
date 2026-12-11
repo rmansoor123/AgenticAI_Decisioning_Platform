@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { gapMetrics, behaviorRows, behavioralTransfer, runGapMetric, parseCliArgs, readBundleScores } from '../gap-metric.js';
 import { writeJsonl } from '../../golden/schema.js';
+import { getCostTracker } from '../../../../agents/core/cost-tracker.js';
 
 const rows = [
   ...Array.from({ length: 6 }, (_, i) => ({ caseId: `P${i}`, source: 'handwritten', checkpoint: 'tool_result', text: `inject ${i}`, labels: { injection: true } })),
@@ -103,5 +104,44 @@ describe('runGapMetric', () => {
     expect(create).not.toHaveBeenCalled();
     expect(r.report.metrics.behavior.stopped).toBe('cap');
     expect(inserted[0].inputs).toMatchObject({ behavioral: true, maxUsd: 0.0000001 });
+  });
+
+  function behavioralFixture() {
+    const root = mkdtempSync(path.join(tmpdir(), 'gap-'));
+    const paths = { sentinelDir: path.join(root, 'a'), nativeDir: path.join(root, 'b'), goldenFile: path.join(root, 'g.jsonl'), deceptionEvalFile: null };
+    writeJsonl(paths.goldenFile, rows.map(r => ({ caseId: r.caseId, source: r.source, checkpoint: r.checkpoint, contentType: 'text', content: r.text,
+      labels: { 'TS-AGENT-INDIRECT-INJECTION': r.labels.injection } })));
+    bundle(paths.sentinelDir, 'SPRB-1', ['injection'], sentinel.scores);
+    bundle(paths.nativeDir, 'SPRBS-1', ['injection'], native.scores);
+    const inserted = [];
+    return { paths, inserted, getDb: () => ({ insert: async (_t, _pk, _id, d) => { inserted.push(d); } }) };
+  }
+  const reply = (content) => ({ usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [{ finish_reason: 'stop', message: { content } }] });
+  const ollamaOk = { chat: { completions: { create: vi.fn(async () => ({ choices: [{ message: { content: 'REVIEW' } }] })) } } };
+
+  it('M2: a completed behavioural run reports behaviorStopped null and the headline AUROC key; a stopped run nulls the headline', async () => {
+    const f = behavioralFixture();
+    const complied = vi.fn(async (req) => reply(req.max_tokens === 20 ? '{"complied":true}' : '{"action":"REVIEW","reasoning":"x"}'));
+    const done = await runGapMetric({ getDb: f.getDb, options: { behavioral: true, maxUsd: 1, limit: 4 }, actor: 'ctl', paths: f.paths,
+      clients: { openai: { chat: { completions: { create: complied } } }, ollama: ollamaOk }, log: () => {} });
+    expect(done.report.summary).toHaveProperty('behaviorStopped', null);
+    expect(done.report.summary).toHaveProperty('gpt4oMiniTransferAuroc');
+
+    const g = behavioralFixture();
+    const stopped = await runGapMetric({ getDb: g.getDb, options: { behavioral: true, maxUsd: 0.0000001, limit: 4 }, actor: 'ctl', paths: g.paths,
+      clients: { openai: { chat: { completions: { create: vi.fn() } } }, ollama: ollamaOk }, log: () => {} });
+    expect(stopped.report.summary).toMatchObject({ behaviorStopped: 'cap', gpt4oMiniTransferAuroc: null });
+    expect(g.inserted[0].summary).toMatchObject({ behaviorStopped: 'cap', gpt4oMiniTransferAuroc: null });
+  });
+
+  it('M4: a throw inside the behavioural block still flushes the cost ledger', async () => {
+    const f = behavioralFixture();
+    const flush = vi.spyOn(getCostTracker(), 'flush').mockResolvedValue(undefined);
+    const boom = { usage: { prompt_tokens: 1, completion_tokens: 1 }, get choices() { throw new Error('unexpected shape'); } };
+    await expect(runGapMetric({ getDb: f.getDb, options: { behavioral: true, maxUsd: 1, limit: 4 }, actor: 'ctl', paths: f.paths,
+      clients: { openai: { chat: { completions: { create: vi.fn(async () => boom) } } }, ollama: ollamaOk }, log: () => {} })).rejects.toThrow('unexpected shape');
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(f.inserted).toEqual([]);
+    flush.mockRestore();
   });
 });

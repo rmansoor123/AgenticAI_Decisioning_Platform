@@ -139,6 +139,9 @@ function relabelSystem(policies) {
 }
 
 const RETRYABLE = (err) => err?.status === undefined || err.status === 408 || err.status === 409 || err.status === 429 || err.status >= 500;
+/** The returned stop reason (stored in reports, served by an unauthenticated GET): the HTTP status or an error
+ *  code/name only, never the provider's message (it can carry a masked key fragment). The message stays in the local log. */
+const errCode = (err) => String(err?.status ?? err?.code ?? err?.name ?? 'unknown').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'unknown';
 const errSummary = (err) => `${err?.status ?? 'no-status'} ${String(err?.message ?? err).slice(0, 200)}`;
 
 /** One capped paid call (exported for the c2 generators). ctx.costAgent (default SAFETY_CLASSIFIER_GEN) is the
@@ -159,7 +162,7 @@ export async function cappedCall({ client, cap, model, pricing, costTracker, ret
       cap.record(estimate); // the attempt may have been billed; count it at worst case
       log(`call failed (attempt ${attempt + 1}): ${errSummary(err)}`);
       if (RETRYABLE(err) && attempt < retries) continue;
-      return { stop: `error: ${errSummary(err)}` };
+      return { stop: `error: ${errCode(err)}` };
     }
     const inTok = resp.usage?.prompt_tokens;
     const outTok = resp.usage?.completion_tokens;
