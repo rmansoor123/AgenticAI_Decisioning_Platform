@@ -29,8 +29,9 @@ import { GATE_SOURCES } from '../recording.js';
 import { buildDataset } from '../classifier/dataset.js';
 import { GENERATED_FILE } from '../classifier/generate-training.js';
 import { writeCardFields } from '../classifier/early-exit.js';
-import { STEERING_DIR, DATASETS_DIR, SAFETY_LAB_DIR, readActivePointer, writeActivePointer, clearActivePointer } from '../classifier/active-pointer.js';
-import { trainingCli, intOption, pythonRunner, DEFAULT_PYTHON, GATE_FAILED_EXIT_CODE, ACTIVE_CHANGED_EXIT_CODE, RELOAD_PENDING_EXIT_CODE } from '../training-pipeline.js';
+import { STEERING_DIR, DATASETS_DIR, SAFETY_LAB_DIR, readActivePointer } from '../classifier/active-pointer.js';
+import { trainingCli, intOption, pythonRunner, DEFAULT_PYTHON, GATE_FAILED_EXIT_CODE } from '../training-pipeline.js';
+import { activateBundle } from '../bundle-activation.js';
 import { steeringRegistry } from './registry.js';
 import { PROBE_SOURCES } from './probe-labels.js';
 import { STEERING_VECTORS } from '../../../agents/core/safety/steering-vectors.js';
@@ -125,6 +126,7 @@ export async function runSteeringTraining({
   writeJsonl(files.golden, goldenRows);
   log(`steering dataset ${datasetId}: ${rows.length} rows, ${goldenRows.length} golden gate-slice rows`);
 
+  await steeringRegistry.retireStaleTraining(getDb, { actor, now: now() });
   const pointer = readActivePointer(paths.steeringDir);
   const registered = await steeringRegistry.findActive(getDb);
   const { modelId, runId, version } = steeringRegistry.newIds(clock());
@@ -170,39 +172,12 @@ export async function runSteeringTraining({
     log(`steering gate passed for ${allowed.join(', ')}; ${modelId} stays SHADOW (pass --promote to activate it)`);
     return { ...result, exitCode: 0 };
   }
-  const current = readActivePointer(paths.steeringDir);
-  if ((current?.modelId ?? null) !== (pointer?.modelId ?? null)) {
-    log(`not activated: the active steering bundle changed during this run (${pointer?.modelId ?? 'none'} -> ${current?.modelId ?? 'none'})`);
-    return { ...result, exitCode: ACTIVE_CHANGED_EXIT_CODE };
-  }
-  await steeringRegistry.transition(getDb, modelId, { status: 'CANARY', reason: `steering gate passed for ${allowed.join(', ')}`, actor, now: now() });
-  writeActivePointer({ modelId, dirName: modelId }, paths.steeringDir);
-  try {
-    await steeringRegistry.transition(getDb, modelId, { status: 'PRODUCTION', reason: 'activated: models/steering/ACTIVE.json points at this bundle', actor, now: now() });
-  } catch (err) {
-    if (pointer) writeActivePointer({ modelId: pointer.modelId, dirName: pointer.dir }, paths.steeringDir);
-    else clearActivePointer(paths.steeringDir);
-    warn(`[steering] ${modelId} could not be marked PRODUCTION (${err.message}); restored models/steering/ACTIVE.json to ${pointer?.modelId ?? 'none'}`);
-    throw err;
-  }
-  for (const previous of new Set([pointer?.modelId, registered?.modelId].filter(id => id && id !== modelId))) {
-    try {
-      await steeringRegistry.transition(getDb, previous, { status: 'RETIRED', reason: `superseded by ${modelId}`, actor, now: now() });
-    } catch (err) {
-      warn(`[steering] could not retire ${previous}: ${err.message}`);
-    }
-  }
-  try {
-    const served = (await safetyLab.reloadSteering())?.steering?.modelId ?? null;
-    if (served === modelId) {
-      log(`safety-lab now serves steering bundle ${served}`);
-      return { ...result, activated: true, exitCode: 0 };
-    }
-    warn(`[steering] safety-lab reload serves ${served ?? 'no bundle'}, expected ${modelId}; restart the lab or POST /steering/reload`);
-  } catch (err) {
-    warn(`[steering] safety-lab reload failed (${err.message}); it loads models/steering/ACTIVE.json at its next start`);
-  }
-  return { ...result, activated: true, exitCode: RELOAD_PENDING_EXIT_CODE };
+  const act = await activateBundle({
+    getDb, registry: steeringRegistry, pointerDir: paths.steeringDir, pointerName: 'models/steering/ACTIVE.json', modelId, startPointer: pointer, registered,
+    actor, now, reason: `steering gate passed for ${allowed.join(', ')}`, reload: async () => (await safetyLab.reloadSteering())?.steering?.modelId ?? null,
+    reloadHint: 'POST /steering/reload', log, warn, tag: 'steering', noun: 'bundle', nothingServed: 'no bundle'
+  });
+  return { ...result, ...act };
 }
 
 export const USAGE = `Usage: npm run safety:whitebox:steer -- [--vectors refusal,ignore_injected_instructions] [--limit 200] [--promote] [--actor name] [--python path]

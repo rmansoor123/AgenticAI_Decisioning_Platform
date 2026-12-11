@@ -205,3 +205,18 @@ describe('c2a lab client methods', () => {
     expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ agentId: 'A', user: 'u' });
   });
 });
+
+describe('c2b SAE client methods', () => {
+  it('reloadSae posts with the admin token; feature reads are GETs with an encoded query', async () => {
+    const fetchImpl = fetchReturning(res(200, { sae: { modelId: 'SSAE-1' } }), res(200, { total: 1, features: [] }), res(200, { id: 5 }));
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl, adminToken: 'tok' });
+    await lab.reloadSae();
+    expect(fetchImpl.mock.calls[0][0]).toBe('http://lab/sae/reload');
+    expect(fetchImpl.mock.calls[0][1].headers['X-Safety-Admin-Token']).toBe('tok');
+    await lab.saeFeatures({ q: 'pay me', offset: 10, limit: 20 });
+    expect(fetchImpl.mock.calls[1][0]).toBe('http://lab/sae/features?q=pay+me&offset=10&limit=20');
+    expect(fetchImpl.mock.calls[1][1].method).toBe('GET');
+    expect(await lab.saeFeature(5)).toEqual({ id: 5 });
+    expect(fetchImpl.mock.calls[2][0]).toBe('http://lab/sae/features/5');
+  });
+});

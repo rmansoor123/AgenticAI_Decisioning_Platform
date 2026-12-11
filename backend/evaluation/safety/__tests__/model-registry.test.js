@@ -63,3 +63,38 @@ describe('createModelRegistry', () => {
     expect(getDb().query).toHaveBeenLastCalledWith('ml_models', expect.any(String), [PROBE_MODEL_TYPE, 'PRODUCTION'], 10);
   });
 });
+
+describe('retireStaleTraining', () => {
+  function runsDb() {
+    const base = stubDb();
+    const runs = new Map();
+    const ops = base.getDb();
+    const insert = ops.insert;
+    ops.insert = vi.fn(async (t, f, id, data) => (t === 'model_training_runs' ? void runs.set(id, structuredClone(data)) : insert(t, f, id, data)));
+    const query = ops.query;
+    ops.query = vi.fn(async (t, w, params) => (t === 'model_training_runs'
+      ? [...runs.values()].filter(r => r.modelId === params[0] && r.status === params[1]).map(data => ({ data }))
+      : query(t, w, params)));
+    return { getDb: () => ops, rows: base.rows, runs };
+  }
+
+  it('retires old TRAINING rows of its own type and fails their RUNNING runs; spares fresh, excepted and other-status rows', async () => {
+    const { getDb, rows, runs } = runsDb();
+    const reg = (id, at) => probeRegistry.register(getDb, { modelId: id, version: '1', labels: [], actor: 't', now: at });
+    await reg('SPRB-OLD', '2026-12-09T01:00:00Z');
+    await reg('SPRB-FRESH', '2026-12-09T10:00:00Z');
+    await reg('SPRB-KEEP', '2026-12-09T01:00:00Z');
+    await reg('SPRB-SHADOW', '2026-12-09T01:00:00Z');
+    await probeRegistry.transition(getDb, 'SPRB-SHADOW', { status: 'SHADOW', reason: 'x', actor: 't', now: 'n' });
+    rows.set('OTHER', { modelId: 'OTHER', type: 'SOMETHING_ELSE', status: 'TRAINING', registeredAt: '2026-12-09T01:00:00Z' });
+    await probeRegistry.recordRun(getDb, { runId: 'R1', modelId: 'SPRB-OLD', status: 'RUNNING', startedAt: '2026-12-09T01:00:00Z' });
+    const retired = await probeRegistry.retireStaleTraining(getDb, { actor: 'sweeper', now: '2026-12-09T12:00:00Z', exceptModelId: 'SPRB-KEEP' });
+    expect(retired).toEqual(['SPRB-OLD']);
+    expect(rows.get('SPRB-OLD')).toMatchObject({ status: 'RETIRED' });
+    expect(rows.get('SPRB-OLD').statusHistory.at(-1)).toMatchObject({ reason: 'stale TRAINING row from an interrupted run' });
+    expect(runs.get('R1')).toMatchObject({ status: 'FAILED', error: 'stale TRAINING row from an interrupted run' });
+    for (const id of ['SPRB-FRESH', 'SPRB-KEEP']) expect(rows.get(id).status).toBe('TRAINING');
+    expect(rows.get('SPRB-SHADOW').status).toBe('SHADOW');
+    expect(rows.get('OTHER').status).toBe('TRAINING');
+  });
+});

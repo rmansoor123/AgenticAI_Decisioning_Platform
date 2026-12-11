@@ -14,6 +14,9 @@ export const PROBES_DIR = path.join(MODELS_DIR, 'probes');
 /** Phase c2a: 7B probe bundles (native-mode / gap-metric probes) and steering bundles, same pointer format. */
 export const PROBES_7B_DIR = path.join(MODELS_DIR, 'probes-qwen2.5-7b');
 export const STEERING_DIR = path.join(MODELS_DIR, 'steering');
+/** Phase c2b: self-trained SAE bundles and circuit-breaker adapters, same pointer format. */
+export const SAE_DIR = path.join(MODELS_DIR, 'sae');
+export const CIRCUIT_BREAKERS_DIR = path.join(MODELS_DIR, 'circuit-breakers');
 
 export function readActivePointer(root = CLASSIFIER_DIR) {
   const file = path.join(root, 'ACTIVE.json');

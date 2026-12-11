@@ -79,6 +79,14 @@ export function createSafetyLabClient({
     whiteboxInspect: ({ text }) => request('POST', '/whitebox/inspect', { text }, 60000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     reloadSteering: () => request('POST', '/steering/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
     reloadWhitebox: () => request('POST', '/whitebox/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    reloadSae: () => request('POST', '/sae/reload', {}, 120000, adminToken ? { 'X-Safety-Admin-Token': adminToken } : {}),
+    saeFeatures: ({ q, offset, limit } = {}) => {
+      const params = new URLSearchParams();
+      for (const [k, v] of Object.entries({ q, offset, limit })) if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+      const query = params.toString();
+      return request('GET', `/sae/features${query ? `?${query}` : ''}`, undefined, 10000);
+    },
+    saeFeature: (id) => request('GET', `/sae/features/${encodeURIComponent(id)}`, undefined, 10000),
     nativeGenerate: (body) => request('POST', '/native/generate', body, nativeTimeoutMs),
     admissionCheck: (sizeBytes) => request('POST', '/admission/check', { sizeBytes }, 3000)
   };

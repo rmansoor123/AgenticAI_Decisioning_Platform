@@ -40,6 +40,21 @@ export function createModelRegistry({ name, type, idPrefix, framework = 'PyTorch
       await getDb().insert('model_training_runs', 'run_id', run.runId, run);
       return run;
     },
+    /** Rows of this registry's type still TRAINING after olderThanMs (a killed run) -> RETIRED, and their RUNNING runs -> FAILED. */
+    async retireStaleTraining(getDb, { actor, now, olderThanMs = 6 * 3600e3, exceptModelId } = {}) {
+      const cutoff = new Date(new Date(now).getTime() - olderThanMs).toISOString();
+      const reason = 'stale TRAINING row from an interrupted run';
+      const rows = await getDb().query('ml_models', "data->>'type' = ? AND data->>'status' = ?", [type, 'TRAINING'], 100);
+      const retired = [];
+      for (const { data } of rows) {
+        if (data.modelId === exceptModelId || !(String(data.registeredAt || '') < cutoff)) continue;
+        await this.transition(getDb, data.modelId, { status: 'RETIRED', reason, actor, now });
+        const runs = await getDb().query('model_training_runs', "data->>'modelId' = ? AND data->>'status' = ?", [data.modelId, 'RUNNING'], 20);
+        for (const { data: run } of runs) await getDb().insert('model_training_runs', 'run_id', run.runId, { ...run, status: 'FAILED', completedAt: now, error: reason });
+        retired.push(data.modelId);
+      }
+      return retired;
+    },
     async findActive(getDb) {
       const rows = await getDb().query('ml_models', "data->>'type' = ? AND data->>'status' = ?", [type, 'PRODUCTION'], 10);
       return rows.map(r => r.data).sort((a, b) => String(b.deployedAt || '').localeCompare(String(a.deployedAt || '')))[0] || null;

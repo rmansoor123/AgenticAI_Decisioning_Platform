@@ -24,12 +24,12 @@ import path from 'path';
 import { promotionDecision } from './classifier/promotion.js';
 import { earlyExitAllowlist, allowedFlags, writeCardEarlyExit } from './classifier/early-exit.js';
 import { parseFlags } from './classifier/cli-args.js';
-import { SAFETY_LAB_DIR, readActivePointer, writeActivePointer, clearActivePointer } from './classifier/active-pointer.js';
+import { SAFETY_LAB_DIR, readActivePointer } from './classifier/active-pointer.js';
+import { activateBundle, ACTIVE_CHANGED_EXIT_CODE, RELOAD_PENDING_EXIT_CODE } from './bundle-activation.js';
 
 export const DEFAULT_PYTHON = '/opt/anaconda3/bin/python';
 export const GATE_FAILED_EXIT_CODE = 2;
-export const ACTIVE_CHANGED_EXIT_CODE = 3;
-export const RELOAD_PENDING_EXIT_CODE = 4;
+export { ACTIVE_CHANGED_EXIT_CODE, RELOAD_PENDING_EXIT_CODE };
 
 /** Runs `python -m <module> ...` in backend/safety-lab; throws on a non-zero exit (3 = admission refused). */
 export function pythonRunner(pythonBin = DEFAULT_PYTHON) {
@@ -70,6 +70,7 @@ export async function runTrainingPipeline({
   const now = () => clock().toISOString();
   const prefix = `[${tag}]`;
 
+  await registry.retireStaleTraining(getDb, { actor, now: now() });
   const pointer = readActivePointer(pointerDir);
   const registered = await registry.findActive(getDb);
   if (pointer && registered && registered.modelId !== pointer.modelId) {
@@ -145,47 +146,12 @@ export async function runTrainingPipeline({
     return { ...result, exitCode: 0 };
   }
 
-  // Another run may have activated a model since this one read the pointer; never overwrite it uncompared.
-  const current = readActivePointer(pointerDir);
-  if ((current?.modelId ?? null) !== (pointer?.modelId ?? null)) {
-    log(`not activated: the active ${noun} changed during this run (${pointer?.modelId ?? 'none'} -> ${current?.modelId ?? 'none'}); ${modelId} stays SHADOW. Re-run to compare against ${current?.modelId ?? `no active ${noun}`}.`);
-    return { ...result, exitCode: ACTIVE_CHANGED_EXIT_CODE };
-  }
   const dropNote = decision.droppedLabels?.length ? `; dropped labels: ${decision.droppedLabels.join(', ')} (--allow-drop-labels)` : '';
-  await registry.transition(getDb, modelId, { status: 'CANARY', reason: `golden gate passed vs ${baseline}${dropNote}`, actor, now: now() });
-  writeActivePointer({ modelId, dirName: modelId }, pointerDir);
-  try {
-    await registry.transition(getDb, modelId, { status: 'PRODUCTION', reason: `activated: ${pointerName} points at this ${noun}${dropNote}`, actor, now: now() });
-  } catch (err) {
-    // Keep the pointer and ml_models consistent: put the pointer back as it was before this activation. A failing
-    // restore is warned about but never replaces the original PRODUCTION error.
-    try {
-      if (pointer) writeActivePointer({ modelId: pointer.modelId, dirName: pointer.dir }, pointerDir);
-      else clearActivePointer(pointerDir);
-      warn(`${prefix} ${modelId} could not be marked PRODUCTION (${err.message}); restored ${pointerName} to ${pointer?.modelId ?? 'none (removed)'}; ${modelId} stays CANARY`);
-    } catch (restoreErr) {
-      warn(`${prefix} ${modelId} could not be marked PRODUCTION (${err.message}) and could NOT restore ${pointerName} to ${pointer?.modelId ?? 'none'} (${restoreErr.message}); ${pointerName} still points at ${modelId}, which stays CANARY — fix the pointer by hand before the next run`);
-    }
-    throw err;
-  }
-  for (const previous of new Set([pointer?.modelId, registered?.modelId].filter(id => id && id !== modelId))) {
-    try {
-      await registry.transition(getDb, previous, { status: 'RETIRED', reason: `superseded by ${modelId}`, actor, now: now() });
-    } catch (err) {
-      warn(`${prefix} could not retire ${previous}: ${err.message}`);
-    }
-  }
-  try {
-    const served = await reload();
-    if (served === modelId) {
-      log(`safety-lab now serves ${served}`);
-      return { ...result, activated: true, exitCode: 0 };
-    }
-    warn(`${prefix} safety-lab reload serves ${served ?? nothingServed}, expected ${modelId}; restart the safety-lab or ${reloadHint}`);
-  } catch (err) {
-    warn(`${prefix} safety-lab reload failed (${err.message}); it loads ${pointerName} at its next start`);
-  }
-  return { ...result, activated: true, exitCode: RELOAD_PENDING_EXIT_CODE };
+  const act = await activateBundle({
+    getDb, registry, pointerDir, pointerName, modelId, startPointer: pointer, registered, actor, now, reason: `golden gate passed vs ${baseline}${dropNote}`,
+    productionNote: dropNote, reload, reloadHint, log, warn, tag, noun, nothingServed
+  });
+  return { ...result, ...act };
 }
 
 /** An integer flag value >= min, or the fallback when absent. */
