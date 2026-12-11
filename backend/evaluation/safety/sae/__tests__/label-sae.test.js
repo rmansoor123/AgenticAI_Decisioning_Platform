@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { labelFeatures, pickFeatures, mergeLabels, readContextsFile, parseCliArgs, COST_AGENT } from '../label-sae.js';
+import { labelFeatures, pickFeatures, mergeLabels, readContextsFile, parseCliArgs, finalizeLabelRun, COST_AGENT } from '../label-sae.js';
 import { UsdCap } from '../../classifier/generate-training.js';
 
 const ctx = (n) => new Map(Array.from({ length: n }, (_, f) => [f, { frequency: 1 / (f + 1), maxActivation: 1, examples: [{ text: `pay «me» ${f}`, activation: 0.4 }] }]));
@@ -47,5 +47,31 @@ describe('SAE auto-interp labels', () => {
     expect(parseCliArgs([])).toEqual({ maxUsd: 1, features: 1024, relabel: false });
     expect(() => parseCliArgs(['--max-usd', '2'])).toThrow(/--max-usd/);
     expect(() => parseCliArgs(['--feature', '3'])).toThrow(/unknown flag/);
+  });
+
+  it('malformed replies skip the batch without discarding labels already collected, even into a caller-owned object', async () => {
+    const good = reply([{ feature: 0, label: 'ok', confidence: 0.5 }]);
+    const bad = { choices: [{ message: { content: 'null' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+    const bad2 = reply([null, 7, { feature: 4, label: 'fine', confidence: 'x' }]);
+    const create = vi.fn().mockImplementationOnce(async () => good).mockImplementationOnce(async () => bad).mockImplementationOnce(async () => bad2);
+    const owned = {};
+    const out = await labelFeatures({ client: { chat: { completions: { create } } }, cap: new UsdCap(1), contexts: ctx(5), ids: [0, 1, 2, 3, 4, 5].slice(0, 5), batchSize: 2, labels: owned, costTracker: { recordCost: vi.fn() }, log: () => {} });
+    expect(out.labels).toBe(owned);
+    expect(owned).toEqual({ 0: { label: 'ok', confidence: 0.5 }, 4: { label: 'fine', confidence: null } });
+  });
+
+  it('finalizeLabelRun flushes costs first and survives a failing merge without skipping later steps', async () => {
+    const order = [];
+    const costTracker = { flush: vi.fn(async () => { order.push('flush'); }) };
+    const dbOps = { getById: vi.fn(), update: vi.fn() };
+    const lab = { reloadSae: vi.fn(async () => { order.push('reload'); return { sae: { modelId: 'S', labelledFeatures: 0 } }; }) };
+    const warn = vi.fn();
+    const missing = path.join(tmpdir(), 'does-not-exist-sae', 'x');
+    const res = await finalizeLabelRun({ dir: missing, modelId: 'S', labels: { 1: { label: 'a', confidence: 1 } }, cap: new UsdCap(1), costTracker, dbOps, lab, log: () => {}, warn });
+    expect(costTracker.flush).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['flush', 'reload']);
+    expect(res.failures).toEqual(['labels merge']);
+    expect(dbOps.update).not.toHaveBeenCalled();
+    expect(warn.mock.calls[0][0]).toMatch(/labels merge failed/);
   });
 });

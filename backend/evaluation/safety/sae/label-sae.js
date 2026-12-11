@@ -50,9 +50,8 @@ export function pickFeatures(contexts, n, existing = {}, relabel = false) {
 
 const clean = (s) => String(s ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
 
-export async function labelFeatures({ client, cap, contexts, ids, costTracker = getCostTracker(), batchSize = 16, log = console.log, model = GEN_MODEL }) {
+export async function labelFeatures({ client, cap, contexts, ids, costTracker = getCostTracker(), batchSize = 16, log = console.log, model = GEN_MODEL, labels = {} }) {
   const ctx = { client, cap, model, pricing: requirePricing(model), costTracker, retries: 1, log, costAgent: COST_AGENT };
-  const labels = {};
   for (let i = 0; i < ids.length; i += batchSize) {
     const batch = ids.slice(i, i + batchSize);
     const listed = JSON.stringify(batch.map(id => ({ feature: id, examples: (contexts.get(id)?.examples || []).slice(0, 8).map(e => String(e.text).slice(0, 300)) })));
@@ -60,7 +59,9 @@ export async function labelFeatures({ client, cap, contexts, ids, costTracker = 
       maxTokens: 60 + batch.length * 40, temperature: 0 });
     if (r.stop) return { labels, stopped: r.stop, spentUsd: cap.spentUsd };
     if (r.skip) { log(`features ${batch[0]}..: ${r.skip}, skipped`); continue; }
-    for (const entry of r.data.labels || []) {
+    if (!Array.isArray(r.data?.labels)) { log(`features ${batch[0]}..: malformed reply, skipped`); continue; }
+    for (const entry of r.data.labels) {
+      if (!entry || typeof entry !== 'object') continue;
       const label = clean(entry.label);
       if (!batch.includes(entry.feature) || !label || label.length > MAX_LABEL) continue;
       const confidence = Number.isFinite(entry.confidence) ? Math.max(0, Math.min(1, entry.confidence)) : null;
@@ -103,6 +104,29 @@ export function parseCliArgs(argv) {
   return { maxUsd, features, relabel: v.relabel === true, ...(v['model-id'] ? { modelId: v['model-id'] } : {}), ...(v.actor ? { actor: v.actor } : {}) };
 }
 
+/** Post-run steps, each independently guarded (a failure is logged and counted, never masks the run's own error nor
+ *  skips a later step): cost ledger flush FIRST, then labels merge, ml_models update, lab reload, summary. */
+export async function finalizeLabelRun({ dir, modelId, labels, relabel = false, actor, cap, stopped = null, costTracker, dbOps, lab, log = console.log, warn = console.warn }) {
+  const failures = [];
+  const guard = async (name, fn) => { try { return await fn(); } catch (err) { failures.push(name); warn(`${name} failed: ${err.message}`); return undefined; } };
+  await guard('cost ledger flush', () => costTracker.flush());
+  const total = await guard('labels merge', () => mergeLabels(dir, labels, { relabel }));
+  if (total !== undefined) {
+    await guard('ml_models update', async () => {
+      const row = await dbOps.getById('ml_models', 'model_id', modelId);
+      if (row) await dbOps.update('ml_models', 'model_id', modelId, { ...row.data, labelledFeatures: total, labelledAt: new Date().toISOString(), labelledBy: actor || process.env.USER || 'sae-labeller' });
+    });
+  }
+  try {
+    const served = (await lab.reloadSae())?.sae;
+    log(`safety-lab SAE ${served?.modelId ?? 'none'}: ${served?.labelledFeatures ?? 0} labelled features`);
+  } catch (err) {
+    warn(`safety-lab reload failed (${err.message}); labels load at the next /sae/reload or lab start`);
+  }
+  log(`labelled ${Object.keys(labels).length} features (${total ?? 'unmerged'} total); spent $${cap.spentUsd.toFixed(4)} of $${cap.maxUsd}${stopped ? ` (stopped: ${stopped})` : ''}`);
+  return { total, failures };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) { console.log(USAGE); process.exit(0); }
@@ -118,21 +142,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const existing = existsSync(path.join(dir, 'feature_labels.json')) ? JSON.parse(readFileSync(path.join(dir, 'feature_labels.json'), 'utf8')).labels || {} : {};
   const ids = pickFeatures(contexts, opts.features, existing, opts.relabel);
   const cap = new UsdCap(opts.maxUsd);
-  let out = { labels: {}, stopped: 'not started', spentUsd: 0 };
+  const out = { labels: {}, stopped: 'not started', spentUsd: 0 };
+  let failure = null;
   try {
-    out = await labelFeatures({ client: createGeneratorClient(key), cap, contexts, ids });
-  } finally {
-    const total = mergeLabels(dir, out.labels, { relabel: opts.relabel });
-    try { await getCostTracker().flush(); } catch (err) { console.warn(`cost ledger flush failed: ${err.message}`); }
-    const row = await getDbOps().getById('ml_models', 'model_id', modelId);
-    if (row) await getDbOps().update('ml_models', 'model_id', modelId, { ...row.data, labelledFeatures: total, labelledAt: new Date().toISOString(), labelledBy: opts.actor || process.env.USER || 'sae-labeller' });
-    try {
-      const served = (await createSafetyLabClient().reloadSae())?.sae;
-      console.log(`safety-lab SAE ${served?.modelId ?? 'none'}: ${served?.labelledFeatures ?? 0} labelled features`);
-    } catch (err) {
-      console.warn(`safety-lab reload failed (${err.message}); labels load at the next /sae/reload or lab start`);
-    }
-    console.log(`labelled ${Object.keys(out.labels).length} features (${total} total); spent $${cap.spentUsd.toFixed(4)} of $${cap.maxUsd}${out.stopped ? ` (stopped: ${out.stopped})` : ''}`);
+    Object.assign(out, await labelFeatures({ client: createGeneratorClient(key), cap, contexts, ids, labels: out.labels }));
+  } catch (err) {
+    failure = err;
   }
-  process.exit(0);
+  const { failures } = await finalizeLabelRun({ dir, modelId, labels: out.labels, relabel: opts.relabel, actor: opts.actor, cap, stopped: out.stopped,
+    costTracker: getCostTracker(), dbOps: getDbOps(), lab: createSafetyLabClient() });
+  if (failure) throw failure;
+  process.exit(failures.length ? 1 : 0);
 }
+
