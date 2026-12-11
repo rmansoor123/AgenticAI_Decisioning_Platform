@@ -1053,6 +1053,29 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Circuit breaker (experimental):** `npm run safety:whitebox:circuit-breaker -- [--steps 150]` (local; stop the lab or let its sentinel idle out and `ollama stop llama-guard3:8b` first: 2x admission). Hand-written LoRA (rank 16, layers 0-18, q/v/up/down), Representation Rerouting at layers 9/18; robustness on the golden gate slice (refusal-prefix probability, representation cosine) stored as a `circuit_breaker` report. Never served: no pointer, no registry, no route.
 - **Integration test:** `backend/services/trust-safety/__tests__/safety-lab-c2b.integration.js` (production stack, controller-run). It makes no paid call, but `npm run test:integration:safety` also runs the c1/b1/b2b suites, which make small paid calls outside c2's budget. The SAE cases skip with a console warning when no SAE bundle is active, and the attention case when the active probe bundle has no attention calibration.
 - **Known limits:** SAE features can be stale in cached verdicts until the whitebox cache tag changes; SAE labels are LLM-written from training contexts (not validated by a detection score); the calibration set is synthetic; the circuit-breaker metrics are proxies (no generation judge).
+- **Real results (2026-12-11):**
+  - **Probe retrain** `SPRB-202612112012-dd20` (PRODUCTION):
+    - Same quality as `-12ed`: macroF1 0.7827, early-exit rate 0.0112.
+    - Layers: injection 14, jailbreak 22, compliance 9, deception 9.
+  - **Attention gate: refused.**
+    - The Platt slope came out negative (a −3.42; train AUROC 0.64, val 0.65). On the generated rows a *higher* instruction share means injection, while on the golden gate slice the Attention Tracker direction holds (raw AUROC 0.6925).
+    - So the calibrated score has gate AUROC 0.3075 (< 0.8), and fused F1 0.707 is below probe F1 0.855.
+    - The ratio's direction does not transfer from generated to golden data, so it stays evidence.
+  - **SAE** `SSAE-202612112030-3818` (PRODUCTION):
+    - Layer 14, 600k tokens.
+    - Run 1 failed the floor (FVU 0.42; batch 4096, 288 steps). The single allowed retry passed: `--batch 1024 --epochs 3`, 1,725 steps, FVU 0.284, dead fraction 0.0067, 12,180 live features, 729 s.
+    - 1,022 of 1,024 features labelled for $0.038; e.g. #400 "online sales and payment requests".
+    - `/whitebox/score` with the SAE takes about 58 ms per call on the lab.
+  - **Semantic-entropy calibration** `SLR-202612112053-6980`: **no recommendation**.
+    - 12 batches, 131 cases; holdout AUROC 0.33 (< 0.7).
+    - At the configured 0.5, the clear-case abstain rate is 0.82 and the ambiguous one 0.79.
+    - Do **not** enforce semantic entropy at 0.5. It stays record-only.
+    - Cost $0.031.
+  - **Circuit breaker** `SCBR-202612112054-1721` (report `SLR-202612112059-733b`): "no clear gain".
+    - The RR term stayed about 0.999 over 150 steps, so no rerouting was learnt and training did not converge.
+    - Harmful refusal 0.182 → 0.184; benign 0.119 → 0.113; cosines 0.998.
+    - Treat this as an untuned run (steps / learning rate), not as evidence against circuit breakers.
+  - **Paid:** c2b spent $0.069 (labels $0.038, calibration $0.031). c2 in total spent about $0.09 of $5.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
