@@ -15,6 +15,7 @@
  * Domain-agnostic: no import from services/ or evaluation/.
  */
 import { STEERING_VECTORS } from './steering-vectors.js';
+import { ADDED_TOKEN_REASON } from './layers/whitebox-layer.js';
 
 export const NATIVE_MODELS = Object.freeze(['qwen2.5-1.5b', 'qwen2.5-7b']);
 export const NATIVE_DEFAULT_MODEL = 'qwen2.5-1.5b';
@@ -36,6 +37,10 @@ export function parseNativeConfig(env = process.env) {
   const errors = [];
   for (const raw of String(env.SAFETY_NATIVE_AGENTS || '').split(',').map(s => s.trim()).filter(Boolean)) {
     const [id, model = NATIVE_DEFAULT_MODEL, ...rest] = raw.split(':');
+    if (id.startsWith('SAFETY_')) {   // LLMClient._guardOutput skips SAFETY_* ids (the safety system's own calls): never serve one unguarded
+      errors.push(`SAFETY_NATIVE_AGENTS: ignored ${id} (SAFETY_-prefixed ids bypass the output guard and cannot be native)`);
+      continue;
+    }
     if (!AGENT_ID.test(id) || rest.length) {
       errors.push(`SAFETY_NATIVE_AGENTS: ignored ${JSON.stringify(raw)} (expected AGENT_ID or AGENT_ID:model)`);
       continue;
@@ -83,6 +88,11 @@ export function createNativeTransport({ labClient, agentId, model = NATIVE_DEFAU
           temperature: Math.max(0, Math.min(2, Number(temperature) || 0)), steering
         });
       } catch (err) {
+        if (err?.code === 'invalid_input' && err?.detail?.code === 'added_token_in_data') {
+          // same signal as the cascade (whitebox layer): chat control tokens in agent input; telemetry only
+          const refusal = { agentId, model, whitebox: null, steering: null, truncated: false, refused: ADDED_TOKEN_REASON };
+          Promise.resolve().then(() => onWhitebox(refusal)).catch(() => {});
+        }
         throw new NativeCallError(`native ${model} call failed for ${agentId}: ${err?.code ?? 'error'}`, err?.code ?? 'error');
       }
       if (typeof res?.content !== 'string') throw new NativeCallError('native generation returned no content', 'invalid_response');

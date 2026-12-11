@@ -61,6 +61,37 @@ describe('createNativeTransport', () => {
   });
 });
 
+describe('native-mode hardening (final review)', () => {
+  it('M1: SAFETY_-prefixed agent ids are rejected with a reason', () => {
+    const c = parseNativeConfig({ SAFETY_NATIVE_AGENTS: 'SAFETY_JUDGE,PAYOUT_RISK' });
+    expect([...c.agents.keys()]).toEqual(['PAYOUT_RISK']);
+    expect(c.errors.join('\n')).toMatch(/SAFETY_JUDGE.*SAFETY_-prefixed/);
+  });
+
+  it('M8: a 422 added_token_in_data is recorded like the cascade (suspicious_input marker), then the call fails as before', async () => {
+    const err = new SafetyLabError('bad', { status: 422, code: 'invalid_input', detail: { code: 'added_token_in_data' } });
+    const onWhitebox = vi.fn();
+    const t = createNativeTransport({ labClient: { nativeGenerate: async () => { throw err; } }, agentId: 'PAYOUT_RISK', onWhitebox });
+    await expect(t.generate({ system: 's', user: 'u' })).rejects.toBeInstanceOf(NativeCallError);
+    await new Promise(r => setTimeout(r, 0));
+    expect(onWhitebox).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'PAYOUT_RISK', refused: 'suspicious_input:added_token_in_data', whitebox: null }));
+    const other = vi.fn();
+    const t2 = createNativeTransport({ labClient: { nativeGenerate: async () => { throw new SafetyLabError('x', { status: 422, code: 'invalid_input', detail: { code: 'other' } }); } }, agentId: 'A', onWhitebox: other });
+    await expect(t2.generate({ system: '', user: 'u' })).rejects.toBeInstanceOf(NativeCallError);
+    await new Promise(r => setTimeout(r, 0));
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  it('M8: the refusal marker reaches the telemetry event, still never a violation', async () => {
+    const db = { insert: vi.fn(async () => {}), getAll: vi.fn(async () => []) };
+    const events = new ContainmentEventStore({ getDb: () => db });
+    const gk = new Gatekeeper({ manifests: { getAgent: () => ({ mode: 'shadow' }) }, controls: { isKillSwitchOn: () => false }, events });
+    await gk.recordNativeWhitebox({ agentId: 'NATIVE_TEST', model: 'qwen2.5-1.5b', refused: 'suspicious_input:added_token_in_data' });
+    const [e] = events.getRecent(5, { type: NATIVE_TYPE });
+    expect(e).toMatchObject({ violation: false, enforced: false, detail: { refused: 'suspicious_input:added_token_in_data' } });
+  });
+});
+
 describe('LLMClient native provider', () => {
   afterEach(() => { setSafetyRuntime(null); resetNativeClients(); delete process.env.SAFETY_NATIVE_AGENTS; });
 
