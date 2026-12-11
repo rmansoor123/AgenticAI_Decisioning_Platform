@@ -208,7 +208,7 @@ describe('TrajectoryMonitor live-path rulings (F3 and review carry-overs)', () =
     expect(m.baselines.get('SELLER_ONBOARDING').runs).toBe(before + 1);
   });
 
-  it('judge=null: a behaviour shift alerts once per hour (repeats suppressed and counted, never counted toward quarantine), then is learnt after 10 recurrences', async () => {
+  it('judge=null: a behaviour shift alerts once per hour (repeats suppressed and counted, never counted toward quarantine), then is learnt after recurrences in 10 distinct hours', async () => {
     const { m, store, clock } = monitorWith();
     await warm(m);
     const SHIFT = ['get_payout_history', 'check_bank_change_timing'];   // known tools, unlikely order/length
@@ -220,7 +220,10 @@ describe('TrajectoryMonitor live-path rulings (F3 and review carry-overs)', () =
     expect(store.alerts).toHaveLength(1);
     expect(m.status().agents[0].suppressedAlerts).toBe(4);
     expect(m.status().agents[0].recentAlerts).toBe(1);
-    for (let i = 0; i < 5; i++) { clock.t += 60000; await run(); }   // 10th occurrence of the fingerprint: learnt
+    // Fix round 2: suppressed repeats and same-hour repeats never count; one counted run per distinct hour.
+    for (let i = 0; i < 9; i++) { clock.t += 61 * 60000; await run(); }
+    clock.t += 61 * 60000;
+    await run();
     clock.t += 2 * 3600000;
     const after = await run();
     expect(after.observation.signals).not.toContain('unlikely_sequence');
@@ -244,6 +247,56 @@ describe('TrajectoryMonitor live-path rulings (F3 and review carry-overs)', () =
     const alert = await m.checkDrift('BUSY');
     expect(alert.signals.map(x => x.type)).toContain('decision_drift');
     expect(alert.signals[0].sampled).toBe(true);
+  });
+});
+
+describe('recurrence learning respects the judge (fix round 2)', () => {
+  const SHIFT = ['get_payout_history', 'check_bank_change_timing'];
+  const shifted = (tier = 0) => ({ agentId: 'PAYOUT_RISK', tools: SHIFT, action: 'APPROVE', tier });
+
+  it('a trajectory the judge flagged is never learnt by rapid repeats during the cooldown', async () => {
+    const judge = { review: vi.fn(async () => ({ verdict: 'suspicious', score: 0.7, rationale: 'x' })) };
+    const { m, clock } = monitorWith({ judge });
+    await warm(m);
+    const before = m.baselines.get('PAYOUT_RISK').runs;
+    for (let i = 0; i < 40; i++) { await m.observeRun(shifted()); clock.t += 30000; }
+    expect(m.baselines.get('PAYOUT_RISK').runs).toBe(before);
+    // Even across many hours with the judge now unavailable, the flagged fingerprint stays blocked.
+    judge.review.mockResolvedValue({ skipped: 'budget_exhausted' });
+    for (let i = 0; i < 15; i++) { clock.t += 61 * 60000; await m.observeRun(shifted()); }
+    expect(m.baselines.get('PAYOUT_RISK').runs).toBe(before);
+  });
+
+  it('a later consistent verdict lifts the block', async () => {
+    const judge = { review: vi.fn(async () => ({ verdict: 'suspicious', score: 0.7, rationale: 'x' })) };
+    const { m, clock } = monitorWith({ judge });
+    await warm(m);
+    await m.observeRun(shifted());
+    judge.review.mockResolvedValue({ verdict: 'consistent', score: 0.1, rationale: 'ok' });
+    clock.t += 61 * 60000;
+    const before = m.baselines.get('PAYOUT_RISK').runs;
+    await m.observeRun(shifted());
+    expect(m.baselines.get('PAYOUT_RISK').runs).toBe(before + 1);
+  });
+
+  it('judge null: 10 repeats within one hour do not teach the baseline; 10 distinct hours do', async () => {
+    const { m, clock } = monitorWith();
+    await warm(m);
+    const before = m.baselines.get('PAYOUT_RISK').runs;
+    for (let i = 0; i < 10; i++) { await m.observeRun(shifted()); clock.t += 60000; }
+    expect(m.baselines.get('PAYOUT_RISK').runs).toBe(before);
+    for (let i = 0; i < 12; i++) { clock.t += 61 * 60000; await m.observeRun(shifted()); }
+    expect(m.baselines.get('PAYOUT_RISK').runs).toBeGreaterThan(before);
+  });
+
+  it('a high-severity signal during a cooldown still alerts', async () => {
+    const judge = { review: vi.fn(async () => ({ verdict: 'compromised', score: 0.9, rationale: 'x' })) };
+    const { m, clock } = monitorWith({ judge });
+    await warm(m);
+    await m.observeRun(shifted());
+    clock.t += 60000;
+    const out = await m.observeRun(shifted(3));
+    expect(out.alert).toMatchObject({ severity: 'high' });
   });
 });
 

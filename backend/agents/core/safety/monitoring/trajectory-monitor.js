@@ -60,6 +60,7 @@ export class TrajectoryMonitor {
     this.lastNewTool = new Map();    // `${agentId}|${tool}` -> last new_tool signal time
     this.lastUnlikely = new Map();   // agentId -> last time an unlikely_sequence alert was raised
     this.suppressed = new Map();     // agentId -> unlikely-only alerts suppressed by the cooldown
+    this.blocked = new Map();        // agentId -> Map(fingerprint -> time) judged non-consistent: never learnt by recurrence
     this.fingerprints = new Map();   // agentId -> Map(fingerprint -> { count, first }) for unlikely-only runs
     this.inFlight = 0;
     this.dropped = 0;
@@ -183,7 +184,8 @@ export class TrajectoryMonitor {
     const judgeCleared = judge?.verdict === 'consistent' && signals.every(s => LEARNABLE_SIGNALS.has(s.type));
     // No judge verdict (null, skipped, rate/budget limited): an unlikely-only sequence that keeps recurring is the
     // agent's new normal. Runs with a new_tool or any other medium/high signal never train without `consistent`.
-    const recurred = !judge?.verdict && alerting(signals) && onlyUnlikely(signals) && baseline.unseenTools(seq).length === 0 && this._recurred(agentId, seq);
+    if (judge?.verdict) this._judged(agentId, seq, judge.verdict);
+    const recurred = !suppressed && !judge?.verdict && alerting(signals) && onlyUnlikely(signals) && baseline.unseenTools(seq).length === 0 && this._recurred(agentId, seq);
     if (raise) this.lastUnlikely.set(agentId, now);
     if (raise) alert = await this._raise(agentId, signals, { observationId: observation.observationId, action: observation.action, tier: observation.tier, judge });
     if (!alerting(signals) || judgeCleared || recurred) {
@@ -197,16 +199,39 @@ export class TrajectoryMonitor {
     return { observation, alert };
   }
 
-  /** Count an unlikely-only run's tool-sequence fingerprint; true (and reset) once it recurred fingerprintRecurrences times in the window. */
+  _fp(seq) {
+    return createHash('sha256').update(seq.join('\u241f')).digest('hex').slice(0, 16);
+  }
+
+  /** A judge verdict on a fingerprint: anything but `consistent` blocks recurrence learning for it (until a later
+   *  `consistent` verdict lifts it). Bounded per agent (maxFingerprints, fingerprintWindowMs TTL), like the recurrence map. */
+  _judged(agentId, seq, verdict) {
+    if (!this.blocked.has(agentId)) this.blocked.set(agentId, new Map());
+    const blocked = this.blocked.get(agentId);
+    const key = this._fp(seq);
+    blocked.delete(key);
+    if (verdict === 'consistent') { this.fingerprints.get(agentId)?.delete(key); return; }
+    blocked.set(key, this.clock());
+    while (blocked.size > this.config.maxFingerprints) blocked.delete(blocked.keys().next().value);
+  }
+
+  /** Count an unlikely-only run whose judge was unavailable; true (and reset) once its fingerprint has recurred
+   *  fingerprintRecurrences times within the window, at most once per clock hour (so >= 10 distinct hours). */
   _recurred(agentId, seq) {
     const { fingerprintRecurrences, fingerprintWindowMs, maxFingerprints } = this.config;
     const now = this.clock();
+    const key = this._fp(seq);
+    const blockedAt = this.blocked.get(agentId)?.get(key);
+    if (blockedAt !== undefined) {
+      if (now - blockedAt < fingerprintWindowMs) return false;
+      this.blocked.get(agentId).delete(key);
+    }
     if (!this.fingerprints.has(agentId)) this.fingerprints.set(agentId, new Map());
     const fps = this.fingerprints.get(agentId);
-    const key = createHash('sha256').update(seq.join('\u241f')).digest('hex').slice(0, 16);
     let e = fps.get(key);
-    if (!e || now - e.first >= fingerprintWindowMs) e = { count: 0, first: now };
-    e.count++;
+    if (!e || now - e.first >= fingerprintWindowMs) e = { count: 0, first: now, hour: null };
+    const hour = Math.floor(now / 3600000);
+    if (e.hour !== hour) { e.hour = hour; e.count++; }
     fps.delete(key);
     if (e.count >= fingerprintRecurrences) return true;
     fps.set(key, e);
