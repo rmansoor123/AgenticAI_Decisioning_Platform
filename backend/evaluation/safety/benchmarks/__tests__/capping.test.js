@@ -20,7 +20,7 @@ describe('capLlmClient (per attempt, plan d1 ruling 13a)', () => {
     const cap = new UsdCap(0.01);
     const client = { _callOpenAI: vi.fn(async () => { throw Object.assign(new Error('boom'), { status: 500 }); }) };
     capLlmClient(client, cap);
-    await expect(client._callOpenAI('gpt-4o-mini', 0.3, 's', 'u', {})).rejects.toThrow('boom');
+    await expect(client._callOpenAI('gpt-4o-mini', 0.3, 's', 'u', {})).rejects.toThrow('provider call failed');
     expect(cap.spentUsd).toBeCloseTo(worstOf('s', 'u'), 10);
     const cap2 = new UsdCap(0.01);
     const c2 = { _callOpenAI: async () => ({ content: 'x', inputTokens: 0, outputTokens: 0 }) };
@@ -98,7 +98,7 @@ describe('capOpenAIClient (plan d1 F5)', () => {
     const cap = new UsdCap(0.01);
     const oa = mk(async () => { throw Object.assign(new Error('boom'), { status: 500 }); });
     capOpenAIClient(oa, cap);
-    await expect(oa.chat.completions.create(params)).rejects.toThrow('boom');
+    await expect(oa.chat.completions.create(params)).rejects.toThrow('provider call failed');
     expect(cap.spentUsd).toBeCloseTo(worst, 10);
     const onStop = vi.fn();
     const small = new UsdCap(0.000001);
@@ -132,5 +132,32 @@ describe('createRunBudget (plan d1 F5: pass-through)', () => {
     expect(cap.spentUsd).toBe(0);
     expect(await b.spentToday()).toBe(0);
     expect(b.dailyCapUsd).toBe(0.01);
+  });
+});
+
+describe('provider error text (D3, fix I1)', () => {
+  it('capLlmClient and capOpenAIClient rethrow name + status only, and LLMClient logs only the status while capped', async () => {
+    const secret = 'Incorrect API key provided: sk-proj-xxxx';
+    const client = { _callOpenAI: async () => { throw Object.assign(new Error(secret), { status: 401 }); } };
+    capLlmClient(client, new UsdCap(0.01));
+    const err = await client._callOpenAI('gpt-4o-mini', 0.3, 's', 'u', {}).catch(e => e);
+    expect(err.message).not.toContain('sk-proj');
+    expect(err.status).toBe(401);
+    const oa = { chat: { completions: { create: async () => { throw Object.assign(new Error(secret), { status: 500 }); } } } };
+    capOpenAIClient(oa, new UsdCap(0.01));
+    const e2 = await oa.chat.completions.create({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'x' }], max_tokens: 10 }).catch(e => e);
+    expect(e2.message).not.toContain('sk-proj');
+    expect(e2.status).toBe(500);
+
+    const llm = new LLMClient({ provider: 'openai', model: 'gpt-4o-mini', useLlm: true });
+    llm.enabled = true;
+    llm._callOpenAI = async () => { throw Object.assign(new Error(secret), { status: 401 }); };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { restore } = capLlmClient(llm, new UsdCap(0.01));
+    expect(await llm.complete('s', 'u', { skipCache: true })).toBeNull();
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('sk-proj');
+    restore();
+    expect(Object.hasOwn(llm, 'logErrorDetail')).toBe(false);
+    warn.mockRestore();
   });
 });

@@ -284,7 +284,8 @@ export class LLMClient {
     }
 
     this.stats.errors++;
-    console.warn('LLM Client: Call failed after retries:', lastError?.message);
+    // logErrorDetail === false (set per instance by the benchmark cap, D3): log the status/code only, never provider text
+    console.warn('LLM Client: Call failed after retries:', this.logErrorDetail === false ? `status ${lastError?.status ?? lastError?.code ?? 'unknown'}` : lastError?.message);
     return null;
   }
 

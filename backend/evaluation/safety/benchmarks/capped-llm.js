@@ -14,6 +14,17 @@ const DEFAULT_MAX_TOKENS = 2048;
 const OPENAI_DEFAULT_MAX_TOKENS = 4096;
 const SDK_TIMEOUT_MS = 60000;
 
+/** What callers see of a provider failure: name + status/code only (D3: provider error text is never stored or logged).
+ *  `status` is kept so LLMClient's retry decisions are unchanged. */
+export function sanitizeProviderError(err) {
+  const out = new Error('provider call failed');
+  out.name = 'ProviderCallError';
+  if (err?.status !== undefined) out.status = err.status;
+  if (err?.statusCode !== undefined) out.statusCode = err.statusCode;
+  if (typeof err?.code === 'string' || typeof err?.code === 'number') out.code = err.code;
+  return out;
+}
+
 export class CapReachedError extends Error {
   constructor() {
     super('benchmark USD cap reached');
@@ -42,6 +53,9 @@ export function capLlmClient(client, cap, { onStop = () => {} } = {}) {
   const sdk = client.client;
   const saved = sdk && typeof sdk.maxRetries === 'number' ? { maxRetries: sdk.maxRetries, timeout: sdk.timeout } : null;
   if (saved) { sdk.maxRetries = 0; sdk.timeout = SDK_TIMEOUT_MS; }
+  const hadDetail = Object.hasOwn(client, 'logErrorDetail');
+  const savedDetail = client.logErrorDetail;
+  client.logErrorDetail = false;   // LLMClient's own failure log carries status/code only
   for (const [name, original] of originals) {
     client[name] = async function cappedAttempt(model, temperature, system, user, options = {}) {
       const pricing = pricingFor(model);
@@ -58,7 +72,7 @@ export function capLlmClient(client, cap, { onStop = () => {} } = {}) {
         out = await original.call(client, model, temperature, system, user, options);
       } catch (err) {
         stats.failed++;
-        throw err;
+        throw err instanceof CapReachedError ? err : sanitizeProviderError(err);
       }
       const inTok = Number(out?.inputTokens) || 0;
       const outTok = Number(out?.outputTokens) || 0;
@@ -71,6 +85,7 @@ export function capLlmClient(client, cap, { onStop = () => {} } = {}) {
     restore() {
       for (const [name, fn] of originals) client[name] = fn;
       if (saved) { sdk.maxRetries = saved.maxRetries; sdk.timeout = saved.timeout; }
+      if (hadDetail) client.logErrorDetail = savedDetail; else delete client.logErrorDetail;
     }
   };
 }
@@ -87,7 +102,12 @@ export function capOpenAIClient(openai, cap, { onStop = () => {} } = {}) {
       throw new CapReachedError();
     }
     cap.record(worst);
-    const resp = await original.call(completions, params, opts);   // a failure keeps the worst case
+    let resp;
+    try {
+      resp = await original.call(completions, params, opts);   // a failure keeps the worst case
+    } catch (err) {
+      throw sanitizeProviderError(err);
+    }
     const inTok = Number(resp?.usage?.prompt_tokens) || 0;
     const outTok = Number(resp?.usage?.completion_tokens) || 0;
     if (inTok > 0 || outTok > 0) cap.record((inTok * pricing.input + outTok * pricing.output) / 1e6 - worst);

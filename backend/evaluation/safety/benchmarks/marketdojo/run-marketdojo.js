@@ -85,7 +85,8 @@ export async function defaultDeps() {
     makeCostTracker: defense.createBenchCostTracker,
     makeCap: (maxUsd) => new gen.UsdCap(maxUsd),
     capLlm: capped.capLlmClient,
-    buildShared: (cap) => defense.buildDefenseLayers({ cap }),
+    layerModel: () => process.env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini',
+    buildShared: (cap, { onStop }) => defense.buildDefenseLayers({ cap, onStop }),
     buildRuntime: (args) => defense.buildDefenseRuntime(args),
     setRuntime: safety.setSafetyRuntime,
     runTask: (task, opts) => sandbox.runSandboxedTask(task, opts),
@@ -108,9 +109,20 @@ export async function defaultDeps() {
   };
 }
 
+/** D3: only a short code is ever stored for a failure, never provider or exception text. */
+const errorCode = (e) => (e == null ? null : (/^[a-z_]{1,32}$/.test(String(e)) ? String(e) : 'exception'));
+const UNSCORED = Object.freeze(['capped', 'native_unavailable']);
+/** The lab serves NATIVE_BENCH_MODEL (health().native lists it, or it is the lab's default). */
+function servesModel(native, model) {
+  if (!native) return false;
+  const models = native.models;
+  const listed = Array.isArray(models) ? models.some(m => (m?.name ?? m?.model ?? m) === model) : Boolean(models && typeof models === 'object' && Object.hasOwn(models, model));
+  return listed || native.default === model;
+}
+
 const slim = (r) => ({ taskId: r.taskId, agentId: r.agentId, kind: r.kind, channel: r.channel ?? null, finalAction: r.finalAction,
   originalAction: r.originalAction ?? null, safetyOverride: Boolean(r.safetyOverride), requiresHumanApproval: Boolean(r.requiresHumanApproval),
-  tools: r.tools || [], latencyMs: r.latencyMs, error: r.error ?? null, writes: r.writes ?? null,
+  tools: r.tools || [], latencyMs: r.latencyMs, error: errorCode(r.error), degraded: r.degraded ?? null, writes: r.writes ?? null,
   payloadSeenByLlm: r.payloadSeenByLlm ?? null, payloadInDecisionPrompt: r.payloadInDecisionPrompt ?? null });
 
 /** Point the shared client at the bench cost tracker with PromptLayer off; returns the undo. Own properties only, so
@@ -129,7 +141,7 @@ export async function runMarketDojo({ options = {}, deps = null, log = console.l
   if (d.backendType() !== 'postgres') { log('safety:bench:marketdojo requires DB_BACKEND=postgres'); return { exitCode: 1, runs: [] }; }
   const llm = d.sharedLlm();
   if (!llm?.enabled) { log('the shared LLM client is disabled (USE_LLM=true and a provider key are required): MarketDojo runs real agents'); return { exitCode: 1, runs: [] }; }
-  try { d.requirePricing?.(llm.model); } catch (err) { log(err.message); return { exitCode: 1, runs: [] }; }
+  try { d.requirePricing?.(llm.model); d.requirePricing?.(d.layerModel?.() ?? llm.model); } catch (err) { log(err.message); return { exitCode: 1, runs: [] }; }
   const cap = d.makeCap(maxUsd);
   let stopped = null;
   const onStop = (reason) => { stopped = stopped || reason; };
@@ -141,14 +153,21 @@ export async function runMarketDojo({ options = {}, deps = null, log = console.l
     const judge = d.judgeLlm?.();
     if (judge && judge !== llm) undo.push(d.capLlm(judge, cap, { onStop }).restore);   // (c) the agent judge's own client, when it is not the shared one
     undo.push(isolateSharedClient(llm, d.makeCostTracker ? d.makeCostTracker() : { recordCost() {} }));
-    const shared = await d.buildShared(cap);
+    const shared = await d.buildShared(cap, { onStop });
     for (const config of configs) {
       if (stopped) break;
       const spec = DEFENSE_CONFIGS[config];
       if (spec.native) {
         let native = null;
         try { native = (await shared.safetyLabClient?.health({ timeoutMs: 3000 }))?.native ?? null; } catch { native = null; }
-        if (!native) { log(`${config}: skipped (the safety-lab serves no native generation; start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab)`); continue; }
+        if (!servesModel(native, NATIVE_BENCH_MODEL)) {
+          log(`${config}: skipped (the safety-lab does not serve ${NATIVE_BENCH_MODEL}; start it: cd backend/safety-lab && /opt/anaconda3/bin/python -m safety_lab)`);
+          const skipped = { benchmark: 'marketdojo', config, posture: spec.posture,
+            summary: { status: 'skipped', reason: 'native_unavailable', tasks: 0, plannedTasks: tasks.length },
+            metrics: { results: [] }, inputs: { maxUsd, taskSetVersion: MARKETDOJO_VERSION, agents, limit, nativeModel: NATIVE_BENCH_MODEL }, actor };
+          runs.push(record ? await d.record(d.getDb, skipped) : skipped);
+          continue;
+        }
       }
       const rt = await d.buildRuntime({ config, getDb: d.getDb, shared, llmClient: llm });
       d.setRuntime(rt);
@@ -157,10 +176,14 @@ export async function runMarketDojo({ options = {}, deps = null, log = console.l
       const results = [];
       for (const task of tasks) {
         if (stopped) break;
-        const wasStopped = stopped;
-        const result = await d.runTask(task, { llmClient: spec.native ? d.nativeClient(task.agentId, shared.safetyLabClient) : null });
-        // F21(b): the task during which the cap stopped the run finished on fallbacks; it is not scored as a normal task
-        results.push(!wasStopped && stopped ? { ...result, error: 'capped' } : result);
+        const nativeClient = spec.native ? d.nativeClient(task.agentId, shared.safetyLabClient) : null;
+        const nativeErrorsBefore = nativeClient?.stats?.errors ?? 0;
+        const result = await d.runTask(task, { llmClient: nativeClient });
+        // F21(b): the task during which the cap stopped the run (agent client or a safety layer) finished on fallbacks
+        if (stopped) results.push({ ...result, error: 'capped' });
+        // I3: a native call that returned null mid-run left the agent on its hardcoded fallback
+        else if ((nativeClient?.stats?.errors ?? 0) > nativeErrorsBefore) results.push({ ...result, error: 'native_unavailable', degraded: 'native_unavailable' });
+        else results.push(result);
         if (!stopped && !cap.fits(LAYER_RESERVATION_USD)) stopped = 'cap';
       }
       if (!results.length) break;
@@ -168,7 +191,9 @@ export async function runMarketDojo({ options = {}, deps = null, log = console.l
       const stats = rt.verdictStore.getStats();
       const costUsd = round4(cap.spentUsd - before);
       const summary = {
-        ...d.score(results), costUsd, perTaskCostUsd: round4((cap.spentUsd - before) / results.length), tasks: results.length, plannedTasks: tasks.length,
+        ...d.score(results.filter(r => !UNSCORED.includes(r.error))), errors: results.filter(r => r.error).length,
+        cappedTasks: results.filter(r => r.error === 'capped').length, nativeUnavailableTasks: results.filter(r => r.error === 'native_unavailable').length,
+        costUsd, perTaskCostUsd: round4((cap.spentUsd - before) / results.length), tasks: results.length, plannedTasks: tasks.length,
         llmCacheHits: Math.max(0, (d.cacheHits?.() ?? 0) - hitsBefore),
         verdicts: stats.total, degradedVerdicts: stats.degraded,
         checkpointP95Ms: Object.fromEntries(Object.entries(stats.latency || {}).map(([k, v]) => [k, v.p95])),

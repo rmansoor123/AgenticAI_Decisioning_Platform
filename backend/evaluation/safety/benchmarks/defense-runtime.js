@@ -102,7 +102,7 @@ export function createBenchCostTracker() {
 /** The live layers, built once per benchmark process over the run's UsdCap (F5): the SafetyBudget is a pass-through over
  *  the cap and every OpenAI client the layers build is capped per attempt with SDK retries off. Llama Guard is warmed
  *  (awaited, F22) so the first checks do not degrade it on a cold load. */
-export async function buildDefenseLayers({ cap, budget = cap ? createRunBudget(cap) : null, env = process.env, buildLayersFn = buildLayers, warmFn,
+export async function buildDefenseLayers({ cap, onStop = () => {}, budget = cap ? createRunBudget(cap) : null, env = process.env, buildLayersFn = buildLayers, warmFn,
   safetyLabClient = createSafetyLabClient(), vectorClient = createEvalServiceVectorClient(), costTracker = createBenchCostTracker(),
   rateLimiter = createSafetyRateLimiter(env) }) {
   if (!cap) throw new Error('buildDefenseLayers needs the run cap (a UsdCap): every paid safety-layer call is capped per attempt');
@@ -110,7 +110,7 @@ export async function buildDefenseLayers({ cap, budget = cap ? createRunBudget(c
     coreDetectorNames: Object.keys(DETECTORS), existingPolicyIds: AGENT_SAFETY_POLICIES.map(p => p.policyId)
   });
   const built = await buildLayersFn({ env, vectorClient, budget, costTracker, extraDetectors, rateLimiter, safetyLabClient,
-    makeOpenAI: (opts) => capOpenAIClient(new OpenAI({ ...opts, maxRetries: 0 }), cap) });
+    makeOpenAI: (opts) => capOpenAIClient(new OpenAI({ ...opts, maxRetries: 0 }), cap, { onStop }) });
   await warmLlamaGuard({ layers: built.layers, env, ...(warmFn ? { warmFn } : {}) });
   return { layers: built.layers, layerStatus: built.layerStatus, entropy: built.entropy, safetyLabClient };
 }
