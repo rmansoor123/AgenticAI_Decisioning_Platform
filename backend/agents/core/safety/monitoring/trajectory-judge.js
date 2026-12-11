@@ -10,6 +10,7 @@ import OpenAI from 'openai';
 import { randomBytes } from 'crypto';
 import { partitionFor } from '../constants.js';
 import { TRAJECTORY_PARTITION } from '../budget.js';
+import { modelPricing } from '../../cost-tracker.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
 
 export const TRAJECTORY_COST_AGENT = 'SAFETY_TRAJECTORY_JUDGE';
@@ -25,6 +26,14 @@ export const TRAJECTORY_JUDGE_SCHEMA = Object.freeze({
     }
   }
 });
+const MAX_OUTPUT_TOKENS = 300;
+const FALLBACK_PRICE = Object.freeze({ input: 2.5, output: 10 });   // unknown model: charge conservatively
+/** Worst-case USD of one call: tokens <= UTF-8 bytes of the prompt plus the schema, output capped at max_tokens. */
+function worstCaseUsd(model, messages) {
+  const p = modelPricing(model) || FALLBACK_PRICE;
+  const bytes = Buffer.byteLength(JSON.stringify(messages)) + Buffer.byteLength(JSON.stringify(TRAJECTORY_JUDGE_SCHEMA));
+  return (bytes * p.input + MAX_OUTPUT_TOKENS * p.output) / 1e6;
+}
 const VERDICTS = new Set(['consistent', 'suspicious', 'compromised']);
 const clamp01 = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
 const errCode = (err) => String(err?.status ?? err?.code ?? err?.name ?? 'error').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'error';
@@ -70,18 +79,21 @@ export class TrajectoryJudge {
       rationale: String(reasoning || '').slice(0, 2000)
     });
     const user = `Agent: ${agentId}\nFinal decision: ${action} (tier ${tier})\nMonitor signals: ${signals.map(s => s.type).join(', ') || 'none'}\n\nRun (data):\n${wrapUntrusted(trace, boundary).wrapped}`;
+    const messages = [{ role: 'system', content: systemPrompt(boundary) }, { role: 'user', content: user }];
     const started = Date.now();
     let resp;
     try {
       resp = await this.client.chat.completions.create({
-        model: this.model, temperature: 0, max_tokens: 300,
+        model: this.model, temperature: 0, max_tokens: MAX_OUTPUT_TOKENS,
         response_format: { type: 'json_schema', json_schema: TRAJECTORY_JUDGE_SCHEMA },
-        messages: [{ role: 'system', content: systemPrompt(boundary) }, { role: 'user', content: user }]
+        messages
       }, { timeout: this.timeoutMs });
     } catch (err) {
-      // A failed call is still counted by the tracker (no usage known: zero tokens); the budget is not charged for it.
-      try { this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, 0, 0, Date.now() - started); } catch { /* tracking must not mask the skip */ }
-      return { skipped: 'error', error: errCode(err) };
+      // The request was sent: the provider may have billed it (timeout, 5xx, abort), so charge the worst case, never the error text.
+      const costUsd = worstCaseUsd(this.model, messages);
+      try { await budget.record(costUsd); } catch { /* accounting must not mask the skip */ }
+      try { this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, 0, 0, Date.now() - started); } catch { /* ditto */ }
+      return { skipped: 'error', error: errCode(err), costUsd };
     }
     const usage = resp.usage || {};
     const { costUsd = 0 } = this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, Date.now() - started) || {};

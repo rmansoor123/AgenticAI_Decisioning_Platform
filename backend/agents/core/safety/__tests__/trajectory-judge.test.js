@@ -49,9 +49,9 @@ describe('TrajectoryJudge', () => {
   it('an API error is a skip carrying only a status code (never provider text) and records no cost', async () => {
     const d = deps({ create: async () => { throw Object.assign(new Error('Incorrect API key sk-abc...'), { status: 401 }); } });
     const out = await new TrajectoryJudge({ client: d.client, budget: d.budget, costTracker: d.costTracker }).review(RUN);
-    expect(out).toEqual({ skipped: 'error', error: '401' });
+    expect(out).toEqual({ skipped: 'error', error: '401', costUsd: expect.any(Number) });
     expect(JSON.stringify(out)).not.toContain('sk-');
-    expect(d.budget.inner.record).not.toHaveBeenCalled();
+    expect(d.budget.inner.record).toHaveBeenCalledTimes(1);
   });
 
   it('malformed or out-of-vocabulary replies are skips (the cost is still recorded); scores are clamped', async () => {
@@ -81,12 +81,27 @@ describe('TrajectoryJudge hardening', () => {
     const d = deps({ create: async () => ({ usage: { prompt_tokens: 1, completion_tokens: 1 }, choices: [{ message: { content: JSON.stringify({ verdict: 'consistent', score: 'high', rationale: 'x' }) } }] }) });
     expect(await new TrajectoryJudge({ client: d.client, budget: d.budget, costTracker: d.costTracker }).review(RUN)).toEqual({ skipped: 'malformed', costUsd: 0.00017 });
   });
-  it('a failed call is still counted by the cost tracker (zero tokens) without charging the budget', async () => {
+  it('a call that fails after sending (timeout) charges the worst case to the trajectory partition', async () => {
     const d = deps({ create: async () => { throw Object.assign(new Error('boom sk-x'), { code: 'ETIMEDOUT' }); } });
     const out = await new TrajectoryJudge({ client: d.client, budget: d.budget, costTracker: d.costTracker }).review(RUN);
-    expect(out).toEqual({ skipped: 'error', error: 'ETIMEDOUT' });
-    expect(d.costTracker.recordCost).toHaveBeenCalledWith(TRAJECTORY_COST_AGENT, 'gpt-4o-mini', 0, 0, expect.any(Number));
-    expect(d.budget.inner.record).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ skipped: 'error', error: 'ETIMEDOUT' });
+    const [params] = d.client.chat.completions.create.mock.calls[0];
+    const bytes = Buffer.byteLength(JSON.stringify(params.messages)) + Buffer.byteLength(JSON.stringify(TRAJECTORY_JUDGE_SCHEMA));
+    const worst = (bytes * 0.15 + 300 * 0.60) / 1e6;
+    const charged = d.budget.inner.record.mock.calls[0][0];
+    expect(charged).toBeGreaterThanOrEqual(worst * 0.5);
+    expect(charged).toBeLessThanOrEqual(worst * 1.5);
+    expect(out.costUsd).toBe(charged);
+    expect(d.partitions).toEqual(['trajectory']);
+  });
+  it('a local rate-limit or budget skip charges nothing', async () => {
+    const a = deps({ acquire: false });
+    await new TrajectoryJudge({ client: a.client, budget: a.budget, costTracker: a.costTracker, rateLimiter: a.rateLimiter }).review(RUN);
+    expect(a.budget.inner.record).not.toHaveBeenCalled();
+    expect(a.costTracker.recordCost).not.toHaveBeenCalled();
+    const b = deps({ canSpend: false });
+    await new TrajectoryJudge({ client: b.client, budget: b.budget, costTracker: b.costTracker }).review(RUN);
+    expect(b.budget.inner.record).not.toHaveBeenCalled();
   });
   it('review never throws: a failing budget, tracker or limiter becomes an error skip', async () => {
     const d = deps();
