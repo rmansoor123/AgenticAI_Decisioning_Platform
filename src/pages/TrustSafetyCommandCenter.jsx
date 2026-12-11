@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { ShieldAlert, Power, AlertTriangle, Activity, Clock, DollarSign, RefreshCw } from 'lucide-react'
 import SafetyLabCard from '../components/trust-safety/SafetyLabCard'
+import TrajectoryAlertsCard from '../components/trust-safety/TrajectoryAlertsCard'
 import { safeJson } from '../utils/api'
 import { loadActor, saveActor, loadAdminToken, saveAdminToken, adminHeaders } from '../components/trust-safety/adminToken'
 
@@ -35,6 +36,7 @@ export default function TrustSafetyCommandCenter() {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState(false)
+  const [trajectoryAlerts, setTrajectoryAlerts] = useState([])
 
   const refresh = useCallback(async () => {
     try {
@@ -64,6 +66,7 @@ export default function TrustSafetyCommandCenter() {
       ws.onmessage = (raw) => {
         try {
           const msg = JSON.parse(raw.data)
+          if (msg.type === 'safety:trajectory:alert') { const a = msg.data || msg; setTrajectoryAlerts(prev => [a, ...prev].slice(0, 20)); return }
           if (msg.type !== 'safety:verdict') return
           const v = msg.data || msg
           setStream(prev => [v, ...prev].slice(0, 50))
@@ -189,6 +192,7 @@ export default function TrustSafetyCommandCenter() {
               </div>
             ))}
           </div>
+          <TrajectoryAlertsCard incoming={trajectoryAlerts} onQuarantined={refresh} />
           <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
             <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-400">Health</h2>
             <dl className="space-y-2 text-sm">

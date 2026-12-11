@@ -14,6 +14,7 @@ import { fetchOllamaFootprint } from './memory.js';
 import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evaluation/safety/whitebox/registry.js';
 import { saeRegistry } from '../../../evaluation/safety/sae/registry.js';
 import { listLabReports, LAB_REPORT_KINDS } from '../../../evaluation/safety/lab-reports.js';
+import { isMissingPhaseDTable } from '../../../evaluation/safety/benchmarks/run-store.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
 const router = express.Router();
@@ -485,6 +486,52 @@ router.get('/containment/recent', handle(async (req, res) => {
 router.get('/containment/events', handle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   res.json({ success: true, data: await rt.events.list({ limit: parseLimit(req.query.limit, 100), agentId: req.query.agentId, type: req.query.type }) });
+}));
+
+// ---- Trajectory monitoring (phase d1, spec §7.1). Reads only: a suggested quarantine is approved through POST
+// /controls/quarantine (admin), never here. Run/trace content (judge rationale, tool names and arguments) needs the admin
+// read token; without it these routes return summaries (ids, signal types, severities, counts, timestamps). ----
+const AGENT_ID_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const phaseDMissing = (res) => res.status(503).json({ success: false, error: 'trajectory/benchmark tables missing: apply migration 020' });
+const summarizeAlert = (a) => ({
+  ...a,
+  signals: (Array.isArray(a.signals) ? a.signals : []).map(s => ({ type: s?.type, severity: s?.severity })),
+  judge: a.judge ? { verdict: a.judge.verdict, score: a.judge.score } : null
+});
+const summarizeObservation = (o) => { const { tools, ...rest } = o; return { ...rest, toolCount: Array.isArray(tools) ? tools.length : 0 }; };
+
+router.get('/monitoring/trajectory', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.monitor ? rt.monitor.status() : { enabled: false } });
+}));
+
+router.get('/monitoring/trajectory/alerts', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!rt.monitor) return res.json({ success: true, data: [] });
+  const agentId = typeof req.query.agentId === 'string' && AGENT_ID_RE.test(req.query.agentId) ? req.query.agentId : null;
+  try {
+    const alerts = await rt.monitor.store.listAlerts({ limit: parseLimit(req.query.limit, 50), agentId });
+    res.json({ success: true, data: isSafetyAdmin(req) ? alerts : alerts.map(summarizeAlert) });
+  } catch (err) {
+    if (isMissingPhaseDTable(err)) return phaseDMissing(res);
+    throw err;
+  }
+}));
+
+router.get('/monitoring/trajectory/agents/:agentId', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const { agentId } = req.params;
+  if (!AGENT_ID_RE.test(agentId)) return bad(res, 'agentId must be an upper-case agent id');
+  if (!rt.monitor) return res.json({ success: true, data: { agent: null, observations: [] } });
+  try {
+    const since = new Date(Date.now() - 14 * 86400000).toISOString();
+    const observations = (await rt.monitor.store.listObservations({ agentId, sinceIso: since, limit: 500 }))
+      .sort((a, b) => String(b.observedAt).localeCompare(String(a.observedAt))).slice(0, 50);
+    res.json({ success: true, data: { agent: rt.monitor.status().agents.find(a => a.agentId === agentId) ?? null, observations: isSafetyAdmin(req) ? observations : observations.map(summarizeObservation) } });
+  } catch (err) {
+    if (isMissingPhaseDTable(err)) return phaseDMissing(res);
+    throw err;
+  }
 }));
 
 router.get('/manifests', handle(async (_req, res) => {
