@@ -3,16 +3,13 @@
  *  through the database factory's db_ops (every call awaited), until phase d's benchmark_runs / scorecard reads them.
  *  One row per run: { reportId, kind, createdAt, actor, summary, metrics, inputs }. Reports are few (one per lab run),
  *  so listing reads at most 200 rows of a kind and sorts them newest first. */
-import { randomBytes } from 'crypto';
+import { newRunId } from './benchmarks/run-store.js';
 
 export const LAB_REPORT_KINDS = Object.freeze(['whitebox_gap', 'circuit_breaker', 'semantic_entropy_calibration']);
 const TABLE = 'safety_lab_reports';
 const MAX_ROWS = 200;
 
-export function newReportId(now = new Date()) {
-  const stamp = now.toISOString().replace(/[^0-9]/g, '').slice(0, 12);
-  return `SLR-${stamp}-${randomBytes(2).toString('hex')}`;
-}
+export const newReportId = (now = new Date()) => newRunId('SLR', now);
 
 export async function recordLabReport(getDb, { kind, summary = {}, metrics = {}, inputs = {}, actor, now = new Date() }) {
   if (!LAB_REPORT_KINDS.includes(kind)) throw new Error(`unknown lab report kind ${kind}; one of ${LAB_REPORT_KINDS.join(', ')}`);

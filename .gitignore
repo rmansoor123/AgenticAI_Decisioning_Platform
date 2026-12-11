@@ -49,3 +49,8 @@ backend/coverage
 
 # safety-lab trained classifiers, datasets and ACTIVE.json (plan b3)
 backend/safety-lab/models/
+
+# AI Trust & Safety phase d: benchmark venv and vendored benchmark data (controller-downloaded, pinned in MANIFEST.json)
+.venvs/
+backend/evaluation/safety/benchmarks/vendor/*
+!backend/evaluation/safety/benchmarks/vendor/MANIFEST.json

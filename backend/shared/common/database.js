@@ -225,7 +225,12 @@ function getIdField(table) {
     safety_labels: 'label_id',
     safety_scans: 'scan_id',
     review_checks: 'check_id',
-    safety_lab_reports: 'report_id'
+    safety_lab_reports: 'report_id',
+    benchmark_runs: 'run_id',
+    redteam_runs: 'run_id',
+    trajectory_observations: 'observation_id',
+    trajectory_baselines: 'agent_id',
+    trajectory_alerts: 'alert_id'
   };
   return idFields[table] || 'id';
 }
