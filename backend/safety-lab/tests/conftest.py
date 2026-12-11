@@ -184,3 +184,25 @@ def make_tiny_steering(models_root, vectors=("refusal", "ignore_injected_instruc
     if activate:
         (Path(models_root) / "steering" / "ACTIVE.json").write_text(json.dumps({"modelId": model_id, "dir": model_id}))
     return out
+
+
+def make_tiny_sae(models_root, *, layer=1, hidden=32, d_sae=64, k=4, model_id="SSAE-TEST-1", labels=None, model=None, activate=True):
+    """A random TopK SAE for the tiny Qwen (hidden 32) under models_root/sae/<model_id>, with contexts for every
+    feature and optional feature_labels.json labels ({"<id>": {"label", "confidence"}})."""
+    from safetensors.torch import save_file
+    from safety_lab.models import card_identity
+    from safety_lab.sae import TopKSAE
+    torch.manual_seed(3)
+    out = Path(models_root) / "sae" / model_id
+    out.mkdir(parents=True, exist_ok=True)
+    save_file(TopKSAE(hidden, d_sae, k).tensors(), str(out / "sae.safetensors"))
+    card = {"modelId": model_id, "version": "1", "model": model or card_identity("qwen2.5-1.5b"), "layer": layer, "dModel": hidden,
+            "dSae": d_sae, "k": k, "inputScale": 1.0, "metrics": {"fvu": 0.2, "deadFraction": 0.1, "l0": float(k)}, "liveFeatures": d_sae}
+    (out / "model_card.json").write_text(json.dumps(card))
+    (out / "contexts.jsonl").write_text("".join(json.dumps({"feature": f, "frequency": round(1 / (f + 1), 6), "maxActivation": 1.0,
+                                                            "examples": [{"text": f"pay me «tok{f}» now", "activation": 0.5}]}) + "\n" for f in range(d_sae)))
+    if labels is not None:
+        (out / "feature_labels.json").write_text(json.dumps({"version": 1, "labels": labels}))
+    if activate:
+        (Path(models_root) / "sae" / "ACTIVE.json").write_text(json.dumps({"modelId": model_id, "dir": model_id}))
+    return out

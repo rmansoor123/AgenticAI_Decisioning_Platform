@@ -11,14 +11,18 @@ A bundle (models/sae/<SSAE-...>/):
 Features are evidence only: they never change a score. Labels and contexts are model/training text: render as text."""
 import json
 import re
+import threading
 from pathlib import Path
 
 import torch
 from safetensors.torch import load_file
 from torch import nn
 
-from .classifier import InvalidActivePointer
-from .probes import COUNT, LAYER, SAFE_ID, SAFE_TEXT, _check
+from .bundles import read_active_bundle
+from .classifier import ACTIVE_FILE, InvalidActivePointer
+from .config import SENTINEL_KEY
+from .probes import COUNT, LAYER, SAFE_ID, SAFE_TEXT, _as_load_fault, _check, bounded_reason
+from .resources import weights_size_bytes
 
 SAE_SUBDIR = "sae"
 SAE_FILE = "sae.safetensors"
@@ -214,3 +218,63 @@ class SaeBundle:
         page = ids[max(0, offset):max(0, offset) + max(1, min(limit, 200))]
         return {"total": len(ids), "features": [{"id": f, "label": self.label(f), "frequency": round(self.contexts[f]["frequency"], 6),
                                                   "maxActivation": round(self.contexts[f]["maxActivation"], 4)} for f in page]}
+
+
+def read_active_sae(models_root, *, model_key=SENTINEL_KEY, num_layers=None, hidden_size=None):
+    return read_active_bundle(models_root, SAE_SUBDIR, what="SAE", validate_card=validate_sae_card, bundle_cls=SaeBundle,
+                              model_key=model_key, num_layers=num_layers, hidden_size=hidden_size)
+
+
+class SaeService:
+    SLOT = "sae"
+
+    def __init__(self, manager, models_root, *, geometry_fn, model_key=SENTINEL_KEY):
+        self.manager = manager
+        self.models_root = models_root
+        self.model_key = model_key
+        self._geometry = geometry_fn
+        self.active = None
+        self.error = None
+        self.labelled = 0
+        self._lock = threading.Lock()
+
+    @property
+    def layer(self):
+        return self.active["layer"] if self.active else None
+
+    def reload(self):
+        """Re-reads models/sae/ACTIVE.json. An invalid pointer or bundle raises InvalidActivePointer before anything
+        changes (the previous bundle keeps serving); an unreadable sentinel config raises RuntimeError."""
+        with self._lock:
+            try:
+                active = None
+                if (Path(self.models_root) / SAE_SUBDIR / ACTIVE_FILE).is_file():
+                    num_layers, hidden_size = self._geometry()
+                    active = read_active_sae(self.models_root, model_key=self.model_key, num_layers=num_layers, hidden_size=hidden_size)
+            except Exception as e:  # noqa: BLE001 - recorded, re-raised (409 or 503 at the route)
+                self.error = bounded_reason(e)
+                raise
+            self.error = None
+            if active:
+                model_dir = active["dir"]
+                self.manager.register(self.SLOT, "sae",
+                                      loader=lambda: _as_load_fault("SAE", lambda: SaeBundle(model_dir, active)),
+                                      size_fn=lambda: _as_load_fault("SAE", lambda: weights_size_bytes(model_dir)))
+                self.labelled = len(read_labels(model_dir))
+            else:
+                self.manager.unregister(self.SLOT)
+                self.labelled = 0
+            self.active = active
+            return self.info()
+
+    def bundle(self, timeout=None):
+        """A reference to the loaded bundle (the slot is released at once). KeyError when no SAE is registered."""
+        with self.manager.use(self.SLOT, timeout=timeout) as b:
+            return b
+
+    def info(self):
+        a = self.active
+        if not a:
+            return {"modelId": None, "error": self.error}
+        return {"modelId": a["modelId"], "version": str(a["version"]), "layer": a["layer"], "dSae": a["dSae"], "k": a["k"],
+                "metrics": a["metrics"], "liveFeatures": a.get("liveFeatures"), "labelledFeatures": self.labelled, "error": self.error}

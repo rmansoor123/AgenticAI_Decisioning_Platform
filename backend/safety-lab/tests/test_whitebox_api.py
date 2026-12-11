@@ -184,9 +184,9 @@ def test_inspect_is_bounded_and_returns_no_raw_activations(tmp_path, tiny_qwen_d
     c = make_client(tmp_path, tiny_qwen_dir)
     assert c.post("/whitebox/inspect", json={"text": "x" * 8001}).status_code == 422
     body = c.post("/whitebox/inspect", json={"text": " ".join(["hello"] * 1000)}).json()
-    assert set(body) == {"modelId", "scores", "attention", "truncated", "forwardMs", "tokens"}
+    assert set(body) == {"modelId", "scores", "attention", "truncated", "forwardMs", "tokens", "saeFeatures", "saeModelId"}
     assert body["truncated"] is True and len(body["tokens"]) == SENTINEL_MAX_DATA_TOKENS
-    assert all(set(t) == {"text", "attention", "probes"} for t in body["tokens"])
+    assert all(set(t) == {"text", "attention", "probes", "sae"} for t in body["tokens"])
 
 
 def test_whitespace_only_text_is_422(tmp_path, tiny_qwen_dir):

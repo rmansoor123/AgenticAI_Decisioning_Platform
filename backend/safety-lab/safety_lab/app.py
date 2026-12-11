@@ -16,18 +16,19 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .classifier import POINTER_ERRORS, ClassifierService, NoActiveClassifier
-from .config import ADMIN_TOKEN, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION, SENTINEL_KEY
+from .config import ADMIN_TOKEN, SENTINEL_SLOT_WAIT_SECONDS, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION, SENTINEL_KEY
 from .models import resolve_model_dir
 from .native import NATIVE_MAX_NEW_TOKENS, NativeService, mps_cap_bytes
 from .nli import NliInputError, NliService, resolve_nli_dir
 from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, AddedTokenInData, NoActiveProbes, WhiteboxService, bounded_reason
 from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
                         available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
+from .sae import SaeService
 from .sentinel import resolve_sentinel_dir
 from .steering import STEERING_VECTORS, SteeringService
 
 log = logging.getLogger("safety-lab")
-ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect", "POST /steering/reload")
+ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect", "POST /steering/reload", "POST /sae/reload")
 
 
 async def sweep_forever(manager, interval):
@@ -106,6 +107,12 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         steering.reload()
     except Exception as e:  # noqa: BLE001 - a bad steering pointer never stops the lab
         log.warning("[safety-lab] steering disabled: %s", bounded_reason(e))
+    sae = SaeService(manager, models_root, geometry_fn=whitebox._geometry)
+    try:
+        sae.reload()
+    except Exception as e:  # noqa: BLE001 - a bad SAE pointer never stops the lab
+        log.warning("[safety-lab] SAE disabled: %s", bounded_reason(e))
+    whitebox.attach_sae(sae)
     native = NativeService(manager, whitebox, steering, device, dir_fn=native_dir_fn, mps_cap_fn=mps_cap_fn)
 
     def warm_models():
@@ -137,6 +144,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.classifier = classifier
     app.state.whitebox = whitebox
     app.state.steering = steering
+    app.state.sae = sae
     app.state.native = native
 
     def invalid_input(e, code=None):
@@ -158,7 +166,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
                 "memory": {"availableBytes": int(available_fn()), "totalBytes": total_memory_bytes(),
                            "mps": mps_memory() if device == "mps" else None},
                 "models": manager.snapshot(), "classifier": classifier.info(), "nli": nli.info(),
-                "steering": steering.info(), "native": native.info(), **whitebox.info()}
+                "steering": steering.info(), "sae": sae.info(), "native": native.info(), **whitebox.info()}
 
     @app.post("/admission/check")
     def admission_check(req: AdmissionCheckRequest):
@@ -266,6 +274,40 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         except RuntimeError as e:        # sentinel config unresolvable
             raise unavailable(e)
         return {"steering": steering.info()}
+
+    @app.post("/sae/reload")
+    def reload_sae(x_safety_admin_token: str | None = Header(default=None)):
+        require_admin(x_safety_admin_token)
+        try:
+            sae.reload()
+        except POINTER_ERRORS as e:
+            raise HTTPException(status_code=409, detail={"error": "invalid_active_pointer", "message": str(e)[:200]})
+        except RuntimeError as e:
+            raise unavailable(e)
+        return {"sae": sae.info()}
+
+    def sae_bundle():
+        if not sae.active:
+            raise HTTPException(status_code=503, detail={"error": "no_model"})
+        try:
+            return sae.bundle(SENTINEL_SLOT_WAIT_SECONDS)
+        except KeyError:
+            raise HTTPException(status_code=503, detail={"error": "no_model"})
+        except Exception as e:  # noqa: BLE001
+            raise unavailable(e)
+
+    @app.get("/sae/features")
+    def sae_features(q: str = "", offset: int = 0, limit: int = 50):
+        b = sae_bundle()
+        return {"modelId": b.card["modelId"], **b.search(q[:80], max(0, offset), max(1, min(limit, 200)))}
+
+    @app.get("/sae/features/{fid}")
+    def sae_feature(fid: int):
+        b = sae_bundle()
+        f = b.feature(fid)
+        if f is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown_feature"})
+        return {"modelId": b.card["modelId"], **f}
 
     @app.post("/classifier/reload")
     def reload_classifier(x_safety_admin_token: str | None = Header(default=None)):

@@ -16,11 +16,10 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
-from .classifier import ACTIVE_FILE, InvalidActivePointer, read_active
+from .bundles import read_active_bundle
+from .classifier import ACTIVE_FILE, InvalidActivePointer
 from .config import SENTINEL_KEY
-from .models import model_spec
-from .probes import (COUNT, LAYER, SAFE_ID, SAFE_TEXT, SHORT_NOTE, _as_load_fault, _check, bounded_reason,
-                     validate_probe_pointer)
+from .probes import (COUNT, LAYER, SAFE_ID, SAFE_TEXT, SHORT_NOTE, _as_load_fault, _check, bounded_reason)
 from .resources import weights_size_bytes
 
 STEERING_SUBDIR = "steering"
@@ -107,21 +106,8 @@ def steer(decoder_layers, deltas):
 
 
 def read_active_steering(models_root, *, model_key=SENTINEL_KEY, num_layers=None, hidden_size=None):
-    spec = model_spec(model_key)
-    try:
-        active = read_active(models_root, STEERING_SUBDIR, validate_pointer=validate_probe_pointer, validate_card=validate_steering_card)
-    except InvalidActivePointer:
-        raise
-    except Exception as e:  # noqa: BLE001 - OSError, JSON errors: still a bad pointer, never a crash
-        raise InvalidActivePointer(f"steering ACTIVE.json unreadable: {bounded_reason(e)}") from e
-    if active is None:
-        return None
-    m = active["model"]
-    if (m["model"], m["revision"], m["dtype"]) != (spec["model"], spec["revision"], spec["dtype"]):
-        raise InvalidActivePointer(f"steering bundle {active['modelId']} was trained on {m['model']}@{m['revision']} ({m['dtype']}), "
-                                   f"this lab serves {spec['model']}@{spec['revision']} ({spec['dtype']})")
-    SteeringBundle(active["dir"], active, hidden_size=hidden_size, num_layers=num_layers)
-    return active
+    return read_active_bundle(models_root, STEERING_SUBDIR, what="steering", validate_card=validate_steering_card,
+                              bundle_cls=SteeringBundle, model_key=model_key, num_layers=num_layers, hidden_size=hidden_size)
 
 
 class SteeringService:

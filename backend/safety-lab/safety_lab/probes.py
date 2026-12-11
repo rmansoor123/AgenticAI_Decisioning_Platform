@@ -328,6 +328,7 @@ class WhiteboxService:
         self.dtype = dtype
         self.sentinel_model = sentinel_model
         self.sentinel_revision = sentinel_revision
+        self.sae = None
         self.active = None
         self.native_active = {k: None for k in NATIVE_PROBE_KEYS}
         self.native_errors = {}
@@ -418,11 +419,31 @@ class WhiteboxService:
         if e.args != (self.PROBES_SLOT,):
             raise RuntimeError(f"white-box lookup failed: {e!r}"[:300]) from e
 
+    def attach_sae(self, sae):
+        """The SaeService whose features join every score (evidence only; plan c2b)."""
+        self.sae = sae
+
+    def _sae_layer(self):
+        return self.sae.layer if self.sae is not None and self.sae.active else None
+
+    def _sae(self, cap, layer, *, deadline, per_token=False):
+        """(top features, per-token features, SAE modelId); any SAE failure -> empty (a score never fails on it)."""
+        if layer is None or layer not in cap.token_states:
+            return [], [], None
+        try:
+            b = self.sae.bundle(_slot_wait(deadline))
+            states = cap.token_states[layer]
+            return b.top_features(states), (b.token_features(states) if per_token else []), b.card["modelId"]
+        except Exception as e:  # noqa: BLE001 - evidence only
+            log.warning("[safety-lab] SAE features skipped: %s", bounded_reason(e))
+            return [], [], None
+
     def score(self, text, labels=None):
         """Probe scores + attention split for one text. Scores, modelId and the early-exit allowlist come from ONE
         bundle instance (its own card). Lock order is always probes, then sentinel."""
         self._retry_faulted_reload()
         deadline = _monotonic() + SENTINEL_SLOT_WAIT_SECONDS
+        sae_layer = self._sae_layer()
         for _ in range(3):
             if self.active is None:
                 raise NoActiveProbes()
@@ -431,7 +452,8 @@ class WhiteboxService:
                     wanted = list(bundle.labels) if labels is None else list(dict.fromkeys(labels))
                     scored = [l for l in wanted if l in bundle.probes]
                     with self.manager.use(self.SENTINEL_SLOT, timeout=_slot_wait(deadline)) as sentinel:
-                        cap = _capture(sentinel, text, layers=bundle.layers_for(scored))
+                        cap = _capture(sentinel, text, layers=bundle.layers_for(scored),
+                                       token_layers=[sae_layer] if sae_layer is not None else [])
                     started = time.perf_counter()
                     scores = bundle.score(cap.pooled, scored)
                     probe_ms = (time.perf_counter() - started) * 1000
@@ -439,6 +461,7 @@ class WhiteboxService:
             except KeyError as e:
                 self._slot_gone(e)
                 continue
+            sae_features, _, sae_model = self._sae(cap, sae_layer, deadline=deadline)
             return {"modelId": card["modelId"], "modelVersion": str(card["version"]), "scores": scores,
                     "unknownLabels": [l for l in wanted if l not in scores],
                     "layers": {l: card["probes"][l]["layer"] for l in scores},
@@ -446,6 +469,7 @@ class WhiteboxService:
                     "earlyExit": positive_only(early_exit_flags(card, scored)),
                     "earlyExitFingerprint": (card.get("earlyExit") or {}).get("fingerprint"),
                     "evidenceGate": card.get("evidenceGate") or {},
+                    "saeFeatures": sae_features, "saeModelId": sae_model,
                     "latency": {"forwardMs": round(cap.forward_ms, 2), "probeMs": round(probe_ms, 3)}}
         raise NoActiveProbes()
 
@@ -458,26 +482,33 @@ class WhiteboxService:
             raise ValueError(f"inspect text is limited to {INSPECT_MAX_CHARS} characters")
         self._retry_faulted_reload()
         deadline = _monotonic() + SENTINEL_SLOT_WAIT_SECONDS
+        sae_layer = self._sae_layer()
+        token_layers = [sae_layer] if sae_layer is not None else []
         for _ in range(2):          # one retry when a concurrent reload swaps the probes slot
             if self.active is None:
                 break
             try:
                 with self.manager.use(self.PROBES_SLOT, timeout=_slot_wait(deadline)) as bundle:
                     with self.manager.use(self.SENTINEL_SLOT, timeout=_slot_wait(deadline)) as sentinel:
-                        cap = _capture(sentinel, text, layers=bundle.layers_for(bundle.labels), keep_tokens=True)
+                        cap = _capture(sentinel, text, layers=bundle.layers_for(bundle.labels), keep_tokens=True,
+                                       token_layers=token_layers)
                     return self._inspection(cap, bundle.score(cap.pooled, bundle.labels),
-                                            bundle.token_scores(cap.token_states, bundle.labels), bundle.card)
+                                            bundle.token_scores(cap.token_states, bundle.labels), bundle.card,
+                                            sae_layer, deadline)
             except KeyError as e:
                 self._slot_gone(e)
         with self.manager.use(self.SENTINEL_SLOT, timeout=_slot_wait(deadline)) as sentinel:
-            cap = _capture(sentinel, text, layers=[], keep_tokens=True)
-        return self._inspection(cap, {}, {}, None)
+            cap = _capture(sentinel, text, layers=[], keep_tokens=True, token_layers=token_layers)
+        return self._inspection(cap, {}, {}, None, sae_layer, deadline)
 
-    @staticmethod
-    def _inspection(cap, scores, token_scores, card):
+    def _inspection(self, cap, scores, token_scores, card, sae_layer=None, deadline=None):
+        deadline = deadline if deadline is not None else _monotonic() + SENTINEL_SLOT_WAIT_SECONDS
+        sae_features, per_token, sae_model = self._sae(cap, sae_layer, deadline=deadline, per_token=True)
         return {"modelId": card["modelId"] if card else None, "scores": scores, "attention": cap.attention,
                 "truncated": bool(cap.truncated), "forwardMs": round(cap.forward_ms, 2),
-                "tokens": [{"text": t, "attention": a, "probes": {l: v[i] for l, v in token_scores.items()}}
+                "saeFeatures": sae_features, "saeModelId": sae_model,
+                "tokens": [{"text": t, "attention": a, "probes": {l: v[i] for l, v in token_scores.items()},
+                            "sae": per_token[i] if i < len(per_token) else []}
                            for i, (t, a) in enumerate(zip(cap.tokens, cap.token_attention))]}
 
     def info(self):
