@@ -19,6 +19,7 @@ import { NgramBaseline } from './ngram-baseline.js';
 import { psi, windowCounts } from './drift.js';
 import { suspiciousSequences, CORE_TRAJECTORY_PATTERNS } from './sequence-signals.js';
 import { TrajectoryStore } from './trajectory-store.js';
+import { summarizeAlert } from './trajectory-summary.js';
 import { redactPII } from '../layers/rules-layer.js';
 
 const DAY = 86400000;
@@ -280,7 +281,7 @@ export class TrajectoryMonitor {
     };
     await this.store.saveAlert(alert);
     try {
-      this.eventBus?.publish('safety:trajectory:alert', alert);
+      this.eventBus?.publish('safety:trajectory:alert', summarizeAlert(alert));
     } catch (err) {
       this._warnOnce('publish', '[safety] trajectory alert publish failed:', err.message);
     }

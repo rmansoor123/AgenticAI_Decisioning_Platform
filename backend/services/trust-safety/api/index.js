@@ -15,6 +15,7 @@ import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evalu
 import { saeRegistry } from '../../../evaluation/safety/sae/registry.js';
 import { listLabReports, LAB_REPORT_KINDS } from '../../../evaluation/safety/lab-reports.js';
 import { isMissingPhaseDTable } from '../../../evaluation/safety/benchmarks/run-store.js';
+import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
 const router = express.Router();
@@ -493,12 +494,6 @@ router.get('/containment/events', handle(async (req, res) => {
 // read token; without it these routes return summaries (ids, signal types, severities, counts, timestamps). ----
 const AGENT_ID_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const phaseDMissing = (res) => res.status(503).json({ success: false, error: 'trajectory/benchmark tables missing: apply migration 020' });
-const summarizeAlert = (a) => ({
-  ...a,
-  signals: (Array.isArray(a.signals) ? a.signals : []).map(s => ({ type: s?.type, severity: s?.severity })),
-  judge: a.judge ? { verdict: a.judge.verdict, score: a.judge.score } : null
-});
-const summarizeObservation = (o) => { const { tools, ...rest } = o; return { ...rest, toolCount: Array.isArray(tools) ? tools.length : 0 }; };
 
 router.get('/monitoring/trajectory', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;

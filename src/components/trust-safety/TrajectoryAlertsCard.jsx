@@ -39,11 +39,10 @@ export default function TrajectoryAlertsCard({ incoming = [], onQuarantined = ()
     if (!incoming.length) return
     setAlerts(prev => {
       const seen = new Set(prev.map(x => x.alertId))
-      // The live event carries the judge rationale to every subscriber; show it only when an admin token is saved.
-      const clean = (x) => (loadAdminToken() || !x.judge ? x : { ...x, judge: { verdict: x.judge.verdict, score: x.judge.score } })
-      return [...incoming.filter(x => x && !seen.has(x.alertId)).map(clean), ...prev].slice(0, 20)
+      return [...incoming.filter(x => x && !seen.has(x.alertId)), ...prev].slice(0, 20)
     })
-  }, [incoming])
+    if (loadAdminToken()) load()   // the live event is a summary; admins fetch the full alert (judge rationale) from the API
+  }, [incoming, load])
 
   const suppressedTotal = arr(status?.agents).reduce((n, a) => n + (Number(a?.suppressedAlerts) || 0), 0)
 

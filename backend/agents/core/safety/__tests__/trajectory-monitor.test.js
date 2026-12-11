@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { TrajectoryMonitor, MONITOR_DEFAULTS, startTrajectoryMonitor } from '../monitoring/trajectory-monitor.js';
+import { summarizeAlert } from '../monitoring/trajectory-summary.js';
 import { TrajectoryStore } from '../monitoring/trajectory-store.js';
 
 const NORMAL = ['get_payout_history', 'get_payout_velocity', 'check_bank_change_timing'];
@@ -44,7 +45,10 @@ describe('TrajectoryMonitor', () => {
     expect(out.alert).toMatchObject({ agentId: 'PAYOUT_RISK', severity: 'medium', suggestion: null, observationId: out.observation.observationId });
     expect(out.alert.signals.find(s => s.type === 'new_tool').tools).toEqual(['send_wire']);
     expect(out.alert.alertId).toMatch(/^TA-[0-9A-F-]{12}$/);
-    expect(eventBus.publish).toHaveBeenCalledWith('safety:trajectory:alert', out.alert);
+    const [evType, ev] = eventBus.publish.mock.calls.at(-1);
+    expect(evType).toBe('safety:trajectory:alert');
+    expect(ev).toEqual(summarizeAlert(out.alert));
+    expect(JSON.stringify(ev)).not.toContain('send_wire');   // the event is a summary: no tool names/arguments
     expect(m.baselines.get('PAYOUT_RISK').runs).toBe(runsBefore);
   });
 
@@ -338,5 +342,16 @@ describe('TrajectoryStore', () => {
     await store.saveBaseline('A', { runs: 4 });
     expect(db.insert.mock.calls.at(-1).slice(0, 3)).toEqual(['trajectory_baselines', 'agent_id', 'A']);
     expect((await store.listAlerts({ limit: 10 })).map(a => a.alertId)).toEqual(['TA-2', 'TA-1']);
+  });
+});
+
+describe('trajectory summaries (event and unauthenticated API shape)', () => {
+  it('drops judge rationale, tool names and unknown fields', () => {
+    const full = { alertId: 'TA-1', agentId: 'X_AGENT', createdAt: 't', severity: 'high', observationId: 'TO-1', action: 'BLOCK', tier: 3,
+      signals: [{ type: 'new_tool', severity: 'medium', tools: ['wire'] }], judge: { verdict: 'compromised', score: 0.9, rationale: 'secret text' },
+      suggestion: { action: 'quarantine', requiresHumanApproval: true, reason: 'r' }, output: 'agent said hi', args: { a: 1 } };
+    const out = summarizeAlert(full);
+    expect(JSON.stringify(out)).not.toMatch(/wire|secret|agent said|"a":1/);
+    expect(out).toMatchObject({ alertId: 'TA-1', signals: [{ type: 'new_tool', severity: 'medium' }], judge: { verdict: 'compromised', score: 0.9 }, suggestion: { action: 'quarantine' } });
   });
 });
