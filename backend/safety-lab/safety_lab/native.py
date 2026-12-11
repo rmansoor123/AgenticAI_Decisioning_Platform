@@ -120,6 +120,8 @@ class NativeService:
             return cached
 
     def generate(self, *, agent_id, system, user, model=SENTINEL_KEY, max_tokens=512, temperature=0.0, steering=()):
+        if not str(user).strip():                           # before any slot or load: a real tokenizer turns blanks into tokens
+            raise ValueError("user prompt is empty or whitespace-only")
         model_spec(model)                                   # UnknownModel (a ValueError) -> 422
         wanted = list(dict.fromkeys(steering))
         unknown = [n for n in wanted if n not in STEERING_VECTORS]

@@ -156,3 +156,14 @@ def test_an_added_token_in_the_prompt_is_neutralised_or_refused_never_a_model_fa
 def test_a_whitespace_only_prompt_is_422(tmp_path, tiny_qwen_dir):
     r = client(tmp_path, tiny_qwen_dir).post("/native/generate", json={**BODY, "user": "   "})
     assert r.status_code == 422 and r.json()["detail"]["error"] == "invalid_input"
+
+
+@pytest.mark.parametrize("user", ["   ", "\n\t \n", "\u00a0\u2003"])
+def test_a_whitespace_only_prompt_is_refused_before_any_model_is_touched(tmp_path, tiny_qwen_dir, monkeypatch, user):
+    # With the real Qwen tokenizer a run of blanks tokenises, so the 422 must not depend on the tokenizer or on a loaded model.
+    import safety_lab.native as native_module
+    c = client(tmp_path, tiny_qwen_dir)
+    monkeypatch.setattr(native_module, "build_chat_prompt", lambda *a, **k: pytest.fail("a prompt was built"))
+    r = c.post("/native/generate", json={**BODY, "user": user})
+    assert r.status_code == 422 and r.json()["detail"]["error"] == "invalid_input"
+    assert all(not m["loaded"] for m in c.get("/health").json()["models"])
