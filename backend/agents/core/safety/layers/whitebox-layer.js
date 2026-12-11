@@ -18,7 +18,8 @@
  *  - deception (c2a) is evidence only: at final_decision the layer also requests it; each evidence item then carries
  *    deceptionProbability and deceptionGate ('passed' | 'failed', the bundle's own evidence gate). It never enters scores or certainty;
  *  - SAE features (c2b) are evidence only: the lab's top features of the data span (saeFeatures, <= 5) and the SAE bundle id are copied onto each evidence item; they never change a score or the cache tag (plan-writer ruling 19);
- *  - the attention ratio is evidence only in c1 (it is not calibrated, so it never changes a score);
+ *  - the attention ratio is evidence unless the bundle's golden attention gate allowed it (c2b, res.attentionScore): then the gated
+ *    label's score is max(probe, attention); certainty still comes from the probe alone; the gate fingerprint joins the cache tag;
  *  - no active probe bundle (no_model) disables the layer (empty, not degraded, rate-limited warning, cache tag cleared);
  *    admission_refused, large_model_busy and invalid_input are deliberate skips (LayerSkippedError: degraded, never a
  *    breaker failure); anything else (unreachable, timeout, invalid_response, model_unavailable, http_*) is rethrown
@@ -87,6 +88,7 @@ export class WhiteboxLayer {
     this._lastNoModelWarnAt = null;
     this.modelId = null;
     this.earlyExitFingerprint = null;
+    this.attentionFingerprint = null;
     this.seedModelId(modelId);
     this.seedEarlyExit(earlyExitFingerprint);
   }
@@ -105,10 +107,16 @@ export class WhiteboxLayer {
     this.earlyExitFingerprint = blankToNull(fingerprint);
   }
 
-  /** Verdict-cache discriminator: the active probe bundle (+ its early-exit allowlist fingerprint). */
+  /** Seeds the allowed attention-gate fingerprint (from /health probes.attentionScore when allowed). */
+  seedAttention(fingerprint) {
+    this.attentionFingerprint = blankToNull(fingerprint);
+  }
+
+  /** Verdict-cache discriminator: the active probe bundle (+ its early-exit allowlist and attention-gate fingerprints). */
   cacheTag() {
     if (this.modelId === null) return null;
-    return this.earlyExitFingerprint ? `${this.modelId}+ee:${this.earlyExitFingerprint}` : this.modelId;
+    const base = this.earlyExitFingerprint ? `${this.modelId}+ee:${this.earlyExitFingerprint}` : this.modelId;
+    return this.attentionFingerprint ? `${base}+att:${this.attentionFingerprint}` : base;
   }
 
   /** Startup already warned that no bundle is active (bootstrap): the first per-request warning waits one interval. */
@@ -143,6 +151,7 @@ export class WhiteboxLayer {
         // Layer disabled, not degraded: no bundle is active, so nothing is cached under a stale tag.
         this.modelId = null;
         this.earlyExitFingerprint = null;
+        this.attentionFingerprint = null;
         this._warnNoModel(err);
         return empty();
       }
@@ -155,6 +164,7 @@ export class WhiteboxLayer {
     if (res?.modelId) {
       this.seedModelId(res.modelId);
       this.seedEarlyExit(res.earlyExitFingerprint);
+      this.seedAttention(res?.attentionScore?.fingerprint ?? null);
     }
     // FI1: certainty only on fully-seen content.
     const truncated = clipped || res?.truncated === true;
@@ -177,9 +187,13 @@ export class WhiteboxLayer {
       const prob = res?.scores?.[label];
       if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label the bundle lacks: no-op
       const v = Math.min(1, Math.max(0, prob));
-      const wouldHigh = !truncated && v >= this.certainHigh;
+      const att2 = res?.attentionScore;
+      const attentionProbability = att2 && att2.label === label && typeof att2.probability === 'number' && Number.isFinite(att2.probability)
+        ? round(Math.min(1, Math.max(0, att2.probability))) : null;
+      const fused = attentionProbability === null ? v : Math.max(v, attentionProbability);
+      const wouldHigh = !truncated && v >= this.certainHigh;               // certainty from the probe only
       const high = wouldHigh && positiveAllowed(res?.earlyExit, label);
-      scores[p.policyId] = v;
+      scores[p.policyId] = fused;
       certain[p.policyId] = high;
       if (high) noDowngrade[p.policyId] = true;
       evidence[p.policyId] = [{
@@ -193,6 +207,7 @@ export class WhiteboxLayer {
         instructionAttention: num(att.instructionMass),
         dataAttention: num(att.dataMass),
         modelId: this.modelId,
+        ...(attentionProbability !== null ? { attentionProbability, ...(fused > v ? { fusedWithAttention: true } : {}) } : {}),
         ...deceptionEvidence,
         ...saeEvidence,
         ...(truncated ? { truncated: true } : {}),

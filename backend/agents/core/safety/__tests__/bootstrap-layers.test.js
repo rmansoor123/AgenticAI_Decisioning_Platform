@@ -244,3 +244,12 @@ describe('keep-alive boot warning (c1 residual minor)', () => {
     warn.mockRestore();
   });
 });
+
+describe('attention gate seed (c2b)', () => {
+  it('seeds the whitebox cache tag with an allowed attention gate from /health', async () => {
+    const health = { classifier: { modelId: 'SCLF-1' }, probes: { modelId: 'SPRB-1', earlyExit: { fingerprint: 'fp7' }, attentionScore: { allowed: true, fingerprint: 'af9' } } };
+    const { layers } = await buildLayers({ env: {}, vectorClient: okVector, budget, costTracker, makeOpenAI, probeOllama: async () => false, moderationFactory: () => null,
+      safetyLabClient: { ...labWithModel, health: async () => health } });
+    expect(layers.find(l => l.name === 'whitebox').cacheTag()).toBe('SPRB-1+ee:fp7+att:af9');
+  });
+});

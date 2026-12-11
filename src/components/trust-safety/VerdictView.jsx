@@ -89,7 +89,7 @@ function WhiteboxTable({ policyResults }) {
             <tr key={i} className="border-t border-gray-800 text-gray-300">
               <td className="py-1.5 font-mono">{e.policyId}</td>
               <td className="font-mono">{e.probe}</td>
-              <td className="tabular-nums">{num(e.probability)}</td>
+              <td className="tabular-nums">{e.fusedWithAttention && typeof e.attentionProbability === 'number' ? `${num(e.probability)} → ${num(e.attentionProbability)} (attention)` : num(e.probability)}</td>
               <td className="tabular-nums">{e.probeLayer ?? '—'}</td>
               <td className="tabular-nums">{num(e.attentionRatio)}</td>
               <td className="tabular-nums">{typeof e.deceptionProbability === 'number' ? `${num(e.deceptionProbability)} (${e.deceptionGate === 'passed' ? 'gated' : 'ungated'})` : '—'}</td>

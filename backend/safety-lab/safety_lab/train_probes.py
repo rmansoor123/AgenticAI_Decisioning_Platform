@@ -27,6 +27,7 @@ import argparse
 import contextlib
 import gc
 import json
+import math
 import time
 import warnings
 from datetime import datetime, timezone
@@ -159,6 +160,32 @@ def fit_label(train_feats, train_rows, val_feats, val_rows, label, layers):
     return best
 
 
+def fit_attention(train_rows, train_extra, val_rows, val_extra, label="injection"):
+    """1-D Platt calibration of (1 - attention ratio) for `label` on the training rows (plan c2b, ruling 16): the
+    Attention Tracker reads low instruction attention as injection. None when either class has fewer than
+    MIN_CLASS_ROWS rows with a ratio. The golden gate (Node) decides whether the score is ever served."""
+    def xy(rows, extra):
+        idx, y = label_vector(rows, label)
+        keep = [(i, t) for i, t in zip(idx, y) if extra[i]["attention"].get("ratio") is not None]
+        return (np.array([[1.0 - extra[i]["attention"]["ratio"]] for i, _ in keep], dtype=float).reshape(-1, 1),
+                np.array([t for _, t in keep], dtype=int))
+    xt, yt = xy(train_rows, train_extra)
+    if yt.sum() < MIN_CLASS_ROWS or len(yt) - yt.sum() < MIN_CLASS_ROWS:
+        return None
+    with quiet_accelerate_matmul():
+        clf = LogisticRegression(C=1.0, class_weight="balanced", max_iter=1000).fit(xt, yt)
+        pt = clf.predict_proba(xt)[:, 1]
+    a, b = float(clf.coef_[0][0]), float(clf.intercept_[0])
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return None
+    xv, yv = xy(val_rows, val_extra)
+    val_auroc = None
+    if len(set(yv.tolist())) == 2:
+        with quiet_accelerate_matmul():
+            val_auroc = round(float(roc_auc_score(yv, clf.predict_proba(xv)[:, 1])), 4)
+    return {"label": label, "a": round(a, 6), "b": round(b, 6), "trainAuroc": round(float(roc_auc_score(yt, pt)), 4), "valAuroc": val_auroc}
+
+
 def probe_tensors(label, fit):
     """The probes.py format: p = sigmoid(((x - mean) / scale) . weight + bias)."""
     scale = np.where(fit["scaler"].scale_ == 0, 1.0, fit["scaler"].scale_)
@@ -241,8 +268,8 @@ def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_model
     if not a.streamed:
         sentinel = SentinelModel(model_dir, device, dtype=dtype)
     layers = candidate_layers(sentinel.num_layers)
-    train_feats, _ = extract(sentinel, train_rows, layers)
-    val_feats, _ = extract(sentinel, val_rows, layers)
+    train_feats, train_extra = extract(sentinel, train_rows, layers)
+    val_feats, val_extra = extract(sentinel, val_rows, layers)
     golden_feats, golden_extra = extract(sentinel, golden_rows, layers)
     extract_seconds = round(time.time() - started, 1)
 
@@ -251,12 +278,14 @@ def main(argv=None, *, available_fn=available_memory_bytes, dir_fn=resolve_model
         fit = fit_label(train_feats, train_rows, val_feats, val_rows, label, layers)
         tensors.update(probe_tensors(label, fit))
         probes[label] = {"layer": fit["layer"], "C": fit["C"], "val": fit["val"]}
+    attention_cal = fit_attention(train_rows, train_extra, val_rows, val_extra) if "injection" in probes else None
     card = {"modelId": meta["modelId"], "version": str(meta["version"]), "labels": list(probes), "probes": probes,
             "skipped": skipped, "datasetId": meta.get("datasetId"), "candidateLayers": layers,
             "attentionLayers": list(sentinel.attention_layers), "hiddenSize": sentinel.hidden_size,
             "sentinel": card_identity(a.model, dtype),
             "trainCount": len(train_rows), "valCount": len(val_rows), "extractSeconds": extract_seconds,
-            "device": device, "trainedAt": datetime.now(timezone.utc).isoformat()}
+            "device": device, "trainedAt": datetime.now(timezone.utc).isoformat(),
+            **({"attentionCalibration": attention_cal} if attention_cal else {})}
     validate_probe_card(card)                          # the serving schema: a card the lab would refuse is never written
     save_file(tensors, str(out / PROBES_FILE))
     bundle = ProbeBundle(out, card, hidden_size=sentinel.hidden_size, num_layers=sentinel.num_layers)

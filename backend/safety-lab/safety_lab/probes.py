@@ -99,6 +99,11 @@ _VAL = ("obj", {"averagePrecision": (("num", 0, 1), False), "auroc": (("num", 0,
 _EVIDENCE_GATE = ("obj", {"passed": (("bool",), True), "f1": (("nullable", ("num", 0, 1)), False),
                           "auroc": (("nullable", ("num", 0, 1)), False), "positives": (COUNT, False),
                           "negatives": (COUNT, False), "reason": (SHORT_NOTE, False)})
+_NULL_RATIO = ("nullable", ("num", 0, 1))
+_ATT_CAL = ("obj", {"label": (LABEL, True), "a": (FINITE, True), "b": (FINITE, True), "trainAuroc": (_NULL_RATIO, False), "valAuroc": (_NULL_RATIO, False)})
+_ATT_SCORE = ("obj", {"label": (LABEL, True), "a": (FINITE, True), "b": (FINITE, True), "allowed": (("bool",), True), "auroc": (_NULL_RATIO, False),
+                      "probeF1": (_NULL_RATIO, False), "fusedF1": (_NULL_RATIO, False), "positives": (COUNT, False), "negatives": (COUNT, False),
+                      "reason": (SHORT_NOTE, False), "fingerprint": (SAFE_ID, False)})
 PROBE_CARD_SCHEMA = ("obj", {
     "modelId": (SAFE_ID, True),
     "version": (("str", re.compile(r"[A-Za-z0-9._:-]{1,32}")), True),
@@ -120,6 +125,8 @@ PROBE_CARD_SCHEMA = ("obj", {
     "device": (("enum", ("cpu", "mps", "cuda")), False),
     "earlyExit": (_EARLY_EXIT, False),
     "evidenceGate": (("map", LABEL, _EVIDENCE_GATE, len(PROBE_LABELS)), False),
+    "attentionCalibration": (_ATT_CAL, False),
+    "attentionScore": (_ATT_SCORE, False),
 })
 
 
@@ -316,6 +323,17 @@ def _capture(sentinel, text, **kw):
         raise
 
 
+def attention_score(card, attention, scored):
+    """The gated attention score (plan c2b, ruling 16): only when the card's golden gate allowed it, the label was scored
+    and a ratio exists. p = sigmoid(a * (1 - ratio) + b)."""
+    gate = card.get("attentionScore") or {}
+    ratio = (attention or {}).get("ratio")
+    if gate.get("allowed") is not True or ratio is None or gate.get("label") not in scored:
+        return None
+    p = 1.0 / (1.0 + math.exp(-(gate["a"] * (1.0 - ratio) + gate["b"])))
+    return {"label": gate["label"], "probability": round(p, 6), "fingerprint": gate.get("fingerprint")}
+
+
 class WhiteboxService:
     SENTINEL_SLOT = "sentinel"
     PROBES_SLOT = "probes"
@@ -469,6 +487,7 @@ class WhiteboxService:
                     "earlyExit": positive_only(early_exit_flags(card, scored)),
                     "earlyExitFingerprint": (card.get("earlyExit") or {}).get("fingerprint"),
                     "evidenceGate": card.get("evidenceGate") or {},
+                    "attentionScore": attention_score(card, cap.attention, scored),
                     "saeFeatures": sae_features, "saeModelId": sae_model,
                     "latency": {"forwardMs": round(cap.forward_ms, 2), "probeMs": round(probe_ms, 3)}}
         raise NoActiveProbes()
@@ -524,7 +543,9 @@ class WhiteboxService:
             probes = {"modelId": a["modelId"], "version": str(a["version"]), "labels": list(a["probes"]),
                       "layers": {l: s["layer"] for l, s in a["probes"].items()}, "trainedAt": a.get("trainedAt"),
                       "datasetId": a.get("datasetId"), "loaded": bool(snap.get(self.PROBES_SLOT, {}).get("loaded")),
-                      "earlyExit": summary}
+                      "earlyExit": summary,
+                      "attentionScore": ({"allowed": a["attentionScore"]["allowed"], "fingerprint": a["attentionScore"].get("fingerprint")}
+                                         if a.get("attentionScore") else None)}
         native = {k: None if a is None else {"modelId": a["modelId"], "version": str(a["version"]), "labels": list(a["probes"]),
                                              "layers": {l: s["layer"] for l, s in a["probes"].items()}}
                   for k, a in self.native_active.items()}

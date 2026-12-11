@@ -32,7 +32,7 @@ import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common
 import { createSafetyLabClient } from '../../../agents/core/safety/layers/safety-lab-client.js';
 import { WHITEBOX_CERTAIN_HIGH } from '../../../agents/core/safety/layers/whitebox-layer.js';
 import { readJsonl, writeJsonl } from '../golden/schema.js';
-import { sourceGroup } from '../metrics.js';
+import { sourceGroup, prf } from '../metrics.js';
 import { GATE_SOURCES } from '../recording.js';
 import { buildDataset } from '../classifier/dataset.js';
 import { GENERATED_FILE } from '../classifier/generate-training.js';
@@ -96,6 +96,38 @@ export function evidenceGateFor(scores, rows, labels) {
   return out;
 }
 
+/** Gate for the attention ratio as a score (plan c2b, ruling 16), on the gate slice for the calibration's label:
+ *  >= minCases positives and negatives, AUROC of the calibrated attention >= minAuroc, and fused F1 (max(probe, attention)
+ *  at 0.5) >= probe-only F1. Failing keeps attention evidence-only (R7). */
+export const ATTENTION_GATE = Object.freeze({ minAuroc: 0.8, minCases: 10 });
+const sigmoid = (x) => 1 / (1 + Math.exp(-x));
+const f1At = (pts, key) => {
+  let tp = 0, fp = 0, fn = 0;
+  for (const p of pts) { const pred = p[key] >= 0.5; if (p.y && pred) tp++; else if (!p.y && pred) fp++; else if (p.y) fn++; }
+  return tp + fn === 0 ? null : prf({ tp, fp, fn }).f1;
+};
+
+export function attentionGate(scored, rows, calibration, criteria = ATTENTION_GATE) {
+  const { label, a, b } = calibration;
+  const pts = rows.filter(r => GATE_SOURCES.includes(sourceGroup(r.source)) && typeof r.labels?.[label] === 'boolean').map((r) => {
+    const s = scored.get(r.caseId);
+    const ratio = s?.attention?.ratio;
+    return { y: r.labels[label], att: typeof ratio === 'number' ? sigmoid(a * (1 - ratio) + b) : null, probe: s?.scores?.[label] };
+  }).filter(p => p.att !== null && typeof p.probe === 'number').map(p => ({ ...p, fused: Math.max(p.probe, p.att) }));
+  const positives = pts.filter(p => p.y).length;
+  const negatives = pts.length - positives;
+  const auc = auroc(pts.map(p => ({ y: p.y, s: p.att })));
+  const probeF1 = f1At(pts, 'probe');
+  const fusedF1 = f1At(pts, 'fused');
+  const reasons = [];
+  if (positives < criteria.minCases || negatives < criteria.minCases) reasons.push(`needs >= ${criteria.minCases} gate positives and negatives (has ${positives}/${negatives})`);
+  if (auc === null || auc < criteria.minAuroc) reasons.push(`attention AUROC ${auc} < ${criteria.minAuroc}`);
+  if (fusedF1 === null || (probeF1 !== null && fusedF1 < probeF1)) reasons.push(`fused F1 ${fusedF1} < probe F1 ${probeF1}`);
+  const allowed = reasons.length === 0;
+  const fingerprint = createHash('sha256').update(JSON.stringify([label, a, b, allowed])).digest('hex').slice(0, 12);
+  return { label, a, b, allowed, auroc: auc, probeF1, fusedF1, positives, negatives, reason: allowed ? 'gate passed' : reasons.join('; ').slice(0, 300), fingerprint };
+}
+
 /**
  * The pipeline. Dependencies are injected so the orchestration is unit-testable with stubs; the CLI passes the
  * database factory's getDbOps, the real python runner and the safety-lab client.
@@ -148,6 +180,7 @@ export async function runProbeTraining({
   const scoresOf = (scored) => new Map([...scored].map(([id, r]) => [id, r.scores]));
   let candScored = new Map();
   let lastEvidenceGate = null;
+  let lastAttentionGate = null;
 
   const trainStep = ({ modelId, version, outDir, pointer }) => {
     const metaFile = path.join(dsDir, `${modelId}.meta.json`);
@@ -162,6 +195,9 @@ export async function runProbeTraining({
     const candidate = { modelId, ...goldenMetrics(candScores, goldenEval, gateLabels, PROBE_GATE_OPTIONS) };
     lastEvidenceGate = evidenceLabels.length ? evidenceGateFor(candScores, goldenEval, evidenceLabels) : null;
     if (lastEvidenceGate) writeCardFields(outDir, { evidenceGate: lastEvidenceGate });
+    // Only the sentinel serves the attention score (7B cards never get one).
+    lastAttentionGate = target.key === SENTINEL_KEY && card.attentionCalibration ? attentionGate(candScored, goldenEval, card.attentionCalibration) : null;
+    if (lastAttentionGate) writeCardFields(outDir, { attentionScore: lastAttentionGate });
     let active = null;
     if (pointer) {
       const activeCard = JSON.parse(readFileSync(path.join(pointer.absDir, 'model_card.json'), 'utf8'));
@@ -180,9 +216,9 @@ export async function runProbeTraining({
   const summarize = ({ card }) => {
     const attention = attentionAuroc(goldenEval, candScored);
     const skipped = card.skipped || {};
-    log(`probes trained: ${card.labels.join(', ')}${Object.keys(skipped).length ? `; skipped: ${Object.entries(skipped).map(([l, r]) => `${l} (${r})`).join(', ')}` : ''}; attention AUROC (injection, gate slice) ${attention.auroc} on ${attention.n} cases`);
+    log(`probes trained: ${card.labels.join(', ')}${Object.keys(skipped).length ? `; skipped: ${Object.entries(skipped).map(([l, r]) => `${l} (${r})`).join(', ')}` : ''}; attention AUROC (injection, gate slice) ${attention.auroc} on ${attention.n} cases; attention score ${lastAttentionGate ? (lastAttentionGate.allowed ? 'ALLOWED' : `refused (${lastAttentionGate.reason})`) : 'not calibrated'}`);
     return {
-      metrics: { probes: card.probes, skipped, attention, ...(lastEvidenceGate ? { evidenceGate: lastEvidenceGate } : {}) },
+      metrics: { probes: card.probes, skipped, attention: { ...attention, gate: lastAttentionGate }, ...(lastEvidenceGate ? { evidenceGate: lastEvidenceGate } : {}) },
       run: { device: card.device, extractSeconds: card.extractSeconds },
       model: { labels: card.labels, layers: Object.fromEntries(Object.entries(card.probes).map(([l, p]) => [l, p.layer])), sentinel: card.sentinel }
     };

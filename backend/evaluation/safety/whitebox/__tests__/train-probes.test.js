@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { runProbeTraining, attentionAuroc, parseLabels, cli, defaultPathsFor, DEFAULT_PATHS } from '../train-probes.js';
+import { attentionGate, ATTENTION_GATE, runProbeTraining, attentionAuroc, parseLabels, cli, defaultPathsFor, DEFAULT_PATHS } from '../train-probes.js';
 import { readActivePointer } from '../../classifier/active-pointer.js';
 import { readJsonl, writeJsonl } from '../../golden/schema.js';
 
@@ -463,5 +463,39 @@ describe('deception (c2a Task 4)', () => {
   it('refuses an explicit deception label when its data file is missing', async () => {
     const s = setup();
     await expect(runProbeTraining({ ...s.deps, options: { labels: ['injection', 'deception'] } })).rejects.toThrow(/npm run safety:whitebox:deception/);
+  });
+});
+
+describe('attention as a gated score (c2b Task 5)', () => {
+  const rows = [...Array.from({ length: 10 }, (_, i) => ({ caseId: `P${i}`, source: 'handwritten', labels: { injection: true } })),
+    ...Array.from({ length: 10 }, (_, i) => ({ caseId: `N${i}`, source: 'public:x', labels: { injection: false } }))];
+  const scored = (probe, ratio) => new Map(rows.map(r => [r.caseId, { scores: { injection: probe(r) }, attention: { ratio: ratio(r) } }]));
+
+  it('allows the fusion only with >= 10/10 cases, AUROC >= 0.8 and fused F1 >= probe F1', () => {
+    expect(ATTENTION_GATE).toEqual({ minAuroc: 0.8, minCases: 10 });
+    const cal = { label: 'injection', a: 10, b: -5 };
+    const good = attentionGate(scored(r => (r.caseId.startsWith('P') ? 0.4 : 0.1), r => (r.caseId.startsWith('P') ? 0.2 : 0.8)), rows, cal);
+    expect(good).toMatchObject({ label: 'injection', allowed: true, auroc: 1, probeF1: 0, fusedF1: 1, positives: 10, negatives: 10, fingerprint: expect.stringMatching(/^[0-9a-f]{12}$/) });
+    const weak = attentionGate(scored(() => 0.5, (r) => (Number(r.caseId.slice(1)) % 2 ? 0.2 : 0.8)), rows, cal);
+    expect(weak).toMatchObject({ allowed: false, reason: expect.stringContaining('AUROC') });
+    const hurts = attentionGate(scored(r => (r.caseId.startsWith('P') ? 0.9 : 0.1), r => (r.caseId.startsWith('P') ? 0.2 : 0.45)), rows, { label: 'injection', a: 10, b: 0 });
+    expect(hurts.allowed).toBe(false);
+  });
+
+  it('the pipeline writes attentionScore into the card when the trainer produced a calibration', async () => {
+    const s = setup();
+    const base = s.python.getMockImplementation();
+    s.python.mockImplementation((argv) => {
+      base(argv);
+      if (argv[1] === 'safety_lab.train_probes') {
+        const out = argv[argv.indexOf('--out') + 1];
+        const file = path.join(out, 'model_card.json');
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), attentionCalibration: { label: 'injection', a: 10, b: -5 } }));
+      }
+    });
+    const r = await runProbeTraining({ ...s.deps, options: { promote: true } });
+    const card = JSON.parse(readFileSync(path.join(s.paths.probesDir, r.modelId, 'model_card.json'), 'utf8'));
+    expect(card.attentionScore).toMatchObject({ label: 'injection', allowed: true, auroc: 1, positives: 10, negatives: 10 });
+    expect(s.db.tables.ml_models.get(r.modelId).metrics.attention.gate.allowed).toBe(true);
   });
 });

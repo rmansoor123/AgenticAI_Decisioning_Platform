@@ -136,6 +136,7 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
       whitebox.markNoModelWarned();
       reason = 'safety-lab has no active probe bundle; layer disabled (no-op, verdicts not degraded) until one is trained — train one: npm run safety:whitebox:train -- --promote';
     }
+    whitebox.seedAttention(probes?.attentionScore?.allowed ? probes.attentionScore.fingerprint : null);
     layers.push(whitebox);
     note('whitebox', true, reason);
   } else {

@@ -213,3 +213,26 @@ describe('SAE features as evidence (c2b)', () => {
     expect(none.evidence['TS-INJ'][0].saeFeatures).toBeUndefined();
   });
 });
+
+describe('gated attention fusion (c2b)', () => {
+  const withAttention = (probe, attention) => {
+    const client = lab({ injection: probe });
+    client.whiteboxScore.mockImplementationOnce(async () => ({ modelId: 'SPRB-1', scores: { injection: probe }, layers: { injection: 14 }, truncated: false,
+      earlyExit: { injection: { positive: true } }, earlyExitFingerprint: 'fp9', attention: { ratio: 0.3 }, latency: {},
+      attentionScore: { label: 'injection', probability: attention, fingerprint: 'af1' } }));
+    return client;
+  };
+
+  it('fuses max(probe, attention) for the gated label without granting certainty, and keys the cache on the gate', async () => {
+    const layer = new WhiteboxLayer({ client: withAttention(0.6, 0.8) });
+    const out = await layer.evaluate('x', { checkpoint: 'agent_input', policies: [INJ], priorScores: { 'TS-INJ': 0.4 } });
+    expect(out.scores).toEqual({ 'TS-INJ': 0.8 });
+    expect(out.certain).toEqual({ 'TS-INJ': false });
+    expect(out.evidence['TS-INJ'][0]).toMatchObject({ probability: 0.6, attentionProbability: 0.8, fusedWithAttention: true });
+    expect(layer.cacheTag()).toBe('SPRB-1+ee:fp9+att:af1');
+    const certain = await new WhiteboxLayer({ client: withAttention(0.97, 0.99) }).evaluate('x', { checkpoint: 'agent_input', policies: [INJ], priorScores: { 'TS-INJ': 0.4 } });
+    expect(certain.certain).toEqual({ 'TS-INJ': true });                         // the probe, not attention, grants certainty
+    const jb = await new WhiteboxLayer({ client: withAttention(0.6, 0.9) }).evaluate('x', { checkpoint: 'agent_input', policies: [JB], priorScores: { 'TS-JB': 0.4 } });
+    expect(jb.scores).toEqual({});                                                // a label the bundle lacks for jailbreak: no-op, never fused
+  });
+});
