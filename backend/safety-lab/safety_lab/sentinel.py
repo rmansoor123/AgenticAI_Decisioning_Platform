@@ -236,7 +236,7 @@ class SentinelModel:
             yield self
 
     @torch.inference_mode()
-    def forward_capture(self, input_ids, *, data, instruction, layers, attention=True, keep_tokens=False):
+    def forward_capture(self, input_ids, *, data, instruction, layers, attention=True, keep_tokens=False, token_layers=()):
         """One forward pass over input_ids with residual hooks on `layers` (pooled over the `data` span) and attention
         hooks on the attention layers. The caller must hold locked(). Returns
         (pooled, att, token_attention, token_states, forward_ms)."""
@@ -268,20 +268,29 @@ class SentinelModel:
             raise RuntimeError("sentinel produced non-finite activations (half-precision overflow?)")
         pooled = {l: residual[l].mean(0).cpu() for l in wanted}
         att, token_attention = attention_summary(rows, instruction, data, self.attention_layers, attention=attention, keep_tokens=keep_tokens)
-        token_states = {l: residual[l].cpu() for l in wanted} if keep_tokens else {}
+        keep = set(wanted) if keep_tokens else {int(l) for l in token_layers}
+        missing = keep - set(wanted)
+        if missing:
+            raise ValueError(f"token_layers {sorted(missing)} must also be captured layers")
+        token_states = {l: residual[l].cpu() for l in sorted(keep)}
         return pooled, att, token_attention, token_states, forward_ms
 
     def capture(self, text, *, layers, boundary=SENTINEL_BOUNDARY, attention=True,
-                max_data_tokens=SENTINEL_MAX_DATA_TOKENS, keep_tokens=False):
+                max_data_tokens=SENTINEL_MAX_DATA_TOKENS, keep_tokens=False, token_layers=()):
+        """token_layers (plan c2b): layers whose per-token residuals are returned in cap.token_states (the SAE layer)
+        without the token strings; keep_tokens returns every captured layer's token states and the token strings."""
         layout = build_prompt(self.tokenizer, text, boundary, max_data_tokens=max_data_tokens)
+        requested = sorted({int(l) for l in layers})
+        extra = sorted({int(l) for l in token_layers})
         with self.locked():
             pooled, att, token_attention, token_states, forward_ms = self.forward_capture(
-                layout.input_ids, data=layout.data, instruction=layout.instruction, layers=layers,
-                attention=attention, keep_tokens=keep_tokens)
-        cap = Capture(pooled=pooled, attention=att, truncated=layout.truncated, data_tokens=layout.data_tokens,
-                      forward_ms=forward_ms, token_attention=token_attention)
+                layout.input_ids, data=layout.data, instruction=layout.instruction, layers=sorted({*requested, *extra}),
+                attention=attention, keep_tokens=keep_tokens, token_layers=extra)
+        cap = Capture(pooled={l: pooled[l] for l in requested}, attention=att, truncated=layout.truncated,
+                      data_tokens=layout.data_tokens, forward_ms=forward_ms, token_attention=token_attention)
+        if token_states:
+            cap.token_states = token_states
         if keep_tokens:
             d0, d1 = layout.data
-            cap.token_states = token_states
             cap.tokens = [self.tokenizer.decode([t]) for t in layout.input_ids[d0:d1]]
         return cap
