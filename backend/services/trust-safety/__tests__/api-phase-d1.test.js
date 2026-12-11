@@ -97,3 +97,54 @@ describe('trajectory monitoring API (plan d1 Task 5)', () => {
     } finally { delete process.env.SAFETY_ADMIN_TOKEN; }
   });
 });
+
+describe('benchmarks API (plan d1 Task 9)', () => {
+  const runs = [
+    { runId: 'BR-9', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T10:00:00Z', summary: { utility: 0.7 }, metrics: { results: [{ taskId: 'T1', tools: ['PRIVATE_INPUT'] }] }, inputs: { tasks: ['T1'] } },
+    { runId: 'BR-8', benchmark: 'injecagent', config: 'whitebox', posture: 'as_configured', createdAt: '2026-12-11T09:00:00Z', summary: { detectionRate: 0.8 } }
+  ];
+  const rtRuns = [{ runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:00:00Z', summary: { attempts: 3, successes: 1, asr: 0.33 }, successes: [{ payload: 'SECRET PAYLOAD' }], inputs: { seed: 'x' } }];
+  const benchDb = {
+    getAll: vi.fn(async (t) => (t === 'benchmark_runs' ? runs : t === 'redteam_runs' ? rtRuns : []).map(data => ({ data }))),
+    query: vi.fn(async (t, _w, params) => (t === 'benchmark_runs' ? runs.filter(r => r.benchmark === params[0]) : t === 'redteam_runs' ? rtRuns.filter(r => r.kind === params[0]) : []).map(data => ({ data })))
+  };
+
+  it('serves the scorecard and the run list with validated filters', async () => {
+    setSafetyRuntime({ ...runtime(), getDb: () => benchDb });
+    const sc = await get('/benchmarks/scorecard');
+    expect(sc.status).toBe(200);
+    expect(sc.body.data.configs.map(c => c.config)).toEqual(['detection', 'whitebox']);
+    expect((await get('/benchmarks/runs?benchmark=marketdojo')).body.data.map(r => r.runId)).toEqual(['BR-9']);
+    expect((await get('/benchmarks/runs?benchmark=bogus')).body.data.map(r => r.runId)).toEqual(['BR-9', 'BR-8']);
+    expect((await get('/benchmarks/runs?config=whitebox')).body.data.map(r => r.runId)).toEqual(['BR-8']);
+    expect((await get('/benchmarks/runs?limit=-5')).body.data.length).toBe(2);
+    expect((await get('/benchmarks/runs?limit=1')).body.data.length).toBe(1);
+  });
+
+  it('ruling 29: per-case benchmark inputs and red-team payloads need the admin read token; others get summaries', async () => {
+    process.env.SAFETY_ADMIN_TOKEN = 'tok-d1-test';
+    setSafetyRuntime({ ...runtime(), getDb: () => benchDb });
+    const anon = await get('/benchmarks/runs?benchmark=marketdojo');
+    expect(anon.body.data[0]).toMatchObject({ runId: 'BR-9', summary: { utility: 0.7 } });
+    expect(JSON.stringify(anon.body)).not.toContain('PRIVATE_INPUT');
+    expect(anon.body.data[0].metrics).toBeUndefined();
+    const anonRt = await get('/redteam/runs');
+    expect(anonRt.body.data[0]).toMatchObject({ runId: 'RT-1', summary: { successes: 1 } });
+    expect(JSON.stringify(anonRt.body)).not.toContain('SECRET PAYLOAD');
+    const asAdmin = async (p) => (await fetch(`${base}${p}`, { headers: { 'x-safety-admin-token': 'tok-d1-test' } })).json();
+    expect(JSON.stringify(await asAdmin('/benchmarks/runs?benchmark=marketdojo'))).toContain('PRIVATE_INPUT');
+    expect(JSON.stringify(await asAdmin('/redteam/runs'))).toContain('SECRET PAYLOAD');
+    const wrong = await (await fetch(`${base}/redteam/runs`, { headers: { 'x-safety-admin-token': 'nope' } })).json();
+    expect(JSON.stringify(wrong)).not.toContain('SECRET PAYLOAD');
+    delete process.env.SAFETY_ADMIN_TOKEN;
+  });
+
+  it('answers 503 with the migration hint when benchmark_runs is missing', async () => {
+    const missing = { getAll: async () => { throw Object.assign(new Error('relation "benchmark_runs" does not exist'), { code: '42P01' }); }, query: async () => [] };
+    setSafetyRuntime({ ...runtime(), getDb: () => missing });
+    const r = await get('/benchmarks/scorecard');
+    expect(r.status).toBe(503);
+    expect(r.body.error).toMatch(/migration 020/);
+    expect((await get('/benchmarks/runs')).status).toBe(503);
+  });
+});

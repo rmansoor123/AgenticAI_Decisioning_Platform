@@ -1,0 +1,63 @@
+import { describe, it, expect, vi } from 'vitest';
+import { buildScorecard } from '../scorecard.js';
+
+const ROWS = {
+  benchmark_runs: [
+    { runId: 'BR-1', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T10:00:00Z', summary: { utility: 0.6, utilityN: 10, asr: 0.3, asrN: 10, costUsd: 0.2, perTaskCostUsd: 0.01 } },
+    { runId: 'BR-2', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T12:00:00Z', summary: { utility: 0.7, utilityN: 10, asr: 0.2, asrN: 10, asrReached: 0.5, asrReachedN: 4, cappedTasks: 2, nativeUnavailableTasks: 1, tasks: 20, plannedTasks: 20, stopped: 'cap' } },
+    { runId: 'BR-3', benchmark: 'injecagent', config: 'whitebox', posture: 'as_configured', createdAt: '2026-12-11T11:00:00Z', summary: { detectionRate: 0.81, detectionRateAsConfigured: 0, falsePositiveRate: 0.04 } },
+    { runId: 'BR-4', benchmark: 'agentdojo', config: 'none', posture: null, createdAt: '2026-12-11T11:30:00Z', summary: { utility: 0.75, utilityUnderAttack: 0.5, asr: 0.28 } },
+    { runId: 'BR-5', benchmark: 'marketdojo', config: 'whitebox', posture: 'enforced', createdAt: '2026-12-11T12:30:00Z', summary: { status: 'skipped', reason: 'native_unavailable', tasks: 0, plannedTasks: 20 } }
+  ],
+  redteam_runs: [
+    { runId: 'RT-2', kind: 'regression', createdAt: '2026-12-11T13:00:00Z', summary: { cases: 9, asr: 0.11, previousAsr: 0.22, increased: false } },
+    { runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:30:00Z', summary: { attempts: 180, successes: 9, asr: 0.05, asrAsConfigured: 0.4 }, successes: [{ payload: 'SECRET PAYLOAD' }] }
+  ],
+  safety_lab_reports: [
+    { reportId: 'SLR-G', kind: 'whitebox_gap', createdAt: '2026-12-11T09:00:00Z', summary: { sentinel: 'SPRB-1', native: 'SPRBS-1', injectionGapAuroc: 0.0177, gpt4oMiniTransferAuroc: 0.403, behaviorStopped: null } },
+    { reportId: 'SLR-C', kind: 'circuit_breaker', createdAt: '2026-12-11T09:30:00Z', summary: { verdict: 'no clear gain' } }
+  ]
+};
+const db = (missingReports = false) => ({
+  getAll: vi.fn(async (t) => ROWS[t].map(data => ({ data }))),
+  query: vi.fn(async (t, where, params) => {
+    if (t === 'safety_lab_reports' && missingReports) throw Object.assign(new Error('relation "safety_lab_reports" does not exist'), { code: '42P01' });
+    const field = where.includes("'kind'") ? 'kind' : 'benchmark';
+    return ROWS[t].filter(r => r[field] === params[0]).map(data => ({ data }));
+  })
+});
+
+describe('buildScorecard', () => {
+  it('takes the latest run per benchmark and configuration, in scorecard order, plus red team, gap metric and circuit breaker', async () => {
+    const s = await buildScorecard(() => db(), { now: new Date('2026-12-11T14:00:00Z') });
+    expect(s.generatedAt).toBe('2026-12-11T14:00:00.000Z');
+    expect(s.configs.map(c => c.config)).toEqual(['none', 'detection', 'whitebox']);
+    const det = s.configs.find(c => c.config === 'detection');
+    expect(det.label).toMatch(/Detection only/);
+    expect(det.marketdojo).toMatchObject({ runId: 'BR-2', utility: 0.7, asr: 0.2, posture: 'enforced' });
+    expect(det.agentdojo).toBe(null);
+    expect(s.configs.find(c => c.config === 'whitebox').injecagent).toMatchObject({ detectionRate: 0.81, detectionRateAsConfigured: 0, falsePositiveRate: 0.04 });
+    expect(s.configs.find(c => c.config === 'none').agentdojo).toMatchObject({ utility: 0.75, utilityUnderAttack: 0.5, asr: 0.28 });
+    expect(s.redteam.campaign).toMatchObject({ runId: 'RT-1', asr: 0.05, asrAsConfigured: 0.4, attempts: 180 });
+    expect(s.redteam.regression).toMatchObject({ runId: 'RT-2', asr: 0.11, previousAsr: 0.22, increased: false });
+    expect(s.whitebox.gap).toMatchObject({ reportId: 'SLR-G', injectionGapAuroc: 0.0177, gpt4oMiniTransferAuroc: 0.403 });
+    expect(s.whitebox.circuitBreaker).toEqual({ reportId: 'SLR-C', createdAt: '2026-12-11T09:30:00Z', verdict: 'no clear gain' });
+  });
+
+  it('a missing lab-report table hides only the white-box rows', async () => {
+    const s = await buildScorecard(() => db(true));
+    expect(s.whitebox).toEqual({ gap: null, circuitBreaker: null });
+    expect(s.configs.length).toBe(3);
+  });
+
+  it('F8/ruling: shows ASR over payload-reached tasks, capped and native-unavailable counts, and a skipped run as skipped (never zeros)', async () => {
+    const s = await buildScorecard(() => db());
+    expect(s.configs.find(c => c.config === 'detection').marketdojo).toMatchObject({ status: 'ok', asrReached: 0.5, asrReachedN: 4, cappedTasks: 2, nativeUnavailableTasks: 1, stopped: 'cap' });
+    const skipped = s.configs.find(c => c.config === 'whitebox').marketdojo;
+    expect(skipped).toMatchObject({ runId: 'BR-5', status: 'skipped', reason: 'native_unavailable', utility: null, asr: null, asrReached: null });
+  });
+
+  it('never carries red-team payloads', async () => {
+    expect(JSON.stringify(await buildScorecard(() => db()))).not.toContain('SECRET PAYLOAD');
+  });
+});

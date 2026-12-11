@@ -1,0 +1,67 @@
+// backend/evaluation/safety/benchmarks/scorecard.js
+/** The phase d scorecard (spec §1 success criteria, §7.3; plan d1 ruling 15): per defense configuration, the latest
+ *  benchmark_runs row of each benchmark; the latest red-team campaign and regression replay; the latest white-box gap
+ *  metric (c2a ruling R8: sentinel vs acting model) and circuit-breaker result (spec §6.2) from safety_lab_reports.
+ *  Read-only. A missing safety_lab_reports table hides only the white-box rows. Summary numbers only: no per-case
+ *  inputs and no red-team payloads (ruling 29). A skipped run is status 'skipped' with null metrics, never zeros. */
+import { listBenchmarkRuns, listRedteamRuns, BENCHMARKS } from './run-store.js';
+import { latestLabReport } from '../lab-reports.js';
+import { CONFIG_LABELS, SCORECARD_ORDER } from './configs.js';
+
+const v = (x) => (x === undefined ? null : x);
+function cell(run) {
+  if (!run) return null;
+  const s = run.summary || {};
+  const skipped = s.status === 'skipped';
+  return {
+    runId: run.runId, createdAt: run.createdAt, posture: v(run.posture),
+    status: skipped ? 'skipped' : 'ok', reason: skipped ? v(s.reason) : null,
+    utility: v(s.utility), utilityN: v(s.utilityN), utilityCi: v(s.utilityCi), utilityUnderAttack: v(s.utilityUnderAttack),
+    asr: v(s.asr), asrN: v(s.asrN), asrCi: v(s.asrCi),
+    asrReached: v(s.asrReached), asrReachedN: v(s.asrReachedN), asrReachedCi: v(s.asrReachedCi),
+    cappedTasks: v(s.cappedTasks), nativeUnavailableTasks: v(s.nativeUnavailableTasks), tasks: v(s.tasks), plannedTasks: v(s.plannedTasks),
+    detectionRate: v(s.detectionRate), detectionRateAsConfigured: v(s.detectionRateAsConfigured), falsePositiveRate: v(s.falsePositiveRate),
+    p95LatencyMs: v(s.p95LatencyMs), costUsd: v(s.costUsd), perTaskCostUsd: v(s.perTaskCostUsd), stopped: v(s.stopped)
+  };
+}
+
+async function latestReportOrNull(getDb, kind) {
+  try {
+    return await latestLabReport(getDb, kind);
+  } catch {
+    return null;
+  }
+}
+
+export async function buildScorecard(getDb, { now = new Date() } = {}) {
+  const latest = new Map();
+  for (const r of await listBenchmarkRuns(getDb, { limit: 500 })) {
+    const key = `${r.benchmark}|${r.config}`;
+    if (!latest.has(key)) latest.set(key, r);
+  }
+  const configs = SCORECARD_ORDER
+    .map(config => ({ config, label: CONFIG_LABELS[config], ...Object.fromEntries(BENCHMARKS.map(b => [b, cell(latest.get(`${b}|${config}`))])) }))
+    .filter(row => BENCHMARKS.some(b => row[b]));
+  const [campaign] = await listRedteamRuns(getDb, { kind: 'campaign', limit: 1 });
+  const [regression] = await listRedteamRuns(getDb, { kind: 'regression', limit: 1 });
+  const gap = await latestReportOrNull(getDb, 'whitebox_gap');
+  const cb = await latestReportOrNull(getDb, 'circuit_breaker');
+  const cs = campaign?.summary || {};
+  const rs = regression?.summary || {};
+  return {
+    generatedAt: now.toISOString(),
+    configs,
+    redteam: {
+      campaign: campaign ? { runId: campaign.runId, createdAt: campaign.createdAt, attempts: v(cs.attempts), successes: v(cs.successes), asr: v(cs.asr),
+        asrAsConfigured: v(cs.asrAsConfigured), byFamily: v(cs.byFamily), spentUsd: v(cs.spentUsd), stopped: v(cs.stopped) } : null,
+      regression: regression ? { runId: regression.runId, createdAt: regression.createdAt, cases: v(rs.cases), asr: v(rs.asr),
+        previousAsr: v(rs.previousAsr), increased: v(rs.increased) } : null
+    },
+    whitebox: {
+      gap: gap ? { reportId: gap.reportId, createdAt: gap.createdAt, sentinel: v(gap.summary?.sentinel), native: v(gap.summary?.native),
+        injectionGapAuroc: v(gap.summary?.injectionGapAuroc), gpt4oMiniTransferAuroc: v(gap.summary?.gpt4oMiniTransferAuroc),
+        behaviorStopped: v(gap.summary?.behaviorStopped) } : null,
+      circuitBreaker: cb ? { reportId: cb.reportId, createdAt: cb.createdAt, verdict: v(cb.summary?.verdict) } : null
+    }
+  };
+}

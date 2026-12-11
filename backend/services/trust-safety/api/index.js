@@ -14,7 +14,8 @@ import { fetchOllamaFootprint } from './memory.js';
 import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evaluation/safety/whitebox/registry.js';
 import { saeRegistry } from '../../../evaluation/safety/sae/registry.js';
 import { listLabReports, LAB_REPORT_KINDS } from '../../../evaluation/safety/lab-reports.js';
-import { isMissingPhaseDTable } from '../../../evaluation/safety/benchmarks/run-store.js';
+import { isMissingPhaseDTable, listBenchmarkRuns, listRedteamRuns, BENCHMARKS, REDTEAM_KINDS } from '../../../evaluation/safety/benchmarks/run-store.js';
+import { buildScorecard } from '../../../evaluation/safety/benchmarks/scorecard.js';
 import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
@@ -694,6 +695,47 @@ router.post('/auto-demotion/run', handle(async (req, res) => {
   const actor = requireActor(req, res); if (!actor) return;
   if (!rt.autoDemoter) return res.status(503).json({ success: false, error: 'auto-demotion not running' });
   res.json({ success: true, data: await rt.autoDemoter.run() });
+}));
+
+// ---- Benchmarks and scorecard (phase d1, spec §7.3). Read-only; runs are written by the controller-run CLIs.
+// Per-case inputs (benchmark metrics/inputs) and red-team success payloads need the admin read token (ruling 29);
+// without it the lists carry summaries only (ids, config, posture, counts, rates, CIs, timestamps). ----
+const benchSummary = (r) => ({ runId: r.runId, benchmark: r.benchmark, config: r.config, posture: r.posture ?? null, createdAt: r.createdAt, summary: r.summary ?? {} });
+const redteamSummary = (r) => ({ runId: r.runId, kind: r.kind, createdAt: r.createdAt, summary: r.summary ?? {} });
+
+router.get('/benchmarks/scorecard', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  try {
+    res.json({ success: true, data: await buildScorecard(rt.getDb) });
+  } catch (err) {
+    if (isMissingPhaseDTable(err)) return phaseDMissing(res);
+    throw err;
+  }
+}));
+
+router.get('/benchmarks/runs', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const benchmark = BENCHMARKS.includes(req.query.benchmark) ? req.query.benchmark : null;
+  const config = typeof req.query.config === 'string' && /^[a-z_]{2,32}$/.test(req.query.config) ? req.query.config : null;
+  try {
+    const runs = await listBenchmarkRuns(rt.getDb, { benchmark, config, limit: parseLimit(req.query.limit, 50) });
+    res.json({ success: true, data: isSafetyAdmin(req) ? runs : runs.map(benchSummary) });
+  } catch (err) {
+    if (isMissingPhaseDTable(err)) return phaseDMissing(res);
+    throw err;
+  }
+}));
+
+router.get('/redteam/runs', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const kind = REDTEAM_KINDS.includes(req.query.kind) ? req.query.kind : null;
+  try {
+    const runs = await listRedteamRuns(rt.getDb, { kind, limit: parseLimit(req.query.limit, 50) });
+    res.json({ success: true, data: isSafetyAdmin(req) ? runs : runs.map(redteamSummary) });
+  } catch (err) {
+    if (isMissingPhaseDTable(err)) return phaseDMissing(res);
+    throw err;
+  }
 }));
 
 export default router;

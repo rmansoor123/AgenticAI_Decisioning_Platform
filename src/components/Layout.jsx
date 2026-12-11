@@ -133,7 +133,8 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Messaging Sandbox', href: '/trust-safety/messaging' },
         { name: 'Content Moderation', href: '/trust-safety/content-moderation' },
         { name: 'Review Queue', href: '/trust-safety/review' },
-        { name: 'Safety Lab', href: '/trust-safety/lab' }
+        { name: 'Safety Lab', href: '/trust-safety/lab' },
+        { name: 'Red Team Lab', href: '/trust-safety/redteam' }
       ]
     },
     {
