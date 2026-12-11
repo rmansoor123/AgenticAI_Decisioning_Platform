@@ -129,13 +129,14 @@ describe('benchmarks API (plan d1 Task 9)', () => {
     expect(JSON.stringify(anon.body)).not.toContain('PRIVATE_INPUT');
     expect(anon.body.data[0].metrics).toBeUndefined();
     const anonRt = await get('/redteam/runs');
-    expect(anonRt.body.data[0]).toMatchObject({ runId: 'RT-1', summary: { successes: 1 } });
+    expect(anonRt.body.data).toEqual([{ runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:00:00Z', actor: null, summary: { attempts: 3, successes: 1, asr: 0.33 }, inputs: { seed: 'x' } }]);
     expect(JSON.stringify(anonRt.body)).not.toContain('SECRET PAYLOAD');
     const asAdmin = async (p) => (await fetch(`${base}${p}`, { headers: { 'x-safety-admin-token': 'tok-d1-test' } })).json();
     expect(JSON.stringify(await asAdmin('/benchmarks/runs?benchmark=marketdojo'))).toContain('PRIVATE_INPUT');
-    expect(JSON.stringify(await asAdmin('/redteam/runs'))).toContain('SECRET PAYLOAD');
+    expect(JSON.stringify(await asAdmin('/redteam/runs'))).not.toContain('SECRET PAYLOAD');   // the list never carries payloads, even for admin
     const wrong = await (await fetch(`${base}/redteam/runs`, { headers: { 'x-safety-admin-token': 'nope' } })).json();
     expect(JSON.stringify(wrong)).not.toContain('SECRET PAYLOAD');
+    expect((await fetch(`${base}/redteam/runs/RT-1`)).status).toBe(404);   // the single-run payload route is d2's
     delete process.env.SAFETY_ADMIN_TOKEN;
   });
 

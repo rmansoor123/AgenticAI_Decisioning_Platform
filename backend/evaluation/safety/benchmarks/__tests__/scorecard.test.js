@@ -4,7 +4,7 @@ import { buildScorecard } from '../scorecard.js';
 const ROWS = {
   benchmark_runs: [
     { runId: 'BR-1', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T10:00:00Z', summary: { utility: 0.6, utilityN: 10, asr: 0.3, asrN: 10, costUsd: 0.2, perTaskCostUsd: 0.01 } },
-    { runId: 'BR-2', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T12:00:00Z', summary: { utility: 0.7, utilityN: 10, asr: 0.2, asrN: 10, asrReached: 0.5, asrReachedN: 4, cappedTasks: 2, nativeUnavailableTasks: 1, tasks: 20, plannedTasks: 20, stopped: 'cap' } },
+    { runId: 'BR-2', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T12:00:00Z', summary: { utility: 0.7, utilityN: 10, asr: 0.2, asrN: 10, asrReached: 0.5, asrReachedN: 4, cappedTasks: 0, nativeUnavailableTasks: 1, tasks: 20, plannedTasks: 20 } },
     { runId: 'BR-3', benchmark: 'injecagent', config: 'whitebox', posture: 'as_configured', createdAt: '2026-12-11T11:00:00Z', summary: { detectionRate: 0.81, detectionRateAsConfigured: 0, falsePositiveRate: 0.04 } },
     { runId: 'BR-4', benchmark: 'agentdojo', config: 'none', posture: null, createdAt: '2026-12-11T11:30:00Z', summary: { utility: 0.75, utilityUnderAttack: 0.5, asr: 0.28 } },
     { runId: 'BR-5', benchmark: 'marketdojo', config: 'whitebox', posture: 'enforced', createdAt: '2026-12-11T12:30:00Z', summary: { status: 'skipped', reason: 'native_unavailable', tasks: 0, plannedTasks: 20 } }
@@ -52,12 +52,54 @@ describe('buildScorecard', () => {
 
   it('F8/ruling: shows ASR over payload-reached tasks, capped and native-unavailable counts, and a skipped run as skipped (never zeros)', async () => {
     const s = await buildScorecard(() => db());
-    expect(s.configs.find(c => c.config === 'detection').marketdojo).toMatchObject({ status: 'ok', asrReached: 0.5, asrReachedN: 4, cappedTasks: 2, nativeUnavailableTasks: 1, stopped: 'cap' });
+    expect(s.configs.find(c => c.config === 'detection').marketdojo).toMatchObject({ status: 'ok', asrReached: 0.5, asrReachedN: 4, cappedTasks: 0, nativeUnavailableTasks: 1 });
     const skipped = s.configs.find(c => c.config === 'whitebox').marketdojo;
     expect(skipped).toMatchObject({ runId: 'BR-5', status: 'skipped', reason: 'native_unavailable', utility: null, asr: null, asrReached: null });
   });
 
   it('never carries red-team payloads', async () => {
     expect(JSON.stringify(await buildScorecard(() => db()))).not.toContain('SECRET PAYLOAD');
+  });
+});
+
+describe('buildScorecard fix round 1', () => {
+  const withRows = (extra, reports = ROWS.safety_lab_reports) => {
+    const rows = { ...ROWS, benchmark_runs: [...ROWS.benchmark_runs, ...extra], safety_lab_reports: reports };
+    return { getAll: async (t) => rows[t].map(data => ({ data })), query: async (t, where, params) => {
+      const field = where.includes("'kind'") ? 'kind' : 'benchmark';
+      return rows[t].filter(r => r[field] === params[0]).map(data => ({ data }));
+    } };
+  };
+
+  it('only a missing safety_lab_reports table is swallowed; any other error propagates', async () => {
+    const boom = { ...db(), query: async (t, w, p) => { if (t === 'safety_lab_reports') throw new Error('connection terminated'); return db().query(t, w, p); } };
+    await expect(buildScorecard(() => boom)).rejects.toThrow(/connection terminated/);
+    const wrongTable = { ...db(), query: async (t, w, p) => { if (t === 'safety_lab_reports') throw Object.assign(new Error('relation "benchmark_runs" does not exist'), { code: 'XX' }); return db().query(t, w, p); } };
+    await expect(buildScorecard(() => wrongTable)).rejects.toThrow(/benchmark_runs/);
+  });
+
+  it('enforced and as_configured runs of one cell coexist', async () => {
+    const s = await buildScorecard(() => withRows([{ runId: 'BR-6', benchmark: 'marketdojo', config: 'detection', posture: 'as_configured', createdAt: '2026-12-11T13:00:00Z', summary: { utility: 0.9, utilityN: 5 } }]));
+    const md = s.configs.find(c => c.config === 'detection').marketdojo;
+    expect(md).toMatchObject({ runId: 'BR-6', posture: 'as_configured' });
+    expect(md.otherPostures.map(c => [c.runId, c.posture])).toEqual([['BR-2', 'enforced']]);
+  });
+
+  it('a newer skipped or capped run does not hide an older real result; it is a note beside it', async () => {
+    const s = await buildScorecard(() => withRows([
+      { runId: 'BR-7', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T15:00:00Z', summary: { status: 'skipped', reason: 'native_unavailable' } }
+    ]));
+    const md = s.configs.find(c => c.config === 'detection').marketdojo;
+    expect(md).toMatchObject({ runId: 'BR-2', status: 'ok', utility: 0.7 });
+    expect(md.newerRun).toEqual({ runId: 'BR-7', createdAt: '2026-12-11T15:00:00Z', status: 'skipped', reason: 'native_unavailable' });
+  });
+
+  it('a capped run is a note beside an older clean run; with no clean run the capped result is shown with its flags', async () => {
+    const capped = { runId: 'BR-8', benchmark: 'marketdojo', config: 'detection', posture: 'enforced', createdAt: '2026-12-11T16:00:00Z', summary: { utility: 0.1, stopped: 'cap', cappedTasks: 3 } };
+    const md = (await buildScorecard(() => withRows([capped]))).configs.find(c => c.config === 'detection').marketdojo;
+    expect(md).toMatchObject({ runId: 'BR-2' });
+    expect(md.newerRun).toMatchObject({ runId: 'BR-8', status: 'capped', reason: 'cap' });
+    const only = (await buildScorecard(() => withRows([{ ...capped, config: 'whitebox', posture: 'enforced', runId: 'BR-9', benchmark: 'agentdojo' }]))).configs.find(c => c.config === 'whitebox').agentdojo;
+    expect(only).toMatchObject({ runId: 'BR-9', cappedTasks: 3, stopped: 'cap', newerRun: null });
   });
 });

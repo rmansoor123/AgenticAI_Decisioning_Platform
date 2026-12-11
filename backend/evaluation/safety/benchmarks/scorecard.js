@@ -5,7 +5,7 @@
  *  Read-only. A missing safety_lab_reports table hides only the white-box rows. Summary numbers only: no per-case
  *  inputs and no red-team payloads (ruling 29). A skipped run is status 'skipped' with null metrics, never zeros. */
 import { listBenchmarkRuns, listRedteamRuns, BENCHMARKS } from './run-store.js';
-import { latestLabReport } from '../lab-reports.js';
+import { latestLabReport, isMissingLabReportsTable } from '../lab-reports.js';
 import { CONFIG_LABELS, SCORECARD_ORDER } from './configs.js';
 
 const v = (x) => (x === undefined ? null : x);
@@ -25,22 +25,44 @@ function cell(run) {
   };
 }
 
+const isSkipped = (r) => r.summary?.status === 'skipped';
+const isCapped = (r) => Boolean(r.summary?.stopped) || Number(r.summary?.cappedTasks) > 0;
+const isReal = (r) => !isSkipped(r) && !isCapped(r);
+const noteOf = (r) => ({ runId: r.runId, createdAt: r.createdAt, status: isSkipped(r) ? 'skipped' : 'capped', reason: isSkipped(r) ? v(r.summary?.reason) : v(r.summary?.stopped) });
+
 async function latestReportOrNull(getDb, kind) {
   try {
     return await latestLabReport(getDb, kind);
-  } catch {
-    return null;
+  } catch (err) {
+    if (isMissingLabReportsTable(err)) return null;   // only a missing table hides the white-box rows
+    throw err;
   }
 }
 
 export async function buildScorecard(getDb, { now = new Date() } = {}) {
-  const latest = new Map();
-  for (const r of await listBenchmarkRuns(getDb, { limit: 500 })) {
-    const key = `${r.benchmark}|${r.config}`;
-    if (!latest.has(key)) latest.set(key, r);
+  // Key: benchmark x configuration x posture. Per key the cell is the latest real run (not skipped, not capped); a newer
+  // skipped or capped run is a note beside it and never hides it. Postures of one cell coexist (newest first, others listed).
+  const byKey = new Map();
+  for (const r of await listBenchmarkRuns(getDb, { limit: 500 })) {   // newest first
+    const key = `${r.benchmark}|${r.config}|${r.posture ?? ''}`;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(r);
   }
+  const cells = new Map();   // benchmark|config -> [cell per posture]
+  for (const runs of byKey.values()) {
+    const real = runs.find(isReal);
+    const primary = real ?? runs.find(r => !isSkipped(r)) ?? runs[0];
+    const newer = runs[0] !== primary && runs.indexOf(runs[0]) < runs.indexOf(primary) ? runs[0] : null;
+    const c = { ...cell(primary), newerRun: newer ? noteOf(newer) : null };
+    const k = `${primary.benchmark}|${primary.config}`;
+    cells.set(k, [...(cells.get(k) ?? []), c]);
+  }
+  const pick = (b, config) => {
+    const list = (cells.get(`${b}|${config}`) ?? []).sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)));
+    return list.length ? { ...list[0], otherPostures: list.slice(1) } : null;
+  };
   const configs = SCORECARD_ORDER
-    .map(config => ({ config, label: CONFIG_LABELS[config], ...Object.fromEntries(BENCHMARKS.map(b => [b, cell(latest.get(`${b}|${config}`))])) }))
+    .map(config => ({ config, label: CONFIG_LABELS[config], ...Object.fromEntries(BENCHMARKS.map(b => [b, pick(b, config)])) }))
     .filter(row => BENCHMARKS.some(b => row[b]));
   const [campaign] = await listRedteamRuns(getDb, { kind: 'campaign', limit: 1 });
   const [regression] = await listRedteamRuns(getDb, { kind: 'regression', limit: 1 });

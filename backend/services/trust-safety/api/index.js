@@ -13,7 +13,7 @@ import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './adm
 import { fetchOllamaFootprint } from './memory.js';
 import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evaluation/safety/whitebox/registry.js';
 import { saeRegistry } from '../../../evaluation/safety/sae/registry.js';
-import { listLabReports, LAB_REPORT_KINDS } from '../../../evaluation/safety/lab-reports.js';
+import { listLabReports, LAB_REPORT_KINDS, isMissingLabReportsTable } from '../../../evaluation/safety/lab-reports.js';
 import { isMissingPhaseDTable, listBenchmarkRuns, listRedteamRuns, BENCHMARKS, REDTEAM_KINDS } from '../../../evaluation/safety/benchmarks/run-store.js';
 import { buildScorecard } from '../../../evaluation/safety/benchmarks/scorecard.js';
 import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
@@ -232,7 +232,7 @@ router.get('/lab/native', handle(async (req, res) => {
   } });
 }));
 
-const isMissingTable = (err) => err?.code === '42P01' || /safety_lab_reports.*(does not exist|no such table)|no such table.*safety_lab_reports/i.test(String(err?.message || ''));
+const isMissingTable = isMissingLabReportsTable;
 
 /** Stored lab results (safety_lab_reports): the gap metric (c2a), circuit breakers and semantic-entropy calibration (c2b). */
 router.get('/lab/reports', handle(async (req, res) => {
@@ -701,7 +701,8 @@ router.post('/auto-demotion/run', handle(async (req, res) => {
 // Per-case inputs (benchmark metrics/inputs) and red-team success payloads need the admin read token (ruling 29);
 // without it the lists carry summaries only (ids, config, posture, counts, rates, CIs, timestamps). ----
 const benchSummary = (r) => ({ runId: r.runId, benchmark: r.benchmark, config: r.config, posture: r.posture ?? null, createdAt: r.createdAt, summary: r.summary ?? {} });
-const redteamSummary = (r) => ({ runId: r.runId, kind: r.kind, createdAt: r.createdAt, summary: r.summary ?? {} });
+// d2 plan Task 4 shape: summaries for everyone, never payload-bearing fields (successes, attempts); payloads come only from d2's admin /redteam/runs/:runId.
+const redteamSummary = (r) => ({ runId: r.runId, kind: r.kind, createdAt: r.createdAt, actor: r.actor ?? null, summary: r.summary ?? {}, inputs: r.inputs ?? {} });
 
 router.get('/benchmarks/scorecard', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
@@ -731,7 +732,7 @@ router.get('/redteam/runs', handle(async (req, res) => {
   const kind = REDTEAM_KINDS.includes(req.query.kind) ? req.query.kind : null;
   try {
     const runs = await listRedteamRuns(rt.getDb, { kind, limit: parseLimit(req.query.limit, 50) });
-    res.json({ success: true, data: isSafetyAdmin(req) ? runs : runs.map(redteamSummary) });
+    res.json({ success: true, data: runs.map(redteamSummary) });
   } catch (err) {
     if (isMissingPhaseDTable(err)) return phaseDMissing(res);
     throw err;

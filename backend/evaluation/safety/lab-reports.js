@@ -9,6 +9,9 @@ export const LAB_REPORT_KINDS = Object.freeze(['whitebox_gap', 'circuit_breaker'
 const TABLE = 'safety_lab_reports';
 const MAX_ROWS = 200;
 
+/** True when the error is a missing safety_lab_reports table (migration 019 not applied). */
+export const isMissingLabReportsTable = (err) => err?.code === '42P01' || /safety_lab_reports.*(does not exist|no such table)|no such table.*safety_lab_reports/i.test(String(err?.message || ''));
+
 export const newReportId = (now = new Date()) => newRunId('SLR', now);
 
 export async function recordLabReport(getDb, { kind, summary = {}, metrics = {}, inputs = {}, actor, now = new Date() }) {

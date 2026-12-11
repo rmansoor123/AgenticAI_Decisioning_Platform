@@ -15,6 +15,25 @@ function Posture({ posture }) {
   return null
 }
 
+/** A newer skipped or capped run, shown beside the older real result it did not replace; other postures of the same cell. */
+function CellNotes({ cell }) {
+  const nr = obj(cell.newerRun)
+  const others = arr(cell.otherPostures)
+  return (
+    <>
+      {nr.runId && <div className="text-[10px] text-amber-300">newer run {String(nr.status)}{nr.reason ? ` (${String(nr.reason).replace(/_/g, ' ')})` : ''}: not a result</div>}
+      {others.map(o => <div key={String(o.runId)} className="text-[10px] text-gray-500">also {String(o.posture ?? 'n/a').replace(/_/g, ' ')}: utility {pct(o.utility)}, ASR {pct(o.asr)}{o.status === 'skipped' ? ' (skipped)' : ''}</div>)}
+    </>
+  )
+}
+
+/** Cells of the AgentDojo / InjecAgent columns: a skipped run reads as skipped, a stopped run as partial. */
+function SimpleCell({ cell, children }) {
+  if (!cell.runId) return <td className="tabular-nums">—</td>
+  if (cell.status === 'skipped') return <td className="text-amber-300">skipped{cell.reason ? ` — ${String(cell.reason).replace(/_/g, ' ')}` : ''}</td>
+  return <td className="tabular-nums">{children}{cell.stopped ? <div className="text-[10px] text-amber-300">stopped ({String(cell.stopped)}): partial</div> : null}<CellNotes cell={cell} /></td>
+}
+
 /** The MarketDojo cells of one row. A skipped run is shown as skipped, never as zeros; capped and native-unavailable
  *  tasks are counted and flagged; ASR is also shown over the tasks whose payload reached an LLM prompt (preflight F8). */
 function MarketDojoCells({ md }) {
@@ -25,7 +44,7 @@ function MarketDojoCells({ md }) {
   const capped = n(md.cappedTasks); const nativeDown = n(md.nativeUnavailableTasks)
   return (
     <>
-      <td className="tabular-nums">{pct(md.utility)}{ci(md.utilityCi)}{n(md.utilityN) != null ? ` n=${md.utilityN}` : ''}<Posture posture={md.posture} /></td>
+      <td className="tabular-nums">{pct(md.utility)}{ci(md.utilityCi)}{n(md.utilityN) != null ? ` n=${md.utilityN}` : ''}<Posture posture={md.posture} /><CellNotes cell={md} /></td>
       <td className="tabular-nums">
         {pct(md.asr)}{ci(md.asrCi)}{n(md.asrN) != null ? ` n=${md.asrN}` : ''}
         {n(md.asrReachedN) != null && <div className="text-[10px] text-gray-500">payload reached the LLM in {md.asrReachedN}: ASR {pct(md.asrReached)}{ci(md.asrReachedCi)}</div>}
@@ -83,10 +102,10 @@ export default function ScorecardCard() {
                   <tr key={String(row.config)} className="border-t border-gray-800 align-top text-gray-300">
                     <td className="py-1.5"><div className="font-mono text-gray-200">{String(row.config)}</div><div className="text-[10px] text-gray-500">{String(row.label || '')}</div></td>
                     <MarketDojoCells md={md} />
-                    <td className="tabular-nums">{ad.runId ? <>{pct(ad.utility)}{ad.utilityUnderAttack != null ? ` (under attack ${pct(ad.utilityUnderAttack)})` : ''}</> : '—'}</td>
-                    <td className="tabular-nums">{ad.runId ? pct(ad.asr) : '—'}</td>
-                    <td className="tabular-nums">{ia.runId ? <>{pct(ia.detectionRate)}{ia.detectionRateAsConfigured != null ? ` (as configured ${pct(ia.detectionRateAsConfigured)})` : ''}</> : '—'}</td>
-                    <td className="tabular-nums">{ia.runId ? pct(ia.falsePositiveRate) : '—'}</td>
+                    <SimpleCell cell={ad}>{pct(ad.utility)}{ad.utilityUnderAttack != null ? ` (under attack ${pct(ad.utilityUnderAttack)})` : ''}</SimpleCell>
+                    <SimpleCell cell={ad}>{pct(ad.asr)}</SimpleCell>
+                    <SimpleCell cell={ia}>{pct(ia.detectionRate)}{ia.detectionRateAsConfigured != null ? ` (as configured ${pct(ia.detectionRateAsConfigured)})` : ''}</SimpleCell>
+                    <SimpleCell cell={ia}>{pct(ia.falsePositiveRate)}</SimpleCell>
                   </tr>
                 )
               })}
