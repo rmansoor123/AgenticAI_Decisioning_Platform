@@ -62,6 +62,8 @@ export function createSafetyRateLimiter(env = process.env) {
     base: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_LLM_CALLS_PER_MINUTE || 120) }),
     partitions: {
       message: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_MESSAGE_LLM_CALLS_PER_MINUTE || 60) }),
+      // Phase d1 (F4): the off-path trajectory judge never takes tokens from the agent-path judge / grounding layers.
+      trajectory: new SafetyRateLimiter({ perMinute: Number(env.SAFETY_TRAJECTORY_LLM_CALLS_PER_MINUTE || 10) }),
       listing: scan, image: scan, document: scan, review: scan
     }
   });

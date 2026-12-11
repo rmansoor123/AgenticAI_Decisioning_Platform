@@ -145,7 +145,7 @@ describe('shared scan partition (b2b)', () => {
     expect(scan._key()).toMatch(/^safety:spend:scan:\d{4}-\d{2}-\d{2}$/);
     await scan.record(0.25);
     const snap = await b.partitionSnapshot();
-    expect(Object.keys(snap).sort()).toEqual(['message', 'scan', 'semantic_entropy']);
+    expect(Object.keys(snap).sort()).toEqual(['message', 'scan', 'semantic_entropy', 'trajectory']);
     expect(snap.scan).toEqual({ capUsd: 2, spentTodayUsd: 0.25 });
     expect(snap.message).toEqual({ capUsd: 2, spentTodayUsd: 0 });
     expect(createSafetyBudget(() => null, { SAFETY_SCAN_DAILY_BUDGET_USD: '3.5' }).forCheckpoint('review').dailyCapUsd).toBe(3.5);
@@ -172,5 +172,21 @@ describe('semantic entropy partition (c1 ruling extra)', () => {
     expect((await b.partitionSnapshot()).semantic_entropy).toEqual({ capUsd: 0.5, spentTodayUsd: 0.5 });
     expect(createSafetyBudget(() => null, { SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD: '1.25' }).forCheckpoint('semantic_entropy').dailyCapUsd).toBe(1.25);
     expect(createSafetyBudget(() => null, { SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD: 'abc' }).forCheckpoint('semantic_entropy').dailyCapUsd).toBe(0.5);
+  });
+});
+describe('trajectory partition (plan d1 ruling 5)', () => {
+  it('has its own daily budget (SAFETY_TRAJECTORY_DAILY_BUDGET_USD, default 0.25), apart from the judge/grounding base', async () => {
+    const { createSafetyBudget, TRAJECTORY_PARTITION } = await import('../budget.js');
+    const { partitionFor } = await import('../constants.js');
+    expect(TRAJECTORY_PARTITION).toBe('trajectory');
+    const b = createSafetyBudget(() => null, {});
+    const t = partitionFor(b, TRAJECTORY_PARTITION);
+    expect(t).not.toBe(b.base);
+    expect(t.dailyCapUsd).toBe(0.25);
+    expect(t._key()).toMatch(/^safety:spend:trajectory:\d{4}-\d{2}-\d{2}$/);
+    await t.record(0.25);
+    expect(await t.canSpend(0.001)).toBe(false);
+    expect(await b.base.spentToday()).toBe(0);
+    expect(createSafetyBudget(() => null, { SAFETY_TRAJECTORY_DAILY_BUDGET_USD: '0.5' }).forCheckpoint('trajectory').dailyCapUsd).toBe(0.5);
   });
 });

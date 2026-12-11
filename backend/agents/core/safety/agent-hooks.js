@@ -36,8 +36,10 @@ function contentTypeOf(value) {
 }
 
 export class AgentSafetyHooks {
-  constructor({ engine, gatekeeper, manifests, reader, refStore, eventBus = null, entropy = null }) {
+  constructor({ engine, gatekeeper, manifests, reader, refStore, eventBus = null, entropy = null, monitor = null }) {
     this.entropy = entropy;   // SemanticEntropyEstimator (phase c1) or null (off)
+    this.monitor = monitor;   // TrajectoryMonitor (phase d1) or null (off)
+    this.monitorWarned = false;
     this.engine = engine;
     this.gatekeeper = gatekeeper;
     this.manifests = manifests;
@@ -154,6 +156,18 @@ export class AgentSafetyHooks {
       else void job.then(u => this.gatekeeper.recordDecisionUncertainty?.({ agentId, action: originalAction, uncertainty: u })).catch(() => {});
     }
     const decision = await this.gatekeeper.authorizeDecision({ agentId, action: originalAction, evidenceTrust: computeEvidenceTrust(thought), uncertainty });
+    // Trajectory monitor (spec §7.1, plan d1): handed the decision after it is made; fire-and-forget (the run is built
+    // off the hot path too), never changes the decision, and a failure is logged once, not per decision.
+    if (this.monitor) {
+      void Promise.resolve().then(() => this.monitor.observeRun({
+        agentId, tools: (thought.actions || []).map(a => a.action?.type).filter(Boolean), action: originalAction, tier,
+        verdictId: verdict.verdictId, reasoning, evidence: evidence || buildGroundingEvidence(thought)
+      })).catch(err => {
+        if (this.monitorWarned) return;
+        this.monitorWarned = true;
+        console.warn('[safety] trajectory monitor failed:', err?.message);
+      });
+    }
 
     let enforcedAction = decision.enforcedAction;
     let reason = decision.reason;

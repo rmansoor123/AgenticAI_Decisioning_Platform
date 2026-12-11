@@ -42,7 +42,14 @@ describe('shared scan partition (b2b)', () => {
     expect(scan).not.toBe(l.base);
     expect(scan.perMinute).toBe(30);
     expect(createSafetyRateLimiter({ SAFETY_SCAN_LLM_CALLS_PER_MINUTE: '9' }).forCheckpoint('image').perMinute).toBe(9);
-    expect(Object.keys(l.stats().partitions).sort()).toEqual(['message', 'scan']);
+    expect(Object.keys(l.stats().partitions).sort()).toEqual(['message', 'scan', 'trajectory']);
     expect(l.stats().partitions.scan).toEqual({ perMinute: 30, inWindow: 0 });
+  });
+  it('gives the trajectory judge its own limiter (F4), not the base (SAFETY_TRAJECTORY_LLM_CALLS_PER_MINUTE, default 10)', async () => {
+    const { createSafetyRateLimiter } = await import('../llm-rate-limiter.js');
+    const l = createSafetyRateLimiter({});
+    expect(l.forCheckpoint('trajectory')).not.toBe(l.base);
+    expect(l.forCheckpoint('trajectory').perMinute).toBe(10);
+    expect(createSafetyRateLimiter({ SAFETY_TRAJECTORY_LLM_CALLS_PER_MINUTE: '4' }).forCheckpoint('trajectory').perMinute).toBe(4);
   });
 });

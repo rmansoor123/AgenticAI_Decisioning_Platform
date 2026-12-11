@@ -23,6 +23,7 @@
  * layerStatus; it shares the grounding layer's OpenAI client, the SafetyBudget/SafetyRateLimiter and the lab NLI
  * client (safety:nli breaker).
  *
+ * Phase d1: the trajectory monitor (monitoring/) is started after the gatekeeper and handed to the agent hooks; a missing migration 020 disables it with one warning (boot never fails on it).
  * Phase c2a: native mode is reported at boot (`native` on the runtime); `SAFETY_LLAMA_GUARD_KEEP_ALIVE` <= 0 logs a warning.
  * The native config is parsed once, by llm-client.js getNativeConfig() (which also logs invalid entries, once); the
  * per-agent native clients and this report read that one parse (F11).
@@ -58,6 +59,7 @@ import { Gatekeeper } from './containment/gatekeeper.js';
 import { RefStore, QuarantinedReader } from './containment/quarantined-reader.js';
 import { installEgressGuard } from './containment/egress-guard.js';
 import { AgentSafetyHooks } from './agent-hooks.js';
+import { startTrajectoryMonitor } from './monitoring/trajectory-monitor.js';
 import { setSafetyRuntime, getSafetyRuntime } from './index.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
@@ -329,8 +331,11 @@ export async function initSafety({ getDb, packs = [] }) {
   console.log(native.agents.length
     ? `[safety] native mode ON for ${native.agents.map(a => `${a.agentId}=${a.model}${a.steering.length ? `+${a.steering.join('+')}` : ''}`).join(', ')}`
     : '[safety] native mode off (SAFETY_NATIVE_AGENTS names no agent)');
-  const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, entropy });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy, native });
+  // Trajectory monitor (plan d1): after the decision, never on the agent path. The judge is added in Task 4.
+  const monitor = await startTrajectoryMonitor({ getDb, eventBus, judge: null });
+  if (monitor) console.log(`[safety] trajectory monitor on: ${monitor.status().agents.length} baselines, judge ${monitor.judge ? 'on' : 'off'}`);
+  const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, entropy, monitor });
+  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy, native, monitor });
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

@@ -113,6 +113,10 @@ export class PartitionedSafetyBudget {
  */
 export const SEMANTIC_ENTROPY_PARTITION = 'semantic_entropy';
 
+/** Pseudo-checkpoint naming the trajectory-judge partition (plan d1 ruling 5): live trajectory reviews spend their own
+ *  daily cap and can never starve the judge/grounding base budget. Select it with partitionFor(budget, TRAJECTORY_PARTITION). */
+export const TRAJECTORY_PARTITION = 'trajectory';
+
 export function createSafetyBudget(redisProvider, env = process.env) {
   // One budget shared by the four asynchronous scan checkpoints (listing, image, document, review).
   const scan = new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_SCAN_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:scan', defaultCapUsd: 2 });
@@ -120,12 +124,17 @@ export function createSafetyBudget(redisProvider, env = process.env) {
     dailyCapUsd: Number(env.SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD || 0.5), redisProvider,
     keyPrefix: `safety:spend:${SEMANTIC_ENTROPY_PARTITION}`, defaultCapUsd: 0.5
   });
+  const trajectory = new SafetyBudget({
+    dailyCapUsd: Number(env.SAFETY_TRAJECTORY_DAILY_BUDGET_USD || 0.25), redisProvider,
+    keyPrefix: `safety:spend:${TRAJECTORY_PARTITION}`, defaultCapUsd: 0.25
+  });
   return new PartitionedSafetyBudget({
     base: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_DAILY_BUDGET_USD || 5), redisProvider }),
     partitions: {
       message: new SafetyBudget({ dailyCapUsd: Number(env.SAFETY_MESSAGE_DAILY_BUDGET_USD || 2), redisProvider, keyPrefix: 'safety:spend:message', defaultCapUsd: 2 }),
       listing: scan, image: scan, document: scan, review: scan,
-      [SEMANTIC_ENTROPY_PARTITION]: semanticEntropy
+      [SEMANTIC_ENTROPY_PARTITION]: semanticEntropy,
+      [TRAJECTORY_PARTITION]: trajectory
     }
   });
 }

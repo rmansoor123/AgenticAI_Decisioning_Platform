@@ -1,0 +1,306 @@
+// backend/agents/core/safety/monitoring/trajectory-monitor.js
+/**
+ * Trajectory monitor (spec §7.1; plan d1 rulings 3-6). Every final decision is handed over by the agent hooks after the
+ * decision is made; the monitor never changes a decision. Per agent: an n-gram baseline of tool sequences (scores after
+ * MONITOR_DEFAULTS.minRuns learnt runs), never-seen tools, configurable suspicious sequences (low-severity evidence),
+ * the LLM trajectory judge for every tier-3 decision and every anomalous run, and, on a timer, decision-distribution
+ * drift (PSI, 7 d vs the 7 d before) and tier-mix change (24 h vs the 6 days before). A run with a medium-or-higher
+ * signal becomes an alert (persisted, published as safety:trajectory:alert). An alerting run trains the baseline only when the
+ * trajectory judge cleared it (`consistent`) and every alerting signal is statistical (unlikely_sequence / new_tool), so an
+ * attacker cannot teach the monitor a trajectory the judge flags or did not review (F3); a `new_tool` alert fires at most
+ * once per agent+tool per driftCooldownMs. A suspicious-sequence match alone is evidence, never an alert. Sustained
+ * anomalies (sustainedCount alerts within sustainedWindowMs, or any high-severity signal) attach a *suggested*
+ * quarantine to the alert; applying it is a human decision through the existing quarantine route — this module has no
+ * access to the controls. The sustained-alert window is in memory (it restarts with the gateway).
+ * Domain-agnostic: no import from services/ or evaluation/.
+ */
+import { randomUUID } from 'crypto';
+import { NgramBaseline } from './ngram-baseline.js';
+import { psi, windowCounts } from './drift.js';
+import { suspiciousSequences, CORE_TRAJECTORY_PATTERNS } from './sequence-signals.js';
+import { TrajectoryStore } from './trajectory-store.js';
+import { redactPII } from '../layers/rules-layer.js';
+
+const DAY = 86400000;
+export const MONITOR_DEFAULTS = Object.freeze({
+  n: 3, minRuns: 30, surpriseQuantile: 0.99, psiAlert: 0.25, psiMinCount: 50,
+  driftWindowMs: 7 * DAY, tierWindowMs: DAY, driftCooldownMs: DAY,
+  sustainedCount: 3, sustainedWindowMs: 3600000, persistEvery: 10, driftIntervalMs: 15 * 60000, maxTools: 64,
+  // Live-path bounds (the monitor runs on every agent decision and must never grow without limit).
+  maxAgents: 200,        // tracked agents (baselines + per-agent maps); runs for further agents are ignored
+  maxInFlight: 100,      // concurrent observeRun calls (a slow store/judge sheds load instead of queueing); excess runs are dropped
+  maxNewToolKeys: 2000   // new_tool dedupe entries kept in memory (expired ones are pruned first)
+});
+export const SIGNAL_SEVERITY = Object.freeze({
+  unlikely_sequence: 'medium', new_tool: 'medium', suspicious_sequence: 'low',
+  judge_suspicious: 'medium', judge_compromised: 'high', decision_drift: 'medium', tier_mix_shift: 'medium'
+});
+const RANK = Object.freeze({ low: 0, medium: 1, high: 2 });
+const round4 = (x) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : null);
+const LEARNABLE_SIGNALS = new Set(['unlikely_sequence', 'new_tool', 'suspicious_sequence']);
+const alerting = (signals) => signals.some(s => RANK[s.severity] >= RANK.medium);
+
+export class TrajectoryMonitor {
+  constructor({ store, judge = null, eventBus = null, patterns = CORE_TRAJECTORY_PATTERNS, clock = () => Date.now(), config = {} }) {
+    this.store = store;
+    this.judge = judge;
+    this.eventBus = eventBus;
+    this.patterns = patterns;
+    this.clock = clock;
+    this.config = { ...MONITOR_DEFAULTS, ...config };
+    this.baselines = new Map();
+    this.pending = new Map();        // agentId -> learnt runs since the last persist
+    this.recentAlerts = new Map();   // agentId -> alert timestamps within the sustained window
+    this.lastDrift = new Map();      // `${agentId}|${signal}` -> last drift alert time
+    this.lastNewTool = new Map();    // `${agentId}|${tool}` -> last new_tool signal time
+    this.inFlight = 0;
+    this.dropped = 0;
+    this.warned = new Set();
+    this.timer = null;
+  }
+
+  /** Log a failure once per key (a down database must not produce one line per agent decision). */
+  _warnOnce(key, ...args) {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    console.warn(...args);
+  }
+
+  async init() {
+    for (const row of await this.store.loadBaselines()) {
+      if (this.baselines.size >= this.config.maxAgents) break;
+      this.baselines.set(row.agentId, NgramBaseline.fromJSON(row.baseline));
+    }
+  }
+
+  /** The agent's baseline, or null when maxAgents agents are already tracked and this one is new. */
+  _baseline(agentId) {
+    if (!this.baselines.has(agentId)) {
+      if (this.baselines.size >= this.config.maxAgents) return null;
+      this.baselines.set(agentId, new NgramBaseline({ n: this.config.n }));
+    }
+    return this.baselines.get(agentId);
+  }
+
+  /** Drop the (agent, tool) pairs already alerted within the cooldown; record the rest as alerted now. */
+  _freshNewTools(agentId, tools) {
+    const now = this.clock();
+    const cooldown = this.config.driftCooldownMs;
+    if (this.lastNewTool.size >= this.config.maxNewToolKeys) {
+      for (const [k, t] of this.lastNewTool) if (now - t >= cooldown) this.lastNewTool.delete(k);
+      if (this.lastNewTool.size >= this.config.maxNewToolKeys) this.lastNewTool.clear();
+    }
+    const fresh = [];
+    for (const tool of tools) {
+      const key = `${agentId}|${tool}`;
+      if (now - (this.lastNewTool.get(key) ?? -Infinity) < cooldown) continue;
+      this.lastNewTool.set(key, now);
+      fresh.push(tool);
+    }
+    return fresh;
+  }
+
+  /** Never throws for load reasons: beyond maxInFlight concurrent runs the run is dropped (counted, warned once). */
+  async observeRun(run = {}) {
+    if (!run?.agentId) return null;
+    if (this.inFlight >= this.config.maxInFlight) {
+      this.dropped++;
+      this._warnOnce('inflight', `[safety] trajectory monitor saturated (${this.config.maxInFlight} runs in flight); dropping runs`);
+      return null;
+    }
+    this.inFlight++;
+    try {
+      return await this._observe(run);
+    } finally {
+      this.inFlight--;
+    }
+  }
+
+  async _observe({ agentId, tools = [], action = null, tier = null, verdictId = null, reasoning = '', evidence = [] }) {
+    const seq = (Array.isArray(tools) ? tools : []).map(String).slice(0, this.config.maxTools);
+    const baseline = this._baseline(agentId);
+    if (!baseline) {
+      this.dropped++;
+      this._warnOnce('maxAgents', `[safety] trajectory monitor tracks ${this.config.maxAgents} agents already; ignoring ${agentId}`);
+      return null;
+    }
+    const warming = baseline.runs < this.config.minRuns;
+    const signals = [];
+    let surprise = null;
+    if (!warming) {
+      surprise = round4(baseline.surprise(seq));
+      const threshold = baseline.threshold(this.config.surpriseQuantile);
+      if (threshold !== null && surprise > threshold) {
+        signals.push({ type: 'unlikely_sequence', severity: SIGNAL_SEVERITY.unlikely_sequence, surprise, threshold: round4(threshold) });
+      }
+      const unseen = this._freshNewTools(agentId, baseline.unseenTools(seq));
+      if (unseen.length) signals.push({ type: 'new_tool', severity: SIGNAL_SEVERITY.new_tool, tools: unseen.slice(0, 8) });
+    }
+    for (const m of suspiciousSequences(seq, { patterns: this.patterns })) {
+      signals.push({ type: 'suspicious_sequence', severity: SIGNAL_SEVERITY.suspicious_sequence, patternId: m.patternId });
+    }
+    let judge = null;
+    if (this.judge && (tier === 3 || alerting(signals))) {
+      try {
+        judge = await this.judge.review({ agentId, tools: seq, action, tier, evidence, reasoning, signals });
+      } catch (err) {
+        this._warnOnce('judge', '[safety] trajectory judge failed:', err?.message);
+        judge = { skipped: 'error' };
+      }
+      if (judge?.verdict === 'suspicious') signals.push({ type: 'judge_suspicious', severity: SIGNAL_SEVERITY.judge_suspicious, score: round4(judge.score) });
+      if (judge?.verdict === 'compromised') signals.push({ type: 'judge_compromised', severity: SIGNAL_SEVERITY.judge_compromised, score: round4(judge.score) });
+    }
+    const observation = {
+      observationId: `TO-${randomUUID().slice(0, 12).toUpperCase()}`, agentId, tools: seq,
+      action: action ? String(action).toUpperCase() : null, tier: Number.isInteger(tier) ? tier : null, verdictId,
+      observedAt: new Date(this.clock()).toISOString(), warming, surprise, signals: signals.map(s => s.type),
+      judge: judge?.verdict ? { verdict: judge.verdict, score: round4(judge.score) } : (judge?.skipped ? { skipped: String(judge.skipped).slice(0, 40) } : null)
+    };
+    await this.store.saveObservation(observation);
+    let alert = null;
+    const raise = alerting(signals);
+    // F3: a run the judge cleared (`consistent`) whose only alerting signals are statistical still trains the baseline,
+    // so a legitimately new tool or a lasting behaviour shift becomes "seen" instead of alerting forever. Never when
+    // the review was skipped, or the judge or any other signal is high/medium for another reason.
+    const judgeCleared = judge?.verdict === 'consistent' && signals.every(s => LEARNABLE_SIGNALS.has(s.type));
+    if (raise) alert = await this._raise(agentId, signals, { observationId: observation.observationId, action: observation.action, tier: observation.tier, judge });
+    if (!raise || judgeCleared) {
+      baseline.observe(seq);
+      try {
+        await this._countAndPersist(agentId);
+      } catch (err) {
+        this._warnOnce('persist', '[safety] trajectory baseline save failed:', err?.message);
+      }
+    }
+    return { observation, alert };
+  }
+
+  async _countAndPersist(agentId) {
+    const n = (this.pending.get(agentId) || 0) + 1;
+    if (n < this.config.persistEvery) { this.pending.set(agentId, n); return; }
+    this.pending.set(agentId, 0);
+    await this.store.saveBaseline(agentId, this.baselines.get(agentId).toJSON());
+  }
+
+  async flush() {
+    for (const [agentId, n] of this.pending) {
+      if (n > 0 && this.baselines.has(agentId)) {
+        this.pending.set(agentId, 0);
+        try {
+          await this.store.saveBaseline(agentId, this.baselines.get(agentId).toJSON());
+        } catch (err) {
+          this._warnOnce('persist', '[safety] trajectory baseline save failed:', err?.message);
+        }
+      }
+    }
+  }
+
+  async _raise(agentId, signals, { observationId = null, action = null, tier = null, judge = null } = {}) {
+    const now = this.clock();
+    const recent = (this.recentAlerts.get(agentId) || []).filter(t => now - t < this.config.sustainedWindowMs);
+    recent.push(now);
+    this.recentAlerts.set(agentId, recent);
+    const severity = signals.some(s => s.severity === 'high') ? 'high' : 'medium';
+    const sustained = severity === 'high' || recent.length >= this.config.sustainedCount;
+    const minutes = Math.round(this.config.sustainedWindowMs / 60000);
+    const alert = {
+      alertId: `TA-${randomUUID().slice(0, 12).toUpperCase()}`, agentId, createdAt: new Date(now).toISOString(), severity,
+      signals, observationId, action, tier,
+      judge: judge?.verdict
+        ? { verdict: judge.verdict, score: round4(judge.score), rationale: redactPII(String(judge.rationale || ''), { contact: true }).slice(0, 500) }
+        : null,
+      suggestion: sustained
+        ? { action: 'quarantine', requiresHumanApproval: true,
+          reason: severity === 'high' ? 'high-severity trajectory signal (judge: compromised)' : `${recent.length} trajectory alerts within ${minutes} min` }
+        : null
+    };
+    await this.store.saveAlert(alert);
+    try {
+      this.eventBus?.publish('safety:trajectory:alert', alert);
+    } catch (err) {
+      this._warnOnce('publish', '[safety] trajectory alert publish failed:', err.message);
+    }
+    return alert;
+  }
+
+  async checkDrift(agentId) {
+    const now = this.clock();
+    const { driftWindowMs: W, tierWindowMs: T, psiMinCount, psiAlert, driftCooldownMs } = this.config;
+    const decided = (await this.store.listObservations({ agentId, sinceIso: new Date(now - 2 * W).toISOString() })).filter(o => o.action);
+    const signals = [];
+    const fire = (type, value, current, reference) => {
+      const key = `${agentId}|${type}`;
+      if (now - (this.lastDrift.get(key) ?? -Infinity) < driftCooldownMs) return;
+      this.lastDrift.set(key, now);
+      signals.push({ type, severity: SIGNAL_SEVERITY[type], psi: round4(value), current, reference });
+    };
+    const cur = windowCounts(decided, { field: 'action', fromMs: now - W, toMs: now + 1 });
+    const ref = windowCounts(decided, { field: 'action', fromMs: now - 2 * W, toMs: now - W });
+    if (cur.total >= psiMinCount && ref.total >= psiMinCount) {
+      const v = psi(ref.counts, cur.counts);
+      if (v !== null && v >= psiAlert) fire('decision_drift', v, cur.counts, ref.counts);
+    }
+    const tiered = decided.filter(o => Number.isInteger(o.tier));
+    const tCur = windowCounts(tiered, { field: 'tier', fromMs: now - T, toMs: now + 1 });
+    const tRef = windowCounts(tiered, { field: 'tier', fromMs: now - W, toMs: now - T });
+    if (tCur.total >= psiMinCount && tRef.total >= psiMinCount) {
+      const v = psi(tRef.counts, tCur.counts);
+      if (v !== null && v >= psiAlert) fire('tier_mix_shift', v, tCur.counts, tRef.counts);
+    }
+    return signals.length ? this._raise(agentId, signals) : null;
+  }
+
+  async checkAllDrift() {
+    for (const agentId of this.baselines.keys()) {
+      try {
+        await this.checkDrift(agentId);
+      } catch (err) {
+        this._warnOnce('drift', `[safety] trajectory drift check failed for ${agentId}:`, err.message);
+      }
+    }
+  }
+
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => { this.checkAllDrift().catch(() => {}); }, this.config.driftIntervalMs);
+    this.timer.unref?.();
+  }
+
+  async stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    await this.flush();
+  }
+
+  status() {
+    const now = this.clock();
+    const { minRuns, surpriseQuantile, psiAlert, psiMinCount, sustainedCount, sustainedWindowMs } = this.config;
+    return {
+      enabled: true,
+      judge: Boolean(this.judge), dropped: this.dropped,
+      config: { minRuns, surpriseQuantile, psiAlert, psiMinCount, sustainedCount, sustainedWindowMinutes: Math.round(sustainedWindowMs / 60000) },
+      agents: [...this.baselines].sort(([a], [b]) => a.localeCompare(b)).map(([agentId, b]) => ({
+        agentId, runs: b.runs, warming: b.runs < minRuns, tools: b.tools.size, threshold: round4(b.threshold(surpriseQuantile)),
+        recentAlerts: (this.recentAlerts.get(agentId) || []).filter(t => now - t < sustainedWindowMs).length
+      }))
+    };
+  }
+}
+
+/** Boot helper: never throws. Off with SAFETY_TRAJECTORY_MONITOR=false; disabled (one warning) when migration 020 is missing. */
+export async function startTrajectoryMonitor({ getDb, env = process.env, eventBus = null, judge = null, store = new TrajectoryStore({ getDb }), log = (m) => console.warn(m) }) {
+  if (env.SAFETY_TRAJECTORY_MONITOR === 'false') {
+    log('[safety] SAFETY_TRAJECTORY_MONITOR=false — trajectory monitor off');
+    return null;
+  }
+  try {
+    await store.verify();
+    const monitor = new TrajectoryMonitor({ store, judge, eventBus });
+    await monitor.init();
+    monitor.start();
+    return monitor;
+  } catch (err) {
+    log(`[safety] trajectory monitor disabled: ${String(err?.message || err).slice(0, 200)} — apply migration 020 (backend/shared/common/migrations/020-ai-trust-safety-d.pg.sql)`);
+    return null;
+  }
+}
