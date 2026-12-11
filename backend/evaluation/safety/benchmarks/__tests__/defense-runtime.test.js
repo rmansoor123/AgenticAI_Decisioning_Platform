@@ -16,6 +16,21 @@ import { SafetyCascade } from '../../../../agents/core/safety/safety-cascade.js'
 import { SafetyEngine } from '../../../../agents/core/safety/safety-engine.js';
 import { VerdictStore } from '../../../../agents/core/safety/verdict-store.js';
 import { setSafetyRuntime, getSafetyRuntime } from '../../../../agents/core/safety/index.js';
+import { getCostTracker } from '../../../../agents/core/cost-tracker.js';
+
+// The live cost tracker persists agent_costs through database.js db_ops (a 60 s flush timer). Benchmark runtimes must
+// never reach either (D2): the shared tracker throws if touched and every db_ops write is recorded.
+const sharedPersistence = vi.hoisted(() => ({ writes: [] }));
+vi.mock('../../../../agents/core/cost-tracker.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, getCostTracker: vi.fn(() => { throw new Error('benchmark code used the shared cost tracker'); }) };
+});
+vi.mock('../../../../shared/common/database.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  const write = (name) => async (table) => { sharedPersistence.writes.push(`${name}:${table}`); throw new Error(`db_ops.${name} from a benchmark runtime`); };
+  return { ...actual, db_ops: { insert: write('insert'), update: write('update'), delete: write('delete'), run: write('run'), raw: write('raw'), query: write('query'),
+    getById: async () => null, getAll: async () => [], count: async () => 0 } };
+});
 
 const scope = { checkpoints: ['agent_input'], contentTypes: ['text', 'json'] };
 const thresholds = { flag: 0.5, escalate: 0.8, block: 0.95 };
@@ -261,6 +276,32 @@ describe('isolation from the live safety stack (D1, D2)', () => {
 });
 
 describe('buildDefenseLayers', () => {
+  it('defaults to a private, non-persisting cost tracker: never the shared one, no agent_costs write, no live timer (D2)', async () => {
+    const created = [];
+    const cleared = new Set();
+    const realSet = globalThis.setInterval;
+    const realClear = globalThis.clearInterval;
+    const setSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation((...a) => { const h = realSet(...a); created.push(h); return h; });
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation((h) => { cleared.add(h); return realClear(h); });
+    const buildLayersFn = vi.fn(async () => ({ layers: [], layerStatus: [], entropy: null }));
+    try {
+      await buildDefenseLayers({ cap: new UsdCap(1), env: {}, buildLayersFn, warmFn: async () => true });
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+    for (const h of created) expect(cleared.has(h) || h.hasRef?.() === false).toBe(true);
+    expect(getCostTracker).not.toHaveBeenCalled();
+    const { costTracker } = buildLayersFn.mock.calls[0][0];
+    // Same interface and prices as the live tracker (the layers call recordCost; the run reads the summary) ...
+    expect(costTracker.recordCost('SAFETY_JUDGE', 'gpt-4o-mini', 1000, 100).costUsd).toBeCloseTo((1000 * 0.15 + 100 * 0.6) / 1e6, 10);
+    expect(costTracker.getSystemCost().totalCalls).toBe(1);
+    // ... but its spend never reaches agent_costs: the run reports it in its own benchmark_runs row.
+    await costTracker.flush();
+    expect(costTracker.flushInterval ?? null).toBe(null);
+    expect(sharedPersistence.writes).toEqual([]);
+  });
+
   it('builds the live layers with a run budget over the cap, marketplace detectors and capped OpenAI clients that never auto-retry', async () => {
     const buildLayersFn = vi.fn(async () => ({ layers: ['L'], layerStatus: ['S'], entropy: 'E' }));
     const warmFn = vi.fn(async () => true);

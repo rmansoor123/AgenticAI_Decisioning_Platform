@@ -7,10 +7,13 @@
  * manifests live in memory (the containment configuration overlays `enforce` for the five MarketDojo agents), verdicts
  * and containment events go to an in-memory db_ops, the cascade has no verdict cache and its breakers are named
  * `<prefix>:<config>:<layer>`. Rows read from the database are cloned, so nothing a runtime holds is shared by reference
- * with the live stack. Nothing is written to Postgres and the process safety runtime (setSafetyRuntime) is never
- * touched here; a caller that installs a runtime does so explicitly. Layers are built once per process
- * (buildDefenseLayers) over the run's UsdCap — a pass-through run budget and OpenAI clients capped per attempt that never
- * auto-retry — then filtered per configuration (no whitebox layer in `detection`/`containment`).
+ * with the live stack. The process safety runtime (setSafetyRuntime) is never touched here; a caller that installs a
+ * runtime does so explicitly. Layers are built once per process (buildDefenseLayers) over the run's UsdCap — a
+ * pass-through run budget and paid OpenAI clients (judge, grounding, semantic entropy) capped per attempt that never
+ * auto-retry; the free moderation endpoint keeps bootstrap's own client — then filtered per configuration (no whitebox
+ * layer in `detection`/`containment`). Cost accounting uses a private, non-persisting CostTracker (D2): the live
+ * tracker's 60 s flush writes agent_costs, so it is never used; a run reports its real spend in its own benchmark_runs
+ * row. With the defaults, neither these modules nor the layers' cost recording write to Postgres.
  */
 import OpenAI from 'openai';
 import { randomUUID } from 'crypto';
@@ -33,7 +36,7 @@ import { createEvalServiceVectorClient } from '../../../agents/core/safety/layer
 import { createSafetyRateLimiter } from '../../../agents/core/safety/llm-rate-limiter.js';
 import { actionRank } from '../../../agents/core/safety/constants.js';
 import { getCircuitBreaker } from '../../../agents/core/circuit-breaker.js';
-import { getCostTracker } from '../../../agents/core/cost-tracker.js';
+import costTrackerModule from '../../../agents/core/cost-tracker.js';
 import { createMemoryDb } from './memory-db.js';
 import { createRunBudget } from './run-budget.js';
 import { capOpenAIClient } from './capped-llm.js';
@@ -85,11 +88,22 @@ export function memoryManifestStore(getDb, { enforce = [] } = {}) {
   };
 }
 
+/** A CostTracker (same recordCost / getSystemCost interface and prices as the live one) that never persists: its flush
+ *  timer is cleared at once and flush() is a no-op, so benchmark spend never reaches agent_costs (D2). The live tracker
+ *  used by agents is not touched. */
+export function createBenchCostTracker() {
+  const tracker = new costTrackerModule.CostTracker();
+  clearInterval(tracker.flushInterval);
+  tracker.flushInterval = null;
+  tracker.flush = async () => {};
+  return tracker;
+}
+
 /** The live layers, built once per benchmark process over the run's UsdCap (F5): the SafetyBudget is a pass-through over
  *  the cap and every OpenAI client the layers build is capped per attempt with SDK retries off. Llama Guard is warmed
  *  (awaited, F22) so the first checks do not degrade it on a cold load. */
 export async function buildDefenseLayers({ cap, budget = cap ? createRunBudget(cap) : null, env = process.env, buildLayersFn = buildLayers, warmFn,
-  safetyLabClient = createSafetyLabClient(), vectorClient = createEvalServiceVectorClient(), costTracker = getCostTracker(),
+  safetyLabClient = createSafetyLabClient(), vectorClient = createEvalServiceVectorClient(), costTracker = createBenchCostTracker(),
   rateLimiter = createSafetyRateLimiter(env) }) {
   if (!cap) throw new Error('buildDefenseLayers needs the run cap (a UsdCap): every paid safety-layer call is capped per attempt');
   const { extraDetectors } = mergePacks([MARKETPLACE_PACK], {
