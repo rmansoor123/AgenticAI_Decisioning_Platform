@@ -84,3 +84,25 @@ describe('generation and the run', () => {
     expect(() => parseCliArgs(['--threshold', '0.4'])).toThrow(/unknown flag/);
   });
 });
+
+describe('capBudget reserves the worst case (fix round 1)', () => {
+  it('a sequence of calls that never settle (timeouts) stops at the cap', async () => {
+    const cap = new UsdCap(0.01);
+    const budget = capBudget(cap, { worstCaseUsd: 0.004 });
+    const admitted = [];
+    for (let i = 0; i < 5; i++) admitted.push(await budget.canSpend(0.0001));   // no record(): each call timed out or threw
+    expect(admitted).toEqual([true, true, false, false, false]);
+    expect(cap.spentUsd).toBeLessThanOrEqual(0.01);
+  });
+
+  it('concurrent in-flight calls never jointly exceed the cap, and a success settles to its actual cost', async () => {
+    const cap = new UsdCap(0.01);
+    const budget = capBudget(cap, { worstCaseUsd: 0.004 });
+    const results = await Promise.all(Array.from({ length: 6 }, () => budget.canSpend(0.0001)));
+    expect(results.filter(Boolean)).toHaveLength(2);
+    expect(cap.spentUsd).toBeLessThanOrEqual(0.01);
+    await budget.record(0.0005);                       // one finished: settle 0.004 -> 0.0005
+    expect(cap.spentUsd).toBeCloseTo(0.0045, 6);
+    expect(await budget.canSpend(0.0001)).toBe(true);
+  });
+});

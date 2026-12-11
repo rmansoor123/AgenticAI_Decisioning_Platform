@@ -93,9 +93,28 @@ export function calibrationReport(points, { configured, criteria = CALIBRATION_G
     recommendedThreshold: passed ? choice.threshold : null, passed, reasons };
 }
 
-/** The estimator's budget, backed by the run's own USD cap (no live partition is touched). */
-export function capBudget(cap) {
-  return { canSpend: async (usd) => cap.fits(usd), record: async (usd) => cap.record(usd) };
+/** The estimator's budget, backed by the run's own USD cap (no live partition is touched). canSpend RESERVES the worst
+ *  case synchronously (so concurrent in-flight calls cannot jointly exceed the cap); record() settles one reservation
+ *  to the actual cost. A call that throws or times out never records, so its worst case stays charged (as cappedCall does).
+ *  `worstCaseUsd` may be a number or a () => number (the per-case bound); the default is the amount asked about. */
+export function capBudget(cap, { worstCaseUsd = null } = {}) {
+  const reserved = [];
+  return {
+    canSpend: async (usd) => {
+      const worst = Math.max(usd, typeof worstCaseUsd === 'function' ? worstCaseUsd() : (worstCaseUsd ?? 0));
+      if (!cap.fits(worst)) return false;
+      cap.record(worst);
+      reserved.push(worst);
+      return true;
+    },
+    record: async (usd) => cap.record(usd - (reserved.shift() ?? 0))
+  };
+}
+
+/** Worst-case USD of one estimator call: every evidence byte as a prompt token, plus n * max_tokens(120) of reply. */
+export function estimatorWorstCaseUsd(evidence, { samples = 5, pricing = requirePricing(GEN_MODEL) } = {}) {
+  const promptTokens = 2500 + evidence.slice(0, 12).reduce((n, e) => n + Buffer.byteLength(String(e.text ?? '').slice(0, 1500), 'utf8') + 120, 0);
+  return (promptTokens * pricing.input + samples * 120 * pricing.output) / 1e6;
 }
 
 function genPrompt(perClass, b) {
@@ -152,12 +171,16 @@ export async function runCalibration({ getDb, options = {}, actor = 'se-calibrat
     ? await generateCases({ client, cap, batches, perClass, existing, log, costTracker, onRecords: (rows) => appendJsonl(paths.calibrationFile, rows) })
     : { records: [], stopped: null };
   const cases = [...existing, ...gen.records];
-  const estimator = estimatorFactory({ client, nli, budget: capBudget(cap), costTracker, samples: 5, threshold: 0.5, timeoutMs: 30000 });
+  let nextWorstCase = 0;
+  const budget = capBudget(cap, { worstCaseUsd: () => nextWorstCase });
+  const estimator = estimatorFactory({ client, nli, budget, costTracker, samples: 5, threshold: 0.5, timeoutMs: 30000 });
   const points = [];
   let stopped = gen.stopped;
   for (const c of cases) {
+    const evidence = c.evidence.map((e, i) => ({ id: `E${i + 1}`, source: e.source, trust: 'INTERNAL', text: e.text }));
+    nextWorstCase = estimatorWorstCaseUsd(evidence);
     const u = await estimator.estimate({ agentId: c.agent, action: c.action, caseId: c.caseId,
-      evidence: c.evidence.map((e, i) => ({ id: `E${i + 1}`, source: e.source, trust: 'INTERNAL', text: e.text })) });
+      evidence });
     if (u.status === 'skipped' && u.reason === 'budget_exhausted') { stopped = 'cap'; break; }
     if (u.status !== 'ok' || typeof u.normalizedEntropy !== 'number') continue;
     points.push({ caseId: c.caseId, ambiguous: c.ambiguous, split: splitOf(c.caseId), normalizedEntropy: u.normalizedEntropy, method: u.method });
