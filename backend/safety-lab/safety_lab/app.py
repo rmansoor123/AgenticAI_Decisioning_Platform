@@ -282,7 +282,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
             sae.reload()
         except POINTER_ERRORS as e:
             raise HTTPException(status_code=409, detail={"error": "invalid_active_pointer", "message": str(e)[:200]})
-        except RuntimeError as e:
+        except (RuntimeError, AdmissionRefused) as e:
             raise unavailable(e)
         return {"sae": sae.info()}
 

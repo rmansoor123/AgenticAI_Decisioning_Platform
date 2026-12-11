@@ -22,7 +22,7 @@ from .bundles import read_active_bundle
 from .classifier import ACTIVE_FILE, InvalidActivePointer
 from .config import SENTINEL_KEY
 from .probes import COUNT, LAYER, SAFE_ID, SAFE_TEXT, _as_load_fault, _check, bounded_reason
-from .resources import weights_size_bytes
+from .resources import admit, weights_size_bytes
 
 SAE_SUBDIR = "sae"
 SAE_FILE = "sae.safetensors"
@@ -220,9 +220,9 @@ class SaeBundle:
                                                   "maxActivation": round(self.contexts[f]["maxActivation"], 4)} for f in page]}
 
 
-def read_active_sae(models_root, *, model_key=SENTINEL_KEY, num_layers=None, hidden_size=None):
+def read_active_sae(models_root, *, model_key=SENTINEL_KEY, num_layers=None, hidden_size=None, before_load=None):
     return read_active_bundle(models_root, SAE_SUBDIR, what="SAE", validate_card=validate_sae_card, bundle_cls=SaeBundle,
-                              model_key=model_key, num_layers=num_layers, hidden_size=hidden_size)
+                              model_key=model_key, num_layers=num_layers, hidden_size=hidden_size, before_load=before_load)
 
 
 class SaeService:
@@ -250,7 +250,9 @@ class SaeService:
                 active = None
                 if (Path(self.models_root) / SAE_SUBDIR / ACTIVE_FILE).is_file():
                     num_layers, hidden_size = self._geometry()
-                    active = read_active_sae(self.models_root, model_key=self.model_key, num_layers=num_layers, hidden_size=hidden_size)
+                    active = read_active_sae(self.models_root, model_key=self.model_key, num_layers=num_layers, hidden_size=hidden_size,
+                                           before_load=lambda a: admit(f"sae:{a['modelId']}", weights_size_bytes(a['dir']),
+                                                                       available_fn=self.manager.available_fn))
             except Exception as e:  # noqa: BLE001 - recorded, re-raised (409 or 503 at the route)
                 self.error = bounded_reason(e)
                 raise

@@ -7,7 +7,7 @@ from .probes import bounded_reason, validate_probe_pointer
 
 
 def read_active_bundle(models_root, subdir, *, what, validate_card, bundle_cls, model_key=SENTINEL_KEY, num_layers=None,
-                       hidden_size=None):
+                       hidden_size=None, before_load=None):
     """The active bundle's card + dir under models/<subdir>/ACTIVE.json, or None. Raises InvalidActivePointer for
     anything that cannot be served (schema, another model or dtype, tensor shapes, layers outside the stack)."""
     spec = model_spec(model_key)
@@ -23,5 +23,7 @@ def read_active_bundle(models_root, subdir, *, what, validate_card, bundle_cls, 
     if (m["model"], m["revision"], m["dtype"]) != (spec["model"], spec["revision"], spec["dtype"]):
         raise InvalidActivePointer(f"{what} bundle {active['modelId']} was trained on {m['model']}@{m['revision']} ({m['dtype']}), "
                                    f"this lab serves {spec['model']}@{spec['revision']} ({spec['dtype']})")
+    if before_load is not None:
+        before_load(active)         # e.g. admission, before any tensor is read
     bundle_cls(active["dir"], active, hidden_size=hidden_size, num_layers=num_layers)
     return active
