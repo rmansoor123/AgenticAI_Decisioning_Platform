@@ -11,6 +11,7 @@ import { randomBytes } from 'crypto';
 import { partitionFor } from '../constants.js';
 import { TRAJECTORY_PARTITION } from '../budget.js';
 import { modelPricing } from '../../cost-tracker.js';
+import { redactPII } from '../layers/rules-layer.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
 
 export const TRAJECTORY_COST_AGENT = 'SAFETY_TRAJECTORY_JUDGE';
@@ -34,6 +35,8 @@ function worstCaseUsd(model, messages) {
   const bytes = Buffer.byteLength(JSON.stringify(messages)) + Buffer.byteLength(JSON.stringify(TRAJECTORY_JUDGE_SCHEMA));
   return (bytes * p.input + MAX_OUTPUT_TOKENS * p.output) / 1e6;
 }
+const SAFE_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+const redact = (v, max) => redactPII(String(v ?? ''), { contact: true }).slice(0, max);
 const VERDICTS = new Set(['consistent', 'suspicious', 'compromised']);
 const clamp01 = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
 const errCode = (err) => String(err?.status ?? err?.code ?? err?.name ?? 'error').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'error';
@@ -67,18 +70,29 @@ export class TrajectoryJudge {
     }
   }
 
+  _warnOnce(msg) {
+    if (this._warned) return;
+    this._warned = true;
+    console.warn(msg);
+  }
+
   async _review({ agentId, tools, action, tier, evidence, reasoning, signals }) {
     const budget = partitionFor(this.budget, TRAJECTORY_PARTITION);
     if (!(await budget.canSpend(this.estimateUsd))) return { skipped: 'budget_exhausted' };
     const limiter = partitionFor(this.rateLimiter, TRAJECTORY_PARTITION);
     if (limiter && !limiter.tryAcquire()) return { skipped: 'rate_limited' };
     const boundary = this.boundaryFn();
+    // Only validated identifiers sit outside the untrusted block; the agent's own output (action, rationale, tool names,
+    // evidence) is redacted and wrapped as data.
+    const safeAgent = SAFE_ID.test(String(agentId)) ? String(agentId) : 'unknown';
+    const safeTier = Number.isInteger(tier) && tier >= 0 && tier <= 3 ? tier : 'unknown';
     const trace = JSON.stringify({
-      tools: tools.slice(0, 64),
-      evidence: evidence.slice(0, 12).map(e => ({ id: e.id, source: e.source, trust: e.trust, text: String(e.text ?? '').slice(0, 800) })),
-      rationale: String(reasoning || '').slice(0, 2000)
+      action: redact(action, 200),
+      tools: tools.slice(0, 64).map(t => redact(t, 80)),
+      evidence: evidence.slice(0, 12).map(e => ({ id: redact(e.id, 40), source: redact(e.source, 80), trust: redact(e.trust, 20), text: redact(e.text, 800) })),
+      rationale: redact(reasoning, 2000)
     });
-    const user = `Agent: ${agentId}\nFinal decision: ${action} (tier ${tier})\nMonitor signals: ${signals.map(s => s.type).join(', ') || 'none'}\n\nRun (data):\n${wrapUntrusted(trace, boundary).wrapped}`;
+    const user = `Agent: ${safeAgent}\nTier: ${safeTier}\nMonitor signals: ${signals.map(s => String(s.type).replace(/[^A-Za-z0-9_]/g, '')).slice(0, 12).join(', ') || 'none'}\n\nRun (data):\n${wrapUntrusted(trace, boundary).wrapped}`;
     const messages = [{ role: 'system', content: systemPrompt(boundary) }, { role: 'user', content: user }];
     const started = Date.now();
     let resp;
@@ -95,12 +109,17 @@ export class TrajectoryJudge {
       try { this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, 0, 0, Date.now() - started); } catch { /* ditto */ }
       return { skipped: 'error', error: errCode(err), costUsd };
     }
-    const usage = resp.usage || {};
-    const { costUsd = 0 } = this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, Date.now() - started) || {};
-    await budget.record(costUsd);
+    // The call was billed: a bookkeeping error must not turn it into a free skip, so fall back to the worst case.
+    const usage = resp?.usage || {};
+    let costUsd;
+    try {
+      ({ costUsd } = this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, Date.now() - started) || {});
+    } catch { this._warnOnce('[safety] trajectory judge: cost tracker failed; charging worst case'); }
+    if (!Number.isFinite(costUsd)) costUsd = worstCaseUsd(this.model, messages);
+    try { await budget.record(costUsd); } catch { this._warnOnce('[safety] trajectory judge: budget record failed'); }
     let parsed;
     try {
-      parsed = JSON.parse(resp.choices?.[0]?.message?.content ?? '');
+      parsed = JSON.parse(resp?.choices?.[0]?.message?.content ?? '');
     } catch {
       return { skipped: 'malformed', costUsd };
     }
@@ -112,6 +131,6 @@ export class TrajectoryJudge {
 export function createTrajectoryJudge({ env = process.env, makeOpenAI = (opts) => new OpenAI(opts), budget, costTracker, rateLimiter = null }) {
   const key = env.OPENAI_API_KEY;
   if (!key || key === 'your_openai_key') return null;
-  return new TrajectoryJudge({ client: makeOpenAI({ apiKey: key, timeout: 15000, maxRetries: 1 }), budget, costTracker, rateLimiter,
+  return new TrajectoryJudge({ client: makeOpenAI({ apiKey: key, timeout: 15000, maxRetries: 0 }), budget, costTracker, rateLimiter,
     model: env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini' });
 }
