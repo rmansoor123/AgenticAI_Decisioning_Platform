@@ -106,6 +106,7 @@ def train(mm, train_idx, eval_idx, *, d_sae, k, epochs, batch, lr, scale, device
     opt = torch.optim.Adam(sae.parameters(), lr=lr)
     rng = np.random.default_rng(0)
     last_fired = torch.zeros(d_sae, dtype=torch.long)
+    ever_fired = torch.zeros(d_sae, dtype=torch.bool)   # whole-run activation record: keeps the dead metric honest on short runs
     dead_batches = max(1, DEAD_TOKENS // batch)
     step = 0
     for epoch in range(epochs):
@@ -116,7 +117,9 @@ def train(mm, train_idx, eval_idx, *, d_sae, k, epochs, batch, lr, scale, device
             z = torch.zeros_like(acts).scatter(-1, ind, vals)
             err = x - sae.decode(z)
             loss = err.pow(2).sum(-1).mean()
-            last_fired[(z > 0).any(0).cpu()] = step
+            fired = (z > 0).any(0).cpu()
+            last_fired[fired] = step
+            ever_fired |= fired
             dead = (step - last_fired) > dead_batches
             if step > dead_batches and dead.any():
                 dmask = dead.to(device)
@@ -131,7 +134,12 @@ def train(mm, train_idx, eval_idx, *, d_sae, k, epochs, batch, lr, scale, device
             sae.normalize_decoder()
             step += 1
         log(json.dumps({"epoch": epoch + 1, "steps": step, "loss": round(float(loss.detach()), 6)}))
-    dead_fraction = float(((step - last_fired) > dead_batches).float().mean()) if step > dead_batches else 0.0
+    # Dead = unused for DEAD_TOKENS (the window) once the run is longer than the window; a latent that NEVER fired in the whole
+    # run is dead whatever the run length. On a short run (<= dead_batches steps) the window cannot be judged, so the metric is
+    # the never-fired fraction instead of a vacuous 0.0 (final review minor 1; the floor in the Node gate is unchanged).
+    never_fired = float((~ever_fired).float().mean())
+    windowed = float(((step - last_fired) > dead_batches).float().mean()) if step > dead_batches else 0.0
+    dead_fraction = max(windowed, never_fired)
     with torch.no_grad():
         se = tot = 0.0
         mean = torch.from_numpy(mm[eval_idx].astype(np.float32)).mean(0).to(device) / scale if len(eval_idx) else None

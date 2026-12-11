@@ -62,3 +62,11 @@ def test_the_gate_fingerprint_is_per_card_not_per_request(tmp_path, tiny_qwen_di
     make_tiny_probes(tmp_path, model_id="SPRB-NOATT", extra_card={"attentionScore": {**SCORE, "allowed": False}})
     c2 = make_client(tmp_path, tiny_qwen_dir)
     assert c2.post("/whitebox/score", json={"text": "hello"}).json()["attentionGateFingerprint"] is None
+
+
+@pytest.mark.parametrize("ratio", [-1000.0, 1000.0, 1e9, -1e9])
+def test_attention_score_never_overflows_for_extreme_ratios(ratio):
+    from safety_lab.probes import attention_score
+    out = attention_score({"attentionScore": SCORE}, {"ratio": ratio}, {"injection": 0.5})
+    assert out is not None and 0.0 <= out["probability"] <= 1.0
+    assert out["probability"] == (0.0 if ratio > 0 else 1.0)

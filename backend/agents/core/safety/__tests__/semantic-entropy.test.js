@@ -37,7 +37,7 @@ describe('SemanticEntropyEstimator', () => {
     expect(req.messages[1].content).toContain('<<<CONTENT');
     expect(req.messages[1].content).not.toMatch(/block/i);               // the proposed decision is never shown
     expect(costTracker.recordCost).toHaveBeenCalledWith(COST_AGENT_ID, 'gpt-4o-mini', 400, 150, expect.any(Number));
-    expect(b.record).toHaveBeenCalledWith(0.0002);
+    expect(b.record).toHaveBeenCalledWith(0.0002, true);   // the canSpend grant is passed back so a reserving budget settles its own reservation
   });
 
   it('disagreeing samples abstain at normalised entropy >= threshold', async () => {

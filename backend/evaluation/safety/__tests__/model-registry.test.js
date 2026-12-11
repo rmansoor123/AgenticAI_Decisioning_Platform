@@ -97,4 +97,24 @@ describe('retireStaleTraining', () => {
     expect(rows.get('SPRB-SHADOW').status).toBe('SHADOW');
     expect(rows.get('OTHER').status).toBe('TRAINING');
   });
+  it('is best-effort: a failing row is warned and skipped, rows without registeredAt are not retired', async () => {
+    const { getDb, rows } = runsDb();
+    const reg = (id, at) => probeRegistry.register(getDb, { modelId: id, version: '1', labels: [], actor: 't', now: at });
+    await reg('SPRB-BAD', '2026-12-09T01:00:00Z');
+    await reg('SPRB-GOOD', '2026-12-09T02:00:00Z');
+    rows.set('SPRB-NOAT', { modelId: 'SPRB-NOAT', type: 'SAFETY_PROBE', status: 'TRAINING' });
+    const realTransition = probeRegistry.transition;
+    const spy = vi.spyOn(probeRegistry, 'transition').mockImplementation(async (g, id, ...rest) => {
+      if (id === 'SPRB-BAD') throw new Error('boom');
+      return realTransition.call(probeRegistry, g, id, ...rest);
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const retired = await probeRegistry.retireStaleTraining(getDb, { actor: 's', now: '2026-12-09T12:00:00Z' });
+    spy.mockRestore();
+    expect(retired).toEqual(['SPRB-GOOD']);
+    expect(rows.get('SPRB-BAD').status).toBe('TRAINING');
+    expect(rows.get('SPRB-NOAT').status).toBe('TRAINING');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('SPRB-BAD'));
+    warn.mockRestore();
+  });
 });

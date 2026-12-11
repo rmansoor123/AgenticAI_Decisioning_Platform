@@ -47,11 +47,18 @@ export function createModelRegistry({ name, type, idPrefix, framework = 'PyTorch
       const rows = await getDb().query('ml_models', "data->>'type' = ? AND data->>'status' = ?", [type, 'TRAINING'], 100);
       const retired = [];
       for (const { data } of rows) {
-        if (data.modelId === exceptModelId || !(String(data.registeredAt || '') < cutoff)) continue;
-        await this.transition(getDb, data.modelId, { status: 'RETIRED', reason, actor, now });
-        const runs = await getDb().query('model_training_runs', "data->>'modelId' = ? AND data->>'status' = ?", [data.modelId, 'RUNNING'], 20);
-        for (const { data: run } of runs) await getDb().insert('model_training_runs', 'run_id', run.runId, { ...run, status: 'FAILED', completedAt: now, error: reason });
-        retired.push(data.modelId);
+        // Best-effort sweep: a row without registeredAt is never retired, and one failing row never aborts the run.
+        // Known edge (left as is): the cutoff is a fixed 6 h, so a live run longer than that and started by another
+        // process could be retired by this sweep.
+        if (data.modelId === exceptModelId || !data.registeredAt || !(String(data.registeredAt) < cutoff)) continue;
+        try {
+          await this.transition(getDb, data.modelId, { status: 'RETIRED', reason, actor, now });
+          const runs = await getDb().query('model_training_runs', "data->>'modelId' = ? AND data->>'status' = ?", [data.modelId, 'RUNNING'], 20);
+          for (const { data: run } of runs) await getDb().insert('model_training_runs', 'run_id', run.runId, { ...run, status: 'FAILED', completedAt: now, error: reason });
+          retired.push(data.modelId);
+        } catch (err) {
+          console.warn(`[${name}] retireStaleTraining skipped ${data.modelId}: ${err.message}`);
+        }
       }
       return retired;
     },

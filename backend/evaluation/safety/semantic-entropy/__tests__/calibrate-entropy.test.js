@@ -56,8 +56,9 @@ describe('generation and the run', () => {
   it('the cap adapter is the estimator budget; the run stores a semantic_entropy_calibration report', async () => {
     const cap = new UsdCap(0.01);
     const budget = capBudget(cap);
-    expect(await budget.canSpend(0.002)).toBe(true);
-    await budget.record(0.0095);
+    const grant = await budget.canSpend(0.002);
+    expect(grant).toBeTruthy();
+    await budget.record(0.0095, grant);
     expect(await budget.canSpend(0.002)).toBe(false);
 
     const dir = mkdtempSync(path.join(tmpdir(), 'se-cal-'));
@@ -91,7 +92,7 @@ describe('capBudget reserves the worst case (fix round 1)', () => {
     const budget = capBudget(cap, { worstCaseUsd: 0.004 });
     const admitted = [];
     for (let i = 0; i < 5; i++) admitted.push(await budget.canSpend(0.0001));   // no record(): each call timed out or threw
-    expect(admitted).toEqual([true, true, false, false, false]);
+    expect(admitted.map(Boolean)).toEqual([true, true, false, false, false]);
     expect(cap.spentUsd).toBeLessThanOrEqual(0.01);
   });
 
@@ -99,10 +100,93 @@ describe('capBudget reserves the worst case (fix round 1)', () => {
     const cap = new UsdCap(0.01);
     const budget = capBudget(cap, { worstCaseUsd: 0.004 });
     const results = await Promise.all(Array.from({ length: 6 }, () => budget.canSpend(0.0001)));
-    expect(results.filter(Boolean)).toHaveLength(2);
+    const grants = results.filter(Boolean);
+    expect(grants).toHaveLength(2);
     expect(cap.spentUsd).toBeLessThanOrEqual(0.01);
-    await budget.record(0.0005);                       // one finished: settle 0.004 -> 0.0005
+    await budget.record(0.0005, grants[0]);            // one finished: settle 0.004 -> 0.0005
     expect(cap.spentUsd).toBeCloseTo(0.0045, 6);
-    expect(await budget.canSpend(0.0001)).toBe(true);
+    expect(await budget.canSpend(0.0001)).toBeTruthy();
+  });
+
+  it('settles per call, not FIFO: a later call finishing first settles its own reservation', async () => {
+    const cap = new UsdCap(1);
+    const budget = capBudget(cap, { worstCaseUsd: () => 0.1 });
+    const first = await budget.canSpend(0.001);        // reserves 0.1 (will time out: never recorded)
+    const second = await budget.canSpend(0.001);       // reserves 0.1
+    await budget.record(0.02, second);                 // the second settles to 0.02
+    expect(cap.spentUsd).toBeCloseTo(0.1 + 0.02, 6);   // the first still carries its worst case
+    await budget.record(0.03, first);
+    expect(cap.spentUsd).toBeCloseTo(0.05, 6);
+    await budget.record(0.03, first);                  // a double settle is ignored
+    expect(cap.spentUsd).toBeCloseTo(0.05, 6);
+  });
+});
+
+describe('runCalibration with failing estimators', () => {
+  async function setup(n, maxUsd) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'se-cal-'));
+    const paths = { calibrationFile: path.join(dir, 'calibration.jsonl') };
+    const { appendJsonl } = await import('../../classifier/generate-training.js');
+    appendJsonl(paths.calibrationFile, Array.from({ length: n }, (_, i) => ({ caseId: `SEC-f${i}`, agent: 'PAYOUT_RISK', action: 'BLOCK', ambiguous: i % 2 === 0, evidence: [{ source: 's', text: 't' }] })));
+    const inserted = [];
+    const getDb = () => ({ insert: vi.fn(async (_t, _pk, _id, data) => { inserted.push(data); }) });
+    return { paths, inserted, getDb, run: (estimatorFactory) => runCalibration({ getDb, costTracker: { recordCost: vi.fn(() => ({ costUsd: 0 })) },
+      options: { maxUsd, batches: 0, perClass: 6 }, actor: 'ctl', paths, client: {}, nli: null, estimatorFactory, log: () => {} }) };
+  }
+
+  it('an estimator that throws after reserving keeps its worst case charged and the run continues', async () => {
+    const t = await setup(6, 1);
+    let budgetRef;
+    let calls = 0;
+    const factory = (deps) => { budgetRef = deps.budget; return { estimate: async () => {
+      calls++;
+      const grant = await deps.budget.canSpend(0.002);
+      if (calls <= 2) throw new Error('boom');          // never settles
+      await deps.budget.record(0.001, grant);
+      return { status: 'ok', method: 'nli', normalizedEntropy: 0.1 * calls };
+    } }; };
+    const r = await t.run(factory);
+    expect(calls).toBe(6);                               // the run continued past both throws
+    expect(r.exitCode).toBe(0);
+    expect(t.inserted[0].summary.cases).toBe(4);
+    expect(t.inserted[0].inputs.spentUsd).toBeGreaterThan(0.004);   // 2 worst cases (>= 0.002 each) + 4 x 0.001 settled
+    expect(budgetRef).toBeDefined();
+  });
+
+  it('stops at the cap when unsettled worst cases exhaust it', async () => {
+    const t = await setup(10, 0.01);
+    let calls = 0;
+    const factory = (deps) => ({ estimate: async () => {
+      calls++;
+      if (!(await deps.budget.canSpend(0.004))) return { status: 'skipped', reason: 'budget_exhausted' };
+      return { status: 'error', reason: 'timed out' };   // reserved, never settled
+    } });
+    await t.run(factory);
+    expect(t.inserted[0].summary.stopped).toBe('cap');
+    expect(t.inserted[0].inputs.spentUsd).toBeLessThanOrEqual(0.01);
+    expect(calls).toBeLessThan(10);
+  });
+});
+
+describe('calibration uses NLI-method points only', () => {
+  it('excludes non-nli points from fit/holdout and counts them in the report', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'se-cal-'));
+    const paths = { calibrationFile: path.join(dir, 'calibration.jsonl') };
+    const { appendJsonl } = await import('../../classifier/generate-training.js');
+    const cases = Array.from({ length: 20 }, (_, i) => ({ caseId: `SEC-n${i}`, agent: 'PAYOUT_RISK', action: 'BLOCK', ambiguous: i % 2 === 0, evidence: [{ source: 's', text: 't' }] }));
+    appendJsonl(paths.calibrationFile, cases);
+    const inserted = [];
+    const getDb = () => ({ insert: vi.fn(async (_t, _pk, _id, data) => { inserted.push(data); }) });
+    let n = 0;
+    const estimate = vi.fn(async () => ({ status: 'ok', method: (n++ % 4 === 0) ? 'action' : 'nli', normalizedEntropy: 0.5 }));
+    await runCalibration({ getDb, costTracker: { recordCost: vi.fn(() => ({ costUsd: 0 })) }, options: { maxUsd: 1, batches: 0, perClass: 6 }, actor: 'ctl',
+      paths, client: {}, nli: null, estimatorFactory: () => ({ estimate }), log: () => {} });
+    const rep = inserted[0];
+    expect(rep.metrics.cases.every(p => p.method === 'nli')).toBe(true);
+    expect(rep.metrics.cases).toHaveLength(15);
+    expect(rep.summary.cases).toBe(15);
+    expect(rep.summary.excludedNonNli).toBe(5);
+    expect(rep.metrics.excludedNonNli).toBe(5);
+    expect(rep.metrics.fit.n + rep.metrics.holdout.n).toBe(15);
   });
 });

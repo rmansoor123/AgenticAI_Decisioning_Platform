@@ -235,6 +235,17 @@ describe('gated attention fusion (c2b)', () => {
     const jb = await new WhiteboxLayer({ client: withAttention(0.6, 0.9) }).evaluate('x', { checkpoint: 'agent_input', policies: [JB], priorScores: { 'TS-JB': 0.4 } });
     expect(jb.scores).toEqual({});                                                // a label the bundle lacks for jailbreak: no-op, never fused
   });
+
+  it('ignores an attention score whose label is not injection (ruling 16), even when the probe label matches it', async () => {
+    const client = lab({ jailbreak: 0.6 });
+    client.whiteboxScore.mockImplementationOnce(async () => ({ modelId: 'SPRB-1', scores: { jailbreak: 0.6 }, layers: { jailbreak: 22 }, truncated: false,
+      earlyExit: {}, earlyExitFingerprint: 'fp9', attention: { ratio: 0.3 }, latency: {},
+      attentionScore: { label: 'jailbreak', probability: 0.95, fingerprint: 'af1' }, attentionGateFingerprint: 'af1' }));
+    const out = await new WhiteboxLayer({ client }).evaluate('x', { checkpoint: 'agent_input', policies: [JB], priorScores: { 'TS-JB': 0.4 } });
+    expect(out.scores).toEqual({ 'TS-JB': 0.6 });
+    expect(out.evidence['TS-JB'][0].attentionProbability).toBeUndefined();
+    expect(out.evidence['TS-JB'][0].fusedWithAttention).toBeUndefined();
+  });
 });
 
 describe('attention gate fingerprint is per card (c2b fix 1)', () => {

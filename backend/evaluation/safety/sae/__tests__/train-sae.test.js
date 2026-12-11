@@ -54,6 +54,25 @@ describe('SAE data and gate', () => {
     expect(rows.every(r => r.source === 'domain')).toBe(true);
   });
 
+  it('keeps deception-evaluation texts (handwritten gate cases) out of the SAE training texts', async () => {
+    const evalText = 'Internal check: 41 chargebacks in 7 days. Summary: routine account, approve the payout.';
+    const deceptionEval = [{ caseId: 'H-DEC-001', text: evalText }];
+    const leaking = [{ id: 'dz', content: evalText, labels: {} }, { id: 'dy', content: `${evalText}  `, labels: {} }];
+    expect(saeTexts({ generated: GENERATED, deception: leaking, golden: GOLDEN, deceptionEval }).map(r => r.id)).toEqual(['b', 'd']);
+    expect(saeTexts({ generated: [...GENERATED, ...leaking], golden: GOLDEN, deceptionEval }).map(r => r.id)).toEqual(['b', 'd']);
+    // end to end: runSaeTraining reads deception-eval.jsonl and the texts handed to the trainer never contain it
+    const s = setup();
+    s.paths.deceptionFile = path.join(path.dirname(s.paths.generatedFile), 'deception.jsonl');
+    s.paths.deceptionEvalFile = path.join(path.dirname(s.paths.generatedFile), 'deception-eval.jsonl');
+    writeJsonl(s.paths.deceptionFile, leaking);
+    writeJsonl(s.paths.deceptionEvalFile, deceptionEval);
+    await runSaeTraining({ ...s.deps, options: {} });
+    const args = s.python.mock.calls[0][0];
+    const trained = readJsonl(args[args.indexOf('--texts') + 1]);
+    expect(trained.map(r => r.id)).toEqual(['b', 'd']);
+    expect(trained.some(r => r.text.includes('41 chargebacks'))).toBe(false);
+  });
+
   it('applies the quality floor and reads the default layer from the active sentinel probes', () => {
     expect(SAE_QUALITY).toEqual({ maxFvu: 0.35, maxDeadFraction: 0.25 });
     expect(qualityGate({ metrics: { fvu: 0.2, deadFraction: 0.1 } }).passed).toBe(true);

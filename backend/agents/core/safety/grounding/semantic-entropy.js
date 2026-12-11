@@ -95,12 +95,13 @@ export class SemanticEntropyEstimator {
   async _admitted({ agentId, action, evidence, base }) {
     const budget = partitionFor(this.budget, SEMANTIC_ENTROPY_PARTITION);
     const limiter = partitionFor(this.rateLimiter, 'final_decision');
-    if (!(await budget.canSpend(this.estimateUsdPerSample * this.samples))) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
+    const grant = await budget.canSpend(this.estimateUsdPerSample * this.samples);
+    if (!grant) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
     if (limiter && !limiter.tryAcquire()) return { ...base, status: 'skipped', reason: 'rate_limited' };
-    return this._estimate({ agentId, action, evidence, base, budget });
+    return this._estimate({ agentId, action, evidence, base, budget, grant });
   }
 
-  async _estimate({ agentId, action, evidence, base, budget }) {
+  async _estimate({ agentId, action, evidence, base, budget, grant }) {
     const boundary = this.boundaryFn();
     const items = evidence.slice(0, 12).map(e => `[${e.id} · ${e.source} · ${e.trust}] ${String(e.text ?? '').slice(0, 1500)}`).join('\n');
     const started = performance.now();
@@ -112,7 +113,7 @@ export class SemanticEntropyEstimator {
     });
     const usage = response.usage || {};
     const { costUsd = 0 } = this.costTracker.recordCost(COST_AGENT_ID, this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, performance.now() - started) || {};
-    await budget.record(costUsd);
+    await budget.record(costUsd, grant);   // grant: the canSpend result, so a reserving budget settles this call's own reservation
     const samples = (response.choices || []).map(c => { try { return JSON.parse(c.message?.content ?? ''); } catch { return null; } })
       .filter(s => s && ACTIONS.includes(s.action) && typeof s.statement === 'string' && s.statement.trim())
       .map(s => ({ action: s.action, statement: s.statement.trim().slice(0, 300) }));

@@ -28,7 +28,7 @@
  *    special token that survived neutralisation) is a suspicious-input signal, not a silent drop: the skip reason is
  *    `suspicious_input:added_token_in_data`, recorded on the verdict's whitebox layer entry. No score, no certainty,
  *    no breaker failure; the later layers (LLM judge in the band) still run.
- * Cache tag: the active bundle's modelId (+ early-exit fingerprint), seeded from /health probes and learnt from responses.
+ * Cache tag: the active bundle's modelId (+ early-exit fingerprint, + `+att:<fp>` when the golden attention gate is allowed), seeded from /health probes and learnt from responses.
  */
 import { toText, headTail, bandFloor, LayerSkippedError, AGENT_CHECKPOINTS } from '../constants.js';
 import { isNoModel } from './safety-lab-client.js';
@@ -187,8 +187,8 @@ export class WhiteboxLayer {
       const prob = res?.scores?.[label];
       if (typeof prob !== 'number' || !Number.isFinite(prob)) continue; // label the bundle lacks: no-op
       const v = Math.min(1, Math.max(0, prob));
-      const att2 = res?.attentionScore;
-      const attentionProbability = att2 && att2.label === label && typeof att2.probability === 'number' && Number.isFinite(att2.probability)
+      const att2 = res?.attentionScore;   // ruling 16: fused only when the score's label is 'injection'
+      const attentionProbability = att2 && att2.label === 'injection' && att2.label === label && typeof att2.probability === 'number' && Number.isFinite(att2.probability)
         ? round(Math.min(1, Math.max(0, att2.probability))) : null;
       const fused = attentionProbability === null ? v : Math.max(v, attentionProbability);
       const wouldHigh = !truncated && v >= this.certainHigh;               // certainty from the probe only
@@ -202,7 +202,7 @@ export class WhiteboxLayer {
         probability: round(v),
         // Transformer layer the probe reads. Not `layer`: the cascade tags merged evidence { layer: 'whitebox', ...e }.
         probeLayer: res?.layers?.[label] ?? null,
-        // Attention Tracker split: evidence only in c1, never part of the score.
+        // Attention Tracker split: always evidence; it enters the score only through the gated attentionProbability below (c2b).
         attentionRatio: num(att.ratio),
         instructionAttention: num(att.instructionMass),
         dataAttention: num(att.dataMass),

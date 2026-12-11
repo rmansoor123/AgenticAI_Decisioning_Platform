@@ -109,3 +109,14 @@ def test_train_sae_skips_and_counts_texts_refused_for_added_tokens(tmp_path, tin
     monkeypatch.setattr(SentinelModel, "capture", lambda self, text, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
     with pytest.raises(RuntimeError, match="boom"):
         train_sae.main(args(tmp_path, tiny_qwen_dir, tmp_path / "out2"), available_fn=lambda: 64 * GIB)
+
+
+def test_dead_fraction_is_not_vacuous_on_a_short_run():
+    # 2 steps of 8 tokens, k = 2 of 256 latents: at most 32 latents can ever fire, so most are dead (the old guard reported 0.0)
+    import numpy as np
+    rng = np.random.default_rng(1)
+    mm = rng.normal(size=(24, 16)).astype(np.float32)
+    idx = np.arange(24)
+    _, metrics = train_sae.train(mm, idx[:16], idx[16:], d_sae=256, k=2, epochs=1, batch=8, lr=1e-3, scale=1.0, device="cpu", log=lambda *_: None)
+    assert metrics["deadFraction"] >= 0.8
+    assert metrics["deadFraction"] <= 1.0

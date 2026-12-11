@@ -330,7 +330,9 @@ def attention_score(card, attention, scored):
     ratio = (attention or {}).get("ratio")
     if gate.get("allowed") is not True or ratio is None or gate.get("label") not in scored:
         return None
-    p = 1.0 / (1.0 + math.exp(-(gate["a"] * (1.0 - ratio) + gate["b"])))
+    x = gate["a"] * (1.0 - ratio) + gate["b"]
+    # overflow-safe sigmoid: never exponentiate a large positive argument
+    p = 1.0 / (1.0 + math.exp(-x)) if x >= 0 else math.exp(x) / (1.0 + math.exp(x))
     return {"label": gate["label"], "probability": round(p, 6), "fingerprint": gate.get("fingerprint")}
 
 

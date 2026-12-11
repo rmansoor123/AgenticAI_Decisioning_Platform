@@ -94,20 +94,27 @@ export function calibrationReport(points, { configured, criteria = CALIBRATION_G
 }
 
 /** The estimator's budget, backed by the run's own USD cap (no live partition is touched). canSpend RESERVES the worst
- *  case synchronously (so concurrent in-flight calls cannot jointly exceed the cap); record() settles one reservation
- *  to the actual cost. A call that throws or times out never records, so its worst case stays charged (as cappedCall does).
- *  `worstCaseUsd` may be a number or a () => number (the per-case bound); the default is the amount asked about. */
+ *  case synchronously (so concurrent in-flight calls cannot jointly exceed the cap) and returns a per-call handle
+ *  (truthy; false when the call does not fit). record(costUsd, handle) settles THAT reservation to the actual cost,
+ *  whatever order calls finish in; a settled handle is ignored the second time. A call that throws or times out never
+ *  records, so its worst case stays charged (as cappedCall does). A record() with no handle just adds the cost on top.
+ *  `worstCaseUsd` may be a number or a () => number (the per-case bound); the default is the amount asked about.
+ *  Deviation from the brief's record(handle, cost): the cost comes first so the production budget contract
+ *  record(costUsd) is unchanged; the estimator passes the canSpend result as an optional second argument. */
 export function capBudget(cap, { worstCaseUsd = null } = {}) {
-  const reserved = [];
   return {
     canSpend: async (usd) => {
       const worst = Math.max(usd, typeof worstCaseUsd === 'function' ? worstCaseUsd() : (worstCaseUsd ?? 0));
       if (!cap.fits(worst)) return false;
       cap.record(worst);
-      reserved.push(worst);
-      return true;
+      return { worst, settled: false };
     },
-    record: async (usd) => cap.record(usd - (reserved.shift() ?? 0))
+    record: async (usd, handle) => {
+      if (!handle || typeof handle !== 'object') { cap.record(usd); return; }
+      if (handle.settled) return;
+      handle.settled = true;
+      cap.record(usd - handle.worst);
+    }
   };
 }
 
@@ -175,23 +182,30 @@ export async function runCalibration({ getDb, options = {}, actor = 'se-calibrat
   const budget = capBudget(cap, { worstCaseUsd: () => nextWorstCase });
   const estimator = estimatorFactory({ client, nli, budget, costTracker, samples: 5, threshold: 0.5, timeoutMs: 30000 });
   const points = [];
+  let excludedNonNli = 0;   // action-only (NLI down) points are a different statistic: kept out of fit/holdout, counted
   let stopped = gen.stopped;
   for (const c of cases) {
     const evidence = c.evidence.map((e, i) => ({ id: `E${i + 1}`, source: e.source, trust: 'INTERNAL', text: e.text }));
     nextWorstCase = estimatorWorstCaseUsd(evidence);
-    const u = await estimator.estimate({ agentId: c.agent, action: c.action, caseId: c.caseId,
-      evidence });
+    let u;
+    try {
+      u = await estimator.estimate({ agentId: c.agent, action: c.action, caseId: c.caseId, evidence });
+    } catch (err) {
+      log(`estimate failed for ${c.caseId}: ${String(err?.message || err).slice(0, 120)}`);   // its worst case stays charged
+      continue;
+    }
     if (u.status === 'skipped' && u.reason === 'budget_exhausted') { stopped = 'cap'; break; }
     if (u.status !== 'ok' || typeof u.normalizedEntropy !== 'number') continue;
+    if (u.method !== 'nli') { excludedNonNli++; continue; }
     points.push({ caseId: c.caseId, ambiguous: c.ambiguous, split: splitOf(c.caseId), normalizedEntropy: u.normalizedEntropy, method: u.method });
   }
   const configured = Number(process.env.SAFETY_SEMANTIC_ENTROPY_THRESHOLD || 0.5);
   const report = calibrationReport(points, { configured });
   const summary = { recommendedThreshold: report.recommendedThreshold, configuredThreshold: configured, holdoutAuroc: report.holdout.auroc,
-    clearAbstainRate: report.holdout.clearAbstainRate, ambiguousAbstainRate: report.holdout.ambiguousAbstainRate, passed: report.passed, cases: points.length,
+    clearAbstainRate: report.holdout.clearAbstainRate, ambiguousAbstainRate: report.holdout.ambiguousAbstainRate, passed: report.passed, cases: points.length, excludedNonNli,
     ...(stopped ? { stopped } : {}) };
   const stored = await recordLabReport(getDb, { kind: 'semantic_entropy_calibration', actor, summary,
-    metrics: { fit: report.fit, holdout: report.holdout, reasons: report.reasons, cases: points },
+    metrics: { fit: report.fit, holdout: report.holdout, reasons: report.reasons, excludedNonNli, cases: points },
     inputs: { maxUsd, batches, perClass, spentUsd: round4(cap.spentUsd), estimator: { samples: 5, model: GEN_MODEL } } });
   log(`calibration ${stored.reportId}: ${report.passed ? `recommended threshold ${report.recommendedThreshold}` : `no recommendation (${report.reasons.join('; ')})`}; configured ${configured}; spent $${cap.spentUsd.toFixed(4)} of $${maxUsd}`);
   return { exitCode: 0, report: stored };
