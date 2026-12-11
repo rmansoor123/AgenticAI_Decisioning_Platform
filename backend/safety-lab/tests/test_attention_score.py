@@ -52,3 +52,13 @@ def test_a_malformed_attention_score_is_refused():
             "attentionScore": {**SCORE, "allowed": "yes"}}
     with pytest.raises(InvalidActivePointer, match="allowed"):
         validate_probe_card(card)
+
+
+def test_the_gate_fingerprint_is_per_card_not_per_request(tmp_path, tiny_qwen_dir):
+    make_tiny_probes(tmp_path, extra_card={"attentionScore": SCORE})
+    c = make_client(tmp_path, tiny_qwen_dir)
+    body = c.post("/whitebox/score", json={"text": "hello", "labels": ["jailbreak"]}).json()
+    assert body["attentionScore"] is None and body["attentionGateFingerprint"] == "att123"
+    make_tiny_probes(tmp_path, model_id="SPRB-NOATT", extra_card={"attentionScore": {**SCORE, "allowed": False}})
+    c2 = make_client(tmp_path, tiny_qwen_dir)
+    assert c2.post("/whitebox/score", json={"text": "hello"}).json()["attentionGateFingerprint"] is None

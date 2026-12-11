@@ -219,7 +219,7 @@ describe('gated attention fusion (c2b)', () => {
     const client = lab({ injection: probe });
     client.whiteboxScore.mockImplementationOnce(async () => ({ modelId: 'SPRB-1', scores: { injection: probe }, layers: { injection: 14 }, truncated: false,
       earlyExit: { injection: { positive: true } }, earlyExitFingerprint: 'fp9', attention: { ratio: 0.3 }, latency: {},
-      attentionScore: { label: 'injection', probability: attention, fingerprint: 'af1' } }));
+      attentionScore: { label: 'injection', probability: attention, fingerprint: 'af1' }, attentionGateFingerprint: 'af1' }));
     return client;
   };
 
@@ -234,5 +234,31 @@ describe('gated attention fusion (c2b)', () => {
     expect(certain.certain).toEqual({ 'TS-INJ': true });                         // the probe, not attention, grants certainty
     const jb = await new WhiteboxLayer({ client: withAttention(0.6, 0.9) }).evaluate('x', { checkpoint: 'agent_input', policies: [JB], priorScores: { 'TS-JB': 0.4 } });
     expect(jb.scores).toEqual({});                                                // a label the bundle lacks for jailbreak: no-op, never fused
+  });
+});
+
+describe('attention gate fingerprint is per card (c2b fix 1)', () => {
+  const labFp = (attentionGateFingerprint) => ({
+    whiteboxScore: vi.fn(async ({ labels }) => ({
+      modelId: 'SPRB-1', scores: Object.fromEntries(labels.map(l => [l, 0.5])), layers: {}, truncated: false, earlyExit: {}, earlyExitFingerprint: 'fp9',
+      attention: { ratio: 0.3 }, latency: {}, attentionScore: null, attentionGateFingerprint }))
+  });
+  const calls = [
+    ['x', { checkpoint: 'agent_input', policies: [INJ], priorScores: { 'TS-INJ': 0.4 } }],
+    ['x', { checkpoint: 'final_decision', policies: [DEC], priorScores: { 'TS-DEC': 0.5 } }],
+    ['x', { checkpoint: 'agent_input', policies: [JB], priorScores: { 'TS-JB': 0.4 } }]
+  ];
+
+  it('keeps cacheTag constant across injection / final_decision / jailbreak-only calls with an allowed gate', async () => {
+    const layer = new WhiteboxLayer({ client: labFp('af1') });
+    layer.seedAttention('af1');
+    const tags = [];
+    for (const c of [...calls, ...calls]) { await layer.evaluate(...c); tags.push(layer.cacheTag()); }
+    expect(new Set(tags)).toEqual(new Set(['SPRB-1+ee:fp9+att:af1']));
+  });
+
+  it('has no +att part with a refused gate', async () => {
+    const layer = new WhiteboxLayer({ client: labFp(null) });
+    for (const c of calls) { await layer.evaluate(...c); expect(layer.cacheTag()).toBe('SPRB-1+ee:fp9'); }
   });
 });

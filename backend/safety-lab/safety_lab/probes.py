@@ -334,6 +334,12 @@ def attention_score(card, attention, scored):
     return {"label": gate["label"], "probability": round(p, 6), "fingerprint": gate.get("fingerprint")}
 
 
+def attention_gate_fingerprint(card):
+    """Per-card (request-independent) fingerprint of an allowed attention gate, else None: the layer's cache-tag part."""
+    gate = card.get("attentionScore") or {}
+    return gate.get("fingerprint") if gate.get("allowed") is True else None
+
+
 class WhiteboxService:
     SENTINEL_SLOT = "sentinel"
     PROBES_SLOT = "probes"
@@ -488,6 +494,7 @@ class WhiteboxService:
                     "earlyExitFingerprint": (card.get("earlyExit") or {}).get("fingerprint"),
                     "evidenceGate": card.get("evidenceGate") or {},
                     "attentionScore": attention_score(card, cap.attention, scored),
+                    "attentionGateFingerprint": attention_gate_fingerprint(card),
                     "saeFeatures": sae_features, "saeModelId": sae_model,
                     "latency": {"forwardMs": round(cap.forward_ms, 2), "probeMs": round(probe_ms, 3)}}
         raise NoActiveProbes()

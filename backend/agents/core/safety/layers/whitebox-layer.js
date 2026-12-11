@@ -164,7 +164,7 @@ export class WhiteboxLayer {
     if (res?.modelId) {
       this.seedModelId(res.modelId);
       this.seedEarlyExit(res.earlyExitFingerprint);
-      this.seedAttention(res?.attentionScore?.fingerprint ?? null);
+      this.seedAttention(res?.attentionGateFingerprint ?? null);   // per card, never per request: the tag must not flap
     }
     // FI1: certainty only on fully-seen content.
     const truncated = clipped || res?.truncated === true;
