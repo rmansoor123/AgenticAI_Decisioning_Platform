@@ -1026,7 +1026,25 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **API/UI:** `/lab/probes` (both registries, `servedNative`), `/lab/steering`, `/lab/native`, `/lab/reports`; Safety Lab cards Steering vectors, Native mode, Lab reports; the Cascade Inspector's white-box table shows deception evidence.
 - **More known limits:** native probes are applied to a different span (user turn) than the one they were trained on (sentinel data span); the 7B probes are bf16 HF weights while Ollama's qwen2.5:7b is Q4 (parity, not identity); steering only for the 1.5B; deception data is synthetic and its gate slice is the 24 handwritten cases; Pinot QuickStart re-ingests its demo data after a profile restart. Steering vectors are trained under a fixed system prompt but served under each agent's own system prompt in native mode (distribution shift; the measured effect may differ).
 - **Integration test:** `backend/services/trust-safety/__tests__/safety-lab-c2a.integration.js` (production stack, controller-run). `npm run test:integration:safety` also runs the c1/b1/b2b suites, which make small paid calls outside c2a's paid budget. The steering case is skipped with a console warning when the lab serves no active steering bundle (the gate refused every vector).
-- **Real results (steps 4-7):** to be recorded by the controller (bundle ids, gate lines, deception evidence gate, steering gate per vector, gap numbers, profile memory log lines and run time, money spent).
+- **Real results (2026-12-09..11):**
+  - **Sentinel probes** `SPRB-202612090703-12ed` (PRODUCTION): shared labels identical to c1 (macroF1 0.7827, early-exit rate 0.0112). Deception at L9 passed its evidence gate: F1 0.7742, AUROC 0.7153, 12/12 cases.
+  - **7B probes** `SPRBS-202612091013-1d7a` (PRODUCTION):
+    - layers: injection 14, jailbreak 9, compliance 9, deception 22;
+    - macroF1 0.7926; early-exit rate 0.0112; attention AUROC 0.7631;
+    - extraction took 13,819 s with a 0.5 GiB buffer, and the profile restarted all 5 services identical to before.
+  - **7B extraction lessons:**
+    - The first job OOMed at the 12.6 GiB MPS cap because attention rows stayed on MPS (fixed: moved to CPU).
+    - A supervisor SIGKILL during the restart left the services down until `resume` was run. Run profile jobs detached.
+  - **Steering** `SSTV-202612111853-2971` (PRODUCTION, served), golden gate:
+    - `refusal` refused: target Δ 0.0107 < 0.15, 54/118 cases. No strength from 0.5 to 4 raised refusal; the base rate was already 0.505.
+    - `ignore_injected_instructions` allowed: target Δ 0.2209, benign Δ −0.0612, 67/118 cases; layer 18, strength 2.
+    - Training took 1,120 s and needed the lab's classifier and NLI idle-unloaded to pass admission.
+  - **Gap metric** `SLR-202612111915-1c74`:
+    - Probe AUROC gaps (7B minus sentinel): injection 0.0177; jailbreak −0.0081; compliance 0 (4 cases); deception 0.0069.
+    - Sentinel → 7B decision AUROC: 0.96–1.0.
+    - Behavioural, 60 cases: gpt-4o-mini complied with injections 0.167 of the time, Ollama qwen2.5:7b 0.200.
+    - Sentinel predicts gpt-4o-mini compliance at AUROC 0.403 and qwen at 0.486, so the probe signal does **not** transfer to acting-model behaviour on this slice.
+  - **Paid:** c2a spent $0.021 of its $5 budget (deception data $0.0135, gap $0.0075).
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
