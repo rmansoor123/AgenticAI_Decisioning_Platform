@@ -19,6 +19,7 @@
     "safety:sae:label": "node backend/evaluation/safety/sae/label-sae.js",
     "safety:whitebox:steer": "node backend/evaluation/safety/whitebox/train-steering.js",
     "safety:whitebox:gap": "node backend/evaluation/safety/whitebox/gap-metric.js",
+    "safety:whitebox:circuit-breaker": "node backend/evaluation/safety/whitebox/circuit-breaker.js",
     "safety:whitebox:train": "node backend/evaluation/safety/whitebox/train-probes.js",
     "dev": "vite",
     "build": "vite build",
