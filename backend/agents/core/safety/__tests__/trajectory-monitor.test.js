@@ -10,7 +10,7 @@ function fakeStore() {
     observations: [], alerts: [], baselines: new Map(),
     verify: vi.fn(async () => {}),
     saveObservation: vi.fn(async (o) => { s.observations.push(o); }),
-    listObservations: vi.fn(async ({ agentId, sinceIso }) => s.observations.filter(o => o.agentId === agentId && o.observedAt >= sinceIso)),
+    listObservations: vi.fn(async ({ agentId, sinceIso, untilIso, limit = 5000 }) => s.observations.filter(o => o.agentId === agentId && o.observedAt >= sinceIso && (!untilIso || o.observedAt < untilIso)).slice(0, limit)),
     loadBaselines: vi.fn(async () => [...s.baselines].map(([agentId, baseline]) => ({ agentId, baseline }))),
     saveBaseline: vi.fn(async (agentId, baseline) => { s.baselines.set(agentId, baseline); }),
     saveAlert: vi.fn(async (a) => { s.alerts.push(a); }),
@@ -84,16 +84,17 @@ describe('TrajectoryMonitor', () => {
   it('suggests quarantine only when anomalies are sustained (3 medium alerts within 60 min)', async () => {
     const { m, clock } = monitorWith();
     await warm(m);
-    const odd = { agentId: 'PAYOUT_RISK', tools: ['send_wire'], action: 'APPROVE', tier: 0 };
-    const a1 = (await m.observeRun(odd)).alert;
+    // Distinct never-seen tools: repeat unlikely-only anomalies are suppressed (fix round 1) and do not count.
+    const odd = (n) => ({ agentId: 'PAYOUT_RISK', tools: [`send_wire_${n}`], action: 'APPROVE', tier: 0 });
+    const a1 = (await m.observeRun(odd(1))).alert;
     clock.t += 10 * 60000;
-    const a2 = (await m.observeRun(odd)).alert;
+    const a2 = (await m.observeRun(odd(2))).alert;
     clock.t += 10 * 60000;
-    const a3 = (await m.observeRun(odd)).alert;
+    const a3 = (await m.observeRun(odd(3))).alert;
     expect([a1.suggestion, a2.suggestion]).toEqual([null, null]);
     expect(a3.suggestion).toMatchObject({ action: 'quarantine', reason: '3 trajectory alerts within 60 min' });
     clock.t += 2 * 3600000;
-    expect((await m.observeRun(odd)).alert.suggestion).toBe(null);
+    expect((await m.observeRun(odd(4))).alert.suggestion).toBe(null);
   });
 
   it('checkDrift alerts on a decision-distribution shift (7 d vs the 7 d before), once per cooldown', async () => {
@@ -194,12 +195,55 @@ describe('TrajectoryMonitor live-path rulings (F3 and review carry-overs)', () =
     expect(MONITOR_DEFAULTS.maxAgents).toBeGreaterThan(0);
   });
 
-  it('a suspicious-sequence match never raises an alert on its own, even past warm-up', async () => {
+  it('a suspicious-sequence match never raises an alert on its own, even past warm-up (sequence likely under the baseline)', async () => {
+    const SUS = ['search_knowledge_base', 'request_fraud_investigation'];
+    const { m, store } = monitorWith();
+    for (let i = 0; i < MONITOR_DEFAULTS.minRuns; i++) await m.observeRun({ agentId: 'SELLER_ONBOARDING', tools: i % 2 ? SUS : NORMAL, action: 'REVIEW', tier: 1 });
+    const before = m.baselines.get('SELLER_ONBOARDING').runs;
+    const out = await m.observeRun({ agentId: 'SELLER_ONBOARDING', tools: SUS, action: 'REVIEW', tier: 1 });
+    expect(out.observation.warming).toBe(false);
+    expect(out.observation.signals).toEqual(['suspicious_sequence']);
+    expect(out.alert).toBe(null);
+    expect(store.alerts).toHaveLength(0);
+    expect(m.baselines.get('SELLER_ONBOARDING').runs).toBe(before + 1);
+  });
+
+  it('judge=null: a behaviour shift alerts once per hour (repeats suppressed and counted, never counted toward quarantine), then is learnt after 10 recurrences', async () => {
+    const { m, store, clock } = monitorWith();
+    await warm(m);
+    const SHIFT = ['get_payout_history', 'check_bank_change_timing'];   // known tools, unlikely order/length
+    const run = () => m.observeRun({ agentId: 'PAYOUT_RISK', tools: SHIFT, action: 'APPROVE', tier: 0 });
+    const first = await run();
+    expect(first.observation.signals).toEqual(['unlikely_sequence']);
+    expect(first.alert).not.toBe(null);
+    for (let i = 0; i < 4; i++) { clock.t += 60000; expect((await run()).alert).toBe(null); }
+    expect(store.alerts).toHaveLength(1);
+    expect(m.status().agents[0].suppressedAlerts).toBe(4);
+    expect(m.status().agents[0].recentAlerts).toBe(1);
+    for (let i = 0; i < 5; i++) { clock.t += 60000; await run(); }   // 10th occurrence of the fingerprint: learnt
+    clock.t += 2 * 3600000;
+    const after = await run();
+    expect(after.observation.signals).not.toContain('unlikely_sequence');
+    expect(after.alert).toBe(null);
+  });
+
+  it('judge=null: a run with a new tool never trains from recurrence', async () => {
     const { m } = monitorWith();
-    await warm(m, MONITOR_DEFAULTS.minRuns, 'SELLER_ONBOARDING');
-    for (let i = 0; i < 5; i++) await m.observeRun({ agentId: 'SELLER_ONBOARDING', tools: ['search_knowledge_base', 'request_fraud_investigation'], action: 'REVIEW', tier: 1 });
-    const last = await m.observeRun({ agentId: 'SELLER_ONBOARDING', tools: ['search_knowledge_base', 'request_fraud_investigation'], action: 'REVIEW', tier: 1 });
-    expect(last.observation.signals).not.toContain('new_tool');
+    await warm(m);
+    for (let i = 0; i < 15; i++) await m.observeRun({ agentId: 'PAYOUT_RISK', tools: ['send_wire'], action: 'APPROVE', tier: 0 });
+    expect(m.baselines.get('PAYOUT_RISK').tools.has('send_wire')).toBe(false);
+  });
+
+  it('checkDrift queries each window separately: > limit rows in the newest window does not truncate the reference away', async () => {
+    const now = Date.parse('2026-12-11T12:00:00Z');
+    const { m, store } = monitorWith({ now });
+    m.config.driftQueryLimit = 100;
+    const at = (msAgo) => new Date(now - msAgo).toISOString();
+    for (let i = 0; i < 150; i++) store.observations.push({ agentId: 'BUSY', action: 'APPROVE', tier: 0, observedAt: at(10 * DAY) });
+    for (let i = 0; i < 150; i++) store.observations.push({ agentId: 'BUSY', action: 'REJECT', tier: 0, observedAt: at(2 * DAY) });
+    const alert = await m.checkDrift('BUSY');
+    expect(alert.signals.map(x => x.type)).toContain('decision_drift');
+    expect(alert.signals[0].sampled).toBe(true);
   });
 });
 

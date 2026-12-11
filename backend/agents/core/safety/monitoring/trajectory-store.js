@@ -17,8 +17,10 @@ export class TrajectoryStore {
     await this.getDb().insert(T.observations, 'observation_id', o.observationId, o);
   }
 
-  async listObservations({ agentId, sinceIso, limit = 5000 }) {
-    const rows = await this.getDb().query(T.observations, "data->>'agentId' = ? AND data->>'observedAt' >= ?", [agentId, sinceIso], limit);
+  async listObservations({ agentId, sinceIso, untilIso = null, limit = 5000 }) {
+    const rows = untilIso
+      ? await this.getDb().query(T.observations, "data->>'agentId' = ? AND data->>'observedAt' >= ? AND data->>'observedAt' < ?", [agentId, sinceIso, untilIso], limit)
+      : await this.getDb().query(T.observations, "data->>'agentId' = ? AND data->>'observedAt' >= ?", [agentId, sinceIso], limit);
     return rows.map(r => r.data).filter(Boolean);
   }
 

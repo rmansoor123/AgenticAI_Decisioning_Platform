@@ -14,7 +14,7 @@
  * access to the controls. The sustained-alert window is in memory (it restarts with the gateway).
  * Domain-agnostic: no import from services/ or evaluation/.
  */
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import { NgramBaseline } from './ngram-baseline.js';
 import { psi, windowCounts } from './drift.js';
 import { suspiciousSequences, CORE_TRAJECTORY_PATTERNS } from './sequence-signals.js';
@@ -29,6 +29,11 @@ export const MONITOR_DEFAULTS = Object.freeze({
   // Live-path bounds (the monitor runs on every agent decision and must never grow without limit).
   maxAgents: 200,        // tracked agents (baselines + per-agent maps); runs for further agents are ignored
   maxInFlight: 100,      // concurrent observeRun calls (a slow store/judge sheds load instead of queueing); excess runs are dropped
+  unlikelyCooldownMs: 3600000,  // at most one unlikely_sequence-only alert per agent per hour; later ones are counted (suppressed), not stored
+  fingerprintRecurrences: 10,   // judge unavailable: an unlikely-only sequence is learnt once the same fingerprint recurred this often...
+  fingerprintWindowMs: 7 * DAY, // ...within this window
+  maxFingerprints: 500,         // fingerprints tracked per agent (oldest evicted)
+  driftQueryLimit: 5000,        // rows per drift window query (each window is queried on its own)
   maxNewToolKeys: 2000   // new_tool dedupe entries kept in memory (expired ones are pruned first)
 });
 export const SIGNAL_SEVERITY = Object.freeze({
@@ -53,6 +58,9 @@ export class TrajectoryMonitor {
     this.recentAlerts = new Map();   // agentId -> alert timestamps within the sustained window
     this.lastDrift = new Map();      // `${agentId}|${signal}` -> last drift alert time
     this.lastNewTool = new Map();    // `${agentId}|${tool}` -> last new_tool signal time
+    this.lastUnlikely = new Map();   // agentId -> last time an unlikely_sequence alert was raised
+    this.suppressed = new Map();     // agentId -> unlikely-only alerts suppressed by the cooldown
+    this.fingerprints = new Map();   // agentId -> Map(fingerprint -> { count, first }) for unlikely-only runs
     this.inFlight = 0;
     this.dropped = 0;
     this.warned = new Set();
@@ -68,7 +76,10 @@ export class TrajectoryMonitor {
 
   async init() {
     for (const row of await this.store.loadBaselines()) {
-      if (this.baselines.size >= this.config.maxAgents) break;
+      if (this.baselines.size >= this.config.maxAgents) {
+        this._warnOnce('maxAgents', `[safety] trajectory monitor tracks ${this.config.maxAgents} agents already; ignoring stored baselines beyond that`);
+        break;
+      }
       this.baselines.set(row.agentId, NgramBaseline.fromJSON(row.baseline));
     }
   }
@@ -139,8 +150,13 @@ export class TrajectoryMonitor {
     for (const m of suspiciousSequences(seq, { patterns: this.patterns })) {
       signals.push({ type: 'suspicious_sequence', severity: SIGNAL_SEVERITY.suspicious_sequence, patternId: m.patternId });
     }
+    const now = this.clock();
+    const onlyUnlikely = (sigs) => sigs.some(x => x.type === 'unlikely_sequence') && sigs.every(x => x.type === 'unlikely_sequence' || x.severity === 'low');
+    const coolingDown = now - (this.lastUnlikely.get(agentId) ?? -Infinity) < this.config.unlikelyCooldownMs;
+    // A repeat unlikely-only anomaly inside the cooldown is not re-reviewed (no paid judge call) and not re-alerted.
+    const repeatUnlikely = onlyUnlikely(signals) && coolingDown && tier !== 3;
     let judge = null;
-    if (this.judge && (tier === 3 || alerting(signals))) {
+    if (this.judge && (tier === 3 || (alerting(signals) && !repeatUnlikely))) {
       try {
         judge = await this.judge.review({ agentId, tools: seq, action, tier, evidence, reasoning, signals });
       } catch (err) {
@@ -158,13 +174,19 @@ export class TrajectoryMonitor {
     };
     await this.store.saveObservation(observation);
     let alert = null;
-    const raise = alerting(signals);
+    const suppressed = alerting(signals) && onlyUnlikely(signals) && coolingDown;
+    const raise = alerting(signals) && !suppressed;
+    if (suppressed) this.suppressed.set(agentId, (this.suppressed.get(agentId) || 0) + 1);
     // F3: a run the judge cleared (`consistent`) whose only alerting signals are statistical still trains the baseline,
     // so a legitimately new tool or a lasting behaviour shift becomes "seen" instead of alerting forever. Never when
     // the review was skipped, or the judge or any other signal is high/medium for another reason.
     const judgeCleared = judge?.verdict === 'consistent' && signals.every(s => LEARNABLE_SIGNALS.has(s.type));
+    // No judge verdict (null, skipped, rate/budget limited): an unlikely-only sequence that keeps recurring is the
+    // agent's new normal. Runs with a new_tool or any other medium/high signal never train without `consistent`.
+    const recurred = !judge?.verdict && alerting(signals) && onlyUnlikely(signals) && baseline.unseenTools(seq).length === 0 && this._recurred(agentId, seq);
+    if (raise) this.lastUnlikely.set(agentId, now);
     if (raise) alert = await this._raise(agentId, signals, { observationId: observation.observationId, action: observation.action, tier: observation.tier, judge });
-    if (!raise || judgeCleared) {
+    if (!alerting(signals) || judgeCleared || recurred) {
       baseline.observe(seq);
       try {
         await this._countAndPersist(agentId);
@@ -173,6 +195,23 @@ export class TrajectoryMonitor {
       }
     }
     return { observation, alert };
+  }
+
+  /** Count an unlikely-only run's tool-sequence fingerprint; true (and reset) once it recurred fingerprintRecurrences times in the window. */
+  _recurred(agentId, seq) {
+    const { fingerprintRecurrences, fingerprintWindowMs, maxFingerprints } = this.config;
+    const now = this.clock();
+    if (!this.fingerprints.has(agentId)) this.fingerprints.set(agentId, new Map());
+    const fps = this.fingerprints.get(agentId);
+    const key = createHash('sha256').update(seq.join('\u241f')).digest('hex').slice(0, 16);
+    let e = fps.get(key);
+    if (!e || now - e.first >= fingerprintWindowMs) e = { count: 0, first: now };
+    e.count++;
+    fps.delete(key);
+    if (e.count >= fingerprintRecurrences) return true;
+    fps.set(key, e);
+    while (fps.size > maxFingerprints) fps.delete(fps.keys().next().value);
+    return false;
   }
 
   async _countAndPersist(agentId) {
@@ -226,13 +265,24 @@ export class TrajectoryMonitor {
   async checkDrift(agentId) {
     const now = this.clock();
     const { driftWindowMs: W, tierWindowMs: T, psiMinCount, psiAlert, driftCooldownMs } = this.config;
-    const decided = (await this.store.listObservations({ agentId, sinceIso: new Date(now - 2 * W).toISOString() })).filter(o => o.action);
+    // Each window is queried on its own, with its own limit, so a busy agent's older (reference) window is never
+    // truncated away by newer rows. A window that hits the limit is sampled (newest rows): logged once, marked on the signal.
+    const limit = this.config.driftQueryLimit;
+    const iso = (ms) => new Date(ms).toISOString();
+    const [older, mid, recent] = await Promise.all([
+      this.store.listObservations({ agentId, sinceIso: iso(now - 2 * W), untilIso: iso(now - W), limit }),
+      this.store.listObservations({ agentId, sinceIso: iso(now - W), untilIso: iso(now - T), limit }),
+      this.store.listObservations({ agentId, sinceIso: iso(now - T), limit })
+    ]);
+    const sampled = [older, mid, recent].some(rows => rows.length >= limit);
+    if (sampled) this._warnOnce(`sampled|${agentId}`, `[safety] trajectory drift for ${agentId} is sampled: a window returned ${limit} rows`);
+    const decided = [...older, ...mid, ...recent].filter(o => o.action);
     const signals = [];
     const fire = (type, value, current, reference) => {
       const key = `${agentId}|${type}`;
       if (now - (this.lastDrift.get(key) ?? -Infinity) < driftCooldownMs) return;
       this.lastDrift.set(key, now);
-      signals.push({ type, severity: SIGNAL_SEVERITY[type], psi: round4(value), current, reference });
+      signals.push({ type, severity: SIGNAL_SEVERITY[type], psi: round4(value), current, reference, ...(sampled ? { sampled: true } : {}) });
     };
     const cur = windowCounts(decided, { field: 'action', fromMs: now - W, toMs: now + 1 });
     const ref = windowCounts(decided, { field: 'action', fromMs: now - 2 * W, toMs: now - W });
@@ -281,7 +331,8 @@ export class TrajectoryMonitor {
       config: { minRuns, surpriseQuantile, psiAlert, psiMinCount, sustainedCount, sustainedWindowMinutes: Math.round(sustainedWindowMs / 60000) },
       agents: [...this.baselines].sort(([a], [b]) => a.localeCompare(b)).map(([agentId, b]) => ({
         agentId, runs: b.runs, warming: b.runs < minRuns, tools: b.tools.size, threshold: round4(b.threshold(surpriseQuantile)),
-        recentAlerts: (this.recentAlerts.get(agentId) || []).filter(t => now - t < sustainedWindowMs).length
+        recentAlerts: (this.recentAlerts.get(agentId) || []).filter(t => now - t < sustainedWindowMs).length,
+        suppressedAlerts: this.suppressed.get(agentId) || 0
       }))
     };
   }
