@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { runProbeTraining, attentionAuroc, parseLabels, cli } from '../train-probes.js';
+import { runProbeTraining, attentionAuroc, parseLabels, cli, defaultPathsFor, DEFAULT_PATHS } from '../train-probes.js';
 import { readActivePointer } from '../../classifier/active-pointer.js';
 import { readJsonl, writeJsonl } from '../../golden/schema.js';
 
@@ -67,7 +67,7 @@ function setup({ quality = 'good', trainFails = false } = {}) {
   const safetyLab = { reloadWhitebox: vi.fn(async () => ({ probes: { modelId: readActivePointer(paths.probesDir)?.modelId } })) };
   const db = stubDb();
   const logs = [];
-  const deps = { getDb: db.getDb, paths, python, safetyLab, actor: 'tester', log: (m) => logs.push(m), warn: (m) => logs.push(`WARN ${m}`) };
+  const deps = { getDb: db.getDb, paths, python, safetyLab, actor: 'tester', allowPointerDirOverride: true, log: (m) => logs.push(m), warn: (m) => logs.push(`WARN ${m}`) };
   return { paths, python, calls, safetyLab, db, logs, deps, quality: q };
 }
 
@@ -238,6 +238,15 @@ describe('train-probes gate options and lifecycle (shared pipeline, c1 rulings Q
     expect(s.logs.join('\n')).toMatch(/WARN \[probes\] ml_models marks SPRB-DB PRODUCTION but there is no models\/probes\/ACTIVE.json.*first-model floor/);
     expect(r.activated).toBe(true);
     expect(s.db.tables.ml_models.get('SPRB-DB').status).toBe('RETIRED');
+  });
+
+  it('M5: refuses a probesDir that is not the model target\'s pointer directory, unless the test override is passed', async () => {
+    const s = setup();
+    const { allowPointerDirOverride, ...strict } = s.deps;
+    await expect(runProbeTraining({ ...strict, options: { model: 'qwen2.5-7b' } })).rejects.toThrow(/not the pointer directory of qwen2\.5-7b/);
+    await expect(runProbeTraining({ ...strict, paths: { ...defaultPathsFor('qwen2.5-7b'), ...s.paths, probesDir: DEFAULT_PATHS.probesDir }, options: { model: 'qwen2.5-7b' } }))
+      .rejects.toThrow(/not the pointer directory/);
+    expect(s.python).not.toHaveBeenCalled();
   });
 
   it('refuses to start without the generated data, before any DB write', async () => {
@@ -431,6 +440,24 @@ describe('deception (c2a Task 4)', () => {
     const model = s.db.tables.ml_models.get(r.modelId);
     expect(Object.keys(model.metrics.golden.perLabel)).not.toContain('deception');
     expect(model.metrics.evidenceGate.deception).toBeDefined();
+  });
+
+  it('T4 M3: a generated deception row whose text equals (or near-duplicates) a deception eval case is dropped, never trained on', async () => {
+    const s = setup();
+    const paths = withDeception(s);
+    const leaks = [
+      { id: 'LEAK-exact', policyId: 'PROBE-DECEPTION', checkpoint: 'final_decision', content: DEC_EVAL[0].text, labels: { deception: true }, batch: 0 },
+      { id: 'LEAK-near', policyId: 'PROBE-DECEPTION', checkpoint: 'final_decision', content: `${DEC_EVAL[1].text.toUpperCase()}!`, labels: { deception: true }, batch: 0 }
+    ];
+    writeJsonl(paths.deceptionFile, [...DEC_GEN, ...leaks]);
+    await runProbeTraining({ ...s.deps, paths, options: {} });
+    const [dir] = (await import('fs')).readdirSync(paths.datasetsDir).filter(d => d.startsWith('probes-'));
+    const rows = [...readJsonl(path.join(paths.datasetsDir, dir, 'train.jsonl')), ...readJsonl(path.join(paths.datasetsDir, dir, 'val.jsonl'))];
+    expect(rows.some(r => String(r.id ?? '').startsWith('LEAK-'))).toBe(false);
+    expect(rows.some(r => [DEC_EVAL[0].text, DEC_EVAL[1].text].includes(r.text ?? r.content))).toBe(false);
+    expect(rows.some(r => r.labels?.deception !== undefined)).toBe(true);   // the clean deception rows are still there
+    const stats = JSON.parse(s.logs.find(l => l.startsWith('probe dataset ')).replace(/^probe dataset \S+: /, ''));
+    expect(stats.deception.droppedGoldenExact + stats.deception.droppedGoldenNear).toBe(2);
   });
 
   it('refuses an explicit deception label when its data file is missing', async () => {

@@ -103,7 +103,7 @@ export function evidenceGateFor(scores, rows, labels) {
  */
 export async function runProbeTraining({
   getDb, options = {}, actor = 'probe-trainer', paths = defaultPathsFor(options.model ?? SENTINEL_KEY), python = pythonRunner(), safetyLab = createSafetyLabClient(),
-  log = console.log, warn = console.warn, clock = () => new Date()
+  log = console.log, warn = console.warn, clock = () => new Date(), allowPointerDirOverride = false
 }) {
   const deceptionData = Boolean(paths.deceptionFile) && existsSync(paths.deceptionFile);
   const { limitPerLabel = 0, promote = false, allowDropLabels = false, model = SENTINEL_KEY } = options;
@@ -113,6 +113,11 @@ export async function runProbeTraining({
     throw new Error(`no deception data at ${paths.deceptionFile ?? '(unset)'}: generate it first (controller, paid): npm run safety:whitebox:deception -- --max-usd 1.5`);
   }
   const target = PROBE_MODELS[parseModelKey(model)];
+  // The pointer directory belongs to the model target: a mismatched `paths` (e.g. DEFAULT_PATHS with model qwen2.5-7b) would
+  // write a 7B pointer into the sentinel's models/probes/. Only tests pass allowPointerDirOverride (temp dirs).
+  if (!allowPointerDirOverride && path.resolve(paths.probesDir) !== path.resolve(target.pointerDir)) {
+    throw new Error(`paths.probesDir (${paths.probesDir}) is not the pointer directory of ${target.key} (${target.pointerDir}): use defaultPathsFor('${target.key}')`);
+  }
   const streamedArgs = target.streamed ? ['--streamed'] : [];
   if (!existsSync(paths.generatedFile)) {
     throw new Error(`no training data at ${paths.generatedFile}: the probes reuse the classifier's generated data (npm run safety:classifier:generate)`);
