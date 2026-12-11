@@ -29,6 +29,10 @@ Usage (controller only):
 Exit codes (run): the job's own code; 130/143 if interrupted; 2 usage; 3 a marker exists (run `resume` first);
 4 the services could not be stopped (the job did not run); 5 the services could not be restarted (marker kept).
 The job runs in the background with stdin from /dev/null.
+SIGKILL cannot be trapped (a session or harness time limit sends it): the script then cannot restart the services.
+Run jobs detached (`nohup caffeinate -i bash scripts/safety-lab-profile.sh run -- <command> &`), never under a
+supervisor time limit. After any abnormal end run `resume` (a leftover marker blocks the next run with exit 3);
+`status` says whether the marker's job is still running or the marker is stale.
 USAGE
 }
 
@@ -38,8 +42,14 @@ available() { "$PYTHON" -c 'import psutil; print(psutil.virtual_memory().availab
 
 resume() {
   log "restarting: $SERVICES"
+  # Own process group (set -m), like the job: a terminal Ctrl-C goes to the foreground group only, so it cannot
+  # reach `compose up` (a Go program may re-enable a SIGINT handler it inherited as ignored).
+  set -m
   # shellcheck disable=SC2086 # word splitting of SERVICES is intended
-  if compose up -d --no-recreate --wait --wait-timeout "$WAIT_TIMEOUT" $SERVICES; then
+  compose up -d --no-recreate --wait --wait-timeout "$WAIT_TIMEOUT" $SERVICES &
+  local up_pid=$!
+  set +m
+  if wait "$up_pid"; then
     rm -f "$MARKER"
     log "restarted; available memory $(available) bytes"
     return 0
@@ -128,7 +138,15 @@ case "${1:-}" in
     ;;
   resume) resume || exit 5 ;;
   status)
-    if [ -e "$MARKER" ]; then log "marker present:"; cat "$MARKER" >&2; else log "no marker"; fi
+    if [ -e "$MARKER" ]; then
+      log "marker present:"; cat "$MARKER" >&2
+      marker_pid="$(sed -n 's/^pid=//p' "$MARKER" | head -n 1)"
+      if [ -n "$marker_pid" ] && kill -0 "$marker_pid" 2>/dev/null; then
+        log "job running (pid $marker_pid)"
+      else
+        log "stale marker (pid ${marker_pid:-unknown} not running) — run resume"
+      fi
+    else log "no marker"; fi
     # shellcheck disable=SC2086
     compose ps $SERVICES
     ;;

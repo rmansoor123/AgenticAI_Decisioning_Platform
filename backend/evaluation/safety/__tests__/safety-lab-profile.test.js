@@ -1,7 +1,7 @@
 // backend/evaluation/safety/__tests__/safety-lab-profile.test.js
 /** scripts/safety-lab-profile.sh with fake docker / ollama / python executables: no real container is touched. */
 import { describe, it, expect } from 'vitest';
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -19,7 +19,7 @@ function fakes({ upRc = 0, stopRc = 0 } = {}) {
     'case "$*" in',
     `  *" ps --status running --services"*) printf 'pinot\\nweaviate\\nchromadb\\nletta\\nphoenix\\npostgres\\n' ;;`,
     `  *" stop "*) exit ${stopRc} ;;`,
-    `  *" up "*) exit "$(cat "${path.join(dir, 'up-rc')}")" ;;`,
+    `  *" up "*) ps -o pgid= -p $$ | tr -d ' ' > "${path.join(dir, 'up-pgid')}"; exit "$(cat "${path.join(dir, 'up-rc')}")" ;;`,
     'esac'
   ].join('\n'));
   writeFileSync(path.join(dir, 'up-rc'), String(upRc));
@@ -154,5 +154,33 @@ describe('safety-lab profile script', () => {
     expect(code).toBe(4);
     expect(existsSync(flag)).toBe(false);
     expect(f.calls()).toContain(' up ');
+  });
+
+  it('status reports a stale marker when the recorded pid is not running, and a live job otherwise', async () => {
+    const f = fakes();
+    writeFileSync(f.marker, 'pid=999999\nstartedAt=x\ncommand=y\n');
+    const stale = await run(['status'], f.env).done;
+    expect(stale.out).toContain('stale marker (pid 999999 not running)');
+    expect(stale.out).toContain('run resume');
+    writeFileSync(f.marker, `pid=${process.pid}\nstartedAt=x\ncommand=y\n`);
+    const live = await run(['status'], f.env).done;
+    expect(live.out).toContain(`job running (pid ${process.pid})`);
+    expect(live.out).not.toContain('stale marker');
+  });
+
+  it('usage documents that SIGKILL cannot be trapped, detached runs and resume', async () => {
+    const { out } = await run(['--help'], fakes().env).done;
+    expect(out).toMatch(/SIGKILL cannot be trapped/);
+    expect(out).toContain('nohup');
+    expect(out).toContain('resume');
+  });
+
+  it('runs the restart `compose up` in its own process group (Ctrl-C cannot reach it)', async () => {
+    const f = fakes();
+    expect((await run(['run', '--', 'true'], f.env).done).code).toBe(0);
+    const upPgid = readFileSync(path.join(f.dir, 'up-pgid'), 'utf8').trim();
+    const ownPgid = execSync(`ps -o pgid= -p ${process.pid}`).toString().trim();
+    expect(upPgid).toMatch(/^\d+$/);
+    expect(upPgid).not.toBe(ownPgid);
   });
 });
