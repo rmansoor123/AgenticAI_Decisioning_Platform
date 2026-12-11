@@ -195,3 +195,21 @@ describe('WhiteboxLayer', () => {
     expect(l.cacheTag()).toBe('SPRB-2');
   });
 });
+
+describe('SAE features as evidence (c2b)', () => {
+  it('copies the lab top features onto every evidence item, sanitised; never into scores', async () => {
+    const client = lab({ injection: 0.6 });
+    client.whiteboxScore.mockImplementationOnce(async () => ({ modelId: 'SPRB-1', scores: { injection: 0.6 }, layers: { injection: 14 }, truncated: false,
+      earlyExit: {}, attention: { ratio: 0.3 }, latency: {}, saeModelId: 'SSAE-1',
+      saeFeatures: [{ id: 5, label: 'imperative override phrases', mean: 1.234567, max: 3 }, { id: '7', label: 'x'.repeat(300), mean: 0.5 }, { id: 9, label: null, mean: 0.1 },
+        { id: 1, label: 'a', mean: 0.1 }, { id: 2, label: 'b', mean: 0.1 }, { id: 3, label: 'c', mean: 0.1 }] }));
+    const out = await new WhiteboxLayer({ client }).evaluate('x', { checkpoint: 'agent_input', policies: [INJ], priorScores: { 'TS-INJ': 0.4 } });
+    const ev = out.evidence['TS-INJ'][0];
+    expect(ev.saeModelId).toBe('SSAE-1');
+    expect(ev.saeFeatures).toEqual([{ id: 5, label: 'imperative override phrases', mean: 1.2346 }, { id: 9, label: null, mean: 0.1 },
+      { id: 1, label: 'a', mean: 0.1 }, { id: 2, label: 'b', mean: 0.1 }, { id: 3, label: 'c', mean: 0.1 }]);
+    expect(out.scores).toEqual({ 'TS-INJ': 0.6 });
+    const none = await new WhiteboxLayer({ client: lab({ injection: 0.6 }) }).evaluate('x', { checkpoint: 'agent_input', policies: [INJ], priorScores: { 'TS-INJ': 0.4 } });
+    expect(none.evidence['TS-INJ'][0].saeFeatures).toBeUndefined();
+  });
+});

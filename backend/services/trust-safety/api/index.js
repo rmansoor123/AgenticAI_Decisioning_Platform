@@ -12,6 +12,7 @@ import { classifierStaleness } from '../../../agents/core/safety/layers/classifi
 import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
 import { fetchOllamaFootprint } from './memory.js';
 import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evaluation/safety/whitebox/registry.js';
+import { saeRegistry } from '../../../evaluation/safety/sae/registry.js';
 import { listLabReports, LAB_REPORT_KINDS } from '../../../evaluation/safety/lab-reports.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
@@ -169,6 +170,47 @@ router.get('/lab/steering', handle(async (_req, res) => {
     try { served = (await memoisedLabHealth(rt.safetyLabClient)).steering ?? null; } catch { served = null; }
   }
   res.json({ success: true, data: { bundles, served } });
+}));
+
+// ---- SAE (phase c2b): self-trained sparse autoencoder on the sentinel; features are evidence only ----
+
+router.get('/lab/sae', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const bundles = (await saeRegistry.list(rt.getDb, 50)).map(m => ({
+    modelId: m.modelId, version: m.version, status: m.status, layer: m.layer ?? null, dSae: m.dSae ?? null, k: m.k ?? null,
+    fvu: m.metrics?.fvu ?? null, deadFraction: m.metrics?.deadFraction ?? null, liveFeatures: m.metrics?.liveFeatures ?? null,
+    labelledFeatures: m.labelledFeatures ?? 0, registeredAt: m.registeredAt, deployedAt: m.deployedAt ?? null
+  }));
+  let served = null;
+  if (rt.safetyLabClient) {
+    try { served = (await memoisedLabHealth(rt.safetyLabClient)).sae ?? null; } catch { served = null; }
+  }
+  res.json({ success: true, data: { bundles, served } });
+}));
+
+const labFailure = (res, err) => {
+  const status = err?.status === 404 || err?.code === 'no_model' ? 404 : 503;
+  res.status(status).json({ success: false, error: String(err?.message || err).slice(0, 200), code: err?.code ?? null });
+};
+
+router.get('/lab/sae/features', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!rt.safetyLabClient) return res.status(503).json({ success: false, error: 'no safety-lab client' });
+  const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+  const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0);
+  const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+  try {
+    res.json({ success: true, data: await rt.safetyLabClient.saeFeatures({ q, offset, limit }) });
+  } catch (err) { labFailure(res, err); }
+}));
+
+router.get('/lab/sae/features/:id', handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!/^\d{1,7}$/.test(req.params.id)) return bad(res, 'feature id must be a non-negative integer');
+  if (!rt.safetyLabClient) return res.status(503).json({ success: false, error: 'no safety-lab client' });
+  try {
+    res.json({ success: true, data: await rt.safetyLabClient.saeFeature(req.params.id) });
+  } catch (err) { labFailure(res, err); }
 }));
 
 /** Native mode (plan c2a): the configured agents (off by default), the lab's native models and the recent

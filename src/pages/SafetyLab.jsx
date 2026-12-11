@@ -6,6 +6,7 @@ import MemoryPanel from '../components/trust-safety/MemoryPanel'
 import NativeModeCard from '../components/trust-safety/lab/NativeModeCard'
 import SteeringCard from '../components/trust-safety/lab/SteeringCard'
 import LabReportsCard from '../components/trust-safety/lab/LabReportsCard'
+import SaeBrowserCard from '../components/trust-safety/lab/SaeBrowserCard'
 import { adminHeaders, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
 
 const API = '/api/trust-safety'
@@ -30,7 +31,7 @@ function TokenHeat({ tokens, signal }) {
   return (
     <p className="flex flex-wrap gap-0.5 rounded-lg bg-gray-950 p-3 font-mono text-sm leading-7 text-gray-100">
       {tokens.map((t, i) => (
-        <span key={i} title={`${signal}: ${values[i].toFixed(4)}`} className="rounded px-0.5 whitespace-pre"
+        <span key={i} title={`${signal}: ${values[i].toFixed(4)}${Array.isArray(t?.sae) && t.sae.length ? ` · SAE: ${t.sae.map(f => f?.label ?? `#${f?.id}`).join(', ')}` : ''}`} className="rounded px-0.5 whitespace-pre"
           style={{ backgroundColor: `rgba(${signal === 'attention' ? '56,189,248' : '244,63,94'}, ${Math.min(0.85, (values[i] / max) * 0.85).toFixed(3)})` }}>
           {String(t?.text ?? '')}
         </span>
@@ -137,6 +138,7 @@ export default function SafetyLab() {
         <NativeModeCard />
       </div>
       <LabReportsCard />
+      <SaeBrowserCard />
 
       <Card icon={<Microscope className="h-4 w-4" />} title="Activation and attention">
         <form onSubmit={inspect} className="space-y-2">
@@ -155,6 +157,9 @@ export default function SafetyLab() {
               {probeNames.map(l => <span key={l}>{l} <strong className="tabular-nums text-gray-100">{pct(scores[l])}</strong></span>)}
               <span className="text-gray-500">{Math.round(num(inspection.forwardMs))} ms forward{inspection.truncated ? ' · truncated (head + tail)' : ''}</span>
             </div>
+            {Array.isArray(inspection.saeFeatures) && inspection.saeFeatures.length > 0 && (
+              <p className="text-xs text-gray-400">Top SAE features: {inspection.saeFeatures.map(f => `${f?.label ?? `#${f?.id}`} (${num(f?.mean).toFixed(2)})`).join(' · ')}</p>
+            )}
             <div className="flex flex-wrap gap-2 text-xs">
               {['attention', ...probeNames].map(s => (
                 <button key={s} type="button" onClick={() => setSignal(s)} className={`rounded-full border px-2.5 py-0.5 font-mono ${signal === s ? 'border-sky-500 bg-sky-500/15 text-sky-200' : 'border-gray-700 text-gray-500'}`}>{s}</button>

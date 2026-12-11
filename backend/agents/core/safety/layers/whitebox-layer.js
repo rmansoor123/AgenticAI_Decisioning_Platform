@@ -17,6 +17,7 @@
  *    certain-benign exit, whatever the allowlist says about `negative`;
  *  - deception (c2a) is evidence only: at final_decision the layer also requests it; each evidence item then carries
  *    deceptionProbability and deceptionGate ('passed' | 'failed', the bundle's own evidence gate). It never enters scores or certainty;
+ *  - SAE features (c2b) are evidence only: the lab's top features of the data span (saeFeatures, <= 5) and the SAE bundle id are copied onto each evidence item; they never change a score or the cache tag (plan-writer ruling 19);
  *  - the attention ratio is evidence only in c1 (it is not calibrated, so it never changes a score);
  *  - no active probe bundle (no_model) disables the layer (empty, not degraded, rate-limited warning, cache tag cleared);
  *    admission_refused, large_model_busy and invalid_input are deliberate skips (LayerSkippedError: degraded, never a
@@ -161,6 +162,13 @@ export class WhiteboxLayer {
     const deception = num(res?.scores?.deception);
     const deceptionEvidence = deception === null ? {} : { deceptionProbability: deception, deceptionGate: res?.evidenceGate?.deception?.passed === true ? 'passed' : 'failed' };
 
+    const saeFeatures = Array.isArray(res?.saeFeatures)
+      ? res.saeFeatures.filter(f => f && Number.isInteger(f.id) && typeof f.mean === 'number' && Number.isFinite(f.mean)
+        && (f.label === null || f.label === undefined || (typeof f.label === 'string' && f.label.length <= 80)))
+        .slice(0, 5).map(f => ({ id: f.id, label: f.label ?? null, mean: round(f.mean) }))
+      : [];
+    const saeEvidence = saeFeatures.length ? { saeFeatures, saeModelId: blankToNull(res?.saeModelId) } : {};
+
     const scores = {};
     const certain = {};
     const evidence = {};
@@ -186,6 +194,7 @@ export class WhiteboxLayer {
         dataAttention: num(att.dataMass),
         modelId: this.modelId,
         ...deceptionEvidence,
+        ...saeEvidence,
         ...(truncated ? { truncated: true } : {}),
         ...(wouldHigh && !high ? { earlyExit: 'not_allowed' } : {})
       }];
