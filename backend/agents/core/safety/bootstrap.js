@@ -60,6 +60,7 @@ import { RefStore, QuarantinedReader } from './containment/quarantined-reader.js
 import { installEgressGuard } from './containment/egress-guard.js';
 import { AgentSafetyHooks } from './agent-hooks.js';
 import { startTrajectoryMonitor } from './monitoring/trajectory-monitor.js';
+import { createTrajectoryJudge } from './monitoring/trajectory-judge.js';
 import { setSafetyRuntime, getSafetyRuntime } from './index.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
@@ -331,8 +332,8 @@ export async function initSafety({ getDb, packs = [] }) {
   console.log(native.agents.length
     ? `[safety] native mode ON for ${native.agents.map(a => `${a.agentId}=${a.model}${a.steering.length ? `+${a.steering.join('+')}` : ''}`).join(', ')}`
     : '[safety] native mode off (SAFETY_NATIVE_AGENTS names no agent)');
-  // Trajectory monitor (plan d1): after the decision, never on the agent path. The judge is added in Task 4.
-  const monitor = await startTrajectoryMonitor({ getDb, eventBus, judge: null });
+  // Trajectory monitor + judge (plan d1): after the decision, never on the agent path; the judge spends the trajectory partition.
+  const monitor = await startTrajectoryMonitor({ getDb, eventBus, judge: createTrajectoryJudge({ budget, costTracker: getCostTracker(), rateLimiter }) });
   if (monitor) console.log(`[safety] trajectory monitor on: ${monitor.status().agents.length} baselines, judge ${monitor.judge ? 'on' : 'off'}`);
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, entropy, monitor });
   setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy, native, monitor });
