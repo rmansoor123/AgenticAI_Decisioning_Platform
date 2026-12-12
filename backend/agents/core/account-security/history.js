@@ -2,11 +2,13 @@
 /** Read-side view of the account-security stores used to gather feature inputs. Baselines (known devices, login hours,
  *  usual geo) come only from recorded history (R5). Domain wiring injects the identity lookup and external signals.
  *  Every limited query is bounded on ts in its WHERE clause (the database orders by insertion time, not by ts), so
- *  login hours and the previous session look back a fixed number of days from the event. */
+ *  login hours and the previous session look back the number of days declared in features.json. */
+import { featureParams } from './features.js';
+
 const DAY_MS = 86400e3;
 
 export class AuthHistory {
-  constructor({ events, sessions, devices, journal, ipReputation, identityOf = async () => null, externalSignals = async () => 0, loginLookbackDays = 90, sessionLookbackDays = 30 }) {
+  constructor({ events, sessions, devices, journal, ipReputation, identityOf = async () => null, externalSignals = async () => 0, loginLookbackDays = featureParams('login_hour_deviation').lookbackDays, sessionLookbackDays = featureParams('travel_kmh').lookbackDays }) {
     Object.assign(this, { events, sessions, devices, journal, ipRep: ipReputation, identityOf, externalSignalsOf: externalSignals, loginLookbackDays, sessionLookbackDays });
   }
   _since(beforeIso, days) { return new Date(Date.parse(beforeIso) - days * DAY_MS).toISOString(); }

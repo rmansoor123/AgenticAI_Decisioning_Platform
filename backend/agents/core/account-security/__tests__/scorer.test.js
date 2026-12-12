@@ -56,4 +56,16 @@ describe('scoreFeatures', () => {
     expect(() => validateWeights({ ...W, weights: missing }, FEATURE_DEFS)).toThrow(/missing weight/);
     expect(() => validateWeights({ ...W, critical: [{ feature: 'nope', rawGte: 1 }] }, FEATURE_DEFS)).toThrow(/critical/);
   });
+  it('rounds half up and never returns a non-finite score', () => {
+    const w = { ...W, weights: { ...W.weights, ip_abuse: 5 }, critical: [] };
+    const s = scoreFeatures({ raw: { ...blank(), ip_abuse: 90 }, signal: { ...blank(), ip_abuse: 0.5 } }, w);   // 2.5 -> 3
+    expect(s.value).toBe(3);
+    const w2 = { ...W, weights: { ...W.weights, ip_abuse: 141 }, critical: [] };
+    expect(scoreFeatures({ raw: { ...blank(), ip_abuse: 90 }, signal: { ...blank(), ip_abuse: 0.5 } }, w2).value).toBe(71);   // 70.5 -> 71
+    const nan = scoreFeatures({ raw: { ...blank(), travel_kmh: NaN, device_new: 1 }, signal: { ...blank(), travel_kmh: NaN, device_new: 1 } }, W);
+    expect(nan.value).toBe(20);
+    expect(Number.isInteger(nan.value)).toBe(true);
+    expect(nan.band).toBe('low');
+    expect(nan.factors.map(f => f.feature)).toEqual(['device_new']);
+  });
 });

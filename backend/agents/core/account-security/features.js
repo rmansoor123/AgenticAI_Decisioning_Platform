@@ -8,6 +8,7 @@ const DEFS = JSON.parse(readFileSync(new URL('./features.json', import.meta.url)
 export const FEATURES_VERSION = DEFS.version;
 export const FEATURE_DEFS = Object.freeze(DEFS.features.map(f => Object.freeze(f)));
 export const SCORED_TYPES = new Set(DEFS.scoredTypes);
+export const ROUNDING = DEFS.rounding;
 export const WINDOWS = Object.freeze({ ...DEFS.windows });
 const BY_ID = new Map(FEATURE_DEFS.map(f => [f.id, f]));
 export const featureParams = (id) => BY_ID.get(id)?.params || {};
@@ -47,8 +48,10 @@ function computeRaw(def, event, inputs) {
     case 'travel_kmh': {
       const p = inputs.previousSession;
       if (!p || !geoOk(p.geo) || !geoOk(event.geo)) return null;
+      const km = haversineKm(p.geo, event.geo);
+      if (!(km >= def.params.minDistanceKm)) return null;
       const hours = Math.max((Date.parse(event.ts) - Date.parse(p.createdAt)) / 3600e3, 1 / 60);
-      return haversineKm(p.geo, event.geo) / hours;
+      return km / hours;
     }
     case 'network_risk': return inputs.ipRep?.networkType ?? null;
     case 'ip_abuse': return Number.isFinite(inputs.ipRep?.abuseScore) ? inputs.ipRep.abuseScore : null;
@@ -69,7 +72,7 @@ function computeRaw(def, event, inputs) {
     case 'recent_sensitive_changes': return inputs.changes72h ?? null;
     case 'action_sensitivity': return event.type;
     case 'session_mismatch': {
-      if (!event.sessionId || !inputs.session) return null;
+      if (!event.sessionId || !inputs.session || !event.deviceId || !inputs.session.deviceId) return null;
       if (inputs.session.deviceId !== event.deviceId) return 'device';
       if (inputs.session.ip !== event.ip) return 'ip';
       return 'none';
@@ -84,7 +87,8 @@ export function computeFeatures(event, inputs, defs = FEATURE_DEFS) {
   const signal = {};
   for (const def of defs) {
     if (!appliesTo(def, event.type)) { raw[def.id] = null; signal[def.id] = null; continue; }
-    const r = computeRaw(def, event, inputs || {});
+    let r = computeRaw(def, event, inputs || {});
+    if (typeof r === 'number' && !Number.isFinite(r)) r = null;   // non-finite is missing, never propagated
     raw[def.id] = r;
     signal[def.id] = applyTransform(def.transform, r);
   }

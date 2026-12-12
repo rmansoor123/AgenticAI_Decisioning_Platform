@@ -8,6 +8,7 @@ import { ChangeJournal } from '../journal.js';
 import { AuthHistory } from '../history.js';
 import { scoreAuthEvent } from '../score-event.js';
 import { cityGeo } from '../geo.js';
+import { featureParams } from '../features.js';
 
 const W = {
   version: 'h-weights', featuresVersion: 'ato-features-v1',
@@ -67,5 +68,22 @@ describe('AuthHistory over the real stores', () => {
     const failed = await scoreAuthEvent({ event: { ...login, type: 'LOGIN_FAILED', eventId: 'X' }, accountId: 'A1', history, weights: W });
     expect(failed.factors.find(x => x.feature === 'fail_velocity_account').raw).toEqual({ m15: 5, h1: 5, h24: 5 });   // plus the event itself
     expect(failed.factors.find(x => x.feature === 'travel_kmh')).toBeUndefined();   // appliesTo LOGIN_SUCCESS only
+  });
+
+  it('lookback defaults come from features.json and constructor options override them', () => {
+    const { history } = setup();
+    expect(history.loginLookbackDays).toBe(featureParams('login_hour_deviation').lookbackDays);
+    expect(history.sessionLookbackDays).toBe(featureParams('travel_kmh').lookbackDays);
+    const h = new AuthHistory({ loginLookbackDays: 7, sessionLookbackDays: 2 });
+    expect([h.loginLookbackDays, h.sessionLookbackDays]).toEqual([7, 2]);
+  });
+
+  it('a malformed previous session createdAt gives a finite score, never NaN', async () => {
+    const { sessions, history } = setup();
+    await sessions.save({ sessionId: 'S1', accountId: 'A1', createdAt: `${iso(T - 3600e3).slice(0, 11)}bad`, geo: geo('UK', 'London') });
+    const s = await scoreAuthEvent({ event: { type: 'LOGIN_SUCCESS', deviceId: 'D9', sessionId: 'N1', ip: '198.19.0.9', geo: geo('JP', 'Tokyo'), ts: iso(T) }, accountId: 'A1', history, weights: W });
+    expect(Number.isFinite(s.value)).toBe(true);
+    expect(s.value).toBeGreaterThanOrEqual(0);
+    expect(s.value).toBeLessThanOrEqual(100);
   });
 });

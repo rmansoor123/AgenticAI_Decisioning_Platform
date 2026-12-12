@@ -2,10 +2,13 @@
 /** Versioned weighted sum over feature signals (0-100) and banding. Bands follow the agent thresholds: grey from
  *  AUTO_APPROVE_MAX_RISK + 1, high from AUTO_REJECT_MIN_RISK, with the agent's 31/66 fallbacks; any critical factor
  *  is high. ATO-1 records the band only; nothing acts on it. */
-import { FEATURE_DEFS, FEATURES_VERSION } from './features.js';
+import { FEATURE_DEFS, FEATURES_VERSION, ROUNDING } from './features.js';
 
 export const DEFAULT_BANDS = Object.freeze({ greyFrom: 31, highFrom: 66 });
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+// declared rounding (features.json `rounding`): half up, for non-negative values
+if (ROUNDING !== 'half_up') throw new Error(`unsupported rounding: ${ROUNDING}`);
+const roundHalfUp = (x) => Math.floor(x + 0.5);
 const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
 
 export function bandsFromThresholds(t) {
@@ -43,13 +46,13 @@ export function scoreFeatures({ raw, signal }, weights, bands = DEFAULT_BANDS) {
   const factors = [];
   for (const [id, w] of Object.entries(weights.weights)) {
     const s = signal[id];
-    if (s === null || s === undefined || !(w > 0)) continue;
+    if (typeof s !== 'number' || !Number.isFinite(s) || !(w > 0)) continue;
     const points = w * s;
     sum += points;
     if (points > 0) factors.push({ feature: id, raw: typeof raw[id] === 'number' ? round(raw[id], 2) : raw[id], signal: round(s, 4), weight: w, points: round(points, 2) });
   }
   factors.sort((a, b) => b.points - a.points || a.feature.localeCompare(b.feature));
   const critical = (weights.critical || []).filter(c => isCritical(c, raw[c.feature])).map(c => c.feature);
-  const value = Math.min(100, Math.round(sum));
+  const value = Math.min(100, roundHalfUp(sum));
   return { value, band: bandFor(value, critical.length > 0, bands), critical, factors: factors.slice(0, 8) };
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { FEATURES_VERSION, FEATURE_DEFS, SCORED_TYPES, ramp, applyTransform, computeFeatures, appliesTo } from '../features.js';
+import { FEATURES_VERSION, FEATURE_DEFS, SCORED_TYPES, ramp, applyTransform, computeFeatures, appliesTo, featureParams, ROUNDING } from '../features.js';
+import { haversineKm } from '../geo.js';
 import { cityGeo } from '../geo.js';
 
 const geo = (country, name) => { const c = cityGeo(country, name); return { country, city: name, lat: c.lat, lon: c.lon }; };
@@ -76,5 +77,53 @@ describe('computeFeatures', () => {
     expect(f.signal.fail_velocity_account).toBeCloseTo(1 / 7, 10);
     expect(f.signal.fail_velocity_ip).toBeNull();
     expect(f.raw.login_hour_deviation).toBeNull();
+  });
+});
+
+describe('feature edge cases (review fix round 1)', () => {
+  const ev = (over) => ({ type: 'LOGIN_SUCCESS', deviceId: 'D1', sessionId: 'S9', ip: '1.1.1.1', geo: null, ts: '2026-12-10T12:00:00.000Z', ...over });
+  const prev = (g, createdAt) => ({ previousSession: { geo: g, createdAt } });
+
+  it('login hour wraps around midnight (23 vs baseline 1 -> 2)', () => {
+    const { raw } = computeFeatures(ev({ ts: '2026-12-10T23:30:00.000Z' }), { loginHours: [1, 1, 1, 1, 1] });
+    expect(raw.login_hour_deviation).toBe(2);
+  });
+  it('travel: zero time delta uses the 1/60 h floor; short hops are null; fast long hops are exact', () => {
+    const ts = '2026-12-10T12:00:00.000Z';
+    const lon = geo('UK', 'London'), par = geo('FR', 'Paris'), ber = geo('DE', 'Berlin');
+    const d = (a, b) => haversineKm(a, b);
+    const zero = computeFeatures(ev({ geo: par }), { previousSession: { geo: lon, createdAt: ts } }).raw.travel_kmh;
+    expect(zero).toBeCloseTo(d(lon, par) * 60, 6);
+    expect(d(lon, par)).toBeGreaterThan(100);
+    const near = { country: 'UK', city: 'x', lat: lon.lat + 0.5, lon: lon.lon };   // ~55 km
+    expect(d(lon, near)).toBeLessThan(100);
+    expect(computeFeatures(ev({ geo: near }), prev(lon, '2026-12-10T11:57:00.000Z')).raw.travel_kmh).toBeNull();
+    const fast = computeFeatures(ev({ geo: ber }), prev(lon, '2026-12-10T11:30:00.000Z')).raw.travel_kmh;
+    expect(fast).toBeCloseTo(d(lon, ber) * 2, 6);
+    expect(fast).toBeGreaterThan(1500);
+  });
+  it('travel is null when the event geo lacks lat/lon', () => {
+    const lon = geo('UK', 'London');
+    expect(computeFeatures(ev({ geo: { country: 'FR', city: 'Paris' } }), prev(lon, '2026-12-10T11:00:00.000Z')).raw.travel_kmh).toBeNull();
+  });
+  it('a non-finite raw value (unparseable createdAt) is missing, never propagated', () => {
+    const r = computeFeatures(ev({ geo: geo('JP', 'Tokyo') }), prev(geo('UK', 'London'), '2026-12-10Tbad'));
+    expect(r.raw.travel_kmh).toBeNull();
+    expect(r.signal.travel_kmh).toBeNull();
+  });
+  it('device_new with firstSeen == ts is new; a missing loginCount counts as 0', () => {
+    const ts = '2026-12-10T12:00:00.000Z';
+    expect(computeFeatures(ev(), { device: { firstSeen: ts, loginCount: 9 } }).raw.device_new).toBe(1);
+    expect(computeFeatures(ev(), { device: { firstSeen: '2026-12-09T00:00:00.000Z' } }).raw.device_untrusted).toBe(1);
+  });
+  it('session_mismatch is null when the event or the session has no deviceId', () => {
+    const e = ev({ type: 'BANK_CHANGED', deviceId: undefined });
+    expect(computeFeatures(e, { session: { deviceId: 'D1', ip: '1.1.1.1' } }).raw.session_mismatch).toBeNull();
+    expect(computeFeatures(ev({ type: 'BANK_CHANGED' }), { session: { ip: '1.1.1.1' } }).raw.session_mismatch).toBeNull();
+  });
+  it('lookbacks and the travel minimum are declared in the definition', () => {
+    expect(featureParams('login_hour_deviation').lookbackDays).toBe(90);
+    expect(featureParams('travel_kmh')).toEqual({ lookbackDays: 30, minDistanceKm: 100 });
+    expect(ROUNDING).toBe('half_up');
   });
 });
