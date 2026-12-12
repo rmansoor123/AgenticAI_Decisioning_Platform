@@ -24,6 +24,7 @@ import aiTrustSafetyB2b from './018-ai-trust-safety-b2b.js';
 import aiTrustSafetyC2 from './019-ai-trust-safety-c2.js';
 import aiTrustSafetyD from './020-ai-trust-safety-d.js';
 import aiTrustSafetyE from './021-ai-trust-safety-e.js';
+import atoIdentity from './022-ato-identity.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -46,7 +47,8 @@ const migrations = [
   { version: '018', name: 'ai-trust-safety-b2b', migration: aiTrustSafetyB2b },
   { version: '019', name: 'ai-trust-safety-c2', migration: aiTrustSafetyC2 },
   { version: '020', name: 'ai-trust-safety-d', migration: aiTrustSafetyD },
-  { version: '021', name: 'ai-trust-safety-e', migration: aiTrustSafetyE }
+  { version: '021', name: 'ai-trust-safety-e', migration: aiTrustSafetyE },
+  { version: '022', name: 'ato-identity', migration: atoIdentity }
 ];
 
 /**

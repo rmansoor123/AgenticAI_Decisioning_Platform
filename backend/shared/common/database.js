@@ -234,7 +234,14 @@ function getIdField(table) {
     safety_audit_log: 'entry_id',
     safety_appeals: 'appeal_id',
     safety_fairness_audits: 'audit_id',
-    safety_reviewers: 'reviewer_id'
+    safety_reviewers: 'reviewer_id',
+    seller_identities: 'seller_id',
+    auth_devices: 'device_id',
+    auth_sessions: 'session_id',
+    auth_events: 'event_id',
+    account_change_journal: 'entry_id',
+    ip_reputation: 'ip',
+    ato_ground_truth: 'label_id'
   };
   return idFields[table] || 'id';
 }
