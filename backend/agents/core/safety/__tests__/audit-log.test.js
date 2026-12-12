@@ -217,3 +217,33 @@ describe('fix round 1: surrogates, refs, secret keys', () => {
     expect(s).toEqual(good);
   });
 });
+
+describe('sanitizeAuditEvent final-review fixes', () => {
+  const san = (summary, extra = {}) => sanitizeAuditEvent({ type: 'control.kill_switch', actor: 'a', summary, ...extra });
+
+  it('strips control characters BEFORE redaction so an obfuscated email cannot survive', () => {
+    const e = san({ reason: 'mail bob@exa\u0000mple.com now' });
+    expect(e.summary.reason).not.toMatch(/bob@/);
+    expect(e.summary.reason).not.toMatch(/[\u0000-\u001f]/);
+  });
+
+  it('bounds the input before redaction (a huge string never reaches redactPII whole) and still caps at max', () => {
+    const big = 'a'.repeat(5_000_000);
+    const t0 = Date.now();
+    const e = san({ reason: big }, { actor: big });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(e.summary.reason.length).toBe(200);
+    expect(Array.from(e.actor).length).toBe(64);
+    const emoji = san({ reason: '😀'.repeat(300000) });
+    expect(Array.from(emoji.summary.reason).length).toBe(200);
+    expect(emoji.summary.reason).not.toMatch(/�/);
+  });
+
+  it('replaces summary string values (and array members) that carry secret-shaped tokens with [secret]', () => {
+    const e = san({
+      reason: 'rotated sk-abcdefghijklmnop today', k: 'ghp_abcdefghijklmnopqrstuvwxyz', aws: 'AKIAABCDEFGHIJKL',
+      jwt: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig', list: ['fine', 'xoxb-123-abc'], ok: 'plain reason with sk word', n: 3
+    });
+    expect(e.summary).toMatchObject({ reason: '[secret]', k: '[secret]', aws: '[secret]', jwt: '[secret]', list: ['fine', '[secret]'], ok: 'plain reason with sk word', n: 3 });
+  });
+});

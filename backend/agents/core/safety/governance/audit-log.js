@@ -37,11 +37,19 @@ const WARN_EVERY_MS = 60_000;
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 // Cut on code points and replace lone surrogates, so what is hashed is exactly what JSONB stores (it rejects lone surrogates).
-const cleanString = (s, max = 200) => Array.from(redactPII(String(s).replace(LONE_SURROGATE, '\uFFFD'), { contact: true }).replace(/[\u0000-\u001f\u007f]/g, ' ')).slice(0, max).join('');
+const MAX_REDACT_FACTOR = 4;
+const cleanString = (s, max = 200) => {
+  // Bound the input BEFORE redaction (it runs synchronously on the request path), strip control characters BEFORE
+  // redactPII (so they cannot hide a pattern), then cut to max code points.
+  const bounded = Array.from(String(s).slice(0, max * MAX_REDACT_FACTOR * 2)).slice(0, max * MAX_REDACT_FACTOR).join('');
+  const stripped = bounded.replace(LONE_SURROGATE, '\uFFFD').replace(/[\t\n\r]/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '');
+  return Array.from(redactPII(stripped, { contact: true })).slice(0, max).join('');
+};
+const SECRET_TOKEN = (str) => String(str).split(/\s+/).some(t => SECRET_VALUE.test(t));
 function cleanScalar(v) {
   if (v === null || typeof v === 'boolean') return v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v === 'string') return cleanString(v);
+  if (typeof v === 'string') return SECRET_TOKEN(v) ? '[secret]' : cleanString(v);
   return undefined;
 }
 const dataOf = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);

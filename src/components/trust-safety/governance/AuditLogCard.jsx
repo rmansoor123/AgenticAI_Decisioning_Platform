@@ -27,12 +27,12 @@ export default function AuditLogCard() {
           <span className={status.failed > 0 ? 'font-semibold text-orange-300' : ''}>{status.failed ?? 0} write failure(s){status.failed > 0 ? ` (last ${String(status.lastFailureCode)} at ${String(status.lastFailureAt)}; the audited actions still succeeded)` : ''}</span></p>
       )}
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" disabled={busy} onClick={() => run(async () => setVerify(await govRequest('/audit/verify')))} className="rounded-lg border border-gray-700 px-3 py-1.5 text-xs text-gray-200 hover:border-gray-500 disabled:opacity-50">Verify chain</button>
+        <button type="button" disabled={busy} onClick={() => run(async () => { setVerify(null); setVerify(await govRequest('/audit/verify')) })} className="rounded-lg border border-gray-700 px-3 py-1.5 text-xs text-gray-200 hover:border-gray-500 disabled:opacity-50">Verify chain</button>
         <button type="button" disabled={busy || !adminSaved} title={adminSaved ? '' : 'Save the admin token on the Review Queue page first'} onClick={() => run(async () => setEntries(await govRequest('/audit?limit=100', { admin: true })))} className="rounded-lg border border-gray-700 px-3 py-1.5 text-xs text-gray-200 hover:border-gray-500 disabled:opacity-50">Load entries (admin)</button>
       </div>
       {verify && (verify.ok
         ? <p className="mt-2 flex items-center gap-1 text-xs text-emerald-300"><ShieldCheck className="h-4 w-4" />Chain intact: {verify.count} entries, head seq {verify.headSeq}, head {String(verify.headHash).slice(0, 16)}… (checked {String(verify.checkedAt)})</p>
-        : <p className="mt-2 flex items-center gap-1 text-xs font-semibold text-red-300"><ShieldAlert className="h-4 w-4" />Chain broken at seq {verify.firstBreak?.seq}: {String(verify.firstBreak?.reason)} ({verify.count} valid entries before it)</p>)}
+        : <p className="mt-2 flex items-center gap-1 text-xs font-semibold text-red-300"><ShieldAlert className="h-4 w-4" />Chain broken at seq {verify.firstBreak?.seq ?? 'unknown'}: {String(verify.firstBreak?.reason ?? 'verification failed')} ({verify.count} valid entries before it)</p>)}
       {error && <p className="mt-2 text-xs text-red-300">{error}</p>}
       {entries && (
         <div className="mt-3 overflow-x-auto">

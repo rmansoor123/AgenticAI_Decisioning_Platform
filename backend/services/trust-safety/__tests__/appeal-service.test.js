@@ -119,6 +119,39 @@ describe('decision (rulings 11-14)', () => {
     await expect(ctx.svc.decide(second.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'overturned' })).resolves.toMatchObject({ status: 'decided' });
   });
 
+  it('fails closed when any priorReviewers lookup hits its cap (final review M2): 403 second_reviewer_unverifiable, nothing written', async () => {
+    const labelsBefore = (await ctx.labelStore.list({ verdictId: 'SV-1' })).length;
+    const realList = ctx.labelStore.list.bind(ctx.labelStore);
+    // labels cap (500)
+    ctx.labelStore.list = async (q) => (q.verdictId ? Array.from({ length: 500 }, (_, i) => ({ labelId: `L${i}`, reviewer: `r${i}`, source: 'review_queue' })) : realList(q));
+    await expect(ctx.svc.decide(appeal.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_unverifiable', status: 403 });
+    ctx.labelStore.list = realList;
+    // cases cap (20)
+    for (let i = 0; i < 19; i++) put(ctx.db, 'cases', `CASE-X${i}`, { caseId: `CASE-X${i}`, type: 'trust_safety', entityId: 'MSG-1' });
+    await expect(ctx.svc.decide(appeal.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_unverifiable', status: 403 });
+    for (let i = 0; i < 19; i++) ctx.db.tables.get('cases').delete(`CASE-X${i}`);
+    // appeals cap (200)
+    const realQuery = ctx.db.query.bind(ctx.db);
+    ctx.db.query = async (table, where, params, limit) => (table === 'safety_appeals' && limit === 200 && /targetKey/.test(where) ? Array.from({ length: 200 }, () => ({ data: {} })) : realQuery(table, where, params, limit));
+    await expect(ctx.svc.decide(appeal.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_unverifiable', status: 403 });
+    ctx.db.query = realQuery;
+    expect((await ctx.labelStore.list({ verdictId: 'SV-1' })).length).toBe(labelsBefore);
+    expect((await ctx.svc.get(appeal.appealId)).status).toBe('open');
+    // uncapped: a fresh reviewer decides normally
+    await expect(ctx.svc.decide(appeal.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'overturned' })).resolves.toMatchObject({ status: 'decided' });
+  });
+
+  it('two concurrent filings on one target: one accepted, one rejected as already open (final review M1)', async () => {
+    const results = await Promise.allSettled([
+      ctx.svc.file({ sellerId: SELLER, targetType: 'listing', targetId: 'LST-1', text: TEXT }),
+      ctx.svc.file({ sellerId: SELLER, targetType: 'listing', targetId: 'LST-1', text: TEXT })
+    ]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.filter(r => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toMatchObject({ code: 'already_appealed', status: 409 });
+  });
+
   it('overturned -> benign appeal label (original label kept), decision recorded, audited, nothing applied without applyToHold', async () => {
     const decided = await ctx.svc.decide(appeal.appealId, { reviewer: bob, outcome: 'overturned', note: 'context: shipping question; mail me at r@example.com' });
     const labels = await ctx.labelStore.list({ verdictId: 'SV-1' });

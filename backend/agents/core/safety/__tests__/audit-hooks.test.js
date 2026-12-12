@@ -132,3 +132,18 @@ describe('containment (gatekeeper override) audit hook', () => {
     for (const make of [AUDITS.throwing, AUDITS.rejecting, AUDITS.hanging]) expect(await manifestScript(make())).toEqual(baseline);
   });
 });
+
+describe('policy registry changedFields isolation (final review)', () => {
+  it('a throw while building the audit summary never affects the committed write result', async () => {
+    const audit = AUDITS.recording();
+    const store = policyStore();
+    const reg = new PolicyRegistry({ store, now: NOW, audit });
+    await reg.init();
+    await reg.create(DEF, { actor: 'alice' });
+    const meta = { get boom() { throw new Error('diff exploded'); } };
+    const out = await reg._update('TS-HOOK-1', { thresholds: { flag: 0.4 } }, { actor: 'alice', reason: 'tune', _auditMeta: meta });
+    expect(out.version).toBe(2);
+    expect(store.rows.get('TS-HOOK-1').version).toBe(2);
+    expect(reg.policies.get('TS-HOOK-1').version).toBe(2);
+  });
+});

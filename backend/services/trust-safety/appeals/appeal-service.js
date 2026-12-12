@@ -29,6 +29,10 @@ export class AppealError extends Error {
 
 export const sellerView = (a) => ({ appealId: a.appealId, targetType: a.targetType, targetId: a.targetId, status: a.status, filedAt: a.filedAt, decidedAt: a.decidedAt ?? null, outcome: a.decision?.outcome ?? null });
 
+const PRIOR_APPEALS_CAP = 200;
+const PRIOR_LABELS_CAP = 500;
+const PRIOR_CASES_CAP = 20;
+
 export class AppealService {
   constructor({ getDb, labelStore, getVerdict, audit = null, eventBus = null, clock = () => Date.now(),
     idFn = () => `APL-${randomBytes(6).toString('hex').toUpperCase()}`, maxPerSellerPerDay = envInt('SAFETY_APPEALS_PER_SELLER_PER_DAY', 5) }) {
@@ -38,7 +42,13 @@ export class AppealService {
 
   _now() { return new Date(this.clock()).toISOString(); }
 
-  async file({ sellerId, targetType, targetId, text }) {
+  file(args) {
+    const { targetType, targetId } = args || {};
+    // Serialise filings per target (in-process): the one-OPEN-appeal check-then-insert is not atomic otherwise.
+    return this._lock(`file:${targetType}:${targetId}`, () => this._file(args));
+  }
+
+  async _file({ sellerId, targetType, targetId, text }) {
     if (!ID_RE.test(String(sellerId ?? '')) || !ID_RE.test(String(targetId ?? '')) || !TARGET_TYPES.includes(targetType)) {
       throw new AppealError('invalid_request', 400, `sellerId and targetId must be ids; targetType one of ${TARGET_TYPES.join(', ')}`);
     }
@@ -89,23 +99,31 @@ export class AppealService {
   /** Every human who already reviewed this content: non-appeal label reviewers (verdict and case) + case resolution/lastReview. */
   async priorReviewers({ verdictId, targetId, targetKey = null }) {
     const set = new Set();
+    let capped = false;   // any lookup returned exactly its limit: the history may be truncated (decide fails closed)
     // Deciders of earlier appeals on the same target are prior reviewers too (re-filing, F4/M3).
     if (targetKey) {
-      for (const a of (await this.getDb().query(APPEALS_TABLE, "data->>'targetKey' = ?", [targetKey], 200)).map(data)) {
+      const rows = await this.getDb().query(APPEALS_TABLE, "data->>'targetKey' = ?", [targetKey], PRIOR_APPEALS_CAP);
+      if (rows.length >= PRIOR_APPEALS_CAP) capped = true;
+      for (const a of rows.map(data)) {
         if (a?.targetKey === targetKey && a.status === 'decided' && a.decision?.reviewerId) set.add(normalizeReviewer(a.decision.reviewerId));
       }
     }
-    const labels = verdictId ? await this.labelStore.list({ verdictId, limit: 500 }) : [];
-    const cases = (await this.getDb().query('cases', "data->>'entityId' = ?", [targetId], 20)).map(data).filter(c => c?.type === 'trust_safety' && c.entityId === targetId);
+    const labels = verdictId ? await this.labelStore.list({ verdictId, limit: PRIOR_LABELS_CAP }) : [];
+    if (labels.length >= PRIOR_LABELS_CAP) capped = true;
+    const caseRows = await this.getDb().query('cases', "data->>'entityId' = ?", [targetId], PRIOR_CASES_CAP);
+    if (caseRows.length >= PRIOR_CASES_CAP) capped = true;
+    const cases = caseRows.map(data).filter(c => c?.type === 'trust_safety' && c.entityId === targetId);
     for (const c of cases) {
-      labels.push(...await this.labelStore.list({ caseId: c.caseId, limit: 500 }));
+      const caseLabels = await this.labelStore.list({ caseId: c.caseId, limit: PRIOR_LABELS_CAP });
+      if (caseLabels.length >= PRIOR_LABELS_CAP) capped = true;
+      labels.push(...caseLabels);
       for (const r of [c.resolution?.reviewer, c.lastReview?.reviewer, ...(Array.isArray(c.reviewers) ? c.reviewers : [])]) if (r) set.add(normalizeReviewer(r));
     }
     for (const l of labels) {
       if (l.source !== APPEAL_LABEL_SOURCE && l.reviewer) set.add(normalizeReviewer(l.reviewer));
       for (const r of Array.isArray(l.supersededReviewers) ? l.supersededReviewers : []) if (r) set.add(normalizeReviewer(r));
     }
-    return { reviewers: [...set].sort(), caseId: cases[0]?.caseId ?? null };
+    return { reviewers: [...set].sort(), caseId: cases[0]?.caseId ?? null, capped };
   }
 
   /** Per-appeal promise lock: one decision per appeal in this process (single gateway; documented limit). */
@@ -129,6 +147,8 @@ export class AppealService {
     if (!appeal) throw new AppealError('appeal_not_found', 404);
     if (appeal.status !== 'open') throw new AppealError('already_decided', 409, 'this appeal has already been decided');
     const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId, targetKey: appeal.targetKey });
+    // E5 must never be evaluated on a truncated history: a capped lookup refuses the decision (fail closed).
+    if (prior.capped) throw new AppealError('second_reviewer_unverifiable', 403, 'the review history for this content is too long to verify a second reviewer');
     // Union of reviewers now and at filing: a later relabel or label deletion cannot remove someone from the blocked set (plan e F1).
     const blocked = new Set([...prior.reviewers, ...(appeal.priorReviewersAtFiling || []).map(normalizeReviewer)]);
     if (blocked.has(normalizeReviewer(reviewer.reviewerId))) {
