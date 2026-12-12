@@ -20,6 +20,11 @@ import { buildScorecard } from '../../../evaluation/safety/benchmarks/scorecard.
 import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
 import { isMissingPhaseETable } from '../../../agents/core/safety/governance/tables.js';
 import { normalizeReviewer } from '../../../agents/core/safety/governance/reviewer-store.js';
+import { governanceFor } from '../governance/services.js';
+import { requireReviewer } from './reviewer-auth.js';
+import { AppealError, APPEAL_ID_RE } from '../appeals/appeal-service.js';
+import { appealMetrics } from '../../../agents/core/safety/governance/appeal-metrics.js';
+import { slimVerdict } from '../../../agents/core/safety/verdict-store.js';
 import { AUDIT_EVENT_TYPES } from '../../../agents/core/safety/governance/audit-log.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
@@ -797,6 +802,52 @@ router.get('/governance/audit', adminRead, govHandle(async (req, res) => {
   if (!rt.audit) return phaseEMissing(res);
   const type = AUDIT_EVENT_TYPES.includes(req.query.type) ? req.query.type : null;
   res.json({ success: true, data: await rt.audit.list({ limit: parseLimit(req.query.limit, 50), beforeSeq: intParam(req.query.beforeSeq), type }) });
+}));
+
+// Appeals (phase e). Queue, appeal text and reviewer ids: admin read. Decisions: admin token (router gate) + per-reviewer token.
+const appealsOr503 = (res) => { const g = governanceFor(getSafetyRuntime()); if (!g) { runtimeOr503(res); return null; } return g; };
+const appealErr = (res, err) => res.status(err.status).json({ success: false, error: err.code });
+
+router.get('/governance/appeals', adminRead, govHandle(async (req, res) => {
+  const g = appealsOr503(res); if (!g) return;
+  const status = ['open', 'decided'].includes(req.query.status) ? req.query.status : null;
+  res.json({ success: true, data: await g.appeals.list({ status, limit: parseLimit(req.query.limit, 200) }) });
+}));
+
+router.get('/governance/appeals/metrics', adminRead, govHandle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const windowDays = Math.min(90, Math.max(1, Number(req.query.windowDays) || 30));
+  const nowMs = Date.now();
+  const labels = await rt.labelStore.list({ sinceIso: new Date(nowMs - windowDays * 86_400_000).toISOString(), limit: 20000 });
+  const appeals = await governanceFor(rt).appeals.list({ limit: 500 });
+  res.json({ success: true, data: rt.registry.list().map(p => appealMetrics({ labels, appeals, policyId: p.policyId, nowMs, windowDays })) });
+}));
+
+router.get('/governance/appeals/:appealId', adminRead, govHandle(async (req, res) => {
+  const g = appealsOr503(res); if (!g) return;
+  if (!APPEAL_ID_RE.test(req.params.appealId)) return bad(res, 'appealId must look like APL-XXXXXXXXXXXX');
+  const appeal = await g.appeals.get(req.params.appealId);
+  if (!appeal) return res.status(404).json({ success: false, error: 'Appeal not found' });
+  const verdict = appeal.verdictId ? await getSafetyRuntime().verdictStore.get(appeal.verdictId) : null;
+  res.json({ success: true, data: { appeal, verdict: verdict ? slimVerdict(verdict) : null } });
+}));
+
+router.post('/governance/appeals/:appealId/decision', requireReviewer({ getStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }), govHandle(async (req, res) => {
+  const g = appealsOr503(res); if (!g) return;
+  if (!APPEAL_ID_RE.test(req.params.appealId)) return bad(res, 'appealId must look like APL-XXXXXXXXXXXX');
+  const body = req.body || {};
+  try {
+    const decided = await g.appeals.decide(req.params.appealId, { reviewer: req.reviewer, outcome: body.outcome, note: typeof body.note === 'string' ? body.note : '', applyToHold: body.applyToHold === true });
+    res.json({ success: true, data: decided });
+  } catch (err) {
+    if (err instanceof AppealError) return appealErr(res, err);
+    throw err;
+  }
+}));
+
+router.get('/governance/reviewers', adminRead, govHandle(async (_req, res) => {
+  const g = appealsOr503(res); if (!g) return;
+  res.json({ success: true, data: await g.reviewers.list() });
 }));
 
 export default router;

@@ -370,6 +370,8 @@ import { MessagingService } from '../services/trust-safety/messaging/messaging-s
 import { MessagingStore } from '../services/trust-safety/messaging/messaging-store.js';
 import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rate-limiter.js';
 import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
+import { createSellerAppealsRouter } from '../services/trust-safety/appeals/seller-api.js';
+import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
 import { ReviewSampler } from '../services/trust-safety/review-queue/review-sampler.js';
@@ -1078,6 +1080,8 @@ app.use('/api/risk-profile', riskProfileRouter);
 // Safety Checklist (AI Safety page data source)
 app.use('/api/safety-checklist', safetyChecklistRouter);
 // Scans API (admin-gated). Mounted before the generic router; the global safety CORS delegate applies.
+// Seller appeals (phase e): unauthenticated like messaging, per-IP limited; mounted before the admin-gated router.
+app.use('/api/trust-safety/seller-appeals', createSellerAppealsRouter({ getService: () => governanceFor(getSafetyRuntime())?.appeals ?? null }));
 app.use('/api/trust-safety/scans', createScansRouter({ getScanning: () => app.locals.scanning ?? null, getDb: getDbOps }));
 app.use('/api/trust-safety', trustSafetyRouter);
 
