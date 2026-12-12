@@ -28,6 +28,15 @@ describe('ChangeJournal (append-only, R7)', () => {
     await expect(j.append(entry({ actor: 'seller', field: 'bank', before: null, after: { token: 'btok_1', last4: '12a4' } }))).rejects.toMatchObject({ code: 'invalid_journal_entry' });
     await expect(j.append(entry({ actor: 'seller', field: 'bank', before: null, after: { token: 'btok_123456789', last4: '1234' } }))).resolves.toMatchObject({ field: 'bank' });
   });
+  it('maps a database append-only rejection (P0001) or unique conflict to journal_entry_exists', async () => {
+    for (const code of ['P0001', '23505']) {
+      const db = { getById: async () => null, insert: async () => { throw Object.assign(new Error('append-only'), { code }); } };
+      const j = new ChangeJournal({ getDb: () => db, accountField: 'acct' });
+      await expect(j.append(entry())).rejects.toMatchObject({ code: 'journal_entry_exists' });
+    }
+    const boom = new ChangeJournal({ getDb: () => ({ getById: async () => null, insert: async () => { throw Object.assign(new Error('down'), { code: 'ECONNRESET' }); } }), accountField: 'acct' });
+    await expect(boom.append(entry())).rejects.toMatchObject({ code: 'ECONNRESET' });
+  });
   it('lists, finds the latest per field and counts a window', async () => {
     const db = fakeQueryDb();
     const j = new ChangeJournal({ getDb: () => db, accountField: 'acct' });

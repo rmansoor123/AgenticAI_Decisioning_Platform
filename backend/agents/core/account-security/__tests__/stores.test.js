@@ -56,6 +56,18 @@ describe('EventStore', () => {
     expect(rows.truncated).toBe(false);
     expect(rows.events).toHaveLength(10);
   });
+  it('listByRun returns every row of a run, past 1000, and get(falsy) skips the db', async () => {
+    const db = fakeQueryDb();
+    const s = new EventStore({ getDb: () => db, accountField: 'acct' });
+    for (let i = 0; i < 2500; i++) await s.insert({ eventId: `R${i}`, type: 'LOGIN_FAILED', acct: 'A1', ts: '2026-12-10T10:00:00.000Z', runId: 'BIG' });
+    await s.insert(ev(1, { runId: 'OTHER' }));
+    expect((await s.listByRun('BIG')).length).toBe(2500);
+    expect((await s.listByRun('OTHER')).length).toBe(1);
+    const before = db.calls.length;
+    expect(await s.get(undefined)).toBeNull();
+    expect(await s.get('')).toBeNull();
+    expect(db.calls.length).toBe(before);
+  });
   it('rejects an unknown key kind', async () => {
     await expect(new EventStore({ getDb: () => fakeQueryDb() }).count({ by: 'email', key: 'x', type: 'LOGIN_FAILED', sinceIso: 'a', untilIso: 'b' })).rejects.toThrow(/unknown key/);
   });
@@ -82,6 +94,16 @@ describe('DeviceStore', () => {
     expect(DeviceStore.trustOf({ loginCount: 0 })).toBe('new');
     expect(DeviceStore.trustOf({ loginCount: 1 })).toBe('known');
     expect(DeviceStore.trustOf({ loginCount: 3 })).toBe('trusted');
+  });
+  it('listByAccount ranks by lastSeen even past 100 devices (an old-created device seen last stays)', async () => {
+    const db = fakeQueryDb();
+    const s = new DeviceStore({ getDb: () => db, accountField: 'acct' });
+    await s.save({ deviceId: 'OLD', acct: 'A1', lastSeen: '2026-12-01T00:00:00.000Z' });
+    for (let i = 0; i < 150; i++) await s.save({ deviceId: `N${i}`, acct: 'A1', lastSeen: `2026-12-05T00:${String(i % 60).padStart(2, '0')}:00.000Z` });
+    await s.save({ deviceId: 'OLD', acct: 'A1', lastSeen: '2026-12-11T00:00:00.000Z' });   // upsert: created first, seen last
+    const rows = await s.listByAccount('A1', 100);
+    expect(rows).toHaveLength(100);
+    expect(rows[0].deviceId).toBe('OLD');
   });
   it('saves, gets and lists by account newest first', async () => {
     const db = fakeQueryDb();

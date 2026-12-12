@@ -1,7 +1,8 @@
 // R7 / spec §13: the account-security core is domain-neutral and separable; the safety core never imports services/evaluation.
 import { describe, it, expect } from 'vitest';
 import path from 'path';
-import { readFileSync } from 'fs';
+import { readFileSync, writeFileSync, mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
 import { BACKEND, listSourceFiles, findImports, resolveImport } from './helpers/import-scan.js';
 
 const CORE = path.join(BACKEND, 'agents/core/account-security');
@@ -12,6 +13,15 @@ const violations = (files, forbidden) => files.flatMap(f => findImports(readFile
   .map(x => `${path.relative(BACKEND, x.f)} -> ${x.spec}`));
 
 describe('import boundaries', () => {
+  it('the violations wiring flags a violating fixture and passes a clean one', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'impscan-'));
+    const forbidden = [path.join(BACKEND, 'services')];
+    const fake = (src) => { const f = path.join(dir, 'f.js'); writeFileSync(f, src); return f; };
+    const toServices = path.relative(dir, path.join(BACKEND, 'services/ato/x.js'));
+    expect(violations([fake(`import x from '${toServices}';`)], forbidden)).toHaveLength(1);
+    expect(violations([fake("import y from './ok.js';\nimport c from 'crypto';")], forbidden)).toEqual([]);
+  });
+
   it('the scanner finds static, dynamic and side-effect imports and resolves them (not vacuous)', () => {
     const src = "import a from '../../../services/x.js';\nimport '../y.js';\nconst b = await import('../../../evaluation/z.js');\nexport { c } from './c.js';";
     expect(findImports(src)).toEqual(['../../../services/x.js', '../y.js', '../../../evaluation/z.js', './c.js']);

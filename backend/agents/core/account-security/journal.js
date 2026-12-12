@@ -5,12 +5,11 @@
  * Rollbacks (ATO-3) append a compensating entry (`compensates`). Bank values are { token, last4 }; APIs mask them.
  * Queries return newest first, so a limit keeps the newest rows (F7).
  */
-import { assertField, isIsoTs, rowData, byTsThenId, lastAscending } from './fields.js';
+import { assertField, isIsoTs, rowData, byTsThenId, lastAscending, SCAN_CAP } from './fields.js';
 
 const TABLE = 'account_change_journal';
 const PK = 'entry_id';
 const ID_RE = /^[A-Za-z0-9:_.-]{1,160}$/;
-const SCAN_CAP = 20000;   // upper bound of one account's journal read by latest()/count()
 const cmp = byTsThenId('entryId');
 export const JOURNAL_FIELDS = Object.freeze(['email', 'phone', 'mfa', 'bank']);
 
@@ -46,7 +45,13 @@ export class ChangeJournal {
     if (entry.compensates != null && !ID_RE.test(String(entry.compensates))) throw invalid('compensates');
     if (await this.getDb().getById(TABLE, PK, entry.entryId)) throw Object.assign(new Error(`journal entry ${entry.entryId} exists`), { code: 'journal_entry_exists' });
     const row = { ...entry, compensates: entry.compensates ?? null };
-    await this.getDb().insert(TABLE, PK, row.entryId, row);
+    try {
+      await this.getDb().insert(TABLE, PK, row.entryId, row);
+    } catch (err) {
+      // a concurrent append of the same id (unique conflict) or the DB append-only trigger: same error as the pre-check
+      if (err?.code === 'P0001' || err?.code === '23505') throw Object.assign(new Error(`journal entry ${entry.entryId} exists`), { code: 'journal_entry_exists' });
+      throw err;
+    }
     return row;
   }
 

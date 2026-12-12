@@ -24,3 +24,6 @@ export function lastAscending(rows, limit, cmp) {
   const sorted = [...rows].sort(cmp);
   return limit > 0 ? sorted.slice(-limit) : [];
 }
+
+/** Upper bound of rows one account-scoped read may scan (journal latest/count, device list). Shared, exported once. */
+export const SCAN_CAP = 20000;

@@ -21,7 +21,7 @@ export class EventStore {
     return field;
   }
 
-  async get(eventId) { return rowData(await this.getDb().getById(TABLE, PK, eventId)); }
+  async get(eventId) { return eventId ? rowData(await this.getDb().getById(TABLE, PK, eventId)) : null; }
 
   async insert(event) {
     await this.getDb().insert(TABLE, PK, event.eventId, event);
@@ -57,7 +57,12 @@ export class EventStore {
   }
 
   async listByRun(runId, limit = 1000) {
-    const rows = await this.getDb().query(TABLE, "data->>'runId' = ?", [runId], limit);
-    return rows.map(rowData).filter(e => e && e.runId === runId);
+    // never silently truncate (cleanup relies on it): re-read with a doubled limit until the db returns fewer rows than asked
+    let fetch = limit;
+    for (;;) {
+      const rows = await this.getDb().query(TABLE, "data->>'runId' = ?", [runId], fetch);
+      if (rows.length < fetch) return rows.map(rowData).filter(e => e && e.runId === runId);
+      fetch *= 2;
+    }
   }
 }

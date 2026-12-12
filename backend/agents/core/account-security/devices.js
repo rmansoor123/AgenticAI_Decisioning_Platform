@@ -2,7 +2,7 @@
 /** auth_devices store. A device id is sha256(accountId + ':' + fingerprint); the raw fingerprint is never stored
  *  (it is untrusted, attacker-controlled input; the agent keeps it quarantined). */
 import { createHash } from 'crypto';
-import { assertField, rowData } from './fields.js';
+import { assertField, rowData, SCAN_CAP } from './fields.js';
 
 const TABLE = 'auth_devices';
 const PK = 'device_id';
@@ -29,7 +29,7 @@ export class DeviceStore {
 
   async listByAccount(accountId, limit = 100) {
     const f = this.accountField;
-    const rows = await this.getDb().query(TABLE, `data->>'${f}' = ?`, [accountId], limit);
+    const rows = await this.getDb().query(TABLE, `data->>'${f}' = ?`, [accountId], SCAN_CAP);   // ordered by created_at (first seen) in the db: rank by lastSeen only after the scan
     return rows.map(rowData).filter(d => d && String(d[f]) === String(accountId))
       .sort((a, b) => String(b.lastSeen).localeCompare(String(a.lastSeen))).slice(0, limit);
   }
