@@ -101,7 +101,7 @@ describe('edges (E4)', () => {
     expect(at(cohort('GB', { n: 50, sellers: 5, blocks: 8 }))).toEqual([]);      // 0.16/0.2 = 0.8
     expect(at(cohort('GB', { n: 40, sellers: 5, blocks: 10 }))).toEqual([]);     // 0.25/0.2 = 1.25
     expect(at(cohort('GB', { n: 50, sellers: 5, blocks: 7 })).map(a => a.ratio)).toEqual([0.7]);   // 0.14/0.2
-    expect(at(cohort('GB', { n: 40, sellers: 5, blocks: 11 })).map(a => a.ratio)).toEqual([1.375]); // 0.275/0.2
+    expect(at(cohort('GB', { n: 40, sellers: 5, blocks: 11 })).map(a => a.ratio)).toEqual([1.38]); // 0.275/0.2 = 1.375, published at 2 dp
   });
   it('empty input and no eligible group: no reference, null ratios, no throw', () => {
     const e = computeFairness([]);
@@ -181,5 +181,22 @@ describe('no exact counts in output (fix round 2)', () => {
   it('size buckets', () => {
     expect([sizeBucket(20), sizeBucket(49), sizeBucket(50), sizeBucket(99), sizeBucket(100), sizeBucket(499), sizeBucket(500)]).toEqual(['20-49', '20-49', '50-99', '50-99', '100-499', '100-499', '500+']);
     expect([sellerBucket(5), sellerBucket(19), sellerBucket(20), sellerBucket(99), sellerBucket(100)]).toEqual(['5-19', '5-19', '20-99', '20-99', '100+']);
+  });
+});
+
+describe('2 dp publication (fix round 3)', () => {
+  const res = computeFairness([...cohort('US', { n: 40, sellers: 10, blocks: 4, flags: 3 }), ...cohort('DE', { n: 25, sellers: 5, blocks: 8 }), ...cohort('FR', { n: 7, sellers: 3, blocks: 3 })]);
+  it('every published number has at most 2 decimals', () => {
+    const { config, ...rest } = res;
+    JSON.stringify(rest, (k, v) => { if (typeof v === 'number') expect(Math.abs(v * 100 - Math.round(v * 100)) < 1e-9, `${k}=${v}`).toBe(true); return v; });
+  });
+  it('published rates do not pin the exact n: several n in the bucket fit every rate of the group', () => {
+    const us = res.dimensions.country.groups.find(g => g.key === 'US');
+    const all = Object.values(us.rates).flatMap(r => Object.entries(r));
+    // candidate (n, k) pairs: some integer count per rate reproducing the published 2-dp rate
+    const fits = (n) => all.every(([, rate]) => Array.from({ length: n + 1 }, (_, k) => k).some(k => Math.round(k / n * 100) / 100 === rate));
+    const candidates = Array.from({ length: 30 }, (_, i) => 20 + i).filter(fits);
+    expect(candidates).toContain(40);
+    expect(candidates.length).toBeGreaterThan(1);
   });
 });

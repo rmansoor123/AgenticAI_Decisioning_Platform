@@ -17,7 +17,7 @@ export const AGE_BANDS = Object.freeze([['lt_30d', 0, 30], ['d30_89', 30, 90], [
 /** Country -> default language: a PROXY used only when the seller record carries no language/locale (seed sellers do not). */
 export const COUNTRY_DEFAULT_LANGUAGE = Object.freeze({ US: 'en', UK: 'en', GB: 'en', CA: 'en', AU: 'en', IN: 'en', DE: 'de', FR: 'fr', JP: 'ja', BR: 'pt', MX: 'es' });
 
-const round4 = (x) => Math.round(x * 1e4) / 1e4;
+const round2 = (x) => Math.round(x * 1e2) / 1e2;   // published precision is 2 dp: 4 dp pinned exact n
 // Exact threshold comparison: thresholds become fractions over 1e6, counts are BigInt, so there is no float error or overflow.
 const SCALE = 1_000_000n;
 const frac = (x) => BigInt(Math.round(x * 1e6));
@@ -90,7 +90,7 @@ export function computeFairness(checks, config = {}) {
       const sellers = new Set(list.map(c => c.sellerId)).size;
       if (list.length < cfg.minChecks || sellers < cfg.minSellers) return { row: { key, status: 'insufficient_data' }, list };
       const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b)]));
-      const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round4(counts[b][r] / list.length)]))]));
+      const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round2(counts[b][r] / list.length)]))]));
       const row = { key, status: 'ok', size: sizeBucket(list.length), sellerSize: sellerBucket(sellers), rates };
       // A check without languageSource is treated as proxy-derived (conservative: seed sellers carry no locale).
       if (dim === 'language' && list.some(c => (c.languageSource ?? 'country_proxy') === 'country_proxy')) row.proxy = true;
@@ -109,9 +109,9 @@ export function computeFairness(checks, config = {}) {
           const g = ge / r.n;
           const r0 = re / ref.n;
           if (r === ref) { r.row.ratios[basis][rate] = r0 > 0 ? 1 : null; continue; }
-          const base = { dimension: dim, group: r.row.key, reference: ref.row.key, basis, rate, groupRate: round4(g), referenceRate: round4(r0), size: r.row.size, referenceSize: ref.row.size };
+          const base = { dimension: dim, group: r.row.key, reference: ref.row.key, basis, rate, groupRate: round2(g), referenceRate: round2(r0), size: r.row.size, referenceSize: ref.row.size };
           if (r0 > 0) {
-            const ratio = round4(g / r0);
+            const ratio = round2(g / r0);
             r.row.ratios[basis][rate] = ratio;
             if ((ratioBelow(ge, r.n, re, ref.n, cfg.low) || ratioAbove(ge, r.n, re, ref.n, cfg.high)) && Math.max(ge, re) >= cfg.minEvents) out.alerts.push({ ...base, kind: 'disparity', ratio, contributingPolicies: topPolicies(r.list, basis, rate) });
           } else {
