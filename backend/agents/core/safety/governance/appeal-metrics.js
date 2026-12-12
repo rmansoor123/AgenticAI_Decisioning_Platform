@@ -7,7 +7,9 @@ import { APPEAL_LABEL_SOURCE } from '../label-store.js';
 const round = (n) => Math.round(n * 10000) / 10000;
 
 export function appealMetrics({ labels = [], appeals = [], policyId, nowMs = Date.now(), windowDays = 30 }) {
-  const own = appeals.filter(a => a?.policyId === policyId);
+  // Counts use the same window as precision (plan e L11): appeals filed within windowDays of the injected clock.
+  const since = nowMs - windowDays * 86_400_000;
+  const own = appeals.filter(a => a?.policyId === policyId && Date.parse(a.filedAt) >= since && Date.parse(a.filedAt) <= nowMs);
   const decided = own.filter(a => a.status === 'decided');
   const overturned = decided.filter(a => a.decision?.outcome === 'overturned').length;
   const upheld = decided.filter(a => a.decision?.outcome === 'upheld').length;
