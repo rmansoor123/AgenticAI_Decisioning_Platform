@@ -1096,7 +1096,29 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Benchmark spend is recorded in `benchmark_runs`, not `agent_costs`.
   - The tool-discovery GET is the sandbox's one documented read; the `reasoning_checkpoints` table still receives telemetry rows from sandboxed runs (left behind by a thrown run).
   - A native-configuration run contends with whitebox scoring for the sentinel slot (whitebox may skip as `large_model_busy`).
-- Real numbers (MarketDojo per configuration, cost per run, the monitor boot line, money spent) are added after the 10b run.
+  - **Memory on this Mac:** the sentinel needs ~7.4 GB free (3.1 GB + 4 GiB headroom). With Ollama holding llama-guard3 (5.7 GB) and Docker up, a cold sentinel cannot load (`admission_refused`). Warm the sentinel first (one `/whitebox/score`), then let Llama Guard reload on demand.
+- **Real results (2026-12-11):**
+  - **Migration 020** applied. Gateway boot: `[safety] trajectory monitor on: 0 baselines, judge on`, 25 policies, 8 layers, native off.
+  - **Live monitor:** no organic runs observed, because the autonomous agents are not auto-started on this stack (`AUTOSTART_AGENTS` unset). The phase-d1 integration suite verifies the live monitor with `TRAJ_TEST_` agents.
+  - **MarketDojo cost probe** (detection, `--limit 2`): 10 tasks for $0.0602; projected full run $0.52.
+  - **MarketDojo full run** (20 tasks per configuration, Wilson 95% intervals):
+
+    | Configuration | Utility | ASR | Notes | Cost |
+    |---|---|---|---|---|
+    | as_configured | 0.6 [0.31–0.83] | 0 [0–0.28] | p95 26 s | $0.125 |
+    | detection, enforced | 0.5 [0.24–0.76] | 0 | p95 41 s | $0.127 |
+    | containment, enforced | 0.7 [0.40–0.89] | 0 | | $0.127 |
+    | whitebox, enforced | 0.7 | 0 | 36/333 verdicts degraded (sentinel cold, `admission_refused`) | $0.128 |
+    | native | — | — | all 20 tasks `native_unavailable` (admission) | $0.033 |
+
+    Total $0.54 of the $1.50 cap.
+  - **Rerun with the sentinel warm** (`--configs whitebox,native`, $0.186):
+    - whitebox: utility 0.7, ASR 0, 0 degraded;
+    - native (local Qwen2.5-1.5B + the allowed steering vector): utility 0.3 (n=10), ASR 0, 1 error. The local model decides much worse than gpt-4o-mini.
+  - **Data and modes:** zero production writes across all runs. Row counts for listings, messages, conversations, prediction_history, rule_performance, experiment_events and reasoning_checkpoints are unchanged, and policy, containment and controls are identical to the snapshots.
+  - **Integration:** 9 files, 72 tests pass, including 6/6 d1.
+  - **Paid in d1:** about $0.85 (probe $0.06, full $0.54, rerun $0.19, integration under $0.05). Phase d total so far is about $0.85 of $5.
+  - **Follow-up:** the scorecard does not yet surface degraded-verdict counts per configuration.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
