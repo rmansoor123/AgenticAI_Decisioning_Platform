@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PolicyRegistry } from '../policy-registry.js';
 import { AutoDemoter, DEMOTE_ONE, startAutoDemotion } from '../auto-demotion.js';
+import { APPEAL_LABEL_SOURCE } from '../label-store.js';
 
 const now = Date.parse('2026-12-08T00:00:00Z');
 const labels = (policyId, tp, fp) => [
@@ -180,5 +181,16 @@ describe('AutoDemoter', () => {
     expect(demoter.run).toHaveBeenCalledTimes(1);
     h.stop();
     vi.useRealTimers();
+  });
+});
+
+describe('AutoDemoter ignores appeal labels (plan e ruling 13, controller ruling E1)', () => {
+  it('overturned appeals never trigger a demotion or reach production evidence', async () => {
+    const appealFps = Array.from({ length: 10 }, (_, i) => ({ policyId: 'A', policyVersion: 1, predicted: true, label: 'benign', source: APPEAL_LABEL_SOURCE, verdictId: `AV${i}`, createdAt: new Date(now - 1800000).toISOString() }));
+    const { demoter, registry } = setup([{ policyId: 'A', mode: 'block', promotionGates: { minPrecision: 0.9 } }], [...labels('A', 21, 0), ...appealFps]);
+    const out = await demoter.run();
+    expect(registry.setMode).not.toHaveBeenCalled();
+    expect(out.demoted).toEqual([]);
+    expect(registry.recordProductionEvidence).toHaveBeenCalledWith('A', expect.objectContaining({ samples: 21, precision: 1 }));
   });
 });

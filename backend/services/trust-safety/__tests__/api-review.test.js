@@ -105,6 +105,20 @@ describe('review queue API', () => {
     expect(mine[0].label).toBe('violation');
   });
 
+  it('relabel keeps an appeal label and accumulates case.reviewers (plan e F1)', async () => {
+    const PAY = 'TS-MSG-OFFPLATFORM-PAY';
+    await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'Alice ', label: 'violation', policyId: PAY });
+    const appealLabel = await runtime.labelStore.add({ verdictId: 'SV-1', caseId: 'CASE-AAAA0001', policyId: PAY, label: 'benign', reviewer: 'zed', source: 'appeal' });
+    const r2 = await (await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'bob', label: 'violation', policyId: PAY })).json();
+    expect(r2.data.supersededLabelIds).not.toContain(appealLabel.labelId);
+    expect(labels.some(l => l.labelId === appealLabel.labelId)).toBe(true);
+    expect(r2.data.case.resolution.reviewer).toBe('bob');
+    expect(r2.data.case.reviewers).toEqual(expect.arrayContaining(['alice', 'bob']));
+    const r3 = await (await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'carol', label: 'needs_context', policyId: PAY })).json();
+    expect(r3.data.case.reviewers).toEqual(expect.arrayContaining(['alice', 'bob', 'carol']));
+    await runtime.labelStore.remove(appealLabel.labelId); // keep shared label state clean for later tests
+  });
+
   it('inspector label supersedes a queue label for the same verdict/policy', async () => {
     const PAY = 'TS-MSG-OFFPLATFORM-PAY';
     const q = await (await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'ana', label: 'violation', policyId: PAY })).json();

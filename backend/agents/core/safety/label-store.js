@@ -8,6 +8,8 @@
 import { randomUUID } from 'crypto';
 
 export const LABELS = Object.freeze(['violation', 'benign', 'needs_context']);
+/** Labels written by appeal decisions (plan e). Counted in human-facing metrics, never by AutoDemoter (ruling 13). */
+export const APPEAL_LABEL_SOURCE = 'appeal';
 
 const data = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
 

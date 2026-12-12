@@ -19,6 +19,7 @@ import { isMissingPhaseDTable, listBenchmarkRuns, listRedteamRuns, getRedteamRun
 import { buildScorecard } from '../../../evaluation/safety/benchmarks/scorecard.js';
 import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
 import { isMissingPhaseETable } from '../../../agents/core/safety/governance/tables.js';
+import { normalizeReviewer } from '../../../agents/core/safety/governance/reviewer-store.js';
 import { AUDIT_EVENT_TYPES } from '../../../agents/core/safety/governance/audit-log.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
@@ -589,7 +590,8 @@ async function supersedeLabels(rt, { verdictId, caseId, policyId }) {
     ? await rt.labelStore.list({ verdictId, policyId })
     : (await rt.labelStore.list({ caseId, policyId })).filter(l => !l.verdictId);
   const ids = [];
-  for (const l of existing) { await rt.labelStore.remove(l.labelId); ids.push(l.labelId); }
+  // appeal labels are never deleted (plan e F1); latest-wins in rollingMetrics still applies
+  for (const l of existing.filter(l => l.source !== 'appeal')) { await rt.labelStore.remove(l.labelId); ids.push(l.labelId); }
   return ids;
 }
 
@@ -620,6 +622,9 @@ router.post('/review/cases/:caseId/label', handle(async (req, res) => {
   });
   const at = new Date().toISOString();
   const updated = { ...c, updatedAt: at };
+  // Accumulate (never overwrite) every reviewer of this case: the appeals second-reviewer check reads it (plan e F1).
+  // Known limit: an inspector-only (/labels) label that is later superseded is not in the prior-reviewer set.
+  updated.reviewers = [...new Set([...(Array.isArray(c.reviewers) ? c.reviewers : []).map(normalizeReviewer), normalizeReviewer(actor)])];
   if (body.label === 'needs_context') {
     updated.status = 'IN_REVIEW';
     updated.lastReview = { label: body.label, policyId: body.policyId, reviewer: actor, at };

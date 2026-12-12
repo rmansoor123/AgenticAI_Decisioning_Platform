@@ -7,6 +7,7 @@
  * behaviour (same fingerprint) count.
  */
 import { rollingMetrics } from './label-metrics.js';
+import { APPEAL_LABEL_SOURCE } from './label-store.js';
 import { MODE_RANK, PolicyModeConflictError } from './policy-registry.js';
 import { DEFAULT_PROMOTION_GATES } from './constants.js';
 
@@ -32,7 +33,9 @@ export class AutoDemoter {
 
   async _run() {
     const nowMs = this.clock();
-    const labels = await this.labelStore.list({ sinceIso: new Date(nowMs - this.windowDays * 86_400_000).toISOString(), limit: 20000 });
+    // Appeal outcomes are inputs to human policy review only (plan e ruling 13, controller ruling E1): never auto-demote on them.
+    const labels = (await this.labelStore.list({ sinceIso: new Date(nowMs - this.windowDays * 86_400_000).toISOString(), limit: 20000 }))
+      .filter(l => l.source !== APPEAL_LABEL_SOURCE);
     const refreshed = [];
     const demoted = [];
     const skipped = [];
