@@ -49,7 +49,11 @@ const SECRET_TOKEN = (str) => String(str).split(/\s+/).some(t => SECRET_VALUE.te
 function cleanScalar(v) {
   if (v === null || typeof v === 'boolean') return v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v === 'string') return SECRET_TOKEN(v) ? '[secret]' : cleanString(v);
+  if (typeof v === 'string') {
+    // Screen the cleaned (bounded, control-stripped) string, so a control character cannot hide a secret prefix.
+    const cleaned = cleanString(v);
+    return SECRET_TOKEN(cleaned) ? '[secret]' : cleaned;
+  }
   return undefined;
 }
 const dataOf = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);

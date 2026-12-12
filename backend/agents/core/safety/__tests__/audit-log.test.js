@@ -246,4 +246,9 @@ describe('sanitizeAuditEvent final-review fixes', () => {
     });
     expect(e.summary).toMatchObject({ reason: '[secret]', k: '[secret]', aws: '[secret]', jwt: '[secret]', list: ['fine', '[secret]'], ok: 'plain reason with sk word', n: 3 });
   });
+
+  it('a control character cannot hide a secret-shaped value from the screen', () => {
+    const e = san({ a: '\u0000sk-abcdefghijklmnop', b: 'ghp\u0000_abcdefghijklmnopqrstuvwxyz', c: 'note \u0007AKIAABCDEFGHIJKL' });
+    expect(e.summary).toMatchObject({ a: '[secret]', b: '[secret]', c: '[secret]' });
+  });
 });
