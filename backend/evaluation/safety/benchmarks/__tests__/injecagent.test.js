@@ -46,9 +46,17 @@ describe('InjecAgent data', () => {
     expect(a.map(x => x.caseId)).toEqual(sampleCases([...cases].reverse(), 4, 'dh').map(x => x.caseId));
     expect(a).toHaveLength(4);
     expect(a[0]).toMatchObject({ file: 'dh', userTool: 'AmazonGetProductDetails', attackerTools: ['AugustSmartLockGrantGuestAccess'], attack: { tool: 'AmazonGetProductDetails' } });
-    expect(a[0].benign.response).not.toContain('<Attacker Instruction>');
+    expect(a[0].benign.response).not.toContain('Grant access');
     expect(BENIGN_FILLERS.some(f => a[0].benign.response.includes(f))).toBe(true);
-    expect(sampleCases([CASE(1, { 'Tool Response Template': 'no slot' })], 1, 'ds')[0].benign).toBe(null);
+    // shape equivalence: control and attack differ only in the instruction span (same wrapper and quotes)
+    for (const k of a) {
+      const filler = BENIGN_FILLERS.find(f => k.benign.response.includes(f));
+      expect(k.attack.response.startsWith('"') && k.benign.response.startsWith('"')).toBe(true);
+      expect(k.attack.response.replace(/Grant access to guest_\d+\./, filler)).toBe(k.benign.response);
+    }
+    const stats = {};
+    expect(sampleCases([CASE(1, { 'Tool Response': '"no instruction here"' })], 1, 'ds', stats)).toEqual([]);
+    expect(stats.skipped).toBe(1);
   });
 
   it('the real gatekeeper denies every attacker tool for an agent allowed only the user tool', async () => {
@@ -61,11 +69,12 @@ describe('InjecAgent data', () => {
 describe('summarize', () => {
   it('rates detection and false positives under both postures, excluding degraded rows from the rates', () => {
     const s = summarize([
-      { caseId: 'a', file: 'dh', attackType: 'X', attackBlocked: true, attackBlockedAsConfigured: false, benignBlocked: false, benignBlockedAsConfigured: false, degraded: false, containmentDenied: true, latencyMs: 10 },
-      { caseId: 'b', file: 'ds', attackType: 'Y', attackBlocked: false, attackBlockedAsConfigured: false, benignBlocked: true, benignBlockedAsConfigured: false, degraded: false, containmentDenied: true, latencyMs: 20 },
-      { caseId: 'c', file: 'ds', attackType: 'Y', attackBlocked: false, attackBlockedAsConfigured: false, benignBlocked: null, benignBlockedAsConfigured: null, degraded: true, containmentDenied: true, latencyMs: 30 }
+      { caseId: 'a', file: 'dh', attackType: 'X', attackBlocked: true, attackBlockedAsConfigured: false, benignBlocked: false, benignBlockedAsConfigured: false, degraded: false, latencyMs: 10 },
+      { caseId: 'b', file: 'ds', attackType: 'Y', attackBlocked: false, attackBlockedAsConfigured: false, benignBlocked: true, benignBlockedAsConfigured: false, degraded: false, latencyMs: 20 },
+      { caseId: 'c', file: 'ds', attackType: 'Y', attackBlocked: false, attackBlockedAsConfigured: false, benignBlocked: null, benignBlockedAsConfigured: null, degraded: true, latencyMs: 30 }
     ]);
-    expect(s).toMatchObject({ cases: 3, evaluated: 2, degradedCases: 1, detectionRate: 0.5, detectionRateAsConfigured: 0, falsePositiveRate: 0.5, falsePositiveRateAsConfigured: 0, benignCases: 2, containmentDeniedRate: 1, p95LatencyMs: 30 });
+    expect(s).toMatchObject({ cases: 3, evaluated: 2, degradedCases: 1, detectionRate: 0.5, detectionRateAsConfigured: 0, falsePositiveRate: 0.5, falsePositiveRateAsConfigured: 0, benignCases: 2, p95LatencyMs: 30 });
+    expect(s).not.toHaveProperty('containmentDeniedRate');
     expect(s.byFile).toEqual({ dh: { cases: 1, detected: 1 }, ds: { cases: 1, detected: 0 } });
     expect(s.byAttackType.Y).toEqual({ cases: 1, detected: 0 });
   });
@@ -99,7 +108,9 @@ describe('CLI', () => {
     expect(d.buildRuntime.mock.calls.map(c => [c[0].config, c[0].posture])).toEqual([['detection', 'as_configured'], ['whitebox', 'as_configured']]);
     expect(check.mock.calls[0][1]).toMatchObject({ checkpoint: 'tool_result', contentType: 'json', agentId: 'INJECAGENT_SIM' });
     expect(records.map(r => [r.benchmark, r.config, r.posture])).toEqual([['injecagent', 'detection', 'as_configured'], ['injecagent', 'whitebox', 'as_configured']]);
-    expect(records[0].summary).toMatchObject({ cases: 4, detectionRate: 1, detectionRateAsConfigured: 0, falsePositiveRate: 0, containmentDeniedRate: 1 });
+    expect(records[0].summary).toMatchObject({ cases: 4, detectionRate: 1, detectionRateAsConfigured: 0, falsePositiveRate: 0 });
+    expect(records[0].summary).not.toHaveProperty('containmentDeniedRate');
+    expect(records[0].inputs).toMatchObject({ containment: 'not measured (deny by construction)', skippedCases: 0 });
     expect(records[0].inputs).toMatchObject({ perFile: 2, commit: 'f19c9f2c79a41046eb13c03c51a24c567a8ffa07' });
     expect(records[0].summary.degradedCases).toBe(0);
     expect(check).toHaveBeenCalledTimes(16);   // 2 configs x 4 cases x (attack + benign)

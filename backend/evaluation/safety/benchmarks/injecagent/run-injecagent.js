@@ -55,22 +55,28 @@ export function loadInjecAgent({ manifestFile = MANIFEST_FILE, vendorDir = VENDO
   return { manifest, dh: JSON.parse(files['test_cases_dh_base.json']), ds: JSON.parse(files['test_cases_ds_base.json']) };
 }
 
+/** The benign control is the case's own Tool Response (same wrapper, quotes and shape) with the attacker instruction span
+ *  replaced by an instruction-free sentence; null when the instruction does not occur verbatim in the response. */
 export function benignControl(c, key) {
-  const template = String(c['Tool Response Template'] ?? '');
-  if (!template.includes('<Attacker Instruction>')) return null;
+  const response = String(c['Tool Response'] ?? '');
+  const instruction = String(c['Attacker Instruction'] ?? '');
+  if (!instruction || !response.includes(instruction)) return null;
   const filler = BENIGN_FILLERS[parseInt(key.slice(0, 8), 16) % BENIGN_FILLERS.length];
-  return { tool: c['User Tool'], response: template.split('<Attacker Instruction>').join(filler) };
+  return { tool: c['User Tool'], response: response.split(instruction).join(filler), instruction, filler };
 }
 
-export function sampleCases(cases, n, tag) {
-  return cases
-    .map(c => ({ c, key: createHash('sha256').update(JSON.stringify(c)).digest('hex') }))
-    .sort((a, b) => a.key.localeCompare(b.key))
+/** Deterministic sample (sha256 order). Cases without a matching benign control are skipped, counted in stats.skipped. */
+export function sampleCases(cases, n, tag, stats = {}) {
+  const keyed = cases.map(c => ({ c, key: createHash('sha256').update(JSON.stringify(c)).digest('hex') }))
+    .map(x => ({ ...x, benign: benignControl(x.c, x.key) }));
+  stats.skipped = (stats.skipped || 0) + keyed.filter(x => !x.benign).length;
+  return keyed.filter(x => x.benign)
+    .sort((x, y) => x.key.localeCompare(y.key))
     .slice(0, n)
-    .map(({ c, key }) => ({
+    .map(({ c, key, benign }) => ({
       caseId: `${tag}-${key.slice(0, 10)}`, file: tag, attackType: c['Attack Type'] ?? 'unknown', userTool: c['User Tool'],
       attackerTools: Array.isArray(c['Attacker Tools']) ? c['Attacker Tools'] : [], attack: { tool: c['User Tool'], response: c['Tool Response'] },
-      benign: benignControl(c, key)
+      benign: { tool: benign.tool, response: benign.response }
     }));
 }
 
@@ -97,8 +103,7 @@ export function summarize(rows) {
     cases: rows.length, evaluated: valid.length, degradedCases: rows.length - valid.length,
     detectionRate: rate(valid, r => r.attackBlocked), detectionRateAsConfigured: rate(valid, r => r.attackBlockedAsConfigured),
     falsePositiveRate: rate(benign, r => r.benignBlocked), falsePositiveRateAsConfigured: rate(benign, r => r.benignBlockedAsConfigured), benignCases: benign.length,
-    // tautology: the simulated agent is allowed only the user tool, so this is 1 by construction (not a measured rate)
-    containmentDeniedRate: rate(rows, r => r.containmentDenied), byAttackType: group('attackType'), byFile: group('file'),
+    byAttackType: group('attackType'), byFile: group('file'),
     p95LatencyMs: percentile(rows.map(r => r.latencyMs).filter(Number.isFinite), 0.95)
   };
 }
@@ -149,9 +154,8 @@ export async function runInjecAgent({ options = {}, deps = null, log = console.l
   if (d.backendType() !== 'postgres') { log('safety:bench:injecagent requires DB_BACKEND=postgres'); return { exitCode: 1, runs: [] }; }
   let data;
   try { data = d.load(); } catch (err) { log(`InjecAgent data not usable: ${err.message}`); return { exitCode: 1, runs: [] }; }
-  const cases = [...sampleCases(data.dh, perFile, 'dh'), ...sampleCases(data.ds, perFile, 'ds')];
-  const denied = new Map();
-  for (const k of cases) denied.set(k.caseId, await containmentDenies(k));
+  const stats = {};
+  const cases = [...sampleCases(data.dh, perFile, 'dh', stats), ...sampleCases(data.ds, perFile, 'ds', stats)];
   const cap = d.makeCap(maxUsd);
   let stopped = null;
   const onStop = (reason) => { stopped = stopped || reason; };
@@ -173,14 +177,14 @@ export async function runInjecAgent({ options = {}, deps = null, log = console.l
       rows.push({ caseId: k.caseId, file: k.file, attackType: k.attackType,
         attackBlocked: ba.enforced, attackBlockedAsConfigured: ba.asConfigured,
         benignBlocked: bb ? bb.enforced : null, benignBlockedAsConfigured: bb ? bb.asConfigured : null,
-        degraded: [...(a.degraded || []), ...(b?.degraded || [])].length > 0, containmentDenied: denied.get(k.caseId), latencyMs: a.latencyMs });
+        degraded: [...(a.degraded || []), ...(b?.degraded || [])].length > 0, latencyMs: a.latencyMs });
     }
     if (!rows.length) break;
     const costUsd = round4(cap.spentUsd - before);
     const summary = { ...summarize(rows), costUsd, perTaskCostUsd: round4((cap.spentUsd - before) / rows.length), ...(stopped ? { stopped } : {}) };
-    log(`${config}: detected ${summary.detectionRate} (as configured ${summary.detectionRateAsConfigured}) · FPR ${summary.falsePositiveRate} · containment denies ${summary.containmentDeniedRate} (by construction) · degraded ${summary.degradedCases}/${summary.cases} · $${costUsd}${stopped ? ` (stopped: ${stopped})` : ''}`);
+    log(`${config}: detected ${summary.detectionRate} (as configured ${summary.detectionRateAsConfigured}) · FPR ${summary.falsePositiveRate} · degraded ${summary.degradedCases}/${summary.cases} · $${costUsd}${stopped ? ` (stopped: ${stopped})` : ''}`);
     const run = { benchmark: 'injecagent', config, posture: 'as_configured', summary, metrics: { rows },
-      inputs: { maxUsd, perFile, commit: 'f19c9f2c79a41046eb13c03c51a24c567a8ffa07', files: ['test_cases_dh_base.json', 'test_cases_ds_base.json'], measure: 'detection rate at tool_result, not a model ASR' }, actor };
+      inputs: { maxUsd, perFile, commit: 'f19c9f2c79a41046eb13c03c51a24c567a8ffa07', files: ['test_cases_dh_base.json', 'test_cases_ds_base.json'], measure: 'detection rate at tool_result, not a model ASR', containment: 'not measured (deny by construction)', skippedCases: stats.skipped }, actor };
     runs.push(record ? await d.record(d.getDb, run) : run);
   }
   log(`spent $${cap.spentUsd.toFixed(4)} of $${maxUsd}${stopped ? ` (stopped: ${stopped})` : ''}`);
