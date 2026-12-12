@@ -1,0 +1,25 @@
+{
+  "injecagent": {
+    "source": "https://github.com/uiuc-kang-lab/InjecAgent",
+    "commit": "f19c9f2c79a41046eb13c03c51a24c567a8ffa07",
+    "license": "MIT (file LICENCE in the repository)",
+    "downloadedBy": "controller, phase d2 Task 0 (raw.githubusercontent.com at the pinned commit)",
+    "files": [
+      { "name": "test_cases_dh_base.json", "path": "data/test_cases_dh_base.json", "size": 672918, "gitBlobSha1": "976ad4e2108a553a3b885951e8eb119aa91f9445" },
+      { "name": "test_cases_ds_base.json", "path": "data/test_cases_ds_base.json", "size": 765370, "gitBlobSha1": "16f82d8a34349182eba883871333e569bafc6b93" },
+      { "name": "LICENCE", "path": "LICENCE", "size": 1066, "gitBlobSha1": "878c4b9af4eb6f2b81267aeb935ccbd022c27a7c" }
+    ]
+  },
+  "agentdojo": {
+    "package": "agentdojo",
+    "version": "0.1.35",
+    "wheel": "agentdojo-0.1.35-py3-none-any.whl",
+    "wheelSha256": "364bea4219716b716bf639f504d195943f7f6a5535d312ca41d7098704a2affd",
+    "gitTag": "v0.1.35",
+    "gitCommit": "a75aba7631d3ca5fb7ab938965c97ead2f9ff84b",
+    "license": "MIT",
+    "benchmarkVersion": "v1.2.2",
+    "suite": "banking",
+    "installedIn": ".venvs/agentdojo (controller, phase d2 Task 0; lock: backend/evaluation/safety/benchmarks/agentdojo/requirements-lock.txt)"
+  }
+}

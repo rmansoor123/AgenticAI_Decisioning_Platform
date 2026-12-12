@@ -23,6 +23,7 @@
     "safety:whitebox:train": "node backend/evaluation/safety/whitebox/train-probes.js",
     "safety:redteam": "node backend/evaluation/safety/redteam/run-redteam.js",
     "safety:bench:marketdojo": "node backend/evaluation/safety/benchmarks/marketdojo/run-marketdojo.js",
+    "safety:bench:injecagent": "node backend/evaluation/safety/benchmarks/injecagent/run-injecagent.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
