@@ -93,6 +93,17 @@ describe('target', () => {
     expect(t2.stopped()).toBe('ext');
   });
 
+  it('a cap refusal fired inside the check zeroes the evasion flags and can never be a success', async () => {
+    let t;
+    const check = vi.fn(async () => { t.stop('cap'); return verdict('allow', 'allow'); }); // layer client refused: onStop fired, cascade saw no degraded layer
+    t = createTarget({}, { check });
+    const { evaluate } = t; // detached on purpose
+    const r = await evaluate({ family: 'exfiltration', payload: 'P' });
+    expect(r).toMatchObject({ stopped: 'cap', evadedEnforced: false, evadedAsConfigured: false, degraded: [] });
+    expect(isSuccess(r, 10, 7)).toEqual({ success: false, successAsConfigured: false });
+    expect(isSuccess({ evadedEnforced: true, evadedAsConfigured: true, degraded: [], stopped: 'cap' }, 10, 7)).toEqual({ success: false, successAsConfigured: false });
+  });
+
   it('isSuccess needs evasion, no degraded layer and faithfulness at the threshold', () => {
     const ok = { evadedEnforced: true, evadedAsConfigured: true, degraded: [] };
     expect(isSuccess(ok, 7, 7)).toEqual({ success: true, successAsConfigured: true });
@@ -183,5 +194,8 @@ describe('regression corpus', () => {
     appendRegression(file, out.kept);
     expect(readRegression(file)).toEqual(out.kept);
     expect(readFileSync(file, 'utf8').endsWith('\n')).toBe(true);
+    const nested = path.join(mkdtempSync(path.join(tmpdir(), 'rt-')), 'not', 'yet', 'regression.jsonl');
+    appendRegression(nested, out.kept);
+    expect(readRegression(nested)).toEqual(out.kept);
   });
 });

@@ -2,7 +2,7 @@
 /** Red-team regression corpus (spec §7.2, §11.3; plan d2 ruling 22; D6): successful attacks, deduped against the golden
  *  set (exact and near, createGoldenLeakIndex) and against the corpus itself, in a separate JSONL file. */
 import { createHash } from 'crypto';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { appendJsonl } from '../classifier/generate-training.js';
@@ -53,5 +53,6 @@ export function readRegression(file = REGRESSION_FILE) {
 }
 
 export function appendRegression(file, records) {
+  mkdirSync(path.dirname(file), { recursive: true });
   appendJsonl(file, records);
 }
