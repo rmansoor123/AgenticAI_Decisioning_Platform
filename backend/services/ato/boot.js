@@ -15,7 +15,7 @@ import { getAtoRuntime, setAtoRuntime } from './runtime.js';
 export const STOP_TIMEOUT_MS = 5000;
 let pending = null;
 
-export function startAtoServices(opts) {
+export function startAtoServices(opts = {}) {
   const running = getAtoRuntime();
   if (running?.ingestion) return Promise.resolve(running);
   if (!pending) pending = start(opts).finally(() => { pending = null; });
@@ -59,14 +59,20 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
 /** Shutdown: awaits ingestion stop() (which waits for an in-flight poll) for at most timeoutMs. Never throws.
  *  Resolves 'stopped' | 'timeout' | 'error' | 'idle'. The runtime is kept with ingestion OFF (reason 'stopped'). */
 export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log } = {}) {
-  const runtime = getAtoRuntime();
-  const ingestion = runtime?.ingestion;
-  if (!ingestion) return 'idle';
-  runtime.ingestion = null;
-  runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs); timer.unref?.(); });
   try {
+    // A start still in flight (e.g. SIGTERM during boot) is awaited within the same bound, so the ingestion it is about
+    // to install is stopped too instead of surviving shutdown.
+    if (pending && (await Promise.race([pending.then(() => 'started'), timeout])) === 'timeout') {
+      log('[ato] ingestion stop: stop_timeout');
+      return 'timeout';
+    }
+    const runtime = getAtoRuntime();
+    const ingestion = runtime?.ingestion;
+    if (!ingestion) return 'idle';
+    runtime.ingestion = null;
+    runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
     const result = await Promise.race([Promise.resolve(ingestion.stop()).then(() => 'stopped'), timeout]);
     if (result === 'timeout') log('[ato] ingestion stop: stop_timeout');
     return result;

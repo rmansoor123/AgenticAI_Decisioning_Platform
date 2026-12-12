@@ -80,9 +80,27 @@ describe('startAtoServices (R4: failure-isolated, never blocks boot)', () => {
     expect(rt.ingestionStatus.reason).toBe('db_probe_failed:Error');
     expect(JSON.stringify(opts.log.mock.calls)).not.toMatch(/hunter2|a@b\.com/);
   });
+  it('called with no options it still resolves (never throws/rejects)', async () => {
+    const rt = await startAtoServices();
+    expect(rt.ingestionStatus.enabled).toBe(false);
+    expect(rt.ingestionStatus.reason).toMatch(/^(db_probe_failed|start_failed):/);
+  });
 });
 
 describe('stopAtoServices (shutdown: awaited, bounded)', () => {
+  it('a stop during an in-flight start waits for that start, then stops the ingestion it installed', async () => {
+    let release;
+    const ing = fakeIngestion({ start: vi.fn(() => new Promise(r => { release = r; })), stop: vi.fn(async () => {}) });
+    const starting = startAtoServices(base({ createIngestion: () => ing }));
+    await new Promise(r => setImmediate(r));
+    const stopping = stopAtoServices({ log: vi.fn() });
+    release();
+    const rt = await starting;
+    expect(await stopping).toBe('stopped');
+    expect(ing.stop).toHaveBeenCalled();
+    expect(rt.ingestion).toBeNull();
+    expect(rt.ingestionStatus).toEqual({ enabled: false, reason: 'stopped' });
+  });
   it('awaits ingestion stop and leaves the runtime with ingestion OFF (reason stopped)', async () => {
     let stopped = false;
     const ing = fakeIngestion({ stop: vi.fn(async () => { await new Promise(r => setTimeout(r, 5)); stopped = true; }) });
