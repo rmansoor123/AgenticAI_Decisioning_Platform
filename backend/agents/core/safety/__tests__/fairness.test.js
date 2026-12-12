@@ -54,7 +54,7 @@ describe('computeFairness (ruling 17)', () => {
     expect(c.insufficientGroups).toBe(2);
     // FR 10 + JP 30 = 40: eligibleTotals is the sum of eligible n only and no field carries the overall 145 or 38, so 40 cannot be differenced
     expect(c.eligibleTotals.checks).toBe(c.groups.filter(g => g.status === 'ok').reduce((t, g) => t + g.n, 0));
-    expect(JSON.stringify(res)).not.toMatch(/\b145\b/);
+    expect(JSON.stringify(c)).not.toMatch(/\b145\b/);   // (account_age legitimately has one all-eligible group of 145)
     expect(Object.keys(c).sort()).toEqual(['eligibleTotals', 'groups', 'insufficientGroups', 'reference']);
     expect(FAIRNESS_CONFIG).toEqual({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
   });
