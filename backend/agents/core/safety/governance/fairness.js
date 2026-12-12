@@ -31,6 +31,13 @@ export function languageOf(seller) {
   return COUNTRY_DEFAULT_LANGUAGE[String(seller?.country || '').toUpperCase()] || UNKNOWN;
 }
 
+/** Where languageOf got its value: 'locale' (explicit), 'country_proxy' (derived from country), or UNKNOWN. Callers may put it on checks as `languageSource`. */
+export function languageSourceOf(seller) {
+  const explicit = seller?.language || seller?.locale;
+  if (typeof explicit === 'string' && /^[A-Za-z]{2,3}([-_].*)?$/.test(explicit)) return 'locale';
+  return COUNTRY_DEFAULT_LANGUAGE[String(seller?.country || '').toUpperCase()] ? 'country_proxy' : UNKNOWN;
+}
+
 export function ageBand(createdAt, atIso) {
   const c = Date.parse(createdAt);
   const a = Date.parse(atIso);
@@ -59,6 +66,12 @@ function topPolicies(list, basis, rate) {
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([policyId, count]) => ({ policyId, count }));
 }
 
+function languageDimSource(checks) {
+  const src = new Set(checks.filter(c => c.groups?.language && c.groups.language !== UNKNOWN).map(c => c.languageSource ?? 'country_proxy'));
+  if (src.size === 0) return UNKNOWN;
+  return src.size > 1 ? 'mixed' : [...src][0];
+}
+
 export function computeFairness(checks, config = {}) {
   const cfg = { ...FAIRNESS_CONFIG, ...config };
   const out = { config: cfg, dimensions: {}, alerts: [] };
@@ -74,7 +87,10 @@ export function computeFairness(checks, config = {}) {
       if (list.length < cfg.minChecks || sellers < cfg.minSellers) return { row: { key, status: 'insufficient_data' }, list };
       const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b)]));
       const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round4(counts[b][r] / list.length)]))]));
-      return { row: { key, status: 'ok', n: list.length, sellers, counts, rates }, list };
+      const row = { key, status: 'ok', n: list.length, sellers, counts, rates };
+      // A check without languageSource is treated as proxy-derived (conservative: seed sellers carry no locale).
+      if (dim === 'language' && list.some(c => (c.languageSource ?? 'country_proxy') === 'country_proxy')) row.proxy = true;
+      return { row, list };
     });
     const ref = rows.filter(r => r.row.status === 'ok' && r.row.key !== UNKNOWN).sort((a, b) => b.row.n - a.row.n || (a.row.key < b.row.key ? -1 : a.row.key > b.row.key ? 1 : 0))[0] ?? null;
     for (const r of rows) {
@@ -103,7 +119,8 @@ export function computeFairness(checks, config = {}) {
     }
     const ok = rows.filter(r => r.row.status === 'ok');
     // Eligible-only totals (+ a bare count of insufficient groups) so insufficient-group sizes cannot be recovered by differencing.
-    out.dimensions[dim] = { reference: ref?.row.key ?? null, eligibleTotals: { checks: ok.reduce((t, r) => t + r.row.n, 0), sellers: ok.reduce((t, r) => t + r.row.sellers, 0), groups: ok.length }, insufficientGroups: rows.length - ok.length, groups: rows.map(r => r.row).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) };
+    out.dimensions[dim] = { reference: ref?.row.key ?? null, eligibleTotals: { checks: ok.reduce((t, r) => t + r.row.n, 0), sellers: ok.reduce((t, r) => t + r.row.sellers, 0), groups: ok.length }, insufficientGroups: rows.length - ok.length,
+      ...(dim === 'language' ? { source: languageDimSource(checks) } : {}), groups: rows.map(r => r.row).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) };
   }
   return out;
 }

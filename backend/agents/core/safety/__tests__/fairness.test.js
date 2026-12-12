@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeFairness, groupKeysFor, languageOf, ageBand, FAIRNESS_CONFIG, UNKNOWN } from '../governance/fairness.js';
+import { languageSourceOf, computeFairness, groupKeysFor, languageOf, ageBand, FAIRNESS_CONFIG, UNKNOWN } from '../governance/fairness.js';
 
 const AT = '2026-12-10T12:00:00.000Z';
 /** n checks from `sellers` distinct sellers in one country; `blocks` of them would-be block by policy P-BLOCK. */
@@ -55,7 +55,7 @@ describe('computeFairness (ruling 17)', () => {
     // FR 10 + JP 30 = 40: eligibleTotals is the sum of eligible n only and no field carries the overall 145 or 38, so 40 cannot be differenced
     expect(c.eligibleTotals.checks).toBe(c.groups.filter(g => g.status === 'ok').reduce((t, g) => t + g.n, 0));
     expect(JSON.stringify(c)).not.toMatch(/\b145\b/);   // (account_age legitimately has one all-eligible group of 145)
-    expect(Object.keys(c).sort()).toEqual(['eligibleTotals', 'groups', 'insufficientGroups', 'reference']);
+    expect(Object.keys(c).sort()).toEqual(['eligibleTotals', 'groups', 'insufficientGroups', 'reference']);   // no `source` outside language
     expect(FAIRNESS_CONFIG).toEqual({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
   });
 
@@ -136,5 +136,31 @@ describe('exact threshold decision (fix round 1)', () => {
   });
   it('just above 1.25 alerts', () => {
     expect(alerts(100000, 40000, 100000, 50001)).toHaveLength(1);
+  });
+});
+
+describe('language proxy label (ruling 16)', () => {
+  const withSrc = (cs, languageSource) => cs.map(c => ({ ...c, languageSource }));
+  it('languageSourceOf distinguishes locale, country proxy, unknown', () => {
+    expect(languageSourceOf({ locale: 'fr-CA', country: 'CA' })).toBe('locale');
+    expect(languageSourceOf({ country: 'DE' })).toBe('country_proxy');
+    expect(languageSourceOf({ country: 'ZZ' })).toBe(UNKNOWN);
+  });
+  it('dimension source and per-group proxy flag', () => {
+    const us = cohort('US', { n: 20, sellers: 5 }), de = cohort('DE', { n: 20, sellers: 5 });
+    const proxy = computeFairness([...withSrc(us, 'country_proxy'), ...withSrc(de, 'country_proxy')]).dimensions.language;
+    expect(proxy.source).toBe('country_proxy');
+    expect(proxy.groups.every(g => g.proxy === true)).toBe(true);
+    const loc = computeFairness([...withSrc(us, 'locale'), ...withSrc(de, 'locale')]).dimensions.language;
+    expect(loc.source).toBe('locale');
+    expect(loc.groups.some(g => 'proxy' in g)).toBe(false);
+    const mixed = computeFairness([...withSrc(us, 'locale'), ...withSrc(de, 'country_proxy')]).dimensions.language;
+    expect(mixed.source).toBe('mixed');
+    expect(Object.fromEntries(mixed.groups.map(g => [g.key, g.proxy === true]))).toEqual({ en: false, de: true });
+    expect(computeFairness(us).dimensions.language.source).toBe('country_proxy');   // legacy checks: conservative
+  });
+  it('insufficient language groups stay bare', () => {
+    const g = computeFairness(withSrc(cohort('FR', { n: 5, sellers: 5 }), 'country_proxy')).dimensions.language.groups;
+    expect(g).toEqual([{ key: 'fr', status: 'insufficient_data' }]);
   });
 });
