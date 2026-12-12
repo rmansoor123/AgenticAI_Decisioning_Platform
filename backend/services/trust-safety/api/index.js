@@ -27,6 +27,9 @@ import { AppealError, APPEAL_ID_RE } from '../appeals/appeal-service.js';
 import { appealMetrics } from '../../../agents/core/safety/governance/appeal-metrics.js';
 import { slimVerdict } from '../../../agents/core/safety/verdict-store.js';
 import { AUDIT_EVENT_TYPES } from '../../../agents/core/safety/governance/audit-log.js';
+import { buildCoverageMatrix } from '../../../agents/core/safety/governance/coverage-matrix.js';
+import { CORE_CONTROLS, CORE_COVERAGE, CORE_NOTES } from '../../../agents/core/safety/governance/coverage-core.js';
+import { MARKETPLACE_CONTROLS, MARKETPLACE_COVERAGE, MARKETPLACE_NOTES } from '../governance/coverage-marketplace.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
 const router = express.Router();
@@ -866,6 +869,15 @@ router.post('/governance/appeals/:appealId/decision', requireReviewer({ getStore
 router.get('/governance/reviewers', adminRead, govHandle(async (_req, res) => {
   const g = appealsOr503(res); if (!g) return;
   res.json({ success: true, data: await g.reviewers.list() });
+}));
+
+// Coverage matrix (phase e): open read; computed from the live registry so a new, unmapped policy shows up as an error.
+router.get('/governance/coverage', handle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: buildCoverageMatrix({
+    mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE], policies: rt.registry.list(),
+    controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS], notes: [...CORE_NOTES, ...MARKETPLACE_NOTES]
+  }) });
 }));
 
 export default router;

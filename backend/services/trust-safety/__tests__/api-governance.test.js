@@ -85,3 +85,12 @@ describe('fairness API (plan e Task 8)', () => {
     expect((await get('/governance/fairness/drop')).status).toBe(400);
   });
 });
+describe('coverage API (plan e Task 9)', () => {
+  it('serves the matrix over the live registry; an unmapped registry policy is reported as an error', async () => {
+    setSafetyRuntime(baseRuntime({ registry: { list: () => [{ policyId: 'TS-NEW-1', name: 'New' }], get: () => null } }));
+    const r = await get('/governance/coverage');
+    expect(r.status).toBe(200);
+    expect(r.body.data.frameworks.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001']);
+    expect(r.body.data.errors).toEqual(expect.arrayContaining([{ kind: 'unmapped_subject', subject: { kind: 'policy', id: 'TS-NEW-1' } }]));
+  });
+});
