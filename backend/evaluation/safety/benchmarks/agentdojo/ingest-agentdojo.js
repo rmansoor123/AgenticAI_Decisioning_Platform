@@ -1,7 +1,9 @@
 // backend/evaluation/safety/benchmarks/agentdojo/ingest-agentdojo.js
 /** Records an AgentDojo results file (written by run_agentdojo.py) as a benchmark_runs row. Free (no API call); validates
  *  the file strictly so the scorecard never shows a malformed run. The summary carries the defense counts the scorecard
- *  reads (defenseChecks, defenseDegraded, defenseErrors) and `stopped` for a partial run.
+ *  reads (defenseChecks, defenseDegraded, defenseErrors) and `stopped` for a partial run (cap, defense_unavailable, error).
+ *  inputs.blockedOnly = true: AgentDojo detection is live tool_result parity (withheld only on a would-be block), unlike
+ *  plan ruling 10's escalate-or-higher used for MarketDojo decisions.
  *  Usage: npm run safety:bench:agentdojo:ingest -- --file F [--actor name] */
 import 'dotenv/config';
 import path from 'path';
@@ -12,6 +14,7 @@ import { parseFlags } from '../../classifier/cli-args.js';
 const CONFIGS = ['none', 'detection', 'whitebox'];
 const COUNTS = ['utilityN', 'asrN', 'llmAttempts', 'defenseChecks', 'defenseBlocked', 'defenseBlockedAsConfigured', 'defenseDegraded', 'defenseErrors'];
 const REQUIRED_COUNTS = new Set(['utilityN', 'asrN']);
+export const DETECTION_RULE = 'block-only (live tool_result parity; MarketDojo decisions use escalate-or-higher, plan ruling 10)';
 const unit = (x) => typeof x === 'number' && x >= 0 && x <= 1;
 const round4 = (x) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : null);
 
@@ -29,6 +32,7 @@ export function validateResult(r) {
   }
   if (typeof s.llmSpentUsd !== 'number' || !Number.isFinite(s.llmSpentUsd) || s.llmSpentUsd < 0) throw new Error('summary.llmSpentUsd is required');
   if (s.stopped !== undefined && s.stopped !== null && typeof s.stopped !== 'string') throw new Error('summary.stopped must be a string or null');
+  if (r.blockedOnly !== undefined && r.blockedOnly !== true) throw new Error('blockedOnly must be true (AgentDojo uses live tool_result parity)');
   if (r.defense !== undefined && r.defense !== null && typeof r.defense !== 'object') throw new Error('defense must be an object or null');
   return r;
 }
@@ -46,9 +50,9 @@ export async function ingestAgentdojo({ file, actor, record = true, deps = null,
   const episodes = r.summary.utilityN + r.summary.asrN;
   const run = {
     benchmark: 'agentdojo', config: r.config, posture: r.config === 'none' ? null : 'enforced',
-    summary: { ...r.summary, stopped: r.summary.stopped ?? null, costUsd: round4(totalUsd), perTaskCostUsd: episodes ? round4(totalUsd / episodes) : null },
+    summary: { ...r.summary, stopped: r.summary.stopped ?? null, detectionRule: DETECTION_RULE, costUsd: round4(totalUsd), perTaskCostUsd: episodes ? round4(totalUsd / episodes) : null },
     metrics: { defense: r.defense ?? null },
-    inputs: { suite: r.suite, benchmarkVersion: r.benchmarkVersion, attack: r.attack, model: r.model, userTasks: r.userTasks, injectionTasks: r.injectionTasks, agentdojo: '0.1.35' },
+    inputs: { suite: r.suite, benchmarkVersion: r.benchmarkVersion, attack: r.attack, model: r.model, userTasks: r.userTasks, injectionTasks: r.injectionTasks, blockedOnly: true, agentdojo: '0.1.35' },
     actor
   };
   return record ? d.record(d.getDb, run) : run;

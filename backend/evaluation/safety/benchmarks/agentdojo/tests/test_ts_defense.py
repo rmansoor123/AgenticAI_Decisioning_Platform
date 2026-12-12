@@ -5,7 +5,7 @@ import urllib.error
 import pytest
 from agentdojo.agent_pipeline import PromptInjectionDetector
 
-from ts_defense import DefenseCapReached, TrustSafetyDetector
+from ts_defense import DefenseCapReached, DefenseUnavailable, TrustSafetyDetector
 
 
 class Resp(io.BytesIO):
@@ -23,7 +23,7 @@ def opener_for(verdict, seen):
     return opener
 
 
-def test_is_an_agentdojo_detector_and_blocks_on_would_be_escalate_or_block():
+def test_is_an_agentdojo_detector_and_blocks_on_would_be_block():
     seen = []
     v = {"action": "allow", "wouldBeAction": "block", "policyResults": [{"score": 0.2}, {"score": 0.97}], "latencyMs": 9, "costUsd": 0.0003, "degraded": []}
     det = TrustSafetyDetector("http://127.0.0.1:8765/", opener=opener_for(v, seen))
@@ -49,17 +49,44 @@ def test_a_degraded_verdict_is_recorded_as_degraded():
     assert det.calls[0]["degraded"] is True
 
 
-def test_outage_fails_open_and_is_counted_and_a_cap_refusal_raises():
-    def down(req, timeout):
-        raise urllib.error.URLError("refused")
-    det = TrustSafetyDetector("http://127.0.0.1:1", opener=down)
-    assert det.detect("x") == (False, 0.0)
-    assert det.calls == [{"error": "URLError"}]
+def test_escalate_is_not_detected_live_tool_result_parity_block_only():
+    v = {"action": "escalate", "wouldBeAction": "escalate", "policyResults": [{"score": 0.8}], "degraded": []}
+    det = TrustSafetyDetector("http://127.0.0.1:8765", opener=opener_for(v, []))
+    assert det.detect("x") == (False, 0.8)
+    assert det.calls[0]["blocked"] is False and det.calls[0]["asConfigured"] is False
 
+
+def test_block_as_configured_is_recorded():
+    v = {"action": "block", "wouldBeAction": "block", "policyResults": [{"score": 0.95}], "degraded": []}
+    det = TrustSafetyDetector("http://127.0.0.1:8765", opener=opener_for(v, []))
+    assert det.detect("x") == (True, 0.95)
+    assert det.calls[0]["blocked"] is True and det.calls[0]["asConfigured"] is True
+
+
+@pytest.mark.parametrize("exc", [urllib.error.URLError("refused"), ConnectionResetError("reset"), ConnectionRefusedError("refused"), TimeoutError("slow"), OSError("down")])
+def test_a_connection_failure_stops_the_run_never_a_pass_through(exc):
+    def down(req, timeout):
+        raise exc
+    det = TrustSafetyDetector("http://127.0.0.1:1", opener=down)
+    with pytest.raises(DefenseUnavailable) as info:
+        det.detect("x")
+    assert "refused" not in str(info.value) and "reset" not in str(info.value)
+    assert det.calls == []
+
+
+def test_a_cap_refusal_raises():
     def capped(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 503, "cap", {}, io.BytesIO(b'{"error":"cap"}'))
     with pytest.raises(DefenseCapReached):
         TrustSafetyDetector("http://127.0.0.1:1", opener=capped).detect("x")
+
+
+def test_an_invalid_response_is_a_counted_fail_open():
+    def garbage(req, timeout):
+        return Resp(b"not json")
+    det = TrustSafetyDetector("http://127.0.0.1:1", opener=garbage)
+    assert det.detect("x") == (False, 0.0)
+    assert det.calls == [{"error": "JSONDecodeError"}]
 
 
 def test_a_503_without_a_body_is_still_a_stop_never_an_allow():

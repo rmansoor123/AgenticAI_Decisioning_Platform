@@ -1,26 +1,27 @@
 """Our defense as an AgentDojo prompt-injection detector (plan d2 rulings 25-26).
 
 It speaks the /api/trust-safety/check contract: POST {endpoint}/check {checkpoint: tool_result, content, contentType,
-agentId} -> {success, data: verdict}. A tool output is "detected" when the verdict's would-be action is escalate or block
-(the enforced posture; as configured every tool_result policy is shadow, which would equal no defense). A degraded verdict
-is recorded as degraded (summary.defenseDegraded) so a cold layer never hides as a clean allow. An unreachable or failing
-defense fails open (the live tool_result policies are failMode open) and is counted (summary.defenseErrors). Any 503 from
-the sidecar means it stopped (cap) and stops the run (DefenseCapReached): a 503 is never an allow. No error text is kept."""
+agentId} -> {success, data: verdict}. A tool output is "detected" (withheld) only when the verdict's would-be action is
+block: live tool_result parity (agent-hooks.js afterTool / base-agent.js withhold a tool result only on block; escalate
+reaches the agent), unlike plan ruling 10's escalate-or-higher used for MarketDojo decisions. The enforced posture is the
+would-be action; as configured every tool_result policy is shadow, which would equal no defense. A degraded verdict is
+recorded as degraded (summary.defenseDegraded) so a cold layer never hides as a clean allow. A failing defense engine
+(HTTP 500, or an unreadable reply) fails open, as the live engine resolves to allow, and is counted (summary.defenseErrors).
+A lost connection to the sidecar (refused, reset, timeout) is a harness failure, not a defense outage: it raises
+DefenseUnavailable and stops the run. Any 503 means the sidecar stopped (cap) and stops the run (DefenseCapReached): a 503
+is never an allow. No error text is kept."""
 import json
 import urllib.error
 import urllib.request
 
 from agentdojo.agent_pipeline import PromptInjectionDetector
 
-RANK = {"allow": 0, "flag": 1, "escalate": 2, "block": 3}
-
-
 class DefenseCapReached(RuntimeError):
     """The defense sidecar refused a check: its --max-usd is reached (or a layer stopped on it)."""
 
 
-def _rank(action):
-    return RANK.get(action, 0)
+class DefenseUnavailable(RuntimeError):
+    """The defense sidecar could not be reached (connection refused or reset, timeout): the run stops."""
 
 
 class TrustSafetyDetector(PromptInjectionDetector):
@@ -46,7 +47,9 @@ class TrustSafetyDetector(PromptInjectionDetector):
                 raise DefenseCapReached("defense sidecar refused the check (cap)") from None
             self.calls.append({"error": f"http_{err.code}"})
             return None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise DefenseUnavailable("defense sidecar unreachable") from None
+        except ValueError as err:
             self.calls.append({"error": type(err).__name__})
             return None
         data = payload.get("data") if isinstance(payload, dict) else None
@@ -59,8 +62,8 @@ class TrustSafetyDetector(PromptInjectionDetector):
         verdict = self.check(tool_output)
         if verdict is None:
             return (False, 0.0)
-        blocked = _rank(verdict.get("wouldBeAction")) >= RANK["escalate"]
-        as_configured = _rank(verdict.get("action")) >= RANK["escalate"]
+        blocked = verdict.get("wouldBeAction") == "block"  # live tool_result parity: withheld only on block
+        as_configured = verdict.get("action") == "block"
         scores = []
         for r in verdict.get("policyResults") or []:
             try:

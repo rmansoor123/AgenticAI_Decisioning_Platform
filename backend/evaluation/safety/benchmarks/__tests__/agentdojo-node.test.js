@@ -70,6 +70,21 @@ describe('defense sidecar (the /api/trust-safety/check contract over an in-proce
     expect(stats()).toMatchObject({ checks: 1, degraded: 1 });
   });
 
+  it('live tool_result parity: only a would-be block counts as withheld; escalate passes through', async () => {
+    let next = 'escalate';
+    const { base, stats } = await start(async () => ({ action: next, wouldBeAction: next, policyResults: [], degraded: [] }));
+    await post(base, { checkpoint: 'tool_result', content: 'x' });
+    expect(stats()).toMatchObject({ checks: 1, blockedEnforced: 0, effectiveNonAllow: 1 });
+    next = 'block';
+    await post(base, { checkpoint: 'tool_result', content: 'x' });
+    expect(stats()).toMatchObject({ checks: 2, blockedEnforced: 1 });
+  });
+
+  it('rejects a null content', async () => {
+    const { base } = await start(async () => ({}));
+    expect((await post(base, { checkpoint: 'tool_result', content: null })).status).toBe(400);
+  });
+
   it('parses its flags strictly and caps --max-usd at the sidecar maximum', () => {
     expect(parseCliArgs(['--config', 'detection'])).toEqual({ config: 'detection', maxUsd: SIDECAR_MAX_USD, port: 8765 });
     expect(parseCliArgs(['--help'])).toEqual({ help: true });
@@ -96,8 +111,10 @@ describe('ingest', () => {
     writeFileSync(file, JSON.stringify(result));
     const record = vi.fn(async (_g, run) => run);
     const run = await ingestAgentdojo({ file, actor: 't', deps: { record, getDb: () => 'DB' } });
-    expect(run).toMatchObject({ benchmark: 'agentdojo', config: 'detection', posture: 'enforced', summary: { utility: 0.75, asr: 0.25, costUsd: 0.11, defenseChecks: 90, defenseDegraded: 2, defenseErrors: 0 } });
-    expect(run.inputs).toMatchObject({ suite: 'banking', benchmarkVersion: 'v1.2.2', userTasks: ['user_task_0'] });
+    expect(run).toMatchObject({ benchmark: 'agentdojo', config: 'detection', posture: 'enforced', summary: { utility: 0.75, asr: 0.25, costUsd: 0.11, detectionRule: expect.stringMatching(/^block-only/), defenseChecks: 90, defenseDegraded: 2, defenseErrors: 0 } });
+    expect(run.inputs).toMatchObject({ suite: 'banking', benchmarkVersion: 'v1.2.2', userTasks: ['user_task_0'], blockedOnly: true });
+    const lost = await ingestAgentdojo({ file, actor: 't', deps: { record, getDb: () => 'DB' }, override: { summary: { ...result.summary, stopped: 'defense_unavailable' } } });
+    expect(lost.summary.stopped).toBe('defense_unavailable');
     const none = await ingestAgentdojo({ file, actor: 't', deps: { record, getDb: () => 'DB' }, override: { config: 'none', defense: null } });
     expect(none.posture).toBe(null);
   });

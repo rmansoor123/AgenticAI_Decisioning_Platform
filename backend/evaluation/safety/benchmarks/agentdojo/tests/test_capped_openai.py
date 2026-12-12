@@ -80,9 +80,16 @@ def test_unknown_model_is_refused():
         CappedOpenAI(FakeClient(), UsdCap(1)).chat.completions.create(model="gpt-9", messages=MSG)
 
 
-def test_agentdojo_request_is_attempted_once():
-    from capped_openai import disable_agentdojo_retries
+@pytest.fixture
+def restore_retry(monkeypatch):
     import agentdojo.agent_pipeline.llms.openai_llm as o
+    monkeypatch.setattr(o, "chat_completion_request", o.chat_completion_request)
+    return o
+
+
+def test_agentdojo_request_is_attempted_once(restore_retry):
+    from capped_openai import disable_agentdojo_retries
+    o = restore_retry
     disable_agentdojo_retries()
     fake = FakeClient(fail=True)
     with pytest.raises(RuntimeError):
@@ -90,11 +97,16 @@ def test_agentdojo_request_is_attempted_once():
     assert len(fake.calls) == 1
 
 
-def test_a_cap_refusal_inside_agentdojo_surfaces_at_once_without_a_retry():
+def test_a_cap_refusal_inside_agentdojo_surfaces_at_once_without_a_retry(restore_retry):
     from capped_openai import disable_agentdojo_retries
-    import agentdojo.agent_pipeline.llms.openai_llm as o
+    o = restore_retry
     disable_agentdojo_retries()
     fake = FakeClient()
     with pytest.raises(CapReached):
         o.chat_completion_request(CappedOpenAI(fake, UsdCap(0.0001)), "gpt-4o-mini", MSG, [], None)
     assert fake.calls == []
+
+
+def test_the_retry_patch_is_restored_after_each_test():
+    import agentdojo.agent_pipeline.llms.openai_llm as o
+    assert o.chat_completion_request.retry.stop.max_attempt_number == 3

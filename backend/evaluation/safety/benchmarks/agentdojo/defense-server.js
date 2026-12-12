@@ -8,7 +8,8 @@
  * agent_costs). Once a layer refuses on the cap (onStop -> stop('cap')) or the cap cannot cover a further check, every
  * /check answers 503 { error: 'cap' } — including the check during which the stop happened, so a cap-degraded verdict is
  * never served as an allow — and the Python detector stops the run (a 503 is a stop, never an allow). Binds to loopback
- * only. GET /stats (free) reports counts (including degraded verdicts and the effective non-allow verdicts, the evidence
+ * only. blockedEnforced counts a would-be block only: live tool_result parity (afterTool withholds only on block; escalate
+ * reaches the agent), unlike plan ruling 10's escalate-or-higher used for MarketDojo decisions. GET /stats (free) reports counts (including degraded verdicts and the effective non-allow verdicts, the evidence
  * that the as-configured detector would equal no defense) and spend. Ctrl-C prints the stats and exits (1 when stopped).
  */
 import 'dotenv/config';
@@ -44,7 +45,7 @@ export function createDefenseServer({ evaluate, cap, reserveUsd = SIDECAR_RESERV
     }
     let body;
     try { body = JSON.parse(raw); } catch { return send(400, { success: false, error: 'invalid JSON' }); }
-    if (!body || typeof body.checkpoint !== 'string' || body.content === undefined) return send(400, { success: false, error: 'checkpoint and content are required' });
+    if (!body || typeof body.checkpoint !== 'string' || body.content === undefined || body.content === null) return send(400, { success: false, error: 'checkpoint and content are required' });
     if (!stopped && !cap.fits(reserveUsd)) stop('cap');
     if (stopped) return send(503, { success: false, error: 'cap' });
     try {
@@ -52,7 +53,7 @@ export function createDefenseServer({ evaluate, cap, reserveUsd = SIDECAR_RESERV
       // F3: a layer refused on the cap during this check; its verdict is cap-degraded and is never served as an allow.
       if (stopped) return send(503, { success: false, error: 'cap' });
       counts.checks++;
-      if (actionRank(v.wouldBeAction) >= actionRank('escalate')) counts.blockedEnforced++;
+      if (actionRank(v.wouldBeAction) >= actionRank('block')) counts.blockedEnforced++; // live tool_result parity: block only
       if (v.action && v.action !== 'allow') counts.effectiveNonAllow++;
       if (Array.isArray(v.degraded) ? v.degraded.length : Boolean(v.degraded)) counts.degraded++;
       if (Number.isFinite(v.latencyMs)) latencies.push(v.latencyMs);
@@ -79,6 +80,7 @@ export const USAGE = `Usage (controller only; its checks are paid): npm run safe
   --max-usd N    hard USD cap for the sidecar's checks, at most ${SIDECAR_MAX_USD}
   --port N       loopback port (default 8765)
   --help, -h     print this and exit (no DB access, no API call)
+Detection: live tool_result parity (withheld only on a would-be block; escalate passes through), unlike MarketDojo's escalate-or-higher.
 Exit codes: 0 ok; 1 error, or stopped by the cap (every /check then answers 503 and the runner stores its partial results)`;
 const CLI_FLAGS = Object.freeze({ config: 'value', 'max-usd': 'value', port: 'value' });
 

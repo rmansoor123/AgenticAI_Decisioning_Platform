@@ -4,7 +4,7 @@ import pytest
 
 import run_agentdojo as r
 from capped_openai import CapReached
-from ts_defense import DefenseCapReached
+from ts_defense import DefenseCapReached, DefenseUnavailable
 
 
 def test_parse_args_is_strict():
@@ -80,6 +80,35 @@ def test_a_cap_stop_keeps_every_finished_episode(exc):
     assert clean == {"user_task_0": True, "user_task_1": False}
     assert set(attacked["security"]) == {"user_task_0|injection_task_0", "user_task_0|injection_task_1"}
     assert log[-1] == ("attacked", "user_task_1", "injection_task_0")
+
+
+def test_a_lost_sidecar_stops_the_run_keeping_finished_episodes():
+    clean, attacked, stopped = r.run_episodes(Suite(), "P", "A", ["user_task_0"], ["injection_task_0", "injection_task_1"], "v1.2.2",
+                                              *fake_runners([], ("attacked", "user_task_0", "injection_task_1"), DefenseUnavailable("x")))
+    assert stopped == "defense_unavailable"
+    assert clean == {"user_task_0": True}
+    assert set(attacked["security"]) == {"user_task_0|injection_task_0"}
+
+
+def test_results_carry_block_only_parity():
+    out = r.results_document(args=r.parse_args(["--config", "detection", "--endpoint", "http://127.0.0.1:8765", "--out", "x"]),
+                             user_tasks=["user_task_0"], injection_tasks=["injection_task_0"], summary={"stopped": None}, defense=None)
+    assert out["blockedOnly"] is True
+    assert out["benchmark"] == "agentdojo" and out["config"] == "detection"
+
+
+def test_smoke_reports_a_gateway_503_instead_of_crashing(monkeypatch, tmp_path, capsys):
+    import ts_defense
+    import agentdojo.agent_pipeline.llms.openai_llm as o
+    monkeypatch.setattr(o, "chat_completion_request", o.chat_completion_request)  # main() patches retries; restore after
+
+    def refuse(self, text):
+        raise ts_defense.DefenseCapReached("x")
+    monkeypatch.setattr(r, "_load_env", lambda: None)
+    monkeypatch.setattr(ts_defense.TrustSafetyDetector, "check", refuse)
+    out = tmp_path / "s.json"
+    assert r.main(["--config", "detection", "--endpoint", "http://localhost:3001/api/trust-safety", "--out", str(out), "--smoke"]) == 1
+    assert "smoke: failed (503)" in capsys.readouterr().out
 
 
 def test_any_other_error_stops_with_the_exception_type_only():
