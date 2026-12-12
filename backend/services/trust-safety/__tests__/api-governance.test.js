@@ -94,3 +94,24 @@ describe('coverage API (plan e Task 9)', () => {
     expect(r.body.data.errors).toEqual(expect.arrayContaining([{ kind: 'unmapped_subject', subject: { kind: 'policy', id: 'TS-NEW-1' } }]));
   });
 });
+
+describe('cards API (plan e Task 10)', () => {
+  it('serves policy cards (open) and 404s an unknown policy; model cards fail soft; appeals only with the admin token (F2)', async () => {
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    const db = fakeQueryDb();
+    const policy = { policyId: 'TS-MSG-PHISHING-LINK', name: 'Phishing', version: 1, mode: 'shadow', layers: ['rules'], scope: { checkpoints: ['message'] } };
+    setSafetyRuntime(baseRuntime({ getDb: () => db, registry: { list: () => [policy], get: (id) => (id === policy.policyId ? policy : null) }, labelStore: { list: async () => [] }, verdictStore: { get: async () => null } }));
+    const r = await get('/governance/cards');
+    expect(r.status).toBe(200);
+    expect(r.body.data.policies.map(c => c.policyId)).toEqual(['TS-MSG-PHISHING-LINK']);
+    expect(Array.isArray(r.body.data.models.cards)).toBe(true);
+    expect(r.body.data.policies[0].metrics.appeals).toBe(null);
+    expect(r.body.data.policies[0].missing).toContain('appeal metrics (admin token)');
+    const one = await get('/governance/cards/policies/TS-MSG-PHISHING-LINK');
+    expect(one.body.data.kind).toBe('policy');
+    expect(one.body.data.metrics.appeals).toBe(null);
+    const admin = await get('/governance/cards/policies/TS-MSG-PHISHING-LINK', true);
+    expect(admin.body.data.metrics.appeals).toMatchObject({ policyId: 'TS-MSG-PHISHING-LINK', filed: 0 });
+    expect((await get('/governance/cards/policies/TS-NOPE')).status).toBe(404);
+  });
+});

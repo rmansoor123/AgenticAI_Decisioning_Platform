@@ -30,6 +30,8 @@ import { AUDIT_EVENT_TYPES } from '../../../agents/core/safety/governance/audit-
 import { buildCoverageMatrix } from '../../../agents/core/safety/governance/coverage-matrix.js';
 import { CORE_CONTROLS, CORE_COVERAGE, CORE_NOTES } from '../../../agents/core/safety/governance/coverage-core.js';
 import { MARKETPLACE_CONTROLS, MARKETPLACE_COVERAGE, MARKETPLACE_NOTES } from '../governance/coverage-marketplace.js';
+import { policyCardsFor } from '../governance/cards.js';
+import { buildModelCards } from '../../../evaluation/safety/governance/model-cards.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
 const router = express.Router();
@@ -878,6 +880,21 @@ router.get('/governance/coverage', handle(async (_req, res) => {
     mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE], policies: rt.registry.list(),
     controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS], notes: [...CORE_NOTES, ...MARKETPLACE_NOTES]
   }) });
+}));
+
+// Cards (phase e): open, read-only; generated on request from the registries (E6). The label-derived appeal precision on a
+// policy card is included only for the admin read token (F2); model cards read whitelisted model_card.json fields only.
+router.get('/governance/cards', govHandle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const [policies, models] = await Promise.all([policyCardsFor(rt, { includeAppeals: isSafetyAdmin(req) }), buildModelCards({ getDb: rt.getDb })]);
+  res.json({ success: true, data: { policies, models } });
+}));
+
+router.get('/governance/cards/policies/:policyId', govHandle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!POLICY_ID.test(req.params.policyId) || !rt.registry.get(req.params.policyId)) return res.status(404).json({ success: false, error: 'Policy not found' });
+  const [card] = await policyCardsFor(rt, { includeAppeals: isSafetyAdmin(req), policyId: req.params.policyId });
+  res.json({ success: true, data: card });
 }));
 
 export default router;
