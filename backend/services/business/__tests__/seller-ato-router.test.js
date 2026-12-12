@@ -1,0 +1,81 @@
+// Seller-ATO router (spec §9 fixes 3 and 5; R1): new paginated GET /, /evaluate unchanged, dead helper removed.
+// db_ops, the agent, emitRiskEvent and the event bus are stubbed (no network, no LLM).
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import express from 'express';
+import { readFileSync } from 'fs';
+
+const state = vi.hoisted(() => ({ tables: new Map(), emitted: [], agentResult: null }));
+const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
+vi.mock('../../../shared/common/database.js', () => ({
+  db_ops: {
+    getAll: async (t, limit = 100, offset = 0) => [...table(t).values()].reverse().slice(offset, offset + limit).map(data => ({ data })),
+    getById: async (t, _pk, id) => (table(t).has(id) ? { data: table(t).get(id) } : null),
+    insert: async (t, _pk, id, data) => { table(t).set(id, data); },
+    update: async (t, _pk, id, data) => { table(t).set(id, data); },
+    count: async (t) => table(t).size
+  }
+}));
+vi.mock('../../../agents/specialized/ato-detection-agent.js', () => ({ getATODetectionAgent: () => ({ reason: async () => state.agentResult }) }));
+vi.mock('../../risk-profile/emit-event.js', () => ({ emitRiskEvent: (e) => { state.emitted.push(e); } }));
+vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: () => {} }) }));
+
+const { default: atoRouter } = await import('../seller-ato/index.js');
+let server, base;
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
+
+beforeAll(() => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/ato', atoRouter);
+  server = app.listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api/ato`;
+});
+afterAll(() => server.close());
+beforeEach(() => { state.tables.clear(); state.emitted.length = 0; });
+
+describe('GET /api/ato (fix 3)', () => {
+  it('returns paginated summaries without device or location fields', async () => {
+    for (let i = 1; i <= 3; i++) {
+      table('ato_events').set(`ATO-${i}`, { eventId: `ATO-${i}`, sellerId: 'SLR-1', eventType: 'LOGIN_ATTEMPT', riskLevel: 'LOW', riskScore: i, outcome: 'ALLOWED', timestamp: `2026-12-0${i}T00:00:00.000Z`, deviceInfo: { fingerprint: 'FP-SECRET' }, location: { ip: '10.0.0.1' } });
+    }
+    const res = await fetch(`${base}?limit=2&offset=0`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.success).toBe(true);
+    expect(body.pagination).toEqual({ limit: 2, offset: 0, total: 3 });
+    expect(body.data.map(e => e.eventId)).toEqual(['ATO-3', 'ATO-2']);
+    expect(Object.keys(body.data[0]).sort()).toEqual(['eventId', 'eventType', 'outcome', 'riskLevel', 'riskScore', 'sellerId', 'timestamp']);
+    expect(JSON.stringify(body)).not.toMatch(/FP-SECRET|10\.0\.0\.1/);
+  });
+  it('clamps limit and offset', async () => {
+    const body = await (await fetch(`${base}?limit=9999&offset=-5`)).json();
+    expect(body.pagination).toMatchObject({ limit: 200, offset: 0 });
+  });
+});
+
+describe('POST /api/ato/evaluate is unchanged (R1)', () => {
+  it('answers 202 with the same keys and still records the decision, risk event and case', async () => {
+    table('sellers').set('SLR-1', { sellerId: 'SLR-1' });
+    state.agentResult = { result: { recommendation: { action: 'BLOCK', reason: 'r' }, overallRisk: { score: 82 }, reasoning: 'why', agentId: 'ATO_DETECTION' } };
+    const res = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-1', eventType: 'LOGIN_ATTEMPT', deviceInfo: { fingerprint: 'f' }, location: { country: 'US' } }) });
+    expect(res.status).toBe(202);
+    const body = await res.json();
+    expect(Object.keys(body).sort()).toEqual(['correlationId', 'eventId', 'message', 'status', 'success']);
+    expect(body.status).toBe('EVALUATING');
+    await flush();
+    const ev = table('ato_events').get(body.eventId);
+    expect(ev).toMatchObject({ outcome: 'BLOCKED', riskLevel: 'CRITICAL', riskScore: 82 });
+    expect(state.emitted).toEqual([expect.objectContaining({ sellerId: 'SLR-1', domain: 'ato', eventType: 'ATO_BLOCKED', riskScore: 82 })]);
+    expect([...table('cases').values()]).toEqual([expect.objectContaining({ entityId: body.eventId, decision: 'BLOCK', priority: 'CRITICAL' })]);
+  });
+  it('404s for an unknown seller', async () => {
+    const res = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'NOPE' }) });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('dead code (fix 5)', () => {
+  it('performATOEvaluation is gone', () => {
+    expect(readFileSync(new URL('../seller-ato/index.js', import.meta.url), 'utf8')).not.toContain('performATOEvaluation');
+  });
+});

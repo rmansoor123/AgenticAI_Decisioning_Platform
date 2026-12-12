@@ -1,12 +1,13 @@
 import { db_ops } from '../../shared/common/database.js';
+import { ATO_DOMAIN_WEIGHT } from './weights.js';
 
 const HALF_LIFE_DAYS = 30;
 const DE_ESCALATION_COOLDOWN_MS = 48 * 60 * 60 * 1000;
 
-const DOMAIN_WEIGHTS = {
+export const DOMAIN_WEIGHTS = {
   // Core seller lifecycle (original 11 domains, rebalanced)
   onboarding:         0.10,
-  ato:                0.12,
+  ato:                ATO_DOMAIN_WEIGHT,   // spec §9 fix 4 (was 0.12)
   payout:             0.10,
   listing:            0.06,
   shipping:           0.08,

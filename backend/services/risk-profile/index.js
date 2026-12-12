@@ -1,6 +1,7 @@
 import express from 'express';
 import { db_ops } from '../../shared/common/database.js';
 import { getKnowledgeBase } from '../../agents/core/knowledge-base.js';
+import { ATO_DOMAIN_WEIGHT } from './weights.js';
 
 const router = express.Router();
 
@@ -16,9 +17,9 @@ const TIER_THRESHOLDS = {
   CRITICAL: { min: 86, max: 100 }
 };
 
-const DOMAIN_WEIGHTS = {
+export const DOMAIN_WEIGHTS = {
   onboarding: 0.12,
-  ato: 0.14,
+  ato: ATO_DOMAIN_WEIGHT,
   payout: 0.12,
   listing: 0.07,
   shipping: 0.10,

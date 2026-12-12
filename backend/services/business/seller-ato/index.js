@@ -7,6 +7,23 @@ import { getATODetectionAgent } from '../../../agents/specialized/ato-detection-
 
 const router = express.Router();
 
+// List ATO evaluations, newest first (ATO spec §9 fix 3; used by the ATO Overview). Device and location details
+// are not returned here: they stay on the existing per-event routes.
+router.get('/', async (req, res) => {
+  try {
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const rows = await db_ops.getAll('ato_events', limit, offset);
+    const data = rows.map(r => r.data).filter(Boolean).map(e => ({
+      eventId: e.eventId, sellerId: e.sellerId, eventType: e.eventType, riskLevel: e.riskLevel,
+      riskScore: e.riskScore ?? null, outcome: e.outcome, timestamp: e.timestamp
+    }));
+    res.json({ success: true, data, pagination: { limit, offset, total: await db_ops.count('ato_events') } });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Get all ATO events
 router.get('/events', async (req, res) => {
   try {
@@ -263,92 +280,6 @@ router.get('/device/:fingerprint/trust', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
-
-// Helper function for ATO evaluation
-function performATOEvaluation({ sellerId, eventType, deviceInfo, location, sessionData, sellerData, recentEvents }) {
-  const signals = {
-    newDevice: false,
-    newLocation: false,
-    impossibleTravel: false,
-    bruteForce: false,
-    credentialStuffing: false,
-    unusualTime: false,
-    suspiciousUserAgent: false
-  };
-
-  let riskScore = 0;
-
-  // Check for new device
-  const knownDevices = recentEvents.map(e => e.deviceInfo?.fingerprint).filter(Boolean);
-  if (deviceInfo?.fingerprint && !knownDevices.includes(deviceInfo.fingerprint)) {
-    signals.newDevice = true;
-    riskScore += 20;
-  }
-
-  // Check for new location
-  const knownCountries = recentEvents.map(e => e.location?.country).filter(Boolean);
-  if (location?.country && !knownCountries.includes(location.country)) {
-    signals.newLocation = true;
-    riskScore += 15;
-  }
-
-  // Check for impossible travel
-  if (recentEvents.length > 0) {
-    const lastEvent = recentEvents[0];
-    const timeDiff = new Date() - new Date(lastEvent.timestamp);
-    if (timeDiff < 60 * 60 * 1000 && lastEvent.location?.country !== location?.country) {
-      signals.impossibleTravel = true;
-      riskScore += 40;
-    }
-  }
-
-  // Check for brute force (multiple failed attempts)
-  const recentFailedLogins = recentEvents.filter(e =>
-    e.eventType === 'LOGIN_ATTEMPT' &&
-    e.outcome === 'BLOCKED' &&
-    new Date() - new Date(e.timestamp) < 15 * 60 * 1000
-  );
-  if (recentFailedLogins.length >= 3) {
-    signals.bruteForce = true;
-    riskScore += 35;
-  }
-
-  // Check for unusual time
-  const hour = new Date().getHours();
-  if (hour >= 2 && hour <= 5) {
-    signals.unusualTime = true;
-    riskScore += 10;
-  }
-
-  // Sensitive event type adjustments
-  if (['PASSWORD_CHANGE', 'EMAIL_CHANGE', 'BANK_CHANGE', 'MFA_DISABLED'].includes(eventType)) {
-    riskScore += 15;
-  }
-
-  // Determine risk level and decision
-  let riskLevel, decision;
-  if (riskScore >= 70) {
-    riskLevel = 'CRITICAL';
-    decision = 'BLOCKED';
-  } else if (riskScore >= 50) {
-    riskLevel = 'HIGH';
-    decision = 'CHALLENGED';
-  } else if (riskScore >= 30) {
-    riskLevel = 'MEDIUM';
-    decision = 'CHALLENGED';
-  } else {
-    riskLevel = 'LOW';
-    decision = 'ALLOWED';
-  }
-
-  return {
-    riskScore,
-    riskLevel,
-    signals,
-    decision,
-    evaluatedAt: new Date().toISOString()
-  };
-}
 
 function calculateDeviceTrust(events) {
   if (events.length === 0) return 0;
