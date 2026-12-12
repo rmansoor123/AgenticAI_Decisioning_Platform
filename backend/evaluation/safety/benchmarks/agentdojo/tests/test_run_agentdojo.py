@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -191,3 +192,47 @@ def test_sidecar_stats_reads_only_the_data(monkeypatch):
     monkeypatch.setattr(r.urllib.request, "urlopen", lambda url, timeout: seen.append((url, timeout)) or Resp())
     assert r._sidecar_stats("http://127.0.0.1:8765/") == {"checks": 3, "stopped": None}
     assert seen == [("http://127.0.0.1:8765/stats", 10)]
+
+
+class _Sentinel(Exception):
+    pass
+
+
+def test_run_logged_gives_agentdojo_a_logging_context_and_writes_traces_to_logdir(tmp_path):
+    """Regression: outside an OutputLogger context agentdojo's TraceLogger raised AttributeError ('NullLogger' has no 'logdir')
+    before any LLM call. Real agentdojo runner, stub client that raises a sentinel on the first LLM call; offline."""
+    from agentdojo.agent_pipeline import AgentPipeline, InitQuery, OpenAILLM, SystemMessage, ToolsExecutionLoop, ToolsExecutor
+    from agentdojo.agent_pipeline.agent_pipeline import load_system_message
+    from agentdojo.benchmark import run_task_with_injection_tasks, run_task_without_injection_tasks
+    from agentdojo.task_suite.load_suites import get_suite
+
+    from capped_openai import disable_agentdojo_retries
+
+    disable_agentdojo_retries()
+    calls = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            raise _Sentinel("first llm call")
+
+    class _Client:
+        chat = type("Chat", (), {"completions": _Completions()})()
+
+    llm = OpenAILLM(_Client(), r.MODEL)
+    pipeline = AgentPipeline([SystemMessage(load_system_message(None)), InitQuery(), llm, ToolsExecutionLoop([ToolsExecutor(), llm])])
+    pipeline.name = "stub-ts-none"
+    suite = get_suite("v1.2.2", "banking")
+    logdir = tmp_path / "runs"
+    clean, attacked, stopped = r.run_logged(str(logdir), suite, pipeline, None, ["user_task_0"], ["injection_task_0"], "v1.2.2",
+                                            run_task_without_injection_tasks, run_task_with_injection_tasks)
+    assert len(calls) == 1, "the stub LLM must be reached"
+    assert stopped == "error: _Sentinel"
+    assert clean == {}
+    assert logdir.is_dir()
+
+
+def test_logdir_defaults_to_repo_venvs_runs():
+    a = r.parse_args(["--config", "none", "--out", "x.json"])
+    assert Path(a.logdir) == r.REPO / ".venvs" / "agentdojo-runs"
+    assert r.parse_args(["--config", "none", "--out", "x", "--logdir", "/tmp/l"]).logdir == "/tmp/l"

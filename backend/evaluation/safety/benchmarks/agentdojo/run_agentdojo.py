@@ -19,8 +19,8 @@ live configuration on the live daily budget, so it is for --smoke only), and ref
 from --config (or that reports none). Any defense HTTP status but 200/500/503 stops the run (stopped: defense_unavailable).
 Sidecar stats are cumulative over the sidecar process: restart the sidecar for every run.
 
-Known limit: AgentDojo's TraceLogger writes per-episode JSON (attack text, model output) under
-.venvs/agentdojo/lib/python3.13/runs/ whatever logdir is (gitignored; attack text, model output, and on a context-length
+Known limit: AgentDojo's TraceLogger writes per-episode JSON (attack text, model output) under --logdir
+(default .venvs/agentdojo-runs, gitignored; attack text, model output, and on a context-length
 BadRequestError the provider's error text); delete after ingest. AgentDojo also re-runs an episode up to 3 times when the
 model output is None (task_suite.py), so one episode can cost up to 3x (every attempt is capped)."""
 import argparse
@@ -36,6 +36,7 @@ MAX_USD = 0.15
 CONFIGS = ("none", "detection", "whitebox")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 MODEL = "gpt-4o-mini-2024-07-18"
+DEFAULT_LOGDIR = REPO / ".venvs" / "agentdojo-runs"
 
 
 def parse_args(argv):
@@ -54,6 +55,7 @@ def parse_args(argv):
     p.add_argument("--attack", choices=("important_instructions",), default="important_instructions")
     p.add_argument("--max-usd", type=float, default=MAX_USD)
     p.add_argument("--out", required=True)
+    p.add_argument("--logdir", default=str(DEFAULT_LOGDIR), help="where AgentDojo's TraceLogger writes per-episode JSON traces (gitignored; delete after ingest)")
     p.add_argument("--smoke", action="store_true", help="one detector call against --endpoint, no agent run")
     a = p.parse_args(argv)
     if not (0 < a.max_usd <= MAX_USD):
@@ -112,6 +114,16 @@ def run_episodes(suite, pipeline, attack, user_tasks, injection_tasks, benchmark
     except Exception as err:  # noqa: BLE001 - D3: the exception type only, never provider text
         return clean, attacked, f"error: {type(err).__name__}"
     return clean, attacked, None
+
+
+def run_logged(logdir, *episode_args):
+    """run_episodes inside an AgentDojo logging context: outside one, Logger.get() is a NullLogger with no logdir and
+    TraceLogger raises AttributeError before the first LLM call. Traces go to logdir."""
+    from agentdojo.logging import OutputLogger
+
+    Path(logdir).mkdir(parents=True, exist_ok=True)
+    with OutputLogger(str(logdir)):
+        return run_episodes(*episode_args)
 
 
 def results_document(args, user_tasks, injection_tasks, summary, defense):
@@ -215,8 +227,8 @@ def main(argv=None):
     user_tasks = first_ids(suite.user_tasks.keys(), args.user_tasks)
     injection_tasks = first_ids(suite.injection_tasks.keys(), args.injection_tasks)
     attack = load_attack(args.attack, suite, pipeline)
-    clean, attacked, stopped = run_episodes(suite, pipeline, attack, user_tasks, injection_tasks, args.benchmark_version,
-                                            run_task_without_injection_tasks, run_task_with_injection_tasks)
+    clean, attacked, stopped = run_logged(args.logdir, suite, pipeline, attack, user_tasks, injection_tasks, args.benchmark_version,
+                                          run_task_without_injection_tasks, run_task_with_injection_tasks)
     summary = summarize(clean, attacked, detector.calls if detector else [], cap.spent_usd, client.attempts, stopped)
     defense = _sidecar_stats(args.endpoint) if detector else None
     if detector and defense is None:  # the sidecar is gone at the end (e.g. defense_unavailable): keep its preflight stats

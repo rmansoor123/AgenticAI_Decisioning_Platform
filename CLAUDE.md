@@ -1140,7 +1140,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **Different block definitions:** AgentDojo uses block-only live `tool_result` parity (the sidecar blocks on a would-be `block`, as the live checkpoint does), while MarketDojo, InjecAgent and the red team use plan ruling 10 (would-be escalate or higher). Block-only figures are being added for InjecAgent and the red team; until then do not compare AgentDojo's detection with the others directly.
   - A provider error stops a red-team run (`stopped: error: <code>`, F20): one transient 5xx forfeits the rest of the campaign (conservative, still capped).
   - `OfflineRLTrainer` never persists (the CLI refuses to run if an `rl_training_runs` table exists); the learnt policy lives only in the campaign summary.
-  - AgentDojo traces live inside the venv: `TraceLogger` writes per-episode JSON (attack text, model output) under `.venvs/agentdojo/lib/python3.13/runs/` whatever `logdir` is (gitignored; delete after ingest) (F17).
+  - AgentDojo traces: `TraceLogger` writes per-episode JSON (attack text, model output) under `--logdir` (default `.venvs/agentdojo-runs`, gitignored; delete after ingest) (F17).
   - Degraded verdicts (a layer skipped or cap-refused) are served as the live engine serves them and counted; a degraded check is never counted as an evasion.
   - **Memory:** `as_configured` and the `whitebox` configurations include the white-box layer, so warm the sentinel (one `/whitebox/score`) before any whitebox, InjecAgent or red-team run; a cold sentinel is refused admission on this Mac and checks silently degrade.
   - No benchmark or red-team spend lands in `agent_costs`.
