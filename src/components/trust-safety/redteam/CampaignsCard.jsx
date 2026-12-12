@@ -34,7 +34,7 @@ export default function CampaignsCard({ runs = [], error = null }) {
   const hasToken = Boolean(adminToken.trim())
 
   async function open(runId) {
-    setSelected(runId); setDetail(null); setDetailError(null)
+    setSelected(runId); setDetail(null); setDetailError(null); setConfirming(null)
     try {
       const res = await fetch(`${API}/redteam/runs/${encodeURIComponent(runId)}`, { headers: adminHeaders() }).then(safeJson)
       if (!res?.success) throw new Error(res?.error || 'run unavailable (admin token required)')
