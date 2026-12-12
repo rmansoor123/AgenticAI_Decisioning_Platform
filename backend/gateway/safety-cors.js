@@ -8,6 +8,6 @@ export const isMessagingPath = (path) => /^\/api\/messaging(\/|$)/i.test(path ||
 
 export function safetyCorsDelegate(origins) {
   return (req, callback) => callback(null, (isTrustSafetyPath(req.path) || isMessagingPath(req.path))
-    ? { origin: origins, allowedHeaders: ['Content-Type', 'X-Safety-Admin-Token'], methods: ['GET', 'POST', 'PATCH', 'DELETE'] }
+    ? { origin: origins, allowedHeaders: ['Content-Type', 'X-Safety-Admin-Token', 'X-Safety-Reviewer-Token'], methods: ['GET', 'POST', 'PATCH', 'DELETE'] }
     : {});
 }

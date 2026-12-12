@@ -47,4 +47,8 @@ describe('safety CORS delegate', () => {
   it('keeps other routes open', async () => {
     expect(await acao('/api/health', 'http://evil.test')).toBe('*');
   });
+  it('allows the per-reviewer token header on trust-safety preflights (plan e Task 4)', async () => {
+    const r = await fetch(base + '/api/trust-safety/status', { method: 'OPTIONS', headers: { Origin: 'http://ui.test', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'x-safety-reviewer-token' } });
+    expect(String(r.headers.get('access-control-allow-headers')).toLowerCase()).toContain('x-safety-reviewer-token');
+  });
 });

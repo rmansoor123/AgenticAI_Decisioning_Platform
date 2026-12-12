@@ -26,6 +26,7 @@
     "safety:bench:injecagent": "node backend/evaluation/safety/benchmarks/injecagent/run-injecagent.js",
     "safety:bench:agentdojo:sidecar": "node backend/evaluation/safety/benchmarks/agentdojo/defense-server.js",
     "safety:bench:agentdojo:ingest": "node backend/evaluation/safety/benchmarks/agentdojo/ingest-agentdojo.js",
+    "safety:reviewers": "node backend/services/trust-safety/governance/reviewers-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
