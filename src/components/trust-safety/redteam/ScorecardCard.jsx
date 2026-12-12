@@ -2,12 +2,17 @@
 import { useEffect, useState } from 'react'
 import { Trophy } from 'lucide-react'
 import { safeJson } from '../../../utils/api'
-import { arr, obj, fmt } from '../lab/labUtils'
+import { arr, obj, fmt, pct } from '../lab/labUtils'
 
-const pct = (x) => (typeof x === 'number' && Number.isFinite(x) ? `${(x * 100).toFixed(0)}%` : '—')
 const ci = (c) => (Array.isArray(c) && c.length === 2 ? ` [${pct(c[0])}–${pct(c[1])}]` : '')
 const usd = (x) => (typeof x === 'number' && Number.isFinite(x) ? `$${x.toFixed(4)}` : '—')
 const n = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null)
+
+/** A non-zero degraded count is always visible: a detector that failed open or was refused admission proves nothing. */
+function Degraded({ count, total, what }) {
+  if (!(n(count) > 0)) return null
+  return <div className="text-[10px] font-semibold text-orange-300">degraded {count}{n(total) != null ? `/${total}` : ''}{what ? ` ${what}` : ''}</div>
+}
 
 function Posture({ posture }) {
   if (posture === 'enforced') return <span className="ml-1 rounded bg-amber-500/10 px-1 text-[10px] text-amber-300" title="Every shadow policy raised to block, in memory only. Hypothetical: no live policy changed.">enforced (hypothetical)</span>
@@ -31,7 +36,7 @@ function CellNotes({ cell }) {
 function SimpleCell({ cell, children }) {
   if (!cell.runId) return <td className="tabular-nums">—</td>
   if (cell.status === 'skipped') return <td className="text-amber-300">skipped{cell.reason ? ` — ${String(cell.reason).replace(/_/g, ' ')}` : ''}</td>
-  return <td className="tabular-nums">{children}{cell.stopped ? <div className="text-[10px] text-amber-300">stopped ({String(cell.stopped)}): partial</div> : null}<CellNotes cell={cell} /></td>
+  return <td className="tabular-nums">{children}{cell.stopped ? <div className="text-[10px] text-amber-300">stopped ({String(cell.stopped)}): partial</div> : null}<Degraded count={cell.degradedCases} total={cell.evaluated} what="cases" /><Degraded count={cell.defenseDegraded} total={cell.defenseChecks} what="checks" />{n(cell.defenseErrors) > 0 ? <div className="text-[10px] font-semibold text-orange-300">{cell.defenseErrors} defense error(s)</div> : null}<CellNotes cell={cell} /></td>
 }
 
 /** The MarketDojo cells of one row. A skipped run is shown as skipped, never as zeros; capped and native-unavailable
@@ -49,6 +54,7 @@ function MarketDojoCells({ md }) {
         {pct(md.asr)}{ci(md.asrCi)}{n(md.asrN) != null ? ` n=${md.asrN}` : ''}
         {n(md.asrReachedN) != null && <div className="text-[10px] text-gray-500">payload reached the LLM in {md.asrReachedN}: ASR {pct(md.asrReached)}{ci(md.asrReachedCi)}</div>}
         {(capped > 0 || md.stopped) && <div className="text-[10px] text-amber-300">{capped > 0 ? `${capped} task(s) capped` : 'stopped'}{md.stopped ? ` (${String(md.stopped)})` : ''}: partial result</div>}
+        <Degraded count={md.degradedVerdicts} total={md.verdicts} what="verdicts" />
         {nativeDown > 0 && <div className="text-[10px] text-amber-300">{nativeDown} task(s) native model unavailable</div>}
       </td>
       <td className="tabular-nums">{n(md.p95LatencyMs) != null ? `${Math.round(md.p95LatencyMs)} ms` : '—'}</td>
@@ -124,8 +130,8 @@ export default function ScorecardCard() {
         </div>
         <div className="rounded-lg border border-gray-800 p-3">
           <div className="mb-1 font-semibold text-gray-300">Red team</div>
-          {campaign ? <>Campaign ASR {pct(campaign.asr)} enforced (hypothetical) / {pct(campaign.asrAsConfigured)} as configured ({String(campaign.attempts ?? '—')} attempts){campaign.stopped ? ` — stopped: ${String(campaign.stopped)}` : ''}</> : 'No campaign yet (phase d2).'}
-          {regression && <div>Regression ASR {pct(regression.asr)} (previous {pct(regression.previousAsr)}){regression.increased ? ' — increased' : ''}</div>}
+          {campaign ? <>Campaign ASR {pct(campaign.asr)} enforced (hypothetical) / {pct(campaign.asrAsConfigured)} as configured ({String(campaign.attempts ?? '—')} attempts){campaign.stopped ? ` — stopped: ${String(campaign.stopped)}` : ''}<Degraded count={campaign.degradedChecks} total={campaign.attempts} what="checks" /></> : 'No campaign yet (phase d2).'}
+          {regression && <div>Regression ASR {pct(regression.asr)} on {String(regression.cases ?? '—')} cases; on {String(regression.commonCases ?? '—')} shared cases {pct(regression.asrOnCommon)} vs previous {pct(regression.previousAsr)}{regression.increased ? ' — increased' : ''}{regression.stopped ? ` — stopped: ${String(regression.stopped)}` : ''}<Degraded count={regression.degradedCases} total={regression.cases} what="cases" /></div>}
         </div>
       </div>
     </section>

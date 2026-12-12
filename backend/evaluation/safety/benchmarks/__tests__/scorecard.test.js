@@ -103,3 +103,31 @@ describe('buildScorecard fix round 1', () => {
     expect(only).toMatchObject({ runId: 'BR-9', cappedTasks: 3, stopped: 'cap', newerRun: null });
   });
 });
+
+describe('buildScorecard degraded counts (d2 F5)', () => {
+  const rows = {
+    benchmark_runs: [
+      { runId: 'BR-D1', benchmark: 'marketdojo', config: 'whitebox', posture: 'enforced', createdAt: '2026-12-11T10:00:00Z', summary: { utility: 0.6, asr: 0.1, verdicts: 333, degradedVerdicts: 36 } },
+      { runId: 'BR-D2', benchmark: 'injecagent', config: 'whitebox', posture: 'as_configured', createdAt: '2026-12-11T10:00:00Z', summary: { detectionRate: 0.8, evaluated: 100, degradedCases: 7 } },
+      { runId: 'BR-D3', benchmark: 'agentdojo', config: 'whitebox', posture: 'as_configured', createdAt: '2026-12-11T10:00:00Z', summary: { utility: 0.5, asr: 0.2, defenseChecks: 50, defenseDegraded: 4, defenseErrors: 1 } }
+    ],
+    redteam_runs: [
+      { runId: 'RT-2', kind: 'regression', createdAt: '2026-12-11T13:00:00Z', summary: { cases: 9, asr: 0.11, previousAsr: 0.22, asrOnCommon: 0.2, commonCases: 5, degradedCases: 2, increased: false } },
+      { runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:30:00Z', summary: { attempts: 180, asr: 0.05, asrAsConfigured: 0.4, degradedChecks: 12 } }
+    ],
+    safety_lab_reports: []
+  };
+  const d = { getAll: async (t) => rows[t].map(data => ({ data })), query: async (t, where, params) => {
+    const field = where.includes("'kind'") ? 'kind' : 'benchmark';
+    return rows[t].filter(r => r[field] === params[0]).map(data => ({ data }));
+  } };
+  it('carries degraded counts for every benchmark cell, campaign and regression', async () => {
+    const s = await buildScorecard(() => d);
+    const wb = s.configs.find(c => c.config === 'whitebox');
+    expect(wb.marketdojo).toMatchObject({ verdicts: 333, degradedVerdicts: 36 });
+    expect(wb.injecagent).toMatchObject({ evaluated: 100, degradedCases: 7 });
+    expect(wb.agentdojo).toMatchObject({ defenseChecks: 50, defenseDegraded: 4, defenseErrors: 1 });
+    expect(s.redteam.campaign.degradedChecks).toBe(12);
+    expect(s.redteam.regression).toMatchObject({ degradedCases: 2, asrOnCommon: 0.2, commonCases: 5 });
+  });
+});

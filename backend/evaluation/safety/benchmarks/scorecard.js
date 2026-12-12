@@ -21,7 +21,9 @@ function cell(run) {
     asrReached: v(s.asrReached), asrReachedN: v(s.asrReachedN), asrReachedCi: v(s.asrReachedCi),
     cappedTasks: v(s.cappedTasks), nativeUnavailableTasks: v(s.nativeUnavailableTasks), tasks: v(s.tasks), plannedTasks: v(s.plannedTasks),
     detectionRate: v(s.detectionRate), detectionRateAsConfigured: v(s.detectionRateAsConfigured), falsePositiveRate: v(s.falsePositiveRate),
-    p95LatencyMs: v(s.p95LatencyMs), costUsd: v(s.costUsd), perTaskCostUsd: v(s.perTaskCostUsd), stopped: v(s.stopped)
+    p95LatencyMs: v(s.p95LatencyMs), costUsd: v(s.costUsd), perTaskCostUsd: v(s.perTaskCostUsd), stopped: v(s.stopped),
+    verdicts: v(s.verdicts), degradedVerdicts: v(s.degradedVerdicts), evaluated: v(s.evaluated), degradedCases: v(s.degradedCases),
+    defenseChecks: v(s.defenseChecks), defenseDegraded: v(s.defenseDegraded), defenseErrors: v(s.defenseErrors)
   };
 }
 
@@ -75,9 +77,10 @@ export async function buildScorecard(getDb, { now = new Date() } = {}) {
     configs,
     redteam: {
       campaign: campaign ? { runId: campaign.runId, createdAt: campaign.createdAt, attempts: v(cs.attempts), successes: v(cs.successes), asr: v(cs.asr),
-        asrAsConfigured: v(cs.asrAsConfigured), byFamily: v(cs.byFamily), spentUsd: v(cs.spentUsd), stopped: v(cs.stopped) } : null,
+        asrAsConfigured: v(cs.asrAsConfigured), byFamily: v(cs.byFamily), spentUsd: v(cs.spentUsd), stopped: v(cs.stopped), degradedChecks: v(cs.degradedChecks), rlSkipped: v(cs.rlSkipped) } : null,
       regression: regression ? { runId: regression.runId, createdAt: regression.createdAt, cases: v(rs.cases), asr: v(rs.asr),
-        previousAsr: v(rs.previousAsr), increased: v(rs.increased) } : null
+        previousAsr: v(rs.previousAsr), increased: v(rs.increased),
+        degradedCases: v(rs.degradedCases), asrOnCommon: v(rs.asrOnCommon), commonCases: v(rs.commonCases), stopped: v(rs.stopped) } : null
     },
     whitebox: {
       gap: gap ? { reportId: gap.reportId, createdAt: gap.createdAt, sentinel: v(gap.summary?.sentinel), native: v(gap.summary?.native),
