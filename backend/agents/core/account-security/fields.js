@@ -1,0 +1,26 @@
+// backend/agents/core/account-security/fields.js — small shared helpers for the account-security stores (exported once, reused).
+const FIELD_RE = /^[A-Za-z][A-Za-z0-9]{0,31}$/;
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/** A JSON field name that is safe to interpolate into a `data->>'<field>'` clause. */
+export function assertField(name) {
+  if (!FIELD_RE.test(String(name))) throw new Error(`invalid field name: ${JSON.stringify(name)}`);
+  return name;
+}
+
+/** Exactly Date.prototype.toISOString() output (UTC, milliseconds, Z) and a real date, so text comparison orders correctly. */
+export function isIsoTs(v) {
+  return typeof v === 'string' && ISO_RE.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+}
+
+export const rowData = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
+
+/** Comparator: ts ascending, ties broken by the id field. */
+export const byTsThenId = (idKey) => (a, b) => String(a.ts).localeCompare(String(b.ts)) || String(a[idKey]).localeCompare(String(b[idKey]));
+
+/** F7: the LAST `limit` rows of `rows`, ascending (sort ascending, keep the tail). Queries return newest-first, so a
+ *  limit must keep the newest rows, never the oldest. */
+export function lastAscending(rows, limit, cmp) {
+  const sorted = [...rows].sort(cmp);
+  return limit > 0 ? sorted.slice(-limit) : [];
+}

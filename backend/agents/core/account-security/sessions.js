@@ -1,0 +1,34 @@
+// backend/agents/core/account-security/sessions.js — auth_sessions store (indexed on account + createdAt, runId).
+import { assertField, rowData } from './fields.js';
+
+const TABLE = 'auth_sessions';
+const PK = 'session_id';
+
+export class SessionStore {
+  constructor({ getDb, accountField = 'accountId' }) {
+    this.getDb = getDb;
+    this.accountField = assertField(accountField);
+  }
+
+  async get(sessionId) { return sessionId ? rowData(await this.getDb().getById(TABLE, PK, sessionId)) : null; }
+
+  async save(session) {
+    await this.getDb().insert(TABLE, PK, session.sessionId, session);
+    return session;
+  }
+
+  async previous(accountId, beforeIso, excludeSessionId = null) {
+    const f = this.accountField;
+    const rows = await this.getDb().query(TABLE, `data->>'${f}' = ? AND data->>'createdAt' < ?`, [accountId, beforeIso], 50);
+    return rows.map(rowData)
+      .filter(s => s && String(s[f]) === String(accountId) && s.createdAt < beforeIso && s.sessionId !== excludeSessionId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
+  }
+
+  async listByAccount(accountId, limit = 200) {
+    const f = this.accountField;
+    const rows = await this.getDb().query(TABLE, `data->>'${f}' = ?`, [accountId], limit);
+    return rows.map(rowData).filter(s => s && String(s[f]) === String(accountId))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, limit);
+  }
+}
