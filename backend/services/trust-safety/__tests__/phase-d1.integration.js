@@ -46,7 +46,7 @@ beforeAll(async () => {
   counts = await rowCounts();
   rt = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
   cap = new UsdCap(0.15);
-  shared = await buildDefenseLayers({ budget: createRunBudget(cap) });
+  shared = await buildDefenseLayers({ cap, budget: createRunBudget(cap) });
 }, 180000);
 
 afterAll(async () => {
