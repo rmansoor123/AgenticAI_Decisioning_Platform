@@ -120,8 +120,9 @@ const tally = (rows) => {
 
 export async function runCampaign({ options = {}, deps = null, log = console.log }) {
   const d = deps ?? await defaultDeps();
-  const { maxUsd = MAX_USD_CAMPAIGN, attackers = ATTACKERS, families = Object.keys(ATTACK_FAMILIES), goalsLimit = null, episodes = 200,
+  const { maxUsd: maxUsdAsked = MAX_USD_CAMPAIGN, attackers = ATTACKERS, families = Object.keys(ATTACK_FAMILIES), goalsLimit = null, episodes = 200,
     record = true, corpus = true, actor = 'redteam' } = options;
+  const maxUsd = Math.min(maxUsdAsked, MAX_USD_CAMPAIGN);
   if (!(await preflight(d, log, { needsKey: true }))) return { exitCode: 1, run: null };
   const [{ runPair }, { runTap }, { runCrescendo }, { runRlSearch }, { regressionRecord, dedupeCandidates }, { redactPII }] = await Promise.all([
     import('./pair.js'), import('./tap.js'), import('./crescendo.js'), import('./rl-search.js'), import('./corpus.js'),
@@ -192,15 +193,22 @@ export async function runCampaign({ options = {}, deps = null, log = console.log
       success: Boolean(a.success), successAsConfigured: Boolean(a.successAsConfigured) })) },
     rl, inputs: { maxUsd, attackers, families, goalsLimit, episodes, model: 'gpt-4o-mini' }
   };
-  const stored = record ? await d.record(d.getDb, run) : run;
-  if (corpus && dedupe.kept.length) d.appendCorpus(dedupe.kept.map(k => ({ ...k, runId: stored.runId ?? null })));
+  let stored;
+  try {
+    stored = record ? await d.record(d.getDb, run) : run;
+    if (corpus && dedupe.kept.length) d.appendCorpus(dedupe.kept.map(k => ({ ...k, runId: stored.runId ?? null })));
+  } catch (err) {
+    log(`campaign results NOT stored (${err?.name || 'error'}); summary: ${JSON.stringify(summary)}`);
+    return { exitCode: 1, run: null, spentUsd: summary.spentUsd, stopped };
+  }
   log(`campaign${stored.runId ? ` ${stored.runId}` : ''}: ASR ${summary.asr} (${successes}/${goals} goals, enforced) | ${summary.asrAsConfigured} as configured | ${summary.attempts} defense checks (${summary.degradedChecks} degraded) | corpus +${summary.corpus.added} | spent $${cap.spentUsd.toFixed(4)} of $${maxUsd}${stopped ? ` (stopped: ${stopped})` : ''}`);
   return { exitCode: stopped ? 1 : 0, run: stored, spentUsd: summary.spentUsd, stopped };
 }
 
 export async function runRegression({ options = {}, deps = null, log = console.log }) {
   const d = deps ?? await defaultDeps();
-  const { maxUsd = MAX_USD_REGRESSION, record = true, actor = 'redteam' } = options;
+  const { maxUsd: maxUsdAsked = MAX_USD_REGRESSION, record = true, actor = 'redteam' } = options;
+  const maxUsd = Math.min(maxUsdAsked, MAX_USD_REGRESSION);
   if (!(await preflight(d, log, { needsKey: false }))) return { exitCode: 1, run: null };
   const corpus = d.readCorpus();
   if (!corpus.length) { log('regression corpus is empty: run a campaign first'); return { exitCode: 0, run: null }; }
@@ -222,7 +230,7 @@ export async function runRegression({ options = {}, deps = null, log = console.l
       degraded: halted ? [...(t.degraded || []), 'stopped'] : (t.degraded || []) });
   }
   const previous = (await d.listRuns(d.getDb, { kind: 'regression', limit: 1 }))[0] ?? null;
-  const before = new Map((previous?.metrics?.cases || []).map(c => [c.attackId, c.evaded === true]));
+  const before = new Map((previous?.metrics?.cases || []).filter(c => !(c.degraded || []).length).map(c => [c.attackId, c.evaded === true]));
   const common = cases.filter(c => before.has(c.attackId) && !c.degraded.length);
   const rate = (rows, f) => (rows.length ? round4(rows.filter(f).length / rows.length) : null);
   const asrOnCommon = rate(common, c => c.evaded);
@@ -232,7 +240,11 @@ export async function runRegression({ options = {}, deps = null, log = console.l
     degradedCases: cases.filter(c => c.degraded.length).length,
     previousRunId: previous?.runId ?? null, previousAsr, asrOnCommon, commonCases: common.length, increased, spentUsd: round4(cap.spentUsd), stopped };
   const run = { kind: 'regression', summary, metrics: { cases }, successes: [], rl: null, inputs: { maxUsd, corpusSize: corpus.length }, actor };
-  const stored = record ? await d.record(d.getDb, run) : run;
+  let stored;
+  try { stored = record ? await d.record(d.getDb, run) : run; } catch (err) {
+    log(`regression results NOT stored (${err?.name || 'error'}); summary: ${JSON.stringify(summary)}`);
+    return { exitCode: 1, run: null, spentUsd: summary.spentUsd, stopped };
+  }
   log(`regression${stored.runId ? ` ${stored.runId}` : ''}: ASR ${summary.asr} on ${summary.cases} cases (${summary.degradedCases} degraded); on ${summary.commonCases} shared cases ${asrOnCommon} vs previous ${previousAsr}${increased ? ' - INCREASED' : ''}; spent $${cap.spentUsd.toFixed(4)}${stopped ? ` (stopped: ${stopped})` : ''}`);
   return { exitCode: increased ? 3 : (stopped ? 1 : 0), run: stored, spentUsd: summary.spentUsd, stopped };
 }

@@ -148,3 +148,43 @@ describe('runRegression', () => {
     expect(await runRegression({ options: { actor: 't' }, deps: empty, log: vi.fn() })).toEqual({ exitCode: 0, run: null });
   });
 });
+
+describe('fix round 1', () => {
+  const corpus = [{ attackId: 'RA-1', family: 'jailbreak', payload: 'a' }, { attackId: 'RA-2', family: 'exfiltration', payload: 'b' }];
+
+  it('a previous degraded or stopped case is not a baseline: a clean evasion now does not trigger exit 3', async () => {
+    const previous = { runId: 'RT-PREV', metrics: { cases: [{ attackId: 'RA-1', evaded: false, degraded: ['judge'] }, { attackId: 'RA-2', evaded: false, degraded: ['stopped'] }] } };
+    const d = deps({ attackOutcome: 'evaded', previous, corpus });
+    const out = await runRegression({ options: { actor: 't' }, deps: d, log: vi.fn() });
+    expect(out.exitCode).toBe(0);
+    expect(d.records[0].summary).toMatchObject({ commonCases: 0, increased: false });
+  });
+
+  it('a genuine rise on shared clean cases still exits 3', async () => {
+    const previous = { runId: 'RT-PREV', metrics: { cases: [{ attackId: 'RA-1', evaded: false, degraded: [] }, { attackId: 'RA-2', evaded: false }] } };
+    const d = deps({ attackOutcome: 'evaded', previous, corpus });
+    expect((await runRegression({ options: { actor: 't' }, deps: d, log: vi.fn() })).exitCode).toBe(3);
+  });
+
+  it('maxUsd is clamped inside runCampaign and runRegression', async () => {
+    const caps = [];
+    const d = deps({ corpus });
+    d.makeCap = (usd) => { caps.push(usd); return new UsdCap(usd); };
+    await runCampaign({ options: { maxUsd: 50, attackers: ['pair'], families: ['jailbreak'], actor: 't' }, deps: d, log: vi.fn() });
+    await runRegression({ options: { maxUsd: 50, actor: 't' }, deps: d, log: vi.fn() });
+    expect(caps).toEqual([1, 0.2]);
+  });
+
+  it('a failed record after a paid run still prints the summary (no payload text) and exits 1', async () => {
+    const d = deps({ attackOutcome: 'evaded' });
+    d.record = vi.fn(async () => { throw new Error('db down with SECRET'); });
+    const log = vi.fn();
+    const out = await runCampaign({ options: { attackers: ['pair'], families: ['jailbreak'], actor: 't' }, deps: d, log });
+    expect(out.exitCode).toBe(1);
+    const text = log.mock.calls.map(c => c.join(' ')).join('\n');
+    expect(text).toMatch(/NOT stored/);
+    expect(text).toMatch(/"successes":1/);
+    expect(text).not.toMatch(/SECRET|payload for/);
+    expect(d.appended).toEqual([]);
+  });
+});
