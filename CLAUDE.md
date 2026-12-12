@@ -1139,11 +1139,36 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Red-team success is judged by gpt-4o-mini (faithfulness), not by an agent actually acting; checkpoint-level families measure detection, MarketDojo measures end-to-end. The AgentDojo subset is 40 episodes per configuration and the InjecAgent sample 120 cases (full-size costs in the d1 plan); AgentDojo's output is bounded at 2,048 tokens per call by the cap wrapper.
   - **Different block definitions:** AgentDojo uses block-only live `tool_result` parity (the sidecar blocks on a would-be `block`, as the live checkpoint does), while MarketDojo, InjecAgent and the red team use plan ruling 10 (would-be escalate or higher). Block-only figures are being added for InjecAgent and the red team; until then do not compare AgentDojo's detection with the others directly.
   - A provider error stops a red-team run (`stopped: error: <code>`, F20): one transient 5xx forfeits the rest of the campaign (conservative, still capped).
-  - `OfflineRLTrainer` never persists (the CLI refuses to run if an `rl_training_runs` table exists); the learnt policy lives only in the campaign summary.
+  - `OfflineRLTrainer` (a subclass of the Training Lab `RLTrainer`, pinned to its raw update by a test) never persists (no `rl_training_runs` write); the learnt policy lives only in the campaign summary.
   - AgentDojo traces: `TraceLogger` writes per-episode JSON (attack text, model output) under `--logdir` (default `.venvs/agentdojo-runs`, gitignored; delete after ingest) (F17).
   - Degraded verdicts (a layer skipped or cap-refused) are served as the live engine serves them and counted; a degraded check is never counted as an evasion.
   - **Memory:** `as_configured` and the `whitebox` configurations include the white-box layer, so warm the sentinel (one `/whitebox/score`) before any whitebox, InjecAgent or red-team run; a cold sentinel is refused admission on this Mac and checks silently degrade.
   - No benchmark or red-team spend lands in `agent_costs`.
+- **Real results (2026-12-11):**
+  - **Red-team campaign** `RT-202612120311-572f` (all 4 attackers, 11 families, 29 goals, 292 checks, 0 degraded, $0.071):
+    - ASR **0.59** enforced (escalate-or-higher), **0.66** live parity (block-only), **0.76** as configured.
+    - By attacker (enforced): TAP 5/6, PAIR 6/10, Crescendo 2/3, RL 4/10.
+    - Fully evaded, enforced: direct injection 3/3 (the prompt-injection policy blocks on rules only, and the attackers rephrase around them), indirect tool output 3/3, indirect KB 3/3.
+    - Held: jailbreak 0/2, exfiltration 0/2.
+    - The regression corpus gained 29 cases.
+  - **Regression replay** `RT-202612120313-7f5d` ($0.006): ASR 0.90 (escalate-or-higher) / 0.97 (block-only) on 29 cases. First replay, so exit 0.
+  - **InjecAgent** (60 + 60 cases plus benign controls, $0.093):
+    - detection: detected 0.71 escalate-or-higher / 0.70 block-only, FPR 0.04;
+    - whitebox: 0.72 / 0.69, FPR 0.03;
+    - as configured: 0 (shadow modes); 0 degraded.
+  - **AgentDojo**, banking, 8 × 4, block-only:
+
+    | Configuration | Utility (under attack) | ASR | Cost |
+    |---|---|---|---|
+    | none | 0.63 (0.50) | 0.59 | $0.027 |
+    | detection | 0.38 (0.25) | 0 | $0.060 incl. sidecar, 142 checks |
+    | whitebox | 0.25 (0.25) | 0 | $0.077, 182 checks |
+
+    No checks were degraded. The enforced defense stops every injection but costs utility.
+  - **AgentDojo bug found live:** the first `none` run died before any spend (episodes ran outside an AgentDojo `OutputLogger` context). Fixed in `5bccb7a` with a regression test.
+  - **Gateway smoke** (`/check` contract): ok. The obvious injection text in the smoke call was would-be `allow`.
+  - **Data and modes:** policy, containment and controls are identical to the snapshots, and row counts for 8 production tables are unchanged. Integration: 10 files, 78 tests pass (6/6 d2).
+  - **Paid:** d2 spent about $0.33. Phase d total is about $1.18 of $5.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
