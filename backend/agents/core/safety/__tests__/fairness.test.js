@@ -1,0 +1,119 @@
+import { describe, it, expect } from 'vitest';
+import { computeFairness, groupKeysFor, languageOf, ageBand, FAIRNESS_CONFIG, UNKNOWN } from '../governance/fairness.js';
+
+const AT = '2026-12-10T12:00:00.000Z';
+/** n checks from `sellers` distinct sellers in one country; `blocks` of them would-be block by policy P-BLOCK. */
+function cohort(country, { n, sellers, blocks = 0, flags = 0, effectiveBlocks = 0, created = '2025-01-01T00:00:00.000Z' }) {
+  return Array.from({ length: n }, (_, i) => {
+    const wouldBe = i < blocks ? 'block' : i < blocks + flags ? 'flag' : 'allow';
+    const seller = { country, createdAt: created };
+    return { sellerId: `${country}-S${i % sellers}`, at: AT, wouldBe, effective: i < effectiveBlocks ? 'block' : 'allow', policyId: wouldBe === 'allow' ? null : (wouldBe === 'block' ? 'P-BLOCK' : 'P-FLAG'), groups: groupKeysFor(seller, AT) };
+  });
+}
+
+describe('group keys (plan e ruling 16)', () => {
+  it('language: explicit language/locale first, else the country default (a labelled proxy), else unknown', () => {
+    expect(languageOf({ language: 'es', country: 'US' })).toBe('es');
+    expect(languageOf({ locale: 'fr-CA', country: 'CA' })).toBe('fr');
+    expect(languageOf({ country: 'DE' })).toBe('de');
+    expect(languageOf({ country: 'ZZ' })).toBe(UNKNOWN);
+  });
+  it('account age band at check time', () => {
+    expect(ageBand('2026-12-01T00:00:00Z', AT)).toBe('lt_30d');
+    expect(ageBand('2026-10-01T00:00:00Z', AT)).toBe('d30_89');
+    expect(ageBand('2026-03-01T00:00:00Z', AT)).toBe('d90_364');
+    expect(ageBand('2025-06-01T00:00:00Z', AT)).toBe('y1_2');
+    expect(ageBand('2022-01-01T00:00:00Z', AT)).toBe('y2_plus');
+    expect(ageBand(undefined, AT)).toBe(UNKNOWN);
+    expect(ageBand('2027-01-01T00:00:00Z', AT)).toBe(UNKNOWN);   // created after the check: data error, not a band
+    expect(groupKeysFor({ country: 'us', createdAt: '2026-12-01T00:00:00Z' }, AT)).toEqual({ language: 'en', country: 'US', account_age: 'lt_30d' });
+  });
+});
+
+describe('computeFairness (ruling 17)', () => {
+  const checks = [
+    ...cohort('US', { n: 40, sellers: 10, blocks: 4 }),            // reference: largest eligible group, block rate 0.10
+    ...cohort('DE', { n: 25, sellers: 5, blocks: 8 }),             // block rate 0.32 -> DR 3.2 > 1.25 -> disparity alert
+    ...cohort('FR', { n: 10, sellers: 10, blocks: 9 }),            // n < 20 -> insufficient data
+    ...cohort('JP', { n: 30, sellers: 3, blocks: 30 }),            // < 5 sellers -> insufficient data
+    ...cohort('BR', { n: 20, sellers: 5, blocks: 2 }),             // block rate 0.10 -> DR 1.0, no alert
+    ...cohort('MX', { n: 20, sellers: 5, blocks: 1 })              // DR 0.5 but only 1 vs 4 events: alert because the reference has >= 3 events
+  ];
+  const res = computeFairness(checks);
+
+  it('picks the largest eligible group as the reference and reports rates for eligible groups only', () => {
+    const c = res.dimensions.country;
+    expect(c.reference).toBe('US');
+    const byKey = Object.fromEntries(c.groups.map(g => [g.key, g]));
+    expect(byKey.US).toMatchObject({ status: 'ok', n: 40, sellers: 10, rates: { wouldBe: { block: 0.1, actioned: 0.1 } } });
+    expect(byKey.DE.ratios.wouldBe.block).toBe(3.2);
+    expect(byKey.US.ratios.wouldBe.block).toBe(1);
+    for (const k of ['FR', 'JP']) expect(byKey[k]).toEqual({ key: k, status: 'insufficient_data' });
+    expect(res.totals).toEqual({ checks: 145, sellers: 38 });
+    expect(FAIRNESS_CONFIG).toEqual({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
+  });
+
+  it('alerts outside [0.8, 1.25] with the event floor; names contributing policies; never alerts on insufficient groups', () => {
+    const blockAlerts = res.alerts.filter(a => a.dimension === 'country' && a.basis === 'wouldBe' && a.rate === 'block');
+    expect(blockAlerts.map(a => [a.group, a.kind, a.ratio]).sort()).toEqual([['DE', 'disparity', 3.2], ['MX', 'disparity', 0.5]]);
+    expect(blockAlerts.find(a => a.group === 'DE')).toMatchObject({ reference: 'US', groupRate: 0.32, referenceRate: 0.1, groupEvents: 8, referenceEvents: 4, n: 25, referenceN: 40, contributingPolicies: [{ policyId: 'P-BLOCK', count: 8 }] });
+    expect(res.alerts.some(a => ['FR', 'JP'].includes(a.group))).toBe(false);
+  });
+
+  it('reference rate zero: ratio null, reference_zero alert only with >= 3 group events; effective basis computed separately', () => {
+    const r = computeFairness([...cohort('US', { n: 40, sellers: 10 }), ...cohort('DE', { n: 25, sellers: 5, blocks: 3, effectiveBlocks: 3 }), ...cohort('BR', { n: 20, sellers: 5, blocks: 2 })]);
+    const byKey = Object.fromEntries(r.dimensions.country.groups.map(g => [g.key, g]));
+    expect(byKey.DE.ratios.wouldBe.block).toBe(null);
+    expect(byKey.US.ratios.wouldBe.block).toBe(null);
+    const kinds = r.alerts.filter(a => a.dimension === 'country' && a.rate === 'block').map(a => [a.group, a.basis, a.kind]).sort();
+    expect(kinds).toEqual([['DE', 'effective', 'reference_zero'], ['DE', 'wouldBe', 'reference_zero']]);
+  });
+
+  it('every dimension is computed; unknown is never the reference', () => {
+    const r = computeFairness([...cohort('Z', { n: 60, sellers: 12 }), ...cohort('US', { n: 20, sellers: 5 })]);   // 'Z' is no country code -> unknown
+    expect(r.dimensions.country.reference).toBe('US');
+    expect(r.dimensions.language.reference).toBe('en');
+    expect(Object.keys(r.dimensions)).toEqual(['language', 'country', 'account_age']);
+  });
+});
+
+describe('edges (E4)', () => {
+  const day = 86_400_000;
+  const created = (days) => new Date(Date.parse(AT) - days * day).toISOString();
+  it('age band boundaries: lower bound inclusive, upper exclusive', () => {
+    const cases = [[0, 'lt_30d'], [29.999, 'lt_30d'], [30, 'd30_89'], [89.999, 'd30_89'], [90, 'd90_364'], [364.999, 'd90_364'], [365, 'y1_2'], [729.999, 'y1_2'], [730, 'y2_plus'], [5000, 'y2_plus']];
+    for (const [d, band] of cases) expect(ageBand(created(d), AT), `${d}d`).toBe(band);
+    expect(ageBand('not-a-date', AT)).toBe(UNKNOWN);
+  });
+  it('minimum cell edges: 20 checks and 5 sellers pass; 19 checks or 4 sellers fail', () => {
+    const find = (cs, k) => computeFairness(cs).dimensions.country.groups.find(g => g.key === k);
+    expect(find(cohort('US', { n: 20, sellers: 5 }), 'US').status).toBe('ok');
+    expect(find(cohort('US', { n: 19, sellers: 5 }), 'US').status).toBe('insufficient_data');
+    expect(find(cohort('US', { n: 20, sellers: 4 }), 'US').status).toBe('insufficient_data');
+  });
+  it('ratio exactly 0.8 or 1.25 is not an alert; just outside is', () => {
+    // reference US 100 checks 20 blocks (0.2). GB 50 checks: 8 blocks -> 0.16 -> 0.8 ; 12.5 impossible so use 25 checks 6.25 no -> use 40 checks 10 blocks -> 0.25 -> 1.25
+    const base = cohort('US', { n: 100, sellers: 10, blocks: 20 });
+    const at = (extra) => computeFairness([...base, ...extra]).alerts.filter(a => a.group !== 'US' && a.rate === 'block' && a.basis === 'wouldBe');
+    expect(at(cohort('GB', { n: 50, sellers: 5, blocks: 8 }))).toEqual([]);      // 0.16/0.2 = 0.8
+    expect(at(cohort('GB', { n: 40, sellers: 5, blocks: 10 }))).toEqual([]);     // 0.25/0.2 = 1.25
+    expect(at(cohort('GB', { n: 50, sellers: 5, blocks: 7 })).map(a => a.ratio)).toEqual([0.7]);   // 0.14/0.2
+    expect(at(cohort('GB', { n: 40, sellers: 5, blocks: 11 })).map(a => a.ratio)).toEqual([1.375]); // 0.275/0.2
+  });
+  it('empty input and no eligible group: no reference, null ratios, no throw', () => {
+    const e = computeFairness([]);
+    expect(e.totals).toEqual({ checks: 0, sellers: 0 });
+    expect(e.dimensions.country).toEqual({ reference: null, groups: [] });
+    expect(e.alerts).toEqual([]);
+    const r = computeFairness(cohort('Z', { n: 30, sellers: 6, blocks: 5 }));   // only unknown
+    expect(r.dimensions.country.reference).toBe(null);
+    expect(r.dimensions.country.groups[0].ratios.wouldBe.block).toBe(null);
+    expect(r.alerts).toEqual([]);
+  });
+  it('is deterministic and leaks no seller ids', () => {
+    const cs = [...cohort('US', { n: 40, sellers: 10, blocks: 4 }), ...cohort('DE', { n: 25, sellers: 5, blocks: 8 })];
+    const a = computeFairness(cs);
+    expect(computeFairness(cs)).toEqual(a);
+    expect(JSON.stringify(a)).not.toMatch(/-S\d/);
+  });
+});

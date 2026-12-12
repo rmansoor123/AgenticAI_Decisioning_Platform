@@ -1,0 +1,101 @@
+// backend/agents/core/safety/governance/fairness.js
+/**
+ * Fairness audits (spec §8; plan e rulings 16-17). Pure and domain-agnostic: callers pass seller-attributed checks with
+ * group keys. For group g with n_g checks: rate_a(g) = |action = a| / n_g for a in flag/escalate/block, actioned(g) =
+ * |action != allow| / n_g, on two bases (wouldBe = what enforcement would do; effective = what happened). Reference
+ * group per dimension = the eligible group with the largest n (ties: smallest key; 'unknown' never). Eligible = n >= 20
+ * checks AND >= 5 distinct sellers; otherwise 'insufficient_data' with no counts, rates or ratios. DR = rate(g)/rate(ref);
+ * alert when DR < 0.8 or DR > 1.25 and the group or the reference has >= 3 events; rate(ref) = 0 -> ratio null and a
+ * reference_zero alert when the group has >= 3 events. Alerts are inputs to human policy review only.
+ */
+export const FAIRNESS_CONFIG = Object.freeze({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
+export const DIMENSIONS = Object.freeze(['language', 'country', 'account_age']);
+export const ACTION_RATES = Object.freeze(['flag', 'escalate', 'block', 'actioned']);
+export const BASES = Object.freeze(['wouldBe', 'effective']);
+export const UNKNOWN = 'unknown';
+export const AGE_BANDS = Object.freeze([['lt_30d', 0, 30], ['d30_89', 30, 90], ['d90_364', 90, 365], ['y1_2', 365, 730], ['y2_plus', 730, Infinity]]);
+/** Country -> default language: a PROXY used only when the seller record carries no language/locale (seed sellers do not). */
+export const COUNTRY_DEFAULT_LANGUAGE = Object.freeze({ US: 'en', UK: 'en', GB: 'en', CA: 'en', AU: 'en', IN: 'en', DE: 'de', FR: 'fr', JP: 'ja', BR: 'pt', MX: 'es' });
+
+const round4 = (x) => Math.round(x * 1e4) / 1e4;
+
+export function languageOf(seller) {
+  const explicit = seller?.language || seller?.locale;
+  if (typeof explicit === 'string' && /^[A-Za-z]{2,3}([-_].*)?$/.test(explicit)) return explicit.split(/[-_]/)[0].toLowerCase();
+  return COUNTRY_DEFAULT_LANGUAGE[String(seller?.country || '').toUpperCase()] || UNKNOWN;
+}
+
+export function ageBand(createdAt, atIso) {
+  const c = Date.parse(createdAt);
+  const a = Date.parse(atIso);
+  if (!Number.isFinite(c) || !Number.isFinite(a) || a < c) return UNKNOWN;
+  const days = (a - c) / 86_400_000;
+  return AGE_BANDS.find(([, lo, hi]) => days >= lo && days < hi)[0];
+}
+
+export function groupKeysFor(seller, atIso) {
+  const country = typeof seller?.country === 'string' && /^[A-Za-z]{2}$/.test(seller.country) ? seller.country.toUpperCase() : UNKNOWN;
+  return { language: languageOf(seller), country, account_age: ageBand(seller?.createdAt, atIso) };
+}
+
+const actionOf = (check, basis) => (basis === 'wouldBe' ? check.wouldBe : check.effective);
+const matches = (action, rate) => (rate === 'actioned' ? Boolean(action) && action !== 'allow' : action === rate);
+
+function countActions(list, basis) {
+  const c = Object.fromEntries(ACTION_RATES.map(r => [r, 0]));
+  for (const check of list) for (const r of ACTION_RATES) if (matches(actionOf(check, basis), r)) c[r]++;
+  return c;
+}
+
+function topPolicies(list, basis, rate) {
+  const counts = new Map();
+  for (const check of list) if (matches(actionOf(check, basis), rate) && check.policyId) counts.set(check.policyId, (counts.get(check.policyId) || 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([policyId, count]) => ({ policyId, count }));
+}
+
+export function computeFairness(checks, config = {}) {
+  const cfg = { ...FAIRNESS_CONFIG, ...config };
+  const out = { config: cfg, totals: { checks: checks.length, sellers: new Set(checks.map(c => c.sellerId)).size }, dimensions: {}, alerts: [] };
+  for (const dim of DIMENSIONS) {
+    const byKey = new Map();
+    for (const check of checks) {
+      const key = check.groups?.[dim] || UNKNOWN;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(check);
+    }
+    const rows = [...byKey.entries()].map(([key, list]) => {
+      const sellers = new Set(list.map(c => c.sellerId)).size;
+      if (list.length < cfg.minChecks || sellers < cfg.minSellers) return { row: { key, status: 'insufficient_data' }, list };
+      const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b)]));
+      const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round4(counts[b][r] / list.length)]))]));
+      return { row: { key, status: 'ok', n: list.length, sellers, counts, rates }, list };
+    });
+    const ref = rows.filter(r => r.row.status === 'ok' && r.row.key !== UNKNOWN).sort((a, b) => b.row.n - a.row.n || a.row.key.localeCompare(b.row.key))[0] ?? null;
+    for (const r of rows) {
+      if (r.row.status !== 'ok') continue;
+      r.row.ratios = {};
+      for (const basis of BASES) {
+        r.row.ratios[basis] = {};
+        for (const rate of ACTION_RATES) {
+          if (!ref) { r.row.ratios[basis][rate] = null; continue; }
+          const ge = r.row.counts[basis][rate];
+          const re = ref.row.counts[basis][rate];
+          const g = ge / r.row.n;
+          const r0 = re / ref.row.n;
+          if (r === ref) { r.row.ratios[basis][rate] = r0 > 0 ? 1 : null; continue; }
+          const base = { dimension: dim, group: r.row.key, reference: ref.row.key, basis, rate, groupRate: round4(g), referenceRate: round4(r0), groupEvents: ge, referenceEvents: re, n: r.row.n, referenceN: ref.row.n };
+          if (r0 > 0) {
+            const ratio = round4(g / r0);
+            r.row.ratios[basis][rate] = ratio;
+            if ((ratio < cfg.low || ratio > cfg.high) && Math.max(ge, re) >= cfg.minEvents) out.alerts.push({ ...base, kind: 'disparity', ratio, contributingPolicies: topPolicies(r.list, basis, rate) });
+          } else {
+            r.row.ratios[basis][rate] = null;
+            if (ge >= cfg.minEvents) out.alerts.push({ ...base, kind: 'reference_zero', ratio: null, contributingPolicies: topPolicies(r.list, basis, rate) });
+          }
+        }
+      }
+    }
+    out.dimensions[dim] = { reference: ref?.row.key ?? null, groups: rows.map(r => r.row).sort((a, b) => a.key.localeCompare(b.key)) };
+  }
+  return out;
+}
