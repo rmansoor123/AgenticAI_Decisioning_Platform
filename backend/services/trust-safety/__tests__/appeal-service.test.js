@@ -98,6 +98,19 @@ describe('decision (rulings 11-14)', () => {
     await expect(ctx.svc.decide(appeal.appealId, { reviewer: { reviewerId: 'Ｆrank', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_required' });
   });
 
+  it('an inspector-only reviewer superseded before filing is still refused; a chain of supersessions blocks the first (plan e I1)', async () => {
+    // alice -> bob -> carol on a verdict with no case: each superseding label carries the earlier reviewers forward.
+    const lbl = (reviewer, supersededReviewers) => ({ verdictId: 'SV-L', policyId: 'TS-LST-SCAM-PATTERN', label: 'violation', predicted: true, reviewer, source: 'inspector', supersededReviewers });
+    await ctx.labelStore.add(lbl('alice', []));
+    for (const [id] of ctx.db.tables.get('safety_labels')) if (ctx.db.tables.get('safety_labels').get(id).data.reviewer === 'alice') ctx.db.tables.get('safety_labels').delete(id);
+    await ctx.labelStore.add(lbl('bob', ['alice']));
+    for (const [id, row] of ctx.db.tables.get('safety_labels')) if (row.data.reviewer === 'bob') ctx.db.tables.get('safety_labels').delete(id);
+    await ctx.labelStore.add(lbl('carol', ['alice', 'bob']));
+    const a = await ctx.svc.file({ sellerId: SELLER, targetType: 'listing', targetId: 'LST-1', text: TEXT });
+    expect(a.priorReviewersAtFiling).toEqual(['alice', 'bob', 'carol']);
+    await expect(ctx.svc.decide(a.appealId, { reviewer: { reviewerId: 'Alice', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_required', status: 403 });
+  });
+
   it('overturned -> benign appeal label (original label kept), decision recorded, audited, nothing applied without applyToHold', async () => {
     const decided = await ctx.svc.decide(appeal.appealId, { reviewer: bob, outcome: 'overturned', note: 'context: shipping question; mail me at r@example.com' });
     const labels = await ctx.labelStore.list({ verdictId: 'SV-1' });

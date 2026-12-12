@@ -95,7 +95,10 @@ export class AppealService {
       labels.push(...await this.labelStore.list({ caseId: c.caseId, limit: 500 }));
       for (const r of [c.resolution?.reviewer, c.lastReview?.reviewer, ...(Array.isArray(c.reviewers) ? c.reviewers : [])]) if (r) set.add(normalizeReviewer(r));
     }
-    for (const l of labels) if (l.source !== APPEAL_LABEL_SOURCE && l.reviewer) set.add(normalizeReviewer(l.reviewer));
+    for (const l of labels) {
+      if (l.source !== APPEAL_LABEL_SOURCE && l.reviewer) set.add(normalizeReviewer(l.reviewer));
+      for (const r of Array.isArray(l.supersededReviewers) ? l.supersededReviewers : []) if (r) set.add(normalizeReviewer(r));
+    }
     return { reviewers: [...set].sort(), caseId: cases[0]?.caseId ?? null };
   }
 

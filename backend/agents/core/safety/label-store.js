@@ -20,13 +20,15 @@ export class LabelStore {
     this.idFn = idFn;
   }
 
-  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '' }) {
+  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '', supersededReviewers = [] }) {
     if (typeof policyId !== 'string' || !policyId) throw new Error('policyId is required');
     if (!LABELS.includes(label)) throw new Error(`label must be one of ${LABELS.join(', ')}`);
     if (typeof reviewer !== 'string' || !reviewer) throw new Error('reviewer is required');
     if (predicted !== null && typeof predicted !== 'boolean') throw new Error('predicted must be boolean or null');
     if (typeof note !== 'string' || note.length > 2000) throw new Error('note must be a string of at most 2000 characters');
     const record = { labelId: this.idFn(), verdictId, caseId, policyId, policyVersion, label, predicted, checkpoint, reviewer, source, note, createdAt: this.now() };
+    // Reviewers of labels this one superseded (normalised): kept so the appeals second-reviewer check survives relabels (plan e I1).
+    if (Array.isArray(supersededReviewers) && supersededReviewers.length) record.supersededReviewers = supersededReviewers;
     await this.getDb().insert('safety_labels', 'label_id', record.labelId, record);
     return record;
   }

@@ -590,9 +590,14 @@ async function supersedeLabels(rt, { verdictId, caseId, policyId }) {
     ? await rt.labelStore.list({ verdictId, policyId })
     : (await rt.labelStore.list({ caseId, policyId })).filter(l => !l.verdictId);
   const ids = [];
+  const reviewers = new Set();
   // appeal labels are never deleted (plan e F1); latest-wins in rollingMetrics still applies
-  for (const l of existing.filter(l => l.source !== 'appeal')) { await rt.labelStore.remove(l.labelId); ids.push(l.labelId); }
-  return ids;
+  for (const l of existing.filter(l => l.source !== 'appeal')) {
+    await rt.labelStore.remove(l.labelId); ids.push(l.labelId);
+    // the removed label's reviewers (and those it carried) move onto the superseding label (plan e I1)
+    for (const r of [l.reviewer, ...(Array.isArray(l.supersededReviewers) ? l.supersededReviewers : [])]) { const n = normalizeReviewer(r); if (n) reviewers.add(n); }
+  }
+  return { ids, reviewers: [...reviewers] };
 }
 
 function validatePolicyForVerdict(rt, body, verdict) {
@@ -614,16 +619,15 @@ router.post('/review/cases/:caseId/label', handle(async (req, res) => {
   const invalid = validatePolicyForVerdict(rt, body, verdict);
   if (invalid) return res.status(invalid.status).json({ success: false, error: invalid.error });
   const pr = verdict?.policyResults?.find(r => r.policyId === body.policyId);
-  const supersededLabelIds = await supersedeLabels(rt, { verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId });
+  const { ids: supersededLabelIds, reviewers: supersededReviewers } = await supersedeLabels(rt, { verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId });
   const label = await rt.labelStore.add({
     verdictId: c.verdictId || null, caseId: c.caseId, policyId: body.policyId, policyVersion: pr?.version ?? null, label: body.label,
     predicted: pr ? pr.wouldBe !== 'allow' : null, checkpoint: verdict?.checkpoint || null,
-    reviewer: actor, source: 'review_queue', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
+    reviewer: actor, source: 'review_queue', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : '', supersededReviewers
   });
   const at = new Date().toISOString();
   const updated = { ...c, updatedAt: at };
   // Accumulate (never overwrite) every reviewer of this case: the appeals second-reviewer check reads it (plan e F1).
-  // Known limit: an inspector-only (/labels) label that is later superseded is not in the prior-reviewer set.
   updated.reviewers = [...new Set([...(Array.isArray(c.reviewers) ? c.reviewers : []).map(normalizeReviewer), normalizeReviewer(actor)])];
   if (body.label === 'needs_context') {
     updated.status = 'IN_REVIEW';
@@ -660,11 +664,11 @@ router.post('/labels', handle(async (req, res) => {
   const invalid = validatePolicyForVerdict(rt, body, verdict);
   if (invalid) return res.status(invalid.status).json({ success: false, error: invalid.error });
   const pr = verdict.policyResults.find(r => r.policyId === body.policyId);
-  const supersededLabelIds = await supersedeLabels(rt, { verdictId: verdict.verdictId, caseId: null, policyId: body.policyId });
+  const { ids: supersededLabelIds, reviewers: supersededReviewers } = await supersedeLabels(rt, { verdictId: verdict.verdictId, caseId: null, policyId: body.policyId });
   const label = await rt.labelStore.add({
     verdictId: verdict.verdictId, caseId: null, policyId: body.policyId, policyVersion: pr.version ?? null, label: body.label,
     predicted: pr.wouldBe !== 'allow', checkpoint: verdict.checkpoint || null,
-    reviewer: actor, source: 'inspector', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : ''
+    reviewer: actor, source: 'inspector', note: typeof body.note === 'string' ? body.note.slice(0, 2000) : '', supersededReviewers
   });
   try {
     rt.eventBus?.publish('safety:label:recorded', { labelId: label.labelId, caseId: null, verdictId: verdict.verdictId, policyId: body.policyId, label: body.label, entityType: null, entityId: null });

@@ -119,6 +119,18 @@ describe('review queue API', () => {
     await runtime.labelStore.remove(appealLabel.labelId); // keep shared label state clean for later tests
   });
 
+  it('superseding carries earlier reviewers forward, including through a chain and the inspector route (plan e I1)', async () => {
+    const PAY = 'TS-MSG-OFFPLATFORM-PAY';
+    labels.splice(0, labels.length, ...labels.filter(l => !(l.verdictId === 'SV-1' && l.policyId === PAY))); // isolate from earlier tests
+    await send('POST', '/labels', { actor: 'Alice', verdictId: 'SV-1', policyId: PAY, label: 'violation' });
+    const r2 = await (await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'bob', label: 'benign', policyId: PAY })).json();
+    expect(r2.data.label.supersededReviewers).toEqual(['alice']);
+    const r3 = await (await send('POST', '/labels', { actor: 'carol', verdictId: 'SV-1', policyId: PAY, label: 'violation' })).json();
+    expect(r3.data.label.supersededReviewers.sort()).toEqual(['alice', 'bob']);
+    expect(r3.data.supersededLabelIds).toHaveLength(1);
+    labels.splice(0, labels.length, ...labels.filter(l => l.labelId !== r3.data.label.labelId)); // keep shared label state clean
+  });
+
   it('inspector label supersedes a queue label for the same verdict/policy', async () => {
     const PAY = 'TS-MSG-OFFPLATFORM-PAY';
     const q = await (await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'ana', label: 'violation', policyId: PAY })).json();
