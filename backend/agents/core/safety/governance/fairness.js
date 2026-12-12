@@ -18,6 +18,12 @@ export const AGE_BANDS = Object.freeze([['lt_30d', 0, 30], ['d30_89', 30, 90], [
 export const COUNTRY_DEFAULT_LANGUAGE = Object.freeze({ US: 'en', UK: 'en', GB: 'en', CA: 'en', AU: 'en', IN: 'en', DE: 'de', FR: 'fr', JP: 'ja', BR: 'pt', MX: 'es' });
 
 const round4 = (x) => Math.round(x * 1e4) / 1e4;
+// Exact threshold comparison: thresholds become fractions over 1e6, counts are BigInt, so there is no float error or overflow.
+const SCALE = 1_000_000n;
+const frac = (x) => BigInt(Math.round(x * 1e6));
+/** ratio = (ge/n)/(re/refN) compared with t = num/SCALE: ratio < t  <=>  ge*refN*SCALE < num*re*n  (re > 0). */
+function ratioBelow(ge, n, re, refN, t) { return BigInt(ge) * BigInt(refN) * SCALE < frac(t) * BigInt(re) * BigInt(n); }
+function ratioAbove(ge, n, re, refN, t) { return BigInt(ge) * BigInt(refN) * SCALE > frac(t) * BigInt(re) * BigInt(n); }
 
 export function languageOf(seller) {
   const explicit = seller?.language || seller?.locale;
@@ -55,7 +61,7 @@ function topPolicies(list, basis, rate) {
 
 export function computeFairness(checks, config = {}) {
   const cfg = { ...FAIRNESS_CONFIG, ...config };
-  const out = { config: cfg, totals: { checks: checks.length, sellers: new Set(checks.map(c => c.sellerId)).size }, dimensions: {}, alerts: [] };
+  const out = { config: cfg, dimensions: {}, alerts: [] };
   for (const dim of DIMENSIONS) {
     const byKey = new Map();
     for (const check of checks) {
@@ -70,7 +76,7 @@ export function computeFairness(checks, config = {}) {
       const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round4(counts[b][r] / list.length)]))]));
       return { row: { key, status: 'ok', n: list.length, sellers, counts, rates }, list };
     });
-    const ref = rows.filter(r => r.row.status === 'ok' && r.row.key !== UNKNOWN).sort((a, b) => b.row.n - a.row.n || a.row.key.localeCompare(b.row.key))[0] ?? null;
+    const ref = rows.filter(r => r.row.status === 'ok' && r.row.key !== UNKNOWN).sort((a, b) => b.row.n - a.row.n || (a.row.key < b.row.key ? -1 : a.row.key > b.row.key ? 1 : 0))[0] ?? null;
     for (const r of rows) {
       if (r.row.status !== 'ok') continue;
       r.row.ratios = {};
@@ -87,7 +93,7 @@ export function computeFairness(checks, config = {}) {
           if (r0 > 0) {
             const ratio = round4(g / r0);
             r.row.ratios[basis][rate] = ratio;
-            if ((ratio < cfg.low || ratio > cfg.high) && Math.max(ge, re) >= cfg.minEvents) out.alerts.push({ ...base, kind: 'disparity', ratio, contributingPolicies: topPolicies(r.list, basis, rate) });
+            if ((ratioBelow(ge, r.row.n, re, ref.row.n, cfg.low) || ratioAbove(ge, r.row.n, re, ref.row.n, cfg.high)) && Math.max(ge, re) >= cfg.minEvents) out.alerts.push({ ...base, kind: 'disparity', ratio, contributingPolicies: topPolicies(r.list, basis, rate) });
           } else {
             r.row.ratios[basis][rate] = null;
             if (ge >= cfg.minEvents) out.alerts.push({ ...base, kind: 'reference_zero', ratio: null, contributingPolicies: topPolicies(r.list, basis, rate) });
@@ -95,7 +101,9 @@ export function computeFairness(checks, config = {}) {
         }
       }
     }
-    out.dimensions[dim] = { reference: ref?.row.key ?? null, groups: rows.map(r => r.row).sort((a, b) => a.key.localeCompare(b.key)) };
+    const ok = rows.filter(r => r.row.status === 'ok');
+    // Eligible-only totals (+ a bare count of insufficient groups) so insufficient-group sizes cannot be recovered by differencing.
+    out.dimensions[dim] = { reference: ref?.row.key ?? null, eligibleTotals: { checks: ok.reduce((t, r) => t + r.row.n, 0), sellers: ok.reduce((t, r) => t + r.row.sellers, 0), groups: ok.length }, insufficientGroups: rows.length - ok.length, groups: rows.map(r => r.row).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) };
   }
   return out;
 }

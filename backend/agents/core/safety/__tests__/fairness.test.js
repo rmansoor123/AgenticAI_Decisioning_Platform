@@ -49,7 +49,13 @@ describe('computeFairness (ruling 17)', () => {
     expect(byKey.DE.ratios.wouldBe.block).toBe(3.2);
     expect(byKey.US.ratios.wouldBe.block).toBe(1);
     for (const k of ['FR', 'JP']) expect(byKey[k]).toEqual({ key: k, status: 'insufficient_data' });
-    expect(res.totals).toEqual({ checks: 145, sellers: 38 });
+    expect(res.totals).toBeUndefined();
+    expect(c.eligibleTotals).toEqual({ checks: 105, sellers: 25, groups: 4 });
+    expect(c.insufficientGroups).toBe(2);
+    // FR 10 + JP 30 = 40: eligibleTotals is the sum of eligible n only and no field carries the overall 145 or 38, so 40 cannot be differenced
+    expect(c.eligibleTotals.checks).toBe(c.groups.filter(g => g.status === 'ok').reduce((t, g) => t + g.n, 0));
+    expect(JSON.stringify(res)).not.toMatch(/\b145\b/);
+    expect(Object.keys(c).sort()).toEqual(['eligibleTotals', 'groups', 'insufficientGroups', 'reference']);
     expect(FAIRNESS_CONFIG).toEqual({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
   });
 
@@ -102,8 +108,7 @@ describe('edges (E4)', () => {
   });
   it('empty input and no eligible group: no reference, null ratios, no throw', () => {
     const e = computeFairness([]);
-    expect(e.totals).toEqual({ checks: 0, sellers: 0 });
-    expect(e.dimensions.country).toEqual({ reference: null, groups: [] });
+    expect(e.dimensions.country).toEqual({ reference: null, eligibleTotals: { checks: 0, sellers: 0, groups: 0 }, insufficientGroups: 0, groups: [] });
     expect(e.alerts).toEqual([]);
     const r = computeFairness(cohort('Z', { n: 30, sellers: 6, blocks: 5 }));   // only unknown
     expect(r.dimensions.country.reference).toBe(null);
@@ -115,5 +120,21 @@ describe('edges (E4)', () => {
     const a = computeFairness(cs);
     expect(computeFairness(cs)).toEqual(a);
     expect(JSON.stringify(a)).not.toMatch(/-S\d/);
+  });
+});
+
+describe('exact threshold decision (fix round 1)', () => {
+  // Build checks directly: reference 'AA' n=refN with refE blocks, group 'BB' n with e blocks; 10 sellers each.
+  const mk = (key, n, e) => Array.from({ length: n }, (_, i) => ({ sellerId: `${key}${i % 10}`, at: AT, wouldBe: i < e ? 'block' : 'allow', effective: 'allow', policyId: i < e ? 'P' : null, groups: { language: key, country: key, account_age: key } }));
+  const alerts = (refN, refE, n, e) => computeFairness([...mk('AA', refN, refE), ...mk('BB', n, e)]).alerts.filter(a => a.dimension === 'country' && a.group === 'BB' && a.basis === 'wouldBe' && a.rate === 'block');
+  it('31999/100000 vs 40000/100000 alerts although the rounded ratio is 0.8', () => {
+    expect(alerts(100000, 40000, 100000, 31999)).toHaveLength(1);
+  });
+  it('exactly 0.8 and exactly 1.25 do not alert', () => {
+    expect(alerts(100, 20, 100, 16)).toEqual([]);
+    expect(alerts(100, 20, 100, 25)).toEqual([]);
+  });
+  it('just above 1.25 alerts', () => {
+    expect(alerts(100000, 40000, 100000, 50001)).toHaveLength(1);
   });
 });
