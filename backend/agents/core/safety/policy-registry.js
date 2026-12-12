@@ -6,6 +6,7 @@
  * their policies at startup; an existing policy is never overwritten by a pack.
  */
 import { createHash } from 'crypto';
+import { notifyAudit } from './governance/notify.js';
 import { LIFECYCLE, KNOWN_LAYERS, DEFAULT_THRESHOLDS, DEFAULT_PROMOTION_GATES } from './constants.js';
 
 // draft and retired rank with shadow: leaving them for shadow never enforces, so it
@@ -158,8 +159,9 @@ function pickMetrics(m) {
 }
 
 export class PolicyRegistry {
-  constructor({ store, now = () => new Date().toISOString(), refreshMs = 5000, clock = () => Date.now() }) {
+  constructor({ store, now = () => new Date().toISOString(), refreshMs = 5000, clock = () => Date.now(), audit = null }) {
     this.store = store;
+    this.audit = audit;
     this.now = now;
     this.refreshMs = refreshMs;
     this.clock = clock;
@@ -198,6 +200,7 @@ export class PolicyRegistry {
     const policy = validatePolicy(normalizePolicy({ ...def, createdAt: this.now(), updatedAt: this.now() }));
     await this.store.save(policy);
     this.policies.set(policy.policyId, policy);
+    notifyAudit(this.audit, { type: 'policy.registered', actor: 'policy-pack', subject: { kind: 'policy', id: policy.policyId }, summary: { version: policy.version, mode: policy.mode } });
     return policy;
   }
 
@@ -231,6 +234,7 @@ export class PolicyRegistry {
     const policy = validatePolicy(normalizePolicy({ ...fields, mode: 'draft', createdAt: this.now(), updatedAt: this.now(), updatedBy: actor }));
     await this.store.save(policy);
     this.policies.set(policy.policyId, policy);
+    notifyAudit(this.audit, { type: 'policy.created', actor, subject: { kind: 'policy', id: policy.policyId }, summary: { version: policy.version, mode: policy.mode } });
     return policy;
   }
 
@@ -332,7 +336,7 @@ export class PolicyRegistry {
     return this._lock(policyId, () => this._update(policyId, changes, opts));
   }
 
-  async _update(policyId, changes, { actor, reason = '', _viaSetMode = false, _viaMetrics = false } = {}) {
+  async _update(policyId, changes, { actor, reason = '', _viaSetMode = false, _viaMetrics = false, _auditType = null, _auditMeta = null } = {}) {
     if (!actor) throw new Error('actor is required for policy changes');
     if (!_viaMetrics && ('metrics' in changes || 'promotionGates' in changes)) {
       throw new Error('metrics and promotionGates are managed by the evidence pipeline');
@@ -365,6 +369,14 @@ export class PolicyRegistry {
     }));
     await this.store.save(next);
     this.policies.set(policyId, next);
+    let type = _auditType || 'policy.updated';
+    if (_viaSetMode) type = MODE_RANK[next.mode] > MODE_RANK[current.mode] ? 'policy.promoted' : MODE_RANK[next.mode] < MODE_RANK[current.mode] ? 'policy.demoted' : 'policy.mode_changed';
+    else if (_viaMetrics) type = 'policy.metrics_recorded';
+    const changedFields = Object.keys(allowed).filter(k => k !== 'metrics' && k !== 'mode').sort();
+    notifyAudit(this.audit, {
+      type, actor, subject: { kind: 'policy', id: policyId },
+      summary: { fromVersion: current.version, toVersion: next.version, fromMode: current.mode, toMode: next.mode, reason, ...(type === 'policy.updated' || type === 'policy.rolled_back' ? { changedFields } : {}), ...(_auditMeta || {}) }
+    });
     return next;
   }
 
@@ -389,15 +401,18 @@ export class PolicyRegistry {
       if (!(MODE_RANK[mode] < MODE_RANK[current.mode])) throw new PolicyModeConflictError(`${policyId}: ${current.mode} -> ${mode} is not a demotion`, { stored: current.mode, expectedFrom, to: mode });
     }
     const promoting = MODE_RANK[mode] > MODE_RANK[current.mode];
+    let gatesPassed = null;
     if (promoting) {
       const gate = evaluateGates(current);
+      gatesPassed = gate.passed;
       if (!gate.passed) {
         if (!overrideGates) throw new PolicyGateError(`Promotion gates not met for ${policyId}`, gate);
         if (!reason) throw new Error('reason is required when overriding promotion gates');
       }
     }
     const changes = markAutoDemoted ? { mode, lastAutoDemotedAt: this.now() } : { mode };
-    return this._update(policyId, changes, { actor, reason: reason || `mode ${current.mode} -> ${mode}`, _viaSetMode: true });
+    return this._update(policyId, changes, { actor, reason: reason || `mode ${current.mode} -> ${mode}`, _viaSetMode: true,
+      _auditMeta: promoting ? { overrideGates: overrideGates === true && gatesPassed === false, gatesPassed } : null });
   }
 
   async rollback(policyId, toVersion, { actor } = {}) {
@@ -407,7 +422,7 @@ export class PolicyRegistry {
     const snap = current.versions.find(v => v.version === toVersion);
     if (!snap) throw new Error(`Version ${toVersion} not found for ${policyId}`);
     const { supersededAt, supersededBy, changeReason, version, createdAt, updatedAt, updatedBy, mode, metrics, promotionGates, lastAutoDemotedAt, ...fields } = snap;
-    return this.update(policyId, fields, { actor, reason: `rollback to v${toVersion}` });
+    return this.update(policyId, fields, { actor, reason: `rollback to v${toVersion}`, _auditType: 'policy.rolled_back', _auditMeta: { rolledBackTo: toVersion } });
   }
 }
 

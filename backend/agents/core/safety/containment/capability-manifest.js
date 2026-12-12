@@ -56,11 +56,14 @@ export const AGENT_MANIFESTS = Object.freeze({
   })
 });
 
+import { notifyAudit } from '../governance/notify.js';
+
 const CONTAINMENT_MODES = ['shadow', 'enforce'];
 
 export class ManifestRegistry {
-  constructor({ store, defaults = AGENT_MANIFESTS }) {
+  constructor({ store, defaults = AGENT_MANIFESTS, audit = null }) {
     this.store = store;
+    this.audit = audit;
     this.defaults = defaults;
     this.overrides = new Map();
   }
@@ -93,14 +96,19 @@ export class ManifestRegistry {
   async setMode(agentId, mode, { actor } = {}) {
     if (!actor) throw new Error('actor is required to change containment mode');
     if (!CONTAINMENT_MODES.includes(mode)) throw new Error(`mode must be one of ${CONTAINMENT_MODES.join(', ')}`);
-    return this._saveOverride(agentId, { mode, modeChangedBy: actor, modeChangedAt: new Date().toISOString() });
+    const fromMode = this.getAgent(agentId).mode;
+    const result = await this._saveOverride(agentId, { mode, modeChangedBy: actor, modeChangedAt: new Date().toISOString() });
+    notifyAudit(this.audit, { type: 'containment.mode_changed', actor, subject: { kind: 'agent', id: agentId }, summary: { agentId, fromMode, toMode: mode } });
+    return result;
   }
 
   async approveDiscoveredTool(agentId, toolName, { actor } = {}) {
     if (!actor) throw new Error('actor is required to approve a discovered tool');
     const current = this.getAgent(agentId).approvedDiscoveredTools || [];
     if (current.includes(toolName)) return this.getAgent(agentId);
-    return this._saveOverride(agentId, { approvedDiscoveredTools: [...current, toolName], approvedBy: actor, approvedAt: new Date().toISOString() });
+    const result = await this._saveOverride(agentId, { approvedDiscoveredTools: [...current, toolName], approvedBy: actor, approvedAt: new Date().toISOString() });
+    notifyAudit(this.audit, { type: 'containment.tool_approved', actor, subject: { kind: 'agent', id: agentId }, summary: { agentId, toolName } });
+    return result;
   }
 }
 

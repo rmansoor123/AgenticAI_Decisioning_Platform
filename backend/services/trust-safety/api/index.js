@@ -18,6 +18,8 @@ import { listLabReports, LAB_REPORT_KINDS, isMissingLabReportsTable } from '../.
 import { isMissingPhaseDTable, listBenchmarkRuns, listRedteamRuns, getRedteamRun, BENCHMARKS, REDTEAM_KINDS } from '../../../evaluation/safety/benchmarks/run-store.js';
 import { buildScorecard } from '../../../evaluation/safety/benchmarks/scorecard.js';
 import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
+import { isMissingPhaseETable } from '../../../agents/core/safety/governance/tables.js';
+import { AUDIT_EVENT_TYPES } from '../../../agents/core/safety/governance/audit-log.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
 const router = express.Router();
@@ -759,6 +761,33 @@ router.get('/redteam/runs/:runId', adminRead, handle(async (req, res) => {
     if (isMissingPhaseDTable(err)) return phaseDMissing(res);
     throw err;
   }
+}));
+
+// ---- Governance (phase e, spec section 8). Audit log: status and verification are open (counts, seqs, hashes); entries carry
+// actor names and reasons and need the admin read token. No mutation route: entries are written only by the audited
+// actions themselves (plan e rulings 5-7). ----
+const phaseEMissing = (res) => res.status(503).json({ success: false, error: 'governance tables missing: apply migration 021' });
+const govHandle = (fn) => handle(async (req, res) => {
+  try { await fn(req, res); } catch (err) { if (isMissingPhaseETable(err)) return phaseEMissing(res); throw err; }
+});
+const intParam = (v) => (v !== undefined && /^\d{1,12}$/.test(String(v)) ? Number(v) : null);
+
+router.get('/governance/audit/status', govHandle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  res.json({ success: true, data: rt.audit ? rt.audit.status() : { enabled: false, reason: 'apply migration 021' } });
+}));
+
+router.get('/governance/audit/verify', govHandle(async (_req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!rt.audit) return phaseEMissing(res);
+  res.json({ success: true, data: await rt.audit.verify() });
+}));
+
+router.get('/governance/audit', adminRead, govHandle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!rt.audit) return phaseEMissing(res);
+  const type = AUDIT_EVENT_TYPES.includes(req.query.type) ? req.query.type : null;
+  res.json({ success: true, data: await rt.audit.list({ limit: parseLimit(req.query.limit, 50), beforeSeq: intParam(req.query.beforeSeq), type }) });
 }));
 
 export default router;

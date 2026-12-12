@@ -61,6 +61,7 @@ import { installEgressGuard } from './containment/egress-guard.js';
 import { AgentSafetyHooks } from './agent-hooks.js';
 import { startTrajectoryMonitor } from './monitoring/trajectory-monitor.js';
 import { createTrajectoryJudge } from './monitoring/trajectory-judge.js';
+import { createAuditLog } from './governance/audit-log.js';
 import { setSafetyRuntime, getSafetyRuntime } from './index.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
@@ -256,8 +257,10 @@ export async function initSafety({ getDb, packs = [] }) {
     return null;
   }
   await verifyTables(getDb);
+  // Phase e: the hash-chained audit log; null (one warning) without migration 021 - boot never fails on it (plan e ruling 2).
+  const audit = await createAuditLog({ getDb });
 
-  const registry = new PolicyRegistry({ store: createDbPolicyStore(getDb) });
+  const registry = new PolicyRegistry({ store: createDbPolicyStore(getDb), audit });
   await registry.init();
   for (const def of AGENT_SAFETY_POLICIES) await registry.register(def);
   const { extraDetectors, policies: packPolicies } = mergePacks(packs, {
@@ -266,7 +269,7 @@ export async function initSafety({ getDb, packs = [] }) {
   });
   for (const def of packPolicies) await registry.register(def);
 
-  const controls = new SafetyControls({ store: createDbControlsStore(getDb) });
+  const controls = new SafetyControls({ store: createDbControlsStore(getDb), audit });
   await controls.init();
 
   // Sync for the verdict cache; calling it also triggers the connect.
@@ -293,6 +296,7 @@ export async function initSafety({ getDb, packs = [] }) {
   } catch (err) {
     console.warn('[safety] event bus unavailable:', err.message);
   }
+  if (audit) audit.eventBus = eventBus;
 
   let traceCollector = null;
   try {
@@ -315,7 +319,7 @@ export async function initSafety({ getDb, packs = [] }) {
   const exemplars = new ExemplarStore({ getDb, vectorClient });
   const labelStore = new LabelStore({ getDb });
 
-  const manifests = new ManifestRegistry({ store: createDbManifestStore(getDb) });
+  const manifests = new ManifestRegistry({ store: createDbManifestStore(getDb), audit });
   await manifests.init();
   const events = new ContainmentEventStore({ getDb, eventBus });
   const gatekeeper = new Gatekeeper({ manifests, controls, events });
@@ -336,7 +340,8 @@ export async function initSafety({ getDb, packs = [] }) {
   const monitor = await startTrajectoryMonitor({ getDb, eventBus, judge: createTrajectoryJudge({ budget, costTracker: getCostTracker(), rateLimiter }) });
   if (monitor) console.log(`[safety] trajectory monitor on: ${monitor.status().agents.length} baselines, judge ${monitor.judge ? 'on' : 'off'}`);
   const hooks = new AgentSafetyHooks({ engine, gatekeeper, manifests, reader, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, entropy, monitor });
-  setSafetyRuntime({ registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy, native, monitor });
+  setSafetyRuntime({ audit, registry, controls, engine, verdictStore, manifests, gatekeeper, events, hooks, cascade, refStore, eventBus, budget, exemplars, layerStatus, vectorClient, getDb, rateLimiter, labelStore, safetyLabClient, entropy, native, monitor });
+  console.log(audit ? '[safety] audit log on (hash-chained, append-only)' : '[safety] audit log OFF: apply migration 021');
   console.log(`[safety] Initialized: ${registry.list().length} policies, layers=[${cascade.installedLayerNames().join(', ')}], packs=[${packs.map(p => p.name).join(', ')}], kill switch ${controls.isKillSwitchOn() ? 'ON' : 'off'}`);
   return getSafetyRuntime();
 }

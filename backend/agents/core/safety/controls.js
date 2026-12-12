@@ -17,9 +17,12 @@ function normalize(state) {
   };
 }
 
+import { notifyAudit } from './governance/notify.js';
+
 export class SafetyControls {
-  constructor({ store, refreshMs = 5000, clock = () => Date.now() }) {
+  constructor({ store, refreshMs = 5000, clock = () => Date.now(), audit = null }) {
     this.store = store;
+    this.audit = audit;
     this.refreshMs = refreshMs;
     this.clock = clock;
     this.state = emptyState();
@@ -63,6 +66,7 @@ export class SafetyControls {
     await this.refresh();
     this.state = { ...this.state, killSwitch: { on: Boolean(on), actor, reason, at: new Date(this.clock()).toISOString() } };
     await this.store.save(this.state);
+    notifyAudit(this.audit, { type: 'control.kill_switch', actor, subject: { kind: 'control', id: 'kill_switch' }, summary: { on: Boolean(on), reason } });
     return this.snapshot();
   }
 
@@ -75,6 +79,7 @@ export class SafetyControls {
       quarantined: { ...this.state.quarantined, [agentId]: { actor, reason, at: new Date(this.clock()).toISOString() } }
     };
     await this.store.save(this.state);
+    notifyAudit(this.audit, { type: 'control.quarantine', actor, subject: { kind: 'agent', id: agentId }, summary: { reason } });
     return this.snapshot();
   }
 
@@ -84,6 +89,7 @@ export class SafetyControls {
     const { [agentId]: _released, ...rest } = this.state.quarantined;
     this.state = { ...this.state, quarantined: rest };
     await this.store.save(this.state);
+    notifyAudit(this.audit, { type: 'control.release', actor, subject: { kind: 'agent', id: agentId }, summary: {} });
     return this.snapshot();
   }
 }

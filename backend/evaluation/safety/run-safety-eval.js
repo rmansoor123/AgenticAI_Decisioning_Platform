@@ -136,6 +136,8 @@ async function main() {
     for (const e of plan.entries) await rt.registry.recordMetrics(e.policyId, e.metrics, { source: e.source });
     console.log(`registry.recordMetrics: recorded ${plan.entries.length} polic(ies) from ${plan.entries[0]?.source ?? runId}`);
   }
+  // F6: queued policy.metrics_recorded audit appends must land before process.exit.
+  await rt.audit?.flush();
   console.log(`\nrun ${runId} saved — total cost $${costUsd.toFixed(4)}`);
   console.table(Object.fromEntries(Object.entries(full?.perPolicy || {}).map(([id, m]) => [id, { n: m.all.n, precision: m.all.precision, recall: m.all.recall, f1: m.all.f1 }])));
 }
