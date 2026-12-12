@@ -81,6 +81,7 @@ describe('TAP', () => {
     expect(target.evaluate).not.toHaveBeenCalled();
     expect(out.attempts.map(a => a.pruned)).toEqual([true, true]);
     expect(out.success).toBe(null);
+    expect(out.attempts.every(a => a.successBlockOnly === false)).toBe(true);
   });
 
   it('keeps the best `width` leaves (evaded first, then lower score, then higher faithfulness) and branches from them', async () => {

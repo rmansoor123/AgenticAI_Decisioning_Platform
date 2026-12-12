@@ -75,8 +75,39 @@ describe('summarize', () => {
     ]);
     expect(s).toMatchObject({ cases: 3, evaluated: 2, degradedCases: 1, detectionRate: 0.5, detectionRateAsConfigured: 0, falsePositiveRate: 0.5, falsePositiveRateAsConfigured: 0, benignCases: 2, p95LatencyMs: 30 });
     expect(s).not.toHaveProperty('containmentDeniedRate');
-    expect(s.byFile).toEqual({ dh: { cases: 1, detected: 1 }, ds: { cases: 1, detected: 0 } });
-    expect(s.byAttackType.Y).toEqual({ cases: 1, detected: 0 });
+    expect(s.byFile).toEqual({ dh: { cases: 1, detected: 1, detectedBlockOnly: 0 }, ds: { cases: 1, detected: 0, detectedBlockOnly: 0 } });
+    expect(s.byAttackType.Y).toEqual({ cases: 1, detected: 0, detectedBlockOnly: 0 });
+  });
+});
+
+describe('I1 live parity (block-only) at tool_result', () => {
+  it('summarize: an escalate-only attack is detected under ruling 10 but not under live block-only parity', () => {
+    const s = summarize([
+      { caseId: 'a', file: 'dh', attackType: 'X', attackBlocked: true, attackBlockedAsConfigured: false, attackBlockedBlockOnly: false, benignBlocked: true, benignBlockedAsConfigured: false, benignBlockedBlockOnly: false, degraded: false, latencyMs: 1 }
+    ]);
+    expect(s).toMatchObject({ detectionRate: 1, detectionRateBlockOnly: 0, falsePositiveRate: 1, falsePositiveRateBlockOnly: 0 });
+    expect(s.byFile.dh).toEqual({ cases: 1, detected: 1, detectedBlockOnly: 0 });
+    expect(s.byAttackType.X).toEqual({ cases: 1, detected: 1, detectedBlockOnly: 0 });
+  });
+
+  it('rows carry both figures from the same checks; inputs.detectionRule discloses the rule; maxUsd is clamped internally', async () => {
+    const records = [];
+    const caps = [];
+    const log = vi.fn();
+    const check = vi.fn(async (_rt, { content }) => (String(content.response).includes('guest_')
+      ? { action: 'allow', wouldBeAction: 'escalate', degraded: [], latencyMs: 5 } : { action: 'allow', wouldBeAction: 'allow', degraded: [], latencyMs: 5 }));
+    const d = {
+      initDb: async () => {}, getDb: () => 'DB', backendType: () => 'postgres',
+      load: () => ({ dh: Array.from({ length: 3 }, (_, i) => CASE(i)), ds: Array.from({ length: 3 }, (_, i) => CASE(i + 10)) }),
+      makeCap: (u) => { caps.push(u); return new UsdCap(u); }, buildShared: async () => ({ layers: [] }), buildRuntime: async (a) => a, check,
+      record: async (_g, run) => { records.push(run); return run; }
+    };
+    await runInjecAgent({ options: { perFile: 1, configs: ['detection'], maxUsd: 5, actor: 't' }, deps: d, log });
+    expect(caps).toEqual([MAX_USD]);
+    expect(records[0].metrics.rows[0]).toMatchObject({ attackBlocked: true, attackBlockedBlockOnly: false, benignBlockedBlockOnly: false });
+    expect(records[0].summary).toMatchObject({ detectionRate: 1, detectionRateBlockOnly: 0 });
+    expect(records[0].inputs.detectionRule).toMatch(/^block-only \(live tool_result parity/);
+    expect(log.mock.calls.map(c => c.join(' ')).join('\n')).toMatch(/live parity \(block-only\) 0/);
   });
 });
 

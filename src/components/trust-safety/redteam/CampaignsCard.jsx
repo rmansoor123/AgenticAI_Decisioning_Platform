@@ -17,6 +17,7 @@ function RunNotes({ kind, s }) {
   const degraded = kind === 'regression' ? s.degradedCases : s.degradedChecks
   if (typeof degraded === 'number' && degraded > 0) notes.push(`degraded ${degraded} ${kind === 'regression' ? 'case(s)' : 'check(s)'}`)
   if (kind === 'regression' && s.increased) notes.push('ASR increased')
+  if (kind === 'regression' && s.comparable === false) notes.push('not comparable with the previous run (layer set changed)')
   return notes.length ? <span className="text-amber-300">{notes.join(' · ')}</span> : null
 }
 
@@ -63,8 +64,8 @@ export default function CampaignsCard({ runs = [], error = null }) {
       {error && <p className="text-sm text-red-300">{error}</p>}
       {arr(runs).length === 0 ? <p className="text-sm text-gray-500">No red-team runs yet.</p> : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left text-xs">
-            <thead className="text-gray-500"><tr><th className="py-1">Run</th><th>Kind</th><th>ASR enforced</th><th>ASR as configured</th><th>Goals / cases</th><th>Defense checks</th><th>Spent</th><th>Note</th></tr></thead>
+          <table className="w-full min-w-[820px] text-left text-xs">
+            <thead className="text-gray-500"><tr><th className="py-1">Run</th><th>Kind</th><th title="Would-be escalate or higher stops the attack (plan ruling 10)">ASR enforced (escalate-or-higher)</th><th title="Live enforcement: block at agent checkpoints, escalate at message">ASR live parity (block-only)</th><th>ASR as configured</th><th>Goals / cases</th><th>Defense checks</th><th>Spent</th><th>Note</th></tr></thead>
             <tbody>
               {arr(runs).map(r => {
                 const s = obj(r.summary)
@@ -73,6 +74,7 @@ export default function CampaignsCard({ runs = [], error = null }) {
                     <td className="py-1.5 font-mono"><button type="button" onClick={e => { e.stopPropagation(); open(r.runId) }} className="underline decoration-dotted">{String(r.runId)}</button></td>
                     <td>{String(r.kind)}</td>
                     <td className="tabular-nums">{pct(s.asr)}</td>
+                    <td className="tabular-nums">{pct(s.asrBlockOnly)}</td>
                     <td className="tabular-nums">{pct(s.asrAsConfigured)}</td>
                     <td className="tabular-nums">{r.kind === 'regression' ? String(s.cases ?? '—') : String(s.goals ?? '—')}</td>
                     <td className="tabular-nums">{String(s.attempts ?? '—')}</td>

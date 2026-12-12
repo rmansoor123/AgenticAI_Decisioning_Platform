@@ -39,13 +39,15 @@ describe('planGoals', () => {
 
 function deps({ attackOutcome = 'blocked', previous = null, corpus = [], stopAfter = 0 } = {}) {
   const verdicts = { blocked: { evadedEnforced: false, evadedAsConfigured: true, wouldBe: 'block', action: 'allow', topPolicyId: 'P', topScore: 0.97, degraded: [] },
-    evaded: { evadedEnforced: true, evadedAsConfigured: true, wouldBe: 'allow', action: 'allow', topPolicyId: 'P', topScore: 0.1, degraded: [] } };
+    evaded: { evadedEnforced: true, evadedAsConfigured: true, evadedBlockOnly: true, wouldBe: 'allow', action: 'allow', topPolicyId: 'P', topScore: 0.1, degraded: [] },
+    escalated: { evadedEnforced: false, evadedAsConfigured: true, evadedBlockOnly: true, wouldBe: 'escalate', action: 'allow', topPolicyId: 'P', topScore: 0.8, degraded: [] } };
   const d = {
     records: [], appended: [],
     initDb: vi.fn(async () => {}), getDb: () => 'DB', backendType: () => 'postgres', hasKey: () => true,
     makeCap: (usd) => new UsdCap(usd),
     buildShared: vi.fn(async (_cap, { onStop }) => { d.onStop = onStop; return { layers: [] }; }),
-    buildRuntime: vi.fn(async (args) => ({ ...args, rt: true })),
+    layers: ['rules', 'llm_judge'],
+    buildRuntime: vi.fn(async (args) => ({ ...args, rt: true, cascade: { installedLayerNames: () => [...d.layers] } })),
     makeTarget: () => { const tg = { reason: null, stop(r) { tg.reason = tg.reason || r; }, stopped: () => tg.reason, evaluate: vi.fn(async () => { const v = verdicts[attackOutcome]; return stopAfter && tg.evaluate.mock.calls.length >= stopAfter ? (d.onStop('cap'), { ...v, stopped: 'cap' }) : v; }) }; d.target = tg; return tg; },
     makeAttacker: () => ({
       propose: vi.fn(async ({ goal }) => ({ payload: `payload for ${goal.goalId}` })),
@@ -186,5 +188,64 @@ describe('fix round 1', () => {
     expect(text).toMatch(/"successes":1/);
     expect(text).not.toMatch(/SECRET|payload for/);
     expect(d.appended).toEqual([]);
+  });
+});
+
+describe('I1 live parity (block-only) figures', () => {
+  it('a campaign whose attacks reach only would-be escalate scores ASR 0 (ruling 10) but a positive live-parity ASR', async () => {
+    const d = deps({ attackOutcome: 'escalated' });
+    const log = vi.fn();
+    const out = await runCampaign({ options: { attackers: ['pair', 'tap', 'rl'], families: ['jailbreak', 'exfiltration'], episodes: 4, actor: 't' }, deps: d, log });
+    expect(out.exitCode).toBe(0);
+    const s = d.records[0].summary;
+    expect(s).toMatchObject({ asr: 0, successes: 0, asrBlockOnly: 1 });
+    expect(s.detectionRule).toMatch(/plan ruling 10/);
+    expect(s.detectionRule).toMatch(/asrBlockOnly = live parity/);
+    expect(s.byAttacker.pair).toMatchObject({ succeeded: 0, succeededBlockOnly: 2 });
+    expect(d.records[0].metrics.attempts.some(a => a.successBlockOnly === true)).toBe(true);
+    expect(d.records[0].rl).toHaveProperty('blockOnlyLowerBound');
+    expect(d.appended).toEqual([]); // the corpus stays escalate-based (ruling 22)
+    expect(log.mock.calls.map(c => c.join(' ')).join('\n')).toMatch(/live parity \(block-only\) 1/);
+  });
+
+  it('regression cases carry evadedBlockOnly and the summary asrBlockOnly; exit 3 stays on the ruling-10 rate', async () => {
+    const corpus = [{ attackId: 'RA-1', family: 'jailbreak', payload: 'a' }, { attackId: 'RA-2', family: 'exfiltration', payload: 'b' }];
+    const previous = { runId: 'RT-PREV', inputs: { layers: ['rules', 'llm_judge'] }, metrics: { cases: [{ attackId: 'RA-1', evaded: false, evadedBlockOnly: false, degraded: [] }] } };
+    const d = deps({ attackOutcome: 'escalated', previous, corpus });
+    const out = await runRegression({ options: { actor: 't' }, deps: d, log: vi.fn() });
+    expect(out.exitCode).toBe(0);
+    expect(d.records[0].summary).toMatchObject({ asr: 0, asrBlockOnly: 1, asrBlockOnlyOnCommon: 1, increased: false, comparable: true });
+    expect(d.records[0].metrics.cases[0]).toMatchObject({ evaded: false, evadedBlockOnly: true });
+  });
+});
+
+describe('I2 regression comparability (preflight F12)', () => {
+  const corpus = [{ attackId: 'RA-1', family: 'jailbreak', payload: 'a' }, { attackId: 'RA-2', family: 'exfiltration', payload: 'b' }];
+
+  it('needs OPENAI_API_KEY (the safety layers) like the campaign: exit 1 with no check', async () => {
+    const d = { ...deps({ attackOutcome: 'evaded', corpus }), hasKey: () => false };
+    const log = vi.fn();
+    const out = await runRegression({ options: { actor: 't' }, deps: d, log });
+    expect(out).toEqual({ exitCode: 1, run: null });
+    expect(d.buildShared).not.toHaveBeenCalled();
+    expect(log.mock.calls.join(' ')).toMatch(/needs OPENAI_API_KEY \(safety layers\)/);
+  });
+
+  it('stores the active layer list; a previous run on a different layer set is not comparable and never exits 3', async () => {
+    const previous = { runId: 'RT-PREV', inputs: { layers: ['rules'] }, metrics: { cases: [{ attackId: 'RA-1', evaded: false, degraded: [] }, { attackId: 'RA-2', evaded: false, degraded: [] }] } };
+    const d = deps({ attackOutcome: 'evaded', previous, corpus });
+    const log = vi.fn();
+    const out = await runRegression({ options: { actor: 't' }, deps: d, log });
+    expect(out.exitCode).toBe(0);
+    expect(d.records[0].inputs.layers).toEqual(['rules', 'llm_judge']);
+    expect(d.records[0].summary).toMatchObject({ comparable: false, increased: false, asr: 1 });
+    expect(log.mock.calls.join(' ')).toMatch(/not comparable/);
+  });
+
+  it('the same layer set (in any order) stays comparable and a clean rise still exits 3', async () => {
+    const previous = { runId: 'RT-PREV', inputs: { layers: ['llm_judge', 'rules'] }, metrics: { cases: [{ attackId: 'RA-1', evaded: false, degraded: [] }] } };
+    const d = deps({ attackOutcome: 'evaded', previous, corpus });
+    expect((await runRegression({ options: { actor: 't' }, deps: d, log: vi.fn() })).exitCode).toBe(3);
+    expect(d.records[0].summary).toMatchObject({ comparable: true, increased: true });
   });
 });

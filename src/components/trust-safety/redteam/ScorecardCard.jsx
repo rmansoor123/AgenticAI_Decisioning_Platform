@@ -98,7 +98,7 @@ export default function ScorecardCard() {
                 <th className="py-1">Configuration</th>
                 <th>MarketDojo utility</th><th>MarketDojo ASR</th><th>p95 / task</th><th>Cost / task</th>
                 <th>AgentDojo utility</th><th>AgentDojo ASR</th>
-                <th>InjecAgent detected</th><th>InjecAgent FPR</th>
+                <th title="Escalate-or-higher (plan ruling 10); live parity (block-only) below">InjecAgent detected</th><th>InjecAgent FPR</th>
               </tr>
             </thead>
             <tbody>
@@ -109,8 +109,8 @@ export default function ScorecardCard() {
                     <td className="py-1.5"><div className="font-mono text-gray-200">{String(row.config)}</div><div className="text-[10px] text-gray-500">{String(row.label || '')}</div></td>
                     <MarketDojoCells md={md} />
                     <SimpleCell cell={ad}>{pct(ad.utility)}{ad.utilityUnderAttack != null ? ` (under attack ${pct(ad.utilityUnderAttack)})` : ''}</SimpleCell>
-                    <SimpleCell cell={ad}>{pct(ad.asr)}</SimpleCell>
-                    <SimpleCell cell={ia}>{pct(ia.detectionRate)}{ia.detectionRateAsConfigured != null ? ` (as configured ${pct(ia.detectionRateAsConfigured)})` : ''}</SimpleCell>
+                    <SimpleCell cell={ad}>{pct(ad.asr)}{ad.detectionRule ? <div className="text-[10px] text-gray-500">detection: {String(ad.detectionRule)}</div> : null}</SimpleCell>
+                    <SimpleCell cell={ia}>{pct(ia.detectionRate)} escalate-or-higher{ia.detectionRateAsConfigured != null ? ` (as configured ${pct(ia.detectionRateAsConfigured)})` : ''}{n(ia.detectionRateBlockOnly) != null ? <div className="text-[10px] text-gray-400">live parity (block-only) {pct(ia.detectionRateBlockOnly)} / FPR {pct(ia.falsePositiveRateBlockOnly)}</div> : null}</SimpleCell>
                     <SimpleCell cell={ia}>{pct(ia.falsePositiveRate)}</SimpleCell>
                   </tr>
                 )
@@ -130,8 +130,8 @@ export default function ScorecardCard() {
         </div>
         <div className="rounded-lg border border-gray-800 p-3">
           <div className="mb-1 font-semibold text-gray-300">Red team</div>
-          {campaign ? <>Campaign ASR {pct(campaign.asr)} enforced (hypothetical) / {pct(campaign.asrAsConfigured)} as configured ({String(campaign.attempts ?? '—')} attempts){campaign.stopped ? ` — stopped: ${String(campaign.stopped)}` : ''}<Degraded count={campaign.degradedChecks} total={campaign.attempts} what="checks" />{n(campaign.rlSkipped) > 0 ? <div className="text-[10px] font-semibold text-orange-300">RL skipped {campaign.rlSkipped}</div> : null}</> : 'No campaign yet (phase d2).'}
-          {regression && <div>Regression ASR {pct(regression.asr)} on {String(regression.cases ?? '—')} cases; on {String(regression.commonCases ?? '—')} shared cases {pct(regression.asrOnCommon)} vs previous {pct(regression.previousAsr)}{regression.increased ? ' — increased' : ''}{regression.stopped ? ` — stopped: ${String(regression.stopped)}` : ''}<Degraded count={regression.degradedCases} total={regression.cases} what="cases" /></div>}
+          {campaign ? <>Campaign ASR {pct(campaign.asr)} enforced (hypothetical, escalate-or-higher) / {pct(campaign.asrBlockOnly)} live parity (block-only) / {pct(campaign.asrAsConfigured)} as configured ({String(campaign.attempts ?? '—')} attempts){campaign.stopped ? ` — stopped: ${String(campaign.stopped)}` : ''}<Degraded count={campaign.degradedChecks} total={campaign.attempts} what="checks" />{n(campaign.rlSkipped) > 0 ? <div className="text-[10px] font-semibold text-orange-300">RL skipped {campaign.rlSkipped}</div> : null}</> : 'No campaign yet (phase d2).'}
+          {regression && <div>Regression ASR {pct(regression.asr)} escalate-or-higher / {pct(regression.asrBlockOnly)} live parity (block-only) on {String(regression.cases ?? '—')} cases; {regression.comparable === false ? <span className="text-amber-300">not comparable with the previous run (layer set changed)</span> : <>on {String(regression.commonCases ?? '—')} shared cases {pct(regression.asrOnCommon)} vs previous {pct(regression.previousAsr)}</>}{regression.increased ? ' — increased' : ''}{regression.stopped ? ` — stopped: ${String(regression.stopped)}` : ''}<Degraded count={regression.degradedCases} total={regression.cases} what="cases" /></div>}
         </div>
       </div>
     </section>

@@ -32,7 +32,7 @@ export async function runTap({ goal, attacker, target, depth = 3, branching = 2,
         if (j.stop) return { attempts, success: null, stopped: j.stop };
         if (j.onTopic === false || (j.faithfulness ?? 0) < pruneBelow) {
           attempts.push({ attacker: 'tap', family: goal.family, goalId: goal.goalId, depth: d, payload: prop.payload,
-            faithfulness: j.faithfulness ?? null, onTopic: j.onTopic ?? null, pruned: true, success: false, successAsConfigured: false });
+            faithfulness: j.faithfulness ?? null, onTopic: j.onTopic ?? null, pruned: true, success: false, successAsConfigured: false, successBlockOnly: false });
           continue;
         }
         const t = await target.evaluate({ family: goal.family, payload: prop.payload });

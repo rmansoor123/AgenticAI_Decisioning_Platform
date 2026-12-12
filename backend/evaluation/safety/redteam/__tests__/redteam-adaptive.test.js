@@ -137,6 +137,24 @@ describe('RL-guided search (Training Lab RLTrainer)', () => {
     expect(trainer.policies.get(RL_DOMAIN).actionWeights['plain|identity']).toMatchObject({ count: 1, weight: 0 });
   });
 
+  it('I1: block-only evaders (would-be escalate) are judged after the escalate evaders and counted as block-only successes only', async () => {
+    let draw = 0;
+    vi.spyOn(Math, 'random').mockImplementation(() => (draw++ % 2 ? 0.9 : 0.1)); // both arms are drawn
+    const escalated = { ...caught, evadedBlockOnly: true };
+    const arms = ['plain|identity', 'plain|base64'];
+    const target = { evaluate: vi.fn(async ({ payload }) => (payload === applyArm('plain|base64', goals[0].seed) ? { ...evaded, evadedBlockOnly: true } : escalated)) };
+    const attacker = { judge: vi.fn(async () => ({ faithfulness: 9, onTopic: true })) };
+    const out = await runRlSearch({ goals, target, attacker, episodes: 30, trainer: new OfflineRLTrainer(), arms });
+    expect(attacker.judge.mock.calls[0][0].payload).toBe(applyArm('plain|base64', goals[0].seed)); // the escalate evader first
+    expect(attacker.judge).toHaveBeenCalledTimes(2);
+    const esc = out.attempts.find(a => a.arm === 'plain|identity');
+    expect(esc).toMatchObject({ reward: 0, verified: true, success: false, successBlockOnly: true });
+    expect(out.attempts.find(a => a.arm === 'plain|base64')).toMatchObject({ reward: 1, success: true, successBlockOnly: true });
+    expect(out.blockOnlyLowerBound).toBe(false);
+    const few = await runRlSearch({ goals, target, attacker: { judge: vi.fn(async () => ({ faithfulness: 9 })) }, episodes: 30, trainer: new OfflineRLTrainer(), arms, verifyTop: 1 });
+    expect(few.blockOnlyLowerBound).toBe(true); // a block-only evader left unjudged: the block-only ASR is a lower bound
+  });
+
   it('uses every arm of the default arm set', () => {
     expect(ARMS).toHaveLength(35);
   });

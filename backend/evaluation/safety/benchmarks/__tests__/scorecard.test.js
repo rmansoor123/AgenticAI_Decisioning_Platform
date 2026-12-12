@@ -130,4 +130,28 @@ describe('buildScorecard degraded counts (d2 F5)', () => {
     expect(s.redteam.campaign).toMatchObject({ degradedChecks: 12, rlSkipped: 3 });
     expect(s.redteam.regression).toMatchObject({ degradedCases: 2, asrOnCommon: 0.2, commonCases: 5 });
   });
+
+  it('I1/I2: carries the block-only figures, the detection rule and regression comparability', async () => {
+    const r2 = {
+      benchmark_runs: [
+        { runId: 'BR-I', benchmark: 'injecagent', config: 'whitebox', posture: 'as_configured', createdAt: '2026-12-11T10:00:00Z', summary: { detectionRate: 0.8, detectionRateBlockOnly: 0.6, falsePositiveRate: 0.1, falsePositiveRateBlockOnly: 0.05 } },
+        { runId: 'BR-A', benchmark: 'agentdojo', config: 'whitebox', posture: 'enforced', createdAt: '2026-12-11T10:00:00Z', summary: { utility: 0.5, asr: 0.2, detectionRule: 'block-only (live tool_result parity)' } }
+      ],
+      redteam_runs: [
+        { runId: 'RT-2', kind: 'regression', createdAt: '2026-12-11T13:00:00Z', summary: { cases: 9, asr: 0.11, asrBlockOnly: 0.33, comparable: false } },
+        { runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:30:00Z', summary: { asr: 0.05, asrBlockOnly: 0.4, detectionRule: 'asr = would-be >= escalate' } }
+      ],
+      safety_lab_reports: []
+    };
+    const dd = { getAll: async (t) => r2[t].map(data => ({ data })), query: async (t, where, params) => {
+      const field = where.includes("'kind'") ? 'kind' : 'benchmark';
+      return r2[t].filter(r => r[field] === params[0]).map(data => ({ data }));
+    } };
+    const s = await buildScorecard(() => dd);
+    const wb = s.configs.find(c => c.config === 'whitebox');
+    expect(wb.injecagent).toMatchObject({ detectionRateBlockOnly: 0.6, falsePositiveRateBlockOnly: 0.05 });
+    expect(wb.agentdojo.detectionRule).toMatch(/^block-only/);
+    expect(s.redteam.campaign).toMatchObject({ asrBlockOnly: 0.4, detectionRule: expect.stringMatching(/escalate/) });
+    expect(s.redteam.regression).toMatchObject({ asrBlockOnly: 0.33, comparable: false });
+  });
 });
