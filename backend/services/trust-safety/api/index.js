@@ -10,11 +10,12 @@ import { PolicyGateError, diffVersions } from '../../../agents/core/safety/polic
 import { rollingMetrics } from '../../../agents/core/safety/label-metrics.js';
 import { classifierStaleness } from '../../../agents/core/safety/layers/classifier-layer.js';
 import { requireSafetyAdmin, requireSafetyAdminRead, isSafetyAdmin } from './admin-auth.js';
+import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 import { fetchOllamaFootprint } from './memory.js';
 import { probeRegistry, probe7bRegistry, steeringRegistry } from '../../../evaluation/safety/whitebox/registry.js';
 import { saeRegistry } from '../../../evaluation/safety/sae/registry.js';
 import { listLabReports, LAB_REPORT_KINDS, isMissingLabReportsTable } from '../../../evaluation/safety/lab-reports.js';
-import { isMissingPhaseDTable, listBenchmarkRuns, listRedteamRuns, BENCHMARKS, REDTEAM_KINDS } from '../../../evaluation/safety/benchmarks/run-store.js';
+import { isMissingPhaseDTable, listBenchmarkRuns, listRedteamRuns, getRedteamRun, BENCHMARKS, REDTEAM_KINDS } from '../../../evaluation/safety/benchmarks/run-store.js';
 import { buildScorecard } from '../../../evaluation/safety/benchmarks/scorecard.js';
 import { summarizeAlert, summarizeObservation } from '../../../agents/core/safety/monitoring/trajectory-summary.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
@@ -733,6 +734,27 @@ router.get('/redteam/runs', handle(async (req, res) => {
   try {
     const runs = await listRedteamRuns(rt.getDb, { kind, limit: parseLimit(req.query.limit, 50) });
     res.json({ success: true, data: runs.map(redteamSummary) });
+  } catch (err) {
+    if (isMissingPhaseDTable(err)) return phaseDMissing(res);
+    throw err;
+  }
+}));
+
+// d2: one run with its payloads (attack text) behind the admin read token; stored previews are re-redacted and capped on the way out (ruling 29).
+const RUN_ID_RE = /^RT-\d{12}-[0-9a-f]{4}$/;
+const safePreview = (p) => (typeof p === 'string' ? redactPII(p, { contact: true }).slice(0, 300) : p);
+const withSafePreviews = (run) => ({
+  ...run,
+  successes: Array.isArray(run.successes) ? run.successes.map(s => ({ ...s, ...('payloadPreview' in s ? { payloadPreview: safePreview(s.payloadPreview) } : {}) })) : run.successes,
+  metrics: Array.isArray(run.metrics?.attempts) ? { ...run.metrics, attempts: run.metrics.attempts.map(a => ({ ...a, ...('payloadPreview' in a ? { payloadPreview: safePreview(a.payloadPreview) } : {}) })) } : run.metrics
+});
+router.get('/redteam/runs/:runId', adminRead, handle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!RUN_ID_RE.test(req.params.runId)) return bad(res, 'runId must look like RT-YYYYMMDDHHMM-xxxx');
+  try {
+    const run = await getRedteamRun(rt.getDb, req.params.runId);
+    if (!run) return res.status(404).json({ success: false, error: 'Run not found' });
+    res.json({ success: true, data: withSafePreviews(run) });
   } catch (err) {
     if (isMissingPhaseDTable(err)) return phaseDMissing(res);
     throw err;

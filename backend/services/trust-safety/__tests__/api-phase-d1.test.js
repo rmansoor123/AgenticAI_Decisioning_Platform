@@ -136,7 +136,7 @@ describe('benchmarks API (plan d1 Task 9)', () => {
     expect(JSON.stringify(await asAdmin('/redteam/runs'))).not.toContain('SECRET PAYLOAD');   // the list never carries payloads, even for admin
     const wrong = await (await fetch(`${base}/redteam/runs`, { headers: { 'x-safety-admin-token': 'nope' } })).json();
     expect(JSON.stringify(wrong)).not.toContain('SECRET PAYLOAD');
-    expect((await fetch(`${base}/redteam/runs/RT-1`)).status).toBe(404);   // the single-run payload route is d2's
+    expect((await fetch(`${base}/redteam/runs/RT-1`)).status).toBe(401);   // d2: the single-run payload route needs the admin read token
     delete process.env.SAFETY_ADMIN_TOKEN;
   });
 
