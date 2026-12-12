@@ -313,6 +313,18 @@ describe('startTrajectoryMonitor', () => {
     expect(log.mock.calls.at(-1)[0]).toMatch(/trajectory monitor disabled.*migration 020/);
   });
 
+  it('SAFETY_TRAJECTORY_MONITOR off switch: false/0/off/no in any case disable it; anything else (and unset) keeps it on', async () => {
+    for (const v of ['false', 'FALSE', 'False', '0', 'off', 'OFF', 'no', 'No', ' off ']) {
+      const log = vi.fn();
+      expect(await startTrajectoryMonitor({ getDb: () => null, env: { SAFETY_TRAJECTORY_MONITOR: v }, store: fakeStore(), log }), v).toBe(null);
+    }
+    for (const v of [undefined, '', 'true', '1', 'on', 'garbage']) {
+      const m = await startTrajectoryMonitor({ getDb: () => null, env: v === undefined ? {} : { SAFETY_TRAJECTORY_MONITOR: v }, store: fakeStore(), log: vi.fn() });
+      expect(m, String(v)).toBeInstanceOf(TrajectoryMonitor);
+      await m.stop();
+    }
+  });
+
   it('starts a monitor whose drift timer does not keep the process alive', async () => {
     const m = await startTrajectoryMonitor({ getDb: () => null, env: {}, store: fakeStore(), log: vi.fn() });
     expect(m).toBeInstanceOf(TrajectoryMonitor);

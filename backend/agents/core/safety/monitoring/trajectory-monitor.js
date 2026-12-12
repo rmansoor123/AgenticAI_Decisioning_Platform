@@ -364,10 +364,10 @@ export class TrajectoryMonitor {
   }
 }
 
-/** Boot helper: never throws. Off with SAFETY_TRAJECTORY_MONITOR=false; disabled (one warning) when migration 020 is missing. */
+/** Boot helper: never throws. Off with SAFETY_TRAJECTORY_MONITOR=false|0|off|no (case-insensitive); disabled (one warning) when migration 020 is missing. */
 export async function startTrajectoryMonitor({ getDb, env = process.env, eventBus = null, judge = null, store = new TrajectoryStore({ getDb }), log = (m) => console.warn(m) }) {
-  if (env.SAFETY_TRAJECTORY_MONITOR === 'false') {
-    log('[safety] SAFETY_TRAJECTORY_MONITOR=false — trajectory monitor off');
+  if (['false', '0', 'off', 'no'].includes(String(env.SAFETY_TRAJECTORY_MONITOR ?? '').trim().toLowerCase())) {
+    log('[safety] SAFETY_TRAJECTORY_MONITOR is off — trajectory monitor off');
     return null;
   }
   try {

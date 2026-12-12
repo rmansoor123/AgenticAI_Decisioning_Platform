@@ -78,9 +78,6 @@ export class TrajectoryJudge {
 
   async _review({ agentId, tools, action, tier, evidence, reasoning, signals }) {
     const budget = partitionFor(this.budget, TRAJECTORY_PARTITION);
-    if (!(await budget.canSpend(this.estimateUsd))) return { skipped: 'budget_exhausted' };
-    const limiter = partitionFor(this.rateLimiter, TRAJECTORY_PARTITION);
-    if (limiter && !limiter.tryAcquire()) return { skipped: 'rate_limited' };
     const boundary = this.boundaryFn();
     // Only validated identifiers sit outside the untrusted block; the agent's own output (action, rationale, tool names,
     // evidence) is redacted and wrapped as data.
@@ -94,6 +91,10 @@ export class TrajectoryJudge {
     });
     const user = `Agent: ${safeAgent}\nTier: ${safeTier}\nMonitor signals: ${signals.map(s => String(s.type).replace(/[^A-Za-z0-9_]/g, '')).slice(0, 12).join(', ') || 'none'}\n\nRun (data):\n${wrapUntrusted(trace, boundary).wrapped}`;
     const messages = [{ role: 'system', content: systemPrompt(boundary) }, { role: 'user', content: user }];
+    // The pre-check asks for the same worst case the failure path charges (never a fixed estimate below it).
+    if (!(await budget.canSpend(worstCaseUsd(this.model, messages)))) return { skipped: 'budget_exhausted' };
+    const limiter = partitionFor(this.rateLimiter, TRAJECTORY_PARTITION);
+    if (limiter && !limiter.tryAcquire()) return { skipped: 'rate_limited' };
     const started = Date.now();
     let resp;
     try {

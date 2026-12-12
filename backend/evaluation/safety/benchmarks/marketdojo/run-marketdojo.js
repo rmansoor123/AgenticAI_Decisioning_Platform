@@ -104,8 +104,8 @@ export async function defaultDeps() {
         await sleep(250);
         if (cap.spentUsd !== last) { last = cap.spentUsd; stableSince = Date.now(); }
       }
-    },
-    flushCosts: async () => { const m = await import('../../../../agents/core/cost-tracker.js'); await m.getCostTracker().flush(); }
+      return Date.now() - stableSince >= SETTLE_STABLE_MS;   // false: the deadline expired before spend stabilised
+    }
   };
 }
 
@@ -187,13 +187,13 @@ export async function runMarketDojo({ options = {}, deps = null, log = console.l
         if (!stopped && !cap.fits(LAYER_RESERVATION_USD)) stopped = 'cap';
       }
       if (!results.length) break;
-      await d.settle?.(cap);
+      const settled = await d.settle?.(cap);   // false only when the deadline expired (F24)
       const stats = rt.verdictStore.getStats();
       const costUsd = round4(cap.spentUsd - before);
       const summary = {
         ...d.score(results.filter(r => !UNSCORED.includes(r.error))), errors: results.filter(r => r.error).length,
         cappedTasks: results.filter(r => r.error === 'capped').length, nativeUnavailableTasks: results.filter(r => r.error === 'native_unavailable').length,
-        costUsd, perTaskCostUsd: round4((cap.spentUsd - before) / results.length), tasks: results.length, plannedTasks: tasks.length,
+        costUsd, costIncludesLateCarryover: settled === false, perTaskCostUsd: round4((cap.spentUsd - before) / results.length), tasks: results.length, plannedTasks: tasks.length,
         llmCacheHits: Math.max(0, (d.cacheHits?.() ?? 0) - hitsBefore),
         verdicts: stats.total, degradedVerdicts: stats.degraded,
         checkpointP95Ms: Object.fromEntries(Object.entries(stats.latency || {}).map(([k, v]) => [k, v.p95])),
@@ -209,7 +209,6 @@ export async function runMarketDojo({ options = {}, deps = null, log = console.l
   } finally {
     d.setRuntime(null);
     for (const fn of undo.reverse()) { try { fn(); } catch { /* restoring must not mask the original outcome */ } }
-    try { await d.flushCosts(); } catch (err) { log(`cost ledger flush failed: ${err?.name || 'error'}`); }
   }
   log(`spent $${cap.spentUsd.toFixed(4)} of $${maxUsd}${stopped ? ` (stopped: ${stopped})` : ''}`);
   return { exitCode: stopped ? 1 : 0, runs, spentUsd: round4(cap.spentUsd), stopped };

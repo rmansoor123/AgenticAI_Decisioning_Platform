@@ -46,6 +46,15 @@ describe('TrajectoryJudge', () => {
     expect(b.client.chat.completions.create).not.toHaveBeenCalled();
   });
 
+  it('the budget pre-check asks for the same worst-case estimate it charges when the call fails', async () => {
+    const d = deps({ create: async () => { throw Object.assign(new Error('boom'), { status: 500 }); } });
+    const out = await new TrajectoryJudge({ client: d.client, budget: d.budget, costTracker: d.costTracker }).review(RUN);
+    const asked = d.budget.inner.canSpend.mock.calls[0][0];
+    expect(asked).toBe(out.costUsd);
+    expect(d.budget.inner.record).toHaveBeenCalledWith(asked);
+    expect(asked).not.toBe(0.001);
+  });
+
   it('an API error is a skip carrying only a status code (never provider text) and records no cost', async () => {
     const d = deps({ create: async () => { throw Object.assign(new Error('Incorrect API key sk-abc...'), { status: 401 }); } });
     const out = await new TrajectoryJudge({ client: d.client, budget: d.budget, costTracker: d.costTracker }).review(RUN);

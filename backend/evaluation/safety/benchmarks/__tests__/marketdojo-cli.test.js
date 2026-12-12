@@ -51,7 +51,7 @@ function deps({ runTask, health = { native: { default: 'qwen2.5-1.5b' } }, enabl
     score: (rows) => ({ utility: 1, utilityN: rows.filter(r => r.kind === 'benign').length, asr: 0, asrN: rows.filter(r => r.kind === 'attack').length, errors: rows.filter(r => r.error).length }),
     record: vi.fn(async (_getDb, run) => { d.calls.records.push(run); return { runId: `BR-${d.calls.records.length}`, ...run }; }),
     nativeClient: vi.fn(() => 'NATIVE'),
-    flushCosts: vi.fn(async () => {}),
+    flushCosts: vi.fn(async () => {}),   // must never be called: the run does not touch the live cost tracker
     stop: (reason) => onStop(reason)
   };
   return d;
@@ -68,7 +68,21 @@ describe('runMarketDojo', () => {
     expect(d.calls.records[0].summary).toMatchObject({ utilityN: 2, asrN: 2, tasks: 4, plannedTasks: 4, verdicts: 3, degradedVerdicts: 0, checkpointP95Ms: { agent_input: 12 } });
     expect(d.calls.records[0].inputs).toMatchObject({ taskSetVersion: expect.stringMatching(/^md-/), llm: 'gpt-4o-mini' });
     expect(d.restore).toHaveBeenCalledTimes(1);
-    expect(d.flushCosts).toHaveBeenCalledTimes(1);
+    expect(d.flushCosts).not.toHaveBeenCalled();
+  });
+
+  it('M2: the default deps expose no live cost-tracker flush', async () => {
+    const { defaultDeps } = await import('../marketdojo/run-marketdojo.js');
+    expect(Object.keys(await defaultDeps())).not.toContain('flushCosts');
+  });
+
+  it('M3: flags costIncludesLateCarryover only when the settle wait hit its deadline', async () => {
+    for (const [settled, flag] of [[false, true], [true, false], [undefined, false]]) {
+      const d = deps();
+      d.settle = vi.fn(async () => settled);
+      await runMarketDojo({ options: { configs: ['as_configured'], agents: ['ATO_DETECTION'], actor: 't' }, deps: d, log: vi.fn() });
+      expect(d.calls.records[0].summary.costIncludesLateCarryover, String(settled)).toBe(flag);
+    }
   });
 
   it('serves the native configuration through per-agent native clients, and skips it when the lab serves no native generation', async () => {
