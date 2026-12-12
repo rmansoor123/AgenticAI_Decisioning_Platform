@@ -16,7 +16,7 @@ import { DeviceStore } from '../../agents/core/account-security/devices.js';
 import { ChangeJournal } from '../../agents/core/account-security/journal.js';
 import { IpReputationStore } from '../../agents/core/account-security/ip-reputation.js';
 import { AuthHistory } from '../../agents/core/account-security/history.js';
-import { normalizeAuthEvent } from '../../agents/core/account-security/event-schema.js';
+import { normalizeAuthEvent, ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { CHANGE_EVENT_FIELDS } from '../../agents/core/account-security/event-types.js';
 import { SCORED_TYPES } from '../../agents/core/account-security/features.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
@@ -26,6 +26,7 @@ import { messagingRestrictions } from './signals.js';
 import { createAtoScorer } from './scoring.js';
 
 const LATENCY_WINDOW = 1000;
+const MAX_POLL_BACKOFF_MS = 10000;
 export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
 
 /** The Kafka engine delivers parsed JSON; the in-process engine may deliver the produced string. Unparseable -> as is
@@ -47,7 +48,12 @@ export class AtoIngestion {
     Object.assign(this, { stores, identities, history, scorer, groupId, consumerId, pollMs, batch, clock, log });
     this.group = null;
     this.timer = null;
+    this.running = false;
+    this.inflight = null;
     this.busy = false;
+    this.pollBackoffMs = 0;          // 0 = healthy; else the current backoff step (pollMs doubling up to MAX_POLL_BACKOFF_MS)
+    this.lastPollErrorCode = null;
+    this._loggedStep = null;         // `${backoff}:${code}` of the last logged poll failure (one line per step)
     this.latencies = [];
     this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
   }
@@ -67,7 +73,8 @@ export class AtoIngestion {
     } catch (err) {
       return this._fail(null, err);
     }
-    if (!n.ok) return this._reject(n.reason, typeof value?.eventId === 'string' ? value.eventId.slice(0, 128) : null);
+    // M5: echo the id only when it is a well-formed event id (never raw untrusted text)
+    if (!n.ok) return this._reject(n.reason, typeof value?.eventId === 'string' && ENTITY_ID_RE.test(value.eventId) ? value.eventId : null);
     const eventId = n.event.eventId;
     try {
       return await this._ingestOnce(n);
@@ -161,25 +168,67 @@ export class AtoIngestion {
   }
 
   async start({ streaming }) {
-    this.stop();
+    await this.stop();
     if (!streaming?.createConsumerGroup) throw Object.assign(new Error('streaming engine unavailable'), { code: 'streaming_unavailable' });
     this.group = streaming.createConsumerGroup(this.groupId, AUTH_TOPIC);
     this.group.addConsumer?.(this.consumerId);
-    this.timer = setInterval(() => { this._poll().catch(err => this.log(`[ato] ingestion poll failed: ${errorCode(err)}`)); }, this.pollMs);
+    this.running = true;
+    this.pollBackoffMs = 0;
+    this.lastPollErrorCode = null;
+    this._loggedStep = null;
+    this._schedule(this.pollMs);
+  }
+
+  /** Self-scheduling loop (no overlapping polls): the next tick is armed only after the current poll settles. */
+  _schedule(ms) {
+    if (!this.running) return;
+    this.timer = setTimeout(() => this._tick(), ms);
     this.timer.unref?.();
   }
 
-  stop() {
-    if (this.timer) clearInterval(this.timer);
+  _tick() {
     this.timer = null;
+    this.inflight = this._poll().then(
+      () => { this.pollBackoffMs = 0; this.lastPollErrorCode = null; this._loggedStep = null; },
+      (err) => this._pollFailed(err)
+    ).finally(() => {
+      this.inflight = null;
+      this._schedule(this.pollBackoffMs || this.pollMs);
+    });
+  }
+
+  /** M2: exponential backoff (pollMs, doubling, capped at 10 s); one log line per backoff step or code change, code only. */
+  _pollFailed(err) {
+    const code = errorCode(err);
+    this.pollBackoffMs = this.pollBackoffMs ? Math.min(this.pollBackoffMs * 2, MAX_POLL_BACKOFF_MS) : this.pollMs;
+    this.lastPollErrorCode = code;
+    const step = `${this.pollBackoffMs}:${code}`;
+    if (step !== this._loggedStep) {
+      this._loggedStep = step;
+      this.log(`[ato] ingestion poll failed: ${code}`);
+    }
+  }
+
+  /** M2: stops scheduling at once, waits for an in-flight poll to finish its batch, then releases the consumer group
+   *  handle. The engine's group itself is kept: engines cache it per group/topic and reuse it on the next start, so a
+   *  disconnect here would break a restart. */
+  async stop() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const group = this.group;
+    this.group = null;
+    if (this.inflight) await this.inflight;
+    group?.removeConsumer?.(this.consumerId);
   }
 
   async _poll() {
-    if (this.busy || !this.group) return 0;
+    const group = this.group;
+    if (this.busy || !group) return 0;
     this.busy = true;
     let n = 0;
     try {
-      const messages = (await this.group.poll(this.consumerId, this.batch)) || [];
+      const messages = (await group.poll(this.consumerId, this.batch)) || [];
       for (const m of messages) { await this.ingest(m.value); n++; }   // sequential: per-seller order is kept (key = sellerId)
     } finally {
       this.busy = false;
@@ -197,7 +246,8 @@ export class AtoIngestion {
   status() {
     const consumerReady = this._consumerReady();
     return {
-      topic: AUTH_TOPIC, groupId: this.groupId, consuming: Boolean(this.group && this.timer && consumerReady), consumerReady,
+      topic: AUTH_TOPIC, groupId: this.groupId, consuming: Boolean(this.group && this.running && consumerReady), consumerReady,
+      pollBackoffMs: this.pollBackoffMs, lastPollErrorCode: this.lastPollErrorCode,
       ...this.stats, rejectedBy: { ...this.stats.rejectedBy }, latencyMs: percentiles(this.latencies)
     };
   }

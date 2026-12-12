@@ -118,6 +118,13 @@ describe('AtoIngestion.ingest', () => {
     expect(rows(db, 'auth_events')).toHaveLength(1);
   });
 
+  it.each([['newline', 'AEV-T-1\nslr-t1@example.test'], ['500 chars', 'A'.repeat(500)], ['non-string', 42]])('M5: a rejected event echoes its id only when it matches the event-id pattern (%s)', async (_n, eventId) => {
+    expect(await ing.ingest(raw(1, { eventId, simulated: false }))).toEqual({ status: 'rejected', eventId: null, reason: expect.stringMatching(/^(event_id|not_simulated)$/) });
+  });
+  it('M5: a rejected event with a valid id echoes it', async () => {
+    expect(await ing.ingest(raw(7, { simulated: false }))).toEqual({ status: 'rejected', eventId: 'AEV-T-000007', reason: 'not_simulated' });
+  });
+
   it('accepts a JSON string message value (in-process engine) and rejects unparseable strings', async () => {
     expect((await ing.ingest(JSON.stringify(raw(1)))).status).toBe('ingested');
     expect(await ing.ingest('{"broken"')).toMatchObject({ status: 'rejected', reason: 'not_an_object' });
@@ -136,7 +143,7 @@ describe('AtoIngestion consumer loop (Kafka stubbed)', () => {
     expect(rows(db, 'auth_events').map(e => e.type)).toEqual(['LOGIN_SUCCESS', 'LOGIN_FAILED']);
     expect(ing.status()).toMatchObject({ consuming: true, ingested: 2, topic: 'auth.events', groupId: 'ato-ingestion' });
     expect(ing.status().latencyMs.samples).toBe(2);
-    ing.stop();
+    await ing.stop();
     expect(ing.status().consuming).toBe(false);
   });
   it('F2: consumerReady reflects the Kafka consumer (a failed background consumer is visible, not reported as consuming)', async () => {
@@ -146,20 +153,77 @@ describe('AtoIngestion consumer loop (Kafka stubbed)', () => {
     expect(ing.status()).toMatchObject({ consuming: false, consumerReady: false });
     kafkaGroup._kafkaConsumer = {};
     expect(ing.status()).toMatchObject({ consuming: true, consumerReady: true });
-    ing.stop();
-    expect(ing.status()).toMatchObject({ consuming: false, consumerReady: true });
+    await ing.stop();
+    expect(ing.status()).toMatchObject({ consuming: false, consumerReady: false });   // stopped: the group handle is released
   });
   it('F2: an in-process consumer group (no Kafka consumer property) is ready once created', async () => {
     await ing.start({ streaming: { createConsumerGroup: () => ({ addConsumer: vi.fn(), poll: vi.fn(() => []) }) } });
     expect(ing.status()).toMatchObject({ consuming: true, consumerReady: true });
-    ing.stop();
+    await ing.stop();
   });
-  it('a poll failure is logged with an error code only and the loop keeps the busy flag clear', async () => {
-    const group = { addConsumer: vi.fn(), poll: vi.fn(async () => { throw Object.assign(new Error('kafka slr-t1@example.test'), { code: 'KAFKA_DOWN' }); }) };
-    await ing.start({ streaming: { createConsumerGroup: () => group } });
-    await expect(ing._poll()).rejects.toMatchObject({ code: 'KAFKA_DOWN' });
-    expect(ing.busy).toBe(false);
-    ing.stop();
+  it('M2/M3: a failing poll backs off exponentially (250 ms -> 10 s), logs once per step with the code only, and resets on success', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      const group = { addConsumer: vi.fn(), poll: vi.fn(async () => { if (fail) throw Object.assign(new Error('kafka down for slr-t1@example.test'), { code: 'KAFKA_DOWN' }); return []; }) };
+      const ing3 = createAtoIngestion({ getDb: () => db, getThresholds: () => ({}), log, pollMs: 250 });
+      await ing3.start({ streaming: { createConsumerGroup: () => group } });
+      const steps = [250, 500, 1000, 2000, 4000, 8000, 10000, 10000, 10000];
+      let delay = 250;
+      for (const [i, expected] of steps.entries()) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(group.poll).toHaveBeenCalledTimes(i);          // not polled before the backoff elapsed
+        await vi.advanceTimersByTimeAsync(1);
+        expect(group.poll).toHaveBeenCalledTimes(i + 1);
+        expect(ing3.status().pollBackoffMs).toBe(expected);
+        delay = expected;
+      }
+      expect(log).toHaveBeenCalledTimes(7);                    // one line per backoff step; repeats at the 10 s cap are silent
+      expect(new Set(log.mock.calls.map(c => c[0]))).toEqual(new Set(['[ato] ingestion poll failed: KAFKA_DOWN']));
+      expect(JSON.stringify(log.mock.calls)).not.toContain('@');
+      expect(ing3.status()).toMatchObject({ lastPollErrorCode: 'KAFKA_DOWN' });
+      fail = false;
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(ing3.status()).toMatchObject({ pollBackoffMs: 0, lastPollErrorCode: null });
+      const calls = group.poll.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(250);                   // back to the normal cadence
+      expect(group.poll).toHaveBeenCalledTimes(calls + 1);
+      fail = true;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(ing3.status().pollBackoffMs).toBe(250);           // backoff restarts from the first step
+      expect(log).toHaveBeenCalledTimes(8);
+      await ing3.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('M2: stop() waits for an in-flight poll, releases the consumer, and nothing polls afterwards', async () => {
+    vi.useFakeTimers();
+    try {
+      let release;
+      const group = { addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(() => new Promise(r => { release = r; })) };
+      const ing3 = createAtoIngestion({ getDb: () => db, getThresholds: () => ({}), log, pollMs: 250 });
+      await ing3.start({ streaming: { createConsumerGroup: () => group } });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(group.poll).toHaveBeenCalledTimes(1);
+      let stopped = false;
+      const p = ing3.stop().then(() => { stopped = true; });
+      expect(ing3.status()).toMatchObject({ consuming: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).toBe(false);                             // still waiting on the in-flight poll
+      expect(group.removeConsumer).not.toHaveBeenCalled();
+      release([{ value: raw(1) }]);
+      await p;
+      expect(stopped).toBe(true);
+      expect(rows(db, 'auth_events')).toHaveLength(1);          // the in-flight batch completed
+      expect(group.removeConsumer).toHaveBeenCalledWith(group.addConsumer.mock.calls[0][0]);
+      expect(ing3.status()).toMatchObject({ consuming: false, consumerReady: false });
+      expect(await ing3._poll()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(group.poll).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('refuses to start without a streaming engine', async () => {
     await expect(ing.start({ streaming: null })).rejects.toMatchObject({ code: 'streaming_unavailable' });
