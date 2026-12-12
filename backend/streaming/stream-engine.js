@@ -5,6 +5,7 @@
  */
 
 import crypto from 'crypto';
+import { PRIVATE_TOPICS, isPrivateTopic } from './private-topics.js';
 
 // ---------------------------------------------------------------------------
 // Event bus bridge - lazy loaded so the engine works standalone
@@ -396,7 +397,9 @@ const DEFAULT_TOPICS = [
   'onboarding.decided',
   'onboarding.emitted',
   // Trust & safety async scan requests
-  'safety.scan.requested'
+  'safety.scan.requested',
+  // Identity topics (never bridged to the WebSocket bus)
+  ...PRIVATE_TOPICS
 ];
 
 /**
@@ -457,8 +460,8 @@ class StreamEngine {
     const result = topic.produce(key, value);
     this._stats.totalMessagesProduced++;
 
-    // Bridge to event bus for WebSocket clients
-    if (eventBus) {
+    // Bridge to event bus for WebSocket clients (never for private identity topics)
+    if (eventBus && !isPrivateTopic(topicName)) {
       try {
         const eventType = TOPIC_EVENT_MAP[topicName] || topicName.replace(/\./g, ':');
         eventBus.publish(eventType, value, {

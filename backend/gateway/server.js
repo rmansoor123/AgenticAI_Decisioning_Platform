@@ -373,6 +373,7 @@ import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
 import { createSellerAppealsRouter } from '../services/trust-safety/appeals/seller-api.js';
 import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/governance/fairness-runner.js';
 import { governanceFor } from '../services/trust-safety/governance/services.js';
+import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
 import { ReviewSampler } from '../services/trust-safety/review-queue/review-sampler.js';
@@ -1186,6 +1187,11 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
   console.log('[safety] fairness audits: weekly windows, checked every 6 h');
 }
 
+// ATO-1 identity signals (docs/superpowers/specs/2026-12-12-ato-design.md): Kafka auth.events ingestion + deterministic
+// scoring. Never blocks boot: Kafka down, ATO_INGESTION=false or migration 022 missing -> ingestion OFF with a reason
+// on GET /api/ato/security/status. Scores are recorded only; nothing is stepped up, revoked, held or locked.
+await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType });
+
 // Observability
 app.use('/api/observability', observabilityRouter);
 
@@ -1466,7 +1472,7 @@ app.use((err, req, res, next) => {
 // ============================================================================
 
 // Graceful shutdown for autonomous agents
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
   console.log('Shutting down autonomous agents...');
   crossDomainAgent.stop();
   policyEvolutionAgent.stop();
@@ -1475,6 +1481,7 @@ process.on('SIGTERM', () => {
   profileMutationAgent.stop();
   returnsAbuseAgent.stop();
   scanWorker?.stop();
+  await stopAtoServices();   // bounded (5 s): waits for an in-flight auth.events batch, then releases the consumer
   server.close(() => process.exit(0));
 });
 

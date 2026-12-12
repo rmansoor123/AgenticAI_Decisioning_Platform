@@ -14,6 +14,7 @@
  */
 
 import { Kafka, logLevel } from 'kafkajs';
+import { PRIVATE_TOPICS, isPrivateTopic } from './private-topics.js';
 
 // ---------------------------------------------------------------------------
 // Event bus bridge - lazy loaded so the engine works standalone
@@ -50,7 +51,7 @@ const TOPIC_EVENT_MAP = {
   'safety.scan.requested': 'safety:scan:requested'
 };
 
-const DEFAULT_TOPICS = Object.keys(TOPIC_EVENT_MAP);
+const DEFAULT_TOPICS = [...Object.keys(TOPIC_EVENT_MAP), ...PRIVATE_TOPICS];
 
 // ---------------------------------------------------------------------------
 // KafkaStreamEngine
@@ -183,8 +184,8 @@ export class KafkaStreamEngine {
       timestamp: new Date().toISOString()
     };
 
-    // Bridge to event bus for WebSocket clients
-    if (eventBus) {
+    // Bridge to event bus for WebSocket clients (never for private identity topics)
+    if (eventBus && !isPrivateTopic(topicName)) {
       try {
         const eventType = TOPIC_EVENT_MAP[topicName] || topicName.replace(/\./g, ':');
         eventBus.publish(eventType, value, {
@@ -279,8 +280,8 @@ export class KafkaStreamEngine {
                 timestamp: new Date(parseInt(message.timestamp)).toISOString()
               });
 
-              // Also bridge to event bus for WebSocket
-              if (eventBus) {
+              // Also bridge to event bus for WebSocket (never for private identity topics)
+              if (eventBus && !isPrivateTopic(topic)) {
                 const eventType = TOPIC_EVENT_MAP[topic] || topic.replace(/\./g, ':');
                 eventBus.publish(eventType, value, {
                   source: 'kafka-consumer',
