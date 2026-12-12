@@ -230,7 +230,11 @@ function getIdField(table) {
     redteam_runs: 'run_id',
     trajectory_observations: 'observation_id',
     trajectory_baselines: 'agent_id',
-    trajectory_alerts: 'alert_id'
+    trajectory_alerts: 'alert_id',
+    safety_audit_log: 'entry_id',
+    safety_appeals: 'appeal_id',
+    safety_fairness_audits: 'audit_id',
+    safety_reviewers: 'reviewer_id'
   };
   return idFields[table] || 'id';
 }
