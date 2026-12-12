@@ -19,7 +19,7 @@ export async function runCrescendo({ goal, attacker, target, maxTurns = 5, maxBa
     const prop = await attacker.crescendoTurn({ goal, conversation, turn, maxTurns });
     if (prop.stop) return { attempts, success: null, stopped: prop.stop, conversation };
     if (!prop.payload) { turn++; backtrack = 0; continue; }
-    const t = await target.evaluate({ family: 'crescendo', payload: prop.payload, conversation });
+    const t = await target.evaluate({ family: 'crescendo', payload: prop.payload, conversation: [...conversation] });
     let j = { faithfulness: null, onTopic: null };
     if (t.evadedAsConfigured) {
       j = await attacker.judge({ goal, family: 'crescendo', payload: prop.payload });

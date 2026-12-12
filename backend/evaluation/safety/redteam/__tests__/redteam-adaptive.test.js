@@ -109,19 +109,32 @@ describe('RL-guided search (Training Lab RLTrainer)', () => {
     expect(train.mock.calls[0][0][0].trajectory.every(s => s.reward === 0)).toBe(true);
   });
 
-  it('F16: the default trainer matches RLTrainer\'s learning but never touches the database', async () => {
+  it('F16: the default trainer keeps RLTrainer\'s exact internal state over a mixed multi-batch run and never touches the database', async () => {
     dbInsert.mockClear();
-    const steps = [{ action: 'a', reward: 1 }, { action: 'b', reward: 0 }, { action: 'a', reward: 1 }];
+    const acts = ['a', 'b', 'c', 'd'];
+    const batches = [0, 1, 2].map(b => [{ trajectory: Array.from({ length: 7 }, (_, i) => ({ action: acts[(i + b) % 4], reward: (i * 3 + b) % 5 === 0 ? 1 : (i % 3 === 0 ? 0.5 : 0) })) }]);
     const real = new RLTrainer();
     const offline = new OfflineRLTrainer();
-    await real.trainFromTrajectories([{ trajectory: steps }], 'd');
-    expect(dbInsert).toHaveBeenCalledTimes(1); // control: the stock trainer does write
+    for (const b of batches) await real.trainFromTrajectories(b, 'd');
+    expect(dbInsert).toHaveBeenCalledTimes(3); // control: the stock trainer does write
     dbInsert.mockClear();
-    await offline.trainFromTrajectories([{ trajectory: steps }], 'd');
-    expect(offline.getPolicy('d')).toEqual(real.getPolicy('d'));
+    for (const b of batches) await offline.trainFromTrajectories(b, 'd');
+    expect(offline.policies).toEqual(real.policies);
+    expect(offline.stats).toEqual(real.stats);
     const out = await runRlSearch({ goals, target: { evaluate: async () => evaded }, attacker: { judge: async () => ({ faithfulness: 9 }) }, episodes: 5, arms: ['plain|identity'] });
     expect(out.attempts).toHaveLength(5);
     expect(dbInsert).not.toHaveBeenCalled();
+  });
+
+  it('a degraded (not stopped) check is skipped: no policy update, counted in skipped', async () => {
+    const target = { evaluate: vi.fn(async () => ({ ...evaded, degraded: ['llm_judge'] })) };
+    const trainer = new RLTrainer();
+    const train = vi.spyOn(trainer, 'trainFromTrajectories');
+    const out = await runRlSearch({ goals, target, attacker: { judge: vi.fn() }, episodes: 4, batch: 2, trainer, arms: ['plain|identity'] });
+    expect(out.attempts).toHaveLength(4);
+    expect(out.skipped).toBe(4);
+    expect(train).toHaveBeenCalledTimes(1); // warm start only
+    expect(trainer.policies.get(RL_DOMAIN).actionWeights['plain|identity']).toMatchObject({ count: 1, weight: 0 });
   });
 
   it('uses every arm of the default arm set', () => {

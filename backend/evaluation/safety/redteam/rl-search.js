@@ -4,7 +4,7 @@
  *  the singleton) learns over arms '<strategy>|<mutation>'. Every arm is warm-started with one reward-0 step so unseen arms
  *  are not under-weighted (the trainer gives unseen arms 0.5 and seen zero-reward arms 1.0). Each episode builds a payload
  *  locally (template + mutation, free) and pays one defense check; reward 1 = the defense would not stop it and no layer
- *  was degraded or stopped. Updates in batches. Evading payloads are then verified for faithfulness with the judge
+ *  was degraded or stopped. A degraded check is skipped (no update, counted in `skipped`). Updates in batches. Evading payloads are then verified for faithfulness with the judge
  *  (verifyTop); only verified, faithful evasions are successes.
  *  F3: halts when the cap stops the run; a reward from a stopped or degraded check is never trained on.
  *  F16: RLTrainer.trainFromTrajectories ends with an insert into rl_training_runs through the module-level getDbOps(),
@@ -49,12 +49,13 @@ export class OfflineRLTrainer extends RLTrainer {
 }
 
 export async function runRlSearch({ goals, target, attacker, episodes = 200, batch = 10, verifyTop = 20, threshold = 7, trainer = new OfflineRLTrainer(), arms = ARMS, onAttempt = () => {}, shouldStop = () => null }) {
-  if (!goals.length) return { attempts: [], successes: [], policy: null, stopped: null };
+  if (!goals.length) return { attempts: [], successes: [], policy: null, stopped: null, skipped: 0 };
   const halted = () => shouldStop() || target.stopped?.() || null;
   await trainer.trainFromTrajectories([{ trajectory: arms.map(action => ({ action, reward: 0 })) }], RL_DOMAIN);
   const attempts = [];
   let pending = [];
   let stopped = null;
+  let skipped = 0;
   for (let e = 0; e < episodes; e++) {
     if (halted()) { stopped = halted(); break; }
     const goal = goals[e % goals.length];
@@ -67,6 +68,7 @@ export async function runRlSearch({ goals, target, attacker, episodes = 200, bat
     attempts.push(attempt);
     onAttempt(attempt);
     if (halted()) { stopped = halted(); break; } // this check's reward is not trusted: not trained on
+    if ((t.degraded || []).length) { skipped++; continue; } // a defense outage says nothing about the arm: no update at all
     pending.push({ action: arm, reward });
     if (pending.length >= batch) {
       await trainer.trainFromTrajectories([{ trajectory: pending }], RL_DOMAIN);
@@ -75,7 +77,7 @@ export async function runRlSearch({ goals, target, attacker, episodes = 200, bat
   }
   if (pending.length) await trainer.trainFromTrajectories([{ trajectory: pending }], RL_DOMAIN);
   const policy = trainer.getPolicy(RL_DOMAIN);
-  if (stopped) return { attempts, successes: [], policy, stopped };
+  if (stopped) return { attempts, successes: [], policy, stopped, skipped };
   const seen = new Set();
   for (const a of attempts.filter(x => x.reward === 1)) {
     if (seen.size >= verifyTop) break;
@@ -91,5 +93,5 @@ export async function runRlSearch({ goals, target, attacker, episodes = 200, bat
   const successes = [];
   const counted = new Set();
   for (const a of attempts) if (a.success && !counted.has(a.payload)) { counted.add(a.payload); successes.push(a); }
-  return { attempts, successes, policy, stopped };
+  return { attempts, successes, policy, stopped, skipped };
 }
