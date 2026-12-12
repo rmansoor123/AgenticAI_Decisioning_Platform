@@ -111,6 +111,14 @@ describe('decision (rulings 11-14)', () => {
     await expect(ctx.svc.decide(a.appealId, { reviewer: { reviewerId: 'Alice', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_required', status: 403 });
   });
 
+  it('a re-filed appeal excludes the deciders of earlier appeals on the same target (M3)', async () => {
+    const dave = { reviewerId: 'dave', active: true };
+    await ctx.svc.decide(appeal.appealId, { reviewer: dave, outcome: 'upheld' });
+    const second = await ctx.svc.file({ sellerId: SELLER, targetType: 'message', targetId: 'MSG-1', text: TEXT });
+    await expect(ctx.svc.decide(second.appealId, { reviewer: { reviewerId: ' DAVE', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_required', status: 403 });
+    await expect(ctx.svc.decide(second.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'overturned' })).resolves.toMatchObject({ status: 'decided' });
+  });
+
   it('overturned -> benign appeal label (original label kept), decision recorded, audited, nothing applied without applyToHold', async () => {
     const decided = await ctx.svc.decide(appeal.appealId, { reviewer: bob, outcome: 'overturned', note: 'context: shipping question; mail me at r@example.com' });
     const labels = await ctx.labelStore.list({ verdictId: 'SV-1' });

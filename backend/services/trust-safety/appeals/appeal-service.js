@@ -55,7 +55,7 @@ export class AppealService {
     const recent = (await this.getDb().query(APPEALS_TABLE, "data->>'sellerId' = ?", [sellerId], 200)).map(data).filter(a => a?.sellerId === sellerId && String(a.filedAt) >= since);
     if (recent.length >= this.maxPerSellerPerDay) throw new AppealError('appeal_limit', 429, `at most ${this.maxPerSellerPerDay} appeals per seller per day`);
     const verdict = resolved.target.verdictId ? await this.getVerdict(resolved.target.verdictId) : null;
-    const prior = await this.priorReviewers({ verdictId: resolved.target.verdictId, targetId });
+    const prior = await this.priorReviewers({ verdictId: resolved.target.verdictId, targetId, targetKey });
     const appeal = {
       appealId: this.idFn(), ...resolved.target, targetKey,
       policyId: resolved.target.policyId ?? verdict?.triggeredPolicyId ?? null,
@@ -87,8 +87,14 @@ export class AppealService {
   }
 
   /** Every human who already reviewed this content: non-appeal label reviewers (verdict and case) + case resolution/lastReview. */
-  async priorReviewers({ verdictId, targetId }) {
+  async priorReviewers({ verdictId, targetId, targetKey = null }) {
     const set = new Set();
+    // Deciders of earlier appeals on the same target are prior reviewers too (re-filing, F4/M3).
+    if (targetKey) {
+      for (const a of (await this.getDb().query(APPEALS_TABLE, "data->>'targetKey' = ?", [targetKey], 200)).map(data)) {
+        if (a?.targetKey === targetKey && a.status === 'decided' && a.decision?.reviewerId) set.add(normalizeReviewer(a.decision.reviewerId));
+      }
+    }
     const labels = verdictId ? await this.labelStore.list({ verdictId, limit: 500 }) : [];
     const cases = (await this.getDb().query('cases', "data->>'entityId' = ?", [targetId], 20)).map(data).filter(c => c?.type === 'trust_safety' && c.entityId === targetId);
     for (const c of cases) {
@@ -122,7 +128,7 @@ export class AppealService {
     const appeal = await this.get(appealId);
     if (!appeal) throw new AppealError('appeal_not_found', 404);
     if (appeal.status !== 'open') throw new AppealError('already_decided', 409, 'this appeal has already been decided');
-    const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId });
+    const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId, targetKey: appeal.targetKey });
     // Union of reviewers now and at filing: a later relabel or label deletion cannot remove someone from the blocked set (plan e F1).
     const blocked = new Set([...prior.reviewers, ...(appeal.priorReviewersAtFiling || []).map(normalizeReviewer)]);
     if (blocked.has(normalizeReviewer(reviewer.reviewerId))) {
