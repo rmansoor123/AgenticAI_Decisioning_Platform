@@ -15,6 +15,7 @@ import { CONFIDENCE } from '../core/chain-of-thought.js';
 import { getKnowledgeBase } from '../core/knowledge-base.js';
 import { createSelfCorrection } from '../core/self-correction.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
+import { profileUpdateFields } from './profile-update-fields.js';
 
 export class ATODetectionAgent extends BaseAgent {
   constructor() {
@@ -246,16 +247,16 @@ export class ATODetectionAgent extends BaseAgent {
 
       const recentProfileUpdates = (await db_ops.getAll('profile_updates', 1000, 0) || [])
         .map(r => r.data)
-        .filter(r => r.sellerId === sellerId && (Date.now() - new Date(r.createdAt)) < 72 * 60 * 60 * 1000);
+        .filter(r => r && r.sellerId === sellerId && (Date.now() - new Date(r.createdAt)) < 72 * 60 * 60 * 1000);
 
-      const criticalChanges = recentProfileUpdates.filter(r =>
-        ['email', 'phone', 'bankAccount', 'password'].some(f => r.changes?.[f])
-      );
+      // Spec §9 fix 1: rows carry updateType/fieldChanged; profileUpdateFields also honours legacy changes.*.
+      const changedFields = recentProfileUpdates.map(profileUpdateFields);
+      const criticalChanges = changedFields.filter(f => f.size > 0);
 
       const mfaEnabled = sellerData.mfaEnabled !== false;
-      const recentPasswordChange = recentProfileUpdates.some(r => r.changes?.password);
-      const recentBankChange = recentProfileUpdates.some(r => r.changes?.bankAccount);
-      const recentEmailChange = recentProfileUpdates.some(r => r.changes?.email);
+      const recentPasswordChange = changedFields.some(f => f.has('password'));
+      const recentBankChange = changedFields.some(f => f.has('bank'));
+      const recentEmailChange = changedFields.some(f => f.has('email'));
 
       let riskScore = 0;
       if (!mfaEnabled) riskScore += 15;

@@ -17,6 +17,7 @@
 
 import { AutonomousAgent } from '../core/autonomous-agent.js';
 import { db_ops } from '../../shared/common/database.js';
+import { profileUpdateFields } from './profile-update-fields.js';
 
 // Optional imports — agents must work without these in test / lightweight mode
 let getKnowledgeBase = null;
@@ -201,7 +202,7 @@ export class PayoutRiskAgent extends AutonomousAgent {
           const allUpdates = await db_ops.getAll('profile_updates', 1000, 0);
           const bankChanges = allUpdates
             .map(e => e.data || e)
-            .filter(u => u.sellerId === sellerId && (u.type || '').toLowerCase().includes('bank'))
+            .filter(u => u.sellerId === sellerId && profileUpdateFields(u).has('bank'))   // spec §9 fix 2 (rows carry updateType)
             .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
           // Get most recent payouts
