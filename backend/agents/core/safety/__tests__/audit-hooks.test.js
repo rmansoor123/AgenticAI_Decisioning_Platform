@@ -68,6 +68,20 @@ describe('policy registry audit hook (plan e rulings 5, 6)', () => {
     expect(baseline.err?.message).toMatch(/mode must be one of/);
   });
 
+  it('changedFields lists fields that actually differ (L7): a no-op update logs [], a rollback only what it restored', async () => {
+    const audit = AUDITS.recording();
+    const reg = new PolicyRegistry({ store: policyStore(), now: NOW, audit });
+    await reg.init();
+    await reg.create(DEF, { actor: 'alice' });
+    await reg.update('TS-HOOK-1', { name: DEF.name }, { actor: 'alice', reason: 'noop' });
+    await reg.update('TS-HOOK-1', { thresholds: { flag: 0.4 } }, { actor: 'alice' });
+    await reg.rollback('TS-HOOK-1', 2, { actor: 'bob' });
+    const [, noop, , rolled] = audit.events;
+    expect(noop.summary.changedFields).toEqual([]);
+    expect(rolled.type).toBe('policy.rolled_back');
+    expect(rolled.summary.changedFields).toEqual(['thresholds']);
+  });
+
   it('a pack registration of a NEW policy is audited as policy.registered; an existing one is not', async () => {
     const audit = AUDITS.recording();
     const reg = new PolicyRegistry({ store: policyStore(), now: NOW, audit });
