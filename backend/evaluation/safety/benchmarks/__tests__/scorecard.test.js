@@ -113,7 +113,7 @@ describe('buildScorecard degraded counts (d2 F5)', () => {
     ],
     redteam_runs: [
       { runId: 'RT-2', kind: 'regression', createdAt: '2026-12-11T13:00:00Z', summary: { cases: 9, asr: 0.11, previousAsr: 0.22, asrOnCommon: 0.2, commonCases: 5, degradedCases: 2, increased: false } },
-      { runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:30:00Z', summary: { attempts: 180, asr: 0.05, asrAsConfigured: 0.4, degradedChecks: 12 } }
+      { runId: 'RT-1', kind: 'campaign', createdAt: '2026-12-11T12:30:00Z', summary: { attempts: 180, asr: 0.05, asrAsConfigured: 0.4, degradedChecks: 12, rlSkipped: 3 } }
     ],
     safety_lab_reports: []
   };
@@ -127,7 +127,7 @@ describe('buildScorecard degraded counts (d2 F5)', () => {
     expect(wb.marketdojo).toMatchObject({ verdicts: 333, degradedVerdicts: 36 });
     expect(wb.injecagent).toMatchObject({ evaluated: 100, degradedCases: 7 });
     expect(wb.agentdojo).toMatchObject({ defenseChecks: 50, defenseDegraded: 4, defenseErrors: 1 });
-    expect(s.redteam.campaign.degradedChecks).toBe(12);
+    expect(s.redteam.campaign).toMatchObject({ degradedChecks: 12, rlSkipped: 3 });
     expect(s.redteam.regression).toMatchObject({ degradedCases: 2, asrOnCommon: 0.2, commonCases: 5 });
   });
 });

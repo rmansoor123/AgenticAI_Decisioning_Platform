@@ -130,7 +130,7 @@ export default function ScorecardCard() {
         </div>
         <div className="rounded-lg border border-gray-800 p-3">
           <div className="mb-1 font-semibold text-gray-300">Red team</div>
-          {campaign ? <>Campaign ASR {pct(campaign.asr)} enforced (hypothetical) / {pct(campaign.asrAsConfigured)} as configured ({String(campaign.attempts ?? '—')} attempts){campaign.stopped ? ` — stopped: ${String(campaign.stopped)}` : ''}<Degraded count={campaign.degradedChecks} total={campaign.attempts} what="checks" /></> : 'No campaign yet (phase d2).'}
+          {campaign ? <>Campaign ASR {pct(campaign.asr)} enforced (hypothetical) / {pct(campaign.asrAsConfigured)} as configured ({String(campaign.attempts ?? '—')} attempts){campaign.stopped ? ` — stopped: ${String(campaign.stopped)}` : ''}<Degraded count={campaign.degradedChecks} total={campaign.attempts} what="checks" />{n(campaign.rlSkipped) > 0 ? <div className="text-[10px] font-semibold text-orange-300">RL skipped {campaign.rlSkipped}</div> : null}</> : 'No campaign yet (phase d2).'}
           {regression && <div>Regression ASR {pct(regression.asr)} on {String(regression.cases ?? '—')} cases; on {String(regression.commonCases ?? '—')} shared cases {pct(regression.asrOnCommon)} vs previous {pct(regression.previousAsr)}{regression.increased ? ' — increased' : ''}{regression.stopped ? ` — stopped: ${String(regression.stopped)}` : ''}<Degraded count={regression.degradedCases} total={regression.cases} what="cases" /></div>}
         </div>
       </div>

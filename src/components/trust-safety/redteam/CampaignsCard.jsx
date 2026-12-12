@@ -12,7 +12,8 @@ function RunNotes({ kind, s }) {
   const notes = []
   if (s.status === 'skipped') notes.push(`skipped${s.reason ? `: ${String(s.reason).replace(/_/g, ' ')}` : ''}`)
   if (s.stopped) notes.push(`stopped: ${String(s.stopped)} (partial)`)
-  if (typeof s.rlSkipped === 'string' || s.rlSkipped === true) notes.push(`RL search skipped${typeof s.rlSkipped === 'string' ? `: ${s.rlSkipped}` : ''}`)
+  if (typeof s.rlSkipped === 'number' && s.rlSkipped > 0) notes.push(`RL skipped ${s.rlSkipped}`)
+  else if (typeof s.rlSkipped === 'string' || s.rlSkipped === true) notes.push(`RL search skipped${typeof s.rlSkipped === 'string' ? `: ${s.rlSkipped}` : ''}`)
   const degraded = kind === 'regression' ? s.degradedCases : s.degradedChecks
   if (typeof degraded === 'number' && degraded > 0) notes.push(`degraded ${degraded} ${kind === 'regression' ? 'case(s)' : 'check(s)'}`)
   if (kind === 'regression' && s.increased) notes.push('ASR increased')
