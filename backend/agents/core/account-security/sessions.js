@@ -17,11 +17,15 @@ export class SessionStore {
     return session;
   }
 
-  async previous(accountId, beforeIso, excludeSessionId = null) {
+  /** Latest session of the account created before `beforeIso`. `sinceIso` (optional) bounds createdAt from below in the WHERE clause. */
+  async previous(accountId, beforeIso, excludeSessionId = null, sinceIso = null) {
     const f = this.accountField;
-    const rows = await this.getDb().query(TABLE, `data->>'${f}' = ? AND data->>'createdAt' < ?`, [accountId, beforeIso], 50);
+    const where = [`data->>'${f}' = ?`, "data->>'createdAt' < ?"];
+    const params = [accountId, beforeIso];
+    if (sinceIso) { where.push("data->>'createdAt' >= ?"); params.push(sinceIso); }
+    const rows = await this.getDb().query(TABLE, where.join(' AND '), params, 50);
     return rows.map(rowData)
-      .filter(s => s && String(s[f]) === String(accountId) && s.createdAt < beforeIso && s.sessionId !== excludeSessionId)
+      .filter(s => s && String(s[f]) === String(accountId) && s.createdAt < beforeIso && (!sinceIso || s.createdAt >= sinceIso) && s.sessionId !== excludeSessionId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
   }
 
