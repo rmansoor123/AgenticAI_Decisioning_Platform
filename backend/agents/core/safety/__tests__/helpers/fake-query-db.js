@@ -6,7 +6,10 @@ const CLAUSES = [
   [new RegExp(`^${FIELD} = \\?$`), (m) => ({ fields: [m[1]], op: 'eq', arity: 1 })],
   [new RegExp(`^${FIELD} >= \\?$`), (m) => ({ fields: [m[1]], op: 'gte', arity: 1 })],
   [new RegExp(`^${FIELD} IN \\(((?:\\?, )*\\?)\\)$`), (m) => ({ fields: [m[1]], op: 'in', arity: m[2].split(',').length })],
-  [new RegExp(`^COALESCE\\(${FIELD}, ${FIELD}\\) <= \\?$`), (m) => ({ fields: [m[1], m[2]], op: 'lte', arity: 1 })]
+  [new RegExp(`^COALESCE\\(${FIELD}, ${FIELD}\\) <= \\?$`), (m) => ({ fields: [m[1], m[2]], op: 'lte', arity: 1 })],
+  [new RegExp(`^\\(${FIELD}\\)::bigint >= \\?$`), (m) => ({ fields: [m[1]], op: 'numgte', arity: 1 })],
+  [new RegExp(`^\\(${FIELD}\\)::bigint <= \\?$`), (m) => ({ fields: [m[1]], op: 'numlte', arity: 1 })],
+  [new RegExp(`^\\(${FIELD}\\)::bigint < \\?$`), (m) => ({ fields: [m[1]], op: 'numlt', arity: 1 })]
 ];
 
 function compile(where) {
@@ -21,7 +24,7 @@ function compile(where) {
   });
 }
 
-export function fakeQueryDb({ slow = false } = {}) {
+export function fakeQueryDb({ slow = false, unique = {}, appendOnly = [] } = {}) {
   const tick = () => (slow ? new Promise(r => setImmediate(r)) : null);
   const tables = new Map();
   const calls = [];
@@ -29,12 +32,25 @@ export function fakeQueryDb({ slow = false } = {}) {
   return {
     tables,
     calls,
-    insert: async (n, _pk, id, data) => { calls.push({ op: 'insert', table: n }); await tick(); t(n).set(id, { data: structuredClone(data) }); },
+    insert: async (n, _pk, id, data) => {
+      calls.push({ op: 'insert', table: n });
+      await tick();
+      if (appendOnly.includes(n) && t(n).has(id)) throw Object.assign(new Error(`${n} is append-only (UPDATE rejected)`), { code: 'P0001' });
+      for (const field of unique[n] || []) {
+        for (const [otherId, row] of t(n)) {
+          if (otherId !== id && row.data[field] !== undefined && String(row.data[field]) === String(data[field])) {
+            throw Object.assign(new Error(`duplicate key value violates unique constraint on ${field}`), { code: '23505' });
+          }
+        }
+      }
+      t(n).set(id, { data: structuredClone(data) });
+    },
+    count: async (n) => { calls.push({ op: 'count', table: n }); return t(n).size; },
     getById: async (n, _pk, id) => { calls.push({ op: 'getById', table: n }); await tick(); return t(n).get(id) || null; },
     // Like SQL UPDATE: replaces data of an existing row only (no upsert).
     update: async (n, _pk, id, data) => { calls.push({ op: 'update', table: n }); await tick(); if (t(n).has(id)) t(n).get(id).data = structuredClone(data); },
     getAll: async (n) => { calls.push({ op: 'getAll', table: n }); return [...t(n).values()].reverse(); },
-    delete: async (n, _pk, id) => { calls.push({ op: 'delete', table: n }); t(n).delete(id); },
+    delete: async (n, _pk, id) => { calls.push({ op: 'delete', table: n }); if (appendOnly.includes(n)) throw Object.assign(new Error(`${n} is append-only (DELETE rejected)`), { code: 'P0001' }); t(n).delete(id); },
     query: async (n, where = '', params = [], limit = 100) => {
       calls.push({ op: 'query', table: n, where, params: [...params], limit });
       await tick();
@@ -50,6 +66,9 @@ export function fakeQueryDb({ slow = false } = {}) {
           if (c.op === 'in') return s !== null && args.map(String).includes(s);
           if (c.op === 'gte') return s !== null && s >= String(args[0]);
           if (c.op === 'lte') return s !== null && s <= String(args[0]);
+          if (c.op === 'numgte') return v !== null && v !== undefined && Number(v) >= Number(args[0]);
+          if (c.op === 'numlte') return v !== null && v !== undefined && Number(v) <= Number(args[0]);
+          if (c.op === 'numlt') return v !== null && v !== undefined && Number(v) < Number(args[0]);
           return false;
         });
       });
