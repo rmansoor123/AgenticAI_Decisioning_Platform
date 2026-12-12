@@ -10,3 +10,11 @@ export const saveAdminToken = (value) => write('ts-admin-token', value)
 export function adminHeaders() {
   return { 'Content-Type': 'application/json', 'X-Safety-Admin-Token': loadAdminToken() }
 }
+
+// Per-reviewer identity for appeal decisions (plan e ruling 8/22): issued by `npm run safety:reviewers`, pasted once.
+// Kept in localStorage; never displayed in full, logged, or put in a URL.
+export const loadReviewerToken = () => read('ts-reviewer-token')
+export const saveReviewerToken = (value) => write('ts-reviewer-token', value)
+export function reviewerHeaders() {
+  return { 'X-Safety-Reviewer-Token': loadReviewerToken() }
+}

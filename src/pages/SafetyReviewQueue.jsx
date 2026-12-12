@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { ClipboardCheck, CheckCircle2, XCircle, HelpCircle, RefreshCw, TrendingDown, Lock, Check, Image as ImageIcon } from 'lucide-react'
+import { useSearchParams, Link } from 'react-router-dom'
+import { ClipboardCheck, CheckCircle2, XCircle, HelpCircle, RefreshCw, TrendingDown, Lock, Check, Image as ImageIcon, Gavel } from 'lucide-react'
 import { safeJson } from '../utils/api'
 import VerdictView from '../components/trust-safety/VerdictView'
 import { adminHeaders, loadActor, saveActor, loadAdminToken, saveAdminToken } from '../components/trust-safety/adminToken'
@@ -242,7 +242,8 @@ export default function SafetyReviewQueue() {
           <p className="text-sm text-gray-400">Held messages and safety escalations. Labels on verdict-backed cases become in-domain evidence for the current policy version and drive auto-demotion.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input aria-label="Reviewer name" value={actor} onChange={e => { setActor(e.target.value); saveActor(e.target.value) }} placeholder="Your name (reviewer)" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
+          <Link to="/trust-safety/governance#appeals" className="flex items-center gap-1 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-200 hover:border-gray-500"><Gavel className="h-4 w-4" />Appeals</Link>
+          <input aria-label="Reviewer name" value={actor} onChange={e => { setActor(e.target.value); saveActor(e.target.value) }} placeholder="reviewer id" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
           <input aria-label="Safety admin token" type="password" value={adminToken} onChange={e => { setAdminToken(e.target.value); saveAdminToken(e.target.value) }} placeholder="Admin token" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-sm text-gray-100" />
         </div>
       </header>

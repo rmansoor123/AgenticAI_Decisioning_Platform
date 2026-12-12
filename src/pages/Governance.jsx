@@ -1,6 +1,8 @@
 // src/pages/Governance.jsx
 import { Landmark } from 'lucide-react'
 import CoverageCard from '../components/trust-safety/governance/CoverageCard'
+import FairnessCard from '../components/trust-safety/governance/FairnessCard'
+import AppealsCard from '../components/trust-safety/governance/AppealsCard'
 import AuditLogCard from '../components/trust-safety/governance/AuditLogCard'
 import CardsCard from '../components/trust-safety/governance/CardsCard'
 
@@ -16,6 +18,8 @@ export default function Governance() {
         </div>
       </div>
       <CoverageCard />
+      <FairnessCard />
+      <AppealsCard />
       <AuditLogCard />
       <CardsCard />
     </div>
