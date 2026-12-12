@@ -189,3 +189,31 @@ describe('rulings L2 and F8', () => {
     expect(await log.verify()).toMatchObject({ ok: true, count: 4, firstBreak: null });
   });
 });
+
+describe('fix round 1: surrogates, refs, secret keys', () => {
+  const san = (summary, refs) => sanitizeAuditEvent({ ...EVENT, summary, refs });
+  it('never emits a lone surrogate: emoji at the cap is kept whole or dropped, existing lone surrogates are replaced', () => {
+    const r = san({ reason: 'x'.repeat(199) + '😀tail' }).summary.reason;
+    expect(Array.from(r).length).toBeLessThanOrEqual(200);
+    expect(r).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    const lone = san({ reason: 'a\ud83db\udc00c' }).summary.reason;
+    expect(lone).toBe('a�b�c');
+    expect(() => JSON.parse(JSON.stringify(lone))).not.toThrow();
+    const a = sanitizeAuditEvent({ ...EVENT, actor: 'y'.repeat(63) + '😀' }).actor;
+    expect(a).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+  it('drops PII and secret-like refs, counts them, keeps normal ids', () => {
+    const e = san({}, ['alice@example.com', '555-123-4567', 'sk-proj-ABCDEF123', 'POL-TS-1', 'SV-0001', 'AGENT_ID', 'a b']);
+    expect(e.refs).toEqual(['POL-TS-1', 'SV-0001', 'AGENT_ID']);
+    expect(e.summary.droppedRefs).toBe(4);
+    expect(JSON.stringify(e)).not.toMatch(/example\.com|555|sk-proj/);
+    expect(san({}, ['LBL-1']).summary).not.toHaveProperty('droppedRefs');
+  });
+  it('drops secret-like keys (any case) and keeps the legitimate hook fields', () => {
+    const bad = ['privateKey', 'signingKey', 'accessKey', 'credentials', 'bearer', 'sessionId', 'SESSION', 'Authorization', 'auth', 'passwd', 'password', 'apiKey', 'api_key', 'secret', 'clientSecret', 'cookie', 'authToken', 'policyKey', 'ssh_Key'];
+    const good = { policyId: 'TS-X', mode: 'enforce', previousMode: 'shadow', actor: 'a', reason: 'r', agentId: 'ag', toolName: 't', version: 3, status: 'ok', count: 2 };
+    const s = san({ ...Object.fromEntries(bad.map(k => [k, 'v'])), ...good }).summary;
+    for (const k of bad) expect(s).not.toHaveProperty(k);
+    expect(s).toEqual(good);
+  });
+});

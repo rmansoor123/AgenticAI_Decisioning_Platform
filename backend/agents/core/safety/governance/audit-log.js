@@ -25,15 +25,19 @@ export const AUDIT_EVENT_TYPES = Object.freeze([
   'audit.selftest'
 ]);
 
-const SECRET_KEY = /token|secret|password|api[-_]?key|authorization|cookie/i;
+// Secret-like key names are never stored (case-insensitive; any name ending in key/Key).
+const SECRET_KEY = /secret|token|passw(or)?d|pwd|auth|cookie|credential|bearer|session|api[-_]?key|key$/i;
+const SECRET_VALUE = /^(sk|pk|rk)-|^(ghp|gho|xox[abp])[-_]|^AKIA[0-9A-Z]{8,}|^eyJ[A-Za-z0-9_-]{10,}\./i;
 const SUMMARY_KEY = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
-const REF_ID = /^[A-Za-z0-9_.:@-]{1,128}$/;
+const REF_ID = /^[A-Za-z0-9_:-]{1,128}$/;
 const ISO_MS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const MAX_ROWS = 500;
 const WARN_EVERY_MS = 60_000;
 
-const cleanString = (s, max = 200) => redactPII(String(s), { contact: true }).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+// Cut on code points and replace lone surrogates, so what is hashed is exactly what JSONB stores (it rejects lone surrogates).
+const cleanString = (s, max = 200) => Array.from(redactPII(String(s).replace(LONE_SURROGATE, '\uFFFD'), { contact: true }).replace(/[\u0000-\u001f\u007f]/g, ' ')).slice(0, max).join('');
 function cleanScalar(v) {
   if (v === null || typeof v === 'boolean') return v;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -55,7 +59,9 @@ export function sanitizeAuditEvent(event = {}) {
     const c = cleanScalar(v);
     if (c !== undefined) summary[k] = c;
   }
-  const refs = (Array.isArray(event.refs) ? event.refs : []).filter(r => typeof r === 'string' && REF_ID.test(r)).slice(0, 20);
+  const rawRefs = (Array.isArray(event.refs) ? event.refs : []).slice(0, 20);
+  const refs = rawRefs.filter(r => typeof r === 'string' && REF_ID.test(r) && !SECRET_VALUE.test(r) && redactPII(r, { contact: true }) === r);
+  if (refs.length < rawRefs.length) summary.droppedRefs = rawRefs.length - refs.length;   // count only, never the value
   return { type: event.type, actor: cleanString(event.actor ?? 'unknown', 64) || 'unknown', subject, summary, refs };
 }
 
