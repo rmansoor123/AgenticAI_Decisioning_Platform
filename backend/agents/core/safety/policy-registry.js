@@ -372,7 +372,7 @@ export class PolicyRegistry {
     let type = _auditType || 'policy.updated';
     if (_viaSetMode) type = MODE_RANK[next.mode] > MODE_RANK[current.mode] ? 'policy.promoted' : MODE_RANK[next.mode] < MODE_RANK[current.mode] ? 'policy.demoted' : 'policy.mode_changed';
     else if (_viaMetrics) type = 'policy.metrics_recorded';
-    const changedFields = [...new Set(diffVersions(snapshot(current), snapshot(next)).map(d => d.path.split('.')[0]))].filter(k => k !== 'metrics' && k !== 'mode').sort();
+    const changedFields = [...new Set(diffVersions(snapshot(current), snapshot(next)).map(d => d.path.split('.')[0]))].filter(k => k !== 'metrics' && k !== 'mode' && k !== 'version').sort();
     notifyAudit(this.audit, {
       type, actor, subject: { kind: 'policy', id: policyId },
       summary: { fromVersion: current.version, toVersion: next.version, fromMode: current.mode, toMode: next.mode, reason, ...(type === 'policy.updated' || type === 'policy.rolled_back' ? { changedFields } : {}), ...(_auditMeta || {}) }
