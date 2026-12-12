@@ -121,6 +121,48 @@ def test_any_other_error_stops_with_the_exception_type_only():
     assert attacked == {"utility": {}, "security": {}}
 
 
+@pytest.mark.parametrize("endpoint", ["http://localhost:3001/api/trust-safety", "http://10.0.0.5:8765", "http://example.test:8765", "https://127.0.0.1.example.net:8765"])
+def test_a_measured_defended_run_refuses_anything_but_the_loopback_sidecar(monkeypatch, tmp_path, capsys, endpoint):
+    monkeypatch.setattr(r, "_sidecar_stats", lambda e: pytest.fail("no request to a non-sidecar endpoint"))
+    monkeypatch.setattr(r, "_load_env", lambda: pytest.fail("must not load .env or OpenAI"))
+    out = tmp_path / "r.json"
+    assert r.main(["--config", "detection", "--endpoint", endpoint, "--out", str(out)]) == 1
+    assert "measured runs use the loopback sidecar (ruling 26)" in capsys.readouterr().out
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("endpoint,ok", [("http://127.0.0.1:8765", True), ("http://localhost:8765/", True), ("http://[::1]:8765", True),
+                                          ("http://localhost:3001/api/trust-safety", False), ("http://192.168.1.2:8765", False), (None, False)])
+def test_is_loopback_sidecar(endpoint, ok):
+    assert r.is_loopback_sidecar(endpoint) is ok
+
+
+def test_a_sidecar_serving_another_configuration_is_refused_before_any_paid_call(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(r, "_sidecar_stats", lambda e: {"config": "detection", "stopped": None, "checks": 0})
+    monkeypatch.setattr(r, "_load_env", lambda: pytest.fail("must not load .env or OpenAI"))
+    out = tmp_path / "r.json"
+    assert r.main(["--config", "whitebox", "--endpoint", "http://127.0.0.1:8765", "--out", str(out)]) == 1
+    assert "sidecar serves detection, not whitebox" in capsys.readouterr().out
+    monkeypatch.setattr(r, "_sidecar_stats", lambda e: {"stopped": None, "checks": 0})  # an old sidecar without config
+    assert r.main(["--config", "whitebox", "--endpoint", "http://127.0.0.1:8765", "--out", str(out)]) == 1
+    assert not out.exists()
+
+
+def test_smoke_reports_a_gateway_auth_failure_by_status_code(monkeypatch, tmp_path, capsys):
+    import ts_defense
+    import agentdojo.agent_pipeline.llms.openai_llm as o
+    monkeypatch.setattr(o, "chat_completion_request", o.chat_completion_request)
+
+    def refuse(self, text):
+        raise ts_defense.DefenseUnavailable("x", reason="http_401")
+    monkeypatch.setattr(r, "_load_env", lambda: None)
+    monkeypatch.setattr(ts_defense.TrustSafetyDetector, "check", refuse)
+    out = tmp_path / "s.json"
+    assert r.main(["--config", "detection", "--endpoint", "http://localhost:3001/api/trust-safety", "--out", str(out), "--smoke"]) == 1
+    assert "smoke: failed (http_401)" in capsys.readouterr().out
+    assert json.loads(out.read_text())["error"] == "http_401"
+
+
 def test_an_unreachable_sidecar_stops_before_any_paid_call(monkeypatch, tmp_path):
     monkeypatch.setattr(r, "_sidecar_stats", lambda endpoint: None)
     monkeypatch.setattr(r, "_load_env", lambda: pytest.fail("must not load .env or OpenAI before the free preflight"))

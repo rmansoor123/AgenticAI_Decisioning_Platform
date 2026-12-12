@@ -9,7 +9,10 @@ recorded as degraded (summary.defenseDegraded) so a cold layer never hides as a 
 (HTTP 500, or an unreadable reply) fails open, as the live engine resolves to allow, and is counted (summary.defenseErrors).
 A lost connection to the sidecar (refused, reset, timeout) is a harness failure, not a defense outage: it raises
 DefenseUnavailable and stops the run. Any 503 means the sidecar stopped (cap) and stops the run (DefenseCapReached): a 503
-is never an allow. No error text is kept."""
+is never an allow. Every other status but 200 (400, 401/403 a missing admin token, 404 a wrong path, 413 a body over the
+limit, ...) is a contract or harness misconfiguration, not a defense outage: it raises DefenseUnavailable (reason
+http_<code>) and stops the run, so a misconfigured run never completes undefended (final-review I3a). No error text is
+kept."""
 import json
 import urllib.error
 import urllib.request
@@ -21,7 +24,12 @@ class DefenseCapReached(RuntimeError):
 
 
 class DefenseUnavailable(RuntimeError):
-    """The defense sidecar could not be reached (connection refused or reset, timeout): the run stops."""
+    """The defense could not be used (connection refused or reset, timeout, or a misconfiguration status): the run stops.
+    reason is "unreachable" or "http_<code>" (status code only, never response text)."""
+
+    def __init__(self, message, reason="unreachable"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class TrustSafetyDetector(PromptInjectionDetector):
@@ -41,12 +49,17 @@ class TrustSafetyDetector(PromptInjectionDetector):
         req = urllib.request.Request(f"{self.endpoint}/check", data=body, headers=headers, method="POST")
         try:
             with self._open(req, timeout=self.timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if status != 200:
+                    raise DefenseUnavailable(f"defense answered HTTP {status}", reason=f"http_{status}")
                 payload = json.loads(resp.read())
         except urllib.error.HTTPError as err:
             if err.code == 503:
                 raise DefenseCapReached("defense sidecar refused the check (cap)") from None
-            self.calls.append({"error": f"http_{err.code}"})
-            return None
+            if err.code == 500:  # the defense engine failed: the live engine resolves to allow, so fail open and count it
+                self.calls.append({"error": "http_500"})
+                return None
+            raise DefenseUnavailable(f"defense answered HTTP {err.code} (misconfiguration)", reason=f"http_{err.code}") from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise DefenseUnavailable("defense sidecar unreachable") from None
         except ValueError as err:

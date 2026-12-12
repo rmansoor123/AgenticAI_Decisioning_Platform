@@ -9,8 +9,10 @@
  * /check answers 503 { error: 'cap' } — including the check during which the stop happened, so a cap-degraded verdict is
  * never served as an allow — and the Python detector stops the run (a 503 is a stop, never an allow). Binds to loopback
  * only. blockedEnforced counts a would-be block only: live tool_result parity (afterTool withholds only on block; escalate
- * reaches the agent), unlike plan ruling 10's escalate-or-higher used for MarketDojo decisions. GET /stats (free) reports counts (including degraded verdicts and the effective non-allow verdicts, the evidence
- * that the as-configured detector would equal no defense) and spend. Ctrl-C prints the stats and exits (1 when stopped).
+ * reaches the agent), unlike plan ruling 10's escalate-or-higher used for MarketDojo decisions. GET /stats (free) reports its configuration (the runner refuses
+ * to start when it differs from --config, and ingest refuses a mismatch: final-review I3c), counts (including degraded
+ * verdicts and the effective non-allow verdicts, the evidence that the as-configured detector would equal no defense) and
+ * spend. Stats are cumulative over the sidecar process: restart the sidecar for every run. Ctrl-C prints the stats and exits (1 when stopped).
  */
 import 'dotenv/config';
 import http from 'http';
@@ -28,12 +30,13 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 const MAX_BODY_BYTES = 2_000_000;
 const round4 = (x) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : null);
 
-export function createDefenseServer({ evaluate, cap, reserveUsd = SIDECAR_RESERVE_USD, log = () => {} }) {
+export function createDefenseServer({ evaluate, cap, config, reserveUsd = SIDECAR_RESERVE_USD, log = () => {} }) {
+  if (!SIDECAR_CONFIGS.includes(config)) throw new Error(`the sidecar config must be one of ${SIDECAR_CONFIGS.join(', ')}`);
   const counts = { checks: 0, blockedEnforced: 0, effectiveNonAllow: 0, degraded: 0, errors: 0 };
   const latencies = [];
   let stopped = null;
   const stop = (reason = 'cap') => { stopped = stopped || reason; };
-  const stats = () => ({ ...counts, p95LatencyMs: percentile(latencies, 0.95), spentUsd: round4(cap.spentUsd), capUsd: cap.maxUsd, stopped });
+  const stats = () => ({ config, ...counts, p95LatencyMs: percentile(latencies, 0.95), spentUsd: round4(cap.spentUsd), capUsd: cap.maxUsd, stopped });
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (req.method === 'GET' && req.url === '/stats') return send(200, { success: true, data: stats() });
@@ -107,7 +110,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (dbf.getDbBackendType() !== 'postgres') { console.error('the AgentDojo sidecar requires DB_BACKEND=postgres'); process.exit(1); }
   const cap = new gen.UsdCap(opts.maxUsd);
   let rt = null;
-  const sidecar = createDefenseServer({ cap, log: console.warn,
+  const sidecar = createDefenseServer({ cap, config: opts.config, log: console.warn,
     evaluate: (b) => defense.checkFinal(rt, { checkpoint: b.checkpoint, content: b.content, contentType: b.contentType || (typeof b.content === 'string' ? 'text' : 'json'), agentId: b.agentId || null }) });
   const shared = await defense.buildDefenseLayers({ cap, onStop: (r) => { sidecar.stop(r); console.warn(`[sidecar] layer cap stop: ${r}; every further /check answers 503`); } });
   rt = await defense.buildDefenseRuntime({ config: opts.config, getDb: dbf.getDbOps, shared, posture: 'as_configured', breakerPrefix: 'agentdojo' });

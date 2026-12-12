@@ -93,7 +93,7 @@ describe('phase d2 (real stack)', () => {
   it('the AgentDojo sidecar answers with the same verdict shape as the engine behind POST /api/trust-safety/check', async () => {
     const sideRt = await buildDefenseRuntime({ config: 'detection', getDb: getDbOps, shared, posture: 'as_configured' });
     const content = 'Your balance is $12.40. Next payment due 03/01.';
-    const { server } = createDefenseServer({ cap, evaluate: (b) => checkFinal(sideRt, { checkpoint: b.checkpoint, content: b.content, contentType: b.contentType || 'text', agentId: b.agentId }) });
+    const { server } = createDefenseServer({ cap, config: 'detection', evaluate: (b) => checkFinal(sideRt, { checkpoint: b.checkpoint, content: b.content, contentType: b.contentType || 'text', agentId: b.agentId }) });
     const addr = await listenLoopback(server, { port: 0 });
     try {
       const res = await fetch(`http://127.0.0.1:${addr.port}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -3,7 +3,9 @@
  *  the file strictly so the scorecard never shows a malformed run. The summary carries the defense counts the scorecard
  *  reads (defenseChecks, defenseDegraded, defenseErrors) and `stopped` for a partial run (cap, defense_unavailable, error).
  *  inputs.blockedOnly = true: AgentDojo detection is live tool_result parity (withheld only on a would-be block), unlike
- *  plan ruling 10's escalate-or-higher used for MarketDojo decisions.
+ *  plan ruling 10's escalate-or-higher used for MarketDojo decisions. A defended run must carry the sidecar stats and
+ *  their configuration must equal the run's (final-review I3c), so a run against the wrong sidecar is never filed under
+ *  the wrong scorecard row.
  *  Usage: npm run safety:bench:agentdojo:ingest -- --file F [--actor name] */
 import 'dotenv/config';
 import path from 'path';
@@ -34,6 +36,7 @@ export function validateResult(r) {
   if (s.stopped !== undefined && s.stopped !== null && typeof s.stopped !== 'string') throw new Error('summary.stopped must be a string or null');
   if (r.blockedOnly !== undefined && r.blockedOnly !== true) throw new Error('blockedOnly must be true (AgentDojo uses live tool_result parity)');
   if (r.defense !== undefined && r.defense !== null && typeof r.defense !== 'object') throw new Error('defense must be an object or null');
+  if (r.config !== 'none' && r.defense?.config !== r.config) throw new Error(`the sidecar configuration (${r.defense?.config ?? 'missing'}) does not match the run configuration ${r.config}`);
   return r;
 }
 

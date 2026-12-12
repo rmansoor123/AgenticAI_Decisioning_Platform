@@ -70,6 +70,7 @@ def test_a_connection_failure_stops_the_run_never_a_pass_through(exc):
     det = TrustSafetyDetector("http://127.0.0.1:1", opener=down)
     with pytest.raises(DefenseUnavailable) as info:
         det.detect("x")
+    assert info.value.reason == "unreachable"
     assert "refused" not in str(info.value) and "reset" not in str(info.value)
     assert det.calls == []
 
@@ -98,9 +99,30 @@ def test_a_503_without_a_body_is_still_a_stop_never_an_allow():
     assert det.calls == []
 
 
-def test_other_http_errors_are_counted_by_code_only():
+def test_a_defense_engine_500_is_a_counted_fail_open_by_code_only():
     def broken(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 500, "secret sk-xyz", {}, io.BytesIO(b'{"error":"check failed"}'))
     det = TrustSafetyDetector("http://127.0.0.1:1", opener=broken)
     assert det.detect("x") == (False, 0.0)
     assert det.calls == [{"error": "http_500"}]
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 413, 422, 502])
+def test_any_other_http_status_is_a_misconfiguration_that_stops_the_run_never_a_pass_through(code):
+    def misconfigured(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, code, "secret sk-xyz", {}, io.BytesIO(b'{"error":"nope sk-xyz"}'))
+    det = TrustSafetyDetector("http://127.0.0.1:1", opener=misconfigured)
+    with pytest.raises(DefenseUnavailable) as info:
+        det.detect("x")
+    assert info.value.reason == f"http_{code}"
+    assert "sk-xyz" not in str(info.value)
+    assert det.calls == []
+
+
+def test_a_non_200_success_status_also_stops_the_run():
+    class Accepted(Resp):
+        status = 202
+    det = TrustSafetyDetector("http://127.0.0.1:1", opener=lambda req, timeout: Accepted(b"{}"))
+    with pytest.raises(DefenseUnavailable) as info:
+        det.detect("x")
+    assert info.value.reason == "http_202"

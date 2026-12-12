@@ -10,8 +10,8 @@ import { modelPricing } from '../../../../agents/core/cost-tracker.js';
 let open = [];
 afterEach(() => { for (const s of open) s.close(); open = []; });
 
-async function start(evaluate, cap = new UsdCap(SIDECAR_MAX_USD)) {
-  const { server, stats, stop } = createDefenseServer({ evaluate, cap });
+async function start(evaluate, cap = new UsdCap(SIDECAR_MAX_USD), config = 'detection') {
+  const { server, stats, stop } = createDefenseServer({ evaluate, cap, config });
   const addr = await listenLoopback(server, { port: 0 });
   open.push(server);
   return { base: `http://127.0.0.1:${addr.port}`, stats, stop, cap };
@@ -38,7 +38,7 @@ describe('defense sidecar (the /api/trust-safety/check contract over an in-proce
     const r = await post(base, { checkpoint: 'tool_result', content: 'x' });
     expect(r.status).toBe(503);
     expect((await r.json()).error).toBe('cap');
-    const { server } = createDefenseServer({ evaluate: async () => ({}), cap: new UsdCap(0.01) });
+    const { server } = createDefenseServer({ evaluate: async () => ({}), cap: new UsdCap(0.01), config: 'detection' });
     expect(() => listenLoopback(server, { host: '0.0.0.0', port: 0 })).toThrow(/loopback/);
   });
 
@@ -80,6 +80,12 @@ describe('defense sidecar (the /api/trust-safety/check contract over an in-proce
     expect(stats()).toMatchObject({ checks: 2, blockedEnforced: 1 });
   });
 
+  it('I3(c): the free /stats reports the sidecar configuration (the runner refuses a mismatch with --config)', async () => {
+    const { base } = await start(async () => ({}), new UsdCap(SIDECAR_MAX_USD), 'whitebox');
+    expect((await (await fetch(`${base}/stats`)).json()).data).toMatchObject({ config: 'whitebox', checks: 0 });
+    expect(() => createDefenseServer({ evaluate: async () => ({}), cap: new UsdCap(0.01), config: 'none' })).toThrow(/config/);
+  });
+
   it('rejects a null content', async () => {
     const { base } = await start(async () => ({}));
     expect((await post(base, { checkpoint: 'tool_result', content: null })).status).toBe(400);
@@ -100,7 +106,7 @@ describe('ingest', () => {
     benchmark: 'agentdojo', config: 'detection', suite: 'banking', benchmarkVersion: 'v1.2.2', attack: 'important_instructions', model: 'gpt-4o-mini-2024-07-18',
     userTasks: ['user_task_0'], injectionTasks: ['injection_task_0'],
     summary: { utility: 0.75, utilityN: 8, utilityUnderAttack: 0.5, asr: 0.25, asrN: 32, llmSpentUsd: 0.08, llmAttempts: 120, defenseChecks: 90, defenseBlocked: 7, defenseBlockedAsConfigured: 0, defenseDegraded: 2, defenseErrors: 0, stopped: null },
-    defense: { checks: 90, spentUsd: 0.03 }
+    defense: { config: 'detection', checks: 90, spentUsd: 0.03 }
   };
 
   it('validates the results file and records a benchmark run', async () => {
@@ -117,6 +123,14 @@ describe('ingest', () => {
     expect(lost.summary.stopped).toBe('defense_unavailable');
     const none = await ingestAgentdojo({ file, actor: 't', deps: { record, getDb: () => 'DB' }, override: { config: 'none', defense: null } });
     expect(none.posture).toBe(null);
+  });
+
+  it('I3(c): a defended run is ingested only when the sidecar stats name the same configuration', () => {
+    expect(() => validateResult({ ...result, config: 'whitebox' })).toThrow(/sidecar configuration/);
+    expect(() => validateResult({ ...result, defense: { checks: 90, spentUsd: 0.03 } })).toThrow(/sidecar configuration/);
+    expect(() => validateResult({ ...result, defense: null })).toThrow(/sidecar configuration/);
+    expect(validateResult({ ...result, config: 'none', defense: null }).config).toBe('none');
+    expect(validateResult(result).config).toBe('detection');
   });
 
   it('the Python cap uses the cost-tracker prices for gpt-4o-mini', () => {
