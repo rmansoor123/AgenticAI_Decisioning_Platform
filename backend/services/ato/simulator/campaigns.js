@@ -1,0 +1,120 @@
+// backend/services/ato/simulator/campaigns.js
+/** The five attack campaigns of spec §5, each with a campaignId and ground-truth labels. ATO-1 has no platform step-up
+ *  (ruling 11): MFA prompts come only from the account's configured MFA at login. Targets never overlap within a run. */
+import { hashInt } from './rng.js';
+import { ipFor } from './ip-pool.js';
+import { ATTACKER_CITIES, ATTACK_USER_AGENTS, USER_AGENTS } from './personas.js';
+import { MIN, emitLogin, bankFor, stagesOf } from './plan-builder.js';
+
+const attackerGeo = (campaignId, i) => {
+  const [country, city] = ATTACKER_CITIES[hashInt(`${campaignId}:geo:${i}`) % ATTACKER_CITIES.length];
+  return { country, city };
+};
+const startAt = (rng, liveFrom, liveTo, span) => liveFrom + rng.int(0, Math.max(0, Math.floor((liveTo - liveFrom - span) / 1000))) * 1000;
+function pickTargets(members, rng, taken, n, predicate) {
+  const out = rng.shuffle(members).filter(m => !taken.has(m.seller.sellerId) && predicate(m)).slice(0, Math.max(0, n));
+  for (const m of out) taken.add(m.seller.sellerId);
+  return out;
+}
+function record(b, { campaignId, attackType, member, sessionIds, keys, hijack = false }) {
+  b.label({ campaignId, attackType, sellerId: member.seller.sellerId, sessionIds, eventKeys: keys, stages: stagesOf(keys.map(k => b.items[k].type), { hijack }) });
+  return member.seller.sellerId;
+}
+const email = (sellerId, campaignId, tag) => `${sellerId.toLowerCase()}.${tag}${hashInt(campaignId) % 1000}@example.test`;
+const attackBank = (runId, sellerId, campaignId) => bankFor(runId, sellerId, campaignId, hashInt(`${campaignId}:last4`));
+
+function credentialStuffing(b, { members, rng, campaignId, liveFrom, liveTo, taken }) {
+  const t0 = startAt(rng, liveFrom, liveTo, 10 * MIN);
+  const infra = [['hosting', 0], ['hosting', 1], ['vpn', 2], ['tor', 3]].map(([type, i]) => ({
+    ip: ipFor(type, 30000 + (hashInt(`${campaignId}:ip:${i}`) % 30000)), geo: attackerGeo(campaignId, i),
+    deviceFingerprint: `atk:${campaignId}:${i}`, userAgent: ATTACK_USER_AGENTS[i % ATTACK_USER_AGENTS.length]
+  }));
+  const n = Math.min(8, Math.max(3, Math.floor(members.length * 0.3)));
+  const easy = pickTargets(members, rng, taken, 2, m => m.persona.mfa === 'none');   // successes only without MFA
+  const targets = [...easy, ...pickTargets(members, rng, taken, n - easy.length, () => true)];
+  const winners = new Set(easy.map(m => m.seller.sellerId));
+  const ids = targets.map((m, j) => {
+    const sellerId = m.seller.sellerId;
+    const keys = [];
+    const sessionIds = [];
+    const attempts = rng.int(3, 6);
+    for (let a = 0; a < attempts; a++) {
+      const x = infra[(j + a) % infra.length];
+      keys.push(b.emit({ ...x, sellerId, type: 'LOGIN_FAILED', outcome: 'failure', channel: 'api', ts: t0 + j * 20_000 + a * 4_000 }));
+    }
+    if (winners.has(sellerId)) {
+      const x = infra[j % infra.length];
+      const sessionId = b.session();
+      sessionIds.push(sessionId);
+      keys.push(b.emit({ ...x, sellerId, type: 'LOGIN_SUCCESS', sessionId, outcome: 'success', channel: 'api', ts: t0 + j * 20_000 + attempts * 4_000 + 2_000 }));
+    }
+    return record(b, { campaignId, attackType: 'credential_stuffing', member: m, sessionIds, keys });
+  });
+  return ids.length >= 3 ? { targets: ids } : { skipped: 'not_enough_targets' };
+}
+
+function phishing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId }) {
+  const [m] = pickTargets(members, rng, taken, 1, () => true);
+  if (!m) return { skipped: 'no_target' };
+  const sellerId = m.seller.sellerId;
+  // F6: the configured-MFA prompts precede the login by up to 20 s, so the campaign starts >= 1 min into the live window
+  // (labelled events never precede liveFrom, whatever the seed).
+  const t0 = startAt(rng, liveFrom + MIN, liveTo, 16 * MIN);
+  const login = emitLogin(b, { sellerId, deviceFingerprint: `atk:${campaignId}:0`, ip: ipFor('residential', 41000 + (hashInt(`${campaignId}:proxy`) % 9000)), geo: attackerGeo(campaignId, 0), userAgent: ATTACK_USER_AGENTS[1], mfa: m.persona.mfa, ts: t0 });
+  const keys = [...login.keys];
+  keys.push(b.emit({ ...login.base, type: 'EMAIL_CHANGED', outcome: 'success', change: { field: 'email', after: email(sellerId, campaignId, 'r') }, ts: t0 + 4 * MIN }));
+  keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 9 * MIN }));
+  keys.push(b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: rng.int(2000, 9000), ts: t0 + 15 * MIN }));
+  return { targets: [record(b, { campaignId, attackType: 'phishing', member: m, sessionIds: [login.sessionId], keys })] };
+}
+
+function simSwap(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId }) {
+  let [m] = pickTargets(members, rng, taken, 1, x => x.persona.mfa === 'sms');
+  if (!m) [m] = pickTargets(members, rng, taken, 1, () => true);
+  if (!m) return { skipped: 'no_target' };
+  const sellerId = m.seller.sellerId;
+  const t0 = startAt(rng, liveFrom, liveTo, 20 * MIN);
+  const support = { sellerId, channel: 'support', outcome: 'success' };
+  const keys = [
+    b.emit({ ...support, type: 'PHONE_CHANGED', change: { field: 'phone', after: `+1-555-${9000 + (hashInt(`${campaignId}:phone`) % 1000)}` }, ts: t0 }),
+    b.emit({ ...support, type: 'MFA_RESET', change: { field: 'mfa', after: { method: 'sms' } }, ts: t0 + 2 * MIN })
+  ];
+  const login = emitLogin(b, { sellerId, deviceFingerprint: `atk:${campaignId}:0`, ip: ipFor('mobile', 30000 + (hashInt(`${campaignId}:mobile`) % 30000)), geo: { ...m.persona.home }, userAgent: USER_AGENTS[2], mfa: 'sms', ts: t0 + 5 * MIN, channel: 'mobile' });
+  keys.push(...login.keys);
+  keys.push(b.emit({ ...login.base, type: 'EMAIL_CHANGED', outcome: 'success', change: { field: 'email', after: email(sellerId, campaignId, 's') }, ts: t0 + 9 * MIN }));
+  keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 13 * MIN }));
+  keys.push(b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: rng.int(2000, 9000), ts: t0 + 19 * MIN }));
+  return { targets: [record(b, { campaignId, attackType: 'sim_swap', member: m, sessionIds: [login.sessionId], keys })] };
+}
+
+function sessionHijack(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId }) {
+  const [m] = pickTargets(members, rng, taken, 1, () => true);
+  if (!m) return { skipped: 'no_target' };
+  const sellerId = m.seller.sellerId;
+  const t0 = startAt(rng, liveFrom, liveTo, 12 * MIN);
+  // The victim's own (benign, unlabelled) login creates the session the attacker then replays.
+  const victim = emitLogin(b, { sellerId, deviceFingerprint: m.fingerprints[0], ip: m.homeIp, geo: { ...m.persona.home }, userAgent: m.persona.userAgents[0], mfa: m.persona.mfa, ts: t0 });
+  const attacker = { sellerId, sessionId: victim.sessionId, deviceFingerprint: `atk:${campaignId}:0`, ip: ipFor('hosting', hashInt(`${campaignId}:host`) % 30000), geo: attackerGeo(campaignId, 0), userAgent: ATTACK_USER_AGENTS[1], channel: 'web' };
+  const keys = [
+    b.emit({ ...attacker, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 6 * MIN }),
+    b.emit({ ...attacker, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: rng.int(2000, 9000), ts: t0 + 10 * MIN })
+  ];
+  return { targets: [record(b, { campaignId, attackType: 'session_hijack', member: m, sessionIds: [victim.sessionId], keys, hijack: true })] };
+}
+
+function mfaFatigue(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId }) {
+  const [m] = pickTargets(members, rng, taken, 1, x => x.persona.mfa === 'push');
+  if (!m) return { skipped: 'no_push_target' };
+  const sellerId = m.seller.sellerId;
+  const prompts = rng.int(3, 7);
+  const t0 = startAt(rng, liveFrom, liveTo, 20 * MIN);
+  const ts = t0 + 20_000 + (prompts - 1) * 30_000;
+  const login = emitLogin(b, { sellerId, deviceFingerprint: `atk:${campaignId}:0`, ip: ipFor('vpn', 3000 + (hashInt(`${campaignId}:vpn`) % 3000)), geo: attackerGeo(campaignId, 0), userAgent: ATTACK_USER_AGENTS[1], mfa: 'push', mfaFailures: prompts - 1, mfaFailOutcome: 'denied', ts });
+  const keys = [...login.keys];
+  keys.push(b.emit({ ...login.base, type: 'MFA_RESET', outcome: 'success', change: { field: 'mfa', after: { method: 'totp' } }, ts: ts + 3 * MIN }));
+  keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: ts + 8 * MIN }));
+  keys.push(b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: rng.int(2000, 9000), ts: ts + 14 * MIN }));
+  return { targets: [record(b, { campaignId, attackType: 'mfa_fatigue', member: m, sessionIds: [login.sessionId], keys })] };
+}
+
+export const CAMPAIGNS = Object.freeze({ credential_stuffing: credentialStuffing, phishing, sim_swap: simSwap, session_hijack: sessionHijack, mfa_fatigue: mfaFatigue });
