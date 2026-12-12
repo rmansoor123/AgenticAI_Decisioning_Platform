@@ -63,7 +63,7 @@ function countActions(list, basis) {
 function topPolicies(list, basis, rate) {
   const counts = new Map();
   for (const check of list) if (matches(actionOf(check, basis), rate) && check.policyId) counts.set(check.policyId, (counts.get(check.policyId) || 0) + 1);
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([policyId, count]) => ({ policyId, count }));
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(0, 3).map(([policyId]) => ({ policyId }));
 }
 
 function languageDimSource(checks) {
@@ -71,6 +71,10 @@ function languageDimSource(checks) {
   if (src.size === 0) return UNKNOWN;
   return src.size > 1 ? 'mixed' : [...src][0];
 }
+
+/** Coarse size buckets: exact counts never leave the computation (they could be differenced across dimensions). */
+export const sizeBucket = (n) => (n < 50 ? '20-49' : n < 100 ? '50-99' : n < 500 ? '100-499' : '500+');
+export const sellerBucket = (n) => (n < 20 ? '5-19' : n < 100 ? '20-99' : '100+');
 
 export function computeFairness(checks, config = {}) {
   const cfg = { ...FAIRNESS_CONFIG, ...config };
@@ -87,12 +91,12 @@ export function computeFairness(checks, config = {}) {
       if (list.length < cfg.minChecks || sellers < cfg.minSellers) return { row: { key, status: 'insufficient_data' }, list };
       const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b)]));
       const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round4(counts[b][r] / list.length)]))]));
-      const row = { key, status: 'ok', n: list.length, sellers, counts, rates };
+      const row = { key, status: 'ok', size: sizeBucket(list.length), sellerSize: sellerBucket(sellers), rates };
       // A check without languageSource is treated as proxy-derived (conservative: seed sellers carry no locale).
       if (dim === 'language' && list.some(c => (c.languageSource ?? 'country_proxy') === 'country_proxy')) row.proxy = true;
-      return { row, list };
+      return { row, list, n: list.length, counts };
     });
-    const ref = rows.filter(r => r.row.status === 'ok' && r.row.key !== UNKNOWN).sort((a, b) => b.row.n - a.row.n || (a.row.key < b.row.key ? -1 : a.row.key > b.row.key ? 1 : 0))[0] ?? null;
+    const ref = rows.filter(r => r.row.status === 'ok' && r.row.key !== UNKNOWN).sort((a, b) => b.n - a.n || (a.row.key < b.row.key ? -1 : a.row.key > b.row.key ? 1 : 0))[0] ?? null;
     for (const r of rows) {
       if (r.row.status !== 'ok') continue;
       r.row.ratios = {};
@@ -100,16 +104,16 @@ export function computeFairness(checks, config = {}) {
         r.row.ratios[basis] = {};
         for (const rate of ACTION_RATES) {
           if (!ref) { r.row.ratios[basis][rate] = null; continue; }
-          const ge = r.row.counts[basis][rate];
-          const re = ref.row.counts[basis][rate];
-          const g = ge / r.row.n;
-          const r0 = re / ref.row.n;
+          const ge = r.counts[basis][rate];
+          const re = ref.counts[basis][rate];
+          const g = ge / r.n;
+          const r0 = re / ref.n;
           if (r === ref) { r.row.ratios[basis][rate] = r0 > 0 ? 1 : null; continue; }
-          const base = { dimension: dim, group: r.row.key, reference: ref.row.key, basis, rate, groupRate: round4(g), referenceRate: round4(r0), groupEvents: ge, referenceEvents: re, n: r.row.n, referenceN: ref.row.n };
+          const base = { dimension: dim, group: r.row.key, reference: ref.row.key, basis, rate, groupRate: round4(g), referenceRate: round4(r0), size: r.row.size, referenceSize: ref.row.size };
           if (r0 > 0) {
             const ratio = round4(g / r0);
             r.row.ratios[basis][rate] = ratio;
-            if ((ratioBelow(ge, r.row.n, re, ref.row.n, cfg.low) || ratioAbove(ge, r.row.n, re, ref.row.n, cfg.high)) && Math.max(ge, re) >= cfg.minEvents) out.alerts.push({ ...base, kind: 'disparity', ratio, contributingPolicies: topPolicies(r.list, basis, rate) });
+            if ((ratioBelow(ge, r.n, re, ref.n, cfg.low) || ratioAbove(ge, r.n, re, ref.n, cfg.high)) && Math.max(ge, re) >= cfg.minEvents) out.alerts.push({ ...base, kind: 'disparity', ratio, contributingPolicies: topPolicies(r.list, basis, rate) });
           } else {
             r.row.ratios[basis][rate] = null;
             if (ge >= cfg.minEvents) out.alerts.push({ ...base, kind: 'reference_zero', ratio: null, contributingPolicies: topPolicies(r.list, basis, rate) });
@@ -117,9 +121,8 @@ export function computeFairness(checks, config = {}) {
         }
       }
     }
-    const ok = rows.filter(r => r.row.status === 'ok');
-    // Eligible-only totals (+ a bare count of insufficient groups) so insufficient-group sizes cannot be recovered by differencing.
-    out.dimensions[dim] = { reference: ref?.row.key ?? null, eligibleTotals: { checks: ok.reduce((t, r) => t + r.row.n, 0), sellers: ok.reduce((t, r) => t + r.row.sellers, 0), groups: ok.length }, insufficientGroups: rows.length - ok.length,
+    // Public output: buckets and rates only; insufficientGroups is a bare count of groups.
+    out.dimensions[dim] = { reference: ref?.row.key ?? null, referenceSize: ref?.row.size ?? null, insufficientGroups: rows.filter(r => r.row.status !== 'ok').length,
       ...(dim === 'language' ? { source: languageDimSource(checks) } : {}), groups: rows.map(r => r.row).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) };
   }
   return out;

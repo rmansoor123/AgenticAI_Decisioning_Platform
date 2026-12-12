@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { languageSourceOf, computeFairness, groupKeysFor, languageOf, ageBand, FAIRNESS_CONFIG, UNKNOWN } from '../governance/fairness.js';
+import { sizeBucket, sellerBucket, languageSourceOf, computeFairness, groupKeysFor, languageOf, ageBand, FAIRNESS_CONFIG, UNKNOWN } from '../governance/fairness.js';
 
 const AT = '2026-12-10T12:00:00.000Z';
 /** n checks from `sellers` distinct sellers in one country; `blocks` of them would-be block by policy P-BLOCK. */
@@ -45,24 +45,21 @@ describe('computeFairness (ruling 17)', () => {
     const c = res.dimensions.country;
     expect(c.reference).toBe('US');
     const byKey = Object.fromEntries(c.groups.map(g => [g.key, g]));
-    expect(byKey.US).toMatchObject({ status: 'ok', n: 40, sellers: 10, rates: { wouldBe: { block: 0.1, actioned: 0.1 } } });
+    expect(byKey.US).toMatchObject({ status: 'ok', size: '20-49', sellerSize: '5-19', rates: { wouldBe: { block: 0.1, actioned: 0.1 } } });
     expect(byKey.DE.ratios.wouldBe.block).toBe(3.2);
     expect(byKey.US.ratios.wouldBe.block).toBe(1);
     for (const k of ['FR', 'JP']) expect(byKey[k]).toEqual({ key: k, status: 'insufficient_data' });
     expect(res.totals).toBeUndefined();
-    expect(c.eligibleTotals).toEqual({ checks: 105, sellers: 25, groups: 4 });
     expect(c.insufficientGroups).toBe(2);
-    // FR 10 + JP 30 = 40: eligibleTotals is the sum of eligible n only and no field carries the overall 145 or 38, so 40 cannot be differenced
-    expect(c.eligibleTotals.checks).toBe(c.groups.filter(g => g.status === 'ok').reduce((t, g) => t + g.n, 0));
-    expect(JSON.stringify(c)).not.toMatch(/\b145\b/);   // (account_age legitimately has one all-eligible group of 145)
-    expect(Object.keys(c).sort()).toEqual(['eligibleTotals', 'groups', 'insufficientGroups', 'reference']);   // no `source` outside language
+    expect(c.referenceSize).toBe('20-49');
+    expect(Object.keys(c).sort()).toEqual(['groups', 'insufficientGroups', 'reference', 'referenceSize']);   // no totals; `source` only on language
     expect(FAIRNESS_CONFIG).toEqual({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
   });
 
   it('alerts outside [0.8, 1.25] with the event floor; names contributing policies; never alerts on insufficient groups', () => {
     const blockAlerts = res.alerts.filter(a => a.dimension === 'country' && a.basis === 'wouldBe' && a.rate === 'block');
     expect(blockAlerts.map(a => [a.group, a.kind, a.ratio]).sort()).toEqual([['DE', 'disparity', 3.2], ['MX', 'disparity', 0.5]]);
-    expect(blockAlerts.find(a => a.group === 'DE')).toMatchObject({ reference: 'US', groupRate: 0.32, referenceRate: 0.1, groupEvents: 8, referenceEvents: 4, n: 25, referenceN: 40, contributingPolicies: [{ policyId: 'P-BLOCK', count: 8 }] });
+    expect(blockAlerts.find(a => a.group === 'DE')).toMatchObject({ reference: 'US', groupRate: 0.32, referenceRate: 0.1, size: '20-49', referenceSize: '20-49', contributingPolicies: [{ policyId: 'P-BLOCK' }] });
     expect(res.alerts.some(a => ['FR', 'JP'].includes(a.group))).toBe(false);
   });
 
@@ -108,7 +105,7 @@ describe('edges (E4)', () => {
   });
   it('empty input and no eligible group: no reference, null ratios, no throw', () => {
     const e = computeFairness([]);
-    expect(e.dimensions.country).toEqual({ reference: null, eligibleTotals: { checks: 0, sellers: 0, groups: 0 }, insufficientGroups: 0, groups: [] });
+    expect(e.dimensions.country).toEqual({ reference: null, referenceSize: null, insufficientGroups: 0, groups: [] });
     expect(e.alerts).toEqual([]);
     const r = computeFairness(cohort('Z', { n: 30, sellers: 6, blocks: 5 }));   // only unknown
     expect(r.dimensions.country.reference).toBe(null);
@@ -162,5 +159,27 @@ describe('language proxy label (ruling 16)', () => {
   it('insufficient language groups stay bare', () => {
     const g = computeFairness(withSrc(cohort('FR', { n: 5, sellers: 5 }), 'country_proxy')).dimensions.language.groups;
     expect(g).toEqual([{ key: 'fr', status: 'insufficient_data' }]);
+  });
+});
+
+describe('no exact counts in output (fix round 2)', () => {
+  const forbidden = ['n', 'sellers', 'counts', 'eligibleTotals', 'totals', 'groupEvents', 'referenceEvents', 'referenceN', 'count', 'checks'];
+  const keysOf = (v, acc = new Set()) => { if (Array.isArray(v)) v.forEach(x => keysOf(x, acc)); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { acc.add(k); keysOf(x, acc); } return acc; };
+  it('no count-bearing field names anywhere (config thresholds aside)', () => {
+    const res = computeFairness([...cohort('US', { n: 40, sellers: 10, blocks: 4 }), ...cohort('DE', { n: 25, sellers: 5, blocks: 8 }), ...cohort('FR', { n: 7, sellers: 3, blocks: 3 })]);
+    const { config, ...rest } = res;
+    const keys = keysOf(rest);
+    for (const f of forbidden) expect(keys.has(f), f).toBe(false);
+  });
+  it('numbers in the output are only rates/ratios (<= 5), so no value equals or sums to FR 7 checks / 3 sellers', () => {
+    const res = computeFairness([...cohort('US', { n: 40, sellers: 10, blocks: 4 }), ...cohort('DE', { n: 25, sellers: 5, blocks: 8 }), ...cohort('FR', { n: 7, sellers: 3, blocks: 3 })]);
+    const { config, ...rest } = res;
+    const nums = []; JSON.stringify(rest, (k, v) => { if (typeof v === 'number') nums.push([k, v]); return v; });
+    // the only whole-number fields are insufficientGroups (a group count) and ratio 1/0 values; no field carries 7, 40, 25
+    for (const [k, v] of nums) if (!['insufficientGroups'].includes(k)) expect([7, 25, 40, 32, 65, 72]).not.toContain(v);
+  });
+  it('size buckets', () => {
+    expect([sizeBucket(20), sizeBucket(49), sizeBucket(50), sizeBucket(99), sizeBucket(100), sizeBucket(499), sizeBucket(500)]).toEqual(['20-49', '20-49', '50-99', '50-99', '100-499', '100-499', '500+']);
+    expect([sellerBucket(5), sellerBucket(19), sellerBucket(20), sellerBucket(99), sellerBucket(100)]).toEqual(['5-19', '5-19', '20-99', '20-99', '100+']);
   });
 });
