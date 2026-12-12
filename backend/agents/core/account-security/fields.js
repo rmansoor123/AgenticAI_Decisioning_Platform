@@ -27,3 +27,14 @@ export function lastAscending(rows, limit, cmp) {
 
 /** Upper bound of rows one account-scoped read may scan (journal latest/count, device list). Shared, exported once. */
 export const SCAN_CAP = 20000;
+
+/** F5: every row of `table` tagged with `runId`, never silently truncated (cleanup relies on it): re-reads with a doubled
+ *  limit until the db returns fewer rows than asked. Re-filtered in JS (scan-store pattern). Shared, exported once. */
+export async function queryAllByRun(db, table, runId, limit = 1000) {
+  let fetch = Math.max(1, limit);
+  for (;;) {
+    const rows = await db.query(table, "data->>'runId' = ?", [runId], fetch);
+    if (rows.length < fetch) return rows.map(rowData).filter(r => r && r.runId === runId);
+    fetch *= 2;
+  }
+}

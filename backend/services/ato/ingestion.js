@@ -1,0 +1,218 @@
+// backend/services/ato/ingestion.js
+/**
+ * Kafka auth.events -> identity tables, with deterministic scoring (ATO spec §3, §6; plan ATO-1 rulings 5, 6, 22).
+ * Order per event: validate -> duplicate check -> score (reads prior state only) -> devices/sessions/journal/identity ->
+ * auth_events row LAST (the commit marker, so a re-delivered event is a duplicate). Never throws; logs carry only the
+ * event id and an error code (no payload, no PII). ATO-1 records scores and bands only: nothing is stepped up,
+ * revoked, held or locked.
+ * F8: an attempt that throws is retried once; a second failure is counted (`failed`, `lastFailureCode`) and logged, never
+ * silently dropped. Every write before the commit marker is safe to repeat: sessions and the identity are overwritten
+ * with the same values, the journal id is deterministic (JRN-<eventId>, an existing entry is accepted), and a device
+ * remembers the last event it counted (`lastEventId`), so a retry or re-delivery of that event never counts twice.
+ */
+import { EventStore } from '../../agents/core/account-security/events.js';
+import { SessionStore } from '../../agents/core/account-security/sessions.js';
+import { DeviceStore } from '../../agents/core/account-security/devices.js';
+import { ChangeJournal } from '../../agents/core/account-security/journal.js';
+import { IpReputationStore } from '../../agents/core/account-security/ip-reputation.js';
+import { AuthHistory } from '../../agents/core/account-security/history.js';
+import { normalizeAuthEvent } from '../../agents/core/account-security/event-schema.js';
+import { CHANGE_EVENT_FIELDS } from '../../agents/core/account-security/event-types.js';
+import { SCORED_TYPES } from '../../agents/core/account-security/features.js';
+import { percentiles } from '../../agents/core/account-security/stats.js';
+import { ACCOUNT_FIELD, AUTH_TOPIC, INGESTION_GROUP, JOURNAL_ACTORS } from './constants.js';
+import { IdentityStore } from './identity-store.js';
+import { messagingRestrictions } from './signals.js';
+import { createAtoScorer } from './scoring.js';
+
+const LATENCY_WINDOW = 1000;
+export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
+
+/** The Kafka engine delivers parsed JSON; the in-process engine may deliver the produced string. Unparseable -> as is
+ *  (the validator rejects it as not_an_object). */
+function parseValue(raw) {
+  if (typeof raw !== 'string') return raw;
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+
+function journalValue(field, identity) {
+  if (field === 'email') return identity.email ?? null;
+  if (field === 'phone') return identity.phone ?? null;
+  if (field === 'bank') return identity.bank ?? null;
+  return { enabled: Boolean(identity.mfa?.enabled), method: identity.mfa?.method ?? null };
+}
+
+export class AtoIngestion {
+  constructor({ stores, identities, history, scorer, groupId = INGESTION_GROUP, consumerId = `ato-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, identities, history, scorer, groupId, consumerId, pollMs, batch, clock, log });
+    this.group = null;
+    this.timer = null;
+    this.busy = false;
+    this.latencies = [];
+    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+  }
+
+  _reject(reason, eventId) {
+    this.stats.rejected++;
+    this.stats.rejectedBy[reason] = (this.stats.rejectedBy[reason] || 0) + 1;
+    return { status: 'rejected', eventId, reason };
+  }
+
+  async ingest(raw) {
+    this.stats.received++;
+    const value = parseValue(raw);
+    let n;
+    try {
+      n = normalizeAuthEvent(value, { accountField: ACCOUNT_FIELD });
+    } catch (err) {
+      return this._fail(null, err);
+    }
+    if (!n.ok) return this._reject(n.reason, typeof value?.eventId === 'string' ? value.eventId.slice(0, 128) : null);
+    const eventId = n.event.eventId;
+    try {
+      return await this._ingestOnce(n);
+    } catch {
+      this.stats.retried++;
+    }
+    try {
+      return await this._ingestOnce(n);   // F8: one retry (every write before the commit marker is idempotent)
+    } catch (err) {
+      return this._fail(eventId, err);
+    }
+  }
+
+  _fail(eventId, err) {
+    const code = errorCode(err);
+    this.stats.failed++;
+    this.stats.lastFailureCode = code;
+    this.log(`[ato] ingest failed for ${eventId ?? 'an unparsed event'}: ${code}`);
+    return { status: 'failed', eventId, reason: code };
+  }
+
+  async _ingestOnce(n) {
+    const e = { ...n.event };
+    const eventId = e.eventId;
+    const sellerId = n.accountId;
+    if (await this.stores.events.get(eventId)) { this.stats.duplicates++; return { status: 'duplicate', eventId }; }
+    const identity = await this.identities.get(sellerId);
+    if (!identity) return this._reject('unknown_identity', eventId);
+    const rep = e.ip ? await this.stores.ipReputation.get(e.ip) : null;
+    e.asn = rep?.asn ?? null;
+    e.networkType = rep?.networkType ?? null;
+    e.score = SCORED_TYPES.has(e.type) ? await this.scorer.score(e, sellerId, this.history) : null;
+    await this._applyState(e, sellerId, identity);
+    const now = new Date(this.clock()).toISOString();
+    await this.stores.events.insert({ ...e, ingestedAt: now });
+    this.stats.ingested++;
+    this.stats.lastEventTs = e.ts;
+    this.stats.lastIngestedAt = now;
+    if (e.score) { this.latencies.push(e.score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
+    return { status: 'ingested', eventId, score: e.score };
+  }
+
+  async _applyState(e, sellerId, identity) {
+    const { devices } = this.stores;
+    const ts = e.ts;
+    if (e.deviceId) {
+      const d = (await devices.get(e.deviceId)) || { deviceId: e.deviceId, sellerId, firstSeen: ts, lastSeen: ts, loginCount: 0, failedLoginCount: 0, challengeCount: 0, blockCount: 0, runId: e.runId, simulated: e.simulated };
+      if (d.lastEventId === e.eventId) return this._applyRest(e, sellerId, identity);   // already counted by an earlier attempt
+      const next = { ...d, lastEventId: e.eventId };
+      if (e.type === 'LOGIN_SUCCESS') next.loginCount += 1;
+      if (e.type === 'LOGIN_FAILED') next.failedLoginCount += 1;
+      if (e.type === 'MFA_CHALLENGE_ISSUED') next.challengeCount += 1;
+      if (ts > next.lastSeen) next.lastSeen = ts;
+      if (ts < next.firstSeen) next.firstSeen = ts;
+      next.trust = DeviceStore.trustOf(next);
+      await devices.save(next);
+    }
+    return this._applyRest(e, sellerId, identity);
+  }
+
+  async _applyRest(e, sellerId, identity) {
+    const { sessions, journal } = this.stores;
+    const ts = e.ts;
+    if (e.type === 'LOGIN_SUCCESS' && e.sessionId) {
+      await sessions.save({
+        sessionId: e.sessionId, sellerId, deviceId: e.deviceId, ip: e.ip, asn: e.asn, networkType: e.networkType, geo: e.geo,
+        userAgent: e.userAgent, createdAt: ts, lastSeenAt: ts, status: 'ACTIVE', riskScore: e.score?.value ?? null,
+        riskBand: e.score?.band ?? null, mfaMethod: e.mfaMethod, stepUpSatisfied: false, runId: e.runId, simulated: e.simulated
+      });
+    } else if (e.sessionId) {
+      const s = await sessions.get(e.sessionId);
+      if (s) {
+        const next = { ...s, lastSeenAt: ts > s.lastSeenAt ? ts : s.lastSeenAt };
+        if (e.score && (next.riskScore === null || next.riskScore === undefined || e.score.value > next.riskScore)) { next.riskScore = e.score.value; next.riskBand = e.score.band; }
+        if (e.type === 'SESSION_EXPIRED') next.status = 'EXPIRED';
+        if (e.type === 'SESSION_REVOKED') next.status = 'REVOKED';
+        await sessions.save(next);
+      }
+    }
+    const field = CHANGE_EVENT_FIELDS[e.type];
+    if (field) {
+      const after = field === 'mfa' ? { enabled: true, method: e.change.after.method } : e.change.after;
+      try {
+        await journal.append({ entryId: `JRN-${e.eventId}`, sellerId, field, before: journalValue(field, identity), after, sessionId: e.sessionId, actor: e.sessionId ? 'seller' : 'system', sourceEventId: e.eventId, compensates: null, ts, runId: e.runId, simulated: e.simulated });
+      } catch (err) {
+        if (err?.code !== 'journal_entry_exists') throw err;   // re-delivery after a partial write: the entry is already there
+      }
+      await this.identities.applyChange(sellerId, field, e.change.after, ts);
+    }
+    if (e.type === 'PASSWORD_RESET_COMPLETED') await this.identities.setPasswordChangedAt(sellerId, ts);
+  }
+
+  async start({ streaming }) {
+    this.stop();
+    if (!streaming?.createConsumerGroup) throw Object.assign(new Error('streaming engine unavailable'), { code: 'streaming_unavailable' });
+    this.group = streaming.createConsumerGroup(this.groupId, AUTH_TOPIC);
+    this.group.addConsumer?.(this.consumerId);
+    this.timer = setInterval(() => { this._poll().catch(err => this.log(`[ato] ingestion poll failed: ${errorCode(err)}`)); }, this.pollMs);
+    this.timer.unref?.();
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  async _poll() {
+    if (this.busy || !this.group) return 0;
+    this.busy = true;
+    let n = 0;
+    try {
+      const messages = (await this.group.poll(this.consumerId, this.batch)) || [];
+      for (const m of messages) { await this.ingest(m.value); n++; }   // sequential: per-seller order is kept (key = sellerId)
+    } finally {
+      this.busy = false;
+    }
+    return n;
+  }
+
+  /** F2: the Kafka engine connects its consumer in the background and exposes it as `_kafkaConsumer` once subscribed
+   *  (null until then, and forever if the connect failed); the in-process engine's group has no such property. */
+  _consumerReady() {
+    if (!this.group) return false;
+    return '_kafkaConsumer' in this.group ? Boolean(this.group._kafkaConsumer) : true;
+  }
+
+  status() {
+    const consumerReady = this._consumerReady();
+    return {
+      topic: AUTH_TOPIC, groupId: this.groupId, consuming: Boolean(this.group && this.timer && consumerReady), consumerReady,
+      ...this.stats, rejectedBy: { ...this.stats.rejectedBy }, latencyMs: percentiles(this.latencies)
+    };
+  }
+}
+
+export function createAtoIngestion({ getDb, getThresholds, groupId, pollMs, log, clock } = {}) {
+  const opts = { getDb, accountField: ACCOUNT_FIELD };
+  const stores = {
+    events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts),
+    journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), ipReputation: new IpReputationStore({ getDb })
+  };
+  const identities = new IdentityStore({ getDb });
+  const history = new AuthHistory({ ...stores, identityOf: (id) => identities.get(id), externalSignals: messagingRestrictions({ getDb }) });
+  return new AtoIngestion({
+    stores, identities, history, scorer: createAtoScorer(getThresholds ? { getThresholds } : {}),
+    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {})
+  });
+}

@@ -1,0 +1,26 @@
+{
+  "version": "ato-weights-v1",
+  "featuresVersion": "ato-features-v1",
+  "description": "ATO-1 deterministic weights (points per unit signal; the sum is capped at 100). Changing any number requires a new version file; every score records weightsVersion.",
+  "weights": {
+    "device_new": 20,
+    "device_untrusted": 15,
+    "travel_kmh": 25,
+    "network_risk": 15,
+    "ip_abuse": 10,
+    "login_hour_deviation": 8,
+    "fail_velocity_account": 15,
+    "fail_velocity_ip": 15,
+    "fail_velocity_device": 10,
+    "mfa_method": 5,
+    "recent_sensitive_changes": 12,
+    "action_sensitivity": 10,
+    "session_mismatch": 25,
+    "external_restriction_7d": 8,
+    "campaign_infra": 0
+  },
+  "critical": [
+    { "feature": "travel_kmh", "rawGte": 1000 },
+    { "feature": "session_mismatch", "rawEq": "device" }
+  ]
+}

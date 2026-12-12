@@ -2,7 +2,7 @@
 /** auth_events store. Indexed db_ops.query lookups (expression indexes on account/ip/deviceId/type + ts, runId, ts); every
  *  result is re-filtered in JS because the in-memory fallback ignores WHERE (scan-store pattern). ts is ISO-8601 UTC, so
  *  text comparison orders correctly. Queries return newest first, so a limit keeps the newest rows (F7). */
-import { assertField, rowData, byTsThenId, lastAscending } from './fields.js';
+import { assertField, rowData, byTsThenId, lastAscending, queryAllByRun } from './fields.js';
 
 const TABLE = 'auth_events';
 const PK = 'event_id';
@@ -56,13 +56,5 @@ export class EventStore {
     return { events: lastAscending(events, limit, cmp), truncated: events.length > limit };
   }
 
-  async listByRun(runId, limit = 1000) {
-    // never silently truncate (cleanup relies on it): re-read with a doubled limit until the db returns fewer rows than asked
-    let fetch = limit;
-    for (;;) {
-      const rows = await this.getDb().query(TABLE, "data->>'runId' = ?", [runId], fetch);
-      if (rows.length < fetch) return rows.map(rowData).filter(e => e && e.runId === runId);
-      fetch *= 2;
-    }
-  }
+  listByRun(runId, limit = 1000) { return queryAllByRun(this.getDb(), TABLE, runId, limit); }
 }
