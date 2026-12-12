@@ -1218,7 +1218,24 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - ATLAS and NIST rows are curated subsets; OWASP Agentic Top 10 2026 is not mapped; the ASI T9 suffix is unverified.
   - ISO/IEC 42001 numbers come from public summaries (secondary), not the standard text.
   - The EU AI Act high-risk classification is not assessed.
-- Real-run results: added by the controller after 13b.
+- **Real results (2026-12-12):**
+  - **Migration 021** applied. Append-only triggers verified live in a rolled-back transaction: UPDATE, DELETE and TRUNCATE are each rejected.
+  - **Gateway boot:** `[safety] audit log on (hash-chained, append-only)`, `fairness audits: weekly windows, checked every 6 h`, 25 policies, 8 layers.
+  - **Reviewers:** `rana` and `reviewer-2` added. Their tokens are in 0600 files in the controller scratchpad and were never printed.
+  - **Audit chain:**
+    - Verify reported ok after the reviewer adds (2 entries, no broken link).
+    - After the integration suite the log holds 28 permanent entries: 11 `audit.selftest`, 7 `containment.mode_changed` and 3 `control.kill_switch` (phase-a suite toggles), 4 `reviewer.added`, 2 `reviewer.deactivated`, 1 `appeal.decided`.
+    - The suite's live `verify()` is ok.
+  - **Coverage** (covered / partial / gap): OWASP LLM 2025 6/4/0 of 10; OWASP Agentic v1.1 8/7/2 of 17; ATLAS 26/23/0 of 49; NIST AI RMF 13/20/3 of 36; EU AI Act 2/7/0 of 9; ISO/IEC 42001 5/18/15 of 38.
+  - **Cards:** 25 policy cards, 15 model cards, none unavailable.
+  - **First fairness audit** `FA-20261212-f753` (window 2026-12-05 to 12-12):
+    - Checks fell in the 1–19 bucket, so every group (language from the country proxy, country, account age) is "insufficient data".
+    - 0 alerts. This is the honest outcome under shadow modes with low traffic; the minimum cell is unchanged.
+  - **Seller appeal route smoke:** an unknown target gets 404 `target_not_found`, a malformed body gets 400, and no appeal was created.
+  - **UI** `/trust-safety/governance`: all sections render, the chain verifies intact, the Review Queue appeals link navigates, no page errors.
+  - **Integration:** 11 files, 85 tests pass (7/7 phase e).
+  - **Snapshots:** policy modes and containment identical. Controls identical except the kill-switch timestamp (the phase-a suite toggles it off→on→off). Row counts for 7 production tables unchanged.
+  - **Paid:** $0.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
