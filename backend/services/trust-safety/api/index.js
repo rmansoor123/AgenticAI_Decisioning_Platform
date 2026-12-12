@@ -22,6 +22,7 @@ import { isMissingPhaseETable } from '../../../agents/core/safety/governance/tab
 import { normalizeReviewer } from '../../../agents/core/safety/governance/reviewer-store.js';
 import { governanceFor } from '../governance/services.js';
 import { requireReviewer } from './reviewer-auth.js';
+import { summarizeAudit, publicAudit, AUDIT_ID_RE } from '../../../agents/core/safety/governance/fairness-store.js';
 import { AppealError, APPEAL_ID_RE } from '../appeals/appeal-service.js';
 import { appealMetrics } from '../../../agents/core/safety/governance/appeal-metrics.js';
 import { slimVerdict } from '../../../agents/core/safety/verdict-store.js';
@@ -802,6 +803,23 @@ router.get('/governance/audit', adminRead, govHandle(async (req, res) => {
   if (!rt.audit) return phaseEMissing(res);
   const type = AUDIT_EVENT_TYPES.includes(req.query.type) ? req.query.type : null;
   res.json({ success: true, data: await rt.audit.list({ limit: parseLimit(req.query.limit, 50), beforeSeq: intParam(req.query.beforeSeq), type }) });
+}));
+
+// Fairness audits (phase e): OPEN reads. Decision: stored audits hold only bucketed sizes, 2-dp rates/ratios, flagged alerts and
+// bucketed totals (no seller ids, exact counts or content), and the actor name is stripped here, so nothing beyond the
+// aggregates is exposed. Nothing here changes a policy (E1): alerts are inputs to human review.
+router.get('/governance/fairness', govHandle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  const history = await governanceFor(rt).fairnessStore.list({ limit: parseLimit(req.query.limit, 20) });
+  res.json({ success: true, data: { latest: history[0] ? publicAudit(history[0]) : null, history: history.map(summarizeAudit) } });
+}));
+
+router.get('/governance/fairness/:auditId', govHandle(async (req, res) => {
+  const rt = runtimeOr503(res); if (!rt) return;
+  if (!AUDIT_ID_RE.test(req.params.auditId)) return bad(res, 'auditId must look like FA-YYYYMMDD-xxxx');
+  const audit = await governanceFor(rt).fairnessStore.get(req.params.auditId);
+  if (!audit) return res.status(404).json({ success: false, error: 'Fairness audit not found' });
+  res.json({ success: true, data: publicAudit(audit) });
 }));
 
 // Appeals (phase e). Queue, appeal text and reviewer ids: admin read. Decisions: admin token (router gate) + per-reviewer token.

@@ -66,3 +66,22 @@ describe('audit API (plan e Task 3)', () => {
     }
   });
 });
+
+describe('fairness API (plan e Task 8)', () => {
+  it('serves the latest audit and a summary history (open: aggregates only); 404 for an unknown id; 400 for a bad id', async () => {
+    const { FairnessStore } = await import('../../../agents/core/safety/governance/fairness-store.js');
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    const db = fakeQueryDb();
+    const store = new FairnessStore({ getDb: () => db, now: () => '2026-12-12T00:00:00.000Z' });
+    const audit = await store.record({ windowStart: '2026-12-05T00:00:00.000Z', windowEnd: '2026-12-12T00:00:00.000Z', windowDays: 7, actor: 't', source: { scans: '1-19', messages: '0', sellersMissing: '0', truncated: false }, result: { config: {}, totals: { checks: '1-19', sellers: '1-19' }, dimensions: {}, alerts: [] } });
+    setSafetyRuntime(baseRuntime({ getDb: () => db, labelStore: { list: async () => [] }, verdictStore: { get: async () => null } }));
+    const r = await get('/governance/fairness');
+    expect(r.body.data.latest.auditId).toBe(audit.auditId);
+    expect(r.body.data.history).toEqual([expect.objectContaining({ auditId: audit.auditId, alertCount: 0 })]);
+    expect((await get(`/governance/fairness/${audit.auditId}`)).body.data.auditId).toBe(audit.auditId);
+    expect(r.body.data.latest.actor).toBeUndefined();   // the open read carries aggregates only: no actor name
+    expect(JSON.stringify(r.body)).not.toMatch(/"actor"/);
+    expect((await get('/governance/fairness/FA-20200101-0000')).status).toBe(404);
+    expect((await get('/governance/fairness/drop')).status).toBe(400);
+  });
+});

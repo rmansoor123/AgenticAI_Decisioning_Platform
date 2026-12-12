@@ -371,6 +371,7 @@ import { MessagingStore } from '../services/trust-safety/messaging/messaging-sto
 import { SenderRateLimiter } from '../services/trust-safety/messaging/sender-rate-limiter.js';
 import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
 import { createSellerAppealsRouter } from '../services/trust-safety/appeals/seller-api.js';
+import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/governance/fairness-runner.js';
 import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
@@ -1174,6 +1175,15 @@ if (process.env.SAFETY_SCANNERS_ENABLED !== 'false' && scanSafetyRuntime) {
   }
 } else {
   console.log('[safety] scanners disabled');
+}
+
+// Fairness audits (phase e): free in-process due-check every 6 h, weekly windows, no LLM; SAFETY_FAIRNESS_AUDITS=false disables.
+// The first tick is 10 min after boot (it stores an audit if none exists): run `npm run safety:fairness` before it, or --dry-run.
+// The scheduler never throws into the gateway and stops itself (one warning) when migration 021 is absent.
+if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
+  const fairnessStore = governanceFor(getSafetyRuntime()).fairnessStore;
+  startFairnessAudits({ store: fairnessStore, run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler' }) });
+  console.log('[safety] fairness audits: weekly windows, checked every 6 h');
 }
 
 // Observability
