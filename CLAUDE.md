@@ -1170,6 +1170,56 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **Data and modes:** policy, containment and controls are identical to the snapshots, and row counts for 8 production tables are unchanged. Integration: 10 files, 78 tests pass (6/6 d2).
   - **Paid:** d2 spent about $0.33. Phase d total is about $1.18 of $5.
 
+### Phase (e) governance: coverage matrix, fairness audits, appeals, audit log, cards
+
+- **Plan:** `docs/superpowers/plans/2026-12-12-ai-trust-safety-phase-e.md`.
+- **Migration 021** (`backend/shared/common/migrations/021-ai-trust-safety-e.pg.sql`):
+  - `safety_audit_log` (append-only: triggers reject UPDATE/DELETE/TRUNCATE; unique `seq` and `prevHash`), `safety_appeals`, `safety_fairness_audits`, `safety_reviewers`.
+  - Without it: audit off (one warning), governance routes 503, boot continues.
+- **Audit log** (`core/safety/governance/audit-log.js`):
+  - Entry `{ v, seq, entryId, at, type, actor, subject, summary, refs, prevHash, entryHash }`; `entryHash = sha256(canonicalJson(body))` (sorted keys, no whitespace = JCS for our values); genesis prevHash 64 zeros.
+  - Writers serialise through an in-process queue plus the unique indexes, with retries on 23505.
+  - Hooked via an optional `audit` on `PolicyRegistry`, `SafetyControls` and `ManifestRegistry` (`notifyAudit`: never throws, never awaited). Audited: policy create/register/update/rollback/metrics/promote/demote/mode change, kill switch, quarantine/release, containment mode changes and discovered-tool approvals (gatekeeper overrides), appeal decisions, reviewer add/deactivate.
+  - Not audited: generic `PATCH /api/cases/:id/status`.
+  - Write failures: counter on `/governance/audit/status` plus event `safety:audit:write_failed { type, at }`.
+  - API: `/governance/audit/status`, `/governance/audit/verify` (open, returns no entry content), `/governance/audit` (admin read).
+- **Reviewer identity:**
+  - `npm run safety:reviewers -- --command add --id <id> --out <absolute file>` (token to a new 0600 file, never printed), `--command list`, `--command deactivate --id <id>`.
+  - Appeal decisions need the admin token **and** `X-Safety-Reviewer-Token`; the reviewer id comes from the token.
+  - Review-queue labels still use a free-text actor: use your reviewer id there.
+- **Appeals** (`services/trust-safety/appeals/`):
+  - Sellers appeal their held/blocked messages and scanner-blocked listings or seller images: `POST /api/trust-safety/seller-appeals` (unauthenticated like messaging; per-IP and per-seller limits; text 10-2000 chars stored PII-redacted). `GET /api/trust-safety/seller-appeals?sellerId=` returns status fields only.
+  - One OPEN appeal per target; re-filing is allowed after a decision.
+  - Admin: `/governance/appeals[?status]`, `/governance/appeals/:id`, `POST /governance/appeals/:id/decision { outcome: overturned|upheld, note, applyToHold }`, `/governance/appeals/metrics`, `/governance/reviewers`.
+  - The second reviewer must not be any earlier reviewer of the content (server-side, recomputed at decision).
+  - The outcome becomes a `safety_labels` row with `source: 'appeal'` (overturned -> benign); appeal-adjusted precision shows on `/labels/metrics`, `/governance/appeals/metrics` and the policy cards. Appeal labels never auto-demote: **AutoDemoter ignores them**.
+  - A held message is released on an overturned appeal only when the reviewer opts in (`applyToHold`), through the existing `safety:label:recorded` path. Listings: existing human route `PATCH /api/listing/listings/:id/status`. Images: recorded only.
+- **Fairness audits:**
+  - Seller-attributed checks (completed scans + seller messages) by language (country-derived proxy), country and account-age band.
+  - Rates flag/escalate/block/actioned on would-be and effective bases. Reference = largest eligible group. Min cell 20 checks and 5 sellers. Alerts at ratio < 0.8 or > 1.25 with >= 3 events; `reference_zero` when the reference rate is 0.
+  - Output is bucketed by design (size ranges, 2-dp rates, bucketed totals) so small groups cannot be recovered by differencing.
+  - Weekly windows via a 6-hourly due-check in the gateway (`SAFETY_FAIRNESS_AUDITS=false` disables); CLI `npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--dry-run]`.
+  - API `/governance/fairness`, `/governance/fairness/:auditId`.
+- **Coverage matrix:**
+  - `core/safety/governance/frameworks.js` holds the IDs and sources: OWASP LLM 2025; OWASP ASI Agentic Threats v1.1 T1-T17; MITRE ATLAS 2026.11 (curated 49); NIST AI RMF 1.0 (36 subcategories); EU AI Act Arts 9-15, 72, 86; ISO/IEC 42001 Annex A (38, numbers from public summaries, paraphrased titles).
+  - Mappings live in `coverage-core.js` (agent pack and core controls) and `services/trust-safety/governance/coverage-marketplace.js`.
+  - `GET /governance/coverage`; a new unmapped policy shows as an error. The controls list is static (hand-maintained, not discovered).
+- **Cards:** `GET /governance/cards`, `/governance/cards/policies/:policyId`. Policy cards come from the registry plus shared appeal metrics, fairness alerts, coverage and the latest eval run. Model cards come from the `ml_models` registries, `model_card.json` (whitelisted fields) and `circuit_breaker` lab reports; anything missing goes to `missing[]`.
+- **UI:** `/trust-safety/governance` (coverage, fairness, appeals, audit log + verification, cards); the Review Queue has an Appeals link.
+- **Env:** `SAFETY_FAIRNESS_AUDITS` (default true), `SAFETY_APPEALS_IP_PER_MINUTE` (10), `SAFETY_APPEALS_PER_SELLER_PER_DAY` (5).
+- **Integration test** (`__tests__/phase-e.integration.js`, controller-run on the live stack): appends PERMANENT audit entries by design (`audit.selftest`, two `reviewer.added`, two `reviewer.deactivated`, one `appeal.decided`, plus the phase-a suite's containment/kill-switch toggles). Fixture rows are deleted; fixture reviewers are deactivated.
+- **Known limits:**
+  - The SQLite audit log is not append-only (schema parity only); production is Postgres.
+  - The second-reviewer rule matches normalised reviewer ids (NFKC, whitespace, case); review-queue names are free text and self-declared (F3 limit), so a reviewer can evade it by using a different name.
+  - Seller identity on the appeal route is honour-system (no seller auth exists, same as messaging).
+  - One gateway process is assumed for the per-appeal decision lock.
+  - The listing "next step" after an overturned appeal is a caveat, not a restore: the scanner safety record stays and later system writes re-suspend the listing (F5).
+  - Fairness data are thin under shadow modes (most groups "insufficient data"); language is a proxy.
+  - ATLAS and NIST rows are curated subsets; OWASP Agentic Top 10 2026 is not mapped; the ASI T9 suffix is unverified.
+  - ISO/IEC 42001 numbers come from public summaries (secondary), not the standard text.
+  - The EU AI Act high-risk classification is not assessed.
+- Real-run results: added by the controller after 13b.
+
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)
