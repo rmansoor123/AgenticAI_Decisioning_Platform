@@ -5,9 +5,10 @@
  *  `expiresAt` is the hold's EFFECTIVE expiry: heldAt + 72 h at creation (kept as `initialExpiresAt`), moved to the
  *  extension when a case extends the hold. The expiry scan is bounded on (status, expiresAt) — the migration 023 index —
  *  so an extended hold is outside the scan until its extension passes and can never crowd a due hold out of a page
- *  (controller ruling m3). Rows carry ids, amounts, versions, scores, stage and reason codes only (no PII). */
+ *  (controller ruling m3). Case-bound holds (plan ATO-3 ruling 5) carry the sentinel expiry CASE_BOUND_EXPIRES_AT and
+ *  never expire while their recovery case lives. Rows carry ids, amounts, versions, scores, stage and reason codes only (no PII). */
 import { createHash } from 'crypto';
-import { rowData, queryAllByRun, isIsoTs } from '../../agents/core/account-security/fields.js';
+import { rowData, queryAllByRun, queryAllWhere, isIsoTs } from '../../agents/core/account-security/fields.js';
 import { ACCOUNT_SECURITY_CASE_TYPE } from './constants.js';
 
 const TABLE = 'ato_payout_holds';
@@ -22,6 +23,20 @@ export const HOLD_LIST_WINDOW_MS = 2592000000;
 export const ATO_CASE_ID_RE = /^CASE-ATO-[0-9A-F]{12}$/;
 const CASE_TYPE = ACCOUNT_SECURITY_CASE_TYPE;
 export const holdIdFor = (eventId) => `HLD-${createHash('sha256').update(`hld:${eventId}`).digest('hex').slice(0, 16)}`;
+
+/** Case-bound holds (plan ATO-3 ruling 5): the sentinel effective expiry keeps them out of the (status, expiresAt < now)
+ *  scan, so they never expire while their recovery case lives; the case's release step releases them. */
+export const CASE_BOUND_EXPIRES_AT = '9999-12-31T23:59:59.999Z';
+export const caseHoldIdFor = (caseId, eventId) => `HLD-${createHash('sha256').update(`chld:${caseId}:${eventId}`).digest('hex').slice(0, 16)}`;
+
+/** The audit entry for a hold change outside an action (sweeper expiry, analyst release, recovery). Defined once (F5): the
+ *  executor and the recovery service both emit it. Summary and refs of non-case-bound holds are exactly ATO-2's. */
+export function holdChangeAuditEvent(hold, { actor }) {
+  const summary = { holdStatus: hold.status, releaseReason: hold.releaseReason ?? null, policyVersion: hold.policyVersion ?? null };
+  if (hold.caseBound === true) summary.caseBound = true;
+  const refs = [hold.actionId, hold.holdId, ...(hold.caseBound === true ? [hold.caseId] : [])].filter(Boolean);
+  return { type: 'account_security.payout_hold_changed', actor, subject: { kind: 'account', id: hold.sellerId }, summary, refs };
+}
 const invalid = (why) => Object.assign(new Error(`invalid hold change: ${why}`), { code: 'invalid_hold_change', reason: why });
 
 export class PayoutHoldStore {
@@ -55,13 +70,79 @@ export class PayoutHoldStore {
     if (!h || h.status !== 'HELD' || !isIsoTs(untilIso) || !(untilIso > h.expiresAt)) throw invalid('extend');
     if (typeof caseId !== 'string' || !ATO_CASE_ID_RE.test(caseId)) throw invalid('case_id_format');
     if (Date.parse(untilIso) > this.clock() + MAX_EXTENSION_MS) throw invalid('extension_too_long');
-    const c = rowData(await this.getDb().getById('cases', 'case_id', caseId));
-    if (!c) throw invalid('case_not_found');
-    if (c.type !== CASE_TYPE) throw invalid('case_not_account_security');
-    if (String(c.sellerId) !== String(h.sellerId)) throw invalid('case_seller_mismatch');
+    await this._assertCase(caseId, h.sellerId);
     const next = { ...h, initialExpiresAt: h.initialExpiresAt ?? h.expiresAt, expiresAt: untilIso, extendedUntil: untilIso, caseId };
     await this.getDb().insert(TABLE, PK, holdId, next);
     return next;
+  }
+
+  /** An existing account_security case of this seller (reasons: case_id_format, case_not_found,
+   *  case_not_account_security, case_seller_mismatch). */
+  async _assertCase(caseId, sellerId) {
+    if (typeof caseId !== 'string' || !ATO_CASE_ID_RE.test(caseId)) throw invalid('case_id_format');
+    const c = rowData(await this.getDb().getById('cases', 'case_id', caseId));
+    if (!c) throw invalid('case_not_found');
+    if (c.type !== CASE_TYPE) throw invalid('case_not_account_security');
+    if (String(c.sellerId) !== String(sellerId)) throw invalid('case_seller_mismatch');
+    return c;
+  }
+
+  /** Recovery freeze: a HELD hold now lives as long as the case (sentinel expiry). Idempotent for the same case. */
+  async bindToCase(holdId, { caseId, atIso }) {
+    const h = await this.get(holdId);
+    if (!h || h.status !== 'HELD') throw invalid('bind');
+    await this._assertCase(caseId, h.sellerId);
+    if (h.caseBound === true && h.caseId === caseId) return h;
+    const next = { ...h, initialExpiresAt: h.initialExpiresAt ?? h.expiresAt, expiresAt: CASE_BOUND_EXPIRES_AT, caseBound: true, caseId, boundAt: atIso };
+    await this.getDb().insert(TABLE, PK, holdId, next);
+    return next;
+  }
+
+  /** Recovery freeze: a case hold on a pending payout (id per case + event; idempotent). */
+  async createCaseHold({ caseId, sellerId, eventId, amount, atIso, runId = null, simulated = false }) {
+    if (!eventId || !sellerId || !isIsoTs(atIso)) throw invalid('create');
+    await this._assertCase(caseId, sellerId);
+    const holdId = caseHoldIdFor(caseId, eventId);
+    const existing = await this.get(holdId);
+    if (existing) return { hold: existing, created: false };
+    const hold = {
+      holdId, sellerId, eventId, amount: Number.isFinite(amount) ? amount : null, status: 'HELD', heldAt: atIso,
+      expiresAt: CASE_BOUND_EXPIRES_AT, initialExpiresAt: CASE_BOUND_EXPIRES_AT, extendedUntil: null, caseId, caseBound: true, boundAt: atIso,
+      releasedAt: null, releaseReason: null, actionId: null, policyId: null, policyVersion: null, mode: null, score: null,
+      weightsVersion: null, killChainStage: null, killChainVersion: null, reasonCodes: ['recovery_freeze'], runId, simulated: simulated === true
+    };
+    await this.getDb().insert(TABLE, PK, holdId, hold);
+    return { hold, created: true };
+  }
+
+  /** Every hold of a case (bound or extended by it), newest heldAt first (exhaustive by the caseId index). */
+  async listByCase(caseId, limit = 500) {
+    const rows = await queryAllWhere(this.getDb(), TABLE, "data->>'caseId' = ?", [caseId], (h) => h.caseId === caseId, limit);
+    return rows.sort((a, b) => String(b.heldAt).localeCompare(String(a.heldAt)) || String(b.holdId).localeCompare(String(a.holdId))).slice(0, limit);
+  }
+
+  /** Every HELD hold of a seller (exhaustive; freeze binds them all). */
+  listHeldBySeller(sellerId) {
+    return queryAllWhere(this.getDb(), TABLE, "data->>'sellerId' = ?", [sellerId], (h) => h.sellerId === sellerId && h.status === 'HELD');
+  }
+
+  /** The seller's case-bound holds whatever their age (bounded on the sentinel expiry in the WHERE clause). */
+  async listCaseBoundBySeller(sellerId, limit = 200) {
+    const rows = (await this.getDb().query(TABLE, "data->>'sellerId' = ? AND data->>'expiresAt' >= ?", [sellerId, CASE_BOUND_EXPIRES_AT], limit)).map(rowData)
+      .filter(h => h && h.sellerId === sellerId && h.caseBound === true);
+    return rows.sort((a, b) => String(b.heldAt).localeCompare(String(a.heldAt)));
+  }
+
+  /** The recovery release (or a false-positive close): every HELD hold of the case, to the payout account now on file. */
+  async releaseByCase(caseId, { reason, atIso, releasedToLast4 = null }) {
+    const out = [];
+    for (const h of await this.listByCase(caseId)) {
+      if (h.status !== 'HELD' || h.caseId !== caseId) continue;
+      const next = { ...h, status: 'RELEASED', releasedAt: atIso, releaseReason: String(reason).slice(0, 40), releasedToLast4: /^\d{4}$/.test(String(releasedToLast4)) ? String(releasedToLast4) : null };
+      await this.getDb().insert(TABLE, PK, h.holdId, next);
+      out.push(next);
+    }
+    return out;
   }
 
   async release(holdId, reason, atIso) {

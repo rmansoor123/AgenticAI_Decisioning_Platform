@@ -25,7 +25,7 @@ import { maskChangeValue, maskEmail, maskIdentity, maskMfa } from './mask.js';
 import { KillChainStore } from '../../agents/core/account-security/kill-chain-store.js';
 import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 import { ActionStore } from './action-store.js';
-import { PayoutHoldStore } from './payout-holds.js';
+import { PayoutHoldStore, CASE_BOUND_EXPIRES_AT } from './payout-holds.js';
 import { summarizeEvents, summarizeActions, summarizeChains } from './overview.js';
 import { errorCode, OUTCOMES } from './constants.js';
 import { BAND_RANK as RANK } from '../../agents/core/account-security/bands.js';
@@ -86,12 +86,16 @@ export const actionView = (a) => ({
 });
 export const chainView = (c) => (c ? { stage: c.stage, score: c.score, reasons: c.reasons || [], startedAt: c.startedAt ?? null, lastEventTs: c.lastEventTs ?? null, hits: (c.hits || []).map(h => ({ stage: h.stage, ts: h.ts })) } : null);
 /** Payout holds (Task 7 carry): expiresAt is the EFFECTIVE expiry; initialExpiresAt the 72 h one; extendedUntil a case's extension. */
-export const holdView = (h) => ({
-  holdId: h.holdId, status: h.status, amount: h.amount ?? null, heldAt: h.heldAt, expiresAt: h.expiresAt, initialExpiresAt: h.initialExpiresAt ?? h.expiresAt,
-  extendedUntil: h.extendedUntil ?? null, caseId: h.caseId ?? null, releasedAt: h.releasedAt ?? null, releaseReason: h.releaseReason ?? null,
-  actionId: h.actionId ?? null, policyId: h.policyId ?? null, policyVersion: h.policyVersion ?? null, mode: h.mode ?? null, score: h.score ?? null,
-  killChainStage: h.killChainStage ?? null, reasonCodes: codesOnly(h.reasonCodes)
-});
+export const holdView = (h) => {
+  const caseBound = h.caseBound === true;
+  const real = (v) => (v === CASE_BOUND_EXPIRES_AT ? null : v);
+  return {
+    holdId: h.holdId, status: h.status, amount: h.amount ?? null, heldAt: h.heldAt, expiresAt: caseBound ? null : h.expiresAt, initialExpiresAt: real(h.initialExpiresAt ?? h.expiresAt),
+    extendedUntil: h.extendedUntil ?? null, caseId: h.caseId ?? null, caseBound, releasedAt: h.releasedAt ?? null, releaseReason: h.releaseReason ?? null, releasedToLast4: h.releasedToLast4 ?? null,
+    actionId: h.actionId ?? null, policyId: h.policyId ?? null, policyVersion: h.policyVersion ?? null, mode: h.mode ?? null, score: h.score ?? null,
+    killChainStage: h.killChainStage ?? null, reasonCodes: codesOnly(h.reasonCodes)
+  };
+};
 
 /** Open /status whitelist (controller ruling on T10 concern 2): only these keys, each of a declared kind, reach the open
  *  route; any other field a status() grows later is dropped, never passed through. Kinds: codes, counts, booleans, timestamps. */
@@ -280,7 +284,10 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const [acts, chainRow, holds] = await Promise.all([
         softPrevention(() => actionStore().listBySeller(sellerId, since, 200), []),
         softPrevention(() => chainStore().get(sellerId), null),
-        softPrevention(() => holdStore().listBySeller(sellerId, { sinceIso: since, limit: TIMELINE_HOLDS_MAX }), [])
+        softPrevention(async () => {
+          const [recent, bound] = await Promise.all([holdStore().listBySeller(sellerId, { sinceIso: since, limit: TIMELINE_HOLDS_MAX }), holdStore().listCaseBoundBySeller(sellerId, TIMELINE_HOLDS_MAX)]);
+          return [...new Map([...recent, ...bound].map(h => [h.holdId, h])).values()].sort((a, b) => String(b.heldAt).localeCompare(String(a.heldAt))).slice(0, TIMELINE_HOLDS_MAX);
+        }, [])
       ]);
       res.json({
         success: true,

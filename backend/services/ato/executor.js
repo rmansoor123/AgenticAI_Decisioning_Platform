@@ -23,6 +23,7 @@ import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
 import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, OUTCOMES, errorCode } from './constants.js';
 import { reasonCode } from './decide.js';
+import { holdChangeAuditEvent } from './payout-holds.js';
 import { KILL_CHAIN_CONFIG } from './kill-chain.js';
 import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 
@@ -234,7 +235,7 @@ export class ActionExecutor {
   /** Audit for a hold that changed outside an action (sweeper expiry, analyst release/extension). Ids and codes only;
    *  never awaited (notifyAudit), failure-isolated like every other audit entry. */
   auditHoldChange(hold) {
-    this._notify('account_security.payout_hold_changed', { [ACCOUNT_FIELD]: hold.sellerId }, { holdStatus: hold.status, releaseReason: hold.releaseReason ?? null, policyVersion: hold.policyVersion ?? null }, [hold.actionId, hold.holdId].filter(Boolean));
+    this._emit(holdChangeAuditEvent(hold, { actor: ACTOR }));
   }
 
   _audit(record) {

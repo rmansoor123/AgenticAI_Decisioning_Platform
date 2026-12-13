@@ -1,0 +1,12 @@
+{
+  "version": "ato-recovery-v1",
+  "description": "Recovery (spec §8; plan ATO-3 rulings 3, 5, 6, 16). settlementDelayMs: a payout request (PAYOUT_REQUESTED auth event) with no HELD hold settles this long after its request (or after its last hold was released/expired); freeze holds the pending ones. watchDays: unlock sets watchUntil = now + watchDays. Bounds keep every read and write per case finite.",
+  "settlementDelayMs": 86400000,
+  "watchDays": 14,
+  "maxReverifyAttempts": 5,
+  "defaultWindowDays": 7,
+  "maxWindowDays": 30,
+  "maxRollbackEntries": 50,
+  "maxLabelsPerCase": 500,
+  "maxPayoutsPerCase": 500
+}
