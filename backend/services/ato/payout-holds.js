@@ -143,6 +143,12 @@ export class PayoutHoldStore {
     return rows.sort((a, b) => String(b.heldAt).localeCompare(String(a.heldAt)));
   }
 
+  /** Every case-bound hold of a seller, any status (exhaustive; bounded on the sentinel expiry in the WHERE clause). A
+   *  released case hold keeps the sentinel, so a later case sees when an earlier one released it (final fix Minor 3). */
+  listAllCaseBoundBySeller(sellerId) {
+    return queryAllWhere(this.getDb(), TABLE, "data->>'sellerId' = ? AND data->>'expiresAt' >= ?", [sellerId, CASE_BOUND_EXPIRES_AT], (h) => h.sellerId === sellerId && h.caseBound === true);
+  }
+
   /** The recovery release (or a false-positive close): every HELD hold of the case, to the payout account now on file. */
   async releaseByCase(caseId, { reason, atIso, releasedToLast4 = null }) {
     const held = await queryAllWhere(this.getDb(), TABLE, "data->>'caseId' = ?", [caseId], (h) => h.caseId === caseId && h.status === 'HELD');   // exhaustive: no page limit

@@ -1,16 +1,19 @@
 // backend/services/ato/recovery/case-store.js — recovery cases in the existing case queue (plan ATO-3 ruling 2): cases
 // rows with type account_security (admin-gated, redacted without the token) and checkpoint ATO_RECOVERY. Every limited
 // query bounds createdAt in its WHERE clause or reads exhaustively.
-import { createHash } from 'crypto';
+import { randomBytes } from 'crypto';
 import { rowData, queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
-import { ACCOUNT_SECURITY_CASE_TYPE, RECOVERY_CHECKPOINT } from '../constants.js';
+import { RECOVERY_CHECKPOINT, isRecoveryCase, byCreatedDesc as byCreated } from '../constants.js';
 
 const TABLE = 'cases';
 const PK = 'case_id';
-/** CASE-ATO-<12 upper-case hex>: the executor's case id format, so the hold store's case validation applies unchanged. */
-export const recoveryCaseIdFor = (sellerId, openedAt) => `CASE-ATO-${createHash('sha256').update(`recovery:${sellerId}:${openedAt}`).digest('hex').slice(0, 12).toUpperCase()}`;
-export const isRecoveryCase = (c) => c?.type === ACCOUNT_SECURITY_CASE_TYPE && c?.checkpoint === RECOVERY_CHECKPOINT;
-const byCreatedDesc = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b.caseId).localeCompare(String(a.caseId));
+/** CASE-ATO-<12 upper-case hex>: the executor's case id format, so the hold store's case validation applies unchanged.
+ *  Random (final fix I5): the open case-queue route serves caseId and a createdAt, so an id derived from the seller id and
+ *  the open time would re-identify the seller under recovery. Open stays idempotent through the one-live-case-per-seller
+ *  rule (per-seller lock, openForSeller, create's exists check). */
+export const newRecoveryCaseId = () => `CASE-ATO-${randomBytes(6).toString('hex').toUpperCase()}`;
+export { isRecoveryCase };
+const byCreatedDesc = byCreated('caseId');
 
 export class RecoveryCaseStore {
   constructor({ getDb }) { this.getDb = getDb; }
@@ -44,8 +47,12 @@ export class RecoveryCaseStore {
     return (await this.listBySeller(sellerId)).find(c => c.status !== 'RESOLVED') ?? null;
   }
 
+  /** Final fix Minor 7: the status filter is in the WHERE clause, so older OPEN cases never drop behind newer RESOLVED ones. */
   async list({ sinceIso, status = null, limit = 200 }) {
-    const rows = (await this.getDb().query(TABLE, "data->>'checkpoint' = ? AND data->>'createdAt' >= ?", [RECOVERY_CHECKPOINT, sinceIso], limit * 4)).map(rowData)
+    const where = ["data->>'checkpoint' = ?", "data->>'createdAt' >= ?"];
+    const params = [RECOVERY_CHECKPOINT, sinceIso];
+    if (status) { where.push("data->>'status' = ?"); params.push(status); }
+    const rows = (await this.getDb().query(TABLE, where.join(' AND '), params, limit * 4)).map(rowData)
       .filter(c => isRecoveryCase(c) && String(c.createdAt) >= sinceIso && (!status || c.status === status));
     return rows.sort(byCreatedDesc).slice(0, limit);
   }

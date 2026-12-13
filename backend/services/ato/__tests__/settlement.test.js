@@ -33,6 +33,32 @@ describe('classifyPayouts', () => {
     expect(payoutsUnderBank(banks[1], banks, classified, at).map(p => p.eventId)).toEqual(['C']);
   });
 
+  it('I2: a payout is attributed to the bank on file at its SETTLEMENT time, not its request time', () => {
+    // request at t0, bank change at t0 + 1 h, settled at t0 + 24 h: the money went to the changed bank
+    const t0 = ts(48);
+    const change = { entryId: 'B-ATK', ts: new Date(Date.parse(t0) + 3600e3).toISOString() };
+    const [p] = classifyPayouts({ payouts: [{ eventId: 'P-before-change', amount: 700, ts: t0 }], holdsByEvent: new Map(), atIso: at, settlementDelayMs: DAY });
+    expect(p).toMatchObject({ status: 'settled', settledAt: new Date(Date.parse(t0) + DAY).toISOString(), attributeAt: new Date(Date.parse(t0) + DAY).toISOString() });
+    expect(payoutsUnderBank(change, [change], [p], at).map(x => x.eventId)).toEqual(['P-before-change']);
+    // requested under B1 but settling after a later change B2: it belongs to B2, not B1
+    const b1 = { entryId: 'B1', ts: ts(40) };
+    const b2 = { entryId: 'B2', ts: ts(30) };
+    const [q] = classifyPayouts({ payouts: [{ eventId: 'P-under-b1', amount: 1, ts: ts(39) }], holdsByEvent: new Map(), atIso: at, settlementDelayMs: DAY });
+    expect(payoutsUnderBank(b1, [b1, b2], [q], at)).toEqual([]);
+    expect(payoutsUnderBank(b2, [b1, b2], [q], at).map(x => x.eventId)).toEqual(['P-under-b1']);
+  });
+
+  it('I2: a pending or held payout settles no earlier than now, so it belongs to the bank on file now (the latest change)', () => {
+    const b1 = { entryId: 'B1', ts: ts(10) };
+    const b2 = { entryId: 'B2', ts: ts(5) };
+    const out = classifyPayouts({ payouts: [{ eventId: 'P-pending', amount: 1, ts: ts(12) }, { eventId: 'P-held', amount: 1, ts: ts(40) }], holdsByEvent: new Map([['P-held', [{ status: 'HELD' }]]]), atIso: at, settlementDelayMs: DAY });
+    expect(out.map(p => [p.eventId, p.status, p.attributeAt >= at])).toEqual([['P-pending', 'pending', true], ['P-held', 'held', true]]);
+    expect(payoutsUnderBank(b1, [b1, b2], out, at)).toEqual([]);
+    expect(payoutsUnderBank(b2, [b1, b2], out, at).map(p => p.eventId)).toEqual(['P-pending', 'P-held']);
+    const [blocked] = classifyPayouts({ payouts: [{ eventId: 'P-blk', amount: 1, ts: ts(4), blocked: 'account_recovering' }], holdsByEvent: new Map(), atIso: at, settlementDelayMs: DAY });
+    expect(payoutsUnderBank(b2, [b1, b2], [blocked], at)).toEqual([]);   // never paid: no bank
+  });
+
   it('the recovery config is versioned and validated', () => {
     expect(RECOVERY_CONFIG).toMatchObject({ version: 'ato-recovery-v1', settlementDelayMs: DAY, watchDays: 14, maxReverifyAttempts: 5 });
     expect(Object.isFrozen(RECOVERY_CONFIG)).toBe(true);

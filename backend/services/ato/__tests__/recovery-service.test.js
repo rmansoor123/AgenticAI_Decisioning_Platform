@@ -5,7 +5,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 import { sanitizeAuditEvent } from '../../../agents/core/safety/governance/audit-log.js';
 import { createRecoveryService, RecoveryError } from '../recovery/service.js';
-import { recoveryCaseIdFor } from '../recovery/case-store.js';
 import { IdentityStore } from '../identity-store.js';
 import { CASE_BOUND_EXPIRES_AT, holdIdFor } from '../payout-holds.js';
 import { RECOVERY_CONFIG } from '../settlement.js';
@@ -49,7 +48,7 @@ beforeEach(async () => {
 describe('open', () => {
   it('creates an account_security recovery case (OPEN), first reviewer = opener, window from the kill chain', async () => {
     const c = await svc.open({ sellerId: S }, A);
-    expect(c).toMatchObject({ caseId: recoveryCaseIdFor(S, ago(0)), type: 'account_security', checkpoint: 'ATO_RECOVERY', caseKind: 'ATO_RECOVERY', status: 'OPEN', priority: 'HIGH', sellerId: S, firstReviewer: 'alice', reviewers: ['alice'], runId: RUN, simulated: true });
+    expect(c).toMatchObject({ caseId: expect.stringMatching(/^CASE-ATO-[0-9A-F]{12}$/), type: 'account_security', checkpoint: 'ATO_RECOVERY', caseKind: 'ATO_RECOVERY', status: 'OPEN', priority: 'HIGH', sellerId: S, firstReviewer: 'alice', reviewers: ['alice'], runId: RUN, simulated: true });
     expect(c.caseId).toMatch(/^CASE-ATO-[0-9A-F]{12}$/);
     expect(c.recovery).toMatchObject({ step: 'OPENED', windowStart: ago(48), windowEnd: null, priorState: 'ACTIVE', configVersion: RECOVERY_CONFIG.version });
     expect(audits()).toEqual([expect.objectContaining({ type: 'account_security.recovery_step', actor: 'alice', summary: expect.objectContaining({ action: 'open', to: 'OPENED' }) })]);

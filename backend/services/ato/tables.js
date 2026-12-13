@@ -23,6 +23,14 @@ export const NOTIFICATION_TABLES = Object.freeze({ seller_notifications: 'notifi
 export const SHARED_RUN_TABLES = Object.freeze({ safety_labels: 'label_id', risk_events: 'event_id', cases: 'case_id' });
 const NAMES = new RegExp(`\\b(${[...Object.keys(ATO_TABLES), ...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES)].join('|')})\\b`);
 
+/** A missing-table error naming one of `names` (F5, final fix Minor 9): table-specific, so a missing table elsewhere (or
+ *  any other "does not exist" error) is never swallowed. A message-less 42P01 counts (the driver gave no table name). */
+export function isMissingTableNamed(err, names) {
+  const msg = String(err?.message || '');
+  if (err?.code === '42P01' && !msg) return true;
+  return new RegExp(`\\b(${names.join('|')})\\b`).test(msg) && (err?.code === '42P01' || /(does not exist|no such table)/i.test(msg));
+}
+
 export function isMissingAtoTable(err) {
   if (err?.code === '42P01') return true;
   const msg = String(err?.message || '');

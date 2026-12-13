@@ -26,8 +26,9 @@ import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, caseHoldIdFor, holdChangeAu
 import { ActionStore } from '../action-store.js';
 import { RECOVERY_CONFIG, classifyPayouts, payoutsUnderBank } from '../settlement.js';
 import { ATO_ACTION_CHECKPOINT } from '../policies/ato-pack.js';
-import { RecoveryCaseStore, recoveryCaseIdFor } from './case-store.js';
+import { RecoveryCaseStore, newRecoveryCaseId } from './case-store.js';
 import { NotificationStore } from '../notifications/store.js';
+import { isMissingTableNamed } from '../tables.js';
 
 export const ATTESTATION_CODES = Object.freeze(['id_document_checked', 'support_callback_verified', 'kyc_provider_verified']);
 export const CLOSE_REASON_CODES = Object.freeze(['no_takeover_found', 'owner_confirmed_activity', 'duplicate_case', 'owner_unreachable', 'verification_failed', 'other']);
@@ -38,7 +39,13 @@ const APPEAL_ID_RE = /^APL-[0-9A-Za-z]{12}$/;
 const DAY = 86400000;
 /** The audit actor of the orphaned case-hold backstop (a system sweep, not a reviewer). */
 export const BACKSTOP_ACTOR = 'ato-hold-backstop';
-const isMissingTable = (err) => err?.code === '42P01' || /does not exist|no such table/i.test(String(err?.message || ''));
+/** The detail view degrades only for the 024 notification and 021 appeal tables (F5: the shared table-specific check). */
+const DETAIL_SOFT_TABLES = Object.freeze(['seller_notifications', 'safety_appeals']);
+/** I4: the code of an MFA compensation recorded after the reset step (MFA stays reset; the old factor is not re-enabled). */
+export const MFA_SUPERSEDED_BY_RESET = 'mfa_superseded_by_reset';
+/** I3: payout outcomes that mark a request that did not go through (anything else, a missing outcome included, is live). */
+const FAILED_PAYOUT_OUTCOMES = Object.freeze(['failure', 'failed', 'denied', 'timeout', 'error', 'rejected', 'cancelled']);
+const sameBank = (a, b) => (a == null && b == null) || (a != null && b != null && String(a.token) === String(b.token) && String(a.last4) === String(b.last4));
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 export const round2 = (x) => Math.round(x * 100) / 100;
 
@@ -205,7 +212,7 @@ export class RecoveryService {
         if (sourceAppealId !== null && !APPEAL_ID_RE.test(String(sourceAppealId))) fail('invalid_request', 400);
         const first = normalizeReviewer(actor);
         const c = {
-          caseId: recoveryCaseIdFor(sellerId, at), type: ACCOUNT_SECURITY_CASE_TYPE, checkpoint: RECOVERY_CHECKPOINT, caseKind: RECOVERY_CHECKPOINT,
+          caseId: newRecoveryCaseId(), type: ACCOUNT_SECURITY_CASE_TYPE, checkpoint: RECOVERY_CHECKPOINT, caseKind: RECOVERY_CHECKPOINT,
           priority: 'HIGH', status: 'OPEN', sellerId, entityId: sellerId, entityType: 'SELLER_ACCOUNT', decision: 'RECOVERY', agentId: 'ATO_RECOVERY',
           riskScore: null, reasoning: null, firstReviewer: first, reviewers: [first], sourceCaseId, sourceAppealId, createdAt: at, updatedAt: at,
           recovery: {
@@ -227,12 +234,14 @@ export class RecoveryService {
     });
   }
 
-  /** F-m3: every hold that matters per payout: the seller's HELD holds, the case's own holds (bound or created) and the
-   *  payout's policy hold by id (released ones carry the release time). Deduplicated by hold id. */
+  /** F-m3: every hold that matters per payout: the seller's HELD holds, the case's own holds (bound or created), every
+   *  case-bound hold of the seller (final fix Minor 3: an earlier case's RELEASED case hold carries a recent release time,
+   *  so its payout is pending, not settled) and the payout's policy hold by id. Deduplicated by hold id. */
   async _holdsByEvent(caseId, sellerId, payouts) {
     const byId = new Map();
     const add = (h) => { if (h) byId.set(h.holdId, h); };
     (await this.holds.listHeldBySeller(sellerId)).forEach(add);
+    (await this.holds.listAllCaseBoundBySeller(sellerId)).forEach(add);
     (await this.holds.listByCase(caseId)).forEach(add);
     for (const p of payouts) add(await this.holds.get(holdIdFor(p.eventId)));
     const out = new Map();
@@ -252,8 +261,10 @@ export class RecoveryService {
         if (h.caseBound === true && h.caseId === c.caseId) continue;
         await this.holds.bindToCase(h.holdId, { caseId: c.caseId, atIso: at });
       }
-      const payouts = (await this.events.list({ by: 'account', key: c.sellerId, type: 'PAYOUT_REQUESTED', sinceIso: c.recovery.windowStart, untilIso: at, limit: this.config.maxPayoutsPerCase }))
-        .filter(p => p.outcome === 'success');
+      // Exhaustive (final fix Minor 2: no pending payout can fall out of the snapshot); a missing outcome is a live request
+      // (I3: the event schema makes it optional), only an explicit failure outcome is left out.
+      const payouts = (await this.events.listAll({ by: 'account', key: c.sellerId, type: 'PAYOUT_REQUESTED', sinceIso: c.recovery.windowStart, untilIso: at }))
+        .filter(p => p.outcome == null || !FAILED_PAYOUT_OUTCOMES.includes(String(p.outcome).toLowerCase()));
       const classified = classifyPayouts({ payouts, holdsByEvent: await this._holdsByEvent(c.caseId, c.sellerId, payouts), atIso: at, settlementDelayMs: this.config.settlementDelayMs });
       for (const p of classified) {
         if (p.status !== 'pending') continue;
@@ -267,7 +278,7 @@ export class RecoveryService {
       const holdsCreated = caseHolds.filter(h => h.holdId === caseHoldIdFor(c.caseId, h.eventId)).length;
       const holdsBound = caseHolds.filter(h => h.caseBound === true && h.holdId !== caseHoldIdFor(c.caseId, h.eventId)).length;
       return {
-        recoveryPatch: { windowEnd: at, freeze: { at, revoked, holdsBound, holdsCreated, payouts: classified.map(({ eventId, amount, ts, status }) => ({ eventId, amount, ts, status })) } },
+        recoveryPatch: { windowEnd: at, freeze: { at, revoked, holdsBound, holdsCreated, payouts: classified.map(({ eventId, amount, ts, status, settledAt, attributeAt }) => ({ eventId, amount, ts, status, settledAt, attributeAt })) } },
         summary: { revokedCount: revoked, holdsBound, holdsCreated, settledPayouts: classified.filter(p => p.status === 'settled').length },
         notify: [{ kind: 'account_locked', sourceRef: `${c.caseId}:freeze`, caseId: c.caseId, identity, at, caseRef: c.caseId, recipient }]
       };
@@ -374,15 +385,29 @@ export class RecoveryService {
     return this._candidates(c);
   }
 
-  /** Validates the whole selection before any write: every id a candidate, none compensated by another case. */
+  /** Validates the whole selection before any write: every id a candidate, none compensated by another case, and (final
+   *  fix I1) per field all-or-nothing: a selection touching a field must include every in-window entry of that field that
+   *  another case has not compensated (else 400 field_selection_incomplete). Each entry then restores `restore`, the
+   *  `before` of the EARLIEST in-window entry of its field: the value on file at windowStart. Compensating a subset to each
+   *  entry's own `before` could restore a superseded (attacker) value, e.g. the attacker's first bank of two. */
   async _rollbackPlan(c, entryIds) {
-    const byId = new Map((await this._candidates(c)).map(x => [x.entry.entryId, x]));
-    const plan = entryIds.map((id) => {
+    const candidates = await this._candidates(c);   // ascending (ts, entryId)
+    const byId = new Map(candidates.map(x => [x.entry.entryId, x]));
+    const chosen = new Set(entryIds);
+    const picked = entryIds.map((id) => {
       const x = byId.get(id);
       if (!x) fail('entry_not_candidate', 409);
       if (x.compensation && x.compensation.caseId !== c.caseId) fail('already_compensated', 409);
       return x;
     });
+    const restoreOf = new Map();
+    for (const field of new Set(picked.map(x => x.entry.field))) {
+      const ofField = candidates.filter(x => x.entry.field === field);
+      const missing = ofField.some(x => !chosen.has(x.entry.entryId) && !(x.compensation && x.compensation.caseId !== c.caseId));
+      if (missing) fail('field_selection_incomplete', 400);
+      restoreOf.set(field, ofField[0].entry.before ?? null);
+    }
+    const plan = picked.map(x => ({ ...x, restore: restoreOf.get(x.entry.field) }));
     return plan.sort((a, b) => b.entry.ts.localeCompare(a.entry.ts) || b.entry.entryId.localeCompare(a.entry.entryId));   // newest first
   }
 
@@ -413,22 +438,28 @@ export class RecoveryService {
       plan = plan ?? await this._rollbackPlan(c, entryIds);
       const recipient = await this._contact(c, await this._identity(c.sellerId), at);   // before any mutation
       const compensationIds = [];
-      for (const { entry, compensation } of plan) {
+      let mfaSuperseded = 0;
+      for (const { entry, compensation, restore } of plan) {
         if (compensation) {   // same-case retry after a partial failure: the entry is compensated; re-apply the value
-          await this.identities.restoreField(c.sellerId, entry.field, compensation.after ?? null, at);
+          if (compensation.code === MFA_SUPERSEDED_BY_RESET) mfaSuperseded++;   // MFA stays reset: nothing to re-apply
+          else await this.identities.restoreField(c.sellerId, entry.field, compensation.after ?? null, at);
           compensationIds.push(compensation.entryId);
           continue;
         }
         const identity = await this._identity(c.sellerId);
         const compId = `JRN-RB-${sha(`rollback:${entry.entryId}`).slice(0, 20)}`;
-        const after = entry.before ?? null;
+        // I4: rollback runs after the reset step, which cleared MFA (spec §8 step 3). Restoring an older factor would
+        // re-enable MFA nobody re-enrolled: the compensation is recorded (audit trail) and MFA stays as reset.
+        const superseded = entry.field === 'mfa' && Boolean(c.recovery.reset);
+        const after = superseded ? identityFieldValue('mfa', identity) : (restore ?? null);
         try {
-          await this.journal.append({ entryId: compId, [ACCOUNT_FIELD]: c.sellerId, field: entry.field, before: identityFieldValue(entry.field, identity), after, sessionId: null, actor: 'analyst', sourceEventId: null, compensates: entry.entryId, caseId: c.caseId, ts: at, runId: c.runId, simulated: c.simulated });
+          await this.journal.append({ entryId: compId, [ACCOUNT_FIELD]: c.sellerId, field: entry.field, before: identityFieldValue(entry.field, identity), after, sessionId: null, actor: 'analyst', sourceEventId: null, compensates: entry.entryId, caseId: c.caseId, ts: at, runId: c.runId, simulated: c.simulated, ...(superseded ? { code: MFA_SUPERSEDED_BY_RESET } : {}) });
         } catch (err) {
           if (err?.code === 'journal_entry_exists') fail('already_compensated', 409);
           throw err;
         }
-        await this.identities.restoreField(c.sellerId, entry.field, after, at);
+        if (superseded) mfaSuperseded++;
+        else await this.identities.restoreField(c.sellerId, entry.field, after, at);
         compensationIds.push(compId);
       }
       const bank = plan.filter(x => x.entry.field === 'bank');
@@ -443,8 +474,8 @@ export class RecoveryService {
       const identity = await this._identity(c.sellerId);
       return {
         recoveryPatch: { rollback: { at, entryIds: plan.map(x => x.entry.entryId), compensationIds, sessionIds: [...new Set(plan.map(x => x.entry.sessionId).filter(Boolean))].sort(), fields: [...new Set(plan.map(x => x.entry.field))], bank: bank.length > 0 }, fundsLost },
-        codes: bank.length ? ['bank_rolled_back'] : [],
-        summary: { entriesRolledBack: plan.length, bankRolledBack: bank.length > 0, fundsLostUsd: fundsLost?.amountUsd ?? 0 },
+        codes: [...(bank.length ? ['bank_rolled_back'] : []), ...(mfaSuperseded ? [MFA_SUPERSEDED_BY_RESET] : [])],
+        summary: { entriesRolledBack: plan.length, bankRolledBack: bank.length > 0, fundsLostUsd: fundsLost?.amountUsd ?? 0, mfaSuperseded },
         refs: compensationIds.slice(0, 15),
         notify: plan.length ? [{ kind: 'recovery_step', step: 'rollback', sourceRef: `${c.caseId}:rollback`, caseId: c.caseId, identity, at, recipient }] : []
       };
@@ -453,9 +484,14 @@ export class RecoveryService {
 
   release(caseId, reviewer) {
     return this._transition(caseId, 'release', reviewer, async (c, { at, actor }) => {
-      // Holds go to the account on file: every bank change in the window must be compensated first, or a hold could pay an attacker's bank.
-      if ((await this._candidates(c)).some(x => x.entry.field === 'bank' && !x.compensation)) fail('bank_not_restored', 409);
+      // Holds go to the account on file: every bank change in the window must be compensated first, AND (final fix I1) the
+      // bank on file must equal the bank at windowStart (the before of the earliest in-window bank entry), or a hold could
+      // pay an attacker's bank (e.g. one restored to a superseded value).
+      const candidates = await this._candidates(c);
+      if (candidates.some(x => x.entry.field === 'bank' && !x.compensation)) fail('bank_not_restored', 409);
       const identity = await this._identity(c.sellerId);
+      const firstBank = candidates.find(x => x.entry.field === 'bank');
+      if (firstBank && !sameBank(identity.bank ?? null, firstBank.entry.before ?? null)) fail('bank_not_restored', 409);
       const recipient = await this._contact(c, identity, at);
       const released = await this.holds.releaseByCase(c.caseId, { reason: 'recovery_release', atIso: at, releasedToLast4: identity.bank?.last4 ?? null });
       for (const h of released) this._auditHold(h, actor);
@@ -518,9 +554,19 @@ export class RecoveryService {
     });
   }
 
+  /** Final fix Minor 1: a freeze that failed part-way leaves the case OPENED with the account RECOVERING and/or holds bound
+   *  to the case. A false-positive close then is as sensitive as one after freeze (second reviewer; it releases the holds). */
+  async _partiallyFrozen(c) {
+    if (c.recovery.step !== 'OPENED') return false;
+    const identity = await this.identities.get(c.sellerId);
+    if (identity?.state === 'RECOVERING') return true;
+    return (await this.holds.listByCase(c.caseId)).some(h => h.status === 'HELD');
+  }
+
   close(caseId, reviewer, { outcome, reasonCode } = {}) {
     const name = outcome === 'false_positive' ? 'close_false_positive' : outcome === 'aborted' ? 'abort' : null;
     if (!name || !CLOSE_REASON_CODES.includes(reasonCode)) return Promise.reject(new RecoveryError('invalid_request', 400));
+    const sensitive = async (c) => name === 'close_false_positive' && this._partiallyFrozen(c);
     return this._transition(caseId, name, reviewer, async (c, { at, actor }) => {
       let identity = null;
       const cur = await this._identity(c.sellerId);
@@ -528,7 +574,9 @@ export class RecoveryService {
       // False positive releases the case's holds. Abort does NOT: the account stays RECOVERING and the holds stay HELD and
       // bound, so a later case re-binds them (releasing while frozen could pay an attacker's bank).
       const released = name === 'abort' ? [] : await this._releaseLeftovers(c, cur, 'recovery_false_positive', at, actor);
-      if (name === 'close_false_positive' && c.recovery.step !== 'OPENED') {
+      // After freeze, or at OPENED when this case's own partial freeze set the account RECOVERING (not another case's).
+      const ownFreeze = c.recovery.step !== 'OPENED' || (cur.state === 'RECOVERING' && cur.recoveryCaseId === c.caseId);
+      if (name === 'close_false_positive' && ownFreeze) {
         identity = await this.identities.setRecoveryState(c.sellerId, { state: 'ACTIVE', lockReason: null, recoveryCaseId: null }, at);
       }
       const labels = name === 'close_false_positive' ? await this._labelActions(c, 'benign', actor) : { status: 'none', count: 0, reason: 'aborted' };
@@ -538,7 +586,7 @@ export class RecoveryService {
         summary: { reasonCode, holdsReleased: released.length, labelsWritten: labels.count },
         notify: identity ? [{ kind: 'recovery_complete', sourceRef: `${c.caseId}:close`, caseId: c.caseId, identity, at, watch: false, recipient }] : []
       };
-    });
+    }, { sensitive });
   }
 
   /** Admin list (newest first; createdAt bounded in the query). */
@@ -549,7 +597,7 @@ export class RecoveryService {
    *  (no limit that could drop the case's own appeals). A missing 024 / 021 table degrades to []. */
   async detail(caseId) {
     const c = await this._load(caseId);
-    const soft = (p) => p.catch((err) => (isMissingTable(err) ? [] : Promise.reject(err)));
+    const soft = (p) => p.catch((err) => (isMissingTableNamed(err, DETAIL_SOFT_TABLES) ? [] : Promise.reject(err)));
     const [identity, holds, notifications, appeals] = await Promise.all([
       this.identities.get(c.sellerId), this.holds.listByCase(c.caseId),
       this.notifications ? soft(this.notifications.listByCase(c.caseId, 200)) : Promise.resolve([]),

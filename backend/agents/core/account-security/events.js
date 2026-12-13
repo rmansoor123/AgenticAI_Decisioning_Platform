@@ -2,7 +2,7 @@
 /** auth_events store. Indexed db_ops.query lookups (expression indexes on account/ip/deviceId/type + ts, runId, ts); every
  *  result is re-filtered in JS because the in-memory fallback ignores WHERE (scan-store pattern). ts is ISO-8601 UTC, so
  *  text comparison orders correctly. Queries return newest first, so a limit keeps the newest rows (F7). */
-import { assertField, rowData, byTsThenId, lastAscending, queryAllByRun } from './fields.js';
+import { assertField, rowData, byTsThenId, lastAscending, queryAllByRun, queryAllWhere } from './fields.js';
 
 const TABLE = 'auth_events';
 const PK = 'event_id';
@@ -45,6 +45,18 @@ export class EventStore {
       .filter(e => e && String(e[field]) === String(key) && (!type || e.type === type) && (!sinceIso || e.ts >= sinceIso) && (!untilIso || e.ts < untilIso));
     const last = lastAscending(rows, limit, cmp);
     return order === 'desc' ? last.reverse() : last;
+  }
+
+  /** Every event of one key (and type) in [sinceIso, untilIso), ascending: exhaustive (paged to the end, never truncated). */
+  async listAll({ by, key, type = null, sinceIso, untilIso = null }) {
+    const field = this._key(by);
+    const where = [`data->>'${field}' = ?`, "data->>'ts' >= ?"];
+    const params = [key, sinceIso];
+    if (type) { where.push("data->>'type' = ?"); params.push(type); }
+    if (untilIso) { where.push("data->>'ts' < ?"); params.push(untilIso); }
+    const rows = await queryAllWhere(this.getDb(), TABLE, where.join(' AND '), params,
+      (e) => String(e[field]) === String(key) && (!type || e.type === type) && e.ts >= sinceIso && (!untilIso || e.ts < untilIso));
+    return rows.sort(cmp);
   }
 
   async listWindow({ sinceIso, untilIso = null, limit = 20000 }) {

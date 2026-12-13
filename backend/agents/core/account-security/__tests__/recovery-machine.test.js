@@ -78,4 +78,10 @@ describe('recovery state machine', () => {
     expect(needsSecondReviewer('close_false_positive', { step: 'OPENED' })).toBe(false);
     for (const s of ['FROZEN', 'REVERIFIED']) expect(needsSecondReviewer('close_false_positive', { step: s })).toBe(true);
   });
+
+  it('final fix Minor 1: at OPENED a caller-reported partial freeze (sensitive) also needs a second reviewer', () => {
+    expect(needsSecondReviewer('close_false_positive', { step: 'OPENED', sensitive: true })).toBe(true);
+    expect(code(() => planTransition({ step: 'OPENED', action: 'close_false_positive', actor: 'alice', firstReviewer: 'alice', sensitive: true }))).toEqual(['second_reviewer_required', 403]);
+    expect(needsSecondReviewer('abort', { step: 'OPENED', sensitive: true })).toBe(false);
+  });
 });

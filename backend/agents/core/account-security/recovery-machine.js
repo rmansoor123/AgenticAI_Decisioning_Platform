@@ -6,7 +6,8 @@
  *   OPENED -freeze-> FROZEN -reverify-> REVERIFIED -reset-> RESET -rollback-> ROLLED_BACK -release-> RELEASED -unlock-> UNLOCKED
  *   close_false_positive (OPENED | FROZEN | REVERIFIED) -> CLOSED; abort (any non-terminal step) -> CLOSED.
  * Second reviewer: unlock always; rollback when the selection is sensitive; close_false_positive once the account is
- * frozen (closing the case; the account unlock is the caller's effect). The second reviewer is any reviewer other than the case's first reviewer (normalised). A shared
+ * frozen, or at OPENED when the caller reports a partial freeze as sensitive (closing the case; the account unlock is the
+ * caller's effect). The second reviewer is any reviewer other than the case's first reviewer (normalised). A shared
  * admin credential is not an identity: callers pass only a resolved per-reviewer id as `actor`.
  */
 import { normalizeReviewer } from '../safety/governance/reviewer-store.js';
@@ -44,7 +45,7 @@ export function needsSecondReviewer(name, { step, sensitive = false }) {
   const rule = Object.hasOwn(RECOVERY_ACTIONS, name) ? RECOVERY_ACTIONS[name].secondReviewer : undefined;
   if (rule === 'always') return true;
   if (rule === 'when_sensitive') return sensitive === true;
-  if (rule === 'when_frozen') return step !== 'OPENED';
+  if (rule === 'when_frozen') return step !== 'OPENED' || sensitive === true;   // sensitive at OPENED: the caller saw a partial freeze
   return false;
 }
 

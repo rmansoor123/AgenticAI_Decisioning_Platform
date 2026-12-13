@@ -34,3 +34,10 @@ export const RECOVERY_LABEL_SOURCE = 'ato_recovery';
 export const RECOVERING_BLOCK = 'account_recovering';
 /** Auth event types blocked (no journal entry, no identity change, never paid) while the account is RECOVERING. */
 export const BLOCKED_WHILE_RECOVERING = Object.freeze(['EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED', 'PASSWORD_RESET_COMPLETED', 'PAYOUT_REQUESTED']);
+
+/** F5 (final fix Minor 9): shared helpers, defined once. A device / id shortened to 12 characters for admin views. */
+export const shortId = (id) => (id ? String(id).slice(0, 12) : null);
+/** A recovery case: an account_security case on the ATO_RECOVERY checkpoint (the recovery store and the case queue). */
+export const isRecoveryCase = (c) => c?.type === ACCOUNT_SECURITY_CASE_TYPE && c?.checkpoint === RECOVERY_CHECKPOINT;
+/** Newest createdAt first, then the id descending (stable order for listings keyed by `idKey`). */
+export const byCreatedDesc = (idKey) => (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b[idKey]).localeCompare(String(a[idKey]));

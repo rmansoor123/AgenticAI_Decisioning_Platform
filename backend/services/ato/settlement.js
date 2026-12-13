@@ -1,8 +1,10 @@
 // backend/services/ato/settlement.js
-/** Payout settlement against the real data model (plan ATO-3 ruling 6). ATO never touches the live payouts table: a
- *  simulated payout is a PAYOUT_REQUESTED auth event (amount). At `atIso` a payout is blocked (requested while
- *  RECOVERING: never paid), held (a HELD hold on it), settled (releaseTs + settlementDelayMs <= at, where releaseTs is the
- *  latest release/expiry of a hold on it, else its request ts) or pending. Pure; the config is versioned. */
+/** Payout settlement against the real data model (plan ATO-3 ruling 6, amended by the final fix I2). ATO never touches
+ *  the live payouts table: a simulated payout is a PAYOUT_REQUESTED auth event (amount). At `atIso` a payout is blocked
+ *  (requested while RECOVERING: never paid), held (a HELD hold on it), settled (releaseTs + settlementDelayMs <= at, where
+ *  releaseTs is the latest release/expiry of a hold on it, else its request ts) or pending. `attributeAt` is when the money
+ *  leaves (or will leave) to the bank on file: settledAt for a settled payout, max(releaseTs + delay, at) for a held or
+ *  pending one (it cannot settle before now), null for a blocked one (never paid). Pure; the config is versioned. */
 import { readFileSync } from 'fs';
 import { deepFreeze } from './constants.js';
 
@@ -31,17 +33,25 @@ export function classifyPayouts({ payouts, holdsByEvent, atIso, settlementDelayM
   const at = Date.parse(atIso);
   return payouts.map((p) => {
     const base = { eventId: p.eventId, amount: Number.isFinite(p.amount) ? p.amount : 0, ts: p.ts };
-    if (p.blocked) return { ...base, status: 'blocked', settledAt: null };
+    if (p.blocked) return { ...base, status: 'blocked', settledAt: null, attributeAt: null };
     const hs = holdsByEvent.get(p.eventId) || [];
-    if (hs.some(h => h.status === 'HELD')) return { ...base, status: 'held', settledAt: null };
     const releaseTs = hs.map(h => h.releasedAt).filter(Boolean).sort().at(-1) ?? p.ts;
     const settlesAt = Date.parse(releaseTs) + settlementDelayMs;
-    return settlesAt <= at ? { ...base, status: 'settled', settledAt: new Date(settlesAt).toISOString() } : { ...base, status: 'pending', settledAt: null };
+    const later = new Date(Math.max(settlesAt, at)).toISOString();
+    if (hs.some(h => h.status === 'HELD')) return { ...base, status: 'held', settledAt: null, attributeAt: later };
+    return settlesAt <= at ? { ...base, status: 'settled', settledAt: new Date(settlesAt).toISOString(), attributeAt: new Date(settlesAt).toISOString() } : { ...base, status: 'pending', settledAt: null, attributeAt: later };
   });
 }
 
-/** The payouts that went to the bank account set by `entry`: from entry.ts up to the next bank change (or windowEnd). */
-export function payoutsUnderBank(entry, bankEntries, classified, windowEnd) {
-  const next = bankEntries.map(b => b.ts).filter(t => t > entry.ts).sort()[0] ?? windowEnd ?? '9999-12-31T23:59:59.999Z';
-  return classified.filter(p => p.ts >= entry.ts && p.ts < next);
+/** The payouts that went (or would go) to the bank account set by `entry` (final fix I2): those whose money leaves in
+ *  [entry.ts, next bank change); the latest change is open-ended (a held payout pays out after the window). Attribution is
+ *  by `attributeAt` (settlement time); snapshots taken before the fix carry none and fall back to the request ts. A
+ *  blocked payout (attributeAt null, status blocked) is never paid and belongs to no bank. `windowEnd` is kept for callers. */
+export function payoutsUnderBank(entry, bankEntries, classified, windowEnd = null) {
+  const next = bankEntries.map(b => b.ts).filter(t => t > entry.ts).sort()[0] ?? '9999-12-31T23:59:59.999Z';
+  return classified.filter((p) => {
+    if (p.status === 'blocked') return false;
+    const t = p.attributeAt ?? p.settledAt ?? p.ts;
+    return t >= entry.ts && t < next;
+  });
 }
