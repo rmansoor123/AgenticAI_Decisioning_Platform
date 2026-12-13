@@ -35,4 +35,13 @@ describe('ATO constants are defined once', () => {
     expect(restating(/=\s*'account_recovering'/)).toEqual([]);
     expect(restating(/const deepFreeze\s*=/)).toEqual([]);
   });
+  it('final fix Minor 9: shortId, isRecoveryCase and byCreatedDesc are defined once (the case queue imports them too)', () => {
+    const caseQueue = path.join(BACKEND, 'services/case-queue/index.js');
+    const all = [...files(), caseQueue];
+    const defining = (re) => all.filter(f => re.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f));
+    expect(defining(/String\(id\)\.slice\(0, 12\)/)).toEqual([]);   // the 12-char id shortener (shortId)
+    expect(defining(/const isRecoveryCase\s*=/)).toEqual([]);
+    expect(defining(/const byCreatedDesc\s*=\s*\(/)).toEqual([]);
+    expect(defining(/const isMissingTable\s*=/)).toEqual([]);
+  });
 });

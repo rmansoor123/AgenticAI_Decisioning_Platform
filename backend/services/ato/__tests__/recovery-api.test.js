@@ -154,6 +154,18 @@ describe('open /status: RECOVERING accounts without a live recovery case', () =>
       expect(queries).toBe(after);
     } finally { a.srv.close(); }
   });
+  it('final fix Minor 8: a hanging DB read never hangs /status: the count answers null after a short timeout', async () => {
+    const d = fakeQueryDb();
+    const hanging = { ...d, query: () => new Promise(() => {}) };
+    const rt = { recoveryStatus: { enabled: true, reason: null, verifier: 'none' }, recovery: { status: () => ({ opened: 0 }) } };
+    const a = mount(() => hanging, rt);
+    try {
+      const t0 = Date.now();
+      const s = await a.get();
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(s.recovery).toMatchObject({ enabled: true, recoveringWithoutCase: null });
+    } finally { a.srv.close(); }
+  }, 5000);
   it('a runtime with recovery OFF does not read the database', async () => {
     const d = fakeQueryDb();
     const a = mount(() => d, { recoveryStatus: { enabled: false, reason: 'disabled_by_env' }, recovery: null });

@@ -62,6 +62,33 @@ describe('ato_lock appeals', () => {
     await expect(svc2.decide(c.appealId, { reviewer: { reviewerId: 'FRANK', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_required' });
   });
 
+  it('final fix Minor 5: after an abort (no live case) a still-RECOVERING account can appeal; it routes to the latest recovery case', async () => {
+    await db.update('cases', 'case_id', REC, { ...(await db.getById('cases', 'case_id', REC)).data, status: 'RESOLVED', recovery: { step: 'CLOSED', outcome: 'aborted' } });
+    await db.update('cases', 'case_id', LOCK, { ...(await db.getById('cases', 'case_id', LOCK)).data, status: 'RESOLVED' });
+    const OLDER = 'CASE-ATO-EEEEEEEEEEEE';
+    await db.insert('cases', 'case_id', OLDER, { caseId: OLDER, type: 'account_security', checkpoint: 'ATO_RECOVERY', status: 'RESOLVED', sellerId: 'SLR-AP1', firstReviewer: 'hank', createdAt: '2026-12-01T00:00:00.000Z' });
+    const a = await svc.file({ sellerId: 'SLR-AP1', targetType: 'ato_lock', targetId: OLDER, text: TEXT });
+    expect(a).toMatchObject({ caseId: REC, enforcement: 'account_recovering', policyId: 'TS-ATO-LOCK' });
+    await expect(svc.decide(a.appealId, { reviewer: { reviewerId: 'dave', active: true }, outcome: 'overturned' })).rejects.toMatchObject({ code: 'second_reviewer_required' });
+    await svc.decide(a.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'upheld' });
+    await db.update('seller_identities', 'seller_id', 'SLR-AP1', { sellerId: 'SLR-AP1', state: 'ACTIVE' });
+    await expect(svc.file({ sellerId: 'SLR-AP1', targetType: 'ato_lock', targetId: REC, text: TEXT })).rejects.toMatchObject({ code: 'not_enforced', status: 409 });   // unlocked: nothing enforces
+  });
+
+  it('final fix Minor 6: the appeal label of a simulated identity carries runId + simulated (cleanup removes it); a live one carries none', async () => {
+    await db.update('seller_identities', 'seller_id', 'SLR-AP1', { sellerId: 'SLR-AP1', state: 'RECOVERING', runId: 'SIM-AP-RUN', simulated: true });
+    const a = await svc.file({ sellerId: 'SLR-AP1', targetType: 'ato_lock', targetId: REC, text: TEXT });
+    await svc.decide(a.appealId, { reviewer: { reviewerId: 'erin', active: true }, outcome: 'upheld' });
+    const [label] = [...db.tables.get('safety_labels').values()].map(r => r.data);
+    expect(label).toMatchObject({ source: 'appeal', policyId: 'TS-ATO-LOCK', runId: 'SIM-AP-RUN', simulated: true });
+    await db.update('seller_identities', 'seller_id', 'SLR-AP1', { sellerId: 'SLR-AP1', state: 'RECOVERING' });
+    const b = await svc.file({ sellerId: 'SLR-AP1', targetType: 'ato_lock', targetId: REC, text: TEXT });
+    await svc.decide(b.appealId, { reviewer: { reviewerId: 'ivan', active: true }, outcome: 'upheld' });
+    const live = [...db.tables.get('safety_labels').values()].map(r => r.data).find(l => l.note === `appeal ${b.appealId}`);
+    expect(live.runId).toBeUndefined();
+    expect(live.simulated).toBeUndefined();
+  });
+
   it('normalised ids are blocked; a recovery case opened after filing blocks its reviewers; upheld changes nothing', async () => {
     await db.update('cases', 'case_id', REC, { ...(await db.getById('cases', 'case_id', REC)).data, reviewers: ['alice', 'Dave'] });
     const a = await svc.file({ sellerId: 'SLR-AP1', targetType: 'ato_lock', targetId: REC, text: TEXT });

@@ -196,6 +196,17 @@ describe('fix round: guard, normalisation, masking, observability', () => {
     expect(notifier.status().rejected).toBe(1);
   });
 
+  it('final fix Minor 4: while the identity is RECOVERING an identity event never notifies the current (possibly attacker) address', async () => {
+    const { notifier, rows, t } = setup();
+    const recovering = { ...identity, email: 'attacker.n1@example.test', state: 'RECOVERING', recoveryCaseId: 'CASE-ATO-0123456789AB' };
+    notifier.onAuthEvent({ eventId: 'AEV-R1', type: 'LOGIN_SUCCESS', sellerId: 'SLR-N1', ts: at(1), runId: 'SIM-3-N', simulated: true }, { identityBefore: recovering, deviceNew: true });
+    await notifier.drain({ timeoutMs: 1000 });
+    await new Promise(r => setTimeout(r, 5));
+    expect(t.send).not.toHaveBeenCalled();
+    expect(rows()).toEqual([expect.objectContaining({ kind: 'new_device_sign_in', status: 'REJECTED', recipient: null, lastErrorCode: 'recipient_missing', caseId: 'CASE-ATO-0123456789AB', sellerId: 'SLR-N1', runId: 'SIM-3-N', simulated: true })]);
+    expect(JSON.stringify(rows())).not.toContain('attacker.n1@');
+  });
+
   it('templates: unknown mfa method renders as other; missing time has a fixed fallback', () => {
     const r = renderNotification('mfa_changed', { at: at(1), maskedAfter: 'evil<script>' });
     expect(r.text).toContain('other');

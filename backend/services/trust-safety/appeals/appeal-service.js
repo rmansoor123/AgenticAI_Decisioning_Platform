@@ -169,10 +169,13 @@ export class AppealService {
     const pr = verdict?.policyResults?.find(r => r.policyId === appeal.policyId) ?? null;
     let label = null;
     if (appeal.policyId) {
+      // Final fix Minor 6: an ato_lock label of a simulated identity carries its run tag, so the run's cleanup removes it.
+      const idt = appeal.targetType === 'ato_lock' ? data(await this.getDb().getById('seller_identities', 'seller_id', appeal.sellerId)) : null;
+      const runTag = idt?.simulated === true ? { runId: idt.runId ?? null, simulated: true } : {};
       label = await this.labelStore.add({
         verdictId: appeal.verdictId ?? null, caseId: prior.caseId ?? appeal.caseId ?? null, policyId: appeal.policyId, policyVersion: pr?.version ?? null,
         label: OUTCOMES[outcome], predicted: pr ? pr.wouldBe !== 'allow' : true, checkpoint: appeal.checkpoint ?? null,
-        reviewer: reviewer.reviewerId, source: APPEAL_LABEL_SOURCE, note: `appeal ${appealId}`
+        reviewer: reviewer.reviewerId, source: APPEAL_LABEL_SOURCE, note: `appeal ${appealId}`, ...runTag
       });
     }
     let applied = { kind: 'none', reason: applyToHold ? 'no_existing_automatic_path' : 'not_requested' };

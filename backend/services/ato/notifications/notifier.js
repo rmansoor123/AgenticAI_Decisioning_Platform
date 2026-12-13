@@ -104,12 +104,20 @@ export class SellerNotifier {
       if (!(age <= this.maxEventAgeMs && age >= -FUTURE_SLACK_MS)) return;
       const base = { sellerId: event.sellerId, sourceRef: event.eventId, runId: event.runId ?? null, simulated: event.simulated === true };
       const current = identityBefore.email ?? null;
+      // Final fix Minor 4: while the account is RECOVERING the address on file can still be the attacker's (until rollback),
+      // so an identity event is recorded as recipient_missing and never sent (the recovery steps notify the windowStart contact).
+      const recovering = identityBefore.state === 'RECOVERING';
+      const missing = (kind) => this._recordMissing({ kind, sourceRef: event.eventId, caseId: identityBefore.recoveryCaseId ?? null, identity: { ...identityBefore, sellerId: identityBefore.sellerId ?? event.sellerId }, at: event.ts });
       if (event.type === 'LOGIN_SUCCESS') {
-        if (deviceNew) this.notify({ ...base, kind: 'new_device_sign_in', recipients: [{ address: current, role: 'current' }], ctx: { at: event.ts } });
+        if (deviceNew) {
+          if (recovering) missing('new_device_sign_in');
+          else this.notify({ ...base, kind: 'new_device_sign_in', recipients: [{ address: current, role: 'current' }], ctx: { at: event.ts } });
+        }
         return;
       }
       const field = CHANGE_EVENT_FIELDS[event.type];
       if (!field) return;
+      if (recovering) { missing(CHANGE_KIND[field]); return; }
       const after = field === 'mfa' ? { enabled: true, method: event.change?.after?.method ?? null } : (event.change?.after ?? null);
       const recipients = field === 'email' ? [{ address: after, role: 'current' }, { address: current, role: 'previous' }] : [{ address: current, role: 'current' }];
       this.notify({ ...base, kind: CHANGE_KIND[field], recipients, ctx: { at: event.ts, maskedAfter: maskedText(field, after) } });

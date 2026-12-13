@@ -3,12 +3,13 @@
 // query bounds createdAt in its WHERE clause (db_ops.query orders by insertion) or reads exhaustively.
 import { createHash } from 'crypto';
 import { rowData, queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
+import { byCreatedDesc as byCreated } from '../constants.js';
 
 const TABLE = 'seller_notifications';
 const PK = 'notification_id';
 export const NOTIFICATION_STATUSES = Object.freeze(['QUEUED', 'SENT', 'FAILED', 'REJECTED', 'DROPPED']);
 export const notificationIdFor = (kind, sourceRef, recipient) => `NTF-${createHash('sha256').update(`${kind}:${sourceRef}:${String(recipient ?? '').trim().toLowerCase()}`).digest('hex').slice(0, 20)}`;
-const byCreatedDesc = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b.notificationId).localeCompare(String(a.notificationId));
+const byCreatedDesc = byCreated('notificationId');
 
 export class NotificationStore {
   constructor({ getDb }) { this.getDb = getDb; }

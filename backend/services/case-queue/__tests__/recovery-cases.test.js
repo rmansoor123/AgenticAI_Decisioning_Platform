@@ -53,6 +53,15 @@ describe('recovery cases in the case queue', () => {
     const full = (await (await send('GET', `/${ID}`, undefined, TOKEN)).json()).data;
     expect(full.recovery.step).toBe('FROZEN');
   });
+  it('final fix I5: without the token the timestamps of account_security cases lose their precision (day only); with it they are exact', async () => {
+    rows.set(ID, { ...rows.get(ID), createdAt: '2026-12-13T07:41:09.123Z', updatedAt: '2026-12-13T08:02:00.001Z', resolvedAt: null });
+    const one = (await (await send('GET', `/${ID}`)).json()).data;
+    expect(one).toMatchObject({ createdAt: '2026-12-13T00:00:00.000Z', updatedAt: '2026-12-13T00:00:00.000Z', resolvedAt: null });
+    const list = (await (await send('GET', '/?checkpoint=ATO_RECOVERY')).json()).data;
+    expect(JSON.stringify(list)).not.toMatch(/07:41:09|08:02:00/);
+    const full = (await (await send('GET', `/${ID}`, undefined, TOKEN)).json()).data;
+    expect(full.createdAt).toBe('2026-12-13T07:41:09.123Z');
+  });
   it('F-m6: a note merges only `notes` into the latest row, so it never reverts a recovery step written concurrently', async () => {
     // The recovery service advances the case between the route's gate read and its write.
     hooks.afterGetById = (id) => {

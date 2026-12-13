@@ -36,7 +36,9 @@ export async function resolveTarget(getDb, { targetType, targetId, sellerId }) {
 
 /** Plan ATO-3 ruling 18: an ATO lock on the seller's own account that is still enforcing: a recovery case while the
  *  identity is RECOVERING, or an unresolved lock case. The appeal is routed to the seller's open recovery case (else the
- *  target case); deciding it never unlocks anything (lock and unlock are analyst-only). */
+ *  target case); deciding it never unlocks anything (lock and unlock are analyst-only). Final fix Minor 5: an aborted case
+ *  leaves the account RECOVERING with no live case; that freeze still enforces, so a recovery case of the seller is
+ *  accepted then and the appeal routes to the seller's latest recovery case. */
 async function resolveAtoLock(getDb, { targetId, sellerId }) {
   if (!ATO_CASE_ID_RE.test(String(targetId))) return no(400, 'unsupported_target');
   const c = data(await getDb().getById('cases', 'case_id', targetId));
@@ -44,8 +46,16 @@ async function resolveAtoLock(getDb, { targetId, sellerId }) {
   if (c.sellerId !== sellerId) return no(403, 'not_your_content');
   const identity = data(await getDb().getById('seller_identities', 'seller_id', sellerId));
   const isRecovery = c.checkpoint === RECOVERY_CHECKPOINT;
-  const enforcing = c.status !== 'RESOLVED' && (isRecovery ? identity?.state === 'RECOVERING' : c.recommendedAction === 'LOCK');
-  if (!enforcing) return no(409, 'not_enforced');
-  const routed = isRecovery ? c : await new RecoveryCaseStore({ getDb }).openForSeller(sellerId);
-  return yes({ targetType: 'ato_lock', targetId, sellerId, verdictId: null, policyId: ATO_POLICY_IDS.LOCK, checkpoint: ATO_ACTION_CHECKPOINT, enforcement: isRecovery ? 'account_recovering' : 'lock_recommended', caseId: routed?.caseId ?? c.caseId });
+  const recovering = identity?.state === 'RECOVERING';
+  const store = new RecoveryCaseStore({ getDb });
+  const enforcing = c.status !== 'RESOLVED' && (isRecovery ? recovering : c.recommendedAction === 'LOCK');
+  if (enforcing) {
+    const routed = isRecovery ? c : await store.openForSeller(sellerId);
+    return yes({ targetType: 'ato_lock', targetId, sellerId, verdictId: null, policyId: ATO_POLICY_IDS.LOCK, checkpoint: ATO_ACTION_CHECKPOINT, enforcement: isRecovery ? 'account_recovering' : 'lock_recommended', caseId: routed?.caseId ?? c.caseId });
+  }
+  if (isRecovery && recovering && !(await store.openForSeller(sellerId))) {
+    const latest = (await store.listBySeller(sellerId))[0] ?? c;
+    return yes({ targetType: 'ato_lock', targetId, sellerId, verdictId: null, policyId: ATO_POLICY_IDS.LOCK, checkpoint: ATO_ACTION_CHECKPOINT, enforcement: 'account_recovering', caseId: latest.caseId });
+  }
+  return no(409, 'not_enforced');
 }

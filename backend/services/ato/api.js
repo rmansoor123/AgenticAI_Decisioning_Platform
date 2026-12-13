@@ -22,7 +22,7 @@ import { ChangeJournal } from '../../agents/core/account-security/journal.js';
 import { AUTH_EVENT_TYPES } from '../../agents/core/account-security/event-types.js';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
 import { IdentityStore } from './identity-store.js';
-import { ACCOUNT_FIELD, JOURNAL_ACTORS, SELLER_ID_RE } from './constants.js';
+import { ACCOUNT_FIELD, JOURNAL_ACTORS, SELLER_ID_RE, shortId as short } from './constants.js';
 import { isMissingAtoTable } from './tables.js';
 import { maskChangeValue, maskEmail, maskIdentity, maskMfa } from './mask.js';
 import { KillChainStore } from '../../agents/core/account-security/kill-chain-store.js';
@@ -42,7 +42,6 @@ export const OVERVIEW_TTL_MS = 20000;
 export const SELLERS_PAGE_MAX = 200;
 export const EVENTS_PAGE_MAX = 500;
 const WINDOW_SCAN = 20000;
-const short = (id) => (id ? String(id).slice(0, 12) : null);
 const sinceOf = (hours, nowMs = Date.now()) => new Date(nowMs - hours * 3600e3).toISOString();
 const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
 
@@ -198,6 +197,14 @@ export function createSingleFlightCache({ ttlMs, now = Date.now }) {
   };
 }
 
+/** Final fix Minor 8: the longest the open /status waits for its one DB-derived count. */
+export const STATUS_DB_WAIT_MS = 250;
+const withTimeout = (p, ms) => {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); timer.unref?.(); });
+  return Promise.race([Promise.resolve(p).catch(() => null), late]).finally(() => clearTimeout(timer));
+};
+
 export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () => null, adminRead = requireSafetyAdminRead(), now = Date.now, overviewTtlMs = OVERVIEW_TTL_MS }) {
   const router = express.Router();
   const overviewCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });
@@ -260,7 +267,8 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
     if (rt && 'recoveryStatus' in rt) {
       recovery = componentStatus(rt.recoveryStatus, rt.recovery, RECOVERY_STATUS_KEYS);
       // ATO-3: the DB-derived count only while recovery is on (a runtime without recovery reads nothing); number | null
-      if (rt.recoveryStatus?.enabled) recovery.recoveringWithoutCase = await recoveringWithoutCase();
+      // Final fix Minor 8: the open route never waits on the DB longer than STATUS_DB_WAIT_MS (a hung read answers null).
+      if (rt.recoveryStatus?.enabled) recovery.recoveringWithoutCase = await withTimeout(recoveringWithoutCase(), STATUS_DB_WAIT_MS);
     }
     res.json({ success: true, data: { ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion, INGESTION_STATUS_KEYS), scheduler: componentStatus(rt?.schedulerStatus, rt?.scheduler, SCHEDULER_STATUS_KEYS),
       // only runtimes that carry a prevention component (every ATO-2 boot runtime); ATO-1 / null runtimes keep their exact body

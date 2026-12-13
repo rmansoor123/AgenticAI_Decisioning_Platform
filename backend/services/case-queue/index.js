@@ -2,7 +2,7 @@ import express from 'express';
 import { randomUUID } from 'crypto';
 import { db_ops } from '../../shared/common/database.js';
 import { isSafetyAdmin } from '../trust-safety/api/admin-auth.js';
-import { RECOVERY_CHECKPOINT } from '../ato/constants.js';
+import { isRecoveryCase } from '../ato/constants.js';
 
 const router = express.Router();
 
@@ -17,16 +17,23 @@ const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
 // ATO-3: recovery cases also lose their checklist data and reviewer ids without the token; notes (reviewer id as author +
 // free text) and runId are admin-only too
 const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning', 'recovery', 'firstReviewer', 'reviewers', 'resolution', 'sourceCaseId', 'sourceAppealId', 'notes', 'runId'];
+// ATO-3 final fix I5: without the token account_security timestamps keep the day only (a precise open time next to the
+// case id, the queue position and the counts could help single out the account under recovery).
+const ACCOUNT_SECURITY_TIMES = ['createdAt', 'updatedAt', 'resolvedAt'];
+const dayOnly = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) ? `${v.slice(0, 10)}T00:00:00.000Z` : v ?? null);
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;
   const out = { ...c };
   for (const f of MESSAGE_FIELDS) delete out[f];
-  if (c.type === 'account_security') for (const f of ACCOUNT_SECURITY_FIELDS) delete out[f];
+  if (c.type === 'account_security') {
+    for (const f of ACCOUNT_SECURITY_FIELDS) delete out[f];
+    for (const f of ACCOUNT_SECURITY_TIMES) if (f in out) out[f] = dayOnly(out[f]);
+  }
   out.redacted = true;
   return out;
 }
-// Plan ATO-3 ruling 2: recovery cases (account_security, checkpoint ATO_RECOVERY) move only through the recovery API.
-const isRecoveryCase = (c) => isSafetyCase(c) && c.checkpoint === RECOVERY_CHECKPOINT;
+// Plan ATO-3 ruling 2: recovery cases (account_security, checkpoint ATO_RECOVERY) move only through the recovery API;
+// isRecoveryCase has one definition (F5, final fix Minor 9) in services/ato/constants.js.
 const forRequest = (c, req) => (isSafetyCase(c) && !isSafetyAdmin(req) ? redactSafetyCase(c) : c);
 const denyUnlessAdmin = (record, req, res) => {
   if (isSafetyCase(record?.data) && !isSafetyAdmin(req)) {
