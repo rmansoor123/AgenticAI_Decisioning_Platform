@@ -66,6 +66,7 @@ export default function Layout({ children, wsConnected }) {
       color: 'text-orange-400',
       children: [
         { name: 'ATO Overview', href: '/ato' },
+        { name: 'Recovery Cases', href: '/ato/recovery' },
         { name: 'Live ATO Detection', href: '/ato/live' }
       ]
     },

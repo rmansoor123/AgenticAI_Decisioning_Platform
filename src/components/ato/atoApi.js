@@ -10,3 +10,4 @@ export const BAND_CLASS = {
   grey: 'bg-amber-500/15 text-amber-300',
   high: 'bg-red-500/15 text-red-300'
 }
+export const recoveryRequest = (path, opts) => requestJson(`${ATO_SECURITY}/recovery`, path, opts)

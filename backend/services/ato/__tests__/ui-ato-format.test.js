@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fmtTime, factorsText, histogramBinBand } from '../../../../src/components/ato/atoFormat.js';
+import { fmtTime, factorsText, histogramBinBand, RECOVERY_CHECKLIST, checklistRows, secondReviewerNeeded, recoveryErrorText, maskToken } from '../../../../src/components/ato/atoFormat.js';
 
 describe('ATO UI helpers (Task 12)', () => {
   it('formats ISO timestamps and rejects junk', () => {
@@ -43,5 +43,30 @@ describe('ATO-2 UI helpers (Task 12)', () => {
     expect(funnelRows({ ACCESS: 4, PERSISTENCE: 2, CASHOUT_SETUP: 2, CASHOUT: 1 }).map(r => [r.stage, r.count, r.pct])).toEqual([['ACCESS', 4, 100], ['PERSISTENCE', 2, 50], ['CASHOUT_SETUP', 2, 50], ['CASHOUT', 1, 25]]);
     expect(funnelRows({ ACCESS: 0, PERSISTENCE: 0, CASHOUT_SETUP: 3, CASHOUT: 0 }).map(r => r.pct)).toEqual([0, 0, 0, 0]);
     expect(funnelRows(null)).toEqual([]);
+  });
+});
+
+describe('recovery UI helpers (ATO-3 Task 15)', () => {
+  it('the checklist mirrors the server order; only the next step is actionable', () => {
+    expect(RECOVERY_CHECKLIST.map(r => r.action)).toEqual(['freeze', 'reverify', 'reset', 'rollback', 'release', 'unlock']);
+    const rows = checklistRows('REVERIFIED', [{ to: 'OPENED' }, { to: 'FROZEN' }, { to: 'FROZEN' }, { to: 'REVERIFIED' }]);
+    expect(rows.map(r => r.state)).toEqual(['done', 'done', 'next', 'pending', 'pending', 'pending']);
+    expect(checklistRows('UNLOCKED', [{ to: 'FROZEN' }, { to: 'REVERIFIED' }, { to: 'RESET' }, { to: 'ROLLED_BACK' }, { to: 'RELEASED' }, { to: 'UNLOCKED' }]).every(r => r.state === 'done')).toBe(true);
+    expect(checklistRows('CLOSED', [{ to: 'FROZEN' }]).map(r => r.state)).toEqual(['done', 'pending', 'pending', 'pending', 'pending', 'pending']);
+  });
+  it('the second-reviewer gate matches the server rules', () => {
+    expect(secondReviewerNeeded('unlock', { step: 'RELEASED' })).toBe(true);
+    expect(secondReviewerNeeded('rollback', { step: 'RESET', bankSelected: false })).toBe(false);
+    expect(secondReviewerNeeded('rollback', { step: 'RESET', bankSelected: true })).toBe(true);
+    expect(secondReviewerNeeded('close_false_positive', { step: 'OPENED' })).toBe(false);
+    expect(secondReviewerNeeded('close_false_positive', { step: 'FROZEN' })).toBe(true);
+    expect(secondReviewerNeeded('freeze', { step: 'OPENED' })).toBe(false);
+  });
+  it('errors read plainly; tokens are never shown in full', () => {
+    expect(recoveryErrorText('second_reviewer_required')).toMatch(/different reviewer/);
+    expect(recoveryErrorText('bank_not_restored')).toMatch(/restore the bank account/i);
+    expect(recoveryErrorText('weird_code')).toBe('weird_code');
+    expect(maskToken('tok-alice-0123456789abcdef')).toBe('tok-…ef');
+    expect(maskToken('')).toBe('');
   });
 });

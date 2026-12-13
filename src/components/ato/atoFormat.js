@@ -51,3 +51,37 @@ export function funnelRows(funnel) {
     return { stage, label, count, pct: first > 0 ? Math.round((count / first) * 100) : 0 }
   })
 }
+
+// ATO-3 recovery (spec §8): the checklist in server order; the server enforces the same guards (plan ATO-3 ruling 3).
+export const RECOVERY_CHECKLIST = Object.freeze([
+  { step: 'FROZEN', action: 'freeze', label: 'Freeze account' },
+  { step: 'REVERIFIED', action: 'reverify', label: 'Re-verify identity' },
+  { step: 'RESET', action: 'reset', label: 'Reset password, MFA and devices' },
+  { step: 'ROLLED_BACK', action: 'rollback', label: 'Roll back changes' },
+  { step: 'RELEASED', action: 'release', label: 'Release held payouts' },
+  { step: 'UNLOCKED', action: 'unlock', label: 'Unlock (second reviewer)' }
+])
+const RECOVERY_ORDER = ['OPENED', 'FROZEN', 'REVERIFIED', 'RESET', 'ROLLED_BACK', 'RELEASED', 'UNLOCKED']
+export function checklistRows(step, history = []) {
+  const reached = new Set((history || []).map(h => h.to))
+  const nextIdx = step === 'UNLOCKED' || step === 'CLOSED' ? -1 : RECOVERY_ORDER.indexOf(step) + 1
+  return RECOVERY_CHECKLIST.map(r => ({ ...r, state: reached.has(r.step) ? 'done' : RECOVERY_ORDER.indexOf(r.step) === nextIdx ? 'next' : 'pending' }))
+}
+export const secondReviewerNeeded = (action, { step, bankSelected = false } = {}) => action === 'unlock' || (action === 'rollback' && bankSelected) || (action === 'close_false_positive' && step !== 'OPENED')
+const RECOVERY_ERRORS = Object.freeze({
+  second_reviewer_required: 'This step needs a different reviewer (not the first reviewer of this case): paste their reviewer token below.',
+  second_reviewer_unverifiable: 'This case has no first reviewer on record; it cannot pass a second-reviewer step.',
+  reviewer_required: 'A valid reviewer token is required.',
+  invalid_transition: 'That step is not available now (the checklist runs in order).',
+  attestation_required: 'No simulated verifier answers for this account: choose an attestation reason.',
+  recovery_case_open: 'This seller already has an open recovery case.',
+  already_compensated: 'One of the selected changes was already rolled back.',
+  entry_not_candidate: "One of the selected changes is not in this case's window.",
+  reverify_attempts_exhausted: 'Re-verification attempts are used up: abort the case or contact the owner.',
+  invalid_device: 'The claimant device must be a 12+ character device id prefix of this seller.',
+  bank_not_restored: 'Restore the bank account before releasing held payouts (roll back the bank change first).',
+  recovery_unavailable: 'Recovery is not available on this server.',
+  case_not_found: 'That recovery case was not found.'
+})
+export const recoveryErrorText = (code) => RECOVERY_ERRORS[code] ?? code
+export const maskToken = (t) => (t ? `${String(t).slice(0, 4)}…${String(t).slice(-2)}` : '')
