@@ -16,8 +16,8 @@ export async function gatherInputs(event, history, { accountId, defs = FEATURE_D
   const [device, session, previousSession, ipRep, identity, loginHours, changes72h, external7d, account, ip, deviceFails] = await Promise.all([
     has('device_new', 'device_untrusted') && event.deviceId ? history.device(event.deviceId) : null,
     has('session_mismatch') && event.sessionId ? history.session(event.sessionId) : null,
-    has('travel_kmh') ? history.previousSession(accountId, event.ts, event.sessionId ?? null) : null,
-    has('network_risk', 'ip_abuse') && event.ip ? history.ipReputation(event.ip) : null,
+    has('travel_kmh') ? history.previousSession(accountId, event.ts, event.sessionId ?? null).then(async (s) => ({ s, rep: s?.ip ? await history.ipReputation(s.ip) : null })) : null,
+    has('network_risk', 'ip_abuse', 'travel_kmh') && event.ip ? history.ipReputation(event.ip) : null,
     has('mfa_method') ? history.identity(accountId) : null,
     has('login_hour_deviation') ? history.loginHours(accountId, event.ts, featureParams('login_hour_deviation').baselineLogins) : null,
     has('recent_sensitive_changes') ? history.countChanges(accountId, since(WINDOWS.h72), event.ts) : null,
@@ -26,5 +26,6 @@ export async function gatherInputs(event, history, { accountId, defs = FEATURE_D
     has('fail_velocity_ip') ? fails('ip', event.ip) : null,
     has('fail_velocity_device') ? fails('device', event.deviceId) : null
   ]);
-  return { device, session, previousSession, ipRep, identity, loginHours, changes72h, external7d, failCounts: { account, ip, device: deviceFails } };
+  // travel_kmh (ato-features-v2) also needs the previous session IP's reputation
+  return { device, session, previousSession: previousSession?.s ?? null, previousIpRep: previousSession?.rep ?? null, ipRep, identity, loginHours, changes72h, external7d, failCounts: { account, ip, device: deviceFails } };
 }

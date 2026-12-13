@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { FEATURES_VERSION, FEATURE_DEFS, SCORED_TYPES, ramp, applyTransform, computeFeatures, appliesTo, featureParams, ROUNDING } from '../features.js';
+import { FEATURES_VERSION, WEIGHTS_COMPATIBLE_FEATURES, FEATURE_DEFS, SCORED_TYPES, ramp, applyTransform, computeFeatures, appliesTo, featureParams, ROUNDING } from '../features.js';
 import { haversineKm } from '../geo.js';
 import { cityGeo } from '../geo.js';
 
@@ -8,7 +8,8 @@ const zeroFails = { account: { m15: 0, h1: 0, h24: 0 }, ip: { m15: 0, h1: 0, h24
 
 describe('feature definition', () => {
   it('is versioned, has unique ids and declares only known transforms', () => {
-    expect(FEATURES_VERSION).toBe('ato-features-v1');
+    expect(FEATURES_VERSION).toBe('ato-features-v2');
+    expect(WEIGHTS_COMPATIBLE_FEATURES).toEqual(['ato-features-v2', 'ato-features-v1']);   // v2 changed only when travel_kmh is null
     const ids = FEATURE_DEFS.map(f => f.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const f of FEATURE_DEFS) expect(['identity', 'ramp', 'lookup', 'max_ramp']).toContain(f.transform.kind);
@@ -38,8 +39,13 @@ describe('computeFeatures', () => {
     const { raw, signal } = computeFeatures(event, inputs);
     expect(raw.device_new).toBe(1);
     expect(raw.device_untrusted).toBe(0);
-    expect(raw.travel_kmh).toBeCloseTo(343.6 * 4, -1);
-    expect(signal.travel_kmh).toBe(1);
+    // ato-features-v2: the event is on a hosting IP, so travel is not measured (was 343.6 km / 0.25 h under v1)
+    expect(raw.travel_kmh).toBeNull();
+    expect(signal.travel_kmh).toBeNull();
+    // the same login from a residential IP (previous session residential too) is impossible travel, as under v1
+    const res = computeFeatures(event, { ...inputs, ipRep: { networkType: 'residential', abuseScore: 70 }, previousIpRep: { networkType: 'residential' } });
+    expect(res.raw.travel_kmh).toBeCloseTo(343.6 * 4, -1);
+    expect(res.signal.travel_kmh).toBe(1);
     expect(signal.network_risk).toBe(0.7);
     expect(signal.ip_abuse).toBe(0.5);
     expect(raw.login_hour_deviation).toBe(6);
@@ -123,7 +129,34 @@ describe('feature edge cases (review fix round 1)', () => {
   });
   it('lookbacks and the travel minimum are declared in the definition', () => {
     expect(featureParams('login_hour_deviation').lookbackDays).toBe(90);
-    expect(featureParams('travel_kmh')).toEqual({ lookbackDays: 30, minDistanceKm: 100 });
+    expect(featureParams('travel_kmh')).toEqual({ lookbackDays: 30, minDistanceKm: 100, anonymisingNetworkTypes: ['vpn', 'tor', 'hosting'] });
     expect(ROUNDING).toBe('half_up');
+  });
+});
+
+// Fix round 2 (controller ruling 1): impossible travel is not measured across anonymising / datacenter egress.
+describe('travel_kmh across anonymising networks (ato-features-v2)', () => {
+  const R = 6371.0088;
+  const eq = (km) => ({ country: 'XX', city: 'eq', lat: 0, lon: (km / R) * (180 / Math.PI) });   // on the equator, haversine = R x dlon
+  const login = { type: 'LOGIN_SUCCESS', deviceId: 'D1', sessionId: 'S2', ip: '100.64.0.2', geo: eq(900), ts: '2026-12-10T12:00:00.000Z' };
+  const prevS = { sessionId: 'S1', ip: '100.64.0.1', geo: eq(0), createdAt: '2026-12-10T11:30:00.000Z' };
+  const travel = (cur, prev) => computeFeatures(login, { previousSession: prevS, ipRep: cur && { networkType: cur }, previousIpRep: prev && { networkType: prev } }).raw.travel_kmh;
+
+  it('residential -> residential, 900 km in 30 min -> 1800 km/h', () => {
+    expect(travel('residential', 'residential')).toBeCloseTo(1800, 6);
+  });
+  it('vpn -> residential jump is null (the previous session egressed through a VPN)', () => {
+    expect(travel('residential', 'vpn')).toBeNull();
+  });
+  it('null when either side is vpn, tor or hosting; mobile and unknown reputation still measure travel', () => {
+    for (const t of ['vpn', 'tor', 'hosting']) {
+      expect(travel(t, 'residential')).toBeNull();
+      expect(travel('residential', t)).toBeNull();
+    }
+    expect(travel('mobile', 'residential')).toBeCloseTo(1800, 6);
+    expect(travel(null, null)).toBeCloseTo(1800, 6);   // no reputation row: not known to be anonymising
+    const s = computeFeatures(login, { previousSession: prevS, ipRep: { networkType: 'tor' }, previousIpRep: null }).signal;
+    expect(s.travel_kmh).toBeNull();
+    expect(s.network_risk).toBe(1);   // the network itself is still scored by network_risk
   });
 });

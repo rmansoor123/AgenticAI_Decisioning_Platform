@@ -24,7 +24,7 @@ describe('AtoIngestion.ingest', () => {
   it('scores a first login (versioned, banded) and writes event, device and session; never stores the fingerprint', async () => {
     const r = await ing.ingest(raw(1));
     expect(r.status).toBe('ingested');
-    expect(r.score).toMatchObject({ value: 39, band: 'grey', weightsVersion: 'ato-weights-v1', featuresVersion: 'ato-features-v1', bands: { greyFrom: 31, highFrom: 66 } });
+    expect(r.score).toMatchObject({ value: 39, band: 'grey', weightsVersion: 'ato-weights-v1', featuresVersion: 'ato-features-v2', bands: { greyFrom: 31, highFrom: 66 } });
     expect(r.score.factors.map(f => f.feature)).toEqual(['device_new', 'network_risk', 'ip_abuse', 'mfa_method']);   // 20 + 10.5 + 5 + 3.5
     const [ev] = rows(db, 'auth_events');
     expect(ev).toMatchObject({ eventId: 'AEV-T-000001', networkType: 'hosting', asn: 'AS64503', userAgent: 'Mozilla/5.0 test', runId: RUN, simulated: true, ingestedAt: '2026-12-12T00:00:00.000Z' });

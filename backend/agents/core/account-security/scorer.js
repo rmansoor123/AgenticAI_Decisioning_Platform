@@ -2,7 +2,7 @@
 /** Versioned weighted sum over feature signals (0-100) and banding. Bands follow the agent thresholds: grey from
  *  AUTO_APPROVE_MAX_RISK + 1, high from AUTO_REJECT_MIN_RISK, with the agent's 31/66 fallbacks; any critical factor
  *  is high. ATO-1 records the band only; nothing acts on it. */
-import { FEATURE_DEFS, FEATURES_VERSION, ROUNDING } from './features.js';
+import { FEATURE_DEFS, FEATURES_VERSION, ROUNDING, WEIGHTS_COMPATIBLE_FEATURES } from './features.js';
 
 export const DEFAULT_BANDS = Object.freeze({ greyFrom: 31, highFrom: 66 });
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -27,7 +27,7 @@ export function bandFor(score, critical, bands) {
 export function validateWeights(weights, defs = FEATURE_DEFS) {
   const ids = new Set(defs.map(d => d.id));
   if (!weights || typeof weights.version !== 'string' || !weights.version) throw new Error('weights need a version');
-  if (weights.featuresVersion !== FEATURES_VERSION) throw new Error(`weights featuresVersion ${weights.featuresVersion} does not match ${FEATURES_VERSION}`);
+  if (!WEIGHTS_COMPATIBLE_FEATURES.includes(weights.featuresVersion)) throw new Error(`weights featuresVersion ${weights.featuresVersion} does not match ${FEATURES_VERSION} (compatible: ${WEIGHTS_COMPATIBLE_FEATURES.join(', ')})`);
   for (const [id, w] of Object.entries(weights.weights || {})) {
     if (!ids.has(id)) throw new Error(`weights name an unknown feature: ${id}`);
     if (!(typeof w === 'number' && Number.isFinite(w) && w >= 0)) throw new Error(`invalid weight for ${id}`);

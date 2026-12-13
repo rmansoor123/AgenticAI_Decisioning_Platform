@@ -86,6 +86,21 @@ describe('AuthHistory over the real stores', () => {
     expect(seen[0].signal).toEqual(computeFeatures(login, await (await import('../context.js')).gatherInputs(login, history, { accountId: 'A1' })).signal);
   });
 
+  it('gatherInputs looks up the previous session IP reputation: a VPN previous session makes travel null (ato-features-v2)', async () => {
+    const { db, sessions, history } = setup();
+    const reps = new IpReputationStore({ getDb: () => db });
+    await reps.save({ ip: '203.0.113.7', networkType: 'vpn', abuseScore: 10 });
+    await reps.save({ ip: '100.64.0.9', networkType: 'residential', abuseScore: 0 });
+    await sessions.save({ sessionId: 'S1', accountId: 'A1', deviceId: 'D1', ip: '203.0.113.7', createdAt: iso(T - 3600e3), geo: geo('UK', 'London') });
+    const login = { type: 'LOGIN_SUCCESS', deviceId: 'D9', sessionId: 'N1', ip: '100.64.0.9', geo: geo('JP', 'Tokyo'), ts: iso(T) };
+    const { gatherInputs } = await import('../context.js');
+    const inputs = await gatherInputs(login, history, { accountId: 'A1' });
+    expect(inputs.previousIpRep).toMatchObject({ networkType: 'vpn' });
+    expect(computeFeatures(login, inputs).raw.travel_kmh).toBeNull();
+    await reps.save({ ip: '203.0.113.7', networkType: 'residential', abuseScore: 10 });
+    expect(computeFeatures(login, await gatherInputs(login, history, { accountId: 'A1' })).raw.travel_kmh).toBeGreaterThan(1000);
+  });
+
   it('lookback defaults come from features.json and constructor options override them', () => {
     const { history } = setup();
     expect(history.loginLookbackDays).toBe(featureParams('login_hour_deviation').lookbackDays);

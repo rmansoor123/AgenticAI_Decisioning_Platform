@@ -26,7 +26,7 @@ function world() {
       sessions.push({ sessionId: `S${a}-${d}`, accountId: `A${a}`, deviceId: `D${a}`, ip: `100.64.0.${a}`, geo: g(L), createdAt: ts });
     }
   }
-  return new MemoryHistory({ events, sessions, devices, ipRep: { '198.19.0.1': { networkType: 'hosting', abuseScore: 70 } }, identities: Object.fromEntries(Array.from({ length: 50 }, (_, a) => [`A${a}`, { mfa: { enabled: a % 2 === 0, method: 'sms' } }])) });
+  return new MemoryHistory({ events, sessions, devices, ipRep: { '198.19.0.1': { networkType: 'residential', abuseScore: 70 } }   /* ato-features-v2: a hosting IP no longer measures travel */, identities: Object.fromEntries(Array.from({ length: 50 }, (_, a) => [`A${a}`, { mfa: { enabled: a % 2 === 0, method: 'sms' } }])) });
 }
 
 describe('scoreAuthEvent benchmark (stubbed store)', () => {
@@ -42,7 +42,7 @@ describe('scoreAuthEvent benchmark (stubbed store)', () => {
       const s = await scoreAuthEvent({ event, accountId: `A${a}`, history, weights: W, bands: DEFAULT_BANDS });
       times.push(s.computedMs); bands.add(s.band); first.push(s.value);
       second.push((await scoreAuthEvent({ event, accountId: `A${a}`, history, weights: W, bands: DEFAULT_BANDS })).value);
-      expect(s).toMatchObject({ weightsVersion: 'bench-weights', featuresVersion: 'ato-features-v1', bands: DEFAULT_BANDS });
+      expect(s).toMatchObject({ weightsVersion: 'bench-weights', featuresVersion: 'ato-features-v2', bands: DEFAULT_BANDS });
     }
     const p = percentiles(times);
     console.log(`[ato-benchmark] scoreAuthEvent p50 ${p.p50} ms, p95 ${p.p95} ms over ${p.samples} events`);

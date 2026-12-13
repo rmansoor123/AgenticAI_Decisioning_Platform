@@ -6,6 +6,8 @@ import { haversineKm } from './geo.js';
 
 const DEFS = JSON.parse(readFileSync(new URL('./features.json', import.meta.url), 'utf8'));
 export const FEATURES_VERSION = DEFS.version;
+/** Feature versions whose weights files stay valid: this version plus those declared in features.json weightsCompatibleWith. */
+export const WEIGHTS_COMPATIBLE_FEATURES = Object.freeze([DEFS.version, ...(DEFS.weightsCompatibleWith || [])]);
 export const FEATURE_DEFS = Object.freeze(DEFS.features.map(f => Object.freeze(f)));
 export const SCORED_TYPES = new Set(DEFS.scoredTypes);
 export const ROUNDING = DEFS.rounding;
@@ -48,6 +50,9 @@ function computeRaw(def, event, inputs) {
     case 'travel_kmh': {
       const p = inputs.previousSession;
       if (!p || !geoOk(p.geo) || !geoOk(event.geo)) return null;
+      // ato-features-v2: anonymising / datacenter egress on either side says nothing about where the user is
+      const anon = def.params.anonymisingNetworkTypes || [];
+      if (anon.includes(inputs.ipRep?.networkType) || anon.includes(inputs.previousIpRep?.networkType)) return null;
       const km = haversineKm(p.geo, event.geo);
       if (!(km >= def.params.minDistanceKm)) return null;
       const hours = Math.max((Date.parse(event.ts) - Date.parse(p.createdAt)) / 3600e3, 1 / 60);

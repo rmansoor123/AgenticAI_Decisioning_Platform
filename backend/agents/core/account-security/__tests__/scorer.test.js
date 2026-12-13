@@ -52,6 +52,10 @@ describe('scoreFeatures', () => {
     expect(() => validateWeights({ ...W, weights: { ...W.weights, nope: 1 } }, FEATURE_DEFS)).toThrow(/unknown feature/);
     expect(() => validateWeights({ ...W, weights: { ...W.weights, ip_abuse: -1 } }, FEATURE_DEFS)).toThrow(/weight/);
     expect(() => validateWeights({ ...W, featuresVersion: 'v0' }, FEATURE_DEFS)).toThrow(/featuresVersion/);
+    // ato-features-v2 keeps every feature id, signal range and transform of v1 (only travel_kmh is null more often), so
+    // weights built for v1 stay valid (features.json weightsCompatibleWith)
+    expect(validateWeights({ ...W, featuresVersion: 'ato-features-v1' }, FEATURE_DEFS).featuresVersion).toBe('ato-features-v1');
+    expect(validateWeights({ ...W, featuresVersion: 'ato-features-v2' }, FEATURE_DEFS).featuresVersion).toBe('ato-features-v2');
     const { device_new, ...missing } = W.weights;
     expect(() => validateWeights({ ...W, weights: missing }, FEATURE_DEFS)).toThrow(/missing weight/);
     expect(() => validateWeights({ ...W, critical: [{ feature: 'nope', rawGte: 1 }] }, FEATURE_DEFS)).toThrow(/critical/);
