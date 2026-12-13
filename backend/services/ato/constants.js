@@ -13,7 +13,7 @@ export const DEFAULT_WORLD_SEED = 20261212;
 export const SCHEDULER_MIN_INTERVAL_MS = 1_800_000;
 // A code-only label for an error (never its message: no PII, no secrets). Lives here, not in ingestion.js, so boot, the
 // API and the scheduler can use it without statically loading the scoring config (m8).
-export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
+export { errorCode } from '../../agents/core/account-security/fields.js';   // F5: one definition (core), re-exported
 export const EVALUATE_EVENT_PREFIX = 'AEV-EVAL-';   // events written by POST /api/ato/evaluate (Task 10); the reviewer skips them
 // Final fix m1/m2 (ruling m4 / F5): shared values and helpers defined once here (no config loads), imported elsewhere.
 /** The action outcomes of an ATO action record. */

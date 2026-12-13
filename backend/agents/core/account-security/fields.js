@@ -44,3 +44,6 @@ export async function queryAllWhere(db, table, where, params, keep, limit = 1000
     fetch *= 2;
   }
 }
+
+/** A code-only label for an error (never its message: no PII, no secrets). Defined once here (F5); the domain wiring re-exports it. */
+export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
