@@ -29,6 +29,12 @@ export class SessionStore {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
   }
 
+  /** Every session of the account (exhaustive). */
+  listAll(accountId) {
+    const f = this.accountField;
+    return queryAllWhere(this.getDb(), TABLE, `data->>'${f}' = ?`, [accountId], (s) => String(s[f]) === String(accountId));
+  }
+
   /** Every ACTIVE session of the account (exhaustive: queryAllWhere re-reads until nothing is truncated). */
   listActive(accountId) {
     const f = this.accountField;

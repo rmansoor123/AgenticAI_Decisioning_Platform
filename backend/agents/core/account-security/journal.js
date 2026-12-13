@@ -5,7 +5,7 @@
  * Rollbacks (ATO-3) append a compensating entry (`compensates`). Bank values are { token, last4 }; APIs mask them.
  * Queries return newest first, so a limit keeps the newest rows (F7).
  */
-import { assertField, isIsoTs, rowData, byTsThenId, lastAscending, SCAN_CAP } from './fields.js';
+import { assertField, isIsoTs, rowData, byTsThenId, lastAscending, queryAllWhere, SCAN_CAP } from './fields.js';
 
 const TABLE = 'account_change_journal';
 const PK = 'entry_id';
@@ -58,6 +58,16 @@ export class ChangeJournal {
   async list(accountId, { sinceIso = null, untilIso = null, limit = 200 } = {}) {
     const rows = await read(this.getDb(), this.accountField, accountId, { sinceIso, untilIso, fetchLimit: Math.max(limit, 1) * 2 });
     return lastAscending(rows, limit, cmp);
+  }
+
+  /** The earliest entry of one field in [sinceIso, untilIso): every matching row is read (exhaustive, field filtered in the
+   *  WHERE clause), so entries of other fields can never push it out. null when there is none. */
+  async earliest(accountId, field, sinceIso, untilIso) {
+    if (!JOURNAL_FIELDS.includes(field) || !isIsoTs(sinceIso) || !isIsoTs(untilIso)) throw invalid('earliest');
+    const f = this.accountField;
+    const rows = await queryAllWhere(this.getDb(), TABLE, `data->>'${f}' = ? AND data->>'field' = ? AND data->>'ts' >= ? AND data->>'ts' < ?`, [accountId, field, sinceIso, untilIso],
+      (e) => String(e[f]) === String(accountId) && e.field === field && e.ts >= sinceIso && e.ts < untilIso);
+    return rows.sort(cmp)[0] || null;
   }
 
   async latest(accountId, field, beforeIso) {

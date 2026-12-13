@@ -22,7 +22,7 @@ import { KillChainStore } from '../../../agents/core/account-security/kill-chain
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, JOURNAL_ACTORS, RECOVERY_CHECKPOINT, SELLER_ID_RE, errorCode } from '../constants.js';
 import { IdentityStore, identityFieldValue } from '../identity-store.js';
-import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, holdChangeAuditEvent } from '../payout-holds.js';
+import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, caseHoldIdFor, holdChangeAuditEvent } from '../payout-holds.js';
 import { ActionStore } from '../action-store.js';
 import { RECOVERY_CONFIG, classifyPayouts } from '../settlement.js';
 import { RecoveryCaseStore, recoveryCaseIdFor } from './case-store.js';
@@ -34,7 +34,6 @@ const DEVICE_ID_RE = /^[0-9a-f]{64}$/;
 const CODE_RE = /^[a-z0-9_]{1,64}$/;
 const APPEAL_ID_RE = /^APL-[0-9A-Za-z]{12}$/;
 const DAY = 86400000;
-const JOURNAL_SCAN = 2000;
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 export const round2 = (x) => Math.round(x * 100) / 100;
 
@@ -103,14 +102,18 @@ export class RecoveryService {
 
   /** F-S3: the contact on file at the case's windowStart. The `before` value of the earliest email change inside
    *  [windowStart, now]; with no change in the window the current address is the on-file one. Never the attacker's address.
+   *  An email change BEFORE windowStart is not considered (the analyst chooses the window; documented in 16a).
    *  Returns null (supplied, unusable) when that value is missing, so the notifier records recipient_missing, never a fallback. */
   async _contact(c, identity, at) {
-    const until = new Date(Date.parse(at) + 1).toISOString();   // journal untilIso is exclusive
-    const entries = (await this.journal.list(c.sellerId, { sinceIso: c.recovery.windowStart, untilIso: until, limit: JOURNAL_SCAN }))
-      .filter(e => e.field === 'email' && e.ts >= c.recovery.windowStart && e.ts <= at);
-    const first = entries[0];   // ascending by ts
-    const address = first ? first.before : identity.email;
-    return typeof address === 'string' && address.trim() ? address : null;
+    try {
+      const until = new Date(Date.parse(at) + 1).toISOString();   // journal untilIso is exclusive
+      const first = await this.journal.earliest(c.sellerId, 'email', c.recovery.windowStart, until);   // email entries only, exhaustive
+      const address = first ? first.before : identity.email;
+      return typeof address === 'string' && address.trim() ? address : null;
+    } catch (err) {
+      this.log(`[ato] recovery contact lookup failed: ${errorCode(err)}`);
+      return null;   // fails closed to recipient_missing, never to the (possibly attacker) current address; never blocks a step
+    }
   }
 
   async _identity(sellerId) {
@@ -235,32 +238,33 @@ export class RecoveryService {
   freeze(caseId, reviewer) {
     return this._transition(caseId, 'freeze', reviewer, async (c, { at, actor }) => {
       const identity = await this._identity(c.sellerId);
+      const recipient = await this._contact(c, identity, at);   // before any mutation
       await this.identities.setRecoveryState(c.sellerId, { state: 'RECOVERING', lockReason: 'recovery', recoveryCaseId: c.caseId }, at);
-      let revoked = 0;
       for (const s of await this.sessions.listActive(c.sellerId)) {
-        await this.sessions.save({ ...s, status: 'REVOKED', revokedReason: 'recovery_freeze', revokedAt: at });
-        revoked++;
+        await this.sessions.save({ ...s, status: 'REVOKED', revokedReason: 'recovery_freeze', revokedAt: at, revokedCase: c.caseId });
       }
-      let holdsBound = 0;
       for (const h of await this.holds.listHeldBySeller(c.sellerId)) {
         if (h.caseBound === true && h.caseId === c.caseId) continue;
         await this.holds.bindToCase(h.holdId, { caseId: c.caseId, atIso: at });
-        holdsBound++;
       }
       const payouts = (await this.events.list({ by: 'account', key: c.sellerId, type: 'PAYOUT_REQUESTED', sinceIso: c.recovery.windowStart, untilIso: at, limit: this.config.maxPayoutsPerCase }))
         .filter(p => p.outcome === 'success');
       const classified = classifyPayouts({ payouts, holdsByEvent: await this._holdsByEvent(c.caseId, c.sellerId, payouts), atIso: at, settlementDelayMs: this.config.settlementDelayMs });
-      let holdsCreated = 0;
       for (const p of classified) {
         if (p.status !== 'pending') continue;
         const { hold, created } = await this.holds.createCaseHold({ caseId: c.caseId, sellerId: c.sellerId, eventId: p.eventId, amount: p.amount, atIso: at, runId: c.runId, simulated: c.simulated });
-        if (created) { holdsCreated++; this._auditHold(hold, actor); }
+        if (created) this._auditHold(hold, actor);
         p.status = 'held';
       }
+      // Counts include rows applied by an earlier partial attempt of this same freeze (retry-safe totals).
+      const revoked = (await this.sessions.listAll(c.sellerId)).filter(s => s.revokedCase === c.caseId).length;
+      const caseHolds = await this.holds.listByCase(c.caseId);
+      const holdsCreated = caseHolds.filter(h => h.holdId === caseHoldIdFor(c.caseId, h.eventId)).length;
+      const holdsBound = caseHolds.filter(h => h.caseBound === true && h.holdId !== caseHoldIdFor(c.caseId, h.eventId)).length;
       return {
         recoveryPatch: { windowEnd: at, freeze: { at, revoked, holdsBound, holdsCreated, payouts: classified.map(({ eventId, amount, ts, status }) => ({ eventId, amount, ts, status })) } },
         summary: { revokedCount: revoked, holdsBound, holdsCreated, settledPayouts: classified.filter(p => p.status === 'settled').length },
-        notify: [{ kind: 'account_locked', sourceRef: `${c.caseId}:freeze`, caseId: c.caseId, identity, at, caseRef: c.caseId, recipient: await this._contact(c, identity, at) }]
+        notify: [{ kind: 'account_locked', sourceRef: `${c.caseId}:freeze`, caseId: c.caseId, identity, at, caseRef: c.caseId, recipient }]
       };
     });
   }
@@ -275,10 +279,12 @@ export class RecoveryService {
 
   reverify(caseId, reviewer, { claimantDevice = null, attestation = null } = {}) {
     return this._transition(caseId, 'reverify', reviewer, async (c, { at }) => {
+      // Accepted edge: if the final case save fails after the verifier ran, the attempt is not consumed (DB-failure only).
       const attempts = c.recovery.reverify?.attempts ?? 0;
       if (attempts >= this.config.maxReverifyAttempts) fail('reverify_attempts_exhausted', 409);
       const attempt = attempts + 1;
       const identity = await this._identity(c.sellerId);
+      const recipient = await this._contact(c, identity, at);
       const claimantDeviceId = claimantDevice === null || claimantDevice === undefined || claimantDevice === '' ? null : await this._resolveDevice(c.sellerId, claimantDevice);
       let r = { status: 'unavailable', reason: 'no_verifier', confirmedDeviceIds: [] };
       if (this.verifier) {
@@ -304,7 +310,7 @@ export class RecoveryService {
         recoveryPatch: { reverify: { attempts: attempt, outcome: passed ? 'passed' : 'failed', method, reason, confirmedDeviceIds: confirmed, at } },
         codes: [method, reason],
         summary: { method, passed, attempt, confirmedDevices: confirmed.length },
-        notify: [{ kind: 'recovery_step', step: passed ? 'reverify_passed' : 'reverify_failed', sourceRef: `${c.caseId}:reverify:${attempt}`, caseId: c.caseId, identity, at, recipient: await this._contact(c, identity, at) }]
+        notify: [{ kind: 'recovery_step', step: passed ? 'reverify_passed' : 'reverify_failed', sourceRef: `${c.caseId}:reverify:${attempt}`, caseId: c.caseId, identity, at, recipient }]
       };
     });
   }
@@ -312,6 +318,7 @@ export class RecoveryService {
   reset(caseId, reviewer) {
     return this._transition(caseId, 'reset', reviewer, async (c, { at }) => {
       const identity = await this._identity(c.sellerId);
+      const recipient = await this._contact(c, identity, at);   // before any mutation
       const entryId = `JRN-RS-${sha(`reset:${c.caseId}`).slice(0, 20)}`;
       try {
         await this.journal.append({ entryId, [ACCOUNT_FIELD]: c.sellerId, field: 'mfa', before: identityFieldValue('mfa', identity), after: { enabled: false, method: null }, sessionId: null, actor: 'analyst', sourceEventId: null, compensates: null, caseId: c.caseId, ts: at, runId: c.runId, simulated: c.simulated });
@@ -320,17 +327,19 @@ export class RecoveryService {
       }
       const updated = await this.identities.resetCredentials(c.sellerId, at, c.caseId);
       const keep = new Set(c.recovery.reverify?.confirmedDeviceIds || []);
-      let devicesReset = 0;
-      for (const d of await this.devices.listAll(c.sellerId)) {
+      const all = await this.devices.listAll(c.sellerId);
+      for (const d of all) {
         if (keep.has(d.deviceId) || d.trustResetCase === c.caseId) continue;
         await this.devices.save({ ...d, loginCount: 0, trust: 'new', trustResetAt: at, trustResetCase: c.caseId });
-        devicesReset++;
       }
+      // Totals include devices reset by an earlier partial attempt; kept = confirmed devices that exist.
+      const devicesReset = all.filter(d => !keep.has(d.deviceId)).length;
+      const devicesKept = all.filter(d => keep.has(d.deviceId)).length;
       return {
-        recoveryPatch: { reset: { at, journalEntryId: entryId, devicesReset, devicesKept: keep.size } },
-        summary: { devicesReset, devicesKept: keep.size },
+        recoveryPatch: { reset: { at, journalEntryId: entryId, devicesReset, devicesKept } },
+        summary: { devicesReset, devicesKept },
         refs: [entryId],
-        notify: [{ kind: 'recovery_step', step: 'reset', sourceRef: `${c.caseId}:reset`, caseId: c.caseId, identity: updated, at, recipient: await this._contact(c, identity, at) }]
+        notify: [{ kind: 'recovery_step', step: 'reset', sourceRef: `${c.caseId}:reset`, caseId: c.caseId, identity: updated, at, recipient }]
       };
     });
   }

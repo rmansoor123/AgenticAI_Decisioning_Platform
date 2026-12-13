@@ -234,3 +234,46 @@ describe('per-case lock', () => {
     expect(rows('ato_payout_holds')).toHaveLength(2);
   });
 });
+
+describe('review fixes (round 1)', () => {
+  const OWNER_MAIL = 'slr-rc1@example.test';
+  it('flooding the journal with later non-email changes cannot push the takeover out: the owner address still wins', async () => {
+    await db.insert('account_change_journal', 'entry_id', 'JRN-E1', { entryId: 'JRN-E1', sellerId: S, field: 'email', before: OWNER_MAIL, after: 'attacker@example.test', actor: 'seller', ts: ago(30), runId: RUN, simulated: true, compensates: null });
+    for (let i = 0; i < 2100; i++) {
+      const id = `JRN-F${i}`;
+      await db.insert('account_change_journal', 'entry_id', id, { entryId: id, sellerId: S, field: i % 2 ? 'phone' : 'mfa', before: i % 2 ? '+1-555-0100' : { enabled: false, method: null }, after: i % 2 ? '+1-555-0101' : { enabled: true, method: 'totp' }, actor: 'seller', ts: new Date(NOW - 20 * 3600e3 + i).toISOString(), runId: RUN, simulated: true, compensates: null });
+    }
+    const idt = rows('seller_identities')[0];
+    await db.update('seller_identities', 'seller_id', S, { ...idt, email: 'attacker@example.test' });
+    const { caseId } = await svc.open({ sellerId: S }, A);
+    await svc.freeze(caseId, A);
+    expect(notifier.onRecovery.mock.calls[0][0].recipient).toBe(OWNER_MAIL);
+  });
+  it('a journal read failure never blocks a step and never falls back to the current address', async () => {
+    const { caseId } = await svc.open({ sellerId: S }, A);
+    svc.journal.earliest = async () => { throw new Error('db down'); };
+    const c = await svc.freeze(caseId, A);
+    expect(c.recovery.step).toBe('FROZEN');
+    const arg = notifier.onRecovery.mock.calls[0][0];
+    expect(arg.recipient).toBeNull();
+  });
+  it('a retried freeze reports totals including rows applied by the failed first attempt', async () => {
+    const { caseId } = await svc.open({ sellerId: S }, A);
+    const orig = svc.cases.save.bind(svc.cases);
+    svc.cases.save = async () => { throw new Error('save down'); };
+    await expect(svc.freeze(caseId, A)).rejects.toThrow();
+    svc.cases.save = orig;
+    const c = await svc.freeze(caseId, A);
+    expect(c.recovery.freeze).toMatchObject({ revoked: 2, holdsBound: 1, holdsCreated: 1 });
+  });
+  it('devicesKept counts kept devices that exist, not confirmed ids', async () => {
+    const { caseId } = await svc.open({ sellerId: S }, A);
+    await svc.freeze(caseId, A);
+    await svc.reverify(caseId, A, { claimantDevice: DEV.owner.slice(0, 12) });
+    const stale = 'd'.repeat(64);
+    const cur = caseRow(caseId);
+    await db.update('cases', 'case_id', caseId, { ...cur, recovery: { ...cur.recovery, reverify: { ...cur.recovery.reverify, confirmedDeviceIds: [DEV.owner, stale] } } });
+    const c = await svc.reset(caseId, B);
+    expect(c.recovery.reset).toMatchObject({ devicesReset: 2, devicesKept: 1 });
+  });
+});
