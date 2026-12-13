@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
 import { generateATOEvent } from '../../../shared/synthetic-data/generators.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
+import { getEvaluateRecorder } from '../../ato/evaluate.js';
 import { getATODetectionAgent } from '../../../agents/specialized/ato-detection-agent.js';
 
 const router = express.Router();
@@ -103,6 +104,10 @@ router.post('/evaluate', async (req, res) => {
       status: 'EVALUATING',
       message: 'Agent evaluation started. Watch the Agent Flow panel for real-time progress.'
     });
+
+    // ATO-2 thin wrapper (spec §3): one auth event through the ATO-1 pipeline. Fire-and-forget, never awaited: the
+    // response above and the agent evaluation below are unchanged (the recorder skips sellers without an identity).
+    Promise.resolve().then(() => getEvaluateRecorder().record({ sellerId, eventType, deviceInfo, location })).catch(() => {});
 
     // Fire-and-forget: run ATODetectionAgent asynchronously
     console.log(`[ATOService] Evaluating event: ${eventId} (correlation: ${correlationId})`);

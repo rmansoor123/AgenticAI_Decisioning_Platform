@@ -6,6 +6,8 @@ import { readFileSync } from 'fs';
 
 const state = vi.hoisted(() => ({ tables: new Map(), emitted: [], agentResult: null, failGetAll: null }));
 const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
+const rec = vi.hoisted(() => ({ calls: [], impl: async () => ({ status: 'skipped', reason: 'ingestion_off' }) }));
+vi.mock('../../ato/evaluate.js', () => ({ getEvaluateRecorder: () => ({ record: (body) => { rec.calls.push(body); return rec.impl(body); } }) }));
 vi.mock('../../../shared/common/database.js', () => ({
   db_ops: {
     getAll: async (t, limit = 100, offset = 0) => { if (state.failGetAll) throw state.failGetAll; return [...table(t).values()].reverse().slice(offset, offset + limit).map(data => ({ data })); },
@@ -31,7 +33,7 @@ beforeAll(() => {
   base = `http://127.0.0.1:${server.address().port}/api/ato`;
 });
 afterAll(() => server.close());
-beforeEach(() => { state.tables.clear(); state.emitted.length = 0; state.failGetAll = null; });
+beforeEach(() => { state.tables.clear(); state.emitted.length = 0; state.failGetAll = null; rec.calls.length = 0; rec.impl = async () => ({ status: 'skipped', reason: 'ingestion_off' }); });
 
 describe('GET /api/ato (fix 3)', () => {
   it('returns paginated summaries without device or location fields', async () => {
@@ -79,6 +81,30 @@ describe('POST /api/ato/evaluate is unchanged (R1)', () => {
     expect(ev).toMatchObject({ outcome: 'BLOCKED', riskLevel: 'CRITICAL', riskScore: 82 });
     expect(state.emitted).toEqual([expect.objectContaining({ sellerId: 'SLR-1', domain: 'ato', eventType: 'ATO_BLOCKED', riskScore: 82 })]);
     expect([...table('cases').values()]).toEqual([expect.objectContaining({ entityId: body.eventId, decision: 'BLOCK', priority: 'CRITICAL' })]);
+  });
+  it('ATO-2 thin wrapper: after the unchanged 202 it hands the body to the auth-event recorder once', async () => {
+    table('sellers').set('SLR-1', { sellerId: 'SLR-1' });
+    state.agentResult = { result: { recommendation: { action: 'ALLOW', reason: 'r' }, overallRisk: { score: 10 }, reasoning: 'ok', agentId: 'ATO_DETECTION' } };
+    const body = { sellerId: 'SLR-1', eventType: 'LOGIN_ATTEMPT', deviceInfo: { fingerprint: 'f' }, location: { country: 'US' } };
+    const res = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect(res.status).toBe(202);
+    expect(Object.keys(await res.json()).sort()).toEqual(['correlationId', 'eventId', 'message', 'status', 'success']);
+    await flush();
+    expect(rec.calls).toEqual([body]);
+    expect([...table('ato_events').values()][0]).toMatchObject({ outcome: 'ALLOWED' });
+  });
+  it('a failing recorder never changes the response or the agent path', async () => {
+    table('sellers').set('SLR-1', { sellerId: 'SLR-1' });
+    rec.impl = async () => { throw new Error('boom'); };
+    state.agentResult = { result: { recommendation: { action: 'BLOCK', reason: 'r' }, overallRisk: { score: 82 }, reasoning: 'why', agentId: 'ATO_DETECTION' } };
+    const res = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-1', eventType: 'LOGIN' }) });
+    expect(res.status).toBe(202);
+    await flush();
+    expect([...table('cases').values()]).toHaveLength(1);
+  });
+  it('no recorder call for an unknown seller (404 first)', async () => {
+    await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'NOPE' }) });
+    expect(rec.calls).toEqual([]);
   });
   it('404s for an unknown seller', async () => {
     const res = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'NOPE' }) });
