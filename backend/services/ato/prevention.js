@@ -12,6 +12,8 @@
  * code, never free LLM text.
  * Step-up side effects (StepUpService) happen only inside the executor and only when the policy mode applies the action
  * (block); this module never calls StepUpService.issue()/resolve().
+ * Final fix I4: events written by POST /api/ato/evaluate (AEV-EVAL-) never advance a kill chain (an unauthenticated
+ * caller could otherwise open ACCESS on any seller's live chain); they are decided on their own band only.
  * Never throws (failures counted, logged by code). Label-blind. The sweeper (every 10 min) expires due payout holds (each
  * expiry audited as payout_hold_changed, never awaited) and step-up challenges; the executor's would-have rollup is
  * flushed every 5 min and at stop. In ATO-2 every policy is shadow: only would-have records are written live.
@@ -23,7 +25,7 @@ import { PayoutHoldStore } from './payout-holds.js';
 import { ActionExecutor, ROLLUP_EVERY_MS } from './executor.js';
 import { createKillChainTracker } from './kill-chain.js';
 import { ACTION_RULES, effectiveBandOf, firedRules, reasonCode } from './decide.js';
-import { ACCOUNT_FIELD, errorCode } from './constants.js';
+import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, errorCode } from './constants.js';
 
 export const SWEEP_EVERY_MS = 600000;
 export const REVIEWABLE_TYPES = new Set(['LOGIN_SUCCESS', 'PASSWORD_RESET_COMPLETED', 'EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED', 'PAYOUT_REQUESTED']);
@@ -96,7 +98,11 @@ export class AtoPrevention {
     try {
       this.stats.handled++;
       const bands = event.score.bands;
-      const chain = await this.tracker.advance(event, { band: event.score.band, raw, bands });
+      // Final fix I4: an /evaluate event (unauthenticated caller, chosen device) never advances a kill chain; it is
+      // decided on its own band against an empty chain view (still scored and recorded).
+      const chain = String(event.eventId).startsWith(EVALUATE_EVENT_PREFIX)
+        ? { stage: 'NONE', score: 0, band: 'low', reasons: ['evaluate_path'], startedAt: null }
+        : await this.tracker.advance(event, { band: event.score.band, raw, bands });
       if (chain.stage !== 'NONE') this.stats.chainsAdvanced++;
       const base = { eventBand: event.score.band, chainBand: chain.band, chainStage: chain.stage };
       if (effectiveBandOf(base).band === 'grey' && this.reviewer && REVIEWABLE_TYPES.has(event.type)) {

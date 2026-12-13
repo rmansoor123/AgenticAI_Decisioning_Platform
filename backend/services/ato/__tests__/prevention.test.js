@@ -74,6 +74,26 @@ describe('AtoPrevention orchestration', () => {
     expect(executor.execute).not.toHaveBeenCalled();   // no rule fires on LOGIN_FAILED; nothing queued for review
     expect(reviewer.enqueue).toHaveBeenCalledTimes(1);
   });
+  it('final fix I4: an /evaluate (AEV-EVAL-) event never advances a kill chain; it is still decided on its own band', async () => {
+    const db = fakeQueryDb();
+    const tracker = createKillChainTracker({ getDb: () => db });
+    const { executor } = stubs();
+    const p = new AtoPrevention({ tracker, executor, log: vi.fn() });
+    // a grey login with a new device: from the normal path this would open ACCESS on the seller's chain
+    await p.handle(ev({ eventId: 'AEV-EVAL-000001', sessionId: 'SES-EVAL-1', score: score(60, 'grey') }), { raw: { session_mismatch: 'device' } });
+    expect(await tracker.store.get('SLR-P1')).toBeNull();
+    expect(executor.execute.mock.calls.map(([a]) => a.rule.action)).toEqual(['STEP_UP']);
+    const { decision } = executor.execute.mock.calls[0][0];
+    expect(decision.chain).toMatchObject({ stage: 'NONE', score: 0 });
+    expect(decision.reasonCodes).toContain('evaluate_path');
+    // a later real bank change is therefore not "after access": the chain has no ACCESS, so it cannot be high
+    await p.handle(ev({ eventId: 'AEV-P-000010', type: 'BANK_CHANGED', ts: '2026-12-10T10:05:00.000Z', score: score(20, 'low') }), { raw: {} });
+    const chain = await tracker.store.get('SLR-P1');
+    expect(chain.hits.some(h => h.stage === 'ACCESS')).toBe(false);
+    // control: the same grey login on the normal path does open ACCESS
+    await p.handle(ev({ eventId: 'AEV-P-000011', ts: '2026-12-10T10:06:00.000Z', score: score(60, 'grey') }), { raw: { session_mismatch: 'device' } });
+    expect((await tracker.store.get('SLR-P1')).hits.some(h => h.stage === 'ACCESS' && h.eventId === 'AEV-P-000011')).toBe(true);
+  });
   it('never throws: a tracker failure is counted and logged by code only', async () => {
     const log = vi.fn();
     const p = new AtoPrevention({ tracker: { advance: async () => { throw Object.assign(new Error('boom slr-p1@example.test'), { code: 'KC_DOWN' }); } }, executor: stubs().executor, log });
