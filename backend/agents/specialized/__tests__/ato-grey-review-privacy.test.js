@@ -19,6 +19,8 @@ const { createSessionTimelineTool, GREY_REVIEW_TYPE } = await import('../session
 const { runPrivate } = await import('../../core/private-scope.js');
 const { setSafetyRuntime } = await import('../../core/safety/index.js');
 const { VerdictStore } = await import('../../core/safety/verdict-store.js');
+const { getTraceCollector } = await import('../../core/trace-collector.js');
+const { getDecisionLogger } = await import('../../core/decision-logger.js');
 
 const SELLER = 'SLR-PRIV-7';
 const EMAIL = 'victim.priv@example.test';
@@ -99,6 +101,26 @@ describe('ATO grey review in the private scope', () => {
     expect(agent.evalTracker.evaluateDecision).not.toHaveBeenCalled();
   });
 
+  it('re-review N1: the trace store and decision log (open /api/observability routes) hold a code-only view of a scoped run', async () => {
+    const db = await world();
+    const agent = new ATODetectionAgent();
+    wire(agent, db);
+    const tracesBefore = getTraceCollector().getRecentTraces(500, 'ATO_DETECTION').length;
+    const decisionsBefore = getDecisionLogger().getDecisions({ agentId: 'ATO_DETECTION', limit: 500 }).length;
+    await runPrivate(() => agent.evaluateEvent(SELLER, greyInput(), { evaluationType: GREY_REVIEW_TYPE, entityId: 'AEV-PRIV-1' }));
+    await settle();
+    const traces = getTraceCollector().getRecentTraces(500, 'ATO_DETECTION');
+    const decisions = getDecisionLogger().getDecisions({ agentId: 'ATO_DETECTION', limit: 500 });
+    expect(traces.length).toBeGreaterThan(tracesBefore);                 // non-vacuous: the run was traced and logged
+    expect(decisions.length).toBeGreaterThan(decisionsBefore);
+    const trace = traces.find(t => JSON.stringify(t).includes('get_session_timeline'));
+    expect(trace).toBeTruthy();                                          // the tool spans are there (names only)
+    expect(JSON.stringify(traces)).not.toMatch(LEAK_RE);
+    expect(JSON.stringify(decisions)).not.toMatch(LEAK_RE);
+    expect(JSON.parse(trace.input)).toMatchObject({ type: GREY_REVIEW_TYPE, eventType: 'BANK_CHANGED', band: 'grey', score: 55, killChainStage: 'ACCESS' });
+    expect(agent.sanitizeInput(greyInput())).toEqual(greyInput());       // outside the scope sanitizeInput is unchanged
+  });
+
   it('a grey-review input skips the knowledge write-back even outside the scope (defence in depth)', async () => {
     const agent = new ATODetectionAgent();
     await agent.writeBackKnowledge(greyInput(), { recommendation: { action: 'BLOCK' }, summary: 'x' });
@@ -127,5 +149,6 @@ describe('ATO grey review in the private scope', () => {
     expect(vectorIngest).toHaveBeenCalled();
     expect(agent.evalTracker.evaluateDecision).toHaveBeenCalledTimes(1);
     expect(verdictBus.find(x => x.v.checkpoint === 'agent_input').v.contentPreview).toContain(SELLER);
+    expect(JSON.stringify(getTraceCollector().getRecentTraces(5, 'ATO_DETECTION'))).toContain(SELLER);   // traces unchanged outside the scope
   });
 });

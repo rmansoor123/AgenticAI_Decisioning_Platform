@@ -44,6 +44,37 @@ export function privateEventPayload(data) {
   return out;
 }
 
+// Re-review N1: inside the private scope the trace store and the decision log (served by the open
+// /api/observability routes) get a code-only view: the input reduced to these fields, spans without params, trace
+// results and decisions without free text.
+const CODE_RE = /^[A-Za-z0-9_]{1,40}$/;
+export function privateInputView(input) {
+  const i = input && typeof input === 'object' ? input : {};
+  const code = (v) => (typeof v === 'string' && CODE_RE.test(v) ? v : null);
+  return { type: code(i.type), eventType: code(i.eventType), band: code(i.band), score: Number.isFinite(i.score) ? i.score : null, killChainStage: code(i.killChainStage) };
+}
+const scalarsOnly = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'boolean' || Number.isFinite(v)));
+const decisionCode = (d) => { const a = d && typeof d === 'object' ? d.action : d; return typeof a === 'string' && DECISION_RE.test(a) ? a : null; };
+/** A proxy that swaps the named methods for their private versions while in scope; everything else passes through. */
+function scopeAware(target, privateMethods) {
+  return new Proxy(target, {
+    get(t, k) {
+      if (inPrivateScope() && Object.hasOwn(privateMethods, k)) return (...args) => privateMethods[k](t, ...args);
+      const v = Reflect.get(t, k, t);
+      return typeof v === 'function' ? v.bind(t) : v;
+    }
+  });
+}
+const PRIVATE_TRACE = Object.freeze({
+  startTrace: (t, traceId, agentId, input) => t.startTrace(traceId, agentId, privateInputView(input)),
+  startSpan: (t, traceId, spanName, _data) => t.startSpan(traceId, spanName, {}),
+  endSpan: (t, traceId, spanName, result) => t.endSpan(traceId, spanName, scalarsOnly(result)),
+  endTrace: (t, traceId, result) => t.endTrace(traceId, { success: result?.success !== false })
+});
+const PRIVATE_DECISIONS = Object.freeze({
+  logDecision: (t, agentId, decision, context, _reasoning) => t.logDecision(agentId, decisionCode(decision), { input: privateInputView(context?.input), actionCount: Number.isFinite(context?.actionCount) ? context.actionCount : null }, '')
+});
+
 const LEGACY_EVENT_TOOLS = new Set(['check_device_trust', 'detect_impossible_travel', 'check_login_velocity', 'check_credential_patterns']);   // read the legacy ato_events table
 
 export class ATODetectionAgent extends BaseAgent {
@@ -71,6 +102,18 @@ export class ATODetectionAgent extends BaseAgent {
     this.knowledgeBase = getKnowledgeBase();
     this.selfCorrection = createSelfCorrection(this.agentId);
     this._thresholdManager = getThresholdManager();
+  }
+
+  // Re-review N1: the trace collector and decision logger (set lazily by BaseAgent) are wrapped so that runs in the
+  // private scope record a code-only view; outside the scope they behave exactly as before.
+  get traceCollector() { return this._atoTraceCollector ?? null; }
+  set traceCollector(v) { this._atoTraceCollector = v && typeof v === 'object' ? scopeAware(v, PRIVATE_TRACE) : v; }
+  get decisionLogger() { return this._atoDecisionLogger ?? null; }
+  set decisionLogger(v) { this._atoDecisionLogger = v && typeof v === 'object' ? scopeAware(v, PRIVATE_DECISIONS) : v; }
+
+  /** Re-review N1: in the private scope sanitizeInput (episodes, decision-log context) returns the code-only view. */
+  sanitizeInput(input) {
+    return inPrivateScope() ? privateInputView(input) : super.sanitizeInput(input);
   }
 
   /** Final fix I1: inside the private scope publish only the whitelist (no correlation id either); outside unchanged. */
