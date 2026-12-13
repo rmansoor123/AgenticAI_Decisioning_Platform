@@ -1,0 +1,171 @@
+{
+  "version": "ato-weights-v3",
+  "featuresVersion": "ato-features-v1",
+  "description": "ATO-2 calibrated weights (backend/evaluation/ato/calibrate-cli.js; plan ATO-2 ruling 3). Points per unit signal, sum capped at 100; critical factors force high. Changing any number requires a new version file; every score records weightsVersion.",
+  "weights": {
+    "device_new": 20,
+    "device_untrusted": 15,
+    "travel_kmh": 12.5,
+    "network_risk": 15,
+    "ip_abuse": 0,
+    "login_hour_deviation": 8,
+    "fail_velocity_account": 15,
+    "fail_velocity_ip": 15,
+    "fail_velocity_device": 10,
+    "mfa_method": 5,
+    "recent_sensitive_changes": 12,
+    "action_sensitivity": 9,
+    "session_mismatch": 25,
+    "external_restriction_7d": 8,
+    "campaign_infra": 0
+  },
+  "critical": [
+    {
+      "feature": "travel_kmh",
+      "rawGte": 1500
+    },
+    {
+      "feature": "session_mismatch",
+      "rawEq": "device"
+    }
+  ],
+  "calibration": {
+    "tool": "backend/evaluation/ato/calibrate-cli.js",
+    "killChainVersion": "kill-chain-v2",
+    "bands": {
+      "greyFrom": 31,
+      "highFrom": 80
+    },
+    "trainSeeds": [
+      101,
+      102,
+      103,
+      104,
+      105,
+      106
+    ],
+    "heldOutSeeds": [
+      301,
+      302,
+      303,
+      304,
+      305,
+      306
+    ],
+    "startVersion": "ato-weights-v1",
+    "objective": 3.401393,
+    "critical": {
+      "travel": 1500,
+      "mismatch": true
+    },
+    "targets": {
+      "benignHighRateMax": 0.02,
+      "attackGreyCoverageMin": 1,
+      "accountTakeoverHighRateMin": 0.8
+    },
+    "config": "ato-calibration-v3",
+    "priors": {
+      "minWeights": {
+        "travel_kmh": 12.5
+      },
+      "travelCriticalMaxKmh": 1500,
+      "requireDeviceSwitchCritical": true
+    },
+    "trainTargets": {
+      "accountTakeoverHighRateMin": 0.9
+    },
+    "train": {
+      "benignScored": 6351,
+      "benignHighRate": 0.0468,
+      "benignGreyRate": 0.1403,
+      "labels": 72,
+      "attackGreyCoverage": 1,
+      "accountTakeoverHighRate": 0.9167,
+      "stuffing": {
+        "labels": 48,
+        "greyRate": 1,
+        "highRate": 0.0625
+      },
+      "benignSpreadChain": {
+        "highEvents": 65,
+        "rate": 0.0102,
+        "sellers": 2,
+        "cleanSellers": 108
+      },
+      "byType": {
+        "credential_stuffing": {
+          "labels": 48,
+          "grey": 1,
+          "high": 0.0625
+        },
+        "mfa_fatigue": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.8333
+        },
+        "phishing": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.8333
+        },
+        "session_hijack": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "sim_swap": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        }
+      }
+    },
+    "heldOut": {
+      "benignScored": 6677,
+      "benignHighRate": 0.0452,
+      "benignGreyRate": 0.1445,
+      "labels": 72,
+      "attackGreyCoverage": 1,
+      "accountTakeoverHighRate": 0.7917,
+      "stuffing": {
+        "labels": 48,
+        "greyRate": 1,
+        "highRate": 0.1042
+      },
+      "benignSpreadChain": {
+        "highEvents": 23,
+        "rate": 0.0034,
+        "sellers": 2,
+        "cleanSellers": 108
+      },
+      "byType": {
+        "credential_stuffing": {
+          "labels": 48,
+          "grey": 1,
+          "high": 0.1042
+        },
+        "mfa_fatigue": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.5
+        },
+        "phishing": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.6667
+        },
+        "session_hijack": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "sim_swap": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        }
+      }
+    },
+    "meetsTargets": false
+  }
+}
