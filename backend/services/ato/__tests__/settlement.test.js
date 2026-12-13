@@ -38,4 +38,13 @@ describe('classifyPayouts', () => {
     expect(Object.isFrozen(RECOVERY_CONFIG)).toBe(true);
     expect(() => validateRecoveryConfig({ ...RECOVERY_CONFIG, watchDays: 0 })).toThrow(/watchDays/);
   });
+
+  it('exact boundaries: settles at precisely the delay, pending one ms before; HELD beats older releases', () => {
+    const run = (payout, hs) => classifyPayouts({ payouts: [{ eventId: 'E', amount: 1, ...payout }], holdsByEvent: new Map(hs ? [['E', hs]] : []), atIso: at, settlementDelayMs: DAY })[0];
+    expect(run({ ts: ts(24) })).toMatchObject({ status: 'settled', settledAt: at });
+    expect(run({ ts: new Date(Date.parse(ts(24)) + 1).toISOString() })).toMatchObject({ status: 'pending', settledAt: null });
+    expect(run({ ts: ts(100) }, [{ status: 'RELEASED', releasedAt: ts(24) }])).toMatchObject({ status: 'settled', settledAt: at });
+    expect(run({ ts: ts(100) }, [{ status: 'RELEASED', releasedAt: new Date(Date.parse(ts(24)) + 1).toISOString() }])).toMatchObject({ status: 'pending' });
+    expect(run({ ts: ts(100) }, [{ status: 'RELEASED', releasedAt: ts(50) }, { status: 'HELD' }, { status: 'EXPIRED', releasedAt: ts(60) }])).toMatchObject({ status: 'held', settledAt: null });
+  });
 });

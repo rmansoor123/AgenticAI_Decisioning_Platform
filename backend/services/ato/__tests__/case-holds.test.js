@@ -70,6 +70,79 @@ describe('case-bound holds', () => {
   });
 });
 
+describe('fix round 1', () => {
+  const mk = async () => {
+    const db = fakeQueryDb();
+    await seedCase(db);
+    return { db, store: new PayoutHoldStore({ getDb: () => db, clock: () => NOW }) };
+  };
+  const OTHER = 'CASE-ATO-BBBBBBBBBBBB';
+  const seedOther = (db, over = {}) => db.insert('cases', 'case_id', OTHER, { caseId: OTHER, type: 'account_security', sellerId: 'SLR-H1', status: 'IN_REVIEW', ...over });
+
+  it('create and bind refuse a terminal case (case_closed): status RESOLVED/CLOSED or a terminal recovery step', async () => {
+    for (const over of [{ status: 'RESOLVED' }, { status: 'CLOSED' }, { recovery: { step: 'CLOSED' } }, { recovery: { step: 'UNLOCKED' } }]) {
+      const { db, store } = await mk();
+      const { hold } = await store.create({ sellerId: 'SLR-H1', eventId: 'AEV-T', amount: 1, ts: ago(1) });
+      await seedCase(db, over);
+      await expect(store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: 'AEV-T2', amount: 1, atIso: ago(0) })).rejects.toMatchObject({ reason: 'case_closed' });
+      await expect(store.bindToCase(hold.holdId, { caseId: CASE, atIso: ago(0) })).rejects.toMatchObject({ reason: 'case_closed' });
+    }
+  });
+
+  it('a hold bound to another case re-binds only when that old case is terminal', async () => {
+    const { db, store } = await mk();
+    await seedOther(db);
+    const { hold } = await store.create({ sellerId: 'SLR-H1', eventId: 'AEV-R', amount: 1, ts: ago(1) });
+    await store.bindToCase(hold.holdId, { caseId: OTHER, atIso: ago(1) });
+    await expect(store.bindToCase(hold.holdId, { caseId: CASE, atIso: ago(0) })).rejects.toMatchObject({ reason: 'bind' });
+    await seedOther(db, { status: 'RESOLVED', recovery: { step: 'CLOSED' } });
+    expect(await store.bindToCase(hold.holdId, { caseId: CASE, atIso: ago(0) })).toMatchObject({ caseId: CASE, caseBound: true, expiresAt: CASE_BOUND_EXPIRES_AT });
+    const { db: db2, store: s2 } = await mk();
+    const { hold: h2 } = await s2.create({ sellerId: 'SLR-H1', eventId: 'AEV-R2', amount: 1, ts: ago(1) });
+    await s2.bindToCase(h2.holdId, { caseId: CASE, atIso: ago(1) });
+    await seedOther(db2);
+    await db2.insert('cases', 'case_id', CASE, { caseId: CASE, type: 'account_security', sellerId: 'SLR-H1', status: 'RESOLVED' });
+    await expect(s2.bindToCase(h2.holdId, { caseId: OTHER, atIso: ago(0) })).resolves.toMatchObject({ caseId: OTHER });
+  });
+
+  it('releaseByCase releases every HELD hold, past the 500 list limit', async () => {
+    const { db, store } = await mk();
+    for (let i = 0; i < 520; i++) await store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: `AEV-N${i}`, amount: 1, atIso: ago(0) });
+    const released = await store.releaseByCase(CASE, { reason: 'recovery_release', atIso: ago(0) });
+    expect(released).toHaveLength(520);
+    expect(await store.listHeldBySeller('SLR-H1')).toEqual([]);
+    expect(db.tables.get('ato_payout_holds').size).toBe(520);
+  });
+
+  it('releaseOrphanedCaseHolds releases HELD case-bound holds of a missing or terminal case only, with audit-shaped reason', async () => {
+    const { db, store } = await mk();
+    await seedOther(db, { status: 'RESOLVED' });
+    const MISSING = 'CASE-ATO-CCCCCCCCCCCC';
+    const live = (await store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: 'AEV-L', amount: 1, atIso: ago(0) })).hold;
+    const { hold: base } = await store.create({ sellerId: 'SLR-H1', eventId: 'AEV-O1', amount: 1, ts: ago(1) });
+    await store.bindToCase(base.holdId, { caseId: CASE, atIso: ago(0) });
+    // re-point the rows at the terminal / missing cases directly (as left behind by an aborted case or a lost write)
+    const put = async (id, patch) => db.insert('ato_payout_holds', 'hold_id', id, { ...(await store.get(id)), ...patch });
+    await put(base.holdId, { caseId: OTHER });
+    const { hold: o2 } = await store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: 'AEV-O2', amount: 1, atIso: ago(0) });
+    await put(o2.holdId, { caseId: MISSING });
+    const plain = (await store.create({ sellerId: 'SLR-H1', eventId: 'AEV-PL', amount: 1, ts: ago(1) })).hold;
+    const getCase = async (id) => { const r = await db.getById('cases', 'case_id', id); return r ? r.data : null; };
+    const out = await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0) });
+    expect(out.map(h => [h.eventId, h.status, h.releaseReason]).sort()).toEqual([['AEV-O1', 'RELEASED', 'case_closed_backstop'], ['AEV-O2', 'RELEASED', 'case_closed_backstop']]);
+    expect((await store.get(live.holdId)).status).toBe('HELD');
+    expect((await store.get(plain.holdId)).status).toBe('HELD');
+    expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0) })).toEqual([]);
+  });
+
+  it('holdChangeAuditEvent only passes code-shaped release reasons', () => {
+    const h = { holdId: 'HLD-1', sellerId: 'SLR-H1', status: 'RELEASED', policyVersion: null };
+    expect(holdChangeAuditEvent({ ...h, releaseReason: 'jane@example.test paid' }, { actor: 'a' }).summary.releaseReason).toBe('invalid_reason');
+    expect(holdChangeAuditEvent({ ...h, releaseReason: 'recovery_release' }, { actor: 'a' }).summary.releaseReason).toBe('recovery_release');
+    expect(holdChangeAuditEvent({ ...h, releaseReason: null }, { actor: 'a' }).summary.releaseReason).toBeNull();
+  });
+});
+
 describe('timeline shows a case-bound hold placed more than 30 days ago (R10c)', () => {
   let server, base;
   beforeAll(async () => {

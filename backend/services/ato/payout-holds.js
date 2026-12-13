@@ -9,6 +9,7 @@
  *  never expire while their recovery case lives. Rows carry ids, amounts, versions, scores, stage and reason codes only (no PII). */
 import { createHash } from 'crypto';
 import { rowData, queryAllByRun, queryAllWhere, isIsoTs } from '../../agents/core/account-security/fields.js';
+import { isTerminalStep } from '../../agents/core/account-security/recovery-machine.js';
 import { ACCOUNT_SECURITY_CASE_TYPE } from './constants.js';
 
 const TABLE = 'ato_payout_holds';
@@ -29,10 +30,14 @@ export const holdIdFor = (eventId) => `HLD-${createHash('sha256').update(`hld:${
 export const CASE_BOUND_EXPIRES_AT = '9999-12-31T23:59:59.999Z';
 export const caseHoldIdFor = (caseId, eventId) => `HLD-${createHash('sha256').update(`chld:${caseId}:${eventId}`).digest('hex').slice(0, 16)}`;
 
+/** A case that no longer needs its holds: queue status RESOLVED/CLOSED or a terminal recovery step. Defined once. */
+export const isCaseTerminal = (c) => c.status === 'RESOLVED' || c.status === 'CLOSED' || isTerminalStep(c.recovery?.step);
+const REASON_RE = /^[a-z0-9_]{1,40}$/;
+
 /** The audit entry for a hold change outside an action (sweeper expiry, analyst release, recovery). Defined once (F5): the
  *  executor and the recovery service both emit it. Summary and refs of non-case-bound holds are exactly ATO-2's. */
 export function holdChangeAuditEvent(hold, { actor }) {
-  const summary = { holdStatus: hold.status, releaseReason: hold.releaseReason ?? null, policyVersion: hold.policyVersion ?? null };
+  const summary = { holdStatus: hold.status, releaseReason: hold.releaseReason == null ? null : (REASON_RE.test(String(hold.releaseReason)) ? hold.releaseReason : 'invalid_reason'), policyVersion: hold.policyVersion ?? null };
   if (hold.caseBound === true) summary.caseBound = true;
   const refs = [hold.actionId, hold.holdId, ...(hold.caseBound === true ? [hold.caseId] : [])].filter(Boolean);
   return { type: 'account_security.payout_hold_changed', actor, subject: { kind: 'account', id: hold.sellerId }, summary, refs };
@@ -84,6 +89,7 @@ export class PayoutHoldStore {
     if (!c) throw invalid('case_not_found');
     if (c.type !== CASE_TYPE) throw invalid('case_not_account_security');
     if (String(c.sellerId) !== String(sellerId)) throw invalid('case_seller_mismatch');
+    if (isCaseTerminal(c)) throw invalid('case_closed');
     return c;
   }
 
@@ -93,6 +99,10 @@ export class PayoutHoldStore {
     if (!h || h.status !== 'HELD') throw invalid('bind');
     await this._assertCase(caseId, h.sellerId);
     if (h.caseBound === true && h.caseId === caseId) return h;
+    if (h.caseBound === true && h.caseId) {   // bound elsewhere: only a terminal (or vanished) old case lets go of it
+      const old = rowData(await this.getDb().getById('cases', 'case_id', h.caseId));
+      if (old && !isCaseTerminal(old)) throw invalid('bind');
+    }
     const next = { ...h, initialExpiresAt: h.initialExpiresAt ?? h.expiresAt, expiresAt: CASE_BOUND_EXPIRES_AT, caseBound: true, caseId, boundAt: atIso };
     await this.getDb().insert(TABLE, PK, holdId, next);
     return next;
@@ -135,10 +145,26 @@ export class PayoutHoldStore {
 
   /** The recovery release (or a false-positive close): every HELD hold of the case, to the payout account now on file. */
   async releaseByCase(caseId, { reason, atIso, releasedToLast4 = null }) {
+    const held = await queryAllWhere(this.getDb(), TABLE, "data->>'caseId' = ?", [caseId], (h) => h.caseId === caseId && h.status === 'HELD');   // exhaustive: no page limit
     const out = [];
-    for (const h of await this.listByCase(caseId)) {
-      if (h.status !== 'HELD' || h.caseId !== caseId) continue;
+    for (const h of held) {
       const next = { ...h, status: 'RELEASED', releasedAt: atIso, releaseReason: String(reason).slice(0, 40), releasedToLast4: /^\d{4}$/.test(String(releasedToLast4)) ? String(releasedToLast4) : null };
+      await this.getDb().insert(TABLE, PK, h.holdId, next);
+      out.push(next);
+    }
+    return out;
+  }
+
+  /** Backstop (boot/sweeper): HELD case-bound holds whose case is missing or terminal are released (reason
+   *  case_closed_backstop). The scan is bounded on the sentinel expiry and paged exhaustively. getCase(caseId) -> case|null. */
+  async releaseOrphanedCaseHolds({ getCase, atIso }) {
+    const held = await queryAllWhere(this.getDb(), TABLE, "data->>'expiresAt' >= ? AND data->>'status' = ?", [CASE_BOUND_EXPIRES_AT, 'HELD'], (h) => h.caseBound === true && h.status === 'HELD');
+    const out = [];
+    const seen = new Map();
+    for (const h of held) {
+      if (!seen.has(h.caseId)) { const c = await getCase(h.caseId); seen.set(h.caseId, !c || isCaseTerminal(c)); }
+      if (!seen.get(h.caseId)) continue;
+      const next = { ...h, status: 'RELEASED', releasedAt: atIso, releaseReason: 'case_closed_backstop', releasedToLast4: null };
       await this.getDb().insert(TABLE, PK, h.holdId, next);
       out.push(next);
     }
