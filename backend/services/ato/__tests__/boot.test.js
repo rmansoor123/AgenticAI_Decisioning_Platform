@@ -321,6 +321,22 @@ describe('prevention start (plan ATO-2 ruling 6: failure-isolated; ingestion una
     expect(prev.stop).toHaveBeenCalled();
     expect(getAtoRuntime().preventionStatus).toEqual({ enabled: false, reason: 'stopped' });
   });
+  it('prevention stop gets only the budget ingestion left (one shared deadline)', async () => {
+    const { ing, prev, opts } = withPrevention();
+    ing.stop = vi.fn(() => new Promise(r => setTimeout(r, 40)));
+    await startAtoServices(opts);
+    expect(await stopAtoServices({ timeoutMs: 200, log: vi.fn() })).toBe('stopped');
+    const given = prev.stop.mock.calls[0][0].timeoutMs;
+    expect(given).toBeGreaterThan(0);
+    expect(given).toBeLessThanOrEqual(165);
+  });
+  it('logs ingestion on before prevention on', async () => {
+    const { opts } = withPrevention();
+    await startAtoServices(opts);
+    const lines = opts.log.mock.calls.map(([m]) => m);
+    expect(lines.indexOf('[ato] ingestion on (Kafka auth.events, group ato-ingestion)')).toBeGreaterThanOrEqual(0);
+    expect(lines.indexOf('[ato] ingestion on (Kafka auth.events, group ato-ingestion)')).toBeLessThan(lines.indexOf('[ato] prevention on (policy modes from the registry)'));
+  });
   it('a prevention stop that hangs is bounded by the shared cap (timeout reported, shutdown continues)', async () => {
     const { prev, opts } = withPrevention();
     prev.stop = vi.fn(() => new Promise(() => {}));

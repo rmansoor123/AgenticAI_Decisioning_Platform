@@ -29,15 +29,20 @@ export const SWEEP_EVERY_MS = 600000;
 export const REVIEWABLE_TYPES = new Set(['LOGIN_SUCCESS', 'PASSWORD_RESET_COMPLETED', 'EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED', 'PAYOUT_REQUESTED']);
 /** The reviewer's verdict grammar (an upper-case action code, as the agent's decision actions are). */
 export const REVIEW_VERDICT_RE = /^[A-Z_]{1,20}$/;
+/** A reviewer reason is accepted only when it already is a code (fix round 1, review I1); anything else is rejected as
+ *  REASON_INVALID, never transformed (a slug of free text is still free text and could carry an email). */
+export const REVIEW_REASON_RE = /^[a-z0-9_]{1,64}$/;
+export const REASON_INVALID = 'reason_invalid';
 const REVIEW_STATUSES = new Set(['done', 'skipped']);
 
-/** The review as stored and decided on: status, a well-formed verdict code (else null) and a reason code. Anything else
- *  the reviewer returns (rationales, explanations) is dropped. */
+/** The review as stored and decided on: status, a well-formed verdict code (else null) and a reason code (else
+ *  REASON_INVALID). Anything else the reviewer returns (rationales, explanations) is dropped. */
 export function agentReviewOf(review) {
   if (!review || typeof review !== 'object') return null;
   const status = REVIEW_STATUSES.has(review.status) ? review.status : 'invalid';
   const verdict = typeof review.verdict === 'string' && REVIEW_VERDICT_RE.test(review.verdict) ? review.verdict : null;
-  const reason = review.reason === undefined || review.reason === null ? null : (reasonCode(review.reason) || null);
+  const reason = review.reason === undefined || review.reason === null ? null
+    : (typeof review.reason === 'string' && REVIEW_REASON_RE.test(review.reason) ? review.reason : REASON_INVALID);
   return { status, verdict, reason };
 }
 
@@ -59,6 +64,8 @@ export class AtoPrevention {
     Object.assign(this, { tracker, executor, rules, reviewer, stepUp, holds, getRegistry, clock, log });
     this.timer = null;
     this.rollupTimer = null;
+    this.stopped = false;
+    this.sweeping = false;
     this.queues = new Map();   // sellerId -> tail promise of that seller's serial queue (never rejects)
     this.stats = { handled: 0, chainsAdvanced: 0, reviewsQueued: 0, failed: 0, lastFailureCode: null, holdsExpired: 0, challengesExpired: 0, sweepFailed: 0 };
   }
@@ -133,20 +140,37 @@ export class AtoPrevention {
         const r = await this.executor.execute({ rule, event, decision });
         if (r) out.push(r);
       }
+      // After stop finished (an ingestion stop that timed out, or a late review): no rollup timer and no final flush
+      // remain, so flush now rather than leave would-have counts buffered.
+      if (this.stopped) this._flushRollup();
       return out;
     } catch (err) {
       return this._failed(event.eventId, err);
     }
   }
 
+  _sweepFailed(err) {
+    this.stats.sweepFailed++;
+    this.log(`[ato] prevention sweep failed: ${errorCode(err)}`);
+  }
+
+  /** Expires due holds (each audited) and due challenges, in separate passes (one failing never skips the other). A
+   *  sweep still in flight makes the next call a no-op (no overlap). */
   async sweep() {
-    const now = new Date(this.clock()).toISOString();
+    if (this.sweeping) return;
+    this.sweeping = true;
     try {
-      if (this.holds) for (const h of await this.holds.expireDue(now)) { this.stats.holdsExpired++; this.executor.auditHoldChange?.(h); }
-      if (this.stepUp) this.stats.challengesExpired += (await this.stepUp.expireDue(now)).length;
-    } catch (err) {
-      this.stats.sweepFailed++;
-      this.log(`[ato] prevention sweep failed: ${errorCode(err)}`);
+      const now = new Date(this.clock()).toISOString();
+      if (this.holds) {
+        try {
+          for (const h of await this.holds.expireDue(now)) { this.stats.holdsExpired++; this.executor.auditHoldChange?.(h); }
+        } catch (err) { this._sweepFailed(err); }
+      }
+      if (this.stepUp) {
+        try { this.stats.challengesExpired += (await this.stepUp.expireDue(now)).length; } catch (err) { this._sweepFailed(err); }
+      }
+    } finally {
+      this.sweeping = false;
     }
   }
 
@@ -162,19 +186,28 @@ export class AtoPrevention {
     this.rollupTimer.unref?.();
   }
 
-  /** Stops the timers, the reviewer (its pending jobs settle and decide), waits for in-flight decisions (bounded by
-   *  timeoutMs), then flushes the would-have rollup once more. Never throws. */
+  /** Stops the timers, flushes the rollup (so the counts so far survive even if the caller's cap runs out), stops the
+   *  reviewer (its pending jobs settle and decide) and waits for in-flight decisions, then flushes once more. One
+   *  deadline (now + timeoutMs, wall clock) bounds the reviewer drain and the queue wait together. Never throws. */
   async stop({ timeoutMs = 5000 } = {}) {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
     if (this.timer) clearInterval(this.timer);
     if (this.rollupTimer) clearInterval(this.rollupTimer);
     this.timer = null;
     this.rollupTimer = null;
-    try { await this.reviewer?.stop?.({ timeoutMs }); } catch (err) { this.log(`[ato] reviewer stop: ${errorCode(err)}`); }
-    let t;
-    const cap = new Promise((resolve) => { t = setTimeout(resolve, timeoutMs); t.unref?.(); });
-    await Promise.race([Promise.all([...this.queues.values()]), cap]);
-    clearTimeout(t);
     this._flushRollup();
+    let t;
+    const cap = new Promise((resolve) => { t = setTimeout(resolve, Math.max(0, deadline - Date.now())); t.unref?.(); });
+    try {
+      const reviewerStop = Promise.resolve().then(() => this.reviewer?.stop?.({ timeoutMs: Math.max(0, deadline - Date.now()) }))
+        .catch((err) => this.log(`[ato] reviewer stop: ${errorCode(err)}`));
+      await Promise.race([reviewerStop, cap]);
+      await Promise.race([Promise.all([...this.queues.values()]), cap]);
+    } finally {
+      clearTimeout(t);
+      this._flushRollup();
+      this.stopped = true;   // from now on every late decision flushes its own counts
+    }
   }
 
   status() {

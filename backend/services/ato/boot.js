@@ -71,10 +71,10 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     runtime.ingestion = null;
     off(`start_failed:${errorCode(err)}`);
   }
+  log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, loadPrevention, log });
   startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log });
   setAtoRuntime(runtime);
-  log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   return runtime;
 }
 
@@ -154,6 +154,7 @@ function startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log 
  *  in-flight poll), then prevention stop() (reviewer drain + final rollup flush), all within timeoutMs. Never throws.
  *  Resolves 'stopped' | 'timeout' | 'error' | 'idle'. The runtime is kept with ingestion OFF (reason 'stopped'). */
 export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log } = {}) {
+  const deadline = Date.now() + timeoutMs;   // one shared budget: prevention gets only what the earlier steps left
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs); timer.unref?.(); });
   try {
@@ -184,7 +185,8 @@ export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = conso
     if (prevention) {
       runtime.prevention = null;
       runtime.preventionStatus = { enabled: false, reason: 'stopped' };
-      const p = await Promise.race([Promise.resolve().then(() => prevention.stop({ timeoutMs })).then(() => 'stopped'), timeout]);
+      const left = Math.max(0, deadline - Date.now());
+      const p = await Promise.race([Promise.resolve().then(() => prevention.stop({ timeoutMs: left })).then(() => 'stopped'), timeout]);
       if (p === 'timeout') { log('[ato] prevention stop: stop_timeout'); result = 'timeout'; }
     }
     return result;
