@@ -47,7 +47,9 @@ export class SellerNotifier {
     try {
       const createdAt = this._now();
       const seen = new Set();
-      for (const { address, role } of recipients || []) {
+      for (const entry of recipients || []) {
+        const role = entry?.role;
+        const address = typeof entry?.address === 'string' ? entry.address.trim().toLowerCase() : entry?.address;
         if (!address || seen.has(address)) continue;
         seen.add(address);
         this.stats.requested++;
@@ -61,7 +63,7 @@ export class SellerNotifier {
         };
         if (!isAllowedRecipient(address)) {
           this.stats.rejected++;
-          void this._persist({ ...row, status: 'REJECTED', lastErrorCode: 'recipient_domain_rejected' });
+          void this._persist({ ...row, recipient: maskEmail(address), status: 'REJECTED', lastErrorCode: 'recipient_domain_rejected' });   // never persist a raw foreign address
           continue;
         }
         this.queue.enqueue({ id, row, text: rendered.text });   // false: duplicate (ignored) or dropped (onSettled records DROPPED)
@@ -126,6 +128,20 @@ export class SellerNotifier {
     }
   }
 
+  /** A recovery notification whose supplied recipient snapshot is missing: recorded and counted so it is observable. */
+  _recordMissing({ kind, step, sourceRef, caseId, identity, at, caseRef, watch }) {
+    this.stats.requested++;
+    this.stats.rejected++;
+    this._fail(Object.assign(new Error('recipient_missing'), { code: 'recipient_missing' }));
+    let subject = null;
+    try { subject = renderNotification(kind, { at, step, caseRef, watch }).subject; } catch { /* kind invalid: recorded without subject */ }
+    const createdAt = this._now();
+    void this._persist({
+      notificationId: notificationIdFor(kind, sourceRef, 'recipient_missing'), sellerId: identity.sellerId, kind, templateVersion: NOTIFY_TEMPLATE_VERSION, recipient: null, recipientRole: 'current',
+      subject, status: 'REJECTED', attempts: 0, lastErrorCode: 'recipient_missing', smtpMessageId: null, sourceRef, caseId, createdAt, updatedAt: createdAt, sentAt: null, runId: identity.runId ?? null, simulated: identity.simulated === true
+    });
+  }
+
   /** Recovery hook. Recipient rule (F-S3): when the caller supplies `recipient` (address) or `contact` ({ email }) it is the
    *  ONLY recipient, even if unusable (then nothing is sent and recipient_missing is counted); it never falls back to
    *  identity.email, which is the attacker's address until rollback. Pre-rollback events (freeze, re-verify, reset) must pass
@@ -135,7 +151,7 @@ export class SellerNotifier {
       if (!identity) return;
       const supplied = recipient !== undefined || contact !== undefined;
       const address = supplied ? (recipient !== undefined ? recipient : contact?.email) : identity.email;
-      if (supplied && (typeof address !== 'string' || !address)) { this._fail(Object.assign(new Error('recipient_missing'), { code: 'recipient_missing' })); return; }
+      if (supplied && (typeof address !== 'string' || !address.trim())) { this._recordMissing({ kind, step, sourceRef, caseId, identity, at, caseRef, watch }); return; }
       this.notify({ kind, sellerId: identity.sellerId, recipients: [{ address, role: 'current' }], ctx: { at, step, caseRef, watch }, sourceRef, caseId, runId: identity.runId ?? null, simulated: identity.simulated === true });
     } catch (err) {
       this._fail(err);

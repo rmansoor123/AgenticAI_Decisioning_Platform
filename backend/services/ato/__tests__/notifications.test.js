@@ -160,3 +160,49 @@ describe('SellerNotifier', () => {
     expect(sent.map(m => m.to)).toEqual(['slr-n1@example.test']);
   });
 });
+
+describe('fix round: guard, normalisation, masking, observability', () => {
+  it('recipient guard rejects display names, lists, header injection, suffix domains and trailing newline', () => {
+    for (const bad of ['Name <a@example.test>', 'a@example.test,b@example.test', 'a@example.test\r\nBcc: x@evil.com', 'a@example.test.evil.com', 'a@evilexample.test', 'a@example.test\n', ' a@example.test']) expect(isAllowedRecipient(bad)).toBe(false);
+  });
+
+  it('addresses are trimmed and lowercased before the guard and the id, so case cannot bypass dedup', async () => {
+    const { notifier, sent } = setup();
+    const spec = { kind: 'recovery_complete', sourceRef: 'C:complete', identity, at: at(0) };
+    notifier.onRecovery({ ...spec, recipient: ' SLR-N1@Example.TEST ' });
+    notifier.onRecovery({ ...spec, recipient: 'slr-n1@example.test' });
+    await notifier.drain({ timeoutMs: 1000 });
+    expect(sent.map(m => m.to)).toEqual(['slr-n1@example.test']);
+    expect(notificationIdFor('email_changed', 'X', 'A@B.test')).toBe(notificationIdFor('email_changed', 'X', 'a@b.test'));
+  });
+
+  it('a REJECTED row never persists the raw foreign address', async () => {
+    const { notifier, rows } = setup();
+    notifier.onRecovery({ kind: 'account_locked', sourceRef: 'C:freeze', identity: { ...identity, email: 'victim@gmail.com' }, at: at(0) });
+    await notifier.drain({ timeoutMs: 1000 });
+    await new Promise(r => setTimeout(r, 0));
+    const [row] = rows();
+    expect(row.status).toBe('REJECTED');
+    expect(row.recipient).toBe('v***@gmail.com');
+    expect(JSON.stringify(row)).not.toContain('victim@gmail.com');
+  });
+
+  it('a missing supplied recipient is recorded (REJECTED, recipient null, recipient_missing) and counted', async () => {
+    const { notifier, rows, t } = setup();
+    notifier.onRecovery({ kind: 'recovery_step', step: 'reset', sourceRef: 'C:reset', caseId: 'C', identity, recipient: null, at: at(0) });
+    await new Promise(r => setTimeout(r, 5));
+    expect(t.send).not.toHaveBeenCalled();
+    expect(rows()).toEqual([expect.objectContaining({ status: 'REJECTED', recipient: null, lastErrorCode: 'recipient_missing', caseId: 'C', sellerId: 'SLR-N1' })]);
+    expect(notifier.status().rejected).toBe(1);
+  });
+
+  it('templates: unknown mfa method renders as other; missing time has a fixed fallback', () => {
+    const r = renderNotification('mfa_changed', { at: at(1), maskedAfter: 'evil<script>' });
+    expect(r.text).toContain('other');
+    expect(r.text).not.toContain('evil<script>');
+    expect(renderNotification('mfa_changed', { at: at(1), maskedAfter: 'sms' }).text).toContain('sms');
+    const t = renderNotification('account_locked', {}).text;
+    expect(t).not.toMatch(/undefined|null/);
+    expect(t).toContain('an unknown time');
+  });
+});

@@ -14,7 +14,8 @@ const STEP_TEXT = Object.freeze({
 export const RECOVERY_STEP_KEYS = Object.freeze(Object.keys(STEP_TEXT));
 const FIELD_TEXT = Object.freeze({ email_changed: 'email address', phone_changed: 'phone number', mfa_changed: 'two-step verification method', bank_changed: 'payout bank account' });
 const FOOTER = 'If you did not expect this message, review your account security in your seller dashboard. We will never ask for your password or a verification code by email.';
-const when = (iso) => `${String(iso).slice(0, 16).replace('T', ' ')} UTC`;
+const when = (iso) => (typeof iso === 'string' && iso.length >= 16 ? `${iso.slice(0, 16).replace('T', ' ')} UTC` : 'an unknown time');
+const KNOWN_MFA = Object.freeze(['totp', 'sms', 'push']);
 const bad = (code) => Object.assign(new Error(code), { code });
 
 export function renderNotification(kind, ctx = {}) {
@@ -23,7 +24,8 @@ export function renderNotification(kind, ctx = {}) {
       return { subject: 'Security alert: new sign-in to your seller account', text: `We noticed a sign-in to your seller account from a device we had not seen before, at ${when(ctx.at)}.\n\nIf this was you, no action is needed.\n\n${FOOTER}` };
     case 'email_changed': case 'phone_changed': case 'mfa_changed': case 'bank_changed': {
       const what = FIELD_TEXT[kind];
-      const now = ctx.maskedAfter ? ` It is now ${ctx.maskedAfter}.` : '';
+      const shown = kind === 'mfa_changed' && ctx.maskedAfter ? (KNOWN_MFA.includes(ctx.maskedAfter) ? ctx.maskedAfter : 'other') : ctx.maskedAfter;
+      const now = shown ? ` It is now ${shown}.` : '';
       const previous = ctx.recipientRole === 'previous' ? ' You are receiving this at the previous address on file.' : '';
       return { subject: `Security alert: your ${what} was changed`, text: `The ${what} on your seller account was changed at ${when(ctx.at)}.${now}${previous}\n\n${FOOTER}` };
     }
