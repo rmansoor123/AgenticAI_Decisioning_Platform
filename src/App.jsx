@@ -10,6 +10,7 @@ import TransactionFlow from './pages/TransactionFlow'
 import Listing from './pages/Listing'
 import Payout from './pages/Payout'
 import AtoOverview from './pages/ato/AtoOverview'
+import SellerSecurityTimeline from './pages/ato/SellerSecurityTimeline'
 import Shipping from './pages/Shipping'
 import AgenticAI from './pages/AgenticAI'
 import Onboarding from './pages/Onboarding'
@@ -222,6 +223,7 @@ function App() {
           <Route path="/payout/live" element={<PayoutLive />} />
           <Route path="/ato" element={<AtoOverview />} />
           <Route path="/ato/live" element={<ATOLive />} />
+          <Route path="/ato/sellers/:sellerId" element={<SellerSecurityTimeline />} />
           <Route path="/shipping" element={<Shipping />} />
           <Route path="/shipping/live" element={<ShippingLive />} />
           <Route path="/agents" element={<AgenticAI />} />
