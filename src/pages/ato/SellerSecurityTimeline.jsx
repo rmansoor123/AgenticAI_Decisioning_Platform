@@ -2,9 +2,9 @@
 // values arrive masked; user agents and cities are untrusted text and are rendered as React children only.
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Fingerprint, MonitorSmartphone, KeyRound, ListOrdered, Activity } from 'lucide-react'
+import { ArrowLeft, Fingerprint, MonitorSmartphone, KeyRound, ListOrdered, Activity, ShieldCheck, Workflow, Lock } from 'lucide-react'
 import { atoRequest, hasAdminToken, BAND_CLASS } from '../../components/ato/atoApi'
-import { fmtTime, factorsText } from '../../components/ato/atoFormat'
+import { fmtTime, factorsText, POLICY_LABELS } from '../../components/ato/atoFormat'
 
 // Same shape the API accepts (ENTITY_ID_RE); anything else is never sent to the server.
 const SELLER_ID_RE = /^[A-Za-z0-9:_.-]{1,128}$/
@@ -64,6 +64,54 @@ export default function SellerSecurityTimeline() {
                 {data.scoreHistory.map((s, i) => (
                   <div key={`${s.ts}-${i}`} title={`${fmtTime(s.ts)} ${s.type}: ${s.value} (${s.band})`} className={`w-1.5 shrink-0 rounded-t ${s.band === 'high' ? 'bg-red-500/70' : s.band === 'grey' ? 'bg-amber-500/70' : 'bg-emerald-500/60'}`} style={{ height: `${Math.max(4, Math.round((s.value / maxScore) * 100))}%` }} />
                 ))}
+              </div>
+            )}
+          </Section>
+          {data.preventionMigrationRequired && <p className="text-sm text-amber-300">Prevention tables are missing: apply migration 023. Actions, kill chain and holds below are empty until then.</p>}
+          {data.killChain && (
+            <Section icon={Workflow} title={`Kill chain (stage ${data.killChain.stage}, score ${data.killChain.score})`}>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {(data.killChain.hits || []).map((h, i) => <span key={`${h.stage}-${h.ts}-${i}`} className="rounded bg-gray-800 px-2 py-1 text-gray-300">{h.stage} · {fmtTime(h.ts)}</span>)}
+              </div>
+              <p className="mt-2 text-xs text-gray-500">Reasons: {(data.killChain.reasons || []).join(', ') || '—'}</p>
+            </Section>
+          )}
+          <Section icon={ShieldCheck} title={`Prevention actions (${(data.actions || []).length}, last 30 days)`}>
+            <p className="mb-2 text-xs text-gray-500">Actions in shadow are would-have records: nothing was applied unless the outcome says applied. The agent reviewer can only raise a band.</p>
+            {(data.actions || []).length === 0 ? <p className="text-sm text-gray-500">No actions recorded.</p> : (
+              <div className="max-h-80 overflow-auto">
+                <table className="w-full min-w-[820px] text-left text-xs">
+                  <thead className="text-gray-500"><tr><th className="py-1">At</th><th>Policy</th><th>Mode</th><th>Outcome</th><th>Event</th><th className="text-right">Score</th><th>Band</th><th>Stage</th><th>Agent</th><th>Reasons</th></tr></thead>
+                  <tbody>
+                    {data.actions.map(a => (
+                      <tr key={a.actionId} className="border-t border-gray-800 align-top text-gray-300">
+                        <td className="whitespace-nowrap py-1">{fmtTime(a.ts)}</td><td>{POLICY_LABELS[a.policyId] ?? a.policyId}</td><td>{a.mode}</td><td>{a.outcome}</td>
+                        <td className="font-mono">{a.eventType}</td><td className="text-right tabular-nums">{a.score ?? '—'}</td><td><Band band={a.effectiveBand} /></td><td>{a.killChainStage ?? '—'}</td>
+                        <td>{a.agentReview ? (a.agentReview.verdict ?? `skipped: ${a.agentReview.reason ?? '—'}`) : '—'}</td>
+                        <td className="max-w-xs text-gray-400">{(a.reasonCodes || []).slice(0, 5).join(', ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+          <Section icon={Lock} title={`Payout holds (${(data.holds || []).length}, last 30 days)`}>
+            {(data.holds || []).length === 0 ? <p className="text-sm text-gray-500">No payout holds recorded.</p> : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-left text-xs">
+                  <thead className="text-gray-500"><tr><th className="py-1">Held at</th><th>Status</th><th className="text-right">Amount</th><th>Expires (effective)</th><th>Initial expiry</th><th>Extended until</th><th>Mode</th><th>Released</th></tr></thead>
+                  <tbody>
+                    {data.holds.map(h => (
+                      <tr key={h.holdId} className="border-t border-gray-800 text-gray-300">
+                        <td className="whitespace-nowrap py-1">{fmtTime(h.heldAt)}</td><td>{h.status}</td><td className="text-right tabular-nums">{h.amount ?? '—'}</td>
+                        <td className="whitespace-nowrap">{fmtTime(h.expiresAt)}</td><td className="whitespace-nowrap">{fmtTime(h.initialExpiresAt)}</td>
+                        <td className="whitespace-nowrap">{h.extendedUntil ? fmtTime(h.extendedUntil) : '—'}</td><td>{h.mode ?? '—'}</td>
+                        <td className="whitespace-nowrap">{h.releasedAt ? `${fmtTime(h.releasedAt)}${h.releaseReason ? ` (${h.releaseReason})` : ''}` : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </Section>

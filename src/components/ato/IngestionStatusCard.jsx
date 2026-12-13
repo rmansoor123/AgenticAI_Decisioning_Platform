@@ -32,7 +32,7 @@ export default function IngestionStatusCard() {
       )}
       {ing?.enabled && <p className="mt-2 text-xs text-gray-500">Topic {String(ing.topic)} · group {String(ing.groupId)} · last event {String(ing.lastEventTs ?? '—')}{ing.lastFailureCode ? ` · last failure ${String(ing.lastFailureCode)}` : ''}</p>}
       {sch && <p className="mt-1 text-xs text-gray-500">Simulator schedule: {sch.enabled ? `on, every ${Math.round((sch.intervalMs || 0) / 60000)} min (${sch.ticks ?? 0} ticks${sch.lastError ? `, last error ${String(sch.lastError)}` : ''})` : `off (${String(sch.reason)})`}</p>}
-      <p className="mt-2 text-xs text-gray-500">ATO-1 records scores only. Nothing is stepped up, revoked, held or locked.</p>
+      {status?.prevention && <p className="mt-1 text-xs text-gray-500">Prevention: {status.prevention.enabled ? `on (${String(status.prevention.posture ?? 'registry')}) · ${status.prevention.wouldHave ?? 0} would-have · ${status.prevention.applied ?? 0} applied · reviews ${status.prevention.reviews?.done ?? 0} done / ${status.prevention.reviews?.skipped ?? 0} skipped` : `off (${String(status.prevention.reason)})`}</p>}      <p className="mt-2 text-xs text-gray-500">ATO action policies start in shadow (would-have records only); only the operator promotes them.</p>
     </section>
   )
 }

@@ -22,3 +22,32 @@ export function histogramBinBand(bin, bounds) {
   if (high >= grey && high >= low) return 'high'
   return grey >= low ? 'grey' : 'low'
 }
+
+// ATO-2: the four ATO_PACK policies in pack order (labels only; modes come from the API).
+export const POLICY_LABELS = Object.freeze({
+  'TS-ATO-STEP-UP': 'Step-up MFA',
+  'TS-ATO-REVOKE-SESSION': 'Revoke session',
+  'TS-ATO-PAYOUT-HOLD': 'Payout hold (72 h)',
+  'TS-ATO-LOCK': 'Account lock (analyst only)'
+})
+const OUTCOMES = ['would_have', 'flagged', 'case_opened', 'applied']
+export function actionRows(prevention) {
+  if (!prevention) return []
+  return Object.keys(POLICY_LABELS).map(policyId => {
+    const p = prevention.actions?.byPolicy?.[policyId] || {}
+    return { policyId, label: POLICY_LABELS[policyId], mode: prevention.modes?.[policyId] ?? 'unknown', ...Object.fromEntries(OUTCOMES.map(o => [o, Number(p[o]) || 0])) }
+  })
+}
+export function allShadow(prevention) {
+  const modes = Object.values(prevention?.modes || {})
+  return modes.length > 0 && modes.every(m => m === 'shadow')
+}
+const STAGES = [['ACCESS', 'Access'], ['PERSISTENCE', 'Persistence'], ['CASHOUT_SETUP', 'Cash-out setup'], ['CASHOUT', 'Cash-out']]
+export function funnelRows(funnel) {
+  if (!funnel) return []
+  const first = Number(funnel.ACCESS) || 0
+  return STAGES.map(([stage, label]) => {
+    const count = Number(funnel[stage]) || 0
+    return { stage, label, count, pct: first > 0 ? Math.round((count / first) * 100) : 0 }
+  })
+}

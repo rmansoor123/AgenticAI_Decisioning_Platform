@@ -24,3 +24,24 @@ describe('ATO UI helpers (Task 12)', () => {
     expect(histogramBinBand(bin(70), { greyFrom: 'x', highFrom: 80 })).toBeNull();
   });
 });
+
+import { actionRows, funnelRows, allShadow, POLICY_LABELS } from '../../../../src/components/ato/atoFormat.js';
+
+describe('ATO-2 UI helpers (Task 12)', () => {
+  const prevention = { actions: { byPolicy: { 'TS-ATO-STEP-UP': { would_have: 5, flagged: 0, case_opened: 0, applied: 0, modes: { shadow: 5 } }, 'TS-ATO-LOCK': { would_have: 1, flagged: 0, case_opened: 0, applied: 0, modes: { shadow: 1 } } } }, modes: { 'TS-ATO-STEP-UP': 'shadow', 'TS-ATO-REVOKE-SESSION': 'shadow', 'TS-ATO-PAYOUT-HOLD': 'shadow', 'TS-ATO-LOCK': 'shadow' } };
+  it('one row per ATO policy in pack order, zeros where nothing was recorded, mode from the registry', () => {
+    expect(actionRows(prevention).map(r => [r.policyId, r.mode, r.would_have, r.applied])).toEqual([['TS-ATO-STEP-UP', 'shadow', 5, 0], ['TS-ATO-REVOKE-SESSION', 'shadow', 0, 0], ['TS-ATO-PAYOUT-HOLD', 'shadow', 0, 0], ['TS-ATO-LOCK', 'shadow', 1, 0]]);
+    expect(actionRows(null)).toEqual([]);
+    expect(Object.keys(POLICY_LABELS)).toEqual(['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD', 'TS-ATO-LOCK']);
+  });
+  it('allShadow is true only when every known mode is shadow', () => {
+    expect(allShadow(prevention)).toBe(true);
+    expect(allShadow({ ...prevention, modes: { ...prevention.modes, 'TS-ATO-STEP-UP': 'block' } })).toBe(false);
+    expect(allShadow({ modes: {} })).toBe(false);
+  });
+  it('funnel rows in stage order with a percentage of the first stage', () => {
+    expect(funnelRows({ ACCESS: 4, PERSISTENCE: 2, CASHOUT_SETUP: 2, CASHOUT: 1 }).map(r => [r.stage, r.count, r.pct])).toEqual([['ACCESS', 4, 100], ['PERSISTENCE', 2, 50], ['CASHOUT_SETUP', 2, 50], ['CASHOUT', 1, 25]]);
+    expect(funnelRows({ ACCESS: 0, PERSISTENCE: 0, CASHOUT_SETUP: 3, CASHOUT: 0 }).map(r => r.pct)).toEqual([0, 0, 0, 0]);
+    expect(funnelRows(null)).toEqual([]);
+  });
+});
