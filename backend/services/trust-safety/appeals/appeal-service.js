@@ -12,6 +12,7 @@ import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
 import { normalizeReviewer } from '../../../agents/core/safety/governance/reviewer-store.js';
 import { APPEAL_LABEL_SOURCE } from '../../../agents/core/safety/label-store.js';
+import { ACCOUNT_SECURITY_CASE_TYPE } from '../../ato/constants.js';
 import { resolveTarget, TARGET_TYPES } from './appeal-targets.js';
 
 export const APPEALS_TABLE = 'safety_appeals';
@@ -65,7 +66,7 @@ export class AppealService {
     const recent = (await this.getDb().query(APPEALS_TABLE, "data->>'sellerId' = ?", [sellerId], 200)).map(data).filter(a => a?.sellerId === sellerId && String(a.filedAt) >= since);
     if (recent.length >= this.maxPerSellerPerDay) throw new AppealError('appeal_limit', 429, `at most ${this.maxPerSellerPerDay} appeals per seller per day`);
     const verdict = resolved.target.verdictId ? await this.getVerdict(resolved.target.verdictId) : null;
-    const prior = await this.priorReviewers({ verdictId: resolved.target.verdictId, targetId, targetKey });
+    const prior = await this.priorReviewers({ verdictId: resolved.target.verdictId, targetId, targetKey, extraCaseIds: targetType === 'ato_lock' ? [resolved.target.caseId, targetId] : [] });
     const appeal = {
       appealId: this.idFn(), ...resolved.target, targetKey,
       policyId: resolved.target.policyId ?? verdict?.triggeredPolicyId ?? null,
@@ -97,7 +98,7 @@ export class AppealService {
   }
 
   /** Every human who already reviewed this content: non-appeal label reviewers (verdict and case) + case resolution/lastReview. */
-  async priorReviewers({ verdictId, targetId, targetKey = null }) {
+  async priorReviewers({ verdictId, targetId, targetKey = null, extraCaseIds = [] }) {
     const set = new Set();
     let capped = false;   // any lookup returned exactly its limit: the history may be truncated (decide fails closed)
     // Deciders of earlier appeals on the same target are prior reviewers too (re-filing, F4/M3).
@@ -123,7 +124,15 @@ export class AppealService {
       if (l.source !== APPEAL_LABEL_SOURCE && l.reviewer) set.add(normalizeReviewer(l.reviewer));
       for (const r of Array.isArray(l.supersededReviewers) ? l.supersededReviewers : []) if (r) set.add(normalizeReviewer(r));
     }
-    return { reviewers: [...set].sort(), caseId: cases[0]?.caseId ?? null, capped };
+    // ATO-3 (ruling 18): an ato_lock appeal's routed recovery case and lock case — everyone who worked them is a prior reviewer.
+    let accountCaseId = null;
+    for (const id of [...new Set(extraCaseIds.filter(Boolean))]) {
+      const ec = data(await this.getDb().getById('cases', 'case_id', id));
+      if (ec?.type !== ACCOUNT_SECURITY_CASE_TYPE) continue;
+      accountCaseId = accountCaseId ?? ec.caseId;
+      for (const r of [ec.firstReviewer, ec.resolution?.reviewer, ...(Array.isArray(ec.reviewers) ? ec.reviewers : [])]) if (r) set.add(normalizeReviewer(r));
+    }
+    return { reviewers: [...set].sort(), caseId: cases[0]?.caseId ?? accountCaseId ?? null, capped };
   }
 
   /** Per-appeal promise lock: one decision per appeal in this process (single gateway; documented limit). */
@@ -146,7 +155,7 @@ export class AppealService {
     const appeal = await this.get(appealId);
     if (!appeal) throw new AppealError('appeal_not_found', 404);
     if (appeal.status !== 'open') throw new AppealError('already_decided', 409, 'this appeal has already been decided');
-    const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId, targetKey: appeal.targetKey });
+    const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId, targetKey: appeal.targetKey, extraCaseIds: appeal.targetType === 'ato_lock' ? [appeal.caseId, appeal.targetId] : [] });
     // E5 must never be evaluated on a truncated history: a capped lookup refuses the decision (fail closed).
     if (prior.capped) throw new AppealError('second_reviewer_unverifiable', 403, 'the review history for this content is too long to verify a second reviewer');
     // Union of reviewers now and at filing: a later relabel or label deletion cannot remove someone from the blocked set (plan e F1).
@@ -178,6 +187,7 @@ export class AppealService {
     }
     if (appeal.targetType === 'listing' && outcome === 'overturned') nextStep = { kind: 'human_route', route: 'PATCH /api/listing/listings/:listingId/status', caveat: 'the scanner safety record stays; later system writes re-suspend the listing (no route clears it)' };
     if (appeal.targetType === 'seller_image' && outcome === 'overturned') nextStep = { kind: 'none', reason: 'no existing restore path for seller images; outcome recorded' };
+    if (appeal.targetType === 'ato_lock' && outcome === 'overturned') nextStep = { kind: 'human_route', route: 'POST /api/ato/security/recovery/cases/:caseId/close (false_positive) or /unlock', caseId: appeal.caseId ?? null, caveat: 'lock, rollback and unlock are analyst-only: nothing is unlocked automatically' };
     const at = this._now();
     const decided = {
       ...appeal, status: 'decided', decidedAt: at,
