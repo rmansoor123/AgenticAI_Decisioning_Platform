@@ -1,0 +1,349 @@
+// backend/services/ato/recovery/service.js
+/**
+ * Analyst account recovery (spec §8; plan ATO-3 rulings 2-12, 16, 20). A recovery case is a cases row (type
+ * account_security, checkpoint ATO_RECOVERY) whose `recovery.step` moves only through the core state machine
+ * (planTransition): freeze -> reverify -> reset -> rollback -> release -> unlock, or close (false positive / abort).
+ * Every mutation needs a resolved per-reviewer identity (the admin token alone is never an identity); the opener is the
+ * first reviewer; unlock, a bank rollback and a false-positive close after freeze need a different reviewer. Steps run
+ * under a per-case lock (single gateway, documented). Every step is one account_security.recovery_step audit entry
+ * (notifyAudit: never awaited, failure-isolated; codes and counts only) and a seller notification (never blocks).
+ * Recovery is a human action outside the policy layer: no policy mode or kill switch gates it, and it never reads ground
+ * truth (the simulated verifier is injected by the gateway; live identities use analyst attestation).
+ */
+import { createHash } from 'crypto';
+import { planTransition, RecoveryTransitionError } from '../../../agents/core/account-security/recovery-machine.js';
+import { normalizeReviewer } from '../../../agents/core/safety/governance/reviewer-store.js';
+import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
+import { SessionStore } from '../../../agents/core/account-security/sessions.js';
+import { DeviceStore } from '../../../agents/core/account-security/devices.js';
+import { ChangeJournal } from '../../../agents/core/account-security/journal.js';
+import { EventStore } from '../../../agents/core/account-security/events.js';
+import { KillChainStore } from '../../../agents/core/account-security/kill-chain-store.js';
+import { isIsoTs } from '../../../agents/core/account-security/fields.js';
+import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, JOURNAL_ACTORS, RECOVERY_CHECKPOINT, SELLER_ID_RE, errorCode } from '../constants.js';
+import { IdentityStore, identityFieldValue } from '../identity-store.js';
+import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, holdChangeAuditEvent } from '../payout-holds.js';
+import { ActionStore } from '../action-store.js';
+import { RECOVERY_CONFIG, classifyPayouts } from '../settlement.js';
+import { RecoveryCaseStore, recoveryCaseIdFor } from './case-store.js';
+
+export const ATTESTATION_CODES = Object.freeze(['id_document_checked', 'support_callback_verified', 'kyc_provider_verified']);
+export const CLOSE_REASON_CODES = Object.freeze(['no_takeover_found', 'owner_confirmed_activity', 'duplicate_case', 'owner_unreachable', 'verification_failed', 'other']);
+const DEVICE_PREFIX_RE = /^[0-9a-f]{12,64}$/;
+const DEVICE_ID_RE = /^[0-9a-f]{64}$/;
+const CODE_RE = /^[a-z0-9_]{1,64}$/;
+const APPEAL_ID_RE = /^APL-[0-9A-Za-z]{12}$/;
+const DAY = 86400000;
+const JOURNAL_SCAN = 2000;
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+export const round2 = (x) => Math.round(x * 100) / 100;
+
+export class RecoveryError extends Error {
+  constructor(code, status) {
+    super(code);
+    this.name = 'RecoveryError';
+    this.code = code;
+    this.status = status;
+  }
+}
+const fail = (code, status) => { throw new RecoveryError(code, status); };
+
+export class RecoveryService {
+  constructor({ getDb, cases, identities, sessions, devices, journal, events, holds, chains, actions = null, notifications = null, notifier = null, verifier = null, getAudit = () => null, getLabelStore = () => null, config = RECOVERY_CONFIG, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { getDb, cases, identities, sessions, devices, journal, events, holds, chains, actions, notifications, notifier, verifier, getAudit, getLabelStore, config, clock, log });
+    this.locks = new Map();
+    this.stats = { opened: 0, transitions: 0, failed: 0, auditFailed: 0, notifyFailed: 0, labelsWritten: 0, labelsFailed: 0, fundsLostCases: 0, lastFailureCode: null };
+  }
+
+  _now() { return new Date(this.clock()).toISOString(); }
+
+  /** One step at a time per key (in-process promise chain; single gateway, documented). */
+  _lock(key, fn) {
+    const prev = this.locks.get(key) || Promise.resolve();
+    const run = prev.then(fn);
+    const tail = run.catch(() => {});
+    this.locks.set(key, tail);
+    tail.then(() => { if (this.locks.get(key) === tail) this.locks.delete(key); });
+    return run;
+  }
+
+  _auditor() {
+    try { return this.getAudit?.() ?? null; } catch { this.stats.auditFailed++; return undefined; }
+  }
+
+  _audit(type, c, actor, summary, refs = []) {
+    const audit = this._auditor();
+    if (audit === undefined) return;
+    notifyAudit(audit, { type, actor, subject: { kind: 'account', id: c.sellerId }, summary, refs: [c.caseId, ...refs].slice(0, 20) });
+  }
+
+  _auditHold(hold, actor) {
+    const audit = this._auditor();
+    if (audit === undefined) return;
+    notifyAudit(audit, holdChangeAuditEvent(hold, { actor }));
+  }
+
+  _notify(spec) {
+    try { this.notifier?.onRecovery?.(spec); } catch { this.stats.notifyFailed++; }
+  }
+
+  /** The resolved per-reviewer identity (phase e). Anything else, including a bare admin token, is no identity. */
+  _actor(reviewer) {
+    const id = reviewer?.reviewerId;
+    if (reviewer?.active !== true || !normalizeReviewer(id)) fail('reviewer_required', 401);
+    return id;
+  }
+
+  async _load(caseId) {
+    if (!ATO_CASE_ID_RE.test(String(caseId))) fail('invalid_request', 400);
+    const c = await this.cases.get(caseId);
+    if (!c) fail('case_not_found', 404);
+    return c;
+  }
+
+  /** F-S3: the contact on file at the case's windowStart. The `before` value of the earliest email change inside
+   *  [windowStart, now]; with no change in the window the current address is the on-file one. Never the attacker's address.
+   *  Returns null (supplied, unusable) when that value is missing, so the notifier records recipient_missing, never a fallback. */
+  async _contact(c, identity, at) {
+    const until = new Date(Date.parse(at) + 1).toISOString();   // journal untilIso is exclusive
+    const entries = (await this.journal.list(c.sellerId, { sinceIso: c.recovery.windowStart, untilIso: until, limit: JOURNAL_SCAN }))
+      .filter(e => e.field === 'email' && e.ts >= c.recovery.windowStart && e.ts <= at);
+    const first = entries[0];   // ascending by ts
+    const address = first ? first.before : identity.email;
+    return typeof address === 'string' && address.trim() ? address : null;
+  }
+
+  async _identity(sellerId) {
+    const i = await this.identities.get(sellerId);
+    if (!i) fail('identity_not_found', 404);
+    return i;
+  }
+
+  _failed(name, err) {
+    if (err instanceof RecoveryError || err instanceof RecoveryTransitionError) return;
+    this.stats.failed++;
+    this.stats.lastFailureCode = errorCode(err);
+    this.log(`[ato] recovery ${name} failed: ${errorCode(err)}`);
+  }
+
+  /**
+   * One guarded transition under the per-case lock: plan (state machine) -> effects -> save -> audit -> notify.
+   * effect(c, { t, at, actor }) returns { recoveryPatch, casePatch, summary, refs, codes, notify[], stay }. `stay` keeps
+   * the step (a failed re-verification). `sensitive(c)` decides the conditional second-reviewer rule before planning.
+   * Every effect is safe to repeat after a partial failure (idempotent writes).
+   */
+  _transition(caseId, name, reviewer, effect, { sensitive = async () => false } = {}) {
+    return this._lock(caseId, async () => {
+      try {
+        const actor = this._actor(reviewer);
+        const c = await this._load(caseId);
+        const t = planTransition({ step: c.recovery.step, action: name, actor, firstReviewer: c.firstReviewer, sensitive: await sensitive(c) });
+        const at = this._now();
+        const r = await effect(c, { t, at, actor });
+        const to = r.stay ? c.recovery.step : t.to;
+        const who = normalizeReviewer(actor);
+        const next = {
+          ...c, ...(r.casePatch || {}),
+          status: r.stay ? c.status : t.status,
+          reviewers: [...new Set([...(c.reviewers || []), who])],
+          updatedAt: at,
+          recovery: {
+            ...c.recovery, ...(r.recoveryPatch || {}), step: to,
+            history: [...(c.recovery.history || []), { action: name, from: c.recovery.step, to, at, reviewer: who, secondReviewer: t.secondReviewer, codes: r.codes || [] }]
+          }
+        };
+        if (!r.stay && t.outcome) {
+          next.recovery.outcome = t.outcome;
+          next.resolution = { outcome: t.outcome, reviewer: who, at };
+          next.resolvedAt = at;
+        }
+        await this.cases.save(next);
+        this.stats.transitions++;
+        this._audit('account_security.recovery_step', next, actor, { action: name, from: c.recovery.step, to, caseStatus: next.status, secondReviewer: t.secondReviewer, outcome: next.recovery.outcome ?? null, ...(r.summary || {}) }, r.refs || []);
+        for (const n of r.notify || []) this._notify(n);
+        return next;
+      } catch (err) {
+        this._failed(name, err);
+        throw err;
+      }
+    });
+  }
+
+  async _windowStart(sellerId, requested, at) {
+    const min = new Date(Date.parse(at) - this.config.maxWindowDays * DAY).toISOString();
+    if (requested !== null && requested !== undefined) {
+      if (!isIsoTs(requested) || requested < min || requested > at) fail('invalid_window', 400);
+      return requested;
+    }
+    const chain = await this.chains.get(sellerId).catch(() => null);
+    if (chain && chain.stage !== 'NONE' && isIsoTs(chain.startedAt) && chain.startedAt >= min && chain.startedAt <= at) return chain.startedAt;
+    return new Date(Date.parse(at) - this.config.defaultWindowDays * DAY).toISOString();
+  }
+
+  open({ sellerId, windowStart = null, sourceCaseId = null, sourceAppealId = null } = {}, reviewer) {
+    return this._lock(`open:${sellerId}`, async () => {
+      try {
+        const actor = this._actor(reviewer);
+        if (!SELLER_ID_RE.test(String(sellerId ?? ''))) fail('invalid_request', 400);
+        const identity = await this._identity(sellerId);
+        if (await this.cases.openForSeller(sellerId)) fail('recovery_case_open', 409);
+        const at = this._now();
+        const ws = await this._windowStart(sellerId, windowStart, at);
+        if (sourceCaseId !== null) {
+          if (!ATO_CASE_ID_RE.test(String(sourceCaseId))) fail('invalid_source_case', 400);
+          const src = (await this.getDb().getById('cases', 'case_id', sourceCaseId))?.data ?? null;
+          if (!src || src.type !== ACCOUNT_SECURITY_CASE_TYPE || src.sellerId !== sellerId) fail('invalid_source_case', 400);
+        }
+        if (sourceAppealId !== null && !APPEAL_ID_RE.test(String(sourceAppealId))) fail('invalid_request', 400);
+        const first = normalizeReviewer(actor);
+        const c = {
+          caseId: recoveryCaseIdFor(sellerId, at), type: ACCOUNT_SECURITY_CASE_TYPE, checkpoint: RECOVERY_CHECKPOINT, caseKind: RECOVERY_CHECKPOINT,
+          priority: 'HIGH', status: 'OPEN', sellerId, entityId: sellerId, entityType: 'SELLER_ACCOUNT', decision: 'RECOVERY', agentId: 'ATO_RECOVERY',
+          riskScore: null, reasoning: null, firstReviewer: first, reviewers: [first], sourceCaseId, sourceAppealId, createdAt: at, updatedAt: at,
+          recovery: {
+            step: 'OPENED', configVersion: this.config.version, windowStart: ws, windowEnd: null, priorState: identity.state ?? 'ACTIVE',
+            history: [{ action: 'open', from: null, to: 'OPENED', at, reviewer: first, secondReviewer: false, codes: [] }],
+            freeze: null, reverify: { attempts: 0, outcome: null, method: null, reason: null, confirmedDeviceIds: [] },
+            reset: null, rollback: null, release: null, unlock: null, close: null, fundsLost: null, labels: null, outcome: null
+          },
+          runId: identity.runId ?? null, simulated: identity.simulated === true
+        };
+        try { await this.cases.create(c); } catch (err) { if (err?.code === 'case_exists') fail('recovery_case_open', 409); throw err; }
+        this.stats.opened++;
+        this._audit('account_security.recovery_step', c, actor, { action: 'open', from: null, to: 'OPENED', caseStatus: 'OPEN', secondReviewer: false, outcome: null }, sourceCaseId ? [sourceCaseId] : []);
+        return c;
+      } catch (err) {
+        this._failed('open', err);
+        throw err;
+      }
+    });
+  }
+
+  /** F-m3: every hold that matters per payout: the seller's HELD holds, the case's own holds (bound or created) and the
+   *  payout's policy hold by id (released ones carry the release time). Deduplicated by hold id. */
+  async _holdsByEvent(caseId, sellerId, payouts) {
+    const byId = new Map();
+    const add = (h) => { if (h) byId.set(h.holdId, h); };
+    (await this.holds.listHeldBySeller(sellerId)).forEach(add);
+    (await this.holds.listByCase(caseId)).forEach(add);
+    for (const p of payouts) add(await this.holds.get(holdIdFor(p.eventId)));
+    const out = new Map();
+    for (const h of byId.values()) out.set(h.eventId, [...(out.get(h.eventId) || []), h]);
+    return out;
+  }
+
+  freeze(caseId, reviewer) {
+    return this._transition(caseId, 'freeze', reviewer, async (c, { at, actor }) => {
+      const identity = await this._identity(c.sellerId);
+      await this.identities.setRecoveryState(c.sellerId, { state: 'RECOVERING', lockReason: 'recovery', recoveryCaseId: c.caseId }, at);
+      let revoked = 0;
+      for (const s of await this.sessions.listActive(c.sellerId)) {
+        await this.sessions.save({ ...s, status: 'REVOKED', revokedReason: 'recovery_freeze', revokedAt: at });
+        revoked++;
+      }
+      let holdsBound = 0;
+      for (const h of await this.holds.listHeldBySeller(c.sellerId)) {
+        if (h.caseBound === true && h.caseId === c.caseId) continue;
+        await this.holds.bindToCase(h.holdId, { caseId: c.caseId, atIso: at });
+        holdsBound++;
+      }
+      const payouts = (await this.events.list({ by: 'account', key: c.sellerId, type: 'PAYOUT_REQUESTED', sinceIso: c.recovery.windowStart, untilIso: at, limit: this.config.maxPayoutsPerCase }))
+        .filter(p => p.outcome === 'success');
+      const classified = classifyPayouts({ payouts, holdsByEvent: await this._holdsByEvent(c.caseId, c.sellerId, payouts), atIso: at, settlementDelayMs: this.config.settlementDelayMs });
+      let holdsCreated = 0;
+      for (const p of classified) {
+        if (p.status !== 'pending') continue;
+        const { hold, created } = await this.holds.createCaseHold({ caseId: c.caseId, sellerId: c.sellerId, eventId: p.eventId, amount: p.amount, atIso: at, runId: c.runId, simulated: c.simulated });
+        if (created) { holdsCreated++; this._auditHold(hold, actor); }
+        p.status = 'held';
+      }
+      return {
+        recoveryPatch: { windowEnd: at, freeze: { at, revoked, holdsBound, holdsCreated, payouts: classified.map(({ eventId, amount, ts, status }) => ({ eventId, amount, ts, status })) } },
+        summary: { revokedCount: revoked, holdsBound, holdsCreated, settledPayouts: classified.filter(p => p.status === 'settled').length },
+        notify: [{ kind: 'account_locked', sourceRef: `${c.caseId}:freeze`, caseId: c.caseId, identity, at, caseRef: c.caseId, recipient: await this._contact(c, identity, at) }]
+      };
+    });
+  }
+
+  async _resolveDevice(sellerId, prefix) {
+    const p = String(prefix).toLowerCase();
+    if (!DEVICE_PREFIX_RE.test(p)) fail('invalid_device', 400);
+    const hits = (await this.devices.listAll(sellerId)).filter(d => String(d.deviceId).startsWith(p));
+    if (hits.length !== 1) fail('invalid_device', 400);
+    return hits[0].deviceId;
+  }
+
+  reverify(caseId, reviewer, { claimantDevice = null, attestation = null } = {}) {
+    return this._transition(caseId, 'reverify', reviewer, async (c, { at }) => {
+      const attempts = c.recovery.reverify?.attempts ?? 0;
+      if (attempts >= this.config.maxReverifyAttempts) fail('reverify_attempts_exhausted', 409);
+      const attempt = attempts + 1;
+      const identity = await this._identity(c.sellerId);
+      const claimantDeviceId = claimantDevice === null || claimantDevice === undefined || claimantDevice === '' ? null : await this._resolveDevice(c.sellerId, claimantDevice);
+      let r = { status: 'unavailable', reason: 'no_verifier', confirmedDeviceIds: [] };
+      if (this.verifier) {
+        try {
+          r = await this.verifier.verify({ caseId: c.caseId, accountId: c.sellerId, attempt, claimantDeviceId, identity: { simulated: identity.simulated === true, runId: identity.runId ?? null } });
+        } catch (err) {
+          this.log(`[ato] recovery verifier failed: ${errorCode(err)}`);
+          r = { status: 'unavailable', reason: 'verifier_error', confirmedDeviceIds: [] };
+        }
+      }
+      let method = 'simulated_verifier';
+      if (r?.status !== 'passed' && r?.status !== 'failed') {
+        // R4 analyst path (live identities, or no simulated verifier): an attestation with a known reason code.
+        if (!attestation || !ATTESTATION_CODES.includes(attestation.reasonCode)) fail('attestation_required', 409);
+        method = 'analyst_attestation';
+        r = { status: 'passed', reason: attestation.reasonCode, confirmedDeviceIds: claimantDeviceId ? [claimantDeviceId] : [] };
+      }
+      const passed = r.status === 'passed';
+      const confirmed = passed ? (Array.isArray(r.confirmedDeviceIds) ? r.confirmedDeviceIds : []).filter(id => DEVICE_ID_RE.test(String(id))) : [];
+      const reason = CODE_RE.test(String(r.reason)) ? r.reason : 'reason_invalid';
+      return {
+        stay: !passed,
+        recoveryPatch: { reverify: { attempts: attempt, outcome: passed ? 'passed' : 'failed', method, reason, confirmedDeviceIds: confirmed, at } },
+        codes: [method, reason],
+        summary: { method, passed, attempt, confirmedDevices: confirmed.length },
+        notify: [{ kind: 'recovery_step', step: passed ? 'reverify_passed' : 'reverify_failed', sourceRef: `${c.caseId}:reverify:${attempt}`, caseId: c.caseId, identity, at, recipient: await this._contact(c, identity, at) }]
+      };
+    });
+  }
+
+  reset(caseId, reviewer) {
+    return this._transition(caseId, 'reset', reviewer, async (c, { at }) => {
+      const identity = await this._identity(c.sellerId);
+      const entryId = `JRN-RS-${sha(`reset:${c.caseId}`).slice(0, 20)}`;
+      try {
+        await this.journal.append({ entryId, [ACCOUNT_FIELD]: c.sellerId, field: 'mfa', before: identityFieldValue('mfa', identity), after: { enabled: false, method: null }, sessionId: null, actor: 'analyst', sourceEventId: null, compensates: null, caseId: c.caseId, ts: at, runId: c.runId, simulated: c.simulated });
+      } catch (err) {
+        if (err?.code !== 'journal_entry_exists') throw err;   // a retry after a partial reset
+      }
+      const updated = await this.identities.resetCredentials(c.sellerId, at, c.caseId);
+      const keep = new Set(c.recovery.reverify?.confirmedDeviceIds || []);
+      let devicesReset = 0;
+      for (const d of await this.devices.listAll(c.sellerId)) {
+        if (keep.has(d.deviceId) || d.trustResetCase === c.caseId) continue;
+        await this.devices.save({ ...d, loginCount: 0, trust: 'new', trustResetAt: at, trustResetCase: c.caseId });
+        devicesReset++;
+      }
+      return {
+        recoveryPatch: { reset: { at, journalEntryId: entryId, devicesReset, devicesKept: keep.size } },
+        summary: { devicesReset, devicesKept: keep.size },
+        refs: [entryId],
+        notify: [{ kind: 'recovery_step', step: 'reset', sourceRef: `${c.caseId}:reset`, caseId: c.caseId, identity: updated, at, recipient: await this._contact(c, identity, at) }]
+      };
+    });
+  }
+
+  status() { return { ...this.stats, verifier: this.verifier ? (this.verifier.kind ?? 'present') : 'none' }; }
+}
+
+/** Production wiring over the database factory. */
+export function createRecoveryService({ getDb, notifier = null, verifier = null, getAudit = () => null, getLabelStore = () => null, config = RECOVERY_CONFIG, clock = Date.now, log, notifications = null }) {
+  const opts = { getDb, accountField: ACCOUNT_FIELD };
+  return new RecoveryService({
+    getDb, cases: new RecoveryCaseStore({ getDb }), identities: new IdentityStore({ getDb }), sessions: new SessionStore(opts), devices: new DeviceStore(opts),
+    journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), events: new EventStore(opts), holds: new PayoutHoldStore({ getDb, clock }),
+    chains: new KillChainStore(opts), actions: new ActionStore({ getDb }), notifications, notifier, verifier, getAudit, getLabelStore, config, clock, ...(log ? { log } : {})
+  });
+}

@@ -1,5 +1,5 @@
 // backend/agents/core/account-security/sessions.js — auth_sessions store (indexed on account + createdAt, runId).
-import { assertField, rowData } from './fields.js';
+import { assertField, rowData, queryAllWhere } from './fields.js';
 
 const TABLE = 'auth_sessions';
 const PK = 'session_id';
@@ -27,6 +27,12 @@ export class SessionStore {
     return rows.map(rowData)
       .filter(s => s && String(s[f]) === String(accountId) && s.createdAt < beforeIso && (!sinceIso || s.createdAt >= sinceIso) && s.sessionId !== excludeSessionId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
+  }
+
+  /** Every ACTIVE session of the account (exhaustive: queryAllWhere re-reads until nothing is truncated). */
+  listActive(accountId) {
+    const f = this.accountField;
+    return queryAllWhere(this.getDb(), TABLE, `data->>'${f}' = ?`, [accountId], (s) => String(s[f]) === String(accountId) && s.status === 'ACTIVE');
   }
 
   async listByAccount(accountId, limit = 200) {

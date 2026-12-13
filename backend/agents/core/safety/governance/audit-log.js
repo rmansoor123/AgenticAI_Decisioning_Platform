@@ -24,7 +24,8 @@ export const AUDIT_EVENT_TYPES = Object.freeze([
   'appeal.decided', 'reviewer.added', 'reviewer.deactivated',
   'audit.selftest',
   'account_security.action_applied', 'account_security.action_flagged', 'account_security.case_opened',
-  'account_security.payout_hold_changed', 'account_security.would_have_rollup'
+  'account_security.payout_hold_changed', 'account_security.would_have_rollup',
+  'account_security.recovery_step', 'account_security.funds_lost'
 ]);
 
 // Secret-like key names are never stored (case-insensitive; any name ending in key/Key).

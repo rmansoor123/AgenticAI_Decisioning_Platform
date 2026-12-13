@@ -27,7 +27,7 @@ import { CHANGE_EVENT_FIELDS } from '../../agents/core/account-security/event-ty
 import { SCORED_TYPES } from '../../agents/core/account-security/features.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { ACCOUNT_FIELD, AUTH_TOPIC, INGESTION_GROUP, JOURNAL_ACTORS, RECOVERING_BLOCK, BLOCKED_WHILE_RECOVERING, errorCode } from './constants.js';
-import { IdentityStore } from './identity-store.js';
+import { IdentityStore, identityFieldValue } from './identity-store.js';
 import { messagingRestrictions } from './signals.js';
 import { createAtoScorer } from './scoring.js';
 
@@ -43,13 +43,6 @@ export { errorCode };
 function parseValue(raw) {
   if (typeof raw !== 'string') return raw;
   try { return JSON.parse(raw); } catch { return raw; }
-}
-
-function journalValue(field, identity) {
-  if (field === 'email') return identity.email ?? null;
-  if (field === 'phone') return identity.phone ?? null;
-  if (field === 'bank') return identity.bank ?? null;
-  return { enabled: Boolean(identity.mfa?.enabled), method: identity.mfa?.method ?? null };
 }
 
 export class AtoIngestion {
@@ -227,7 +220,7 @@ export class AtoIngestion {
     if (field && !e.blocked) {
       const after = field === 'mfa' ? { enabled: true, method: e.change.after.method } : e.change.after;
       try {
-        await journal.append({ entryId: `JRN-${e.eventId}`, sellerId, field, before: journalValue(field, identity), after, sessionId: e.sessionId, actor: e.sessionId ? 'seller' : 'system', sourceEventId: e.eventId, compensates: null, ts, runId: e.runId, simulated: e.simulated });
+        await journal.append({ entryId: `JRN-${e.eventId}`, sellerId, field, before: identityFieldValue(field, identity), after, sessionId: e.sessionId, actor: e.sessionId ? 'seller' : 'system', sourceEventId: e.eventId, compensates: null, ts, runId: e.runId, simulated: e.simulated });
       } catch (err) {
         if (err?.code !== 'journal_entry_exists') throw err;   // re-delivery after a partial write: the entry is already there
       }
