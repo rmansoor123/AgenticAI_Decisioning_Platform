@@ -16,7 +16,12 @@ export const PREVENTION_TABLES = Object.freeze({
   ato_actions: 'action_id',
   ato_payout_holds: 'hold_id'
 });
-const NAMES = new RegExp(`\\b(${[...Object.keys(ATO_TABLES), ...Object.keys(PREVENTION_TABLES)].join('|')})\\b`);
+/** Migration 024 (plan ATO-3): every seller notification and its delivery status. */
+export const NOTIFICATION_TABLES = Object.freeze({ seller_notifications: 'notification_id' });
+/** Shared platform tables that hold run-tagged simulated rows written by ATO-3 (recovery labels, FUNDS_LOST risk events,
+ *  recovery and executor cases). Cleanup deletes only their simulated rows of the run (ruling 17). */
+export const SHARED_RUN_TABLES = Object.freeze({ safety_labels: 'label_id', risk_events: 'event_id', cases: 'case_id' });
+const NAMES = new RegExp(`\\b(${[...Object.keys(ATO_TABLES), ...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES)].join('|')})\\b`);
 
 export function isMissingAtoTable(err) {
   if (err?.code === '42P01') return true;

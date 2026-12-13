@@ -245,7 +245,8 @@ function getIdField(table) {
     kill_chain_states: 'chain_id',
     step_up_challenges: 'challenge_id',
     ato_actions: 'action_id',
-    ato_payout_holds: 'hold_id'
+    ato_payout_holds: 'hold_id',
+    seller_notifications: 'notification_id'
   };
   return idFields[table] || 'id';
 }

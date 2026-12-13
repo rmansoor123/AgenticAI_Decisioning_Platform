@@ -30,6 +30,9 @@ describe('ATO constants are defined once', () => {
     expect(restating(/=\s*'account_security'/)).toEqual([]);
     expect(restating(/=\s*\/\^\[A-Z_\]\{1,20\}\$\//)).toEqual([]);
     expect(restating(/=\s*'AEV-EVAL-'/)).toEqual([]);
+    expect(restating(/=\s*'ATO_RECOVERY'/)).toEqual([]);
+    expect(restating(/=\s*'ato_recovery'/)).toEqual([]);
+    expect(restating(/=\s*'account_recovering'/)).toEqual([]);
     expect(restating(/const deepFreeze\s*=/)).toEqual([]);
   });
 });

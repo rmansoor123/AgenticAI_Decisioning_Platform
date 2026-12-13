@@ -1,5 +1,5 @@
 // backend/services/ato/simulator/cleanup.js
-/** --cleanup <runId> (R2): deletes a run's rows from every identity table and from ground truth, exhaustively (the shared
+/** --cleanup <runId> (R2): deletes a run's rows from every identity, prevention and ATO-3 table (notifications; simulated rows of safety_labels, risk_events, cases) and from ground truth, exhaustively (the shared
  *  queryAllByRun / queryAllWhere helpers never truncate). Shared ip_reputation rows lose the run id and are deleted only
  *  when no run references them. The journal is append-only: only simulated rows may be deleted (the migration 022
  *  trigger enforces it too), and a non-simulated row tagged with the run stops the cleanup before anything is deleted.
@@ -8,14 +8,17 @@
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { RUN_ID_RE } from '../constants.js';
-import { ATO_TABLES, PREVENTION_TABLES, isMissingAtoTable } from '../tables.js';
+import { ATO_TABLES, PREVENTION_TABLES, NOTIFICATION_TABLES, SHARED_RUN_TABLES, isMissingAtoTable } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 
 const JOURNAL = 'account_change_journal';
-const PK = Object.freeze({ ...ATO_TABLES, ...PREVENTION_TABLES });
-const PREVENTION = new Set(Object.keys(PREVENTION_TABLES));
+const PK = Object.freeze({ ...ATO_TABLES, ...PREVENTION_TABLES, ...NOTIFICATION_TABLES, ...SHARED_RUN_TABLES });
+// Tables a missing migration leaves out (023, 024): they hold no rows of any run.
+const OPTIONAL = new Set([...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES)]);
+const SHARED = Object.freeze(Object.keys(SHARED_RUN_TABLES));
 // [table, primary-key column (from the one table map in tables.js), id field]. seller_identities first (in-flight
-// events of the run are then rejected before they write); prevention rows last (they follow the events).
+// events of the run are then rejected before they write); prevention rows after the events; ATO-3 rows last (labels
+// and risk events reference cases, so cases go last).
 export const RUN_TABLES = Object.freeze([
   ['seller_identities', 'sellerId'],
   ['auth_events', 'eventId'],
@@ -26,19 +29,23 @@ export const RUN_TABLES = Object.freeze([
   ['ato_actions', 'actionId'],
   ['kill_chain_states', 'chainId'],
   ['step_up_challenges', 'challengeId'],
-  ['ato_payout_holds', 'holdId']
+  ['ato_payout_holds', 'holdId'],
+  ['seller_notifications', 'notificationId'],
+  ['safety_labels', 'labelId'],
+  ['risk_events', 'eventId'],
+  ['cases', 'caseId']
 ].map(([table, idField]) => Object.freeze([table, PK[table], idField])));
-const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE, 'ato_actions', 'kill_chain_states', 'step_up_challenges', 'ato_payout_holds']);
+const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE, 'ato_actions', 'kill_chain_states', 'step_up_challenges', 'ato_payout_holds', 'seller_notifications', 'safety_labels', 'risk_events', 'cases']);
 
 function assertRun(runId) {
   if (!RUN_ID_RE.test(String(runId))) throw new Error('invalid runId');
 }
-// A prevention table missing (migration 023 not applied) holds no rows of any run; anything else is rethrown.
+// A table of a migration not yet applied (023, 024) holds no rows of any run; anything else is rethrown.
 async function runRows(getDb, table, runId) {
   try {
     return await queryAllByRun(getDb(), table, runId);
   } catch (err) {
-    if (PREVENTION.has(table) && isMissingAtoTable(err)) return [];
+    if (OPTIONAL.has(table) && isMissingAtoTable(err)) return [];
     throw err;
   }
 }
@@ -59,6 +66,14 @@ export async function cleanupRun({ getDb, runId }) {
   const real = (await runRows(getDb, JOURNAL, runId)).filter(r => r.simulated !== true);
   if (real.length) {
     throw Object.assign(new Error(`${JOURNAL} is append-only: ${real.length} non-simulated entry(ies) carry run ${runId}; nothing was deleted`), { code: 'journal_not_simulated' });
+  }
+  // Ruling 17: the shared platform tables are cleaned only of SIMULATED rows of the run; a real row carrying the run tag
+  // stops the cleanup before anything is deleted (like the journal guard above).
+  for (const table of SHARED) {
+    const realShared = (await runRows(getDb, table, runId)).filter(r => r.simulated !== true);
+    if (realShared.length) {
+      throw Object.assign(new Error(`${table}: ${realShared.length} non-simulated row(s) carry run ${runId}; nothing was deleted`), { code: 'shared_row_not_simulated' });
+    }
   }
   const result = {};
   for (const [table, pk, field] of RUN_TABLES) {

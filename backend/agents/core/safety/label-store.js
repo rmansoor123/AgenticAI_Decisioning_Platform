@@ -20,7 +20,7 @@ export class LabelStore {
     this.idFn = idFn;
   }
 
-  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '', supersededReviewers = [] }) {
+  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '', supersededReviewers = [], runId = null, simulated = null }) {
     if (typeof policyId !== 'string' || !policyId) throw new Error('policyId is required');
     if (!LABELS.includes(label)) throw new Error(`label must be one of ${LABELS.join(', ')}`);
     if (typeof reviewer !== 'string' || !reviewer) throw new Error('reviewer is required');
@@ -29,6 +29,10 @@ export class LabelStore {
     const record = { labelId: this.idFn(), verdictId, caseId, policyId, policyVersion, label, predicted, checkpoint, reviewer, source, note, createdAt: this.now() };
     // Reviewers of labels this one superseded (normalised): kept so the appeals second-reviewer check survives relabels (plan e I1).
     if (Array.isArray(supersededReviewers) && supersededReviewers.length) record.supersededReviewers = supersededReviewers;
+    // Run tag (plan ATO-3 ruling 16): ATO recovery labels of simulated runs are removable by runId; other callers pass
+    // nothing, so their records keep their exact shape.
+    if (runId !== null && runId !== undefined) record.runId = String(runId);
+    if (simulated !== null && simulated !== undefined) record.simulated = simulated === true;
     await this.getDb().insert('safety_labels', 'label_id', record.labelId, record);
     return record;
   }

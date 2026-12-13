@@ -24,3 +24,13 @@ export const ACCOUNT_SECURITY_CASE_TYPE = 'account_security';
 export const VERDICT_CODE_RE = /^[A-Z_]{1,20}$/;
 /** Freezes an object graph in place (loaded configs). */
 export const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
+
+// ATO-3 (plan ATO-3 rulings 2, 12, 16; F5): recovery constants, defined once and imported everywhere else.
+/** Recovery cases are account_security cases with this checkpoint (and caseKind). */
+export const RECOVERY_CHECKPOINT = 'ATO_RECOVERY';
+/** The label source of analyst recovery outcomes (promotion evidence; never 'appeal', so AutoDemoter reads them). */
+export const RECOVERY_LABEL_SOURCE = 'ato_recovery';
+/** The marker ingestion writes on an event blocked while the account is RECOVERING. */
+export const RECOVERING_BLOCK = 'account_recovering';
+/** Auth event types blocked (no journal entry, no identity change, never paid) while the account is RECOVERING. */
+export const BLOCKED_WHILE_RECOVERING = Object.freeze(['EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED', 'PASSWORD_RESET_COMPLETED', 'PAYOUT_REQUESTED']);

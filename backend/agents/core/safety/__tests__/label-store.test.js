@@ -84,3 +84,16 @@ describe('LabelStore indexed list (A7)', () => {
     ]);
   });
 });
+
+describe('optional run tag (plan ATO-3 ruling 16)', () => {
+  it('stores runId/simulated only when given; existing records keep their exact shape', async () => {
+    const db = fakeQueryDb();
+    const store = new LabelStore({ getDb: () => db, now: () => '2026-12-13T00:00:00.000Z', idFn: () => 'LBL-A' });
+    const plain = await store.add({ policyId: 'P', label: 'benign', reviewer: 'r1' });
+    expect(Object.keys(plain)).not.toContain('runId');
+    expect(Object.keys(plain)).not.toContain('simulated');
+    const store2 = new LabelStore({ getDb: () => db, now: () => '2026-12-13T00:00:00.000Z', idFn: () => 'LBL-B' });
+    const tagged = await store2.add({ policyId: 'P', label: 'violation', reviewer: 'r1', runId: 'SIM-1-X', simulated: true });
+    expect(tagged).toMatchObject({ runId: 'SIM-1-X', simulated: true });
+  });
+});
