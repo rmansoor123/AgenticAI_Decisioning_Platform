@@ -38,7 +38,7 @@ import { planRun } from '../simulator/plan.js';
 import { selectSellers, writeRun } from '../simulator/runner.js';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
 import { GroundTruthStore, ATTACK_TYPES } from '../simulator/ground-truth-store.js';
-import { snapshotSafety, countTables, waitForConsumerReady } from './helpers/stack.js';
+import { snapshotSafety, countTables, waitForConsumerReady, parseBaselineModes } from './helpers/stack.js';
 
 const tag = randomBytes(3).toString('hex');
 const SEED = parseInt(tag, 16);
@@ -289,8 +289,11 @@ describe('ATO-2 on the real stack (all ATO policies shadow, read-only registry a
     console.log(`[ato-2] reviews ${JSON.stringify(s)}`);
     expect(s.done + s.skipped).toBeGreaterThan(0);
     expect(s.done).toBeLessThanOrEqual(PAID_MAX_REVIEWS);
-    expect(s.reservedUsd).toBeLessThanOrEqual(PAID_CAP_USD);
+    // final fix (14a minor): the private cap is asserted on actual (reconciled) spend, chargedUsd, not on the reserves
+    // alone (charged = reserves + any excess of the tracked ATO_DETECTION cost over them)
     expect(s.reservedUsd).toBeLessThanOrEqual(PAID_MAX_REVIEWS * REVIEW_DEFAULTS.reserveUsd + 1e-9);
+    expect(s.chargedUsd).toBeGreaterThanOrEqual(s.reservedUsd);
+    expect(s.chargedUsd).toBeLessThanOrEqual(PAID_CAP_USD);
     const reviewed = (await runActions()).filter(a => a.agentReview);
     expect(reviewed.length).toBeGreaterThan(0);
     for (const a of reviewed) {
@@ -301,12 +304,15 @@ describe('ATO-2 on the real stack (all ATO policies shadow, read-only registry a
     }
   });
 
-  it('nothing reached the WebSocket bus: no auth:events, no SES-/AEV- ids, no run id, no identity values (M2)', () => {
+  it('nothing reached the WebSocket bus: no auth:events, no SES-/AEV- ids, no run or seller ids, no identity values (M2, final fix I1)', () => {
     expect(busEvents.some(e => e.type === PROBE_TYPE)).toBe(true);
+    const runSellerIds = plan.identities.map(i => i.sellerId);
+    expect(runSellerIds).toHaveLength(8);
     const leaked = busEvents.filter((e) => {
       if (e.type === PROBE_TYPE) return false;
       const json = JSON.stringify(e.data ?? null);
-      return e.type === 'auth:events' || e.metadata?.topic === AUTH_TOPIC || IDS_ON_BUS.test(json) || json.includes(RUN_ID) || secretsIn(json).length > 0;
+      return e.type === 'auth:events' || e.metadata?.topic === AUTH_TOPIC || IDS_ON_BUS.test(json) || json.includes(RUN_ID) || secretsIn(json).length > 0
+        || runSellerIds.some(id => json.includes(id));   // final fix I1: the run's seller ids never reach the bus either
     });
     expect(leaked.map(e => e.type)).toEqual([]);
   });
@@ -318,8 +324,8 @@ describe('ATO-2 on the real stack (all ATO policies shadow, read-only registry a
     for (const id of ATO_IDS) expect(JSON.parse(before.policies[id]).mode).toBe('shadow');
     expect(ids.filter(id => !ATO_IDS.includes(id))).toHaveLength(OTHER_POLICIES);
     if (process.env.ATO_IT_BASELINE_MODES) {   // optional: the controller's pre-ATO-2 snapshot (lines "policyId|mode")
-      const baseline = readFileSync(process.env.ATO_IT_BASELINE_MODES, 'utf8').trim().split('\n').map(l => l.trim().split('|'));
-      expect(JSON.parse(before.modes).filter(([id]) => !ATO_IDS.includes(id))).toEqual(baseline.sort((a, b) => a[0].localeCompare(b[0])));
+      const baseline = parseBaselineModes(readFileSync(process.env.ATO_IT_BASELINE_MODES, 'utf8'));
+      expect(JSON.parse(before.modes).filter(([id]) => !ATO_IDS.includes(id))).toEqual(baseline);
     }
     expect(after.policies).toEqual(before.policies);
     expect(after.modes).toBe(before.modes);

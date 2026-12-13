@@ -1,6 +1,6 @@
 // Unit tests for the shared ATO integration helpers (helpers/stack.js): offline, stub db and consumer.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { snapshotSafety, countTables, waitForConsumerReady, stable } from './helpers/stack.js';
+import { snapshotSafety, countTables, waitForConsumerReady, stable, parseBaselineModes } from './helpers/stack.js';
 
 const stubDb = ({ policies = [], manifests = [], controls = null, counts = {} } = {}) => ({
   getAll: vi.fn(async (table) => (table === 'safety_policies' ? policies.map(data => ({ policy_id: data.policyId, data }))
@@ -15,6 +15,11 @@ const P2 = { policyId: 'TS-A', mode: 'shadow', version: 1, thresholds: { block: 
 describe('helpers/stack.js', () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  it('final fix (14a minor): parseBaselineModes strips CRLF, surrounding space and blank lines; sorted by policy id', () => {
+    const text = 'TS-B|block\r\n\r\n  TS-A|shadow  \r\n\n\t\nTS-C|flag\r\n';
+    expect(parseBaselineModes(text)).toEqual([['TS-A', 'shadow'], ['TS-B', 'block'], ['TS-C', 'flag']]);
+    expect(parseBaselineModes('')).toEqual([]);
+  });
   it('stable() sorts keys at every depth and keeps array order', () => {
     expect(stable({ b: 1, a: { d: [2, 1], c: null } })).toBe('{"a":{"c":null,"d":[2,1]},"b":1}');
     expect(stable({ a: 1, b: 2 })).toBe(stable({ b: 2, a: 1 }));

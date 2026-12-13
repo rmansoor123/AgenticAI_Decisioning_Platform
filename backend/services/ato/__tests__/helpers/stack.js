@@ -12,6 +12,11 @@ export const stable = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'ob
  *  - manifests: JSON of [agent_id, stable full row] sorted by agent_id (every capability manifest field, mode included);
  *  - controls:  stable JSON of the global safety_controls row (or null).
  */
+/** A baseline modes file ("policyId|mode" per line) -> sorted [policyId, mode] pairs; CRLF, surrounding whitespace and
+ *  blank lines are ignored (ATO-2 final fix, 14a minor). */
+export const parseBaselineModes = (text) => String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+  .map(l => l.split('|').map(x => x.trim())).sort((a, b) => a[0].localeCompare(b[0]));
+
 export async function snapshotSafety(db) {
   const policies = (await db.getAll('safety_policies', 1000, 0)).map(r => r.data).sort((a, b) => a.policyId.localeCompare(b.policyId));
   const manifests = (await db.getAll('capability_manifests', 500, 0)).map(r => [r.agent_id, stable(r.data)]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
