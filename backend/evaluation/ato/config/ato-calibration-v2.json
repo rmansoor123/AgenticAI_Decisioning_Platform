@@ -1,0 +1,11 @@
+{
+  "version": "ato-calibration-v2",
+  "description": "First calibration round (ATO-2 Task 4): unconstrained search space, training takeover target = acceptance target (0.8), held-out seeds 201-206. Produced ato-weights-v2 (not adopted: held-out takeovers high 75.0%). Kept so the v2 candidate stays reproducible.",
+  "candidate": "ato-weights-v2",
+  "trainSeeds": [101, 102, 103, 104, 105, 106],
+  "heldOutSeeds": [201, 202, 203, 204, 205, 206],
+  "referenceSeeds": [],
+  "compare": [],
+  "trainTargets": { "accountTakeoverHighRateMin": 0.8 },
+  "priors": null
+}

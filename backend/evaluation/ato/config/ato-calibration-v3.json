@@ -1,0 +1,15 @@
+{
+  "version": "ato-calibration-v3",
+  "description": "Second calibration round (ATO-2 Task 4 fix round 1, controller rulings 1-4). priors: domain-prior floors on the search space. Impossible travel and the in-session device switch are core real-world ATO signals that the simulator under-represents in its attacks, so zeroing them (as the unconstrained v2 search did) is simulator overfitting: the travel_kmh weight may not go below v1 x 0.5 (25 x 0.5 = 12.5), the travel critical threshold may not exceed 1500 km/h (and may not be removed), and the session_mismatch 'device' critical may not be removed. trainTargets: the training objective asks for 90% of account-takeover labels high (headroom); ACCEPTANCE is unchanged (calibrate.js TARGETS: benign high <= 2%, every attack >= grey, takeovers high >= 80%). heldOutSeeds 301-306 are fresh (never used before); referenceSeeds 201-206 were already seen in round 1 and are reported for reference only, never used for selection. compare: earlier candidates evaluated alongside v1 (reporting only).",
+  "candidate": "ato-weights-v3",
+  "trainSeeds": [101, 102, 103, 104, 105, 106],
+  "heldOutSeeds": [301, 302, 303, 304, 305, 306],
+  "referenceSeeds": [201, 202, 203, 204, 205, 206],
+  "compare": ["ato-weights-v2"],
+  "trainTargets": { "accountTakeoverHighRateMin": 0.9 },
+  "priors": {
+    "minWeights": { "travel_kmh": 12.5 },
+    "travelCriticalMaxKmh": 1500,
+    "requireDeviceSwitchCritical": true
+  }
+}

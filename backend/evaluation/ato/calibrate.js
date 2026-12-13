@@ -20,7 +20,6 @@ export const TRAVEL_CRITICAL_OPTIONS = Object.freeze([1000, 2000, 5000, null]);
 export const MISMATCH_CRITICAL_OPTIONS = Object.freeze([true, false]);
 const FIXED_ZERO = new Set(['campaign_infra']);   // reserved until ATO-4
 const roundHalfUp = (x) => Math.floor(x + 0.5);
-const clamp = (v) => Math.max(WEIGHT_BOUNDS.min, Math.min(WEIGHT_BOUNDS.max, v));
 const maxBand = (a, b) => (BAND_RANK[a] >= BAND_RANK[b] ? a : b);
 const round = (x, d = 4) => (x === null ? null : Math.round(x * 10 ** d) / 10 ** d);
 
@@ -103,38 +102,76 @@ export function evaluateWeights(weights, datasets, { bands, chainConfig }) {
   };
 }
 
-/** Minimised on the train seeds. Hinge penalties on the three targets, a friction term, and a small pull towards v1. */
-export function objective(m, weights, start) {
+/** Minimised on the train seeds. Hinge penalties on the three targets, a friction term, and a small pull towards v1.
+ *  `trainTargets` may raise the takeover target for training only (fix round 1, ruling 2: headroom over the 0.8
+ *  acceptance target); meetsTargets always uses TARGETS. */
+export function objective(m, weights, start, trainTargets = {}) {
+  const takeoverMin = trainTargets.accountTakeoverHighRateMin ?? TARGETS.accountTakeoverHighRateMin;
   const drift = Object.keys(weights.weights).reduce((t, id) => t + Math.abs(weights.weights[id] - (start.weights[id] ?? 0)), 0);
   return 100 * Math.max(0, m.benignHighRate - TARGETS.benignHighRateMax)
     + 50 * (1 - m.attackGreyCoverage)
-    + 30 * Math.max(0, TARGETS.accountTakeoverHighRateMin - m.accountTakeoverHighRate)
+    + 30 * Math.max(0, takeoverMin - m.accountTakeoverHighRate)
     + 5 * m.benignGreyRate
     + 0.001 * drift;
 }
 
 export const meetsTargets = (m) => m.benignHighRate <= TARGETS.benignHighRateMax && m.attackGreyCoverage >= TARGETS.attackGreyCoverageMin && m.accountTakeoverHighRate >= TARGETS.accountTakeoverHighRateMin;
 
-/** Seeded coordinate descent per critical option (travel threshold x device-switch rule), with random restarts. */
-export function searchWeights({ datasets, start, bands, chainConfig, seed = 1, restarts = 2, maxRounds = 12, steps = STEPS }) {
+/**
+ * Domain priors (fix round 1, ruling 1), declared in the calibration config: `minWeights` floors per feature,
+ * `travelCriticalMaxKmh` (the impossible-travel critical must exist at or below it), `requireDeviceSwitchCritical`
+ * (the in-session device-switch critical may not be removed). They bound the search space; they are not penalties.
+ * Returns the list of violations (empty when the weights respect the priors or there are none).
+ */
+export function violatesPriors(weights, priors) {
+  if (!priors) return [];
+  const out = [];
+  for (const [id, min] of Object.entries(priors.minWeights || {})) {
+    if (!((weights.weights[id] ?? 0) >= min)) out.push(`${id} weight ${weights.weights[id] ?? 0} < ${min}`);
+  }
+  const crit = weights.critical || [];
+  if (priors.travelCriticalMaxKmh !== undefined && priors.travelCriticalMaxKmh !== null) {
+    const travel = crit.filter(c => c.feature === 'travel_kmh' && 'rawGte' in c).map(c => c.rawGte);
+    if (!travel.length) out.push(`travel critical missing (max ${priors.travelCriticalMaxKmh} km/h)`);
+    else if (Math.min(...travel) > priors.travelCriticalMaxKmh) out.push(`travel critical ${Math.min(...travel)} > ${priors.travelCriticalMaxKmh} km/h`);
+  }
+  if (priors.requireDeviceSwitchCritical && !crit.some(c => c.feature === 'session_mismatch' && c.rawEq === 'device')) out.push('session_mismatch device critical missing');
+  return out;
+}
+
+/** The critical options the priors allow: travel thresholds <= the max (plus the max itself), device switch kept. */
+export function criticalOptions(priors) {
+  const max = priors?.travelCriticalMaxKmh;
+  const travel = max === undefined || max === null ? [...TRAVEL_CRITICAL_OPTIONS] : [...new Set([...TRAVEL_CRITICAL_OPTIONS.filter(t => t !== null && t <= max), max])].sort((a, b) => a - b);
+  const mismatch = priors?.requireDeviceSwitchCritical ? [true] : [...MISMATCH_CRITICAL_OPTIONS];
+  return { travel, mismatch };
+}
+
+/** Seeded coordinate descent per critical option (travel threshold x device-switch rule), with random restarts,
+ *  inside the bounds [max(WEIGHT_BOUNDS.min, priors.minWeights[id]), WEIGHT_BOUNDS.max]. */
+export function searchWeights({ datasets, start, bands, chainConfig, seed = 1, restarts = 2, maxRounds = 12, steps = STEPS, priors = null, trainTargets = {} }) {
   const ids = Object.keys(start.weights).filter(id => !FIXED_ZERO.has(id));
-  const score = (w) => { const m = evaluateWeights(w, datasets, { bands, chainConfig }); return { m, j: objective(m, w, start) }; };
+  const floor = (id) => Math.max(WEIGHT_BOUNDS.min, priors?.minWeights?.[id] ?? WEIGHT_BOUNDS.min);
+  const clamp = (id, v) => Math.max(floor(id), Math.min(WEIGHT_BOUNDS.max, v));
+  const score = (w) => { const m = evaluateWeights(w, datasets, { bands, chainConfig }); return { m, j: objective(m, w, start, trainTargets) }; };
+  const options = criticalOptions(priors);
   let best = null;
-  for (const travel of TRAVEL_CRITICAL_OPTIONS) {
-    for (const mismatch of MISMATCH_CRITICAL_OPTIONS) {
+  for (const travel of options.travel) {
+    for (const mismatch of options.mismatch) {
       const critical = criticalList({ travel, mismatch });
       const rng = createRng(`ato-calibrate:${seed}:${travel}:${mismatch}`);
       for (let r = 0; r < restarts; r++) {
         let w = { ...start, critical, weights: { ...start.weights } };
         for (const id of FIXED_ZERO) if (id in w.weights) w.weights[id] = 0;
-        if (r > 0) for (const id of ids) w.weights[id] = clamp(start.weights[id] + rng.int(-10, 10));
+        for (const id of ids) w.weights[id] = clamp(id, w.weights[id]);
+        if (r > 0) for (const id of ids) w.weights[id] = clamp(id, start.weights[id] + rng.int(-10, 10));
         let cur = score(w);
         for (let round = 0; round < maxRounds; round++) {
           let improved = false;
           for (const step of steps) {
             for (const id of ids) {
               for (const dir of [1, -1]) {
-                const v = clamp(w.weights[id] + dir * step);
+                const v = clamp(id, w.weights[id] + dir * step);
                 if (v === w.weights[id]) continue;
                 const cand = { ...w, weights: { ...w.weights, [id]: v } };
                 const res = score(cand);
@@ -148,6 +185,7 @@ export function searchWeights({ datasets, start, bands, chainConfig, seed = 1, r
       }
     }
   }
+  if (best && violatesPriors(best.weights, priors).length) throw new Error(`search returned weights that violate the priors: ${violatesPriors(best.weights, priors).join('; ')}`);
   return best;
 }
 
@@ -159,9 +197,9 @@ const summary = (m) => ({
   byType: Object.fromEntries(Object.entries(m.byType).map(([t, v]) => [t, { labels: v.labels, grey: round(v.grey), high: round(v.high) }]))
 });
 
-export function toWeightsFile(best, { start, trainSeeds, heldOutSeeds, train, heldOut, bands, killChainVersion }) {
+export function toWeightsFile(best, { version = 'ato-weights-v2', start, trainSeeds, heldOutSeeds, train, heldOut, bands, killChainVersion, config = null, priors = null, trainTargets = {} }) {
   return validateWeights({
-    version: 'ato-weights-v2',
+    version,
     featuresVersion: start.featuresVersion,
     description: 'ATO-2 calibrated weights (backend/evaluation/ato/calibrate-cli.js; plan ATO-2 ruling 3). Points per unit signal, sum capped at 100; critical factors force high. Changing any number requires a new version file; every score records weightsVersion.',
     weights: { ...best.weights.weights },
@@ -169,6 +207,7 @@ export function toWeightsFile(best, { start, trainSeeds, heldOutSeeds, train, he
     calibration: {
       tool: 'backend/evaluation/ato/calibrate-cli.js', killChainVersion, bands: { ...bands }, trainSeeds, heldOutSeeds,
       startVersion: start.version, objective: round(best.j, 6), critical: best.critical, targets: TARGETS,
+      ...(config ? { config, priors, trainTargets } : {}),
       train: summary(train), heldOut: summary(heldOut), meetsTargets: meetsTargets(heldOut)
     }
   });

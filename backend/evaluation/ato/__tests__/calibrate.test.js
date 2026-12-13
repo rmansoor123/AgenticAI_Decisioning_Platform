@@ -7,8 +7,8 @@ import { ATO_WEIGHTS_V1 } from '../../../services/ato/scoring.js';
 import { KILL_CHAIN_CONFIG } from '../../../services/ato/kill-chain.js';
 import { REPLAY_BANDS } from '../replay.js';
 import { buildDataset } from '../datasets.js';
-import { TARGETS, criticalList, eventBand, evaluateWeights, meetsTargets, objective, searchWeights, toWeightsFile } from '../calibrate.js';
-import { parseCalibrateOptions, runCalibrateCli } from '../calibrate-cli.js';
+import { TARGETS, criticalList, eventBand, evaluateWeights, meetsTargets, objective, searchWeights, toWeightsFile, violatesPriors } from '../calibrate.js';
+import { loadCalibrationConfig, parseCalibrateOptions, runCalibrateCli } from '../calibrate-cli.js';
 
 const ZERO = Object.fromEntries(FEATURE_DEFS.map(d => [d.id, 0]));
 const W = (over, critical = []) => ({ version: 'w-test', featuresVersion: FEATURES_VERSION, weights: { ...ZERO, ...over }, critical });
@@ -118,8 +118,11 @@ describe('searchWeights', () => {
 });
 
 describe('calibrate CLI options', () => {
-  it('defaults: train 101-106, held-out 201-206, 30 sellers; disjoint seeds; --write needs >= 30 sellers', () => {
-    expect(parseCalibrateOptions({})).toMatchObject({ train: [101, 102, 103, 104, 105, 106], heldOut: [201, 202, 203, 204, 205, 206], sellers: 30, restarts: 2, rounds: 12, write: false });
+  it('defaults (config ato-calibration-v3): train 101-106, fresh held-out 301-306, reference 201-206, 30 sellers; disjoint seeds; --write needs >= 30 sellers', () => {
+    expect(parseCalibrateOptions({})).toMatchObject({ config: 'ato-calibration-v3', train: [101, 102, 103, 104, 105, 106], heldOut: [301, 302, 303, 304, 305, 306], reference: [201, 202, 203, 204, 205, 206], sellers: 30, restarts: 2, rounds: 12, write: false });
+    expect(parseCalibrateOptions({ config: 'ato-calibration-v2' })).toMatchObject({ train: [101, 102, 103, 104, 105, 106], heldOut: [201, 202, 203, 204, 205, 206], reference: [] });
+    expect(() => parseCalibrateOptions({ config: '../x' })).toThrow(/--config/);
+    expect(() => parseCalibrateOptions({ 'held-out': '201,202' })).toThrow(/reference/);   // already-seen seeds are never the held-out set
     expect(() => parseCalibrateOptions({ train: '1,2', 'held-out': '2,3' })).toThrow(/disjoint/);
     expect(() => parseCalibrateOptions({ sellers: '8', write: true })).toThrow(/at least 30 sellers/);
     expect(() => parseCalibrateOptions({ train: '1,x' })).toThrow(/integers/);
@@ -135,16 +138,85 @@ describe('runCalibrateCli', () => {
     const code = await runCalibrateCli({ argv: ['node', 'cli', '--train', '1', '--held-out', '2', '--sellers', '8', '--restarts', '1', '--rounds', '1'], log: (l) => lines.push(l), write: (p) => writes.push(p), build });
     expect([0, 2]).toContain(code);
     expect(writes).toEqual([]);
-    for (const p of ['v1 train:', 'v1 held-out:', 'v2 train:', 'v2 held-out:', 'v2 critical:']) expect(lines.some(l => l.startsWith(p))).toBe(true);
+    for (const v of ['v1', 'v2', 'v3']) for (const k of ['train:', 'held-out:', 'reference:']) expect(lines.some(l => l.startsWith(`${v} ${k}`))).toBe(true);
+    expect(lines.some(l => l.startsWith('v3 critical: travel'))).toBe(true);
     expect(lines.at(-1)).toBe(code === 0 ? 'held-out targets MET' : 'held-out targets NOT met (v1 stays active; the controller decides)');
     expect(lines.join('\n')).not.toMatch(/S[123]\b/);   // counts and rates only, no seller ids
   });
-  it('--write writes the v2 weights file and the calibration report', async () => {
+  it('--write writes the candidate (v3) weights file and the calibration report', async () => {
     const writes = new Map();
     await runCalibrateCli({ argv: ['node', 'cli', '--train', '1', '--held-out', '2', '--restarts', '1', '--rounds', '1', '--write'], log: () => {}, write: (p, t) => writes.set(p, JSON.parse(t)), build });
     const [weights, report] = [...writes.values()];
-    expect(weights.version).toBe('ato-weights-v2');
-    expect(report).toMatchObject({ trainSeeds: [1], heldOutSeeds: [2], targets: TARGETS, killChainVersion: KILL_CHAIN_CONFIG.version });
-    expect(report.v1.heldOut.benignSpreadChain).toBeDefined();
+    expect(weights.version).toBe('ato-weights-v3');
+    expect(report).toMatchObject({ config: 'ato-calibration-v3', candidate: 'ato-weights-v3', trainSeeds: [1], heldOutSeeds: [2], referenceSeeds: [201, 202, 203, 204, 205, 206], targets: TARGETS, trainTargets: { accountTakeoverHighRateMin: 0.9 }, killChainVersion: KILL_CHAIN_CONFIG.version });
+    for (const v of ['ato-weights-v1', 'ato-weights-v2', 'ato-weights-v3']) {
+      expect(report.versions[v].heldOut.benignSpreadChain).toBeDefined();
+      expect(report.versions[v].reference.benignScored).toBeGreaterThan(0);
+    }
+    expect(violatesPriors(weights, report.priors)).toEqual([]);
+    expect(report.moves[0]).toEqual(expect.objectContaining({ feature: expect.any(String), from: expect.any(Number), to: expect.any(Number) }));
+  });
+});
+
+// Fix round 1 (controller ruling 1): domain-prior floors. The simulator under-represents travel and in-session device
+// switches in its attacks, so an unconstrained search zeroes them; the search space must never allow that.
+describe('domain priors', () => {
+  const PRIORS = { minWeights: { travel_kmh: 12.5 }, travelCriticalMaxKmh: 1500, requireDeviceSwitchCritical: true };
+  const benign = Array.from({ length: 20 }, (_, i) => row(`N${i}`, 'S1', 'LOGIN_SUCCESS', i, { travel_kmh: 1, login_hour_deviation: 1 }, { travel_kmh: 3000, session_mismatch: 'device' }));
+  const SIM = [{ seed: 7, labels: [{ labelId: 'L1', attackType: 'phishing', sellerId: 'S2' }], rows: [...benign, row('A1', 'S2', 'LOGIN_SUCCESS', 40, { device_new: 1 }, {}, 'L1'), row('A2', 'S2', 'BANK_CHANGED', 45, { device_new: 1, action_sensitivity: 1 }, {}, 'L1')] }];
+  const start = W({ device_new: 40, action_sensitivity: 50, travel_kmh: 25, login_hour_deviation: 8 }, criticalList({ travel: 1000, mismatch: true }));
+  const args = { datasets: SIM, start, ...OPTS, seed: 1, restarts: 2, maxRounds: 6, steps: [10, 5, 2, 1] };
+
+  it('without priors the search lowers the travel weight and drops both critical factors (the overfit the ruling forbids)', () => {
+    const free = searchWeights(args);
+    expect(free.weights.weights.travel_kmh).toBeLessThan(25);
+    expect(free.critical.travel === null || free.critical.travel > 1500).toBe(true);
+    expect(free.critical.mismatch).toBe(false);
+    expect(violatesPriors(free.weights, PRIORS).length).toBeGreaterThan(0);
+  });
+  it('with priors the search never returns a config that violates them, and is still deterministic', () => {
+    const a = searchWeights({ ...args, priors: PRIORS });
+    expect(searchWeights({ ...args, priors: PRIORS })).toEqual(a);
+    expect(violatesPriors(a.weights, PRIORS)).toEqual([]);
+    expect(a.weights.weights.travel_kmh).toBeGreaterThanOrEqual(12.5);
+    expect(a.critical.travel).not.toBeNull();
+    expect(a.critical.travel).toBeLessThanOrEqual(1500);
+    expect(a.critical.mismatch).toBe(true);
+    expect(a.weights.critical).toEqual(expect.arrayContaining([{ feature: 'session_mismatch', rawEq: 'device' }]));
+  });
+  it('a binding weight floor holds: the search wants travel below grey, the floor keeps it at the floor', () => {
+    const free = searchWeights(args);
+    expect(free.weights.weights.travel_kmh + free.weights.weights.login_hour_deviation).toBeLessThan(31);   // benign rows pushed below grey
+    const tight = { ...PRIORS, minWeights: { travel_kmh: 32 } };
+    const a = searchWeights({ ...args, priors: tight });
+    expect(a.weights.weights.travel_kmh).toBe(32);
+    expect(violatesPriors(a.weights, tight)).toEqual([]);
+  });
+  it('violatesPriors names each violation', () => {
+    expect(violatesPriors(W({ travel_kmh: 12 }, criticalList({ travel: 2000, mismatch: false })), PRIORS)).toEqual(['travel_kmh weight 12 < 12.5', 'travel critical 2000 > 1500 km/h', 'session_mismatch device critical missing']);
+    expect(violatesPriors(W({ travel_kmh: 13 }, criticalList({ travel: null, mismatch: true })), PRIORS)).toEqual(['travel critical missing (max 1500 km/h)']);
+    expect(violatesPriors(W({}, []), null)).toEqual([]);
+  });
+});
+
+// Fix round 1 (controller ruling 2): train-side headroom; acceptance unchanged.
+describe('train targets', () => {
+  it('the training objective can demand more takeover coverage than acceptance', () => {
+    const m = { benignHighRate: 0.01, benignGreyRate: 0.05, attackGreyCoverage: 1, accountTakeoverHighRate: 0.85 };
+    const start = W({});
+    expect(objective(m, start, start, { accountTakeoverHighRateMin: 0.9 }) - objective(m, start, start)).toBeCloseTo(30 * 0.05, 6);
+    expect(meetsTargets(m)).toBe(true);
+  });
+  it('config ato-calibration-v3 declares the ruling values; v2 config reproduces the first candidate', () => {
+    expect(loadCalibrationConfig('ato-calibration-v3')).toMatchObject({
+      candidate: 'ato-weights-v3', trainSeeds: [101, 102, 103, 104, 105, 106], heldOutSeeds: [301, 302, 303, 304, 305, 306], referenceSeeds: [201, 202, 203, 204, 205, 206],
+      compare: ['ato-weights-v2'], trainTargets: { accountTakeoverHighRateMin: 0.9 },
+      priors: { minWeights: { travel_kmh: 12.5 }, travelCriticalMaxKmh: 1500, requireDeviceSwitchCritical: true }
+    });
+    expect(loadCalibrationConfig('ato-calibration-v2')).toMatchObject({ candidate: 'ato-weights-v2', heldOutSeeds: [201, 202, 203, 204, 205, 206], priors: null, trainTargets: { accountTakeoverHighRateMin: 0.8 } });
+  });
+  it('toWeightsFile takes the candidate version', () => {
+    const best = searchWeights({ datasets: DS, start: W({ device_new: 40, action_sensitivity: 50 }), ...OPTS, seed: 3, restarts: 1, maxRounds: 1, steps: [10] });
+    expect(toWeightsFile(best, { version: 'ato-weights-v3', start: W({}), trainSeeds: [1], heldOutSeeds: [2], train: best.m, heldOut: best.m, bands: REPLAY_BANDS, killChainVersion: 'kill-chain-v2' }).version).toBe('ato-weights-v3');
   });
 });
