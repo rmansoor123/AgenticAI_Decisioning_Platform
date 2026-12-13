@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import express from 'express';
 import { readFileSync } from 'fs';
 
-const state = vi.hoisted(() => ({ tables: new Map(), emitted: [], agentResult: null, failGetAll: null }));
+const state = vi.hoisted(() => ({ tables: new Map(), emitted: [], agentResult: null, failGetAll: null, failInsert: null, failUpdateOnBlocked: false }));
 const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
 const rec = vi.hoisted(() => ({ calls: [], impl: async () => ({ status: 'skipped', reason: 'ingestion_off' }) }));
 vi.mock('../../ato/evaluate.js', () => ({ getEvaluateRecorder: () => ({ record: (body) => { rec.calls.push(body); return rec.impl(body); } }) }));
@@ -12,8 +12,8 @@ vi.mock('../../../shared/common/database.js', () => ({
   db_ops: {
     getAll: async (t, limit = 100, offset = 0) => { if (state.failGetAll) throw state.failGetAll; return [...table(t).values()].reverse().slice(offset, offset + limit).map(data => ({ data })); },
     getById: async (t, _pk, id) => (table(t).has(id) ? { data: table(t).get(id) } : null),
-    insert: async (t, _pk, id, data) => { table(t).set(id, data); },
-    update: async (t, _pk, id, data) => { table(t).set(id, data); },
+    insert: async (t, _pk, id, data) => { if (state.failInsert === t) throw Object.assign(new Error('insert failed a@b.com'), { code: 'ECONNRESET' }); table(t).set(id, data); },
+    update: async (t, _pk, id, data) => { if (state.failUpdateOnBlocked && data.outcome === 'BLOCKED') throw new Error('update failed'); table(t).set(id, data); },
     count: async (t) => table(t).size
   }
 }));
@@ -33,7 +33,7 @@ beforeAll(() => {
   base = `http://127.0.0.1:${server.address().port}/api/ato`;
 });
 afterAll(() => server.close());
-beforeEach(() => { state.tables.clear(); state.emitted.length = 0; state.failGetAll = null; rec.calls.length = 0; rec.impl = async () => ({ status: 'skipped', reason: 'ingestion_off' }); });
+beforeEach(() => { state.tables.clear(); state.emitted.length = 0; state.failGetAll = null; state.failInsert = null; state.failUpdateOnBlocked = false; rec.calls.length = 0; rec.impl = async () => ({ status: 'skipped', reason: 'ingestion_off' }); });
 
 describe('GET /api/ato (fix 3)', () => {
   it('returns paginated summaries without device or location fields', async () => {
@@ -134,5 +134,36 @@ describe('POST /evaluate REVIEW mapping (plan ATO-3 R10a)', () => {
     const { eventId: e2 } = await r2.json();
     await flush();
     expect(table('ato_events').get(e2).outcome).toBe('BLOCKED');
+  });
+});
+
+describe('POST /evaluate DB failure handling (ATO-3 task 13 fix round 1)', () => {
+  const post = (b) => fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  it('a failed cases insert on REVIEW keeps PENDING_REVIEW and logs a code only', async () => {
+    table('sellers').set('SLR-F', { sellerId: 'SLR-F' });
+    state.failInsert = 'cases';
+    const errs = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    const rejections = []; const onRej = (e) => rejections.push(e); process.on('unhandledRejection', onRej);
+    try {
+      state.agentResult = { result: { recommendation: { action: 'REVIEW' }, overallRisk: { score: 55 } } };
+      const { eventId } = await (await post({ sellerId: 'SLR-F', eventType: 'LOGIN' })).json();
+      await flush();
+      expect(table('ato_events').get(eventId).outcome).toBe('PENDING_REVIEW');
+      expect(errs.join('\n')).not.toContain('a@b.com');
+      expect(errs.join('\n')).toContain('ECONNRESET');
+      expect(rejections).toEqual([]);
+    } finally { process.off('unhandledRejection', onRej); spy.mockRestore(); }
+  });
+  it('a second DB failure inside the agent-error handler raises no unhandled rejection', async () => {
+    table('sellers').set('SLR-G', { sellerId: 'SLR-G' });
+    state.failUpdateOnBlocked = true;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const rejections = []; const onRej = (e) => rejections.push(e); process.on('unhandledRejection', onRej);
+    try {
+      state.agentResult = null; // agent returns nothing -> reading .result throws -> .catch path
+      await post({ sellerId: 'SLR-G', eventType: 'LOGIN' });
+      await flush();
+      expect(rejections).toEqual([]);
+    } finally { process.off('unhandledRejection', onRej); spy.mockRestore(); }
   });
 });

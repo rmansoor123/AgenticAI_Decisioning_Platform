@@ -165,7 +165,12 @@ router.post('/evaluate', async (req, res) => {
             status: 'OPEN', sellerId, entityId: eventId, entityType: 'ATO_EVENT',
             decision, riskScore, reasoning, agentId, createdAt: new Date().toISOString()
           };
-          await db_ops.insert('cases', 'case_id', caseId, caseData);
+          try {
+            await db_ops.insert('cases', 'case_id', caseId, caseData);
+          } catch (caseErr) {
+            // The event outcome is already recorded; a case-write failure must not rewrite it as BLOCKED (code only, no message/PII)
+            console.error(`[ATOService] Case write failed for ${eventId}: errorCode=${caseErr?.code || 'UNKNOWN'}`);
+          }
         }
 
         try {
@@ -181,13 +186,17 @@ router.post('/evaluate', async (req, res) => {
       })
       .catch(async error => {
         console.error(`[ATOService] Agent error for ${eventId}:`, error.message);
-        await db_ops.update('ato_events', 'event_id', eventId, {
-          ...event,
-          riskLevel: 'HIGH',
-          riskScore: 75,
-          outcome: 'BLOCKED',
-          riskAssessment: { riskScore: 75, decision: 'BLOCK', reasoning: `Agent error — defaulting to BLOCK: ${error.message}`, agentId: 'ATO_DETECTION', evaluatedAt: new Date().toISOString() }
-        });
+        try {
+          await db_ops.update('ato_events', 'event_id', eventId, {
+            ...event,
+            riskLevel: 'HIGH',
+            riskScore: 75,
+            outcome: 'BLOCKED',
+            riskAssessment: { riskScore: 75, decision: 'BLOCK', reasoning: `Agent error — defaulting to BLOCK: ${error.message}`, agentId: 'ATO_DETECTION', evaluatedAt: new Date().toISOString() }
+          });
+        } catch (updErr) {
+          console.error(`[ATOService] Error-path update failed for ${eventId}: errorCode=${updErr?.code || 'UNKNOWN'}`);
+        }
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
             getEventBus().publish('agent:decision:error', {
