@@ -1,6 +1,6 @@
 // Unit tests for the shared ATO integration helpers (helpers/stack.js): offline, stub db and consumer.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { snapshotSafety, countTables, waitForConsumerReady, stable, parseBaselineModes } from './helpers/stack.js';
+import { snapshotSafety, countTables, waitForConsumerReady, stable, parseBaselineModes, stripProductionEvidence } from './helpers/stack.js';
 
 const stubDb = ({ policies = [], manifests = [], controls = null, counts = {} } = {}) => ({
   getAll: vi.fn(async (table) => (table === 'safety_policies' ? policies.map(data => ({ policy_id: data.policyId, data }))
@@ -19,6 +19,12 @@ describe('helpers/stack.js', () => {
     const text = 'TS-B|block\r\n\r\n  TS-A|shadow  \r\n\n\t\nTS-C|flag\r\n';
     expect(parseBaselineModes(text)).toEqual([['TS-A', 'shadow'], ['TS-B', 'block'], ['TS-C', 'flag']]);
     expect(parseBaselineModes('')).toEqual([]);
+  });
+  it('stripProductionEvidence removes metrics.production from TS-ATO rows only', () => {
+    const rows = { 'TS-ATO-LOCK': stable({ policyId: 'TS-ATO-LOCK', metrics: { production: { samples: 3 }, offline: 1 } }), 'TS-X': stable({ policyId: 'TS-X', metrics: { production: { samples: 1 } } }) };
+    const out = stripProductionEvidence(rows);
+    expect(JSON.parse(out['TS-ATO-LOCK'])).toEqual({ policyId: 'TS-ATO-LOCK', metrics: { offline: 1 } });
+    expect(out['TS-X']).toBe(rows['TS-X']);
   });
   it('stable() sorts keys at every depth and keeps array order', () => {
     expect(stable({ b: 1, a: { d: [2, 1], c: null } })).toBe('{"a":{"c":null,"d":[2,1]},"b":1}');

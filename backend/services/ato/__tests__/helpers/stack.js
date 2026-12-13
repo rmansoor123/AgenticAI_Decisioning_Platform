@@ -49,3 +49,12 @@ export async function waitForConsumerReady(ingestion, group, ms = 45000) {
   }
   throw new Error(`Kafka consumer group ${group} did not become Stable within ${ms} ms`);
 }
+
+/** Plan ATO-3 ruling 16: the scheduled auto-demoter refreshes metrics.production on policies that have labels (the four
+ *  TS-ATO-* rows once recovery labels exist). The snapshot rule compares those rows without that one field. */
+export const stripProductionEvidence = (policies) => Object.fromEntries(Object.entries(policies).map(([id, json]) => {
+  if (!id.startsWith('TS-ATO-')) return [id, json];
+  const p = JSON.parse(json);
+  if (p.metrics) delete p.metrics.production;
+  return [id, stable(p)];
+}));

@@ -1445,6 +1445,69 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
     - Row counts: sellers, profile_updates, seller_risk_profiles and payouts unchanged; ato_events +1 and risk_events +1 (`/evaluate`); cases +5 (active learning); safety_verdicts +250; safety_audit_log +7 (4 registrations, 3 would-have rollups).
   - **Spend:** live reviews $0.40, paid integration at most $0.10, one `/evaluate` agent run. Under $1 in total, within the $3 cap.
 
+## ATO — recovery & notifications (ATO-3)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-12-ato-design.md` (§8, §11) · `docs/superpowers/plans/2026-12-13-ato-3-recovery-notifications.md`. Task briefs, reports, reviews and the controller ledger in `.superpowers/sdd/2026-12-13-ato-3-recovery-notifications/`.
+- **Scope:**
+  - Analyst account recovery and seller security notifications.
+  - No policy row, mode, containment or control was changed by ATO-3. Recovery is outside the policy layer: no kill-switch gate, no policy mode; analyst-only (admin token + per-reviewer token).
+  - $0: no LLM path exists in recovery or notifications.
+- **Migration 024** (`backend/shared/common/migrations/024-ato-recovery.pg.sql`, mirrored in `init-postgres.sql`; needs 023):
+  - Adds `seller_notifications` (`notification_id`) plus the recovery indexes (run, seller, case).
+  - Without it, notifications are OFF (`migration_024_missing`) and recovery still works (the case detail degrades the notification log to `[]`).
+- **Recovery cases** (`services/ato/recovery/service.js`, store `recovery/case-store.js`, views `recovery/views.js`):
+  - A `cases` row: `type: 'account_security'`, `checkpoint: 'ATO_RECOVERY'`, id `CASE-ATO-<12 hex>`, run-tagged from the identity. The generic case-queue status/assign routes answer 409 `recovery_case_managed`; without the admin token, recovery data is redacted on `/api/cases`.
+  - Checklist and state machine (core `agents/core/account-security/recovery-machine.js`, pure and domain-neutral): OPENED → freeze → FROZEN → reverify → REVERIFIED → reset → RESET → rollback → ROLLED_BACK → release → RELEASED → unlock → UNLOCKED; `close_false_positive` from OPENED / FROZEN / REVERIFIED; `abort` from any live step. Case status OPEN until freeze, IN_REVIEW while recovering, RESOLVED at a terminal step.
+  - Second reviewer (any reviewer other than the case's first reviewer, the opener): unlock always, a rollback that includes a bank entry, and a false-positive close after freeze (403 `second_reviewer_required`). The admin token alone is never a reviewer (401 `reviewerRequired`).
+  - Every step runs under a per-case lock (in-process; single gateway) and writes one `account_security.recovery_step` audit entry (codes and counts only) and, where the step concerns the seller, a notification (never blocks the step).
+- **Freeze:**
+  - The identity goes RECOVERING; every ACTIVE session is revoked (`recovery_freeze`); the seller's HELD holds are bound to the case and every pending in-window payout gets a case hold (sentinel `expiresAt` 9999-…, so the 72 h sweeper never expires them); the payout snapshot (held / settled / pending / blocked) is stored on the case.
+  - While RECOVERING, ingestion stores and scores the six sensitive types (email, phone, MFA reset, bank, password reset, payout) with `blocked: 'account_recovering'` and never applies them; a blocked payout is never paid. Logins create REVOKED sessions.
+- **Re-verify:**
+  - The simulated verifier (`simulator/identity-verifier.js`, injected by the gateway; simulated identities only): a claimant device used by an attacker event fails; otherwise the owner passes a deterministic 98% roll. Both failures share one reason (`claimant_not_verified`). A null claimant device gets the owner's roll.
+  - Live identities: analyst attestation codes `id_document_checked`, `support_callback_verified`, `kyc_provider_verified`. At most 5 attempts per case.
+- **Reset:** password and MFA (an analyst journal entry `JRN-RS-…`), and every device trust reset to new except the devices confirmed at re-verification.
+- **Rollback:**
+  - Candidates are the window's own seller/system journal entries, grouped by session in the picker (values masked; bank entries show the funds at risk as counts and a sum).
+  - Each rolled-back entry gets one compensation `JRN-RB-<sha(entryId)>` (one per entry ever; another case answers `already_compensated`; a same-case retry is idempotent). The journal stays append-only.
+  - The bank details are always restored. Payouts that settled under a rolled-back bank (24 h settlement, `config/ato-recovery-v1.json`) become `funds_lost`: one `RE-ATO-FL-…` risk event (`domain: 'ato'`, `eventType: 'FUNDS_LOST'`, ids and amount only), written directly (no WS publish, no profile recalculation), plus one `account_security.funds_lost` audit entry.
+- **Release / unlock / close:**
+  - Release refuses (409 `bank_not_restored`) while any in-window bank change is uncompensated; holds are released to the restored account (`releasedToLast4`).
+  - Unlock sets the identity ACTIVE with `watchUntil` = +14 d and releases any leftover case hold. The watch boost (`config/ato-watch-v1.json`) is capped at grey, steps up sensitive changes, never routes to review, and in shadow changes would-have records only.
+  - False positive: releases the case's holds and sets the account ACTIVE (after freeze, with a second reviewer). Abort: the account stays RECOVERING and the holds stay HELD and bound for a later case.
+- **Labels (ruling 16):**
+  - Recovered → `violation`, false positive → `benign`: one label per ATO action record of the judged sessions in the window (the rolled-back sessions; for a false positive the sessions of the window's entries), `verdictId = actionId`, `source: 'ato_recovery'`, run-tagged. Never reads ground truth.
+  - The gateway's scheduled auto-demoter then refreshes `metrics.production` on the TS-ATO rows (no mode change while shadow).
+- **Notifications** (`services/ato/notifications/`):
+  - Kinds: `new_device_sign_in`, `email_changed`, `phone_changed`, `mfa_changed`, `bank_changed`, `step_up_issued`, `account_locked`, `recovery_step`, `recovery_complete`. Shadow (ruling 13): only identity events that happened and real recovery steps notify; `step_up_issued` only for a challenge actually issued; no path for would-have actions.
+  - An email change also notifies the previous address. Events older than 1 h are not notified (staleness guard).
+  - Templates `ato-notify-v1`: plain text, no links, no secrets, masked values (`mask.js`). Recipients outside `@example.test` are refused (REJECTED, stored masked).
+  - Delivery: core `DeliveryQueue` (500 queued, 3 attempts, 2/10/60 s backoff, 10 s attempt timeout, concurrency 2). Statuses QUEUED / SENT / FAILED / REJECTED / DROPPED. Counters on the open `/status.notifications`.
+  - Mailpit (13th Docker service; SMTP `127.0.0.1:1025`, UI/API `:8025`). Each message carries `X-Tags: ato-notify,ato-run-<runid>`; `ato:simulate -- --cleanup` deletes the run's messages (by tag, falling back to the run's validated recipients; never an empty DELETE).
+- **Appeals:** the `ato_lock` target (a seller's recovery freeze or lock case), one open appeal per account, routed to the open recovery case; prior reviewers include everyone who worked the recovery and lock cases. Nothing is automatic on overturn (the analyst acts on the case).
+- **API:**
+  - `/api/ato/security/recovery/*` (`services/ato/recovery-api.js`): reads `GET /cases`, `/cases/:caseId`, `/cases/:caseId/rollback-candidates`, `/notifications` need the admin read token; mutations `POST /cases` and `POST /cases/:caseId/{freeze,reverify,reset,rollback,release,unlock,close}` need the admin token AND `X-Safety-Reviewer-Token`. Identity values and recipients masked; errors are codes; no WS events.
+  - Open `/status.notifications` and `/status.recovery` (whitelisted counts and codes; `recoveringWithoutCase` counts RECOVERING accounts with no live case), `/overview.recovery` (open / in review / resolved by outcome, funds-lost cases and dollars).
+- **UI:** `/ato/recovery` (Recovery Cases: queue, guarded checklist, rollback picker by session, second-reviewer gate, notification log).
+- **Carry-overs fixed:** the seller-ato router maps the agent's REVIEW to PENDING_REVIEW with a case; the invalid `ato` KB write removed; holds listed by case and case holds on the timeline.
+- **Known limits:**
+  - Recovery labels refresh `metrics.production` on the 4 TS-ATO rows via the gateway's scheduled demoter (5 min after boot, then hourly). Modes cannot change while shadow, but after a user promotion these labels can demote a policy or block its gates. Simulated-run labels (runId + simulated) count until cleanup: clean simulated runs before any promotion decision.
+  - Recovery notifications before rollback go to the contact at windowStart (the `before` of the earliest in-window email change, read exhaustively). An email change before windowStart is not considered (the analyst chooses the window). A failed lookup sends nothing (`recipient_missing`), never to the current address.
+  - Release refuses while any in-window bank change is uncompensated: a legitimate in-window bank change must be rolled back (or the window chosen to exclude it) before money is released.
+  - Abort leaves the account RECOVERING with its holds HELD and bound until a new case; `/status` counts RECOVERING accounts with no live case for analysts.
+  - The orphan-hold backstop runs inside the prevention sweeper only (prevention off → orphaned case holds stay HELD, fail-closed). Its readers throw on error; `isRecovering` is decided before the per-case lock (a tiny window).
+  - `ATO_INGESTION=false` does not disable notifications or recovery (own switches `ATO_NOTIFICATIONS` / `ATO_RECOVERY`); a missing migration 024 disables notifications only.
+  - The in-memory delivery queue: QUEUED rows after a crash stay QUEUED (no replay). A SENT-status write failure is counted, not retried (avoids a double send). A timed-out attempt cannot be cancelled, so a hung send that later succeeds plus a successful retry can duplicate an email.
+  - The per-case and per-seller locks are in-process (single gateway). The case-queue notes merge on recovery cases is re-read + write (not atomic).
+  - Phone changes notify by email (no SMS). Mailpit storage is ephemeral (no volume). The Mailpit cleanup recipient fallback can delete untagged messages to the same synthetic address (bounded by `@example.test` and an exact To match).
+  - New-device emails fire on the first successful login per device; device rows from before ATO-3 with logins are backfilled `legacy` (never "new").
+  - Watch boost (`ato-watch-v1`, capped at grey), measured on seeds 401–406 in the worst case (every seller watched): benign high unchanged (0.38%), benign grey 20.5% → 38.5%, would-be step-ups 220 → 392 per 1,000 benign logins. Real exposure is only accounts unlocked in the last 14 days. Watch-boosted events are not reviewed by the agent.
+  - Labels from simulated runs feed promotion evidence until cleanup (see the first item).
+  - Parked: F-m2 weak tests, F-m4 duplicated helpers if any survive, F-m10 freeze/ingestion race window, F-m11 the default window can miss SIM-swap changes made before the takeover login.
+- **Tests:**
+  - Unit: `npx vitest run backend/agents/core/account-security backend/services/ato backend/evaluation/ato backend/evaluation/shared backend/streaming/__tests__ backend/services/business/__tests__/seller-ato-router.test.js backend/agents/specialized/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js backend/agents/core/safety/__tests__/label-store.test.js backend/agents/core/safety/__tests__/label-metrics.test.js backend/services/case-queue backend/services/trust-safety/__tests__/appeal-service.test.js backend/services/trust-safety/__tests__/api-appeals.test.js backend/gateway/__tests__/safety-cors.test.js`; UI `npx vite build`.
+  - Integration (gateway stopped; Mailpit up; Postgres with 022–024; Kafka): `npm run test:integration:ato` (ATO-1 + ATO-2 + ATO-3). `ato-3.integration.js` ingests one 8-seller run with prevention and the real notifier, recovers two attacked sellers through the in-process recovery router with two real per-reviewer tokens (held path: freeze, attacker re-verify fails, reset, guarded bank rollback, release, guarded unlock; funds-lost path with `settlementDelayMs` 0, then abort), checks the append-only journal, every FUNDS_LOST row against its rolled-back bank entry, recovery labels, sanitised audit entries, open `/status` and `/overview`, SENT notifications and the Mailpit messages (no links, no identity values), no WS leak, no policy/containment/control change (TS-ATO rows compared without `metrics.production`, `stripProductionEvidence`), then cleanup to zero run rows, zero Mailpit messages and baseline table counts.
+
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)
