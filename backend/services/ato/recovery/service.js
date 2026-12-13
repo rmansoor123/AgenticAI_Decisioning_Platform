@@ -22,7 +22,7 @@ import { KillChainStore } from '../../../agents/core/account-security/kill-chain
 import { isIsoTs, rowData, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, JOURNAL_ACTORS, RECOVERY_CHECKPOINT, RECOVERY_LABEL_SOURCE, SELLER_ID_RE, errorCode } from '../constants.js';
 import { IdentityStore, identityFieldValue } from '../identity-store.js';
-import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, caseHoldIdFor, holdChangeAuditEvent } from '../payout-holds.js';
+import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, caseHoldIdFor, holdChangeAuditEvent, HOLD_TTL_MS, MAX_EXTENSION_MS } from '../payout-holds.js';
 import { ActionStore } from '../action-store.js';
 import { RECOVERY_CONFIG, classifyPayouts, payoutsUnderBank } from '../settlement.js';
 import { ATO_ACTION_CHECKPOINT } from '../policies/ato-pack.js';
@@ -263,9 +263,16 @@ export class RecoveryService {
       }
       // Exhaustive (final fix Minor 2: no pending payout can fall out of the snapshot); a missing outcome is a live request
       // (I3: the event schema makes it optional), only an explicit failure outcome is left out.
-      const payouts = (await this.events.listAll({ by: 'account', key: c.sellerId, type: 'PAYOUT_REQUESTED', sinceIso: c.recovery.windowStart, untilIso: at }))
+      // Re-review N1: a payout requested before windowStart can still settle inside the window (after an attacker's bank
+      // change), so the read reaches back the settlement delay plus the longest policy-hold life (72 h + a 30-day case
+      // extension); after classification only payouts whose money leaves at or after windowStart (attributeAt), or that
+      // were requested inside the window, are kept. One settled before windowStart is not touched.
+      const ws = c.recovery.windowStart;
+      const lookback = new Date(Date.parse(ws) - this.config.settlementDelayMs - HOLD_TTL_MS - MAX_EXTENSION_MS).toISOString();
+      const payouts = (await this.events.listAll({ by: 'account', key: c.sellerId, type: 'PAYOUT_REQUESTED', sinceIso: lookback, untilIso: at }))
         .filter(p => p.outcome == null || !FAILED_PAYOUT_OUTCOMES.includes(String(p.outcome).toLowerCase()));
-      const classified = classifyPayouts({ payouts, holdsByEvent: await this._holdsByEvent(c.caseId, c.sellerId, payouts), atIso: at, settlementDelayMs: this.config.settlementDelayMs });
+      const classified = classifyPayouts({ payouts, holdsByEvent: await this._holdsByEvent(c.caseId, c.sellerId, payouts), atIso: at, settlementDelayMs: this.config.settlementDelayMs })
+        .filter(p => p.ts >= ws || (p.attributeAt !== null && p.attributeAt >= ws));
       for (const p of classified) {
         if (p.status !== 'pending') continue;
         const { hold, created } = await this.holds.createCaseHold({ caseId: c.caseId, sellerId: c.sellerId, eventId: p.eventId, amount: p.amount, atIso: at, runId: c.runId, simulated: c.simulated });
@@ -387,7 +394,8 @@ export class RecoveryService {
 
   /** Validates the whole selection before any write: every id a candidate, none compensated by another case, and (final
    *  fix I1) per field all-or-nothing: a selection touching a field must include every in-window entry of that field that
-   *  another case has not compensated (else 400 field_selection_incomplete). Each entry then restores `restore`, the
+   *  is not compensated yet (else 400 field_selection_incomplete); entries already compensated by THIS case (a retry
+   *  after a partial failure; the UI disables them) are added to the plan and re-applied (re-review N2). Each entry then restores `restore`, the
    *  `before` of the EARLIEST in-window entry of its field: the value on file at windowStart. Compensating a subset to each
    *  entry's own `before` could restore a superseded (attacker) value, e.g. the attacker's first bank of two. */
   async _rollbackPlan(c, entryIds) {
@@ -400,14 +408,16 @@ export class RecoveryService {
       if (x.compensation && x.compensation.caseId !== c.caseId) fail('already_compensated', 409);
       return x;
     });
+    const ownRetry = candidates.filter(x => x.compensation && x.compensation.caseId === c.caseId && !chosen.has(x.entry.entryId));
+    const all = [...picked, ...ownRetry];
     const restoreOf = new Map();
-    for (const field of new Set(picked.map(x => x.entry.field))) {
+    for (const field of new Set(all.map(x => x.entry.field))) {
       const ofField = candidates.filter(x => x.entry.field === field);
-      const missing = ofField.some(x => !chosen.has(x.entry.entryId) && !(x.compensation && x.compensation.caseId !== c.caseId));
+      const missing = ofField.some(x => !chosen.has(x.entry.entryId) && !x.compensation);
       if (missing) fail('field_selection_incomplete', 400);
       restoreOf.set(field, ofField[0].entry.before ?? null);
     }
-    const plan = picked.map(x => ({ ...x, restore: restoreOf.get(x.entry.field) }));
+    const plan = all.map(x => ({ ...x, restore: restoreOf.get(x.entry.field) }));
     return plan.sort((a, b) => b.entry.ts.localeCompare(a.entry.ts) || b.entry.entryId.localeCompare(a.entry.entryId));   // newest first
   }
 

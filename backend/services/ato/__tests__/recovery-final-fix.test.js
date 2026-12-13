@@ -230,3 +230,51 @@ describe('Minor 9: the detail view degrades only for its own missing tables', ()
     expect(isMissingTableNamed(new Error('column "x" does not exist'), names)).toBe(false);
   });
 });
+
+describe('re-review N1: payouts requested shortly before windowStart that settle inside the window', () => {
+  // window at -6 h, bank change at -5 h (attacker), payout requested at -7 h
+  async function probe(config) {
+    db.tables.get('account_change_journal').clear();
+    db.tables.get('auth_events').clear();
+    await j('JRN-AEV-BW', 'bank', OWNER, X1, 5);
+    await payout('AEV-PAY-PRE', 7, { amount: 900 });
+    const svc = make(config);
+    const { caseId } = await svc.open({ sellerId: S, windowStart: ago(6) }, A);
+    const frozen = await svc.freeze(caseId, A);
+    return { svc, caseId, frozen };
+  }
+  it('pending at freeze (settles after the bank change): held by the case', async () => {
+    const { caseId, frozen } = await probe(RECOVERY_CONFIG);   // 24 h settlement: settles at +17 h
+    expect(frozen.recovery.freeze.payouts.find(p => p.eventId === 'AEV-PAY-PRE')).toMatchObject({ status: 'held' });
+    expect(caseHolds(caseId).map(h => h.eventId)).toContain('AEV-PAY-PRE');
+  });
+  it('settled after the in-window bank change: counted as funds_lost on the bank rollback', async () => {
+    const { svc, caseId } = await probe({ ...RECOVERY_CONFIG, settlementDelayMs: 3 * 3600e3 });   // settles at -4 h
+    await svc.reverify(caseId, A);
+    await svc.reset(caseId, A);
+    const c = await svc.rollback(caseId, B, { entryIds: ['JRN-AEV-BW'] });
+    expect(c.recovery.fundsLost).toMatchObject({ amountUsd: 900, payoutEventIds: ['AEV-PAY-PRE'] });
+  });
+  it('settled before windowStart: not in the snapshot, not held, not lost', async () => {
+    const { caseId, frozen } = await probe({ ...RECOVERY_CONFIG, settlementDelayMs: 30 * 60e3 });   // settles at -6.5 h
+    expect(frozen.recovery.freeze.payouts.map(p => p.eventId)).not.toContain('AEV-PAY-PRE');
+    expect(caseHolds(caseId).map(h => h.eventId)).not.toContain('AEV-PAY-PRE');
+  });
+});
+
+describe('re-review N2: a rollback retried after a partial failure agrees with the UI', () => {
+  it('the case\'s own already-compensated entries are not required in the retry selection (and are re-applied)', async () => {
+    const svc = make();
+    const caseId = await toReset(svc);
+    const append = svc.journal.append.bind(svc.journal);
+    svc.journal.append = async (e) => { if (e.compensates === 'JRN-AEV-B1') throw Object.assign(new Error('db down'), { code: 'db_down' }); return append(e); };
+    await expect(svc.rollback(caseId, B, { entryIds: ['JRN-AEV-B1', 'JRN-AEV-B2'] })).rejects.toMatchObject({ code: 'db_down' });
+    expect(rows('account_change_journal').some(e => e.compensates === 'JRN-AEV-B2' && e.caseId === caseId)).toBe(true);
+    svc.journal.append = append;
+    const c = await svc.rollback(caseId, B, { entryIds: ['JRN-AEV-B1'] });   // the UI disables the compensated B2
+    expect(c.recovery.step).toBe('ROLLED_BACK');
+    expect(c.recovery.rollback.entryIds.sort()).toEqual(['JRN-AEV-B1', 'JRN-AEV-B2']);
+    expect(identity().bank).toEqual(OWNER);
+    await expect(svc.release(caseId, A)).resolves.toMatchObject({ recovery: { step: 'RELEASED' } });
+  });
+});
