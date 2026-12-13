@@ -106,7 +106,15 @@ export class AtoIngestion {
     const rep = e.ip ? await this.stores.ipReputation.get(e.ip) : null;
     e.asn = rep?.asn ?? null;
     e.networkType = rep?.networkType ?? null;
-    e.score = SCORED_TYPES.has(e.type) ? await this.scorer.score(e, sellerId, this.history) : null;
+    let raw = null;
+    if (SCORED_TYPES.has(e.type)) {
+      const { raw: featureRaw = null, ...score } = await this.scorer.score(e, sellerId, this.history);
+      e.score = score;   // stored without raw: byte-identical to ATO-1 (plan ATO-2 ruling 4)
+      // eslint-disable-next-line no-unused-vars -- kept (never stored) for the post-commit prevention hook (ATO-2 Task 8)
+      raw = featureRaw;
+    } else {
+      e.score = null;
+    }
     await this._applyState(e, sellerId, identity);
     const now = new Date(this.clock()).toISOString();
     await this.stores.events.insert({ ...e, ingestedAt: now });
@@ -253,7 +261,7 @@ export class AtoIngestion {
   }
 }
 
-export function createAtoIngestion({ getDb, getThresholds, groupId, pollMs, log, clock } = {}) {
+export function createAtoIngestion({ getDb, getThresholds, weights, scorer, groupId, pollMs, log, clock } = {}) {
   const opts = { getDb, accountField: ACCOUNT_FIELD };
   const stores = {
     events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts),
@@ -262,7 +270,8 @@ export function createAtoIngestion({ getDb, getThresholds, groupId, pollMs, log,
   const identities = new IdentityStore({ getDb });
   const history = new AuthHistory({ ...stores, identityOf: (id) => identities.get(id), externalSignals: messagingRestrictions({ getDb }) });
   return new AtoIngestion({
-    stores, identities, history, scorer: createAtoScorer(getThresholds ? { getThresholds } : {}),
+    stores, identities, history,
+    scorer: scorer ?? createAtoScorer({ ...(getThresholds ? { getThresholds } : {}), ...(weights ? { weights } : {}) }),
     ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {})
   });
 }
