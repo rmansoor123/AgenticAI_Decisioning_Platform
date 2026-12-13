@@ -54,6 +54,7 @@ export const TOOL_MANIFESTS = Object.freeze({
   check_login_velocity: read(),
   check_credential_patterns: read(),
   get_session_risk_profile: read(),
+  get_session_timeline: read(),   // ATO-2: structured fields only (no user agent or other free text: controller ruling H3), so nothing to quarantine
   // PAYMENT_RISK
   detect_card_testing: read(),
   detect_bin_attack: read(),

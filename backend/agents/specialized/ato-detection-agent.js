@@ -16,6 +16,9 @@ import { getKnowledgeBase } from '../core/knowledge-base.js';
 import { createSelfCorrection } from '../core/self-correction.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { profileUpdateFields } from './profile-update-fields.js';
+import { GREY_REVIEW_TYPE, createSessionTimelineTool } from './session-timeline.js';
+
+const LEGACY_EVENT_TOOLS = new Set(['check_device_trust', 'detect_impossible_travel', 'check_login_velocity', 'check_credential_patterns']);   // read the legacy ato_events table
 
 export class ATODetectionAgent extends BaseAgent {
   constructor() {
@@ -293,6 +296,10 @@ export class ATODetectionAgent extends BaseAgent {
       const memories = await this.memoryStore.queryLongTerm(this.agentId, context, 5);
       return { success: true, data: { memories, count: memories.length } };
     });
+
+    // Tool 6 (ATO-2): the identity-layer session timeline for grey-zone reviews (read-only; structured fields only: no
+    // user agent, IP, contact or bank values — controller ruling H3)
+    this.registerTool('get_session_timeline', 'Session timeline from the identity layer: session, device trust, in-session auth events, changed fields, device switch and user-agent change flags', createSessionTimelineTool());
   }
 
   async think(input, context) {
@@ -319,10 +326,25 @@ export class ATODetectionAgent extends BaseAgent {
   }
 
   async plan(analysis, context) {
+    const input = context?.input || {};
+    if (input.type === GREY_REVIEW_TYPE) {
+      // ATO-2 grey-zone review (controller ruling M4): decided BEFORE the LLM plan call, so this plan applies with the
+      // LLM enabled too — the legacy ato_events tools have no data for identity-layer sessions
+      return {
+        goal: 'Review a grey-band ATO event',
+        actions: [
+          { type: 'get_session_timeline', params: { sellerId: input.sellerId, sessionId: input.sessionId } },
+          { type: 'get_session_risk_profile', params: { sellerId: input.sellerId } },
+          { type: 'search_knowledge_base', params: { query: `ato ${input.eventType || ''} ${input.sellerId || ''}`, sellerId: input.sellerId } },
+          { type: 'retrieve_memory', params: { context: `ato grey review ${input.eventType || ''}` } }
+        ],
+        fallback: { type: 'default_block', reason: 'incomplete_ato_evaluation' }
+      };
+    }
+
     const llmPlan = await super.plan(analysis, context);
     if (llmPlan.llmEnhanced && llmPlan.actions.length > 0) return llmPlan;
 
-    const input = context.input || {};
     const actions = [
       { type: 'check_device_trust', params: { deviceFingerprint: input.deviceFingerprint, sellerId: input.sellerId } },
       { type: 'detect_impossible_travel', params: { sellerId: input.sellerId, currentLocation: input.location, currentTime: input.submittedAt } },
@@ -349,7 +371,7 @@ export class ATODetectionAgent extends BaseAgent {
       timestamp: new Date().toISOString()
     }));
 
-    const riskFactors = this.analyzeEvidence(evidence);
+    const riskFactors = this.analyzeEvidence(evidence, { greyReview: context?.input?.type === GREY_REVIEW_TYPE });
     const overallRisk = this.calculateRisk(riskFactors);
     const decision = await this.generateDecision(overallRisk, riskFactors);
 
@@ -400,11 +422,12 @@ export class ATODetectionAgent extends BaseAgent {
     return indicators;
   }
 
-  analyzeEvidence(evidence) {
+  analyzeEvidence(evidence, { greyReview = false } = {}) {
     const factors = [];
 
     evidence.forEach(e => {
       if (!e.success || !e.data) return;
+      if (greyReview && LEGACY_EVENT_TOOLS.has(e.source)) return;
 
       if (e.source === 'check_device_trust') {
         if (!e.data.isKnownDevice) factors.push({ factor: 'UNKNOWN_DEVICE', severity: 'HIGH', score: 30 });
@@ -433,6 +456,13 @@ export class ATODetectionAgent extends BaseAgent {
         if (e.data.recentCriticalChanges >= 2) factors.push({ factor: 'MULTIPLE_CRITICAL_CHANGES', severity: 'CRITICAL', score: 35 });
         if (e.data.recentBankChange) factors.push({ factor: 'RECENT_BANK_CHANGE', severity: 'HIGH', score: 25 });
         if (!e.data.mfaEnabled) factors.push({ factor: 'MFA_DISABLED', severity: 'MEDIUM', score: 15 });
+      }
+
+      if (e.source === 'get_session_timeline') {
+        if (e.data.deviceSwitch) factors.push({ factor: 'IN_SESSION_DEVICE_SWITCH', severity: 'CRITICAL', score: 40 });
+        if (e.data.device?.trust === 'new') factors.push({ factor: 'NEW_DEVICE_SESSION', severity: 'HIGH', score: 25 });
+        if (e.data.session?.riskBand === 'high') factors.push({ factor: 'HIGH_RISK_SESSION', severity: 'HIGH', score: 25 });
+        if ((e.data.changes || []).some(c => c.field === 'bank')) factors.push({ factor: 'IN_SESSION_BANK_CHANGE', severity: 'HIGH', score: 20 });
       }
     });
 

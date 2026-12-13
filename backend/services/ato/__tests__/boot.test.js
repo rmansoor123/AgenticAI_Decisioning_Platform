@@ -321,6 +321,17 @@ describe('prevention start (plan ATO-2 ruling 6: failure-isolated; ingestion una
     expect(prev.stop).toHaveBeenCalled();
     expect(getAtoRuntime().preventionStatus).toEqual({ enabled: false, reason: 'stopped' });
   });
+  it('with getReviewAgent (and no injected factory) a reviewer is built; a factory failure leaves prevention on without review', async () => {
+    const { createAtoPrevention, opts } = withPrevention({ getReviewAgent: () => ({ evaluateEvent: async () => null }) });
+    await startAtoServices(opts);
+    expect(createAtoPrevention.mock.calls[0][0].reviewer).toMatchObject({ config: expect.objectContaining({ maxPerHour: 20 }) });
+    setAtoRuntime(null);
+    const failing = withPrevention({ createReviewer: async () => { throw Object.assign(new Error('x'), { code: 'RV' }); } });
+    const rt = await startAtoServices(failing.opts);
+    expect(rt.preventionStatus.enabled).toBe(true);
+    expect(failing.createAtoPrevention.mock.calls[0][0].reviewer).toBeNull();
+    expect(failing.opts.log).toHaveBeenCalledWith('[ato] grey-zone review OFF: RV');
+  });
   it('prevention stop gets only the budget ingestion left (one shared deadline)', async () => {
     const { ing, prev, opts } = withPrevention();
     ing.stop = vi.fn(() => new Promise(r => setTimeout(r, 40)));

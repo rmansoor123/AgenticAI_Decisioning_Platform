@@ -36,7 +36,7 @@ export const AGENT_MANIFESTS = Object.freeze({
     freeTextInputFields: ['sellerData.businessDescription']
   }),
   ATO_DETECTION: privileged({
-    allowedTools: ['check_device_trust', 'detect_impossible_travel', 'check_login_velocity', 'check_credential_patterns', 'get_session_risk_profile', 'search_knowledge_base', 'retrieve_memory'],
+    allowedTools: ['check_device_trust', 'detect_impossible_travel', 'check_login_velocity', 'check_credential_patterns', 'get_session_risk_profile', 'get_session_timeline', 'search_knowledge_base', 'retrieve_memory'],
     allowedActions: ['ALLOW', 'CHALLENGE', 'BLOCK'],
     excludeInputFields: ['userAgent', 'deviceFingerprint']
   }),

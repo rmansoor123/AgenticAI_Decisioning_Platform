@@ -18,6 +18,9 @@
  * db_probe_failed:<code> | config_invalid:<code> | start_failed:<code> | stopped) while ingestion and scoring continue
  * unchanged. Policy modes, the kill switch (the real SafetyControls) and the audit log are read live from the injected
  * safety runtime getter. stopAtoServices() stops it after ingestion (no new events), within the same timeoutMs cap.
+ * The grey-zone reviewer (Task 9) comes from an injected createReviewer, else from getReviewAgent (the gateway passes the
+ * ATO agent getter) through review.js createGreyZoneReviewer (lazily loaded); a reviewer factory failure leaves
+ * prevention on without review (`[ato] grey-zone review OFF: <code>`).
  */
 import { isMissingAtoTable } from './tables.js';
 import { AUTH_TOPIC, INGESTION_GROUP, DEFAULT_WORLD_SEED, SCHEDULER_MIN_INTERVAL_MS, errorCode } from './constants.js';
@@ -50,7 +53,7 @@ async function ingestionFactory(createIngestion, loadIngestion, off) {
   }
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, loadPrevention = loadPreventionModule, now = Date.now, log = console.log }) {
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, now = Date.now, log = console.log }) {
   const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, prevention: null, preventionStatus: { enabled: false, reason: 'ingestion_off' } };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
@@ -72,7 +75,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     off(`start_failed:${errorCode(err)}`);
   }
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
-  await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, loadPrevention, log });
+  await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, getReviewAgent, loadPrevention, log });
   startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log });
   setAtoRuntime(runtime);
   return runtime;
@@ -94,7 +97,7 @@ async function startIngestion(runtime, ingestion, streaming) {
 /** Plan ATO-2 ruling 6: prevention needs ingestion and migration 023; any failure leaves it OFF with a code-only reason.
  *  The safety runtime is read at call time (never captured): before the safety bootstrap there is no registry (shadow
  *  fallback) and no controls (the executor counts null controls with a registry as kill switch ON). */
-async function attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, loadPrevention, log }) {
+async function attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, getReviewAgent, loadPrevention, log }) {
   const off = (reason) => {
     runtime.prevention = null;
     runtime.preventionStatus = { enabled: false, reason };
@@ -111,7 +114,15 @@ async function attachPrevention(runtime, { env, getDb, getSafetyRuntime, createR
   let prevention = null;
   try {
     const safety = () => { try { return (typeof getSafetyRuntime === 'function' ? getSafetyRuntime() : null) ?? null; } catch { return null; } };
-    const reviewer = typeof createReviewer === 'function' ? await createReviewer({ env, getSafetyRuntime: safety, log }) : null;
+    // Grey-zone review (Task 9): the injected factory, else the default one over getReviewAgent (lazily loaded). A factory
+    // failure leaves prevention on without review (decisions on the score alone), reported by code only.
+    const factory = typeof createReviewer === 'function' ? createReviewer
+      : typeof getReviewAgent === 'function' ? async ({ env: e, log: l }) => (await import('./review.js')).createGreyZoneReviewer({ env: e, getAgent: getReviewAgent, log: l })
+      : null;
+    let reviewer = null;
+    if (factory) {
+      try { reviewer = await factory({ env, getSafetyRuntime: safety, log }); } catch (err) { log(`[ato] grey-zone review OFF: ${errorCode(err)}`); }
+    }
     prevention = mod.createAtoPrevention({
       getDb, reviewer, log,
       getRegistry: () => safety()?.registry ?? null,

@@ -1198,7 +1198,7 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
 // on GET /api/ato/security/status. ATO-2 prevention (kill chain -> rules -> executor) starts after ingestion with the
 // policy modes, kill switch (real SafetyControls) and audit read live from the safety runtime; every ATO policy starts
 // in shadow, so only would-have records are written. ATO_PREVENTION=false or migration 023 missing -> prevention OFF.
-await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
+await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getReviewAgent: getATODetectionAgent, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
 
 // Observability
 app.use('/api/observability', observabilityRouter);

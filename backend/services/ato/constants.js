@@ -14,3 +14,4 @@ export const SCHEDULER_MIN_INTERVAL_MS = 1_800_000;
 // A code-only label for an error (never its message: no PII, no secrets). Lives here, not in ingestion.js, so boot, the
 // API and the scheduler can use it without statically loading the scoring config (m8).
 export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
+export const EVALUATE_EVENT_PREFIX = 'AEV-EVAL-';   // events written by POST /api/ato/evaluate (Task 10); the reviewer skips them
