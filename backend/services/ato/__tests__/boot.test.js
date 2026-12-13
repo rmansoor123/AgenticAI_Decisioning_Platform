@@ -132,3 +132,70 @@ describe('stopAtoServices (shutdown: awaited, bounded)', () => {
     expect(await stopAtoServices({ log: vi.fn() })).toBe('idle');
   });
 });
+
+describe('simulator schedule (R10: off by default; injected by the gateway, so boot never reaches the label wall)', () => {
+  const sched = (over = {}) => ({ startSchedule: vi.fn(() => ({ stop: vi.fn(async () => {}), status: () => ({}) })), runTick: vi.fn(async () => ({})), ...over });
+  it('is off unless ATO_SIMULATOR_SCHEDULE=true', async () => {
+    const s = sched();
+    const rt = await startAtoServices(base(s));
+    expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'disabled_by_env' });
+    expect(rt.scheduler).toBeNull();
+    expect(s.startSchedule).not.toHaveBeenCalled();
+  });
+  it('ATO_SIMULATOR_SCHEDULE=false (or anything but true) keeps it off', async () => {
+    const s = sched();
+    const rt = await startAtoServices(base({ env: { ATO_SIMULATOR_SCHEDULE: 'false' }, ...s }));
+    expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'disabled_by_env' });
+    expect(s.startSchedule).not.toHaveBeenCalled();
+  });
+  it('needs ingestion on', async () => {
+    const s = sched();
+    const rt = await startAtoServices(base({ env: { ATO_SIMULATOR_SCHEDULE: 'true', ATO_INGESTION: 'false' }, ...s }));
+    expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'ingestion_off' });
+    expect(s.startSchedule).not.toHaveBeenCalled();
+  });
+  it('without an injected scheduler it reports scheduler_unavailable', async () => {
+    const rt = await startAtoServices(base({ env: { ATO_SIMULATOR_SCHEDULE: 'true' } }));
+    expect(rt.ingestionStatus.enabled).toBe(true);
+    expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'scheduler_unavailable' });
+  });
+  it('starts with a clamped interval and the world seed when enabled; the tick produces through the ingestion engine', async () => {
+    const handle = { stop: vi.fn(async () => {}), status: () => ({}) };
+    const s = sched({ startSchedule: vi.fn(() => handle) });
+    const produce = vi.fn(async () => {});
+    const opts = base({ env: { ATO_SIMULATOR_SCHEDULE: 'true', ATO_SIMULATOR_INTERVAL_MS: '60000', ATO_SIMULATOR_WORLD_SEED: '7' }, getStreaming: vi.fn(async () => ({ createConsumerGroup: vi.fn(), produce })), now: () => 1234, ...s });
+    const rt = await startAtoServices(opts);
+    expect(s.startSchedule).toHaveBeenCalledWith(expect.objectContaining({ intervalMs: 1_800_000, tick: expect.any(Function) }));
+    expect(rt.scheduler).toBe(handle);
+    expect(rt.schedulerStatus).toEqual({ enabled: true, reason: null, intervalMs: 1_800_000, worldSeed: 7 });
+    expect(opts.log).toHaveBeenCalledWith('[ato] simulator schedule on: every 30 min, run SCHED-7');
+    await s.startSchedule.mock.calls[0][0].tick();
+    expect(s.runTick).toHaveBeenCalledWith(expect.objectContaining({ getDb: opts.getDb, worldSeed: 7, nowMs: 1234, intervalMs: 1_800_000 }));
+    await s.runTick.mock.calls[0][0].produce('auth.events', 'SLR-1', { eventId: 'E' });
+    expect(produce).toHaveBeenCalledWith('auth.events', 'SLR-1', { eventId: 'E' });
+  });
+  it('a longer interval is respected; a bad world seed falls back to the default', async () => {
+    const s = sched();
+    const rt = await startAtoServices(base({ env: { ATO_SIMULATOR_SCHEDULE: 'TRUE', ATO_SIMULATOR_INTERVAL_MS: '7200000', ATO_SIMULATOR_WORLD_SEED: 'abc' }, ...s }));
+    expect(rt.schedulerStatus).toEqual({ enabled: true, reason: null, intervalMs: 7_200_000, worldSeed: 20261212 });
+  });
+  it('a scheduler start failure is reported (start_failed) and never throws into boot; ingestion stays on', async () => {
+    const s = sched({ startSchedule: vi.fn(() => { throw Object.assign(new Error('secret'), { code: 'EBOOM' }); }) });
+    const opts = base({ env: { ATO_SIMULATOR_SCHEDULE: 'true' }, ...s });
+    const rt = await startAtoServices(opts);
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+    expect(rt.scheduler).toBeNull();
+    expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'start_failed:EBOOM' });
+    expect(JSON.stringify(opts.log.mock.calls)).not.toContain('secret');
+  });
+  it('stopAtoServices stops the scheduler before ingestion (status stopped)', async () => {
+    const order = [];
+    const handle = { stop: vi.fn(async () => { order.push('scheduler'); }), status: () => ({}) };
+    const ing = fakeIngestion({ stop: vi.fn(async () => { order.push('ingestion'); }) });
+    const rt = await startAtoServices(base({ env: { ATO_SIMULATOR_SCHEDULE: 'true' }, createIngestion: () => ing, ...sched({ startSchedule: () => handle }) }));
+    expect(await stopAtoServices({ log: vi.fn() })).toBe('stopped');
+    expect(order).toEqual(['scheduler', 'ingestion']);
+    expect(rt.scheduler).toBeNull();
+    expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'stopped' });
+  });
+});

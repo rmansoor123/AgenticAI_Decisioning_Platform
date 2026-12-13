@@ -6,10 +6,13 @@
  * Reasons carry codes only (never error messages): no PII, no secrets.
  * A second start while ingestion runs (or while a start is in flight) is a no-op returning the same runtime.
  * stopAtoServices() awaits ingestion stop() for at most timeoutMs, then logs a code and lets shutdown continue.
+ * The optional simulator schedule (R10) is off unless ATO_SIMULATOR_SCHEDULE=true and needs ingestion on. The gateway
+ * injects it (startSchedule, runTick from simulator/scheduler.js): boot is a label-wall detection entry point and must
+ * not reach the ground-truth module, even transitively. A scheduler start failure is reported, never thrown.
  */
 import { createAtoIngestion, errorCode } from './ingestion.js';
 import { isMissingAtoTable } from './tables.js';
-import { AUTH_TOPIC, INGESTION_GROUP } from './constants.js';
+import { AUTH_TOPIC, INGESTION_GROUP, DEFAULT_WORLD_SEED, SCHEDULER_MIN_INTERVAL_MS } from './constants.js';
 import { getAtoRuntime, setAtoRuntime } from './runtime.js';
 
 export const STOP_TIMEOUT_MS = 5000;
@@ -22,8 +25,8 @@ export function startAtoServices(opts = {}) {
   return pending;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = createAtoIngestion, log = console.log }) {
-  const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = createAtoIngestion, startSchedule = null, runTick = null, now = Date.now, log = console.log }) {
+  const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' } };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
     if (String(env.ATO_INGESTION ?? 'true').toLowerCase() === 'false') off('disabled_by_env');
@@ -51,12 +54,34 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     runtime.ingestion = null;
     off(`start_failed:${errorCode(err)}`);
   }
+  startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log });
   setAtoRuntime(runtime);
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   return runtime;
 }
 
-/** Shutdown: awaits ingestion stop() (which waits for an in-flight poll) for at most timeoutMs. Never throws.
+/** F4: inside its own try — a failure leaves ingestion as it is and reports start_failed:<code>; never throws into boot. */
+function startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log }) {
+  if (String(env.ATO_SIMULATOR_SCHEDULE ?? 'false').toLowerCase() !== 'true') return;
+  if (!runtime.ingestionStatus.enabled) { runtime.schedulerStatus = { enabled: false, reason: 'ingestion_off' }; return; }
+  if (typeof startSchedule !== 'function' || typeof runTick !== 'function') { runtime.schedulerStatus = { enabled: false, reason: 'scheduler_unavailable' }; return; }
+  try {
+    const intervalMs = Math.max(SCHEDULER_MIN_INTERVAL_MS, Number(env.ATO_SIMULATOR_INTERVAL_MS) || SCHEDULER_MIN_INTERVAL_MS);
+    const seedEnv = Number(env.ATO_SIMULATOR_WORLD_SEED);
+    const worldSeed = env.ATO_SIMULATOR_WORLD_SEED && Number.isInteger(seedEnv) ? seedEnv : DEFAULT_WORLD_SEED;
+    const streaming = runtime.streaming;
+    runtime.scheduler = startSchedule({ intervalMs, tick: () => runTick({ getDb, produce: (t, k, v) => streaming.produce(t, k, v), worldSeed, nowMs: now(), intervalMs }) });
+    runtime.schedulerStatus = { enabled: true, reason: null, intervalMs, worldSeed };
+    log(`[ato] simulator schedule on: every ${Math.round(intervalMs / 60000)} min, run SCHED-${worldSeed}`);
+  } catch (err) {
+    runtime.scheduler = null;
+    runtime.schedulerStatus = { enabled: false, reason: `start_failed:${errorCode(err)}` };
+    log(`[ato] simulator schedule OFF: ${runtime.schedulerStatus.reason}`);
+  }
+}
+
+/** Shutdown: stops the simulator schedule (awaiting an in-flight tick), then awaits ingestion stop() (which waits for an
+ *  in-flight poll), all within timeoutMs. Never throws.
  *  Resolves 'stopped' | 'timeout' | 'error' | 'idle'. The runtime is kept with ingestion OFF (reason 'stopped'). */
 export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log } = {}) {
   let timer;
@@ -69,6 +94,14 @@ export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = conso
       return 'timeout';
     }
     const runtime = getAtoRuntime();
+    // The scheduler first (it produces through the ingestion's engine); its stop resolves once an in-flight tick settled.
+    const scheduler = runtime?.scheduler;
+    if (scheduler) {
+      runtime.scheduler = null;
+      runtime.schedulerStatus = { enabled: false, reason: 'stopped' };
+      // On timeout ingestion stop() is still started below (its race then reports 'timeout' at once).
+      if ((await Promise.race([Promise.resolve(scheduler.stop?.()).then(() => 'stopped'), timeout])) === 'timeout') log('[ato] simulator stop: stop_timeout');
+    }
     const ingestion = runtime?.ingestion;
     if (!ingestion) return 'idle';
     runtime.ingestion = null;

@@ -374,6 +374,7 @@ import { createSellerAppealsRouter } from '../services/trust-safety/appeals/sell
 import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/governance/fairness-runner.js';
 import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
+import { startAtoSimulatorSchedule, runScheduledTick } from '../services/ato/simulator/scheduler.js';   // injected: boot must not reach ground truth (label wall)
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
 import { ReviewSampler } from '../services/trust-safety/review-queue/review-sampler.js';
@@ -1190,7 +1191,7 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
 // ATO-1 identity signals (docs/superpowers/specs/2026-12-12-ato-design.md): Kafka auth.events ingestion + deterministic
 // scoring. Never blocks boot: Kafka down, ATO_INGESTION=false or migration 022 missing -> ingestion OFF with a reason
 // on GET /api/ato/security/status. Scores are recorded only; nothing is stepped up, revoked, held or locked.
-await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType });
+await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
 
 // Observability
 app.use('/api/observability', observabilityRouter);
@@ -1481,7 +1482,7 @@ process.on('SIGTERM', async () => {
   profileMutationAgent.stop();
   returnsAbuseAgent.stop();
   scanWorker?.stop();
-  await stopAtoServices();   // bounded (5 s): waits for an in-flight auth.events batch, then releases the consumer
+  await stopAtoServices();   // bounded (5 s): stops the simulator schedule, waits for an in-flight auth.events batch, then releases the consumer
   server.close(() => process.exit(0));
 });
 

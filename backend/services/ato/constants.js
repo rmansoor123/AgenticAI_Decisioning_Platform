@@ -8,3 +8,6 @@ export const JOURNAL_ACTORS = Object.freeze(['seller', 'analyst', 'system']);
 // F5: the id grammars live once in the core validator; the seller wiring re-exports them.
 export { RUN_ID_RE, ENTITY_ID_RE as SELLER_ID_RE } from '../../agents/core/account-security/event-schema.js';
 export const DEFAULT_WORLD_SEED = 20261212;
+// The optional simulator schedule's floor (R10): boot clamps ATO_SIMULATOR_INTERVAL_MS to it without importing the
+// simulator (label wall: boot is a detection entry point); simulator/scheduler.js re-exports it as MIN_INTERVAL_MS.
+export const SCHEDULER_MIN_INTERVAL_MS = 1_800_000;

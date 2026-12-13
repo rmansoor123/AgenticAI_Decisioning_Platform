@@ -30,11 +30,17 @@ export const SCAN_CAP = 20000;
 
 /** F5: every row of `table` tagged with `runId`, never silently truncated (cleanup relies on it): re-reads with a doubled
  *  limit until the db returns fewer rows than asked. Re-filtered in JS (scan-store pattern). Shared, exported once. */
-export async function queryAllByRun(db, table, runId, limit = 1000) {
+export function queryAllByRun(db, table, runId, limit = 1000) {
+  return queryAllWhere(db, table, "data->>'runId' = ?", [runId], (r) => r.runId === runId, limit);
+}
+
+/** The exhaustive read behind queryAllByRun for any indexed clause: every matching row (re-read with a doubled limit
+ *  until the db returns fewer rows than asked), parsed and re-filtered in JS with `keep`. Shared, exported once. */
+export async function queryAllWhere(db, table, where, params, keep, limit = 1000) {
   let fetch = Math.max(1, limit);
   for (;;) {
-    const rows = await db.query(table, "data->>'runId' = ?", [runId], fetch);
-    if (rows.length < fetch) return rows.map(rowData).filter(r => r && r.runId === runId);
+    const rows = await db.query(table, where, params, fetch);
+    if (rows.length < fetch) return rows.map(rowData).filter(r => r && keep(r));
     fetch *= 2;
   }
 }

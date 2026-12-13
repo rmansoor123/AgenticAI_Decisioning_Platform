@@ -28,6 +28,7 @@
     "safety:bench:agentdojo:sidecar": "node backend/evaluation/safety/benchmarks/agentdojo/defense-server.js",
     "safety:bench:agentdojo:ingest": "node backend/evaluation/safety/benchmarks/agentdojo/ingest-agentdojo.js",
     "safety:reviewers": "node backend/services/trust-safety/governance/reviewers-cli.js",
+    "ato:simulate": "node backend/services/ato/simulator/cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
@@ -39,7 +40,8 @@
     "test:coverage": "cd backend && npm run test:coverage",
     "test:vitest": "vitest run",
     "test:watch": "vitest",
-    "test:integration:safety": "vitest run --config vitest.integration.config.js backend/agents/core/safety backend/services/trust-safety"
+    "test:integration:safety": "vitest run --config vitest.integration.config.js backend/agents/core/safety backend/services/trust-safety",
+    "test:integration:ato": "vitest run --config vitest.integration.config.js backend/services/ato"
   },
   "dependencies": {
     "@opentelemetry/auto-instrumentations-node": "^0.72.0",
