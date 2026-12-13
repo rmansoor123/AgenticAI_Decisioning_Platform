@@ -23,7 +23,7 @@ beforeAll(() => {
   base = `http://127.0.0.1:${server.address().port}/api/cases`;
 });
 afterAll(() => { server.close(); delete process.env.SAFETY_ADMIN_TOKEN; });
-beforeEach(() => { rows.clear(); rows.set('CASE-ATO-1', { caseId: 'CASE-ATO-1', type: 'account_security', checkpoint: 'ATO_ACTION', priority: 'CRITICAL', status: 'OPEN', sellerId: 'S1', recommendedAction: 'LOCK', createdAt: '2026-12-10T00:00:00Z' }); });
+beforeEach(() => { rows.clear(); rows.set('CASE-ATO-1', { caseId: 'CASE-ATO-1', type: 'account_security', checkpoint: 'ATO_ACTION', priority: 'CRITICAL', status: 'OPEN', sellerId: 'SLR-S1', entityId: 'AEV-S1-000001', actionId: 'ACT-0123456789abcdef0123', reasonCodes: ['event_high', 'stage_cashout'], reasoning: 'event_high, stage_cashout', recommendedAction: 'LOCK', createdAt: '2026-12-10T00:00:00Z' }); });
 const send = (method, path, body, token) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(token ? { 'x-safety-admin-token': token } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 describe('account_security cases', () => {
@@ -42,5 +42,17 @@ describe('account_security cases', () => {
     expect(one.data).toMatchObject({ redacted: true });
     const admin = await (await send('GET', '/CASE-ATO-1', undefined, TOKEN)).json();
     expect(admin.data.redacted).toBeUndefined();
+  });
+  it('final fix m13: the open list and single reads strip sellerId, entityId (AEV-), actionId, reason codes and reasoning; the admin read keeps them', async () => {
+    const body = await (await send('GET', '/')).json();
+    const c = body.data.find(x => x.caseId === 'CASE-ATO-1');
+    const one = (await (await send('GET', '/CASE-ATO-1')).json()).data;
+    for (const v of [c, one]) {
+      for (const k of ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning']) expect(v, k).not.toHaveProperty(k);
+      expect(v).toMatchObject({ redacted: true, priority: 'CRITICAL', recommendedAction: 'LOCK' });
+    }
+    expect(JSON.stringify(body)).not.toMatch(/SLR-S1|AEV-S1|ACT-0123|stage_cashout/);
+    const admin = (await (await send('GET', '/CASE-ATO-1', undefined, TOKEN)).json()).data;
+    expect(admin).toMatchObject({ sellerId: 'SLR-S1', entityId: 'AEV-S1-000001', actionId: 'ACT-0123456789abcdef0123' });
   });
 });

@@ -11,6 +11,9 @@
  * remembers the last event it counted (`lastEventId`), so a retry or re-delivery of that event never counts twice.
  * ATO-2: after the commit marker a scored event and its raw features (never stored) go to the prevention pipeline
  * (setPrevention). Its failure is counted (`preventionFailed`) and logged by code; it never fails or retries the ingest.
+ * Final fix m8: the wait for prevention is bounded (`preventionTimeoutMs`, default 2 s). On timeout the event stays
+ * committed, prevention settles in the background (its own failures stay isolated) and the timeout is counted
+ * (`preventionTimeouts`) and logged with the code `prevention_timeout`: a slow or hung prevention never stalls ingestion.
  */
 import { EventStore } from '../../agents/core/account-security/events.js';
 import { SessionStore } from '../../agents/core/account-security/sessions.js';
@@ -29,6 +32,8 @@ import { createAtoScorer } from './scoring.js';
 
 const LATENCY_WINDOW = 1000;
 const MAX_POLL_BACKOFF_MS = 10000;
+export const PREVENTION_TIMEOUT_MS = 2000;
+const PREVENTION_TIMEOUT = Symbol('prevention_timeout');
 export { errorCode };
 
 /** The Kafka engine delivers parsed JSON; the in-process engine may deliver the produced string. Unparseable -> as is
@@ -46,8 +51,8 @@ function journalValue(field, identity) {
 }
 
 export class AtoIngestion {
-  constructor({ stores, identities, history, scorer, groupId = INGESTION_GROUP, consumerId = `ato-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, identities, history, scorer, groupId, consumerId, pollMs, batch, clock, log });
+  constructor({ stores, identities, history, scorer, groupId = INGESTION_GROUP, consumerId = `ato-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
+    Object.assign(this, { stores, identities, history, scorer, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
     this.group = null;
     this.timer = null;
     this.running = false;
@@ -57,7 +62,7 @@ export class AtoIngestion {
     this.lastPollErrorCode = null;
     this._loggedStep = null;         // `${backoff}:${code}` of the last logged poll failure (one line per step)
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
     this.prevention = null;
   }
 
@@ -128,10 +133,27 @@ export class AtoIngestion {
     this.stats.lastEventTs = e.ts;
     this.stats.lastIngestedAt = now;
     if (e.score) { this.latencies.push(e.score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
-    if (this.prevention && e.score) {
-      try { await this.prevention.handle(stored, { raw }); } catch (err) { this.stats.preventionFailed++; this.log(`[ato] prevention failed for ${eventId}: ${errorCode(err)}`); }
-    }
+    if (this.prevention && e.score) await this._prevent(stored, raw, eventId);
     return { status: 'ingested', eventId, score: e.score };
+  }
+
+  /** Hands the committed event to prevention and waits at most preventionTimeoutMs (final fix m8). Never throws. */
+  async _prevent(stored, raw, eventId) {
+    let timer;
+    const failed = (err) => { this.stats.preventionFailed++; this.log(`[ato] prevention failed for ${eventId}: ${errorCode(err)}`); };
+    try {
+      const run = Promise.resolve().then(() => this.prevention.handle(stored, { raw }));
+      run.catch(() => {});   // a late failure after a timeout stays isolated (prevention never throws by contract)
+      const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(PREVENTION_TIMEOUT), this.preventionTimeoutMs); timer.unref?.(); });
+      if (await Promise.race([run, timeout]) === PREVENTION_TIMEOUT) {
+        this.stats.preventionTimeouts++;
+        this.log(`[ato] prevention for ${eventId}: prevention_timeout (continues in the background)`);
+      }
+    } catch (err) {
+      failed(err);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async _applyState(e, sellerId, identity) {
@@ -270,7 +292,7 @@ export class AtoIngestion {
   }
 }
 
-export function createAtoIngestion({ getDb, getThresholds, weights, scorer, groupId, pollMs, log, clock } = {}) {
+export function createAtoIngestion({ getDb, getThresholds, weights, scorer, groupId, pollMs, log, clock, preventionTimeoutMs } = {}) {
   const opts = { getDb, accountField: ACCOUNT_FIELD };
   const stores = {
     events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts),
@@ -281,6 +303,7 @@ export function createAtoIngestion({ getDb, getThresholds, weights, scorer, grou
   return new AtoIngestion({
     stores, identities, history,
     scorer: scorer ?? createAtoScorer({ ...(getThresholds ? { getThresholds } : {}), ...(weights ? { weights } : {}) }),
-    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {})
+    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {}),
+    ...(Number.isFinite(preventionTimeoutMs) && preventionTimeoutMs > 0 ? { preventionTimeoutMs } : {})
   });
 }

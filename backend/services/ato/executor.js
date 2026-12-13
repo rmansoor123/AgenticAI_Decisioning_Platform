@@ -75,6 +75,9 @@ export class ActionExecutor {
     return { mode: p.mode, version, fallback: null };
   }
 
+  /** Final fix m7: the kill-switch reading the executor acts on (true = everything forced to shadow), for /status. */
+  killSwitchOn() { return this._killSwitchOn(); }
+
   /** Kill switch (phase a): every policy runs in shadow. Only consulted once a registry is present. No controls (null or
    *  undefined: safety not bootstrapped, or not wired) count as ON, as do controls that cannot be read (the getter throws,
    *  no isKillSwitchOn function, or it throws): fail safe (review T7 Minor 6; controller ruling, Task 7 re-review). */

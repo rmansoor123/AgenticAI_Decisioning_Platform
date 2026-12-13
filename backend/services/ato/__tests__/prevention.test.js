@@ -236,6 +236,35 @@ describe('ingestion hook (real stores, stub scorer)', () => {
     expect(rows(db, 'auth_events')).toHaveLength(1);
     expect(ing.status().preventionFailed).toBe(1);
   });
+  it('final fix m8: a hung prevention never stalls ingestion: the event is committed, the wait is bounded and counted as prevention_timeout', async () => {
+    const log = vi.fn();
+    let settleLate;
+    const hung = { handle: vi.fn(() => new Promise((r) => { settleLate = r; })) };
+    const db = fakeQueryDb({ appendOnly: [{ table: 'account_change_journal', allowDelete: (d) => d.simulated === true }] });
+    await new IdentityStore({ getDb: () => db }).provision({ sellerId: 'SLR-P1', country: 'NL', email: 'slr-p1@example.test', phone: '+1-555-0101', mfa: { enabled: true, method: 'totp', enrolledAt: '2026-11-01T00:00:00.000Z' }, bank: { token: 'btok_initial_000001', last4: '1111' }, state: 'ACTIVE', runId: 'SIM-1-P', simulated: true });
+    const scorer = { weights: { version: 'w-test' }, bands: () => BANDS, score: async () => ({ ...score(85, 'high'), raw: {} }) };
+    const ing = createAtoIngestion({ getDb: () => db, scorer, log, clock: () => Date.parse('2026-12-10T10:00:01.000Z'), preventionTimeoutMs: 30 });
+    ing.setPrevention(hung);
+    const t0 = Date.now();
+    const out = await ing.ingest(rawEvent(1));
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(out.status).toBe('ingested');
+    expect(rows(db, 'auth_events')).toHaveLength(1);
+    expect(hung.handle).toHaveBeenCalledTimes(1);
+    expect(ing.status()).toMatchObject({ preventionTimeouts: 1, preventionFailed: 0 });
+    expect(log.mock.calls.map(([m]) => m).join('\n')).toMatch(/prevention_timeout/);
+    // the next event is not held up either, and the late settle is harmless
+    expect((await ing.ingest(rawEvent(2, { eventId: 'AEV-P-000002', ts: '2026-12-10T10:00:02.000Z' }))).status).toBe('ingested');
+    settleLate(null);
+    await new Promise(r => setTimeout(r, 5));
+    expect(ing.status().preventionTimeouts).toBe(2);
+  });
+  it('final fix m8: the default prevention wait is 2 s and a fast prevention is awaited as before', async () => {
+    const { ing } = await setup({ handle: vi.fn(async () => null) });
+    expect(ing.preventionTimeoutMs).toBe(2000);
+    expect((await ing.ingest(rawEvent(1))).status).toBe('ingested');
+    expect(ing.status().preventionTimeouts).toBe(0);
+  });
   it('the raw features reach the pipeline (never stored) and an unscored event is not handed to it', async () => {
     const handle = vi.fn(async () => null);
     const { db, ing } = await setup({ handle });
@@ -397,6 +426,12 @@ describe('sweeper, timers, stop and status', () => {
     release();
     await Promise.all([inFlight, stopped]);
     expect(order).toEqual(['flushed', 'executed', 'executed', 'flushed']);   // early flush, drain, final flush
+  });
+  it('final fix m7: status reports the kill switch (true without readable controls, false when the controls say off)', async () => {
+    const reg = () => ({ get: () => null });
+    expect(createAtoPrevention({ getDb: () => fakeQueryDb(), getRegistry: reg, log: vi.fn() }).status().killSwitch).toBe(true);
+    expect(createAtoPrevention({ getDb: () => fakeQueryDb(), getRegistry: reg, getControls: () => ({ isKillSwitchOn: () => false }), log: vi.fn() }).status().killSwitch).toBe(false);
+    expect(createAtoPrevention({ getDb: () => fakeQueryDb(), getRegistry: reg, getControls: () => ({ isKillSwitchOn: () => true }), log: vi.fn() }).status().killSwitch).toBe(true);
   });
   it('status carries counts and codes only', async () => {
     const p = createAtoPrevention({ getDb: () => fakeQueryDb(), getRegistry: () => ({ get: () => null }), log: vi.fn() });

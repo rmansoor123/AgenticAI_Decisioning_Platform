@@ -221,6 +221,7 @@ export class AtoPrevention {
     const rv = this.reviewer?.status?.() ?? null;
     return {
       posture: this.getRegistry() ? 'registry' : 'shadow_fallback',
+      killSwitch: typeof this.executor.killSwitchOn === 'function' ? this.executor.killSwitchOn() === true : true,
       handled: this.stats.handled, chainsAdvanced: this.stats.chainsAdvanced, reviewsQueued: this.stats.reviewsQueued,
       decided: ex.decided ?? 0, wouldHave: ex.wouldHave ?? 0, flagged: ex.flagged ?? 0, casesOpened: ex.casesOpened ?? 0, applied: ex.applied ?? 0,
       deduped: ex.deduped ?? 0, failed: this.stats.failed + (ex.failed ?? 0), lastFailureCode: this.stats.lastFailureCode ?? ex.lastFailureCode ?? null,

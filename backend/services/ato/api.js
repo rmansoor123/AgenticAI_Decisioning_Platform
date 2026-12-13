@@ -108,14 +108,14 @@ const KIND = {
 const COMMON_KEYS = { enabled: 'bool', reason: 'code', statusError: 'code' };
 export const INGESTION_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, topic: 'code', groupId: 'code', consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
-  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', preventionFailed: 'count', rejectedBy: 'counts',
+  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', preventionFailed: 'count', preventionTimeouts: 'count', rejectedBy: 'counts',
   lastEventTs: 'ts', lastIngestedAt: 'ts', lastFailureCode: 'code', latencyMs: 'latency'
 });
 export const SCHEDULER_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, intervalMs: 'count', worldSeed: 'count', ticks: 'count', lastTickAt: 'ts', lastProduced: 'count', lastError: 'code'
 });
 export const PREVENTION_STATUS_KEYS = Object.freeze({
-  ...COMMON_KEYS, posture: 'code', handled: 'count', chainsAdvanced: 'count', reviewsQueued: 'count', decided: 'count', wouldHave: 'count',
+  ...COMMON_KEYS, posture: 'code', killSwitch: 'bool', handled: 'count', chainsAdvanced: 'count', reviewsQueued: 'count', decided: 'count', wouldHave: 'count',
   flagged: 'count', casesOpened: 'count', applied: 'count', deduped: 'count', failed: 'count', lastFailureCode: 'code',
   holdsExpired: 'count', challengesExpired: 'count', sweepFailed: 'count', reviews: 'counts', reviewSkippedBy: 'counts'
 });

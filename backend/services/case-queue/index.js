@@ -11,10 +11,14 @@ const router = express.Router();
 const GATED_CASE_TYPES = new Set(['trust_safety', 'account_security']);
 const isSafetyCase = (c) => GATED_CASE_TYPES.has(c?.type);
 const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
+// ATO-2 final fix m13: account_security cases also lose their ids and reason codes without the token (the account id,
+// the auth event id, the action id and the codes are promotion evidence, admin-only).
+const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning'];
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;
   const out = { ...c };
   for (const f of MESSAGE_FIELDS) delete out[f];
+  if (c.type === 'account_security') for (const f of ACCOUNT_SECURITY_FIELDS) delete out[f];
   out.redacted = true;
   return out;
 }

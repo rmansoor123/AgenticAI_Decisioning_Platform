@@ -24,7 +24,7 @@ const runtime = {
   ingestionStatus: { enabled: true, reason: null }, ingestion: { status: () => ({ ingested: 3, preventionFailed: 0 }) },
   schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, scheduler: null,
   preventionStatus: { enabled: true, reason: null },
-  prevention: { status: () => ({ posture: 'registry', decided: 4, wouldHave: 4, applied: 0, failed: 0, reviews: { queued: 0, inFlight: 0, done: 1, skipped: 2 }, reviewSkippedBy: { hourly_cap: 2, 'agent_error:ERR': 0 }, lastSellerId: 'SLR-LEAK', lastEvent: { ip: '198.19.0.9' } }) }
+  prevention: { status: () => ({ posture: 'registry', killSwitch: true, decided: 4, wouldHave: 4, applied: 0, failed: 0, reviews: { queued: 0, inFlight: 0, done: 1, skipped: 2 }, reviewSkippedBy: { hourly_cap: 2, 'agent_error:ERR': 0 }, lastSellerId: 'SLR-LEAK', lastEvent: { ip: '198.19.0.9' } }) }
 };
 const PREV = ['ato_actions', 'kill_chain_states', 'ato_payout_holds'];
 const withFailing = (inner, tables, mkErr) => ({
@@ -56,13 +56,13 @@ const get = (path, admin) => fetch(base + path, { headers: admin ? { 'X-Safety-A
 describe('open routes (aggregates only)', () => {
   it('/status adds a whitelisted prevention component (unknown keys and ids dropped)', async () => {
     const body = await (await get('/api/ato/security/status')).json();
-    expect(body.data.prevention).toMatchObject({ enabled: true, reason: null, posture: 'registry', decided: 4, wouldHave: 4, reviews: { queued: 0, inFlight: 0, done: 1, skipped: 2 }, reviewSkippedBy: { hourly_cap: 2 } });
+    expect(body.data.prevention).toMatchObject({ enabled: true, reason: null, posture: 'registry', killSwitch: true, decided: 4, wouldHave: 4, reviews: { queued: 0, inFlight: 0, done: 1, skipped: 2 }, reviewSkippedBy: { hourly_cap: 2 } });
     expect(body.data.ingestion.preventionFailed).toBe(0);
     expect(JSON.stringify(body)).not.toMatch(/SLR-LEAK|198\.19|lastSellerId|lastEvent/);
     for (const k of Object.keys(body.data.prevention)) expect(Object.hasOwn(PREVENTION_STATUS_KEYS, k), k).toBe(true);
   });
   it('/status prevention whitelist: injected extra fields and wrong-kind values never reach the open route', async () => {
-    const rt = { ...runtime, prevention: { status: () => ({ posture: 'registry', decided: 2, injectedExtra: 'slr-a2@example.test', lastFailureCode: 'has spaces <x>', holdsExpired: 'NaN-string', reviews: { done: 1, leak: 'SLR-X' } }) } };
+    const rt = { ...runtime, prevention: { status: () => ({ posture: 'registry', killSwitch: 'yes', decided: 2, injectedExtra: 'slr-a2@example.test', lastFailureCode: 'has spaces <x>', holdsExpired: 'NaN-string', reviews: { done: 1, leak: 'SLR-X' } }) } };
     const app = express();
     app.use(createAtoSecurityRouter({ getDb: () => db, getRuntime: () => rt, getRegistry: () => registry, now: () => now }));
     const srv = app.listen(0);
