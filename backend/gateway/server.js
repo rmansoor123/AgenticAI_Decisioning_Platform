@@ -363,6 +363,7 @@ import trustSafetyRouter, { setSafetyInitError, setMessagingService } from '../s
 import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-queue/approval-cases.js';
 import { initSafety } from '../agents/core/safety/bootstrap.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
+import { ATO_PACK } from '../services/ato/policies/ato-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
 import { getSafetyRuntime } from '../agents/core/safety/index.js';
 import { AutoDemoter, startAutoDemotion } from '../agents/core/safety/auto-demotion.js';
@@ -478,7 +479,7 @@ if (!db_ops) {
 // AI Trust & Safety — engine, containment and agent hooks
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
-  const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
+  const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });
   if (safetyRuntime) {
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
     const autoDemoter = new AutoDemoter({
