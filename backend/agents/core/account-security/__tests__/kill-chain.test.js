@@ -23,7 +23,7 @@ const run = (steps, state = emptyChain({ chainId: 'KC-A1', accountField: 'accoun
 };
 
 describe('stepFromEvent', () => {
-  it('ACCESS needs a grey/high login or an in-session device/IP mismatch; change types map to their stage', () => {
+  it('ACCESS needs a grey/high login, a device mismatch, or an ip mismatch on a grey/high event; change types map to their stage', () => {
     expect(stepFromEvent(ev('LOGIN_SUCCESS', 0), { band: 'low', raw: {} }).stages).toEqual([]);
     expect(stepFromEvent(ev('LOGIN_SUCCESS', 0), { band: 'grey', raw: {} }).stages).toEqual(['ACCESS']);
     expect(stepFromEvent(ev('BANK_CHANGED', 0), { band: 'low', raw: { session_mismatch: 'device' } }).stages).toEqual(['ACCESS', 'CASHOUT_SETUP']);
@@ -31,7 +31,23 @@ describe('stepFromEvent', () => {
     expect(stepFromEvent(ev('MFA_RESET', 0), { band: 'low', raw: {} }).stages).toEqual(['PERSISTENCE']);
     expect(stepFromEvent(ev('LOGIN_FAILED', 0), { band: 'high', raw: {} }).stages).toEqual([]);
     expect(stepFromEvent(ev('LOGIN_SUCCESS', 0), { band: 'low', raw: { external_restriction_7d: 1 } }).precursor).toBe(true);
-    expect(stepFromEvent(ev('PHONE_CHANGED', 0), { band: 'low', raw: { session_mismatch: 'ip' } }).stages).toEqual(['ACCESS', 'PERSISTENCE']);
+    expect(stepFromEvent(ev('PHONE_CHANGED', 0), { band: 'low', raw: { session_mismatch: 'ip' } }).stages).toEqual(['PERSISTENCE']);
+    expect(stepFromEvent(ev('PHONE_CHANGED', 0), { band: 'grey', raw: { session_mismatch: 'ip' } }).stages).toEqual(['ACCESS', 'PERSISTENCE']);
+    expect(stepFromEvent(ev('PHONE_CHANGED', 0), { band: 'high', raw: { session_mismatch: 'ip' } }).stages).toEqual(['ACCESS', 'PERSISTENCE']);
+  });
+  it('an ip-only session mismatch grants ACCESS only when the event itself scored grey or worse; a device mismatch always does', () => {
+    // (1) ip-only at low: bank change then payout 30 min later -> no ACCESS, pre-access context only, not high
+    const ipLow = run([[ev('BANK_CHANGED', 0), 'low', { session_mismatch: 'ip' }], [ev('PAYOUT_REQUESTED', 30), 'low', {}]]);
+    expect(ipLow).toMatchObject({ stage: 'NONE', score: 0, reasons: ['pre_access_context'] });
+    expect(ipLow.hits.map(h => h.stage)).not.toContain('ACCESS');
+    // (2) same with the bank-change event at grey -> ACCESS: 20 + 20 + 15 + compression 20 + transition 15 = 90, high
+    const ipGrey = run([[ev('BANK_CHANGED', 0), 'grey', { session_mismatch: 'ip' }], [ev('PAYOUT_REQUESTED', 30), 'low', {}]]);
+    expect(ipGrey).toMatchObject({ stage: 'CASHOUT', score: 90, reasons: ['stage_access', 'stage_cashout_setup', 'stage_cashout', 'compressed', 'bank_to_payout_72h'] });
+    expect(ipGrey.score).toBeGreaterThanOrEqual(BANDS.highFrom);
+    // (3) device mismatch at low still grants ACCESS
+    const devLow = run([[ev('BANK_CHANGED', 0), 'low', { session_mismatch: 'device' }], [ev('PAYOUT_REQUESTED', 30), 'low', {}]]);
+    expect(devLow).toMatchObject({ stage: 'CASHOUT', score: 90 });
+    expect(devLow.hits[0]).toMatchObject({ stage: 'ACCESS', ts: at(0) });
   });
 });
 

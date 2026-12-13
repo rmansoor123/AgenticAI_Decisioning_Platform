@@ -3,10 +3,16 @@
  * Domain-neutral kill-chain engine (ATO spec §6; plan ATO-2 ruling 5, as amended by the ATO-2 Task 2 fix ruling).
  * One state per account: a sliding window of stage hits (ACCESS -> PERSISTENCE -> CASHOUT_SETUP -> CASHOUT).
  *
- * Ordered-chain rule: the chain starts at its ACCESS (a grey/high login, or an in-session device/IP mismatch), which
+ * ACCESS rule (ATO-2 Task 2 fix round 2): an event grants ACCESS when it is a LOGIN_SUCCESS whose own band is grey or
+ * high, or carries session_mismatch 'device' (any band), or session_mismatch 'ip' and its own band is grey or high. An
+ * ip-only mismatch (Wi-Fi to cellular, carrier NAT) is routine for a legitimate mobile account, so on its own it never
+ * starts a chain. `band` is the label the event's scorer assigned with its live bands (bandFor), so the grey bound is
+ * the one that event was scored with, never a number fixed here.
+ *
+ * Ordered-chain rule: the chain starts at its ACCESS, which
  * is the earliest ACCESS hit in the window. PERSISTENCE, CASHOUT_SETUP and CASHOUT count toward the score only when
  * they happen at or after that ACCESS ts. "At" covers the same event: a sensitive change in a mismatched session is
- * its own ACCESS. A sensitive change before any ACCESS is kept as pre-access context (reason `pre_access_context`):
+ * its own ACCESS (when the mismatch grants ACCESS, above). A sensitive change before any ACCESS is kept as pre-access context (reason `pre_access_context`):
  * it earns no stage points, does not trigger the bank -> payout bonus and cannot make the chain high. It is kept
  * because a late ACCESS with an earlier ts can still re-order it. Compression is the span from ACCESS to the latest
  * counted hit, so the score depends only on the set of hits, never on when they were delivered.
@@ -44,10 +50,10 @@ export function validateKillChainConfig(c) {
   return c;
 }
 
-/** `band`: the event's own score band; `raw`: its raw feature values (score-event.js). */
+/** `band`: the event's own score band (bandFor with the bands it was scored with); `raw`: its raw feature values (score-event.js). */
 export function stepFromEvent(event, { band, raw = {} }) {
   const mismatch = raw?.session_mismatch;
-  const viaSession = mismatch === 'device' || mismatch === 'ip';
+  const viaSession = mismatch === 'device' || (mismatch === 'ip' && RISKY.has(band));
   const stages = [];
   if ((event.type === 'LOGIN_SUCCESS' && RISKY.has(band)) || viaSession) stages.push('ACCESS');
   const stage = STAGE_OF_TYPE[event.type];
