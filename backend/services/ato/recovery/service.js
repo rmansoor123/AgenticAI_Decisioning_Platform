@@ -20,11 +20,12 @@ import { ChangeJournal } from '../../../agents/core/account-security/journal.js'
 import { EventStore } from '../../../agents/core/account-security/events.js';
 import { KillChainStore } from '../../../agents/core/account-security/kill-chain-store.js';
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
-import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, JOURNAL_ACTORS, RECOVERY_CHECKPOINT, SELLER_ID_RE, errorCode } from '../constants.js';
+import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, JOURNAL_ACTORS, RECOVERY_CHECKPOINT, RECOVERY_LABEL_SOURCE, SELLER_ID_RE, errorCode } from '../constants.js';
 import { IdentityStore, identityFieldValue } from '../identity-store.js';
 import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, caseHoldIdFor, holdChangeAuditEvent } from '../payout-holds.js';
 import { ActionStore } from '../action-store.js';
-import { RECOVERY_CONFIG, classifyPayouts } from '../settlement.js';
+import { RECOVERY_CONFIG, classifyPayouts, payoutsUnderBank } from '../settlement.js';
+import { ATO_ACTION_CHECKPOINT } from '../policies/ato-pack.js';
 import { RecoveryCaseStore, recoveryCaseIdFor } from './case-store.js';
 
 export const ATTESTATION_CODES = Object.freeze(['id_document_checked', 'support_callback_verified', 'kyc_provider_verified']);
@@ -340,6 +341,194 @@ export class RecoveryService {
         summary: { devicesReset, devicesKept },
         refs: [entryId],
         notify: [{ kind: 'recovery_step', step: 'reset', sourceRef: `${c.caseId}:reset`, caseId: c.caseId, identity: updated, at, recipient }]
+      };
+    });
+  }
+
+  /** The window's own entries (seller/system, not compensations), each with its compensation and, for a bank entry, the
+   *  funds at risk from the freeze snapshot (settled payouts under that bank: lost; held ones: protected). */
+  async _candidates(c, until = c.recovery.windowEnd ?? this._now()) {
+    const all = await this.journal.list(c.sellerId, { sinceIso: c.recovery.windowStart, limit: 1000 });
+    const compensationOf = new Map(all.filter(e => e.compensates).map(e => [e.compensates, e]));
+    const entries = all.filter(e => e.ts <= until && (e.actor === 'seller' || e.actor === 'system') && !e.compensates);
+    const banks = entries.filter(e => e.field === 'bank');
+    const payouts = c.recovery.freeze?.payouts || [];
+    return entries.map((entry) => {
+      let funds = null;
+      if (entry.field === 'bank') {
+        const under = payoutsUnderBank(entry, banks, payouts, c.recovery.windowEnd);
+        const settled = under.filter(p => p.status === 'settled');
+        funds = { settledUsd: round2(settled.reduce((s, p) => s + (p.amount || 0), 0)), settledCount: settled.length, heldCount: under.filter(p => p.status === 'held').length, settled: settled.map(p => ({ eventId: p.eventId, amount: p.amount })) };
+      }
+      return { entry, compensation: compensationOf.get(entry.entryId) ?? null, funds };
+    });
+  }
+
+  async rollbackCandidates(caseId) {
+    const c = await this._load(caseId);
+    if (!c.recovery.windowEnd) fail('not_frozen', 409);
+    return this._candidates(c);
+  }
+
+  /** Validates the whole selection before any write: every id a candidate, none compensated by another case. */
+  async _rollbackPlan(c, entryIds) {
+    const byId = new Map((await this._candidates(c)).map(x => [x.entry.entryId, x]));
+    const plan = entryIds.map((id) => {
+      const x = byId.get(id);
+      if (!x) fail('entry_not_candidate', 409);
+      if (x.compensation && x.compensation.caseId !== c.caseId) fail('already_compensated', 409);
+      return x;
+    });
+    return plan.sort((a, b) => b.entry.ts.localeCompare(a.entry.ts) || b.entry.entryId.localeCompare(a.entry.entryId));   // newest first
+  }
+
+  async _recordFundsLost(c, { amountUsd, journalEntryIds, payoutEventIds, at, actor }) {
+    const riskEventId = `RE-ATO-FL-${sha(`funds:${c.caseId}`).slice(0, 16)}`;
+    const db = this.getDb();
+    if (!(await db.getById('risk_events', 'event_id', riskEventId))) {
+      // Ruling 7: written directly (no WS publish, no profile recalculation); ids and amount only; run-tagged.
+      await db.insert('risk_events', 'event_id', riskEventId, { eventId: riskEventId, sellerId: c.sellerId, domain: 'ato', eventType: 'FUNDS_LOST', riskScore: 100, metadata: { amountUsd, currency: 'USD', caseId: c.caseId, journalEntryIds, payoutEventIds }, createdAt: at, runId: c.runId, simulated: c.simulated });
+    }
+    this.stats.fundsLostCases++;
+    this._audit('account_security.funds_lost', c, actor, { amountUsd, payouts: payoutEventIds.length, entries: journalEntryIds.length }, [riskEventId, ...journalEntryIds].slice(0, 15));
+    return { amountUsd, journalEntryIds, payoutEventIds, riskEventId, at };
+  }
+
+  rollback(caseId, reviewer, { entryIds } = {}) {
+    if (!Array.isArray(entryIds) || entryIds.length > this.config.maxRollbackEntries || entryIds.some(id => typeof id !== 'string') || new Set(entryIds).size !== entryIds.length) {
+      return Promise.reject(new RecoveryError('invalid_request', 400));
+    }
+    let plan = null;
+    const sensitive = async (c) => {
+      if (c.recovery.step !== 'RESET') return false;   // the state machine answers invalid_transition
+      plan = await this._rollbackPlan(c, entryIds);
+      return plan.some(x => x.entry.field === 'bank');
+    };
+    return this._transition(caseId, 'rollback', reviewer, async (c, { at, actor }) => {
+      plan = plan ?? await this._rollbackPlan(c, entryIds);
+      const recipient = await this._contact(c, await this._identity(c.sellerId), at);   // before any mutation
+      const compensationIds = [];
+      for (const { entry, compensation } of plan) {
+        if (compensation) {   // same-case retry after a partial failure: the entry is compensated; re-apply the value
+          await this.identities.restoreField(c.sellerId, entry.field, compensation.after ?? null, at);
+          compensationIds.push(compensation.entryId);
+          continue;
+        }
+        const identity = await this._identity(c.sellerId);
+        const compId = `JRN-RB-${sha(`rollback:${entry.entryId}`).slice(0, 20)}`;
+        const after = entry.before ?? null;
+        try {
+          await this.journal.append({ entryId: compId, [ACCOUNT_FIELD]: c.sellerId, field: entry.field, before: identityFieldValue(entry.field, identity), after, sessionId: null, actor: 'analyst', sourceEventId: null, compensates: entry.entryId, caseId: c.caseId, ts: at, runId: c.runId, simulated: c.simulated });
+        } catch (err) {
+          if (err?.code === 'journal_entry_exists') fail('already_compensated', 409);
+          throw err;
+        }
+        await this.identities.restoreField(c.sellerId, entry.field, after, at);
+        compensationIds.push(compId);
+      }
+      const bank = plan.filter(x => x.entry.field === 'bank');
+      let fundsLost = c.recovery.fundsLost ?? null;
+      if (bank.length && !fundsLost) {
+        const settled = new Map();
+        for (const x of bank) for (const p of x.funds?.settled || []) settled.set(p.eventId, p);
+        if (settled.size) {
+          fundsLost = await this._recordFundsLost(c, { amountUsd: round2([...settled.values()].reduce((s, p) => s + (p.amount || 0), 0)), journalEntryIds: bank.map(x => x.entry.entryId), payoutEventIds: [...settled.keys()], at, actor });
+        }
+      }
+      const identity = await this._identity(c.sellerId);
+      return {
+        recoveryPatch: { rollback: { at, entryIds: plan.map(x => x.entry.entryId), compensationIds, sessionIds: [...new Set(plan.map(x => x.entry.sessionId).filter(Boolean))].sort(), fields: [...new Set(plan.map(x => x.entry.field))], bank: bank.length > 0 }, fundsLost },
+        codes: bank.length ? ['bank_rolled_back'] : [],
+        summary: { entriesRolledBack: plan.length, bankRolledBack: bank.length > 0, fundsLostUsd: fundsLost?.amountUsd ?? 0 },
+        refs: compensationIds.slice(0, 15),
+        notify: plan.length ? [{ kind: 'recovery_step', step: 'rollback', sourceRef: `${c.caseId}:rollback`, caseId: c.caseId, identity, at, recipient }] : []
+      };
+    }, { sensitive });
+  }
+
+  release(caseId, reviewer) {
+    return this._transition(caseId, 'release', reviewer, async (c, { at, actor }) => {
+      const identity = await this._identity(c.sellerId);
+      const recipient = await this._contact(c, identity, at);
+      const released = await this.holds.releaseByCase(c.caseId, { reason: 'recovery_release', atIso: at, releasedToLast4: identity.bank?.last4 ?? null });
+      for (const h of released) this._auditHold(h, actor);
+      const amountUsd = round2(released.reduce((s, h) => s + (h.amount || 0), 0));
+      return {
+        recoveryPatch: { release: { at, released: released.length, amountUsd } },
+        summary: { holdsReleased: released.length, releasedUsd: amountUsd },
+        refs: released.map(h => h.holdId).slice(0, 15),
+        notify: released.length ? [{ kind: 'recovery_step', step: 'release', sourceRef: `${c.caseId}:release`, caseId: c.caseId, identity, at, recipient }] : []
+      };
+    });
+  }
+
+  /** R9 / ruling 16: the analyst outcome labels every ATO action record of the seller in the window (promotion evidence);
+   *  idempotent per (action, case); never throws (recorded as { status, count, reason }). Never reads ground truth. */
+  async _labelActions(c, label, actor) {
+    try {
+      const store = this.getLabelStore?.() ?? null;
+      if (!store || !this.actions) return { status: 'skipped', count: 0, reason: 'label_store_unavailable' };
+      const until = c.recovery.windowEnd ?? this._now();
+      // F-S4: only the action records of the sessions the analyst judged: the rolled-back sessions (violation) or, for a
+      // false-positive close (nothing rolled back), the sessions of the window's own entries (benign). Benign actions of
+      // other sessions in the window stay unlabelled.
+      const sessionIds = new Set(label === 'violation' ? (c.recovery.rollback?.sessionIds || []) : (await this._candidates(c, until)).map(x => x.entry.sessionId).filter(Boolean));
+      const acts = (await this.actions.listBySeller(c.sellerId, c.recovery.windowStart, this.config.maxLabelsPerCase)).filter(a => a.ts <= until && a.sessionId && sessionIds.has(a.sessionId));
+      let count = 0;
+      for (const a of acts) {
+        const existing = await store.list({ verdictId: a.actionId, policyId: a.policyId, limit: 50 });
+        if (existing.some(l => l.source === RECOVERY_LABEL_SOURCE && l.caseId === c.caseId)) continue;
+        await store.add({ verdictId: a.actionId, caseId: c.caseId, policyId: a.policyId, policyVersion: a.policyVersion ?? null, label, predicted: true, checkpoint: ATO_ACTION_CHECKPOINT, reviewer: normalizeReviewer(actor), source: RECOVERY_LABEL_SOURCE, note: `recovery ${c.caseId}`, runId: c.runId, simulated: c.simulated });
+        count++;
+      }
+      this.stats.labelsWritten += count;
+      return { status: 'written', count, reason: null };
+    } catch (err) {
+      this.stats.labelsFailed++;
+      return { status: 'failed', count: 0, reason: errorCode(err) };
+    }
+  }
+
+  /** Releases every HELD hold still bound to the case (to the payout account now on file); audited per hold. */
+  async _releaseLeftovers(c, identity, reason, at, actor) {
+    const released = await this.holds.releaseByCase(c.caseId, { reason, atIso: at, releasedToLast4: identity.bank?.last4 ?? null });
+    for (const h of released) this._auditHold(h, actor);
+    return released;
+  }
+
+  unlock(caseId, reviewer) {
+    return this._transition(caseId, 'unlock', reviewer, async (c, { at, actor }) => {
+      const watchUntil = new Date(Date.parse(at) + this.config.watchDays * DAY).toISOString();
+      const recipient = await this._contact(c, await this._identity(c.sellerId), at);
+      const identity = await this.identities.setRecoveryState(c.sellerId, { state: 'ACTIVE', lockReason: null, watchUntil, recoveryCaseId: null }, at);
+      await this._releaseLeftovers(c, identity, 'case_closed', at, actor);   // no never-expiring case hold survives the case
+      const labels = await this._labelActions(c, 'violation', actor);
+      return {
+        recoveryPatch: { unlock: { at, watchUntil }, labels },
+        summary: { watchDays: this.config.watchDays, labelsWritten: labels.count },
+        notify: [{ kind: 'recovery_complete', sourceRef: `${c.caseId}:unlock`, caseId: c.caseId, identity, at, watch: true, recipient }]
+      };
+    });
+  }
+
+  close(caseId, reviewer, { outcome, reasonCode } = {}) {
+    const name = outcome === 'false_positive' ? 'close_false_positive' : outcome === 'aborted' ? 'abort' : null;
+    if (!name || !CLOSE_REASON_CODES.includes(reasonCode)) return Promise.reject(new RecoveryError('invalid_request', 400));
+    return this._transition(caseId, name, reviewer, async (c, { at, actor }) => {
+      let identity = null;
+      const cur = await this._identity(c.sellerId);
+      const recipient = await this._contact(c, cur, at);
+      // Every terminal path releases the case's holds (false positive: recovery_false_positive; abort: case_closed).
+      const released = await this._releaseLeftovers(c, cur, name === 'abort' ? 'case_closed' : 'recovery_false_positive', at, actor);
+      if (name === 'close_false_positive' && c.recovery.step !== 'OPENED') {
+        identity = await this.identities.setRecoveryState(c.sellerId, { state: 'ACTIVE', lockReason: null, recoveryCaseId: null }, at);
+      }
+      const labels = name === 'close_false_positive' ? await this._labelActions(c, 'benign', actor) : { status: 'none', count: 0, reason: 'aborted' };
+      return {
+        recoveryPatch: { close: { at, outcome, reasonCode, holdsReleased: released.length }, labels },
+        codes: [reasonCode],
+        summary: { reasonCode, holdsReleased: released.length, labelsWritten: labels.count },
+        notify: identity ? [{ kind: 'recovery_complete', sourceRef: `${c.caseId}:close`, caseId: c.caseId, identity, at, watch: false, recipient }] : []
       };
     });
   }

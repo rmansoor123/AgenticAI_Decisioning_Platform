@@ -1,5 +1,6 @@
 // backend/services/ato/recovery/views.js — admin views of recovery cases (ids, steps, counts, codes; no identity values;
 // device ids shortened like the timeline).
+import { maskChangeValue } from '../mask.js';
 const short = (id) => (id ? String(id).slice(0, 12) : null);
 const payoutCounts = (payouts = []) => {
   const out = { held: 0, settled: 0, pending: 0, blocked: 0, settledUsd: 0 };
@@ -26,4 +27,23 @@ export function recoveryCaseView(c) {
     labels: r.labels ?? null,
     history: (r.history || []).map(h => ({ action: h.action, from: h.from, to: h.to, at: h.at, reviewer: h.reviewer, secondReviewer: h.secondReviewer === true, codes: [...(h.codes || [])] }))
   };
+}
+
+/** Rollback picker (spec §8): entries grouped by session (oldest group first), values masked; bank entries carry the
+ *  funds at risk as counts and a sum (no payout ids). */
+export function candidateGroupsView(candidates) {
+  const groups = new Map();
+  for (const { entry, compensation, funds } of candidates) {
+    const key = entry.sessionId ?? 'none';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({
+      entryId: entry.entryId, field: entry.field, ts: entry.ts, actor: entry.actor,
+      before: maskChangeValue(entry.field, entry.before), after: maskChangeValue(entry.field, entry.after),
+      compensated: Boolean(compensation), compensationId: compensation?.entryId ?? null,
+      funds: funds ? { settledUsd: funds.settledUsd, settledCount: funds.settledCount, heldCount: funds.heldCount } : null
+    });
+  }
+  return [...groups.entries()]
+    .map(([sessionId, entries]) => ({ sessionId, entries: entries.sort((a, b) => a.ts.localeCompare(b.ts)) }))
+    .sort((a, b) => a.entries[0].ts.localeCompare(b.entries[0].ts));
 }
