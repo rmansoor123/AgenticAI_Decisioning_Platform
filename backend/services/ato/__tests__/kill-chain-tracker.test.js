@@ -12,9 +12,11 @@ const BANDS = { greyFrom: 31, highFrom: 80 };
 const e = (n, type, ts, over = {}) => ({ eventId: `AEV-K-${n}`, type, sellerId: 'SLR-K1', ts, runId: 'SIM-1-K', simulated: true, ...over });
 
 describe('createKillChainTracker', () => {
-  it('loads kill-chain-v1 (validated)', () => {
-    expect(KILL_CHAIN_CONFIG).toMatchObject({ version: 'kill-chain-v1', windowDays: 7, highRequiresAccess: true });
+  it('loads kill-chain-v2 (validated, deep-frozen)', () => {
+    expect(KILL_CHAIN_CONFIG).toMatchObject({ version: 'kill-chain-v2', windowDays: 7, highRequiresAccess: true });
     expect(KILL_CHAIN_CONFIG.transitions).toEqual([expect.objectContaining({ from: 'CASHOUT_SETUP', to: 'CASHOUT', withinHours: 72, code: 'bank_to_payout_72h' })]);
+    expect(Object.isFrozen(KILL_CHAIN_CONFIG.stagePoints) && Object.isFrozen(KILL_CHAIN_CONFIG.transitions[0]) && Object.isFrozen(KILL_CHAIN_CONFIG.compression)).toBe(true);
+    expect(KILL_CHAIN_CONFIG.description).toMatch(/after (the chain's )?ACCESS/);
   });
   it('a bad config file fails with a code (boot reports config_invalid:<code>)', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'kc-'));
@@ -32,8 +34,26 @@ describe('createKillChainTracker', () => {
     const s = await t.advance(e(3, 'PAYOUT_REQUESTED', '2026-12-10T10:09:00.000Z'), { band: 'low', raw: {}, bands: BANDS });
     expect(s).toMatchObject({ chainId: 'KC-SLR-K1', sellerId: 'SLR-K1', stage: 'CASHOUT', band: 'high' });
     const [row] = [...db.tables.get('kill_chain_states').values()].map(r => r.data);
-    expect(row).toMatchObject({ chainId: 'KC-SLR-K1', runId: 'SIM-1-K', simulated: true, configVersion: 'kill-chain-v1', lastEventId: 'AEV-K-3' });
+    expect(row).toMatchObject({ chainId: 'KC-SLR-K1', runId: 'SIM-1-K', simulated: true, configVersion: 'kill-chain-v2', lastEventId: 'AEV-K-3' });
     expect(JSON.stringify(row)).not.toMatch(/phishing|sim_swap|hijack|fatigue|stuffing|CMP-|GT-/);
+  });
+  it('a benign week with the grey login last is low and a sensitive change before ACCESS adds nothing (persisted as context)', async () => {
+    const db = fakeQueryDb();
+    const t = createKillChainTracker({ getDb: () => db });
+    await t.advance(e(1, 'EMAIL_CHANGED', '2026-12-03T10:00:00.000Z'), { band: 'low', raw: {}, bands: BANDS });
+    await t.advance(e(2, 'BANK_CHANGED', '2026-12-04T10:00:00.000Z'), { band: 'low', raw: {}, bands: BANDS });
+    await t.advance(e(3, 'PAYOUT_REQUESTED', '2026-12-05T10:00:00.000Z'), { band: 'low', raw: {}, bands: BANDS });
+    const s = await t.advance(e(4, 'LOGIN_SUCCESS', '2026-12-08T10:00:00.000Z'), { band: 'grey', raw: {}, bands: BANDS });
+    expect(s).toMatchObject({ stage: 'ACCESS', score: 20, band: 'low' });
+    expect(db.tables.get('kill_chain_states').get('KC-SLR-K1').data.hits).toHaveLength(4);
+  });
+  it('a no-op event (re-delivery) does not write', async () => {
+    const db = fakeQueryDb();
+    const t = createKillChainTracker({ getDb: () => db });
+    const login = e(1, 'LOGIN_SUCCESS', '2026-12-10T10:00:00.000Z');
+    await t.advance(login, { band: 'grey', raw: {}, bands: BANDS });
+    await t.advance(login, { band: 'grey', raw: {}, bands: BANDS });
+    expect(db.calls.filter(c => c.op === 'insert' && c.table === 'kill_chain_states')).toHaveLength(1);
   });
   it('an untracked low login writes nothing', async () => {
     const db = fakeQueryDb();
