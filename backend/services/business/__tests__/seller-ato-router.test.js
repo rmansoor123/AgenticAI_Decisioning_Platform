@@ -117,3 +117,22 @@ describe('dead code (fix 5)', () => {
     expect(readFileSync(new URL('../seller-ato/index.js', import.meta.url), 'utf8')).not.toContain('performATOEvaluation');
   });
 });
+
+describe('POST /evaluate REVIEW mapping (plan ATO-3 R10a)', () => {
+  it('agent REVIEW -> PENDING_REVIEW, ATO_REVIEW risk event and a review case; BLOCK unchanged', async () => {
+    table('sellers').set('SLR-RV', { sellerId: 'SLR-RV' });
+    state.agentResult = { result: { recommendation: { action: 'REVIEW', reason: 'needs a human' }, overallRisk: { score: 55 } } };
+    const r = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-RV', eventType: 'LOGIN_ATTEMPT' }) });
+    expect(r.status).toBe(202);
+    const { eventId } = await r.json();
+    await flush();
+    expect(table('ato_events').get(eventId)).toMatchObject({ outcome: 'PENDING_REVIEW', riskAssessment: expect.objectContaining({ decision: 'REVIEW' }) });
+    expect(state.emitted.at(-1)).toMatchObject({ eventType: 'ATO_REVIEW' });
+    expect([...table('cases').values()]).toEqual([expect.objectContaining({ checkpoint: 'ATO_DETECTION', decision: 'REVIEW', entityId: eventId, status: 'OPEN' })]);
+    state.agentResult = { result: { recommendation: { action: 'BLOCK' }, overallRisk: { score: 90 } } };
+    const r2 = await fetch(`${base}/evaluate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-RV', eventType: 'LOGIN_ATTEMPT' }) });
+    const { eventId: e2 } = await r2.json();
+    await flush();
+    expect(table('ato_events').get(e2).outcome).toBe('BLOCKED');
+  });
+});

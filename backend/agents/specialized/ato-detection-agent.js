@@ -486,16 +486,7 @@ export class ATODetectionAgent extends BaseAgent {
       );
     }
 
-    // Final fix I2: a grey-zone review writes no shared knowledge (the 'ato' namespace included)
-    if (context.input?.type !== GREY_REVIEW_TYPE && !inPrivateScope()) {
-      this.knowledgeBase.addKnowledge('ato', [{
-        _id: `ATO-${Date.now()}`,
-        text: `ATO evaluation for seller ${context.input?.sellerId || 'unknown'}. Decision: ${decision.action}. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
-        category: 'ato', sellerId: context.input?.sellerId, domain: 'ato',
-        outcome: decision.action === 'ALLOW' ? 'legitimate' : decision.action === 'BLOCK' ? 'fraud' : 'pending',
-        riskScore: overallRisk.score, source: this.agentId
-      }]);
-    }
+    // ATO-3 R10b: the former knowledge write here targeted the invalid namespace 'ato' (it always threw and stored nothing); removed. The base agent's writeBackKnowledge (overridden above for grey reviews) is the only knowledge path.
 
     return {
       success: true,

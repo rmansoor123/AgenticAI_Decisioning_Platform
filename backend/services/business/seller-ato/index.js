@@ -138,6 +138,7 @@ router.post('/evaluate', async (req, res) => {
         let outcome;
         if (decision === 'ALLOW') outcome = 'ALLOWED';
         else if (decision === 'CHALLENGE') outcome = 'CHALLENGED';
+        else if (decision === 'REVIEW') outcome = 'PENDING_REVIEW';   // plan ATO-3 R10a: the agent contract's human-review decision
         else outcome = 'BLOCKED';
 
         const riskLevel = riskScore >= 66 ? 'CRITICAL' : riskScore >= 40 ? 'HIGH' : riskScore >= 20 ? 'MEDIUM' : 'LOW';
@@ -152,11 +153,11 @@ router.post('/evaluate', async (req, res) => {
 
         emitRiskEvent({
           sellerId, domain: 'ato',
-          eventType: decision === 'ALLOW' ? 'ATO_ALLOWED' : decision === 'CHALLENGE' ? 'ATO_CHALLENGED' : 'ATO_BLOCKED',
+          eventType: decision === 'ALLOW' ? 'ATO_ALLOWED' : decision === 'CHALLENGE' ? 'ATO_CHALLENGED' : decision === 'REVIEW' ? 'ATO_REVIEW' : 'ATO_BLOCKED',
           riskScore, metadata: { decision, eventId, eventType }
         });
 
-        if (decision === 'BLOCK' || decision === 'CHALLENGE') {
+        if (decision === 'BLOCK' || decision === 'CHALLENGE' || decision === 'REVIEW') {
           const caseId = 'CASE-' + randomUUID().substring(0, 8).toUpperCase();
           const caseData = {
             caseId, checkpoint: 'ATO_DETECTION',
