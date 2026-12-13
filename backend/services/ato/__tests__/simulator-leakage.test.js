@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { planRun, CAMPAIGN_TYPES } from '../simulator/plan.js';
-import { ATTACK_USER_AGENTS, ATTACKER_CITIES, USER_AGENTS } from '../simulator/personas.js';
+import { ATTACK_USER_AGENTS, ATTACKER_CITIES, USER_AGENTS, ensureMethodCoverage } from '../simulator/personas.js';
 import { IpAllocator, IP_SPANS, ipIndexOf, networkTypeOf } from '../simulator/ip-pool.js';
 
 const SIM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../simulator');
@@ -176,13 +176,13 @@ describe('joint values (N1)', () => {
         expect(only, name).toEqual([]);
       }
     });
-    it(`no rule "attack UA AND (channel != api OR network != hosting)" catches > 50% of attacker device events (seed ${seed})`, () => {
+    it(`no rule "attack UA AND (channel != api OR network != hosting)" catches > 40% of attacker device events (seed ${seed})`, () => {
       const { attack: a } = split(seed === 7 ? plan : planRun(args({ seed })));
       const devices = a.filter(e => e.deviceFingerprint);
       const tool = new Set(ATTACK_USER_AGENTS);
       const caught = devices.filter(e => tool.has(e.userAgent) && (e.channel !== 'api' || net(e) !== 'hosting'));
       expect(devices.length).toBeGreaterThan(20);
-      expect(caught.length / devices.length).toBeLessThanOrEqual(0.5);
+      expect(caught.length / devices.length).toBeLessThanOrEqual(0.4);
     });
   }
   it('browser-based attackers use the common browser pool, never an attacker-only UA', () => {
@@ -216,5 +216,49 @@ describe('bait guaranteed in small runs (M2)', () => {
       for (const t of ['MFA_RESET', 'EMAIL_CHANGED', 'PHONE_CHANGED', 'BANK_CHANGED']) expect(b.some(e => e.type === t), `seed ${seed} ${t}`).toBe(true);
       expect(b.some(x => x.type === 'BANK_CHANGED' && b.some(y => y.type === 'PAYOUT_REQUESTED' && y.sellerId === x.sellerId && y.ts > x.ts)), `seed ${seed}`).toBe(true);
     }
+  });
+});
+
+// Fix round 3 (re-review N2): every MFA prompt uses the method the account has at that moment (ruling 11), for both roles,
+// after benign switches/re-enrolments and after an attack's own MFA reset.
+describe('MFA prompts follow the method in force (N2)', () => {
+  const runs = [
+    ...Array.from({ length: 20 }, (_, i) => args({ seed: 100 + i })),
+    ...Array.from({ length: 20 }, (_, i) => args({ seed: 200 + i, sellers: SELLERS.slice(0, 8), historyDays: 6, minutes: 30 }))
+  ];
+  it('replaying identities + MFA_RESET events, every prompt and MFA login matches the current method (40 runs)', () => {
+    let prompts = 0;
+    let switched = 0;
+    for (const a of runs) {
+      const p = planRun(a);
+      const current = new Map(p.identities.map(i => [i.sellerId, i.mfa.method ?? 'none']));
+      for (const e of p.events) {
+        if (e.type === 'MFA_RESET') {
+          if (e.change.after.method !== current.get(e.sellerId)) switched += 1;
+          current.set(e.sellerId, e.change.after.method);
+        } else if (e.type.startsWith('MFA_CHALLENGE') || (e.type === 'LOGIN_SUCCESS' && e.mfaMethod != null)) {
+          prompts += 1;
+          expect(e.mfaMethod, `seed ${a.seed} ${e.eventId} ${e.type}`).toBe(current.get(e.sellerId));
+        }
+        if (e.type === 'MFA_CHALLENGE_FAILED' && e.outcome === 'denied') expect(e.mfaMethod, `${e.eventId} denied`).toBe('push');
+      }
+      // the attack sequences still hold: fatigue = repeated denied pushes then one pass; SIM swap targets an sms account when one is free
+      const fatigue = p.labels.find(l => l.attackType === 'mfa_fatigue');
+      expect(fatigue, `seed ${a.seed}`).toBeTruthy();
+      const evs = fatigue.eventIds.map(id => p.events.find(e => e.eventId === id));
+      expect(evs.filter(e => e.type === 'MFA_CHALLENGE_ISSUED' && e.mfaMethod === 'push').length).toBeGreaterThanOrEqual(3);
+      expect(evs.filter(e => e.type === 'MFA_CHALLENGE_FAILED' && e.outcome === 'denied').length).toBeGreaterThanOrEqual(2);
+      expect(evs.filter(e => e.type === 'MFA_CHALLENGE_PASSED')).toHaveLength(1);
+      expect(p.skipped).toEqual([]);
+    }
+    expect(prompts).toBeGreaterThan(1000);
+    expect(switched).toBeGreaterThan(20);   // switches really happen (benign chores/random, fatigue push -> totp)
+  });
+  it('with >= 8 accounts two use push, so a benign switch cannot leave fatigue without a target', () => {
+    const ps = Array.from({ length: 8 }, (_, i) => ({ sellerId: `S${i}`, mfa: i === 0 ? 'push' : 'totp' }));
+    const out = ensureMethodCoverage(ps);
+    expect(out.filter(p => p.mfa === 'push').length).toBeGreaterThanOrEqual(2);
+    expect(new Set(out.map(p => p.mfa))).toEqual(new Set(['none', 'totp', 'sms', 'push']));
+    expect(ensureMethodCoverage(ps.slice(0, 5)).filter(p => p.mfa === 'push')).toHaveLength(1);   // below 8: unchanged rule
   });
 });

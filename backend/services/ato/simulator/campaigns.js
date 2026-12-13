@@ -28,7 +28,7 @@ function record(b, { campaignId, attackType, member, sessionIds, keys, hijack = 
 const atkDevice = (runId, campaignId, i) => fingerprintFor(runId, `${campaignId}:${i}`);
 const attackBank = (runId, sellerId, campaignId) => bankFor(runId, sellerId, campaignId, hashInt(`${campaignId}:last4`));
 
-function credentialStuffing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc }) {
+function credentialStuffing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt }) {
   const t0 = startAt(rng, liveFrom, liveTo, 10 * MIN);
   // Tool user agents on hosting/vpn/tor are a realistic tendency; benign integrations cover every slot (ensureDiversity).
   const infra = ATTACK_INFRA.map(([type, userAgent], i) => ({
@@ -36,7 +36,7 @@ function credentialStuffing(b, { members, rng, campaignId, liveFrom, liveTo, tak
     deviceFingerprint: atkDevice(runId, campaignId, i), userAgent
   }));
   const n = Math.min(8, Math.max(3, Math.floor(members.length * 0.3)));
-  const easy = pickTargets(members, rng, taken, 2, m => m.persona.mfa === 'none');   // successes only without MFA
+  const easy = pickTargets(members, rng, taken, 2, m => methodAt(m.seller.sellerId, t0) === 'none');   // successes only without MFA
   const targets = [...easy, ...pickTargets(members, rng, taken, n - easy.length, () => true)];
   const winners = new Set(easy.map(m => m.seller.sellerId));
   const ids = targets.map((m, j) => {
@@ -59,14 +59,14 @@ function credentialStuffing(b, { members, rng, campaignId, liveFrom, liveTo, tak
   return ids.length >= 3 ? { targets: ids } : { skipped: 'not_enough_targets' };
 }
 
-function phishing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc }) {
+function phishing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt }) {
   const [m] = pickTargets(members, rng, taken, 1, () => true);
   if (!m) return { skipped: 'no_target' };
   const sellerId = m.seller.sellerId;
   // F6: the configured-MFA prompts precede the login by up to 20 s, so the campaign starts >= 1 min into the live window
   // (labelled events never precede liveFrom, whatever the seed).
   const t0 = startAt(rng, liveFrom + MIN, liveTo, 16 * MIN);
-  const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('residential', `${campaignId}:proxy`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), mfa: m.persona.mfa, ts: t0 });
+  const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('residential', `${campaignId}:proxy`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), mfa: methodAt(sellerId, t0 - 20_000), ts: t0 });
   const keys = [...login.keys];
   keys.push(b.emit({ ...login.base, type: 'EMAIL_CHANGED', outcome: 'success', change: { field: 'email', after: changedEmailFor(sellerId, campaignId) }, ts: t0 + 4 * MIN }));
   keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 9 * MIN }));
@@ -74,12 +74,13 @@ function phishing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId,
   return { targets: [record(b, { campaignId, attackType: 'phishing', member: m, sessionIds: [login.sessionId], keys })] };
 }
 
-function simSwap(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc }) {
-  let [m] = pickTargets(members, rng, taken, 1, x => x.persona.mfa === 'sms');
+function simSwap(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt }) {
+  const t0 = startAt(rng, liveFrom, liveTo, 20 * MIN);
+  // Prefer an account whose method at the attack start is sms (N2: benign switches change it over time).
+  let [m] = pickTargets(members, rng, taken, 1, x => methodAt(x.seller.sellerId, t0) === 'sms');
   if (!m) [m] = pickTargets(members, rng, taken, 1, () => true);
   if (!m) return { skipped: 'no_target' };
   const sellerId = m.seller.sellerId;
-  const t0 = startAt(rng, liveFrom, liveTo, 20 * MIN);
   const support = { sellerId, channel: 'support', outcome: 'success' };
   const keys = [
     b.emit({ ...support, type: 'PHONE_CHANGED', change: { field: 'phone', after: phoneFor(`${campaignId}:${sellerId}`) }, ts: t0 }),
@@ -93,14 +94,14 @@ function simSwap(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, 
   return { targets: [record(b, { campaignId, attackType: 'sim_swap', member: m, sessionIds: [login.sessionId], keys })] };
 }
 
-function sessionHijack(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc }) {
+function sessionHijack(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt }) {
   const [m] = pickTargets(members, rng, taken, 1, () => true);
   if (!m) return { skipped: 'no_target' };
   const sellerId = m.seller.sellerId;
   // Like phishing (F6): the victim's configured-MFA prompts precede the login by up to 20 s, so start >= 1 min in.
   const t0 = startAt(rng, liveFrom + MIN, liveTo, 12 * MIN);
   // The victim's own (benign, unlabelled) login creates the session the attacker then replays.
-  const victim = emitLogin(b, { sellerId, deviceFingerprint: m.fingerprints[0], ip: m.homeIp, geo: { ...m.persona.home }, userAgent: m.persona.userAgents[0], mfa: m.persona.mfa, ts: t0 });
+  const victim = emitLogin(b, { sellerId, deviceFingerprint: m.fingerprints[0], ip: m.homeIp, geo: { ...m.persona.home }, userAgent: m.persona.userAgents[0], mfa: methodAt(sellerId, t0 - 20_000), ts: t0 });
   const attacker = { sellerId, sessionId: victim.sessionId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('vpn', `${campaignId}:exit`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), channel: 'web' };
   const keys = [
     b.emit({ ...attacker, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 6 * MIN }),
@@ -109,13 +110,14 @@ function sessionHijack(b, { members, rng, campaignId, liveFrom, liveTo, taken, r
   return { targets: [record(b, { campaignId, attackType: 'session_hijack', member: m, sessionIds: [victim.sessionId], keys, hijack: true })] };
 }
 
-function mfaFatigue(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc }) {
-  const [m] = pickTargets(members, rng, taken, 1, x => x.persona.mfa === 'push');
-  if (!m) return { skipped: 'no_push_target' };
-  const sellerId = m.seller.sellerId;
+function mfaFatigue(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt, methodStable }) {
   const prompts = rng.int(3, 7);
   const t0 = startAt(rng, liveFrom, liveTo, 20 * MIN);
   const ts = t0 + 20_000 + (prompts - 1) * 30_000;
+  // N2: the account must be on push at the attack start and stay on it for the whole attack (no benign re-enrolment).
+  const [m] = pickTargets(members, rng, taken, 1, x => methodAt(x.seller.sellerId, t0) === 'push' && methodStable(x.seller.sellerId, t0 - MIN, ts + 15 * MIN));
+  if (!m) return { skipped: 'no_push_target' };
+  const sellerId = m.seller.sellerId;
   const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('vpn', `${campaignId}:vpn`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), mfa: 'push', mfaFailures: prompts - 1, mfaFailOutcome: 'denied', ts });
   const keys = [...login.keys];
   keys.push(b.emit({ ...login.base, type: 'MFA_RESET', outcome: 'success', change: { field: 'mfa', after: { method: 'totp' } }, ts: ts + 3 * MIN }));

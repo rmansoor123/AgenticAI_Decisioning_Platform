@@ -96,6 +96,7 @@ export function ensureDiversity(personas) {
 
 /** With >= 4 accounts every MFA method appears at least once (so every campaign has an eligible target). Deterministic:
  *  the first account whose method is shared by another account is reassigned. Never mutates its input.
+ *  With >= 8 accounts at least two use push (N2).
  *  F10: this pass is part of the plan's deterministic definition — it depends only on the (sorted) personas, which
  *  depend only on (worldSeed, sellerId), so the same seed/anchor/sellers/window/campaigns give an identical plan. */
 export function ensureMethodCoverage(personas) {
@@ -106,6 +107,13 @@ export function ensureMethodCoverage(personas) {
     const counts = out.reduce((acc, p) => { acc[p.mfa] = (acc[p.mfa] || 0) + 1; return acc; }, {});
     const idx = out.findIndex(p => counts[p.mfa] > 1);
     if (idx >= 0) out[idx].mfa = method;
+  }
+  // N2: benign re-enrolments can move an account off push over time; with >= 8 accounts keep two push accounts so the
+  // MFA-fatigue campaign still finds one on push at the attack start.
+  if (out.length >= 8 && out.filter(p => p.mfa === 'push').length < 2) {
+    const counts = out.reduce((acc, p) => { acc[p.mfa] = (acc[p.mfa] || 0) + 1; return acc; }, {});
+    const idx = out.findIndex(p => p.mfa !== 'push' && counts[p.mfa] > 1);
+    if (idx >= 0) out[idx].mfa = 'push';
   }
   return out;
 }

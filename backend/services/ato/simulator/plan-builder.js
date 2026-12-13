@@ -45,8 +45,23 @@ export class PlanBuilder {
 
   label(l) { this.labels.push(l); }
 
-  finalize() {
+  /** `initialMfa` (sellerId -> method, 'none' for no MFA): replays MFA_RESET events in ts order and stamps every MFA
+   *  prompt / MFA login with the method in force at its ts (ruling 11; re-review N2). Benign traffic is generated before
+   *  campaigns, so a benign prompt after an attack's own reset is aligned here; campaign targets are chosen so their own
+   *  prompts already match. A denied outcome only exists for push. */
+  finalize({ initialMfa = null } = {}) {
     const order = [...this.items].sort((a, b) => a.ts - b.ts || a.k - b.k);
+    if (initialMfa) {
+      const current = new Map(initialMfa);
+      for (const it of order) {
+        if (it.type === 'MFA_RESET') { current.set(it.sellerId, it.change.after.method); continue; }
+        const prompt = it.type.startsWith('MFA_CHALLENGE') || (it.type === 'LOGIN_SUCCESS' && it.mfaMethod != null);
+        const method = current.get(it.sellerId);
+        if (!prompt || !method || method === 'none' || it.mfaMethod === method) continue;
+        it.mfaMethod = method;
+        if (it.outcome === 'denied' && method !== 'push') it.outcome = 'failure';
+      }
+    }
     const idOf = new Map();
     const sessionOf = new Map();
     const sessionFor = (placeholder) => {

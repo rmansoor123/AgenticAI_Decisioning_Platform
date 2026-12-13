@@ -28,7 +28,10 @@ const HOSTING_HUBS = ATTACKER_CITIES;                // datacenter hubs: where s
 const geoOf = (g) => cityGeo(g.country, g.city);
 const otherMethod = (m) => (m === 'totp' ? 'push' : 'totp');
 
+/** Returns { mfaTimeline }: per seller, the MFA method in force over time ([{ ts, method }], first entry at -Infinity),
+ *  so campaign code can prompt with (and target by) the method the account has at the attack (re-review N2). */
 export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) {
+  const mfaTimeline = new Map();
   const anchorDay = Math.floor(toMs / DAY) * DAY;
   const conferenceDays = new Set(CONFERENCE_DAYS.map(d => anchorDay - d * DAY));
   const choresFrom = anchorDay - CHORES_FROM_DAYS * DAY;
@@ -40,6 +43,8 @@ export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) 
     const pending = new Set(p.chores || []);
     const hubOffset = hashInt(`hub:${sellerId}`);
     let mfa = p.mfa;                                   // the account's current method (a switch changes later prompts)
+    const timeline = [{ ts: -Infinity, method: p.mfa }];
+    mfaTimeline.set(sellerId, timeline);
     let lastLogin = null;
     let lastGeo = null;
     let newPhones = 0;
@@ -133,6 +138,7 @@ export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) 
           const method = choreSwitch || d.switchMethod ? otherMethod(mfa) : mfa;
           const desk = d.viaSupport && !choreSwitch ? { sellerId, channel: 'support' } : login.base;   // authenticator lost: support re-enrols it
           b.emit({ ...desk, type: 'MFA_RESET', outcome: 'success', change: { field: 'mfa', after: { method } }, ts: ts + 2 * MIN });
+          if (method !== mfa) timeline.push({ ts: ts + 2 * MIN, method });
           mfa = method;
           pending.delete('mfa_switch');
         }
@@ -161,4 +167,5 @@ export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) 
       }
     }
   }
+  return { mfaTimeline };
 }

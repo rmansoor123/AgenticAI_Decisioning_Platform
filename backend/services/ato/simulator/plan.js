@@ -77,18 +77,21 @@ export function planRun({ runId, idPrefix = runId, seed, worldSeed = DEFAULT_WOR
   const historyFrom = liveFrom - historyDays * DAY;
 
   const b = new PlanBuilder({ runId, idPrefix });
-  planBenign(b, { members, seed, idPrefix, fromMs: historyFrom, toMs: liveTo, alloc });
+  const { mfaTimeline } = planBenign(b, { members, seed, idPrefix, fromMs: historyFrom, toMs: liveTo, alloc });
+  // The account's MFA method at a ts (benign switches included), and whether it changes inside a span (re-review N2).
+  const methodAt = (sellerId, ts) => (mfaTimeline.get(sellerId) || []).filter(x => x.ts <= ts).at(-1)?.method ?? 'none';
+  const methodStable = (sellerId, from, to) => !(mfaTimeline.get(sellerId) || []).some(x => x.ts >= from && x.ts <= to);
   const taken = new Set();
   const campaignRuns = [];
   const skipped = [];
   for (const type of PROCESS_ORDER) {
     if (!campaigns.includes(type)) continue;
     const campaignId = `CMP-${idPrefix}-${type}`;
-    const res = CAMPAIGNS[type](b, { members, rng: createRng(`campaign:${seed}:${idPrefix}:${type}`), campaignId, liveFrom, liveTo, taken, runId, alloc });
+    const res = CAMPAIGNS[type](b, { members, rng: createRng(`campaign:${seed}:${idPrefix}:${type}`), campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt, methodStable });
     if (res.skipped) skipped.push({ campaignId, type, reason: res.skipped });
     else campaignRuns.push({ campaignId, type, targets: res.targets });
   }
-  const { events, labels } = b.finalize();
+  const { events, labels } = b.finalize({ initialMfa: new Map(members.map(m => [m.seller.sellerId, m.persona.mfa])) });
   return {
     runId, idPrefix, seed, worldSeed,
     windows: { historyFrom: iso(historyFrom), liveFrom: iso(liveFrom), anchor: iso(anchorMs) },
