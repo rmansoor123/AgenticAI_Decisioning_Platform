@@ -7,7 +7,10 @@ import { BACKEND } from '../../../agents/core/account-security/__tests__/helpers
 
 const okDb = () => ({ count: vi.fn(async () => 0) });
 const fakeIngestion = (overrides = {}) => ({ start: vi.fn(async () => {}), stop: vi.fn(), status: () => ({ consuming: true }), ...overrides });
-const base = (over = {}) => ({ env: {}, getDb: okDb, getStreaming: vi.fn(async () => ({ createConsumerGroup: vi.fn() })), getStreamingBackendType: () => 'kafka', createIngestion: vi.fn(() => fakeIngestion()), log: vi.fn(), ...over });
+// ATO-3: hermetic notification and recovery loaders by default (no SMTP transport, no recovery config in unrelated tests).
+const stubNotifications = async () => ({ createSellerNotifier: async () => ({ smtp: { host: 'stub', port: 0 }, drain: async () => {}, stop: () => {}, status: () => ({}) }) });
+const stubRecovery = async () => ({ createRecoveryService: () => ({ status: () => ({}), releaseOrphanedHolds: async () => [] }) });
+const base = (over = {}) => ({ env: {}, getDb: okDb, getStreaming: vi.fn(async () => ({ createConsumerGroup: vi.fn() })), getStreamingBackendType: () => 'kafka', createIngestion: vi.fn(() => fakeIngestion()), loadNotifications: stubNotifications, loadRecovery: stubRecovery, log: vi.fn(), ...over });
 
 beforeEach(() => setAtoRuntime(null));
 
@@ -22,7 +25,8 @@ describe('startAtoServices (R4: failure-isolated, never blocks boot)', () => {
     expect(opts.log).toHaveBeenCalledWith('[ato] ingestion on (Kafka auth.events, group ato-ingestion)');
   });
   it('ATO_INGESTION=false disables it without touching Kafka or the database', async () => {
-    const opts = base({ env: { ATO_INGESTION: 'false' }, getDb: vi.fn() });
+    // ATO-3: notifications and recovery run without ingestion (they probe their own tables), so they are switched off too here
+    const opts = base({ env: { ATO_INGESTION: 'false', ATO_NOTIFICATIONS: 'false', ATO_RECOVERY: 'false' }, getDb: vi.fn() });
     const rt = await startAtoServices(opts);
     expect(rt.ingestionStatus).toEqual({ enabled: false, reason: 'disabled_by_env' });
     expect(opts.getStreaming).not.toHaveBeenCalled();
@@ -138,7 +142,7 @@ describe('scoring-config failure isolation (m8)', () => {
     const config = ['services/ato/scoring.js', 'services/ato/ingestion.js', 'agents/core/account-security/scorer.js', 'agents/core/account-security/features.js'].map(p => path.join(BACKEND, p));
     // non-vacuous: the scan does follow static imports (ingestion.js statically reaches the scoring config)
     expect([...reach(path.join(BACKEND, 'services/ato/ingestion.js'))]).toEqual(expect.arrayContaining(config.slice(0, 1)));
-    for (const entry of ['services/ato/boot.js', 'services/ato/api.js', 'services/ato/runtime.js', 'services/ato/simulator/scheduler.js']) {
+    for (const entry of ['services/ato/boot.js', 'services/ato/api.js', 'services/ato/recovery-api.js', 'services/ato/runtime.js', 'services/ato/simulator/scheduler.js']) {
       const r = reach(path.join(BACKEND, entry));
       expect(r.size, entry).toBeGreaterThan(entry.endsWith('runtime.js') ? 0 : 1);
       expect([...r].filter(f => config.includes(f)).map(f => path.relative(BACKEND, f)), entry).toEqual([]);
@@ -408,5 +412,128 @@ describe('prevention start (plan ATO-2 ruling 6: failure-isolated; ingestion una
     const call = src.slice(src.indexOf('await startAtoServices('), src.indexOf(')', src.indexOf('await startAtoServices(')) + 1);
     expect(call).toMatch(/\bgetSafetyRuntime\b/);
     expect(src).toMatch(/import \{[^}]*\bgetSafetyRuntime\b[^}]*\} from '\.\.\/agents\/core\/safety\/index\.js'/);
+  });
+});
+
+describe('ATO-3 wiring (notifications, recovery with the injected verifier, hold backstop)', () => {
+  const fakeNotifier = (order = []) => ({ smtp: { host: '127.0.0.1', port: 1025 }, drain: vi.fn(async () => { order.push('drain'); }), stop: vi.fn(() => { order.push('stop'); }), status: () => ({ sent: 0 }) });
+  const fakeRecovery = () => ({ status: () => ({ opened: 0 }), releaseOrphanedHolds: vi.fn(async () => []) });
+  const wired = (over = {}) => {
+    const ing = fakeIngestion({ setPrevention: vi.fn(), setNotifier: vi.fn() });
+    const order = [];
+    const notifier = fakeNotifier(order);
+    const recovery = fakeRecovery();
+    const prev = { start: vi.fn(), stop: vi.fn(async () => {}), status: () => ({}), setHoldBackstop: vi.fn() };
+    const createAtoPrevention = vi.fn(() => prev);
+    const createRecoveryService = vi.fn(() => recovery);
+    const createSellerNotifier = vi.fn(async () => notifier);
+    const loadNotifications = vi.fn(async () => ({ createSellerNotifier }));
+    const loadRecovery = vi.fn(async () => ({ createRecoveryService }));
+    const verifier = { kind: 'simulated', verify: vi.fn() };
+    const createVerifier = vi.fn(() => verifier);
+    const opts = base({ createIngestion: () => ing, loadPrevention: vi.fn(async () => ({ createAtoPrevention })), loadNotifications, loadRecovery, createVerifier, getSafetyRuntime: () => ({ registry: null, audit: { record: vi.fn() }, labelStore: { add: vi.fn() } }), ...over });
+    return { ing, order, notifier, recovery, prev, createAtoPrevention, createRecoveryService, createSellerNotifier, loadNotifications, loadRecovery, verifier, createVerifier, opts };
+  };
+
+  it('(a) notifications start, are logged, reach ingestion and prevention', async () => {
+    const w = wired();
+    const rt = await startAtoServices(w.opts);
+    expect(w.opts.log).toHaveBeenCalledWith('[ato] notifications on (smtp 127.0.0.1:1025)');
+    expect(rt.notificationsStatus).toEqual({ enabled: true, reason: null });
+    expect(rt.notifier).toBe(w.notifier);
+    expect(w.ing.setNotifier).toHaveBeenCalledWith(w.notifier);
+    expect(w.createAtoPrevention.mock.calls[0][0].notifier).toBe(w.notifier);
+    expect(w.createRecoveryService.mock.calls[0][0].notifier).toBe(w.notifier);
+  });
+  it('(b) migration 024 missing -> notifications OFF with a reason; ingestion stays on', async () => {
+    const getDb = () => ({ count: async (t) => { if (t === 'seller_notifications') throw Object.assign(new Error('relation "seller_notifications" does not exist'), { code: '42P01' }); return 0; } });
+    const w = wired({ getDb });
+    const rt = await startAtoServices(w.opts);
+    expect(rt.notificationsStatus).toEqual({ enabled: false, reason: 'migration_024_missing' });
+    expect(rt.notifier).toBeNull();
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+    expect(w.createSellerNotifier).not.toHaveBeenCalled();
+    expect(w.ing.setNotifier).not.toHaveBeenCalled();
+    expect(w.createAtoPrevention.mock.calls[0][0].notifier).toBeNull();
+    expect(w.opts.log).toHaveBeenCalledWith('[ato] notifications OFF: migration_024_missing');
+  });
+  it('(c) ATO_NOTIFICATIONS=false -> disabled_by_env (the module is never loaded)', async () => {
+    const w = wired({ env: { ATO_NOTIFICATIONS: 'false' } });
+    const rt = await startAtoServices(w.opts);
+    expect(rt.notificationsStatus).toEqual({ enabled: false, reason: 'disabled_by_env' });
+    expect(w.loadNotifications).not.toHaveBeenCalled();
+  });
+  it('(d) recovery gets the injected verifier by default, null with ATO_RECOVERY_SIM_VERIFIER=false; audit and labels read live', async () => {
+    const w = wired();
+    const rt = await startAtoServices(w.opts);
+    const args = w.createRecoveryService.mock.calls[0][0];
+    expect(w.createVerifier).toHaveBeenCalledWith({ getDb: w.opts.getDb });
+    expect(args.verifier).toBe(w.verifier);
+    expect(args.getDb).toBe(w.opts.getDb);
+    expect(args.getAudit()).toMatchObject({ record: expect.any(Function) });
+    expect(args.getLabelStore()).toMatchObject({ add: expect.any(Function) });
+    expect(rt.recovery).toBe(w.recovery);
+    expect(rt.recoveryStatus).toEqual({ enabled: true, reason: null, verifier: 'simulated' });
+    setAtoRuntime(null);
+    const off = wired({ env: { ATO_RECOVERY_SIM_VERIFIER: 'false' } });
+    const rt2 = await startAtoServices(off.opts);
+    expect(off.createVerifier).not.toHaveBeenCalled();
+    expect(off.createRecoveryService.mock.calls[0][0].verifier).toBeNull();
+    expect(rt2.recoveryStatus).toEqual({ enabled: true, reason: null, verifier: 'none' });
+  });
+  it('(e) a recovery load failure -> start_failed:<code>; ingestion and notifications unaffected', async () => {
+    const w = wired({ loadRecovery: vi.fn(async () => { throw Object.assign(new Error('/secret/ato-recovery-v1.json'), { code: 'recovery_config' }); }) });
+    const rt = await startAtoServices(w.opts);
+    expect(rt.recoveryStatus.reason).toMatch(/^start_failed:/);
+    expect(rt.recoveryStatus).toEqual({ enabled: false, reason: 'start_failed:recovery_config' });
+    expect(rt.recovery).toBeNull();
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+    expect(rt.notificationsStatus.enabled).toBe(true);
+    expect(JSON.stringify(w.opts.log.mock.calls)).not.toContain('/secret/');
+    expect(w.prev.setHoldBackstop).not.toHaveBeenCalled();
+  });
+  it('(f) stopAtoServices drains then stops the notifier', async () => {
+    const w = wired();
+    const rt = await startAtoServices(w.opts);
+    expect(await stopAtoServices({ log: vi.fn() })).toBe('stopped');
+    expect(w.order).toEqual(['drain', 'stop']);
+    expect(w.notifier.drain.mock.calls[0][0]).toMatchObject({ timeoutMs: expect.any(Number) });
+    expect(rt.notifier).toBeNull();
+    expect(rt.notificationsStatus).toEqual({ enabled: false, reason: 'stopped' });
+  });
+  it('(f2) with ingestion OFF the notifier still drains and stops at shutdown', async () => {
+    const w = wired({ env: { ATO_INGESTION: 'false' } });
+    const rt = await startAtoServices(w.opts);
+    expect(rt.ingestionStatus.enabled).toBe(false);
+    expect(rt.notificationsStatus.enabled).toBe(true);
+    expect(rt.recoveryStatus.enabled).toBe(true);
+    await stopAtoServices({ log: vi.fn() });
+    expect(w.order).toEqual(['drain', 'stop']);
+  });
+  it('(g) the hold sweeper gets the orphaned case-hold backstop, which calls the live recovery service', async () => {
+    const w = wired();
+    await startAtoServices(w.opts);
+    expect(w.prev.setHoldBackstop).toHaveBeenCalledTimes(1);
+    const backstop = w.prev.setHoldBackstop.mock.calls[0][0];
+    await backstop();
+    expect(w.recovery.releaseOrphanedHolds).toHaveBeenCalledTimes(1);
+  });
+  it('the order is ingestion -> notifications -> prevention -> recovery', async () => {
+    const w = wired();
+    await startAtoServices(w.opts);
+    const lines = w.opts.log.mock.calls.map(([m]) => m);
+    const at = (p) => lines.findIndex(l => l.startsWith(p));
+    expect(at('[ato] ingestion on')).toBeLessThan(at('[ato] notifications on'));
+    expect(at('[ato] notifications on')).toBeLessThan(at('[ato] prevention on'));
+    expect(at('[ato] prevention on')).toBeLessThan(at('[ato] recovery on'));
+  });
+  it('wiring: the gateway injects the simulated verifier and mounts the recovery API before /api/ato/security', () => {
+    const src = readFileSync(path.join(BACKEND, 'gateway/server.js'), 'utf8');
+    expect(src).toMatch(/import \{ createSimulatedIdentityVerifier \} from '\.\.\/services\/ato\/simulator\/identity-verifier\.js'/);
+    const callStart = src.indexOf('await startAtoServices(');
+    expect(src.slice(callStart, src.indexOf('\n', callStart))).toMatch(/\bcreateVerifier\b/);
+    const rec = src.indexOf("app.use('/api/ato/security/recovery'");
+    expect(rec).toBeGreaterThan(0);
+    expect(rec).toBeLessThan(src.indexOf("app.use('/api/ato/security',"));
   });
 });

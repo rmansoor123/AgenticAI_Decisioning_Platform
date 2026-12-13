@@ -18,7 +18,7 @@ const DETECTION_ENTRIES = ['services/ato/watch.js', 'services/ato/ingestion.js',
   // the agent's closure)
   'services/ato/constants.js', 'agents/specialized/session-timeline.js', 'agents/specialized/ato-detection-agent.js',
   // ATO-3: recovery and notification modules (the simulated verifier is simulator-side and injected by the gateway)
-  'services/ato/settlement.js', 'services/ato/recovery/service.js', 'services/ato/recovery/case-store.js', 'services/ato/recovery/views.js',
+  'services/ato/settlement.js', 'services/ato/recovery/service.js', 'services/ato/recovery/case-store.js', 'services/ato/recovery/views.js', 'services/ato/recovery-api.js',
   'services/ato/notifications/notifier.js', 'services/ato/notifications/store.js', 'services/ato/notifications/templates.js', 'services/ato/notifications/transport.js', 'services/ato/notifications/recipients.js',
   'agents/core/account-security/recovery-machine.js', 'agents/core/account-security/delivery-queue.js'].map(p => path.join(BACKEND, p));
 const TABLE = 'ato_ground_truth';

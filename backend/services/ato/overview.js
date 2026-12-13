@@ -78,3 +78,16 @@ export function summarizeChains(chains, { truncated = false } = {}) {
   }
   return { chains: live.length, withAccess, funnel, funnelFromAccess, truncated };
 }
+
+/** Open /overview recovery aggregates (plan ATO-3 ruling 21): counts only, never ids. */
+export function summarizeRecovery(cases, { truncated = false } = {}) {
+  const out = { open: 0, inReview: 0, resolved: { recovered: 0, false_positive: 0, aborted: 0 }, fundsLostCases: 0, fundsLostUsd: 0, truncated };
+  for (const c of cases) {
+    if (c.status === 'OPEN') out.open++;
+    else if (c.status === 'IN_REVIEW') out.inReview++;
+    else if (Object.hasOwn(out.resolved, c.recovery?.outcome)) out.resolved[c.recovery.outcome]++;
+    if (c.recovery?.fundsLost) { out.fundsLostCases++; out.fundsLostUsd += c.recovery.fundsLost.amountUsd || 0; }
+  }
+  out.fundsLostUsd = Math.round(out.fundsLostUsd * 100) / 100;
+  return out;
+}

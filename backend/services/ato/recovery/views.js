@@ -1,6 +1,6 @@
 // backend/services/ato/recovery/views.js — admin views of recovery cases (ids, steps, counts, codes; no identity values;
 // device ids shortened like the timeline).
-import { maskChangeValue } from '../mask.js';
+import { maskChangeValue, maskEmail } from '../mask.js';
 const short = (id) => (id ? String(id).slice(0, 12) : null);
 const payoutCounts = (payouts = []) => {
   const out = { held: 0, settled: 0, pending: 0, blocked: 0, settledUsd: 0 };
@@ -47,3 +47,10 @@ export function candidateGroupsView(candidates) {
     .map(([sessionId, entries]) => ({ sessionId, entries: entries.sort((a, b) => a.ts.localeCompare(b.ts)) }))
     .sort((a, b) => a.entries[0].ts.localeCompare(b.entries[0].ts));
 }
+
+/** The notification log (admin): masked recipient, kind, status, attempts, codes and ids. Never the body. */
+export const notificationView = (n) => ({
+  notificationId: n.notificationId, kind: n.kind, recipient: maskEmail(n.recipient), recipientRole: n.recipientRole ?? null, status: n.status,
+  attempts: n.attempts ?? 0, lastErrorCode: n.lastErrorCode ?? null, subject: n.subject ?? null, templateVersion: n.templateVersion ?? null,
+  caseId: n.caseId ?? null, createdAt: n.createdAt, sentAt: n.sentAt ?? null
+});

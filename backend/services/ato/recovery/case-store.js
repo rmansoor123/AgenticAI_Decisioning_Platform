@@ -26,9 +26,13 @@ export class RecoveryCaseStore {
     return c;
   }
 
+  /** F-m6: a step writes the whole row, so the notes are re-read first: a case-queue note added while the step ran survives
+   *  (the case-queue notes route, in turn, merges only `notes` into the latest row). */
   async save(c) {
-    await this.getDb().update(TABLE, PK, c.caseId, c);
-    return c;
+    const cur = rowData(await this.getDb().getById(TABLE, PK, c.caseId));
+    const next = cur && Array.isArray(cur.notes) ? { ...c, notes: cur.notes } : c;
+    await this.getDb().update(TABLE, PK, c.caseId, next);
+    return next;
   }
 
   async listBySeller(sellerId) {
@@ -44,6 +48,11 @@ export class RecoveryCaseStore {
     const rows = (await this.getDb().query(TABLE, "data->>'checkpoint' = ? AND data->>'createdAt' >= ?", [RECOVERY_CHECKPOINT, sinceIso], limit * 4)).map(rowData)
       .filter(c => isRecoveryCase(c) && String(c.createdAt) >= sinceIso && (!status || c.status === status));
     return rows.sort(byCreatedDesc).slice(0, limit);
+  }
+
+  /** Every live (OPEN / IN_REVIEW) recovery case (exhaustive). */
+  listLive() {
+    return queryAllWhere(this.getDb(), TABLE, "data->>'checkpoint' = ? AND data->>'status' IN (?, ?)", [RECOVERY_CHECKPOINT, 'OPEN', 'IN_REVIEW'], (c) => isRecoveryCase(c) && c.status !== 'RESOLVED');
   }
 
   async listByRun(runId) { return (await queryAllByRun(this.getDb(), TABLE, runId)).filter(isRecoveryCase); }

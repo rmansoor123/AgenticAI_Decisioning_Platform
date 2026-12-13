@@ -19,7 +19,7 @@ import { DeviceStore } from '../../../agents/core/account-security/devices.js';
 import { ChangeJournal } from '../../../agents/core/account-security/journal.js';
 import { EventStore } from '../../../agents/core/account-security/events.js';
 import { KillChainStore } from '../../../agents/core/account-security/kill-chain-store.js';
-import { isIsoTs } from '../../../agents/core/account-security/fields.js';
+import { isIsoTs, rowData, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, JOURNAL_ACTORS, RECOVERY_CHECKPOINT, RECOVERY_LABEL_SOURCE, SELLER_ID_RE, errorCode } from '../constants.js';
 import { IdentityStore, identityFieldValue } from '../identity-store.js';
 import { PayoutHoldStore, holdIdFor, ATO_CASE_ID_RE, caseHoldIdFor, holdChangeAuditEvent } from '../payout-holds.js';
@@ -27,6 +27,7 @@ import { ActionStore } from '../action-store.js';
 import { RECOVERY_CONFIG, classifyPayouts, payoutsUnderBank } from '../settlement.js';
 import { ATO_ACTION_CHECKPOINT } from '../policies/ato-pack.js';
 import { RecoveryCaseStore, recoveryCaseIdFor } from './case-store.js';
+import { NotificationStore } from '../notifications/store.js';
 
 export const ATTESTATION_CODES = Object.freeze(['id_document_checked', 'support_callback_verified', 'kyc_provider_verified']);
 export const CLOSE_REASON_CODES = Object.freeze(['no_takeover_found', 'owner_confirmed_activity', 'duplicate_case', 'owner_unreachable', 'verification_failed', 'other']);
@@ -35,6 +36,9 @@ const DEVICE_ID_RE = /^[0-9a-f]{64}$/;
 const CODE_RE = /^[a-z0-9_]{1,64}$/;
 const APPEAL_ID_RE = /^APL-[0-9A-Za-z]{12}$/;
 const DAY = 86400000;
+/** The audit actor of the orphaned case-hold backstop (a system sweep, not a reviewer). */
+export const BACKSTOP_ACTOR = 'ato-hold-backstop';
+const isMissingTable = (err) => err?.code === '42P01' || /does not exist|no such table/i.test(String(err?.message || ''));
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 export const round2 = (x) => Math.round(x * 100) / 100;
 
@@ -52,7 +56,7 @@ export class RecoveryService {
   constructor({ getDb, cases, identities, sessions, devices, journal, events, holds, chains, actions = null, notifications = null, notifier = null, verifier = null, getAudit = () => null, getLabelStore = () => null, config = RECOVERY_CONFIG, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { getDb, cases, identities, sessions, devices, journal, events, holds, chains, actions, notifications, notifier, verifier, getAudit, getLabelStore, config, clock, log });
     this.locks = new Map();
-    this.stats = { opened: 0, transitions: 0, failed: 0, auditFailed: 0, notifyFailed: 0, labelsWritten: 0, labelsFailed: 0, fundsLostCases: 0, lastFailureCode: null };
+    this.stats = { opened: 0, transitions: 0, failed: 0, auditFailed: 0, notifyFailed: 0, labelsWritten: 0, labelsFailed: 0, fundsLostCases: 0, backstopReleased: 0, lastFailureCode: null };
   }
 
   _now() { return new Date(this.clock()).toISOString(); }
@@ -537,6 +541,40 @@ export class RecoveryService {
     });
   }
 
+  /** Admin list (newest first; createdAt bounded in the query). */
+  listCases({ sinceIso, status = null, limit = 200 }) { return this.cases.list({ sinceIso, status, limit }); }
+
+  /** Admin detail: the case, the identity (the route masks it), the case's holds (by case, R10c), its notifications and
+   *  the ato_lock appeals routed to it (status fields only). F-m5: appeals are read by seller AND caseId, exhaustively
+   *  (no limit that could drop the case's own appeals). A missing 024 / 021 table degrades to []. */
+  async detail(caseId) {
+    const c = await this._load(caseId);
+    const soft = (p) => p.catch((err) => (isMissingTable(err) ? [] : Promise.reject(err)));
+    const [identity, holds, notifications, appeals] = await Promise.all([
+      this.identities.get(c.sellerId), this.holds.listByCase(c.caseId),
+      this.notifications ? soft(this.notifications.listByCase(c.caseId, 200)) : Promise.resolve([]),
+      soft(queryAllWhere(this.getDb(), 'safety_appeals', "data->>'sellerId' = ? AND data->>'caseId' = ?", [c.sellerId, c.caseId], (a) => a.sellerId === c.sellerId && a.caseId === c.caseId && a.targetType === 'ato_lock', 50)
+        .then(rs => rs.sort((a, b) => String(b.filedAt).localeCompare(String(a.filedAt)))
+          .map(a => ({ appealId: a.appealId, status: a.status, filedAt: a.filedAt, decidedAt: a.decidedAt ?? null, outcome: a.decision?.outcome ?? null }))))
+    ]);
+    return { c, identity, holds, notifications, appeals };
+  }
+
+  /** Backstop (wired by boot into the prevention hold sweeper): HELD case-bound holds whose case is missing or terminal are
+   *  released (payout-holds releaseOrphanedCaseHolds), except while the account is still RECOVERING (an aborted case keeps
+   *  its holds for the next case). Both readers throw on any read error: getCase returns null only when the row is
+   *  confirmed absent (getById answered null), isRecovering never answers "no" for a failure; so a failing read releases
+   *  nothing. Every released hold is audited (holdChangeAuditEvent, notifyAudit: never awaited). */
+  async releaseOrphanedHolds() {
+    const at = this._now();
+    const getCase = async (caseId) => rowData(await this.getDb().getById('cases', 'case_id', caseId));
+    const isRecovering = async (sellerId) => (await this.identities.get(sellerId))?.state === 'RECOVERING';
+    const released = await this.holds.releaseOrphanedCaseHolds({ getCase, atIso: at, isRecovering });
+    for (const h of released) this._auditHold(h, BACKSTOP_ACTOR);
+    this.stats.backstopReleased += released.length;
+    return released;
+  }
+
   status() { return { ...this.stats, verifier: this.verifier ? (this.verifier.kind ?? 'present') : 'none' }; }
 }
 
@@ -546,6 +584,6 @@ export function createRecoveryService({ getDb, notifier = null, verifier = null,
   return new RecoveryService({
     getDb, cases: new RecoveryCaseStore({ getDb }), identities: new IdentityStore({ getDb }), sessions: new SessionStore(opts), devices: new DeviceStore(opts),
     journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), events: new EventStore(opts), holds: new PayoutHoldStore({ getDb, clock }),
-    chains: new KillChainStore(opts), actions: new ActionStore({ getDb }), notifications, notifier, verifier, getAudit, getLabelStore, config, clock, ...(log ? { log } : {})
+    chains: new KillChainStore(opts), actions: new ActionStore({ getDb }), notifications: notifications ?? new NotificationStore({ getDb }), notifier, verifier, getAudit, getLabelStore, config, clock, ...(log ? { log } : {})
   });
 }

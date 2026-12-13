@@ -8,6 +8,9 @@
  * policy x outcome x mode, the kill-chain funnel, the ATO policy modes: counts only), read inside the cached single-flight
  * load and degraded to null on any error. Admin: action records (/actions) and, on the timeline, the seller's actions,
  * kill chain and payout holds. account_security cases stay behind the case-queue gate (not served here).
+ * ATO-3 (plan ATO-3 rulings 15, 21): open /status gains whitelisted notification and recovery components (counts and codes
+ * only; recovery adds `recoveringWithoutCase`, the number of RECOVERING accounts with no live recovery case, e.g. left frozen
+ * by an aborted case: a count, never an id; cached like /overview, null on any error) and /overview a recovery aggregate.
  * Query parameters are validated strictly: anything outside the documented range answers 400 with a fixed message
  * (the raw input is never echoed). Errors answer with a code only (never a message).
  */
@@ -26,7 +29,9 @@ import { KillChainStore } from '../../agents/core/account-security/kill-chain-st
 import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 import { ActionStore } from './action-store.js';
 import { PayoutHoldStore, CASE_BOUND_EXPIRES_AT } from './payout-holds.js';
-import { summarizeEvents, summarizeActions, summarizeChains } from './overview.js';
+import { summarizeEvents, summarizeActions, summarizeChains, summarizeRecovery } from './overview.js';
+import { RecoveryCaseStore } from './recovery/case-store.js';
+import { queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { errorCode, OUTCOMES } from './constants.js';
 import { BAND_RANK as RANK } from '../../agents/core/account-security/bands.js';
 
@@ -122,6 +127,14 @@ export const PREVENTION_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, posture: 'code', killSwitch: 'bool', handled: 'count', chainsAdvanced: 'count', reviewsQueued: 'count', decided: 'count', wouldHave: 'count',
   flagged: 'count', casesOpened: 'count', applied: 'count', deduped: 'count', notifyFailed: 'count', failed: 'count', lastFailureCode: 'code',
   holdsExpired: 'count', challengesExpired: 'count', sweepFailed: 'count', queueDropped: 'count', queueDepth: 'count', reviews: 'counts', reviewSkippedBy: 'counts'
+});
+export const NOTIFICATION_STATUS_KEYS = Object.freeze({
+  ...COMMON_KEYS, requested: 'count', sent: 'count', failed: 'count', rejected: 'count', skipped: 'count', persistFailed: 'count', lastFailureCode: 'code',
+  queued: 'count', inFlight: 'count', waitingRetry: 'count', retried: 'count', dropped: 'count', duplicates: 'count', timeouts: 'count'
+});
+export const RECOVERY_STATUS_KEYS = Object.freeze({
+  ...COMMON_KEYS, verifier: 'code', opened: 'count', transitions: 'count', failed: 'count', auditFailed: 'count', notifyFailed: 'count',
+  labelsWritten: 'count', labelsFailed: 'count', fundsLostCases: 'count', backstopReleased: 'count', recoveringWithoutCase: 'count', lastFailureCode: 'code'
 });
 const ATO_POLICY_SET = new Set(Object.values(ATO_POLICY_IDS));
 const TIMELINE_DAYS = 30;
@@ -219,13 +232,41 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       return { prevention: null, preventionMigrationRequired: missing, preventionError: missing ? null : safeCode(err) };
     }
   };
+  /** Open overview recovery counts (ruling 21): degrades to null on any error, never a 500. */
+  const overviewRecovery = async (since) => {
+    try {
+      const cases = await new RecoveryCaseStore({ getDb }).list({ sinceIso: since, limit: 5000 });
+      return { recovery: summarizeRecovery(cases, { truncated: cases.length >= 5000 }) };
+    } catch {
+      return { recovery: null };
+    }
+  };
+  /** RECOVERING accounts with no live (OPEN / IN_REVIEW) recovery case: an aborted case leaves the account frozen for an
+   *  analyst to reopen. A count only; cached (open route) and null on any error. */
+  const statusCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });
+  const recoveringWithoutCase = () => statusCache.get('recoveringWithoutCase', async () => {
+    const [frozen, live] = await Promise.all([
+      queryAllWhere(getDb(), 'seller_identities', "data->>'state' = ?", ['RECOVERING'], (i) => i.state === 'RECOVERING'),
+      new RecoveryCaseStore({ getDb }).listLive()
+    ]);
+    const covered = new Set(live.map(c => c.sellerId));
+    return frozen.filter(i => !covered.has(i.sellerId)).length;
+  }).catch(() => null);
   const window = (hours) => stores().events.listWindow({ sinceIso: sinceOf(hours, now()), limit: WINDOW_SCAN });
 
-  router.get('/status', (_req, res) => {
+  router.get('/status', async (_req, res) => {
     const rt = getRuntime?.() || null;
+    let recovery = null;
+    if (rt && 'recoveryStatus' in rt) {
+      recovery = componentStatus(rt.recoveryStatus, rt.recovery, RECOVERY_STATUS_KEYS);
+      // ATO-3: the DB-derived count only while recovery is on (a runtime without recovery reads nothing); number | null
+      if (rt.recoveryStatus?.enabled) recovery.recoveringWithoutCase = await recoveringWithoutCase();
+    }
     res.json({ success: true, data: { ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion, INGESTION_STATUS_KEYS), scheduler: componentStatus(rt?.schedulerStatus, rt?.scheduler, SCHEDULER_STATUS_KEYS),
       // only runtimes that carry a prevention component (every ATO-2 boot runtime); ATO-1 / null runtimes keep their exact body
-      ...(rt && 'preventionStatus' in rt ? { prevention: componentStatus(rt.preventionStatus, rt.prevention, PREVENTION_STATUS_KEYS) } : {}) } });
+      ...(rt && 'preventionStatus' in rt ? { prevention: componentStatus(rt.preventionStatus, rt.prevention, PREVENTION_STATUS_KEYS) } : {}),
+      ...(rt && 'notificationsStatus' in rt ? { notifications: componentStatus(rt.notificationsStatus, rt.notifier, NOTIFICATION_STATUS_KEYS) } : {}),
+      ...(recovery ? { recovery } : {}) } });
   });
 
   router.get('/overview', async (req, res) => {
@@ -234,8 +275,8 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const data = await overviewCache.get(hours, async () => {
         const since = sinceOf(hours, now());
         // overviewPrevention never rejects (m1), so an events failure still fails the load (not cached) and nothing else does
-        const [{ events, truncated }, prevention] = await Promise.all([stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN }), overviewPrevention(since)]);
-        return { hours, since, ...summarizeEvents(events, { truncated }), ...prevention };
+        const [{ events, truncated }, prevention, recovery] = await Promise.all([stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN }), overviewPrevention(since), overviewRecovery(since)]);
+        return { hours, since, ...summarizeEvents(events, { truncated }), ...prevention, ...recovery };
       });
       res.json({ success: true, data });
     } catch (err) { fail(res, err); }

@@ -377,6 +377,8 @@ import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
+import { createAtoRecoveryRouter } from '../services/ato/recovery-api.js';
+import { createSimulatedIdentityVerifier } from '../services/ato/simulator/identity-verifier.js';   // injected: boot and recovery must not reach ground truth (label wall)
 import { startAtoSimulatorSchedule, runScheduledTick } from '../services/ato/simulator/scheduler.js';   // injected: boot must not reach ground truth (label wall)
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
@@ -935,6 +937,9 @@ app.get('/api', (req, res) => {
 // Business Services
 app.use('/api/onboarding', sellerOnboardingRouter);
 // ATO-1 security API (open status + aggregates; sellers, timelines and events behind the admin read token).
+// ATO-3 recovery API (admin token + per-reviewer token on every mutation; masked admin reads). Mounted before
+// /api/ato/security so its own admin gates apply.
+app.use('/api/ato/security/recovery', createAtoRecoveryRouter({ getRecovery: () => getAtoRuntime()?.recovery ?? null, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
@@ -1198,7 +1203,11 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
 // on GET /api/ato/security/status. ATO-2 prevention (kill chain -> rules -> executor) starts after ingestion with the
 // policy modes, kill switch (real SafetyControls) and audit read live from the safety runtime; every ATO policy starts
 // in shadow, so only would-have records are written. ATO_PREVENTION=false or migration 023 missing -> prevention OFF.
-await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getReviewAgent: getATODetectionAgent, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
+// ATO-3: seller notifications (SMTP, Mailpit by default; ATO_NOTIFICATIONS=false or migration 024 missing -> OFF) and analyst
+// recovery (ATO_RECOVERY=false -> OFF) with the simulated identity verifier injected here (simulated identities only;
+// ATO_RECOVERY_SIM_VERIFIER=false -> analyst attestation), so boot never reaches the ground-truth module.
+const createAtoRecoveryVerifier = ({ getDb }) => createSimulatedIdentityVerifier({ getDb, seed: Number(process.env.ATO_SIMULATOR_WORLD_SEED) || 0 });
+await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getReviewAgent: getATODetectionAgent, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick, createVerifier: createAtoRecoveryVerifier });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
 
 // Observability
 app.use('/api/observability', observabilityRouter);

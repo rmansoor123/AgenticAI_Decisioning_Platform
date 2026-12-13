@@ -2,6 +2,7 @@ import express from 'express';
 import { randomUUID } from 'crypto';
 import { db_ops } from '../../shared/common/database.js';
 import { isSafetyAdmin } from '../trust-safety/api/admin-auth.js';
+import { RECOVERY_CHECKPOINT } from '../ato/constants.js';
 
 const router = express.Router();
 
@@ -13,7 +14,8 @@ const isSafetyCase = (c) => GATED_CASE_TYPES.has(c?.type);
 const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
 // ATO-2 final fix m13: account_security cases also lose their ids and reason codes without the token (the account id,
 // the auth event id, the action id and the codes are promotion evidence, admin-only).
-const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning'];
+// ATO-3: recovery cases also lose their checklist data and reviewer ids without the token
+const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning', 'recovery', 'firstReviewer', 'reviewers', 'resolution', 'sourceCaseId', 'sourceAppealId'];
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;
   const out = { ...c };
@@ -22,6 +24,8 @@ function redactSafetyCase(c) {
   out.redacted = true;
   return out;
 }
+// Plan ATO-3 ruling 2: recovery cases (account_security, checkpoint ATO_RECOVERY) move only through the recovery API.
+const isRecoveryCase = (c) => isSafetyCase(c) && c.checkpoint === RECOVERY_CHECKPOINT;
 const forRequest = (c, req) => (isSafetyCase(c) && !isSafetyAdmin(req) ? redactSafetyCase(c) : c);
 const denyUnlessAdmin = (record, req, res) => {
   if (isSafetyCase(record?.data) && !isSafetyAdmin(req)) {
@@ -198,6 +202,8 @@ router.patch('/:caseId/status', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Case not found' });
     }
     if (denyUnlessAdmin(record, req, res)) return;
+    // Plan ATO-3 ruling 2: a recovery case moves only through the recovery API (guarded checklist, second reviewer).
+    if (isRecoveryCase(record.data)) return res.status(409).json({ success: false, error: 'recovery_case_managed' });
 
     const updated = {
       ...record.data,
@@ -234,6 +240,8 @@ router.patch('/:caseId/assign', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Case not found' });
     }
     if (denyUnlessAdmin(record, req, res)) return;
+    // Plan ATO-3 ruling 2: a recovery case moves only through the recovery API (guarded checklist, second reviewer).
+    if (isRecoveryCase(record.data)) return res.status(409).json({ success: false, error: 'recovery_case_managed' });
 
     const updated = {
       ...record.data,
@@ -264,6 +272,15 @@ router.post('/:caseId/notes', async (req, res) => {
     if (denyUnlessAdmin(record, req, res)) return;
 
     const note = { author, text, timestamp: new Date().toISOString() };
+    if (isRecoveryCase(record.data)) {
+      // F-m6: merge only `notes` into the latest row (re-read right before the write), never rewrite the row read above,
+      // so a recovery step written concurrently is never reverted (the recovery store, in turn, keeps notes on its writes).
+      const fresh = await db_ops.getById('cases', 'case_id', req.params.caseId);
+      if (!fresh) return res.status(404).json({ success: false, error: 'Case not found' });
+      const merged = { ...fresh.data, notes: [...(fresh.data.notes || []), note] };
+      await db_ops.update('cases', 'case_id', req.params.caseId, merged);
+      return res.json({ success: true, data: merged });
+    }
     const updated = {
       ...record.data,
       notes: [...(record.data.notes || []), note],

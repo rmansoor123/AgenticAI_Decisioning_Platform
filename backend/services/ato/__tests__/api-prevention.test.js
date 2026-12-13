@@ -120,10 +120,10 @@ describe('open /overview prevention degrades on ANY error and stays in the cache
     const m = mount(() => spy);
     await m.get('/overview?hours=24');
     const tables = () => spy.query.mock.calls.map(c => c[0]).sort();
-    expect(tables()).toEqual(['ato_actions', 'auth_events', 'kill_chain_states']);
+    expect(tables()).toEqual(['ato_actions', 'auth_events', 'cases', 'kill_chain_states']);
     m.advance(OVERVIEW_TTL_MS - 1);
     await m.get('/overview?hours=24');
-    expect(spy.query).toHaveBeenCalledTimes(3);
+    expect(spy.query).toHaveBeenCalledTimes(4);
   });
 });
 

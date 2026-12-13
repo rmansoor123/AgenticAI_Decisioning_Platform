@@ -17,6 +17,8 @@
  * Never throws (failures counted, logged by code). Label-blind. The sweeper (every 10 min) expires due payout holds (each
  * expiry audited as payout_hold_changed, never awaited) and step-up challenges; the executor's would-have rollup is
  * flushed every 5 min and at stop. In ATO-2 every policy is shadow: only would-have records are written live.
+ * ATO-3: boot hooks the recovery service's orphaned case-hold backstop into the sweeper (setHoldBackstop); it runs in its own
+ * pass, so its failure (counted in sweepFailed) never skips the expiry passes.
  */
 import { SessionStore } from '../../agents/core/account-security/sessions.js';
 import { StepUpStore, StepUpService } from '../../agents/core/account-security/step-up.js';
@@ -75,6 +77,7 @@ export class AtoPrevention {
     this.rollupTimer = null;
     this.stopped = false;
     this.sweeping = false;
+    this.holdBackstop = null;
     this.queues = new Map();   // sellerId -> tail promise of that seller's serial queue (never rejects)
     this.stats = { handled: 0, chainsAdvanced: 0, reviewsQueued: 0, failed: 0, lastFailureCode: null, holdsExpired: 0, challengesExpired: 0, sweepFailed: 0, queueDropped: 0 };
   }
@@ -186,6 +189,9 @@ export class AtoPrevention {
     this.log(`[ato] prevention sweep failed: ${errorCode(err)}`);
   }
 
+  /** ATO-3: an async fn the sweeper calls in its own pass (the recovery orphaned case-hold backstop), or null. */
+  setHoldBackstop(fn) { this.holdBackstop = typeof fn === 'function' ? fn : null; }
+
   /** Expires due holds (each audited) and due challenges, in separate passes (one failing never skips the other). A
    *  sweep still in flight makes the next call a no-op (no overlap). */
   async sweep() {
@@ -200,6 +206,9 @@ export class AtoPrevention {
       }
       if (this.stepUp) {
         try { this.stats.challengesExpired += (await this.stepUp.expireDue(now)).length; } catch (err) { this._sweepFailed(err); }
+      }
+      if (this.holdBackstop) {
+        try { await this.holdBackstop(); } catch (err) { this._sweepFailed(err); }
       }
     } finally {
       this.sweeping = false;

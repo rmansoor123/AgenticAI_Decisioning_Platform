@@ -21,6 +21,13 @@
  * The grey-zone reviewer (Task 9) comes from an injected createReviewer, else from getReviewAgent (the gateway passes the
  * ATO agent getter) through review.js createGreyZoneReviewer (lazily loaded); a reviewer factory failure leaves
  * prevention on without review (`[ato] grey-zone review OFF: <code>`).
+ * ATO-3 attach order: ingestion -> notifications -> prevention (with the notifier) -> recovery (with the notifier, the
+ * injected verifier, the live safety audit and label store) -> scheduler. Each is failure-isolated with a code-only reason
+ * and lazily loaded (`./notifications/notifier.js`, `./recovery/service.js`). Notifications and recovery do not need
+ * ingestion (recovery is a human action). The simulated identity verifier is injected by the gateway (createVerifier; boot
+ * never imports the simulator: label wall); ATO_RECOVERY_SIM_VERIFIER=false leaves recovery on analyst attestation. When
+ * both prevention and recovery run, the recovery service's orphaned case-hold backstop is hooked into the prevention hold
+ * sweeper. stopAtoServices() drains and stops the notifier last, also when ingestion is off.
  */
 import { isMissingAtoTable } from './tables.js';
 import { AUTH_TOPIC, INGESTION_GROUP, DEFAULT_WORLD_SEED, SCHEDULER_MIN_INTERVAL_MS, errorCode } from './constants.js';
@@ -38,6 +45,8 @@ export function startAtoServices(opts = {}) {
 
 const loadIngestionModule = () => import('./ingestion.js');
 const loadPreventionModule = () => import('./prevention.js');
+const loadNotificationsModule = () => import('./notifications/notifier.js');
+const loadRecoveryModule = () => import('./recovery/service.js');
 
 /** The ingestion factory: the injected one, else createAtoIngestion from the lazily loaded module. null (ingestion OFF,
  *  reason weights_invalid:<code>) when loading fails: the scoring config is validated at that module's load. */
@@ -53,8 +62,11 @@ async function ingestionFactory(createIngestion, loadIngestion, off) {
   }
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, now = Date.now, log = console.log }) {
-  const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, prevention: null, preventionStatus: { enabled: false, reason: 'ingestion_off' } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, createVerifier = null, loadNotifications = loadNotificationsModule, loadRecovery = loadRecoveryModule, now = Date.now, log = console.log }) {
+  const runtime = {
+    ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, prevention: null, preventionStatus: { enabled: false, reason: 'ingestion_off' },
+    notifier: null, notificationsStatus: { enabled: false, reason: 'not_started' }, recovery: null, recoveryStatus: { enabled: false, reason: 'not_started' }
+  };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
     if (String(env.ATO_INGESTION ?? 'true').toLowerCase() === 'false') off('disabled_by_env');
@@ -75,7 +87,10 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     off(`start_failed:${errorCode(err)}`);
   }
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
+  await attachNotifications(runtime, { env, getDb, loadNotifications, log });
   await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, getReviewAgent, loadPrevention, log });
+  await attachRecovery(runtime, { env, getDb, getSafetyRuntime, createVerifier, loadRecovery, log });
+  attachHoldBackstop(runtime, { log });
   startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log });
   setAtoRuntime(runtime);
   return runtime;
@@ -124,7 +139,7 @@ async function attachPrevention(runtime, { env, getDb, getSafetyRuntime, createR
       try { reviewer = await factory({ env, getSafetyRuntime: safety, log }); } catch (err) { log(`[ato] grey-zone review OFF: ${errorCode(err)}`); }
     }
     prevention = mod.createAtoPrevention({
-      getDb, reviewer, log,
+      getDb, reviewer, log, notifier: runtime.notifier,
       getRegistry: () => safety()?.registry ?? null,
       getAudit: () => safety()?.audit ?? null,
       getControls: () => safety()?.controls ?? null
@@ -139,6 +154,59 @@ async function attachPrevention(runtime, { env, getDb, getSafetyRuntime, createR
     runtime.ingestion.setPrevention?.(null);
     off(`start_failed:${errorCode(err)}`);
   }
+}
+
+/** Plan ATO-3 (R7): seller notifications need migration 024; SMTP from env (Mailpit 127.0.0.1:1025 by default). Failure
+ *  leaves them OFF with a code-only reason; ingestion, prevention and recovery continue (recovery steps then send nothing). */
+async function attachNotifications(runtime, { env, getDb, loadNotifications, log }) {
+  const off = (reason) => { runtime.notifier = null; runtime.notificationsStatus = { enabled: false, reason }; log(`[ato] notifications OFF: ${reason}`); };
+  if (String(env.ATO_NOTIFICATIONS ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  try { await getDb().count('seller_notifications'); } catch (err) { return off(isMissingAtoTable(err) ? 'migration_024_missing' : `db_probe_failed:${errorCode(err)}`); }
+  try {
+    const mod = await loadNotifications();
+    if (typeof mod?.createSellerNotifier !== 'function') throw Object.assign(new Error('notifier module has no createSellerNotifier'), { code: 'notifier_module_invalid' });
+    const notifier = await mod.createSellerNotifier({ getDb, env, log });
+    runtime.notifier = notifier;
+    runtime.notificationsStatus = { enabled: true, reason: null };
+    runtime.ingestion?.setNotifier?.(notifier);
+    log(`[ato] notifications on (smtp ${notifier.smtp?.host ?? '?'}:${notifier.smtp?.port ?? '?'})`);
+  } catch (err) {
+    off(`start_failed:${errorCode(err)}`);
+  }
+}
+
+/** Plan ATO-3: analyst recovery. Needs migrations 022 + 023 (identities, holds). The simulated verifier comes from the
+ *  gateway (createVerifier; boot never imports the simulator: label wall) unless ATO_RECOVERY_SIM_VERIFIER=false. */
+async function attachRecovery(runtime, { env, getDb, getSafetyRuntime, createVerifier, loadRecovery, log }) {
+  const off = (reason) => { runtime.recovery = null; runtime.recoveryStatus = { enabled: false, reason }; log(`[ato] recovery OFF: ${reason}`); };
+  if (String(env.ATO_RECOVERY ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  try { await getDb().count('seller_identities'); await getDb().count('ato_payout_holds'); } catch (err) { return off(isMissingAtoTable(err) ? 'migration_missing' : `db_probe_failed:${errorCode(err)}`); }
+  try {
+    const mod = await loadRecovery();
+    if (typeof mod?.createRecoveryService !== 'function') throw Object.assign(new Error('recovery module has no createRecoveryService'), { code: 'recovery_module_invalid' });
+    let verifier = null;
+    if (String(env.ATO_RECOVERY_SIM_VERIFIER ?? 'true').toLowerCase() !== 'false' && typeof createVerifier === 'function') {
+      try { verifier = createVerifier({ getDb }) ?? null; } catch (err) { log(`[ato] recovery verifier OFF: ${errorCode(err)}`); }
+    }
+    const safety = () => { try { return (typeof getSafetyRuntime === 'function' ? getSafetyRuntime() : null) ?? null; } catch { return null; } };
+    runtime.recovery = mod.createRecoveryService({ getDb, notifier: runtime.notifier, verifier, getAudit: () => safety()?.audit ?? null, getLabelStore: () => safety()?.labelStore ?? null, log });
+    runtime.recoveryStatus = { enabled: true, reason: null, verifier: verifier ? 'simulated' : 'none' };
+    log(`[ato] recovery on (verifier: ${verifier ? 'simulated identities only' : 'none, analyst attestation'})`);
+  } catch (err) {
+    off(`start_failed:${errorCode(err)}`);
+  }
+}
+
+/** Plan ATO-3 ruling 5 backstop: the prevention hold sweeper also releases HELD case-bound holds whose case is missing or
+ *  terminal (accounts still RECOVERING keep theirs). The recovery service's readers throw on read errors (fail closed). */
+function attachHoldBackstop(runtime, { log }) {
+  if (!runtime.prevention || !runtime.recovery || typeof runtime.prevention.setHoldBackstop !== 'function') return;
+  try {
+    runtime.prevention.setHoldBackstop(() => {
+      const recovery = runtime.recovery;
+      return recovery ? recovery.releaseOrphanedHolds() : undefined;
+    });
+  } catch (err) { log(`[ato] hold backstop OFF: ${errorCode(err)}`); }
 }
 
 /** F4: inside its own try — a failure leaves ingestion as it is and reports start_failed:<code>; never throws into boot. */
@@ -159,6 +227,24 @@ function startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log 
     runtime.schedulerStatus = { enabled: false, reason: `start_failed:${errorCode(err)}` };
     log(`[ato] simulator schedule OFF: ${runtime.schedulerStatus.reason}`);
   }
+}
+
+/** Drains the notifier (bounded by the shared deadline) and stops it. null when there is no notifier. Never throws. */
+async function stopNotifier(runtime, { deadline, timeout, log }) {
+  const notifier = runtime?.notifier;
+  if (!notifier) return null;
+  runtime.notifier = null;
+  runtime.notificationsStatus = { enabled: false, reason: 'stopped' };
+  let r = 'stopped';
+  try {
+    const left = Math.max(0, deadline - Date.now());
+    r = await Promise.race([Promise.resolve().then(() => notifier.drain({ timeoutMs: left })).then(() => 'stopped'), timeout]);
+    if (r === 'timeout') log('[ato] notifications stop: stop_timeout');
+  } catch (err) {
+    log(`[ato] notifications stop: ${errorCode(err)}`);
+  }
+  try { notifier.stop(); } catch { /* best effort */ }
+  return r;
 }
 
 /** Shutdown: stops the simulator schedule (awaiting an in-flight tick), then awaits ingestion stop() (which waits for an
@@ -185,7 +271,11 @@ export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = conso
       if ((await Promise.race([Promise.resolve(scheduler.stop?.()).then(() => 'stopped'), timeout])) === 'timeout') log('[ato] simulator stop: stop_timeout');
     }
     const ingestion = runtime?.ingestion;
-    if (!ingestion) return 'idle';
+    if (!ingestion) {
+      // ATO-3: notifications (and recovery) run without ingestion; their notifier still drains at shutdown.
+      const drained = await stopNotifier(runtime, { deadline, timeout, log });
+      return drained === null ? 'idle' : drained;
+    }
     runtime.ingestion = null;
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
     let result = await Promise.race([Promise.resolve(ingestion.stop()).then(() => 'stopped'), timeout]);
@@ -200,6 +290,8 @@ export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = conso
       const p = await Promise.race([Promise.resolve().then(() => prevention.stop({ timeoutMs: left })).then(() => 'stopped'), timeout]);
       if (p === 'timeout') { log('[ato] prevention stop: stop_timeout'); result = 'timeout'; }
     }
+    // Notifications last (prevention and ingestion may still have queued messages): drain within the shared cap, then stop.
+    if ((await stopNotifier(runtime, { deadline, timeout, log })) === 'timeout') result = 'timeout';
     return result;
   } catch (err) {
     log(`[ato] ingestion stop: ${errorCode(err)}`);
