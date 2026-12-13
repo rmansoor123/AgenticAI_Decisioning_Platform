@@ -623,6 +623,8 @@ PATCH /:id/status    GET /stats
 
 **Seller ATO** ✅ AGENT WIRED — `/api/ato`
 ```
+GET  /                              paginated evaluation summaries (ATO-1 fix 3)
+GET  /security/{status,overview,sellers,sellers/:id/timeline,events}   ATO-1 security API (see the ATO section)
 GET  /events
 GET  /events/:eventId
 POST /evaluate                      runs ATODetectionAgent
@@ -1236,6 +1238,64 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **Integration:** 11 files, 85 tests pass (7/7 phase e).
   - **Snapshots:** policy modes and containment identical. Controls identical except the kill-switch timestamp (the phase-a suite toggles it off→on→off). Row counts for 7 production tables unchanged.
   - **Paid:** $0.
+
+## ATO — identity & signals (ATO-1)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-12-ato-design.md` · `docs/superpowers/plans/2026-12-12-ato-1-identity-signals.md`. Task briefs in `.superpowers/sdd/2026-12-12-ato-1-identity-signals/`.
+- **Scope:** ATO-1 records scores and bands only. Nothing is stepped up, revoked, held or locked; no policy, containment or control changes. Paid spend $0.
+- **Migration 022** (`backend/shared/common/migrations/022-ato-identity.pg.sql`, also in `init-postgres.sql`):
+  - Tables: `seller_identities`, `auth_devices`, `auth_sessions`, `auth_events`, `account_change_journal`, `ip_reputation`, `ato_ground_truth`.
+  - The journal is append-only by trigger: UPDATE (including an upsert on an existing id) and TRUNCATE are rejected; DELETE only for `simulated` rows (cleanup).
+  - Without the migration: ingestion OFF (`migration_022_missing`), `/api/ato/security/*` 503, boot continues.
+- **Core** (`backend/agents/core/account-security/`, domain-neutral, never names the seller domain; an import-boundary test enforces it):
+  - Stores: events, sessions, devices, journal, IP reputation. Queries return newest first, so a limit keeps the newest rows; the simulator publishes in ts order so insertion order tracks ts.
+  - `features.json` (`ato-features-v1`): the one feature definition (lookbacks, rounding, travel minimum distance 100 km); ATO-4 ports it to Python.
+  - Scorer: weighted sum capped at 100. Critical factors force high: impossible travel ≥ 1000 km/h, in-session device switch.
+- **Bands (ThresholdManager, not the spec's numbers):** grey from `AUTO_APPROVE_MAX_RISK + 1`, high from `AUTO_REJECT_MIN_RISK`, read from the ThresholdManager for `ATO_DETECTION` at score time. The live baseline is **30/80**, so bands are low < 31, grey 31–79, high ≥ 80, not the spec's 31/66. Why: the spec assumed the ATO agent's `|| 31` / `|| 66` fallbacks, but `BASELINE_THRESHOLDS` is `{ AUTO_APPROVE_MAX_RISK: 30, AUTO_REJECT_MIN_RISK: 80 }`, so the agent itself decides at 30/80 and those fallbacks never apply. ATO-1 bands the same way the agent decides. The 31/66 fallback is used only when a value is missing or the manager throws. Every score records the `bands` it used.
+- **Seller wiring** (`backend/services/ato/`):
+  - Weights `config/ato-weights-v1.json`; every score records `weightsVersion`, `featuresVersion` and `bands`.
+  - Ingestion consumer group `ato-ingestion` (Kafka group `ato-ingestion-auth-events`) on `auth.events` (key `sellerId`).
+  - Validation: `simulated: true` + `runId` required; fingerprint hashed into `device_id = sha256(sellerId:fingerprint)` and dropped.
+  - Idempotent by `event_id` (the `auth_events` row is written last). A failed attempt is retried once, then counted (`failed`, `lastFailureCode`).
+  - `ATO_INGESTION` defaults to **true**; `ATO_INGESTION=false` disables it. Kafka unavailable (the streaming factory fell back to the in-process engine) leaves it OFF (`kafka_unavailable`). Gateway shutdown awaits `stop()` for at most 5 s.
+- **Kafka privacy:** `backend/streaming/private-topics.js`. `auth.events` is never bridged to the WebSocket bus (produce path and consumer path, both engines).
+- **Simulator** (`backend/services/ato/simulator/`):
+  - Seeded personas, benign traffic with false-positive bait, and five campaigns: credential stuffing, phishing, SIM swap, session hijack, MFA fatigue.
+  - **Deterministic definition (F10):** same (seed, worldSeed, anchor, sellers, minutes, historyDays, campaigns) → identical plan. The coverage passes `ensureMethodCoverage` (≥ 4 accounts: every MFA method appears; ≥ 8: at least two push accounts) and then `ensureDiversity` (every benign chore and bait is assigned; with ≥ 8 accounts every attacker city, UA and network slot also occurs in benign traffic), run over the sellerId-sorted personas, are part of that definition, as is the IP allocation order. Input seller order does not matter.
+  - **Label wall extends to the event payload:** no identifier, IP range or vocabulary in emitted events separates attackers from benign accounts (session ids numbered in ts order, opaque fingerprints, one shared IP allocator, attacker cities/UAs/networks also used benignly, MFA prompts follow the method in force). `simulator-leakage.test.js` checks single fields and joint combinations.
+  - Ground truth only in `ato_ground_truth` through `simulator/ground-truth-store.js` (`label-wall.test.js`: no detection module imports it or names its table, even transitively).
+  - CLI:
+    - `npm run ato:simulate -- --seed N [--minutes 60] [--campaigns a,b|none] [--sellers 30] [--history-days 14] [--max-events 20000] [--anchor ISO] [--dry-run] [--wait]` (`--history-days` 6–30; campaigns need ≥ 8 sellers);
+    - `--cleanup <runId>`, `--status <runId>`.
+  - A seller is in at most one uncleaned run.
+  - Optional scheduler `ATO_SIMULATOR_SCHEDULE=true` (**off by default**; `ATO_SIMULATOR_INTERVAL_MS` ≥ 30 min, `ATO_SIMULATOR_WORLD_SEED`). The gateway injects it, so boot never reaches the ground-truth module.
+- **API** `/api/ato/security`:
+  - Open: `/status` (explicit key whitelist), `/overview?hours=` (aggregates only).
+  - Admin read token (`X-Safety-Admin-Token`): `/sellers`, `/sellers/:sellerId/timeline`, `/events` (emails, phones and bank values masked; device ids shortened).
+  - CORS restricted like `/api/trust-safety`. No WS events. No route exposes ground truth.
+- **Defect fixes (spec §9):**
+  1. The ATO agent's `get_session_risk_profile` reads `updateType`/`fieldChanged`. **This changes live ATO agent inputs: critical-change detection now matches real `profile_updates` rows** (it was always empty).
+  2. PayoutRisk `check_bank_change_timing` matches `updateType` rows. **This changes live PayoutRisk agent inputs: recent bank changes now count** (bank-change timing never matched before).
+  3. `GET /api/ato` (paginated summaries, no device/location) feeds the Overview.
+  4. One `ATO_DOMAIN_WEIGHT = 0.14` (`risk-profile/weights.js`). `emitRiskEvent`'s ATO weight rose from 0.12, so composite scores with ATO events rise slightly.
+  5. Dead `performATOEvaluation` removed.
+- **Not changed in ATO-1:** `POST /api/ato/evaluate` (its thin-wrapper conversion is deferred to ATO-2); no policies, no actions (no step-up, revoke, hold or lock); no audit hooks.
+- **UI:** sidebar **Account Security**:
+  - `/ato` (ATO Overview: ingestion, score distribution, riskiest sellers [admin], ATO Live evaluations);
+  - `/ato/sellers/:sellerId` (Seller Security Timeline, admin);
+  - `/ato/live` (unchanged).
+- **Known limits:**
+  - The streaming engine commits on buffering (at-most-once across a crash). A crash between state writes and the event row can double-count one device counter.
+  - Scores of cross-seller IP velocity can differ slightly between runs, because the engine interleaves partitions.
+  - The open overview reads at most 20,000 events per window, uncached (flagged for review).
+  - The scheduler's later ticks plan with the persona MFA, not with changes made by earlier ticks' attacks.
+  - Simulated IP ranges and the city table are synthetic.
+  - Benign bait rates are above real-world rates so the no-leakage properties hold on every seed. Offline (fake db, 61 seeds, 8 sellers) 12–21% of scored benign events band high; revisit with ATO-4. Small (8-seller) runs are easier than default-size runs: benchmark at default size or larger.
+- **Tests:**
+  - Unit: `npx vitest run backend/agents/core/account-security backend/services/ato backend/streaming/__tests__ backend/services/risk-profile backend/services/business/__tests__/seller-ato-router.test.js backend/agents/specialized/__tests__/ato-profile-fixes.test.js backend/gateway/__tests__/safety-cors.test.js`.
+  - Integration (gateway stopped; Postgres with migration 022, Kafka; free): `npm run test:integration:ato` runs `backend/services/ato/__tests__/ato-1.integration.js`. It writes one simulator run (8 free sellers, 6 days of history, 30 live minutes, all five campaigns) on its own consumer group `ato-ingestion-it-<tag>`, checks scores, idempotency, the security API, the journal trigger (in a rolled-back transaction), that nothing reaches the WS bus and that policy/containment/controls and 7 production tables are unchanged, then deletes the run by runId and asserts zero rows remain.
+- **Real results (13b):**
+  - _To be filled by the controller after the live run: migration 022 applied, gateway boot line, integration pass counts, run size and ingestion time, score distribution (benign and per attack), live scoring p50/p95, snapshots, cleanup._
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
