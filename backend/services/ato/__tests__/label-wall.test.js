@@ -9,8 +9,9 @@ const GT = path.join(BACKEND, 'services/ato/simulator/ground-truth-store.js');
 const SIM = path.join(BACKEND, 'services/ato/simulator');
 // tables.js only lists table names for the missing-migration check; it reads nothing.
 const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/ato/tables.js')]);
-// Detection entry points (plan-writer ruling 8) plus the boot wiring that starts them (runtime.js imports nothing; the direct scan covers it).
-const DETECTION_ENTRIES = ['services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js'].map(p => path.join(BACKEND, p));
+// Detection entry points (plan-writer ruling 8), the boot wiring that starts them (runtime.js imports nothing; the direct
+// scan covers it) and the security API that serves their output (Task 10).
+const DETECTION_ENTRIES = ['services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js', 'services/ato/api.js', 'services/ato/overview.js'].map(p => path.join(BACKEND, p));
 const TABLE = 'ato_ground_truth';
 
 /** F1: the table-name check as one helper, so the self-test exercises the exact predicate the scan uses. */

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import cors from 'cors';
-import { isTrustSafetyPath, isMessagingPath, safetyCorsDelegate } from '../safety-cors.js';
+import { isTrustSafetyPath, isMessagingPath, isAtoSecurityPath, safetyCorsDelegate } from '../safety-cors.js';
 
 describe('isTrustSafetyPath', () => {
   it('matches the safety API case-insensitively', () => {
@@ -50,5 +50,29 @@ describe('safety CORS delegate', () => {
   it('allows the per-reviewer token header on trust-safety preflights (plan e Task 4)', async () => {
     const r = await fetch(base + '/api/trust-safety/status', { method: 'OPTIONS', headers: { Origin: 'http://ui.test', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'x-safety-reviewer-token' } });
     expect(String(r.headers.get('access-control-allow-headers')).toLowerCase()).toContain('x-safety-reviewer-token');
+  });
+});
+
+describe('ATO security API CORS (ATO-1 R9)', () => {
+  let server, base;
+  beforeAll(() => {
+    const app = express();
+    app.use(cors(safetyCorsDelegate(['http://ui.test'])));
+    app.get('/api/ato/security/status', (_q, r) => r.json({}));
+    app.get('/api/ato/stats', (_q, r) => r.json({}));
+    server = app.listen(0);
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  afterAll(() => server.close());
+  const acao = async (path, origin) => (await fetch(base + path, { headers: { Origin: origin } })).headers.get('access-control-allow-origin');
+
+  it('isAtoSecurityPath matches only the security sub-API', () => {
+    for (const p of ['/api/ato/security', '/api/ato/security/sellers', '/API/ATO/Security/events']) expect(isAtoSecurityPath(p)).toBe(true);
+    for (const p of ['/api/ato', '/api/ato/stats', '/api/ato/securityX']) expect(isAtoSecurityPath(p)).toBe(false);
+  });
+  it('restricts the security API to the UI origins and leaves the legacy ATO routes open', async () => {
+    expect(await acao('/api/ato/security/status', 'http://evil.test')).toBeNull();
+    expect(await acao('/api/ato/security/status', 'http://ui.test')).toBe('http://ui.test');
+    expect(await acao('/api/ato/stats', 'http://evil.test')).toBe('*');
   });
 });

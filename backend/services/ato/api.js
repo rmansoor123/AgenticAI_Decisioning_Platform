@@ -1,0 +1,171 @@
+// backend/services/ato/api.js
+/**
+ * /api/ato/security (plan ATO-1 ruling 15, R9). Open: ingestion/scheduler status and window aggregates (no ids, IPs or
+ * contact data). Admin read token: per-seller rankings, the Seller Security Timeline and raw scored events, with
+ * emails, phones and bank values masked and device ids shortened. No WS events. Read-only: nothing here changes a
+ * session, device, identity, policy or control.
+ * Query parameters are validated strictly: anything outside the documented range answers 400 with a fixed message
+ * (the raw input is never echoed). Errors answer with a code only (never a message).
+ */
+import express from 'express';
+import { EventStore } from '../../agents/core/account-security/events.js';
+import { SessionStore } from '../../agents/core/account-security/sessions.js';
+import { DeviceStore } from '../../agents/core/account-security/devices.js';
+import { ChangeJournal } from '../../agents/core/account-security/journal.js';
+import { AUTH_EVENT_TYPES } from '../../agents/core/account-security/event-types.js';
+import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
+import { IdentityStore } from './identity-store.js';
+import { ACCOUNT_FIELD, JOURNAL_ACTORS, SELLER_ID_RE } from './constants.js';
+import { isMissingAtoTable } from './tables.js';
+import { maskChangeValue, maskEmail, maskIdentity, maskMfa } from './mask.js';
+import { summarizeEvents } from './overview.js';
+import { errorCode } from './ingestion.js';
+
+const RANK = { low: 0, grey: 1, high: 2 };
+const BANDS = Object.keys(RANK);
+export const MAX_HOURS = 720;
+export const SELLERS_PAGE_MAX = 200;
+export const EVENTS_PAGE_MAX = 500;
+const WINDOW_SCAN = 20000;
+const short = (id) => (id ? String(id).slice(0, 12) : null);
+const sinceOf = (hours) => new Date(Date.now() - hours * 3600e3).toISOString();
+const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
+
+class BadQuery extends Error {}
+/** An integer query parameter in [min, max]; absent -> dflt; anything else (non-digits, repeated, out of range) -> 400. */
+function intParam(q, name, dflt, min, max) {
+  const v = q[name];
+  if (v === undefined) return dflt;
+  const n = typeof v === 'string' && /^\d{1,6}$/.test(v) ? Number(v) : NaN;
+  if (!(n >= min && n <= max)) throw new BadQuery(`invalid ${name}: expected an integer ${min}..${max}`);
+  return n;
+}
+function enumParam(q, name, allowed) {
+  const v = q[name];
+  if (v === undefined) return null;
+  if (typeof v !== 'string' || !allowed.includes(v)) throw new BadQuery(`invalid ${name}: expected one of the documented values`);
+  return v;
+}
+
+export const eventView = (e) => ({
+  eventId: e.eventId, type: e.type, ts: e.ts, sellerId: e.sellerId, sessionId: e.sessionId ?? null, deviceId: short(e.deviceId),
+  ip: e.ip ?? null, city: e.geo?.city ?? null, country: e.geo?.country ?? null, networkType: e.networkType ?? null, asn: e.asn ?? null,
+  userAgent: e.userAgent ?? null, outcome: e.outcome ?? null, mfaMethod: e.mfaMethod ?? null, channel: e.channel ?? null, amount: e.amount ?? null,
+  change: e.change ? { field: e.change.field, after: maskChangeValue(e.change.field, e.change.field === 'mfa' ? { enabled: true, method: e.change.after?.method } : e.change.after) } : null,
+  score: e.score ? { value: e.score.value, band: e.score.band, critical: e.score.critical, factors: e.score.factors, weightsVersion: e.score.weightsVersion, featuresVersion: e.score.featuresVersion, bands: e.score.bands } : null,
+  runId: e.runId ?? null
+});
+export const sessionView = (s) => ({
+  sessionId: s.sessionId, deviceId: short(s.deviceId), ip: s.ip ?? null, city: s.geo?.city ?? null, country: s.geo?.country ?? null,
+  networkType: s.networkType ?? null, userAgent: s.userAgent ?? null, createdAt: s.createdAt, lastSeenAt: s.lastSeenAt, status: s.status,
+  riskScore: s.riskScore ?? null, riskBand: s.riskBand ?? null, mfaMethod: s.mfaMethod ?? null
+});
+export const deviceView = (d) => ({ deviceId: short(d.deviceId), firstSeen: d.firstSeen, lastSeen: d.lastSeen, loginCount: d.loginCount, failedLoginCount: d.failedLoginCount, challengeCount: d.challengeCount, trust: d.trust });
+export const journalView = (j) => ({ entryId: j.entryId, field: j.field, before: maskChangeValue(j.field, j.before), after: maskChangeValue(j.field, j.after), actor: j.actor, sessionId: j.sessionId ?? null, sourceEventId: j.sourceEventId, compensates: j.compensates ?? null, ts: j.ts });
+
+/** One component's status: boot's { enabled, reason } plus the live status() counters (codes and counts only). */
+function componentStatus(base, live) {
+  const out = { ...(base || { enabled: false, reason: 'not_started' }) };
+  if (!live) return out;
+  try {
+    Object.assign(out, live.status());
+  } catch (err) {
+    out.statusError = safeCode(err);
+  }
+  // a component that switched itself off (e.g. the scheduler halting on a missing table) must not read enabled:false, reason:null
+  if (out.enabled === false && !out.reason) out.reason = out.lastError ? `halted:${out.lastError}` : 'halted';
+  return out;
+}
+
+export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = requireSafetyAdminRead() }) {
+  const router = express.Router();
+  const stores = () => {
+    const opts = { getDb, accountField: ACCOUNT_FIELD };
+    return { events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts), journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), identities: new IdentityStore({ getDb }) };
+  };
+  const fail = (res, err) => {
+    if (err instanceof BadQuery) return res.status(400).json({ success: false, error: err.message });
+    return isMissingAtoTable(err)
+      ? res.status(503).json({ success: false, error: 'ATO tables missing: apply migration 022', migrationRequired: true })
+      : res.status(500).json({ success: false, error: `ato_api_error:${safeCode(err)}` });
+  };
+  const window = (hours) => stores().events.listWindow({ sinceIso: sinceOf(hours), limit: WINDOW_SCAN });
+
+  router.get('/status', (_req, res) => {
+    const rt = getRuntime?.() || null;
+    res.json({ success: true, data: { ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion), scheduler: componentStatus(rt?.schedulerStatus, rt?.scheduler) } });
+  });
+
+  router.get('/overview', async (req, res) => {
+    try {
+      const hours = intParam(req.query, 'hours', 24, 1, MAX_HOURS);
+      const since = sinceOf(hours);
+      const { events, truncated } = await stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN });
+      res.json({ success: true, data: { hours, since, ...summarizeEvents(events, { truncated }) } });
+    } catch (err) { fail(res, err); }
+  });
+
+  router.get('/sellers', adminRead, async (req, res) => {
+    try {
+      const hours = intParam(req.query, 'hours', 24, 1, MAX_HOURS);
+      const limit = intParam(req.query, 'limit', 50, 1, SELLERS_PAGE_MAX);
+      const band = enumParam(req.query, 'band', BANDS);
+      const s = stores();
+      const { events, truncated } = await window(hours);
+      const by = new Map();
+      for (const e of events) {
+        if (!e.score) continue;
+        const cur = by.get(e.sellerId) || { sellerId: e.sellerId, maxScore: -1, maxBand: 'low', scored: 0, high: 0, lastEventAt: null };
+        cur.scored++;
+        if (e.score.band === 'high') cur.high++;
+        if (e.score.value > cur.maxScore) cur.maxScore = e.score.value;
+        if ((RANK[e.score.band] ?? -1) > RANK[cur.maxBand]) cur.maxBand = e.score.band;
+        if (!cur.lastEventAt || e.ts > cur.lastEventAt) cur.lastEventAt = e.ts;
+        by.set(e.sellerId, cur);
+      }
+      const ranked = [...by.values()]
+        .filter(x => !band || x.maxBand === band)
+        .sort((a, b) => RANK[b.maxBand] - RANK[a.maxBand] || b.maxScore - a.maxScore || a.sellerId.localeCompare(b.sellerId))
+        .slice(0, limit);
+      const identities = await Promise.all(ranked.map(x => s.identities.get(x.sellerId)));
+      const sellers = ranked.map((x, i) => ({ ...x, email: maskEmail(identities[i]?.email ?? null), mfa: maskMfa(identities[i]?.mfa), simulated: identities[i]?.simulated === true }));
+      res.json({ success: true, data: { hours, truncated, sellers } });
+    } catch (err) { fail(res, err); }
+  });
+
+  router.get('/sellers/:sellerId/timeline', adminRead, async (req, res) => {
+    const { sellerId } = req.params;
+    if (!SELLER_ID_RE.test(sellerId)) return res.status(400).json({ success: false, error: 'invalid sellerId' });
+    try {
+      const s = stores();
+      const identity = await s.identities.get(sellerId);
+      if (!identity) return res.status(404).json({ success: false, error: 'no identity for this seller (not part of a simulator run)' });
+      const [sessions, devices, events, journal] = await Promise.all([
+        s.sessions.listByAccount(sellerId, 200), s.devices.listByAccount(sellerId, 100),
+        s.events.list({ by: 'account', key: sellerId, limit: 500, order: 'desc' }), s.journal.list(sellerId, { limit: 200 })
+      ]);
+      res.json({
+        success: true,
+        data: {
+          identity: maskIdentity(identity), sessions: sessions.map(sessionView), devices: devices.map(deviceView),
+          events: events.map(eventView), journal: journal.map(journalView),
+          scoreHistory: events.filter(e => e.score).map(e => ({ ts: e.ts, type: e.type, value: e.score.value, band: e.score.band })).reverse()
+        }
+      });
+    } catch (err) { fail(res, err); }
+  });
+
+  router.get('/events', adminRead, async (req, res) => {
+    try {
+      const hours = intParam(req.query, 'hours', 24, 1, MAX_HOURS);
+      const limit = intParam(req.query, 'limit', 100, 1, EVENTS_PAGE_MAX);
+      const band = enumParam(req.query, 'band', BANDS);
+      const type = enumParam(req.query, 'type', AUTH_EVENT_TYPES);
+      const { events, truncated } = await window(hours);
+      const picked = events.filter(e => (!band || e.score?.band === band) && (!type || e.type === type)).reverse().slice(0, limit);
+      res.json({ success: true, data: { hours, truncated, events: picked.map(eventView) } });
+    } catch (err) { fail(res, err); }
+  });
+
+  return router;
+}

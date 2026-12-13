@@ -374,6 +374,8 @@ import { createSellerAppealsRouter } from '../services/trust-safety/appeals/sell
 import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/governance/fairness-runner.js';
 import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
+import { getAtoRuntime } from '../services/ato/runtime.js';
+import { createAtoSecurityRouter } from '../services/ato/api.js';
 import { startAtoSimulatorSchedule, runScheduledTick } from '../services/ato/simulator/scheduler.js';   // injected: boot must not reach ground truth (label wall)
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
@@ -931,6 +933,8 @@ app.get('/api', (req, res) => {
 
 // Business Services
 app.use('/api/onboarding', sellerOnboardingRouter);
+// ATO-1 security API (open status + aggregates; sellers, timelines and events behind the admin read token).
+app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime }));
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);
