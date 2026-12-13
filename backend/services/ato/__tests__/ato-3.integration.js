@@ -173,25 +173,35 @@ const reverifyUntilPassed = async (prefix, caseId) => {
   }
   return r;
 };
-let s1, s2, case1, case2, originals1, rollbackIds1;
+/** An attacker device of the seller's label that the seller's device table knows (the claimant device must resolve by
+ *  prefix); a SIM-swap phone change via support carries no device, a failed login may not register one. null if none. */
+async function attackerDeviceOf(sellerId) {
+  const label = labels.find(l => l.sellerId === sellerId && l.attackType !== 'credential_stuffing');
+  if (!label) return null;
+  const known = new Set((await db().query('auth_devices', "data->>'sellerId' = ?", [sellerId], 5000)).map(data).filter(d => d?.sellerId === sellerId).map(d => d.deviceId));
+  for (const id of label.eventIds) { const d = data(await db().getById('auth_events', 'event_id', id))?.deviceId ?? null; if (d && known.has(d)) return d; }
+  return null;
+}
+let s1, s2, s1Device, case1, case2, originals1, rollbackIds1;
+/** Later tests depend on the precondition test and the held / funds-lost paths: fail with a clear message, not a TypeError. */
+const need = (what, ...values) => { if (values.some(v => v === undefined || v === null)) throw new Error(`precondition failed: ${what} (an earlier test of this suite did not complete)`); };
 
 describe('ATO-3 on the real stack (recovery + notifications)', () => {
-  it('the run has at least two account-takeover sellers with a bank change and a payout', async () => {
+  it('the run has at least two account-takeover sellers with a bank change and a payout; s1 has a registered attacker device', async () => {
     const list = await attackedSellers();
     console.log(`[ato-3] ${RUN_ID}: ${plan.events.length} events, ${labels.length} labels, ${list.length} takeover sellers with bank + payout`);
     expect(list.length).toBeGreaterThanOrEqual(2);
-    [s1, s2] = [list[0].sellerId, list[1].sellerId];
+    // Deterministic: the first seller (in attackedSellers order) whose attacker device is registered in auth_devices.
+    for (const l of list) { const d = await attackerDeviceOf(l.sellerId); if (d) { s1 = l.sellerId; s1Device = d; break; } }
+    if (!s1) throw new Error(`no takeover seller of ${RUN_ID} has an attacker device registered in auth_devices (the claimant-failure check needs one); rerun with another seed`);
+    s2 = list.find(l => l.sellerId !== s1).sellerId;
     expect(s1).not.toBe(s2);
   });
 
   it('held path: freeze, attacker re-verify fails, owner passes, reset, guarded bank rollback, release, guarded unlock', async () => {
+    need('s1 with an attacker device', s1, s1Device);
     const label = labels.find(l => l.sellerId === s1 && l.attackType !== 'credential_stuffing');
-    // An attacker device the seller's device table knows (the claimant device must resolve by prefix); a SIM-swap phone
-    // change via support carries no device, a failed login may not register one.
-    const known = new Set((await db().query('auth_devices', "data->>'sellerId' = ?", [s1], 5000)).map(data).filter(d => d?.sellerId === s1).map(d => d.deviceId));
-    let attackerDevice = null;
-    for (const id of label.eventIds) { const d = data(await db().getById('auth_events', 'event_id', id))?.deviceId ?? null; if (d && known.has(d)) { attackerDevice = d; break; } }
-    expect(attackerDevice).toBeTruthy();
+    const attackerDevice = s1Device;
     expect((await call('/held/cases', { body: { sellerId: s1 } })).status).toBe(401);                                // admin token alone is no reviewer
     expect((await call('/held/cases', { admin: false, reviewer: tokens.a, body: { sellerId: s1 } })).status).toBe(401); // a reviewer without the admin token
     let r = await call('/held/cases', { reviewer: tokens.a, body: { sellerId: s1 } });
@@ -217,7 +227,8 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
     const bankEventId = label.eventIds.find(id => plan.events.find(e => e.eventId === id)?.type === 'BANK_CHANGED');
     expect(entries.map(e => e.entryId)).toContain(`JRN-${bankEventId}`);
     originals1 = JSON.stringify((await db().query('account_change_journal', "data->>'sellerId' = ?", [s1], 5000)).map(data).filter(e => !e.compensates).sort((a, b) => a.entryId.localeCompare(b.entryId)));
-    // Release refuses while any in-window bank change is uncompensated: every window entry is rolled back.
+    // Release refuses while any in-window bank change is uncompensated (and until the bank on file is the windowStart
+    // bank); rollback is all or nothing per field: every window entry is rolled back.
     rollbackIds1 = entries.map(e => e.entryId);
     expect((await call(`/held/cases/${case1}/release`, { reviewer: tokens.a })).status).toBe(409);                  // release before rollback
     expect((await call(`/held/cases/${case1}/rollback`, { reviewer: tokens.a, body: { entryIds: rollbackIds1 } })).body).toEqual({ success: false, error: 'second_reviewer_required' });
@@ -237,10 +248,14 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
     expect(r.body.data).toMatchObject({ status: 'RESOLVED', step: 'UNLOCKED', outcome: 'recovered' });
     const after = data(await db().getById('seller_identities', 'seller_id', s1));
     expect(after.state).toBe('ACTIVE');
+    // I4: the rollback (every window entry, MFA changes included) never re-enabled MFA or undid the reset
+    expect(after.mfa.enabled).toBe(false);
+    expect(after.passwordResetRequired).toBe(true);
     expect(Math.abs(Date.parse(after.watchUntil) - (Date.now() + RECOVERY_CONFIG.watchDays * 86400000))).toBeLessThan(5 * 60000);
   });
 
   it('the journal stayed append-only: originals unchanged, every compensation points at one of them', async () => {
+    need('the held path', s1, case1, originals1, rollbackIds1);
     const all = (await db().query('account_change_journal', "data->>'sellerId' = ?", [s1], 5000)).map(data);
     expect(JSON.stringify(all.filter(e => !e.compensates).sort((a, b) => a.entryId.localeCompare(b.entryId)))).toBe(originals1);
     const comps = all.filter(e => e.compensates && e.caseId === case1);
@@ -251,6 +266,7 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
   });
 
   it('funds-lost path: the settled attack payout under the rolled-back bank becomes funds_lost with one FUNDS_LOST risk event; abort keeps the account protected', async () => {
+    need('s2', s2);
     let r = await call('/lost/cases', { reviewer: tokens.a, body: { sellerId: s2 } });
     expect(r.status).toBe(201);
     case2 = r.body.data.caseId;
@@ -278,6 +294,7 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
   });
 
   it('F-S5: every FUNDS_LOST row of the run matches a rolled-back bank entry of its case with settled payouts', async () => {
+    need('the held and funds-lost paths', case1, case2);
     const rows = (await queryAllByRun(db(), 'risk_events', RUN_ID)).filter(e => e.eventType === 'FUNDS_LOST');
     console.log(`[ato-3] FUNDS_LOST rows ${rows.length}: ${JSON.stringify(rows.map(e => ({ caseId: e.metadata.caseId, amountUsd: e.metadata.amountUsd, payouts: e.metadata.payoutEventIds.length })))}`);
     expect(rows.length).toBeGreaterThanOrEqual(1);
@@ -299,6 +316,7 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
   });
 
   it('the recovered case labelled the action records of the rolled-back sessions in the window (analyst outcome, run-tagged, source ato_recovery)', async () => {
+    need('the held path', s1, case1);
     const c = data(await db().getById('cases', 'case_id', case1));
     const sessions = new Set(c.recovery.rollback.sessionIds || []);
     const expected = (await db().query('ato_actions', "data->>'sellerId' = ?", [s1], 5000)).map(data)
@@ -313,6 +331,7 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
   });
 
   it('every step was audited through the real sanitiser, with no identity values', () => {
+    need('the held and funds-lost paths', case1, case2);
     const steps = audit.events.filter(e => e.type === 'account_security.recovery_step' && e.refs[0] === case1).map(e => e.summary.action);
     expect([...new Set(steps)]).toEqual(['open', 'freeze', 'reverify', 'reset', 'rollback', 'release', 'unlock']);
     expect(audit.events.filter(e => e.type === 'account_security.funds_lost' && e.refs[0] === case2)).toHaveLength(1);
@@ -351,10 +370,23 @@ describe('ATO-3 on the real stack (recovery + notifications)', () => {
     expect(rows.filter(r => r.status !== 'SENT').map(r => `${r.kind}:${r.status}:${r.lastErrorCode}`)).toEqual([]);
     for (const k of ['account_locked', 'recovery_step', 'recovery_complete']) expect(rows.some(r => r.kind === k)).toBe(true);
     expect(rows.every(r => /@example\.test$/i.test(r.recipient))).toBe(true);
+    need('the held path', s1, case1);
     expect(rows.filter(r => r.caseId === case1).length).toBeGreaterThan(0);
+    // F-S3 end to end (final fix Minor 10): the attacker's addresses are @example.test too, so check the exact recipient of
+    // the pre-rollback mail of case1: the before of the earliest in-window email entry (the pre-takeover address).
+    const c1 = data(await db().getById('cases', 'case_id', case1));
+    const emailEntries = (await db().query('account_change_journal', "data->>'sellerId' = ?", [s1], 5000)).map(data)
+      .filter(e => e.sellerId === s1 && e.field === 'email' && !e.compensates && (e.actor === 'seller' || e.actor === 'system') && e.ts >= c1.recovery.windowStart && e.ts <= c1.recovery.windowEnd)
+      .sort((a, b) => a.ts.localeCompare(b.ts) || a.entryId.localeCompare(b.entryId));
+    const preTakeover = String(emailEntries.length ? emailEntries[0].before : data(await db().getById('seller_identities', 'seller_id', s1)).email).trim().toLowerCase();
+    const preRollback = rows.filter(r => r.caseId === case1 && (r.sourceRef === `${case1}:freeze` || r.sourceRef === `${case1}:reset` || String(r.sourceRef).startsWith(`${case1}:reverify:`)));
+    console.log(`[ato-3] case1 pre-rollback notifications ${preRollback.length} (${emailEntries.length} in-window email change(s))`);
+    expect(preRollback.some(r => r.kind === 'account_locked')).toBe(true);
+    expect(preRollback.filter(r => r.kind === 'recovery_step').length).toBeGreaterThanOrEqual(2);   // re-verify(s) + reset
+    for (const r of preRollback) expect(r.recipient).toBe(preTakeover);
     const msgs = await mail.searchRun(RUN_ID);
     expect(msgs.length).toBeGreaterThanOrEqual(Math.min(rows.length, 500));
-    for (const m of msgs.slice(0, 25)) {
+    for (const m of msgs) {   // every message of the run, not a sample
       const full = await mail.getMessage(m.ID);
       expect(String(full.Text)).not.toMatch(LINKISH);
       expect(String(full.Text)).not.toMatch(IDENTITY_VALUES);
