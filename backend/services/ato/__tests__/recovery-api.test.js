@@ -140,6 +140,20 @@ describe('open /status: RECOVERING accounts without a live recovery case', () =>
       expect(JSON.stringify(s)).not.toMatch(/boom|example\.test/);
     } finally { b.srv.close(); }
   });
+  it('fix 4: a failed read is cached as null for the TTL (a DB outage does not re-run the scan on every /status)', async () => {
+    const d = fakeQueryDb();
+    let queries = 0;
+    const failing = { ...d, query: async () => { queries++; throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' }); } };
+    const rt = { recoveryStatus: { enabled: true, reason: null, verifier: 'none' }, recovery: { status: () => ({}) } };
+    const a = mount(() => failing, rt);
+    try {
+      expect((await a.get()).recovery.recoveringWithoutCase).toBeNull();
+      const after = queries;
+      expect(after).toBeGreaterThan(0);
+      expect((await a.get()).recovery.recoveringWithoutCase).toBeNull();
+      expect(queries).toBe(after);
+    } finally { a.srv.close(); }
+  });
   it('a runtime with recovery OFF does not read the database', async () => {
     const d = fakeQueryDb();
     const a = mount(() => d, { recoveryStatus: { enabled: false, reason: 'disabled_by_env' }, recovery: null });
@@ -197,6 +211,55 @@ describe('orphaned case-hold backstop (wired into the prevention hold sweeper)',
     const rec = createRecoveryService({ getDb: () => failing, clock: () => Date.parse(T), log: () => {} });
     await expect(rec.releaseOrphanedHolds()).rejects.toMatchObject({ code: 'ECONNRESET' });
     for (const id of ['HLD-1', 'HLD-2', 'HLD-3']) expect(await statusOf(d, id)).toBe('HELD');
+  });
+
+  it('fix 1: a failure after one release (a phase-2 re-read throws) still audits and counts the hold already released', async () => {
+    const d = await setup();
+    await d.insert('ato_payout_holds', 'hold_id', 'HLD-4', hold('HLD-4', 'CASE-ATO-444444444444', 'SLR-B1'));   // a second orphan
+    let holdReads = 0;
+    const failing = { ...d, getById: async (t, pk, id) => {
+      if (t === 'ato_payout_holds' && ++holdReads === 2) throw Object.assign(new Error('blip'), { code: 'ECONNRESET' });
+      return d.getById(t, pk, id);
+    } };
+    const record = vi.fn();
+    const rec = createRecoveryService({ getDb: () => failing, clock: () => Date.parse(T), log: () => {}, getAudit: () => ({ record }) });
+    await expect(rec.releaseOrphanedHolds()).rejects.toMatchObject({ code: 'ECONNRESET' });
+    const released = [];
+    for (const id of ['HLD-1', 'HLD-4']) if (await statusOf(d, id) === 'RELEASED') released.push(id);
+    expect(released).toHaveLength(1);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls[0][0].refs).toContain(released[0]);
+    expect(rec.status().backstopReleased).toBe(1);
+  });
+
+  it('fix 1: a hold released by a concurrent close after the decisions is neither re-released nor audited again', async () => {
+    const d = await setup();
+    const racing = { ...d, getById: async (t, pk, id) => {
+      if (t === 'seller_identities' && id === 'SLR-B1') {   // the close of HLD-1's case lands between decision and release
+        const h = (await d.getById('ato_payout_holds', 'hold_id', 'HLD-1')).data;
+        await d.insert('ato_payout_holds', 'hold_id', 'HLD-1', { ...h, status: 'RELEASED', releaseReason: 'recovery_false_positive', releasedAt: T });
+      }
+      return d.getById(t, pk, id);
+    } };
+    const record = vi.fn();
+    const rec = createRecoveryService({ getDb: () => racing, clock: () => Date.parse(T), log: () => {}, getAudit: () => ({ record }) });
+    expect(await rec.releaseOrphanedHolds()).toEqual([]);
+    expect((await d.getById('ato_payout_holds', 'hold_id', 'HLD-1')).data.releaseReason).toBe('recovery_false_positive');
+    expect(record).not.toHaveBeenCalled();
+    expect(rec.status().backstopReleased).toBe(0);
+  });
+
+  it('fix 1: the backstop takes the per-case lock, so it waits for a step running on that case', async () => {
+    const d = await setup();
+    const rec = createRecoveryService({ getDb: () => d, clock: () => Date.parse(T), log: () => {} });
+    let release;
+    const blocker = rec._lock('CASE-ATO-111111111111', () => new Promise(r => { release = r; }));
+    const sweep = rec.releaseOrphanedHolds();
+    await new Promise(r => setTimeout(r, 20));
+    expect(await statusOf(d, 'HLD-1')).toBe('HELD');   // still waiting on the case lock
+    release();
+    await blocker;
+    expect((await sweep).map(h => h.holdId)).toEqual(['HLD-1']);
   });
 
   it('the prevention sweeper runs the backstop in its own pass; a backstop failure is counted and never skips expiry', async () => {

@@ -14,8 +14,9 @@ const isSafetyCase = (c) => GATED_CASE_TYPES.has(c?.type);
 const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
 // ATO-2 final fix m13: account_security cases also lose their ids and reason codes without the token (the account id,
 // the auth event id, the action id and the codes are promotion evidence, admin-only).
-// ATO-3: recovery cases also lose their checklist data and reviewer ids without the token
-const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning', 'recovery', 'firstReviewer', 'reviewers', 'resolution', 'sourceCaseId', 'sourceAppealId'];
+// ATO-3: recovery cases also lose their checklist data and reviewer ids without the token; notes (reviewer id as author +
+// free text) and runId are admin-only too
+const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCodes', 'reasoning', 'recovery', 'firstReviewer', 'reviewers', 'resolution', 'sourceCaseId', 'sourceAppealId', 'notes', 'runId'];
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;
   const out = { ...c };

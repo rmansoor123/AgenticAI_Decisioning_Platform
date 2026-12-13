@@ -244,14 +244,14 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
   /** RECOVERING accounts with no live (OPEN / IN_REVIEW) recovery case: an aborted case leaves the account frozen for an
    *  analyst to reopen. A count only; cached (open route) and null on any error. */
   const statusCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });
-  const recoveringWithoutCase = () => statusCache.get('recoveringWithoutCase', async () => {
+  const recoveringWithoutCase = () => statusCache.get('recoveringWithoutCase', () => Promise.resolve().then(async () => {
     const [frozen, live] = await Promise.all([
       queryAllWhere(getDb(), 'seller_identities', "data->>'state' = ?", ['RECOVERING'], (i) => i.state === 'RECOVERING'),
       new RecoveryCaseStore({ getDb }).listLive()
     ]);
     const covered = new Set(live.map(c => c.sellerId));
     return frozen.filter(i => !covered.has(i.sellerId)).length;
-  }).catch(() => null);
+  }).catch(() => null)).catch(() => null);   // review fix 4: a failed read is cached as null for the TTL (no rescan per /status)
   const window = (hours) => stores().events.listWindow({ sinceIso: sinceOf(hours, now()), limit: WINDOW_SCAN });
 
   router.get('/status', async (_req, res) => {

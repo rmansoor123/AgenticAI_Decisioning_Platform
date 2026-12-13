@@ -30,7 +30,7 @@ beforeAll(() => {
 });
 afterAll(() => { server.close(); delete process.env.SAFETY_ADMIN_TOKEN; });
 const ID = 'CASE-ATO-0123456789AB';
-beforeEach(() => { hooks.afterGetById = null; rows.clear(); rows.set(ID, { caseId: ID, type: 'account_security', checkpoint: 'ATO_RECOVERY', status: 'IN_REVIEW', priority: 'HIGH', sellerId: 'SLR-C1', firstReviewer: 'alice', reviewers: ['alice'], recovery: { step: 'FROZEN', history: [] }, resolution: null, sourceCaseId: 'CASE-ATO-AAAAAAAAAAAA', sourceAppealId: null, createdAt: '2026-12-13T00:00:00.000Z' }); });
+beforeEach(() => { hooks.afterGetById = null; rows.clear(); rows.set(ID, { caseId: ID, type: 'account_security', checkpoint: 'ATO_RECOVERY', status: 'IN_REVIEW', priority: 'HIGH', sellerId: 'SLR-C1', firstReviewer: 'alice', reviewers: ['alice'], recovery: { step: 'FROZEN', history: [] }, resolution: null, sourceCaseId: 'CASE-ATO-AAAAAAAAAAAA', sourceAppealId: null, notes: [{ author: 'alice', text: 'owner said slr-c1@example.test was hijacked', timestamp: '2026-12-13T00:10:00.000Z' }], runId: 'SIM-C1-RUN', createdAt: '2026-12-13T00:00:00.000Z' }); });
 const send = (method, path, body, token) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(token ? { 'x-safety-admin-token': token } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 describe('recovery cases in the case queue', () => {
@@ -42,14 +42,14 @@ describe('recovery cases in the case queue', () => {
     expect(rows.get(ID).status).toBe('IN_REVIEW');
     expect(rows.get(ID).assignee).toBeUndefined();
     expect((await send('POST', `/${ID}/notes`, { author: 'alice', text: 'called the owner' }, TOKEN)).status).toBe(200);
-    expect(rows.get(ID).notes.map(n => n.text)).toEqual(['called the owner']);
+    expect(rows.get(ID).notes.map(n => n.text)).toEqual(['owner said slr-c1@example.test was hijacked', 'called the owner']);
   });
   it('without the token the recovery data, reviewers and ids are redacted', async () => {
     const one = (await (await send('GET', `/${ID}`)).json()).data;
     expect(one).toMatchObject({ redacted: true, status: 'IN_REVIEW' });
-    for (const k of ['recovery', 'firstReviewer', 'reviewers', 'sellerId', 'resolution', 'sourceCaseId', 'sourceAppealId']) expect(one[k]).toBeUndefined();
+    for (const k of ['recovery', 'firstReviewer', 'reviewers', 'sellerId', 'resolution', 'sourceCaseId', 'sourceAppealId', 'notes', 'runId']) expect(one[k]).toBeUndefined();
     const list = (await (await send('GET', '/?checkpoint=ATO_RECOVERY')).json()).data;
-    expect(JSON.stringify(list)).not.toMatch(/SLR-C1|alice|FROZEN|CASE-ATO-AAAA/);
+    expect(JSON.stringify(list)).not.toMatch(/SLR-C1|slr-c1|alice|FROZEN|CASE-ATO-AAAA|SIM-C1/);
     const full = (await (await send('GET', `/${ID}`, undefined, TOKEN)).json()).data;
     expect(full.recovery.step).toBe('FROZEN');
   });
@@ -65,6 +65,6 @@ describe('recovery cases in the case queue', () => {
     expect(row.recovery.step).toBe('REVERIFIED');
     expect(row.reviewers).toEqual(['alice', 'bob']);
     expect(row.updatedAt).toBe('2026-12-13T01:00:00.000Z');
-    expect(row.notes.map(n => n.text)).toEqual(['owner confirmed']);
+    expect(row.notes.map(n => n.text)).toEqual(['owner said slr-c1@example.test was hijacked', 'owner confirmed']);
   });
 });

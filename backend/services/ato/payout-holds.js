@@ -159,22 +159,40 @@ export class PayoutHoldStore {
    *  case_closed_backstop). The scan is bounded on the sentinel expiry and paged exhaustively. getCase(caseId) -> case|null.
    *  A hold whose account is still RECOVERING is kept (an aborted case leaves holds bound for the next case):
    *  isRecovering(sellerId) -> boolean must throw on a read error (never answers "not recovering" for a failure). A hold
-   *  with no caseId is skipped. */
-  async releaseOrphanedCaseHolds({ getCase, atIso, isRecovering }) {
+   *  with no caseId is skipped.
+   *  Two-phase (review fix 1): every case and account decision is resolved first, so a reader that throws releases nothing.
+   *  Then each case's holds are released under lock(caseId, fn) (the recovery service passes its per-case lock), each hold
+   *  re-read and released only if still HELD and bound to that case (a concurrent close is never doubled). onReleased(hold)
+   *  is called right after each write, so a failure later in the sweep (it is rethrown) never loses the audit or count of
+   *  a hold already released. */
+  async releaseOrphanedCaseHolds({ getCase, atIso, isRecovering, lock = (_key, fn) => fn(), onReleased = () => {} }) {
     if (typeof isRecovering !== 'function') throw Object.assign(new Error('isRecovering is required'), { code: 'isrecovering_required' });   // fail closed: release nothing
     const held = await queryAllWhere(this.getDb(), TABLE, "data->>'expiresAt' >= ? AND data->>'status' = ?", [CASE_BOUND_EXPIRES_AT, 'HELD'], (h) => h.caseBound === true && h.status === 'HELD');
-    const out = [];
-    const seen = new Map();
+    // Phase 1: decisions only (reads; any throw propagates before anything is written).
+    const orphanCase = new Map();
     const recovering = new Map();
+    const byCase = new Map();
     for (const h of held) {
       if (!h.caseId) continue;
-      if (!seen.has(h.caseId)) { const c = await getCase(h.caseId); seen.set(h.caseId, !c || isCaseTerminal(c)); }
-      if (!seen.get(h.caseId)) continue;
+      if (!orphanCase.has(h.caseId)) { const c = await getCase(h.caseId); orphanCase.set(h.caseId, !c || isCaseTerminal(c)); }
+      if (!orphanCase.get(h.caseId)) continue;
       if (!recovering.has(h.sellerId)) recovering.set(h.sellerId, (await isRecovering(h.sellerId)) === true);
       if (recovering.get(h.sellerId)) continue;
-      const next = { ...h, status: 'RELEASED', releasedAt: atIso, releaseReason: 'case_closed_backstop', releasedToLast4: null };
-      await this.getDb().insert(TABLE, PK, h.holdId, next);
-      out.push(next);
+      byCase.set(h.caseId, [...(byCase.get(h.caseId) || []), h.holdId]);
+    }
+    // Phase 2: release per case under its lock, re-checking each hold.
+    const out = [];
+    for (const [caseId, holdIds] of byCase) {
+      await lock(caseId, async () => {
+        for (const holdId of holdIds) {
+          const cur = await this.get(holdId);
+          if (!cur || cur.status !== 'HELD' || cur.caseBound !== true || cur.caseId !== caseId) continue;
+          const next = { ...cur, status: 'RELEASED', releasedAt: atIso, releaseReason: 'case_closed_backstop', releasedToLast4: null };
+          await this.getDb().insert(TABLE, PK, holdId, next);
+          out.push(next);
+          onReleased(next);
+        }
+      });
     }
     return out;
   }

@@ -147,6 +147,12 @@ describe('scoring-config failure isolation (m8)', () => {
       expect(r.size, entry).toBeGreaterThan(entry.endsWith('runtime.js') ? 0 : 1);
       expect([...r].filter(f => config.includes(f)).map(f => path.relative(BACKEND, f)), entry).toEqual([]);
     }
+    // ATO-3 (review fix 3): the statically imported API routers never load the recovery config either (lazily loaded by boot)
+    const recoveryConfig = ['services/ato/settlement.js', 'services/ato/recovery/service.js'].map(p => path.join(BACKEND, p));
+    expect([...reach(path.join(BACKEND, 'services/ato/recovery/service.js'))]).toEqual(expect.arrayContaining(recoveryConfig));   // non-vacuous
+    for (const entry of ['services/ato/api.js', 'services/ato/recovery-api.js']) {
+      expect([...reach(path.join(BACKEND, entry))].filter(f => recoveryConfig.includes(f)).map(f => path.relative(BACKEND, f)), entry).toEqual([]);
+    }
   });
 });
 

@@ -564,15 +564,15 @@ export class RecoveryService {
    *  released (payout-holds releaseOrphanedCaseHolds), except while the account is still RECOVERING (an aborted case keeps
    *  its holds for the next case). Both readers throw on any read error: getCase returns null only when the row is
    *  confirmed absent (getById answered null), isRecovering never answers "no" for a failure; so a failing read releases
-   *  nothing. Every released hold is audited (holdChangeAuditEvent, notifyAudit: never awaited). */
+   *  nothing. Every released hold is audited (holdChangeAuditEvent, notifyAudit: never awaited) and counted as it is written. */
   async releaseOrphanedHolds() {
     const at = this._now();
     const getCase = async (caseId) => rowData(await this.getDb().getById('cases', 'case_id', caseId));
     const isRecovering = async (sellerId) => (await this.identities.get(sellerId))?.state === 'RECOVERING';
-    const released = await this.holds.releaseOrphanedCaseHolds({ getCase, atIso: at, isRecovering });
-    for (const h of released) this._auditHold(h, BACKSTOP_ACTOR);
-    this.stats.backstopReleased += released.length;
-    return released;
+    // Each release is audited and counted the moment it is written (a later failure in the sweep is rethrown without losing
+    // them); each case's holds are released under the per-case step lock, so a concurrent step is never raced.
+    const onReleased = (h) => { this.stats.backstopReleased++; this._auditHold(h, BACKSTOP_ACTOR); };
+    return this.holds.releaseOrphanedCaseHolds({ getCase, atIso: at, isRecovering, lock: (caseId, fn) => this._lock(caseId, fn), onReleased });
   }
 
   status() { return { ...this.stats, verifier: this.verifier ? (this.verifier.kind ?? 'present') : 'none' }; }
