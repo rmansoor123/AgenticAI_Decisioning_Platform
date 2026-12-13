@@ -11,7 +11,8 @@ const SIM = path.join(BACKEND, 'services/ato/simulator');
 const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/ato/tables.js')]);
 // Detection entry points (plan-writer ruling 8), the boot wiring that starts them (runtime.js imports nothing; the direct
 // scan covers it) and the security API that serves their output (Task 10).
-const DETECTION_ENTRIES = ['services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js', 'services/ato/api.js', 'services/ato/overview.js'].map(p => path.join(BACKEND, p));
+const DETECTION_ENTRIES = ['services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js', 'services/ato/api.js', 'services/ato/overview.js',
+  'services/ato/kill-chain.js', 'services/ato/policies/ato-pack.js'].map(p => path.join(BACKEND, p));
 const TABLE = 'ato_ground_truth';
 
 /** F1: the table-name check as one helper, so the self-test exercises the exact predicate the scan uses. */
@@ -55,9 +56,18 @@ describe('label wall', () => {
     for (const e of DETECTION_ENTRIES) {
       expect(existsSync(e), path.relative(BACKEND, e)).toBe(true);
       const reach = closure(e);
-      expect(reach.size).toBeGreaterThan(1);   // the chain is really walked (not vacuous)
+      // the chain is really walked (not vacuous): an entry with imports reaches more than itself. An import-free leaf
+      // (policies/ato-pack.js) has a closure of exactly itself, so it can never reach the ground-truth module.
+      const hasImports = findImports(readFileSync(e, 'utf8')).length > 0;
+      if (hasImports) expect(reach.size, path.relative(BACKEND, e)).toBeGreaterThan(1);
+      else expect(reach.size, path.relative(BACKEND, e)).toBe(1);
       expect([...reach].filter(isGt)).toEqual([]);
     }
+  });
+  it('no detection entry reaches the simulator step-up responder (it reads labels)', () => {
+    const responder = path.join(SIM, 'step-up-responder.js');
+    expect(existsSync(responder)).toBe(true);
+    for (const e of DETECTION_ENTRIES) expect([...closure(e)].filter(f => f === responder)).toEqual([]);
   });
   it('self-test: the wall detects an import and a table read', () => {
     const fake = path.join(BACKEND, 'agents/specialized/fake.js');
