@@ -25,7 +25,7 @@ import { bandFor, bandsFromThresholds } from '../../../agents/core/account-secur
 import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
 import { ATO_TABLES } from '../tables.js';
 import { createAtoIngestion } from '../ingestion.js';
-import { ATO_AGENT_ID, ATO_WEIGHTS } from '../scoring.js';
+import { ACTIVE_WEIGHTS_FILE, ATO_AGENT_ID, ATO_WEIGHTS } from '../scoring.js';
 import { createAtoSecurityRouter } from '../api.js';
 import { ACCOUNT_FIELD, AUTH_TOPIC } from '../constants.js';
 import { planRun } from '../simulator/plan.js';
@@ -160,7 +160,7 @@ describe('ATO-1 on the real stack', () => {
       }
     }
     expect(ingested.filter(e => e.score).length).toBeGreaterThan(50);
-    expect(ATO_WEIGHTS.version).toBe('ato-weights-v1');
+    expect(`${ATO_WEIGHTS.version}.json`).toBe(ACTIVE_WEIGHTS_FILE);   // the active weights (Task 4 adoption rule), not a literal
     console.log(`[ato-1] ${RUN_ID}: bands from ThresholdManager ${ATO_AGENT_ID}: ${JSON.stringify(liveBands)}`);
     const fingerprints = [...new Set(plan.events.map(e => e.deviceFingerprint).filter(Boolean))];
     expect(fingerprints.length).toBeGreaterThan(8);

@@ -1,5 +1,5 @@
 // backend/services/ato/scoring.js
-/** Seller wiring of the scoring core: versioned weights (config/ato-weights-v1.json) and bands from the ThresholdManager
+/** Seller wiring of the scoring core: versioned weights (config/<ACTIVE_WEIGHTS_FILE>) and bands from the ThresholdManager
  *  for the ATO agent (plan ATO-1 ruling 3). A ThresholdManager failure falls back to the agent's 31/66 bands. */
 import { readFileSync } from 'fs';
 import { validateWeights, bandsFromThresholds, DEFAULT_BANDS } from '../../agents/core/account-security/scorer.js';

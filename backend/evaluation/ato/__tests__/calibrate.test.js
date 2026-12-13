@@ -8,7 +8,8 @@ import { KILL_CHAIN_CONFIG } from '../../../services/ato/kill-chain.js';
 import { REPLAY_BANDS } from '../replay.js';
 import { buildDataset } from '../datasets.js';
 import { TARGETS, criticalList, eventBand, evaluateWeights, meetsTargets, objective, searchWeights, toWeightsFile, violatesPriors } from '../calibrate.js';
-import { loadCalibrationConfig, parseCalibrateOptions, runCalibrateCli } from '../calibrate-cli.js';
+import { loadCalibrationConfig, parseCalibrateOptions, runCalibrateCli, assertWritable } from '../calibrate-cli.js';
+import { ACTIVE_WEIGHTS_FILE } from '../../../services/ato/scoring.js';
 
 const ZERO = Object.fromEntries(FEATURE_DEFS.map(d => [d.id, 0]));
 const W = (over, critical = []) => ({ version: 'w-test', featuresVersion: FEATURES_VERSION, weights: { ...ZERO, ...over }, critical });
@@ -145,13 +146,32 @@ describe('runCalibrateCli', () => {
     expect(lines.at(-1)).toBe(code === 0 ? 'held-out targets MET' : 'held-out targets NOT met (v1 stays active; the controller decides)');
     expect(lines.join('\n')).not.toMatch(/S[123]\b/);   // counts and rates only, no seller ids
   });
-  it('--write writes the candidate (v4) weights file and the calibration report', async () => {
+  it('--write refuses the active version (default config candidate ato-weights-v4), before any replay', async () => {
+    expect(ACTIVE_WEIGHTS_FILE).toBe('ato-weights-v4.json');
+    const writes = []; let built = 0;
+    await expect(runCalibrateCli({ argv: ['node', 'cli', '--write'], log: () => {}, write: (p) => writes.push(p), build: async (s) => { built++; return build(s); }, exists: () => false }))
+      .rejects.toThrow(/refusing to write the active weights version ato-weights-v4: choose a new version/);
+    expect(writes).toEqual([]);
+    expect(built).toBe(0);
+  });
+  it('--write refuses an existing weights file or report: choose a new version (stubbed and real filesystem)', async () => {
+    const writes = [];
+    await expect(runCalibrateCli({ argv: ['node', 'cli', '--candidate', 'ato-weights-v9', '--write'], log: () => {}, write: (p) => writes.push(p), build, exists: (p) => p.endsWith('ato-weights-v9.json') }))
+      .rejects.toThrow(/weights file exists: choose a new version/);
+    expect(() => assertWritable('ato-weights-v9', { exists: (p) => p.endsWith('ato-weights-v9-calibration.json') })).toThrow(/weights file exists/);
+    expect(() => assertWritable('ato-weights-v2')).toThrow(/weights file exists: choose a new version \(ato-weights-v2\.json\)/);   // real file
+    expect(() => assertWritable('ato-weights-v9', { exists: () => false })).not.toThrow();
+    expect(() => parseCalibrateOptions({ candidate: '../x' })).toThrow(/--candidate/);
+    expect(writes).toEqual([]);
+  });
+  it('--write --candidate writes a new version: the weights file and the calibration report', async () => {
     const writes = new Map();
-    await runCalibrateCli({ argv: ['node', 'cli', '--train', '1', '--held-out', '2', '--restarts', '1', '--rounds', '1', '--write'], log: () => {}, write: (p, t) => writes.set(p, JSON.parse(t)), build });
+    await runCalibrateCli({ argv: ['node', 'cli', '--train', '1', '--held-out', '2', '--restarts', '1', '--rounds', '1', '--candidate', 'ato-weights-v9', '--write'], log: () => {}, write: (p, t) => writes.set(p, JSON.parse(t)), build, exists: () => false });
+    expect([...writes.keys()].map(p => p.split('/').slice(-2).join('/'))).toEqual(['config/ato-weights-v9.json', 'reports/ato-weights-v9-calibration.json']);
     const [weights, report] = [...writes.values()];
-    expect(weights).toMatchObject({ version: 'ato-weights-v4', featuresVersion: FEATURES_VERSION });
-    expect(report).toMatchObject({ config: 'ato-calibration-v4', candidate: 'ato-weights-v4', featuresVersion: FEATURES_VERSION, trainSeeds: [1], heldOutSeeds: [2], referenceSeeds: [201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 305, 306], targets: TARGETS, trainTargets: { accountTakeoverHighRateMin: 0.9 }, killChainVersion: KILL_CHAIN_CONFIG.version });
-    for (const v of ['ato-weights-v1', 'ato-weights-v2', 'ato-weights-v3', 'ato-weights-v4']) {
+    expect(weights).toMatchObject({ version: 'ato-weights-v9', featuresVersion: FEATURES_VERSION });
+    expect(report).toMatchObject({ config: 'ato-calibration-v4', candidate: 'ato-weights-v9', featuresVersion: FEATURES_VERSION, trainSeeds: [1], heldOutSeeds: [2], referenceSeeds: [201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 305, 306], targets: TARGETS, trainTargets: { accountTakeoverHighRateMin: 0.9 }, killChainVersion: KILL_CHAIN_CONFIG.version });
+    for (const v of ['ato-weights-v1', 'ato-weights-v2', 'ato-weights-v3', 'ato-weights-v4', 'ato-weights-v9']) {   // v4: the active version
       expect(report.versions[v].heldOut.benignSpreadChain).toBeDefined();
       expect(report.versions[v].reference.benignScored).toBeGreaterThan(0);
     }
