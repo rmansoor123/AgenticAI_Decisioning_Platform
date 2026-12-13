@@ -82,5 +82,11 @@ export class PayoutHoldStore {
     return out;
   }
 
+  /** One seller's holds, newest heldAt first (the migration 023 seller index; re-filtered in JS). */
+  async listBySeller(sellerId, limit = 50) {
+    const rows = (await this.getDb().query(TABLE, "data->>'sellerId' = ?", [sellerId], limit * 2)).map(rowData).filter(h => h && h.sellerId === sellerId);
+    return rows.sort((a, b) => String(b.heldAt).localeCompare(String(a.heldAt)) || String(b.holdId).localeCompare(String(a.holdId))).slice(0, limit);
+  }
+
   listByRun(runId, limit = 1000) { return queryAllByRun(this.getDb(), TABLE, runId, limit); }
 }

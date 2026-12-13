@@ -935,7 +935,7 @@ app.get('/api', (req, res) => {
 // Business Services
 app.use('/api/onboarding', sellerOnboardingRouter);
 // ATO-1 security API (open status + aggregates; sellers, timelines and events behind the admin read token).
-app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime }));
+app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);

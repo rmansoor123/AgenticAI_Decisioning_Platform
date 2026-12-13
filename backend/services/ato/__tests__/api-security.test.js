@@ -254,6 +254,8 @@ describe('open GET /overview is cached per hours for 20 s (I1)', () => {
     const url = (p) => `http://127.0.0.1:${srv.address().port}${p}`;
     return { advance: (ms) => { t += ms; }, get: (p) => fetch(url(p)) };
   };
+  // ATO-2: the cached load also reads the prevention tables; these checks count the auth_events reads (one per load)
+  const authReads = (q) => q.mock.calls.filter(c => c[0] === 'auth_events').length;
   it('uses a 20 s TTL', () => { expect(OVERVIEW_TTL_MS).toBe(20000); });
   it('two concurrent calls for the same hours make one store read', async () => {
     let release;
@@ -268,7 +270,7 @@ describe('open GET /overview is cached per hours for 20 s (I1)', () => {
     const [a, b] = await Promise.all([pa, pb]);
     expect([a.status, b.status]).toEqual([200, 200]);
     expect((await a.json()).data).toEqual((await b.json()).data);
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(authReads(query)).toBe(1);
   });
   it('a call within the TTL reuses the result; a call after it reads again; other hours read separately', async () => {
     const query = vi.fn(async () => []);
@@ -276,13 +278,13 @@ describe('open GET /overview is cached per hours for 20 s (I1)', () => {
     expect((await m.get('/overview?hours=24')).status).toBe(200);
     m.advance(OVERVIEW_TTL_MS - 1);
     expect((await m.get('/overview?hours=24')).status).toBe(200);
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(authReads(query)).toBe(1);
     m.advance(1);
     const { data } = await (await m.get('/overview?hours=24')).json();
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(authReads(query)).toBe(2);
     expect(data.since).toBe(new Date(Date.parse('2026-12-12T10:00:20.000Z') - 24 * 3600e3).toISOString());
     await m.get('/overview?hours=720');
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(authReads(query)).toBe(3);
   });
   it('a failed read is not cached: the next call retries', async () => {
     let n = 0;
@@ -292,7 +294,7 @@ describe('open GET /overview is cached per hours for 20 s (I1)', () => {
     expect(f.status).toBe(500);
     expect((await f.json()).error).toBe('ato_api_error:EX1');
     expect((await m.get('/overview?hours=24')).status).toBe(200);
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(authReads(query)).toBe(2);
   });
   it('invalid hours never reach the cache or the store', async () => {
     const query = vi.fn(async () => []);
