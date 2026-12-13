@@ -1295,7 +1295,31 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Unit: `npx vitest run backend/agents/core/account-security backend/services/ato backend/streaming/__tests__ backend/services/risk-profile backend/services/business/__tests__/seller-ato-router.test.js backend/agents/specialized/__tests__/ato-profile-fixes.test.js backend/gateway/__tests__/safety-cors.test.js`.
   - Integration (gateway stopped; Postgres with migration 022, Kafka; free): `npm run test:integration:ato` runs `backend/services/ato/__tests__/ato-1.integration.js`. It writes one simulator run (8 free sellers, 6 days of history, 30 live minutes, all five campaigns) on its own consumer group `ato-ingestion-it-<tag>`, checks scores, idempotency, the security API, the journal trigger (in a rolled-back transaction), that nothing reaches the WS bus and that policy/containment/controls and 7 production tables are unchanged, then deletes the run by runId and asserts zero rows remain.
 - **Real results (13b):**
-  - _To be filled by the controller after the live run: migration 022 applied, gateway boot line, integration pass counts, run size and ingestion time, score distribution (benign and per attack), live scoring p50/p95, snapshots, cleanup._
+  - **Migration 022 (2026-12-13):** applied live. Triggers `account_change_journal_guard` and `account_change_journal_no_truncate` present. Smoke test: UPDATE and non-simulated DELETE were rejected ("append-only"), simulated DELETE was allowed, nothing persisted.
+  - **Boot:** `[ato] ingestion on (Kafka auth.events, group ato-ingestion)`. Scheduler `disabled_by_env`.
+  - **Live run `SIM-1212-20261213T0117`** (seed 1212, 30 sellers, 14 d history, 60 min live window, all five campaigns). Kept for the UI.
+    - 3,566 events and 12 labels: 8 credential stuffing, 1 each of phishing, SIM swap, session hijack and MFA fatigue.
+    - Ingested 3,566 of 3,566, with 0 failed and 0 duplicates.
+    - Live scoring latency p50 0.99 ms, p95 2.02 ms over 1,201 scored events (target p95 < 50 ms).
+  - **Bands:** live grey from 31, high from 80.
+    - Benign: low 1,061, grey 38, high 49, i.e. 4.3% of scored benign events are high.
+    - Attack events by type (low/grey/high): stuffing 1/35/1, phishing 1/3/0, SIM swap 2/4/0, MFA fatigue 0/4/0, hijack 0/0/2.
+    - Label max score: session hijack 63 (high), stuffing 46–59 (one high), SIM swap 53, phishing 40 and MFA fatigue 39 (all grey).
+    - The four account-takeover chains each reached at least ACCESS then CASHOUT_SETUP then CASHOUT.
+    - No attack event scored 80 or above. The "high" bands came from critical factors. The weights are uncalibrated, so calibration is an ATO-2 entry criterion before any action policy leaves shadow.
+  - **Endpoints:**
+    - `/overview?hours=720` holds no ids and reports `weightsVersions {ato-weights-v1: 1201}`.
+    - `/sellers` returns 401 without the token and 200 with it; all 9 emails are masked (`x***@example.test`).
+    - The admin timeline has 0 `btok_` substrings.
+    - `GET /api/ato?limit=5` answers `success: true`.
+  - **WebSocket privacy:** a client subscribed to `*` during a second run (326 events) received 1,447 messages with 0 identity leaks. That run was then cleaned up and all 7 tables read 0 rows for it.
+  - **UI** (headless Chrome):
+    - `/ato` renders ingestion, scores, histogram, the riskiest-sellers card (which asks for the admin token) and the ATO Live table. Fixed: the Score and At columns ran together.
+    - `/ato/sellers/:id` shows the admin-token prompt without making a request.
+    - `/ato/live` renders.
+  - **Integration:** `npm run test:integration:ato` passed 10 of 10 with the gateway stopped.
+  - **Snapshots:** policy modes, containment, controls and row counts (sellers, ato_events, profile_updates, risk_events, seller_risk_profiles, cases, payouts) are all identical to before.
+  - **Spend:** $0.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
