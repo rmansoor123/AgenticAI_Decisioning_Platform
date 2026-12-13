@@ -156,14 +156,21 @@ export class PayoutHoldStore {
   }
 
   /** Backstop (boot/sweeper): HELD case-bound holds whose case is missing or terminal are released (reason
-   *  case_closed_backstop). The scan is bounded on the sentinel expiry and paged exhaustively. getCase(caseId) -> case|null. */
-  async releaseOrphanedCaseHolds({ getCase, atIso }) {
+   *  case_closed_backstop). The scan is bounded on the sentinel expiry and paged exhaustively. getCase(caseId) -> case|null.
+   *  A hold whose account is still RECOVERING is kept (an aborted case leaves holds bound for the next case):
+   *  isRecovering(sellerId) -> boolean must throw on a read error (never answers "not recovering" for a failure). A hold
+   *  with no caseId is skipped. */
+  async releaseOrphanedCaseHolds({ getCase, atIso, isRecovering = async () => false }) {
     const held = await queryAllWhere(this.getDb(), TABLE, "data->>'expiresAt' >= ? AND data->>'status' = ?", [CASE_BOUND_EXPIRES_AT, 'HELD'], (h) => h.caseBound === true && h.status === 'HELD');
     const out = [];
     const seen = new Map();
+    const recovering = new Map();
     for (const h of held) {
+      if (!h.caseId) continue;
       if (!seen.has(h.caseId)) { const c = await getCase(h.caseId); seen.set(h.caseId, !c || isCaseTerminal(c)); }
       if (!seen.get(h.caseId)) continue;
+      if (!recovering.has(h.sellerId)) recovering.set(h.sellerId, (await isRecovering(h.sellerId)) === true);
+      if (recovering.get(h.sellerId)) continue;
       const next = { ...h, status: 'RELEASED', releasedAt: atIso, releaseReason: 'case_closed_backstop', releasedToLast4: null };
       await this.getDb().insert(TABLE, PK, h.holdId, next);
       out.push(next);

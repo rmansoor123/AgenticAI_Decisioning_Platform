@@ -135,6 +135,27 @@ describe('fix round 1', () => {
     expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0) })).toEqual([]);
   });
 
+  it('the backstop keeps holds of a RECOVERING account (aborted case), releases them once ACTIVE, fails closed on a read error, skips ownerless holds', async () => {
+    const { db, store } = await mk();
+    await seedOther(db, { status: 'RESOLVED' });
+    const { hold } = await store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: 'AEV-AB', amount: 1, atIso: ago(0) });
+    await db.insert('ato_payout_holds', 'hold_id', hold.holdId, { ...(await store.get(hold.holdId)), caseId: OTHER });   // bound to the aborted (terminal) case
+    const getCase = async (id) => { const r = await db.getById('cases', 'case_id', id); return r ? r.data : null; };
+    let state = 'RECOVERING';
+    const isRecovering = async () => state === 'RECOVERING';
+    expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering })).toEqual([]);
+    expect((await store.get(hold.holdId)).status).toBe('HELD');
+    await expect(store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering: async () => { throw new Error('db down'); } })).rejects.toThrow('db down');
+    expect((await store.get(hold.holdId)).status).toBe('HELD');
+    state = 'ACTIVE';
+    const out = await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering });
+    expect(out.map(h => [h.eventId, h.releaseReason])).toEqual([['AEV-AB', 'case_closed_backstop']]);
+    const { hold: noCase } = await store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: 'AEV-NC', amount: 1, atIso: ago(0) });
+    await db.insert('ato_payout_holds', 'hold_id', noCase.holdId, { ...(await store.get(noCase.holdId)), caseId: null });
+    expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering })).toEqual([]);
+    expect((await store.get(noCase.holdId)).status).toBe('HELD');
+  });
+
   it('holdChangeAuditEvent only passes code-shaped release reasons', () => {
     const h = { holdId: 'HLD-1', sellerId: 'SLR-H1', status: 'RELEASED', policyVersion: null };
     expect(holdChangeAuditEvent({ ...h, releaseReason: 'jane@example.test paid' }, { actor: 'a' }).summary.releaseReason).toBe('invalid_reason');

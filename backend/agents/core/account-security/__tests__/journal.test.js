@@ -8,7 +8,7 @@ const minute = (i) => `2026-12-10T${String(Math.floor(i / 60)).padStart(2, '0')}
 
 describe('ChangeJournal (append-only, R7)', () => {
   it('exposes only append, list, latest and count (no update/delete code path)', () => {
-    expect(Object.getOwnPropertyNames(ChangeJournal.prototype).sort()).toEqual(['append', 'constructor', 'count', 'earliest', 'latest', 'list']);
+    expect(Object.getOwnPropertyNames(ChangeJournal.prototype).sort()).toEqual(['append', 'constructor', 'count', 'earliest', 'latest', 'list', 'listAll']);
     const src = readFileSync(new URL('../journal.js', import.meta.url), 'utf8');
     expect(src).not.toMatch(/\.(update|delete|upsert|run|raw)\(/);
     expect(JOURNAL_FIELDS).toEqual(['email', 'phone', 'mfa', 'bank']);

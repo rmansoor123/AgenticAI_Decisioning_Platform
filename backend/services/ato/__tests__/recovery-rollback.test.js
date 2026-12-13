@@ -154,10 +154,39 @@ describe('release, unlock, close', () => {
     expect(rows('safety_labels')).toEqual([]);
   });
 
-  it('labelling is idempotent and failure-isolated (a throwing label store never blocks unlock)', async () => {
-    const svc = make(RECOVERY_CONFIG, { getLabelStore: () => ({ list: async () => { throw new Error('db down'); }, add: async () => {} }) });
+  it('release is refused (bank_not_restored) after an email-only rollback, and allowed once the bank entry is compensated or absent', async () => {
+    const svc = make();
     const caseId = await toReset(svc);
     await svc.rollback(caseId, A, { entryIds: ['JRN-AEV-E1'] });
+    await expect(svc.release(caseId, A)).rejects.toMatchObject({ code: 'bank_not_restored', status: 409 });
+    expect(rows('ato_payout_holds').every(h => h.status === 'HELD')).toBe(true);
+  });
+
+  it('release is fine when the window has no bank entry', async () => {
+    await db.delete('account_change_journal', 'entry_id', 'JRN-AEV-B1').catch(() => {});
+    const entries = db.tables.get('account_change_journal');
+    entries.delete('JRN-AEV-B1');
+    const svc = make();
+    const caseId = await toReset(svc);
+    await svc.rollback(caseId, A, { entryIds: ['JRN-AEV-E1'] });
+    await expect(svc.release(caseId, A)).resolves.toMatchObject({ recovery: { step: 'RELEASED' } });
+  });
+
+  it('a repeated label pass writes nothing new', async () => {
+    const svc = make();
+    const caseId = await toReset(svc);
+    await svc.rollback(caseId, B, { entryIds: ['JRN-AEV-E1', 'JRN-AEV-B1'] });
+    await svc.release(caseId, A);
+    const done = await svc.unlock(caseId, B);
+    expect(rows('safety_labels')).toHaveLength(2);
+    expect(await svc._labelActions(done, 'violation', 'bob')).toEqual({ status: 'written', count: 0, reason: null });
+    expect(rows('safety_labels')).toHaveLength(2);
+  });
+
+  it('labelling is failure-isolated (a throwing label store never blocks unlock)', async () => {
+    const svc = make(RECOVERY_CONFIG, { getLabelStore: () => ({ list: async () => { throw new Error('db down'); }, add: async () => {} }) });
+    const caseId = await toReset(svc);
+    await svc.rollback(caseId, B, { entryIds: ['JRN-AEV-E1', 'JRN-AEV-B1'] });
     await svc.release(caseId, A);
     const done = await svc.unlock(caseId, B);
     expect(done.recovery.labels).toMatchObject({ status: 'failed', count: 0 });
@@ -165,18 +194,40 @@ describe('release, unlock, close', () => {
   });
 });
 
+describe('funds_lost retry safety and exhaustive candidates', () => {
+  it('funds_lost is counted and audited once even when the rollback effect is retried', async () => {
+    const svc = make({ ...RECOVERY_CONFIG, settlementDelayMs: 0 });
+    const caseId = await toReset(svc);
+    const c = await svc._load(caseId);
+    const args = { amountUsd: 2500, journalEntryIds: ['JRN-AEV-B1'], payoutEventIds: ['AEV-PAY-1'], at: ago(0), actor: 'bob' };
+    await svc._recordFundsLost(c, args);
+    await svc._recordFundsLost(c, args);
+    expect(rows('risk_events')).toHaveLength(1);
+    expect(svc.status().fundsLostCases).toBe(1);
+    expect(audit.events.filter(e => e.type === 'account_security.funds_lost')).toHaveLength(1);
+  });
+
+  it('candidates are exhaustive: more than 1000 window entries are all returned', async () => {
+    const svc = make({ ...RECOVERY_CONFIG, settlementDelayMs: 0 });
+    const caseId = await toReset(svc);
+    for (let i = 0; i < 1100; i++) await db.insert('account_change_journal', 'entry_id', `JRN-BULK-${i}`, { entryId: `JRN-BULK-${i}`, sellerId: S, field: 'phone', before: '+1-555-0000', after: '+1-555-0999', sessionId: 'SES-BULK', actor: 'seller', compensates: null, ts: ago(4.5), runId: RUN, simulated: true });
+    expect((await svc.rollbackCandidates(caseId)).length).toBe(1102);
+  });
+});
+
 describe('terminal paths leave no case hold behind; reviewer identity', () => {
   const caseHolds = (caseId) => rows('ato_payout_holds').filter(h => h.caseId === caseId);
 
-  it('abort releases the case holds (reason case_closed) while the account stays RECOVERING', async () => {
+  it('abort keeps the case holds HELD and bound (the account stays RECOVERING; a later case re-binds them)', async () => {
     const svc = make();
     const { caseId } = await svc.open({ sellerId: S }, A);
     await svc.freeze(caseId, A);
     expect(caseHolds(caseId).some(h => h.status === 'HELD')).toBe(true);
     await svc.close(caseId, A, { outcome: 'aborted', reasonCode: 'owner_unreachable' });
     expect(caseHolds(caseId).length).toBeGreaterThan(0);
-    expect(caseHolds(caseId).every(h => h.status === 'RELEASED' && h.releaseReason === 'case_closed')).toBe(true);
+    expect(caseHolds(caseId).every(h => h.status === 'HELD')).toBe(true);
     expect(rows('seller_identities')[0].state).toBe('RECOVERING');
+    expect(rows('cases').find(x => x.caseId === caseId).recovery.close.holdsReleased).toBe(0);
   });
 
   it('unlock sweeps a hold created after release, so none survives the case', async () => {

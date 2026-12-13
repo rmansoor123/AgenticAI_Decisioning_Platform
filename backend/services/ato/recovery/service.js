@@ -348,7 +348,7 @@ export class RecoveryService {
   /** The window's own entries (seller/system, not compensations), each with its compensation and, for a bank entry, the
    *  funds at risk from the freeze snapshot (settled payouts under that bank: lost; held ones: protected). */
   async _candidates(c, until = c.recovery.windowEnd ?? this._now()) {
-    const all = await this.journal.list(c.sellerId, { sinceIso: c.recovery.windowStart, limit: 1000 });
+    const all = await this.journal.listAll(c.sellerId, { sinceIso: c.recovery.windowStart });   // exhaustive: no candidate is silently dropped
     const compensationOf = new Map(all.filter(e => e.compensates).map(e => [e.compensates, e]));
     const entries = all.filter(e => e.ts <= until && (e.actor === 'seller' || e.actor === 'system') && !e.compensates);
     const banks = entries.filter(e => e.field === 'bank');
@@ -388,9 +388,10 @@ export class RecoveryService {
     if (!(await db.getById('risk_events', 'event_id', riskEventId))) {
       // Ruling 7: written directly (no WS publish, no profile recalculation); ids and amount only; run-tagged.
       await db.insert('risk_events', 'event_id', riskEventId, { eventId: riskEventId, sellerId: c.sellerId, domain: 'ato', eventType: 'FUNDS_LOST', riskScore: 100, metadata: { amountUsd, currency: 'USD', caseId: c.caseId, journalEntryIds, payoutEventIds }, createdAt: at, runId: c.runId, simulated: c.simulated });
+      // Counted and audited only when the row was actually written (a retry after a partial failure does neither twice).
+      this.stats.fundsLostCases++;
+      this._audit('account_security.funds_lost', c, actor, { amountUsd, payouts: payoutEventIds.length, entries: journalEntryIds.length }, [riskEventId, ...journalEntryIds].slice(0, 15));
     }
-    this.stats.fundsLostCases++;
-    this._audit('account_security.funds_lost', c, actor, { amountUsd, payouts: payoutEventIds.length, entries: journalEntryIds.length }, [riskEventId, ...journalEntryIds].slice(0, 15));
     return { amountUsd, journalEntryIds, payoutEventIds, riskEventId, at };
   }
 
@@ -448,6 +449,8 @@ export class RecoveryService {
 
   release(caseId, reviewer) {
     return this._transition(caseId, 'release', reviewer, async (c, { at, actor }) => {
+      // Holds go to the account on file: every bank change in the window must be compensated first, or a hold could pay an attacker's bank.
+      if ((await this._candidates(c)).some(x => x.entry.field === 'bank' && !x.compensation)) fail('bank_not_restored', 409);
       const identity = await this._identity(c.sellerId);
       const recipient = await this._contact(c, identity, at);
       const released = await this.holds.releaseByCase(c.caseId, { reason: 'recovery_release', atIso: at, releasedToLast4: identity.bank?.last4 ?? null });
@@ -518,8 +521,9 @@ export class RecoveryService {
       let identity = null;
       const cur = await this._identity(c.sellerId);
       const recipient = await this._contact(c, cur, at);
-      // Every terminal path releases the case's holds (false positive: recovery_false_positive; abort: case_closed).
-      const released = await this._releaseLeftovers(c, cur, name === 'abort' ? 'case_closed' : 'recovery_false_positive', at, actor);
+      // False positive releases the case's holds. Abort does NOT: the account stays RECOVERING and the holds stay HELD and
+      // bound, so a later case re-binds them (releasing while frozen could pay an attacker's bank).
+      const released = name === 'abort' ? [] : await this._releaseLeftovers(c, cur, 'recovery_false_positive', at, actor);
       if (name === 'close_false_positive' && c.recovery.step !== 'OPENED') {
         identity = await this.identities.setRecoveryState(c.sellerId, { state: 'ACTIVE', lockReason: null, recoveryCaseId: null }, at);
       }

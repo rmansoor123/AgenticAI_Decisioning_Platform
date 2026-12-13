@@ -60,6 +60,18 @@ export class ChangeJournal {
     return lastAscending(rows, limit, cmp);
   }
 
+  /** Every entry in [sinceIso, untilIso) ascending: exhaustive (paged to the end, never truncated). Rollback candidates rely on it. */
+  async listAll(accountId, { sinceIso, untilIso = null }) {
+    if (!isIsoTs(sinceIso) || (untilIso !== null && !isIsoTs(untilIso))) throw invalid('listAll');
+    const f = this.accountField;
+    const where = [`data->>'${f}' = ?`, "data->>'ts' >= ?"];
+    const params = [accountId, sinceIso];
+    if (untilIso) { where.push("data->>'ts' < ?"); params.push(untilIso); }
+    const rows = await queryAllWhere(this.getDb(), TABLE, where.join(' AND '), params,
+      (e) => String(e[f]) === String(accountId) && e.ts >= sinceIso && (!untilIso || e.ts < untilIso));
+    return rows.sort(cmp);
+  }
+
   /** The earliest entry of one field in [sinceIso, untilIso): every matching row is read (exhaustive, field filtered in the
    *  WHERE clause), so entries of other fields can never push it out. null when there is none. */
   async earliest(accountId, field, sinceIso, untilIso) {
