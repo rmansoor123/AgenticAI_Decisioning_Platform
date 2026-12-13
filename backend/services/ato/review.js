@@ -16,6 +16,14 @@
  *    (/^[a-z0-9_]{1,64}$/, what agentReviewOf accepts) — never free LLM text or an error message. An agent error settles
  *    as `agent_error`; its error code is kept in status().skippedBy (`agent_error:<code>`) and the log only.
  *  - Raise-only is the decision path's job (decide.js): a verdict, fresh or dedupe-reused, can only raise a band.
+ *  - Fix round 1 m8: reserve, then reconcile. The $0.02 reserve is charged when a review starts; when it ends the
+ *    actual cost (the delta of the reviewing agent's cumulative cost in the shared cost tracker, ATO_DETECTION) is
+ *    reconciled: the excess over the reserve is charged too, so the daily cap holds on actual spend (a review that
+ *    starts under the cap can overshoot it by at most its own cost). Never charged less than the reserve (SafetyBudget
+ *    cannot refund); an unavailable tracker falls back to the reserve. Concurrent ATO_DETECTION calls from other paths
+ *    during a review are attributed to it (over-charge, the safe side). status().chargedUsd reports the total.
+ *  - Fix round 1 m4: the agent is resolved first; agent_unavailable refunds the session mark and hourly slot (as M3)
+ *    and takes no rate-limit token.
  *  - Concurrency 1 also across a timeout: the timed-out review settles at once (skipped: timeout) but keeps the single
  *    slot until the agent call settles, at most one more timeoutMs, so two agent runs never overlap within that bound.
  */
@@ -27,9 +35,11 @@ import { errorCode, EVALUATE_EVENT_PREFIX } from './constants.js';
 
 export { EVALUATE_EVENT_PREFIX };
 export const REVIEW_BUDGET_PREFIX = 'safety:spend:account_review';
+export const REVIEW_AGENT_ID = 'ATO_DETECTION';
 export const REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 20, sessionDedupeMs: 86400000, queueMax: 50, timeoutMs: 60000, reserveUsd: 0.02, dailyBudgetUsd: 0.5, callsPerMinute: 6 });
 const HOUR = 3600000;
-const VERDICT_RE = /^[A-Z_]{1,20}$/;   // same grammar as prevention.js REVIEW_VERDICT_RE (not imported: it loads the rule configs)
+const VERDICT_RE = /^[A-Z_]{1,20}$/;
+const round6 = (n) => Math.round(n * 1e6) / 1e6;   // same grammar as prevention.js REVIEW_VERDICT_RE (not imported: it loads the rule configs)
 
 export function reviewInput({ event, chain, band }) {
   return {
@@ -46,15 +56,15 @@ export function verdictOf(result) {
 }
 
 export class GreyZoneReviewer {
-  constructor({ getAgent, budget, limiter, enabled = true, config = REVIEW_DEFAULTS, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { getAgent, budget, limiter, enabled, config, clock, log });
+  constructor({ getAgent, budget, limiter, costProbe = null, enabled = true, config = REVIEW_DEFAULTS, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { getAgent, budget, limiter, costProbe, enabled, config, clock, log });
     this.queue = [];
     this.inFlight = 0;
     this.current = null;
     this.hourly = [];
     this.sessions = new Map();
     this.stopped = false;
-    this.stats = { queuedTotal: 0, done: 0, skipped: 0, skippedBy: {}, reservedUsd: 0 };
+    this.stats = { queuedTotal: 0, done: 0, skipped: 0, skippedBy: {}, reservedUsd: 0, chargedUsd: 0 };
   }
 
   _settle(cb, review) {
@@ -103,15 +113,42 @@ export class GreyZoneReviewer {
   }
 
   async _run(item) {
-    const { job, cb, key } = item;
+    const { cb } = item;
+    // fix m4: the agent first, so an unavailable agent takes no rate-limit token; like budget/rate skips it refunds (M3)
+    let agent = null;
+    try { agent = await this.getAgent?.(); } catch { agent = null; }
+    if (!agent || typeof agent.evaluateEvent !== 'function') { this._refund(item); return this._skip(cb, 'agent_unavailable'); }
     let canSpend = false;
     try { canSpend = await this.budget.canSpend(this.config.reserveUsd); } catch { canSpend = false; }
     if (!canSpend) { this._refund(item); return this._skip(cb, 'budget_exhausted'); }
     if (!this.limiter.tryAcquire()) { this._refund(item); return this._skip(cb, 'rate_limited'); }
-    let agent = null;
-    try { agent = await this.getAgent?.(); } catch { agent = null; }
-    if (!agent || typeof agent.evaluateEvent !== 'function') return this._skip(cb, 'agent_unavailable');
-    try { await this.budget.record(this.config.reserveUsd); this.stats.reservedUsd = Math.round((this.stats.reservedUsd + this.config.reserveUsd) * 1e6) / 1e6; } catch { /* the reserve is best effort */ }
+    const before = await this._probeCost();
+    try { await this.budget.record(this.config.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + this.config.reserveUsd); } catch { /* the reserve is best effort */ }
+    try {
+      await this._review(item, agent);
+    } finally {
+      await this._reconcile(before);
+    }
+  }
+
+  /** The reviewing agent's cumulative tracked cost (USD), or null when the tracker is unavailable or returns junk. */
+  async _probeCost() {
+    if (typeof this.costProbe !== 'function') return null;
+    try { const v = Number(await this.costProbe()); return Number.isFinite(v) && v >= 0 ? v : null; } catch { return null; }
+  }
+
+  /** fix m8: the review's actual cost = the tracker delta across it (else the reserve), never less than the reserve
+   *  already charged (SafetyBudget cannot refund); the excess over the reserve is charged now, so the partition's
+   *  daily cap holds on actual spend. Never throws. */
+  async _reconcile(before) {
+    const after = before === null ? null : await this._probeCost();
+    const actual = before !== null && after !== null && after >= before ? after - before : this.config.reserveUsd;
+    const extra = round6(Math.max(0, actual - this.config.reserveUsd));
+    this.stats.chargedUsd = round6(this.stats.chargedUsd + this.config.reserveUsd + extra);
+    if (extra > 0) { try { await this.budget.record(extra); } catch { /* best effort, like the reserve */ } }
+  }
+
+  async _review({ job, cb, key }, agent) {
     let timer;
     const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), this.config.timeoutMs); timer.unref?.(); });
     let call = null;
@@ -154,14 +191,17 @@ export class GreyZoneReviewer {
     const now = this.clock();
     return {
       enabled: this.enabled, queued: this.queue.length, inFlight: this.inFlight, done: this.stats.done, skipped: this.stats.skipped,
-      skippedBy: { ...this.stats.skippedBy }, reservedUsd: this.stats.reservedUsd, hourlyUsed: this.hourly.filter(t => now - t < HOUR).length
+      skippedBy: { ...this.stats.skippedBy }, reservedUsd: this.stats.reservedUsd, chargedUsd: this.stats.chargedUsd, hourlyUsed: this.hourly.filter(t => now - t < HOUR).length
     };
   }
 }
 
 const bounded = (v, dflt, min, max) => { const n = Number(v); return v !== undefined && v !== '' && Number.isFinite(n) && n >= min && n <= max ? n : dflt; };
 
-export function createGreyZoneReviewer({ env = process.env, getAgent, log = (m) => console.warn(m), clock = Date.now, redisProvider = () => (isRedisAvailable() ? getRedisClient() : null) } = {}) {
+/** The reviewing agent's cumulative cost in the shared cost tracker (its LLM calls are recorded under its agent id). */
+export const trackerCostProbe = (agentId = REVIEW_AGENT_ID) => async () => (await import('../../agents/core/cost-tracker.js')).getCostTracker().getAgentCost(agentId)?.totalCostUsd ?? 0;
+
+export function createGreyZoneReviewer({ env = process.env, getAgent, log = (m) => console.warn(m), clock = Date.now, redisProvider = () => (isRedisAvailable() ? getRedisClient() : null), costProbe = trackerCostProbe() } = {}) {
   const config = {
     ...REVIEW_DEFAULTS,
     maxPerHour: bounded(env.ATO_REVIEW_MAX_PER_HOUR, REVIEW_DEFAULTS.maxPerHour, 0, 1000),
@@ -170,5 +210,5 @@ export function createGreyZoneReviewer({ env = process.env, getAgent, log = (m) 
   };
   const budget = new SafetyBudget({ dailyCapUsd: config.dailyBudgetUsd, redisProvider, keyPrefix: REVIEW_BUDGET_PREFIX, defaultCapUsd: REVIEW_DEFAULTS.dailyBudgetUsd });
   const limiter = new SafetyRateLimiter({ perMinute: config.callsPerMinute });
-  return new GreyZoneReviewer({ getAgent, budget, limiter, enabled: String(env.ATO_AGENT_REVIEW ?? 'true').toLowerCase() !== 'false', config, clock, log });
+  return new GreyZoneReviewer({ getAgent, budget, limiter, costProbe, enabled: String(env.ATO_AGENT_REVIEW ?? 'true').toLowerCase() !== 'false', config, clock, log });
 }

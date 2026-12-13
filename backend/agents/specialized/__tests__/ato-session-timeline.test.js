@@ -29,6 +29,21 @@ async function world({ sameUa = false } = {}) {
 }
 
 describe('get_session_timeline', () => {
+  it('fix m6: returns the NEWEST in-session events (bounded to the session window), ascending, even with > 200 account events', async () => {
+    const db = fakeQueryDb();
+    const at = (i) => new Date(Date.parse('2026-12-10T10:00:00.000Z') + i * 1000).toISOString();
+    await db.insert('auth_sessions', 'session_id', 'SES-M6', { sessionId: 'SES-M6', sellerId: 'SLR-M6', deviceId: 'dev-a', createdAt: at(0), lastSeenAt: at(249), status: 'ACTIVE', riskBand: 'grey' });
+    for (let i = 0; i < 250; i++) await db.insert('auth_events', 'event_id', `M6-IN-${String(i).padStart(3, '0')}`, { eventId: `M6-IN-${String(i).padStart(3, '0')}`, type: 'LOGIN_SUCCESS', sellerId: 'SLR-M6', sessionId: 'SES-M6', deviceId: 'dev-a', ts: at(i), score: { value: i % 100, band: 'grey' } });
+    // a later, busier concurrent session of the same account (after this session's lastSeenAt) must not crowd it out
+    for (let i = 250; i < 500; i++) await db.insert('auth_events', 'event_id', `M6-OUT-${i}`, { eventId: `M6-OUT-${i}`, type: 'LOGIN_FAILED', sellerId: 'SLR-M6', sessionId: 'SES-OTHER', deviceId: 'dev-z', ts: at(i) });
+    const r = await createSessionTimelineTool({ getDb: () => db })({ sellerId: 'SLR-M6', sessionId: 'SES-M6' });
+    expect(r.data.events).toHaveLength(50);
+    expect(r.data.events.at(-1).ts).toBe(at(249));   // the newest in-session event is included
+    expect(r.data.events[0].ts).toBe(at(200));
+    const ts = r.data.events.map(e => e.ts);
+    expect(ts).toEqual([...ts].sort());               // ascending for display
+    expect(r.data.deviceSwitch).toBe(false);
+  });
   it('returns the session, device trust, in-session events and changed fields; never IPs, bank tokens, contact data, user agents or free text', async () => {
     const db = await world();
     const r = await createSessionTimelineTool({ getDb: () => db })({ sellerId: 'SLR-T1', sessionId: 'SES-T1' });
@@ -98,5 +113,19 @@ describe('grey-review mode of the ATO agent', () => {
     expect(agent.analyzeEvidence(legacyEvidence, { greyReview: true })).toEqual([]);
     expect(agent.analyzeEvidence(timeline, { greyReview: true }).map(f => f.factor)).toEqual(['IN_SESSION_DEVICE_SWITCH', 'NEW_DEVICE_SESSION', 'HIGH_RISK_SESSION', 'IN_SESSION_BANK_CHANGE']);
     expect(agent.analyzeEvidence([{ source: 'get_session_timeline', success: true, data: { session: null, device: null, events: [], changes: [], deviceSwitch: false, uaChanged: false } }])).toEqual([]);
+    // fix m3: outside grey-review mode (e.g. an LLM-planned /evaluate run that calls the tool) the timeline adds no factor
+    expect(agent.analyzeEvidence(timeline)).toEqual([]);
+    expect(agent.analyzeEvidence([...legacyEvidence, ...timeline]).map(f => f.factor)).toEqual(['UNKNOWN_DEVICE']);
+  });
+  it('fix m3: a full observe() outside grey mode with the tool invoked adds no factor; in grey mode it does', async () => {
+    const agent = new ATODetectionAgent();
+    agent.llmClient = { enabled: false };
+    const acts = [{ action: { type: 'get_session_timeline' }, result: { success: true, data: { session: { riskBand: 'high' }, device: { trust: 'new' }, events: [], changes: [{ field: 'bank' }], deviceSwitch: true, uaChanged: true } } }];
+    const legacy = await agent.observe(acts, { input: { sellerId: 'SLR-T1', eventType: 'LOGIN' } });
+    expect(legacy.riskFactors).toEqual([]);
+    expect(legacy.decision.action).toBe('ALLOW');
+    const grey = await agent.observe(acts, { input: { type: GREY_REVIEW_TYPE, sellerId: 'SLR-T1', sessionId: 'SES-T1' } });
+    expect(grey.riskFactors.map(f => f.factor)).toContain('IN_SESSION_DEVICE_SWITCH');
+    expect(grey.decision.action).toBe('BLOCK');
   });
 });

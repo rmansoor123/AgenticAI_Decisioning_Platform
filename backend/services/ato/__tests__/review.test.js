@@ -5,6 +5,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { GreyZoneReviewer, REVIEW_DEFAULTS, reviewInput, verdictOf, createGreyZoneReviewer, EVALUATE_EVENT_PREFIX, REVIEW_BUDGET_PREFIX } from '../review.js';
 import { AtoPrevention, agentReviewOf, REVIEW_REASON_RE } from '../prevention.js';
+import { SafetyBudget } from '../../../agents/core/safety/budget.js';
 
 const job = (n, over = {}) => ({ event: { eventId: `AEV-R-${n}`, type: 'LOGIN_SUCCESS', sellerId: 'SLR-R1', sessionId: `SES-R-${n}`, ts: '2026-12-10T10:00:00.000Z', userAgent: 'UA-SECRET', ip: '198.19.0.7', deviceId: 'dev', score: { value: 45, band: 'grey', factors: [{ feature: 'device_new' }, { feature: 'network_risk' }] }, ...over }, chain: { stage: 'ACCESS' }, band: 'grey' });
 const budget = (ok = true) => ({ canSpend: vi.fn(async () => ok), record: vi.fn(async () => {}) });
@@ -13,7 +14,7 @@ const agentWith = (fn) => ({ evaluateEvent: vi.fn(fn) });
 const done = (action) => async () => ({ result: { recommendation: { action } } });
 const settled = () => { const got = []; return { got, cb: (r) => { got.push(r); } }; };
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
-const make = (over = {}) => new GreyZoneReviewer({ getAgent: () => over.agent ?? agentWith(done('CHALLENGE')), budget: over.budget ?? budget(), limiter: over.limiter ?? limiter(), enabled: over.enabled ?? true, config: { ...REVIEW_DEFAULTS, ...(over.config || {}) }, clock: over.clock ?? (() => Date.parse('2026-12-10T10:00:00.000Z')), log: vi.fn() });
+const make = (over = {}) => new GreyZoneReviewer({ getAgent: over.getAgent ?? (() => over.agent ?? agentWith(done('CHALLENGE'))), budget: over.budget ?? budget(), limiter: over.limiter ?? limiter(), costProbe: over.costProbe, enabled: over.enabled ?? true, config: { ...REVIEW_DEFAULTS, ...(over.config || {}) }, clock: over.clock ?? (() => Date.parse('2026-12-10T10:00:00.000Z')), log: vi.fn() });
 
 describe('reviewInput / verdictOf', () => {
   it('the agent input carries ids, score, band, stage and factor names, never userAgent, fingerprint or IP', () => {
@@ -100,6 +101,22 @@ describe('GreyZoneReviewer', () => {
     expect(agent.evaluateEvent).toHaveBeenCalledTimes(1);
     expect(r.status().hourlyUsed).toBe(1);
   });
+  it('fix m4: agent_unavailable refunds the session mark and the hourly slot (and takes no rate-limit token)', async () => {
+    let agent = null;
+    const lim = limiter();
+    const r = make({ getAgent: () => agent, limiter: lim, config: { maxPerHour: 1 } });
+    const s = settled();
+    r.enqueue(job(1), s.cb);
+    await flush();
+    expect(s.got).toEqual([{ status: 'skipped', reason: 'agent_unavailable' }]);
+    expect(r.status().hourlyUsed).toBe(0);
+    expect(lim.tryAcquire).not.toHaveBeenCalled();
+    agent = agentWith(done('BLOCK'));
+    r.enqueue(job(2, { sessionId: 'SES-R-1' }), s.cb);
+    await flush();
+    expect(s.got[1]).toEqual({ status: 'done', verdict: 'BLOCK' });
+    expect(r.status().hourlyUsed).toBe(1);
+  });
   it('M3: a rate-limit skip refunds the session dedupe mark and the hourly slot', async () => {
     let ok = false;
     const lim = { tryAcquire: vi.fn(() => ok) };
@@ -182,6 +199,54 @@ describe('GreyZoneReviewer', () => {
   });
 });
 
+describe('fix m8: reserve, then reconcile with the actual cost from the cost tracker', () => {
+  const realBudget = () => new SafetyBudget({ dailyCapUsd: 0.5, redisProvider: () => null, keyPrefix: REVIEW_BUDGET_PREFIX, clock: () => Date.parse('2026-12-10T10:00:00.000Z') });
+  // the probe returns the reviewing agent's cumulative tracked cost; each agent call adds `per` dollars to it
+  const tracked = (per) => { let total = 1.234; return { probe: vi.fn(async () => total), agent: agentWith(async () => { total += per; return { result: { recommendation: { action: 'CHALLENGE' } } }; }) }; };
+  it('a review the tracker prices at $0.05 consumes $0.05 of the $0.50 budget (reserve $0.02 + reconcile $0.03)', async () => {
+    const b = realBudget();
+    const t = tracked(0.05);
+    const r = make({ agent: t.agent, budget: b, costProbe: t.probe });
+    const s = settled();
+    r.enqueue(job(1), s.cb);
+    await flush();
+    expect(s.got).toEqual([{ status: 'done', verdict: 'CHALLENGE' }]);
+    expect(await b.spentToday()).toBeCloseTo(0.05, 6);
+    expect(r.status()).toMatchObject({ reservedUsd: 0.02, chargedUsd: 0.05 });
+  });
+  it('never charges less than the reserve; an unavailable tracker falls back to the reserve', async () => {
+    const cheap = realBudget();
+    const t = tracked(0.004);
+    const r = make({ agent: t.agent, budget: cheap, costProbe: t.probe });
+    r.enqueue(job(1), () => {});
+    await flush();
+    expect(await cheap.spentToday()).toBeCloseTo(0.02, 6);
+    const down = realBudget();
+    const r2 = make({ agent: agentWith(done('ALLOW')), budget: down, costProbe: async () => { throw new Error('tracker down'); } });
+    r2.enqueue(job(2), () => {});
+    await flush();
+    expect(await down.spentToday()).toBeCloseTo(0.02, 6);
+    const nan = realBudget();
+    let n = 0;
+    const r3 = make({ agent: agentWith(done('ALLOW')), budget: nan, costProbe: async () => (n++ === 0 ? 1 : 'x') });
+    r3.enqueue(job(3), () => {});
+    await flush();
+    expect(await nan.spentToday()).toBeCloseTo(0.02, 6);
+  });
+  it('the daily cap holds on actual spend: once actual spend exceeds the cap no review starts', async () => {
+    const b = realBudget();
+    const t = tracked(0.2);
+    const r = make({ agent: t.agent, budget: b, costProbe: t.probe });
+    const s = settled();
+    for (let i = 1; i <= 4; i++) { r.enqueue(job(i), s.cb); await flush(); }
+    // 0.2, 0.4, then 0.42 <= 0.5 lets the third start (overshoot bounded by one review), 0.62 > 0.5 stops the fourth
+    expect(s.got.map(x => x.status)).toEqual(['done', 'done', 'done', 'skipped']);
+    expect(s.got[3]).toEqual({ status: 'skipped', reason: 'budget_exhausted' });
+    expect(await b.spentToday()).toBeCloseTo(0.6, 6);
+    expect(t.agent.evaluateEvent).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('raise-only with the real reviewer (controller ruling P0)', () => {
   const tracker = { advance: vi.fn(async () => ({ stage: 'NONE', band: 'low', score: 0, reasons: [] })) };
   const ev = (n) => ({ eventId: `AEV-P-${n}`, type: 'LOGIN_SUCCESS', sellerId: 'SLR-R1', sessionId: 'SES-P', ts: '2026-12-10T10:00:00.000Z', score: { value: 45, band: 'grey', factors: [], critical: [], weightsVersion: 'w' } });
@@ -216,6 +281,7 @@ describe('createGreyZoneReviewer (env, bounded)', () => {
     expect(r.budget.keyPrefix).toBe(REVIEW_BUDGET_PREFIX);
     expect(r.budget.dailyCapUsd).toBe(0.5);
     expect(r.limiter.perMinute).toBe(6);
+    expect(typeof r.costProbe).toBe('function');
     expect(createGreyZoneReviewer({ env: { ATO_AGENT_REVIEW: 'false' }, getAgent: () => null, redisProvider: () => null }).enabled).toBe(false);
   });
 });

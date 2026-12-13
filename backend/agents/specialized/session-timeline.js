@@ -6,7 +6,7 @@
  * and the stored evidence. The output therefore carries NO user agent (only a `uaChanged` boolean) and no other free
  * text: every string is enum- or grammar-checked (event type, status, outcome, network type, MFA method, band, trust,
  * journal field, ISO-2 country, ISO timestamp) and anything else becomes null (city is free text and is never returned).
- * Every limited read is bounded by the session's createdAt. Uses the database factory (new code).
+ * Every limited read is bounded by the session's createdAt (events also by lastSeenAt, newest first: fix m6). Uses the database factory (new code).
  */
 import { SessionStore } from '../core/account-security/sessions.js';
 import { DeviceStore } from '../core/account-security/devices.js';
@@ -33,6 +33,8 @@ const country = (v) => (typeof v === 'string' && COUNTRY_RE.test(v) ? v : null);
 const iso = (v) => (typeof v === 'string' && isIsoTs(v) ? v : null);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+/** Exclusive upper bound of the session's window: just after lastSeenAt (events are ts-bounded below by createdAt). */
+const untilOf = (s) => (iso(s.lastSeenAt) && s.lastSeenAt >= s.createdAt ? new Date(Date.parse(s.lastSeenAt) + 1).toISOString() : null);
 
 export function createSessionTimelineTool({ getDb = null } = {}) {
   return async ({ sellerId, sessionId } = {}) => {
@@ -44,13 +46,16 @@ export function createSessionTimelineTool({ getDb = null } = {}) {
     if (!s || s.sellerId !== sellerId || !iso(s.createdAt)) return { success: true, data: empty() };
     const [device, events, journal] = await Promise.all([
       s.deviceId ? new DeviceStore({ getDb: g, accountField: ACCOUNT }).get(s.deviceId) : null,
-      new EventStore({ getDb: g, accountField: ACCOUNT }).list({ by: 'account', key: sellerId, sinceIso: s.createdAt, limit: 200, order: 'asc' }),
-      new ChangeJournal({ getDb: g, accountField: ACCOUNT, actors: ['seller', 'analyst', 'system'] }).list(sellerId, { sinceIso: s.createdAt, limit: 100 })
+      // fix m6: the session's own ts window [createdAt, lastSeenAt], newest 200 account events first, so neither a busier
+      // later session of the account nor old history can push this session's newest events (the one under review) out
+      new EventStore({ getDb: g, accountField: ACCOUNT }).list({ by: 'account', key: sellerId, sinceIso: s.createdAt, untilIso: untilOf(s), limit: 200, order: 'desc' }),
+      new ChangeJournal({ getDb: g, accountField: ACCOUNT, actors: ['seller', 'analyst', 'system'] }).list(sellerId, { sinceIso: s.createdAt, untilIso: untilOf(s), limit: 100 })
     ]);
-    const inSession = events.filter(e => e.sessionId === sessionId);
+    const allInSession = events.filter(e => e.sessionId === sessionId);   // newest first
+    const inSession = allInSession.filter(e => oneOf(AUTH_EVENT_TYPES, e.type)).slice(0, 50).reverse();   // newest 50, ascending for display
     // The user agents are compared, never returned (H3): only whether any in-session event's differs from the session's.
     const sessionUa = typeof s.userAgent === 'string' && s.userAgent ? s.userAgent : null;
-    const uaChanged = Boolean(sessionUa) && inSession.some(e => typeof e.userAgent === 'string' && e.userAgent && e.userAgent !== sessionUa);
+    const uaChanged = Boolean(sessionUa) && allInSession.some(e => typeof e.userAgent === 'string' && e.userAgent && e.userAgent !== sessionUa);
     return {
       success: true,
       data: {
@@ -60,13 +65,13 @@ export function createSessionTimelineTool({ getDb = null } = {}) {
           riskBand: oneOf(BANDS, s.riskBand), mfaMethod: oneOf(MFA_METHODS, s.mfaMethod), stepUpSatisfied: s.stepUpSatisfied === true
         },
         device: device ? { trust: oneOf(DEVICE_TRUST, device.trust), loginCount: count(device.loginCount), firstSeen: iso(device.firstSeen) } : null,
-        events: inSession.filter(e => oneOf(AUTH_EVENT_TYPES, e.type)).slice(-50).map(e => ({
+        events: inSession.map(e => ({
           type: e.type, ts: iso(e.ts), outcome: oneOf(EVENT_OUTCOMES, e.outcome), country: country(e.geo?.country),
           score: num(e.score?.value), band: oneOf(BANDS, e.score?.band),
           sameDevice: !e.deviceId || !s.deviceId || e.deviceId === s.deviceId
         })),
         changes: journal.filter(j => j.sessionId === sessionId && oneOf(JOURNAL_FIELDS, j.field)).map(j => ({ field: j.field, ts: iso(j.ts) })),
-        deviceSwitch: inSession.some(e => e.deviceId && s.deviceId && e.deviceId !== s.deviceId),
+        deviceSwitch: allInSession.some(e => e.deviceId && s.deviceId && e.deviceId !== s.deviceId),
         uaChanged
       }
     };

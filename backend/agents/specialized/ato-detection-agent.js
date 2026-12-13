@@ -458,7 +458,9 @@ export class ATODetectionAgent extends BaseAgent {
         if (!e.data.mfaEnabled) factors.push({ factor: 'MFA_DISABLED', severity: 'MEDIUM', score: 15 });
       }
 
-      if (e.source === 'get_session_timeline') {
+      // fix m3: the timeline's factors (incl. the CRITICAL device switch) count only in grey-review mode, so an LLM-planned
+      // /evaluate (or other) run that calls the tool decides exactly as before
+      if (greyReview && e.source === 'get_session_timeline') {
         if (e.data.deviceSwitch) factors.push({ factor: 'IN_SESSION_DEVICE_SWITCH', severity: 'CRITICAL', score: 40 });
         if (e.data.device?.trust === 'new') factors.push({ factor: 'NEW_DEVICE_SESSION', severity: 'HIGH', score: 25 });
         if (e.data.session?.riskBand === 'high') factors.push({ factor: 'HIGH_RISK_SESSION', severity: 'HIGH', score: 25 });
