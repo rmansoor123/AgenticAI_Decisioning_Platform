@@ -7,7 +7,11 @@ import { scoreAuthEvent } from '../../agents/core/account-security/score-event.j
 import { getThresholdManager } from '../../agents/core/threshold-manager.js';
 
 export const ATO_AGENT_ID = 'ATO_DETECTION';
-const WEIGHTS_URL = new URL('./config/ato-weights-v1.json', import.meta.url);
+// The active weights file (plan ATO-2 ruling 3): switched to ato-weights-v2.json by Task 4 only when the held-out targets
+// are met. ATO_WEIGHTS_V1 stays loadable for comparisons and for tests that pin ATO-1 numbers.
+export const ACTIVE_WEIGHTS_FILE = 'ato-weights-v1.json';
+const WEIGHTS_V1_URL = new URL('./config/ato-weights-v1.json', import.meta.url);
+const WEIGHTS_URL = new URL(`./config/${ACTIVE_WEIGHTS_FILE}`, import.meta.url);
 
 /** Reads and validates a weights file; failures carry a code (ENOENT, weights_parse, weights_schema) that boot reports as
  *  weights_invalid:<code> (m8: boot imports this module lazily, so a bad file never stops the gateway). */
@@ -18,6 +22,7 @@ export function loadAtoWeights(url = WEIGHTS_URL) {
   try { return Object.freeze(validateWeights(parsed)); } catch (err) { throw Object.assign(err, { code: 'weights_schema' }); }
 }
 export const ATO_WEIGHTS = loadAtoWeights();
+export const ATO_WEIGHTS_V1 = loadAtoWeights(WEIGHTS_V1_URL);
 
 export function createAtoScorer({ weights = ATO_WEIGHTS, getThresholds = () => getThresholdManager().getThresholds(ATO_AGENT_ID) } = {}) {
   const bands = () => {

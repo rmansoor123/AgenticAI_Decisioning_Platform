@@ -29,6 +29,7 @@
     "safety:bench:agentdojo:ingest": "node backend/evaluation/safety/benchmarks/agentdojo/ingest-agentdojo.js",
     "safety:reviewers": "node backend/services/trust-safety/governance/reviewers-cli.js",
     "ato:simulate": "node backend/services/ato/simulator/cli.js",
+    "ato:calibrate": "node backend/evaluation/ato/calibrate-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
