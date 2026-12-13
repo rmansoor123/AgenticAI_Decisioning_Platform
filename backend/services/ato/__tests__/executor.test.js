@@ -8,7 +8,7 @@ import { SessionStore } from '../../../agents/core/account-security/sessions.js'
 import { StepUpStore, StepUpService } from '../../../agents/core/account-security/step-up.js';
 import { sanitizeAuditEvent, AUDIT_EVENT_TYPES } from '../../../agents/core/safety/governance/audit-log.js';
 import { IdentityStore } from '../identity-store.js';
-import { PayoutHoldStore, HOLD_TTL_MS, holdIdFor } from '../payout-holds.js';
+import { PayoutHoldStore, HOLD_TTL_MS, holdIdFor, MAX_EXTENSION_MS } from '../payout-holds.js';
 import { ActionExecutor, actionIdFor, dedupeKeyFor, ROLLUP_MAX, ROLLUP_EVERY_MS, OUTCOMES } from '../executor.js';
 import { ACTION_RULES } from '../decide.js';
 
@@ -183,6 +183,31 @@ describe('promoted modes (unit tests only; promotions are the user\'s)', () => {
     expect(f.outcome).toBe('flagged');
     expect(rows('cases')).toHaveLength(1);
   });
+  it('redelivery of the identical decision at block (hold, step-up, revoke) and escalate (lock) duplicates nothing', async () => {
+    for (const p of ['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD']) modes[p] = 'block';
+    modes['TS-ATO-LOCK'] = 'escalate';
+    const pay = event({ eventId: 'AEV-EX-000300', type: 'PAYOUT_REQUESTED', amount: 900 });
+    const calls = [['PAYOUT_HOLD', pay], ['STEP_UP', pay], ['REVOKE_SESSION', pay], ['LOCK', pay]];
+    const first = [];
+    for (const [a, e] of calls) first.push(await ex.execute({ rule: rule(a), event: e, decision: decision() }));
+    expect(first.map(r => r.outcome)).toEqual(['applied', 'applied', 'applied', 'case_opened']);
+    const snapshot = { actions: rows('ato_actions'), holds: rows('ato_payout_holds'), cases: rows('cases'), challenges: rows('step_up_challenges'), sessions: rows('auth_sessions'), audit: audit.record.mock.calls.length, issued: [...issued] };
+    for (const [a, e] of calls) expect(await ex.execute({ rule: rule(a), event: e, decision: decision() })).toBeNull();
+    expect(ex.stats.deduped).toBe(4);
+    expect(rows('ato_actions')).toEqual(snapshot.actions);
+    expect(rows('ato_payout_holds')).toHaveLength(1);
+    expect(rows('ato_payout_holds')).toEqual(snapshot.holds);
+    expect(rows('cases')).toHaveLength(1);
+    expect(rows('cases')).toEqual(snapshot.cases);
+    expect(rows('step_up_challenges')).toHaveLength(1);
+    expect(rows('step_up_challenges')).toEqual(snapshot.challenges);
+    expect(rows('auth_sessions')).toEqual(snapshot.sessions);
+    expect(audit.record).toHaveBeenCalledTimes(snapshot.audit);
+    expect(auditTypes()).toEqual(['account_security.payout_hold_changed', 'account_security.action_applied', 'account_security.action_applied', 'account_security.action_applied', 'account_security.case_opened']);
+    expect(issued).toEqual(snapshot.issued);
+    ex.flushRollup();
+    expect(audit.record).toHaveBeenCalledTimes(snapshot.audit);   // deduped redeliveries never enter the rollup
+  });
   it('every outcome is one of OUTCOMES and is counted', async () => {
     const seen = new Set();
     for (const [i, mode] of ['shadow', 'flag', 'escalate', 'block'].entries()) {
@@ -215,16 +240,30 @@ describe('fail-safe and isolation', () => {
     expect(r.reasonCodes).toContain('unknown_mode');
     expect((await sessions.get('SES-EX-1')).status).toBe('ACTIVE');
   });
-  it('kill switch on -> shadow (reason kill_switch) even for a block policy; a throwing controls object fails safe to shadow', async () => {
+  it('kill switch on -> shadow (reason kill_switch) even for a block policy; unreadable controls count as kill switch ON', async () => {
     modes['TS-ATO-REVOKE-SESSION'] = 'block';
     const mk = (getControls) => new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => audit, getControls, sessions, identities, stepUp: null, holds: null, clock: () => now, log: vi.fn() });
     const r = await mk(() => ({ isKillSwitchOn: () => true })).execute({ rule: rule('REVOKE_SESSION'), event: event(), decision: decision() });
     expect(r).toMatchObject({ mode: 'shadow', outcome: 'would_have', policyVersion: 3 });
     expect(r.reasonCodes).toContain('kill_switch');
     expect((await sessions.get('SES-EX-1')).status).toBe('ACTIVE');
-    const t = await mk(() => ({ isKillSwitchOn: () => { throw new Error('x'); } })).execute({ rule: rule('REVOKE_SESSION'), event: event({ sessionId: 'SES-EX-2' }), decision: decision() });
-    expect(t).toMatchObject({ mode: 'shadow', outcome: 'would_have' });
-    expect(t.reasonCodes).toContain('controls_unavailable');
+    const unreadable = [
+      () => ({ isKillSwitchOn: () => { throw new Error('x'); } }),   // method throws
+      () => ({}),                                                    // no isKillSwitchOn
+      () => ({ isKillSwitchOn: true }),                              // not a function
+      () => { throw new Error('getter down'); }                      // getter throws
+    ];
+    for (const [i, getControls] of unreadable.entries()) {
+      const t = await mk(getControls).execute({ rule: rule('REVOKE_SESSION'), event: event({ sessionId: `SES-KS-${i}`, eventId: `AEV-KS-00000${i}` }), decision: decision() });
+      expect(t).toMatchObject({ mode: 'shadow', outcome: 'would_have' });
+      expect(t.reasonCodes).toContain('kill_switch');
+    }
+    expect((await sessions.get('SES-EX-1')).status).toBe('ACTIVE');
+    // readable controls with the switch off -> the registry mode stands
+    await sessions.save({ ...(await sessions.get('SES-EX-1')), sessionId: 'SES-EX-OFF' });
+    const off = await mk(() => ({ isKillSwitchOn: () => false })).execute({ rule: rule('REVOKE_SESSION'), event: event({ sessionId: 'SES-EX-OFF', eventId: 'AEV-EX-000OFF' }), decision: decision() });
+    expect(off).toMatchObject({ mode: 'block', outcome: 'applied' });
+    expect((await sessions.get('SES-EX-OFF')).status).toBe('REVOKED');
     expect((await sessions.get('SES-EX-1')).status).toBe('ACTIVE');
   });
   it('a failing write is counted and logged by code only; a throwing audit never breaks the action', async () => {
@@ -241,6 +280,22 @@ describe('fail-safe and isolation', () => {
     modes['TS-ATO-STEP-UP'] = 'flag';
     expect((await ex.execute({ rule: rule('STEP_UP'), event: event(), decision: decision() })).outcome).toBe('flagged');
   });
+  it('a throwing getAudit after the action is written never changes the outcome; the audit failure is counted separately', async () => {
+    modes['TS-ATO-REVOKE-SESSION'] = 'block';
+    const log = vi.fn();
+    const ex2 = new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => { throw new Error('getter down slr-e1@example.test'); }, sessions, identities, stepUp: null, holds: null, clock: () => now, log });
+    const r = await ex2.execute({ rule: rule('REVOKE_SESSION'), event: event(), decision: decision() });
+    expect(r.outcome).toBe('applied');
+    expect((await sessions.get('SES-EX-1')).status).toBe('REVOKED');
+    expect(rows('ato_actions')).toEqual([r]);
+    expect(ex2.stats).toMatchObject({ applied: 1, failed: 0, auditFailed: 1 });
+    // the would-have rollup flush is isolated too
+    await ex2.execute({ rule: rule('STEP_UP'), event: event({ sessionId: 'SES-EX-7', eventId: 'AEV-EX-000777' }), decision: decision() });
+    expect(() => ex2.flushRollup()).not.toThrow();
+    expect(ex2.stats).toMatchObject({ failed: 0, auditFailed: 2 });
+    expect(ex2.status().rollupPending).toBe(0);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(PII);
+  });
   it('the five account_security audit types exist (additive)', () => {
     for (const t of ['account_security.action_applied', 'account_security.action_flagged', 'account_security.case_opened', 'account_security.payout_hold_changed', 'account_security.would_have_rollup']) expect(AUDIT_EVENT_TYPES).toContain(t);
     expect(AUDIT_EVENT_TYPES).toContain('policy.promoted');
@@ -249,35 +304,55 @@ describe('fail-safe and isolation', () => {
 
 describe('PayoutHoldStore', () => {
   const mk = (holds, eventId) => holds.create({ sellerId: 'SLR-E1', eventId, amount: 10, ts: TS, runId: RUN, simulated: true, actionId: `ACT-${eventId}`, policyVersion: 1 });
+  const store = () => new PayoutHoldStore({ getDb: () => db, clock: () => now });
+  const caseIdOf = (n) => `CASE-ATO-${String(n).padStart(12, '0')}`;
+  const seedCase = async (n, over = {}) => { const caseId = caseIdOf(n); await db.insert('cases', 'case_id', caseId, { caseId, type: 'account_security', sellerId: 'SLR-E1', status: 'OPEN', ...over }); return caseId; };
+  it('Minor 3: extend needs a well-formed id of an existing account_security case of the same seller, and at most 30 days from now', async () => {
+    const holds = store();
+    const h = await mk(holds, 'E-M3');
+    const ok = await seedCase(1);
+    const reject = (until, caseId, reason) => expect(holds.extend(h.hold.holdId, until, { caseId })).rejects.toMatchObject({ code: 'invalid_hold_change', reason });
+    await reject('2026-12-20T00:00:00.000Z', 'CASE-ATO-1', 'case_id_format');
+    await reject('2026-12-20T00:00:00.000Z', 'x'.repeat(5), 'case_id_format');
+    await reject('2026-12-20T00:00:00.000Z', caseIdOf(2), 'case_not_found');
+    await reject('2026-12-20T00:00:00.000Z', await seedCase(3, { type: 'trust_safety' }), 'case_not_account_security');
+    await reject('2026-12-20T00:00:00.000Z', await seedCase(4, { sellerId: 'SLR-OTHER' }), 'case_seller_mismatch');
+    const cap = new Date(now + MAX_EXTENSION_MS).toISOString();
+    await reject(new Date(now + MAX_EXTENSION_MS + 1).toISOString(), ok, 'extension_too_long');
+    expect(MAX_EXTENSION_MS).toBe(30 * 24 * 3600 * 1000);
+    expect((await holds.get(h.hold.holdId))).toMatchObject({ extendedUntil: null, caseId: null, expiresAt: h.hold.expiresAt });
+    expect(await holds.extend(h.hold.holdId, cap, { caseId: ok })).toMatchObject({ extendedUntil: cap, caseId: ok, status: 'HELD' });
+  });
   it('create is idempotent per event; extend keeps a hold past 72 h; expireDue releases due holds only', async () => {
-    const holds = new PayoutHoldStore({ getDb: () => db });
+    const holds = store();
+    const c1 = await seedCase(1);
     const a = await mk(holds, 'E1');
     expect(a.created).toBe(true);
     expect((await mk(holds, 'E1')).created).toBe(false);
     const b = await mk(holds, 'E2');
-    await holds.extend(b.hold.holdId, '2026-12-20T00:00:00.000Z', { caseId: 'CASE-ATO-1' });
+    await holds.extend(b.hold.holdId, '2026-12-20T00:00:00.000Z', { caseId: c1 });
     const due = await holds.expireDue('2026-12-14T00:00:00.000Z');
     expect(due.map(h => [h.holdId, h.status, h.releaseReason])).toEqual([[a.hold.holdId, 'EXPIRED', 'expired']]);
-    expect((await holds.get(b.hold.holdId))).toMatchObject({ status: 'HELD', extendedUntil: '2026-12-20T00:00:00.000Z', caseId: 'CASE-ATO-1', initialExpiresAt: b.hold.expiresAt });
-    await expect(holds.extend(b.hold.holdId, '2026-12-01T00:00:00.000Z', { caseId: 'CASE-ATO-1' })).rejects.toMatchObject({ code: 'invalid_hold_change' });
+    expect((await holds.get(b.hold.holdId))).toMatchObject({ status: 'HELD', extendedUntil: '2026-12-20T00:00:00.000Z', caseId: c1, initialExpiresAt: b.hold.expiresAt });
+    await expect(holds.extend(b.hold.holdId, '2026-12-01T00:00:00.000Z', { caseId: c1 })).rejects.toMatchObject({ code: 'invalid_hold_change' });
     await expect(holds.extend(b.hold.holdId, '2026-12-30T00:00:00.000Z', {})).rejects.toMatchObject({ code: 'invalid_hold_change' });
     expect((await holds.release(b.hold.holdId, 'analyst_release', '2026-12-15T00:00:00.000Z')).status).toBe('RELEASED');
     await expect(holds.release(b.hold.holdId, 'again', '2026-12-15T00:00:00.000Z')).rejects.toMatchObject({ code: 'invalid_hold_change' });
     expect(db.calls.filter(c => c.op === 'query' && c.table === 'ato_payout_holds').at(-1).where).toBe("data->>'status' = ? AND data->>'expiresAt' < ?");
   });
   it('an extended hold expires once its extension has passed', async () => {
-    const holds = new PayoutHoldStore({ getDb: () => db });
+    const holds = store();
     const b = await mk(holds, 'E3');
-    await holds.extend(b.hold.holdId, '2026-12-20T00:00:00.000Z', { caseId: 'CASE-ATO-2' });
+    await holds.extend(b.hold.holdId, '2026-12-20T00:00:00.000Z', { caseId: await seedCase(2) });
     expect(await holds.expireDue('2026-12-19T23:59:59.999Z')).toEqual([]);
     expect((await holds.expireDue('2026-12-20T00:00:00.001Z')).map(h => h.holdId)).toEqual([b.hold.holdId]);
   });
   it('m3: more extended holds than the page size never crowd a due hold out of the expiry scan', async () => {
-    const holds = new PayoutHoldStore({ getDb: () => db });
+    const holds = store();
     const due = await mk(holds, 'E-DUE');   // oldest row: last in a newest-first page
     for (let i = 0; i < 12; i++) {
       const h = await mk(holds, `E-EXT-${i}`);
-      await holds.extend(h.hold.holdId, '2026-12-30T00:00:00.000Z', { caseId: `CASE-ATO-X${i}` });
+      await holds.extend(h.hold.holdId, '2026-12-30T00:00:00.000Z', { caseId: await seedCase(100 + i) });
     }
     const out = await holds.expireDue('2026-12-14T00:00:00.000Z', 5);
     expect(out.map(h => h.holdId)).toEqual([due.hold.holdId]);

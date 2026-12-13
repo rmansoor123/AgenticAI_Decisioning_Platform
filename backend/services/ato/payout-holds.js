@@ -13,11 +13,16 @@ const TABLE = 'ato_payout_holds';
 const PK = 'hold_id';
 export const HOLD_TTL_MS = 259200000;
 export const HOLD_STATUSES = Object.freeze(['HELD', 'RELEASED', 'EXPIRED']);
+/** A case may keep a hold at most 30 days past the moment it extends it (review T7 Minor 3). */
+export const MAX_EXTENSION_MS = 2592000000;
+/** Executor case ids (executor.js _openCase): CASE-ATO-<12 upper-case hex>. */
+export const ATO_CASE_ID_RE = /^CASE-ATO-[0-9A-F]{12}$/;
+const CASE_TYPE = 'account_security';
 export const holdIdFor = (eventId) => `HLD-${createHash('sha256').update(`hld:${eventId}`).digest('hex').slice(0, 16)}`;
-const invalid = (why) => Object.assign(new Error(`invalid hold change: ${why}`), { code: 'invalid_hold_change' });
+const invalid = (why) => Object.assign(new Error(`invalid hold change: ${why}`), { code: 'invalid_hold_change', reason: why });
 
 export class PayoutHoldStore {
-  constructor({ getDb }) { this.getDb = getDb; }
+  constructor({ getDb, clock = Date.now }) { this.getDb = getDb; this.clock = clock; }
 
   async get(holdId) { return holdId ? rowData(await this.getDb().getById(TABLE, PK, holdId)) : null; }
 
@@ -39,10 +44,18 @@ export class PayoutHoldStore {
     return { hold, created: true };
   }
 
-  /** A case keeps the hold past its current expiry (later only; a case id is required). */
+  /** A case keeps the hold past its current expiry: later only, at most MAX_EXTENSION_MS from now, and only for an
+   *  existing account_security case of the hold's seller (reasons: case_id_format, case_not_found,
+   *  case_not_account_security, case_seller_mismatch, extension_too_long). */
   async extend(holdId, untilIso, { caseId } = {}) {
     const h = await this.get(holdId);
-    if (!h || h.status !== 'HELD' || !caseId || !isIsoTs(untilIso) || !(untilIso > h.expiresAt)) throw invalid('extend');
+    if (!h || h.status !== 'HELD' || !isIsoTs(untilIso) || !(untilIso > h.expiresAt)) throw invalid('extend');
+    if (typeof caseId !== 'string' || !ATO_CASE_ID_RE.test(caseId)) throw invalid('case_id_format');
+    if (Date.parse(untilIso) > this.clock() + MAX_EXTENSION_MS) throw invalid('extension_too_long');
+    const c = rowData(await this.getDb().getById('cases', 'case_id', caseId));
+    if (!c) throw invalid('case_not_found');
+    if (c.type !== CASE_TYPE) throw invalid('case_not_account_security');
+    if (String(c.sellerId) !== String(h.sellerId)) throw invalid('case_seller_mismatch');
     const next = { ...h, initialExpiresAt: h.initialExpiresAt ?? h.expiresAt, expiresAt: untilIso, extendedUntil: untilIso, caseId };
     await this.getDb().insert(TABLE, PK, holdId, next);
     return next;

@@ -8,8 +8,8 @@
  * TS-ATO-LOCK is never automatic, at ANY mode: at escalate AND block it opens a CRITICAL analyst case; no account state
  * changes. Step-up side effects (StepUpService mutates the live session) happen ONLY when the mode applies the action
  * (block); shadow/flag/escalate keep the would-have action in the action record alone.
- * No registry -> shadow (reason registry_unavailable); kill switch on or unreadable controls -> shadow (reason kill_switch /
- * controls_unavailable): the executor never
+ * No registry -> shadow (reason registry_unavailable); kill switch on, or controls that cannot be read -> shadow (reason
+ * kill_switch): the executor never
  * applies without a readable mode. draft/retired -> nothing; an unknown mode -> would_have (reason unknown_mode).
  * Action ids are a hash of (policyId, dedupe key): idempotent under re-delivery and one action per session / payout /
  * chain. Every record carries policyId, mode, policy version, score, weightsVersion, kill-chain stage and version and
@@ -50,7 +50,7 @@ export function dedupeKeyFor(action, { eventId, sessionId = null, sellerId = nul
 export class ActionExecutor {
   constructor({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, stepUp = null, sessions = null, identities = null, holds = null, clock = Date.now, log = (m) => console.warn(m), onChallengeIssued = null }) {
     Object.assign(this, { getDb, getRegistry, getAudit, getControls, stepUp, sessions, identities, holds, clock, log, onChallengeIssued });
-    this.stats = { decided: 0, wouldHave: 0, flagged: 0, casesOpened: 0, applied: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null };
+    this.stats = { decided: 0, wouldHave: 0, flagged: 0, casesOpened: 0, applied: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, auditFailed: 0 };
     this.rollup = { counts: {}, total: 0, since: null };
   }
 
@@ -63,12 +63,22 @@ export class ActionExecutor {
     if (!p) return { mode: 'shadow', version: null, fallback: 'policy_not_registered' };
     const version = p.version ?? null;
     if (p.mode === 'draft' || p.mode === 'retired') return { mode: p.mode, version, fallback: null };
-    // Kill switch (phase a): every policy runs in shadow. Controls that exist but cannot be read fail safe (shadow).
-    let killSwitch = false;
-    try { killSwitch = this.getControls?.()?.isKillSwitchOn?.() === true; } catch { return { mode: 'shadow', version, fallback: 'controls_unavailable' }; }
-    if (killSwitch) return { mode: 'shadow', version, fallback: 'kill_switch' };
+    if (this._killSwitchOn()) return { mode: 'shadow', version, fallback: 'kill_switch' };
     if (!Object.hasOwn(MODE_RANK, p.mode)) return { mode: 'shadow', version, fallback: 'unknown_mode' };
     return { mode: p.mode, version, fallback: null };
+  }
+
+  /** Kill switch (phase a): every policy runs in shadow. No controls (null) -> off. Controls that cannot be read (the
+   *  getter throws, no isKillSwitchOn function, or it throws) count as ON: fail safe (review T7 Minor 6). */
+  _killSwitchOn() {
+    try {
+      const controls = this.getControls?.() ?? null;
+      if (controls === null) return false;
+      if (typeof controls.isKillSwitchOn !== 'function') return true;
+      return controls.isKillSwitchOn() !== false;
+    } catch {
+      return true;
+    }
   }
 
   async execute({ rule, event, decision }) {
@@ -166,8 +176,35 @@ export class ActionExecutor {
     return { policyId: r.policyId, policyVersion: r.policyVersion, mode: r.mode, action: r.action, outcome: r.outcome, score: r.score, effectiveBand: r.effectiveBand, chainScore: r.chainScore, stage: r.killChainStage, killChainVersion: r.killChainVersion, weightsVersion: r.weightsVersion, reasonCodes: [...r.reasonCodes] };
   }
 
+  /** The audit object, resolved inside a try: a throwing getter never reaches the action path (review T7 Minor 1). Audit
+   *  failures are counted in stats.auditFailed, never in stats.failed, and never change a written action's outcome. */
+  _auditor() {
+    try {
+      return this.getAudit?.() ?? null;
+    } catch {
+      this.stats.auditFailed++;
+      return undefined;
+    }
+  }
+
+  _emit(event) {
+    const audit = this._auditor();
+    if (audit === undefined) return;
+    if (!audit || typeof audit.record !== 'function') return;
+    // notifyAudit swallows synchronous throws and rejections; wrap record() so both are counted as audit failures.
+    const stats = this.stats;
+    notifyAudit({
+      record: (e) => {
+        let pending;
+        try { pending = audit.record(e); } catch (err) { stats.auditFailed++; throw err; }
+        if (pending && typeof pending.then === 'function') return pending.then(undefined, (err) => { stats.auditFailed++; throw err; });
+        return pending;
+      }
+    }, event);
+  }
+
   _notify(type, record, summary, refs) {
-    notifyAudit(this.getAudit?.() ?? null, { type, actor: ACTOR, subject: { kind: 'account', id: record[ACCOUNT_FIELD] }, summary, refs });
+    this._emit({ type, actor: ACTOR, subject: { kind: 'account', id: record[ACCOUNT_FIELD] }, summary, refs });
   }
 
   _audit(record) {
@@ -188,7 +225,7 @@ export class ActionExecutor {
     if (!this.rollup.total) return;
     const summary = { windowStart: this.rollup.since, windowEnd: this._now(), total: this.rollup.total, ...Object.fromEntries(Object.values(ROLLUP_KEYS).map(k => [k, this.rollup.counts[k] || 0])) };
     this.rollup = { counts: {}, total: 0, since: null };
-    notifyAudit(this.getAudit?.() ?? null, { type: 'account_security.would_have_rollup', actor: ACTOR, subject: { kind: 'policy_pack', id: 'ato' }, summary, refs: [] });
+    this._emit({ type: 'account_security.would_have_rollup', actor: ACTOR, subject: { kind: 'policy_pack', id: 'ato' }, summary, refs: [] });
   }
 
   status() { return { ...this.stats, rollupPending: this.rollup.total }; }
