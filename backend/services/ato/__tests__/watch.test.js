@@ -30,6 +30,15 @@ describe('applyWatch', () => {
     expect(() => validateWatchConfig({ ...WATCH_CONFIG, stepUpTypes: ['NOPE'] })).toThrow(/stepUpTypes/);
     expect(Object.isFrozen(WATCH_CONFIG)).toBe(true);
   });
+  it('a cap below grey is refused while step-up types exist (the step-up floor is grey)', () => {
+    expect(() => validateWatchConfig({ ...WATCH_CONFIG, capBand: 'low' })).toThrow(/capBand/);
+    expect(validateWatchConfig({ ...WATCH_CONFIG, capBand: 'low', stepUpTypes: [] }).capBand).toBe('low');
+  });
+  it('isWatched fails closed for missing or non-string ts or watchUntil', () => {
+    const until = '2026-12-20T00:00:00.000Z';
+    for (const bad of [undefined, null, 123, {}, '']) expect(isWatched(until, bad)).toBe(false);
+    for (const bad of [undefined, 123, {}, '', Date.parse(until)]) expect(isWatched(bad, at)).toBe(false);
+  });
 });
 
 describe('prevention with a watch', () => {

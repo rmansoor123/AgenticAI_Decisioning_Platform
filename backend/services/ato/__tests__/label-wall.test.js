@@ -11,7 +11,7 @@ const SIM = path.join(BACKEND, 'services/ato/simulator');
 const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/ato/tables.js')]);
 // Detection entry points (plan-writer ruling 8), the boot wiring that starts them (runtime.js imports nothing; the direct
 // scan covers it) and the security API that serves their output (Task 10).
-const DETECTION_ENTRIES = ['services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js', 'services/ato/api.js', 'services/ato/overview.js',
+const DETECTION_ENTRIES = ['services/ato/watch.js', 'services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js', 'services/ato/api.js', 'services/ato/overview.js',
   'services/ato/kill-chain.js', 'services/ato/policies/ato-pack.js', 'services/ato/decide.js', 'services/ato/executor.js',
   'services/ato/payout-holds.js', 'services/ato/prevention.js', 'services/ato/review.js', 'services/ato/evaluate.js', 'services/ato/action-store.js',
   // final fix m3: the detection-side agent modules (agents/core/private-scope.js imports only node:async_hooks and is in

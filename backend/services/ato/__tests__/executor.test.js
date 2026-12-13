@@ -44,6 +44,17 @@ beforeEach(async () => {
 const rows = (t) => [...(db.tables.get(t)?.values() || [])].map(r => r.data);
 const auditTypes = () => audit.record.mock.calls.map(([e]) => e.type);
 
+describe('watch in shadow (ATO-3 ruling 11)', () => {
+  it('a watched sensitive change records a would_have step-up with watchVersion and effectiveBand; raw score and weightsVersion unchanged', async () => {
+    const r = await ex.execute({ rule: rule('STEP_UP'), event: event({ type: 'EMAIL_CHANGED' }), decision: decision({ score: 5, effectiveBand: 'grey', watchVersion: 'ato-watch-v1', reasonCodes: ['event_low', 'watch_active', 'watch_boost'] }) });
+    expect(r).toMatchObject({ mode: 'shadow', action: 'STEP_UP', outcome: 'would_have', score: 5, effectiveBand: 'grey', weightsVersion: 'ato-weights-v4', watchVersion: 'ato-watch-v1' });
+    expect(r.reasonCodes).toEqual(expect.arrayContaining(['watch_active', 'watch_boost']));
+    expect(rows('step_up_challenges')).toEqual([]);
+    const unwatched = await ex.execute({ rule: rule('STEP_UP'), event: event({ eventId: 'AEV-EX-000002', sessionId: 'SES-EX-2', type: 'EMAIL_CHANGED' }), decision: decision({ score: 5, effectiveBand: 'grey' }) });
+    expect(unwatched.watchVersion).toBeNull();
+  });
+});
+
 describe('shadow (the only live mode in ATO-2)', () => {
   it('records the would-have action with every required field and touches nothing else', async () => {
     const r = await ex.execute({ rule: rule('REVOKE_SESSION'), event: event(), decision: decision() });

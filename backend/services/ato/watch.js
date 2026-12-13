@@ -16,6 +16,7 @@ export function validateWatchConfig(c) {
   if (!(Number.isFinite(c.boostPoints) && c.boostPoints >= 0 && c.boostPoints <= 30)) throw bad('boostPoints');
   if (!Object.hasOwn(BAND_RANK, c.capBand) || BAND_RANK[c.capBand] >= BAND_RANK.high) throw bad('capBand must be below high');
   if (!Array.isArray(c.stepUpTypes) || c.stepUpTypes.some(t => !AUTH_EVENT_TYPES.includes(t))) throw bad('stepUpTypes');
+  if (c.stepUpTypes.length && BAND_RANK[c.capBand] < BAND_RANK.grey) throw bad('capBand must be at least grey while stepUpTypes is non-empty (the step-up floor is grey)');
   return c;
 }
 
@@ -26,7 +27,7 @@ export function loadWatchConfig(url = CONFIG_URL) {
 }
 export const WATCH_CONFIG = loadWatchConfig();
 
-export const isWatched = (watchUntil, ts) => typeof watchUntil === 'string' && typeof ts === 'string' && ts < watchUntil;
+export const isWatched = (watchUntil, ts) => typeof watchUntil === 'string' && watchUntil !== '' && typeof ts === 'string' && ts !== '' && ts < watchUntil;
 
 export function applyWatch({ band, reasons }, { watched, type, score, bands, config = WATCH_CONFIG }) {
   if (!watched) return { band, reasons, watchVersion: null };

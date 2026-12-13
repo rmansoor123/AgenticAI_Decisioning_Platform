@@ -150,6 +150,8 @@ export class AtoPrevention {
 
   async _decide(event, chain, base, review, watched = false) {
     try {
+      // By design the watch runs after the agent review: it can re-raise a reviewer-cleared (ALLOW) event to grey (capped
+      // at grey, never high). That is a stricter posture during the 14 days after an unlock; there is no second review.
       const eff = applyWatch(effectiveBandOf({ ...base, review }), { watched, type: event.type, score: event.score.value, bands: event.score.bands, config: this.watchConfig });
       if (this.onDecision) { try { this.onDecision(event, { band: eff.band, watched }); } catch { /* evaluation hook: never affects a decision */ } }
       const rules = firedRules(this.rules, { type: event.type, band: eff.band, stage: chain.stage, hasSession: Boolean(event.sessionId) });

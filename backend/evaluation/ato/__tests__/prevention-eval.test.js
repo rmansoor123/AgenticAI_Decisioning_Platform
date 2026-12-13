@@ -238,6 +238,8 @@ describe('watch measurement (plan ATO-3 ruling 11)', () => {
     expect(none.effectiveBands).toMatchObject({ watch: 'none', benignDecided: expect.any(Number) });
     expect(all.effectiveBands.benignDecided).toBe(none.effectiveBands.benignDecided);
     expect(all.effectiveBands.benignHigh).toBe(none.effectiveBands.benignHigh);
-    expect(all.effectiveBands.benignGrey).toBeGreaterThanOrEqual(none.effectiveBands.benignGrey);
+    expect(none.effectiveBands.benignDecided).toBeGreaterThan(0);
+    expect(all.effectiveBands.benignGrey).toBeGreaterThan(none.effectiveBands.benignGrey);   // a no-op watch fails here
+    expect(all.friction.wouldBe.stepUps).toBeGreaterThan(none.friction.wouldBe.stepUps);
   }, 60000);
 });
