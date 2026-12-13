@@ -94,6 +94,19 @@ describe('shadow (the only live mode in ATO-2)', () => {
     // the shadow id is unchanged (existing records keep their ids)
     expect(shadow.actionId).toBe(actionIdFor('TS-ATO-STEP-UP', 'session:SES-EX-1'));
   });
+  it('re-review R1: dedupe is per outcome: LOCK escalate -> block opens one CRITICAL case; STEP-UP escalate -> block still applies once', async () => {
+    modes['TS-ATO-LOCK'] = 'escalate';
+    const first = await ex.execute({ rule: rule('LOCK'), event: event(), decision: decision() });
+    expect(first.outcome).toBe('case_opened');
+    modes['TS-ATO-LOCK'] = 'block';
+    expect(await ex.execute({ rule: rule('LOCK'), event: event({ eventId: 'AEV-EX-000020' }), decision: decision() })).toBeNull();
+    expect(rows('cases').filter(c => c.recommendedAction === 'LOCK')).toHaveLength(1);
+    modes['TS-ATO-STEP-UP'] = 'escalate';
+    expect((await ex.execute({ rule: rule('STEP_UP'), event: event(), decision: decision() })).outcome).toBe('case_opened');
+    modes['TS-ATO-STEP-UP'] = 'block';
+    expect((await ex.execute({ rule: rule('STEP_UP'), event: event({ eventId: 'AEV-EX-000021' }), decision: decision() })).outcome).toBe('applied');
+    expect(await ex.execute({ rule: rule('STEP_UP'), event: event({ eventId: 'AEV-EX-000022' }), decision: decision() })).toBeNull();
+  });
   it('final fix m5/m6: LOCK dedupes on the stable chain key (not the moving startedAt); records carry the chain config version', async () => {
     const d1 = decision({ chain: { stage: 'CASHOUT_SETUP', score: 75, startedAt: TS, key: TS, version: 'kill-chain-v9' } });
     const first = await ex.execute({ rule: rule('LOCK'), event: event(), decision: d1 });
