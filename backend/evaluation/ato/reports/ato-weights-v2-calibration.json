@@ -1,0 +1,326 @@
+{
+  "tool": "backend/evaluation/ato/calibrate-cli.js",
+  "bands": {
+    "greyFrom": 31,
+    "highFrom": 80
+  },
+  "killChainVersion": "kill-chain-v2",
+  "sellers": 30,
+  "trainSeeds": [
+    101,
+    102,
+    103,
+    104,
+    105,
+    106
+  ],
+  "heldOutSeeds": [
+    201,
+    202,
+    203,
+    204,
+    205,
+    206
+  ],
+  "targets": {
+    "benignHighRateMax": 0.02,
+    "attackGreyCoverageMin": 1,
+    "accountTakeoverHighRateMin": 0.8
+  },
+  "datasets": [
+    {
+      "seed": 101,
+      "events": 3149,
+      "scored": 1084,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 102,
+      "events": 3138,
+      "scored": 1137,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 103,
+      "events": 3164,
+      "scored": 1169,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 104,
+      "events": 3217,
+      "scored": 1054,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 105,
+      "events": 2669,
+      "scored": 1034,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 106,
+      "events": 3659,
+      "scored": 1193,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 201,
+      "events": 3083,
+      "scored": 1036,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 202,
+      "events": 3144,
+      "scored": 1050,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 203,
+      "events": 3072,
+      "scored": 1060,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 204,
+      "events": 2785,
+      "scored": 1027,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 205,
+      "events": 3002,
+      "scored": 1073,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 206,
+      "events": 3419,
+      "scored": 1157,
+      "labels": 12,
+      "skipped": []
+    }
+  ],
+  "v1": {
+    "train": {
+      "benignScored": 6351,
+      "benignHighRate": 0.0635,
+      "benignGreyRate": 0.1422,
+      "labels": 72,
+      "attackGreyCoverage": 1,
+      "accountTakeoverHighRate": 0.9583,
+      "stuffing": {
+        "labels": 48,
+        "greyRate": 1,
+        "highRate": 0.0625
+      },
+      "benignSpreadChain": {
+        "highEvents": 70,
+        "rate": 0.011,
+        "sellers": 3,
+        "cleanSellers": 108
+      },
+      "byType": {
+        "credential_stuffing": {
+          "labels": 48,
+          "grey": 1,
+          "high": 0.0625
+        },
+        "mfa_fatigue": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "phishing": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.8333
+        },
+        "session_hijack": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "sim_swap": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        }
+      }
+    },
+    "heldOut": {
+      "benignScored": 6094,
+      "benignHighRate": 0.0625,
+      "benignGreyRate": 0.1447,
+      "labels": 72,
+      "attackGreyCoverage": 1,
+      "accountTakeoverHighRate": 0.875,
+      "stuffing": {
+        "labels": 48,
+        "greyRate": 1,
+        "highRate": 0.1667
+      },
+      "benignSpreadChain": {
+        "highEvents": 30,
+        "rate": 0.0049,
+        "sellers": 2,
+        "cleanSellers": 108
+      },
+      "byType": {
+        "credential_stuffing": {
+          "labels": 48,
+          "grey": 1,
+          "high": 0.1667
+        },
+        "mfa_fatigue": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "phishing": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.5
+        },
+        "session_hijack": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "sim_swap": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        }
+      }
+    }
+  },
+  "v2": {
+    "train": {
+      "benignScored": 6351,
+      "benignHighRate": 0.0189,
+      "benignGreyRate": 0.1105,
+      "labels": 72,
+      "attackGreyCoverage": 1,
+      "accountTakeoverHighRate": 0.875,
+      "stuffing": {
+        "labels": 48,
+        "greyRate": 1,
+        "highRate": 0.0208
+      },
+      "benignSpreadChain": {
+        "highEvents": 25,
+        "rate": 0.0039,
+        "sellers": 2,
+        "cleanSellers": 108
+      },
+      "byType": {
+        "credential_stuffing": {
+          "labels": 48,
+          "grey": 1,
+          "high": 0.0208
+        },
+        "mfa_fatigue": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.8333
+        },
+        "phishing": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.6667
+        },
+        "session_hijack": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        },
+        "sim_swap": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        }
+      }
+    },
+    "heldOut": {
+      "benignScored": 6094,
+      "benignHighRate": 0.0171,
+      "benignGreyRate": 0.1129,
+      "labels": 72,
+      "attackGreyCoverage": 1,
+      "accountTakeoverHighRate": 0.75,
+      "stuffing": {
+        "labels": 48,
+        "greyRate": 1,
+        "highRate": 0.0833
+      },
+      "benignSpreadChain": {
+        "highEvents": 25,
+        "rate": 0.0041,
+        "sellers": 1,
+        "cleanSellers": 108
+      },
+      "byType": {
+        "credential_stuffing": {
+          "labels": 48,
+          "grey": 1,
+          "high": 0.0833
+        },
+        "mfa_fatigue": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.6667
+        },
+        "phishing": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.5
+        },
+        "session_hijack": {
+          "labels": 6,
+          "grey": 1,
+          "high": 0.8333
+        },
+        "sim_swap": {
+          "labels": 6,
+          "grey": 1,
+          "high": 1
+        }
+      }
+    },
+    "critical": {
+      "travel": 5000,
+      "mismatch": false
+    },
+    "weights": {
+      "device_new": 20,
+      "device_untrusted": 11,
+      "travel_kmh": 0,
+      "network_risk": 7,
+      "ip_abuse": 14,
+      "login_hour_deviation": 16,
+      "fail_velocity_account": 15,
+      "fail_velocity_ip": 15,
+      "fail_velocity_device": 10,
+      "mfa_method": 0,
+      "recent_sensitive_changes": 19,
+      "action_sensitivity": 10,
+      "session_mismatch": 25,
+      "external_restriction_7d": 8,
+      "campaign_infra": 0
+    }
+  },
+  "meetsTargets": false
+}
