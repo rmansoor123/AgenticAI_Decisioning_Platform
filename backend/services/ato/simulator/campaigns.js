@@ -2,9 +2,11 @@
 /** The five attack campaigns of spec §5, each with a campaignId and ground-truth labels. ATO-1 has no platform step-up
  *  (ruling 11): MFA prompts come only from the account's configured MFA at login. Targets never overlap within a run. */
 import { hashInt } from './rng.js';
-import { ATTACKER_CITIES, ATTACK_USER_AGENTS, USER_AGENTS } from './personas.js';
+import { ATTACKER_CITIES, ATTACK_INFRA, USER_AGENTS } from './personas.js';
 import { MIN, emitLogin, bankFor, stagesOf, fingerprintFor, changedEmailFor, phoneFor, payoutAmount } from './plan-builder.js';
 
+// Fix round 2: browser-based attackers (phishing, hijack, MFA fatigue) use a common browser UA drawn from the same pool
+// benign sellers use; the hijacker replays the cookie through a VPN exit.
 // Fix round 1 (label leakage): no emitted field names the campaign, attack type or attacker role. Devices use the one
 // opaque fingerprint format, IPs come from the plan's shared allocator (ctx.alloc), emails/phones/amounts from the
 // shared builders; the campaign id only seeds hash keys and the labels.
@@ -28,9 +30,10 @@ const attackBank = (runId, sellerId, campaignId) => bankFor(runId, sellerId, cam
 
 function credentialStuffing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc }) {
   const t0 = startAt(rng, liveFrom, liveTo, 10 * MIN);
-  const infra = [['hosting', 0], ['hosting', 1], ['vpn', 2], ['tor', 3]].map(([type, i]) => ({
+  // Tool user agents on hosting/vpn/tor are a realistic tendency; benign integrations cover every slot (ensureDiversity).
+  const infra = ATTACK_INFRA.map(([type, userAgent], i) => ({
     ip: alloc.ip(type, `${campaignId}:infra:${i}`), geo: attackerGeo(campaignId, i),
-    deviceFingerprint: atkDevice(runId, campaignId, i), userAgent: ATTACK_USER_AGENTS[i % ATTACK_USER_AGENTS.length]
+    deviceFingerprint: atkDevice(runId, campaignId, i), userAgent
   }));
   const n = Math.min(8, Math.max(3, Math.floor(members.length * 0.3)));
   const easy = pickTargets(members, rng, taken, 2, m => m.persona.mfa === 'none');   // successes only without MFA
@@ -63,7 +66,7 @@ function phishing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId,
   // F6: the configured-MFA prompts precede the login by up to 20 s, so the campaign starts >= 1 min into the live window
   // (labelled events never precede liveFrom, whatever the seed).
   const t0 = startAt(rng, liveFrom + MIN, liveTo, 16 * MIN);
-  const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('residential', `${campaignId}:proxy`), geo: attackerGeo(campaignId, 0), userAgent: ATTACK_USER_AGENTS[1], mfa: m.persona.mfa, ts: t0 });
+  const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('residential', `${campaignId}:proxy`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), mfa: m.persona.mfa, ts: t0 });
   const keys = [...login.keys];
   keys.push(b.emit({ ...login.base, type: 'EMAIL_CHANGED', outcome: 'success', change: { field: 'email', after: changedEmailFor(sellerId, campaignId) }, ts: t0 + 4 * MIN }));
   keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 9 * MIN }));
@@ -98,7 +101,7 @@ function sessionHijack(b, { members, rng, campaignId, liveFrom, liveTo, taken, r
   const t0 = startAt(rng, liveFrom + MIN, liveTo, 12 * MIN);
   // The victim's own (benign, unlabelled) login creates the session the attacker then replays.
   const victim = emitLogin(b, { sellerId, deviceFingerprint: m.fingerprints[0], ip: m.homeIp, geo: { ...m.persona.home }, userAgent: m.persona.userAgents[0], mfa: m.persona.mfa, ts: t0 });
-  const attacker = { sellerId, sessionId: victim.sessionId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('hosting', `${campaignId}:host`), geo: attackerGeo(campaignId, 0), userAgent: ATTACK_USER_AGENTS[1], channel: 'web' };
+  const attacker = { sellerId, sessionId: victim.sessionId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('vpn', `${campaignId}:exit`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), channel: 'web' };
   const keys = [
     b.emit({ ...attacker, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: t0 + 6 * MIN }),
     b.emit({ ...attacker, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: payoutAmount(rng), ts: t0 + 10 * MIN })
@@ -113,7 +116,7 @@ function mfaFatigue(b, { members, rng, campaignId, liveFrom, liveTo, taken, runI
   const prompts = rng.int(3, 7);
   const t0 = startAt(rng, liveFrom, liveTo, 20 * MIN);
   const ts = t0 + 20_000 + (prompts - 1) * 30_000;
-  const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('vpn', `${campaignId}:vpn`), geo: attackerGeo(campaignId, 0), userAgent: ATTACK_USER_AGENTS[1], mfa: 'push', mfaFailures: prompts - 1, mfaFailOutcome: 'denied', ts });
+  const login = emitLogin(b, { sellerId, deviceFingerprint: atkDevice(runId, campaignId, 0), ip: alloc.ip('vpn', `${campaignId}:vpn`), geo: attackerGeo(campaignId, 0), userAgent: rng.pick(USER_AGENTS), mfa: 'push', mfaFailures: prompts - 1, mfaFailOutcome: 'denied', ts });
   const keys = [...login.keys];
   keys.push(b.emit({ ...login.base, type: 'MFA_RESET', outcome: 'success', change: { field: 'mfa', after: { method: 'totp' } }, ts: ts + 3 * MIN }));
   keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: attackBank(runId, sellerId, campaignId) }, ts: ts + 8 * MIN }));

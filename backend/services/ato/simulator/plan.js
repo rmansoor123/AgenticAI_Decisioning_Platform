@@ -58,7 +58,8 @@ export function planRun({ runId, idPrefix = runId, seed, worldSeed = DEFAULT_WOR
   if (!RUN_ID_RE.test(String(idPrefix))) throw new Error('invalid idPrefix');
   if (!Number.isInteger(seed)) throw new Error('seed must be an integer');
   if (!Number.isInteger(minutes) || minutes < 30 || minutes > 240) throw new Error('minutes must be an integer 30-240');
-  if (!Number.isInteger(historyDays) || historyDays < 0 || historyDays > 30) throw new Error('historyDays must be an integer 0-30');
+  // M3: the benign bait and diversity need >= 6 days (conference days anchor-5/-4, chores from anchor-3).
+  if (!Number.isInteger(historyDays) || historyDays < 6 || historyDays > 30) throw new Error('historyDays must be an integer 6-30');
   if (!Number.isFinite(anchorMs)) throw new Error('anchorMs must be a timestamp');
   const unknown = campaigns.filter(c => !CAMPAIGN_TYPES.includes(c));
   if (unknown.length) throw new Error(`unknown campaign(s): ${unknown.join(',')}`);

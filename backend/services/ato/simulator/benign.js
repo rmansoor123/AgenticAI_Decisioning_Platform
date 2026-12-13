@@ -8,29 +8,46 @@
  *  (automation user agents, hosting IPs, channel 'api', occasional failed key logins), conference trips to any city
  *  (attacker hubs included), Tor use, mobile-channel logins, denied push prompts, and kill-chain bait from the seller's
  *  own known device: email and phone changes (phone sometimes through support), MFA re-enrolment on a new phone, and
- *  bank changes followed later in the session by a payout. All IPs come from the plan's shared allocator. */
+ *  bank changes followed later in the session by a payout. All IPs come from the plan's shared allocator.
+ *
+ *  Fix round 2 (joint values): integrations run from hosting, VPN or Tor exits and log in from rotating datacenter hubs
+ *  (outside the human travel chain); VPN/Tor users keep their exit while travelling; conference-goers log in from the
+ *  hub through the hotel's residential line (day anchor-5) and through their VPN exit (day anchor-4) on the web with
+ *  their first device; persona chores (ensureDiversity) guarantee an email, phone (support desk), bank + later payout
+ *  and MFA method switch from anchor-3 on; some re-enrolments switch method, and later prompts use the new method. */
 import { CITIES, cityGeo, haversineKm } from '../../../agents/core/account-security/geo.js';
-import { createRng } from './rng.js';
+import { createRng, hashInt } from './rng.js';
+import { ATTACKER_CITIES } from './personas.js';
 import { DAY, HOUR, MIN, emitLogin, bankFor, fingerprintFor, changedEmailFor, phoneFor, payoutAmount } from './plan-builder.js';
 
 const MAX_BENIGN_KMH = 700;
 const CONFERENCE_DAYS = Object.freeze([6, 5, 4]);   // days before the anchor's day: a three-day trip inside a week of history
+const CONFERENCE_MODE = Object.freeze({ 5: 'hotel', 4: 'vpn' });   // forced line per conference day (both always reachable at <= 700 km/h)
+const CHORES_FROM_DAYS = 3;                          // chores run at the first human login from anchor-3 days on
+const HOSTING_HUBS = ATTACKER_CITIES;                // datacenter hubs: where servers, exits and attackers' boxes sit
 const geoOf = (g) => cityGeo(g.country, g.city);
+const otherMethod = (m) => (m === 'totp' ? 'push' : 'totp');
 
 export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) {
   const anchorDay = Math.floor(toMs / DAY) * DAY;
   const conferenceDays = new Set(CONFERENCE_DAYS.map(d => anchorDay - d * DAY));
+  const choresFrom = anchorDay - CHORES_FROM_DAYS * DAY;
   for (const m of members) {
     const sellerId = m.seller.sellerId;
     const p = m.persona;
     const r = createRng(`benign:${seed}:${idPrefix}:${sellerId}`);
     const fingerprints = [...m.fingerprints];
+    const pending = new Set(p.chores || []);
+    const hubOffset = hashInt(`hub:${sellerId}`);
+    let mfa = p.mfa;                                   // the account's current method (a switch changes later prompts)
     let lastLogin = null;
     let lastGeo = null;
     let newPhones = 0;
     let changes = 0;
+    let homeMobile = false;                            // has the seller logged in on cellular at home yet?
     for (let day = Math.floor(fromMs / DAY) * DAY; day < toMs; day += DAY) {
       const conference = p.conference && conferenceDays.has(day) ? p.conference : null;
+      const mode = conference ? CONFERENCE_MODE[Math.round((anchorDay - day) / DAY)] ?? null : null;
       const randomTrip = r.chance(p.travelProb);
       const tripCity = r.pick(CITIES.filter(c => c.country !== p.home.country));
       const travelling = Boolean(conference) || randomTrip;
@@ -46,42 +63,54 @@ export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) 
           office: r.chance(0.5), second: r.chance(0.2), bank: r.chance(0.01), mfaFail: r.chance(p.mfa === 'push' ? 0.06 : 0.02), amount: payoutAmount(r),
           last4: r.int(0, 9999), tor: r.chance(0.3), email: r.chance(0.01), phone: r.chance(0.012), viaSupport: r.chance(0.5),
           reenrol: r.chance(0.5), payoutAfter: r.int(20, 240), keyFail: r.chance(0.05), amount2: payoutAmount(r), mfaReenrol: r.chance(0.008),
-          resetViaSupport: r.chance(0.3)
+          resetViaSupport: r.chance(0.3), switchMethod: r.chance(0.3)
         };
         return { ...kind, ts, d };
       }).sort((a, b) => a.ts - b.ts);
       for (const attempt of attempts) {
         const { ts, d } = attempt;
-        if (ts < fromMs || ts >= toMs || (lastLogin !== null && ts <= lastLogin)) continue;
-        if (attempt.api && travelling) continue;   // integrations pause while the seller travels (keeps the travel chain human)
-        const geo = attempt.api || !travelling ? { ...p.home } : away;
+        if (ts < fromMs || ts >= toMs) continue;
+        if (attempt.api) {
+          // The seller's scripted integration: API-key login from its server (hosting box, or a VPN/Tor exit) in a
+          // rotating datacenter hub, automation UA, no interactive MFA. Server logins are not part of human travel.
+          const integ = p.integration;
+          const ip = integ.network === 'hosting' ? alloc.ip('hosting', `api:${sellerId}`) : integ.network === 'vpn' ? m.vpnIp : m.torIp;
+          const [country, city] = HOSTING_HUBS[(Math.round(day / DAY) + hubOffset) % HOSTING_HUBS.length];
+          const common = { sellerId, deviceFingerprint: fingerprintFor(b.runId, `${sellerId}:api`), ip, geo: { country, city }, userAgent: integ.userAgent, channel: 'api' };
+          if (d.keyFail) b.emit({ ...common, type: 'LOGIN_FAILED', outcome: 'failure', ts: ts - 30_000 });
+          emitLogin(b, { ...common, mfa: 'none', ts });
+          continue;
+        }
+        if (lastLogin !== null && ts <= lastLogin) continue;
+        const geo = travelling ? away : { ...p.home };
         if (lastGeo) {
           const kmh = haversineKm(geoOf(lastGeo), geoOf(geo)) / Math.max((ts - lastLogin) / HOUR, 1 / 60);
           if (kmh > MAX_BENIGN_KMH) continue;
         }
-        if (attempt.api) {
-          // A seller's own scripted integration: API key login from a hosting box, automation UA, no interactive MFA.
-          const common = { sellerId, deviceFingerprint: fingerprintFor(b.runId, `${sellerId}:api`), ip: alloc.ip('hosting', `api:${sellerId}`), geo, userAgent: p.integration, channel: 'api' };
-          if (d.keyFail) b.emit({ ...common, type: 'LOGIN_FAILED', outcome: 'failure', ts: ts - 30_000 });
-          emitLogin(b, { ...common, mfa: 'none', ts });
-          lastLogin = ts;
-          lastGeo = geo;
-          continue;
-        }
         let idx = d.second && fingerprints.length > 1 ? 1 : 0;
-        if (d.newPhone) {
+        if (d.newPhone && !mode) {
           newPhones += 1;
           fingerprints.push(fingerprintFor(b.runId, `${sellerId}:n${newPhones}`));
           idx = fingerprints.length - 1;
         }
+        if (mode) idx = 0;                              // conference logins use the seller's first (main) device
+        // Every seller logs in on cellular at home at least once (from anchor-2 on if not yet), so a mobile login from the
+        // home city is never attacker-only (SIM swap).
+        const mobile = d.mobile || (!travelling && !homeMobile && ts >= anchorDay - 2 * DAY);
         const weekday = new Date(day).getUTCDay() % 6 !== 0;
-        const ip = travelling
-          ? (d.mobile ? m.mobileIp : alloc.ip('residential', `hotel:${sellerId}:${day}`))
-          : p.torHabit && d.tor ? m.torIp
-            : p.vpnHabit && d.vpn ? m.vpnIp
-              : m.officeIp && weekday && d.office ? m.officeIp
-                : d.mobile ? m.mobileIp : m.homeIp;
-        const common = { sellerId, deviceFingerprint: fingerprints[idx], ip, geo, userAgent: p.userAgents[Math.min(idx, p.userAgents.length - 1)], channel: d.mobile ? 'mobile' : 'web' };
+        const hotel = () => alloc.ip('residential', `hotel:${sellerId}:${day}`);
+        const ip = mode === 'hotel' ? hotel()
+          : mode === 'vpn' ? m.vpnIp
+            : travelling
+              ? (p.torHabit && d.tor ? m.torIp : p.vpnHabit && d.vpn ? m.vpnIp : mobile ? m.mobileIp : hotel())   // exits are kept abroad
+              : mobile ? m.mobileIp                       // the phone app at home runs on cellular data
+                : p.torHabit && d.tor ? m.torIp
+                  : p.vpnHabit && d.vpn ? m.vpnIp
+                    : m.officeIp && weekday && d.office ? m.officeIp
+                      : m.homeIp;
+        const channel = mode ? 'web' : mobile ? 'mobile' : 'web';
+        if (mobile && !travelling) homeMobile = true;
+        const common = { sellerId, deviceFingerprint: fingerprints[idx], ip, geo, userAgent: p.userAgents[Math.min(idx, p.userAgents.length - 1)], channel };
         if (d.reset) {
           const desk = d.resetViaSupport ? { sellerId, channel: 'support' } : common;   // locked out: reset through the support desk
           b.emit({ ...common, type: 'LOGIN_FAILED', outcome: 'failure', ts: ts - 6 * MIN });
@@ -92,29 +121,39 @@ export function planBenign(b, { members, seed, idPrefix, fromMs, toMs, alloc }) 
           b.emit({ ...common, type: 'LOGIN_FAILED', outcome: 'failure', ts: ts - 40_000 });
         }
         // A push prompt the seller dismissed is recorded as denied, exactly as a fatigue prompt would be.
-        const login = emitLogin(b, { ...common, mfa: p.mfa, ts, mfaFailures: d.mfaFail ? 1 : 0, mfaFailOutcome: p.mfa === 'push' ? 'denied' : 'failure' });
+        const login = emitLogin(b, { ...common, mfa, ts, mfaFailures: d.mfaFail ? 1 : 0, mfaFailOutcome: mfa === 'push' ? 'denied' : 'failure' });
         const within = (dt) => ts + dt < toMs;
+        const chores = ts >= choresFrom ? pending : new Set();
         if (attempt.first && new Date(day).getUTCDay() === p.payoutDow && within(5 * MIN)) {
           b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: d.amount, ts: ts + 5 * MIN });
         }
-        if (p.mfa !== 'none' && ((d.newPhone && d.reenrol) || d.mfaReenrol) && within(2 * MIN)) {   // re-enrol the same method (new phone / authenticator reset)
-          const desk = d.viaSupport ? { sellerId, channel: 'support' } : login.base;   // authenticator lost: support re-enrols it
-          b.emit({ ...desk, type: 'MFA_RESET', outcome: 'success', change: { field: 'mfa', after: { method: p.mfa } }, ts: ts + 2 * MIN });
+        const choreSwitch = chores.has('mfa_switch') && mfa !== 'none';
+        if (mfa !== 'none' && (choreSwitch || (d.newPhone && d.reenrol) || d.mfaReenrol) && within(2 * MIN)) {
+          // Re-enrolment (new phone / lost authenticator); some switch method (M1), e.g. sms -> totp, push -> totp.
+          const method = choreSwitch || d.switchMethod ? otherMethod(mfa) : mfa;
+          const desk = d.viaSupport && !choreSwitch ? { sellerId, channel: 'support' } : login.base;   // authenticator lost: support re-enrols it
+          b.emit({ ...desk, type: 'MFA_RESET', outcome: 'success', change: { field: 'mfa', after: { method } }, ts: ts + 2 * MIN });
+          mfa = method;
+          pending.delete('mfa_switch');
         }
-        if (d.email && within(4 * MIN)) {
+        if ((d.email || chores.has('email')) && within(4 * MIN)) {
           changes += 1;
           b.emit({ ...login.base, type: 'EMAIL_CHANGED', outcome: 'success', change: { field: 'email', after: changedEmailFor(sellerId, `benign:${b.runId}:${sellerId}:${changes}`) }, ts: ts + 4 * MIN });
+          pending.delete('email');
         }
-        if (d.phone && within(6 * MIN)) {
+        if ((d.phone || chores.has('phone')) && within(6 * MIN)) {
           changes += 1;
           const after = phoneFor(`benign:${b.runId}:${sellerId}:${changes}`);
-          const fields = d.viaSupport ? { sellerId, channel: 'support' } : login.base;   // support desk: no device, like a SIM-swap call
+          const viaSupport = chores.has('phone') || d.viaSupport;
+          const fields = viaSupport ? { sellerId, channel: 'support' } : login.base;   // support desk: no device, like a SIM-swap call
           b.emit({ ...fields, type: 'PHONE_CHANGED', outcome: 'success', change: { field: 'phone', after }, ts: ts + 6 * MIN });
+          pending.delete('phone');
         }
-        if (d.bank && within(3 * MIN)) {
+        if ((d.bank || chores.has('bank')) && within(d.payoutAfter * MIN)) {
           changes += 1;
           b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: bankFor(b.runId, sellerId, `benign-${changes}`, d.last4) }, ts: ts + 3 * MIN });
-          if (within(d.payoutAfter * MIN)) b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: d.amount2, ts: ts + d.payoutAfter * MIN });
+          b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: d.amount2, ts: ts + d.payoutAfter * MIN });
+          pending.delete('bank');
         }
         if (within(8 * HOUR)) b.emit({ ...login.base, type: 'SESSION_EXPIRED', ts: ts + 8 * HOUR });
         lastLogin = ts;

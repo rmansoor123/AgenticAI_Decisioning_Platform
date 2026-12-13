@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { planRun, CAMPAIGN_TYPES } from '../simulator/plan.js';
-import { ATTACK_USER_AGENTS, ATTACKER_CITIES } from '../simulator/personas.js';
+import { ATTACK_USER_AGENTS, ATTACKER_CITIES, USER_AGENTS } from '../simulator/personas.js';
 import { IpAllocator, IP_SPANS, ipIndexOf, networkTypeOf } from '../simulator/ip-pool.js';
 
 const SIM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../simulator');
@@ -83,10 +83,20 @@ describe('IP allocation is role-free', () => {
     expect(new Set(ips).size).toBe(200);
     for (const ip of ips) expect(networkTypeOf(ip)).toBe('tor');
   });
-  it('every event IP lies in its type\'s shared span, and attacker /24s are not exclusive', () => {
+  it('every event IP lies in its type\'s shared span, and non-Tor attacker ranges are not exclusive (T1)', () => {
     for (const e of plan.events.filter(x => x.ip)) expect(ipIndexOf(e.ip)).toBeLessThan(IP_SPANS[networkTypeOf(e.ip)]);
-    const ben = new Set(benign.filter(e => e.ip).map(e => prefix24(e.ip)));
-    expect(attack.filter(e => e.ip).some(e => ben.has(prefix24(e.ip)))).toBe(true);
+    // Tor is one /24 by construction (it would make an overlap check tautological), so it is excluded here.
+    const nonTor = (evs) => evs.filter(e => e.ip && networkTypeOf(e.ip) !== 'tor');
+    const ben = new Set(nonTor(benign).map(e => prefix24(e.ip)));
+    expect(nonTor(attack).some(e => ben.has(prefix24(e.ip)))).toBe(true);
+    // Per type: attacker indices are neither all above nor all below the benign indices of that type.
+    for (const type of new Set(nonTor(attack).map(e => networkTypeOf(e.ip)))) {
+      const idx = (evs) => evs.filter(e => networkTypeOf(e.ip) === type).map(e => ipIndexOf(e.ip));
+      const a = idx(nonTor(attack));
+      const b = idx(nonTor(benign));
+      expect(b.length, type).toBeGreaterThan(0);
+      expect(Math.min(...a) <= Math.max(...b) && Math.max(...a) >= Math.min(...b), type).toBe(true);
+    }
   });
   it('the simulator only allocates IPs through the shared allocator', () => {
     for (const f of ['plan.js', 'benign.js', 'campaigns.js']) expect(readFileSync(path.join(SIM, f), 'utf8')).not.toMatch(/\bipFor\s*\(/);
@@ -125,7 +135,7 @@ describe('benign kill-chain bait (false-positive bait)', () => {
 describe('hijack victim login stays inside the live window', () => {
   it('victim MFA prompts never precede liveFrom (seeds 1-12)', () => {
     for (let seed = 1; seed <= 12; seed++) {
-      const p = planRun(args({ seed, historyDays: 0, minutes: 30 }));
+      const p = planRun(args({ seed, historyDays: 6, minutes: 30 }));
       const l = p.labels.find(x => x.attackType === 'session_hijack');
       const login = p.events.find(e => e.type === 'LOGIN_SUCCESS' && e.sessionId === l.sessionIds[0]);
       const t = Date.parse(login.ts);
@@ -139,8 +149,72 @@ describe('hijack victim login stays inside the live window', () => {
 describe('seller ordering is locale-independent', () => {
   it('sorts seller ids by code point', () => {
     const ids = ['SLR-b1', 'SLR-A1', 'SLR-a2', 'SLR-B2', 'SLR-_x'];
-    const p = planRun(args({ sellers: ids.map(sellerId => ({ sellerId, country: 'US' })), campaigns: [], historyDays: 1 }));
+    const p = planRun(args({ sellers: ids.map(sellerId => ({ sellerId, country: 'US' })), campaigns: [], historyDays: 6 }));
     expect(p.sellers).toEqual([...ids].sort());
     expect(p.sellers).toEqual(['SLR-A1', 'SLR-B2', 'SLR-_x', 'SLR-a2', 'SLR-b1']);
+  });
+});
+
+// Fix round 2 (re-review N1, M1-M3): joint values, not only marginals, must occur in benign traffic.
+const city = (e) => (e.geo ? `${e.geo.country}:${e.geo.city}` : 'none');
+const net = (e) => networkTypeOf(e.ip) ?? 'none';
+const JOINTS = {
+  'userAgent|channel': (e) => `${e.userAgent}|${e.channel}`,
+  'userAgent|network': (e) => `${e.userAgent}|${net(e)}`,
+  'city|network|channel': (e) => `${city(e)}|${net(e)}|${e.channel}`
+};
+// Realistic attacker tendencies allowed to stay attacker-only (one line of justification each). Keep tiny.
+const SIGNAL_WHITELIST = new Set([]);
+
+describe('joint values (N1)', () => {
+  for (const seed of [7, 11, 23]) {
+    it(`every attacker (UA, channel), (UA, network) and (city, network, channel) occurs in benign traffic (seed ${seed})`, () => {
+      const { attack: a, benign: b } = split(seed === 7 ? plan : planRun(args({ seed })));
+      for (const [name, f] of Object.entries(JOINTS)) {
+        const seen = new Set(b.map(f));
+        const only = [...new Set(a.map(f))].filter(v => !seen.has(v) && !SIGNAL_WHITELIST.has(`${name}:${v}`));
+        expect(only, name).toEqual([]);
+      }
+    });
+    it(`no rule "attack UA AND (channel != api OR network != hosting)" catches > 50% of attacker device events (seed ${seed})`, () => {
+      const { attack: a } = split(seed === 7 ? plan : planRun(args({ seed })));
+      const devices = a.filter(e => e.deviceFingerprint);
+      const tool = new Set(ATTACK_USER_AGENTS);
+      const caught = devices.filter(e => tool.has(e.userAgent) && (e.channel !== 'api' || net(e) !== 'hosting'));
+      expect(devices.length).toBeGreaterThan(20);
+      expect(caught.length / devices.length).toBeLessThanOrEqual(0.5);
+    });
+  }
+  it('browser-based attackers use the common browser pool, never an attacker-only UA', () => {
+    const browser = new Set(USER_AGENTS);
+    for (const l of plan.labels.filter(x => ['phishing', 'session_hijack', 'mfa_fatigue'].includes(x.attackType))) {
+      for (const id of l.eventIds) {
+        const e = plan.events.find(x => x.eventId === id);
+        if (e.userAgent) expect(browser.has(e.userAgent), `${l.attackType} ${e.userAgent}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe('benign MFA method switches (M1)', () => {
+  it('some benign MFA resets switch the account to a different method', () => {
+    const initial = new Map(plan.identities.map(i => [i.sellerId, i.mfa.method]));
+    const switches = benign.filter(e => e.type === 'MFA_RESET' && e.change.after.method !== initial.get(e.sellerId));
+    expect(switches.length).toBeGreaterThan(0);
+    // later benign MFA prompts of a switched seller use the new method
+    const s = switches[0];
+    const later = benign.filter(e => e.sellerId === s.sellerId && e.type === 'MFA_CHALLENGE_ISSUED' && e.ts > s.ts);
+    for (const e of later.slice(0, 1)) expect(e.mfaMethod).toBe(s.change.after.method);
+  });
+});
+
+describe('bait guaranteed in small runs (M2)', () => {
+  it('8 sellers, seeds 1-6: benign MFA_RESET, EMAIL/PHONE/BANK_CHANGED and a later payout after the bank change', () => {
+    for (let seed = 1; seed <= 6; seed++) {
+      const p = planRun(args({ seed, sellers: SELLERS.slice(0, 8) }));
+      const { benign: b } = split(p);
+      for (const t of ['MFA_RESET', 'EMAIL_CHANGED', 'PHONE_CHANGED', 'BANK_CHANGED']) expect(b.some(e => e.type === t), `seed ${seed} ${t}`).toBe(true);
+      expect(b.some(x => x.type === 'BANK_CHANGED' && b.some(y => y.type === 'PAYOUT_REQUESTED' && y.sellerId === x.sellerId && y.ts > x.ts)), `seed ${seed}`).toBe(true);
+    }
   });
 });

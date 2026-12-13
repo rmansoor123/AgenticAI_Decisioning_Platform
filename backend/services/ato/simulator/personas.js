@@ -14,6 +14,11 @@ export const USER_AGENTS = Object.freeze([
 ]);
 export const ATTACK_USER_AGENTS = Object.freeze(['python-requests/2.32.3', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0', 'curl/8.5.0', 'okhttp/4.12.0']);
 export const ATTACKER_CITIES = Object.freeze([['NL', 'Amsterdam'], ['SG', 'Singapore'], ['US', 'Ashburn'], ['DE', 'Frankfurt'], ['RO', 'Bucharest'], ['HK', 'Hong Kong'], ['ZA', 'Johannesburg']]);
+/** Credential-stuffing infrastructure slots: [network type, tool user agent]. Benign scripted integrations cover every
+ *  slot (ensureDiversity), so a tool UA on a given network is a tendency, never a label. */
+export const ATTACK_INFRA = Object.freeze([['hosting', ATTACK_USER_AGENTS[0]], ['hosting', ATTACK_USER_AGENTS[1]], ['vpn', ATTACK_USER_AGENTS[2]], ['tor', ATTACK_USER_AGENTS[3]]]);
+/** Benign chores guaranteed by ensureDiversity (kill-chain bait, re-review M2). */
+export const CHORES = Object.freeze(['email', 'phone', 'bank', 'mfa_switch']);
 
 export function personaFor(seller, worldSeed) {
   const r = createRng(`persona:${worldSeed}:${seller.sellerId}`);
@@ -34,9 +39,10 @@ export function personaFor(seller, worldSeed) {
     payoutDow: r.int(0, 6),
     // Device / travel diversity (fix round 1): scripted API integrations use automation user agents (the same strings
     // attackers use), some sellers attend a conference abroad (attacker-hub cities included), a few browse via Tor.
-    integration: r.chance(0.08) ? r.pick(ATTACK_USER_AGENTS) : null,
+    integration: r.chance(0.08) ? { userAgent: r.pick(ATTACK_USER_AGENTS), network: r.weighted([['hosting', 0.7], ['vpn', 0.2], ['tor', 0.1]]) } : null,
     conference: r.chance(0.1) ? (({ country, name }) => ({ country, city: name }))(r.pick(CITIES.filter(c => c.country !== home.country))) : null,
-    torHabit: r.chance(0.03)
+    torHabit: r.chance(0.03),
+    chores: []
   };
 }
 
@@ -51,15 +57,39 @@ function cover(out, field, value, key, free, same = (a, b) => a === b) {
   }
 }
 
-/** With >= 8 accounts, every attacker user agent is some seller's integration agent, every attacker city is some
- *  seller's conference city and at least one seller uses Tor, so city / UA / network type alone never identify an
- *  attacker. Part of the deterministic definition (like ensureMethodCoverage). Never mutates its input. */
+const sameIntegration = (a, b) => a?.userAgent === b.userAgent && a?.network === b.network;
+const sameCity = (a, b) => a?.country === b.country && a?.city === b.city;
+
+/** Coverage pass, part of the deterministic definition (like ensureMethodCoverage). Never mutates its input.
+ *  Always: every CHORE (benign email / phone / bank+payout / MFA method switch) is assigned to some seller, so the
+ *  kill-chain bait exists in any run (re-review M2; mfa_switch needs an MFA-enabled seller).
+ *  With >= 8 accounts also: every stuffing infra slot (tool UA on hosting/vpn/tor) is some seller's integration, every
+ *  attacker city is some seller's conference city, every browser UA is the first device of some conference-goer (their
+ *  conference logins cover browser UA x residential/vpn x web in attacker cities), and at least one seller uses Tor.
+ *  So city, UA, network and their combinations never identify an attacker on their own. */
 export function ensureDiversity(personas) {
-  const out = personas.map(p => ({ ...p }));
+  const out = personas.map(p => ({ ...p, chores: [...(p.chores || [])], userAgents: [...p.userAgents] }));
+  if (out.length === 0) return out;
+  for (const chore of CHORES) {
+    if (out.some(p => p.chores.includes(chore))) continue;
+    const ok = (p) => chore !== 'mfa_switch' || p.mfa !== 'none';
+    const start = hashInt(`chore:${chore}`) % out.length;
+    for (let j = 0; j < out.length; j++) {
+      const p = out[(start + j) % out.length];
+      if (ok(p)) { p.chores.push(chore); break; }
+    }
+  }
   if (out.length < 8) return out;
-  ATTACK_USER_AGENTS.forEach((ua, j) => cover(out, 'integration', ua, j, p => p.integration == null));
+  ATTACK_INFRA.forEach(([network, userAgent], j) => cover(out, 'integration', { userAgent, network }, j, p => p.integration == null, sameIntegration));
   ATTACKER_CITIES.forEach(([country, city]) => cover(out, 'conference', { country, city }, `${country}:${city}`,
-    p => p.conference == null && p.home.country !== country, (a, b) => a?.country === b.country && a?.city === b.city));
+    p => p.conference == null && p.home.country !== country, sameCity));
+  const goers = out.filter(p => p.conference);
+  for (const ua of USER_AGENTS) {
+    if (goers.some(p => p.userAgents[0] === ua)) continue;
+    const counts = goers.reduce((acc, p) => { acc[p.userAgents[0]] = (acc[p.userAgents[0]] || 0) + 1; return acc; }, {});
+    const g = goers.find(p => counts[p.userAgents[0]] > 1);
+    if (g) g.userAgents[0] = ua;
+  }
   cover(out, 'torHabit', true, 'tor', p => !p.torHabit);
   return out;
 }

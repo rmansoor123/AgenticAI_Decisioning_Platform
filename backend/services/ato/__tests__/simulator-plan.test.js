@@ -60,18 +60,18 @@ describe('per-seller ordering (runner publishes in plan order)', () => {
 describe('seed robustness (F6)', () => {
   it('labelled attack events never precede liveFrom, for many seeds', () => {
     for (let seed = 1; seed <= 12; seed++) {
-      const p = planRun(args({ seed, historyDays: 0, minutes: 30 }));
+      const p = planRun(args({ seed, historyDays: 6, minutes: 30 }));
       const ev = new Map(p.events.map(e => [e.eventId, e]));
       expect(p.skipped).toEqual([]);
       for (const l of p.labels) for (const id of l.eventIds) expect(ev.get(id).ts >= p.windows.liveFrom, `seed ${seed} ${l.attackType}`).toBe(true);
-      // benign events may precede liveFrom (history 0) only by the reset/typo lead-in, never by more than 10 min.
-      expect(p.events[0].ts >= new Date(Date.parse(p.windows.liveFrom) - 10 * 60e3).toISOString()).toBe(true);
+      // benign events may precede historyFrom only by the reset/typo lead-in, never by more than 10 min.
+      expect(p.events[0].ts >= new Date(Date.parse(p.windows.historyFrom) - 10 * 60e3).toISOString()).toBe(true);
     }
   });
   it('phishing MFA prompts cannot start before liveFrom (brute force over 400 seeds)', () => {
     let withMfa = 0;
     for (let seed = 1; seed <= 400; seed++) {
-      const p = planRun(args({ seed, historyDays: 0, minutes: 30, campaigns: ['phishing'] }));
+      const p = planRun(args({ seed, sellers: SELLERS.slice(0, 8), historyDays: 6, minutes: 30, campaigns: ['phishing'] }));
       const ev = new Map(p.events.map(e => [e.eventId, e]));
       const evs = p.labels[0].eventIds.map(id => ev.get(id));
       if (evs.some(e => e.type === 'MFA_CHALLENGE_ISSUED')) withMfa += 1;
@@ -133,7 +133,8 @@ describe('benign traffic and identities', () => {
   const labelled = new Set(plan.labels.flatMap(l => l.eventIds));
   it('benign travel stays plausible (<= 700 km/h between consecutive logins)', () => {
     for (const s of SELLERS.filter(x => !attacked.has(x.sellerId))) {
-      const logins = plan.events.filter(e => e.sellerId === s.sellerId && e.type === 'LOGIN_SUCCESS');
+      // Human logins only: a seller's scripted API integration logs in from its server's datacenter, which is not travel.
+      const logins = plan.events.filter(e => e.sellerId === s.sellerId && e.type === 'LOGIN_SUCCESS' && e.channel !== 'api');
       for (let i = 1; i < logins.length; i++) {
         const km = haversineKm(cityGeo(logins[i - 1].geo.country, logins[i - 1].geo.city), cityGeo(logins[i].geo.country, logins[i].geo.city));
         const h = Math.max((Date.parse(logins[i].ts) - Date.parse(logins[i - 1].ts)) / 3600e3, 1 / 60);
@@ -179,6 +180,10 @@ describe('building blocks', () => {
   });
   it('validates its arguments', () => {
     expect(() => planRun(args({ minutes: 10 }))).toThrow(/minutes/);
+    // M3: bait and diversity need at least 6 days of history (conference days anchor-5/-4, chores from anchor-3).
+    expect(() => planRun(args({ historyDays: 5 }))).toThrow(/historyDays must be an integer 6-30/);
+    expect(() => planRun(args({ historyDays: 0 }))).toThrow(/historyDays/);
+    expect(planRun(args({ historyDays: 6 })).labels.length).toBeGreaterThan(0);
     expect(() => planRun(args({ campaigns: ['phishing', 'botnet'] }))).toThrow(/unknown campaign/);
     expect(() => planRun(args({ sellers: SELLERS.slice(0, 5) }))).toThrow(/at least 8 sellers/);
     expect(() => planRun(args({ runId: 'bad run' }))).toThrow(/runId/);
