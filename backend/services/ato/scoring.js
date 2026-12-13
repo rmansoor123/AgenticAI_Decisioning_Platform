@@ -7,9 +7,9 @@ import { scoreAuthEvent } from '../../agents/core/account-security/score-event.j
 import { getThresholdManager } from '../../agents/core/threshold-manager.js';
 
 export const ATO_AGENT_ID = 'ATO_DETECTION';
-// The active weights file (plan ATO-2 ruling 3): switched to ato-weights-v2.json by Task 4 only when the held-out targets
+// The active weights file (plan ATO-2 ruling 3): switched by Task 4 only when the held-out targets
 // are met. ATO_WEIGHTS_V1 stays loadable for comparisons and for tests that pin ATO-1 numbers.
-export const ACTIVE_WEIGHTS_FILE = 'ato-weights-v1.json';
+export const ACTIVE_WEIGHTS_FILE = 'ato-weights-v4.json';
 const WEIGHTS_V1_URL = new URL('./config/ato-weights-v1.json', import.meta.url);
 const WEIGHTS_URL = new URL(`./config/${ACTIVE_WEIGHTS_FILE}`, import.meta.url);
 

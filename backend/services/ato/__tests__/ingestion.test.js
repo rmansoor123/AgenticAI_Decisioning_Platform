@@ -3,6 +3,7 @@ import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-
 import { deviceIdFor } from '../../../agents/core/account-security/devices.js';
 import { IpReputationStore } from '../../../agents/core/account-security/ip-reputation.js';
 import { createAtoIngestion } from '../ingestion.js';
+import { ATO_WEIGHTS_V1 } from '../scoring.js';   // these tests pin ATO-1 (v1) numbers
 import { IdentityStore } from '../identity-store.js';
 
 const RUN = 'SIM-1-TEST';
@@ -15,7 +16,7 @@ let db, ing, log;
 beforeEach(async () => {
   db = fakeQueryDb({ appendOnly: [{ table: 'account_change_journal', allowDelete: (d) => d.simulated === true }] });
   log = vi.fn();
-  ing = createAtoIngestion({ getDb: () => db, getThresholds: () => ({ AUTO_APPROVE_MAX_RISK: 30, AUTO_REJECT_MIN_RISK: 66 }), log, clock: () => Date.parse('2026-12-12T00:00:00.000Z') });
+  ing = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => db, getThresholds: () => ({ AUTO_APPROVE_MAX_RISK: 30, AUTO_REJECT_MIN_RISK: 66 }), log, clock: () => Date.parse('2026-12-12T00:00:00.000Z') });
   await new IdentityStore({ getDb: () => db }).provision({ ...identity });
   await new IpReputationStore({ getDb: () => db }).save({ ip: '198.19.0.7', asn: 'AS64503', networkType: 'hosting', abuseScore: 70, source: 'simulated', runIds: [RUN], runId: RUN, simulated: true });
 });
@@ -76,7 +77,7 @@ describe('AtoIngestion.ingest', () => {
 
   it('isolates store failures: never throws, logs only the id and an error code', async () => {
     const broken = { ...db, insert: async (t, ...a) => { if (t === 'auth_events') throw Object.assign(new Error('boom slr-t1@example.test'), { code: 'ECONNRESET' }); return db.insert(t, ...a); } };
-    const ing2 = createAtoIngestion({ getDb: () => broken, getThresholds: () => ({}), log });
+    const ing2 = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => broken, getThresholds: () => ({}), log });
     expect(await ing2.ingest(raw(1))).toEqual({ status: 'failed', eventId: 'AEV-T-000001', reason: 'ECONNRESET' });
     expect(log).toHaveBeenCalledWith('[ato] ingest failed for AEV-T-000001: ECONNRESET');
     expect(JSON.stringify(log.mock.calls)).not.toContain('@example.test');
@@ -86,7 +87,7 @@ describe('AtoIngestion.ingest', () => {
   it('F8: a transient failure is retried once and does not double-apply device counters', async () => {
     let failures = 1;
     const flaky = { ...db, insert: async (t, ...a) => { if (t === 'auth_events' && failures > 0) { failures--; throw Object.assign(new Error('blip'), { code: 'ECONNRESET' }); } return db.insert(t, ...a); } };
-    const ing2 = createAtoIngestion({ getDb: () => flaky, getThresholds: () => ({}), log, clock: () => Date.parse('2026-12-12T00:00:00.000Z') });
+    const ing2 = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => flaky, getThresholds: () => ({}), log, clock: () => Date.parse('2026-12-12T00:00:00.000Z') });
     const r = await ing2.ingest(raw(1));
     expect(r).toMatchObject({ status: 'ingested', eventId: 'AEV-T-000001' });
     expect(r.score.value).toBe(39);   // the retry still scores as a first sighting of the device
@@ -99,7 +100,7 @@ describe('AtoIngestion.ingest', () => {
   it('F8: a persistent failure is attempted exactly twice, then counted as failed (never a silent drop)', async () => {
     let attempts = 0;
     const broken = { ...db, insert: async (t, ...a) => { if (t === 'auth_events') { attempts++; throw Object.assign(new Error('down'), { code: 'ECONNRESET' }); } return db.insert(t, ...a); } };
-    const ing2 = createAtoIngestion({ getDb: () => broken, getThresholds: () => ({}), log });
+    const ing2 = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => broken, getThresholds: () => ({}), log });
     expect((await ing2.ingest(raw(1))).status).toBe('failed');
     expect(attempts).toBe(2);
     expect(rows(db, 'auth_devices')[0].loginCount).toBe(1);   // the partial write of attempt 1 is not re-applied by attempt 2
@@ -109,7 +110,7 @@ describe('AtoIngestion.ingest', () => {
   it('a later re-delivery after a failed partial write completes without double counting', async () => {
     let down = true;
     const flaky = { ...db, insert: async (t, ...a) => { if (t === 'auth_events' && down) throw Object.assign(new Error('down'), { code: 'ECONNRESET' }); return db.insert(t, ...a); } };
-    const ing2 = createAtoIngestion({ getDb: () => flaky, getThresholds: () => ({}), log });
+    const ing2 = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => flaky, getThresholds: () => ({}), log });
     const change = raw(2, { type: 'EMAIL_CHANGED', ts: '2026-12-10T10:05:00.000Z', change: { field: 'email', after: 'slr-t1.new@example.test' } });
     expect((await ing2.ingest(change)).status).toBe('failed');
     down = false;
@@ -166,7 +167,7 @@ describe('AtoIngestion consumer loop (Kafka stubbed)', () => {
     try {
       let fail = true;
       const group = { addConsumer: vi.fn(), poll: vi.fn(async () => { if (fail) throw Object.assign(new Error('kafka down for slr-t1@example.test'), { code: 'KAFKA_DOWN' }); return []; }) };
-      const ing3 = createAtoIngestion({ getDb: () => db, getThresholds: () => ({}), log, pollMs: 250 });
+      const ing3 = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => db, getThresholds: () => ({}), log, pollMs: 250 });
       await ing3.start({ streaming: { createConsumerGroup: () => group } });
       const steps = [250, 500, 1000, 2000, 4000, 8000, 10000, 10000, 10000];
       let delay = 250;
@@ -202,7 +203,7 @@ describe('AtoIngestion consumer loop (Kafka stubbed)', () => {
     try {
       let release;
       const group = { addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(() => new Promise(r => { release = r; })) };
-      const ing3 = createAtoIngestion({ getDb: () => db, getThresholds: () => ({}), log, pollMs: 250 });
+      const ing3 = createAtoIngestion({ weights: ATO_WEIGHTS_V1, getDb: () => db, getThresholds: () => ({}), log, pollMs: 250 });
       await ing3.start({ streaming: { createConsumerGroup: () => group } });
       await vi.advanceTimersByTimeAsync(250);
       expect(group.poll).toHaveBeenCalledTimes(1);

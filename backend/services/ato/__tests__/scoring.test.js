@@ -3,12 +3,14 @@ import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { ATO_WEIGHTS, createAtoScorer, loadAtoWeights } from '../scoring.js';
+import { ATO_WEIGHTS, ATO_WEIGHTS_V1, createAtoScorer, loadAtoWeights } from '../scoring.js';
 
 describe('ATO scoring wiring', () => {
   it('loads and validates the versioned weights', () => {
-    expect(ATO_WEIGHTS.version).toBe('ato-weights-v1');
-    expect(ATO_WEIGHTS.featuresVersion).toBe('ato-features-v1');
+    expect(ATO_WEIGHTS_V1.version).toBe('ato-weights-v1');
+    expect(ATO_WEIGHTS_V1.featuresVersion).toBe('ato-features-v1');
+    expect(ATO_WEIGHTS.version).toBe('ato-weights-v4');   // Task 4 fix round 2: v4 met the held-out targets (401-406)
+    expect(ATO_WEIGHTS.featuresVersion).toBe('ato-features-v2');
     expect(ATO_WEIGHTS.weights.campaign_infra).toBe(0);
   });
   it('bands come from the ThresholdManager values, falling back to 31/66', () => {

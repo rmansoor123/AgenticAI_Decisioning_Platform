@@ -1,0 +1,858 @@
+{
+  "tool": "backend/evaluation/ato/calibrate-cli.js",
+  "config": "ato-calibration-v4",
+  "candidate": "ato-weights-v4",
+  "featuresVersion": "ato-features-v2",
+  "bands": {
+    "greyFrom": 31,
+    "highFrom": 80
+  },
+  "killChainVersion": "kill-chain-v2",
+  "sellers": 30,
+  "trainSeeds": [
+    101,
+    102,
+    103,
+    104,
+    105,
+    106
+  ],
+  "heldOutSeeds": [
+    401,
+    402,
+    403,
+    404,
+    405,
+    406
+  ],
+  "referenceSeeds": [
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    301,
+    302,
+    303,
+    304,
+    305,
+    306
+  ],
+  "targets": {
+    "benignHighRateMax": 0.02,
+    "attackGreyCoverageMin": 1,
+    "accountTakeoverHighRateMin": 0.8
+  },
+  "trainTargets": {
+    "accountTakeoverHighRateMin": 0.9
+  },
+  "priors": {
+    "minWeights": {
+      "travel_kmh": 12.5
+    },
+    "travelCriticalMaxKmh": 1500,
+    "requireDeviceSwitchCritical": true
+  },
+  "datasets": [
+    {
+      "seed": 101,
+      "events": 3149,
+      "scored": 1084,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 102,
+      "events": 3138,
+      "scored": 1137,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 103,
+      "events": 3164,
+      "scored": 1169,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 104,
+      "events": 3217,
+      "scored": 1054,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 105,
+      "events": 2669,
+      "scored": 1034,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 106,
+      "events": 3659,
+      "scored": 1193,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 401,
+      "events": 3235,
+      "scored": 1133,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 402,
+      "events": 3474,
+      "scored": 1214,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 403,
+      "events": 3418,
+      "scored": 1162,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 404,
+      "events": 3253,
+      "scored": 1106,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 405,
+      "events": 3530,
+      "scored": 1267,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 406,
+      "events": 3426,
+      "scored": 1099,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 201,
+      "events": 3083,
+      "scored": 1036,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 202,
+      "events": 3144,
+      "scored": 1050,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 203,
+      "events": 3072,
+      "scored": 1060,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 204,
+      "events": 2785,
+      "scored": 1027,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 205,
+      "events": 3002,
+      "scored": 1073,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 206,
+      "events": 3419,
+      "scored": 1157,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 301,
+      "events": 3730,
+      "scored": 1195,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 302,
+      "events": 3153,
+      "scored": 1020,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 303,
+      "events": 3743,
+      "scored": 1299,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 304,
+      "events": 3486,
+      "scored": 1191,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 305,
+      "events": 3103,
+      "scored": 1105,
+      "labels": 12,
+      "skipped": []
+    },
+    {
+      "seed": 306,
+      "events": 3717,
+      "scored": 1182,
+      "labels": 12,
+      "skipped": []
+    }
+  ],
+  "versions": {
+    "ato-weights-v1": {
+      "train": {
+        "benignScored": 6351,
+        "benignHighRate": 0.0112,
+        "benignGreyRate": 0.1017,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.75,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 69,
+          "rate": 0.0109,
+          "sellers": 2,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.5
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.5
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "heldOut": {
+        "benignScored": 6661,
+        "benignHighRate": 0.0045,
+        "benignGreyRate": 0.1345,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.6667,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 27,
+          "rate": 0.0041,
+          "sellers": 3,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.1667
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.5
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "reference": {
+        "benignScored": 12771,
+        "benignHighRate": 0.0042,
+        "benignGreyRate": 0.1129,
+        "labels": 144,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.6875,
+        "stuffing": {
+          "labels": 96,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 49,
+          "rate": 0.0038,
+          "sellers": 4,
+          "cleanSellers": 216
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 96,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.3333
+          },
+          "phishing": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.4167
+          },
+          "session_hijack": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      }
+    },
+    "ato-weights-v2": {
+      "train": {
+        "benignScored": 6351,
+        "benignHighRate": 0.0033,
+        "benignGreyRate": 0.0682,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.7083,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 12,
+          "rate": 0.0019,
+          "sellers": 1,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.5
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.3333
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "heldOut": {
+        "benignScored": 6661,
+        "benignHighRate": 0.0026,
+        "benignGreyRate": 0.0971,
+        "labels": 72,
+        "attackGreyCoverage": 0.9722,
+        "accountTakeoverHighRate": 0.75,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 0.9583,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 14,
+          "rate": 0.0021,
+          "sellers": 2,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 0.9583,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.1667
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.8333
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "reference": {
+        "benignScored": 12771,
+        "benignHighRate": 0.0024,
+        "benignGreyRate": 0.0828,
+        "labels": 144,
+        "attackGreyCoverage": 0.9931,
+        "accountTakeoverHighRate": 0.6042,
+        "stuffing": {
+          "labels": 96,
+          "greyRate": 0.9896,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 28,
+          "rate": 0.0022,
+          "sellers": 2,
+          "cleanSellers": 216
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 96,
+            "grey": 0.9896,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.25
+          },
+          "phishing": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.1667
+          },
+          "session_hijack": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      }
+    },
+    "ato-weights-v3": {
+      "train": {
+        "benignScored": 6351,
+        "benignHighRate": 0.0102,
+        "benignGreyRate": 0.0838,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.7083,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 56,
+          "rate": 0.0088,
+          "sellers": 2,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.3333
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.5
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "heldOut": {
+        "benignScored": 6661,
+        "benignHighRate": 0.0045,
+        "benignGreyRate": 0.1075,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.6667,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 27,
+          "rate": 0.0041,
+          "sellers": 3,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.1667
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.5
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "reference": {
+        "benignScored": 12771,
+        "benignHighRate": 0.0038,
+        "benignGreyRate": 0.089,
+        "labels": 144,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.6875,
+        "stuffing": {
+          "labels": 96,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 44,
+          "rate": 0.0034,
+          "sellers": 4,
+          "cleanSellers": 216
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 96,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.3333
+          },
+          "phishing": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.4167
+          },
+          "session_hijack": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      }
+    },
+    "ato-weights-v4": {
+      "train": {
+        "benignScored": 6351,
+        "benignHighRate": 0.0151,
+        "benignGreyRate": 0.1379,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.9583,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 79,
+          "rate": 0.0124,
+          "sellers": 4,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.8333
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "heldOut": {
+        "benignScored": 6661,
+        "benignHighRate": 0.0038,
+        "benignGreyRate": 0.2045,
+        "labels": 72,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.9583,
+        "stuffing": {
+          "labels": 48,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 21,
+          "rate": 0.0032,
+          "sellers": 2,
+          "cleanSellers": 108
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 48,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "phishing": {
+            "labels": 6,
+            "grey": 1,
+            "high": 0.8333
+          },
+          "session_hijack": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 6,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      },
+      "reference": {
+        "benignScored": 12771,
+        "benignHighRate": 0.007,
+        "benignGreyRate": 0.1637,
+        "labels": 144,
+        "attackGreyCoverage": 1,
+        "accountTakeoverHighRate": 0.8333,
+        "stuffing": {
+          "labels": 96,
+          "greyRate": 1,
+          "highRate": 0
+        },
+        "benignSpreadChain": {
+          "highEvents": 89,
+          "rate": 0.007,
+          "sellers": 5,
+          "cleanSellers": 216
+        },
+        "byType": {
+          "credential_stuffing": {
+            "labels": 96,
+            "grey": 1,
+            "high": 0
+          },
+          "mfa_fatigue": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          },
+          "phishing": {
+            "labels": 12,
+            "grey": 1,
+            "high": 0.3333
+          },
+          "session_hijack": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          },
+          "sim_swap": {
+            "labels": 12,
+            "grey": 1,
+            "high": 1
+          }
+        }
+      }
+    }
+  },
+  "candidateWeights": {
+    "critical": {
+      "travel": 1000,
+      "mismatch": true
+    },
+    "weights": {
+      "device_new": 20,
+      "device_untrusted": 24,
+      "travel_kmh": 16.5,
+      "network_risk": 14,
+      "ip_abuse": 4,
+      "login_hour_deviation": 8,
+      "fail_velocity_account": 15,
+      "fail_velocity_ip": 15,
+      "fail_velocity_device": 10,
+      "mfa_method": 0,
+      "recent_sensitive_changes": 6,
+      "action_sensitivity": 4,
+      "session_mismatch": 25,
+      "external_restriction_7d": 8,
+      "campaign_infra": 0
+    },
+    "objective": 0.7311551724137931
+  },
+  "moves": [
+    {
+      "feature": "device_untrusted",
+      "from": 15,
+      "to": 24,
+      "delta": 9
+    },
+    {
+      "feature": "travel_kmh",
+      "from": 25,
+      "to": 16.5,
+      "delta": -8.5
+    },
+    {
+      "feature": "action_sensitivity",
+      "from": 10,
+      "to": 4,
+      "delta": -6
+    },
+    {
+      "feature": "ip_abuse",
+      "from": 10,
+      "to": 4,
+      "delta": -6
+    },
+    {
+      "feature": "recent_sensitive_changes",
+      "from": 12,
+      "to": 6,
+      "delta": -6
+    },
+    {
+      "feature": "mfa_method",
+      "from": 5,
+      "to": 0,
+      "delta": -5
+    },
+    {
+      "feature": "network_risk",
+      "from": 15,
+      "to": 14,
+      "delta": -1
+    }
+  ],
+  "meetsTargets": true
+}
