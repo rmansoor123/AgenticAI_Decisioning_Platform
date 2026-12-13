@@ -100,6 +100,27 @@ describe('AtoPrevention orchestration', () => {
     const lock = executor.execute.mock.calls.find(([a]) => a.rule.action === 'LOCK');
     expect(lock[0].decision.chain).toEqual({ stage: 'CASHOUT_SETUP', score: 85, startedAt: '2026-12-10T09:00:00.000Z', key: '2026-12-10T09:30:00.000Z', version: 'kill-chain-v2' });
   });
+  it('re-review N2: a later takeover on a slid chain gets its own LOCK; a late, older ACCESS still never duplicates one', async () => {
+    const db = fakeQueryDb();
+    const OFFC = { isKillSwitchOn: () => false };
+    const p = createAtoPrevention({ getDb: () => db, getRegistry: () => ({ get: (id) => ({ policyId: id, mode: 'shadow', version: 1 }) }), getControls: () => OFFC, log: vi.fn() });
+    const d = (n, h = 10) => `2026-12-${String(n).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00.000Z`;
+    const at = (id, type, ts, s) => p.handle(ev({ eventId: `AEV-N2-${id}`, type, sessionId: null, ts, score: s }), { raw: {} });
+    const locks = () => [...(db.tables.get('ato_actions')?.values() || [])].map(r => r.data).filter(a => a.policyId === 'TS-ATO-LOCK');
+    await at('01', 'LOGIN_SUCCESS', d(1), score(50, 'grey'));
+    await at('02', 'LOGIN_SUCCESS', d(5), score(50, 'grey'));
+    await at('03', 'BANK_CHANGED', d(6), score(85, 'high'));
+    expect(locks()).toHaveLength(1);
+    // late, older ACCESS merges in (startedAt moves earlier): the same chain, no second LOCK
+    await at('00', 'LOGIN_SUCCESS', d(1, 8), score(50, 'grey'));
+    await at('04', 'BANK_CHANGED', d(6, 12), score(85, 'high'));
+    expect(locks()).toHaveLength(1);
+    // the window slides past the first key and a new takeover runs: a second LOCK record
+    await at('05', 'LOGIN_SUCCESS', d(10), score(50, 'grey'));
+    await at('06', 'BANK_CHANGED', d(11), score(85, 'high'));
+    expect(locks()).toHaveLength(2);
+    expect(new Set(locks().map(l => l.actionId)).size).toBe(2);
+  });
   it('never throws: a tracker failure is counted and logged by code only', async () => {
     const log = vi.fn();
     const p = new AtoPrevention({ tracker: { advance: async () => { throw Object.assign(new Error('boom slr-p1@example.test'), { code: 'KC_DOWN' }); } }, executor: stubs().executor, log });

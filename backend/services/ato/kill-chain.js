@@ -28,9 +28,12 @@ export function createKillChainTracker({ getDb, config = KILL_CHAIN_CONFIG }) {
       const sellerId = event[ACCOUNT_FIELD];
       const current = (await store.get(sellerId)) || emptyChain({ chainId: store.chainIdFor(sellerId), accountField: ACCOUNT_FIELD, accountId: sellerId });
       const { state, changed } = advanceChain(current, stepFromEvent(event, { band, raw }), config, { highFrom: bands.highFrom });
-      // Final fix m5: the chain key is the startedAt first seen when the chain got a stage. It never moves while the
-      // chain stays live (a late, older ACCESS moves startedAt earlier, not the key) and resets once the chain is NONE.
-      const chainKey = state.stage === 'NONE' ? null : ((current.stage !== 'NONE' ? current.chainKey : null) ?? state.startedAt ?? event.eventId);
+      // Final fix m5 / re-review N2: the chain key is the startedAt first seen when the chain got a stage. It is kept
+      // only while the chain's current startedAt is at or before it (a late, older ACCESS moves startedAt earlier, not
+      // the key); once the window slid past it (startedAt moved later) or the chain went NONE, a new chain starts and
+      // takes its own startedAt.
+      const prior = current.stage !== 'NONE' && current.chainKey && state.startedAt && state.startedAt <= current.chainKey ? current.chainKey : null;
+      const chainKey = state.stage === 'NONE' ? null : (prior ?? state.startedAt ?? event.eventId);
       if (changed) await store.save({ ...state, chainKey, configVersion: config.version, runId: event.runId ?? null, simulated: event.simulated === true });
       return { ...state, chainKey, configVersion: config.version, band: bandFor(state.score, false, bands) };
     }

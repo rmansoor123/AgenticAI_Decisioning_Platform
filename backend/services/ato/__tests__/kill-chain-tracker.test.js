@@ -51,6 +51,17 @@ describe('createKillChainTracker', () => {
     // an unchanged re-delivery returns the same key and version
     expect(await t.advance(e(2, 'BANK_CHANGED', '2026-12-10T10:05:00.000Z'), { band: 'low', raw: {}, bands: BANDS })).toMatchObject({ chainKey: '2026-12-10T10:00:00.000Z', configVersion: 'kill-chain-v2' });
   });
+  it('re-review N2: once the window slid past the key (startedAt moved later), the chain takes the new startedAt as its key', async () => {
+    const db = fakeQueryDb();
+    const t = createKillChainTracker({ getDb: () => db });
+    const d = (n, h = 10) => `2026-12-${String(n).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00.000Z`;
+    await t.advance(e(1, 'LOGIN_SUCCESS', d(1)), { band: 'grey', raw: {}, bands: BANDS });
+    await t.advance(e(2, 'LOGIN_SUCCESS', d(5)), { band: 'grey', raw: {}, bands: BANDS });
+    expect((await t.advance(e(3, 'BANK_CHANGED', d(6)), { band: 'high', raw: {}, bands: BANDS })).chainKey).toBe(d(1));
+    const later = await t.advance(e(4, 'LOGIN_SUCCESS', d(10)), { band: 'grey', raw: {}, bands: BANDS });   // d1 left the 7-day window
+    expect(later.startedAt).toBe(d(5));
+    expect(later.chainKey).toBe(d(5));
+  });
   it('final fix m5: no chain key while the chain has no stage (pre-access context only)', async () => {
     const db = fakeQueryDb();
     const t = createKillChainTracker({ getDb: () => db });
