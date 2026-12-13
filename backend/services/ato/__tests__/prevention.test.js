@@ -94,6 +94,12 @@ describe('AtoPrevention orchestration', () => {
     await p.handle(ev({ eventId: 'AEV-P-000011', ts: '2026-12-10T10:06:00.000Z', score: score(60, 'grey') }), { raw: { session_mismatch: 'device' } });
     expect((await tracker.store.get('SLR-P1')).hits.some(h => h.stage === 'ACCESS' && h.eventId === 'AEV-P-000011')).toBe(true);
   });
+  it('final fix m5/m6: the decision carries the chain key and the kill-chain config version from the tracker', async () => {
+    const { executor, tracker } = stubs({ band: 'high', stage: 'CASHOUT_SETUP', score: 85, startedAt: '2026-12-10T09:00:00.000Z', chainKey: '2026-12-10T09:30:00.000Z', configVersion: 'kill-chain-v2', reasons: [] });
+    await new AtoPrevention({ tracker, executor, log: vi.fn() }).handle(ev({ type: 'BANK_CHANGED', score: score(85, 'high') }));
+    const lock = executor.execute.mock.calls.find(([a]) => a.rule.action === 'LOCK');
+    expect(lock[0].decision.chain).toEqual({ stage: 'CASHOUT_SETUP', score: 85, startedAt: '2026-12-10T09:00:00.000Z', key: '2026-12-10T09:30:00.000Z', version: 'kill-chain-v2' });
+  });
   it('never throws: a tracker failure is counted and logged by code only', async () => {
     const log = vi.fn();
     const p = new AtoPrevention({ tracker: { advance: async () => { throw Object.assign(new Error('boom slr-p1@example.test'), { code: 'KC_DOWN' }); } }, executor: stubs().executor, log });

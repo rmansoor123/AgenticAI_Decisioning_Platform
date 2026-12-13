@@ -137,7 +137,7 @@ export class AtoPrevention {
         ...(chain.reasons || [])
       ].map(reasonCode))];
       const decision = {
-        score: event.score.value, effectiveBand: eff.band, chain: { stage: chain.stage, score: chain.score, startedAt: chain.startedAt ?? null },
+        score: event.score.value, effectiveBand: eff.band, chain: { stage: chain.stage, score: chain.score, startedAt: chain.startedAt ?? null, key: chain.chainKey ?? null, version: chain.configVersion ?? null },
         reasonCodes, agentReview: review ? { status: review.status, verdict: review.verdict ?? null, reason: review.reason ?? null } : null,
         weightsVersion: event.score.weightsVersion
       };

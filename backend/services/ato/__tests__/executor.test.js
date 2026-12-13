@@ -80,6 +80,30 @@ describe('shadow (the only live mode in ATO-2)', () => {
     expect(dedupeKeyFor('LOCK', { sellerId: 'S', chainStartedAt: TS, eventId: 'E9' })).toBe(`chain:S:${TS}`);
     expect(dedupeKeyFor('STEP_UP', { eventId: 'E9', sessionId: null })).toBe('session:E9');
   });
+  it('final fix m4: a shadow would-have never blocks the first applied action after a promotion (dedupe is per mode)', async () => {
+    const shadow = await ex.execute({ rule: rule('STEP_UP'), event: event(), decision: decision() });
+    expect(shadow.outcome).toBe('would_have');
+    modes['TS-ATO-STEP-UP'] = 'block';
+    const applied = await ex.execute({ rule: rule('STEP_UP'), event: event({ eventId: 'AEV-EX-000002' }), decision: decision() });
+    expect(applied).toMatchObject({ outcome: 'applied', mode: 'block' });
+    expect(applied.challengeId).toMatch(/\S/);
+    expect(applied.actionId).not.toBe(shadow.actionId);
+    expect(await ex.execute({ rule: rule('STEP_UP'), event: event({ eventId: 'AEV-EX-000003' }), decision: decision() })).toBeNull();   // still one per session at block
+    expect(rows('ato_actions').map(r => r.outcome).sort()).toEqual(['applied', 'would_have']);
+    expect(rows('step_up_challenges')).toHaveLength(1);
+    // the shadow id is unchanged (existing records keep their ids)
+    expect(shadow.actionId).toBe(actionIdFor('TS-ATO-STEP-UP', 'session:SES-EX-1'));
+  });
+  it('final fix m5/m6: LOCK dedupes on the stable chain key (not the moving startedAt); records carry the chain config version', async () => {
+    const d1 = decision({ chain: { stage: 'CASHOUT_SETUP', score: 75, startedAt: TS, key: TS, version: 'kill-chain-v9' } });
+    const first = await ex.execute({ rule: rule('LOCK'), event: event(), decision: d1 });
+    expect(first.killChainVersion).toBe('kill-chain-v9');
+    // a late, older ACCESS moved startedAt earlier; the key did not move -> same chain, no second LOCK
+    const d2 = decision({ chain: { stage: 'CASHOUT', score: 90, startedAt: '2026-12-10T09:00:00.000Z', key: TS, version: 'kill-chain-v9' } });
+    expect(await ex.execute({ rule: rule('LOCK'), event: event({ eventId: 'AEV-EX-000009', type: 'PAYOUT_REQUESTED' }), decision: d2 })).toBeNull();
+    expect(rows('ato_actions').filter(r => r.policyId === 'TS-ATO-LOCK')).toHaveLength(1);
+    expect(dedupeKeyFor('LOCK', { sellerId: 'S', chainKey: 'K', chainStartedAt: TS, eventId: 'E9' })).toBe('chain:S:K');
+  });
   it('rolls would-have records up into one audit entry per 200 records (and on flush), counts only; survives the sanitizer', async () => {
     for (let i = 0; i < ROLLUP_MAX; i++) await ex.execute({ rule: rule('PAYOUT_HOLD'), event: event({ eventId: `AEV-EX-${String(i + 10).padStart(6, '0')}`, type: 'PAYOUT_REQUESTED', amount: 100 }), decision: decision() });
     expect(auditTypes()).toEqual(['account_security.would_have_rollup']);

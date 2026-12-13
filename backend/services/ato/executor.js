@@ -11,8 +11,8 @@
  * No registry -> shadow (reason registry_unavailable); kill switch on, no controls (null) while a registry is present, or
  * controls that cannot be read -> shadow (reason kill_switch): the executor never applies without a readable mode and a
  * readable, off kill switch (controller ruling, Task 7 re-review: production passes the real SafetyControls). draft/retired -> nothing; an unknown mode -> would_have (reason unknown_mode).
- * Action ids are a hash of (policyId, dedupe key): idempotent under re-delivery and one action per session / payout /
- * chain. Every record carries policyId, mode, policy version, score, weightsVersion, kill-chain stage and version and
+ * Action ids are a hash of (policyId, dedupe key, mode unless shadow): idempotent under re-delivery and one action per
+ * session / payout / chain per mode (final fix m4); the chain is identified by its stable key (final fix m5). Every record carries policyId, mode, policy version, score, weightsVersion, kill-chain stage and version and
  * reason codes, plus ids — no PII. Never throws: a failure is counted and logged by code. Audit (R8): individual
  * notifyAudit entries (never awaited, failure-isolated) for flagged, case_opened, applied and hold changes; shadow
  * records roll up (counts per policy) every 5 min or 200 records. Never consults ground truth.
@@ -41,11 +41,18 @@ const ROLLUP_KEYS = Object.freeze({ [ATO_POLICY_IDS.STEP_UP]: 'stepUp', [ATO_POL
 const hash = (s, n) => createHash('sha256').update(s).digest('hex').slice(0, n);
 export const actionIdFor = (policyId, key) => `ACT-${hash(`${policyId}:${key}`, 20)}`;
 
-export function dedupeKeyFor(action, { eventId, sessionId = null, sellerId = null, chainStartedAt = null }) {
+/** The dedupe key of one action: per session (step-up, revoke), per payout event (hold) or per chain (lock). The chain
+ *  is identified by its stable key (first-seen startedAt, final fix m5); startedAt is the fallback for older callers. */
+export function dedupeKeyFor(action, { eventId, sessionId = null, sellerId = null, chainKey = null, chainStartedAt = null }) {
   if (action === 'STEP_UP' || action === 'REVOKE_SESSION') return `session:${sessionId ?? eventId}`;
   if (action === 'PAYOUT_HOLD') return `event:${eventId}`;
-  return `chain:${sellerId}:${chainStartedAt ?? eventId}`;
+  return `chain:${sellerId}:${chainKey ?? chainStartedAt ?? eventId}`;
 }
+
+/** Final fix m4: dedupe is per mode. A shadow would-have keeps the plain key (existing ids unchanged); any other mode
+ *  adds it, so a shadow record never suppresses the first flagged / case / applied action after a promotion, while each
+ *  mode still acts once per session / payout / chain. */
+export const modeScopedKey = (key, mode) => (mode === 'shadow' ? key : `${key}|mode:${mode}`);
 
 export class ActionExecutor {
   constructor({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, stepUp = null, sessions = null, identities = null, holds = null, clock = Date.now, log = (m) => console.warn(m), onChallengeIssued = null }) {
@@ -97,7 +104,8 @@ export class ActionExecutor {
     const { mode, version, fallback } = this._mode(rule.policyId);
     if (mode === 'draft' || mode === 'retired') { this.stats.policyOff++; return null; }
     const sellerId = event[ACCOUNT_FIELD];
-    const actionId = actionIdFor(rule.policyId, dedupeKeyFor(rule.action, { eventId: event.eventId, sessionId: event.sessionId ?? null, sellerId, chainStartedAt: d.chain?.startedAt ?? null }));
+    const key = dedupeKeyFor(rule.action, { eventId: event.eventId, sessionId: event.sessionId ?? null, sellerId, chainKey: d.chain?.key ?? null, chainStartedAt: d.chain?.startedAt ?? null });
+    const actionId = actionIdFor(rule.policyId, modeScopedKey(key, mode));
     const db = this.getDb();
     if (await db.getById(TABLE, PK, actionId)) { this.stats.deduped++; return null; }
     const record = {

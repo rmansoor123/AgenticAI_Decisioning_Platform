@@ -37,6 +37,27 @@ describe('createKillChainTracker', () => {
     expect(row).toMatchObject({ chainId: 'KC-SLR-K1', runId: 'SIM-1-K', simulated: true, configVersion: 'kill-chain-v2', lastEventId: 'AEV-K-3' });
     expect(JSON.stringify(row)).not.toMatch(/phishing|sim_swap|hijack|fatigue|stuffing|CMP-|GT-/);
   });
+  it('final fix m5/m6: chainKey (first-seen startedAt) does not move when a late, older ACCESS merges in; configVersion is returned', async () => {
+    const db = fakeQueryDb();
+    const t = createKillChainTracker({ getDb: () => db });
+    const a = await t.advance(e(1, 'LOGIN_SUCCESS', '2026-12-10T10:00:00.000Z'), { band: 'grey', raw: {}, bands: BANDS });
+    expect(a).toMatchObject({ stage: 'ACCESS', startedAt: '2026-12-10T10:00:00.000Z', chainKey: '2026-12-10T10:00:00.000Z', configVersion: 'kill-chain-v2' });
+    await t.advance(e(2, 'BANK_CHANGED', '2026-12-10T10:05:00.000Z'), { band: 'low', raw: {}, bands: BANDS });
+    // a late, older ACCESS (order-safe merge): startedAt moves earlier, the chain key stays
+    const late = await t.advance(e(0, 'LOGIN_SUCCESS', '2026-12-10T09:30:00.000Z'), { band: 'grey', raw: {}, bands: BANDS });
+    expect(late.startedAt).toBe('2026-12-10T09:30:00.000Z');
+    expect(late.chainKey).toBe('2026-12-10T10:00:00.000Z');
+    expect((await t.store.get('SLR-K1')).chainKey).toBe('2026-12-10T10:00:00.000Z');
+    // an unchanged re-delivery returns the same key and version
+    expect(await t.advance(e(2, 'BANK_CHANGED', '2026-12-10T10:05:00.000Z'), { band: 'low', raw: {}, bands: BANDS })).toMatchObject({ chainKey: '2026-12-10T10:00:00.000Z', configVersion: 'kill-chain-v2' });
+  });
+  it('final fix m5: no chain key while the chain has no stage (pre-access context only)', async () => {
+    const db = fakeQueryDb();
+    const t = createKillChainTracker({ getDb: () => db });
+    const s = await t.advance(e(1, 'BANK_CHANGED', '2026-12-10T10:00:00.000Z'), { band: 'low', raw: {}, bands: BANDS });
+    expect(s.stage).toBe('NONE');
+    expect(s.chainKey).toBeNull();
+  });
   it('a benign week with the grey login last is low and a sensitive change before ACCESS adds nothing (persisted as context)', async () => {
     const db = fakeQueryDb();
     const t = createKillChainTracker({ getDb: () => db });
