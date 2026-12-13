@@ -33,6 +33,7 @@ import { selectSellers, writeRun } from '../simulator/runner.js';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
 import { reportRun } from '../simulator/report.js';
 import { GroundTruthStore, ATTACK_TYPES } from '../simulator/ground-truth-store.js';
+import { snapshotSafety, countTables, waitForConsumerReady } from './helpers/stack.js';
 
 const tag = randomBytes(3).toString('hex');
 const SEED = parseInt(tag, 16);
@@ -55,34 +56,13 @@ let streaming, ing, kafkaConsumer, plan, ingested, unsubscribe, server, base, li
 const busEvents = [];
 let modesBefore, manifestsBefore, controlsBefore, countsBefore;
 
-const snapshot = async () => ({
-  modes: JSON.stringify((await db().getAll('safety_policies', 1000, 0)).map(r => [r.data.policyId, r.data.mode]).sort()),
-  manifests: JSON.stringify((await db().getAll('capability_manifests', 500, 0)).map(r => [r.agent_id, r.data.mode]).sort()),
-  controls: JSON.stringify((await db().getById('safety_controls', 'control_id', 'global'))?.data ?? null)
-});
-const counts = async () => Object.fromEntries(await Promise.all(PRODUCTION_TABLES.map(async t => [t, await db().count(t)])));
+const snapshot = async () => { const { modes, manifests, controls } = await snapshotSafety(db()); return { modes, manifests, controls }; };
+const counts = () => countTables(db(), PRODUCTION_TABLES);
 const markersIn = (json) => LABEL_MARKERS.filter(m => json.includes(m));
 const get = async (path, admin = false) => {
   const res = await fetch(base + path, { headers: admin ? { 'X-Safety-Admin-Token': ADMIN_TOKEN } : {} });
   return { status: res.status, text: await res.text() };
 };
-
-/** New group, fromBeginning: false: wait until it is Stable so the first produce is not missed (scanners-b2b pattern).
- *  consumerReady (F2) turns true once the engine has connected and subscribed the KafkaJS consumer. */
-async function waitForConsumerReady(ms = 45000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    const consumer = ing.status().consumerReady ? ing.group?._kafkaConsumer : null;
-    if (consumer) {
-      try {
-        const g = await consumer.describeGroup();
-        if (g?.state === 'Stable' && g.members?.length > 0) { await sleep(2000); return; }
-      } catch { /* group still forming */ }
-    }
-    await sleep(500);
-  }
-  throw new Error(`Kafka consumer group ${KAFKA_GROUP} did not become Stable within ${ms} ms`);
-}
 
 beforeAll(async () => {
   await initializeDb();
@@ -99,7 +79,7 @@ beforeAll(async () => {
 
   ing = createAtoIngestion({ getDb: getDbOps, groupId: GROUP, log: (m) => console.warn(m) });
   await ing.start({ streaming });
-  await waitForConsumerReady();
+  await waitForConsumerReady(ing, KAFKA_GROUP);
   kafkaConsumer = ing.group._kafkaConsumer;   // kept for afterAll: stop() releases the group handle
 
   const sellers = await selectSellers({ getDb: getDbOps, count: 8, seed: SEED });
