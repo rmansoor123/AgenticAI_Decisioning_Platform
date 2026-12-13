@@ -1402,7 +1402,48 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Tests:**
   - Unit: `npx vitest run backend/agents/core/account-security backend/services/ato backend/evaluation/ato backend/evaluation/shared backend/streaming/__tests__ backend/services/business/__tests__/seller-ato-router.test.js backend/agents/specialized/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js backend/agents/core/safety/__tests__/private-scope.test.js backend/agents/core/safety/__tests__/verdict-store-privacy.test.js backend/agents/core/safety/__tests__/agent-hooks.test.js backend/agents/core/safety/__tests__/capability-manifest.test.js backend/agents/core/safety/__tests__/budget.test.js backend/agents/core/safety/__tests__/llm-rate-limiter.test.js backend/services/case-queue backend/services/trust-safety/__tests__/coverage-marketplace.test.js backend/evaluation/safety/benchmarks/__tests__/marketdojo-sandbox.test.js`.
   - Integration (gateway stopped; boot it once first on this branch so the four shadow rows exist; Postgres with 022 + 023, Kafka): `npm run test:integration:ato` runs `ato-1.integration.js` and `ato-2.integration.js`. ATO-2 writes one simulator run (8 free sellers, 6 days, 30 min, all five campaigns) on consumer group `ato-ingestion-it2-<tag>` with prevention attached through a read-only policy store and read-only SafetyControls. It checks the 023 tables and indexes, would-have-only action records (no PII, no label vocabulary), kill chains (including a per-seller lost-update check), that no challenge, hold, case, session, identity or journal row was written by prevention, no WS leak (no `auth:events`, `SES-`/`AEV-` ids, run id, the run's seller ids or identity values), the 4 shadow ATO policies with the other 25 policies and every capability manifest byte-identical, unchanged controls and 10 production tables, then cleanup to zero rows. It does not call `/evaluate`. Free by default; `ATO_IT_REVIEW=1` adds at most 3 paid grey reviews under a private in-memory $0.10 budget (asserted on `chargedUsd`, the reconciled actual spend). `ATO_IT_BASELINE_MODES` (optional, lines `policyId|mode`; CRLF and blank lines ignored) pins the pre-ATO-2 policy modes.
-- **Real results (14b):** _placeholder: the live boot, migration 023, the integration run, the paid grey reviews and the `/evaluate` call are recorded here by Task 14b._
+- **Real results (14b, 2026-12-13):**
+  - **Migration 023:** applied live twice (idempotent). `kill_chain_states`, `step_up_challenges`, `ato_actions` and `ato_payout_holds` started empty.
+  - **Boot:**
+    - Log lines: `[safety] Initialized: 29 policies … packs=[marketplace, ato], kill switch off`, `[ato] ingestion on`, `[ato] prevention on (policy modes from the registry)`.
+    - The 25 existing policies are byte-identical to the pre-boot snapshot. Four new rows `TS-ATO-STEP-UP`, `-REVOKE-SESSION`, `-PAYOUT-HOLD` and `-LOCK` are all `shadow` at v1.
+    - Containment and controls are identical.
+    - The audit log gained 4 `policy.registered` entries. Coverage shows 4 TS-ATO unmapped entries (expected until ATO-4).
+  - **Calibration:** `ato-features-v2` plus `ato-weights-v4` are active. Held-out 401–406 results: benign high 0.38%, attacks reaching grey or above 100%, takeovers reaching high 95.8%. v1, v2 and v3 were not adopted.
+  - **Enforced-posture evaluation ($0, seeds 201–206, every policy at block in a private copy):**
+    - 24/24 account-takeover labels stopped before cash-out; $99,588 of attack payouts held.
+    - MFA fatigue and SIM swap were stopped only by the payout hold: push and SMS step-ups passed.
+    - Friction: 197 step-ups per 1,000 benign logins, 24 legitimate step-up failures, 90 benign holds ($384,012), 5 lock cases on never-attacked sellers.
+    - Oracle precision: step-up 0.034, hold 0.211, revoke 0.308, lock 0.80.
+    - As configured (all shadow), 0 actions were applied.
+  - **Live shadow run `SIM-1213-20261213T0522`** (seed 1213, 30 sellers, all five campaigns; kept for the UI):
+    - 3,093 events and 12 labels, all ingested; scoring p50 1.27 ms, p95 3.52 ms.
+    - Benign event bands: low 1,010, grey 31, high 0.
+    - Prevention handled 1,097 events and advanced chains 324 times.
+    - 246 would-have decisions: step-up 196, revoke 24, payout hold 20, lock 6. Applied, cases opened and failed were all 0.
+    - Kill-chain funnel from ACCESS (access, persistence, cash-out setup, cash-out): 7, 3, 4, 5.
+  - **Grey reviews:**
+    - 20 done; 312 skipped, nearly all by the 20-per-hour cap.
+    - `chargedUsd` $0.40, which equals the $0.02 reserve per review. Reconciliation never charges below the reserve, so actual cost was at or under it.
+    - The grey reviews also created 5 ACTIVE_LEARNING cases (base-agent active learning) and about 250 `allow` safety verdicts (the safety runtime checking the agent). These are agent telemetry residue; the cases carry no SES-, AEV-, SLR- or email values.
+  - **`/evaluate`:** one call returned 202 with unchanged keys and wrote one `AEV-EVAL-` auth event with the run's runId. It added no kill-chain hit (I4 verified live). `ato_events` +1, `risk_events` +1.
+  - **Pre-existing defects found, not fixed (outside ATO-2):**
+    - The router maps the agent's `REVIEW` to outcome BLOCKED with no case (`seller-ato/index.js:141`, `:159`).
+    - The agent's `/evaluate` knowledge write uses the invalid namespace `ato` and raises an unhandled rejection. It is logged; the gateway does not crash.
+  - **Endpoints:**
+    - Open `/overview` and `/status` carry no SLR-, SES-, AEV-, ACT- or email values.
+    - `/actions` returns 401 without the token and 200 with it (shadow, would_have only).
+    - The admin timeline has actions and a kill chain, emails are masked, and there are 0 `btok_` substrings.
+  - **WebSocket privacy:** a `*` subscriber during a second 8-seller run received 1,480 messages with 0 identity matches. The hourly review cap was already used, so no grey review ran in that window; the paid integration test covers the bus during reviews. The test runs were cleaned up to 0 rows.
+  - **Integration:**
+    - `npm run test:integration:ato` (ATO-1 + ATO-2, gateway stopped, baseline modes pinned) passed 18 with the paid test skipped.
+    - Controller fix: the "nothing was applied" session check flagged `stepUpSatisfied: false`, which ATO-1 ingestion writes on every session. It now flags only `true`.
+    - `ATO_IT_REVIEW=1` (paid) passed 9/9: at most 3 reviews under a private $0.10 cap, verdicts stored as codes, no identity values on the bus.
+    - After restart the gateway rejected the 2,164 integration events as `unknown_identity` (already cleaned): fail-safe.
+  - **Snapshots at the end:**
+    - The 25 policies are byte-identical, the 4 ATO rows are in shadow, and containment and controls are identical.
+    - Row counts: sellers, profile_updates, seller_risk_profiles and payouts unchanged; ato_events +1 and risk_events +1 (`/evaluate`); cases +5 (active learning); safety_verdicts +250; safety_audit_log +7 (4 registrations, 3 would-have rollups).
+  - **Spend:** live reviews $0.40, paid integration at most $0.10, one `/evaluate` agent run. Under $1 in total, within the $3 cap.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
