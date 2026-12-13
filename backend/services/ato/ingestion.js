@@ -20,14 +20,14 @@ import { normalizeAuthEvent, ENTITY_ID_RE } from '../../agents/core/account-secu
 import { CHANGE_EVENT_FIELDS } from '../../agents/core/account-security/event-types.js';
 import { SCORED_TYPES } from '../../agents/core/account-security/features.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
-import { ACCOUNT_FIELD, AUTH_TOPIC, INGESTION_GROUP, JOURNAL_ACTORS } from './constants.js';
+import { ACCOUNT_FIELD, AUTH_TOPIC, INGESTION_GROUP, JOURNAL_ACTORS, errorCode } from './constants.js';
 import { IdentityStore } from './identity-store.js';
 import { messagingRestrictions } from './signals.js';
 import { createAtoScorer } from './scoring.js';
 
 const LATENCY_WINDOW = 1000;
 const MAX_POLL_BACKOFF_MS = 10000;
-export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
+export { errorCode };
 
 /** The Kafka engine delivers parsed JSON; the in-process engine may deliver the produced string. Unparseable -> as is
  *  (the validator rejects it as not_an_object). */

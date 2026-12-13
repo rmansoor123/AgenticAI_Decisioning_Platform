@@ -7,7 +7,17 @@ import { scoreAuthEvent } from '../../agents/core/account-security/score-event.j
 import { getThresholdManager } from '../../agents/core/threshold-manager.js';
 
 export const ATO_AGENT_ID = 'ATO_DETECTION';
-export const ATO_WEIGHTS = Object.freeze(validateWeights(JSON.parse(readFileSync(new URL('./config/ato-weights-v1.json', import.meta.url), 'utf8'))));
+const WEIGHTS_URL = new URL('./config/ato-weights-v1.json', import.meta.url);
+
+/** Reads and validates a weights file; failures carry a code (ENOENT, weights_parse, weights_schema) that boot reports as
+ *  weights_invalid:<code> (m8: boot imports this module lazily, so a bad file never stops the gateway). */
+export function loadAtoWeights(url = WEIGHTS_URL) {
+  const text = readFileSync(url, 'utf8');
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (err) { throw Object.assign(new Error('weights file is not valid JSON', { cause: err }), { code: 'weights_parse' }); }
+  try { return Object.freeze(validateWeights(parsed)); } catch (err) { throw Object.assign(err, { code: 'weights_schema' }); }
+}
+export const ATO_WEIGHTS = loadAtoWeights();
 
 export function createAtoScorer({ weights = ATO_WEIGHTS, getThresholds = () => getThresholdManager().getThresholds(ATO_AGENT_ID) } = {}) {
   const bands = () => {

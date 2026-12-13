@@ -4,15 +4,17 @@
  * a database failure, Kafka unavailable (the streaming factory silently falls back to the in-process engine: ATO
  * refuses it) or a start error leave ingestion OFF with a reason that GET /api/ato/security/status reports.
  * Reasons carry codes only (never error messages): no PII, no secrets.
+ * m8: the ingestion module (and with it the weights/features config validated at its load) is imported lazily inside
+ * start's try, never statically, so a missing or malformed scoring config leaves ingestion OFF with
+ * reason weights_invalid:<code> and the gateway still boots.
  * A second start while ingestion runs (or while a start is in flight) is a no-op returning the same runtime.
  * stopAtoServices() awaits ingestion stop() for at most timeoutMs, then logs a code and lets shutdown continue.
  * The optional simulator schedule (R10) is off unless ATO_SIMULATOR_SCHEDULE=true and needs ingestion on. The gateway
  * injects it (startSchedule, runTick from simulator/scheduler.js): boot is a label-wall detection entry point and must
  * not reach the ground-truth module, even transitively. A scheduler start failure is reported, never thrown.
  */
-import { createAtoIngestion, errorCode } from './ingestion.js';
 import { isMissingAtoTable } from './tables.js';
-import { AUTH_TOPIC, INGESTION_GROUP, DEFAULT_WORLD_SEED, SCHEDULER_MIN_INTERVAL_MS } from './constants.js';
+import { AUTH_TOPIC, INGESTION_GROUP, DEFAULT_WORLD_SEED, SCHEDULER_MIN_INTERVAL_MS, errorCode } from './constants.js';
 import { getAtoRuntime, setAtoRuntime } from './runtime.js';
 
 export const STOP_TIMEOUT_MS = 5000;
@@ -25,7 +27,23 @@ export function startAtoServices(opts = {}) {
   return pending;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = createAtoIngestion, startSchedule = null, runTick = null, now = Date.now, log = console.log }) {
+const loadIngestionModule = () => import('./ingestion.js');
+
+/** The ingestion factory: the injected one, else createAtoIngestion from the lazily loaded module. null (ingestion OFF,
+ *  reason weights_invalid:<code>) when loading fails: the scoring config is validated at that module's load. */
+async function ingestionFactory(createIngestion, loadIngestion, off) {
+  if (createIngestion) return createIngestion;
+  try {
+    const create = (await loadIngestion())?.createAtoIngestion;
+    if (typeof create !== 'function') throw Object.assign(new Error('ingestion module has no createAtoIngestion'), { code: 'ingestion_module_invalid' });
+    return create;
+  } catch (err) {
+    off(`weights_invalid:${errorCode(err)}`);
+    return null;
+  }
+}
+
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, now = Date.now, log = console.log }) {
   const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' } };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
@@ -37,16 +55,8 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
         const streaming = await getStreaming();
         if (getStreamingBackendType() !== 'kafka') off('kafka_unavailable');
         else {
-          const ingestion = createIngestion({ getDb });
-          try {
-            await ingestion.start({ streaming });
-          } catch (err) {
-            try { await ingestion.stop?.(); } catch { /* cleanup is best effort; the start error is what we report */ }
-            throw err;
-          }
-          runtime.ingestion = ingestion;
-          runtime.streaming = streaming;
-          runtime.ingestionStatus = { enabled: true, reason: null };
+          const create = await ingestionFactory(createIngestion, loadIngestion, off);
+          if (create) await startIngestion(runtime, create({ getDb }), streaming);
         }
       }
     }
@@ -58,6 +68,19 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   setAtoRuntime(runtime);
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   return runtime;
+}
+
+/** Starts the ingestion; a start failure stops the half-started ingestion (best effort) and rethrows (start_failed). */
+async function startIngestion(runtime, ingestion, streaming) {
+  try {
+    await ingestion.start({ streaming });
+  } catch (err) {
+    try { await ingestion.stop?.(); } catch { /* cleanup is best effort; the start error is what we report */ }
+    throw err;
+  }
+  runtime.ingestion = ingestion;
+  runtime.streaming = streaming;
+  runtime.ingestionStatus = { enabled: true, reason: null };
 }
 
 /** F4: inside its own try — a failure leaves ingestion as it is and reports start_failed:<code>; never throws into boot. */

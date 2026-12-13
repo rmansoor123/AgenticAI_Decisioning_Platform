@@ -19,16 +19,18 @@ import { ACCOUNT_FIELD, JOURNAL_ACTORS, SELLER_ID_RE } from './constants.js';
 import { isMissingAtoTable } from './tables.js';
 import { maskChangeValue, maskEmail, maskIdentity, maskMfa } from './mask.js';
 import { summarizeEvents } from './overview.js';
-import { errorCode } from './ingestion.js';
+import { errorCode } from './constants.js';
+import { BAND_RANK as RANK } from '../../agents/core/account-security/bands.js';
 
-const RANK = { low: 0, grey: 1, high: 2 };
 const BANDS = Object.keys(RANK);
 export const MAX_HOURS = 720;
+/** I1: the open /overview result per `hours` is reused for this long (and concurrent requests share one read). */
+export const OVERVIEW_TTL_MS = 20000;
 export const SELLERS_PAGE_MAX = 200;
 export const EVENTS_PAGE_MAX = 500;
 const WINDOW_SCAN = 20000;
 const short = (id) => (id ? String(id).slice(0, 12) : null);
-const sinceOf = (hours) => new Date(Date.now() - hours * 3600e3).toISOString();
+const sinceOf = (hours, nowMs = Date.now()) => new Date(nowMs - hours * 3600e3).toISOString();
 const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
 
 class BadQuery extends Error {}
@@ -116,8 +118,35 @@ function componentStatus(base, live, keys) {
   return whitelist(out, keys);
 }
 
-export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = requireSafetyAdminRead() }) {
+/**
+ * I1: per-key TTL cache with single flight. Concurrent get()s of one key share one in-flight load; a settled value is
+ * reused for ttlMs (counted from when it settled); a failed load is dropped at once (never cached), so the next get
+ * retries. Expired entries are pruned on every new load, so the map holds only live keys (the caller bounds the key
+ * space: /overview keys are validated integers 1..MAX_HOURS).
+ */
+export function createSingleFlightCache({ ttlMs, now = Date.now }) {
+  const entries = new Map();   // key -> { promise, settledAt: number | null }
+  const fresh = (e) => e.settledAt === null || now() - e.settledAt < ttlMs;
+  return {
+    get(key, load) {
+      const hit = entries.get(key);
+      if (hit && fresh(hit)) return hit.promise;
+      for (const [k, e] of entries) if (!fresh(e)) entries.delete(k);
+      const entry = { promise: null, settledAt: null };
+      entry.promise = Promise.resolve().then(load).then(
+        (value) => { entry.settledAt = now(); return value; },
+        (err) => { if (entries.get(key) === entry) entries.delete(key); throw err; }
+      );
+      entries.set(key, entry);
+      return entry.promise;
+    },
+    size: () => entries.size
+  };
+}
+
+export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = requireSafetyAdminRead(), now = Date.now, overviewTtlMs = OVERVIEW_TTL_MS }) {
   const router = express.Router();
+  const overviewCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });
   const stores = () => {
     const opts = { getDb, accountField: ACCOUNT_FIELD };
     return { events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts), journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), identities: new IdentityStore({ getDb }) };
@@ -128,7 +157,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = require
       ? res.status(503).json({ success: false, error: 'ATO tables missing: apply migration 022', migrationRequired: true })
       : res.status(500).json({ success: false, error: `ato_api_error:${safeCode(err)}` });
   };
-  const window = (hours) => stores().events.listWindow({ sinceIso: sinceOf(hours), limit: WINDOW_SCAN });
+  const window = (hours) => stores().events.listWindow({ sinceIso: sinceOf(hours, now()), limit: WINDOW_SCAN });
 
   router.get('/status', (_req, res) => {
     const rt = getRuntime?.() || null;
@@ -138,9 +167,12 @@ export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = require
   router.get('/overview', async (req, res) => {
     try {
       const hours = intParam(req.query, 'hours', 24, 1, MAX_HOURS);
-      const since = sinceOf(hours);
-      const { events, truncated } = await stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN });
-      res.json({ success: true, data: { hours, since, ...summarizeEvents(events, { truncated }) } });
+      const data = await overviewCache.get(hours, async () => {
+        const since = sinceOf(hours, now());
+        const { events, truncated } = await stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN });
+        return { hours, since, ...summarizeEvents(events, { truncated }) };
+      });
+      res.json({ success: true, data });
     } catch (err) { fail(res, err); }
   });
 

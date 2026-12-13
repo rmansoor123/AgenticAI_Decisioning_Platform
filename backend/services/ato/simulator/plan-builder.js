@@ -5,6 +5,8 @@ import { hashInt } from './rng.js';
 export const MIN = 60e3;
 export const HOUR = 3600e3;
 export const DAY = 86400e3;
+/** A run-id timestamp: UTC yyyymmddThhmm (exported once; the CLI and the scheduler both name runs with it). */
+export const compactTs = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 13);
 export const STAGES = Object.freeze(['ACCESS', 'PERSISTENCE', 'CASHOUT_SETUP', 'CASHOUT']);
 
 export function stagesOf(types, { hijack = false } = {}) {

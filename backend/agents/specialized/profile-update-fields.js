@@ -5,7 +5,6 @@
  * lowercase updateType (bank_change) and a changes object whose keys are not field names. Older callers sent
  * changes.{bankAccount,email,password} or type. All of them map onto one set.
  */
-export const SENSITIVE_PROFILE_FIELDS = Object.freeze(['bank', 'email', 'phone', 'password']);
 const TYPE_FIELDS = Object.freeze({ BANK_CHANGE: 'bank', EMAIL_CHANGE: 'email', PHONE_CHANGE: 'phone', PASSWORD_CHANGE: 'password' });
 const FIELD_ALIASES = Object.freeze({ bank: 'bank', bankaccount: 'bank', bank_account: 'bank', email: 'email', phone: 'phone', password: 'password' });
 

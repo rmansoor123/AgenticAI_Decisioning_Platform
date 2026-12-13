@@ -1,8 +1,7 @@
 // backend/services/ato/simulator/report.js — controller-side summary of a run's scores (simulator code: may use labels).
 // Output carries counts, bands, scores and stage names only: no seller, session or event ids.
 import { percentiles } from '../../../agents/core/account-security/stats.js';
-
-const RANK = { low: 0, grey: 1, high: 2 };
+import { BAND_RANK as RANK } from '../../../agents/core/account-security/bands.js';
 const empty = () => ({ low: 0, grey: 0, high: 0, unscored: 0 });
 
 /** `ingested`: auth_events rows of the run ({ eventId, score: { value, band, computedMs } | null }). */

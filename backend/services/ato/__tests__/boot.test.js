@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { startAtoServices, stopAtoServices } from '../boot.js';
 import { getAtoRuntime, setAtoRuntime } from '../runtime.js';
+import path from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { BACKEND } from '../../../agents/core/account-security/__tests__/helpers/import-scan.js';
 
 const okDb = () => ({ count: vi.fn(async () => 0) });
 const fakeIngestion = (overrides = {}) => ({ start: vi.fn(async () => {}), stop: vi.fn(), status: () => ({ consuming: true }), ...overrides });
@@ -84,6 +87,62 @@ describe('startAtoServices (R4: failure-isolated, never blocks boot)', () => {
     const rt = await startAtoServices();
     expect(rt.ingestionStatus.enabled).toBe(false);
     expect(rt.ingestionStatus.reason).toMatch(/^(db_probe_failed|start_failed):/);
+  });
+});
+
+describe('scoring-config failure isolation (m8)', () => {
+  it('a weights/scoring-config load error leaves ingestion OFF with a code-only reason; boot resolves', async () => {
+    const opts = base({ createIngestion: undefined, loadIngestion: vi.fn(async () => { throw Object.assign(new Error('ENOENT: no such file /secret/path/ato-weights-v1.json'), { code: 'ENOENT' }); }) });
+    const rt = await startAtoServices(opts);
+    expect(rt.ingestionStatus).toEqual({ enabled: false, reason: 'weights_invalid:ENOENT' });
+    expect(rt.ingestion).toBeNull();
+    expect(getAtoRuntime()).toBe(rt);
+    expect(opts.log).toHaveBeenCalledWith('[ato] ingestion OFF: weights_invalid:ENOENT');
+    expect(JSON.stringify(opts.log.mock.calls)).not.toContain('/secret/path');
+  });
+  it('a synchronous loader throw (e.g. a schema error) is isolated too', async () => {
+    const rt = await startAtoServices(base({ createIngestion: undefined, loadIngestion: () => { throw Object.assign(new Error('missing weight for ip_abuse'), { code: 'weights_schema' }); } }));
+    expect(rt.ingestionStatus).toEqual({ enabled: false, reason: 'weights_invalid:weights_schema' });
+  });
+  it('without an injected factory the ingestion module is loaded lazily and started', async () => {
+    const ing = fakeIngestion();
+    const createAtoIngestion = vi.fn(() => ing);
+    const opts = base({ createIngestion: undefined, loadIngestion: vi.fn(async () => ({ createAtoIngestion })) });
+    const rt = await startAtoServices(opts);
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+    expect(createAtoIngestion).toHaveBeenCalledWith({ getDb: opts.getDb });
+    expect(rt.ingestion).toBe(ing);
+  });
+  it('the loader is not called when ingestion is off for another reason', async () => {
+    const loadIngestion = vi.fn();
+    await startAtoServices(base({ createIngestion: undefined, loadIngestion, getStreamingBackendType: () => 'memory' }));
+    expect(loadIngestion).not.toHaveBeenCalled();
+  });
+  it('the gateway\'s static ATO imports never load the scoring config (a bad weights file cannot stop boot)', () => {
+    const STATIC = /(?:\bfrom\s*|\bimport\s+)['"]([^'"]+)['"]/g;
+    const reach = (entry) => {
+      const seen = new Set();
+      const visit = (f) => {
+        if (seen.has(f) || !existsSync(f)) return;
+        seen.add(f);
+        if (f.endsWith('.json')) return;
+        for (const [, spec] of readFileSync(f, 'utf8').matchAll(STATIC)) {
+          if (!spec.startsWith('.')) continue;
+          const to = path.resolve(path.dirname(f), spec);
+          visit(/\.(m?js|json)$/.test(to) ? to : `${to}.js`);
+        }
+      };
+      visit(entry);
+      return seen;
+    };
+    const config = ['services/ato/scoring.js', 'services/ato/ingestion.js', 'agents/core/account-security/scorer.js', 'agents/core/account-security/features.js'].map(p => path.join(BACKEND, p));
+    // non-vacuous: the scan does follow static imports (ingestion.js statically reaches the scoring config)
+    expect([...reach(path.join(BACKEND, 'services/ato/ingestion.js'))]).toEqual(expect.arrayContaining(config.slice(0, 1)));
+    for (const entry of ['services/ato/boot.js', 'services/ato/api.js', 'services/ato/runtime.js', 'services/ato/simulator/scheduler.js']) {
+      const r = reach(path.join(BACKEND, entry));
+      expect(r.size, entry).toBeGreaterThan(entry.endsWith('runtime.js') ? 0 : 1);
+      expect([...r].filter(f => config.includes(f)).map(f => path.relative(BACKEND, f)), entry).toEqual([]);
+    }
   });
 });
 

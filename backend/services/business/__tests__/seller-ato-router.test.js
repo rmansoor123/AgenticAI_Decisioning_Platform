@@ -4,11 +4,11 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import express from 'express';
 import { readFileSync } from 'fs';
 
-const state = vi.hoisted(() => ({ tables: new Map(), emitted: [], agentResult: null }));
+const state = vi.hoisted(() => ({ tables: new Map(), emitted: [], agentResult: null, failGetAll: null }));
 const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
 vi.mock('../../../shared/common/database.js', () => ({
   db_ops: {
-    getAll: async (t, limit = 100, offset = 0) => [...table(t).values()].reverse().slice(offset, offset + limit).map(data => ({ data })),
+    getAll: async (t, limit = 100, offset = 0) => { if (state.failGetAll) throw state.failGetAll; return [...table(t).values()].reverse().slice(offset, offset + limit).map(data => ({ data })); },
     getById: async (t, _pk, id) => (table(t).has(id) ? { data: table(t).get(id) } : null),
     insert: async (t, _pk, id, data) => { table(t).set(id, data); },
     update: async (t, _pk, id, data) => { table(t).set(id, data); },
@@ -31,7 +31,7 @@ beforeAll(() => {
   base = `http://127.0.0.1:${server.address().port}/api/ato`;
 });
 afterAll(() => server.close());
-beforeEach(() => { state.tables.clear(); state.emitted.length = 0; });
+beforeEach(() => { state.tables.clear(); state.emitted.length = 0; state.failGetAll = null; });
 
 describe('GET /api/ato (fix 3)', () => {
   it('returns paginated summaries without device or location fields', async () => {
@@ -46,6 +46,18 @@ describe('GET /api/ato (fix 3)', () => {
     expect(body.data.map(e => e.eventId)).toEqual(['ATO-3', 'ATO-2']);
     expect(Object.keys(body.data[0]).sort()).toEqual(['eventId', 'eventType', 'outcome', 'riskLevel', 'riskScore', 'sellerId', 'timestamp']);
     expect(JSON.stringify(body)).not.toMatch(/FP-SECRET|10\.0\.0\.1/);
+  });
+  it('a failure answers 500 with a fixed code-only error (never error.message) and logs only the code (m7)', async () => {
+    state.failGetAll = Object.assign(new Error('connect ECONNREFUSED postgres://u:hunter2@db seller a@b.com'), { code: 'ECONNREFUSED' });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await fetch(base);
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body).toEqual({ success: false, error: 'ato_list_error:ECONNREFUSED' });
+      expect(spy).toHaveBeenCalledWith('[ATOService] list failed: ECONNREFUSED');
+      expect(JSON.stringify(spy.mock.calls)).not.toMatch(/hunter2|a@b\.com/);
+    } finally { spy.mockRestore(); }
   });
   it('clamps limit and offset', async () => {
     const body = await (await fetch(`${base}?limit=9999&offset=-5`)).json();

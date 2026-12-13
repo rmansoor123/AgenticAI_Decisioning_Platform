@@ -20,7 +20,10 @@ router.get('/', async (req, res) => {
     }));
     res.json({ success: true, data, pagination: { limit, offset, total: await db_ops.count('ato_events') } });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    // m7: a code only, in the log and the answer (never error.message: it can carry connection strings or ids)
+    const code = String(error?.code || error?.name || 'error').slice(0, 64).replace(/[^A-Za-z0-9_:.-]/g, '_');
+    console.error(`[ATOService] list failed: ${code}`);
+    res.status(500).json({ success: false, error: `ato_list_error:${code}` });
   }
 });
 

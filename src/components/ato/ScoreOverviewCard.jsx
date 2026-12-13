@@ -2,8 +2,10 @@
 import { useEffect, useState } from 'react'
 import { BarChart3 } from 'lucide-react'
 import { atoRequest, BAND_CLASS } from './atoApi'
+import { histogramBinBand } from './atoFormat'
 
 const WINDOWS = [[24, '24 h'], [72, '3 d'], [168, '7 d'], [720, '30 d']]
+const BAR_CLASS = { high: 'bg-red-500/60', grey: 'bg-amber-500/60', low: 'bg-emerald-500/60' }
 
 export default function ScoreOverviewCard() {
   const [hours, setHours] = useState(24)
@@ -39,7 +41,7 @@ export default function ScoreOverviewCard() {
           <div className="mt-4 flex h-32 items-end gap-1" aria-label="Score histogram">
             {data.histogram.map(b => (
               <div key={b.from} className="flex h-full flex-1 flex-col items-center justify-end gap-1">
-                <div className={`w-full rounded-t ${b.from >= 66 ? 'bg-red-500/60' : b.from >= 30 ? 'bg-amber-500/60' : 'bg-emerald-500/60'}`} style={{ height: `${Math.round((b.count / max) * 100)}%` }} title={`${b.from}-${b.to}: ${b.count}`} />
+                <div className={`w-full rounded-t ${BAR_CLASS[histogramBinBand(b, data.bandBounds)] || 'bg-indigo-500/60'}`} style={{ height: `${Math.round((b.count / max) * 100)}%` }} title={`${b.from}-${b.to}: ${b.count}`} />
                 <span className="text-[10px] text-gray-500">{b.from}</span>
               </div>
             ))}
@@ -53,7 +55,7 @@ export default function ScoreOverviewCard() {
               <p>Weights: {Object.entries(data.weightsVersions).map(([v, n]) => `${v} (${n})`).join(', ') || '—'}</p>
               <p>Simulator runs in window: {data.runs}</p>
               <p>Scoring latency: p50 {data.latencyMs?.p50 ?? '—'} ms, p95 {data.latencyMs?.p95 ?? '—'} ms ({data.latencyMs?.samples ?? 0} samples)</p>
-              <p>Bands follow the ATO agent thresholds; each score records the bands it used.</p>
+              <p>Bands follow the ATO agent thresholds; each score records the bands it used.{data.bandBounds ? ` In this window: grey from ${data.bandBounds.greyFrom}, high from ${data.bandBounds.highFrom}.` : ''}</p>
               {data.truncated && <p className="text-amber-300">Window truncated at 20,000 events.</p>}
             </div>
           </div>

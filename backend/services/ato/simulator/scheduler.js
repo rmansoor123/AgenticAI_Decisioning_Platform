@@ -9,12 +9,12 @@
  *  the ground-truth module, even transitively). */
 import { IdentityStore } from '../identity-store.js';
 import { isMissingAtoTable } from '../tables.js';
-import { errorCode } from '../ingestion.js';
-import { SCHEDULER_MIN_INTERVAL_MS } from '../constants.js';
+import { SCHEDULER_MIN_INTERVAL_MS, errorCode } from '../constants.js';
 import { planRun, CAMPAIGN_TYPES, MIN_SELLERS_WITH_CAMPAIGNS } from './plan.js';
 import { reputationFor } from './ip-pool.js';
 import { selectSellers, writeRun } from './runner.js';
 import { createRng, hashInt } from './rng.js';
+import { MIN, compactTs } from './plan-builder.js';
 
 export const SCHED_SELLERS = 10;
 export const FIRST_TICK_MAX_EVENTS = 3000;
@@ -22,8 +22,6 @@ export const TICK_MAX_EVENTS = 500;
 export const MIN_INTERVAL_MS = SCHEDULER_MIN_INTERVAL_MS;
 const FIRST_HISTORY_DAYS = 7;
 const PLAN_HISTORY_FLOOR_DAYS = 6;
-const MIN = 60e3;
-const compact = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 13);
 
 /** A later tick's plan cut to its live window (see the header); IP reputation recomputed for the kept events. */
 function liveWindowOnly(plan) {
@@ -39,7 +37,7 @@ export async function runScheduledTick({ getDb, produce, worldSeed, nowMs, inter
   const first = existing.length === 0;
   const sellers = first ? await selectSellers({ getDb, count: SCHED_SELLERS, seed: worldSeed }) : existing.map(i => ({ sellerId: i.sellerId, country: i.country ?? null }));
   const anchorMs = Math.floor(nowMs / MIN) * MIN;
-  const idPrefix = `${runId}-${compact(anchorMs)}`;
+  const idPrefix = `${runId}-${compactTs(anchorMs)}`;
   const rng = createRng(`sched:${worldSeed}:${anchorMs}`);
   const campaigns = sellers.length >= MIN_SELLERS_WITH_CAMPAIGNS && rng.chance(0.3) ? [rng.pick(CAMPAIGN_TYPES)] : [];
   const minutes = Math.min(240, Math.max(30, Math.round(intervalMs / MIN)));
@@ -63,7 +61,7 @@ export function startAtoSimulatorSchedule({ tick, intervalMs = MIN_INTERVAL_MS, 
     running = (async () => {
       const r = await tick();
       Object.assign(state, { ticks: state.ticks + 1, lastTickAt: new Date().toISOString(), lastProduced: r.produced, lastError: null });
-      log(`[ato] simulator tick ${r.idPrefix}: ${r.produced} events${r.campaigns.length ? ` (campaign ${r.campaigns.join(',')})` : ''}`);
+      log(`[ato] simulator tick ${r.idPrefix}: ${r.produced} events`);   // m6: counts and run id only, never campaign/label data
     })().catch((err) => {
       state.lastError = errorCode(err);
       if (isMissingAtoTable(err)) { log('[ato] simulator schedule disabled: apply migration 022'); halt(); return; }

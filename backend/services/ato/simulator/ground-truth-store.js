@@ -5,7 +5,7 @@
  * label-wall.test.js fails if any module under backend/agents/ or backend/services/ato/ (outside simulator/) imports
  * it or names its table.
  */
-import { rowData } from '../../../agents/core/account-security/fields.js';
+import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
 import { RUN_ID_RE } from '../constants.js';
 
 export const GROUND_TRUTH_TABLE = 'ato_ground_truth';
@@ -24,8 +24,6 @@ export class GroundTruthStore {
     return label;
   }
 
-  async listByRun(runId, limit = 5000) {
-    const rows = await this.getDb().query(GROUND_TRUTH_TABLE, "data->>'runId' = ?", [runId], limit);
-    return rows.map(rowData).filter(l => l && l.runId === runId);
-  }
+  /** Every label of a run (exhaustive: the shared queryAllByRun never truncates). */
+  listByRun(runId) { return queryAllByRun(this.getDb(), GROUND_TRUTH_TABLE, runId); }
 }

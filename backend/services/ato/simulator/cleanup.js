@@ -8,17 +8,19 @@
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { RUN_ID_RE } from '../constants.js';
+import { ATO_TABLES } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 
 const JOURNAL = 'account_change_journal';
+// [table, primary-key column (from the one table map in tables.js), id field]
 export const RUN_TABLES = Object.freeze([
-  ['seller_identities', 'seller_id', 'sellerId'],
-  ['auth_events', 'event_id', 'eventId'],
-  ['auth_sessions', 'session_id', 'sessionId'],
-  ['auth_devices', 'device_id', 'deviceId'],
-  [JOURNAL, 'entry_id', 'entryId'],
-  [GROUND_TRUTH_TABLE, 'label_id', 'labelId']
-]);
+  ['seller_identities', 'sellerId'],
+  ['auth_events', 'eventId'],
+  ['auth_sessions', 'sessionId'],
+  ['auth_devices', 'deviceId'],
+  [JOURNAL, 'entryId'],
+  [GROUND_TRUTH_TABLE, 'labelId']
+].map(([table, idField]) => Object.freeze([table, ATO_TABLES[table], idField])));
 const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE]);
 
 function assertRun(runId) {

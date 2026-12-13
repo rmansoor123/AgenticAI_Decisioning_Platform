@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 import { IpReputationStore } from '../../../agents/core/account-security/ip-reputation.js';
 import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
 import { createAtoIngestion } from '../ingestion.js';
 import { IdentityStore } from '../identity-store.js';
-import { createAtoSecurityRouter } from '../api.js';
+import { createAtoSecurityRouter, createSingleFlightCache, OVERVIEW_TTL_MS } from '../api.js';
 
 const RUN = 'SIM-5-API';
 const TOKEN = 'test-admin-token';
@@ -60,6 +60,7 @@ describe('open routes carry aggregates only (R9)', () => {
     const { data } = await res.json();
     expect(data).toMatchObject({ hours: 2, events: 3, scored: 3, runs: 1, byType: { LOGIN_SUCCESS: 1, EMAIL_CHANGED: 1, BANK_CHANGED: 1 } });
     expect(data.bands.high).toBe(1);
+    expect(data.bandBounds).toEqual({ greyFrom: 31, highFrom: 66 });   // the bands these scores recorded (fallback thresholds here)
     expect(JSON.stringify(data)).not.toMatch(/SLR-|@|198\.19|AEV-|SES-|Mozilla|fp-/);
   });
   it('GET /overview defaults to 24 hours', async () => {
@@ -182,5 +183,122 @@ describe('failure modes', () => {
       expect(r.status, p).toBe(503);
       expect((await r.json()).migrationRequired).toBe(true);
     }
+  });
+});
+
+describe('createSingleFlightCache (I1)', () => {
+  const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+  it('concurrent gets of one key share a single in-flight load', async () => {
+    const d = deferred();
+    const load = vi.fn(() => d.promise);
+    const c = createSingleFlightCache({ ttlMs: 20000, now: () => 0 });
+    const a = c.get(24, load);
+    const b = c.get(24, load);
+    d.resolve({ v: 1 });
+    expect(await a).toEqual({ v: 1 });
+    expect(await b).toBe(await a);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  it('a value is reused within the TTL and reloaded after it', async () => {
+    let t = 0;
+    let n = 0;
+    const load = vi.fn(async () => ++n);
+    const c = createSingleFlightCache({ ttlMs: 20000, now: () => t });
+    expect(await c.get(24, load)).toBe(1);
+    t = 19999;
+    expect(await c.get(24, load)).toBe(1);
+    t = 20000;
+    expect(await c.get(24, load)).toBe(2);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it('keys are independent', async () => {
+    const load = vi.fn(async () => 'x');
+    const c = createSingleFlightCache({ ttlMs: 20000, now: () => 0 });
+    await c.get(24, load);
+    await c.get(720, load);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it('a failed load is not cached: every waiting caller sees the error and the next get retries', async () => {
+    const d = deferred();
+    const load = vi.fn(() => d.promise);
+    const c = createSingleFlightCache({ ttlMs: 20000, now: () => 0 });
+    const a = c.get(24, load);
+    const b = c.get(24, load);
+    d.reject(Object.assign(new Error('db down'), { code: 'EX1' }));
+    await expect(a).rejects.toMatchObject({ code: 'EX1' });
+    await expect(b).rejects.toMatchObject({ code: 'EX1' });
+    expect(c.size()).toBe(0);
+    expect(await c.get(24, async () => 'ok')).toBe('ok');
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  it('expired entries are pruned, so the map holds at most the live keys', async () => {
+    let t = 0;
+    const c = createSingleFlightCache({ ttlMs: 20000, now: () => t });
+    for (let h = 1; h <= 5; h++) await c.get(h, async () => h);
+    expect(c.size()).toBe(5);
+    t = 30000;
+    await c.get(6, async () => 6);
+    expect(c.size()).toBe(1);
+  });
+});
+
+describe('open GET /overview is cached per hours for 20 s (I1)', () => {
+  const servers = [];
+  afterAll(() => servers.forEach(s => s.close()));
+  const mount = (query) => {
+    let t = Date.parse('2026-12-12T10:00:00.000Z');
+    const app = express();
+    app.use(createAtoSecurityRouter({ getDb: () => ({ query }), getRuntime: () => null, now: () => t }));
+    const srv = app.listen(0);
+    servers.push(srv);
+    const url = (p) => `http://127.0.0.1:${srv.address().port}${p}`;
+    return { advance: (ms) => { t += ms; }, get: (p) => fetch(url(p)) };
+  };
+  it('uses a 20 s TTL', () => { expect(OVERVIEW_TTL_MS).toBe(20000); });
+  it('two concurrent calls for the same hours make one store read', async () => {
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const query = vi.fn(() => gate.then(() => []));
+    const m = mount(query);
+    const pa = m.get('/overview?hours=24');
+    const pb = m.get('/overview?hours=24');
+    await vi.waitFor(() => expect(query).toHaveBeenCalled());
+    await new Promise(r => setTimeout(r, 30));
+    release();
+    const [a, b] = await Promise.all([pa, pb]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect((await a.json()).data).toEqual((await b.json()).data);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+  it('a call within the TTL reuses the result; a call after it reads again; other hours read separately', async () => {
+    const query = vi.fn(async () => []);
+    const m = mount(query);
+    expect((await m.get('/overview?hours=24')).status).toBe(200);
+    m.advance(OVERVIEW_TTL_MS - 1);
+    expect((await m.get('/overview?hours=24')).status).toBe(200);
+    expect(query).toHaveBeenCalledTimes(1);
+    m.advance(1);
+    const { data } = await (await m.get('/overview?hours=24')).json();
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(data.since).toBe(new Date(Date.parse('2026-12-12T10:00:20.000Z') - 24 * 3600e3).toISOString());
+    await m.get('/overview?hours=720');
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+  it('a failed read is not cached: the next call retries', async () => {
+    let n = 0;
+    const query = vi.fn(async () => { if (++n === 1) throw Object.assign(new Error('boom'), { code: 'EX1' }); return []; });
+    const m = mount(query);
+    const f = await m.get('/overview?hours=24');
+    expect(f.status).toBe(500);
+    expect((await f.json()).error).toBe('ato_api_error:EX1');
+    expect((await m.get('/overview?hours=24')).status).toBe(200);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+  it('invalid hours never reach the cache or the store', async () => {
+    const query = vi.fn(async () => []);
+    const m = mount(query);
+    expect((await m.get('/overview?hours=0')).status).toBe(400);
+    expect((await m.get('/overview?hours=99999')).status).toBe(400);
+    expect(query).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,7 @@ import { EventStore } from '../../../agents/core/account-security/events.js';
 import { ACCOUNT_FIELD, AUTH_TOPIC, RUN_ID_RE } from '../constants.js';
 import { isMissingAtoTable } from '../tables.js';
 import { planRun, CAMPAIGN_TYPES, MIN_SELLERS_WITH_CAMPAIGNS } from './plan.js';
+import { compactTs } from './plan-builder.js';
 import { selectSellers, writeRun } from './runner.js';
 import { cleanupRun, countRunRows } from './cleanup.js';
 import { reportRun } from './report.js';
@@ -45,7 +46,6 @@ function int(v, name, lo, hi, dflt) {
   if (String(v).trim() === '' || !Number.isInteger(n) || n < lo || n > hi) throw new Error(`--${name} must be an integer ${lo}-${hi}`);
   return n;
 }
-const compact = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 13);
 
 export function parseOptions(values, nowMs) {
   if (values.cleanup !== undefined || values.status !== undefined) {
@@ -74,7 +74,7 @@ export function parseOptions(values, nowMs) {
     // planRun's floor (Task 8 M3): the benign bait and diversity need >= 6 days of history.
     minutes: int(values.minutes, 'minutes', 30, 240, 60), historyDays: int(values['history-days'], 'history-days', 6, 30, 14),
     maxEvents: int(values['max-events'], 'max-events', 1, HARD_MAX_EVENTS, 20000),
-    dryRun: values['dry-run'] === true, wait: values.wait === true, runId: `SIM-${seed}-${compact(anchorMs)}`
+    dryRun: values['dry-run'] === true, wait: values.wait === true, runId: `SIM-${seed}-${compactTs(anchorMs)}`
   };
 }
 

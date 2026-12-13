@@ -11,3 +11,6 @@ export const DEFAULT_WORLD_SEED = 20261212;
 // The optional simulator schedule's floor (R10): boot clamps ATO_SIMULATOR_INTERVAL_MS to it without importing the
 // simulator (label wall: boot is a detection entry point); simulator/scheduler.js re-exports it as MIN_INTERVAL_MS.
 export const SCHEDULER_MIN_INTERVAL_MS = 1_800_000;
+// A code-only label for an error (never its message: no PII, no secrets). Lives here, not in ingestion.js, so boot, the
+// API and the scheduler can use it without statically loading the scoring config (m8).
+export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);

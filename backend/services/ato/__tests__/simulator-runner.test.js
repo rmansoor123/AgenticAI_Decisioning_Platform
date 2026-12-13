@@ -4,6 +4,8 @@ import { planRun } from '../simulator/plan.js';
 import { selectSellers, writeRun } from '../simulator/runner.js';
 import { cleanupRun, countRunRows, RUN_TABLES } from '../simulator/cleanup.js';
 import { reportRun } from '../simulator/report.js';
+import { GroundTruthStore } from '../simulator/ground-truth-store.js';
+import { ATO_TABLES } from '../tables.js';
 
 const COUNTRIES = ['US', 'UK', 'CA', 'DE', 'FR', 'JP', 'AU', 'IN', 'BR', 'MX'];
 const journalRule = { table: 'account_change_journal', allowDelete: (d) => d.simulated === true };
@@ -158,5 +160,20 @@ describe('reportRun', () => {
     expect(r.labels.find(l => l.attackType === 'sim_swap')).toMatchObject({ maxScore: null, maxBand: null });
     expect(r.latencyMs).toEqual({ p50: 4, p95: 4, samples: phish.eventIds.length });
     expect(JSON.stringify(r)).not.toContain('SLR-E');
+  });
+});
+
+describe('F5/m4-m5 follow-ups', () => {
+  it('cleanup takes each primary key from the one table map (tables.js)', () => {
+    for (const [table, pk] of RUN_TABLES) expect(pk, table).toBe(ATO_TABLES[table]);
+  });
+  it('GroundTruthStore.listByRun is exhaustive (no silent truncation at a fixed limit)', async () => {
+    const db = fakeQueryDb();
+    const m = new Map();
+    for (let i = 0; i < 5003; i++) m.set(`LBL-${i}`, { data: { labelId: `LBL-${i}`, runId: i < 5001 ? 'SIM-1-BIG' : 'SIM-1-OTHER' } });
+    db.tables.set('ato_ground_truth', m);
+    const store = new GroundTruthStore({ getDb: () => db });
+    expect((await store.listByRun('SIM-1-BIG')).length).toBe(5001);
+    expect((await store.listByRun('SIM-1-OTHER')).length).toBe(2);
   });
 });

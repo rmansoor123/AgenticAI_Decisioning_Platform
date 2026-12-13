@@ -18,4 +18,14 @@ describe('summarizeEvents (open aggregates only)', () => {
     expect(s).toMatchObject({ events: 0, scored: 0, runs: 0, truncated: false, bands: { low: 0, grey: 0, high: 0 }, byType: {}, latencyMs: { p50: null, p95: null, samples: 0 } });
     expect(s.histogram.every(b => b.count === 0)).toBe(true);
   });
+  it('reports the band bounds the scores recorded (the most common; numbers only), null without scores', () => {
+    const b = (greyFrom, highFrom) => ({ greyFrom, highFrom });
+    const withBands = (i, value, band, bands) => ({ ...ev(i, value, band), score: { value, band, weightsVersion: 'ato-weights-v1', computedMs: 1, bands } });
+    const s = summarizeEvents([withBands(1, 10, 'low', b(31, 80)), withBands(2, 75, 'grey', b(31, 80)), withBands(3, 70, 'high', b(31, 66)), ev(4, 20, 'low')]);
+    expect(s.bandBounds).toEqual({ greyFrom: 31, highFrom: 80 });
+    expect(summarizeEvents([ev(1, 10, 'low')]).bandBounds).toBeNull();
+    expect(summarizeEvents([]).bandBounds).toBeNull();
+    // anything but finite numbers is ignored (never passed through to the open route)
+    expect(summarizeEvents([withBands(1, 10, 'low', { greyFrom: '31<x>', highFrom: 80 }), withBands(2, 10, 'low', { greyFrom: 31, highFrom: 80, note: 'x' })]).bandBounds).toEqual({ greyFrom: 31, highFrom: 80 });
+  });
 });

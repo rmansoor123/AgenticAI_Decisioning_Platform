@@ -90,8 +90,9 @@ describe('startAtoSimulatorSchedule', () => {
     await s.run();
     expect(s.status()).toMatchObject({ enabled: true, lastError: null, ticks: 1 });
     expect(log).toHaveBeenCalledWith('[ato] simulator tick failed: event_cap');
-    expect(log).toHaveBeenCalledWith('[ato] simulator tick P2: 1 events (campaign phishing)');
-    expect(JSON.stringify(log.mock.calls)).not.toContain('a@b.com');
+    // m6: counts and the run id only; no attack type, campaign or label data in the gateway log
+    expect(log).toHaveBeenCalledWith('[ato] simulator tick P2: 1 events');
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/a@b\.com|phishing|campaign/);
     await s.stop();
   });
   it('fires on its timers, never overlaps ticks, and stop() awaits the in-flight tick', async () => {
