@@ -25,7 +25,7 @@ function compile(where) {
       const m = re.exec(clause);
       if (m) return build(m);
     }
-    throw new Error(`fake-query-db: unsupported clause "${clause}"`);
+    throw new Error(`memory-query-db: unsupported clause "${clause}"`);
   });
 }
 

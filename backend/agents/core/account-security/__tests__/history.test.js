@@ -8,7 +8,8 @@ import { ChangeJournal } from '../journal.js';
 import { AuthHistory } from '../history.js';
 import { scoreAuthEvent } from '../score-event.js';
 import { cityGeo } from '../geo.js';
-import { featureParams } from '../features.js';
+import { featureParams, computeFeatures } from '../features.js';
+import { scoreFeatures } from '../scorer.js';
 
 const W = {
   version: 'h-weights', featuresVersion: 'ato-features-v1',
@@ -68,6 +69,21 @@ describe('AuthHistory over the real stores', () => {
     const failed = await scoreAuthEvent({ event: { ...login, type: 'LOGIN_FAILED', eventId: 'X' }, accountId: 'A1', history, weights: W });
     expect(failed.factors.find(x => x.feature === 'fail_velocity_account').raw).toEqual({ m15: 5, h1: 5, h24: 5 });   // plus the event itself
     expect(failed.factors.find(x => x.feature === 'travel_kmh')).toBeUndefined();   // appliesTo LOGIN_SUCCESS only
+  });
+
+  it('onFeatures receives exactly the features the returned score was computed from (offline capture hook)', async () => {
+    const { sessions, history } = setup();
+    await sessions.save({ sessionId: 'S1', accountId: 'A1', deviceId: 'D1', createdAt: iso(T - 3600e3), geo: geo('UK', 'London') });
+    const login = { type: 'LOGIN_SUCCESS', deviceId: 'D9', sessionId: 'N1', ip: '198.19.0.9', geo: geo('JP', 'Tokyo'), ts: iso(T) };
+    const seen = [];
+    const s = await scoreAuthEvent({ event: login, accountId: 'A1', history, weights: W, onFeatures: (f) => seen.push(f) });
+    expect(seen).toHaveLength(1);
+    expect(Object.keys(seen[0]).sort()).toEqual(['raw', 'signal']);
+    expect(seen[0].raw).toBe(s.raw);
+    expect(seen[0].signal.travel_kmh).toBeGreaterThan(0);
+    const again = scoreFeatures(seen[0], W);
+    expect({ value: s.value, band: s.band, factors: s.factors, critical: s.critical }).toEqual({ value: again.value, band: again.band, factors: again.factors, critical: again.critical });
+    expect(seen[0].signal).toEqual(computeFeatures(login, await (await import('../context.js')).gatherInputs(login, history, { accountId: 'A1' })).signal);
   });
 
   it('lookback defaults come from features.json and constructor options override them', () => {

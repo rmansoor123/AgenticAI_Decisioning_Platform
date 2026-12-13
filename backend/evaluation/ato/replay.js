@@ -9,24 +9,19 @@ import { createMemoryQueryDb } from '../shared/memory-query-db.js';
 import { writeRun } from '../../services/ato/simulator/runner.js';
 import { createAtoIngestion } from '../../services/ato/ingestion.js';
 import { createAtoScorer } from '../../services/ato/scoring.js';
-import { gatherInputs } from '../../agents/core/account-security/context.js';
-import { computeFeatures, FEATURES_VERSION } from '../../agents/core/account-security/features.js';
-import { scoreFeatures } from '../../agents/core/account-security/scorer.js';
+import { scoreAuthEvent } from '../../agents/core/account-security/score-event.js';
 
 /** The live ThresholdManager bands recorded on every ATO-1 score (13b): grey 31-79, high >= 80. */
 export const REPLAY_BANDS = Object.freeze({ greyFrom: 31, highFrom: 80 });
 
-/** Same contract as createAtoScorer().score; additionally hands { raw, signal } of every scored event to `capture`. */
+/** Same contract as createAtoScorer().score, and the same function: it delegates to the production scoreAuthEvent (fixed
+ *  bands instead of the ThresholdManager) and hands the { raw, signal } that score was computed from to `capture`, so
+ *  calibration data can never drift from live scoring (parity test in replay.test.js). */
 export function createCapturingScorer({ weights, bands = REPLAY_BANDS, capture }) {
   return {
     weights,
     bands: () => ({ ...bands }),
-    async score(event, accountId, history) {
-      const inputs = await gatherInputs(event, history, { accountId });
-      const features = computeFeatures(event, inputs);
-      capture(event.eventId, features);
-      return { ...scoreFeatures(features, weights, bands), weightsVersion: weights.version, featuresVersion: FEATURES_VERSION, bands: { ...bands }, computedMs: 0, raw: features.raw };
-    }
+    score: (event, accountId, history) => scoreAuthEvent({ event, accountId, history, weights, bands: { ...bands }, onFeatures: (features) => capture(event.eventId, features) })
   };
 }
 

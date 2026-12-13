@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { replayPlan, REPLAY_BANDS } from '../replay.js';
 import { buildDataset, planFor, syntheticSellers, ACCOUNT_TAKEOVER_TYPES } from '../datasets.js';
-import { ATO_WEIGHTS } from '../../../services/ato/scoring.js';
+import { ATO_WEIGHTS, createAtoScorer } from '../../../services/ato/scoring.js';
 import { SCORED_TYPES } from '../../../agents/core/account-security/features.js';
 import { scoreFeatures } from '../../../agents/core/account-security/scorer.js';
 
@@ -37,6 +37,36 @@ describe('replayPlan', () => {
     const seen = [];
     await replayPlan({ plan: planFor(9, SMALL), weights: ATO_WEIGHTS, beforeIngest: async ({ getDb, ingestion }) => { seen.push(typeof getDb().query, typeof ingestion.ingest); } });
     expect(seen).toEqual(['function', 'function']);
+  });
+  it('the capturing scorer scores exactly like the production scorer on every scored event of a seeded plan (fix round)', async () => {
+    const plan = planFor(12, SMALL);
+    const prod = createAtoScorer({ weights: ATO_WEIGHTS, getThresholds: () => ({ AUTO_APPROVE_MAX_RISK: REPLAY_BANDS.greyFrom - 1, AUTO_REJECT_MIN_RISK: REPLAY_BANDS.highFrom }) });
+    const captured = new Map();
+    const mismatches = [];
+    let compared = 0;
+    await replayPlan({
+      plan, weights: ATO_WEIGHTS, capture: (id, f) => captured.set(id, f),
+      beforeIngest: async ({ ingestion }) => {
+        const capturing = ingestion.scorer;
+        ingestion.scorer = { ...capturing, score: async (e, accountId, history) => {
+          const got = await capturing.score(e, accountId, history);
+          const want = await prod.score(e, accountId, history);   // both read prior state only
+          compared++;
+          if (JSON.stringify({ ...got, computedMs: 0 }) !== JSON.stringify({ ...want, computedMs: 0 })) mismatches.push(e.eventId);
+          expect(captured.get(e.eventId).raw).toEqual(want.raw);
+          return got;
+        } };
+      }
+    });
+    expect(compared).toBe(plan.events.filter(e => SCORED_TYPES.has(e.type)).length);
+    expect(compared).toBeGreaterThan(50);
+    expect(mismatches).toEqual([]);
+  });
+  it('throws replay_incomplete when an event is rejected', async () => {
+    const plan = planFor(13, SMALL);
+    const last = plan.events.at(-1);
+    const bad = { ...plan, events: [...plan.events, { ...last, eventId: `${last.eventId}X`, sellerId: 'SLR-CAL-13-999' }] };
+    await expect(replayPlan({ plan: bad, weights: ATO_WEIGHTS })).rejects.toMatchObject({ code: 'replay_incomplete' });
   });
 });
 
