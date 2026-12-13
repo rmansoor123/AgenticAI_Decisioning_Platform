@@ -116,7 +116,7 @@ export const SCHEDULER_STATUS_KEYS = Object.freeze({
 });
 export const PREVENTION_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, posture: 'code', killSwitch: 'bool', handled: 'count', chainsAdvanced: 'count', reviewsQueued: 'count', decided: 'count', wouldHave: 'count',
-  flagged: 'count', casesOpened: 'count', applied: 'count', deduped: 'count', failed: 'count', lastFailureCode: 'code',
+  flagged: 'count', casesOpened: 'count', applied: 'count', deduped: 'count', notifyFailed: 'count', failed: 'count', lastFailureCode: 'code',
   holdsExpired: 'count', challengesExpired: 'count', sweepFailed: 'count', queueDropped: 'count', queueDepth: 'count', reviews: 'counts', reviewSkippedBy: 'counts'
 });
 const ATO_POLICY_SET = new Set(Object.values(ATO_POLICY_IDS));

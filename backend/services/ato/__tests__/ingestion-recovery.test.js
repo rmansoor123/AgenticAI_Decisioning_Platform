@@ -92,6 +92,41 @@ describe('notifier hook and watchUntil', () => {
   });
 });
 
+describe('new device means the first successful login from it', () => {
+  const flags = () => notifier.onAuthEvent.mock.calls.map(([e, o]) => [e.type, o.deviceNew]);
+  it('a failed login / MFA challenge before the first success does not consume the flag; a second success is not new', async () => {
+    await provision();
+    await ing.ingest(raw(1, { type: 'LOGIN_FAILED', outcome: 'failure', ts: '2026-12-11T23:50:00.000Z' }));
+    await ing.ingest(raw(2, { type: 'MFA_CHALLENGE_ISSUED', outcome: null, ts: '2026-12-11T23:51:00.000Z' }));
+    await ing.ingest(raw(3, { ts: '2026-12-11T23:52:00.000Z' }));
+    await ing.ingest(raw(4, { sessionId: 'SES-R-2', ts: '2026-12-11T23:53:00.000Z' }));
+    expect(flags()).toEqual([['LOGIN_FAILED', false], ['MFA_CHALLENGE_ISSUED', false], ['LOGIN_SUCCESS', true], ['LOGIN_SUCCESS', false]]);
+  });
+  it('a retry after events.insert fails once still reports the first success as new', async () => {
+    await provision();
+    const insert = ing.stores.events.insert.bind(ing.stores.events);
+    let failed = false;
+    ing.stores.events.insert = async (ev) => { if (!failed) { failed = true; throw new Error('boom'); } return insert(ev); };
+    expect((await ing.ingest(raw(1))).status).toBe('ingested');
+    expect(ing.status().retried).toBe(1);
+    expect(notifier.onAuthEvent).toHaveBeenCalledTimes(1);
+    expect(notifier.onAuthEvent.mock.calls[0][1].deviceNew).toBe(true);
+  });
+});
+
+describe('identity read failure', () => {
+  it('applies nothing, notifies nobody and counts the failure', async () => {
+    await provision();
+    ing.identities.get = async () => { throw Object.assign(new Error('db down'), { code: 'db_down' }); };
+    expect(await ing.ingest(raw(1))).toMatchObject({ status: 'failed' });
+    expect(ing.status()).toMatchObject({ failed: 1, retried: 1, lastFailureCode: 'db_down' });
+    expect(rows(db, 'auth_events')).toEqual([]);
+    expect(rows(db, 'auth_devices')).toEqual([]);
+    expect(rows(db, 'auth_sessions')).toEqual([]);
+    expect(notifier.onAuthEvent).not.toHaveBeenCalled();
+  });
+});
+
 describe('executor step-up notification', () => {
   const event = { eventId: 'AEV-X', type: 'LOGIN_SUCCESS', sellerId: 'SLR-R1', sessionId: 'SES-X', ts: '2026-12-12T00:00:00.000Z', runId: RUN, simulated: true };
   const decision = { score: 60, effectiveBand: 'grey', chain: { stage: 'ACCESS', score: 20 }, reasonCodes: ['event_grey'], weightsVersion: 'w' };
@@ -110,6 +145,8 @@ describe('executor step-up notification', () => {
     expect((await make('block', n).execute({ rule, event: { ...event, eventId: 'AEV-Y', sessionId: 'SES-Y' }, decision })).outcome).toBe('applied');
     expect(n.onStepUpIssued).toHaveBeenCalledWith({ challenge: expect.objectContaining({ challengeId: 'CHL-1' }), identity: expect.objectContaining({ sellerId: 'SLR-R1' }) });
     const bad = { onStepUpIssued: () => { throw new Error('x'); } };
-    expect((await make('block', bad).execute({ rule, event: { ...event, eventId: 'AEV-Z', sessionId: 'SES-Z' }, decision })).outcome).toBe('applied');
+    const ex = make('block', bad);
+    expect((await ex.execute({ rule, event: { ...event, eventId: 'AEV-Z', sessionId: 'SES-Z' }, decision })).outcome).toBe('applied');
+    expect(ex.status().notifyFailed).toBe(1);
   });
 });

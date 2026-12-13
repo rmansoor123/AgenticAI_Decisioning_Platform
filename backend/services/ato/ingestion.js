@@ -184,9 +184,12 @@ export class AtoIngestion {
     if (e.deviceId) {
       const existing = await devices.get(e.deviceId);
       const d = existing || { deviceId: e.deviceId, sellerId, firstSeen: ts, lastSeen: ts, loginCount: 0, failedLoginCount: 0, challengeCount: 0, blockCount: 0, firstEventId: e.eventId, runId: e.runId, simulated: e.simulated };
-      deviceNew = d.firstEventId === e.eventId;   // a retry of the creating event still reports the device as new
+      // New device = the first SUCCESSFUL login from it (a failed login or MFA challenge first must not consume the flag).
+      // firstLoginEventId is set once, so a retry of that same event still reports it as new. Notification only; not a scoring input.
+      const firstLoginEventId = d.firstLoginEventId ?? (e.type === 'LOGIN_SUCCESS' ? e.eventId : undefined);
+      deviceNew = e.type === 'LOGIN_SUCCESS' && firstLoginEventId === e.eventId;
       if (d.lastEventId === e.eventId) { await this._applyRest(e, sellerId, identity); return { deviceNew }; }   // already counted by an earlier attempt
-      const next = { ...d, lastEventId: e.eventId };
+      const next = { ...d, lastEventId: e.eventId, ...(firstLoginEventId ? { firstLoginEventId } : {}) };
       if (e.type === 'LOGIN_SUCCESS') next.loginCount += 1;
       if (e.type === 'LOGIN_FAILED') next.failedLoginCount += 1;
       if (e.type === 'MFA_CHALLENGE_ISSUED') next.challengeCount += 1;
