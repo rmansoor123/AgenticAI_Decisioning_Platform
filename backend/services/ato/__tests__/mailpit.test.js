@@ -34,6 +34,14 @@ describe('Mailpit client', () => {
     expect(calls2.some(([, u]) => u.includes(encodeURIComponent('to:"a@example.test"')))).toBe(true);
     expect(calls2.at(-1)).toEqual(['DELETE', 'http://127.0.0.1:8025/api/v1/messages', JSON.stringify({ IDs: ['m9'] })]);
   });
+  it('accepts Mailpit\'s real DELETE answer, a text/plain "ok" body (16b live finding: JSON-parsing it threw SyntaxError)', async () => {
+    const fetchImpl = vi.fn(async (url, init = {}) => {
+      if ((init.method || 'GET') === 'DELETE') return { ok: true, status: 200, headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }), text: async () => 'ok' };
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify({ messages: [{ ID: 'm1' }] }) };
+    });
+    const mp = createMailpitClient({ fetchImpl });
+    expect(await mp.deleteRun('SIM-3-P')).toEqual({ deleted: 1, error: null });
+  });
   it('never issues a request for an empty id list or a run with no matches (an empty DELETE wipes the whole mailbox)', async () => {
     const fetchImpl = vi.fn(async () => ok({ messages: [] }));
     const mp = createMailpitClient({ fetchImpl });

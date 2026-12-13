@@ -24,7 +24,9 @@ export function createMailpitClient({ baseUrl = process.env.MAILPIT_API_URL || '
       const res = await fetchImpl(new URL(path, root), { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal, redirect: 'error' });
       if (!res.ok) throw Object.assign(new Error(`mailpit ${res.status}`), { code: `mailpit_http_${res.status}` });
       const text = await res.text();
-      return text ? JSON.parse(text) : null;
+      // Mailpit answers DELETE /api/v1/messages with a text/plain "ok" body; only JSON answers are parsed
+      const type = res.headers?.get?.('content-type') || 'application/json';
+      return text && type.includes('json') ? JSON.parse(text) : null;
     } finally {
       clearTimeout(t);
     }
