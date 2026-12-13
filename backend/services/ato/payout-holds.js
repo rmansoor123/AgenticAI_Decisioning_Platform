@@ -160,7 +160,8 @@ export class PayoutHoldStore {
    *  A hold whose account is still RECOVERING is kept (an aborted case leaves holds bound for the next case):
    *  isRecovering(sellerId) -> boolean must throw on a read error (never answers "not recovering" for a failure). A hold
    *  with no caseId is skipped. */
-  async releaseOrphanedCaseHolds({ getCase, atIso, isRecovering = async () => false }) {
+  async releaseOrphanedCaseHolds({ getCase, atIso, isRecovering }) {
+    if (typeof isRecovering !== 'function') throw Object.assign(new Error('isRecovering is required'), { code: 'isrecovering_required' });   // fail closed: release nothing
     const held = await queryAllWhere(this.getDb(), TABLE, "data->>'expiresAt' >= ? AND data->>'status' = ?", [CASE_BOUND_EXPIRES_AT, 'HELD'], (h) => h.caseBound === true && h.status === 'HELD');
     const out = [];
     const seen = new Map();

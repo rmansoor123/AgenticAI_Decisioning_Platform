@@ -128,11 +128,11 @@ describe('fix round 1', () => {
     await put(o2.holdId, { caseId: MISSING });
     const plain = (await store.create({ sellerId: 'SLR-H1', eventId: 'AEV-PL', amount: 1, ts: ago(1) })).hold;
     const getCase = async (id) => { const r = await db.getById('cases', 'case_id', id); return r ? r.data : null; };
-    const out = await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0) });
+    const out = await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering: async () => false });
     expect(out.map(h => [h.eventId, h.status, h.releaseReason]).sort()).toEqual([['AEV-O1', 'RELEASED', 'case_closed_backstop'], ['AEV-O2', 'RELEASED', 'case_closed_backstop']]);
     expect((await store.get(live.holdId)).status).toBe('HELD');
     expect((await store.get(plain.holdId)).status).toBe('HELD');
-    expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0) })).toEqual([]);
+    expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering: async () => false })).toEqual([]);
   });
 
   it('the backstop keeps holds of a RECOVERING account (aborted case), releases them once ACTIVE, fails closed on a read error, skips ownerless holds', async () => {
@@ -154,6 +154,17 @@ describe('fix round 1', () => {
     await db.insert('ato_payout_holds', 'hold_id', noCase.holdId, { ...(await store.get(noCase.holdId)), caseId: null });
     expect(await store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering })).toEqual([]);
     expect((await store.get(noCase.holdId)).status).toBe('HELD');
+  });
+
+  it('the backstop fails closed without isRecovering: it throws isrecovering_required and releases nothing', async () => {
+    const { db, store } = await mk();
+    await seedOther(db, { status: 'RESOLVED' });
+    const { hold } = await store.createCaseHold({ caseId: CASE, sellerId: 'SLR-H1', eventId: 'AEV-FC', amount: 1, atIso: ago(0) });
+    await db.insert('ato_payout_holds', 'hold_id', hold.holdId, { ...(await store.get(hold.holdId)), caseId: OTHER });
+    const getCase = async (id) => { const r = await db.getById('cases', 'case_id', id); return r ? r.data : null; };
+    await expect(store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0) })).rejects.toMatchObject({ code: 'isrecovering_required' });
+    await expect(store.releaseOrphanedCaseHolds({ getCase, atIso: ago(0), isRecovering: true })).rejects.toMatchObject({ code: 'isrecovering_required' });
+    expect((await store.get(hold.holdId)).status).toBe('HELD');
   });
 
   it('holdChangeAuditEvent only passes code-shaped release reasons', () => {
