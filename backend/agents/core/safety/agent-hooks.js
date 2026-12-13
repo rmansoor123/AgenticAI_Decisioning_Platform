@@ -11,6 +11,9 @@ import { attachTrust, getTrust, getAt, setAt, expandPath, findFreeText } from '.
 import { getToolManifest } from './containment/tool-manifests.js';
 import { runInToolContext } from './containment/egress-guard.js';
 import { redactPII } from './layers/rules-layer.js';
+import { inPrivateScope } from '../private-scope.js';
+
+const APPROVAL_CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
 
 export function computeEvidenceTrust(thought) {
   const actions = (thought.actions || []).filter(a => a.result && a.result.success !== false);
@@ -180,7 +183,7 @@ export class AgentSafetyHooks {
     if (enforcedAction && enforcedAction === String(originalAction).toUpperCase()) enforcedAction = null;
 
     if (requiresHumanApproval || enforcedAction) {
-      this.eventBus?.publish('safety:approval:required', {
+      const approval = {
         agentId,
         proposedAction: originalAction,
         enforcedAction: enforcedAction || originalAction,
@@ -191,7 +194,11 @@ export class AgentSafetyHooks {
         entityType: input.type || null,
         riskScore: thought.result?.overallRisk?.score ?? thought.result?.riskScore ?? 0,
         reasoning: reasoning.slice(0, 2000)
-      });
+      };
+      // Private scope (core private-scope.js): the open bus gets codes only — no ids, no entity type, no free text.
+      this.eventBus?.publish('safety:approval:required', inPrivateScope()
+        ? { ...approval, reason: APPROVAL_CODE_RE.test(String(approval.reason)) ? approval.reason : null, sellerId: null, entityId: null, entityType: null, riskScore: null, reasoning: null }
+        : approval);
     }
     return { originalAction, enforcedAction, reason, requiresHumanApproval, verdict, decision, uncertainty };
   }

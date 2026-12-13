@@ -24,6 +24,10 @@
  *    during a review are attributed to it (over-charge, the safe side). status().chargedUsd reports the total.
  *  - Fix round 1 m4: the agent is resolved first; agent_unavailable refunds the session mark and hourly slot (as M3)
  *    and takes no rate-limit token.
+ *  - Final fix I1-I3: the agent call runs inside the core private scope (runPrivate): the ATO agent publishes only a
+ *    whitelist of agent:* fields, safety verdict broadcasts (bus and Kafka) carry no content preview, the shared KB and
+ *    vector store are not written and the paid eval-service tracker is not called. The decision path (onSettled) runs
+ *    outside the scope.
  *  - Concurrency 1 also across a timeout: the timed-out review settles at once (skipped: timeout) but keeps the single
  *    slot until the agent call settles, at most one more timeoutMs, so two agent runs never overlap within that bound.
  */
@@ -31,6 +35,7 @@ import { SafetyBudget } from '../../agents/core/safety/budget.js';
 import { SafetyRateLimiter } from '../../agents/core/safety/llm-rate-limiter.js';
 import { getRedisClient, isRedisAvailable } from '../../shared/common/redis-client.js';
 import { GREY_REVIEW_TYPE } from '../../agents/specialized/session-timeline.js';
+import { runPrivate } from '../../agents/core/private-scope.js';
 import { errorCode, EVALUATE_EVENT_PREFIX } from './constants.js';
 
 export { EVALUATE_EVENT_PREFIX };
@@ -154,7 +159,9 @@ export class GreyZoneReviewer {
     let call = null;
     try {
       const input = reviewInput(job);
-      call = Promise.resolve().then(() => agent.evaluateEvent(input.sellerId, input, { evaluationType: GREY_REVIEW_TYPE, entityId: job.event.eventId }));
+      // final fix I1-I3: the whole agent run (and every continuation it starts) is in the core private scope: the agent
+      // publishes whitelisted event fields only, verdict broadcasts carry no preview, no KB/vector write-back, no eval call
+      call = Promise.resolve().then(() => runPrivate(() => agent.evaluateEvent(input.sellerId, input, { evaluationType: GREY_REVIEW_TYPE, entityId: job.event.eventId })));
       const res = await Promise.race([call, timeout]);
       if (res === 'timeout') {
         this._skip(cb, 'timeout');

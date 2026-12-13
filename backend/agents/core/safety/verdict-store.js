@@ -7,6 +7,7 @@
  * Langfuse trace with one span per layer.
  */
 import { PRIVATE_CONTENT_CHECKPOINTS, ALWAYS_PERSIST_CHECKPOINTS } from './constants.js';
+import { inPrivateScope } from '../private-scope.js';
 
 const RECENT_MAX = 500;
 const LATENCY_SAMPLES = 500;
@@ -36,8 +37,10 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 }
 
-/** A slim verdict for broadcast: private checkpoints (PRIVATE_CONTENT_CHECKPOINTS) lose their content preview. */
-const broadcastSafe = (slim) => (PRIVATE_CONTENT_CHECKPOINTS.includes(slim.checkpoint) ? { ...slim, contentPreview: null } : slim);
+/** A slim verdict for broadcast: private checkpoints (PRIVATE_CONTENT_CHECKPOINTS) lose their content preview, and so
+ *  does every verdict recorded inside the core private scope (runPrivate: e.g. a review whose agent_input and
+ *  tool_result previews carry account ids). `priv` is captured synchronously in record(). */
+const broadcastSafe = (slim, priv = false) => (priv || PRIVATE_CONTENT_CHECKPOINTS.includes(slim.checkpoint) ? { ...slim, contentPreview: null } : slim);
 
 export class VerdictStore {
   constructor({ getDb, eventBus = null, getStreaming = null, traceCollector = null } = {}) {
@@ -92,10 +95,11 @@ export class VerdictStore {
       this._background('verdict persist', () => this.getDb().insert('safety_verdicts', 'verdict_id', verdict.verdictId, verdict));
       this._background('trace', () => this._trace(verdict));
     }
-    // Broadcast streams (event bus and Kafka) never carry private content (e.g. buyer/seller messages); the stored
-    // verdict keeps it for admins.
-    this._publish('safety:verdict', broadcastSafe(slim));
-    this._background('Kafka produce', () => this._produce(verdict));
+    // Broadcast streams (event bus and Kafka) never carry private content (e.g. buyer/seller messages, or anything
+    // checked inside the private scope); the stored verdict keeps it for admins.
+    const priv = inPrivateScope();
+    this._publish('safety:verdict', broadcastSafe(slim, priv));
+    this._background('Kafka produce', () => this._produce(verdict, { priv }));
   }
 
   async recordLate(original, late) {
@@ -163,11 +167,11 @@ export class VerdictStore {
     return row?.data || null;
   }
 
-  async _produce(verdict) {
+  async _produce(verdict, { priv = inPrivateScope() } = {}) {
     if (!this.getStreaming) return;
     try {
       const engine = await this.getStreaming();
-      if (engine?.produce) await engine.produce('safety.verdict', verdict.verdictId, broadcastSafe(slimVerdict(verdict)));
+      if (engine?.produce) await engine.produce('safety.verdict', verdict.verdictId, broadcastSafe(slimVerdict(verdict), priv));
     } catch (err) {
       console.warn('[safety] Kafka produce failed:', err.message);
     }

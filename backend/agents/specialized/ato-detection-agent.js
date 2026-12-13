@@ -17,6 +17,32 @@ import { createSelfCorrection } from '../core/self-correction.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { profileUpdateFields } from './profile-update-fields.js';
 import { GREY_REVIEW_TYPE, createSessionTimelineTool } from './session-timeline.js';
+import { inPrivateScope } from '../core/private-scope.js';
+
+// Final fix I1: inside the core private scope (a grey-zone review) agent:* events carry only these fields, each of a
+// declared kind; everything else (input, params, tool summaries, free LLM text, risk scores, platform blocks,
+// correlation ids) is dropped. The decision code passes only when it is an upper-case action code.
+const TOOL_OR_CODE_RE = /^[a-z0-9_]{1,64}$|^[A-Z_]{1,20}$/;
+const DECISION_RE = /^[A-Z_]{1,20}$/;
+const PRIVATE_EVENT_FIELDS = Object.freeze({
+  agentId: (v) => typeof v === 'string' && TOOL_OR_CODE_RE.test(v),
+  step: (v) => typeof v === 'string' && /^[A-Z_]{1,20}$/.test(v),
+  action: (v) => typeof v === 'string' && TOOL_OR_CODE_RE.test(v),
+  decision: (v) => typeof v === 'string' && DECISION_RE.test(v),
+  success: (v) => typeof v === 'boolean',
+  llmEnhanced: (v) => typeof v === 'boolean',
+  actionCount: Number.isFinite,
+  toolCount: Number.isFinite,
+  investigationRound: Number.isFinite,
+  patternMatches: Number.isFinite,
+  latencyMs: Number.isFinite
+});
+export const PRIVATE_EVENT_MODE = GREY_REVIEW_TYPE;
+export function privateEventPayload(data) {
+  const out = { mode: PRIVATE_EVENT_MODE };
+  for (const [k, ok] of Object.entries(PRIVATE_EVENT_FIELDS)) if (data && ok(data[k])) out[k] = data[k];
+  return out;
+}
 
 const LEGACY_EVENT_TOOLS = new Set(['check_device_trust', 'detect_impossible_travel', 'check_login_velocity', 'check_credential_patterns']);   // read the legacy ato_events table
 
@@ -45,6 +71,31 @@ export class ATODetectionAgent extends BaseAgent {
     this.knowledgeBase = getKnowledgeBase();
     this.selfCorrection = createSelfCorrection(this.agentId);
     this._thresholdManager = getThresholdManager();
+  }
+
+  /** Final fix I1: inside the private scope publish only the whitelist (no correlation id either); outside unchanged. */
+  emitEvent(eventType, data) {
+    if (!inPrivateScope()) return super.emitEvent(eventType, data);
+    const correlationId = this._correlationId;
+    this._correlationId = null;
+    try { return super.emitEvent(eventType, privateEventPayload(data)); } finally { this._correlationId = correlationId; }
+  }
+
+  /** Final fix I2: a grey-zone review never writes the shared KB (`transactions`) or the vector store (`fraud-cases`):
+   *  its verdict would feed the next review of the seller and every other agent reading those namespaces. */
+  async writeBackKnowledge(input, result) {
+    if (input?.type === GREY_REVIEW_TYPE || inPrivateScope()) return;
+    return super.writeBackKnowledge(input, result);
+  }
+
+  /** Final fix I1 (defence in depth): the session-timeline summary is counts only, never timeline JSON (ids). */
+  _summarizeToolResult(toolName, data) {
+    if (toolName === 'get_session_timeline') {
+      if (!data) return 'No data returned';
+      const n = (a) => (Array.isArray(a) ? a.length : 0);
+      return `events: ${n(data.events)}, changes: ${n(data.changes)}, deviceSwitch: ${data.deviceSwitch === true}, uaChanged: ${data.uaChanged === true}`;
+    }
+    return super._summarizeToolResult(toolName, data);
   }
 
   get autonomyThresholds() {
@@ -392,13 +443,16 @@ export class ATODetectionAgent extends BaseAgent {
       );
     }
 
-    this.knowledgeBase.addKnowledge('ato', [{
-      _id: `ATO-${Date.now()}`,
-      text: `ATO evaluation for seller ${context.input?.sellerId || 'unknown'}. Decision: ${decision.action}. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
-      category: 'ato', sellerId: context.input?.sellerId, domain: 'ato',
-      outcome: decision.action === 'ALLOW' ? 'legitimate' : decision.action === 'BLOCK' ? 'fraud' : 'pending',
-      riskScore: overallRisk.score, source: this.agentId
-    }]);
+    // Final fix I2: a grey-zone review writes no shared knowledge (the 'ato' namespace included)
+    if (context.input?.type !== GREY_REVIEW_TYPE && !inPrivateScope()) {
+      this.knowledgeBase.addKnowledge('ato', [{
+        _id: `ATO-${Date.now()}`,
+        text: `ATO evaluation for seller ${context.input?.sellerId || 'unknown'}. Decision: ${decision.action}. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
+        category: 'ato', sellerId: context.input?.sellerId, domain: 'ato',
+        outcome: decision.action === 'ALLOW' ? 'legitimate' : decision.action === 'BLOCK' ? 'fraud' : 'pending',
+        riskScore: overallRisk.score, source: this.agentId
+      }]);
+    }
 
     return {
       success: true,

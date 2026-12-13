@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { GreyZoneReviewer, REVIEW_DEFAULTS, reviewInput, verdictOf, createGreyZoneReviewer, EVALUATE_EVENT_PREFIX, REVIEW_BUDGET_PREFIX } from '../review.js';
 import { AtoPrevention, agentReviewOf, REVIEW_REASON_RE } from '../prevention.js';
 import { SafetyBudget } from '../../../agents/core/safety/budget.js';
+import { inPrivateScope } from '../../../agents/core/private-scope.js';
 
 const job = (n, over = {}) => ({ event: { eventId: `AEV-R-${n}`, type: 'LOGIN_SUCCESS', sellerId: 'SLR-R1', sessionId: `SES-R-${n}`, ts: '2026-12-10T10:00:00.000Z', userAgent: 'UA-SECRET', ip: '198.19.0.7', deviceId: 'dev', score: { value: 45, band: 'grey', factors: [{ feature: 'device_new' }, { feature: 'network_risk' }] }, ...over }, chain: { stage: 'ACCESS' }, band: 'grey' });
 const budget = (ok = true) => ({ canSpend: vi.fn(async () => ok), record: vi.fn(async () => {}) });
@@ -44,6 +45,24 @@ describe('GreyZoneReviewer', () => {
     expect(b.record).toHaveBeenCalledWith(0.02);
     expect(agent.evaluateEvent).toHaveBeenCalledWith('SLR-R1', expect.objectContaining({ type: 'ato_grey_review', eventId: 'AEV-R-1' }), { evaluationType: 'ato_grey_review', entityId: 'AEV-R-1' });
     expect(r.status()).toMatchObject({ done: 1, skipped: 0, reservedUsd: 0.02 });
+  });
+  it('final fix I1: the agent call runs inside the core private scope, including its fire-and-forget work; the reviewer itself stays public', async () => {
+    const seen = {};
+    let late;
+    const agent = agentWith(async () => {
+      seen.inCall = inPrivateScope();
+      late = new Promise(r => setTimeout(() => r(inPrivateScope()), 2));   // e.g. a verdict publish or eval call not awaited
+      return { result: { recommendation: { action: 'ALLOW' } } };
+    });
+    const r = make({ agent });
+    const s = settled();
+    r.enqueue(job(1), (rv) => { seen.inSettle = inPrivateScope(); s.cb(rv); });
+    await flush();
+    expect(s.got).toEqual([{ status: 'done', verdict: 'ALLOW' }]);
+    expect(seen.inCall).toBe(true);
+    expect(await late).toBe(true);
+    expect(seen.inSettle).toBe(false);   // the decision path (executor, records) runs outside the scope
+    expect(inPrivateScope()).toBe(false);
   });
   it('one review per session per 24 h: later grey events reuse the verdict; after 24 h it reviews again', async () => {
     const agent = agentWith(done('ALLOW'));

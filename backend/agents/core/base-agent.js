@@ -38,6 +38,7 @@ import { getOutcomeSimulator } from './outcome-simulator.js';
 import { getThresholdManager } from './threshold-manager.js';
 import { getPolicyEngine } from './policy-engine.js';
 import { getEvalTracker } from './eval-tracker.js';
+import { inPrivateScope } from './private-scope.js';
 import { getPromptRegistry } from './prompt-registry.js';
 import { getConfidenceCalibrator } from './confidence-calibrator.js';
 import { getCitationTracker } from './citation-tracker.js';
@@ -1012,16 +1013,19 @@ export class BaseAgent {
         );
       }
 
-      // Step 9: EVALUATE (async, non-blocking)
-      const evalDecisionId = `DEC-${this.agentId}-${Date.now().toString(36)}`;
-      this.evalTracker.evaluateDecision(
-        this.agentId,
-        evalDecisionId,
-        input,
-        thought.actions,
-        thought.result,
-        thought.chainOfThought
-      ).catch(err => console.warn('[EvalTracker] Async eval failed:', err.message));
+      // Step 9: EVALUATE (async, non-blocking). Skipped inside the private scope: the eval service is a paid
+      // (TruLens/RAGAS) call outside any budget and its payload carries the run's input.
+      if (!inPrivateScope()) {
+        const evalDecisionId = `DEC-${this.agentId}-${Date.now().toString(36)}`;
+        this.evalTracker.evaluateDecision(
+          this.agentId,
+          evalDecisionId,
+          input,
+          thought.actions,
+          thought.result,
+          thought.chainOfThought
+        ).catch(err => console.warn('[EvalTracker] Async eval failed:', err.message));
+      }
 
     } catch (error) {
       thought.error = error.message;

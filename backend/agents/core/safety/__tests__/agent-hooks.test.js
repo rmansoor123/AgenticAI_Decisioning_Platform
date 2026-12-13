@@ -13,6 +13,7 @@ import { Gatekeeper } from '../containment/gatekeeper.js';
 import { RefStore, QuarantinedReader } from '../containment/quarantined-reader.js';
 import { attachTrust } from '../containment/trust-labels.js';
 import { AGENT_SAFETY_POLICIES } from '../policies/agent-safety-pack.js';
+import { runPrivate } from '../../private-scope.js';
 
 const noopStore = { loadAll: async () => [], save: async () => {} };
 const breaker = () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} });
@@ -93,6 +94,18 @@ describe('AgentSafetyHooks', () => {
     const r = await hooks.checkFinalDecision({ agentId: 'PAYOUT_RISK', thought: reject, input: { sellerId: 'S1', payoutId: 'PAY-1' } });
     expect(r).toMatchObject({ enforcedAction: 'REVIEW', requiresHumanApproval: true });
     expect(eventBus.publish).toHaveBeenCalledWith('safety:approval:required', expect.objectContaining({ agentId: 'PAYOUT_RISK', proposedAction: 'REJECT', sellerId: 'S1' }));
+  });
+
+  it('ATO-2 final fix I1: inside the private scope safety:approval:required carries codes only (no ids, no reasoning text)', async () => {
+    const { hooks, eventBus } = await build({ enforce: ['PAYOUT_RISK'] });
+    const internal = attachTrust({ success: true, data: {} }, { level: 'INTERNAL', source: 'get_payout_velocity' });
+    const reject = { result: { recommendation: { action: 'REJECT' }, reasoning: 'Seller SLR-Q1 (q1@example.test) hijacked on SES-Q1' }, actions: [{ action: { type: 'get_payout_velocity' }, result: internal }] };
+    const r = await runPrivate(() => hooks.checkFinalDecision({ agentId: 'PAYOUT_RISK', thought: reject, input: { sellerId: 'SLR-Q1', entityId: 'AEV-Q1', type: 'ato_grey_review' } }));
+    expect(r).toMatchObject({ enforcedAction: 'REVIEW', requiresHumanApproval: true });
+    const calls = eventBus.publish.mock.calls.filter(([t]) => t === 'safety:approval:required');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toMatchObject({ agentId: 'PAYOUT_RISK', proposedAction: 'REJECT', enforcedAction: 'REVIEW', sellerId: null, entityId: null, reasoning: null });
+    expect(JSON.stringify(eventBus.publish.mock.calls)).not.toMatch(/SLR-Q1|AEV-Q1|SES-Q1|q1@example/);
   });
 
   it('leaves decisions untouched in shadow mode', async () => {

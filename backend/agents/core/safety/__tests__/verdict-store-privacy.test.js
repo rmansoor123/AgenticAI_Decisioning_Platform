@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { VerdictStore } from '../verdict-store.js';
+import { runPrivate } from '../../private-scope.js';
 
 const verdict = (checkpoint) => ({
   verdictId: `SV-${checkpoint}`, checkpoint, contentType: 'text', agentId: null, action: 'allow', wouldBeAction: 'allow',
@@ -29,5 +30,25 @@ describe('VerdictStore broadcast privacy (A6)', () => {
       expect(byId[`SV-${cp}`].value.contentPreview).toBe(null);
     }
     expect(byId['SV-agent_input'].value.contentPreview).toBe('private words');
+  });
+
+  it('ATO-2 I1: inside a private scope every checkpoint loses its preview on the bus and on Kafka; the stored verdict keeps it', async () => {
+    const eventBus = { publish: vi.fn() };
+    const produce = vi.fn(async () => {});
+    const insert = vi.fn(async () => {});
+    const store = new VerdictStore({ getDb: () => ({ insert }), eventBus, getStreaming: async () => ({ produce }) });
+    const leaky = { ...verdict('agent_input'), wouldBeAction: 'flag', contentPreview: '{"sellerId":"SLR-X1","sessionId":"SES-X1","eventId":"AEV-X1"}' };
+    await runPrivate(() => store.record(leaky));
+    await runPrivate(() => store.record({ ...leaky, verdictId: 'SV-tool', checkpoint: 'tool_result' }));
+    await vi.waitFor(() => expect(produce).toHaveBeenCalledTimes(2));
+    for (const [, v] of eventBus.publish.mock.calls) expect(v.contentPreview).toBe(null);
+    for (const [, , v] of produce.mock.calls) expect(v.contentPreview).toBe(null);
+    const all = JSON.stringify([eventBus.publish.mock.calls, produce.mock.calls]);
+    expect(all).not.toMatch(/SLR-|SES-|AEV-/);
+    await vi.waitFor(() => expect(insert).toHaveBeenCalled());
+    expect(insert.mock.calls[0][3].contentPreview).toContain('SLR-X1');   // admin-only persisted copy unchanged
+    // outside the scope: unchanged behaviour (agent_input keeps its preview)
+    await store.record({ ...leaky, verdictId: 'SV-public' });
+    expect(eventBus.publish.mock.calls.at(-1)[1].contentPreview).toContain('SLR-X1');
   });
 });
