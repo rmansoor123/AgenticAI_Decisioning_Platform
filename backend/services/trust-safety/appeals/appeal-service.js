@@ -13,6 +13,7 @@ import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
 import { normalizeReviewer } from '../../../agents/core/safety/governance/reviewer-store.js';
 import { APPEAL_LABEL_SOURCE } from '../../../agents/core/safety/label-store.js';
 import { ACCOUNT_SECURITY_CASE_TYPE } from '../../ato/constants.js';
+import { RecoveryCaseStore } from '../../ato/recovery/case-store.js';
 import { resolveTarget, TARGET_TYPES } from './appeal-targets.js';
 
 export const APPEALS_TABLE = 'safety_appeals';
@@ -46,7 +47,7 @@ export class AppealService {
   file(args) {
     const { targetType, targetId } = args || {};
     // Serialise filings per target (in-process): the one-OPEN-appeal check-then-insert is not atomic otherwise.
-    return this._lock(`file:${targetType}:${targetId}`, () => this._file(args));
+    return this._lock(targetType === 'ato_lock' ? `file:ato_lock:${args.sellerId}` : `file:${targetType}:${targetId}`, () => this._file(args));
   }
 
   async _file({ sellerId, targetType, targetId, text }) {
@@ -57,7 +58,8 @@ export class AppealService {
     if (raw.length < 10 || raw.length > 2000) throw new AppealError('invalid_text', 400, 'text must be 10-2000 characters');
     const resolved = await resolveTarget(this.getDb, { targetType, targetId, sellerId });
     if (!resolved.ok) throw new AppealError(resolved.code, resolved.status);
-    const targetKey = `${targetType}:${targetId}`;
+    // ato_lock appeals are keyed per account: the lock case and the recovery case are one account's lock (one open appeal).
+    const targetKey = targetType === 'ato_lock' ? `ato_lock:${sellerId}` : `${targetType}:${targetId}`;
     // One OPEN appeal per target at a time (controller ruling F4); re-filing is allowed once the previous one is decided.
     // Enforced here, not by a unique index; spam is bounded by the IP limit and maxPerSellerPerDay.
     const existing = (await this.getDb().query(APPEALS_TABLE, "data->>'targetKey' = ?", [targetKey], 50)).map(data).filter(a => a?.targetKey === targetKey && a.status === 'open');
@@ -155,7 +157,7 @@ export class AppealService {
     const appeal = await this.get(appealId);
     if (!appeal) throw new AppealError('appeal_not_found', 404);
     if (appeal.status !== 'open') throw new AppealError('already_decided', 409, 'this appeal has already been decided');
-    const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId, targetKey: appeal.targetKey, extraCaseIds: appeal.targetType === 'ato_lock' ? [appeal.caseId, appeal.targetId] : [] });
+    const prior = await this.priorReviewers({ verdictId: appeal.verdictId, targetId: appeal.targetId, targetKey: appeal.targetKey, extraCaseIds: appeal.targetType === 'ato_lock' ? [appeal.caseId, appeal.targetId, (await new RecoveryCaseStore({ getDb: this.getDb }).openForSeller(appeal.sellerId))?.caseId] : [] });
     // E5 must never be evaluated on a truncated history: a capped lookup refuses the decision (fail closed).
     if (prior.capped) throw new AppealError('second_reviewer_unverifiable', 403, 'the review history for this content is too long to verify a second reviewer');
     // Union of reviewers now and at filing: a later relabel or label deletion cannot remove someone from the blocked set (plan e F1).
