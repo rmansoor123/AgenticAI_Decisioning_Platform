@@ -67,7 +67,24 @@ export function checklistRows(step, history = [], status = null) {
   const nextIdx = step === 'UNLOCKED' || step === 'CLOSED' || status === 'RESOLVED' ? -1 : RECOVERY_ORDER.indexOf(step) + 1
   return RECOVERY_CHECKLIST.map(r => ({ ...r, state: reached.has(r.step) ? 'done' : RECOVERY_ORDER.indexOf(r.step) === nextIdx ? 'next' : 'pending' }))
 }
-export const secondReviewerNeeded = (action, { step, bankSelected = false } = {}) => action === 'unlock' || (action === 'rollback' && bankSelected) || (action === 'close_false_positive' && step !== 'OPENED')
+// recovering: the account is RECOVERING while the case is still OPENED (a partial freeze; final fix Minor 1)
+export const secondReviewerNeeded = (action, { step, bankSelected = false, recovering = false } = {}) => action === 'unlock' || (action === 'rollback' && bankSelected) || (action === 'close_false_positive' && (step !== 'OPENED' || recovering === true))
+/** "False positive" exists only while nothing was reset or rolled back (the server answers invalid_transition after). */
+export const canCloseFalsePositive = (step) => ['OPENED', 'FROZEN', 'REVERIFIED'].includes(step)
+/** A masked change value from the server: strings as is; MFA objects as text (never [object Object]). */
+export function fmtChangeValue(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  if (typeof v === 'object') return v.enabled ? `MFA on${v.method ? ` (${v.method})` : ''}` : 'MFA off'
+  return String(v)
+}
+/** Rollback is all-or-nothing per field (final fix I1): toggling a change toggles every not-yet-rolled-back change of its field. */
+export function toggleFieldSelection(groups, selected, entryId) {
+  const entries = (groups || []).flatMap(g => g.entries)
+  const hit = entries.find(e => e.entryId === entryId)
+  if (!hit) return [...selected]
+  const ids = entries.filter(e => e.field === hit.field && !e.compensated).map(e => e.entryId)
+  return selected.includes(entryId) ? selected.filter(id => !ids.includes(id)) : [...new Set([...selected, ...ids])]
+}
 const RECOVERY_ERRORS = Object.freeze({
   second_reviewer_required: 'This step needs a different reviewer (not the first reviewer of this case): paste their reviewer token below.',
   second_reviewer_unverifiable: 'This case has no first reviewer on record; it cannot pass a second-reviewer step.',
@@ -76,10 +93,11 @@ const RECOVERY_ERRORS = Object.freeze({
   attestation_required: 'No simulated verifier answers for this account: choose an attestation reason.',
   recovery_case_open: 'This seller already has an open recovery case.',
   already_compensated: 'One of the selected changes was already rolled back.',
+  field_selection_incomplete: 'Rollback is all or nothing per field: select every change of that field in the window (the value on file at the window start is restored).',
   entry_not_candidate: "One of the selected changes is not in this case's window.",
   reverify_attempts_exhausted: 'Re-verification attempts are used up: abort the case or contact the owner.',
   invalid_device: 'The claimant device must be a 12+ character device id prefix of this seller.',
-  bank_not_restored: 'Restore the bank account before releasing held payouts (roll back the bank change first).',
+  bank_not_restored: 'Restore the bank account before releasing held payouts (roll back every bank change in the window: the bank on file must be the one at the window start).',
   recovery_unavailable: 'Recovery is not available on this server.',
   case_not_found: 'That recovery case was not found.',
   identity_not_found: 'No account identity is on record for this seller.',

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fmtTime, factorsText, histogramBinBand, RECOVERY_CHECKLIST, checklistRows, secondReviewerNeeded, recoveryErrorText, maskToken } from '../../../../src/components/ato/atoFormat.js';
+import { fmtTime, factorsText, histogramBinBand, RECOVERY_CHECKLIST, checklistRows, secondReviewerNeeded, recoveryErrorText, maskToken, fmtChangeValue, canCloseFalsePositive, toggleFieldSelection } from '../../../../src/components/ato/atoFormat.js';
 
 describe('ATO UI helpers (Task 12)', () => {
   it('formats ISO timestamps and rejects junk', () => {
@@ -73,5 +73,30 @@ describe('recovery UI helpers (ATO-3 Task 15)', () => {
     for (const code of ['identity_not_found', 'not_frozen', 'invalid_window', 'invalid_source_case', 'invalid_request']) expect(recoveryErrorText(code)).not.toBe(code);
     const rows = checklistRows('REVERIFIED', [{ to: 'FROZEN' }, { to: 'REVERIFIED' }], 'RESOLVED');
     expect(rows.map(r => r.state)).toEqual(['done', 'done', 'pending', 'pending', 'pending', 'pending']);
+  });
+  it('final fix Minor 12: masked change values render readably (MFA objects are never [object Object])', () => {
+    expect(fmtChangeValue({ enabled: true, method: 'totp' })).toBe('MFA on (totp)');
+    expect(fmtChangeValue({ enabled: false, method: null })).toBe('MFA off');
+    expect(fmtChangeValue('x***@example.test')).toBe('x***@example.test');
+    expect(fmtChangeValue('****1111')).toBe('****1111');
+    expect(fmtChangeValue(null)).toBe('—');
+    expect(fmtChangeValue(undefined)).toBe('—');
+  });
+  it('final fix Minor 12: "False positive" is offered only at OPENED, FROZEN and REVERIFIED', () => {
+    expect(['OPENED', 'FROZEN', 'REVERIFIED'].map(canCloseFalsePositive)).toEqual([true, true, true]);
+    expect(['RESET', 'ROLLED_BACK', 'RELEASED', 'UNLOCKED', 'CLOSED', undefined].map(canCloseFalsePositive)).toEqual([false, false, false, false, false, false]);
+  });
+  it('final fix I1 / Minor 1: rollback selection is per field (all or nothing); a partial freeze at OPENED needs a second reviewer', () => {
+    const groups = [
+      { sessionId: 'S1', entries: [{ entryId: 'E1', field: 'email', compensated: false }, { entryId: 'B1', field: 'bank', compensated: false }] },
+      { sessionId: 'S2', entries: [{ entryId: 'B2', field: 'bank', compensated: false }, { entryId: 'B0', field: 'bank', compensated: true }] }
+    ];
+    expect(toggleFieldSelection(groups, [], 'B1').sort()).toEqual(['B1', 'B2']);
+    expect(toggleFieldSelection(groups, ['B1', 'B2', 'E1'], 'B2')).toEqual(['E1']);
+    expect(toggleFieldSelection(groups, ['B1', 'B2'], 'E1').sort()).toEqual(['B1', 'B2', 'E1']);
+    expect(toggleFieldSelection(groups, [], 'NOPE')).toEqual([]);
+    expect(recoveryErrorText('field_selection_incomplete')).toMatch(/every change of that field/i);
+    expect(secondReviewerNeeded('close_false_positive', { step: 'OPENED', recovering: true })).toBe(true);
+    expect(secondReviewerNeeded('close_false_positive', { step: 'OPENED', recovering: false })).toBe(false);
   });
 });

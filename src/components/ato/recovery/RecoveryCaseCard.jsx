@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ShieldCheck, CheckCircle2, Circle, ArrowRightCircle, Mail } from 'lucide-react'
 import { recoveryRequest } from '../atoApi'
 import { loadReviewerToken } from '../../trust-safety/adminToken'
-import { checklistRows, secondReviewerNeeded, recoveryErrorText, fmtTime } from '../atoFormat'
+import { checklistRows, secondReviewerNeeded, recoveryErrorText, fmtTime, canCloseFalsePositive, toggleFieldSelection } from '../atoFormat'
 import RollbackPicker from './RollbackPicker'
 
 const ATTEST = ['', 'id_document_checked', 'support_callback_verified', 'kyc_provider_verified']
@@ -40,7 +40,10 @@ export default function RecoveryCaseCard({ caseId, onChanged }) {
   const c = detail.case
   const rows = checklistRows(c.step, c.history, c.status)
   const next = rows.find(r => r.state === 'next')?.action ?? null
-  const needSecond = (action) => secondReviewerNeeded(action, { step: c.step, bankSelected })
+  const recovering = c.step === 'OPENED' && detail.identity?.state === 'RECOVERING'   // a partial freeze (final fix Minor 1)
+  const fpAllowed = canCloseFalsePositive(c.step)
+  const outcome = fpAllowed ? closeOutcome : 'aborted'
+  const needSecond = (action) => secondReviewerNeeded(action, { step: c.step, bankSelected, recovering })
   const run = async (action, body = {}) => {
     const gate = needSecond(action === 'close' && body.outcome === 'false_positive' ? 'close_false_positive' : action)
     if (gate && !second.trim()) { setError(recoveryErrorText('second_reviewer_required')); return }
@@ -52,13 +55,13 @@ export default function RecoveryCaseCard({ caseId, onChanged }) {
     } catch (e) { setError(e.reviewerRequired ? recoveryErrorText('reviewer_required') : recoveryErrorText(e.message)) } finally { setBusy(false) }
   }
   const toggle = (entryId) => {
-    const nextSel = selected.includes(entryId) ? selected.filter(x => x !== entryId) : [...selected, entryId]
+    const nextSel = toggleFieldSelection(groups, selected, entryId)
     setSelected(nextSel)
     setBankSelected(nextSel.some(id => groups?.some(g => g.entries.some(e => e.entryId === id && e.field === 'bank'))))
   }
   const terminal = c.status === 'RESOLVED'
   const gateFor = next === 'rollback' ? needSecond('rollback') : next === 'unlock'
-  const closeGate = closeOutcome === 'false_positive' && c.step !== 'OPENED'
+  const closeGate = outcome === 'false_positive' && needSecond('close_false_positive')
   return (
     <section className="space-y-4 rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -89,13 +92,13 @@ export default function RecoveryCaseCard({ caseId, onChanged }) {
       )}
       {!terminal && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
-          <select aria-label="Close outcome" value={closeOutcome} onChange={e => setCloseOutcome(e.target.value)} className="rounded-lg border border-gray-700 bg-gray-950 px-2 py-1">
-            <option value="false_positive">False positive</option>
+          <select aria-label="Close outcome" value={outcome} onChange={e => setCloseOutcome(e.target.value)} className="rounded-lg border border-gray-700 bg-gray-950 px-2 py-1">
+            {fpAllowed && <option value="false_positive">False positive</option>}
             <option value="aborted">Abort (account stays protected)</option>
           </select>
           <select aria-label="Close reason" value={closeReason} onChange={e => setCloseReason(e.target.value)} className="rounded-lg border border-gray-700 bg-gray-950 px-2 py-1">{CLOSE_REASONS.map(r => <option key={r} value={r}>{r}</option>)}</select>
           {closeGate && !gateFor && <input aria-label="Second reviewer token for close" type="password" autoComplete="off" value={second} onChange={e => setSecond(e.target.value)} placeholder="Second reviewer's token" className="rounded-lg border border-amber-600/60 bg-gray-950 px-2 py-1" />}
-          <button type="button" disabled={busy} onClick={() => run('close', { outcome: closeOutcome, reasonCode: closeReason })} className="rounded-lg border border-gray-700 px-3 py-1 hover:bg-gray-800">Close case</button>
+          <button type="button" disabled={busy} onClick={() => run('close', { outcome, reasonCode: closeReason })} className="rounded-lg border border-gray-700 px-3 py-1 hover:bg-gray-800">Close case</button>
         </div>
       )}
       {error && <p className="text-xs text-red-300">{error}</p>}
