@@ -8,25 +8,40 @@
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { RUN_ID_RE } from '../constants.js';
-import { ATO_TABLES } from '../tables.js';
+import { ATO_TABLES, PREVENTION_TABLES, isMissingAtoTable } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 
 const JOURNAL = 'account_change_journal';
-// [table, primary-key column (from the one table map in tables.js), id field]
+const PK = Object.freeze({ ...ATO_TABLES, ...PREVENTION_TABLES });
+const PREVENTION = new Set(Object.keys(PREVENTION_TABLES));
+// [table, primary-key column (from the one table map in tables.js), id field]. seller_identities first (in-flight
+// events of the run are then rejected before they write); prevention rows last (they follow the events).
 export const RUN_TABLES = Object.freeze([
   ['seller_identities', 'sellerId'],
   ['auth_events', 'eventId'],
   ['auth_sessions', 'sessionId'],
   ['auth_devices', 'deviceId'],
   [JOURNAL, 'entryId'],
-  [GROUND_TRUTH_TABLE, 'labelId']
-].map(([table, idField]) => Object.freeze([table, ATO_TABLES[table], idField])));
-const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE]);
+  [GROUND_TRUTH_TABLE, 'labelId'],
+  ['ato_actions', 'actionId'],
+  ['kill_chain_states', 'chainId'],
+  ['step_up_challenges', 'challengeId'],
+  ['ato_payout_holds', 'holdId']
+].map(([table, idField]) => Object.freeze([table, PK[table], idField])));
+const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE, 'ato_actions', 'kill_chain_states', 'step_up_challenges', 'ato_payout_holds']);
 
 function assertRun(runId) {
   if (!RUN_ID_RE.test(String(runId))) throw new Error('invalid runId');
 }
-const runRows = (getDb, table, runId) => queryAllByRun(getDb(), table, runId);
+// A prevention table missing (migration 023 not applied) holds no rows of any run; anything else is rethrown.
+async function runRows(getDb, table, runId) {
+  try {
+    return await queryAllByRun(getDb(), table, runId);
+  } catch (err) {
+    if (PREVENTION.has(table) && isMissingAtoTable(err)) return [];
+    throw err;
+  }
+}
 const sharedIpRows = (getDb, runId) => queryAllWhere(getDb(), 'ip_reputation', "data->'runIds' @> ?::jsonb", [JSON.stringify([runId])],
   (d) => Array.isArray(d.runIds) && d.runIds.includes(runId));
 const stuck = (table, n) => Object.assign(new Error(`cleanup stuck: ${n} ${table} row(s) survived their delete`), { code: 'cleanup_stuck' });

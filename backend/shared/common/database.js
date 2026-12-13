@@ -241,7 +241,11 @@ function getIdField(table) {
     auth_events: 'event_id',
     account_change_journal: 'entry_id',
     ip_reputation: 'ip',
-    ato_ground_truth: 'label_id'
+    ato_ground_truth: 'label_id',
+    kill_chain_states: 'chain_id',
+    step_up_challenges: 'challenge_id',
+    ato_actions: 'action_id',
+    ato_payout_holds: 'hold_id'
   };
   return idFields[table] || 'id';
 }

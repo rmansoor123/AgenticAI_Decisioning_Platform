@@ -45,7 +45,7 @@ const ADMIN_TOKEN = `ato-it-${randomBytes(12).toString('hex')}`;   // local test
 const PROBE_TYPE = `ato-it:probe-${tag}`;
 const CHANGE_TYPES = new Set(['EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED']);
 const PRODUCTION_TABLES = ['sellers', 'ato_events', 'profile_updates', 'risk_events', 'seller_risk_profiles', 'cases', 'payouts'];
-const ZERO_ROWS = { auth_events: 0, auth_sessions: 0, auth_devices: 0, account_change_journal: 0, seller_identities: 0, ato_ground_truth: 0, ip_reputation: 0 };
+const ZERO_ROWS = { auth_events: 0, auth_sessions: 0, auth_devices: 0, account_change_journal: 0, seller_identities: 0, ato_ground_truth: 0, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, ip_reputation: 0 };
 // Strings that only ground truth carries: label/campaign ids, label fields, attack-type vocabulary.
 const LABEL_MARKERS = ['attackType', 'campaignId', 'labelId', 'stagesReached', 'ato_ground_truth', 'GT-CMP-', `CMP-${RUN_ID}`, ...ATTACK_TYPES];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
