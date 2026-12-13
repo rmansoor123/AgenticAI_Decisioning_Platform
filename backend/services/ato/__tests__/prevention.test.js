@@ -313,7 +313,7 @@ describe('ingestion hook (real stores, stub scorer)', () => {
     const handle = vi.fn(async () => null);
     const { db, ing } = await setup({ handle });
     await ing.ingest(rawEvent(1));
-    expect(handle).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'AEV-P-000001', ingestedAt: '2026-12-10T10:00:01.000Z' }), { raw: { session_mismatch: null, external_restriction_7d: 0 } });
+    expect(handle).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'AEV-P-000001', ingestedAt: '2026-12-10T10:00:01.000Z' }), { raw: { session_mismatch: null, external_restriction_7d: 0 }, watchUntil: null });
     expect(JSON.stringify(rows(db, 'auth_events'))).not.toMatch(/external_restriction_7d/);
     await ing.ingest(rawEvent(3, { type: 'MFA_CHALLENGE_ISSUED', outcome: null }));
     expect(handle).toHaveBeenCalledTimes(1);

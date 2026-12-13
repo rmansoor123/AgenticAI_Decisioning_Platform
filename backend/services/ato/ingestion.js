@@ -14,6 +14,7 @@
  * Final fix m8: the wait for prevention is bounded (`preventionTimeoutMs`, default 2 s). On timeout the event stays
  * committed, prevention settles in the background (its own failures stay isolated) and the timeout is counted
  * (`preventionTimeouts`) and logged with the code `prevention_timeout`: a slow or hung prevention never stalls ingestion.
+ * ATO-3: while the identity is RECOVERING (an analyst froze it) the six sensitive types are stored and scored with blocked: 'account_recovering' and never applied; logins create REVOKED sessions. The seller notifier (setNotifier) is called after the commit marker, synchronously, and its failure is counted (notifyFailed).
  */
 import { EventStore } from '../../agents/core/account-security/events.js';
 import { SessionStore } from '../../agents/core/account-security/sessions.js';
@@ -25,7 +26,7 @@ import { normalizeAuthEvent, ENTITY_ID_RE } from '../../agents/core/account-secu
 import { CHANGE_EVENT_FIELDS } from '../../agents/core/account-security/event-types.js';
 import { SCORED_TYPES } from '../../agents/core/account-security/features.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
-import { ACCOUNT_FIELD, AUTH_TOPIC, INGESTION_GROUP, JOURNAL_ACTORS, errorCode } from './constants.js';
+import { ACCOUNT_FIELD, AUTH_TOPIC, INGESTION_GROUP, JOURNAL_ACTORS, RECOVERING_BLOCK, BLOCKED_WHILE_RECOVERING, errorCode } from './constants.js';
 import { IdentityStore } from './identity-store.js';
 import { messagingRestrictions } from './signals.js';
 import { createAtoScorer } from './scoring.js';
@@ -34,6 +35,7 @@ const LATENCY_WINDOW = 1000;
 const MAX_POLL_BACKOFF_MS = 10000;
 export const PREVENTION_TIMEOUT_MS = 2000;
 const PREVENTION_TIMEOUT = Symbol('prevention_timeout');
+const BLOCKED = new Set(BLOCKED_WHILE_RECOVERING);
 export { errorCode };
 
 /** The Kafka engine delivers parsed JSON; the in-process engine may deliver the produced string. Unparseable -> as is
@@ -62,12 +64,16 @@ export class AtoIngestion {
     this.lastPollErrorCode = null;
     this._loggedStep = null;         // `${backoff}:${code}` of the last logged poll failure (one line per step)
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, notifyFailed: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
     this.prevention = null;
+    this.notifier = null;
   }
 
   /** Plan ATO-2: prevention runs after the commit marker; it never fails or retries an ingest (failures are counted). */
   setPrevention(prevention) { this.prevention = prevention; }
+
+  /** Plan ATO-3: seller notifications after the commit marker (synchronous hook; it never blocks or fails the ingest). */
+  setNotifier(notifier) { this.notifier = notifier; }
 
   _reject(reason, eventId) {
     this.stats.rejected++;
@@ -117,6 +123,9 @@ export class AtoIngestion {
     const rep = e.ip ? await this.stores.ipReputation.get(e.ip) : null;
     e.asn = rep?.asn ?? null;
     e.networkType = rep?.networkType ?? null;
+    // Plan ATO-3 ruling 12: an account an analyst froze (RECOVERING) records and scores sensitive changes, password-reset
+    // completions and payout requests but never applies them (a blocked payout is never paid).
+    if (identity.state === 'RECOVERING' && BLOCKED.has(e.type)) e.blocked = RECOVERING_BLOCK;
     let raw = null;
     if (SCORED_TYPES.has(e.type)) {
       const { raw: featureRaw = null, ...score } = await this.scorer.score(e, sellerId, this.history);
@@ -125,7 +134,7 @@ export class AtoIngestion {
     } else {
       e.score = null;
     }
-    await this._applyState(e, sellerId, identity);
+    const { deviceNew } = await this._applyState(e, sellerId, identity);
     const now = new Date(this.clock()).toISOString();
     const stored = { ...e, ingestedAt: now };
     await this.stores.events.insert(stored);
@@ -133,16 +142,17 @@ export class AtoIngestion {
     this.stats.lastEventTs = e.ts;
     this.stats.lastIngestedAt = now;
     if (e.score) { this.latencies.push(e.score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
-    if (this.prevention && e.score) await this._prevent(stored, raw, eventId);
+    this._notify(stored, identity, deviceNew);
+    if (this.prevention && e.score) await this._prevent(stored, raw, eventId, identity.watchUntil ?? null);
     return { status: 'ingested', eventId, score: e.score };
   }
 
   /** Hands the committed event to prevention and waits at most preventionTimeoutMs (final fix m8). Never throws. */
-  async _prevent(stored, raw, eventId) {
+  async _prevent(stored, raw, eventId, watchUntil = null) {
     let timer;
     const failed = (err) => { this.stats.preventionFailed++; this.log(`[ato] prevention failed for ${eventId}: ${errorCode(err)}`); };
     try {
-      const run = Promise.resolve().then(() => this.prevention.handle(stored, { raw }));
+      const run = Promise.resolve().then(() => this.prevention.handle(stored, { raw, watchUntil }));
       run.catch(() => {});   // a late failure after a timeout stays isolated (prevention never throws by contract)
       const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(PREVENTION_TIMEOUT), this.preventionTimeoutMs); timer.unref?.(); });
       if (await Promise.race([run, timeout]) === PREVENTION_TIMEOUT) {
@@ -156,12 +166,26 @@ export class AtoIngestion {
     }
   }
 
+  /** Never throws: the notifier hook is synchronous by contract; a throw is counted and logged by code. */
+  _notify(stored, identity, deviceNew) {
+    if (!this.notifier) return;
+    try {
+      this.notifier.onAuthEvent(stored, { identityBefore: identity, deviceNew });
+    } catch (err) {
+      this.stats.notifyFailed++;
+      this.log(`[ato] notification hook failed for ${stored.eventId}: ${errorCode(err)}`);
+    }
+  }
+
   async _applyState(e, sellerId, identity) {
     const { devices } = this.stores;
     const ts = e.ts;
+    let deviceNew = false;
     if (e.deviceId) {
-      const d = (await devices.get(e.deviceId)) || { deviceId: e.deviceId, sellerId, firstSeen: ts, lastSeen: ts, loginCount: 0, failedLoginCount: 0, challengeCount: 0, blockCount: 0, runId: e.runId, simulated: e.simulated };
-      if (d.lastEventId === e.eventId) return this._applyRest(e, sellerId, identity);   // already counted by an earlier attempt
+      const existing = await devices.get(e.deviceId);
+      const d = existing || { deviceId: e.deviceId, sellerId, firstSeen: ts, lastSeen: ts, loginCount: 0, failedLoginCount: 0, challengeCount: 0, blockCount: 0, firstEventId: e.eventId, runId: e.runId, simulated: e.simulated };
+      deviceNew = d.firstEventId === e.eventId;   // a retry of the creating event still reports the device as new
+      if (d.lastEventId === e.eventId) { await this._applyRest(e, sellerId, identity); return { deviceNew }; }   // already counted by an earlier attempt
       const next = { ...d, lastEventId: e.eventId };
       if (e.type === 'LOGIN_SUCCESS') next.loginCount += 1;
       if (e.type === 'LOGIN_FAILED') next.failedLoginCount += 1;
@@ -171,16 +195,18 @@ export class AtoIngestion {
       next.trust = DeviceStore.trustOf(next);
       await devices.save(next);
     }
-    return this._applyRest(e, sellerId, identity);
+    await this._applyRest(e, sellerId, identity);
+    return { deviceNew };
   }
 
   async _applyRest(e, sellerId, identity) {
     const { sessions, journal } = this.stores;
     const ts = e.ts;
     if (e.type === 'LOGIN_SUCCESS' && e.sessionId) {
+      const recovering = identity.state === 'RECOVERING';
       await sessions.save({
         sessionId: e.sessionId, sellerId, deviceId: e.deviceId, ip: e.ip, asn: e.asn, networkType: e.networkType, geo: e.geo,
-        userAgent: e.userAgent, createdAt: ts, lastSeenAt: ts, status: 'ACTIVE', riskScore: e.score?.value ?? null,
+        userAgent: e.userAgent, createdAt: ts, lastSeenAt: ts, status: recovering ? 'REVOKED' : 'ACTIVE', ...(recovering ? { revokedReason: RECOVERING_BLOCK, revokedAt: ts } : {}), riskScore: e.score?.value ?? null,
         riskBand: e.score?.band ?? null, mfaMethod: e.mfaMethod, stepUpSatisfied: false, runId: e.runId, simulated: e.simulated
       });
     } else if (e.sessionId) {
@@ -194,7 +220,7 @@ export class AtoIngestion {
       }
     }
     const field = CHANGE_EVENT_FIELDS[e.type];
-    if (field) {
+    if (field && !e.blocked) {
       const after = field === 'mfa' ? { enabled: true, method: e.change.after.method } : e.change.after;
       try {
         await journal.append({ entryId: `JRN-${e.eventId}`, sellerId, field, before: journalValue(field, identity), after, sessionId: e.sessionId, actor: e.sessionId ? 'seller' : 'system', sourceEventId: e.eventId, compensates: null, ts, runId: e.runId, simulated: e.simulated });
@@ -203,7 +229,7 @@ export class AtoIngestion {
       }
       await this.identities.applyChange(sellerId, field, e.change.after, ts);
     }
-    if (e.type === 'PASSWORD_RESET_COMPLETED') await this.identities.setPasswordChangedAt(sellerId, ts);
+    if (e.type === 'PASSWORD_RESET_COMPLETED' && !e.blocked) await this.identities.setPasswordChangedAt(sellerId, ts);
   }
 
   async start({ streaming }) {

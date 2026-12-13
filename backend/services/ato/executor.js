@@ -7,7 +7,8 @@
  *   PAYOUT_HOLD (72 h hold in ato_payout_holds; the payouts table is never touched).
  * TS-ATO-LOCK is never automatic, at ANY mode: at escalate AND block it opens a CRITICAL analyst case; no account state
  * changes. Step-up side effects (StepUpService mutates the live session) happen ONLY when the mode applies the action
- * (block); shadow/flag/escalate keep the would-have action in the action record alone.
+ * (block); shadow/flag/escalate keep the would-have action in the action record alone. A created challenge notifies the
+ * seller (notifier.onStepUpIssued); would-have records never notify.
  * No registry -> shadow (reason registry_unavailable); kill switch on, no controls (null) while a registry is present, or
  * controls that cannot be read -> shadow (reason kill_switch): the executor never applies without a readable mode and a
  * readable, off kill switch (controller ruling, Task 7 re-review: production passes the real SafetyControls). draft/retired -> nothing; an unknown mode -> would_have (reason unknown_mode).
@@ -60,9 +61,9 @@ export const outcomeFor = (mode, action) => (mode === 'shadow' ? 'would_have' : 
 export const outcomeScopedKey = (key, outcome) => (outcome === 'would_have' ? key : `${key}|outcome:${outcome}`);
 
 export class ActionExecutor {
-  constructor({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, stepUp = null, sessions = null, identities = null, holds = null, clock = Date.now, log = (m) => console.warn(m), onChallengeIssued = null }) {
-    Object.assign(this, { getDb, getRegistry, getAudit, getControls, stepUp, sessions, identities, holds, clock, log, onChallengeIssued });
-    this.stats = { decided: 0, wouldHave: 0, flagged: 0, casesOpened: 0, applied: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, auditFailed: 0 };
+  constructor({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, stepUp = null, sessions = null, identities = null, holds = null, clock = Date.now, log = (m) => console.warn(m), onChallengeIssued = null, notifier = null }) {
+    Object.assign(this, { getDb, getRegistry, getAudit, getControls, stepUp, sessions, identities, holds, clock, log, onChallengeIssued, notifier });
+    this.stats = { decided: 0, wouldHave: 0, flagged: 0, casesOpened: 0, applied: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, auditFailed: 0, notifyFailed: 0 };
     this.rollup = { counts: {}, total: 0, since: null };
   }
 
@@ -163,6 +164,11 @@ export class ActionExecutor {
     return caseId;
   }
 
+  /** Plan ATO-3 ruling 13: the seller hears about a step-up only when a challenge was actually issued (block mode). */
+  _notifyStepUp(challenge, identity) {
+    try { this.notifier?.onStepUpIssued?.({ challenge, identity }); } catch { this.stats.notifyFailed++; }
+  }
+
   async _apply(record, event, deferred) {
     const sellerId = record[ACCOUNT_FIELD];
     if (record.action === 'STEP_UP') {
@@ -170,6 +176,7 @@ export class ActionExecutor {
       const method = identity?.mfa?.enabled && identity.mfa.method ? identity.mfa.method : 'sms';
       const { challenge, created } = await this.stepUp.issue({ accountId: sellerId, sessionId: record.sessionId, eventId: record.eventId, method, ts: event.ts, runId: record.runId, simulated: record.simulated });
       record.challengeId = challenge.challengeId;
+      if (created) this._notifyStepUp(challenge, identity);
       if (created && this.onChallengeIssued) {
         try { await this.onChallengeIssued(challenge); } catch (err) { record.reasonCodes.push(reasonCode(`responder_error_${errorCode(err)}`)); }
       }

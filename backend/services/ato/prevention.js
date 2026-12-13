@@ -256,11 +256,11 @@ export class AtoPrevention {
 
 /** Production wiring. `getControls` must return the real SafetyControls (boot passes the safety runtime's): null while a
  *  registry is present counts as kill switch ON in the executor, so nothing is applied before the safety bootstrap. */
-export function createAtoPrevention({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, reviewer = null, onChallengeIssued = null, clock = Date.now, log = (m) => console.warn(m) }) {
+export function createAtoPrevention({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, reviewer = null, onChallengeIssued = null, notifier = null, clock = Date.now, log = (m) => console.warn(m) }) {
   const opts = { getDb, accountField: ACCOUNT_FIELD };
   const sessions = new SessionStore(opts);
   const stepUp = new StepUpService({ challenges: new StepUpStore(opts), sessions });
   const holds = new PayoutHoldStore({ getDb, clock });
-  const executor = new ActionExecutor({ getDb, getRegistry, getAudit, getControls, stepUp, sessions, identities: new IdentityStore({ getDb }), holds, clock, log, onChallengeIssued });
+  const executor = new ActionExecutor({ getDb, getRegistry, getAudit, getControls, stepUp, sessions, identities: new IdentityStore({ getDb }), holds, clock, log, onChallengeIssued, notifier });
   return new AtoPrevention({ tracker: createKillChainTracker({ getDb }), executor, reviewer, stepUp, holds, getRegistry, clock, log });
 }
