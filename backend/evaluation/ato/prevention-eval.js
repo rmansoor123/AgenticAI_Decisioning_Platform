@@ -22,6 +22,7 @@ import { planFor, DATASET_DEFAULTS, ACCOUNT_TAKEOVER_TYPES } from './datasets.js
 import { EVALUATE_EVENT_PREFIX as EVAL_EVENT_PREFIX } from '../../services/ato/constants.js';
 
 export const POSTURES = Object.freeze(['as_configured', 'enforced']);
+export const WATCH_MODES = Object.freeze(['none', 'all']);
 /** Who answered a challenge: the legitimate seller, or the attack type behind the challenged event. */
 export const ACTOR_CLASSES = Object.freeze(['legitimate', ...CAMPAIGN_TYPES]);
 export { EVAL_EVENT_PREFIX };   // defined once in services/ato/constants.js (final fix m2)
@@ -50,7 +51,7 @@ export async function privateRegistry({ posture }) {
 }
 
 /** The metric layer (the only place ground truth is read). */
-export function summarizePrevention({ plan, db, posture }) {
+export function summarizePrevention({ plan, db, posture, decisions = null, watch = 'none' }) {
   const labelOf = new Map();
   for (const l of plan.labels) for (const id of l.eventIds) labelOf.set(id, l);
   const planEvents = plan.events.filter(e => !isEval(e.eventId));
@@ -129,6 +130,14 @@ export function summarizePrevention({ plan, db, posture }) {
     accountTakeover.labels += t.labels; accountTakeover.withCashout += t.withCashout; accountTakeover.stoppedBeforeCashout += t.stoppedBeforeCashout;
   }
 
+  let effectiveBands = null;
+  if (decisions) {
+    const benignDecisions = decisions.filter(d => !isEval(d.eventId) && benign(d.eventId));
+    const high = benignDecisions.filter(d => d.band === 'high').length;
+    const grey = benignDecisions.filter(d => d.band === 'grey').length;
+    effectiveBands = { watch, benignDecided: benignDecisions.length, benignHigh: high, benignHighRate: benignDecisions.length ? round(high / benignDecisions.length) : null, benignGrey: grey, benignGreyRate: benignDecisions.length ? round(grey / benignDecisions.length) : null };
+  }
+
   const oraclePrecision = {};
   for (const a of actions) {
     if (posture === 'enforced' ? !['applied', 'case_opened'].includes(a.outcome) : a.outcome !== 'would_have') continue;
@@ -154,6 +163,7 @@ export function summarizePrevention({ plan, db, posture }) {
     actions: { byPolicy },
     challenges: { total, byActor },
     friction,
+    effectiveBands,
     attacks: { byType, accountTakeover, heldUsd, stoppedPayoutUsd, attackPayoutUsd },
     oraclePrecision,
     // Task 6 ruling: a push step-up does not stop MFA fatigue (the victim already approves pushes), so these pass.
@@ -161,8 +171,10 @@ export function summarizePrevention({ plan, db, posture }) {
   };
 }
 
-export async function evaluatePrevention({ seed, posture = 'enforced', weights = ATO_WEIGHTS, bands = REPLAY_BANDS, sellers = DATASET_DEFAULTS.sellers, minutes = DATASET_DEFAULTS.minutes, historyDays = DATASET_DEFAULTS.historyDays }) {
+export async function evaluatePrevention({ seed, posture = 'enforced', weights = ATO_WEIGHTS, bands = REPLAY_BANDS, sellers = DATASET_DEFAULTS.sellers, minutes = DATASET_DEFAULTS.minutes, historyDays = DATASET_DEFAULTS.historyDays, watch = 'none' }) {
   assertPosture(posture);
+  if (!WATCH_MODES.includes(watch)) throw new Error(`watch must be one of ${WATCH_MODES.join(', ')}`);
+  const decisions = [];
   const plan = planFor(seed, { sellers, minutes, historyDays });
   const registry = await privateRegistry({ posture });
   const responder = createStepUpResponder({ labels: plan.labels, seed });
@@ -170,8 +182,13 @@ export async function evaluatePrevention({ seed, posture = 'enforced', weights =
   const { db } = await replayPlan({
     plan, weights, bands, clock,
     beforeIngest: async ({ getDb, ingestion }) => {
+      if (watch === 'all') {   // every seller is in its post-unlock watch for the whole window
+        const until = new Date(Date.parse(plan.windows.anchor) + 14 * 86400000).toISOString();
+        for (const r of await getDb().getAll('seller_identities', 100000, 0)) await getDb().update('seller_identities', 'seller_id', r.data.sellerId, { ...r.data, watchUntil: until });
+      }
       const prevention = createAtoPrevention({
         getDb, getRegistry: () => registry, getAudit: () => null, getControls: () => EVAL_CONTROLS, clock, log: () => {},
+        onDecision: (event, { band }) => decisions.push({ eventId: event.eventId, band }),
         onChallengeIssued: async (challenge) => {
           const { outcome, delayMs } = responder.respond(challenge);
           await prevention.stepUp.resolve(challenge.challengeId, outcome, new Date(Date.parse(challenge.issuedAt) + delayMs).toISOString());
@@ -180,5 +197,5 @@ export async function evaluatePrevention({ seed, posture = 'enforced', weights =
       ingestion.setPrevention(prevention);
     }
   });
-  return summarizePrevention({ plan, db, posture });
+  return summarizePrevention({ plan, db, posture, decisions, watch });
 }

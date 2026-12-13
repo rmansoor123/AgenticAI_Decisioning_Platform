@@ -1,0 +1,7 @@
+{
+  "version": "ato-watch-v1",
+  "description": "Post-recovery watch (spec §8 unlock; plan ATO-3 ruling 11). While event.ts < identity.watchUntil (unlock + 14 days), prevention's effective band becomes max(band, min(bandFor(score + boostPoints), capBand)); step-up types are raised to at least grey (the step-up rule then fires when there is a session). capBand must stay below high, so the boost can never make a benign event high. Applied at decision time only (never routes to the paid reviewer). In shadow it changes would-have records only.",
+  "boostPoints": 15,
+  "capBand": "grey",
+  "stepUpTypes": ["PASSWORD_RESET_COMPLETED", "EMAIL_CHANGED", "PHONE_CHANGED", "MFA_RESET", "BANK_CHANGED"]
+}

@@ -11,12 +11,12 @@ import path from 'path';
 import process from 'process';
 import { fileURLToPath } from 'url';
 import { parseFlags } from '../safety/classifier/cli-args.js';
-import { evaluatePrevention, POSTURES } from './prevention-eval.js';
+import { evaluatePrevention, POSTURES, WATCH_MODES } from './prevention-eval.js';
 import { DATASET_DEFAULTS } from './datasets.js';
 
-const FLAGS = Object.freeze({ seeds: 'value', posture: 'value', sellers: 'value', minutes: 'value', 'history-days': 'value' });
+const FLAGS = Object.freeze({ seeds: 'value', posture: 'value', sellers: 'value', minutes: 'value', 'history-days': 'value', watch: 'value' });
 export const DEFAULT_SEEDS = '201,202,203,204,205,206';
-export const USAGE = 'Usage: npm run ato:evaluate-prevention -- [--seeds 201,...] [--posture both|enforced|as_configured] [--sellers 30] [--minutes 60] [--history-days 14]\n  Free and offline. Prints stop-before-cash-out by attack type, challenge outcomes by actor, friction and oracle precision.';
+export const USAGE = 'Usage: npm run ato:evaluate-prevention -- [--seeds 201,...] [--posture both|enforced|as_configured] [--sellers 30] [--minutes 60] [--history-days 14] [--watch none|all|both]\n  Free and offline. Prints stop-before-cash-out by attack type, challenge outcomes by actor, friction and oracle precision.';
 
 const addInto = (target, source) => { for (const [k, v] of Object.entries(source)) target[k] = (target[k] || 0) + v; return target; };
 
@@ -27,7 +27,8 @@ export function mergeReports(reports) {
     wouldBe: { stepUps: 0, revokes: 0, holds: 0, heldUsd: 0, locksOnBenignSellers: 0 },
     byType: {}, accountTakeover: { labels: 0, withCashout: 0, stoppedBeforeCashout: 0 },
     heldUsd: 0, stoppedPayoutUsd: 0, attackPayoutUsd: 0, actions: {}, challenges: { total: {}, byActor: {} }, oracle: {},
-    mfaFatiguePushStepUp: { challenges: 0, passed: 0 }
+    mfaFatiguePushStepUp: { challenges: 0, passed: 0 },
+    effectiveBands: { benignDecided: 0, benignHigh: 0, benignGrey: 0 }
   };
   for (const r of reports) {
     out.events += r.events;
@@ -48,9 +49,13 @@ export function mergeReports(reports) {
     for (const [a, v] of Object.entries(r.challenges.byActor)) addInto((out.challenges.byActor[a] ||= {}), v);
     for (const [p, v] of Object.entries(r.oraclePrecision)) { const o = (out.oracle[p] ||= { actions: 0, onAttack: 0 }); o.actions += v.actions; o.onAttack += v.onAttack; }
     addInto(out.mfaFatiguePushStepUp, r.limitations.mfaFatiguePushStepUp);
+    if (r.effectiveBands) for (const k of ['benignDecided', 'benignHigh', 'benignGrey']) out.effectiveBands[k] += r.effectiveBands[k];
   }
   out.friction.stepUpsPer1000BenignLogins = out.benignLogins ? Math.round((out.friction.benignStepUps / out.benignLogins) * 100000) / 100 : null;
   out.wouldBe.stepUpsPer1000BenignLogins = out.benignLogins ? Math.round((out.wouldBe.stepUps / out.benignLogins) * 100000) / 100 : null;
+  const eb = out.effectiveBands;
+  eb.benignHighRate = eb.benignDecided ? Math.round((eb.benignHigh / eb.benignDecided) * 10000) / 10000 : null;
+  eb.benignGreyRate = eb.benignDecided ? Math.round((eb.benignGrey / eb.benignDecided) * 10000) / 10000 : null;
   return out;
 }
 
@@ -71,12 +76,15 @@ export async function runPreventionEvalCli({ argv = process.argv, log = console.
   const sellers = intFlag(v.sellers, 'sellers', DATASET_DEFAULTS.sellers, 8, 100);
   const minutes = intFlag(v.minutes, 'minutes', DATASET_DEFAULTS.minutes, 10, 240);
   const historyDays = intFlag(v['history-days'], 'history-days', DATASET_DEFAULTS.historyDays, 6, 30);
-  for (const posture of postures) {
+  const watches = v.watch === undefined ? ['none'] : v.watch === 'both' ? [...WATCH_MODES] : [v.watch];
+  if (watches.some(w => !WATCH_MODES.includes(w))) throw new Error('--watch must be none, all or both');
+  for (const posture of postures) for (const watch of watches) {
     const reports = [];
-    for (const seed of seeds.map(Number)) reports.push(await evaluatePrevention({ seed, posture, sellers, minutes, historyDays }));
+    for (const seed of seeds.map(Number)) reports.push(await evaluatePrevention({ seed, posture, sellers, minutes, historyDays, watch }));
     const m = mergeReports(reports);
-    log(`ato:evaluate-prevention posture=${posture} seeds=${m.seeds.join(',')} sellers=${sellers} minutes=${minutes} historyDays=${historyDays} (agent review off, $0)`);
+    log(`ato:evaluate-prevention posture=${posture} seeds=${m.seeds.join(',')} sellers=${sellers} minutes=${minutes} historyDays=${historyDays} watch=${watch} (agent review off, $0)`);
     log(`  ${m.events} events, ${m.benignLogins} benign logins`);
+    log(`  effective bands (watch=${watch}): benign high ${m.effectiveBands.benignHigh}/${m.effectiveBands.benignDecided} (${m.effectiveBands.benignHighRate}), grey ${m.effectiveBands.benignGrey}/${m.effectiveBands.benignDecided} (${m.effectiveBands.benignGreyRate})`);
     log(`  actions by policy: ${JSON.stringify(m.actions)}`);
     for (const [t, x] of Object.entries(m.byType)) log(`  ${t}: ${x.labels} labels; stopped before cash-out ${x.stoppedBeforeCashout}/${x.withCashout}; first stop at ${JSON.stringify(x.firstStopStages)}`);
     log(`  account takeover (${Object.keys(m.byType).filter(t => t !== 'credential_stuffing').join(', ')}): stopped before cash-out ${m.accountTakeover.stoppedBeforeCashout}/${m.accountTakeover.withCashout} of ${m.accountTakeover.labels} labels`);

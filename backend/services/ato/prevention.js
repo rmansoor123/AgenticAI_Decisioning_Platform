@@ -25,6 +25,7 @@ import { PayoutHoldStore } from './payout-holds.js';
 import { ActionExecutor, ROLLUP_EVERY_MS } from './executor.js';
 import { createKillChainTracker } from './kill-chain.js';
 import { ACTION_RULES, effectiveBandOf, firedRules, reasonCode } from './decide.js';
+import { WATCH_CONFIG, applyWatch, isWatched } from './watch.js';
 import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE, errorCode } from './constants.js';
 
 export const SWEEP_EVERY_MS = 600000;
@@ -65,8 +66,8 @@ const settledOnce = (fn) => {
 };
 
 export class AtoPrevention {
-  constructor({ tracker, executor, rules = ACTION_RULES, reviewer = null, stepUp = null, holds = null, getRegistry = () => null, clock = Date.now, log = (m) => console.warn(m), queueLimits = QUEUE_LIMITS }) {
-    Object.assign(this, { tracker, executor, rules, reviewer, stepUp, holds, getRegistry, clock, log });
+  constructor({ tracker, executor, rules = ACTION_RULES, reviewer = null, stepUp = null, holds = null, getRegistry = () => null, clock = Date.now, log = (m) => console.warn(m), queueLimits = QUEUE_LIMITS, watchConfig = WATCH_CONFIG, onDecision = null }) {
+    Object.assign(this, { tracker, executor, rules, reviewer, stepUp, holds, getRegistry, clock, log, watchConfig, onDecision });
     this.queueLimits = { ...QUEUE_LIMITS, ...queueLimits };
     this.pending = new Map();   // sellerId -> queued (not yet settled) tasks
     this.pendingTotal = 0;
@@ -102,7 +103,7 @@ export class AtoPrevention {
     return run;
   }
 
-  handle(event, { raw = null } = {}) {
+  handle(event, { raw = null, watchUntil = null } = {}) {
     if (!event?.score) return Promise.resolve(null);
     const key = String(event[ACCOUNT_FIELD] ?? '');
     // Re-review R3: a full queue (per seller or in total) drops this event's prevention step with a code; never waits
@@ -112,12 +113,13 @@ export class AtoPrevention {
       this.log(`[ato] prevention for ${event.eventId}: ${QUEUE_FULL}`);
       return Promise.resolve({ skipped: QUEUE_FULL });
     }
-    return this._serial(key, () => this._handle(event, raw));
+    return this._serial(key, () => this._handle(event, raw, watchUntil));
   }
 
-  async _handle(event, raw) {
+  async _handle(event, raw, watchUntil = null) {
     try {
       this.stats.handled++;
+      const watched = isWatched(watchUntil, event.ts);
       const bands = event.score.bands;
       // Final fix I4: an /evaluate event (unauthenticated caller, chosen device) never advances a kill chain; it is
       // decided on its own band against an empty chain view (still scored and recorded).
@@ -128,27 +130,28 @@ export class AtoPrevention {
       const base = { eventBand: event.score.band, chainBand: chain.band, chainStage: chain.stage };
       if (effectiveBandOf(base).band === 'grey' && this.reviewer && REVIEWABLE_TYPES.has(event.type)) {
         const key = String(event[ACCOUNT_FIELD] ?? '');
-        const onSettled = settledOnce((review) => this._serial(key, () => this._decide(event, chain, base, agentReviewOf(review))));
+        const onSettled = settledOnce((review) => this._serial(key, () => this._decide(event, chain, base, agentReviewOf(review), watched)));
         try {
           this.reviewer.enqueue({ event, chain, band: 'grey' }, onSettled);
         } catch (err) {
           // A reviewer that cannot take the job never costs the decision: decide on the score, recording why.
           this.log(`[ato] review enqueue failed for ${event.eventId}: ${errorCode(err)}`);
           if (!onSettled.claim()) return { deferred: true };   // it settled before throwing: that decision stands
-          return await this._decide(event, chain, base, { status: 'skipped', verdict: null, reason: 'enqueue_failed' });
+          return await this._decide(event, chain, base, { status: 'skipped', verdict: null, reason: 'enqueue_failed' }, watched);
         }
         this.stats.reviewsQueued++;
         return { deferred: true };
       }
-      return await this._decide(event, chain, base, null);
+      return await this._decide(event, chain, base, null, watched);
     } catch (err) {
       return this._failed(event.eventId, err);
     }
   }
 
-  async _decide(event, chain, base, review) {
+  async _decide(event, chain, base, review, watched = false) {
     try {
-      const eff = effectiveBandOf({ ...base, review });
+      const eff = applyWatch(effectiveBandOf({ ...base, review }), { watched, type: event.type, score: event.score.value, bands: event.score.bands, config: this.watchConfig });
+      if (this.onDecision) { try { this.onDecision(event, { band: eff.band, watched }); } catch { /* evaluation hook: never affects a decision */ } }
       const rules = firedRules(this.rules, { type: event.type, band: eff.band, stage: chain.stage, hasSession: Boolean(event.sessionId) });
       if (!rules.length) return [];
       const reasonCodes = [...new Set([
@@ -160,7 +163,7 @@ export class AtoPrevention {
       const decision = {
         score: event.score.value, effectiveBand: eff.band, chain: { stage: chain.stage, score: chain.score, startedAt: chain.startedAt ?? null, key: chain.chainKey ?? null, version: chain.configVersion ?? null },
         reasonCodes, agentReview: review ? { status: review.status, verdict: review.verdict ?? null, reason: review.reason ?? null } : null,
-        weightsVersion: event.score.weightsVersion
+        weightsVersion: event.score.weightsVersion, watchVersion: eff.watchVersion
       };
       const out = [];
       for (const rule of rules) {
@@ -245,7 +248,7 @@ export class AtoPrevention {
       killSwitch: typeof this.executor.killSwitchOn === 'function' ? this.executor.killSwitchOn() === true : true,
       handled: this.stats.handled, chainsAdvanced: this.stats.chainsAdvanced, reviewsQueued: this.stats.reviewsQueued,
       decided: ex.decided ?? 0, wouldHave: ex.wouldHave ?? 0, flagged: ex.flagged ?? 0, casesOpened: ex.casesOpened ?? 0, applied: ex.applied ?? 0,
-      deduped: ex.deduped ?? 0, failed: this.stats.failed + (ex.failed ?? 0), lastFailureCode: this.stats.lastFailureCode ?? ex.lastFailureCode ?? null,
+      deduped: ex.deduped ?? 0, notifyFailed: ex.notifyFailed ?? 0, failed: this.stats.failed + (ex.failed ?? 0), lastFailureCode: this.stats.lastFailureCode ?? ex.lastFailureCode ?? null,
       holdsExpired: this.stats.holdsExpired, challengesExpired: this.stats.challengesExpired, sweepFailed: this.stats.sweepFailed,
       queueDropped: this.stats.queueDropped, queueDepth: this.pendingTotal,
       reviews: rv ? { queued: rv.queued ?? 0, inFlight: rv.inFlight ?? 0, done: rv.done ?? 0, skipped: rv.skipped ?? 0, reservedUsd: rv.reservedUsd ?? 0, chargedUsd: rv.chargedUsd ?? 0, hourlyUsed: rv.hourlyUsed ?? 0 } : null,
@@ -256,11 +259,11 @@ export class AtoPrevention {
 
 /** Production wiring. `getControls` must return the real SafetyControls (boot passes the safety runtime's): null while a
  *  registry is present counts as kill switch ON in the executor, so nothing is applied before the safety bootstrap. */
-export function createAtoPrevention({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, reviewer = null, onChallengeIssued = null, notifier = null, clock = Date.now, log = (m) => console.warn(m) }) {
+export function createAtoPrevention({ getDb, getRegistry = () => null, getAudit = () => null, getControls = () => null, reviewer = null, onChallengeIssued = null, notifier = null, onDecision = null, clock = Date.now, log = (m) => console.warn(m) }) {
   const opts = { getDb, accountField: ACCOUNT_FIELD };
   const sessions = new SessionStore(opts);
   const stepUp = new StepUpService({ challenges: new StepUpStore(opts), sessions });
   const holds = new PayoutHoldStore({ getDb, clock });
   const executor = new ActionExecutor({ getDb, getRegistry, getAudit, getControls, stepUp, sessions, identities: new IdentityStore({ getDb }), holds, clock, log, onChallengeIssued, notifier });
-  return new AtoPrevention({ tracker: createKillChainTracker({ getDb }), executor, reviewer, stepUp, holds, getRegistry, clock, log });
+  return new AtoPrevention({ tracker: createKillChainTracker({ getDb }), executor, reviewer, stepUp, holds, getRegistry, clock, log, onDecision });
 }

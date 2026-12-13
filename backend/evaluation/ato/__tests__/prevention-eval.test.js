@@ -230,3 +230,14 @@ describe('runPreventionEvalCli', () => {
     expect(planFor(7, SMALL).labels.length).toBeGreaterThan(0);
   });
 });
+
+describe('watch measurement (plan ATO-3 ruling 11)', () => {
+  it('watching every seller leaves benign effective-high unchanged and only raises grey', async () => {
+    const none = await evaluatePrevention({ seed: 401, posture: 'as_configured', sellers: 8, minutes: 30, historyDays: 6, watch: 'none' });
+    const all = await evaluatePrevention({ seed: 401, posture: 'as_configured', sellers: 8, minutes: 30, historyDays: 6, watch: 'all' });
+    expect(none.effectiveBands).toMatchObject({ watch: 'none', benignDecided: expect.any(Number) });
+    expect(all.effectiveBands.benignDecided).toBe(none.effectiveBands.benignDecided);
+    expect(all.effectiveBands.benignHigh).toBe(none.effectiveBands.benignHigh);
+    expect(all.effectiveBands.benignGrey).toBeGreaterThanOrEqual(none.effectiveBands.benignGrey);
+  }, 60000);
+});
