@@ -261,6 +261,21 @@ services:
       retries: 10
       start_period: 30s
 
+  # ATO-3 (spec §8): local SMTP catcher for seller security notifications. Loopback only. No volume: messages are
+  # ephemeral; seller_notifications is the durable record.
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    environment:
+      MP_MAX_MESSAGES: 5000
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   pgdata:
   redisdata:

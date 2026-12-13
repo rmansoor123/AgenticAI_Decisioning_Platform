@@ -15,7 +15,7 @@ function world() {
   const ing = createAtoIngestion({ getDb: () => db, getThresholds: () => ({ AUTO_APPROVE_MAX_RISK: 30, AUTO_REJECT_MIN_RISK: 66 }), log: () => {} });
   const engine = { produce: vi.fn(async (_t, _k, v) => { await ing.ingest(v); }), disconnect: vi.fn(async () => {}) };
   const logs = [];
-  const deps = { initDb: vi.fn(async () => {}), backendType: () => 'postgres', getDb: () => db, getStreaming: vi.fn(async () => engine), streamingType: () => 'kafka', log: (m) => logs.push(m), nowMs: NOW, sleep: async () => {} };
+  const deps = { initDb: vi.fn(async () => {}), backendType: () => 'postgres', getDb: () => db, getStreaming: vi.fn(async () => engine), streamingType: () => 'kafka', log: (m) => logs.push(m), nowMs: NOW, sleep: async () => {}, createMailbox: () => null };
   return { db, engine, logs, deps, ing };
 }
 const argv = (...a) => ['node', 'cli.js', ...a];

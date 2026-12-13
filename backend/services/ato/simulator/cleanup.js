@@ -4,6 +4,7 @@
  *  when no run references them. The journal is append-only: only simulated rows may be deleted (the migration 022
  *  trigger enforces it too), and a non-simulated row tagged with the run stops the cleanup before anything is deleted.
  *  Anything that survives its delete stops the cleanup loudly (code cleanup_stuck).
+ *  With a mailbox (Mailpit client) the run's messages are deleted last ({ deleted, error } under `mailpit`).
  *  seller_identities goes first: ingestion rejects events of an unknown identity before writing, so in-flight events of
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
@@ -61,7 +62,7 @@ export async function countRunRows({ getDb, runId }) {
   return out;
 }
 
-export async function cleanupRun({ getDb, runId }) {
+export async function cleanupRun({ getDb, runId, mailbox = null }) {
   assertRun(runId);
   const real = (await runRows(getDb, JOURNAL, runId)).filter(r => r.simulated !== true);
   if (real.length) {
@@ -75,6 +76,7 @@ export async function cleanupRun({ getDb, runId }) {
       throw Object.assign(new Error(`${table}: ${realShared.length} non-simulated row(s) carry run ${runId}; nothing was deleted`), { code: 'shared_row_not_simulated' });
     }
   }
+  const recipients = mailbox ? [...new Set((await runRows(getDb, 'seller_notifications', runId)).map(r => r.recipient).filter(Boolean))] : [];
   const result = {};
   for (const [table, pk, field] of RUN_TABLES) {
     const rows = await runRows(getDb, table, runId);
@@ -93,5 +95,9 @@ export async function cleanupRun({ getDb, runId }) {
   const left = await sharedIpRows(getDb, runId);
   if (left.length) throw stuck('ip_reputation', left.length);
   result.ip_reputation = { deleted, detached };
-  return Object.fromEntries([...COUNT_ORDER, 'ip_reputation'].map(k => [k, result[k]]));
+  const out = Object.fromEntries([...COUNT_ORDER, 'ip_reputation'].map(k => [k, result[k]]));
+  if (mailbox) {
+    try { out.mailpit = await mailbox.deleteRun(runId, { recipients }); } catch (err) { out.mailpit = { deleted: 0, error: String(err?.code || 'mailpit_error') }; }
+  }
+  return out;
 }

@@ -4,7 +4,7 @@
  *   [--history-days 14] [--max-events 20000] [--anchor ISO] [--dry-run] [--wait] | --cleanup <runId> | --status <runId>
  * Free (no LLM). Postgres + migration 022 required; a run also needs real Kafka. The plan is checked against the event
  * cap (never above HARD_MAX_EVENTS) before anything is written. The gateway's ATO ingestion consumes the events (keep
- * it running for --wait). Output carries counts, bands and run ids only (no seller ids, no PII).
+ * it running for --wait). --cleanup also deletes the run's Mailpit messages when Mailpit is reachable. Output carries counts, bands and run ids only (no seller ids, no PII).
  */
 import 'dotenv/config';
 import path from 'path';
@@ -20,6 +20,9 @@ import { compactTs } from './plan-builder.js';
 import { selectSellers, writeRun } from './runner.js';
 import { cleanupRun, countRunRows } from './cleanup.js';
 import { reportRun } from './report.js';
+import { createMailpitClient } from '../notifications/mailpit.js';
+
+const defaultMailbox = () => { try { return createMailpitClient(); } catch { return null; } };
 
 export const HARD_MAX_EVENTS = 50000;
 export const USAGE = `Usage: npm run ato:simulate -- --seed N [--minutes 60] [--campaigns a,b|none] [--sellers 30] [--history-days 14] [--max-events 20000] [--anchor ISO] [--dry-run] [--wait]
@@ -34,7 +37,7 @@ export const USAGE = `Usage: npm run ato:simulate -- --seed N [--minutes 60] [--
   --anchor ISO      end of the live window (default: now, floored to the minute)
   --dry-run         plan and print the summary; write nothing
   --wait            after producing, wait for the gateway's ingestion and print scores by band and attack type
-  --cleanup RUN     delete every row of that run from the identity tables and ground truth
+  --cleanup RUN     delete every row of that run from the identity tables and ground truth; also deletes the run's Mailpit messages when Mailpit is reachable
   --status RUN      print that run's row counts per table
   --help, -h        print this and exit (no DB, no Kafka)
 Free: no LLM. Requires DB_BACKEND=postgres and migration 022; a run also needs STREAMING_BACKEND=kafka and the gateway's ATO ingestion.`;
@@ -90,7 +93,7 @@ export async function waitForIngestion({ getDb, plan, timeoutMs = 600000, pollMs
   }
 }
 
-export async function runSimulatorCli({ argv = process.argv, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, getStreaming = getStreamingBackend, streamingType = getStreamingBackendType, log = console.log, nowMs = Date.now(), sleep = (ms) => new Promise(r => setTimeout(r, ms)), waitTimeoutMs = 600000 } = {}) {
+export async function runSimulatorCli({ argv = process.argv, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, getStreaming = getStreamingBackend, streamingType = getStreamingBackendType, log = console.log, nowMs = Date.now(), sleep = (ms) => new Promise(r => setTimeout(r, ms)), waitTimeoutMs = 600000, createMailbox = null } = {}) {
   const parsed = parseFlags(argv.slice(2), FLAGS);
   if (parsed.help) { log(USAGE); return 0; }
   const opts = parseOptions(parsed.values, nowMs);
@@ -103,7 +106,7 @@ export async function runSimulatorCli({ argv = process.argv, initDb = initialize
     throw err;
   }
   if (opts.mode !== 'run') {
-    if (opts.mode === 'cleanup') log(`deleted: ${JSON.stringify(await cleanupRun({ getDb, runId: opts.runId }))}`);
+    if (opts.mode === 'cleanup') log(`deleted: ${JSON.stringify(await cleanupRun({ getDb, runId: opts.runId, mailbox: (createMailbox ?? defaultMailbox)() }))}`);
     const left = await countRunRows({ getDb, runId: opts.runId });
     log(`${opts.runId} rows: ${JSON.stringify(left)}`);
     return opts.mode === 'cleanup' && Object.values(left).some(n => n > 0) ? 1 : 0;
