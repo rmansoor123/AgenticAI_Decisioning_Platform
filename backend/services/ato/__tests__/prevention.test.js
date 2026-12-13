@@ -121,6 +121,29 @@ describe('AtoPrevention orchestration', () => {
     expect(locks()).toHaveLength(2);
     expect(new Set(locks().map(l => l.actionId)).size).toBe(2);
   });
+  it('re-review R3: the per-seller and total prevention queues are bounded; overflow is dropped with prevention_queue_full, never waits', async () => {
+    const log = vi.fn();
+    const tracker = { advance: vi.fn(() => new Promise(() => {})) };   // hung: nothing ever leaves the queues
+    const p = new AtoPrevention({ tracker, executor: stubs().executor, log, queueLimits: { perSeller: 3, total: 5 } });
+    const seller = (sid, n) => ev({ eventId: `AEV-Q-${sid.slice(-2)}-${n}`, sellerId: sid, score: score(85, 'high') });
+    for (let n = 0; n < 3; n++) p.handle(seller('SLR-QA', n));
+    const t0 = Date.now();
+    expect(await p.handle(seller('SLR-QA', 3))).toEqual({ skipped: 'prevention_queue_full' });   // per-seller cap
+    for (let n = 0; n < 2; n++) p.handle(seller('SLR-QB', n));
+    expect(await p.handle(seller('SLR-QC', 0))).toEqual({ skipped: 'prevention_queue_full' });   // total cap
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(tracker.advance).toHaveBeenCalledTimes(2);   // only each seller's head runs; the rest wait in the bounded queue
+    expect(p.status()).toMatchObject({ queueDropped: 2, queueDepth: 5, lastFailureCode: 'prevention_queue_full' });
+    expect(log.mock.calls.map(([m]) => m).join('\n')).toMatch(/prevention_queue_full/);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/SLR-Q/);
+  });
+  it('re-review R3: queue slots are released as items settle', async () => {
+    const { executor, tracker } = stubs();
+    const p = new AtoPrevention({ tracker, executor, log: vi.fn(), queueLimits: { perSeller: 1, total: 1 } });
+    await p.handle(ev({ score: score(85, 'high') }));
+    expect((await p.handle(ev({ eventId: 'AEV-P-000002', score: score(85, 'high') })))?.skipped).toBeUndefined();
+    expect(p.status()).toMatchObject({ queueDropped: 0, queueDepth: 0 });
+  });
   it('never throws: a tracker failure is counted and logged by code only', async () => {
     const log = vi.fn();
     const p = new AtoPrevention({ tracker: { advance: async () => { throw Object.assign(new Error('boom slr-p1@example.test'), { code: 'KC_DOWN' }); } }, executor: stubs().executor, log });

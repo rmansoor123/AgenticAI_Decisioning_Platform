@@ -28,6 +28,9 @@ import { ACTION_RULES, effectiveBandOf, firedRules, reasonCode } from './decide.
 import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE, errorCode } from './constants.js';
 
 export const SWEEP_EVERY_MS = 600000;
+/** Re-review R3: bounds on queued prevention work (new events; deferred review decisions are bounded by the reviewer). */
+export const QUEUE_LIMITS = Object.freeze({ perSeller: 50, total: 5000 });
+export const QUEUE_FULL = 'prevention_queue_full';
 export const REVIEWABLE_TYPES = new Set(['LOGIN_SUCCESS', 'PASSWORD_RESET_COMPLETED', 'EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED', 'PAYOUT_REQUESTED']);
 /** The reviewer's verdict grammar (an upper-case action code, as the agent's decision actions are). */
 export const REVIEW_VERDICT_RE = VERDICT_CODE_RE;
@@ -62,14 +65,17 @@ const settledOnce = (fn) => {
 };
 
 export class AtoPrevention {
-  constructor({ tracker, executor, rules = ACTION_RULES, reviewer = null, stepUp = null, holds = null, getRegistry = () => null, clock = Date.now, log = (m) => console.warn(m) }) {
+  constructor({ tracker, executor, rules = ACTION_RULES, reviewer = null, stepUp = null, holds = null, getRegistry = () => null, clock = Date.now, log = (m) => console.warn(m), queueLimits = QUEUE_LIMITS }) {
     Object.assign(this, { tracker, executor, rules, reviewer, stepUp, holds, getRegistry, clock, log });
+    this.queueLimits = { ...QUEUE_LIMITS, ...queueLimits };
+    this.pending = new Map();   // sellerId -> queued (not yet settled) tasks
+    this.pendingTotal = 0;
     this.timer = null;
     this.rollupTimer = null;
     this.stopped = false;
     this.sweeping = false;
     this.queues = new Map();   // sellerId -> tail promise of that seller's serial queue (never rejects)
-    this.stats = { handled: 0, chainsAdvanced: 0, reviewsQueued: 0, failed: 0, lastFailureCode: null, holdsExpired: 0, challengesExpired: 0, sweepFailed: 0 };
+    this.stats = { handled: 0, chainsAdvanced: 0, reviewsQueued: 0, failed: 0, lastFailureCode: null, holdsExpired: 0, challengesExpired: 0, sweepFailed: 0, queueDropped: 0 };
   }
 
   _failed(eventId, err) {
@@ -82,8 +88,15 @@ export class AtoPrevention {
   /** Runs fn after every earlier task of the same seller settled. fn never throws (each step catches its own errors). */
   _serial(key, fn) {
     const prev = this.queues.get(key) ?? Promise.resolve();
+    this.pending.set(key, (this.pending.get(key) ?? 0) + 1);
+    this.pendingTotal++;
     const run = prev.then(fn);
-    const tail = run.then(() => {}, () => {});
+    const release = () => {   // registered first on `run`, so the slot is free before the caller's await resumes
+      this.pendingTotal--;
+      const n = (this.pending.get(key) ?? 1) - 1;
+      if (n > 0) this.pending.set(key, n); else this.pending.delete(key);
+    };
+    const tail = run.then(release, release);
     this.queues.set(key, tail);
     tail.then(() => { if (this.queues.get(key) === tail) this.queues.delete(key); });
     return run;
@@ -91,7 +104,15 @@ export class AtoPrevention {
 
   handle(event, { raw = null } = {}) {
     if (!event?.score) return Promise.resolve(null);
-    return this._serial(String(event[ACCOUNT_FIELD] ?? ''), () => this._handle(event, raw));
+    const key = String(event[ACCOUNT_FIELD] ?? '');
+    // Re-review R3: a full queue (per seller or in total) drops this event's prevention step with a code; never waits
+    if ((this.pending.get(key) ?? 0) >= this.queueLimits.perSeller || this.pendingTotal >= this.queueLimits.total) {
+      this.stats.queueDropped++;
+      this.stats.lastFailureCode = QUEUE_FULL;
+      this.log(`[ato] prevention for ${event.eventId}: ${QUEUE_FULL}`);
+      return Promise.resolve({ skipped: QUEUE_FULL });
+    }
+    return this._serial(key, () => this._handle(event, raw));
   }
 
   async _handle(event, raw) {
@@ -226,6 +247,7 @@ export class AtoPrevention {
       decided: ex.decided ?? 0, wouldHave: ex.wouldHave ?? 0, flagged: ex.flagged ?? 0, casesOpened: ex.casesOpened ?? 0, applied: ex.applied ?? 0,
       deduped: ex.deduped ?? 0, failed: this.stats.failed + (ex.failed ?? 0), lastFailureCode: this.stats.lastFailureCode ?? ex.lastFailureCode ?? null,
       holdsExpired: this.stats.holdsExpired, challengesExpired: this.stats.challengesExpired, sweepFailed: this.stats.sweepFailed,
+      queueDropped: this.stats.queueDropped, queueDepth: this.pendingTotal,
       reviews: rv ? { queued: rv.queued ?? 0, inFlight: rv.inFlight ?? 0, done: rv.done ?? 0, skipped: rv.skipped ?? 0, reservedUsd: rv.reservedUsd ?? 0, chargedUsd: rv.chargedUsd ?? 0, hourlyUsed: rv.hourlyUsed ?? 0 } : null,
       reviewSkippedBy: rv?.skippedBy ?? null
     };
