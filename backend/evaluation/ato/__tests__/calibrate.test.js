@@ -118,8 +118,10 @@ describe('searchWeights', () => {
 });
 
 describe('calibrate CLI options', () => {
-  it('defaults (config ato-calibration-v3): train 101-106, fresh held-out 301-306, reference 201-206, 30 sellers; disjoint seeds; --write needs >= 30 sellers', () => {
-    expect(parseCalibrateOptions({})).toMatchObject({ config: 'ato-calibration-v3', train: [101, 102, 103, 104, 105, 106], heldOut: [301, 302, 303, 304, 305, 306], reference: [201, 202, 203, 204, 205, 206], sellers: 30, restarts: 2, rounds: 12, write: false });
+  it('defaults (config ato-calibration-v4): train 101-106, fresh held-out 401-406, reference 201-206 + 301-306, 30 sellers; disjoint seeds; --write needs >= 30 sellers', () => {
+    expect(parseCalibrateOptions({})).toMatchObject({ config: 'ato-calibration-v4', train: [101, 102, 103, 104, 105, 106], heldOut: [401, 402, 403, 404, 405, 406], reference: [201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 305, 306], sellers: 30, restarts: 2, rounds: 12, write: false });
+    expect(parseCalibrateOptions({ config: 'ato-calibration-v3' })).toMatchObject({ heldOut: [301, 302, 303, 304, 305, 306], reference: [201, 202, 203, 204, 205, 206] });
+    expect(() => parseCalibrateOptions({ 'held-out': '301,302' })).toThrow(/reference/);
     expect(parseCalibrateOptions({ config: 'ato-calibration-v2' })).toMatchObject({ train: [101, 102, 103, 104, 105, 106], heldOut: [201, 202, 203, 204, 205, 206], reference: [] });
     expect(() => parseCalibrateOptions({ config: '../x' })).toThrow(/--config/);
     expect(() => parseCalibrateOptions({ 'held-out': '201,202' })).toThrow(/reference/);   // already-seen seeds are never the held-out set
@@ -138,18 +140,18 @@ describe('runCalibrateCli', () => {
     const code = await runCalibrateCli({ argv: ['node', 'cli', '--train', '1', '--held-out', '2', '--sellers', '8', '--restarts', '1', '--rounds', '1'], log: (l) => lines.push(l), write: (p) => writes.push(p), build });
     expect([0, 2]).toContain(code);
     expect(writes).toEqual([]);
-    for (const v of ['v1', 'v2', 'v3']) for (const k of ['train:', 'held-out:', 'reference:']) expect(lines.some(l => l.startsWith(`${v} ${k}`))).toBe(true);
-    expect(lines.some(l => l.startsWith('v3 critical: travel'))).toBe(true);
+    for (const v of ['v1', 'v2', 'v3', 'v4']) for (const k of ['train:', 'held-out:', 'reference:']) expect(lines.some(l => l.startsWith(`${v} ${k}`))).toBe(true);
+    expect(lines.some(l => l.startsWith('v4 critical: travel'))).toBe(true);
     expect(lines.at(-1)).toBe(code === 0 ? 'held-out targets MET' : 'held-out targets NOT met (v1 stays active; the controller decides)');
     expect(lines.join('\n')).not.toMatch(/S[123]\b/);   // counts and rates only, no seller ids
   });
-  it('--write writes the candidate (v3) weights file and the calibration report', async () => {
+  it('--write writes the candidate (v4) weights file and the calibration report', async () => {
     const writes = new Map();
     await runCalibrateCli({ argv: ['node', 'cli', '--train', '1', '--held-out', '2', '--restarts', '1', '--rounds', '1', '--write'], log: () => {}, write: (p, t) => writes.set(p, JSON.parse(t)), build });
     const [weights, report] = [...writes.values()];
-    expect(weights.version).toBe('ato-weights-v3');
-    expect(report).toMatchObject({ config: 'ato-calibration-v3', candidate: 'ato-weights-v3', trainSeeds: [1], heldOutSeeds: [2], referenceSeeds: [201, 202, 203, 204, 205, 206], targets: TARGETS, trainTargets: { accountTakeoverHighRateMin: 0.9 }, killChainVersion: KILL_CHAIN_CONFIG.version });
-    for (const v of ['ato-weights-v1', 'ato-weights-v2', 'ato-weights-v3']) {
+    expect(weights).toMatchObject({ version: 'ato-weights-v4', featuresVersion: FEATURES_VERSION });
+    expect(report).toMatchObject({ config: 'ato-calibration-v4', candidate: 'ato-weights-v4', featuresVersion: FEATURES_VERSION, trainSeeds: [1], heldOutSeeds: [2], referenceSeeds: [201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 305, 306], targets: TARGETS, trainTargets: { accountTakeoverHighRateMin: 0.9 }, killChainVersion: KILL_CHAIN_CONFIG.version });
+    for (const v of ['ato-weights-v1', 'ato-weights-v2', 'ato-weights-v3', 'ato-weights-v4']) {
       expect(report.versions[v].heldOut.benignSpreadChain).toBeDefined();
       expect(report.versions[v].reference.benignScored).toBeGreaterThan(0);
     }
@@ -215,8 +217,15 @@ describe('train targets', () => {
     });
     expect(loadCalibrationConfig('ato-calibration-v2')).toMatchObject({ candidate: 'ato-weights-v2', heldOutSeeds: [201, 202, 203, 204, 205, 206], priors: null, trainTargets: { accountTakeoverHighRateMin: 0.8 } });
   });
-  it('toWeightsFile takes the candidate version', () => {
+  it('config ato-calibration-v4 (fix round 2): same priors and train target, fresh held-out 401-406, all earlier held-out sets as references', () => {
+    const v3 = loadCalibrationConfig('ato-calibration-v3');
+    expect(loadCalibrationConfig('ato-calibration-v4')).toMatchObject({
+      candidate: 'ato-weights-v4', trainSeeds: v3.trainSeeds, heldOutSeeds: [401, 402, 403, 404, 405, 406], referenceSeeds: [201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 305, 306],
+      compare: ['ato-weights-v2', 'ato-weights-v3'], trainTargets: v3.trainTargets, priors: v3.priors
+    });
+  });
+  it('toWeightsFile takes the candidate version and records the current features version', () => {
     const best = searchWeights({ datasets: DS, start: W({ device_new: 40, action_sensitivity: 50 }), ...OPTS, seed: 3, restarts: 1, maxRounds: 1, steps: [10] });
-    expect(toWeightsFile(best, { version: 'ato-weights-v3', start: W({}), trainSeeds: [1], heldOutSeeds: [2], train: best.m, heldOut: best.m, bands: REPLAY_BANDS, killChainVersion: 'kill-chain-v2' }).version).toBe('ato-weights-v3');
+    expect(toWeightsFile(best, { version: 'ato-weights-v3', start: { ...W({}), featuresVersion: 'ato-features-v1' }, trainSeeds: [1], heldOutSeeds: [2], train: best.m, heldOut: best.m, bands: REPLAY_BANDS, killChainVersion: 'kill-chain-v2' })).toMatchObject({ version: 'ato-weights-v3', featuresVersion: FEATURES_VERSION });
   });
 });

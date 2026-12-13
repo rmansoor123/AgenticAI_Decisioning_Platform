@@ -8,6 +8,7 @@
  * (a risky login, then email/bank/payout changes spread across the week); `sellers` counts never-attacked sellers.
  */
 import { bandFor, validateWeights } from '../../agents/core/account-security/scorer.js';
+import { FEATURES_VERSION } from '../../agents/core/account-security/features.js';
 import { advanceChain, emptyChain, stepFromEvent } from '../../agents/core/account-security/kill-chain.js';
 import { BAND_RANK } from '../../agents/core/account-security/bands.js';
 import { createRng } from '../../services/ato/simulator/rng.js';
@@ -200,7 +201,7 @@ const summary = (m) => ({
 export function toWeightsFile(best, { version = 'ato-weights-v2', start, trainSeeds, heldOutSeeds, train, heldOut, bands, killChainVersion, config = null, priors = null, trainTargets = {} }) {
   return validateWeights({
     version,
-    featuresVersion: start.featuresVersion,
+    featuresVersion: FEATURES_VERSION,   // the features the candidate was calibrated on (may be newer than start's)
     description: 'ATO-2 calibrated weights (backend/evaluation/ato/calibrate-cli.js; plan ATO-2 ruling 3). Points per unit signal, sum capped at 100; critical factors force high. Changing any number requires a new version file; every score records weightsVersion.',
     weights: { ...best.weights.weights },
     critical: best.weights.critical.map(c => ({ ...c })),

@@ -1,6 +1,6 @@
 // backend/evaluation/ato/calibrate-cli.js
 /**
- * npm run ato:calibrate -- [--config ato-calibration-v3] [--train ...] [--held-out ...] [--sellers 30] [--restarts 2] [--rounds 12] [--write]
+ * npm run ato:calibrate -- [--config ato-calibration-v4] [--train ...] [--held-out ...] [--sellers 30] [--restarts 2] [--rounds 12] [--write]
  * Free and offline: plans are replayed in-process (no database, Kafka or LLM). A calibration config
  * (evaluation/ato/config/<name>.json) declares the candidate version, seeds, the training targets and the domain priors
  * that bound the search. The candidate is tuned on the train seeds only; the held-out seeds decide acceptance; the
@@ -16,17 +16,18 @@ import { fileURLToPath } from 'url';
 import { parseFlags } from '../safety/classifier/cli-args.js';
 import { ATO_WEIGHTS_V1, loadAtoWeights } from '../../services/ato/scoring.js';
 import { KILL_CHAIN_CONFIG } from '../../services/ato/kill-chain.js';
+import { FEATURES_VERSION } from '../../agents/core/account-security/features.js';
 import { REPLAY_BANDS } from './replay.js';
 import { buildDataset, DATASET_DEFAULTS } from './datasets.js';
 import { evaluateWeights, meetsTargets, metricsSummary, objective, searchWeights, toWeightsFile, violatesPriors, TARGETS } from './calibrate.js';
 
-export const DEFAULT_CONFIG = 'ato-calibration-v3';
+export const DEFAULT_CONFIG = 'ato-calibration-v4';
 const NAME_RE = /^ato-[a-z0-9-]{1,40}$/;
 export const weightsPathFor = (candidate) => fileURLToPath(new URL(`../../services/ato/config/${candidate}.json`, import.meta.url));
 export const reportPathFor = (candidate) => fileURLToPath(new URL(`./reports/${candidate}-calibration.json`, import.meta.url));
 
 export function loadCalibrationConfig(name) {
-  if (!NAME_RE.test(String(name))) throw new Error('--config must name a file in backend/evaluation/ato/config (e.g. ato-calibration-v3)');
+  if (!NAME_RE.test(String(name))) throw new Error('--config must name a file in backend/evaluation/ato/config (e.g. ato-calibration-v4)');
   const c = JSON.parse(readFileSync(new URL(`./config/${name}.json`, import.meta.url), 'utf8'));
   if (c.version !== name || !NAME_RE.test(String(c.candidate)) || !Array.isArray(c.trainSeeds) || !Array.isArray(c.heldOutSeeds) || !Array.isArray(c.referenceSeeds) || !Array.isArray(c.compare) || !c.compare.every(v => NAME_RE.test(String(v)))) {
     throw new Error(`invalid calibration config ${name}`);
@@ -119,7 +120,7 @@ export async function runCalibrateCli({ argv = process.argv, log = console.log, 
     const reportPath = reportPathFor(cfg.candidate);
     write(weightsPath, `${JSON.stringify(file, null, 2)}\n`);
     write(reportPath, `${JSON.stringify({
-      tool: 'backend/evaluation/ato/calibrate-cli.js', config: opts.config, candidate: cfg.candidate, bands: REPLAY_BANDS, killChainVersion: KILL_CHAIN_CONFIG.version, sellers: opts.sellers,
+      tool: 'backend/evaluation/ato/calibrate-cli.js', config: opts.config, candidate: cfg.candidate, featuresVersion: FEATURES_VERSION, bands: REPLAY_BANDS, killChainVersion: KILL_CHAIN_CONFIG.version, sellers: opts.sellers,
       trainSeeds: opts.train, heldOutSeeds: opts.heldOut, referenceSeeds: opts.reference, targets: TARGETS, trainTargets: cfg.trainTargets, priors: cfg.priors,
       datasets: [...sets.train, ...sets.heldOut, ...sets.reference].map(d => ({ seed: d.seed, events: d.events, scored: d.rows.length, labels: d.labels.length, skipped: d.skipped })),
       versions: Object.fromEntries(Object.entries(versions).map(([v, r]) => [v, Object.fromEntries(Object.entries(r).map(([k, m]) => [k, metricsSummary(m)]))])),

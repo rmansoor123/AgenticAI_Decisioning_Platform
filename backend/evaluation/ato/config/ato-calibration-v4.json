@@ -1,0 +1,15 @@
+{
+  "version": "ato-calibration-v4",
+  "description": "Final calibration round (ATO-2 Task 4 fix round 2, controller rulings 1-3). Same as ato-calibration-v3 (domain-prior floors, training takeover target 0.9, acceptance unchanged) but run on ato-features-v2, where travel_kmh is null when either the previous session IP or the event IP is vpn/tor/hosting (round 1 root cause: 3.5% of benign events had travel >= 1500 km/h, mostly via anonymising egress). heldOutSeeds 401-406 are fresh (never used before); referenceSeeds 201-206 (round 1) and 301-306 (round 2) were already seen and are reported for reference only, never used for selection. compare: earlier candidates, re-evaluated under the new feature semantics (reporting only).",
+  "candidate": "ato-weights-v4",
+  "trainSeeds": [101, 102, 103, 104, 105, 106],
+  "heldOutSeeds": [401, 402, 403, 404, 405, 406],
+  "referenceSeeds": [201, 202, 203, 204, 205, 206, 301, 302, 303, 304, 305, 306],
+  "compare": ["ato-weights-v2", "ato-weights-v3"],
+  "trainTargets": { "accountTakeoverHighRateMin": 0.9 },
+  "priors": {
+    "minWeights": { "travel_kmh": 12.5 },
+    "travelCriticalMaxKmh": 1500,
+    "requireDeviceSwitchCritical": true
+  }
+}
