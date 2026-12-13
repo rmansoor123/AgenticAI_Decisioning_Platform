@@ -1,8 +1,8 @@
 // backend/services/ato/simulator/personas.js
 /** Simulator-private seller personas (spec §5). Derived from (worldSeed, sellerId), so a seller behaves the same in
  *  every run. Detection never sees them: baselines are learnt from the recorded history (R5). */
-import { citiesIn, cityGeo } from '../../../agents/core/account-security/geo.js';
-import { createRng } from './rng.js';
+import { CITIES, citiesIn, cityGeo } from '../../../agents/core/account-security/geo.js';
+import { createRng, hashInt } from './rng.js';
 
 export const MFA_CHOICES = Object.freeze([['none', 0.2], ['totp', 0.35], ['sms', 0.25], ['push', 0.2]]);
 export const USER_AGENTS = Object.freeze([
@@ -31,8 +31,37 @@ export function personaFor(seller, worldSeed) {
     vpnHabit: r.chance(0.15),
     office: r.chance(0.2) ? `office-${r.int(1, 3)}` : null,
     mfa: r.weighted(MFA_CHOICES),
-    payoutDow: r.int(0, 6)
+    payoutDow: r.int(0, 6),
+    // Device / travel diversity (fix round 1): scripted API integrations use automation user agents (the same strings
+    // attackers use), some sellers attend a conference abroad (attacker-hub cities included), a few browse via Tor.
+    integration: r.chance(0.08) ? r.pick(ATTACK_USER_AGENTS) : null,
+    conference: r.chance(0.1) ? (({ country, name }) => ({ country, city: name }))(r.pick(CITIES.filter(c => c.country !== home.country))) : null,
+    torHabit: r.chance(0.03)
   };
+}
+
+/** Assigns `field` = value to the first persona (scanning from a hashed start) that `free` accepts, unless some persona
+ *  already has it. Deterministic; mutates `out` (a private copy). */
+function cover(out, field, value, key, free, same = (a, b) => a === b) {
+  if (out.some(p => same(p[field], value))) return;
+  const start = hashInt(`cover:${field}:${key}`) % out.length;
+  for (let j = 0; j < out.length; j++) {
+    const p = out[(start + j) % out.length];
+    if (free(p)) { p[field] = value; return; }
+  }
+}
+
+/** With >= 8 accounts, every attacker user agent is some seller's integration agent, every attacker city is some
+ *  seller's conference city and at least one seller uses Tor, so city / UA / network type alone never identify an
+ *  attacker. Part of the deterministic definition (like ensureMethodCoverage). Never mutates its input. */
+export function ensureDiversity(personas) {
+  const out = personas.map(p => ({ ...p }));
+  if (out.length < 8) return out;
+  ATTACK_USER_AGENTS.forEach((ua, j) => cover(out, 'integration', ua, j, p => p.integration == null));
+  ATTACKER_CITIES.forEach(([country, city]) => cover(out, 'conference', { country, city }, `${country}:${city}`,
+    p => p.conference == null && p.home.country !== country, (a, b) => a?.country === b.country && a?.city === b.city));
+  cover(out, 'torHabit', true, 'tor', p => !p.torHabit);
+  return out;
 }
 
 /** With >= 4 accounts every MFA method appears at least once (so every campaign has an eligible target). Deterministic:

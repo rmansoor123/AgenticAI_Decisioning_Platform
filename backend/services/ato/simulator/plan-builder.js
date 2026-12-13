@@ -1,5 +1,6 @@
 // backend/services/ato/simulator/plan-builder.js — collects events in generation order, then sorts by ts and assigns ids.
 import { createHash } from 'crypto';
+import { hashInt } from './rng.js';
 
 export const MIN = 60e3;
 export const HOUR = 3600e3;
@@ -17,6 +18,7 @@ export function stagesOf(types, { hijack = false } = {}) {
   return STAGES.filter(s => reached[s]);
 }
 
+const SESSION_PLACEHOLDER = '\u0000ses:';
 const DEFAULTS = Object.freeze({ sessionId: null, deviceFingerprint: null, ip: null, geo: null, userAgent: null, outcome: null, mfaMethod: null, change: null, amount: null, channel: 'web' });
 
 export class PlanBuilder {
@@ -28,9 +30,11 @@ export class PlanBuilder {
     this.sessionSeq = 0;
   }
 
+  /** A placeholder; the real `SES-<idPrefix>-<seq>` is assigned in finalize() in ts order (fix round 1 I1), so a
+   *  session's number reflects when it started, never whether a campaign or benign traffic generated it. */
   session() {
     this.sessionSeq += 1;
-    return `SES-${this.idPrefix}-${String(this.sessionSeq).padStart(5, '0')}`;
+    return `${SESSION_PLACEHOLDER}${this.sessionSeq}`;
   }
 
   emit(fields) {
@@ -44,15 +48,25 @@ export class PlanBuilder {
   finalize() {
     const order = [...this.items].sort((a, b) => a.ts - b.ts || a.k - b.k);
     const idOf = new Map();
+    const sessionOf = new Map();
+    const sessionFor = (placeholder) => {
+      if (placeholder == null) return null;
+      if (!sessionOf.has(placeholder)) sessionOf.set(placeholder, `SES-${this.idPrefix}-${String(sessionOf.size + 1).padStart(5, '0')}`);
+      return sessionOf.get(placeholder);
+    };
     const events = order.map((it, i) => {
       const eventId = `AEV-${this.idPrefix}-${String(i + 1).padStart(6, '0')}`;
       idOf.set(it.k, eventId);
-      const { k, ts, type, sellerId, ...rest } = it;
-      return { schemaVersion: 1, eventId, type, sellerId, ...DEFAULTS, ...rest, ts: new Date(ts).toISOString(), simulated: true, runId: this.runId };
+      const { k, ts, type, sellerId, sessionId, ...rest } = it;
+      return { schemaVersion: 1, eventId, type, sellerId, ...DEFAULTS, ...rest, sessionId: sessionFor(sessionId), ts: new Date(ts).toISOString(), simulated: true, runId: this.runId };
     });
+    const realSession = (p) => {
+      if (!sessionOf.has(p)) throw new Error('label references a session no event opened');
+      return sessionOf.get(p);
+    };
     const labels = this.labels.map(l => ({
       labelId: `GT-${l.campaignId}-${l.sellerId}`, runId: this.runId, campaignId: l.campaignId, attackType: l.attackType,
-      sellerId: l.sellerId, sessionIds: [...l.sessionIds], eventIds: l.eventKeys.map(k => idOf.get(k)), stagesReached: l.stages, simulated: true
+      sellerId: l.sellerId, sessionIds: l.sessionIds.map(realSession), eventIds: l.eventKeys.map(k => idOf.get(k)), stagesReached: l.stages, simulated: true
     }));
     return { events, labels };
   }
@@ -81,3 +95,14 @@ export function emitLogin(b, a) {
 export function bankFor(runId, sellerId, n, last4) {
   return { token: `btok_${createHash('sha256').update(`${runId}:${sellerId}:${n}`).digest('hex').slice(0, 24)}`, last4: String(Math.abs(last4) % 10000).padStart(4, '0') };
 }
+
+// Shared value builders (fix round 1 I2): attacker and benign events draw every identifier and value from the same
+// formats and ranges, so no field encodes role.
+/** One opaque device fingerprint format for every device; the key (seller slot or campaign slot) is hashed away. */
+export const fingerprintFor = (runId, key) => `fp:${createHash('sha256').update(`fp:${runId}:${key}`).digest('hex').slice(0, 24)}`;
+/** A changed email address: the seller's local part plus an opaque 6-hex suffix. */
+export const changedEmailFor = (sellerId, key) => `${sellerId.toLowerCase()}.${createHash('sha256').update(`email:${key}`).digest('hex').slice(0, 6)}@example.test`;
+/** A synthetic phone number in the +1-555 fiction range. */
+export const phoneFor = (key) => `+1-555-${String(hashInt(`phone:${key}`) % 10000).padStart(4, '0')}`;
+/** Payout amount, one range for everyone. */
+export const payoutAmount = (rng) => rng.int(100, 9000);

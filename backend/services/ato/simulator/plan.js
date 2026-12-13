@@ -2,16 +2,17 @@
 /**
  * One simulator run as a pure, seeded plan (R10): identities, IP reputation, benign events (history + live window),
  * campaign events and ground-truth labels. Same (seed, anchor, sellers, minutes, historyDays, campaigns) -> identical
- * plan. The MFA coverage pass (ensureMethodCoverage over the sellerId-sorted personas) is part of that definition (F10),
+ * plan. The coverage passes (ensureMethodCoverage, then ensureDiversity, over the sellerId-sorted personas) and the
+ * IP allocation order (members, then benign, then campaigns in PROCESS_ORDER) are part of that definition (F10),
  * so the input order of sellers does not matter. Events come out ts-ordered (globally, hence per seller): the runner
  * publishes them in this order and ingestion relies on insertion order tracking ts. Nothing here touches the database
  * or Kafka (runner.js writes it).
  */
 import { DEFAULT_WORLD_SEED, RUN_ID_RE, SELLER_ID_RE } from '../constants.js';
 import { createRng, hashInt } from './rng.js';
-import { ipFor, reputationFor } from './ip-pool.js';
-import { personaFor, ensureMethodCoverage } from './personas.js';
-import { PlanBuilder, MIN, DAY, bankFor } from './plan-builder.js';
+import { IpAllocator, reputationFor } from './ip-pool.js';
+import { personaFor, ensureMethodCoverage, ensureDiversity } from './personas.js';
+import { PlanBuilder, MIN, DAY, bankFor, fingerprintFor, phoneFor } from './plan-builder.js';
 import { planBenign } from './benign.js';
 import { CAMPAIGNS } from './campaigns.js';
 import { ATTACK_TYPES } from './ground-truth-store.js';
@@ -22,16 +23,19 @@ export const MIN_SELLERS_WITH_CAMPAIGNS = 8;
 const PROCESS_ORDER = Object.freeze(['mfa_fatigue', 'sim_swap', 'credential_stuffing', 'phishing', 'session_hijack']);
 const iso = (ms) => new Date(ms).toISOString();
 
-function memberFor(seller, persona, runId) {
+// Every address comes from the plan's one IpAllocator (fix round 1): VPN and Tor exits are shared by several sellers,
+// offices by their staff, and attacker infrastructure is drawn later from the same spans.
+function memberFor(seller, persona, runId, alloc) {
   const id = seller.sellerId;
   return {
     seller: { sellerId: id, country: seller.country ?? null },
     persona,
-    fingerprints: Array.from({ length: persona.deviceCount }, (_, i) => `fp:${runId}:${id}:${i}`),
-    homeIp: ipFor('residential', hashInt(`res:${id}`) % 40000),
-    mobileIp: ipFor('mobile', hashInt(`mob:${id}`) % 30000),
-    vpnIp: ipFor('vpn', hashInt(`vpn:${id}`) % 2000),
-    officeIp: persona.office ? ipFor('residential', 40000 + (hashInt(persona.office) % 100)) : null
+    fingerprints: Array.from({ length: persona.deviceCount }, (_, i) => fingerprintFor(runId, `${id}:${i}`)),
+    homeIp: alloc.ip('residential', `home:${id}`),
+    mobileIp: alloc.ip('mobile', `mobile:${id}`),
+    vpnIp: alloc.ip('vpn', `exit:${hashInt(`vpn:${id}`) % 40}`),
+    torIp: alloc.ip('tor', `exit:${hashInt(`tor:${id}`) % 20}`),
+    officeIp: persona.office ? alloc.ip('residential', persona.office) : null
   };
 }
 
@@ -41,7 +45,7 @@ function identityFor(m, runId, historyFrom) {
   return {
     sellerId: id, country: m.seller.country ?? m.persona.home.country,
     email: `${id.toLowerCase()}@example.test`,
-    phone: `+1-555-${String(hashInt(`phone:${id}`) % 10000).padStart(4, '0')}`,
+    phone: phoneFor(id),
     mfa: method === 'none' ? { enabled: false, method: null, enrolledAt: null } : { enabled: true, method, enrolledAt: iso(historyFrom - 30 * DAY) },
     bank: bankFor(runId, id, 'initial', hashInt(`last4:${id}`)),
     passwordChangedAt: iso(historyFrom - 60 * DAY), state: 'ACTIVE', lockReason: null, watchUntil: null,
@@ -62,22 +66,24 @@ export function planRun({ runId, idPrefix = runId, seed, worldSeed = DEFAULT_WOR
   for (const s of sellers) if (!SELLER_ID_RE.test(String(s?.sellerId))) throw new Error('invalid sellerId');
   if (campaigns.length && sellers.length < MIN_SELLERS_WITH_CAMPAIGNS) throw new Error(`campaigns need at least ${MIN_SELLERS_WITH_CAMPAIGNS} sellers`);
 
-  const sorted = [...sellers].sort((a, b) => a.sellerId.localeCompare(b.sellerId));
-  const personas = ensureMethodCoverage(sorted.map(s => personaFor(s, worldSeed)));
-  const members = sorted.map((seller, i) => memberFor(seller, personas[i], runId));
+  // Code-point order (not localeCompare): identical on every host whatever its locale/ICU data.
+  const sorted = [...sellers].sort((a, b) => (a.sellerId < b.sellerId ? -1 : a.sellerId > b.sellerId ? 1 : 0));
+  const personas = ensureDiversity(ensureMethodCoverage(sorted.map(s => personaFor(s, worldSeed))));
+  const alloc = new IpAllocator();
+  const members = sorted.map((seller, i) => memberFor(seller, personas[i], runId, alloc));
   const liveTo = anchorMs;
   const liveFrom = anchorMs - minutes * MIN;
   const historyFrom = liveFrom - historyDays * DAY;
 
   const b = new PlanBuilder({ runId, idPrefix });
-  planBenign(b, { members, seed, idPrefix, fromMs: historyFrom, toMs: liveTo });
+  planBenign(b, { members, seed, idPrefix, fromMs: historyFrom, toMs: liveTo, alloc });
   const taken = new Set();
   const campaignRuns = [];
   const skipped = [];
   for (const type of PROCESS_ORDER) {
     if (!campaigns.includes(type)) continue;
     const campaignId = `CMP-${idPrefix}-${type}`;
-    const res = CAMPAIGNS[type](b, { members, rng: createRng(`campaign:${seed}:${idPrefix}:${type}`), campaignId, liveFrom, liveTo, taken, runId });
+    const res = CAMPAIGNS[type](b, { members, rng: createRng(`campaign:${seed}:${idPrefix}:${type}`), campaignId, liveFrom, liveTo, taken, runId, alloc });
     if (res.skipped) skipped.push({ campaignId, type, reason: res.skipped });
     else campaignRuns.push({ campaignId, type, targets: res.targets });
   }

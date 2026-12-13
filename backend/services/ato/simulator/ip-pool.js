@@ -29,3 +29,42 @@ export function reputationFor(ip) {
   const [lo, hi] = ABUSE[type];
   return { ip, asn: ASN[type], networkType: type, abuseScore: lo + (hashInt(`abuse:${ip}`) % (hi - lo + 1)), source: 'simulated' };
 }
+
+/** Shared index span per network type. Attacker and benign addresses are drawn from the same span by the same
+ *  allocator, so the address itself never encodes role (fix round 1, IP allocation ruling); only the network TYPE —
+ *  a real signal exposed through ip_reputation — differs by choice of type. */
+export const IP_SPANS = Object.freeze({ residential: 20000, mobile: 10000, vpn: 3000, hosting: 5000, tor: 254 });
+
+/** Inverse of ipFor: the allocation index of a simulated IP (null outside the reserved ranges). */
+export function ipIndexOf(ip) {
+  const type = networkTypeOf(ip);
+  if (!type) return null;
+  const o = ip.split('.').map(Number);
+  return type === 'tor' ? o[3] - 1 : o[2] * 254 + (o[3] - 1);
+}
+
+/** One allocator per plan, used for every address (benign homes, offices, hotels, VPN exits, integrations, attacker
+ *  infrastructure alike). Same key -> same IP; distinct keys never share an IP (linear probe inside the span).
+ *  Deterministic given the order of first requests, which planRun fixes. */
+export class IpAllocator {
+  constructor() {
+    this.byKey = new Map();
+    this.used = new Set();
+  }
+
+  ip(networkType, key) {
+    const span = IP_SPANS[networkType];
+    if (!span) throw new Error(`unknown network type: ${networkType}`);
+    const k = `${networkType}|${key}`;
+    if (this.byKey.has(k)) return this.byKey.get(k);
+    let n = hashInt(`ip:${k}`) % span;
+    for (let tries = 0; this.used.has(ipFor(networkType, n)); tries++) {
+      if (tries >= span) throw new Error(`ip span exhausted: ${networkType}`);
+      n = (n + 1) % span;
+    }
+    const ip = ipFor(networkType, n);
+    this.used.add(ip);
+    this.byKey.set(k, ip);
+    return ip;
+  }
+}
