@@ -7,11 +7,11 @@ import { BAND_RANK } from '../../agents/core/account-security/bands.js';
 import { STAGE_RANK } from '../../agents/core/account-security/kill-chain.js';
 import { AUTH_EVENT_TYPES } from '../../agents/core/account-security/event-types.js';
 import { ATO_POLICIES } from './policies/ato-pack.js';
+import { deepFreeze } from './constants.js';
 
 const RULES_URL = new URL('./config/ato-actions-v1.json', import.meta.url);
 const ACTION_OF = new Map(ATO_POLICIES.map(p => [p.policyId, p.action]));
 const bad = (why) => Object.assign(new Error(`invalid action rules: ${why}`), { code: 'action_rules_invalid' });
-const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
 
 /** Any text -> a safe reason code (lower-case [a-z0-9_], at most 60 characters). */
 export const reasonCode = (text) => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);

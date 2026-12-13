@@ -36,15 +36,14 @@ import { SafetyRateLimiter } from '../../agents/core/safety/llm-rate-limiter.js'
 import { getRedisClient, isRedisAvailable } from '../../shared/common/redis-client.js';
 import { GREY_REVIEW_TYPE } from '../../agents/specialized/session-timeline.js';
 import { runPrivate } from '../../agents/core/private-scope.js';
-import { errorCode, EVALUATE_EVENT_PREFIX } from './constants.js';
+import { errorCode, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE } from './constants.js';
 
 export { EVALUATE_EVENT_PREFIX };
 export const REVIEW_BUDGET_PREFIX = 'safety:spend:account_review';
 export const REVIEW_AGENT_ID = 'ATO_DETECTION';
 export const REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 20, sessionDedupeMs: 86400000, queueMax: 50, timeoutMs: 60000, reserveUsd: 0.02, dailyBudgetUsd: 0.5, callsPerMinute: 6 });
 const HOUR = 3600000;
-const VERDICT_RE = /^[A-Z_]{1,20}$/;
-const round6 = (n) => Math.round(n * 1e6) / 1e6;   // same grammar as prevention.js REVIEW_VERDICT_RE (not imported: it loads the rule configs)
+const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 export function reviewInput({ event, chain, band }) {
   return {
@@ -57,7 +56,7 @@ export function reviewInput({ event, chain, band }) {
 export function verdictOf(result) {
   const rec = result?.result?.recommendation || result?.result?.decision;
   const action = rec && typeof rec === 'object' ? rec.action : rec;
-  return typeof action === 'string' && VERDICT_RE.test(action) ? action : null;
+  return typeof action === 'string' && VERDICT_CODE_RE.test(action) ? action : null;
 }
 
 export class GreyZoneReviewer {

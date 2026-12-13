@@ -20,20 +20,20 @@
 import { createHash } from 'crypto';
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
-import { ACCOUNT_FIELD, errorCode } from './constants.js';
+import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, OUTCOMES, errorCode } from './constants.js';
 import { reasonCode } from './decide.js';
 import { KILL_CHAIN_CONFIG } from './kill-chain.js';
 import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 
 const TABLE = 'ato_actions';
 const PK = 'action_id';
-/** The one definition of the action outcomes (ruling m4 / F5): import it, never restate it. */
-export const OUTCOMES = Object.freeze(['would_have', 'flagged', 'case_opened', 'applied']);
+/** The action outcomes are defined once in constants.js (ruling m4 / F5); re-exported for existing importers. */
+export { OUTCOMES };
 const STAT_OF = Object.freeze(Object.fromEntries(OUTCOMES.map(o => [o, { would_have: 'wouldHave', flagged: 'flagged', case_opened: 'casesOpened', applied: 'applied' }[o]])));
 const AUDIT_TYPE_OF = Object.freeze({ flagged: 'account_security.action_flagged', case_opened: 'account_security.case_opened', applied: 'account_security.action_applied' });
 export const ROLLUP_EVERY_MS = 300000;
 export const ROLLUP_MAX = 200;
-export const CASE_TYPE = 'account_security';
+export const CASE_TYPE = ACCOUNT_SECURITY_CASE_TYPE;
 export const CASE_CHECKPOINT = 'ATO_ACTION';
 const ACTOR = 'ato-prevention';
 // H1: no key may contain "session" — the phase e audit sanitiser drops any such key.

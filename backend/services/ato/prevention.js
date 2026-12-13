@@ -25,12 +25,12 @@ import { PayoutHoldStore } from './payout-holds.js';
 import { ActionExecutor, ROLLUP_EVERY_MS } from './executor.js';
 import { createKillChainTracker } from './kill-chain.js';
 import { ACTION_RULES, effectiveBandOf, firedRules, reasonCode } from './decide.js';
-import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, errorCode } from './constants.js';
+import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE, errorCode } from './constants.js';
 
 export const SWEEP_EVERY_MS = 600000;
 export const REVIEWABLE_TYPES = new Set(['LOGIN_SUCCESS', 'PASSWORD_RESET_COMPLETED', 'EMAIL_CHANGED', 'PHONE_CHANGED', 'MFA_RESET', 'BANK_CHANGED', 'PAYOUT_REQUESTED']);
 /** The reviewer's verdict grammar (an upper-case action code, as the agent's decision actions are). */
-export const REVIEW_VERDICT_RE = /^[A-Z_]{1,20}$/;
+export const REVIEW_VERDICT_RE = VERDICT_CODE_RE;
 /** A reviewer reason is accepted only when it already is a code (fix round 1, review I1); anything else is rejected as
  *  REASON_INVALID, never transformed (a slug of free text is still free text and could carry an email). */
 export const REVIEW_REASON_RE = /^[a-z0-9_]{1,64}$/;

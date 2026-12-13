@@ -15,3 +15,12 @@ export const SCHEDULER_MIN_INTERVAL_MS = 1_800_000;
 // API and the scheduler can use it without statically loading the scoring config (m8).
 export const errorCode = (err) => String(err?.code || err?.name || 'error').slice(0, 64);
 export const EVALUATE_EVENT_PREFIX = 'AEV-EVAL-';   // events written by POST /api/ato/evaluate (Task 10); the reviewer skips them
+// Final fix m1/m2 (ruling m4 / F5): shared values and helpers defined once here (no config loads), imported elsewhere.
+/** The action outcomes of an ATO action record. */
+export const OUTCOMES = Object.freeze(['would_have', 'flagged', 'case_opened', 'applied']);
+/** The case type of executor cases (admin-gated in the case queue). */
+export const ACCOUNT_SECURITY_CASE_TYPE = 'account_security';
+/** A reviewer verdict / agent decision action code (upper case, as the agent's decision actions are). */
+export const VERDICT_CODE_RE = /^[A-Z_]{1,20}$/;
+/** Freezes an object graph in place (loaded configs). */
+export const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };

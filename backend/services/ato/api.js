@@ -27,7 +27,7 @@ import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 import { ActionStore } from './action-store.js';
 import { PayoutHoldStore } from './payout-holds.js';
 import { summarizeEvents, summarizeActions, summarizeChains } from './overview.js';
-import { errorCode } from './constants.js';
+import { errorCode, OUTCOMES } from './constants.js';
 import { BAND_RANK as RANK } from '../../agents/core/account-security/bands.js';
 
 const BANDS = Object.keys(RANK);
@@ -120,7 +120,6 @@ export const PREVENTION_STATUS_KEYS = Object.freeze({
   holdsExpired: 'count', challengesExpired: 'count', sweepFailed: 'count', reviews: 'counts', reviewSkippedBy: 'counts'
 });
 const ATO_POLICY_SET = new Set(Object.values(ATO_POLICY_IDS));
-const OUTCOMES = ['would_have', 'flagged', 'case_opened', 'applied'];
 const TIMELINE_DAYS = 30;
 export const ACTIONS_PAGE_MAX = 500;
 const TIMELINE_HOLDS_MAX = 50;

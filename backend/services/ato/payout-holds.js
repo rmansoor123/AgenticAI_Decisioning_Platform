@@ -8,6 +8,7 @@
  *  (controller ruling m3). Rows carry ids, amounts, versions, scores, stage and reason codes only (no PII). */
 import { createHash } from 'crypto';
 import { rowData, queryAllByRun, isIsoTs } from '../../agents/core/account-security/fields.js';
+import { ACCOUNT_SECURITY_CASE_TYPE } from './constants.js';
 
 const TABLE = 'ato_payout_holds';
 const PK = 'hold_id';
@@ -19,7 +20,7 @@ export const MAX_EXTENSION_MS = 2592000000;
 export const HOLD_LIST_WINDOW_MS = 2592000000;
 /** Executor case ids (executor.js _openCase): CASE-ATO-<12 upper-case hex>. */
 export const ATO_CASE_ID_RE = /^CASE-ATO-[0-9A-F]{12}$/;
-const CASE_TYPE = 'account_security';
+const CASE_TYPE = ACCOUNT_SECURITY_CASE_TYPE;
 export const holdIdFor = (eventId) => `HLD-${createHash('sha256').update(`hld:${eventId}`).digest('hex').slice(0, 16)}`;
 const invalid = (why) => Object.assign(new Error(`invalid hold change: ${why}`), { code: 'invalid_hold_change', reason: why });
 

@@ -6,9 +6,8 @@ import { readFileSync } from 'fs';
 import { KillChainStore } from '../../agents/core/account-security/kill-chain-store.js';
 import { advanceChain, emptyChain, stepFromEvent, validateKillChainConfig } from '../../agents/core/account-security/kill-chain.js';
 import { bandFor } from '../../agents/core/account-security/scorer.js';
-import { ACCOUNT_FIELD } from './constants.js';
+import { ACCOUNT_FIELD, deepFreeze } from './constants.js';
 
-const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
 const CONFIG_URL = new URL('./config/kill-chain-v2.json', import.meta.url);
 
 export function loadKillChainConfig(url = CONFIG_URL) {

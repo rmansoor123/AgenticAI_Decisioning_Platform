@@ -1,6 +1,7 @@
 // backend/services/ato/overview.js — the ATO Overview's open aggregates (no ids, no IPs, no contact data).
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { KILL_CHAIN_STAGES } from '../../agents/core/account-security/kill-chain.js';
+import { OUTCOMES } from './constants.js';
 
 const isBounds = (b) => b && Number.isFinite(b.greyFrom) && Number.isFinite(b.highFrom);
 
@@ -38,7 +39,7 @@ function commonBounds(seen) {
   return { greyFrom, highFrom };
 }
 
-const OUTCOME_KEYS = Object.freeze(['would_have', 'flagged', 'case_opened', 'applied']);
+const OUTCOME_KEYS = OUTCOMES;
 const zeroOutcomes = () => Object.fromEntries(OUTCOME_KEYS.map(k => [k, 0]));
 
 /** Actions in a window by policy, outcome and mode (open: counts only, no ids). */

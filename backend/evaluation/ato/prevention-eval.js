@@ -19,11 +19,12 @@ import { CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
 import { ATO_WEIGHTS } from '../../services/ato/scoring.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
 import { planFor, DATASET_DEFAULTS, ACCOUNT_TAKEOVER_TYPES } from './datasets.js';
+import { EVALUATE_EVENT_PREFIX as EVAL_EVENT_PREFIX } from '../../services/ato/constants.js';
 
 export const POSTURES = Object.freeze(['as_configured', 'enforced']);
 /** Who answered a challenge: the legitimate seller, or the attack type behind the challenged event. */
 export const ACTOR_CLASSES = Object.freeze(['legitimate', ...CAMPAIGN_TYPES]);
-export const EVAL_EVENT_PREFIX = 'AEV-EVAL-';
+export { EVAL_EVENT_PREFIX };   // defined once in services/ato/constants.js (final fix m2)
 const STATUSES = Object.freeze(['ISSUED', 'PASSED', 'FAILED', 'EXPIRED']);
 /** Private controls: kill switch off, so the private registry's modes are what the executor applies. */
 const EVAL_CONTROLS = Object.freeze({ isKillSwitchOn: () => false });
