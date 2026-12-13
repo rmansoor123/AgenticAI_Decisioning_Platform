@@ -1,0 +1,10 @@
+{
+  "version": "kill-chain-v1",
+  "description": "ATO kill chain (spec §6). Points per stage reached in the 7-day window, plus compression (two or more stages: full within 1 h, none after 24 h), the bank-change -> payout transition within 72 h, and a messaging-restriction precursor. Without ACCESS (a grey/high login or an in-session device/IP mismatch) the chain is capped below the high band. Changing a number requires a new version file.",
+  "windowDays": 7,
+  "stagePoints": { "ACCESS": 20, "PERSISTENCE": 15, "CASHOUT_SETUP": 20, "CASHOUT": 15 },
+  "compression": { "points": 20, "fullWithinHours": 1, "zeroAfterHours": 24 },
+  "transitions": [{ "from": "CASHOUT_SETUP", "to": "CASHOUT", "withinHours": 72, "points": 15, "code": "bank_to_payout_72h" }],
+  "precursor": { "points": 10, "code": "messaging_restriction_7d" },
+  "highRequiresAccess": true
+}
