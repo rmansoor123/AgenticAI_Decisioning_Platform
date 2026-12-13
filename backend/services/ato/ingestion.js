@@ -186,7 +186,8 @@ export class AtoIngestion {
       const d = existing || { deviceId: e.deviceId, sellerId, firstSeen: ts, lastSeen: ts, loginCount: 0, failedLoginCount: 0, challengeCount: 0, blockCount: 0, firstEventId: e.eventId, runId: e.runId, simulated: e.simulated };
       // New device = the first SUCCESSFUL login from it (a failed login or MFA challenge first must not consume the flag).
       // firstLoginEventId is set once, so a retry of that same event still reports it as new. Notification only; not a scoring input.
-      const firstLoginEventId = d.firstLoginEventId ?? (e.type === 'LOGIN_SUCCESS' ? e.eventId : undefined);
+      // A row from before this field existed that already counted a login is a known device: backfilled with 'legacy', never new.
+      const firstLoginEventId = d.firstLoginEventId ?? (existing && existing.loginCount > 0 ? 'legacy' : (e.type === 'LOGIN_SUCCESS' ? e.eventId : undefined));
       deviceNew = e.type === 'LOGIN_SUCCESS' && firstLoginEventId === e.eventId;
       if (d.lastEventId === e.eventId) { await this._applyRest(e, sellerId, identity); return { deviceNew }; }   // already counted by an earlier attempt
       const next = { ...d, lastEventId: e.eventId, ...(firstLoginEventId ? { firstLoginEventId } : {}) };

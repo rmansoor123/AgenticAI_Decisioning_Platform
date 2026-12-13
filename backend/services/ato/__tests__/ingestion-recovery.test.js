@@ -114,6 +114,30 @@ describe('new device means the first successful login from it', () => {
   });
 });
 
+describe('device rows from before firstLoginEventId existed', () => {
+  const seed = async (over) => {
+    await ing.ingest(raw(1, { type: 'LOGIN_FAILED', outcome: 'failure', ts: '2026-12-11T23:50:00.000Z' }));
+    const { firstLoginEventId, ...legacy } = rows(db, 'auth_devices')[0];
+    await ing.stores.devices.save({ ...legacy, ...over });
+    notifier.onAuthEvent.mockClear();
+  };
+  const loginFlag = () => notifier.onAuthEvent.mock.calls.map(([e, o]) => [e.type, o.deviceNew]);
+  it('a known legacy device (logins > 0, no firstLoginEventId) is not new: no false new-sign-in after deploy', async () => {
+    await provision();
+    await seed({ loginCount: 3 });
+    await ing.ingest(raw(2, { ts: '2026-12-11T23:52:00.000Z' }));
+    expect(loginFlag()).toEqual([['LOGIN_SUCCESS', false]]);
+    await ing.ingest(raw(3, { sessionId: 'SES-R-2', ts: '2026-12-11T23:53:00.000Z' }));
+    expect(loginFlag()).toEqual([['LOGIN_SUCCESS', false], ['LOGIN_SUCCESS', false]]);
+  });
+  it('a legacy row with no successful login yet (created by a failed login) is still new on its first success', async () => {
+    await provision();
+    await seed({ loginCount: 0 });
+    await ing.ingest(raw(2, { ts: '2026-12-11T23:52:00.000Z' }));
+    expect(loginFlag()).toEqual([['LOGIN_SUCCESS', true]]);
+  });
+});
+
 describe('identity read failure', () => {
   it('applies nothing, notifies nobody and counts the failure', async () => {
     await provision();
