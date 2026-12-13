@@ -63,18 +63,57 @@ export const sessionView = (s) => ({
 export const deviceView = (d) => ({ deviceId: short(d.deviceId), firstSeen: d.firstSeen, lastSeen: d.lastSeen, loginCount: d.loginCount, failedLoginCount: d.failedLoginCount, challengeCount: d.challengeCount, trust: d.trust });
 export const journalView = (j) => ({ entryId: j.entryId, field: j.field, before: maskChangeValue(j.field, j.before), after: maskChangeValue(j.field, j.after), actor: j.actor, sessionId: j.sessionId ?? null, sourceEventId: j.sourceEventId, compensates: j.compensates ?? null, ts: j.ts });
 
-/** One component's status: boot's { enabled, reason } plus the live status() counters (codes and counts only). */
-function componentStatus(base, live) {
-  const out = { ...(base || { enabled: false, reason: 'not_started' }) };
-  if (!live) return out;
-  try {
-    Object.assign(out, live.status());
-  } catch (err) {
-    out.statusError = safeCode(err);
+/** Open /status whitelist (controller ruling on T10 concern 2): only these keys, each of a declared kind, reach the open
+ *  route; any other field a status() grows later is dropped, never passed through. Kinds: codes, counts, booleans, timestamps. */
+const CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
+const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const KIND = {
+  bool: (v) => typeof v === 'boolean',
+  count: (v) => Number.isFinite(v),
+  code: (v) => typeof v === 'string' && CODE_RE.test(v),
+  ts: (v) => typeof v === 'string' && TS_RE.test(v),
+  counts: (v) => v && typeof v === 'object' && !Array.isArray(v),
+  latency: (v) => v && typeof v === 'object' && !Array.isArray(v)
+};
+const COMMON_KEYS = { enabled: 'bool', reason: 'code', statusError: 'code' };
+export const INGESTION_STATUS_KEYS = Object.freeze({
+  ...COMMON_KEYS, topic: 'code', groupId: 'code', consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
+  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', rejectedBy: 'counts',
+  lastEventTs: 'ts', lastIngestedAt: 'ts', lastFailureCode: 'code', latencyMs: 'latency'
+});
+export const SCHEDULER_STATUS_KEYS = Object.freeze({
+  ...COMMON_KEYS, intervalMs: 'count', worldSeed: 'count', ticks: 'count', lastTickAt: 'ts', lastProduced: 'count', lastError: 'code'
+});
+function pickValue(kind, v) {
+  if (v === null) return null;
+  if (!KIND[kind](v)) return undefined;
+  if (kind === 'counts') return Object.fromEntries(Object.entries(v).filter(([k, n]) => CODE_RE.test(k) && Number.isFinite(n)));
+  if (kind === 'latency') return Object.fromEntries(['p50', 'p95', 'samples'].filter(k => k in v).map(k => [k, Number.isFinite(v[k]) ? v[k] : null]));
+  return v;
+}
+function whitelist(obj, keys) {
+  const out = {};
+  for (const [k, kind] of Object.entries(keys)) {
+    if (!(k in obj)) continue;
+    const v = pickValue(kind, obj[k]);
+    if (v !== undefined) out[k] = v;
   }
-  // a component that switched itself off (e.g. the scheduler halting on a missing table) must not read enabled:false, reason:null
-  if (out.enabled === false && !out.reason) out.reason = out.lastError ? `halted:${out.lastError}` : 'halted';
   return out;
+}
+
+/** One component's status: boot's { enabled, reason } plus the live status() counters, filtered through `keys`. */
+function componentStatus(base, live, keys) {
+  const out = { ...(base || { enabled: false, reason: 'not_started' }) };
+  if (live) {
+    try {
+      Object.assign(out, live.status());
+    } catch (err) {
+      out.statusError = safeCode(err);
+    }
+    // a component that switched itself off (e.g. the scheduler halting on a missing table) must not read enabled:false, reason:null
+    if (out.enabled === false && !out.reason) out.reason = CODE_RE.test(String(out.lastError ?? '')) ? `halted:${out.lastError}` : 'halted';
+  }
+  return whitelist(out, keys);
 }
 
 export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = requireSafetyAdminRead() }) {
@@ -93,7 +132,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, adminRead = require
 
   router.get('/status', (_req, res) => {
     const rt = getRuntime?.() || null;
-    res.json({ success: true, data: { ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion), scheduler: componentStatus(rt?.schedulerStatus, rt?.scheduler) } });
+    res.json({ success: true, data: { ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion, INGESTION_STATUS_KEYS), scheduler: componentStatus(rt?.schedulerStatus, rt?.scheduler, SCHEDULER_STATUS_KEYS) } });
   });
 
   router.get('/overview', async (req, res) => {

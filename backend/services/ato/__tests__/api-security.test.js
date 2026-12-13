@@ -12,11 +12,12 @@ const TOKEN = 'test-admin-token';
 const now = Date.now();
 const iso = (minAgo) => new Date(now - minAgo * 60e3).toISOString().replace(/\.\d{3}Z$/, '.000Z');
 const raw = (n, over) => ({ schemaVersion: 1, eventId: `AEV-API-${n}`, type: 'LOGIN_SUCCESS', sellerId: 'SLR-A1', sessionId: 'SES-API-1', deviceFingerprint: 'fp-api', ip: '198.19.0.7', geo: { city: 'Amsterdam', country: 'NL' }, userAgent: 'Mozilla/5.0 api', outcome: 'success', mfaMethod: null, channel: 'web', change: null, amount: null, ts: iso(30), simulated: true, runId: RUN, ...over });
-let server, base, db, broken;
+let server, base, db, broken, ingRef;
 const statusRuntimes = {
   stopped: { ingestionStatus: { enabled: false, reason: 'stopped' }, ingestion: null, schedulerStatus: { enabled: false, reason: 'stopped' }, scheduler: null },
   failed: { ingestionStatus: { enabled: false, reason: 'start_failed:ECONNREFUSED' }, ingestion: null, schedulerStatus: { enabled: false, reason: 'scheduler_unavailable' }, scheduler: null },
   halted: { ingestionStatus: { enabled: true, reason: null }, ingestion: null, schedulerStatus: { enabled: true, reason: null, intervalMs: 1800000, worldSeed: 20261212 }, scheduler: { status: () => ({ enabled: false, intervalMs: 1800000, ticks: 2, lastTickAt: null, lastProduced: 10, lastError: '42P01' }) } },
+  extra: { ingestionStatus: { enabled: true, reason: null }, ingestion: { status: () => ({ topic: 'auth.events', ingested: 5, lastEmail: 'a@example.test', lastSellerId: 'SLR-LEAK', rejectedBy: { ts: 2, 'bad key <x>': 1, leak: 'a@example.test' }, latencyMs: { p50: 1, p95: 2, samples: 3, ip: '198.19.0.9' } }) }, schedulerStatus: { enabled: true, reason: null }, scheduler: { status: () => ({ enabled: true, ticks: 1, lastRunId: 'SIM-LEAK', lastEmail: 'a@example.test' }) } },
   throwing: { ingestionStatus: { enabled: true, reason: null }, ingestion: { status: () => { throw Object.assign(new Error('x slr-a1@example.test'), { code: 'E_STATUS' }); } }, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, scheduler: null }
 };
 
@@ -25,6 +26,7 @@ beforeAll(async () => {
   await new IdentityStore({ getDb: () => db }).provision({ sellerId: 'SLR-A1', country: 'NL', email: 'slr-a1@example.test', phone: '+1-555-0142', mfa: { enabled: false, method: null, enrolledAt: null }, bank: { token: 'btok_initial_secret', last4: '1111' }, passwordChangedAt: iso(9000), state: 'ACTIVE', lockReason: null, watchUntil: null, runId: RUN, simulated: true, createdAt: iso(9000) });
   await new IpReputationStore({ getDb: () => db }).save({ ip: '198.19.0.7', asn: 'AS64503', networkType: 'hosting', abuseScore: 70, source: 'simulated', runIds: [RUN], runId: RUN, simulated: true });
   const ing = createAtoIngestion({ getDb: () => db, getThresholds: () => ({}), log: () => {} });
+  ingRef = ing;
   await ing.ingest(raw(1, {}));
   await ing.ingest(raw(2, { type: 'EMAIL_CHANGED', ts: iso(25), change: { field: 'email', after: 'slr-a1.new@example.test' } }));
   await ing.ingest(raw(3, { type: 'BANK_CHANGED', deviceFingerprint: 'fp-other', ts: iso(20), change: { field: 'bank', after: { token: 'btok_attacker_secret', last4: '9999' } } }));
@@ -49,6 +51,8 @@ describe('open routes carry aggregates only (R9)', () => {
     const body = await (await get('/api/ato/security/status')).json();
     expect(body.data.ingestion).toMatchObject({ enabled: true, reason: null, ingested: 3, topic: 'auth.events', groupId: 'ato-ingestion' });
     expect(body.data.scheduler).toEqual({ enabled: false, reason: 'disabled_by_env' });
+    // the whitelist covers every key today's ingestion status() reports (nothing legitimate is dropped)
+    expect(Object.keys(body.data.ingestion).sort()).toEqual(['enabled', 'reason', ...Object.keys(ingRef.status())].sort());
     expect(JSON.stringify(body)).not.toMatch(/SLR-|@|198\.19/);
   });
   it('GET /overview aggregates the window', async () => {
@@ -73,6 +77,12 @@ describe('GET /status passes through boot reasons (codes only)', () => {
   it('a scheduler that halted itself reports a reason instead of enabled:false with reason null', async () => {
     const { data } = await (await get('/rt-halted/status')).json();
     expect(data.scheduler).toMatchObject({ enabled: false, reason: 'halted:42P01', ticks: 2 });
+  });
+  it('only whitelisted status keys reach the open route; unknown future fields are dropped', async () => {
+    const { data } = await (await get('/rt-extra/status')).json();
+    expect(data.ingestion).toEqual({ enabled: true, reason: null, topic: 'auth.events', ingested: 5, rejectedBy: { ts: 2 }, latencyMs: { p50: 1, p95: 2, samples: 3 } });
+    expect(data.scheduler).toEqual({ enabled: true, reason: null, ticks: 1 });
+    expect(JSON.stringify(data)).not.toMatch(/@|LEAK|198\.19|<x>/);
   });
   it('a throwing ingestion status() degrades to a code (no message)', async () => {
     const res = await get('/rt-throwing/status');
