@@ -13,7 +13,7 @@ const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/ato/tables.js')
 // scan covers it) and the security API that serves their output (Task 10).
 const DETECTION_ENTRIES = ['services/ato/ingestion.js', 'services/ato/scoring.js', 'services/ato/signals.js', 'services/ato/boot.js', 'services/ato/api.js', 'services/ato/overview.js',
   'services/ato/kill-chain.js', 'services/ato/policies/ato-pack.js', 'services/ato/decide.js', 'services/ato/executor.js',
-  'services/ato/payout-holds.js'].map(p => path.join(BACKEND, p));
+  'services/ato/payout-holds.js', 'services/ato/prevention.js'].map(p => path.join(BACKEND, p));
 const TABLE = 'ato_ground_truth';
 
 /** F1: the table-name check as one helper, so the self-test exercises the exact predicate the scan uses. */

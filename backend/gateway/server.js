@@ -1195,8 +1195,10 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
 
 // ATO-1 identity signals (docs/superpowers/specs/2026-12-12-ato-design.md): Kafka auth.events ingestion + deterministic
 // scoring. Never blocks boot: Kafka down, ATO_INGESTION=false or migration 022 missing -> ingestion OFF with a reason
-// on GET /api/ato/security/status. Scores are recorded only; nothing is stepped up, revoked, held or locked.
-await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
+// on GET /api/ato/security/status. ATO-2 prevention (kill chain -> rules -> executor) starts after ingestion with the
+// policy modes, kill switch (real SafetyControls) and audit read live from the safety runtime; every ATO policy starts
+// in shadow, so only would-have records are written. ATO_PREVENTION=false or migration 023 missing -> prevention OFF.
+await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
 
 // Observability
 app.use('/api/observability', observabilityRouter);

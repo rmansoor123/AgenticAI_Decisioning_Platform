@@ -9,6 +9,8 @@
  * silently dropped. Every write before the commit marker is safe to repeat: sessions and the identity are overwritten
  * with the same values, the journal id is deterministic (JRN-<eventId>, an existing entry is accepted), and a device
  * remembers the last event it counted (`lastEventId`), so a retry or re-delivery of that event never counts twice.
+ * ATO-2: after the commit marker a scored event and its raw features (never stored) go to the prevention pipeline
+ * (setPrevention). Its failure is counted (`preventionFailed`) and logged by code; it never fails or retries the ingest.
  */
 import { EventStore } from '../../agents/core/account-security/events.js';
 import { SessionStore } from '../../agents/core/account-security/sessions.js';
@@ -55,8 +57,12 @@ export class AtoIngestion {
     this.lastPollErrorCode = null;
     this._loggedStep = null;         // `${backoff}:${code}` of the last logged poll failure (one line per step)
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.prevention = null;
   }
+
+  /** Plan ATO-2: prevention runs after the commit marker; it never fails or retries an ingest (failures are counted). */
+  setPrevention(prevention) { this.prevention = prevention; }
 
   _reject(reason, eventId) {
     this.stats.rejected++;
@@ -110,18 +116,21 @@ export class AtoIngestion {
     if (SCORED_TYPES.has(e.type)) {
       const { raw: featureRaw = null, ...score } = await this.scorer.score(e, sellerId, this.history);
       e.score = score;   // stored without raw: byte-identical to ATO-1 (plan ATO-2 ruling 4)
-      // eslint-disable-next-line no-unused-vars -- kept (never stored) for the post-commit prevention hook (ATO-2 Task 8)
-      raw = featureRaw;
+      raw = featureRaw;  // never stored: handed to the post-commit prevention hook only (the kill chain reads it)
     } else {
       e.score = null;
     }
     await this._applyState(e, sellerId, identity);
     const now = new Date(this.clock()).toISOString();
-    await this.stores.events.insert({ ...e, ingestedAt: now });
+    const stored = { ...e, ingestedAt: now };
+    await this.stores.events.insert(stored);
     this.stats.ingested++;
     this.stats.lastEventTs = e.ts;
     this.stats.lastIngestedAt = now;
     if (e.score) { this.latencies.push(e.score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
+    if (this.prevention && e.score) {
+      try { await this.prevention.handle(stored, { raw }); } catch (err) { this.stats.preventionFailed++; this.log(`[ato] prevention failed for ${eventId}: ${errorCode(err)}`); }
+    }
     return { status: 'ingested', eventId, score: e.score };
   }
 

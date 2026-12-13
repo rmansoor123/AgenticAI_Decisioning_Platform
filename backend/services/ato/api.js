@@ -80,7 +80,7 @@ const KIND = {
 const COMMON_KEYS = { enabled: 'bool', reason: 'code', statusError: 'code' };
 export const INGESTION_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, topic: 'code', groupId: 'code', consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
-  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', rejectedBy: 'counts',
+  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', preventionFailed: 'count', rejectedBy: 'counts',
   lastEventTs: 'ts', lastIngestedAt: 'ts', lastFailureCode: 'code', latencyMs: 'latency'
 });
 export const SCHEDULER_STATUS_KEYS = Object.freeze({

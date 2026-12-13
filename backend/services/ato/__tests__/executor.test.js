@@ -19,6 +19,9 @@ const event = (over = {}) => ({ eventId: 'AEV-EX-000001', type: 'BANK_CHANGED', 
 const decision = (over = {}) => ({ score: 84, effectiveBand: 'high', chain: { stage: 'CASHOUT_SETUP', score: 75, startedAt: TS }, reasonCodes: ['event_high', 'stage_cashout_setup', 'factor_device_new'], agentReview: null, weightsVersion: 'ato-weights-v4', ...over });
 const PII = /198\.19|UA-SECRET|example\.test|btok_|\+1-555|phishing|sim_swap|hijack|fatigue|stuffing/;
 let db, audit, registry, modes, ex, sessions, identities, issued, now;
+// Controller ruling (Task 7 re-review): null controls with a registry present = kill switch ON, so every executor built
+// with a registry gets readable controls with the switch off unless the test is about the kill switch.
+const CONTROLS_OFF = Object.freeze({ isKillSwitchOn: () => false });
 
 beforeEach(async () => {
   db = fakeQueryDb();
@@ -32,7 +35,7 @@ beforeEach(async () => {
   await sessions.save({ sessionId: 'SES-EX-1', sellerId: 'SLR-E1', status: 'ACTIVE', createdAt: TS, lastSeenAt: TS, ip: '198.19.0.7', userAgent: 'UA-SECRET', runId: RUN, simulated: true });
   issued = [];
   ex = new ActionExecutor({
-    getDb: () => db, getRegistry: () => registry, getAudit: () => audit, sessions, identities,
+    getDb: () => db, getRegistry: () => registry, getAudit: () => audit, getControls: () => CONTROLS_OFF, sessions, identities,
     stepUp: new StepUpService({ challenges: new StepUpStore({ getDb: () => db, accountField: 'sellerId' }), sessions }),
     holds: new PayoutHoldStore({ getDb: () => db }), clock: () => now, log: vi.fn(),
     onChallengeIssued: async (c) => { issued.push(c.challengeId); }
@@ -150,7 +153,7 @@ describe('promoted modes (unit tests only; promotions are the user\'s)', () => {
   it('block step-up falls back to sms when MFA is not enrolled; a throwing responder only adds a reason code', async () => {
     modes['TS-ATO-STEP-UP'] = 'block';
     await db.update('seller_identities', 'seller_id', 'SLR-E1', { ...(await identities.get('SLR-E1')), mfa: { enabled: false } });
-    const bad = new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => audit, sessions, identities,
+    const bad = new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => audit, getControls: () => CONTROLS_OFF, sessions, identities,
       stepUp: new StepUpService({ challenges: new StepUpStore({ getDb: () => db, accountField: 'sellerId' }), sessions }), holds: null, clock: () => now, log: vi.fn(),
       onChallengeIssued: async () => { throw Object.assign(new Error('x slr-e1@example.test'), { code: 'EResp' }); } });
     const r = await bad.execute({ rule: rule('STEP_UP'), event: event(), decision: decision() });
@@ -248,6 +251,9 @@ describe('fail-safe and isolation', () => {
     expect(r.reasonCodes).toContain('kill_switch');
     expect((await sessions.get('SES-EX-1')).status).toBe('ACTIVE');
     const unreadable = [
+      undefined,                                                     // no getControls given at all (constructor default)
+      () => null,                                                    // no controls while a registry is present (ruling)
+      () => undefined,                                               // getter returns nothing
       () => ({ isKillSwitchOn: () => { throw new Error('x'); } }),   // method throws
       () => ({}),                                                    // no isKillSwitchOn
       () => ({ isKillSwitchOn: true }),                              // not a function
@@ -269,7 +275,7 @@ describe('fail-safe and isolation', () => {
   it('a failing write is counted and logged by code only; a throwing audit never breaks the action', async () => {
     const log = vi.fn();
     const broken = { ...db, getById: async () => null, insert: async () => { throw Object.assign(new Error('boom slr-e1@example.test'), { code: 'EX_WRITE' }); } };
-    const bad = new ActionExecutor({ getDb: () => broken, getRegistry: () => registry, getAudit: () => audit, sessions, identities, stepUp: null, holds: null, log });
+    const bad = new ActionExecutor({ getDb: () => broken, getRegistry: () => registry, getAudit: () => audit, getControls: () => CONTROLS_OFF, sessions, identities, stepUp: null, holds: null, log });
     expect(await bad.execute({ rule: rule('REVOKE_SESSION'), event: event(), decision: decision() })).toBeNull();
     expect(bad.stats).toMatchObject({ failed: 1, lastFailureCode: 'EX_WRITE' });
     expect(log).toHaveBeenCalledWith('[ato] action TS-ATO-REVOKE-SESSION failed for AEV-EX-000001: EX_WRITE');
@@ -283,7 +289,7 @@ describe('fail-safe and isolation', () => {
   it('a throwing getAudit after the action is written never changes the outcome; the audit failure is counted separately', async () => {
     modes['TS-ATO-REVOKE-SESSION'] = 'block';
     const log = vi.fn();
-    const ex2 = new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => { throw new Error('getter down slr-e1@example.test'); }, sessions, identities, stepUp: null, holds: null, clock: () => now, log });
+    const ex2 = new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => { throw new Error('getter down slr-e1@example.test'); }, getControls: () => CONTROLS_OFF, sessions, identities, stepUp: null, holds: null, clock: () => now, log });
     const r = await ex2.execute({ rule: rule('REVOKE_SESSION'), event: event(), decision: decision() });
     expect(r.outcome).toBe('applied');
     expect((await sessions.get('SES-EX-1')).status).toBe('REVOKED');

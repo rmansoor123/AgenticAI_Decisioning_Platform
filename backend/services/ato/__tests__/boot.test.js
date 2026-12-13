@@ -258,3 +258,128 @@ describe('simulator schedule (R10: off by default; injected by the gateway, so b
     expect(rt.schedulerStatus).toEqual({ enabled: false, reason: 'stopped' });
   });
 });
+
+describe('prevention start (plan ATO-2 ruling 6: failure-isolated; ingestion unaffected)', () => {
+  const fakePrevention = () => ({ start: vi.fn(), stop: vi.fn(async () => {}), status: () => ({ decided: 0 }) });
+  const withPrevention = (over = {}) => {
+    const ing = fakeIngestion({ setPrevention: vi.fn() });
+    const prev = fakePrevention();
+    const createAtoPrevention = vi.fn(() => prev);
+    return { ing, prev, createAtoPrevention, opts: base({ createIngestion: () => ing, loadPrevention: vi.fn(async () => ({ createAtoPrevention })), getSafetyRuntime: () => ({ registry: { get: () => null }, audit: null }), ...over }) };
+  };
+  it('starts with ingestion, wires it into the ingestion and reports enabled', async () => {
+    const { ing, prev, createAtoPrevention, opts } = withPrevention();
+    const rt = await startAtoServices(opts);
+    expect(rt.preventionStatus).toEqual({ enabled: true, reason: null });
+    expect(ing.setPrevention).toHaveBeenCalledWith(prev);
+    expect(prev.start).toHaveBeenCalled();
+    const args = createAtoPrevention.mock.calls[0][0];
+    expect(args.getRegistry()).toEqual({ get: expect.any(Function) });
+    expect(opts.log).toHaveBeenCalledWith('[ato] prevention on (policy modes from the registry)');
+  });
+  it('migration 023 missing -> prevention OFF with a reason; ingestion stays on', async () => {
+    const getDb = () => ({ count: async (t) => { if (t === 'ato_actions') throw Object.assign(new Error('relation "ato_actions" does not exist'), { code: '42P01' }); return 0; } });
+    const { ing, createAtoPrevention, opts } = withPrevention({ getDb });
+    const rt = await startAtoServices(opts);
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+    expect(rt.preventionStatus).toEqual({ enabled: false, reason: 'migration_023_missing' });
+    expect(opts.log).toHaveBeenCalledWith('[ato] prevention OFF: migration_023_missing');
+    expect(createAtoPrevention).not.toHaveBeenCalled();
+    expect(ing.setPrevention).not.toHaveBeenCalled();
+    expect(rt.ingestion).toBe(ing);
+  });
+  it('ATO_PREVENTION=false, a bad module and ingestion OFF are reported by code', async () => {
+    expect((await startAtoServices(withPrevention({ env: { ATO_PREVENTION: 'false' } }).opts)).preventionStatus).toEqual({ enabled: false, reason: 'disabled_by_env' });
+    setAtoRuntime(null);
+    expect((await startAtoServices(withPrevention({ loadPrevention: async () => { throw Object.assign(new Error('/secret/x.json'), { code: 'kill_chain_config' }); } }).opts)).preventionStatus).toEqual({ enabled: false, reason: 'config_invalid:kill_chain_config' });
+    setAtoRuntime(null);
+    expect((await startAtoServices(withPrevention({ getStreamingBackendType: () => 'memory' }).opts)).preventionStatus).toEqual({ enabled: false, reason: 'ingestion_off' });
+  });
+  it('another probe failure and a start failure are reported by code only (no message)', async () => {
+    const getDb = () => ({ count: async (t) => { if (t === 'ato_actions') throw Object.assign(new Error('password=hunter2'), { code: 'ECONNRESET' }); return 0; } });
+    const a = withPrevention({ getDb });
+    expect((await startAtoServices(a.opts)).preventionStatus).toEqual({ enabled: false, reason: 'db_probe_failed:ECONNRESET' });
+    setAtoRuntime(null);
+    const b = withPrevention();
+    b.prev.start = vi.fn(() => { throw Object.assign(new Error('secret path'), { code: 'EPREV' }); });
+    const rt = await startAtoServices(b.opts);
+    expect(rt.preventionStatus).toEqual({ enabled: false, reason: 'start_failed:EPREV' });
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+    expect(JSON.stringify([...a.opts.log.mock.calls, ...b.opts.log.mock.calls])).not.toMatch(/hunter2|secret/);
+  });
+  it('without a safety runtime it still starts (shadow fallback is the executor\'s job)', async () => {
+    const { opts } = withPrevention({ getSafetyRuntime: () => null });
+    const rt = await startAtoServices(opts);
+    expect(rt.preventionStatus.enabled).toBe(true);
+    expect(opts.log).toHaveBeenCalledWith('[ato] prevention on (no policy registry: shadow fallback, nothing is applied)');
+  });
+  it('stop stops ingestion, then prevention, within the shared cap', async () => {
+    const { ing, prev, opts } = withPrevention();
+    await startAtoServices(opts);
+    expect(await stopAtoServices({ log: vi.fn() })).toBe('stopped');
+    expect(ing.stop).toHaveBeenCalled();
+    expect(prev.stop).toHaveBeenCalled();
+    expect(getAtoRuntime().preventionStatus).toEqual({ enabled: false, reason: 'stopped' });
+  });
+  it('a prevention stop that hangs is bounded by the shared cap (timeout reported, shutdown continues)', async () => {
+    const { prev, opts } = withPrevention();
+    prev.stop = vi.fn(() => new Promise(() => {}));
+    await startAtoServices(opts);
+    const log = vi.fn();
+    expect(await stopAtoServices({ timeoutMs: 20, log })).toBe('timeout');
+    expect(log).toHaveBeenCalledWith('[ato] prevention stop: stop_timeout');
+  });
+
+  // Controller ruling (Task 7 re-review): production passes the REAL SafetyControls; null controls never reach the
+  // executor once safety is bootstrapped, and before bootstrap the executor treats null controls as kill switch ON.
+  it('wiring: getControls returns the live safety runtime\'s SafetyControls once bootstrapped, null before', async () => {
+    const { getSafetyRuntime, setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
+    const { SafetyControls } = await import('../../../agents/core/safety/controls.js');
+    const before = getSafetyRuntime();
+    try {
+      setSafetyRuntime(null);
+      const { createAtoPrevention, opts } = withPrevention({ getSafetyRuntime });
+      await startAtoServices(opts);
+      const args = createAtoPrevention.mock.calls[0][0];
+      expect(args.getControls()).toBeNull();   // before bootstrap: the executor forces shadow (kill_switch)
+      expect(args.getRegistry()).toBeNull();
+      const controls = new SafetyControls({ store: { load: async () => ({}), save: async () => {} } });
+      setSafetyRuntime({ registry: { get: () => null }, audit: null, controls });
+      expect(args.getControls()).toBe(controls);
+      expect(args.getControls()).toBeInstanceOf(SafetyControls);
+    } finally {
+      setSafetyRuntime(before);
+    }
+  });
+  it('wiring: the real prevention factory forces shadow before safety bootstrap and honours the real controls after', async () => {
+    const { getSafetyRuntime, setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
+    const { SafetyControls } = await import('../../../agents/core/safety/controls.js');
+    const { createAtoPrevention } = await import('../prevention.js');
+    const before = getSafetyRuntime();
+    let captured;
+    try {
+      setSafetyRuntime(null);
+      const { opts } = withPrevention({ getSafetyRuntime, loadPrevention: async () => ({ createAtoPrevention: (a) => { captured = createAtoPrevention(a); return captured; } }) });
+      await startAtoServices(opts);
+      const mode = (id) => captured.executor._mode(id);
+      const registry = { get: (id) => ({ policyId: id, mode: 'block', version: 1 }) };
+      setSafetyRuntime({ registry, audit: null, controls: null });   // a registry but no controls: kill switch ON
+      expect(mode('TS-ATO-REVOKE-SESSION')).toEqual({ mode: 'shadow', version: 1, fallback: 'kill_switch' });
+      const controls = new SafetyControls({ store: { load: async () => ({}), save: async () => {} } });
+      await controls.init();
+      setSafetyRuntime({ registry, audit: null, controls });
+      expect(mode('TS-ATO-REVOKE-SESSION')).toEqual({ mode: 'block', version: 1, fallback: null });
+      setSafetyRuntime(null);
+      expect(mode('TS-ATO-REVOKE-SESSION')).toEqual({ mode: 'shadow', version: null, fallback: 'registry_unavailable' });
+    } finally {
+      setSafetyRuntime(before);
+      await stopAtoServices({ log: vi.fn() });
+    }
+  });
+  it('wiring: the gateway passes the safety runtime getter into startAtoServices', () => {
+    const src = readFileSync(path.join(BACKEND, 'gateway/server.js'), 'utf8');
+    const call = src.slice(src.indexOf('await startAtoServices('), src.indexOf(')', src.indexOf('await startAtoServices(')) + 1);
+    expect(call).toMatch(/\bgetSafetyRuntime\b/);
+    expect(src).toMatch(/import \{[^}]*\bgetSafetyRuntime\b[^}]*\} from '\.\.\/agents\/core\/safety\/index\.js'/);
+  });
+});

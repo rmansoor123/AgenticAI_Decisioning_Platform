@@ -12,6 +12,12 @@
  * The optional simulator schedule (R10) is off unless ATO_SIMULATOR_SCHEDULE=true and needs ingestion on. The gateway
  * injects it (startSchedule, runTick from simulator/scheduler.js): boot is a label-wall detection entry point and must
  * not reach the ground-truth module, even transitively. A scheduler start failure is reported, never thrown.
+ * ATO-2 prevention (plan ATO-2 ruling 6) starts after ingestion, lazily loaded (`./prevention.js`, never a static import:
+ * it validates the kill-chain and action-rule configs at load), and is failure-isolated: it needs ingestion and migration
+ * 023, and any failure leaves it OFF with a code-only reason (ingestion_off | disabled_by_env | migration_023_missing |
+ * db_probe_failed:<code> | config_invalid:<code> | start_failed:<code> | stopped) while ingestion and scoring continue
+ * unchanged. Policy modes, the kill switch (the real SafetyControls) and the audit log are read live from the injected
+ * safety runtime getter. stopAtoServices() stops it after ingestion (no new events), within the same timeoutMs cap.
  */
 import { isMissingAtoTable } from './tables.js';
 import { AUTH_TOPIC, INGESTION_GROUP, DEFAULT_WORLD_SEED, SCHEDULER_MIN_INTERVAL_MS, errorCode } from './constants.js';
@@ -28,6 +34,7 @@ export function startAtoServices(opts = {}) {
 }
 
 const loadIngestionModule = () => import('./ingestion.js');
+const loadPreventionModule = () => import('./prevention.js');
 
 /** The ingestion factory: the injected one, else createAtoIngestion from the lazily loaded module. null (ingestion OFF,
  *  reason weights_invalid:<code>) when loading fails: the scoring config is validated at that module's load. */
@@ -43,8 +50,8 @@ async function ingestionFactory(createIngestion, loadIngestion, off) {
   }
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, now = Date.now, log = console.log }) {
-  const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, loadPrevention = loadPreventionModule, now = Date.now, log = console.log }) {
+  const runtime = { ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, prevention: null, preventionStatus: { enabled: false, reason: 'ingestion_off' } };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
     if (String(env.ATO_INGESTION ?? 'true').toLowerCase() === 'false') off('disabled_by_env');
@@ -64,6 +71,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     runtime.ingestion = null;
     off(`start_failed:${errorCode(err)}`);
   }
+  await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, loadPrevention, log });
   startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log });
   setAtoRuntime(runtime);
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
@@ -81,6 +89,45 @@ async function startIngestion(runtime, ingestion, streaming) {
   runtime.ingestion = ingestion;
   runtime.streaming = streaming;
   runtime.ingestionStatus = { enabled: true, reason: null };
+}
+
+/** Plan ATO-2 ruling 6: prevention needs ingestion and migration 023; any failure leaves it OFF with a code-only reason.
+ *  The safety runtime is read at call time (never captured): before the safety bootstrap there is no registry (shadow
+ *  fallback) and no controls (the executor counts null controls with a registry as kill switch ON). */
+async function attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, loadPrevention, log }) {
+  const off = (reason) => {
+    runtime.prevention = null;
+    runtime.preventionStatus = { enabled: false, reason };
+    log(`[ato] prevention OFF: ${reason}`);
+  };
+  if (!runtime.ingestion) { runtime.preventionStatus = { enabled: false, reason: 'ingestion_off' }; return; }
+  if (String(env.ATO_PREVENTION ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  try { await getDb().count('ato_actions'); } catch (err) { return off(isMissingAtoTable(err) ? 'migration_023_missing' : `db_probe_failed:${errorCode(err)}`); }
+  let mod;
+  try {
+    mod = await loadPrevention();
+    if (typeof mod?.createAtoPrevention !== 'function') throw Object.assign(new Error('prevention module has no createAtoPrevention'), { code: 'prevention_module_invalid' });
+  } catch (err) { return off(`config_invalid:${errorCode(err)}`); }
+  let prevention = null;
+  try {
+    const safety = () => { try { return (typeof getSafetyRuntime === 'function' ? getSafetyRuntime() : null) ?? null; } catch { return null; } };
+    const reviewer = typeof createReviewer === 'function' ? await createReviewer({ env, getSafetyRuntime: safety, log }) : null;
+    prevention = mod.createAtoPrevention({
+      getDb, reviewer, log,
+      getRegistry: () => safety()?.registry ?? null,
+      getAudit: () => safety()?.audit ?? null,
+      getControls: () => safety()?.controls ?? null
+    });
+    prevention.start();
+    runtime.ingestion.setPrevention?.(prevention);
+    runtime.prevention = prevention;
+    runtime.preventionStatus = { enabled: true, reason: null };
+    log(safety()?.registry ? '[ato] prevention on (policy modes from the registry)' : '[ato] prevention on (no policy registry: shadow fallback, nothing is applied)');
+  } catch (err) {
+    if (prevention) { try { await prevention.stop?.({ timeoutMs: 1000 }); } catch { /* best effort */ } }
+    runtime.ingestion.setPrevention?.(null);
+    off(`start_failed:${errorCode(err)}`);
+  }
 }
 
 /** F4: inside its own try — a failure leaves ingestion as it is and reports start_failed:<code>; never throws into boot. */
@@ -104,7 +151,7 @@ function startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log 
 }
 
 /** Shutdown: stops the simulator schedule (awaiting an in-flight tick), then awaits ingestion stop() (which waits for an
- *  in-flight poll), all within timeoutMs. Never throws.
+ *  in-flight poll), then prevention stop() (reviewer drain + final rollup flush), all within timeoutMs. Never throws.
  *  Resolves 'stopped' | 'timeout' | 'error' | 'idle'. The runtime is kept with ingestion OFF (reason 'stopped'). */
 export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log } = {}) {
   let timer;
@@ -129,8 +176,17 @@ export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = conso
     if (!ingestion) return 'idle';
     runtime.ingestion = null;
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
-    const result = await Promise.race([Promise.resolve(ingestion.stop()).then(() => 'stopped'), timeout]);
+    let result = await Promise.race([Promise.resolve(ingestion.stop()).then(() => 'stopped'), timeout]);
     if (result === 'timeout') log('[ato] ingestion stop: stop_timeout');
+    // Prevention after ingestion (no new events): drains the reviewer and in-flight decisions, then flushes the
+    // would-have audit rollup. On an earlier timeout its race reports 'timeout' at once (the shared cap).
+    const prevention = runtime.prevention;
+    if (prevention) {
+      runtime.prevention = null;
+      runtime.preventionStatus = { enabled: false, reason: 'stopped' };
+      const p = await Promise.race([Promise.resolve().then(() => prevention.stop({ timeoutMs })).then(() => 'stopped'), timeout]);
+      if (p === 'timeout') { log('[ato] prevention stop: stop_timeout'); result = 'timeout'; }
+    }
     return result;
   } catch (err) {
     log(`[ato] ingestion stop: ${errorCode(err)}`);

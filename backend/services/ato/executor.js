@@ -8,9 +8,9 @@
  * TS-ATO-LOCK is never automatic, at ANY mode: at escalate AND block it opens a CRITICAL analyst case; no account state
  * changes. Step-up side effects (StepUpService mutates the live session) happen ONLY when the mode applies the action
  * (block); shadow/flag/escalate keep the would-have action in the action record alone.
- * No registry -> shadow (reason registry_unavailable); kill switch on, or controls that cannot be read -> shadow (reason
- * kill_switch): the executor never
- * applies without a readable mode. draft/retired -> nothing; an unknown mode -> would_have (reason unknown_mode).
+ * No registry -> shadow (reason registry_unavailable); kill switch on, no controls (null) while a registry is present, or
+ * controls that cannot be read -> shadow (reason kill_switch): the executor never applies without a readable mode and a
+ * readable, off kill switch (controller ruling, Task 7 re-review: production passes the real SafetyControls). draft/retired -> nothing; an unknown mode -> would_have (reason unknown_mode).
  * Action ids are a hash of (policyId, dedupe key): idempotent under re-delivery and one action per session / payout /
  * chain. Every record carries policyId, mode, policy version, score, weightsVersion, kill-chain stage and version and
  * reason codes, plus ids — no PII. Never throws: a failure is counted and logged by code. Audit (R8): individual
@@ -68,12 +68,13 @@ export class ActionExecutor {
     return { mode: p.mode, version, fallback: null };
   }
 
-  /** Kill switch (phase a): every policy runs in shadow. No controls (null) -> off. Controls that cannot be read (the
-   *  getter throws, no isKillSwitchOn function, or it throws) count as ON: fail safe (review T7 Minor 6). */
+  /** Kill switch (phase a): every policy runs in shadow. Only consulted once a registry is present. No controls (null or
+   *  undefined: safety not bootstrapped, or not wired) count as ON, as do controls that cannot be read (the getter throws,
+   *  no isKillSwitchOn function, or it throws): fail safe (review T7 Minor 6; controller ruling, Task 7 re-review). */
   _killSwitchOn() {
     try {
       const controls = this.getControls?.() ?? null;
-      if (controls === null) return false;
+      if (controls === null) return true;
       if (typeof controls.isKillSwitchOn !== 'function') return true;
       return controls.isKillSwitchOn() !== false;
     } catch {
@@ -205,6 +206,12 @@ export class ActionExecutor {
 
   _notify(type, record, summary, refs) {
     this._emit({ type, actor: ACTOR, subject: { kind: 'account', id: record[ACCOUNT_FIELD] }, summary, refs });
+  }
+
+  /** Audit for a hold that changed outside an action (sweeper expiry, analyst release/extension). Ids and codes only;
+   *  never awaited (notifyAudit), failure-isolated like every other audit entry. */
+  auditHoldChange(hold) {
+    this._notify('account_security.payout_hold_changed', { [ACCOUNT_FIELD]: hold.sellerId }, { holdStatus: hold.status, releaseReason: hold.releaseReason ?? null, policyVersion: hold.policyVersion ?? null }, [hold.actionId, hold.holdId].filter(Boolean));
   }
 
   _audit(record) {
