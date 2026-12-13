@@ -62,9 +62,9 @@ export const RECOVERY_CHECKLIST = Object.freeze([
   { step: 'UNLOCKED', action: 'unlock', label: 'Unlock (second reviewer)' }
 ])
 const RECOVERY_ORDER = ['OPENED', 'FROZEN', 'REVERIFIED', 'RESET', 'ROLLED_BACK', 'RELEASED', 'UNLOCKED']
-export function checklistRows(step, history = []) {
+export function checklistRows(step, history = [], status = null) {
   const reached = new Set((history || []).map(h => h.to))
-  const nextIdx = step === 'UNLOCKED' || step === 'CLOSED' ? -1 : RECOVERY_ORDER.indexOf(step) + 1
+  const nextIdx = step === 'UNLOCKED' || step === 'CLOSED' || status === 'RESOLVED' ? -1 : RECOVERY_ORDER.indexOf(step) + 1
   return RECOVERY_CHECKLIST.map(r => ({ ...r, state: reached.has(r.step) ? 'done' : RECOVERY_ORDER.indexOf(r.step) === nextIdx ? 'next' : 'pending' }))
 }
 export const secondReviewerNeeded = (action, { step, bankSelected = false } = {}) => action === 'unlock' || (action === 'rollback' && bankSelected) || (action === 'close_false_positive' && step !== 'OPENED')
@@ -81,7 +81,12 @@ const RECOVERY_ERRORS = Object.freeze({
   invalid_device: 'The claimant device must be a 12+ character device id prefix of this seller.',
   bank_not_restored: 'Restore the bank account before releasing held payouts (roll back the bank change first).',
   recovery_unavailable: 'Recovery is not available on this server.',
-  case_not_found: 'That recovery case was not found.'
+  case_not_found: 'That recovery case was not found.',
+  identity_not_found: 'No account identity is on record for this seller.',
+  not_frozen: 'The account must be frozen first.',
+  invalid_window: 'The requested window start is not valid for this seller.',
+  invalid_source_case: 'The source case does not belong to this seller.',
+  invalid_request: 'The request was not valid: check the fields and try again.'
 })
 export const recoveryErrorText = (code) => RECOVERY_ERRORS[code] ?? code
 export const maskToken = (t) => (t ? `${String(t).slice(0, 4)}…${String(t).slice(-2)}` : '')

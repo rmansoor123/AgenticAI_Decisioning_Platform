@@ -69,4 +69,9 @@ describe('recovery UI helpers (ATO-3 Task 15)', () => {
     expect(maskToken('tok-alice-0123456789abcdef')).toBe('tok-…ef');
     expect(maskToken('')).toBe('');
   });
+  it('minor codes read plainly; a RESOLVED case has no next row', () => {
+    for (const code of ['identity_not_found', 'not_frozen', 'invalid_window', 'invalid_source_case', 'invalid_request']) expect(recoveryErrorText(code)).not.toBe(code);
+    const rows = checklistRows('REVERIFIED', [{ to: 'FROZEN' }, { to: 'REVERIFIED' }], 'RESOLVED');
+    expect(rows.map(r => r.state)).toEqual(['done', 'done', 'pending', 'pending', 'pending', 'pending']);
+  });
 });

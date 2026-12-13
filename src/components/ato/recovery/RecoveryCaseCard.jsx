@@ -1,7 +1,7 @@
 // One recovery case (admin): guarded checklist, the next step's form, the second-reviewer gate (a one-time token field,
 // never stored), case holds, notification log (masked recipients) and history. All text from the server is rendered as
 // React children only.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ShieldCheck, CheckCircle2, Circle, ArrowRightCircle, Mail } from 'lucide-react'
 import { recoveryRequest } from '../atoApi'
 import { loadReviewerToken } from '../../trust-safety/adminToken'
@@ -24,16 +24,21 @@ export default function RecoveryCaseCard({ caseId, onChanged }) {
   const [closeReason, setCloseReason] = useState(CLOSE_REASONS[0])
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
-  const load = useCallback(() => recoveryRequest(`/cases/${encodeURIComponent(caseId)}`, { admin: true }).then(setDetail).catch(e => setError(recoveryErrorText(e.message))), [caseId])
+  const adminText = (e) => (e.adminRequired ? 'The admin token was rejected (set it on the Review Queue page).' : recoveryErrorText(e.message))
+  const current = useRef(caseId)
+  current.current = caseId
+  const load = useCallback((id = caseId) => recoveryRequest(`/cases/${encodeURIComponent(id)}`, { admin: true }).then(d => { if (current.current === id) setDetail(d) }).catch(e => { if (current.current === id) setError(adminText(e)) }), [caseId])
   useEffect(() => { setDetail(null); setGroups(null); setSelected([]); setBankSelected(false); setSecond(''); setError(null); load() }, [caseId, load])
   const step = detail?.case.step
   useEffect(() => {
     if (step !== 'RESET') return
-    recoveryRequest(`/cases/${encodeURIComponent(caseId)}/rollback-candidates`, { admin: true }).then(d => setGroups(d.groups)).catch(e => setError(recoveryErrorText(e.message)))
+    let live = true
+    recoveryRequest(`/cases/${encodeURIComponent(caseId)}/rollback-candidates`, { admin: true }).then(d => { if (live) setGroups(d.groups) }).catch(e => { if (live) setError(adminText(e)) })
+    return () => { live = false }
   }, [caseId, step])
   if (!detail) return <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 text-sm text-gray-500">{error || 'Loading case…'}</section>
   const c = detail.case
-  const rows = checklistRows(c.step, c.history)
+  const rows = checklistRows(c.step, c.history, c.status)
   const next = rows.find(r => r.state === 'next')?.action ?? null
   const needSecond = (action) => secondReviewerNeeded(action, { step: c.step, bankSelected })
   const run = async (action, body = {}) => {
