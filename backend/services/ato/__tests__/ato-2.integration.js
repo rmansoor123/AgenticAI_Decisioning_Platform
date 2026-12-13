@@ -266,7 +266,8 @@ describe('ATO-2 on the real stack (all ATO policies shadow, read-only registry a
     expect(await countTables(db(), ['cases', 'payouts'])).toEqual({ cases: countsBefore.cases, payouts: countsBefore.payouts });
     const sessions = await queryAllByRun(db(), 'auth_sessions', RUN_ID);
     expect(sessions.length).toBeGreaterThan(0);
-    const touched = sessions.filter(s => s.stepUpRequired !== undefined || s.stepUpChallengeId !== undefined || s.stepUpSatisfied !== undefined || ['ato_policy', 'step_up_failed'].includes(s.revokedReason));
+    const touched = sessions.filter(s => s.stepUpRequired !== undefined || s.stepUpChallengeId !== undefined || s.stepUpSatisfied === true || // ATO-1 ingestion writes stepUpSatisfied:false on every session (ingestion.js); only true means a step-up was applied
+      ['ato_policy', 'step_up_failed'].includes(s.revokedReason));
     expect(touched.map(s => s.sessionId)).toEqual([]);
     // identities change only through the run's own change / password events (prevention has no identity write path)
     const allowedTs = new Map();
