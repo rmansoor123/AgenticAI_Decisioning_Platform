@@ -1,0 +1,10 @@
+{
+  "version": "ato-actions-v1",
+  "description": "ATO prevention rules (spec §7; plan ATO-2 ruling 7). A rule fires when the event type matches, the effective band (max of event and kill-chain band, after the agent verdict) reaches minBand, the kill chain reached minStage (if given) and the event has a session (if required). The policy's mode then decides what happens (shadow: would-have record only).",
+  "rules": [
+    { "policyId": "TS-ATO-STEP-UP", "action": "STEP_UP", "types": ["LOGIN_SUCCESS", "PASSWORD_RESET_COMPLETED", "EMAIL_CHANGED", "PHONE_CHANGED", "MFA_RESET", "BANK_CHANGED", "PAYOUT_REQUESTED"], "minBand": "grey", "requiresSession": true },
+    { "policyId": "TS-ATO-REVOKE-SESSION", "action": "REVOKE_SESSION", "types": ["LOGIN_SUCCESS", "PASSWORD_RESET_COMPLETED", "EMAIL_CHANGED", "PHONE_CHANGED", "MFA_RESET", "BANK_CHANGED", "PAYOUT_REQUESTED"], "minBand": "high", "requiresSession": true },
+    { "policyId": "TS-ATO-PAYOUT-HOLD", "action": "PAYOUT_HOLD", "types": ["PAYOUT_REQUESTED"], "minBand": "grey", "requiresSession": false },
+    { "policyId": "TS-ATO-LOCK", "action": "LOCK", "types": ["BANK_CHANGED", "PAYOUT_REQUESTED"], "minBand": "high", "minStage": "CASHOUT_SETUP", "requiresSession": false }
+  ]
+}

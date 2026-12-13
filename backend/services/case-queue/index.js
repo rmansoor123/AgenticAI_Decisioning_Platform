@@ -5,9 +5,11 @@ import { isSafetyAdmin } from '../trust-safety/api/admin-auth.js';
 
 const router = express.Router();
 
-// Trust & Safety cases carry (PII-redacted) private buyer<->seller message text, so
-// reads without the admin token get a redacted copy and mutations are refused.
-const isSafetyCase = (c) => c?.type === 'trust_safety';
+// trust_safety cases carry (PII-redacted) private buyer<->seller message text; account_security cases (ATO prevention,
+// plan ATO-2 ruling 16) feed promotion evidence later, so both are admin-gated for mutations and read redacted without
+// the token.
+const GATED_CASE_TYPES = new Set(['trust_safety', 'account_security']);
+const isSafetyCase = (c) => GATED_CASE_TYPES.has(c?.type);
 const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;
