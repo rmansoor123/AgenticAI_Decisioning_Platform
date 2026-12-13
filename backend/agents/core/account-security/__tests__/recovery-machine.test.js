@@ -62,4 +62,20 @@ describe('recovery state machine', () => {
     expect(isTerminalStep('UNLOCKED') && !isTerminalStep('RELEASED')).toBe(true);
     expect(needsSecondReviewer('freeze', { step: 'OPENED' })).toBe(false);
   });
+
+  it('treats prototype property names as unknown actions, not crashes', () => {
+    for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(code(() => run('OPENED', name))).toEqual(['unknown_action', 400]);
+      expect(needsSecondReviewer(name, { step: 'FROZEN' })).toBe(false);
+    }
+  });
+
+  it('allows the first reviewer to perform an action that needs no second reviewer', () => {
+    expect(planTransition({ step: 'OPENED', action: 'freeze', actor: 'alice', firstReviewer: 'alice' })).toMatchObject({ to: 'FROZEN', secondReviewer: false });
+  });
+
+  it('needsSecondReviewer for close_false_positive depends on whether the account is frozen yet', () => {
+    expect(needsSecondReviewer('close_false_positive', { step: 'OPENED' })).toBe(false);
+    for (const s of ['FROZEN', 'REVERIFIED']) expect(needsSecondReviewer('close_false_positive', { step: s })).toBe(true);
+  });
 });

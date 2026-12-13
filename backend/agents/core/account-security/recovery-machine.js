@@ -6,7 +6,7 @@
  *   OPENED -freeze-> FROZEN -reverify-> REVERIFIED -reset-> RESET -rollback-> ROLLED_BACK -release-> RELEASED -unlock-> UNLOCKED
  *   close_false_positive (OPENED | FROZEN | REVERIFIED) -> CLOSED; abort (any non-terminal step) -> CLOSED.
  * Second reviewer: unlock always; rollback when the selection is sensitive; close_false_positive once the account is
- * frozen (it unlocks). The second reviewer is any reviewer other than the case's first reviewer (normalised). A shared
+ * frozen (closing the case; the account unlock is the caller's effect). The second reviewer is any reviewer other than the case's first reviewer (normalised). A shared
  * admin credential is not an identity: callers pass only a resolved per-reviewer id as `actor`.
  */
 import { normalizeReviewer } from '../safety/governance/reviewer-store.js';
@@ -41,7 +41,7 @@ export const isTerminalStep = (step) => TERMINAL_STEPS.includes(step);
 export const caseStatusFor = (step) => (step === 'OPENED' ? 'OPEN' : isTerminalStep(step) ? 'RESOLVED' : 'IN_REVIEW');
 
 export function needsSecondReviewer(name, { step, sensitive = false }) {
-  const rule = RECOVERY_ACTIONS[name]?.secondReviewer;
+  const rule = Object.hasOwn(RECOVERY_ACTIONS, name) ? RECOVERY_ACTIONS[name].secondReviewer : undefined;
   if (rule === 'always') return true;
   if (rule === 'when_sensitive') return sensitive === true;
   if (rule === 'when_frozen') return step !== 'OPENED';
@@ -50,7 +50,7 @@ export function needsSecondReviewer(name, { step, sensitive = false }) {
 
 /** Validates one action against the current step and the reviewers; returns the transition or throws. */
 export function planTransition({ step, action: name, actor, firstReviewer, sensitive = false }) {
-  const def = RECOVERY_ACTIONS[name];
+  const def = Object.hasOwn(RECOVERY_ACTIONS, name) ? RECOVERY_ACTIONS[name] : undefined;
   if (!def) throw new RecoveryTransitionError('unknown_action', 400);
   const who = normalizeReviewer(actor);
   if (!who) throw new RecoveryTransitionError('reviewer_required', 401);
