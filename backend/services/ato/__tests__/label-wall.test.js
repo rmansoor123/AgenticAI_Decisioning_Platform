@@ -16,7 +16,11 @@ const DETECTION_ENTRIES = ['services/ato/watch.js', 'services/ato/ingestion.js',
   'services/ato/payout-holds.js', 'services/ato/prevention.js', 'services/ato/review.js', 'services/ato/evaluate.js', 'services/ato/action-store.js',
   // final fix m3: the detection-side agent modules (agents/core/private-scope.js imports only node:async_hooks and is in
   // the agent's closure)
-  'services/ato/constants.js', 'agents/specialized/session-timeline.js', 'agents/specialized/ato-detection-agent.js'].map(p => path.join(BACKEND, p));
+  'services/ato/constants.js', 'agents/specialized/session-timeline.js', 'agents/specialized/ato-detection-agent.js',
+  // ATO-3: recovery and notification modules (the simulated verifier is simulator-side and injected by the gateway)
+  'services/ato/settlement.js', 'services/ato/recovery/service.js', 'services/ato/recovery/case-store.js', 'services/ato/recovery/views.js',
+  'services/ato/notifications/notifier.js', 'services/ato/notifications/store.js', 'services/ato/notifications/templates.js', 'services/ato/notifications/transport.js', 'services/ato/notifications/recipients.js',
+  'agents/core/account-security/recovery-machine.js', 'agents/core/account-security/delivery-queue.js'].map(p => path.join(BACKEND, p));
 const TABLE = 'ato_ground_truth';
 
 /** F1: the table-name check as one helper, so the self-test exercises the exact predicate the scan uses. */
@@ -62,7 +66,8 @@ describe('label wall', () => {
       const reach = closure(e);
       // the chain is really walked (not vacuous): an entry with imports reaches more than itself. An import-free leaf
       // (policies/ato-pack.js) has a closure of exactly itself, so it can never reach the ground-truth module.
-      const hasImports = findImports(readFileSync(e, 'utf8')).length > 0;
+      // only relative imports are followed (a bare package such as a lazily imported nodemailer is not part of the closure)
+      const hasImports = findImports(readFileSync(e, 'utf8')).some(spec => resolveImport(e, spec));
       if (hasImports) expect(reach.size, path.relative(BACKEND, e)).toBeGreaterThan(1);
       else expect(reach.size, path.relative(BACKEND, e)).toBe(1);
       expect([...reach].filter(isGt)).toEqual([]);
