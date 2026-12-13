@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import {
   Shield, Activity, Database, Brain, Cog, FlaskConical,
   Home, RefreshCw, Menu, X, ChevronDown, Server, Bot, Users, ShieldAlert, Eye, BookOpen, FolderOpen,
-  Settings, Package, DollarSign, UserCog, Truck, RotateCcw, Layers, ShieldCheck, Tag, Wrench, TrendingUp
+  Settings, Package, DollarSign, UserCog, Truck, RotateCcw, Layers, ShieldCheck, Tag, Wrench, TrendingUp, Fingerprint
 } from 'lucide-react'
 import Chatbot from './Chatbot'
 
@@ -48,9 +48,7 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Live Shipping Review', href: '/shipping/live' },
         { name: 'Returns', href: '/returns' },
         { name: 'Live Return Review', href: '/returns/live' },
-        { name: 'ATO', href: '/ato', phase: 'Security' },
-        { name: 'Live ATO Detection', href: '/ato/live' },
-        { name: 'Profile Updates', href: '/profile-updates' },
+        { name: 'Profile Updates', href: '/profile-updates', phase: 'Security' },
         { name: 'Live Profile Review', href: '/profile-updates/live' },
         { name: 'Compliance', href: '/compliance/live', phase: 'Extended' },
         { name: 'Network Intelligence', href: '/network/live' },
@@ -59,6 +57,16 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Buyer Trust', href: '/buyer-trust/live' },
         { name: 'Policy Enforcement', href: '/policy/live' },
         { name: 'Seller Journey', href: '/seller-journey', phase: 'Cross-Domain' }
+      ]
+    },
+    {
+      name: 'Account Security',
+      href: '/ato',
+      icon: Fingerprint,
+      color: 'text-orange-400',
+      children: [
+        { name: 'ATO Overview', href: '/ato' },
+        { name: 'Live ATO Detection', href: '/ato/live' }
       ]
     },
     {

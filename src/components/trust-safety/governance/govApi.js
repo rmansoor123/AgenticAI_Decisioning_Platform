@@ -20,12 +20,13 @@ export class GovError extends Error {
   }
 }
 
-// Network/JSON failures collapse to a generic message; API errors keep their code.
-export async function govRequest(path, { method = 'GET', body, admin = false, headers = {} } = {}) {
+// Network/JSON failures collapse to a generic message; API errors keep their code. Shared by the Governance cards and
+// the ATO pages (one helper, ATO-1 ruling 21).
+export async function requestJson(base, path, { method = 'GET', body, admin = false, headers = {} } = {}) {
   let resp
   let res
   try {
-    resp = await fetch(`${GOV}${path}`, {
+    resp = await fetch(`${base}${path}`, {
       method,
       headers: { ...(admin ? adminHeaders() : { 'Content-Type': 'application/json' }), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body)
@@ -40,3 +41,5 @@ export async function govRequest(path, { method = 'GET', body, admin = false, he
   }
   return res.data
 }
+
+export const govRequest = (path, opts) => requestJson(GOV, path, opts)

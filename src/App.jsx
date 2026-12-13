@@ -9,7 +9,7 @@ import Experimentation from './pages/Experimentation'
 import TransactionFlow from './pages/TransactionFlow'
 import Listing from './pages/Listing'
 import Payout from './pages/Payout'
-import ATO from './pages/ATO'
+import AtoOverview from './pages/ato/AtoOverview'
 import Shipping from './pages/Shipping'
 import AgenticAI from './pages/AgenticAI'
 import Onboarding from './pages/Onboarding'
@@ -220,7 +220,7 @@ function App() {
           <Route path="/listing/live" element={<ListingLive />} />
           <Route path="/payout" element={<Payout />} />
           <Route path="/payout/live" element={<PayoutLive />} />
-          <Route path="/ato" element={<ATO />} />
+          <Route path="/ato" element={<AtoOverview />} />
           <Route path="/ato/live" element={<ATOLive />} />
           <Route path="/shipping" element={<Shipping />} />
           <Route path="/shipping/live" element={<ShippingLive />} />
