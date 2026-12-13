@@ -7,6 +7,8 @@ import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
 import { IdentityStore } from '../identity-store.js';
 import { createAtoSecurityRouter, PREVENTION_STATUS_KEYS, ACTIONS_PAGE_MAX, OVERVIEW_TTL_MS } from '../api.js';
 import { summarizeActions, summarizeChains } from '../overview.js';
+import { PayoutHoldStore, HOLD_LIST_WINDOW_MS } from '../payout-holds.js';
+import { actionView } from '../api.js';
 
 const TOKEN = 'ato2-admin';
 const now = Date.parse('2026-12-13T10:00:00.000Z');
@@ -175,5 +177,26 @@ describe('summaries', () => {
     const out = summarizeChains([preAccessOnly('SLR-Z'), { ...preAccessOnly('SLR-Y'), stage: 'CASHOUT_SETUP' }, late]);
     // the second is stage-labelled but score 0 -> excluded too
     expect(out).toEqual({ chains: 1, withAccess: 1, funnel: { ACCESS: 1, PERSISTENCE: 0, CASHOUT_SETUP: 1, CASHOUT: 1 }, funnelFromAccess: { ACCESS: 1, PERSISTENCE: 0, CASHOUT_SETUP: 0, CASHOUT: 1 }, truncated: false });
+  });
+});
+
+describe('fix round 1', () => {
+  it('PayoutHoldStore.listBySeller bounds heldAt in its WHERE (default 30-day window, injectable), newest first', async () => {
+    const hdb = fakeQueryDb();
+    const mk = (id, heldAt) => ({ ...hold, holdId: id, heldAt });
+    for (const h of [mk('HLD-old', ago(60 * 24 * 31)), mk('HLD-mid', ago(60 * 24 * 5)), mk('HLD-new', ago(60))]) await hdb.insert('ato_payout_holds', 'hold_id', h.holdId, h);
+    const store = new PayoutHoldStore({ getDb: () => hdb, clock: () => now });
+    expect(HOLD_LIST_WINDOW_MS).toBe(30 * 86400e3);
+    expect((await store.listBySeller('SLR-A2')).map(h => h.holdId)).toEqual(['HLD-new', 'HLD-mid']);
+    const q = hdb.calls.filter(c => c.op === 'query' && c.table === 'ato_payout_holds').at(-1);
+    expect(q.where).toBe("data->>'sellerId' = ? AND data->>'heldAt' >= ?");
+    expect(q.params).toEqual(['SLR-A2', new Date(now - HOLD_LIST_WINDOW_MS).toISOString()]);
+    expect((await store.listBySeller('SLR-A2', { sinceIso: ago(60 * 24 * 40), limit: 2 })).map(h => h.holdId)).toEqual(['HLD-new', 'HLD-mid']);
+    expect((await store.listBySeller('SLR-A2', { sinceIso: ago(60 * 24 * 40) })).map(h => h.holdId)).toEqual(['HLD-new', 'HLD-mid', 'HLD-old']);
+  });
+  it('actionView keeps only code-shaped reason codes and review codes (defence in depth)', () => {
+    const v = actionView({ ...action(9, 'TS-ATO-LOCK', 'flagged', 'flag'), reasonCodes: ['event_grey', 'mail a@example.test', 7], agentReview: { status: 'done', verdict: 'free text verdict', reason: 'hourly_cap' } });
+    expect(v.reasonCodes).toEqual(['event_grey']);
+    expect(v.agentReview).toEqual({ status: 'done', verdict: null, reason: 'hourly_cap' });
   });
 });

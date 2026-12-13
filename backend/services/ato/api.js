@@ -73,11 +73,15 @@ export const sessionView = (s) => ({
 export const deviceView = (d) => ({ deviceId: short(d.deviceId), firstSeen: d.firstSeen, lastSeen: d.lastSeen, loginCount: d.loginCount, failedLoginCount: d.failedLoginCount, challengeCount: d.challengeCount, trust: d.trust });
 export const journalView = (j) => ({ entryId: j.entryId, field: j.field, before: maskChangeValue(j.field, j.before), after: maskChangeValue(j.field, j.after), actor: j.actor, sessionId: j.sessionId ?? null, sourceEventId: j.sourceEventId, compensates: j.compensates ?? null, ts: j.ts });
 
+/** Review m3: admin views pass stored codes through only when they are code-shaped (defence in depth over write-time checks). */
+const VIEW_CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
+const codeOrNull = (v) => (typeof v === 'string' && VIEW_CODE_RE.test(v) ? v : null);
+const codesOnly = (arr) => (Array.isArray(arr) ? arr.filter(c => codeOrNull(c) !== null) : []);
 export const actionView = (a) => ({
   actionId: a.actionId, policyId: a.policyId, policyVersion: a.policyVersion ?? null, mode: a.mode, action: a.action, outcome: a.outcome,
   sellerId: a.sellerId, sessionId: a.sessionId ?? null, eventId: a.eventId, eventType: a.eventType, score: a.score ?? null,
   effectiveBand: a.effectiveBand ?? null, chainScore: a.chainScore ?? null, killChainStage: a.killChainStage ?? null, weightsVersion: a.weightsVersion ?? null,
-  reasonCodes: Array.isArray(a.reasonCodes) ? a.reasonCodes : [], agentReview: a.agentReview ? { status: a.agentReview.status, verdict: a.agentReview.verdict ?? null, reason: a.agentReview.reason ?? null } : null,
+  reasonCodes: codesOnly(a.reasonCodes), agentReview: a.agentReview ? { status: codeOrNull(a.agentReview.status), verdict: codeOrNull(a.agentReview.verdict), reason: codeOrNull(a.agentReview.reason) } : null,
   caseId: a.caseId ?? null, holdId: a.holdId ?? null, challengeId: a.challengeId ?? null, ts: a.ts
 });
 export const chainView = (c) => (c ? { stage: c.stage, score: c.score, reasons: c.reasons || [], startedAt: c.startedAt ?? null, lastEventTs: c.lastEventTs ?? null, hits: (c.hits || []).map(h => ({ stage: h.stage, ts: h.ts })) } : null);
@@ -86,7 +90,7 @@ export const holdView = (h) => ({
   holdId: h.holdId, status: h.status, amount: h.amount ?? null, heldAt: h.heldAt, expiresAt: h.expiresAt, initialExpiresAt: h.initialExpiresAt ?? h.expiresAt,
   extendedUntil: h.extendedUntil ?? null, caseId: h.caseId ?? null, releasedAt: h.releasedAt ?? null, releaseReason: h.releaseReason ?? null,
   actionId: h.actionId ?? null, policyId: h.policyId ?? null, policyVersion: h.policyVersion ?? null, mode: h.mode ?? null, score: h.score ?? null,
-  killChainStage: h.killChainStage ?? null, reasonCodes: Array.isArray(h.reasonCodes) ? h.reasonCodes : []
+  killChainStage: h.killChainStage ?? null, reasonCodes: codesOnly(h.reasonCodes)
 });
 
 /** Open /status whitelist (controller ruling on T10 concern 2): only these keys, each of a declared kind, reach the open
@@ -185,6 +189,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
     const opts = { getDb, accountField: ACCOUNT_FIELD };
     return { events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts), journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), identities: new IdentityStore({ getDb }) };
   };
+  const migration023 = (res) => res.status(503).json({ success: false, error: 'ATO prevention tables missing: apply migration 023', migrationRequired: true });
   const fail = (res, err) => {
     if (err instanceof BadQuery) return res.status(400).json({ success: false, error: err.message });
     return isMissingAtoTable(err)
@@ -225,8 +230,9 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const hours = intParam(req.query, 'hours', 24, 1, MAX_HOURS);
       const data = await overviewCache.get(hours, async () => {
         const since = sinceOf(hours, now());
-        const { events, truncated } = await stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN });
-        return { hours, since, ...summarizeEvents(events, { truncated }), ...(await overviewPrevention(since)) };
+        // overviewPrevention never rejects (m1), so an events failure still fails the load (not cached) and nothing else does
+        const [{ events, truncated }, prevention] = await Promise.all([stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN }), overviewPrevention(since)]);
+        return { hours, since, ...summarizeEvents(events, { truncated }), ...prevention };
       });
       res.json({ success: true, data });
     } catch (err) { fail(res, err); }
@@ -275,7 +281,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const [acts, chainRow, holds] = await Promise.all([
         softPrevention(() => actionStore().listBySeller(sellerId, since, 200), []),
         softPrevention(() => chainStore().get(sellerId), null),
-        softPrevention(() => holdStore().listBySeller(sellerId, TIMELINE_HOLDS_MAX), [])
+        softPrevention(() => holdStore().listBySeller(sellerId, { sinceIso: since, limit: TIMELINE_HOLDS_MAX }), [])
       ]);
       res.json({
         success: true,
@@ -314,7 +320,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const picked = matching.slice(offset, offset + limit);
       res.json({ success: true, data: { hours, limit, offset, truncated, hasMore: matching.length > offset + limit, actions: picked.map(actionView) } });
     } catch (err) {
-      if (isMissingAtoTable(err)) return res.status(503).json({ success: false, error: 'ATO prevention tables missing: apply migration 023', migrationRequired: true });
+      if (isMissingAtoTable(err)) return migration023(res);
       fail(res, err);
     }
   });

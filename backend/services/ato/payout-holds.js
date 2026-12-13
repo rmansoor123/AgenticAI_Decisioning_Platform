@@ -15,6 +15,8 @@ export const HOLD_TTL_MS = 259200000;
 export const HOLD_STATUSES = Object.freeze(['HELD', 'RELEASED', 'EXPIRED']);
 /** A case may keep a hold at most 30 days past the moment it extends it (review T7 Minor 3). */
 export const MAX_EXTENSION_MS = 2592000000;
+/** listBySeller's default window: holds placed in the last 30 days (a limited query always bounds heldAt). */
+export const HOLD_LIST_WINDOW_MS = 2592000000;
 /** Executor case ids (executor.js _openCase): CASE-ATO-<12 upper-case hex>. */
 export const ATO_CASE_ID_RE = /^CASE-ATO-[0-9A-F]{12}$/;
 const CASE_TYPE = 'account_security';
@@ -82,9 +84,11 @@ export class PayoutHoldStore {
     return out;
   }
 
-  /** One seller's holds, newest heldAt first (the migration 023 seller index; re-filtered in JS). */
-  async listBySeller(sellerId, limit = 50) {
-    const rows = (await this.getDb().query(TABLE, "data->>'sellerId' = ?", [sellerId], limit * 2)).map(rowData).filter(h => h && h.sellerId === sellerId);
+  /** One seller's holds placed at or after sinceIso (default: the last HOLD_LIST_WINDOW_MS), newest heldAt first. The
+   *  limited query bounds heldAt in its WHERE clause (db_ops.query orders by insertion); re-filtered in JS. */
+  async listBySeller(sellerId, { sinceIso = new Date(this.clock() - HOLD_LIST_WINDOW_MS).toISOString(), limit = 50 } = {}) {
+    const rows = (await this.getDb().query(TABLE, "data->>'sellerId' = ? AND data->>'heldAt' >= ?", [sellerId, sinceIso], limit * 2)).map(rowData)
+      .filter(h => h && h.sellerId === sellerId && String(h.heldAt) >= sinceIso);
     return rows.sort((a, b) => String(b.heldAt).localeCompare(String(a.heldAt)) || String(b.holdId).localeCompare(String(a.holdId))).slice(0, limit);
   }
 
