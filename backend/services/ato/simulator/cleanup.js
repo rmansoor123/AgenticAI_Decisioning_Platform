@@ -8,7 +8,7 @@
  *  seller_identities goes first: ingestion rejects events of an unknown identity before writing, so in-flight events of
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
-import { RUN_ID_RE } from '../constants.js';
+import { RUN_ID_RE, errorCode } from '../constants.js';
 import { ATO_TABLES, PREVENTION_TABLES, NOTIFICATION_TABLES, SHARED_RUN_TABLES, isMissingAtoTable } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 
@@ -97,7 +97,10 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
   result.ip_reputation = { deleted, detached };
   const out = Object.fromEntries([...COUNT_ORDER, 'ip_reputation'].map(k => [k, result[k]]));
   if (mailbox) {
-    try { out.mailpit = await mailbox.deleteRun(runId, { recipients }); } catch (err) { out.mailpit = { deleted: 0, error: String(err?.code || 'mailpit_error') }; }
+    try {
+      const r = await mailbox.deleteRun(runId, { recipients });
+      out.mailpit = r && typeof r === 'object' ? { deleted: Number.isInteger(r.deleted) ? r.deleted : 0, error: r.error == null ? null : String(r.error).slice(0, 64) } : { deleted: 0, error: 'mailpit_bad_result' };
+    } catch (err) { out.mailpit = { deleted: 0, error: errorCode(err) }; }
   }
   return out;
 }

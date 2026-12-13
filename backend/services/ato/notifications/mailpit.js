@@ -6,7 +6,11 @@
  *  with an empty body deletes the WHOLE mailbox. */
 import { errorCode } from '../constants.js';
 import { runTagFor } from './notifier.js';
+import { isAllowedRecipient } from './recipients.js';
 
+const PAGE = 500;
+const MAX_PAGES = 20;
+const MAX_RECIPIENTS = 200;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 export function createMailpitClient({ baseUrl = process.env.MAILPIT_API_URL || 'http://127.0.0.1:8025', fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) {
@@ -17,7 +21,7 @@ export function createMailpitClient({ baseUrl = process.env.MAILPIT_API_URL || '
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     t.unref?.();
     try {
-      const res = await fetchImpl(new URL(path, root), { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal });
+      const res = await fetchImpl(new URL(path, root), { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal, redirect: 'error' });
       if (!res.ok) throw Object.assign(new Error(`mailpit ${res.status}`), { code: `mailpit_http_${res.status}` });
       const text = await res.text();
       return text ? JSON.parse(text) : null;
@@ -25,14 +29,23 @@ export function createMailpitClient({ baseUrl = process.env.MAILPIT_API_URL || '
       clearTimeout(t);
     }
   }
-  async function search(query, limit = 500) {
-    const out = await call(`/api/v1/search?query=${encodeURIComponent(query)}&limit=${limit}`);
-    return Array.isArray(out?.messages) ? out.messages : [];
+  // Pages through the hits (start/limit). `truncated` is true when the page cap was reached with a full last page.
+  async function searchPaged(query) {
+    const out = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const res = await call(`/api/v1/search?query=${encodeURIComponent(query)}&start=${page * PAGE}&limit=${PAGE}`);
+      const msgs = Array.isArray(res?.messages) ? res.messages : [];
+      out.push(...msgs);
+      if (msgs.length < PAGE) return { messages: out, truncated: false };
+    }
+    return { messages: out, truncated: true };
   }
+  const search = async (query) => (await searchPaged(query)).messages;
   async function deleteIds(ids) {
-    if (!Array.isArray(ids) || !ids.length) return 0;
-    await call('/api/v1/messages', { method: 'DELETE', body: { IDs: ids } });
-    return ids.length;
+    const clean = Array.isArray(ids) ? ids.filter(i => typeof i === 'string' && i) : [];
+    if (!clean.length) return 0;
+    await call('/api/v1/messages', { method: 'DELETE', body: { IDs: clean } });
+    return clean.length;
   }
   return {
     search,
@@ -41,10 +54,26 @@ export function createMailpitClient({ baseUrl = process.env.MAILPIT_API_URL || '
     deleteIds,
     async deleteRun(runId, { recipients = [] } = {}) {
       try {
-        let ids = (await search(`tag:${runTagFor(runId)}`)).map(m => m.ID).filter(Boolean);
-        if (!ids.length) for (const r of recipients) ids.push(...(await search(`to:"${r}"`)).map(m => m.ID).filter(Boolean));
+        const tag = runTagFor(runId);
+        const byTag = await searchPaged(`tag:${tag}`);
+        let truncated = byTag.truncated;
+        let ids = byTag.messages.map(m => m.ID).filter(Boolean);
+        if (!ids.length) {
+          // Fallback: only validated synthetic recipients; a hit must be addressed to exactly that recipient and carry
+          // no other run's tag (untagged or this run's tag only).
+          const valid = [...new Set((Array.isArray(recipients) ? recipients : []).filter(r => typeof r === 'string').map(r => r.trim()).filter(isAllowedRecipient).map(r => r.toLowerCase()))].slice(0, MAX_RECIPIENTS);
+          for (const r of valid) {
+            const found = await searchPaged(`to:"${r}"`);
+            truncated = truncated || found.truncated;
+            for (const m of found.messages) {
+              const to = (Array.isArray(m?.To) ? m.To : []).map(t => String(t?.Address || '').toLowerCase());
+              const tags = Array.isArray(m?.Tags) ? m.Tags.map(String) : [];
+              if (m?.ID && to.includes(r) && !tags.some(t => t.startsWith('ato-run-') && t !== tag)) ids.push(m.ID);
+            }
+          }
+        }
         ids = [...new Set(ids)];
-        return { deleted: await deleteIds(ids), error: null };
+        return { deleted: await deleteIds(ids), error: truncated ? 'mailpit_truncated' : null };
       } catch (err) {
         return { deleted: 0, error: errorCode(err) };
       }

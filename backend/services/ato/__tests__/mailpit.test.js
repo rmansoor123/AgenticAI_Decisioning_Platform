@@ -23,8 +23,16 @@ describe('Mailpit client', () => {
     const mp = createMailpitClient({ baseUrl: 'http://127.0.0.1:8025', fetchImpl });
     expect(await mp.deleteRun('SIM-3-M')).toEqual({ deleted: 2, error: null });
     expect(calls.at(-1)).toEqual(['DELETE', 'http://127.0.0.1:8025/api/v1/messages', JSON.stringify({ IDs: ['m1', 'm2'] })]);
-    const empty = createMailpitClient({ fetchImpl: vi.fn(async (url, init = {}) => (String(url).includes('tag%3A') ? ok({ messages: [] }) : String(url).includes('search') ? ok({ messages: [{ ID: 'm9' }] }) : ok(null))) });
+    const calls2 = [];
+    const empty = createMailpitClient({ fetchImpl: vi.fn(async (url, init = {}) => {
+      calls2.push([init.method || 'GET', String(url), init.body ?? null]);
+      if (String(url).includes('tag%3A')) return ok({ messages: [] });
+      if (String(url).includes('search')) return ok({ messages: [{ ID: 'm9', To: [{ Address: 'a@example.test' }], Tags: [] }] });
+      return ok(null);
+    }) });
     expect(await empty.deleteRun('SIM-3-N', { recipients: ['a@example.test'] })).toEqual({ deleted: 1, error: null });
+    expect(calls2.some(([, u]) => u.includes(encodeURIComponent('to:"a@example.test"')))).toBe(true);
+    expect(calls2.at(-1)).toEqual(['DELETE', 'http://127.0.0.1:8025/api/v1/messages', JSON.stringify({ IDs: ['m9'] })]);
   });
   it('never issues a request for an empty id list or a run with no matches (an empty DELETE wipes the whole mailbox)', async () => {
     const fetchImpl = vi.fn(async () => ok({ messages: [] }));
@@ -34,6 +42,34 @@ describe('Mailpit client', () => {
     expect(await mp.deleteRun('SIM-3-Z', { recipients: ['a@example.test'] })).toEqual({ deleted: 0, error: null });
     expect(fetchImpl.mock.calls.length).toBeGreaterThan(0);   // it searched (tag, then recipient) ...
     expect(fetchImpl.mock.calls.every(([, init = {}]) => (init.method || 'GET') === 'GET')).toBe(true);   // ... but never deleted
+  });
+  it('the recipient fallback validates recipients, matches the exact To address and spares other runs\' messages', async () => {
+    const bad = vi.fn(async () => ok({ messages: [] }));
+    const mp = createMailpitClient({ fetchImpl: bad });
+    await mp.deleteRun('SIM-3-V', { recipients: ['', 'a b', 'x"y@example.test', 'evil@gmail.com'] });
+    expect(bad.mock.calls.every(([u]) => String(u).includes('tag%3A'))).toBe(true);   // only the tag search ran
+    expect(bad.mock.calls.every(([, init = {}]) => (init.method || 'GET') === 'GET')).toBe(true);
+    const fetchImpl = vi.fn(async (url) => {
+      if (String(url).includes('tag%3A')) return ok({ messages: [] });
+      return ok({ messages: [
+        { ID: 'other-run', To: [{ Address: 'a@example.test' }], Tags: [runTagFor('SIM-9-OTHER')] },
+        { ID: 'wrong-to', To: [{ Address: 'b@example.test' }], Tags: [] }
+      ] });
+    });
+    const res = await createMailpitClient({ fetchImpl }).deleteRun('SIM-3-V', { recipients: ['a@example.test'] });
+    expect(res).toEqual({ deleted: 0, error: null });
+    expect(fetchImpl.mock.calls.every(([, init = {}]) => (init.method || 'GET') === 'GET')).toBe(true);
+  });
+  it('a full last page is reported as truncated, ids are filtered to strings, fetch refuses redirects', async () => {
+    const full = Array.from({ length: 500 }, (_, i) => ({ ID: `p${i}` }));
+    const fetchImpl = vi.fn(async (url, init = {}) => (String(url).includes('search') ? ok({ messages: full }) : ok(null)));
+    const res = await createMailpitClient({ fetchImpl }).deleteRun('SIM-3-T');
+    expect(res.error).toBe('mailpit_truncated');
+    expect(res.deleted).toBe(500);
+    expect(fetchImpl.mock.calls[0][1].redirect).toBe('error');
+    const f2 = vi.fn(async () => ok(null));
+    expect(await createMailpitClient({ fetchImpl: f2 }).deleteIds(['', null, 7])).toBe(0);
+    expect(f2).not.toHaveBeenCalled();
   });
   it('a Mailpit failure is reported by code, never thrown', async () => {
     const mp = createMailpitClient({ fetchImpl: async () => ({ ok: false, status: 503, text: async () => '' }) });
@@ -46,6 +82,10 @@ describe('Mailpit client', () => {
     const res = await cleanupRun({ getDb: () => db, runId: 'SIM-3-M', mailbox });
     expect(mailbox.deleteRun).toHaveBeenCalledWith('SIM-3-M', { recipients: ['slr-1@example.test'] });
     expect(res).toMatchObject({ seller_notifications: 1, mailpit: { deleted: 1, error: null } });
+    const odd = await cleanupRun({ getDb: () => db, runId: 'SIM-3-M', mailbox: { deleteRun: async () => null } });
+    expect(odd.mailpit).toEqual({ deleted: 0, error: 'mailpit_bad_result' });
+    const thrown = await cleanupRun({ getDb: () => db, runId: 'SIM-3-M', mailbox: { deleteRun: async () => { throw Object.assign(new Error('x'), { code: 'boom' }); } } });
+    expect(thrown.mailpit).toEqual({ deleted: 0, error: 'boom' });
     expect('mailpit' in await cleanupRun({ getDb: () => db, runId: 'SIM-3-M' })).toBe(false);
   });
 });
