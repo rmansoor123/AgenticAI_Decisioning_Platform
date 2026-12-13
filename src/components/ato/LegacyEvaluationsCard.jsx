@@ -29,13 +29,13 @@ export default function LegacyEvaluationsCard() {
       {rows && rows.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-xs">
-            <thead className="text-gray-500"><tr><th className="py-1">Event</th><th>Seller</th><th>Type</th><th>Outcome</th><th>Level</th><th className="text-right">Score</th><th>At</th></tr></thead>
+            <thead className="text-gray-500"><tr><th className="py-1">Event</th><th>Seller</th><th>Type</th><th>Outcome</th><th>Level</th><th className="text-right pr-4">Score</th><th className="pl-4">At</th></tr></thead>
             <tbody>
               {rows.map(r => (
                 <tr key={r.eventId} className="border-t border-gray-800 text-gray-300">
                   <td className="py-1 font-mono text-red-300">{r.eventId}</td><td className="font-mono">{r.sellerId}</td>
                   <td>{String(r.eventType || '—').replace(/_/g, ' ')}</td><td>{r.outcome}</td><td>{r.riskLevel}</td>
-                  <td className="text-right tabular-nums">{r.riskScore ?? '—'}</td><td className="whitespace-nowrap">{r.timestamp}</td>
+                  <td className="text-right tabular-nums pr-4">{r.riskScore ?? '—'}</td><td className="whitespace-nowrap pl-4">{r.timestamp}</td>
                 </tr>
               ))}
             </tbody>
