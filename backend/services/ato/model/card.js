@@ -36,14 +36,17 @@ export function atoModelCards({ url = MODEL_CARD_URL, policyMode = 'shadow', for
     return { cards: [], unavailable: [{ kind: 'ato_model', reason: 'model card unreadable' }] };
   }
   const details = Object.fromEntries(FIELDS.map(f => [f, scalar(c[f])]).filter(([, v]) => v !== undefined));
-  let perType, leaveOne;
-  try { perType = deepMap(c.testPerAttackType); leaveOne = deepMap(c.leaveOneTypeOut); } catch { return { cards: [], unavailable: [{ kind: 'ato_model', reason: 'model card unreadable' }] }; }
+  let perType, leaveOne, bandRule;
+  // final fix minor 6: bandRule (greyFrom floored from the picked value) keeps its structure like the metric objects
+  try { perType = deepMap(c.testPerAttackType); leaveOne = deepMap(c.leaveOneTypeOut); bandRule = deepMap(c.bandRule); } catch { return { cards: [], unavailable: [{ kind: 'ato_model', reason: 'model card unreadable' }] }; }
   return {
     cards: [{
       kind: 'ato_model', modelId: details.modelId ?? 'ato-risk-v1', name: 'ato-risk-v1 (account-takeover risk)', type: details.type ?? null, version: details.version ?? null, status: statusOf(policyMode, forcedShadow),
       purpose: scalar(c.purpose) ?? null, data: { trainingData: 'seeded simulator replays', trainCount: details.trainCount ?? null, valCount: details.valCount ?? null, testCount: details.testCount ?? null },
-      metrics: { test: numbers(c.testMetrics), perAttackType: perType, leaveOneTypeOut: leaveOne, bands: numbers(c.bands) }, promotion: null, artifacts: { modelCard: true },
-      details, limitations: Array.isArray(c.limitations) ? c.limitations.map(x => String(x)) : [], missing: details.mlflowRunId ? [] : ['mlflow run']
+      metrics: { test: numbers(c.testMetrics), perAttackType: perType, leaveOneTypeOut: leaveOne, bands: numbers(c.bands), bandRule }, promotion: null, artifacts: { modelCard: true },
+      details, limitations: Array.isArray(c.limitations) ? c.limitations.map(x => String(x)) : [],
+      // final fix minor 6: the trainer's notes (e.g. the highFrom mass point) are caveats too: shown in full, never cut
+      notes: Array.isArray(c.notes) ? c.notes.map(x => String(x)) : [], missing: details.mlflowRunId ? [] : ['mlflow run']
     }],
     unavailable: []
   };

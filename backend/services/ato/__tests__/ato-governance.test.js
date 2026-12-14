@@ -151,6 +151,19 @@ describe('ato-risk-v1 model card (binding: no overstated capability)', () => {
     writeFileSync(f, JSON.stringify({ modelId: 'ato-risk-v1', leaveOneTypeOut: { x: { a: { b: { c: { d: { e: 1 } } } } } } }));
     expect(atoModelCards({ url: f }).unavailable).toHaveLength(1);
   });
+  it('final fix minor 6: the served card keeps notes (the highFrom=96 mass-point caveat, in full) and bandRule (greyFrom floored from 2)', () => {
+    const [card] = atoModelCards().cards;
+    expect(card.notes).toEqual(committed.notes);
+    expect(card.notes.join(' ')).toMatch(/highFrom=96 sits on a mass point/);
+    expect(card.metrics.bandRule).toEqual(committed.bandRule);
+    expect(card.metrics.bandRule).toMatchObject({ greyFloor: 10, greyPicked: 2 });
+    const dir = mkdtempSync(path.join(tmpdir(), 'card-'));
+    const f = path.join(dir, 'model_card.json');
+    writeFileSync(f, JSON.stringify({ modelId: 'ato-risk-v1', notes: [`${'n'.repeat(450)} end`, 7] }));
+    const [bare] = atoModelCards({ url: f }).cards;
+    expect(bare.notes).toEqual([`${'n'.repeat(450)} end`, '7']);   // never cut
+    expect(bare.metrics.bandRule).toBeNull();
+  });
   it('the status reflects the TS-ATO-MODEL mode given by the caller (D-m5); an unknown mode is not invented', () => {
     expect(atoModelCards().cards[0].status).toBe('SHADOW (TS-ATO-MODEL)');
     expect(atoModelCards({ policyMode: 'flag' }).cards[0].status).toBe('FLAG (TS-ATO-MODEL)');

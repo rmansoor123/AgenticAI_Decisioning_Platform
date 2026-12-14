@@ -59,6 +59,12 @@ export default function CardsCard() {
                 <div className="text-[10px] uppercase tracking-wide text-gray-500">Limitations</div>
                 <ul className="list-disc pl-5 text-xs text-gray-300">{arr(card.limitations).map((l, k) => <li key={k}>{String(l)}</li>)}</ul>
               </div>
+              {arr(card.notes).length > 0 && (
+                <div className="mt-2">
+                  <div className="text-[10px] uppercase tracking-wide text-gray-500">Notes</div>
+                  <ul className="list-disc pl-5 text-xs text-gray-300">{arr(card.notes).map((l, k) => <li key={k}>{String(l)}</li>)}</ul>
+                </div>
+              )}
               {card.kind === 'policy' && card.constitution && <Block label="Constitution" value={card.constitution} />}
             </>
           )}
