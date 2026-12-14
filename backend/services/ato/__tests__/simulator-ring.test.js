@@ -82,6 +82,19 @@ describe('takeover_ring', () => {
     const banks = ring.events.filter(e => e.type === 'BANK_CHANGED' && pair.has(e.sellerId) && !labelled.has(e.eventId));
     expect(banks.length).toBeGreaterThanOrEqual(1);
   });
+  it('Task 9 review fix 2: the second account uses the shared device again INSIDE the live window (device-seed precision is exercised)', () => {
+    for (const seed of [7, 9001, 401]) {
+      const p = planRun(args({ seed, campaigns: ALL_CAMPAIGN_TYPES }));
+      const labelled = new Set(p.labels.flatMap(l => l.eventIds));
+      const initial = new Map(p.identities.map(i => [i.bank.token, i.sellerId]));
+      const adopt = p.events.find(e => e.type === 'BANK_CHANGED' && !labelled.has(e.eventId) && initial.has(e.change.after.token) && initial.get(e.change.after.token) !== e.sellerId);
+      const owner = initial.get(adopt.change.after.token);
+      const ownerDevices = new Set(p.events.filter(e => e.sellerId === owner && e.deviceFingerprint).map(e => e.deviceFingerprint));
+      const live = p.events.filter(e => e.sellerId === adopt.sellerId && e.type === 'LOGIN_SUCCESS' && ownerDevices.has(e.deviceFingerprint) && e.ts >= p.windows.liveFrom && e.ts <= p.windows.anchor);
+      expect(live.length, `seed ${seed}`).toBe(1);
+      expect(labelled.has(live[0].eventId)).toBe(false);
+    }
+  });
   it('with only one free account the ring is skipped (never a one-victim "ring")', () => {
     const p = planRun(args({ sellers: sellers.slice(0, 8), campaigns: ALL_CAMPAIGN_TYPES }));
     const n = p.labels.filter(l => l.attackType === RING_CAMPAIGN).length;

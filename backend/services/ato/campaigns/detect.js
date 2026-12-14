@@ -5,9 +5,12 @@
  * the latest edge per (account, edge kind) (`ts` = last seen, `first` = first seen when the graph kept it); a row is a SEED
  * when its kind's rule from ato-campaign-v1 holds; accounts that share any seed are unioned; a component of >= minMembers
  * accounts is a campaign.
- * Id (amendment C-F-S2): ACX-<sha256("campaign:" + the EARLIEST-SEEN seed key)>, earliest by first-seen time, then by key.
- * A campaign that later gains a seed (even one whose key sorts first) keeps its id; two campaigns that merge keep the
- * older one's id (the service closes the other as superseded).
+ * Id (amendment C-F-S2, Task 9 review fix 1): ACX-<sha256("campaign:" + the EARLIEST seed key)>, a seed dated by when
+ * its rule FIRST HELD: the minAccounts-th smallest first-seen time among its qualifying accounts (each account's first
+ * qualifying edge), then by key. Not its oldest edge: a payout account or device one account has used for months only
+ * becomes a seed when a second account joins it, so it cannot rename a campaign that already existed. A campaign that
+ * later gains a seed (even one whose key sorts first) keeps its id; two campaigns that merge keep the older one's id
+ * (the service closes the other as superseded).
  * Label-blind: no ground truth, no simulator vocabulary. Members are resolved back to account ids in process only.
  */
 import { createHash } from 'crypto';
@@ -78,8 +81,8 @@ export function seedAccounts(row, config, nowMs) {
   return accounts.size >= s.minAccounts ? accounts : null;
 }
 
-/** Earliest first-seen time, then the key: the seed that names a campaign (C-F-S2). */
-const bySeenThenKey = (a, b) => (a.firstTs < b.firstTs ? -1 : a.firstTs > b.firstTs ? 1 : a.row.infra < b.row.infra ? -1 : 1);
+/** The seed whose rule held first, then the key: the seed that names a campaign (C-F-S2, review fix 1). */
+const byHeldThenKey = (a, b) => (a.heldTs < b.heldTs ? -1 : a.heldTs > b.heldTs ? 1 : a.row.infra < b.row.infra ? -1 : 1);
 
 export function detectCampaigns(rows, { config, nowIso, accountIdOf = new Map(), runOf = new Map() }) {
   const nowMs = Date.parse(nowIso);
@@ -99,7 +102,11 @@ export function detectCampaigns(rows, { config, nowIso, accountIdOf = new Map(),
     for (const a of list.slice(1)) union(list[0], a);
     const s = config.seeds[row.kind];
     const users = row.users.filter(u => acc.has(u.account) && s.edges.includes(u.edge));
-    seeds.push({ row, accounts: list, outside, firstTs: minOf(users.map(u => u.first ?? u.ts)), lastTs: maxOf(users.map(u => u.ts)) });
+    // each qualifying account's first qualifying edge; the rule first held at the minAccounts-th of them
+    const firstOf = new Map();
+    for (const u of users) { const f = u.first ?? u.ts; if (!firstOf.has(u.account) || f < firstOf.get(u.account)) firstOf.set(u.account, f); }
+    const firsts = [...firstOf.values()].sort();
+    seeds.push({ row, accounts: list, outside, heldTs: firsts[Math.min(s.minAccounts, firsts.length) - 1], firstTs: firsts[0], lastTs: maxOf(users.map(u => u.ts)) });
   }
   const groups = new Map();
   for (const s of seeds) { const r = find(s.accounts[0]); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(s); }
@@ -111,7 +118,7 @@ export function detectCampaigns(rows, { config, nowIso, accountIdOf = new Map(),
     const outside = new Set(group.flatMap(s => [...s.outside]));
     const runs = keys.map(k => runOf.get(k) ?? { runId: null, simulated: false });
     const runIdSet = new Set(runs.map(r => r.runId));
-    const seedKey = [...group].sort(bySeenThenKey)[0].row.infra;
+    const seedKey = [...group].sort(byHeldThenKey)[0].row.infra;
     out.push({
       campaignId: campaignIdFor(seedKey),
       members: [...resolved].sort().slice(0, config.graph.maxMembers),

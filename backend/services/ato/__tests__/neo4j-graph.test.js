@@ -82,6 +82,19 @@ describe('Neo4jCampaignGraph', () => {
     await expect(new Neo4jCampaignGraph({ getDriver: () => null }).sharedInfra({ sinceIso: '2026-12-05T00:00:00.000Z', maxShare: 50 })).rejects.toMatchObject({ code: 'neo4j_unavailable' });
     expect(await new Neo4jCampaignGraph({ getDriver: () => null }).ready()).toBe(false);
   });
+  it('fix 5: a transaction that does not settle (driver retries against a down Neo4j) is bounded by timeoutMs; the session is closed', async () => {
+    let closed = 0;
+    const g = new Neo4jCampaignGraph({ timeoutMs: 40, getDriver: () => ({ session: () => ({ executeRead: () => new Promise(() => {}), executeWrite: () => new Promise(() => {}), close: async () => { closed++; } }) }) });
+    const t0 = Date.now();
+    await expect(g.sharedInfra({ sinceIso: '2026-12-05T00:00:00.000Z', maxShare: 50 })).rejects.toMatchObject({ code: 'neo4j_timeout' });
+    await expect(g.upsertEdges([edge(1)], { runOf: new Map(), batch: 10 })).rejects.toMatchObject({ code: 'neo4j_timeout' });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(closed).toBe(2);
+  });
+  it('fix 6: a deleteRun that still finds full batches after its round cap reports deleteRun_incomplete (never a short count)', async () => {
+    const { driver } = fakeDriver([{ n: 10000 }]);
+    await expect(new Neo4jCampaignGraph({ getDriver: () => driver }).deleteRun('SIM-1')).rejects.toMatchObject({ code: 'deleteRun_incomplete' });
+  });
   it('the schema statements are constraints / indexes only (IF NOT EXISTS), run in write transactions', async () => {
     const { calls, driver } = fakeDriver();
     await new Neo4jCampaignGraph({ getDriver: () => driver }).ensureSchema();

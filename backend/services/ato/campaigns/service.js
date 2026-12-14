@@ -6,8 +6,9 @@
  * flagged), MERGE their keyed edges into the graph (schema ensured on the first tick, never at start, so a down Neo4j
  * cannot hold boot), ask the graph for shared infrastructure (bounded by SHARED_INFRA_LIMIT, a full read is flagged:
  * F-m2), cluster (detect.js), upsert ato_campaigns (each row carries the hash key id, never the key: C-F-S1), close stale
- * ACTIVE campaigns, close ACTIVE campaigns superseded by a re-found one that shares their members or infrastructure
- * (closedReason 'superseded', supersededBy the survivor: C-F-S2), refresh the index.
+ * ACTIVE campaigns, close ACTIVE campaigns superseded by a re-found one that now holds their naming seed key
+ * (closedReason 'superseded', supersededBy the survivor: C-F-S2; never on a truncated tick), refresh the index. An
+ * unchanged CLOSED campaign is not rewritten.
  * Fail-soft everywhere: a graph or store failure is counted with a code and leaves the previous index in place; nothing
  * here throws into ingestion or boot.
  * Known limits: each tick re-MERGEs the whole horizon window (<= maxEvents events, about maxEvents / batch transactions),
@@ -20,25 +21,21 @@ import { InfraCounters } from '../../../agents/core/account-security/infra-count
 import { ACCOUNT_FIELD, errorCode } from '../constants.js';
 import { CAMPAIGN_CONFIG } from './config.js';
 import { CampaignStore } from './store.js';
-import { edgesFromEvents, aggregateEdges, detectCampaigns } from './detect.js';
+import { edgesFromEvents, aggregateEdges, detectCampaigns, campaignIdFor } from './detect.js';
 
 export { CAMPAIGN_CONFIG };
 const EPOCH = '1970-01-01T00:00:00.000Z';
 /** The most shared-infrastructure rows one tick reads from the graph; a read that returns this many is flagged. */
 export const SHARED_INFRA_LIMIT = 5000;
 
-/** The re-found ACTIVE campaign sharing the most members or infrastructure keys with `c` (ties: the smaller id), or null. */
+/** The re-found ACTIVE campaign that holds `c`'s naming seed key (the key whose campaignIdFor is c's id), or null: a
+ *  campaign is superseded only when its own seed now belongs to another campaign (merged into an older one), never
+ *  merely because members overlap (its seed may have lapsed: it then closes as stale). Review fix 3. */
 function survivorOf(c, found) {
-  const members = new Set(c.members || []);
-  const keys = new Set((c.infrastructure || []).map(i => i.key));
-  let best = null;
-  let bestN = 0;
-  for (const f of found) {
-    const n = f.members.filter(m => members.has(m)).length + f.infrastructure.filter(i => keys.has(i.key)).length;
-    if (n > bestN || (n === bestN && n > 0 && f.campaignId < best.campaignId)) { best = f; bestN = n; }
-  }
-  return best;
+  return found.find(f => f.infrastructure.some(i => campaignIdFor(i.key) === c.campaignId)) ?? null;
 }
+const SAME_FIELDS = ['members', 'infrastructure', 'links', 'seedKinds', 'firstSeenAt', 'lastSeenAt', 'unresolvedMembers', 'runIds', 'simulated', 'version', 'keyId'];
+const sameRow = (a, b) => SAME_FIELDS.every(f => JSON.stringify(a?.[f] ?? null) === JSON.stringify(b?.[f] ?? null));
 
 export class CampaignService {
   constructor({ getDb, counters, hasher, graph = null, store = null, config = CAMPAIGN_CONFIG, clock = Date.now, log = (m) => console.warn(m), accountField = ACCOUNT_FIELD, scopeRunId = null }) {
@@ -121,13 +118,21 @@ export class CampaignService {
       for (const c of found) {
         const prev = await this.store.get(c.campaignId);
         const active = Date.parse(c.lastSeenAt) >= activeFrom;
-        await this.store.upsert({ ...c, status: active ? 'ACTIVE' : 'CLOSED', ...(active ? {} : { closedReason: 'stale' }), version: this.config.version, keyId, detectedAt: prev?.detectedAt ?? nowIso, updatedAt: nowIso });
+        const next = { ...c, status: active ? 'ACTIVE' : 'CLOSED', version: this.config.version, keyId };
+        // review fix 4: a CLOSED campaign found again unchanged is not rewritten every tick (keeps its updatedAt and any
+        // supersession pointer)
+        if (!active && prev?.status === 'CLOSED' && sameRow(prev, next)) continue;
+        await this.store.upsert({ ...next, ...(active ? {} : { closedReason: 'stale' }), detectedAt: prev?.detectedAt ?? nowIso, updatedAt: nowIso });
         if (active) survivors.push(c);
       }
       const foundIds = new Set(found.map(c => c.campaignId));
+      // review fix 3: a truncated read (events or shared infrastructure) may have missed a campaign's own seed, so it never
+      // supersedes; stale closing still runs
+      const partial = truncated || this.stats.graphTruncated;
       for (const c of await this.store.listActiveSince(EPOCH)) {
         if (foundIds.has(c.campaignId)) continue;
         if (Date.parse(c.lastSeenAt) < activeFrom) { await this.store.upsert({ ...c, status: 'CLOSED', closedReason: 'stale', updatedAt: nowIso }); continue; }
+        if (partial) continue;
         const survivor = survivorOf(c, survivors);
         if (survivor) {
           await this.store.upsert({ ...c, status: 'CLOSED', closedReason: 'superseded', supersededBy: survivor.campaignId, updatedAt: nowIso });

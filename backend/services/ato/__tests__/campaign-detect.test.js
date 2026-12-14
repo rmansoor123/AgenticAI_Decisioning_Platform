@@ -64,6 +64,20 @@ describe('detectCampaigns', () => {
     expect(c.campaignId).toBe(campaignIdFor(dev));
     expect(c).toMatchObject({ firstSeenAt: at(0), lastSeenAt: at(100) });
   });
+  it('fix 1: a seed is dated by when its rule first held (the minAccounts-th first-seen account), not by its oldest edge', () => {
+    // device campaign {V1, V2} named at t=100; V3 later adopts V2's payout account, which V2 has used since t=0
+    const pay = h.key('bank', 'btok_v2_own');
+    const base = [e('V2', 'PAYOUT_REQUESTED', 0, { bankKey: pay }), e('V1', 'LOGIN_SUCCESS', 95, { deviceKey: dev }), e('V2', 'LOGIN_SUCCESS', 100, { deviceKey: dev })];
+    const [before] = run(base, at(300));
+    expect(before.campaignId).toBe(campaignIdFor(dev));
+    expect(before.seedKinds).toEqual(['device']);
+    const [after, ...rest] = run([...base, e('V3', 'BANK_CHANGED', 200, { bankKey: pay })], at(300));
+    expect(rest).toEqual([]);
+    expect(after.seedKinds).toEqual(['bank', 'device']);
+    expect(after.members).toEqual(['V1', 'V2', 'V3']);
+    expect(after.campaignId).toBe(before.campaignId);   // the payout account's rule first held at t=200, after the device's (t=100)
+    expect(after.firstSeenAt).toBe(at(0));              // first activity is still reported
+  });
   it('stuffing: 4 accounts failing from one vpn IP within the hour cluster; residential failures and successes-only do not', () => {
     const vpn = (s, m) => e(s, 'LOGIN_FAILED', 60 + m, { ip: '203.0.113.50', networkType: 'vpn' });
     expect(run(['S1', 'S2', 'S3', 'S4'].map((s, i) => vpn(s, i)))[0].members).toEqual(['S1', 'S2', 'S3', 'S4']);

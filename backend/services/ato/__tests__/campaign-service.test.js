@@ -19,6 +19,8 @@ import { CAMPAIGN_CONFIG } from '../campaigns/config.js';
 import { CAMPAIGN_ID_RE } from '../constants.js';
 import { createAtoSecurityRouter } from '../api.js';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
+import { campaignOutcomes } from '../../../evaluation/ato/campaign-outcomes.js';
+import { campaignIdFor } from '../campaigns/detect.js';
 
 const hasher = createInfraHasher('t'.repeat(32));
 async function ringRun({ graph = new MemoryCampaignGraph() } = {}) {
@@ -43,6 +45,7 @@ describe('CampaignService', () => {
     await svc.tick();
     const hit = await findRing(getDb, ring);
     expect(hit).toBeTruthy();
+    expect([...hit.members].sort()).toEqual(ring);   // fix 2: exactly the ring accounts, not a superset
     expect(hit).toMatchObject({ status: 'ACTIVE', version: 'ato-campaign-v1', keyId: hasher.keyId });
     expect(hit.campaignId).toMatch(CAMPAIGN_ID_RE);
     expect(hit.seedKinds).toContain('bank');
@@ -56,6 +59,23 @@ describe('CampaignService', () => {
     const again = await findRing(getDb, ring);
     expect(again.campaignId).toBe(hit.campaignId);
     expect(again.detectedAt).toBe(hit.detectedAt);
+  }, 60000);
+  it('fix 2: the baits are measured, not hidden: the benign shared-business pair forms one false ACTIVE campaign (bank + device), counted', async () => {
+    const { plan, svc, getDb } = await ringRun();
+    await svc.tick();
+    const { campaigns } = await new CampaignStore({ getDb }).listSince({ sinceIso: '2026-01-01T00:00:00.000Z' });
+    // the bait pair, from the plan (the partner adopts the owner's initial payout account; both unlabelled)
+    const labelled = new Set(plan.labels.flatMap(l => l.eventIds));
+    const initial = new Map(plan.identities.map(i => [i.bank.token, i.sellerId]));
+    const adopt = plan.events.find(e => e.type === 'BANK_CHANGED' && !labelled.has(e.eventId) && initial.has(e.change.after.token) && initial.get(e.change.after.token) !== e.sellerId);
+    const pair = [adopt.sellerId, initial.get(adopt.change.after.token)].sort();
+    const out = campaignOutcomes(campaigns, plan.labels);
+    expect(out.falseCampaigns).toBe(1);
+    const bait = campaigns.find(c => c.campaignId === out.falseCampaignIds[0]);
+    expect([...bait.members].sort()).toEqual(pair);
+    expect(bait).toMatchObject({ status: 'ACTIVE', seedKinds: ['bank', 'device'] });
+    expect(out.attackCampaigns).toBe(2);   // the ring and the credential-stuffing burst
+    expect(out.mixedCampaigns).toBe(0);
   }, 60000);
   it('a failing graph is fail-soft: no throw, campaigns and index unchanged, counted', async () => {
     const { svc } = await ringRun();
@@ -75,22 +95,25 @@ describe('CampaignService', () => {
     const bare = new CampaignService({ getDb, counters: svc.counters, hasher, graph: new MemoryCampaignGraph(), store: null, log: () => {} });
     expect(await bare.tick()).toEqual({ skipped: 'no_store' });
   }, 60000);
-  it('C-F-S2: an ACTIVE campaign not re-found whose members overlap a found one is closed as superseded, pointing at the survivor', async () => {
+  it('C-F-S2: an ACTIVE campaign not re-found whose naming seed now belongs to a found one is closed as superseded, pointing at the survivor', async () => {
     const { plan, svc, getDb } = await ringRun();
     const ring = ringOf(plan);
     const store = new CampaignStore({ getDb });
     const at = plan.windows.anchor;
-    const row = (id, members) => ({ campaignId: id, status: 'ACTIVE', version: 'ato-campaign-v1', members, infrastructure: [{ kind: 'bank', key: hasher.key('bank', `old-${id}`), net: null }], links: members.map(m => ({ member: m, key: hasher.key('bank', `old-${id}`) })), seedKinds: ['bank'], firstSeenAt: at, lastSeenAt: at, detectedAt: at, updatedAt: at, runIds: [], simulated: true });
-    await store.upsert(row('ACX-00000000000A', [ring[0], 'SLR-NOT-IN-RING']));
-    await store.upsert(row('ACX-00000000000B', ['SLR-UNRELATED-1', 'SLR-UNRELATED-2']));
     await svc.tick();
     const survivor = await findRing(getDb, ring);
-    expect(survivor.campaignId).not.toBe('ACX-00000000000A');
-    expect(await store.get('ACX-00000000000A')).toMatchObject({ status: 'CLOSED', closedReason: 'superseded', supersededBy: survivor.campaignId });
-    expect(await store.get('ACX-00000000000B')).toMatchObject({ status: 'ACTIVE' });   // no overlap: closes only when stale
+    // an older campaign that was named by the ring's OTHER seed (e.g. detected before the two seeds merged)
+    const other = survivor.infrastructure.find(i => campaignIdFor(i.key) !== survivor.campaignId);
+    const row = (id, members, key) => ({ campaignId: id, status: 'ACTIVE', version: 'ato-campaign-v1', members, infrastructure: [{ kind: key.split(':')[0], key, net: null }], links: members.map(m => ({ member: m, key })), seedKinds: [key.split(':')[0]], firstSeenAt: at, lastSeenAt: at, detectedAt: at, updatedAt: at, runIds: [], simulated: true });
+    const mergedId = campaignIdFor(other.key);
+    await store.upsert(row(mergedId, [ring[0], ring[1]], other.key));
+    await store.upsert(row('ACX-00000000000B', [ring[0], 'SLR-UNRELATED-2'], hasher.key('bank', 'unrelated')));   // shares a member only
+    await svc.tick();
+    expect(await store.get(mergedId)).toMatchObject({ status: 'CLOSED', closedReason: 'superseded', supersededBy: survivor.campaignId });
+    expect(await store.get('ACX-00000000000B')).toMatchObject({ status: 'ACTIVE' });   // closes only when stale
     expect((await store.get('ACX-00000000000B')).supersededBy).toBeUndefined();
     expect(svc.status().superseded).toBe(1);
-    expect(survivor.supersededBy).toBeUndefined();
+    expect((await store.get(survivor.campaignId)).supersededBy).toBeUndefined();
   }, 60000);
   it('start() never touches the graph (a down Neo4j cannot block boot); the first tick ensures the schema once', async () => {
     const { svc } = await ringRun();
@@ -119,6 +142,122 @@ describe('CampaignService', () => {
     expect(svc.status()).toMatchObject({ graph: 'off', keyId: svc.hasher.keyId });
     expect(JSON.stringify(svc.status())).not.toContain('s'.repeat(32));
     expect(() => createCampaignService({ getDb: () => null, secret: Buffer.from('short'), counterStore: new MemoryCounterStore() })).toThrow(/infra_secret_short/);
+  });
+});
+
+// Fix round 1: small hand-built windows (an in-memory db of auth events, the memory graph) for id stability, supersession,
+// unchanged closed rows and the schema retry.
+const T0 = Date.parse('2026-12-12T10:00:00.000Z');
+const atMin = (m) => new Date(T0 + m * 60000).toISOString();
+function miniWorld() {
+  const db = fakeQueryDb({ recordCalls: false });
+  const getDb = () => db;
+  let nowMs = T0 + 300 * 60000;
+  let n = 0;
+  const graph = new MemoryCampaignGraph();
+  const store = new CampaignStore({ getDb });
+  const counters = new InfraCounters({ store: new MemoryCounterStore(), hasher, config: CAMPAIGN_CONFIG, accountField: 'sellerId' });
+  const svc = new CampaignService({ getDb, counters, hasher, graph, store, clock: () => nowMs, log: () => {} });
+  const add = async (sellerId, type, min, over = {}) => { const eventId = `AEV-T${++n}`; await db.insert('auth_events', 'event_id', eventId, { eventId, sellerId, type, ts: atMin(min), ip: null, asn: null, networkType: null, deviceKey: null, bankKey: null, runId: 'SIM-9', simulated: true, ...over }); };
+  const row = (id, members, keys, over = {}) => ({ campaignId: id, status: 'ACTIVE', version: 'ato-campaign-v1', members, infrastructure: keys.map(k => ({ kind: k.split(':')[0], key: k, net: null })), links: members.map(m => ({ member: m, key: keys[0] })), seedKinds: [...new Set(keys.map(k => k.split(':')[0]))], firstSeenAt: atMin(250), lastSeenAt: atMin(250), detectedAt: atMin(250), updatedAt: atMin(250), runIds: ['SIM-9'], simulated: true, ...over });
+  return { db, getDb, graph, store, svc, add, row, setNow: (m) => { nowMs = T0 + m * 60000; } };
+}
+const dev = hasher.key('device', 'fp:shared');
+const pay = hasher.key('bank', 'btok_pay');
+
+describe('CampaignService fix round 1', () => {
+  it('fix 1: a long-standing payout account joining later neither renames the campaign nor supersedes it', async () => {
+    const w = miniWorld();
+    await w.add('V2', 'PAYOUT_REQUESTED', 0, { bankKey: pay });
+    await w.add('V1', 'LOGIN_SUCCESS', 95, { deviceKey: dev });
+    await w.add('V2', 'LOGIN_SUCCESS', 100, { deviceKey: dev });
+    await w.svc.tick();
+    const [first] = await w.store.listActiveSince('1970-01-01T00:00:00.000Z');
+    expect(first.campaignId).toBe(campaignIdFor(dev));
+    await w.add('V3', 'BANK_CHANGED', 200, { bankKey: pay });
+    await w.svc.tick();
+    const all = (await w.store.listSince({ sinceIso: '1970-01-01T00:00:00.000Z' })).campaigns;
+    expect(all.map(c => c.campaignId)).toEqual([first.campaignId]);
+    expect(all[0]).toMatchObject({ status: 'ACTIVE', seedKinds: ['bank', 'device'] });
+    expect(all[0].members).toEqual(['V1', 'V2', 'V3']);
+    expect(w.svc.status().superseded).toBe(0);
+  });
+  it('fix 3: infra-only overlap supersedes when the survivor holds the closed campaign\'s naming seed', async () => {
+    const w = miniWorld();
+    const bank = hasher.key('bank', 'btok_early');
+    await w.add('V1', 'BANK_CHANGED', 10, { bankKey: bank });
+    await w.add('V2', 'BANK_CHANGED', 15, { bankKey: bank });
+    await w.add('V2', 'LOGIN_SUCCESS', 50, { deviceKey: dev });
+    await w.add('V3', 'LOGIN_SUCCESS', 55, { deviceKey: dev });
+    const old = campaignIdFor(dev);
+    await w.store.upsert(w.row(old, ['X1', 'X2'], [dev]));   // no shared member, only the device key
+    await w.svc.tick();
+    expect(await w.store.get(old)).toMatchObject({ status: 'CLOSED', closedReason: 'superseded', supersededBy: campaignIdFor(bank) });
+    expect(w.svc.status().superseded).toBe(1);
+  });
+  it('fix 3: a campaign whose naming seed lapsed is not superseded by one that merely shares members', async () => {
+    const w = miniWorld();
+    const ipKey = hasher.key('ip', '203.0.113.77');
+    await w.add('V1', 'LOGIN_SUCCESS', 250, { deviceKey: dev });
+    await w.add('V2', 'LOGIN_SUCCESS', 255, { deviceKey: dev });
+    const lapsed = campaignIdFor(ipKey);
+    await w.store.upsert(w.row(lapsed, ['V1', 'V2'], [ipKey]));
+    await w.svc.tick();
+    expect(await w.store.get(lapsed)).toMatchObject({ status: 'ACTIVE' });
+    expect(w.svc.status().superseded).toBe(0);
+  });
+  it('fix 3: a truncated tick never supersedes (it may not have seen the campaign\'s own seed)', async () => {
+    const w = miniWorld();
+    const bank = hasher.key('bank', 'btok_early');
+    await w.add('V1', 'BANK_CHANGED', 10, { bankKey: bank });
+    await w.add('V2', 'BANK_CHANGED', 15, { bankKey: bank });
+    await w.add('V2', 'LOGIN_SUCCESS', 50, { deviceKey: dev });
+    await w.add('V3', 'LOGIN_SUCCESS', 55, { deviceKey: dev });
+    const old = campaignIdFor(dev);
+    await w.store.upsert(w.row(old, ['X1', 'X2'], [dev]));
+    const real = w.graph.sharedInfra.bind(w.graph);
+    w.graph.sharedInfra = async (q) => { const rows = await real(q); return [...rows, ...Array.from({ length: SHARED_INFRA_LIMIT - rows.length }, (_, i) => ({ infra: hasher.key('bank', `pad${i}`), kind: 'bank', net: null, users: [] }))]; };
+    await w.svc.tick();
+    expect(w.svc.status().graphTruncated).toBe(true);
+    expect(await w.store.get(old)).toMatchObject({ status: 'ACTIVE' });
+    expect(w.svc.status().superseded).toBe(0);
+  });
+  it('fix 4: an unchanged CLOSED campaign is not rewritten on later ticks', async () => {
+    const w = miniWorld();
+    await w.add('V1', 'BANK_CHANGED', 0, { bankKey: pay });
+    await w.add('V2', 'BANK_CHANGED', 5, { bankKey: pay });
+    w.setNow(5 + CAMPAIGN_CONFIG.graph.activeMinutes + 60);   // past activeMinutes, still inside the bank window and horizon
+    await w.svc.tick();
+    const closed = await w.store.get(campaignIdFor(pay));
+    expect(closed).toMatchObject({ status: 'CLOSED', closedReason: 'stale' });
+    const upsert = vi.spyOn(w.store, 'upsert');
+    w.setNow(5 + CAMPAIGN_CONFIG.graph.activeMinutes + 120);
+    await w.svc.tick();
+    expect(upsert).not.toHaveBeenCalled();
+    expect((await w.store.get(campaignIdFor(pay))).updatedAt).toBe(closed.updatedAt);
+  });
+  it('fix 7: a schema step that throws is retried on the next tick, then not again', async () => {
+    const w = miniWorld();
+    await w.add('V1', 'LOGIN_SUCCESS', 250, { deviceKey: dev });
+    await w.add('V2', 'LOGIN_SUCCESS', 255, { deviceKey: dev });
+    let calls = 0;
+    w.graph.ensureSchema = async () => { calls++; if (calls === 1) throw Object.assign(new Error('down'), { code: 'ServiceUnavailable' }); };
+    expect(await w.svc.tick()).toEqual({ skipped: 'graph_unavailable' });
+    expect(w.svc.status()).toMatchObject({ graph: 'unavailable', graphFailed: 1, lastFailureCode: 'ServiceUnavailable' });
+    expect(await w.svc.tick()).toEqual({ campaigns: 1 });
+    await w.svc.tick();
+    expect(calls).toBe(2);
+    expect(w.svc.status().graph).toBe('ok');
+  });
+});
+
+describe('campaignOutcomes (evaluation only: campaigns vs simulator labels)', () => {
+  it('classifies each campaign as attack, false (every member benign) or mixed', () => {
+    const labels = [{ sellerId: 'A1', attackType: 'x' }, { sellerId: 'A2', attackType: 'y' }];
+    const c = (id, members) => ({ campaignId: id, members });
+    const out = campaignOutcomes([c('ACX-1', ['A1', 'A2']), c('ACX-2', ['B1', 'B2']), c('ACX-3', ['A1', 'B3'])], labels);
+    expect(out).toMatchObject({ attackCampaigns: 1, falseCampaigns: 1, mixedCampaigns: 1, falseCampaignIds: ['ACX-2'], mixedCampaignIds: ['ACX-3'], benignMembersInCampaigns: 3 });
+    expect(campaignOutcomes([], labels)).toMatchObject({ attackCampaigns: 0, falseCampaigns: 0, mixedCampaigns: 0 });
   });
 });
 

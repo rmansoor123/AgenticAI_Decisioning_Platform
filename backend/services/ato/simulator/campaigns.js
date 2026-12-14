@@ -130,8 +130,9 @@ function mfaFatigue(b, { members, rng, campaignId, liveFrom, liveTo, taken, runI
 // moves each account's payout to ONE mule account and requests a payout, 12 minutes apart. The mule token is derived
 // from the campaign only (never from a seller), so it is shared. Baits (unlabelled, benign): two accounts of one small
 // business, where the second logs in once from the first one's device (a shared device) and adopts the first one's payout
-// account during history (a shared payout account), from its own home IP. Both are real false-positive sources for
-// shared-device and shared-payout-account rules. Opt-in only (not in CAMPAIGN_TYPES).
+// account during history (a shared payout account), from its own home IP, and logs in from that device again inside the
+// live window (Task 9 review: so the shared-device rule's precision is measured, not hidden by its 24 h window). Both are
+// real false-positive sources for shared-device and shared-payout-account rules. Opt-in only (not in CAMPAIGN_TYPES).
 const muleBank = (runId, campaignId) => bankFor(runId, `mule:${campaignId}`, campaignId, hashInt(`${campaignId}:mule`));
 const RING_SPAN = 32 * MIN;
 
@@ -158,6 +159,9 @@ function takeoverRing(b, { members, rng, campaignId, liveFrom, liveTo, taken, ru
     const ts = Math.floor(liveFrom / DAY) * DAY - 3 * DAY + rng.pick(partner.persona.loginHours) * 3600e3 + rng.int(0, 59) * MIN;
     const login = emitLogin(b, { sellerId: partner.seller.sellerId, deviceFingerprint: owner.fingerprints[0], ip: partner.homeIp, geo: { ...partner.persona.home }, userAgent: partner.persona.userAgents[0], mfa: methodAt(partner.seller.sellerId, ts - 20_000), ts });
     b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: bankFor(runId, owner.seller.sellerId, 'initial', hashInt(`last4:${owner.seller.sellerId}`)) }, ts: ts + 5 * MIN });
+    // the shared device again, inside the live window (drawn after every other ring draw: earlier events are unchanged)
+    const liveTs = liveFrom + rng.int(1, Math.max(1, Math.floor((liveTo - liveFrom) / MIN) - 2)) * MIN;
+    emitLogin(b, { sellerId: partner.seller.sellerId, deviceFingerprint: owner.fingerprints[0], ip: partner.homeIp, geo: { ...partner.persona.home }, userAgent: partner.persona.userAgents[0], mfa: methodAt(partner.seller.sellerId, liveTs - 20_000), ts: liveTs });
   }
   return { targets: ids };
 }

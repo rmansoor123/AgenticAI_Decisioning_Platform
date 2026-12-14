@@ -7,8 +7,16 @@
  * Errors propagate with the driver's code only (never its message); the campaign service makes them fail-soft.
  * C-F-S4: an account node is re-tagged with the latest run ON MATCH too and keeps every run in `runIds`, so a run that
  * reuses an account after an earlier graph cleanup failed is still cleaned by either run's deleteRun.
- * Known limits (documented): real-account nodes (runId null) and stale edges are never pruned (no retention); the graph
- * mirrors the job's Postgres window (each tick re-MERGEs it, F-m6).
+ * Every transaction is bounded client-side by timeoutMs (review fix 5): the driver retries transient failures (a down
+ * Neo4j) for up to its maxTransactionRetryTime (30 s by default, on the shared driver), so a race rejects with
+ * `neo4j_timeout` and closes the session without waiting, and a tick fails soft within timeoutMs.
+ * Known limits (documented):
+ * - Real-account nodes (runId null) and stale edges are never pruned (no retention); the graph mirrors the job's Postgres
+ *   window (each tick re-MERGEs it, F-m6).
+ * - ON MATCH re-tagging (review fix 8): an account node takes the runId / simulated of the LATEST merged edge of its
+ *   account. One account with both real and simulated events (a simulator run reuses real seller ids) flips between
+ *   `runId: null, simulated: false` and the run's tag from batch to batch; runIds still lists every run, so deleteRun
+ *   finds it, and deleting it also drops the account's real edges until the next tick re-MERGEs them from Postgres.
  */
 import neo4j from 'neo4j-driver';
 import { INFRA_KEY_RE } from '../../../agents/core/account-security/infra-hash.js';
@@ -42,7 +50,7 @@ const SCHEMA = [
 ];
 // Bounded deletes: each statement removes at most DELETE_BATCH nodes; repeated until a batch comes back short.
 const DELETE_BATCH = 10000;
-const DELETE_ROUNDS = 100;
+export const DELETE_ROUNDS = 100;
 const DELETE_TAGGED = `MATCH (a:AtoAccount {runId: $runId}) WITH a LIMIT ${DELETE_BATCH} DETACH DELETE a RETURN count(*) AS n`;
 const DELETE_LISTED = `MATCH (a:AtoAccount) WHERE $runId IN coalesce(a.runIds, []) WITH a LIMIT ${DELETE_BATCH} DETACH DELETE a RETURN count(*) AS n`;
 const DELETE_ORPHANS = `MATCH (i:AtoInfra) WHERE NOT (i)--() WITH i LIMIT ${DELETE_BATCH} DELETE i RETURN count(*) AS n`;
@@ -58,13 +66,20 @@ export class Neo4jCampaignGraph {
     try { driver = this.getDriver(); } catch { driver = null; }
     if (!driver) throw Object.assign(new Error('neo4j driver unavailable'), { code: 'neo4j_unavailable' });
     const session = driver.session({ defaultAccessMode: mode === 'write' ? neo4j.session.WRITE : neo4j.session.READ });
+    let timer;
+    let timedOut = false;
     try {
       const work = (tx) => tx.run(query, params);
-      return await (mode === 'write' ? session.executeWrite(work, { timeout: this.timeoutMs }) : session.executeRead(work, { timeout: this.timeoutMs }));
+      const run = Promise.resolve().then(() => (mode === 'write' ? session.executeWrite(work, { timeout: this.timeoutMs }) : session.executeRead(work, { timeout: this.timeoutMs })));
+      run.catch(() => {});
+      const late = new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; reject(Object.assign(new Error('neo4j timeout'), { code: 'neo4j_timeout' })); }, this.timeoutMs); timer.unref?.(); });
+      return await Promise.race([run, late]);
     } catch (err) {
       throw Object.assign(new Error('neo4j query failed'), { code: String(err?.code || 'neo4j_error').slice(0, 64) });
     } finally {
-      await session.close().catch(() => {});
+      clearTimeout(timer);
+      // never wait on a session whose transaction is still retrying
+      if (timedOut) session.close().catch(() => {}); else await session.close().catch(() => {});
     }
   }
 
@@ -99,14 +114,16 @@ export class Neo4jCampaignGraph {
     return deleted;
   }
 
+  /** Repeats a bounded delete until a batch comes back short; still full after DELETE_ROUNDS -> deleteRun_incomplete
+   *  (review fix 6: never a silently short count; re-run the cleanup). */
   async _drain(query, params) {
     let total = 0;
     for (let round = 0; round < DELETE_ROUNDS; round++) {
       const res = await this._tx('write', query, params);
       const n = toNum(res.records?.[0]?.get('n'));
       total += n;
-      if (n < DELETE_BATCH) break;
+      if (n < DELETE_BATCH) return total;
     }
-    return total;
+    throw Object.assign(new Error(`deleteRun incomplete after ${DELETE_ROUNDS} rounds (${total} deleted)`), { code: 'deleteRun_incomplete' });
   }
 }
