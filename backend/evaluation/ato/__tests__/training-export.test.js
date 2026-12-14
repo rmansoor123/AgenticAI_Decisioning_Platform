@@ -37,9 +37,12 @@ describe('exportSeed', () => {
 describe('writeTrainingExport', () => {
   it('writes one JSONL per split and a manifest whose counts match; splits are disjoint and time-ordered; no identity values', async () => {
     const outDir = mkdtempSync(path.join(tmpdir(), 'ato-export-'));
-    const splits = { train: { seeds: [9011], anchor: TRAINING_SPLITS.train.anchor }, validation: { seeds: [9012], anchor: TRAINING_SPLITS.validation.anchor }, test: { seeds: [9013], anchor: TRAINING_SPLITS.test.anchor } };
-    const manifest = await writeTrainingExport({ outDir, splits, ...small, log: () => {} });
+    const splits = { train: { seeds: [9011, 9015], anchor: TRAINING_SPLITS.train.anchor }, validation: { seeds: [9012], anchor: TRAINING_SPLITS.validation.anchor }, test: { seeds: [9013], anchor: TRAINING_SPLITS.test.anchor } };
+    const manifest = await writeTrainingExport({ outDir, splits, maxSeeds: 1, ...small, log: () => {} });
     expect(manifest.version).toBe(TRAINING_EXPORT_VERSION);
+    // the trainer compares the exported seeds with what the split lists (partial export detection without restating seeds.js)
+    expect(manifest.splits.train.seeds).toEqual([9011]);
+    expect(Object.fromEntries(Object.entries(manifest.splits).map(([n, s]) => [n, s.expectedSeeds]))).toEqual({ train: 2, validation: 1, test: 1 });
     const read = (s) => readFileSync(path.join(outDir, `${s}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l));
     const data = Object.fromEntries(['train', 'validation', 'test'].map(s => [s, read(s)]));
     for (const s of Object.keys(data)) {

@@ -1,0 +1,173 @@
+{
+ "model": "ato-risk-v1",
+ "trainedAt": "2026-12-14T20:30:33.000Z",
+ "params": {
+  "max_iter": 300,
+  "learning_rate": 0.08,
+  "max_leaf_nodes": 31,
+  "min_samples_leaf": 40,
+  "l2_regularization": 1.0,
+  "early_stopping": false,
+  "class_weight": "balanced",
+  "random_state": 4
+ },
+ "targets": {
+  "benignHighMax": 0.005,
+  "benignGreyMax": 0.05
+ },
+ "bands": {
+  "greyFrom": 2,
+  "highFrom": 96
+ },
+ "splits": {
+  "train": {
+   "seeds": [
+    501,
+    540
+   ],
+   "anchor": "2026-10-11T12:00:00.000Z",
+   "rows": 45774,
+   "positives": 2557
+  },
+  "validation": {
+   "seeds": [
+    541,
+    550
+   ],
+   "anchor": "2026-10-26T12:00:00.000Z",
+   "rows": 11501,
+   "positives": 636
+  },
+  "test": {
+   "seeds": [
+    551,
+    560
+   ],
+   "anchor": "2026-11-10T12:00:00.000Z",
+   "rows": 11488,
+   "positives": 658
+  }
+ },
+ "onnxParity": 2.875928818424356e-07,
+ "validation": {
+  "rows": 11501,
+  "positives": 636,
+  "overall": {
+   "auc": 0.9986124014853535,
+   "averagePrecision": 0.9771015263459963,
+   "benignGreyRate": 0.03985273815002301,
+   "benignHighRate": 0.004786010124252186
+  },
+  "perAttackType": {
+   "credential_stuffing": {
+    "events": 386,
+    "eventRecallGrey": 0.9974093264248705,
+    "eventRecallHigh": 0.9922279792746114,
+    "labels": 80,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "mfa_fatigue": {
+    "events": 40,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.75,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "phishing": {
+    "events": 40,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.625,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "session_hijack": {
+    "events": 20,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 1.0,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "sim_swap": {
+    "events": 60,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.6666666666666666,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "takeover_ring": {
+    "events": 90,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.9111111111111111,
+    "labels": 30,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   }
+  }
+ },
+ "test": {
+  "rows": 11488,
+  "positives": 658,
+  "overall": {
+   "auc": 0.9991884807202778,
+   "averagePrecision": 0.9867405844762667,
+   "benignGreyRate": 0.03536472760849492,
+   "benignHighRate": 0.0033240997229916896
+  },
+  "perAttackType": {
+   "credential_stuffing": {
+    "events": 408,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.9975490196078431,
+    "labels": 80,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "mfa_fatigue": {
+    "events": 40,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.8,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "phishing": {
+    "events": 40,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.775,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "session_hijack": {
+    "events": 20,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 1.0,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "sim_swap": {
+    "events": 60,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.6666666666666666,
+    "labels": 10,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   },
+   "takeover_ring": {
+    "events": 90,
+    "eventRecallGrey": 1.0,
+    "eventRecallHigh": 0.8777777777777778,
+    "labels": 30,
+    "labelDetectedGrey": 1.0,
+    "labelDetectedHigh": 1.0
+   }
+  }
+ },
+ "sha256": "08447cbfcef41b9ff9f140a5883481ba73df8329fa6f3dd9ce33ff5758f0c8e9"
+}

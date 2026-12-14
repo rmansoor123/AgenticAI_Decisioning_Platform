@@ -51,7 +51,7 @@ export async function writeTrainingExport({ outDir, splits = TRAINING_SPLITS, ma
   for (const [name, { seeds, anchor }] of Object.entries(splits)) {
     const file = path.join(outDir, `${name}.jsonl`);
     const out = createWriteStream(file, { encoding: 'utf8' });
-    const s = { seeds: [], anchor, rows: 0, positives: 0, labels: {} };
+    const s = { seeds: [], expectedSeeds: seeds.length, anchor, rows: 0, positives: 0, labels: {} }; // the trainer refuses seeds.length < expectedSeeds (partial) unless --allow-partial
     for (const seed of seeds.slice(0, maxSeeds)) {
       const { rows, labels } = await exportSeed(seed, { split: name, anchor, ...opts });
       for (const r of rows) out.write(`${JSON.stringify(r)}\n`);

@@ -1,0 +1,114 @@
+{
+ "modelId": "ato-risk-v1",
+ "version": "ato-risk-v1",
+ "type": "HistGradientBoostingClassifier (scikit-learn) -> ONNX",
+ "served": "triton",
+ "mode": "shadow (TS-ATO-MODEL)",
+ "purpose": "Per-event account-takeover risk from the deterministic scorer signals, recorded beside the deterministic score.",
+ "featuresVersion": "ato-features-v2",
+ "featureIds": [
+  "device_new",
+  "device_untrusted",
+  "travel_kmh",
+  "network_risk",
+  "ip_abuse",
+  "login_hour_deviation",
+  "fail_velocity_account",
+  "fail_velocity_ip",
+  "fail_velocity_device",
+  "mfa_method",
+  "recent_sensitive_changes",
+  "action_sensitivity",
+  "session_mismatch",
+  "external_restriction_7d"
+ ],
+ "labels": [
+  "benign",
+  "attack"
+ ],
+ "trainCount": 45774,
+ "valCount": 11501,
+ "testCount": 11488,
+ "trainSeeds": "501-540",
+ "valSeeds": "541-550",
+ "testSeeds": "551-560",
+ "bands": {
+  "greyFrom": 2,
+  "highFrom": 96
+ },
+ "testMetrics": {
+  "auc": 0.9991884807202778,
+  "averagePrecision": 0.9867405844762667,
+  "benignGreyRate": 0.03536472760849492,
+  "benignHighRate": 0.0033240997229916896
+ },
+ "testPerAttackType": {
+  "credential_stuffing": {
+   "events": 408,
+   "eventRecallGrey": 1.0,
+   "eventRecallHigh": 0.9975490196078431,
+   "labels": 80,
+   "labelDetectedGrey": 1.0,
+   "labelDetectedHigh": 1.0
+  },
+  "mfa_fatigue": {
+   "events": 40,
+   "eventRecallGrey": 1.0,
+   "eventRecallHigh": 0.8,
+   "labels": 10,
+   "labelDetectedGrey": 1.0,
+   "labelDetectedHigh": 1.0
+  },
+  "phishing": {
+   "events": 40,
+   "eventRecallGrey": 1.0,
+   "eventRecallHigh": 0.775,
+   "labels": 10,
+   "labelDetectedGrey": 1.0,
+   "labelDetectedHigh": 1.0
+  },
+  "session_hijack": {
+   "events": 20,
+   "eventRecallGrey": 1.0,
+   "eventRecallHigh": 1.0,
+   "labels": 10,
+   "labelDetectedGrey": 1.0,
+   "labelDetectedHigh": 1.0
+  },
+  "sim_swap": {
+   "events": 60,
+   "eventRecallGrey": 1.0,
+   "eventRecallHigh": 0.6666666666666666,
+   "labels": 10,
+   "labelDetectedGrey": 1.0,
+   "labelDetectedHigh": 1.0
+  },
+  "takeover_ring": {
+   "events": 90,
+   "eventRecallGrey": 1.0,
+   "eventRecallHigh": 0.8777777777777778,
+   "labels": 30,
+   "labelDetectedGrey": 1.0,
+   "labelDetectedHigh": 1.0
+  }
+ },
+ "params": {
+  "max_iter": 300,
+  "learning_rate": 0.08,
+  "max_leaf_nodes": 31,
+  "min_samples_leaf": 40,
+  "l2_regularization": 1.0,
+  "early_stopping": false,
+  "class_weight": "balanced",
+  "random_state": 4
+ },
+ "sha256": "08447cbfcef41b9ff9f140a5883481ba73df8329fa6f3dd9ce33ff5758f0c8e9",
+ "trainedAt": "2026-12-14T20:30:33.000Z",
+ "mlflowRunId": null,
+ "limitations": [
+  "Trained and tested on simulated traffic only (seeded simulator worlds); no real seller data.",
+  "Features are the deterministic scorer signals (features.json); campaign membership is not a model feature.",
+  "Shadow by default: the score is recorded beside the deterministic score and changes no decision until TS-ATO-MODEL is promoted by a human.",
+  "Per-attack-type numbers rest on 10 test worlds (about 10 labels per takeover type): coarse estimates."
+ ]
+}
