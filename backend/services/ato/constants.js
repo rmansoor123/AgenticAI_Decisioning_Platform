@@ -21,6 +21,9 @@ export const OUTCOMES = Object.freeze(['would_have', 'flagged', 'case_opened', '
 /** The case type of executor cases (admin-gated in the case queue). */
 export const ACCOUNT_SECURITY_CASE_TYPE = 'account_security';
 /** A reviewer verdict / agent decision action code (upper case, as the agent's decision actions are). */
+/** D-m3: the code and timestamp grammars of every whitelisted open view (api.js status and benchmark reports), defined once. */
+export const CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
+export const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 export const VERDICT_CODE_RE = /^[A-Z_]{1,20}$/;
 /** Freezes an object graph in place (loaded configs). */
 export const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };

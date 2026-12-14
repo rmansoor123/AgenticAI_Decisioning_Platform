@@ -91,3 +91,11 @@ export function summarizeRecovery(cases, { truncated = false } = {}) {
   out.fundsLostUsd = Math.round(out.fundsLostUsd * 100) / 100;
   return out;
 }
+
+/** Open /overview campaign counts (plan ATO-4 ruling 20): counts only, never ids, members or keys. */
+export function summarizeCampaigns(campaigns, { nowMs, activeMinutes }) {
+  const activeFrom = new Date(nowMs - activeMinutes * 60000).toISOString();
+  const dayAgo = new Date(nowMs - 86400000).toISOString();
+  const active = campaigns.filter(c => c.status === 'ACTIVE' && c.lastSeenAt >= activeFrom);
+  return { active: active.length, closed24h: campaigns.filter(c => c.status === 'CLOSED' && String(c.updatedAt) >= dayAgo).length, accountsInActive: new Set(active.flatMap(c => c.members || [])).size };
+}

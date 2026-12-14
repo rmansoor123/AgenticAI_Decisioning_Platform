@@ -1,0 +1,163 @@
+// Plan ATO-4 rulings 20, 22 / R6: campaign data is admin-only, with infrastructure as kind + key prefix (keys are already
+// keyed hashes); the open overview carries counts only; /status.campaigns is whitelisted; benchmark reports are served from
+// stored files through a whitelist (unknown fields, bad ids, symlinks and oversize files never reach a response).
+import { describe, it, expect } from 'vitest';
+import express from 'express';
+import { mkdtempSync, writeFileSync, symlinkSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
+import { createInfraHasher } from '../../../agents/core/account-security/infra-hash.js';
+import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
+import { CampaignStore } from '../campaigns/store.js';
+import { createAtoSecurityRouter, actionView, eventView } from '../api.js';
+
+const TOKEN = 'test-admin-token-0123456789';
+const h = createInfraHasher('k'.repeat(32));
+const NOW = Date.parse('2026-12-12T12:00:00.000Z');
+const bank = h.key('bank', 'btok_mule');
+const camp = (over = {}) => ({ campaignId: 'ACX-0123456789AB', status: 'ACTIVE', version: 'ato-campaign-v1', members: ['SLR-A', 'SLR-B', 'SLR-C'], memberCount: 3,
+  infrastructure: [{ kind: 'bank', key: bank, net: null }], links: [{ member: 'SLR-A', key: bank }, { member: 'SLR-B', key: bank }], seedKinds: ['bank'],
+  firstSeenAt: '2026-12-12T10:00:00.000Z', lastSeenAt: '2026-12-12T11:00:00.000Z', detectedAt: '2026-12-12T11:05:00.000Z', updatedAt: '2026-12-12T11:05:00.000Z', unresolvedMembers: 0, runId: 'SIM-1', simulated: true, ...over });
+const report = (over = {}) => ({ reportId: 'ato-benchmark-20261214-0123abcd', generator: 'ato-benchmark-v1', createdAt: '2026-12-14T12:00:00.000Z', seeds: [601], anchor: '2026-12-08T12:00:00.000Z', episode: { sellers: 30, minutes: 60, historyDays: 14 },
+  frozen: { weightsVersion: 'ato-weights-v4', featuresVersion: 'ato-features-v2', killChainVersion: 'kill-chain-v2', actionRulesVersion: 'ato-actions-v1', campaignVersion: 'ato-campaign-v1', modelVersion: 'ato-risk-v1', modelSha256: 'a'.repeat(64), modelBands: { greyFrom: 40, highFrom: 70 }, bands: { greyFrom: 31, highFrom: 80 } },
+  modelSource: 'onnx', tritonParity: null, configs: { rules: { detection: { byType: { phishing: { labels: 6, detected: 6, rate: 1, firstActionStages: { ACCESS: 6 }, ttdSeconds: { median: 0, p90: 30 } } }, accountTakeover: { labels: 24, detected: 23, rate: 0.9583 } },
+    cashout: { labels: 24, withCashout: 24, stoppedBeforeCashout: 24 }, payoutHeldUsd: 1000, attackPayoutUsd: 1200, friction: { stepUpsPer1000BenignLogins: 197, benignStepUps: 900, benignHolds: 80, benignHeldUsd: 30000 }, falseLockRecommendations: 5,
+    campaigns: { groundTruth: 12, detected: 14, meanJaccard: 0.9, falseCampaigns: 2, benignMembers: 4, ttdMinutesMedian: 10 }, model: null, spendUsd: 0, sellerIds: ['SLR-LEAK'] } },
+  limitations: ['simulated only'], ...over });
+
+async function server({ db = fakeQueryDb(), runtime = null, dir = mkdtempSync(path.join(tmpdir(), 'bench-')) } = {}) {
+  const app = express();
+  app.use(createAtoSecurityRouter({ getDb: () => db, getRuntime: () => runtime, adminRead: requireSafetyAdminRead({ getToken: () => TOKEN }), now: () => NOW, benchmarkReportsDir: dir }));
+  const s = app.listen(0);
+  const get = async (p, admin = false) => { const r = await fetch(`http://127.0.0.1:${s.address().port}${p}`, { headers: admin ? { 'x-safety-admin-token': TOKEN } : {} }); return { status: r.status, body: await r.json() }; };
+  return { get, close: () => s.close(), db, dir };
+}
+
+describe('campaign routes (admin only)', () => {
+  it('401 without the token; list, detail and graph with it; infrastructure as kind + 12-hex prefix', async () => {
+    const db = fakeQueryDb();
+    await new CampaignStore({ getDb: () => db }).upsert(camp());
+    const { get, close } = await server({ db });
+    try {
+      for (const p of ['/campaigns', '/campaigns/ACX-0123456789AB', '/campaigns/ACX-0123456789AB/graph']) expect((await get(p)).status).toBe(401);
+      const list = await get('/campaigns?hours=48', true);
+      expect(list.body.data.campaigns).toHaveLength(1);
+      expect(list.body.data.campaigns[0]).toMatchObject({ campaignId: 'ACX-0123456789AB', status: 'ACTIVE', memberCount: 3, infrastructure: [{ kind: 'bank', key: bank.slice(0, 'bank:'.length + 12), net: null }] });
+      expect(JSON.stringify(list.body)).not.toContain(bank);   // never the full key
+      expect(list.body.data.campaigns[0].runId).toBeUndefined();
+      const detail = await get('/campaigns/ACX-0123456789AB', true);
+      expect(detail.body.data.members).toEqual(['SLR-A', 'SLR-B', 'SLR-C']);
+      const graph = await get('/campaigns/ACX-0123456789AB/graph', true);
+      expect(graph.body.data.nodes.map(n => n.kind).sort()).toEqual(['account', 'account', 'account', 'bank']);
+      expect(graph.body.data.links).toHaveLength(2);
+      expect((await get('/campaigns/CMP-1', true)).status).toBe(400);
+      expect((await get('/campaigns/ACX-FFFFFFFFFFFF', true)).status).toBe(404);
+      expect((await get('/campaigns?status=NOPE', true)).status).toBe(400);
+    } finally { close(); }
+  });
+  it('without migration 025 the admin list answers 503 with migrationRequired', async () => {
+    const inner = fakeQueryDb();
+    const db = { ...inner, query: async (t, ...r) => { if (t === 'ato_campaigns') throw Object.assign(new Error('relation "ato_campaigns" does not exist'), { code: '42P01' }); return inner.query(t, ...r); } };
+    const { get, close } = await server({ db });
+    try { expect(await get('/campaigns', true)).toMatchObject({ status: 503, body: { migrationRequired: true } }); } finally { close(); }
+  });
+});
+
+describe('open overview and status', () => {
+  it('/overview carries campaign counts only; /status.campaigns is whitelisted', async () => {
+    const db = fakeQueryDb();
+    const s = new CampaignStore({ getDb: () => db });
+    await s.upsert(camp());
+    await s.upsert(camp({ campaignId: 'ACX-00000000000B', status: 'CLOSED', updatedAt: '2026-12-12T09:00:00.000Z' }));
+    const runtime = { campaignsStatus: { enabled: true, reason: null }, campaigns: { status: () => ({ graph: 'ok', ticks: 3, active: 1, hotHits: { bank: 2 }, secretKey: 'x' }) } };
+    const { get, close } = await server({ db, runtime });
+    try {
+      const o = await get('/overview?hours=24');
+      expect(o.body.data.campaigns).toEqual({ active: 1, closed24h: 1, accountsInActive: 3 });
+      expect(JSON.stringify(o.body)).not.toMatch(/ACX-|SLR-A|bank:/);
+      const st = await get('/status');
+      expect(st.body.data.campaigns).toMatchObject({ enabled: true, graph: 'ok', ticks: 3, active: 1, hotHits: { bank: 2 } });
+      expect(st.body.data.campaigns.secretKey).toBeUndefined();
+    } finally { close(); }
+  });
+});
+
+describe('benchmark reports (open, whitelisted)', () => {
+  it('lists valid files newest first and serves a whitelisted report; unknown fields, bad ids and symlinks never pass', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
+    writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(report()));
+    writeFileSync(path.join(dir, 'ato-benchmark-20261215-ffffffff.json'), '{ not json');
+    writeFileSync(path.join(dir, 'notes.json'), JSON.stringify(report()));
+    symlinkSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), path.join(dir, 'ato-benchmark-20261216-00000000.json'));
+    const { get, close } = await server({ dir });
+    try {
+      const list = await get('/benchmark/reports');
+      expect(list.body.data.reports.map(r => r.reportId)).toEqual(['ato-benchmark-20261214-0123abcd']);
+      const one = await get('/benchmark/reports/ato-benchmark-20261214-0123abcd');
+      expect(one.body.data.configs.rules.detection.accountTakeover).toEqual({ labels: 24, detected: 23, rate: 0.9583 });
+      expect(JSON.stringify(one.body)).not.toContain('SLR-LEAK');
+      expect((await get('/benchmark/reports/..%2Fsecret')).status).toBe(400);
+      expect((await get('/benchmark/reports/ato-benchmark-20991231-00000000')).status).toBe(404);
+    } finally { close(); }
+  });
+});
+
+describe('Task 13 carries', () => {
+  it('a superseded campaign is served CLOSED with its reason and the surviving id (admin list and detail)', async () => {
+    const db = fakeQueryDb();
+    await new CampaignStore({ getDb: () => db }).upsert(camp({ campaignId: 'ACX-00000000000C', status: 'CLOSED', closedReason: 'superseded', supersededBy: 'ACX-0123456789AB' }));
+    const { get, close } = await server({ db });
+    try {
+      const d = await get('/campaigns/ACX-00000000000C', true);
+      expect(d.body.data).toMatchObject({ status: 'CLOSED', closedReason: 'superseded', supersededBy: 'ACX-0123456789AB' });
+      const l = await get('/campaigns?status=CLOSED', true);
+      expect(l.body.data.campaigns[0]).toMatchObject({ closedReason: 'superseded', supersededBy: 'ACX-0123456789AB' });
+    } finally { close(); }
+  });
+  it('B-m4: admin action and event views carry the model score and the campaign evidence kinds, never keys', () => {
+    const model = { version: 'ato-risk-v1', value: 83, band: 'high', status: 'ok', mode: 'shadow', wouldRaise: true, secret: 'x' };
+    const a = actionView({ actionId: 'ACT-1', policyId: 'TS-ATO-LOCK', mode: 'shadow', action: 'LOCK', outcome: 'would_have', sellerId: 'SLR-A', eventId: 'AEV-1', eventType: 'LOGIN_SUCCESS', ts: 't', model, campaignHits: ['bank', 'device', bank, 'x y'], deviceKey: 'device:abc', bankKey: bank });
+    expect(a.model).toEqual({ version: 'ato-risk-v1', score: 83, band: 'high', status: 'ok' });
+    expect(a.campaignHits).toEqual(['bank', 'device']);
+    expect(JSON.stringify(a)).not.toMatch(/bank:|device:abc|secret/);
+    expect(actionView({ actionId: 'ACT-2', policyId: 'p', mode: 'shadow', action: 'LOCK', outcome: 'would_have', sellerId: 'S', eventId: 'e', eventType: 't', ts: 't' })).toMatchObject({ model: null, campaignHits: [] });
+    const e = eventView({ eventId: 'AEV-1', type: 'LOGIN_SUCCESS', ts: 't', sellerId: 'SLR-A', model, campaignHits: ['bank'], bankKey: bank });
+    expect(e.model).toEqual({ version: 'ato-risk-v1', score: 83, band: 'high', status: 'ok' });
+    expect(JSON.stringify(e)).not.toContain(bank);
+  });
+  it('the report whitelist carries the Task 11 shapes (review, agent, cashout.byType, friction.bankChange, campaign counts, vectorMismatch) and nothing else', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
+    const base = report();
+    const cfg = base.configs.rules;
+    const full = report({ review: { maxPerHour: 1000, callsPerMinute: 60, queueMax: 200, leak: 'SLR-LEAK2' }, tritonParity: { maxAbsDiff: 1e-7, n: 10, sellerId: 'SLR-LEAK3' }, configs: { all: { ...cfg,
+      cashout: { ...cfg.cashout, byType: { takeover_ring: { labels: 18, withCashout: 18, stoppedBeforeCashout: 16, sellerId: 'SLR-LEAK4' }, 'bad key!': { labels: 1 } } },
+      friction: { ...cfg.friction, bankChange: { benignEvents: 54, benignWithAction: 3, wouldBeStepUps: 3, ids: ['SLR-LEAK5'] } },
+      campaigns: { ...cfg.campaigns, attackCampaigns: 12, mixedCampaigns: 1 }, model: { scoredEvents: 10, unscoredEvents: 1, vectorMismatch: 2 },
+      agent: { reviewed: 7, skippedBy: { hourly_cap: 2, 'bad key!': 3 }, capRefused: 1, prompt: 'SLR-LEAK6' } } } });
+    writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(full));
+    const { get, close } = await server({ dir });
+    try {
+      const r = (await get('/benchmark/reports/ato-benchmark-20261214-0123abcd')).body.data;
+      const c = r.configs.all;
+      expect(r.review).toEqual({ maxPerHour: 1000, callsPerMinute: 60, queueMax: 200 });
+      expect(r.tritonParity).toEqual({ maxAbsDiff: 1e-7, n: 10 });
+      expect(c.cashout.byType).toEqual({ takeover_ring: { labels: 18, withCashout: 18, stoppedBeforeCashout: 16 } });
+      expect(c.friction.bankChange).toEqual({ benignEvents: 54, benignWithAction: 3, wouldBeStepUps: 3 });
+      expect(c.campaigns).toMatchObject({ attackCampaigns: 12, mixedCampaigns: 1, falseCampaigns: 2 });
+      expect(c.model).toEqual({ scoredEvents: 10, unscoredEvents: 1, vectorMismatch: 2 });
+      expect(c.agent).toEqual({ reviewed: 7, skippedBy: { hourly_cap: 2 }, capRefused: 1 });
+      expect(JSON.stringify(r)).not.toMatch(/LEAK|bad key/);
+    } finally { close(); }
+  });
+  it('D-m12: the open report list is single-flight cached (a file added within the TTL is not listed yet)', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
+    writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(report()));
+    const { get, close } = await server({ dir });
+    try {
+      expect((await get('/benchmark/reports')).body.data.reports).toHaveLength(1);
+      writeFileSync(path.join(dir, 'ato-benchmark-20261215-0123abcd.json'), JSON.stringify(report({ reportId: 'ato-benchmark-20261215-0123abcd' })));
+      expect((await get('/benchmark/reports')).body.data.reports).toHaveLength(1);
+    } finally { close(); }
+  });
+});

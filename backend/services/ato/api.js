@@ -13,6 +13,9 @@
  * by an aborted case: a count, never an id; cached like /overview, null on any error) and /overview a recovery aggregate.
  * ATO-4: open /status gains whitelisted model and campaign components (campaigns: the hash key id, never the key; the
  * off state with its code, e.g. infra_key_missing; graph state; counts only, never a member, key or campaign id).
+ * ATO-4 (Task 13): admin campaign routes (members are seller ids; infrastructure as kind + 12-hex prefix of the keyed hash; never raw
+ * values), open benchmark reports from stored files (whitelisted, cached), open `/overview.campaigns` counts and `/status.campaigns` /
+ * `/status.model` whitelists; admin action and event views gain the model score and the campaign evidence kinds (never keys).
  * Query parameters are validated strictly: anything outside the documented range answers 400 with a fixed message
  * (the raw input is never echoed). Errors answer with a code only (never a message).
  */
@@ -24,14 +27,17 @@ import { ChangeJournal } from '../../agents/core/account-security/journal.js';
 import { AUTH_EVENT_TYPES } from '../../agents/core/account-security/event-types.js';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
 import { IdentityStore } from './identity-store.js';
-import { ACCOUNT_FIELD, JOURNAL_ACTORS, SELLER_ID_RE, shortId as short } from './constants.js';
+import { ACCOUNT_FIELD, JOURNAL_ACTORS, SELLER_ID_RE, shortId as short, CODE_RE, TS_RE, CAMPAIGN_ID_RE, CAMPAIGN_STATUSES } from './constants.js';
 import { isMissingAtoTable } from './tables.js';
 import { maskChangeValue, maskEmail, maskIdentity, maskMfa } from './mask.js';
 import { KillChainStore } from '../../agents/core/account-security/kill-chain-store.js';
 import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 import { ActionStore } from './action-store.js';
 import { PayoutHoldStore, CASE_BOUND_EXPIRES_AT } from './payout-holds.js';
-import { summarizeEvents, summarizeActions, summarizeChains, summarizeRecovery } from './overview.js';
+import { summarizeEvents, summarizeActions, summarizeChains, summarizeRecovery, summarizeCampaigns } from './overview.js';
+import { CampaignStore } from './campaigns/store.js';
+import { CAMPAIGN_CONFIG } from './campaigns/config.js';
+import { BENCHMARK_REPORTS_DIR, REPORT_ID_RE, listBenchmarkReports, readBenchmarkReport } from './benchmark-reports.js';
 import { RecoveryCaseStore } from './recovery/case-store.js';
 import { queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { errorCode, OUTCOMES } from './constants.js';
@@ -63,13 +69,15 @@ function enumParam(q, name, allowed) {
   return v;
 }
 
+/** B-m4: the shadow model score beside the deterministic one (version, score, band, status only). */
+const modelView = (m) => (m && typeof m === 'object' ? { version: codeOrNull(m.version), score: Number.isFinite(m.value) ? m.value : null, band: codeOrNull(m.band), status: codeOrNull(m.status) } : null);
 export const eventView = (e) => ({
   eventId: e.eventId, type: e.type, ts: e.ts, sellerId: e.sellerId, sessionId: e.sessionId ?? null, deviceId: short(e.deviceId),
   ip: e.ip ?? null, city: e.geo?.city ?? null, country: e.geo?.country ?? null, networkType: e.networkType ?? null, asn: e.asn ?? null,
   userAgent: e.userAgent ?? null, outcome: e.outcome ?? null, mfaMethod: e.mfaMethod ?? null, channel: e.channel ?? null, amount: e.amount ?? null,
   change: e.change ? { field: e.change.field, after: maskChangeValue(e.change.field, e.change.field === 'mfa' ? { enabled: true, method: e.change.after?.method } : e.change.after) } : null,
   score: e.score ? { value: e.score.value, band: e.score.band, critical: e.score.critical, factors: e.score.factors, weightsVersion: e.score.weightsVersion, featuresVersion: e.score.featuresVersion, bands: e.score.bands } : null,
-  runId: e.runId ?? null
+  model: modelView(e.model), runId: e.runId ?? null
 });
 export const sessionView = (s) => ({
   sessionId: s.sessionId, deviceId: short(s.deviceId), ip: s.ip ?? null, city: s.geo?.city ?? null, country: s.geo?.country ?? null,
@@ -82,12 +90,15 @@ export const journalView = (j) => ({ entryId: j.entryId, field: j.field, before:
 /** Review m3: admin views pass stored codes through only when they are code-shaped (defence in depth over write-time checks). */
 const VIEW_CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
 const codeOrNull = (v) => (typeof v === 'string' && VIEW_CODE_RE.test(v) ? v : null);
+/** Campaign evidence kinds (bank, device, ...): lowercase words only, so a stored key (kind:hex) can never pass. */
+const kindsOnly = (arr) => (Array.isArray(arr) ? arr.filter(k => typeof k === 'string' && /^[a-z_]{1,20}$/.test(k)) : []);
 const codesOnly = (arr) => (Array.isArray(arr) ? arr.filter(c => codeOrNull(c) !== null) : []);
 export const actionView = (a) => ({
   actionId: a.actionId, policyId: a.policyId, policyVersion: a.policyVersion ?? null, mode: a.mode, action: a.action, outcome: a.outcome,
   sellerId: a.sellerId, sessionId: a.sessionId ?? null, eventId: a.eventId, eventType: a.eventType, score: a.score ?? null,
   effectiveBand: a.effectiveBand ?? null, chainScore: a.chainScore ?? null, killChainStage: a.killChainStage ?? null, weightsVersion: a.weightsVersion ?? null,
   reasonCodes: codesOnly(a.reasonCodes), agentReview: a.agentReview ? { status: codeOrNull(a.agentReview.status), verdict: codeOrNull(a.agentReview.verdict), reason: codeOrNull(a.agentReview.reason) } : null,
+  model: modelView(a.model), campaignHits: kindsOnly(a.campaignHits),
   caseId: a.caseId ?? null, holdId: a.holdId ?? null, challengeId: a.challengeId ?? null, ts: a.ts
 });
 export const chainView = (c) => (c ? { stage: c.stage, score: c.score, reasons: c.reasons || [], startedAt: c.startedAt ?? null, lastEventTs: c.lastEventTs ?? null, hits: (c.hits || []).map(h => ({ stage: h.stage, ts: h.ts })) } : null);
@@ -105,8 +116,6 @@ export const holdView = (h) => {
 
 /** Open /status whitelist (controller ruling on T10 concern 2): only these keys, each of a declared kind, reach the open
  *  route; any other field a status() grows later is dropped, never passed through. Kinds: codes, counts, booleans, timestamps. */
-const CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
-const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const KIND = {
   bool: (v) => typeof v === 'boolean',
   count: (v) => Number.isFinite(v),
@@ -144,6 +153,21 @@ export const NOTIFICATION_STATUS_KEYS = Object.freeze({
 export const RECOVERY_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, verifier: 'code', opened: 'count', transitions: 'count', failed: 'count', auditFailed: 'count', notifyFailed: 'count',
   labelsWritten: 'count', labelsFailed: 'count', fundsLostCases: 'count', backstopReleased: 'count', recoveringWithoutCase: 'count', lastFailureCode: 'code'
+});
+const keyPrefix = (k) => { const [kind, hex] = String(k).split(':'); return `${kind}:${String(hex ?? '').slice(0, 12)}`; };
+/** Admin campaign view: infrastructure as kind + 12-hex prefix of the keyed hash (never the key, never a raw value). A CLOSED row
+ *  carries why (stale | superseded) and, for a superseded one, the surviving campaign id. */
+export const campaignView = (c, { full = false } = {}) => ({
+  campaignId: c.campaignId, status: c.status, version: c.version ?? null, memberCount: c.memberCount ?? (c.members || []).length,
+  members: full ? [...(c.members || [])] : (c.members || []).slice(0, 50), membersTruncated: !full && (c.members || []).length > 50,
+  infrastructure: (c.infrastructure || []).map(i => ({ kind: i.kind, key: keyPrefix(i.key), net: i.net ?? null })), seedKinds: [...(c.seedKinds || [])],
+  firstSeenAt: c.firstSeenAt, lastSeenAt: c.lastSeenAt, detectedAt: c.detectedAt, unresolvedMembers: c.unresolvedMembers ?? 0, simulated: c.simulated === true,
+  closedReason: codeOrNull(c.closedReason), supersededBy: CAMPAIGN_ID_RE.test(String(c.supersededBy)) ? c.supersededBy : null
+});
+export const campaignGraphView = (c) => ({
+  campaignId: c.campaignId,
+  nodes: [...(c.members || []).map(m => ({ id: `acct:${m}`, kind: 'account', label: m })), ...(c.infrastructure || []).map(i => ({ id: `infra:${keyPrefix(i.key)}`, kind: i.kind, label: keyPrefix(i.key), net: i.net ?? null }))],
+  links: (c.links || []).map(l => ({ source: `acct:${l.member}`, target: `infra:${keyPrefix(l.key)}` }))
 });
 const ATO_POLICY_SET = new Set(Object.values(ATO_POLICY_IDS));
 const TIMELINE_DAYS = 30;
@@ -215,13 +239,16 @@ const withTimeout = (p, ms) => {
   return Promise.race([Promise.resolve(p).catch(() => null), late]).finally(() => clearTimeout(timer));
 };
 
-export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () => null, adminRead = requireSafetyAdminRead(), now = Date.now, overviewTtlMs = OVERVIEW_TTL_MS }) {
+export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () => null, adminRead = requireSafetyAdminRead(), now = Date.now, overviewTtlMs = OVERVIEW_TTL_MS, benchmarkReportsDir = BENCHMARK_REPORTS_DIR }) {
   const router = express.Router();
   const overviewCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });
   const stores = () => {
     const opts = { getDb, accountField: ACCOUNT_FIELD };
     return { events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts), journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), identities: new IdentityStore({ getDb }) };
   };
+  const campaignStore = () => new CampaignStore({ getDb });
+  const reportCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });   // D-m12: stored files are re-read at most once per TTL
+  const migration025 = (res) => res.status(503).json({ success: false, error: 'ATO campaign table missing: apply migration 025', migrationRequired: true });
   const migration023 = (res) => res.status(503).json({ success: false, error: 'ATO prevention tables missing: apply migration 023', migrationRequired: true });
   const fail = (res, err) => {
     if (err instanceof BadQuery) return res.status(400).json({ success: false, error: err.message });
@@ -248,6 +275,13 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const missing = isMissingAtoTable(err);
       return { prevention: null, preventionMigrationRequired: missing, preventionError: missing ? null : safeCode(err) };
     }
+  };
+  /** Open overview campaign counts (ruling 20): counts only; null on any error, never a 500. */
+  const overviewCampaigns = async () => {
+    try {
+      const { campaigns } = await campaignStore().listSince({ sinceIso: new Date(now() - 2 * 86400000).toISOString(), limit: 5000 });
+      return { campaigns: summarizeCampaigns(campaigns, { nowMs: now(), activeMinutes: CAMPAIGN_CONFIG.graph.activeMinutes }), campaignsMigrationRequired: false };
+    } catch (err) { return { campaigns: null, campaignsMigrationRequired: isMissingAtoTable(err) }; }
   };
   /** Open overview recovery counts (ruling 21): degrades to null on any error, never a 500. */
   const overviewRecovery = async (since) => {
@@ -301,8 +335,8 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       const data = await overviewCache.get(hours, async () => {
         const since = sinceOf(hours, now());
         // overviewPrevention never rejects (m1), so an events failure still fails the load (not cached) and nothing else does
-        const [{ events, truncated }, prevention, recovery] = await Promise.all([stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN }), overviewPrevention(since), overviewRecovery(since)]);
-        return { hours, since, ...summarizeEvents(events, { truncated }), ...prevention, ...recovery };
+        const [{ events, truncated }, prevention, recovery, campaigns] = await Promise.all([stores().events.listWindow({ sinceIso: since, limit: WINDOW_SCAN }), overviewPrevention(since), overviewRecovery(since), overviewCampaigns()]);
+        return { hours, since, ...summarizeEvents(events, { truncated }), ...prevention, ...recovery, ...campaigns };
       });
       res.json({ success: true, data });
     } catch (err) { fail(res, err); }
@@ -396,6 +430,42 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       if (isMissingAtoTable(err)) return migration023(res);
       fail(res, err);
     }
+  });
+
+  router.get('/campaigns', adminRead, async (req, res) => {
+    try {
+      const hours = intParam(req.query, 'hours', 168, 1, MAX_HOURS);
+      const limit = intParam(req.query, 'limit', 50, 1, 200);
+      const status = enumParam(req.query, 'status', CAMPAIGN_STATUSES);
+      const { campaigns, truncated } = await campaignStore().listSince({ sinceIso: sinceOf(hours, now()), status, limit });
+      res.json({ success: true, data: { hours, truncated, campaigns: campaigns.map(c => campaignView(c)) } });
+    } catch (err) { if (isMissingAtoTable(err)) return migration025(res); fail(res, err); }
+  });
+  router.get('/campaigns/:campaignId', adminRead, async (req, res) => {
+    if (!CAMPAIGN_ID_RE.test(req.params.campaignId)) return res.status(400).json({ success: false, error: 'invalid campaignId' });
+    try {
+      const c = await campaignStore().get(req.params.campaignId);
+      if (!c) return res.status(404).json({ success: false, error: 'campaign not found' });
+      res.json({ success: true, data: campaignView(c, { full: true }) });
+    } catch (err) { if (isMissingAtoTable(err)) return migration025(res); fail(res, err); }
+  });
+  router.get('/campaigns/:campaignId/graph', adminRead, async (req, res) => {
+    if (!CAMPAIGN_ID_RE.test(req.params.campaignId)) return res.status(400).json({ success: false, error: 'invalid campaignId' });
+    try {
+      const c = await campaignStore().get(req.params.campaignId);
+      if (!c) return res.status(404).json({ success: false, error: 'campaign not found' });
+      res.json({ success: true, data: campaignGraphView(c) });
+    } catch (err) { if (isMissingAtoTable(err)) return migration025(res); fail(res, err); }
+  });
+  router.get('/benchmark/reports', async (_req, res) => {
+    try { res.json({ success: true, data: { reports: await reportCache.get('list', () => listBenchmarkReports({ dir: benchmarkReportsDir })) } }); } catch (err) { fail(res, err); }
+  });
+  router.get('/benchmark/reports/:reportId', async (req, res) => {
+    if (!REPORT_ID_RE.test(req.params.reportId)) return res.status(400).json({ success: false, error: 'invalid reportId' });
+    try {
+      const r = await reportCache.get(`report:${req.params.reportId}`, () => readBenchmarkReport(req.params.reportId, { dir: benchmarkReportsDir }));
+      return r ? res.json({ success: true, data: r }) : res.status(404).json({ success: false, error: 'report not found' });
+    } catch (err) { fail(res, err); }
   });
 
   return router;
