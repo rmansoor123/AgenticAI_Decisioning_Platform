@@ -51,17 +51,21 @@ export async function writeTrainingExport({ outDir, splits = TRAINING_SPLITS, ma
   for (const [name, { seeds, anchor }] of Object.entries(splits)) {
     const file = path.join(outDir, `${name}.jsonl`);
     const out = createWriteStream(file, { encoding: 'utf8' });
+    let streamError = null;
+    out.on('error', (err) => { streamError = Object.assign(new Error(`export write failed: ${err.code || 'io_error'}`), { code: 'export_write_failed' }); });
     const s = { seeds: [], expectedSeeds: seeds.length, anchor, rows: 0, positives: 0, labels: {} }; // the trainer refuses seeds.length < expectedSeeds (partial) unless --allow-partial
     for (const seed of seeds.slice(0, maxSeeds)) {
       const { rows, labels } = await exportSeed(seed, { split: name, anchor, ...opts });
-      for (const r of rows) out.write(`${JSON.stringify(r)}\n`);
+      if (streamError) throw streamError;
+      out.write(rows.map(r => `${JSON.stringify(r)}\n`).join(''));
       s.seeds.push(seed);
       s.rows += rows.length;
       s.positives += rows.filter(r => r.label === 1).length;
       for (const l of labels) s.labels[l.attackType] = (s.labels[l.attackType] || 0) + 1;
       log(`[export] ${name} seed ${seed}: ${rows.length} rows`);
     }
-    await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+    await new Promise((resolve) => out.end(() => resolve()));
+    if (streamError) throw streamError;
     manifest.splits[name] = s;
   }
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 1)}\n`);
