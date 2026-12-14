@@ -8,7 +8,8 @@
  * F-m2), cluster (detect.js), upsert ato_campaigns (each row carries the hash key id, never the key: C-F-S1), close stale
  * ACTIVE campaigns, close ACTIVE campaigns superseded by a re-found one that now holds their naming seed key
  * (closedReason 'superseded', supersededBy the survivor: C-F-S2; never on a truncated tick), refresh the index. An
- * unchanged CLOSED campaign is not rewritten.
+ * unchanged CLOSED campaign is not rewritten. A run-scoped tick (scopeRunId, integration tests) writes and reconciles only
+ * rows whose runIds are all that run: live rows are never touched (final fix I3).
  * Fail-soft everywhere: a graph or store failure is counted with a code and leaves the previous index in place; nothing
  * here throws into ingestion or boot.
  * Known limits: each tick re-MERGEs the whole horizon window (<= maxEvents events, about maxEvents / batch transactions),
@@ -20,7 +21,7 @@ import { createInfraHasher } from '../../../agents/core/account-security/infra-h
 import { InfraCounters } from '../../../agents/core/account-security/infra-counters.js';
 import { ACCOUNT_FIELD, errorCode } from '../constants.js';
 import { CAMPAIGN_CONFIG } from './config.js';
-import { CampaignStore } from './store.js';
+import { CampaignStore, campaignRunIds } from './store.js';
 import { edgesFromEvents, aggregateEdges, detectCampaigns, campaignIdFor } from './detect.js';
 
 export { CAMPAIGN_CONFIG };
@@ -34,6 +35,8 @@ export const SHARED_INFRA_LIMIT = 5000;
 function survivorOf(c, found) {
   return found.find(f => f.infrastructure.some(i => campaignIdFor(i.key) === c.campaignId)) ?? null;
 }
+/** Final fix I3: a row belongs to run `runId` when every run it spans is that run (a live row has runIds []). */
+const ofRun = (row, runId) => { const ids = campaignRunIds(row); return ids.length > 0 && ids.every(r => r === runId); };
 const SAME_FIELDS = ['members', 'infrastructure', 'links', 'seedKinds', 'firstSeenAt', 'lastSeenAt', 'unresolvedMembers', 'runIds', 'simulated', 'version', 'keyId'];
 const sameRow = (a, b) => SAME_FIELDS.every(f => JSON.stringify(a?.[f] ?? null) === JSON.stringify(b?.[f] ?? null));
 
@@ -117,6 +120,7 @@ export class CampaignService {
       const survivors = [];
       for (const c of found) {
         const prev = await this.store.get(c.campaignId);
+        if (this.scopeRunId && prev && !ofRun(prev, this.scopeRunId)) continue;   // a scoped tick never rewrites a row outside its run
         const active = Date.parse(c.lastSeenAt) >= activeFrom;
         const next = { ...c, status: active ? 'ACTIVE' : 'CLOSED', version: this.config.version, keyId };
         // review fix 4: a CLOSED campaign found again unchanged is not rewritten every tick (keeps its updatedAt and any
@@ -129,8 +133,11 @@ export class CampaignService {
       // review fix 3: a truncated read (events or shared infrastructure) may have missed a campaign's own seed, so it never
       // supersedes; stale closing still runs
       const partial = truncated || this.stats.graphTruncated;
+      // final fix I3: a run-scoped tick (integration tests) reconciles only its own run's campaigns: it saw no other events,
+      // so it must never stale-close or supersede live (or another run's) rows
       for (const c of await this.store.listActiveSince(EPOCH)) {
         if (foundIds.has(c.campaignId)) continue;
+        if (this.scopeRunId && !ofRun(c, this.scopeRunId)) continue;
         if (Date.parse(c.lastSeenAt) < activeFrom) { await this.store.upsert({ ...c, status: 'CLOSED', closedReason: 'stale', updatedAt: nowIso }); continue; }
         if (partial) continue;
         const survivor = survivorOf(c, survivors);

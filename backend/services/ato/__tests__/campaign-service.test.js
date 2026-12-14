@@ -115,6 +115,33 @@ describe('CampaignService', () => {
     expect(svc.status().superseded).toBe(1);
     expect((await store.get(survivor.campaignId)).supersededBy).toBeUndefined();
   }, 60000);
+  it('final fix I3: a run-scoped tick reconciles only that run\'s campaigns: live ACTIVE rows (stale or superseded-looking) are never rewritten', async () => {
+    const { plan, db, getDb } = await ringRun();
+    const ring = ringOf(plan);
+    const store = new CampaignStore({ getDb });
+    const counters = new InfraCounters({ store: new MemoryCounterStore(), hasher, config: CAMPAIGN_CONFIG, accountField: 'sellerId' });
+    let nowMs = Date.parse(plan.windows.anchor);
+    const scoped = new CampaignService({ getDb, counters, hasher, graph: new MemoryCampaignGraph(), store, clock: () => nowMs, log: () => {}, scopeRunId: plan.runId });
+    await scoped.tick();
+    const survivor = await findRing(getDb, ring);
+    expect(survivor.runIds).toEqual([plan.runId]);
+    const old = new Date(nowMs - (CAMPAIGN_CONFIG.graph.activeMinutes + 30) * 60000).toISOString();
+    const at = plan.windows.anchor;
+    const row = (id, key, over) => ({ campaignId: id, status: 'ACTIVE', version: 'ato-campaign-v1', members: ['SLR-LIVE-1', 'SLR-LIVE-2'], infrastructure: [{ kind: key.split(':')[0], key, net: null }], links: [{ member: 'SLR-LIVE-1', key }], seedKinds: [key.split(':')[0]], firstSeenAt: at, lastSeenAt: at, detectedAt: at, updatedAt: at, runIds: [], simulated: false, ...over });
+    const other = survivor.infrastructure.find(i => campaignIdFor(i.key) !== survivor.campaignId);
+    const liveStale = row('ACX-0000000000A1', hasher.key('bank', 'live-stale'), { lastSeenAt: old, firstSeenAt: old });
+    const liveMerged = row(campaignIdFor(other.key), other.key, {});                       // its seed is now held by the run's survivor
+    const otherRun = row('ACX-0000000000A2', hasher.key('bank', 'other-run'), { lastSeenAt: old, firstSeenAt: old, runIds: ['SIM-OTHER'], simulated: true });
+    const runStale = row('ACX-0000000000A3', hasher.key('bank', 'run-stale'), { lastSeenAt: old, firstSeenAt: old, runIds: [plan.runId], simulated: true });
+    for (const r of [liveStale, liveMerged, otherRun, runStale]) await store.upsert(r);
+    const snapshot = async (ids) => Promise.all(ids.map(id => store.get(id).then(r => JSON.stringify(r))));
+    const keep = [liveStale.campaignId, liveMerged.campaignId, otherRun.campaignId];
+    const before = await snapshot(keep);
+    await scoped.tick();
+    expect(await snapshot(keep)).toEqual(before);                                           // byte-equal: never rewritten
+    expect(await store.get(runStale.campaignId)).toMatchObject({ status: 'CLOSED', closedReason: 'stale' });   // the run's own still reconciles
+    expect(db).toBeTruthy();
+  }, 60000);
   it('start() never touches the graph (a down Neo4j cannot block boot); the first tick ensures the schema once', async () => {
     const { svc } = await ringRun();
     const ensureSchema = vi.fn(async () => {});

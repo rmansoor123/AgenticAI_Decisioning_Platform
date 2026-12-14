@@ -32,7 +32,7 @@ import { SafetyControls, createDbControlsStore } from '../../../agents/core/safe
 import { createInferenceClient } from '../../../agents/core/account-security/inference-client.js';
 import { INFRA_KEY_RE, createInfraHasher } from '../../../agents/core/account-security/infra-hash.js';
 import { EventStore } from '../../../agents/core/account-security/events.js';
-import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
+import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { getRedisClient, isRedisAvailable, closeRedis } from '../../../shared/common/redis-client.js';
 import { getNeo4jDriver, closeNeo4j } from '../../../graph/neo4j-client.js';
 import { MemoryCampaignGraph } from '../../../evaluation/shared/memory-campaign-graph.js';
@@ -47,7 +47,7 @@ import { createCampaignService } from '../campaigns/service.js';
 import { resolveInfraSecret } from '../campaigns/hash-key.js';
 import { RedisCounterStore } from '../campaigns/redis-counter-store.js';
 import { Neo4jCampaignGraph } from '../campaigns/neo4j-graph.js';
-import { CampaignStore } from '../campaigns/store.js';
+import { CampaignStore, CAMPAIGN_TABLE, campaignRunIds } from '../campaigns/store.js';
 import { edgesFromEvents, aggregateEdges, detectCampaigns } from '../campaigns/detect.js';
 import { CAMPAIGN_CONFIG } from '../campaigns/config.js';
 import { ATO_POLICY_IDS } from '../policies/ato-pack.js';
@@ -84,6 +84,13 @@ const num = (n) => (typeof n === 'number' ? n : Number(n?.toNumber?.() ?? n));
 let streaming, ing, kafkaConsumer, prevention, campaigns, graph, scorer, registry, plan, before, countsBefore, unsubscribe, labels, tickResult;
 let server, base, runtime, rawInfra, runAccountKeys, liveKeyId, ingestMs;
 let storedCampaigns = [];
+let liveCampaignsBefore = null;
+/** Final fix I3: every ato_campaigns row that is not this run's, as id -> JSON (byte comparison: the scoped tick and the
+ *  cleanup must never rewrite a live row). */
+async function nonRunCampaignRows() {
+  const rows = await queryAllWhere(getDbOps(), CAMPAIGN_TABLE, '', [], (c) => !campaignRunIds(c).includes(RUN_ID));
+  return Object.fromEntries(rows.map(c => [c.campaignId, JSON.stringify(c)]).sort(([a], [b]) => a.localeCompare(b)));
+}
 const bus = [];
 
 const readOnlyPolicies = () => { const live = createDbPolicyStore(getDbOps); return { loadAll: live.loadAll, load: live.load, save: async () => { throw new Error('read-only policy store (ATO-4 integration never writes policies)'); } }; };
@@ -153,6 +160,7 @@ beforeAll(async () => {
   liveKeyId = createInfraHasher(live.secret).keyId;
   before = await snapshotSafety(db());
   countsBefore = await countTables(db(), OTHER_TABLES);
+  liveCampaignsBefore = await nonRunCampaignRows();   // before any run row exists
   registry = new PolicyRegistry({ store: readOnlyPolicies() });
   await registry.init();
   for (const id of ATO_IDS) if (registry.get(id)?.mode !== 'shadow') throw new Error(`${id} must exist in shadow: boot the gateway once on this branch (it registers ATO_PACK incl. TS-ATO-MODEL), then stop it`);
@@ -438,6 +446,11 @@ describe('ATO-4 on the production stack (Triton model step, Redis counters, Neo4
     expect(leaked.map(e => e.type)).toEqual([]);
   });
 
+  it('final fix I3: the run-scoped tick left every non-run ato_campaigns row byte-identical (no stale-close, no supersede)', async () => {
+    expect(liveCampaignsBefore).not.toBeNull();
+    expect(await nonRunCampaignRows()).toEqual(liveCampaignsBefore);
+  });
+
   it('safety state: 25 non-ATO + 5 ATO rows (TS-ATO-MODEL shadow) unchanged; containment and controls identical; production tables unchanged', async () => {
     const now = await snapshotSafety(db());
     const ids = Object.keys(before.policies);
@@ -481,5 +494,6 @@ describe('ATO-4 on the production stack (Triton model step, Redis counters, Neo4
     }
     expect(remaining).toBeGreaterThan(0);   // the check is not vacuous (the 24 h device and 7 d bank windows outlive the suite)
     expect(await countTables(db(), OTHER_TABLES)).toEqual(countsBefore);
+    expect(await nonRunCampaignRows()).toEqual(liveCampaignsBefore);   // final fix I3: cleanup touched no live campaign row
   });
 });
