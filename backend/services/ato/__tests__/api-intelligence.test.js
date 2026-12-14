@@ -126,6 +126,26 @@ describe('Task 13 carries', () => {
     expect(e.model).toEqual({ version: 'ato-risk-v1', score: 83, band: 'high', status: 'ok' });
     expect(JSON.stringify(e)).not.toContain(bank);
   });
+  it('the report whitelist carries the Task 11 fix-round shapes (seed check, computed ONNX hash, paid block, superseded/stale campaigns) and nothing else', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
+    const base = report();
+    const cfg = base.configs.rules;
+    const full = report({ seedsOverride: true, overlap: [101, 'SLR-LEAK7', 611], frozen: { ...base.frozen, onnxSha256: 'b'.repeat(64) },
+      configs: { rules_agent: { ...cfg, campaigns: { ...cfg.campaigns, supersededCampaigns: 3, staleCampaigns: 4, staleFalseCampaigns: 1, ids: ['SLR-LEAK8'] },
+        paid: { maxUsd: 1, allocatedUsd: 1, spentUsd: 0.31, capRefused: 0, model: 'SLR-LEAK9' } }, rules: { ...cfg, paid: null } } });
+    writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(full));
+    const { get, close } = await server({ dir });
+    try {
+      const r = (await get('/benchmark/reports/ato-benchmark-20261214-0123abcd')).body.data;
+      expect(r.seedsOverride).toBe(true);
+      expect(r.overlap).toEqual([101, 611]);
+      expect(r.frozen.onnxSha256).toBe('b'.repeat(64));
+      expect(r.configs.rules_agent.paid).toEqual({ maxUsd: 1, allocatedUsd: 1, spentUsd: 0.31, capRefused: 0 });
+      expect(r.configs.rules.paid).toBeNull();
+      expect(r.configs.rules_agent.campaigns).toMatchObject({ supersededCampaigns: 3, staleCampaigns: 4, staleFalseCampaigns: 1, falseCampaigns: 2 });
+      expect(JSON.stringify(r)).not.toMatch(/LEAK/);
+    } finally { close(); }
+  });
   it('the report whitelist carries the Task 11 shapes (review, agent, cashout.byType, friction.bankChange, campaign counts, vectorMismatch) and nothing else', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
     const base = report();

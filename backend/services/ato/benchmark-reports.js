@@ -27,9 +27,10 @@ function configView(c) {
     payoutHeldUsd: num(c.payoutHeldUsd), attackPayoutUsd: num(c.attackPayoutUsd),
     friction: c.friction ? { ...pick(c.friction, ['stepUpsPer1000BenignLogins', 'benignStepUps', 'benignHolds', 'benignHeldUsd']), bankChange: c.friction.bankChange ? pick(c.friction.bankChange, ['benignEvents', 'benignWithAction', 'wouldBeStepUps']) : null } : null,
     falseLockRecommendations: num(c.falseLockRecommendations),
-    campaigns: c.campaigns ? pick(c.campaigns, ['groundTruth', 'detected', 'meanJaccard', 'attackCampaigns', 'falseCampaigns', 'mixedCampaigns', 'benignMembers', 'ttdMinutesMedian']) : null,
+    campaigns: c.campaigns ? pick(c.campaigns, ['groundTruth', 'detected', 'meanJaccard', 'attackCampaigns', 'falseCampaigns', 'mixedCampaigns', 'benignMembers', 'supersededCampaigns', 'staleCampaigns', 'staleFalseCampaigns', 'ttdMinutesMedian']) : null,
     model: c.model ? pick(c.model, ['scoredEvents', 'unscoredEvents', 'vectorMismatch']) : null,
     agent: c.agent ? { ...pick(c.agent, ['reviewed', 'capRefused']), skippedBy: counts(c.agent.skippedBy) } : null,
+    paid: c.paid ? pick(c.paid, ['maxUsd', 'allocatedUsd', 'spentUsd', 'capRefused']) : null,
     spendUsd: num(c.spendUsd)
   };
 }
@@ -38,9 +39,11 @@ export function benchmarkReportView(r) {
   const f = r.frozen ?? {};
   return {
     reportId: r.reportId, generator: code(r.generator), createdAt: TS_RE.test(String(r.createdAt)) ? r.createdAt : null,
-    seeds: Array.isArray(r.seeds) ? r.seeds.filter(Number.isInteger).slice(0, 50) : [], anchor: TS_RE.test(String(r.anchor)) ? r.anchor : null,
+    seeds: Array.isArray(r.seeds) ? r.seeds.filter(Number.isInteger).slice(0, 50) : [],
+    seedsOverride: typeof r.seedsOverride === 'boolean' ? r.seedsOverride : null, overlap: Array.isArray(r.overlap) ? r.overlap.filter(Number.isInteger).slice(0, 50) : [],
+    anchor: TS_RE.test(String(r.anchor)) ? r.anchor : null,
     episode: pick(r.episode, ['sellers', 'minutes', 'historyDays']),
-    frozen: { weightsVersion: code(f.weightsVersion), featuresVersion: code(f.featuresVersion), killChainVersion: code(f.killChainVersion), actionRulesVersion: code(f.actionRulesVersion), campaignVersion: code(f.campaignVersion), modelVersion: code(f.modelVersion),
+    frozen: { onnxSha256: /^[0-9a-f]{64}$/.test(String(f.onnxSha256)) ? f.onnxSha256 : null, weightsVersion: code(f.weightsVersion), featuresVersion: code(f.featuresVersion), killChainVersion: code(f.killChainVersion), actionRulesVersion: code(f.actionRulesVersion), campaignVersion: code(f.campaignVersion), modelVersion: code(f.modelVersion),
       modelSha256: /^[0-9a-f]{64}$/.test(String(f.modelSha256)) ? f.modelSha256 : null, modelBands: pick(f.modelBands, ['greyFrom', 'highFrom']), bands: pick(f.bands, ['greyFrom', 'highFrom']) },
     modelSource: code(r.modelSource), tritonParity: r.tritonParity ? pick(r.tritonParity, ['maxAbsDiff', 'n']) : null,
     review: r.review ? pick(r.review, ['maxPerHour', 'callsPerMinute', 'queueMax']) : null,

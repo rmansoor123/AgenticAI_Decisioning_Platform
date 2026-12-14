@@ -13,7 +13,7 @@ import { lookupBackend } from '../../services/ato/model/model-scorer.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
 
 const err = (code, message) => Object.assign(new Error(message), { code });
-const ONNX_PATH = fileURLToPath(new URL('../../ml-training/model-repository/ato-risk-v1/1/model.onnx', import.meta.url));
+export const ONNX_PATH = fileURLToPath(new URL('../../ml-training/model-repository/ato-risk-v1/1/model.onnx', import.meta.url));
 const SCORER_PY = fileURLToPath(new URL('../../ml-training/ato/ato_score_onnx.py', import.meta.url));
 export function scoreWithOnnx(rowsIn, { python = 'python3', model = ONNX_PATH } = {}) {
   if (!rowsIn.length) return new Map();

@@ -9,24 +9,24 @@
  * Model probabilities come from the committed ONNX file scored in process (Python onnxruntime, free and offline) or, for
  * the controller, from Triton; --triton-parity compares both (|dp| <= 1e-5). Pass 2 checks that every vector the model
  * step scores equals the captured one (model.vectorMismatch, preflight D-m1).
- * Paid configurations (controller only) need --max-usd (<= 1.5; amendment D-S4: run each at 1.00):
+ * Paid configurations (controller only) need --max-usd (<= 1.00, amendment D-S4) and a process without safety hooks:
  *   - one hard USD cap for the run (UsdCap + capLlmClient: every provider attempt of the agent AND its judge reserves its
  *     worst case first, failures stay charged, SDK retries off) on a fresh LLM client (never the shared singleton);
  *   - a fresh ATO agent inside the d1 MarketDojo sandbox (amendment D-S1): inert memory, KB, loggers, checkpoint store,
  *     a private non-persisting cost tracker (never agent_costs); every tool is stubbed except get_session_timeline, which
  *     reads the episode db (so no live ato_events / sellers reads);
  *   - per episode a fair share of the run budget (maxUsd / paid episodes) in a private in-memory SafetyBudget and a review
- *     rate limit that is configurable and high by default (amendment D-S2), with reviewed / skipped counts reported.
+ *     rate limit that is configurable and high by default (amendment D-S2), with reviewed / skipped counts reported;
+ *   - a cap refusal stops the run: the current episode finishes (its remaining reviews are skipped), then the run throws
+ *     usd_cap_reached and writes no report (a partial agent measurement is never stored).
+ * The ONNX file scored in process is hashed and must equal meta.sha256 (frozen.onnxSha256 records the computed hash).
  * Reports hold counts, rates and codes only. Only the metric layer (summarizeEpisode) reads ground truth.
  */
-import { spawnSync } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { writeFileSync, readFileSync, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { FEATURES_VERSION } from '../../agents/core/account-security/features.js';
-import { toModelVector } from '../../agents/core/account-security/model-vector.js';
 import { createAtoPrevention } from '../../services/ato/prevention.js';
 import { createStepUpResponder } from '../../services/ato/simulator/step-up-responder.js';
 import { ALL_CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
@@ -36,14 +36,14 @@ import { KILL_CHAIN_CONFIG } from '../../services/ato/kill-chain.js';
 import { ACTION_RULES } from '../../services/ato/decide.js';
 import { CAMPAIGN_CONFIG } from '../../services/ato/campaigns/config.js';
 import { loadModelMeta } from '../../services/ato/model/model-meta.js';
-import { ModelScorer, lookupBackend } from '../../services/ato/model/model-scorer.js';
+import { ModelScorer } from '../../services/ato/model/model-scorer.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
-import { scoreWithOnnx, captureVectors, benchmarkLookupBackend } from './onnx-scoring.js';
+import { scoreWithOnnx, captureVectors, benchmarkLookupBackend, ONNX_PATH } from './onnx-scoring.js';
 export { scoreWithOnnx, captureVectors, benchmarkLookupBackend };
 import { planFor, ACCOUNT_TAKEOVER_TYPES } from './datasets.js';
 import { privateRegistry, summarizePrevention, episodeCampaigns, EVAL_CONTROLS, rows, round } from './prevention-eval.js';
 import { campaignOutcomes } from './campaign-outcomes.js';
-import { BENCHMARK_SEEDS, BENCHMARK_ANCHOR } from './seeds.js';
+import { BENCHMARK_SEEDS, BENCHMARK_ANCHOR, CALIBRATION_SEEDS_USED, TRAINING_SPLITS, BOOST_SEEDS, PARITY_SEED } from './seeds.js';
 
 export const BENCHMARK_GENERATOR = 'ato-benchmark-v1';
 export const CONFIGS = Object.freeze({
@@ -55,7 +55,7 @@ export const CONFIGS = Object.freeze({
 });
 export const DEFAULT_CONFIGS = Object.freeze(['rules', 'rules_no_campaign', 'rules_model']);
 export const PAID_CONFIGS = new Set(['rules_agent', 'all']);
-export const MAX_USD_PER_RUN = 1.5;
+export const MAX_USD_PER_RUN = 1;   // amendment D-S4: each paid configuration runs at --max-usd 1.00 (total paid <= $2.00)
 export const BENCHMARK_DEFAULTS = Object.freeze({ sellers: 30, minutes: 60, historyDays: 14 });
 /** Amendment D-S2: the live reviewer's 20 reviews per wall-clock hour would starve every seed after the first, so the
  *  benchmark's limits are high and configurable; the per-episode budget share is what binds. */
@@ -72,6 +72,26 @@ const LIMITATIONS = Object.freeze([
   'Time to detect is measured from event timestamps: the agent\'s decision latency (a deferred grey review) is not in it.',
   'Push step-up does not stop MFA fatigue (the victim already approves pushes).'
 ]);
+/** Fix round 1 (6): every sandboxed tool answers with an EMPTY SUCCESS in its own result shape — what the live tool returns
+ *  when its tables hold nothing for the seller (legacy ato_events tools; get_session_risk_profile with no sellers row and no
+ *  profile updates; empty KB and memory) — so the agent never re-plans around a failed tool (extra paid calls). Only
+ *  get_session_timeline carries data (the episode db). */
+export const SANDBOX_TOOL_FIXTURES = Object.freeze({
+  check_device_trust: { deviceFingerprint: null, trustScore: 0, isKnownDevice: false, eventsCount: 0, riskLevel: 'HIGH', reason: 'Unknown device — never seen before' },
+  detect_impossible_travel: { impossibleTravel: false, reason: 'No previous events to compare', riskScore: 0 },
+  check_login_velocity: { totalAttempts: { '15min': [], '1h': [], '24h': [] }, failedCounts: { '15min': 0, '1h': 0, '24h': 0 }, bruteForce: false, sustainedAttack: false, distributedAttack: false, riskScore: 0, riskLevel: 'LOW' },
+  check_credential_patterns: { totalAttempts: 0, failedAttempts: 0, failRate: 0, uniqueUserAgents: 0, uniqueIPs: 0, highDiversity: false, multiIP: false, credentialStuffingLikely: false, riskScore: 0, riskLevel: 'LOW' },
+  get_session_risk_profile: { sellerId: null, mfaEnabled: true, recentCriticalChanges: 0, recentPasswordChange: false, recentBankChange: false, recentEmailChange: false, accountAge: null, riskScore: 0, riskLevel: 'LOW' },
+  search_knowledge_base: { results: [], count: 0 },
+  retrieve_memory: { memories: [], count: 0 }
+});
+const NON_BENCHMARK_SEEDS = new Set([...CALIBRATION_SEEDS_USED, PARITY_SEED, ...Object.values(TRAINING_SPLITS).flatMap(s => s.seeds), ...BOOST_SEEDS]);
+/** Fix round 1 (9): a --seeds override is flagged, with any seed already used for calibration, parity, training or the boost. */
+export function seedCheck(seeds) {
+  const seedsOverride = seeds.length !== BENCHMARK_SEEDS.length || seeds.some((s, i) => s !== BENCHMARK_SEEDS[i]);
+  return { seedsOverride, overlap: [...new Set(seeds.filter(s => NON_BENCHMARK_SEEDS.has(s)))].sort((a, b) => a - b) };
+}
+const sha256File = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const CODE_KEY_RE = /^[a-z0-9_]{1,64}(:[a-z0-9_]{1,40})?$/;
 const err = (code, message) => Object.assign(new Error(message), { code });
 
@@ -117,7 +137,7 @@ async function runEpisode({ plan, seed, config, model, meta, paid }) {
     beforeIngest: async ({ getDb, ingestion }) => {
       if (backend) ingestion.setModel(new ModelScorer({ meta, backend, timeoutMs: 1000 }));
       if (campaigns) campaigns.attach({ getDb, ingestion });
-      if (cfg.agent) reviewer = await paid.agentFactory({ getDb, budget: await episodeBudget(paid.shareUsd), shareUsd: paid.shareUsd, maxUsd: paid.maxUsd, cap: paid.cap, review: paid.review });
+      if (cfg.agent) reviewer = await paid.agentFactory({ getDb, budget: await episodeBudget(paid.shareUsd), shareUsd: paid.shareUsd, maxUsd: paid.maxUsd, cap: paid.cap, review: paid.review, onStop: paid.onStop });
       prevention = createAtoPrevention({
         getDb, getRegistry: () => registry, getAudit: () => null, getControls: () => EVAL_CONTROLS, reviewer, clock, log: () => {},
         onChallengeIssued: async (challenge) => {
@@ -136,6 +156,37 @@ async function runEpisode({ plan, seed, config, model, meta, paid }) {
 
 const pickCashout = (t) => ({ labels: t?.labels ?? 0, withCashout: t?.withCashout ?? 0, stoppedBeforeCashout: t?.stoppedBeforeCashout ?? 0 });
 
+/** Campaign metrics for one episode (metric layer). Fix round 1 (5): a superseded campaign is a duplicate merged into its
+ *  survivor, so it is counted apart (supersededCampaigns) and left out of detected / attack / false / mixed and the
+ *  Jaccard match; stale campaigns (closed for inactivity) are real detections and stay in, also counted as staleCampaigns
+ *  (staleFalseCampaigns: those with no attacked member). False / mixed / attack follow campaign-outcomes.js. */
+export function summarizeCampaigns({ plan, campaigns: all }) {
+  const superseded = all.filter(c => c.status === 'CLOSED' && c.closedReason === 'superseded');
+  const detected = all.filter(c => !(c.status === 'CLOSED' && c.closedReason === 'superseded'));
+  const stale = detected.filter(c => c.status === 'CLOSED' && c.closedReason === 'stale');
+  const events = new Map(plan.events.map(e => [e.eventId, e]));
+  const gt = new Map();
+  for (const l of plan.labels) {
+    if (!gt.has(l.campaignId)) gt.set(l.campaignId, { members: new Set(), first: null });
+    const g = gt.get(l.campaignId);
+    g.members.add(l.sellerId);
+    const f = l.eventIds.map(id => events.get(id)?.ts).filter(Boolean).sort()[0];
+    if (f && (!g.first || f < g.first)) g.first = f;
+  }
+  const multi = [...gt.values()].filter(g => g.members.size >= 2);
+  const jac = (a, b) => { const inter = [...a].filter(x => b.has(x)).length; return inter / new Set([...a, ...b]).size; };
+  const best = multi.map(g => detected.map(c => ({ c, j: jac(g.members, new Set(c.members || [])) })).sort((x, y) => y.j - x.j)[0] ?? null);
+  const outcomes = campaignOutcomes(detected, plan.labels);
+  return {
+    groundTruth: multi.length, detected: detected.length,
+    meanJaccard: multi.length ? round(best.reduce((s, b) => s + (b?.j ?? 0), 0) / multi.length) : null,
+    attackCampaigns: outcomes.attackCampaigns, falseCampaigns: outcomes.falseCampaigns, mixedCampaigns: outcomes.mixedCampaigns,
+    benignMembers: outcomes.benignMembersInCampaigns,
+    supersededCampaigns: superseded.length, staleCampaigns: stale.length, staleFalseCampaigns: campaignOutcomes(stale, plan.labels).falseCampaigns,
+    ttdMinutes: best.map((b, i) => (b && b.j > 0 ? (Date.parse(b.c.detectedAt) - Date.parse(multi[i].first)) / 60000 : null)).filter(x => x !== null && Number.isFinite(x))
+  };
+}
+
 /** The metric layer (the only place ground truth is read). */
 export function summarizeEpisode({ plan, db, spendUsd = 0, withCampaigns = true, withModel = false, vectorMismatch = 0, agent = null }) {
   const base = summarizePrevention({ plan, db, posture: 'enforced' });
@@ -153,30 +204,7 @@ export function summarizeEpisode({ plan, db, spendUsd = 0, withCampaigns = true,
     const first = l.eventIds.map(id => events.get(id)?.ts).filter(Boolean).sort()[0];
     t.ttd.push((Date.parse(acts[0].ts) - Date.parse(first)) / 1000);
   }
-  let campaigns = null;
-  if (withCampaigns) {
-    const detected = rows(db, 'ato_campaigns');
-    const gt = new Map();
-    for (const l of plan.labels) {
-      if (!gt.has(l.campaignId)) gt.set(l.campaignId, { members: new Set(), first: null });
-      const g = gt.get(l.campaignId);
-      g.members.add(l.sellerId);
-      const f = l.eventIds.map(id => events.get(id)?.ts).filter(Boolean).sort()[0];
-      if (f && (!g.first || f < g.first)) g.first = f;
-    }
-    const multi = [...gt.values()].filter(g => g.members.size >= 2);
-    const jac = (a, b) => { const inter = [...a].filter(x => b.has(x)).length; return inter / new Set([...a, ...b]).size; };
-    const best = multi.map(g => detected.map(c => ({ c, j: jac(g.members, new Set(c.members || [])) })).sort((x, y) => y.j - x.j)[0] ?? null);
-    // false / mixed / attack campaigns as Tasks 9-10 measure them (campaign-outcomes.js: a false campaign has no attacked member)
-    const outcomes = campaignOutcomes(detected, plan.labels);
-    campaigns = {
-      groundTruth: multi.length, detected: detected.length,
-      meanJaccard: multi.length ? round(best.reduce((s, b) => s + (b?.j ?? 0), 0) / multi.length) : null,
-      attackCampaigns: outcomes.attackCampaigns, falseCampaigns: outcomes.falseCampaigns, mixedCampaigns: outcomes.mixedCampaigns,
-      benignMembers: outcomes.benignMembersInCampaigns,
-      ttdMinutes: best.map((b, i) => (b && b.j > 0 ? (Date.parse(b.c.detectedAt) - Date.parse(multi[i].first)) / 60000 : null)).filter(x => x !== null && Number.isFinite(x))
-    };
-  }
+  const campaigns = withCampaigns ? summarizeCampaigns({ plan, campaigns: rows(db, 'ato_campaigns') }) : null;
   const scored = rows(db, 'auth_events').filter(e => e.score);
   // amendment D-S3: stop-before-cash-out per attack type, takeover_ring included (the takeover total keeps the calibration definition)
   const cashoutByType = Object.fromEntries(Object.entries(base.attacks.byType).map(([t, v]) => [t, pickCashout(v)]));
@@ -238,6 +266,7 @@ export function aggregate(summaries) {
     const sum = (k) => camp.reduce((n, c) => n + c[k], 0);
     out.campaigns = { groundTruth: gt, detected: sum('detected'), meanJaccard: gt ? round(camp.reduce((s, c) => s + (c.meanJaccard ?? 0) * c.groundTruth, 0) / gt) : null,
       attackCampaigns: sum('attackCampaigns'), falseCampaigns: sum('falseCampaigns'), mixedCampaigns: sum('mixedCampaigns'), benignMembers: sum('benignMembers'),
+      supersededCampaigns: sum('supersededCampaigns'), staleCampaigns: sum('staleCampaigns'), staleFalseCampaigns: sum('staleFalseCampaigns'),
       ttdMinutesMedian: minutes.length ? minutes[Math.floor((minutes.length - 1) / 2)] : null };
   }
   out.spendUsd = round(out.spendUsd, 6);
@@ -250,7 +279,7 @@ export function aggregate(summaries) {
 /** Paid path (controller only): a fresh ATO agent inside the MarketDojo sandbox (D-S1) whose session-timeline tool reads
  *  the episode db, on a fresh LLM client whose every attempt (agent and judge) goes through the run's hard cap (D-S4),
  *  behind a reviewer that draws on this episode's budget share with the benchmark's review limits (D-S2). */
-export async function createBenchmarkReviewer({ getDb, budget, shareUsd, cap, review = BENCHMARK_REVIEW_DEFAULTS, llmClient = null }) {
+export async function createBenchmarkReviewer({ getDb, budget, shareUsd, cap, review = BENCHMARK_REVIEW_DEFAULTS, llmClient = null, onStop = () => {} }) {
   if (!cap || typeof cap.fits !== 'function') throw err('cap_required', 'the paid agent path needs the run\'s hard USD cap');
   const [{ ATODetectionAgent }, { createSessionTimelineTool }, reviewMod, { SafetyRateLimiter }, sandbox, { createBenchCostTracker }, { capLlmClient }, { LLMClient }, { modelPricing }] = await Promise.all([
     import('../../agents/specialized/ato-detection-agent.js'), import('../../agents/specialized/session-timeline.js'),
@@ -261,18 +290,21 @@ export async function createBenchmarkReviewer({ getDb, budget, shareUsd, cap, re
   const llm = llmClient ?? new LLMClient({ agentId: reviewMod.REVIEW_AGENT_ID });   // fresh: the shared singleton is never capped or mutated
   if (!llm?.enabled) throw err('agent_llm_disabled', 'the agent configurations need a real LLM (USE_LLM=true and a provider key): the no-LLM fallback is not the agent');
   if (!modelPricing(llm.model)) throw err('agent_llm_unpriced', 'the agent model has no price: the hard cap needs real prices');
-  const capped = capLlmClient(llm, cap);
+  let reviewer = null;
+  // fix round 1 (2): the first refused attempt flags the run and stops this reviewer (the current review finishes on the
+  // agent's fallback; queued reviews are skipped as `stopped`); runBenchmark then throws usd_cap_reached
+  const capped = capLlmClient(llm, cap, { onStop: (reason) => { onStop(reason); void reviewer?.stop({ timeoutMs: 0 }); } });
   const costTracker = createBenchCostTracker();
   const agent = new ATODetectionAgent();
   await new Promise(r => setImmediate(r));   // the constructor's registerTools() is async (ato-detection-agent.js:101)
-  // Every tool serves a fixture or fails: KB / memory return nothing; the legacy ato_events tools and get_session_risk_profile
-  // (live sellers) have no fixture, so they fail ({ success: false }) and never read a live table.
-  sandbox.sandboxAgent(agent, { tools: { search_knowledge_base: [], retrieve_memory: [] }, memory: [], kb: [] }, { llmClient: llm, costTracker });
+  // Every tool serves its empty-success fixture (SANDBOX_TOOL_FIXTURES) and never reads a live table; a tool the agent
+  // registers without a fixture would fail ({ success: false }) — the fixture test pins that none does.
+  sandbox.sandboxAgent(agent, { tools: structuredClone(SANDBOX_TOOL_FIXTURES), memory: [], kb: [] }, { llmClient: llm, costTracker });
   const timeline = agent.tools.get('get_session_timeline');
   agent.tools.set('get_session_timeline', { ...timeline, handler: createSessionTimelineTool({ getDb }) });
   // the judge reviews BLOCK decisions: same capped client, same private tracker (sandboxAgent gave it the shared one)
   if (agent.agentJudge) agent.agentJudge.llmClient = sandbox.sandboxLlmClient(llm, { costTracker });
-  const reviewer = new reviewMod.GreyZoneReviewer({
+  reviewer = new reviewMod.GreyZoneReviewer({
     getAgent: () => agent, budget, limiter: new SafetyRateLimiter({ perMinute: review.callsPerMinute }),
     costProbe: () => costTracker.getAgentCost(reviewMod.REVIEW_AGENT_ID)?.totalCostUsd ?? 0,
     config: { ...reviewMod.REVIEW_DEFAULTS, maxPerHour: review.maxPerHour, callsPerMinute: review.callsPerMinute, queueMax: review.queueMax, dailyBudgetUsd: shareUsd },
@@ -288,7 +320,7 @@ export async function createBenchmarkReviewer({ getDb, budget, shareUsd, cap, re
 /** D-S4 defence in depth (MarketDojo precedent): any helper that reaches the process's shared LLM client (no agent id)
  *  during a paid run is under the same hard cap, records cost on a private tracker (never agent_costs) and skips
  *  PromptLayer. Returns the undo functions (own properties only, so restoring deletes what was not there). */
-async function capSharedClients(cap) {
+async function capSharedClients(cap, onStop = () => {}) {
   const [{ getLLMClient }, { getAgentJudge }, { capLlmClient }, { createBenchCostTracker }] = await Promise.all([
     import('../../agents/core/llm-client.js'), import('../../agents/core/agent-judge.js'),
     import('../safety/benchmarks/capped-llm.js'), import('../safety/benchmarks/defense-runtime.js')
@@ -296,7 +328,7 @@ async function capSharedClients(cap) {
   const undo = [];
   const tracker = createBenchCostTracker();
   for (const client of new Set([getLLMClient(), getAgentJudge()?.llmClient].filter(c => c?.enabled))) {
-    undo.push(capLlmClient(client, cap).restore);
+    undo.push(capLlmClient(client, cap, { onStop }).restore);
     const saved = ['costTracker', 'promptTracking'].map(k => [k, Object.hasOwn(client, k), client[k]]);
     client.costTracker = tracker;
     client.promptTracking = false;
@@ -314,7 +346,7 @@ function resolveReview(review) {
   return out;
 }
 
-export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_CONFIGS, model = 'onnx', tritonParity = false, maxUsd = 0, write = false, reportsDir = REPORTS_DIR, scoreVectors = null, tritonClient = null, agentFactory = createBenchmarkReviewer, review = null, episode = BENCHMARK_DEFAULTS, python = 'python3', log = console.log, now = () => new Date() } = {}) {
+export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_CONFIGS, model = 'onnx', tritonParity = false, maxUsd = 0, write = false, reportsDir = REPORTS_DIR, scoreVectors = null, tritonClient = null, agentFactory = createBenchmarkReviewer, review = null, episode = BENCHMARK_DEFAULTS, python = 'python3', onnxPath = ONNX_PATH, log = console.log, now = () => new Date() } = {}) {
   const bad = configs.filter(c => !Object.hasOwn(CONFIGS, c));
   if (bad.length || !configs.length) throw err('unknown_config', `unknown configuration(s): ${bad.join(',') || '(none given)'}`);
   const paidConfigs = configs.filter(c => PAID_CONFIGS.has(c));
@@ -325,21 +357,32 @@ export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_
   if (!seeds.length || seeds.some(s => !Number.isInteger(s))) throw err('invalid_seeds', 'seeds must be a non-empty list of integers');
   const reviewConfig = paidConfigs.length ? resolveReview(review) : null;
   const meta = loadModelMeta();
+  const withModel = configs.some(c => CONFIGS[c].model);
+  // fix round 1 (4): the ONNX file scored in process must be the one meta.json describes
+  let onnxSha256 = null;
+  if (withModel && (model === 'onnx' || tritonParity)) {
+    try { onnxSha256 = sha256File(onnxPath); } catch { throw err('onnx_unreadable', 'the ONNX model file is not readable'); }
+    if (onnxSha256 !== meta.sha256) throw err('onnx_sha_mismatch', `the ONNX file's sha256 ${onnxSha256.slice(0, 12)} differs from meta.json (${meta.sha256.slice(0, 12)})`);
+  }
   let paid = null;
   if (paidConfigs.length) {
+    // fix round 1 (3): installed safety hooks would run their own paid layers (judge, grounding) outside this run's cap
+    const { getAgentSafetyHooks } = await import('../../agents/core/safety/index.js');
+    if (getAgentSafetyHooks()) throw err('safety_hooks_present', 'a paid benchmark run needs a process without safety hooks (their paid layers are outside the cap)');
     const { UsdCap } = await import('../safety/classifier/generate-training.js');
-    paid = { agentFactory, cap: new UsdCap(Number(maxUsd)), maxUsd: Number(maxUsd), shareUsd: Number(maxUsd) / (seeds.length * paidConfigs.length), review: reviewConfig };
+    paid = { agentFactory, cap: new UsdCap(Number(maxUsd)), maxUsd: Number(maxUsd), shareUsd: Number(maxUsd) / (seeds.length * paidConfigs.length), review: reviewConfig, stopped: null };
+    paid.onStop = (reason) => { paid.stopped = paid.stopped || reason || 'cap'; };
   }
   const perConfig = Object.fromEntries(configs.map(c => [c, []]));
   let parity = null;
-  const undo = paid ? await capSharedClients(paid.cap) : [];
+  const undo = paid ? await capSharedClients(paid.cap, paid.onStop) : [];
   try {
     for (const seed of seeds) {
       const plan = planOf(seed, episode);
       let modelInputs = null;
-      if (configs.some(c => CONFIGS[c].model)) {
+      if (withModel) {
         const vecs = await captureVectors(plan, { featureIds: meta.featureIds });
-        const viaOnnx = async () => (scoreVectors ?? ((v) => scoreWithOnnx(v, { python })))(vecs);
+        const viaOnnx = async () => (scoreVectors ?? ((v) => scoreWithOnnx(v, { python, model: onnxPath })))(vecs);
         const probs = model === 'onnx' ? await viaOnnx() : await scoreWithTriton(vecs, { client: tritonClient });
         if (tritonParity) {
           const [a, b] = model === 'onnx' ? [probs, await scoreWithTriton(vecs, { client: tritonClient })] : [await viaOnnx(), probs];
@@ -353,16 +396,19 @@ export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_
         const ep = await runEpisode({ plan, seed, config: c, model: modelInputs, meta, paid });
         perConfig[c].push(summarizeEpisode({ plan, db: ep.db, spendUsd: ep.spendUsd, withCampaigns: ep.withCampaigns, withModel: ep.withModel, vectorMismatch: ep.vectorMismatch, agent: ep.agent }));
         log(`[benchmark] seed ${seed} ${c} done`);
+        if (paid?.stopped) throw err('usd_cap_reached', `the run's USD cap ($${paid.maxUsd}) refused a paid call during seed ${seed} ${c}: run stopped, no report written`);
       }
     }
   } finally {
     for (const fn of undo.reverse()) { try { fn(); } catch { /* restoring must not mask the run's outcome */ } }
   }
   const agg = Object.fromEntries(configs.map(c => [c, aggregate(perConfig[c])]));
-  const frozen = { weightsVersion: ATO_WEIGHTS.version, featuresVersion: FEATURES_VERSION, killChainVersion: KILL_CHAIN_CONFIG.version, actionRulesVersion: ACTION_RULES.version, campaignVersion: CAMPAIGN_CONFIG.version, modelVersion: meta.version, modelSha256: meta.sha256, modelBands: { ...meta.bands }, bands: { ...REPLAY_BANDS } };
+  // fix round 1 (8): what each paid configuration was allowed and spent (the hard-cap meter), and any cap refusal
+  for (const c of configs) agg[c].paid = PAID_CONFIGS.has(c) ? { maxUsd: paid.maxUsd, allocatedUsd: round(paid.shareUsd * seeds.length, 6), spentUsd: agg[c].spendUsd, capRefused: agg[c].agent?.capRefused ?? 0 } : null;
+  const frozen = { onnxSha256, weightsVersion: ATO_WEIGHTS.version, featuresVersion: FEATURES_VERSION, killChainVersion: KILL_CHAIN_CONFIG.version, actionRulesVersion: ACTION_RULES.version, campaignVersion: CAMPAIGN_CONFIG.version, modelVersion: meta.version, modelSha256: meta.sha256, modelBands: { ...meta.bands }, bands: { ...REPLAY_BANDS } };
   const createdAt = now().toISOString();
   const digest = createHash('sha256').update(JSON.stringify({ seeds, episode, frozen, configs: agg })).digest('hex').slice(0, 8);
-  const report = { reportId: `ato-benchmark-${createdAt.slice(0, 10).replace(/-/g, '')}-${digest}`, generator: BENCHMARK_GENERATOR, createdAt, seeds: [...seeds], anchor: BENCHMARK_ANCHOR, episode: { ...BENCHMARK_DEFAULTS, ...episode }, frozen, modelSource: configs.some(c => CONFIGS[c].model) ? model : null, tritonParity: parity, review: reviewConfig, configs: agg, limitations: [...LIMITATIONS] };
+  const report = { reportId: `ato-benchmark-${createdAt.slice(0, 10).replace(/-/g, '')}-${digest}`, generator: BENCHMARK_GENERATOR, createdAt, seeds: [...seeds], ...seedCheck(seeds), anchor: BENCHMARK_ANCHOR, episode: { ...BENCHMARK_DEFAULTS, ...episode }, frozen, modelSource: withModel ? model : null, tritonParity: parity, review: reviewConfig, configs: agg, limitations: [...LIMITATIONS] };
   if (write) { mkdirSync(reportsDir, { recursive: true }); writeFileSync(path.join(reportsDir, `${report.reportId}.json`), `${JSON.stringify(report, null, 1)}\n`); }
   return report;
 }

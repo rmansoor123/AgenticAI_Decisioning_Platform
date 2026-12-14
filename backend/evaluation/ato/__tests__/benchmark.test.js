@@ -5,7 +5,11 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { runBenchmark, CONFIGS, DEFAULT_CONFIGS, MAX_USD_PER_RUN, BENCHMARK_REVIEW_DEFAULTS, scoreWithOnnx, scoreWithTriton, benchmarkLookupBackend, aggregate } from '../benchmark.js';
+import { runBenchmark, CONFIGS, DEFAULT_CONFIGS, MAX_USD_PER_RUN, BENCHMARK_REVIEW_DEFAULTS, scoreWithOnnx, scoreWithTriton, benchmarkLookupBackend, aggregate, summarizeCampaigns, seedCheck } from '../benchmark.js';
+import { writeFileSync, existsSync } from 'fs';
+import { setSafetyRuntime } from '../../../agents/core/safety/index.js';
+import { loadModelMeta } from '../../../services/ato/model/model-meta.js';
+import { BACKEND, resolveImport } from '../../../agents/core/account-security/__tests__/helpers/import-scan.js';
 import { runBenchmarkCli } from '../benchmark-cli.js';
 import { BENCHMARK_SEEDS, TRAINING_SPLITS, BOOST_SEEDS, CALIBRATION_SEEDS_USED } from '../seeds.js';
 
@@ -90,6 +94,7 @@ describe('runBenchmark (offline, free)', () => {
     expect(BENCHMARK_REVIEW_DEFAULTS.maxPerHour).toBeGreaterThanOrEqual(1000);
     expect(r.configs.rules_agent.agent).toEqual({ reviewed: 6, skippedBy: { hourly_cap: 3, other: 2 }, capRefused: 0 });
     expect(r.configs.rules_agent.spendUsd).toBeCloseTo(0.04, 6);   // the hard-cap meter wins over the reviewer's reserve accounting
+    expect(r.configs.rules_agent.paid).toEqual({ maxUsd: 0.4, allocatedUsd: 0.4, spentUsd: 0.04, capRefused: 0 });   // fix 8
     expect(r.review).toEqual({ ...BENCHMARK_REVIEW_DEFAULTS, maxPerHour: 77 });
   }, 180000);
   it('write: one file per run in the reports directory, identical to the returned report', async () => {
@@ -160,5 +165,88 @@ describe('benchmark CLI', () => {
     await expect(runBenchmarkCli({ argv: ['node', 'cli', '--triton-parity'], env: {}, log: () => {} })).rejects.toThrow(/TRITON_URL/);
     await expect(runBenchmarkCli({ argv: ['node', 'cli', '--configs', 'rules_agent'], env: {}, log: () => {} })).rejects.toMatchObject({ code: 'paid_config_requires_max_usd' });
     await expect(runBenchmarkCli({ argv: ['node', 'cli', '--bogus'], env: {}, log: () => {} })).rejects.toThrow(/unknown flag/);
+  });
+});
+
+describe('fix round 1', () => {
+  it('fix 1: the per-run cap is $1.00 (amendment D-S4) and the usage says so', async () => {
+    expect(MAX_USD_PER_RUN).toBe(1);
+    await expect(runBenchmark({ seeds: [9202], configs: ['rules_agent'], maxUsd: 1.01, episode, agentFactory: vi.fn(), log: () => {} })).rejects.toMatchObject({ code: 'max_usd_above_cap' });
+    const lines = [];
+    await runBenchmarkCli({ argv: ['node', 'cli', '--help'], env: {}, log: (l) => lines.push(l) });
+    expect(lines.join('\n')).toMatch(/<= 1\.00/);
+    expect(lines.join('\n')).not.toMatch(/1\.5/);
+  });
+  it('fix 2: a cap breach stops the run after the current episode, throws usd_cap_reached and writes no report', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ato-bench-stop-'));
+    const agentFactory = vi.fn(async ({ onStop }) => ({
+      enqueue: (job, cb) => { onStop('cap'); void cb({ status: 'skipped', reason: 'stopped' }); }, stop: async () => {}, status: () => ({ done: 0, capRefused: 1, capSpentUsd: 0 })
+    }));
+    await expect(runBenchmark({ seeds: [9203, 9204], configs: ['rules_agent'], maxUsd: 0.01, episode, agentFactory, write: true, reportsDir: dir, log: () => {} })).rejects.toMatchObject({ code: 'usd_cap_reached' });
+    expect(agentFactory).toHaveBeenCalledTimes(1);   // the second seed never ran
+    expect(readdirSync(dir)).toEqual([]);
+    // the CLI surfaces it as a failure (the entry point exits 1 on any thrown code)
+    await expect(runBenchmarkCli({ argv: ['node', 'cli', '--configs', 'rules_agent', '--max-usd', '0.01', '--seeds', '9203,9204'], env: {}, log: () => {},
+      run: (o) => runBenchmark({ ...o, episode, agentFactory, reportsDir: dir }) })).rejects.toMatchObject({ code: 'usd_cap_reached' });
+    expect(readdirSync(dir)).toEqual([]);
+  }, 180000);
+  it('fix 3: a paid run is refused while safety hooks are installed in the process (their paid layers would run outside the cap)', async () => {
+    const agentFactory = vi.fn();
+    setSafetyRuntime({ hooks: {} });
+    try {
+      await expect(runBenchmark({ seeds: [9202], configs: ['rules_agent'], maxUsd: 0.5, episode, agentFactory, log: () => {} })).rejects.toMatchObject({ code: 'safety_hooks_present' });
+    } finally { setSafetyRuntime(null); }
+    expect(agentFactory).not.toHaveBeenCalled();
+  });
+  it('fix 4: the ONNX file actually scored is hashed, refused when it differs from meta.sha256, and the computed hash is recorded', async () => {
+    const r = await runBenchmark({ seeds: [9205], configs: ['rules_model'], scoreVectors: allHigh, episode, log: () => {} });
+    expect(r.frozen.onnxSha256).toBe(loadModelMeta().sha256);
+    const fake = path.join(mkdtempSync(path.join(tmpdir(), 'ato-onnx-fake-')), 'model.onnx');
+    writeFileSync(fake, 'not the committed model');
+    const scoreVectors = vi.fn(allHigh);
+    await expect(runBenchmark({ seeds: [9205], configs: ['rules_model'], onnxPath: fake, scoreVectors, episode, log: () => {} })).rejects.toMatchObject({ code: 'onnx_sha_mismatch' });
+    expect(scoreVectors).not.toHaveBeenCalled();
+    const free = await runBenchmark({ seeds: [9205], configs: ['rules'], episode, log: () => {} });
+    expect(free.frozen.onnxSha256).toBeNull();   // nothing was scored in process
+  }, 180000);
+  it('fix 5: superseded and stale campaigns are reported apart from false campaigns', () => {
+    const plan = { labels: [{ campaignId: 'GT-1', sellerId: 'A', eventIds: ['e1'] }, { campaignId: 'GT-1', sellerId: 'B', eventIds: ['e2'] }], events: [{ eventId: 'e1', ts: '2026-12-08T11:00:00.000Z' }, { eventId: 'e2', ts: '2026-12-08T11:01:00.000Z' }] };
+    const c = (id, members, extra = {}) => ({ campaignId: id, members, status: 'ACTIVE', detectedAt: '2026-12-08T11:10:00.000Z', ...extra });
+    const out = summarizeCampaigns({ plan, campaigns: [
+      c('C1', ['A', 'B']),
+      c('C2', ['A'], { status: 'CLOSED', closedReason: 'superseded', supersededBy: 'C1' }),
+      c('C3', ['X', 'Y']),
+      c('C4', ['X', 'Z'], { status: 'CLOSED', closedReason: 'superseded', supersededBy: 'C3' }),
+      c('C5', ['Q', 'R'], { status: 'CLOSED', closedReason: 'stale' })
+    ] });
+    expect(out).toMatchObject({ groundTruth: 1, detected: 3, attackCampaigns: 1, falseCampaigns: 2, mixedCampaigns: 0, supersededCampaigns: 2, staleCampaigns: 1, staleFalseCampaigns: 1, meanJaccard: 1 });
+    expect(out.ttdMinutes).toEqual([10]);
+  });
+  it('fix 9: a --seeds override that overlaps calibration, training or boost seeds is flagged', async () => {
+    expect(seedCheck([601, 602, 603, 604, 605, 606])).toEqual({ seedsOverride: false, overlap: [] });
+    expect(seedCheck([9201])).toEqual({ seedsOverride: true, overlap: [] });
+    expect(seedCheck([611, 101, 501, 9201])).toEqual({ seedsOverride: true, overlap: [101, 501, 611] });
+    const r = await runBenchmark({ seeds: [101], configs: ['rules'], episode, log: () => {} });
+    expect(r).toMatchObject({ seedsOverride: true, overlap: [101] });
+  }, 120000);
+  it('fix 7: benchmark.js and its CLI never statically reach an LLM client, the db factory, Kafka or the gateway (paid deps load lazily)', () => {
+    const STATIC = /(?:\bfrom\s*|^\s*import\s+)['"]([^'"]+)['"]/gm;
+    const files = new Set();
+    const importers = new Map();
+    const visit = (f, from) => {
+      if (from && from !== f) (importers.get(f) || importers.set(f, new Set()).get(f)).add(from);
+      if (files.has(f) || !existsSync(f)) return;
+      files.add(f);
+      for (const m of readFileSync(f, 'utf8').matchAll(STATIC)) {
+        const to = resolveImport(f, m[1]);
+        if (to) visit(to.endsWith('.js') || to.endsWith('.json') ? to : `${to}.js`, f);
+      }
+    };
+    for (const e of ['evaluation/ato/benchmark.js', 'evaluation/ato/benchmark-cli.js']) visit(path.join(BACKEND, e), null);
+    const rel = [...files].map(f => path.relative(BACKEND, f));
+    expect(rel).toContain('services/ato/prevention.js');   // the walk is real
+    expect(rel.filter(f => /database-factory|postgres|streaming\/(?!private-topics\.js$)|kafka|llm|openai|anthropic|gateway\/|agents\/specialized\/|capped-llm|marketdojo|cost-tracker/i.test(f))).toEqual([]);
+    const legacy = path.join(BACKEND, 'shared/common/database.js');
+    expect([...(importers.get(legacy) || [])].map(f => path.relative(BACKEND, f))).toEqual(['agents/core/threshold-manager.js']);
   });
 });

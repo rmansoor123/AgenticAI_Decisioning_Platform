@@ -129,3 +129,42 @@ describe('paid run hardening (stub reviewer, stubbed provider)', () => {
     expect(create).not.toHaveBeenCalled();
   }, 120000);
 });
+
+describe('fix round 1 (paid path, stubbed provider)', () => {
+  it('fix 6: every sandboxed tool returns an EMPTY SUCCESS in its own shape (no failure to re-plan around); the timeline reads the episode', async () => {
+    const { SANDBOX_TOOL_FIXTURES } = await import('../benchmark.js');
+    const db = await episodeDb();
+    const { client } = stubLlm();
+    guard.calls.length = 0;
+    const reviewer = await createBenchmarkReviewer({ getDb: () => db, budget: budget(), shareUsd: 0.5, cap: new UsdCap(1), llmClient: client });
+    const agent = await reviewer.getAgent();
+    const names = [...agent.tools.keys()];
+    expect(names).toEqual(expect.arrayContaining(['check_device_trust', 'detect_impossible_travel', 'check_login_velocity', 'check_credential_patterns', 'get_session_risk_profile', 'search_knowledge_base', 'retrieve_memory', 'get_session_timeline']));
+    for (const name of names) {
+      const r = await agent.tools.get(name).handler({ sellerId: 'SLR-B1', sessionId: 'SES-B1', deviceFingerprint: 'fp' });
+      expect(r.success, name).toBe(true);
+      if (name === 'get_session_timeline') { expect(r.data.session.sessionId).toBe('SES-B1'); continue; }
+      expect(r.data, name).toEqual(SANDBOX_TOOL_FIXTURES[name]);
+    }
+    expect(SANDBOX_TOOL_FIXTURES.check_login_velocity).toMatchObject({ riskScore: 0, riskLevel: 'LOW' });
+    expect(SANDBOX_TOOL_FIXTURES.search_knowledge_base).toEqual({ results: [], count: 0 });
+    expect(guard.calls).toEqual([]);
+  });
+
+  it('fix 2: with the real reviewer, a cap that cannot fit one attempt stops the run (usd_cap_reached), nothing is sent and no report is written', async () => {
+    const { runBenchmark } = await import('../benchmark.js');
+    const { mkdtempSync, readdirSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const path = (await import('path')).default;
+    const dir = mkdtempSync(path.join(tmpdir(), 'ato-bench-cap-'));
+    const { client, create } = stubLlm();
+    // the per-episode budget share must admit the $0.02 reserve, so the run cap is $0.10; the reviewer's provider cap is
+    // made too small for one attempt (the run's own onStop is kept), as if reserves had under-counted the real spend
+    const agentFactory = vi.fn((args) => createBenchmarkReviewer({ ...args, cap: new UsdCap(1e-9), llmClient: client }));
+    await expect(runBenchmark({ seeds: [9208, 9209], configs: ['rules_agent'], maxUsd: 0.1, agentFactory, write: true, reportsDir: dir, episode: { sellers: 30, minutes: 60, historyDays: 6 }, log: () => {} }))
+      .rejects.toMatchObject({ code: 'usd_cap_reached' });
+    expect(agentFactory).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual([]);
+  }, 180000);
+});
