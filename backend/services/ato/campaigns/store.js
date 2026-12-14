@@ -77,6 +77,12 @@ export class CampaignStore {
     return { campaigns: rows.sort(byLastDesc).slice(0, limit), truncated: rows.length > limit };
   }
 
+  /** CLOSED campaigns last updated at or after sinceIso (exhaustive; a closed row's updatedAt is when it closed). */
+  async listClosedSince(sinceIso) {
+    if (!isIsoTs(sinceIso)) throw bad('sinceIso');
+    return queryAllWhere(this.getDb(), CAMPAIGN_TABLE, "data->>'status' = ? AND data->>'updatedAt' >= ?", ['CLOSED', sinceIso], (c) => c.status === 'CLOSED' && c.updatedAt >= sinceIso);
+  }
+
   async listActiveSince(sinceIso) {
     const rows = await queryAllWhere(this.getDb(), CAMPAIGN_TABLE, "data->>'status' = ? AND data->>'lastSeenAt' >= ?", ['ACTIVE', sinceIso], (c) => c.status === 'ACTIVE' && c.lastSeenAt >= sinceIso);
     return rows.sort(byLastDesc);

@@ -10,7 +10,8 @@ import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-
 import { createInfraHasher } from '../../../agents/core/account-security/infra-hash.js';
 import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
 import { CampaignStore } from '../campaigns/store.js';
-import { createAtoSecurityRouter, actionView, eventView } from '../api.js';
+import { createAtoSecurityRouter, actionView, eventView, campaignView, createSingleFlightCache } from '../api.js';
+import { listBenchmarkReports } from '../benchmark-reports.js';
 
 const TOKEN = 'test-admin-token-0123456789';
 const h = createInfraHasher('k'.repeat(32));
@@ -179,5 +180,67 @@ describe('Task 13 carries', () => {
       writeFileSync(path.join(dir, 'ato-benchmark-20261215-0123abcd.json'), JSON.stringify(report({ reportId: 'ato-benchmark-20261215-0123abcd' })));
       expect((await get('/benchmark/reports')).body.data.reports).toHaveLength(1);
     } finally { close(); }
+  });
+});
+
+describe('Task 13 hardening', () => {
+  it('overview: closed24h selects by updatedAt (not lastSeenAt); a throwing campaign read leaves campaigns null (200)', async () => {
+    const db = fakeQueryDb();
+    const s = new CampaignStore({ getDb: () => db });
+    await s.upsert(camp());
+    await s.upsert(camp({ campaignId: 'ACX-00000000000B', status: 'CLOSED', closedReason: 'stale', lastSeenAt: '2026-12-08T10:00:00.000Z', firstSeenAt: '2026-12-08T09:00:00.000Z', updatedAt: '2026-12-12T09:00:00.000Z' }));
+    const a = await server({ db });
+    try { expect((await a.get('/overview?hours=24')).body.data.campaigns).toEqual({ active: 1, closed24h: 1, accountsInActive: 3 }); } finally { a.close(); }
+    const inner = fakeQueryDb();
+    const bad = { ...inner, query: async (t, ...r) => { if (t === 'ato_campaigns') throw Object.assign(new Error('boom'), { code: 'EX9' }); return inner.query(t, ...r); } };
+    const b = await server({ db: bad });
+    try {
+      const o = await b.get('/overview?hours=24');
+      expect(o.status).toBe(200);
+      expect(o.body.data).toMatchObject({ campaigns: null, campaignsMigrationRequired: false });
+    } finally { b.close(); }
+  });
+  it('a wrong admin token is 401 on every campaign route, graph included', async () => {
+    const { close, db } = await server();
+    const app = express();
+    app.use(createAtoSecurityRouter({ getDb: () => db, getRuntime: () => null, adminRead: requireSafetyAdminRead({ getToken: () => TOKEN }), now: () => NOW }));
+    const s = app.listen(0);
+    try {
+      for (const p of ['/campaigns', '/campaigns/ACX-0123456789AB', '/campaigns/ACX-0123456789AB/graph']) expect((await fetch(`http://127.0.0.1:${s.address().port}${p}`, { headers: { 'x-safety-admin-token': 'wrong-token' } })).status).toBe(401);
+    } finally { s.close(); close(); }
+  });
+  it('keyPrefix emits only a known kind and lowercase hex; anything else is kind: only', () => {
+    const v = campaignView(camp({ infrastructure: [{ kind: 'bank', key: 'bank:ZZ<script>', net: null }, { kind: 'evil', key: 'evil:abcdef', net: null }, { kind: 'ip', key: 'ip:0123456789abcdef0123abcd', net: null }] }));
+    expect(v.infrastructure.map(i => i.key)).toEqual(['bank:', 'unknown:', 'ip:0123456789ab']);
+  });
+  it('limitations are printable, <= 300 chars, <= 10; an oversize report file is refused; the list needs the .json suffix and slices before reading', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
+    const lims = ['ok', 'bad\u0000ctl', 'x'.repeat(400), ...Array.from({ length: 20 }, (_, i) => `l${i}`)];
+    writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(report({ limitations: lims })));
+    writeFileSync(path.join(dir, 'ato-benchmark-20261213-0123abcd'), JSON.stringify(report({ reportId: 'ato-benchmark-20261213-0123abcd' })));
+    writeFileSync(path.join(dir, 'ato-benchmark-20261215-0123abcd.json'), JSON.stringify(report({ reportId: 'ato-benchmark-20261215-0123abcd', pad: 'p'.repeat(2.1 * 1024 * 1024) })));
+    const { get, close } = await server({ dir });
+    try {
+      const one = (await get('/benchmark/reports/ato-benchmark-20261214-0123abcd')).body.data;
+      expect(one.limitations).toHaveLength(10);
+      expect(one.limitations.every(l => l.length <= 300 && /^[\x20-\x7e]+$/.test(l))).toBe(true);
+      expect(one.limitations).not.toContain('bad\u0000ctl');
+      expect((await get('/benchmark/reports/ato-benchmark-20261215-0123abcd')).status).toBe(404);   // > 2 MB
+      expect((await get('/benchmark/reports/ato-benchmark-20261213-0123abcd')).status).toBe(404);   // no .json suffix
+      expect((await get('/benchmark/reports')).body.data.reports.map(r => r.reportId)).toEqual(['ato-benchmark-20261214-0123abcd']);
+    } finally { close(); }
+    expect(listBenchmarkReports({ dir, limit: 1 })).toEqual([]);   // newest name first (the oversize one) is the only one read
+  });
+  it('open report cache: a 404 is not cached (the file appears later), and the cache map is capped', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
+    const { get, close } = await server({ dir });
+    try {
+      expect((await get('/benchmark/reports/ato-benchmark-20261214-0123abcd')).status).toBe(404);
+      writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(report()));
+      expect((await get('/benchmark/reports/ato-benchmark-20261214-0123abcd')).status).toBe(200);
+    } finally { close(); }
+    const cache = createSingleFlightCache({ ttlMs: 1e9, maxEntries: 3 });
+    for (let i = 0; i < 10; i++) await cache.get(`k${i}`, () => i);
+    expect(cache.size()).toBeLessThanOrEqual(3);
   });
 });

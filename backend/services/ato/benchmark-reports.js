@@ -48,7 +48,7 @@ export function benchmarkReportView(r) {
     modelSource: code(r.modelSource), tritonParity: r.tritonParity ? pick(r.tritonParity, ['maxAbsDiff', 'n']) : null,
     review: r.review ? pick(r.review, ['maxPerHour', 'callsPerMinute', 'queueMax']) : null,
     configs: Object.fromEntries(Object.entries(r.configs ?? {}).filter(([k]) => CODE_RE.test(k)).map(([k, c]) => [k, configView(c)])),
-    limitations: Array.isArray(r.limitations) ? r.limitations.filter(x => typeof x === 'string').slice(0, 10).map(x => x.slice(0, 300)) : []
+    limitations: Array.isArray(r.limitations) ? r.limitations.filter(x => typeof x === 'string' && x.length <= 300 && /^[\x20-\x7e]+$/.test(x)).slice(0, 10) : []
   };
 }
 
@@ -66,7 +66,9 @@ function readFile(dir, id) {
 export function listBenchmarkReports({ dir = BENCHMARK_REPORTS_DIR, limit = 50 } = {}) {
   let names = [];
   try { names = readdirSync(dir); } catch { return []; }
-  return names.map(n => n.replace(/\.json$/, '')).filter(id => REPORT_ID_RE.test(id)).map(id => readFile(dir, id)).filter(Boolean)
+  // only `<id>.json` names, newest name first (the id starts with its date), sliced to `limit` BEFORE any file is read or parsed
+  const ids = names.filter(n => n.endsWith('.json')).map(n => n.slice(0, -5)).filter(id => REPORT_ID_RE.test(id)).sort().reverse().slice(0, limit);
+  return ids.map(id => readFile(dir, id)).filter(Boolean)
     .map(r => { const v = benchmarkReportView(r); return { reportId: v.reportId, createdAt: v.createdAt, seeds: v.seeds, configs: Object.keys(v.configs), modelSource: v.modelSource }; })
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, limit);
 }

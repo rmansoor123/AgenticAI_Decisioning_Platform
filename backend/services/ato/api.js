@@ -35,6 +35,7 @@ import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 import { ActionStore } from './action-store.js';
 import { PayoutHoldStore, CASE_BOUND_EXPIRES_AT } from './payout-holds.js';
 import { summarizeEvents, summarizeActions, summarizeChains, summarizeRecovery, summarizeCampaigns } from './overview.js';
+import { INFRA_KINDS } from '../../agents/core/account-security/infra-hash.js';
 import { CampaignStore } from './campaigns/store.js';
 import { CAMPAIGN_CONFIG } from './campaigns/config.js';
 import { BENCHMARK_REPORTS_DIR, REPORT_ID_RE, listBenchmarkReports, readBenchmarkReport } from './benchmark-reports.js';
@@ -54,6 +55,7 @@ const sinceOf = (hours, nowMs = Date.now()) => new Date(nowMs - hours * 3600e3).
 const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
 
 class BadQuery extends Error {}
+class NotFound extends Error {}
 /** An integer query parameter in [min, max]; absent -> dflt; anything else (non-digits, repeated, out of range) -> 400. */
 function intParam(q, name, dflt, min, max) {
   const v = q[name];
@@ -88,8 +90,7 @@ export const deviceView = (d) => ({ deviceId: short(d.deviceId), firstSeen: d.fi
 export const journalView = (j) => ({ entryId: j.entryId, field: j.field, before: maskChangeValue(j.field, j.before), after: maskChangeValue(j.field, j.after), actor: j.actor, sessionId: j.sessionId ?? null, sourceEventId: j.sourceEventId, compensates: j.compensates ?? null, ts: j.ts });
 
 /** Review m3: admin views pass stored codes through only when they are code-shaped (defence in depth over write-time checks). */
-const VIEW_CODE_RE = /^[A-Za-z0-9_:.-]{1,80}$/;
-const codeOrNull = (v) => (typeof v === 'string' && VIEW_CODE_RE.test(v) ? v : null);
+const codeOrNull = (v) => (typeof v === 'string' && CODE_RE.test(v) ? v : null);
 /** Campaign evidence kinds (bank, device, ...): lowercase words only, so a stored key (kind:hex) can never pass. */
 const kindsOnly = (arr) => (Array.isArray(arr) ? arr.filter(k => typeof k === 'string' && /^[a-z_]{1,20}$/.test(k)) : []);
 const codesOnly = (arr) => (Array.isArray(arr) ? arr.filter(c => codeOrNull(c) !== null) : []);
@@ -154,7 +155,8 @@ export const RECOVERY_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, verifier: 'code', opened: 'count', transitions: 'count', failed: 'count', auditFailed: 'count', notifyFailed: 'count',
   labelsWritten: 'count', labelsFailed: 'count', fundsLostCases: 'count', backstopReleased: 'count', recoveringWithoutCase: 'count', lastFailureCode: 'code'
 });
-const keyPrefix = (k) => { const [kind, hex] = String(k).split(':'); return `${kind}:${String(hex ?? '').slice(0, 12)}`; };
+/** kind + 12 hex of a keyed hash; an unknown kind is `unknown`, a non-hex tail is dropped (`kind:`). */
+const keyPrefix = (k) => { const [kind, hex] = String(k).split(':'); return INFRA_KINDS.includes(kind) ? `${kind}:${/^[0-9a-f]+$/.test(hex ?? '') ? hex.slice(0, 12) : ''}` : 'unknown:'; };
 /** Admin campaign view: infrastructure as kind + 12-hex prefix of the keyed hash (never the key, never a raw value). A CLOSED row
  *  carries why (stale | superseded) and, for a superseded one, the surviving campaign id. */
 export const campaignView = (c, { full = false } = {}) => ({
@@ -211,7 +213,7 @@ function componentStatus(base, live, keys) {
  * retries. Expired entries are pruned on every new load, so the map holds only live keys (the caller bounds the key
  * space: /overview keys are validated integers 1..MAX_HOURS).
  */
-export function createSingleFlightCache({ ttlMs, now = Date.now }) {
+export function createSingleFlightCache({ ttlMs, now = Date.now, maxEntries = Infinity }) {
   const entries = new Map();   // key -> { promise, settledAt: number | null }
   const fresh = (e) => e.settledAt === null || now() - e.settledAt < ttlMs;
   return {
@@ -224,6 +226,7 @@ export function createSingleFlightCache({ ttlMs, now = Date.now }) {
         (value) => { entry.settledAt = now(); return value; },
         (err) => { if (entries.get(key) === entry) entries.delete(key); throw err; }
       );
+      while (entries.size >= maxEntries) entries.delete(entries.keys().next().value);   // oldest first: the key space may be caller-driven
       entries.set(key, entry);
       return entry.promise;
     },
@@ -247,7 +250,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
     return { events: new EventStore(opts), sessions: new SessionStore(opts), devices: new DeviceStore(opts), journal: new ChangeJournal({ ...opts, actors: JOURNAL_ACTORS }), identities: new IdentityStore({ getDb }) };
   };
   const campaignStore = () => new CampaignStore({ getDb });
-  const reportCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });   // D-m12: stored files are re-read at most once per TTL
+  const reportCache = createSingleFlightCache({ ttlMs: overviewTtlMs, now, maxEntries: 100 });   // D-m12: stored files are re-read at most once per TTL
   const migration025 = (res) => res.status(503).json({ success: false, error: 'ATO campaign table missing: apply migration 025', migrationRequired: true });
   const migration023 = (res) => res.status(503).json({ success: false, error: 'ATO prevention tables missing: apply migration 023', migrationRequired: true });
   const fail = (res, err) => {
@@ -279,8 +282,10 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
   /** Open overview campaign counts (ruling 20): counts only; null on any error, never a 500. */
   const overviewCampaigns = async () => {
     try {
-      const { campaigns } = await campaignStore().listSince({ sinceIso: new Date(now() - 2 * 86400000).toISOString(), limit: 5000 });
-      return { campaigns: summarizeCampaigns(campaigns, { nowMs: now(), activeMinutes: CAMPAIGN_CONFIG.graph.activeMinutes }), campaignsMigrationRequired: false };
+      // exhaustive reads (no silent truncation): the ACTIVE ones seen inside the activity window, the CLOSED ones updated in the last 24 h
+      const activeFrom = new Date(now() - CAMPAIGN_CONFIG.graph.activeMinutes * 60000).toISOString();
+      const [active, closed] = await Promise.all([campaignStore().listActiveSince(activeFrom), campaignStore().listClosedSince(new Date(now() - 86400000).toISOString())]);
+      return { campaigns: summarizeCampaigns([...active, ...closed], { nowMs: now(), activeMinutes: CAMPAIGN_CONFIG.graph.activeMinutes }), campaignsMigrationRequired: false };
     } catch (err) { return { campaigns: null, campaignsMigrationRequired: isMissingAtoTable(err) }; }
   };
   /** Open overview recovery counts (ruling 21): degrades to null on any error, never a 500. */
@@ -463,9 +468,13 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
   router.get('/benchmark/reports/:reportId', async (req, res) => {
     if (!REPORT_ID_RE.test(req.params.reportId)) return res.status(400).json({ success: false, error: 'invalid reportId' });
     try {
-      const r = await reportCache.get(`report:${req.params.reportId}`, () => readBenchmarkReport(req.params.reportId, { dir: benchmarkReportsDir }));
-      return r ? res.json({ success: true, data: r }) : res.status(404).json({ success: false, error: 'report not found' });
-    } catch (err) { fail(res, err); }
+      // a missing / invalid report is never cached (a not-found load throws, so the entry is dropped): cycling ids cannot grow the map
+      const r = await reportCache.get(`report:${req.params.reportId}`, () => { const v = readBenchmarkReport(req.params.reportId, { dir: benchmarkReportsDir }); if (!v) throw new NotFound(); return v; });
+      return res.json({ success: true, data: r });
+    } catch (err) {
+      if (err instanceof NotFound) return res.status(404).json({ success: false, error: 'report not found' });
+      fail(res, err);
+    }
   });
 
   return router;
