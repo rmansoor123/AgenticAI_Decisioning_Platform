@@ -32,7 +32,7 @@ describe('ATO-2 UI helpers (Task 12)', () => {
   it('one row per ATO policy in pack order, zeros where nothing was recorded, mode from the registry', () => {
     expect(actionRows(prevention).map(r => [r.policyId, r.mode, r.would_have, r.applied])).toEqual([['TS-ATO-STEP-UP', 'shadow', 5, 0], ['TS-ATO-REVOKE-SESSION', 'shadow', 0, 0], ['TS-ATO-PAYOUT-HOLD', 'shadow', 0, 0], ['TS-ATO-LOCK', 'shadow', 1, 0]]);
     expect(actionRows(null)).toEqual([]);
-    expect(Object.keys(POLICY_LABELS)).toEqual(['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD', 'TS-ATO-LOCK']);
+    expect(Object.keys(POLICY_LABELS)).toEqual(['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD', 'TS-ATO-LOCK', 'TS-ATO-MODEL']);
   });
   it('allShadow is true only when every known mode is shadow', () => {
     expect(allShadow(prevention)).toBe(true);

@@ -16,28 +16,28 @@ const memoryStore = () => {
 };
 
 describe('ATO_PACK definitions', () => {
-  it('four policies, ids as specified, all shadow, non-content scope, rules layer only, valid', () => {
+  it('five policies, ids as specified, all shadow, non-content scope, rules layer only, valid', () => {
     expect(ATO_PACK.name).toBe('ato');
     expect(ATO_PACK.detectors).toEqual({});
-    expect(ATO_POLICIES.map(p => p.policyId)).toEqual(['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD', 'TS-ATO-LOCK']);
+    expect(ATO_POLICIES.map(p => p.policyId)).toEqual(['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD', 'TS-ATO-LOCK', 'TS-ATO-MODEL']);
     expect(Object.values(ATO_POLICY_IDS)).toEqual(ATO_POLICIES.map(p => p.policyId));
     for (const p of ATO_POLICIES) {
       expect(p).toMatchObject({ mode: 'shadow', category: 'account_takeover', layers: ['rules'], scope: { checkpoints: [ATO_ACTION_CHECKPOINT], contentTypes: [ATO_CONTENT_TYPE] }, packVersion: 1 });
       expect(() => validatePolicy(normalizePolicy(p))).not.toThrow();
       expect(p.rules).toBeUndefined();
     }
-    expect(ATO_POLICIES.map(p => [p.action, p.automaticAtBlock])).toEqual([['STEP_UP', true], ['REVOKE_SESSION', true], ['PAYOUT_HOLD', true], ['LOCK', false]]);
+    expect(ATO_POLICIES.map(p => [p.action, p.automaticAtBlock])).toEqual([['STEP_UP', true], ['REVOKE_SESSION', true], ['PAYOUT_HOLD', true], ['LOCK', false], ['MODEL_BLEND', false]]);
   });
-  it('merges with the marketplace pack (no duplicate ids, no detectors) into 25 + 4 policies', () => {
+  it('merges with the marketplace pack (no duplicate ids, no detectors) into 25 + 5 policies', () => {
     const { policies, extraDetectors } = mergePacks([MARKETPLACE_PACK, ATO_PACK], { coreDetectorNames: Object.keys(DETECTORS), existingPolicyIds: AGENT_SAFETY_POLICIES.map(p => p.policyId) });
     expect(AGENT_SAFETY_POLICIES.length + MARKETPLACE_PACK.policies.length).toBe(25);
-    expect(policies).toHaveLength(MARKETPLACE_PACK.policies.length + 4);
+    expect(policies).toHaveLength(MARKETPLACE_PACK.policies.length + 5);
     expect(Object.keys(extraDetectors).sort()).toEqual(Object.keys(MARKETPLACE_PACK.detectors).sort());
   });
 });
 
 describe('the existing registry serves ATO_PACK unchanged (no extension)', () => {
-  it('register: 4 new shadow rows (version 1) with a policy.registered audit each; a second boot is a no-op', async () => {
+  it('register: 5 new shadow rows (version 1) with a policy.registered audit each; a second boot is a no-op', async () => {
     const store = memoryStore();
     const audit = { record: vi.fn() };
     const reg = new PolicyRegistry({ store, audit });
@@ -50,7 +50,7 @@ describe('the existing registry serves ATO_PACK unchanged (no extension)', () =>
     await reg2.init();
     for (const def of ATO_POLICIES) await reg2.register(def);
     expect(JSON.stringify([...store.rows.values()])).toBe(before);
-    expect(audit.record).toHaveBeenCalledTimes(4);
+    expect(audit.record).toHaveBeenCalledTimes(5);
   });
   it('registering never touches existing rows (incl. one at block) and never resets an existing ATO row\'s mode or version', async () => {
     const store = memoryStore();
@@ -70,6 +70,23 @@ describe('the existing registry serves ATO_PACK unchanged (no extension)', () =>
     await reg2.init();
     for (const def of ATO_POLICIES) await reg2.register(def);
     expect(store.rows.get('TS-ATO-LOCK')).toMatchObject({ mode: 'escalate', version: 3 });
+  });
+  it('an existing registry with the four ATO rows (one promoted) gains exactly one new row, TS-ATO-MODEL in shadow; the four stay byte-identical', async () => {
+    const store = memoryStore();
+    const reg = new PolicyRegistry({ store });
+    await reg.init();
+    const four = ATO_POLICIES.filter(p => p.policyId !== ATO_POLICY_IDS.MODEL);
+    for (const def of four) await reg.register(def);
+    const lock = structuredClone(store.rows.get('TS-ATO-LOCK'));
+    lock.mode = 'escalate'; lock.version = 3;
+    store.rows.set('TS-ATO-LOCK', lock);
+    const before = JSON.stringify(four.map(p => store.rows.get(p.policyId)));
+    const reg2 = new PolicyRegistry({ store });
+    await reg2.init();
+    for (const def of ATO_POLICIES) await reg2.register(def);
+    expect([...store.rows.keys()]).toEqual([...four.map(p => p.policyId), 'TS-ATO-MODEL']);
+    expect(JSON.stringify(four.map(p => store.rows.get(p.policyId)))).toBe(before);
+    expect(store.rows.get('TS-ATO-MODEL')).toMatchObject({ mode: 'shadow', version: 1 });
   });
   it('match() never returns an ATO policy at any content checkpoint or content type', async () => {
     const reg = new PolicyRegistry({ store: memoryStore() });

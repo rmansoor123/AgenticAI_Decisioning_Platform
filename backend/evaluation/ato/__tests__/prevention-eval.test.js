@@ -44,9 +44,9 @@ describe('privateRegistry', () => {
   it('holds only the ATO pack, shadow or (enforced) block, in memory', async () => {
     const shadow = await privateRegistry({ posture: 'as_configured' });
     const enforced = await privateRegistry({ posture: 'enforced' });
-    expect(shadow.list().map(p => [p.policyId, p.mode])).toEqual([['TS-ATO-STEP-UP', 'shadow'], ['TS-ATO-REVOKE-SESSION', 'shadow'], ['TS-ATO-PAYOUT-HOLD', 'shadow'], ['TS-ATO-LOCK', 'shadow']]);
+    expect(shadow.list().map(p => [p.policyId, p.mode])).toEqual([['TS-ATO-STEP-UP', 'shadow'], ['TS-ATO-REVOKE-SESSION', 'shadow'], ['TS-ATO-PAYOUT-HOLD', 'shadow'], ['TS-ATO-LOCK', 'shadow'], ['TS-ATO-MODEL', 'shadow']]);
     expect(enforced.list().every(p => p.mode === 'block')).toBe(true);
-    expect(enforced.list()).toHaveLength(4);
+    expect(enforced.list()).toHaveLength(5);
     expect(POSTURES).toEqual(['as_configured', 'enforced']);
   });
   it('rejects an unknown posture', async () => {

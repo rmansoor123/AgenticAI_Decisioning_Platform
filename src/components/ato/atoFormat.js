@@ -23,17 +23,20 @@ export function histogramBinBand(bin, bounds) {
   return grey >= low ? 'grey' : 'low'
 }
 
-// ATO-2: the four ATO_PACK policies in pack order (labels only; modes come from the API).
+// ATO-2/4: the five ATO_PACK policies in pack order (labels only; modes come from the API). Overview action rows use the four
+// action policies only (ACTION_POLICY_IDS): TS-ATO-MODEL is a scoring layer with no action records (no always-zero row).
 export const POLICY_LABELS = Object.freeze({
   'TS-ATO-STEP-UP': 'Step-up MFA',
   'TS-ATO-REVOKE-SESSION': 'Revoke session',
   'TS-ATO-PAYOUT-HOLD': 'Payout hold (72 h)',
-  'TS-ATO-LOCK': 'Account lock (analyst only)'
+  'TS-ATO-LOCK': 'Account lock (analyst only)',
+  'TS-ATO-MODEL': 'Model blend (ato-risk-v1, scoring layer)'
 })
+export const ACTION_POLICY_IDS = Object.freeze(['TS-ATO-STEP-UP', 'TS-ATO-REVOKE-SESSION', 'TS-ATO-PAYOUT-HOLD', 'TS-ATO-LOCK'])
 const OUTCOMES = ['would_have', 'flagged', 'case_opened', 'applied']
 export function actionRows(prevention) {
   if (!prevention) return []
-  return Object.keys(POLICY_LABELS).map(policyId => {
+  return ACTION_POLICY_IDS.map(policyId => {
     const p = prevention.actions?.byPolicy?.[policyId] || {}
     return { policyId, label: POLICY_LABELS[policyId], mode: prevention.modes?.[policyId] ?? 'unknown', ...Object.fromEntries(OUTCOMES.map(o => [o, Number(p[o]) || 0])) }
   })

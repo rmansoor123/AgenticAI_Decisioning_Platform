@@ -20,6 +20,7 @@ export function validateActionRules(cfg) {
   if (!cfg || typeof cfg.version !== 'string' || !Array.isArray(cfg.rules) || !cfg.rules.length) throw bad('shape');
   for (const r of cfg.rules) {
     if (!ACTION_OF.has(r.policyId)) throw bad(`unknown policy ${r.policyId}`);
+    if (r.action === 'MODEL_BLEND' || ACTION_OF.get(r.policyId) === 'MODEL_BLEND') throw bad(`${r.policyId} is a scoring-layer policy, not an action`);   // preflight B-m3
     if (ACTION_OF.get(r.policyId) !== r.action) throw bad(`action ${r.action} does not match ${r.policyId}`);
     if (!Object.hasOwn(BAND_RANK, r.minBand)) throw bad('minBand');
     if (r.minStage !== undefined && !Object.hasOwn(STAGE_RANK, r.minStage)) throw bad('minStage');

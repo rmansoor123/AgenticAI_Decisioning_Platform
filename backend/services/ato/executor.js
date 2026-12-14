@@ -82,6 +82,9 @@ export class ActionExecutor {
     return { mode: p.mode, version, fallback: null };
   }
 
+  /** ATO-4: the resolved mode of any ATO policy (the same forced-shadow fallbacks as an action), for the model blend. */
+  modeOf(policyId) { return this._mode(policyId); }
+
   /** Final fix m7: the kill-switch reading the executor acts on (true = everything forced to shadow), for /status. */
   killSwitchOn() { return this._killSwitchOn(); }
 
@@ -122,7 +125,7 @@ export class ActionExecutor {
       actionId, policyId: rule.policyId, policyVersion: version, mode, action: rule.action, outcome: null,
       [ACCOUNT_FIELD]: sellerId, sessionId: event.sessionId ?? null, eventId: event.eventId, eventType: event.type,
       score: d.score, effectiveBand: d.effectiveBand, chainScore: d.chain?.score ?? 0, killChainStage: d.chain?.stage ?? 'NONE',
-      killChainVersion: d.chain?.version ?? KILL_CHAIN_CONFIG.version, weightsVersion: d.weightsVersion ?? null, watchVersion: d.watchVersion ?? null,
+      killChainVersion: d.chain?.version ?? KILL_CHAIN_CONFIG.version, weightsVersion: d.weightsVersion ?? null, watchVersion: d.watchVersion ?? null, model: d.model ?? null,
       reasonCodes: [...(d.reasonCodes || []).map(reasonCode), ...(fallback ? [fallback] : [])],
       agentReview: d.agentReview ?? null, caseId: null, holdId: null, challengeId: null,
       ts: event.ts, decidedAt: this._now(), runId: event.runId ?? null, simulated: event.simulated === true

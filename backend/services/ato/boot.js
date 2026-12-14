@@ -21,6 +21,9 @@
  * The grey-zone reviewer (Task 9) comes from an injected createReviewer, else from getReviewAgent (the gateway passes the
  * ATO agent getter) through review.js createGreyZoneReviewer (lazily loaded); a reviewer factory failure leaves
  * prevention on without review (`[ato] grey-zone review OFF: <code>`).
+ * ATO-4 model (plan ATO-4 ruling 10): attachModel runs right after ingestion (lazily loads ./model/*, needs ingestion, a valid
+ * meta.json and TRITON_URL or an injected createModelBackend); failure-isolated with a code-only reason (disabled_by_env |
+ * ingestion_off | triton_url_missing | meta_invalid:<code> | start_failed:<code>). The model never changes a decision in shadow.
  * ATO-3 attach order: ingestion -> notifications -> prevention (with the notifier) -> recovery (with the notifier, the
  * injected verifier, the live safety audit and label store) -> scheduler. Each is failure-isolated with a code-only reason
  * and lazily loaded (`./notifications/notifier.js`, `./recovery/service.js`). Notifications and recovery do not need
@@ -62,10 +65,10 @@ async function ingestionFactory(createIngestion, loadIngestion, off) {
   }
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, createVerifier = null, loadNotifications = loadNotificationsModule, loadRecovery = loadRecoveryModule, now = Date.now, log = console.log }) {
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, createVerifier = null, loadNotifications = loadNotificationsModule, loadRecovery = loadRecoveryModule, loadModel = () => import('./model/model-scorer.js'), loadMeta = () => import('./model/model-meta.js'), createModelBackend = null, now = Date.now, log = console.log }) {
   const runtime = {
     ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, prevention: null, preventionStatus: { enabled: false, reason: 'ingestion_off' },
-    notifier: null, notificationsStatus: { enabled: false, reason: 'not_started' }, recovery: null, recoveryStatus: { enabled: false, reason: 'not_started' }
+    notifier: null, notificationsStatus: { enabled: false, reason: 'not_started' }, model: null, modelStatus: { enabled: false, reason: 'not_started' }, recovery: null, recoveryStatus: { enabled: false, reason: 'not_started' }
   };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
@@ -87,6 +90,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     off(`start_failed:${errorCode(err)}`);
   }
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
+  await attachModel(runtime, { env, loadModel, loadMeta, createModelBackend, log });
   await attachNotifications(runtime, { env, getDb, loadNotifications, log });
   await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, getReviewAgent, loadPrevention, log });
   await attachRecovery(runtime, { env, getDb, getSafetyRuntime, createVerifier, loadRecovery, log });
@@ -94,6 +98,38 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   startScheduler(runtime, { env, getDb, startSchedule, runTick, now, log });
   setAtoRuntime(runtime);
   return runtime;
+}
+
+/** Plan ATO-4 ruling 10: the ato-risk-v1 model step needs ingestion, a valid meta.json for this features.json and
+ *  TRITON_URL (or an injected backend). Any failure leaves it OFF with a code-only reason; ingestion and scoring continue.
+ *  Triton not ready at boot is not a failure: each call fails open and the breaker protects ingestion. */
+async function attachModel(runtime, { env, loadModel, loadMeta, createModelBackend, log }) {
+  const off = (reason) => { runtime.model = null; runtime.modelStatus = { enabled: false, reason }; log(`[ato] model OFF: ${reason}`); };
+  if (String(env.ATO_MODEL ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  if (!runtime.ingestion || typeof runtime.ingestion.setModel !== 'function') return off('ingestion_off');
+  if (!createModelBackend && !env.TRITON_URL) return off('triton_url_missing');
+  let meta;
+  try { meta = (await loadMeta()).loadModelMeta(); } catch (err) { return off(`meta_invalid:${errorCode(err)}`); }
+  try {
+    const mod = await loadModel();
+    const timeoutMs = Math.min(200, Math.max(5, Number(env.ATO_MODEL_TIMEOUT_MS) || 25));
+    let backend;
+    if (createModelBackend) backend = createModelBackend({ meta, timeoutMs });
+    else {
+      const { createInferenceClient } = await import('../../agents/core/account-security/inference-client.js');
+      backend = mod.tritonBackend(createInferenceClient({ baseUrl: env.TRITON_URL, model: meta.modelName, output: meta.output.name, positiveIndex: meta.output.positiveIndex, timeoutMs }));
+    }
+    const scorer = new mod.ModelScorer({ meta, backend, timeoutMs });
+    runtime.ingestion.setModel(scorer);
+    runtime.model = scorer;
+    runtime.modelStatus = { enabled: true, reason: null };
+    let ready = false;
+    try { ready = await Promise.race([Promise.resolve(backend.ready?.()).then(Boolean), new Promise(r => { const t = setTimeout(() => r(false), 1500); t.unref?.(); })]); } catch { ready = false; }
+    log(`[ato] model on (${meta.version} via ${backend.kind}; shadow unless TS-ATO-MODEL is promoted; ready: ${ready ? 'yes' : 'no, calls fail open'})`);
+  } catch (err) {
+    runtime.ingestion?.setModel?.(null);
+    off(`start_failed:${errorCode(err)}`);
+  }
 }
 
 /** Starts the ingestion; a start failure stops the half-started ingestion (best effort) and rethrows (start_failed). */

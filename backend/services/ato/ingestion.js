@@ -50,6 +50,7 @@ export class AtoIngestion {
   constructor({ stores, identities, history, scorer, groupId = INGESTION_GROUP, consumerId = `ato-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
     Object.assign(this, { stores, identities, history, scorer, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
     this.campaigns = null;
+    this.model = null;
     this.group = null;
     this.timer = null;
     this.running = false;
@@ -59,7 +60,7 @@ export class AtoIngestion {
     this.lastPollErrorCode = null;
     this._loggedStep = null;         // `${backoff}:${code}` of the last logged poll failure (one line per step)
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, notifyFailed: 0, campaignObserved: 0, campaignHits: 0, campaignUnavailable: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, notifyFailed: 0, campaignObserved: 0, campaignHits: 0, campaignUnavailable: 0, modelScored: 0, modelUnavailable: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
     this.prevention = null;
     this.notifier = null;
   }
@@ -68,6 +69,9 @@ export class AtoIngestion {
   setPrevention(prevention) { this.prevention = prevention; }
   /** Plan ATO-4: campaign detection (keyed device / payout-account keys stored on the event; bounded observe step). */
   setCampaigns(service) { this.campaigns = service; }
+
+  /** Plan ATO-4 ruling 10: the model step (shadow-scored beside the deterministic score; fail-open). */
+  setModel(scorer) { this.model = scorer; }
 
   /** Plan ATO-3: seller notifications after the commit marker (synchronous hook; it never blocks or fails the ingest). */
   setNotifier(notifier) { this.notifier = notifier; }
@@ -100,6 +104,14 @@ export class AtoIngestion {
     } catch (err) {
       return this._fail(eventId, err);
     }
+  }
+
+  /** Never rejects: the scorer itself fails open; anything else is recorded as unavailable with a code. */
+  async _scoreModel(eventId, signal) {
+    let m;
+    try { m = await this.model.score({ signal, eventId }); } catch (err) { m = { version: this.model.version ?? null, value: null, band: null, status: 'unavailable', reason: errorCode(err), ms: null }; }
+    if (m.status === 'ok') this.stats.modelScored++; else this.stats.modelUnavailable++;
+    return m;
   }
 
   _fail(eventId, err) {
@@ -139,7 +151,10 @@ export class AtoIngestion {
     } else {
       e.score = null;
     }
+    // started before the state change so it overlaps it; its stats count here (a retried ingest scores again: preflight B-m1)
+    const modelRun = this.model && e.score ? this._scoreModel(eventId, signal) : null;
     const { deviceNew } = await this._applyState(e, sellerId, identity);
+    if (modelRun) e.model = await modelRun;
     const now = new Date(this.clock()).toISOString();
     const stored = { ...e, ingestedAt: now };
     await this.stores.events.insert(stored);

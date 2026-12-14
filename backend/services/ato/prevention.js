@@ -27,6 +27,8 @@ import { PayoutHoldStore } from './payout-holds.js';
 import { ActionExecutor, ROLLUP_EVERY_MS } from './executor.js';
 import { createKillChainTracker } from './kill-chain.js';
 import { ACTION_RULES, effectiveBandOf, firedRules, reasonCode } from './decide.js';
+import { ATO_POLICY_IDS } from './policies/ato-pack.js';
+import { applyModel } from './model/blend.js';
 import { WATCH_CONFIG, applyWatch, isWatched } from './watch.js';
 import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE, errorCode } from './constants.js';
 
@@ -155,7 +157,10 @@ export class AtoPrevention {
     try {
       // By design the watch runs after the agent review: it can re-raise a reviewer-cleared (ALLOW) event to grey (capped
       // at grey, never high). That is a stricter posture during the 14 days after an unlock; there is no second review.
-      const eff = applyWatch(effectiveBandOf({ ...base, review }), { watched, type: event.type, score: event.score.value, bands: event.score.bands, config: this.watchConfig });
+      const watchedEff = applyWatch(effectiveBandOf({ ...base, review }), { watched, type: event.type, score: event.score.value, bands: event.score.bands, config: this.watchConfig });
+      // ATO-4 ruling 11: TS-ATO-MODEL raises only above shadow; its mode comes through the executor (kill switch -> shadow)
+      const modelMode = this.executor.modeOf?.(ATO_POLICY_IDS.MODEL)?.mode ?? 'shadow';
+      const eff = { ...applyModel(watchedEff, event.model ?? null, { mode: modelMode }), watchVersion: watchedEff.watchVersion };
       if (this.onDecision) { try { this.onDecision(event, { band: eff.band, watched }); } catch { /* evaluation hook: never affects a decision */ } }
       const rules = firedRules(this.rules, { type: event.type, band: eff.band, stage: chain.stage, hasSession: Boolean(event.sessionId) });
       if (!rules.length) return [];
@@ -168,7 +173,7 @@ export class AtoPrevention {
       const decision = {
         score: event.score.value, effectiveBand: eff.band, chain: { stage: chain.stage, score: chain.score, startedAt: chain.startedAt ?? null, key: chain.chainKey ?? null, version: chain.configVersion ?? null },
         reasonCodes, agentReview: review ? { status: review.status, verdict: review.verdict ?? null, reason: review.reason ?? null } : null,
-        weightsVersion: event.score.weightsVersion, watchVersion: eff.watchVersion
+        weightsVersion: event.score.weightsVersion, watchVersion: eff.watchVersion, model: eff.model
       };
       const out = [];
       for (const rule of rules) {

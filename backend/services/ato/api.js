@@ -116,9 +116,10 @@ const KIND = {
 const COMMON_KEYS = { enabled: 'bool', reason: 'code', statusError: 'code' };
 export const INGESTION_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, topic: 'code', groupId: 'code', consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
-  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', preventionFailed: 'count', preventionTimeouts: 'count', notifyFailed: 'count', campaignObserved: 'count', campaignHits: 'count', campaignUnavailable: 'count', rejectedBy: 'counts',
+  received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', preventionFailed: 'count', preventionTimeouts: 'count', notifyFailed: 'count', campaignObserved: 'count', campaignHits: 'count', campaignUnavailable: 'count', modelScored: 'count', modelUnavailable: 'count', rejectedBy: 'counts',
   lastEventTs: 'ts', lastIngestedAt: 'ts', lastFailureCode: 'code', latencyMs: 'latency'
 });
+export const MODEL_STATUS_KEYS = Object.freeze({ ...COMMON_KEYS, version: 'code', backend: 'code', scored: 'count', unavailable: 'count', lastFailureCode: 'code', latencyMs: 'latency', windowSamples: 'count', breaker: 'code' });
 export const SCHEDULER_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, intervalMs: 'count', worldSeed: 'count', ticks: 'count', lastTickAt: 'ts', lastProduced: 'count', lastError: 'code'
 });
@@ -274,7 +275,14 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       // only runtimes that carry a prevention component (every ATO-2 boot runtime); ATO-1 / null runtimes keep their exact body
       ...(rt && 'preventionStatus' in rt ? { prevention: componentStatus(rt.preventionStatus, rt.prevention, PREVENTION_STATUS_KEYS) } : {}),
       ...(rt && 'notificationsStatus' in rt ? { notifications: componentStatus(rt.notificationsStatus, rt.notifier, NOTIFICATION_STATUS_KEYS) } : {}),
+      ...(rt && 'modelStatus' in rt ? { model: componentStatus(rt.modelStatus, rt.model, MODEL_STATUS_KEYS) } : {}),
       ...(recovery ? { recovery } : {}) } });
+  });
+
+  router.get('/model/drift', adminRead, (_req, res) => {
+    const scorer = getRuntime?.()?.model ?? null;
+    if (!scorer) return res.status(503).json({ success: false, error: 'model_off' });
+    try { res.json({ success: true, data: scorer.drift() }); } catch (err) { res.status(500).json({ success: false, error: `ato_api_error:${safeCode(err)}` }); }
   });
 
   router.get('/overview', async (req, res) => {
