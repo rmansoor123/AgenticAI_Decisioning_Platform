@@ -44,4 +44,17 @@ describe('ATO constants are defined once', () => {
     expect(defining(/const byCreatedDesc\s*=\s*\(/)).toEqual([]);
     expect(defining(/const isMissingTable\s*=/)).toEqual([]);
   });
+  it('final fix minors 2-3 (F5): the event -> edge map lives once in core (infra-edges.js); the fail-safe kill-switch predicate once in constants.js', async () => {
+    const { INFRA_EDGE_OF } = await import('../../../agents/core/account-security/infra-edges.js');
+    expect(INFRA_EDGE_OF).toEqual({ LOGIN_FAILED: { ip: 'fail', asn: 'fail', device: 'fail' }, LOGIN_SUCCESS: { ip: 'login', device: 'login' }, BANK_CHANGED: { bank: 'bank' }, PAYOUT_REQUESTED: { bank: 'payout' } });
+    expect(Object.isFrozen(INFRA_EDGE_OF.LOGIN_FAILED)).toBe(true);
+    const core = path.join(BACKEND, 'agents/core/account-security/infra-counters.js');
+    const scan = [...files(), core];
+    const defining = (re) => scan.filter(f => re.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f));
+    expect(defining(/LOGIN_FAILED:\s*[[{]/)).toEqual([]);                       // no restated edge map
+    expect(defining(/isKillSwitchOn\(\)\s*!==\s*false/)).toEqual([]);          // no copied kill-switch predicate
+    const { killSwitchOn } = await import('../constants.js');
+    for (const c of [null, undefined, {}, { isKillSwitchOn: () => true }, { isKillSwitchOn: () => { throw new Error('x'); } }]) expect(killSwitchOn(c)).toBe(true);
+    expect(killSwitchOn({ isKillSwitchOn: () => false })).toBe(false);
+  });
 });

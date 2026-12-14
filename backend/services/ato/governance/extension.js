@@ -6,11 +6,9 @@ import { ATO_CONTROLS, ATO_COVERAGE, ATO_NOTES } from './coverage-ato.js';
 import { loadAtoChecks, ATO_FAIRNESS_RATES } from './fairness-source.js';
 import { atoModelCards } from '../model/card.js';
 import { ATO_POLICY_IDS } from '../policies/ato-pack.js';
+// the effective mode as the executor reads it: the one fail-safe kill-switch predicate (F5)
+import { killSwitchOn } from '../constants.js';
 
-/** The effective mode, as the executor reads it: kill switch on, or controls missing / unreadable -> forced shadow (fail safe). */
-function killSwitchOn(controls) {
-  try { return typeof controls?.isKillSwitchOn !== 'function' || controls.isKillSwitchOn() !== false; } catch { return true; }
-}
 
 export const atoGovernanceExtension = Object.freeze({
   name: 'ato',

@@ -49,3 +49,10 @@ export const byCreatedDesc = (idKey) => (a, b) => String(b.createdAt).localeComp
 export const CAMPAIGN_ID_PREFIX = 'ACX-';
 export const CAMPAIGN_ID_RE = /^ACX-[0-9A-F]{12}$/;
 export const CAMPAIGN_STATUSES = Object.freeze(['ACTIVE', 'CLOSED']);
+
+/** The fail-safe kill-switch reading (F5, final fix minor 3), defined once: true (everything forced to shadow) when the
+ *  controls are missing (null / undefined: safety not bootstrapped or not wired), have no isKillSwitchOn, throw, or report
+ *  anything but an explicit false. The executor and the governance model card both read it. */
+export function killSwitchOn(controls) {
+  try { return typeof controls?.isKillSwitchOn !== 'function' || controls.isKillSwitchOn() !== false; } catch { return true; }
+}

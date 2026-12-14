@@ -14,14 +14,11 @@
  * Label-blind: no ground truth, no simulator vocabulary. Members are resolved back to account ids in process only.
  */
 import { createHash } from 'crypto';
+import { INFRA_EDGE_OF } from '../../../agents/core/account-security/infra-edges.js';
 import { CAMPAIGN_ID_PREFIX } from '../constants.js';
 
-const EDGE_OF = Object.freeze({
-  LOGIN_FAILED: [['ip', 'fail'], ['asn', 'fail'], ['device', 'fail']],
-  LOGIN_SUCCESS: [['ip', 'login'], ['device', 'login']],
-  BANK_CHANGED: [['bank', 'bank']],
-  PAYOUT_REQUESTED: [['bank', 'payout']]
-});
+// the one event -> edge map (F5, final fix minor 2), shared with the real-time counters
+const EDGE_OF = Object.freeze(Object.fromEntries(Object.entries(INFRA_EDGE_OF).map(([type, m]) => [type, Object.freeze(Object.entries(m))])));
 const minOf = (xs) => xs.filter(Boolean).sort()[0];
 const maxOf = (xs) => xs.filter(Boolean).sort().at(-1);
 

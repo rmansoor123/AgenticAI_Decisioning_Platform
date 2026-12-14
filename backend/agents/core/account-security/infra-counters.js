@@ -8,8 +8,11 @@
  * calls running until they settle; while maxInFlight of them are pending, a new observe answers reason 'overloaded' at once
  * without touching the store (a slow store cannot pile up work behind the caller).
  */
+import { INFRA_EDGE_OF } from './infra-edges.js';
+
 const TIMEOUT = Symbol('timeout');
-const CONTRIBUTES = Object.freeze({ LOGIN_FAILED: { ip: 'fail', asn: 'fail', device: 'fail' }, LOGIN_SUCCESS: { device: 'login' }, BANK_CHANGED: { bank: 'bank' }, PAYOUT_REQUESTED: { bank: 'payout' } });
+// the one event -> edge map (F5), shared with the graph job; an edge outside seeds.<kind>.edges is only counted, never added
+const CONTRIBUTES = INFRA_EDGE_OF;
 
 export class InfraCounters {
   constructor({ store, hasher, config, accountField = 'accountId', timeoutMs = config?.counters?.timeoutMs ?? 50, maxInFlight = config?.counters?.maxInFlight ?? 256 }) {

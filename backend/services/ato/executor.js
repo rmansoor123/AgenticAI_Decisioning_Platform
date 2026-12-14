@@ -21,7 +21,7 @@
 import { createHash } from 'crypto';
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
-import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, OUTCOMES, errorCode } from './constants.js';
+import { ACCOUNT_FIELD, ACCOUNT_SECURITY_CASE_TYPE, OUTCOMES, errorCode, killSwitchOn } from './constants.js';
 import { reasonCode } from './decide.js';
 import { holdChangeAuditEvent } from './payout-holds.js';
 import { KILL_CHAIN_CONFIG } from './kill-chain.js';
@@ -92,14 +92,9 @@ export class ActionExecutor {
    *  undefined: safety not bootstrapped, or not wired) count as ON, as do controls that cannot be read (the getter throws,
    *  no isKillSwitchOn function, or it throws): fail safe (review T7 Minor 6; controller ruling, Task 7 re-review). */
   _killSwitchOn() {
-    try {
-      const controls = this.getControls?.() ?? null;
-      if (controls === null) return true;
-      if (typeof controls.isKillSwitchOn !== 'function') return true;
-      return controls.isKillSwitchOn() !== false;
-    } catch {
-      return true;
-    }
+    let controls;
+    try { controls = this.getControls?.() ?? null; } catch { return true; }
+    return killSwitchOn(controls);   // the one fail-safe predicate (constants.js)
   }
 
   async execute({ rule, event, decision }) {
