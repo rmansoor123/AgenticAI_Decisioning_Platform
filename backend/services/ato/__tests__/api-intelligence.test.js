@@ -3,7 +3,7 @@
 // stored files through a whitelist (unknown fields, bad ids, symlinks and oversize files never reach a response).
 import { describe, it, expect } from 'vitest';
 import express from 'express';
-import { mkdtempSync, writeFileSync, symlinkSync } from 'fs';
+import { mkdtempSync, writeFileSync, symlinkSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
@@ -248,13 +248,20 @@ describe('Task 13 hardening', () => {
 });
 
 describe('final fix I2: the committed stored benchmark report', () => {
-  it('exactly one stored report; its open view starts with the model card leave-one-type-out caveat and per-type AUC, nothing truncated', () => {
+  it('every committed stored report opens with the model card leave-one-type-out caveat and per-type AUC, nothing truncated; the newest free report matches the committed card', () => {
     const list = listBenchmarkReports();
-    expect(list).toHaveLength(1);
-    const r = readBenchmarkReport(list[0].reportId);
-    expect(r.limitations[0]).toMatch(/absent from training/);
-    expect(r.limitations[1]).toMatch(/^Model card leave-one-type-out AUC: credential_stuffing 0\.536/);
-    expect(r.limitationsTruncated).toBe(false);
-    expect(Object.keys(r.configs)).toEqual(['rules', 'rules_no_campaign', 'rules_model']);
+    expect(list.length).toBeGreaterThan(0);
+    for (const { reportId } of list) {
+      const r = readBenchmarkReport(reportId);
+      expect(r.limitations[0]).toMatch(/absent from training/);
+      expect(r.limitations[1]).toMatch(/^Model card leave-one-type-out AUC: credential_stuffing \d\.\d{3}/);
+      expect(r.limitationsTruncated).toBe(false);
+    }
+    const meta = JSON.parse(readFileSync(path.join(process.cwd(), 'backend/ml-training/model-repository/ato-risk-v1/meta.json'), 'utf8'));
+    const card = JSON.parse(readFileSync(path.join(process.cwd(), 'backend/ml-training/model-repository/ato-risk-v1/model_card.json'), 'utf8'));
+    const current = list.map(x => readBenchmarkReport(x.reportId)).filter(r => r.frozen?.modelSha256 === meta.sha256 && Object.keys(r.configs).join() === 'rules,rules_no_campaign,rules_model');
+    expect(current.length).toBeGreaterThan(0);   // the free benchmark was re-run on the committed model
+    const cs = card.leaveOneTypeOut.credential_stuffing.auc.toFixed(3);
+    expect(current[0].limitations[1]).toContain(`credential_stuffing ${cs}`);
   });
 });

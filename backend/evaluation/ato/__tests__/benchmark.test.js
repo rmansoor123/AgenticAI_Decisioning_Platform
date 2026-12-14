@@ -106,7 +106,9 @@ describe('runBenchmark (offline, free)', () => {
     // final fix I2: the model card's leave-one-type-out caveat leads the limitations and survives the open view
     const served = readBenchmarkReport(r.reportId, { dir });
     expect(served.limitations[0]).toMatch(/absent from training/);
-    expect(served.limitations[1]).toMatch(/^Model card leave-one-type-out AUC: credential_stuffing 0\.536/);
+    const card = JSON.parse(readFileSync(path.join(process.cwd(), 'backend/ml-training/model-repository/ato-risk-v1/model_card.json'), 'utf8'));
+    const cs = card.leaveOneTypeOut?.credential_stuffing?.auc;   // the committed card's value (changes when the model is retrained)
+    expect(served.limitations[1]).toMatch(new RegExp(`^Model card leave-one-type-out AUC: credential_stuffing ${cs.toFixed(3).replace('.', '\\.')}`));
     expect(served.limitationsTruncated).toBe(false);
     expect(served.limitations).toEqual(r.limitations);
   }, 120000);
