@@ -5,6 +5,8 @@
  *  trigger enforces it too), and a non-simulated row tagged with the run stops the cleanup before anything is deleted.
  *  Anything that survives its delete stops the cleanup loudly (code cleanup_stuck).
  *  With a mailbox (Mailpit client) the run's messages are deleted last ({ deleted, error } under `mailpit`).
+ *  Result: `ato_campaigns` counts campaigns DELETED; `ato_campaigns_detached` (present only when > 0) counts spanning
+ *  campaigns that lost this run but survive for other runs.
  *  seller_identities goes first: ingestion rejects events of an unknown identity before writing, so in-flight events of
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
@@ -82,16 +84,10 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
   }
   const recipients = mailbox ? [...new Set((await runRows(getDb, 'seller_notifications', runId)).map(r => r.recipient).filter(Boolean))] : [];
   const result = {};
-  // The run's accounts, read before seller_identities is deleted: they say which members of a spanning campaign to drop.
+  // The run's accounts (still present: nothing is deleted yet) say which members of a spanning campaign to drop.
   const runSellers = new Set((await runRows(getDb, 'seller_identities', runId)).map(r => r.sellerId));
-  for (const [table, pk, field] of RUN_TABLES) {
-    if (table === 'ato_campaigns') continue;   // handled below (partial cleanup)
-    const rows = await runRows(getDb, table, runId);
-    for (const r of rows) await getDb().delete(table, pk, r[field]);
-    const left = await runRows(getDb, table, runId);
-    if (left.length) throw stuck(table, left.length);
-    result[table] = rows.length;
-  }
+  // Campaigns go FIRST, while the run's seller_identities still exist: a re-run after a partial failure then finds the
+  // campaigns already detached (membership is never derived from rows a failed run already deleted).
   // Campaigns (C-F-S3): a campaign whose runIds are all cleaned is deleted; one that also spans another run loses this
   // run (its id, its accounts, their links and the keys no remaining link uses) and stays for the next detection tick.
   let campaignsDeleted = 0;
@@ -105,6 +101,14 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
     const keys = new Set(links.map(l => l.key));
     await campaigns.upsert({ ...c, runIds: rest, members, memberCount: members.length, links, infrastructure: (c.infrastructure || []).filter(i => keys.has(i.key)) });
     campaignsDetached++;
+  }
+  for (const [table, pk, field] of RUN_TABLES) {
+    if (table === 'ato_campaigns') continue;   // handled above (detach or delete, before the identities go)
+    const rows = await runRows(getDb, table, runId);
+    for (const r of rows) await getDb().delete(table, pk, r[field]);
+    const left = await runRows(getDb, table, runId);
+    if (left.length) throw stuck(table, left.length);
+    result[table] = rows.length;
   }
   const campaignsLeft = await runRows(getDb, 'ato_campaigns', runId);
   if (campaignsLeft.length) throw stuck('ato_campaigns', campaignsLeft.length);

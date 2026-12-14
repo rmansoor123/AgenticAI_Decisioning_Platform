@@ -3,7 +3,7 @@
  *  only (never a raw IP, token or fingerprint), bounded lists. Listings bound lastSeenAt in the WHERE clause; the active
  *  read is exhaustive. Members are seller ids (admin-only routes serve them). A row carries `runIds` (every run whose
  *  accounts it spans; `runId` is the first, kept for single-run readers) so run cleanup can detach one run (C-F-S3). */
-import { queryAllByRun, queryAllWhere, rowData, isIsoTs } from '../../../agents/core/account-security/fields.js';
+import { queryAllWhere, rowData, isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { INFRA_KINDS, INFRA_KEY_RE } from '../../../agents/core/account-security/infra-hash.js';
 import { NETWORK_KINDS } from './config.js';
 import { CAMPAIGN_ID_RE, CAMPAIGN_STATUSES, SELLER_ID_RE, RUN_ID_RE } from '../constants.js';
@@ -28,6 +28,9 @@ export function validateCampaign(c) {
   if (!Array.isArray(c.infrastructure) || c.infrastructure.length > 200 || c.infrastructure.some(i => !INFRA_KINDS.includes(i?.kind) || !INFRA_KEY_RE.test(String(i?.key)) || !String(i.key).startsWith(`${i.kind}:`) || !NETS.has(i.net ?? null))) throw bad('infrastructure');
   if (!Array.isArray(c.links) || c.links.length > 500 || c.links.some(l => !SELLER_ID_RE.test(String(l?.member)) || !INFRA_KEY_RE.test(String(l?.key)))) throw bad('links');
   for (const f of ['firstSeenAt', 'lastSeenAt', 'detectedAt', 'updatedAt']) if (!isIsoTs(c[f])) throw bad(f);
+  if (c.version !== undefined && (typeof c.version !== 'string' || !/^[\w.-]{1,64}$/.test(c.version))) throw bad('version');
+  if (c.seedKinds !== undefined && (!Array.isArray(c.seedKinds) || c.seedKinds.length > INFRA_KINDS.length || c.seedKinds.some(k => !INFRA_KINDS.includes(k)))) throw bad('seedKinds');
+  if (c.unresolvedMembers !== undefined && (!Number.isInteger(c.unresolvedMembers) || c.unresolvedMembers < 0)) throw bad('unresolvedMembers');
   if (c.runId !== null && c.runId !== undefined && !RUN_ID_RE.test(String(c.runId))) throw bad('runId');
   if (c.runIds !== undefined && (!Array.isArray(c.runIds) || c.runIds.length > MAX_RUNS || c.runIds.some(r => !RUN_ID_RE.test(String(r))))) throw bad('runIds');
   return c;
@@ -38,7 +41,13 @@ export class CampaignStore {
 
   async upsert(c) {
     const runIds = campaignRunIds(c);
-    const row = validateCampaign({ ...c, memberCount: c.members?.length ?? 0, simulated: c.simulated === true, runIds, runId: runIds[0] ?? null });
+    // Whitelisted fields only: nothing a caller adds ever reaches the table.
+    const row = validateCampaign({
+      campaignId: c?.campaignId, status: c?.status, version: c?.version, members: c?.members, memberCount: c?.members?.length ?? 0,
+      infrastructure: c?.infrastructure, links: c?.links, seedKinds: c?.seedKinds,
+      firstSeenAt: c?.firstSeenAt, lastSeenAt: c?.lastSeenAt, detectedAt: c?.detectedAt, updatedAt: c?.updatedAt,
+      unresolvedMembers: c?.unresolvedMembers ?? 0, runId: runIds[0] ?? null, runIds, simulated: c?.simulated === true
+    });
     await this.getDb().insert(CAMPAIGN_TABLE, PK, row.campaignId, row);   // insert upserts on an existing id (db_ops)
     return row;
   }
@@ -46,6 +55,9 @@ export class CampaignStore {
   async get(id) { return CAMPAIGN_ID_RE.test(String(id)) ? rowData(await this.getDb().getById(CAMPAIGN_TABLE, PK, id)) : null; }
 
   async listSince({ sinceIso, status = null, limit = 500 }) {
+    if (!isIsoTs(sinceIso)) throw bad('sinceIso');
+    if (status !== null && status !== undefined && !CAMPAIGN_STATUSES.includes(status)) throw bad('status');
+    limit = Math.min(500, Math.max(1, Math.trunc(Number(limit)) || 500));
     const where = ["data->>'lastSeenAt' >= ?"];
     const params = [sinceIso];
     if (status) { where.unshift("data->>'status' = ?"); params.unshift(status); }
@@ -59,10 +71,11 @@ export class CampaignStore {
     return rows.sort(byLastDesc);
   }
 
-  listByRun(runId) { return queryAllByRun(this.getDb(), CAMPAIGN_TABLE, runId); }
-
   /** Every campaign whose runIds contain `runId` (exhaustive; the store always writes runIds). */
+  listByRun(runId) { return this.listSpanningRun(runId); }
+
   listSpanningRun(runId) {
+    if (!RUN_ID_RE.test(String(runId))) throw bad('runId');
     return queryAllWhere(this.getDb(), CAMPAIGN_TABLE, "data->'runIds' @> ?::jsonb", [JSON.stringify([runId])], (c) => campaignRunIds(c).includes(runId));
   }
 }

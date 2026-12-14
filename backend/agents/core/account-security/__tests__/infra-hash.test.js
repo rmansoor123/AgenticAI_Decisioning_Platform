@@ -29,6 +29,11 @@ describe('createInfraHasher', () => {
     expect(createInfraHasher('z'.repeat(32)).keyId).not.toBe(h.keyId);
     expect(JSON.stringify(h)).not.toContain(SECRET);
   });
+  it('rejects whitespace-only and trimmed-short secrets; length counts bytes', () => {
+    expect(() => createInfraHasher(' '.repeat(40))).toThrow(/infra_secret_short/);
+    expect(() => createInfraHasher(' ' + 'a'.repeat(20) + ' '.repeat(20))).toThrow(/infra_secret_short/);
+    expect(() => createInfraHasher('é'.repeat(16))).not.toThrow();   // 32 bytes
+  });
   it('has no fallback to any other secret: a missing or undefined secret throws', () => {
     expect(() => createInfraHasher(undefined)).toThrow(/infra_secret_short/);
     expect(() => createInfraHasher('')).toThrow(/infra_secret_short/);

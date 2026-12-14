@@ -10,7 +10,9 @@ export const INFRA_KEY_RE = /^(ip|asn|device|bank|account):[0-9a-f]{24}$/;
 
 export function createInfraHasher(secret) {
   const s = Buffer.isBuffer(secret) ? secret : Buffer.from(String(secret ?? ''), 'utf8');
-  if (s.length < 32) throw Object.assign(new Error('infra_secret_short: the infrastructure hash secret needs at least 32 bytes'), { code: 'infra_secret_short' });
+  // The minimum is 32 BYTES (UTF-8 for strings); a string's surrounding whitespace does not count (a padded short secret is short).
+  const effective = Buffer.isBuffer(secret) ? s.length : Buffer.byteLength(String(secret ?? '').trim(), 'utf8');
+  if (effective < 32) throw Object.assign(new Error('infra_secret_short: the infrastructure hash secret needs at least 32 bytes'), { code: 'infra_secret_short' });
   // Non-reversible id of the key in use (status and campaign rows show it; never the key itself).
   const keyId = createHmac('sha256', s).update('key-id').digest('hex').slice(0, 8);
   return {

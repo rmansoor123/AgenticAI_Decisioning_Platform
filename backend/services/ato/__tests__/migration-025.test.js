@@ -98,6 +98,44 @@ describe('cleanup', () => {
     await cleanupRun({ getDb: () => db, runId: 'SIM-4-B' });
     expect(await s.get('ACX-0123456789AB')).toBeNull();
   });
+  it('a cleanup that failed after deleting identities and is re-run leaves no dangling members (campaigns are detached first)', async () => {
+    const inner = fakeQueryDb();
+    let failOnce = true;
+    const db = { ...inner, delete: async (t, ...r) => { if (t === 'auth_events' && failOnce) { failOnce = false; throw new Error('boom'); } return inner.delete(t, ...r); } };
+    const s = new CampaignStore({ getDb: () => db });
+    await db.insert('seller_identities', 'seller_id', 'SLR-1', { sellerId: 'SLR-1', runId: 'SIM-4-A' });
+    await db.insert('seller_identities', 'seller_id', 'SLR-2', { sellerId: 'SLR-2', runId: 'SIM-4-B' });
+    await db.insert('auth_events', 'event_id', 'AEV-1', { eventId: 'AEV-1', runId: 'SIM-4-A' });
+    const k1 = h.key('device', 'fp-1'); const k2 = h.key('device', 'fp-2');
+    await s.upsert(row({ runIds: ['SIM-4-A', 'SIM-4-B'], members: ['SLR-1', 'SLR-2'], infrastructure: [{ kind: 'device', key: k1, net: null }, { kind: 'device', key: k2, net: null }],
+      links: [{ member: 'SLR-1', key: k1 }, { member: 'SLR-2', key: k2 }] }));
+    await expect(cleanupRun({ getDb: () => db, runId: 'SIM-4-A' })).rejects.toThrow(/boom/);
+    await cleanupRun({ getDb: () => db, runId: 'SIM-4-A' });
+    const left = await s.get('ACX-0123456789AB');
+    expect(left.members).toEqual(['SLR-2']);
+    expect(left.links.map(l => l.member)).toEqual(['SLR-2']);
+    expect(left.infrastructure.map(i => i.key)).toEqual([k2]);
+    expect(left.runIds).toEqual(['SIM-4-B']);
+  });
+  it('listSince validates its inputs; listByRun has spanning semantics; upsert keeps only whitelisted fields', async () => {
+    const db = fakeQueryDb();
+    const s = new CampaignStore({ getDb: () => db });
+    await s.upsert(row({ runIds: ['SIM-4-A', 'SIM-4-B'], extra: 'x', rawIp: '203.0.113.9' }));
+    expect(await s.get('ACX-0123456789AB')).not.toHaveProperty('extra');
+    expect(await s.get('ACX-0123456789AB')).not.toHaveProperty('rawIp');
+    expect((await s.listByRun('SIM-4-B')).map(c => c.campaignId)).toEqual(['ACX-0123456789AB']);
+    await expect(s.listSince({ sinceIso: "x' OR 1=1" })).rejects.toMatchObject({ code: 'campaign_invalid' });
+    await expect(s.listSince({ sinceIso: '2026-12-01T00:00:00.000Z', status: 'BOGUS' })).rejects.toMatchObject({ code: 'campaign_invalid' });
+    expect((await s.listSince({ sinceIso: '2026-12-01T00:00:00.000Z', limit: 99999 })).campaigns).toHaveLength(1);
+    expect((await s.listSince({ sinceIso: '2026-12-01T00:00:00.000Z', limit: -5 })).campaigns).toHaveLength(1);
+    await expect(s.upsert(row({ seedKinds: ['email'] }))).rejects.toMatchObject({ code: 'campaign_invalid' });
+    await expect(s.upsert(row({ unresolvedMembers: -1 }))).rejects.toMatchObject({ code: 'campaign_invalid' });
+    await expect(s.upsert(row({ version: 5 }))).rejects.toMatchObject({ code: 'campaign_invalid' });
+  });
+  it('the GIN run-ids index is in both SQL files', () => {
+    const g = "CREATE INDEX IF NOT EXISTS idx_ato_campaigns_runids ON ato_campaigns USING GIN ((data->'runIds') jsonb_path_ops);";
+    for (const f of ['../../../shared/common/migrations/025-ato-campaigns.pg.sql', '../../../shared/common/init-postgres.sql']) expect(read(f)).toContain(g);
+  });
   it('a real (non-simulated) campaign tagged with the run stops the cleanup before anything is deleted', async () => {
     const db = fakeQueryDb();
     const s = new CampaignStore({ getDb: () => db });
