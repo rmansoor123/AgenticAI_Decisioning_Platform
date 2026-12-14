@@ -1,0 +1,13 @@
+{
+  "version": "ato-campaign-v1",
+  "description": "Campaign detection (plan ATO-4 rulings 13-15). An infrastructure key (keyed HMAC) is a seed when, inside its window, at least minAccounts distinct accounts touched it the qualifying way: ip = failed logins from a hosting/vpn/tor IP; device = logins or failed logins; bank = payout account changed to it or a payout requested to it; asn = failed logins from hosting/vpn/tor networks of one ASN (reported only, never a seed or a boost). Real time: Redis counters mark seeds hot. Graph: every intervalMs the job merges horizonMinutes of edges into Neo4j, fetches infrastructure shared by 2..maxShare accounts, applies the same seed rules and unions accounts sharing a seed into campaigns of >= minMembers. Boost: an event touching a hot key or an ACTIVE campaign's key gets +points, capped at capBand (never high); raiseTypes with a hit are at least grey.",
+  "seeds": {
+    "ip": { "minAccounts": 3, "windowMinutes": 60, "edges": ["fail"], "networkTypes": ["hosting", "vpn", "tor"] },
+    "asn": { "minAccounts": 8, "windowMinutes": 60, "edges": ["fail"], "networkTypes": ["hosting", "vpn", "tor"], "reportOnly": true },
+    "device": { "minAccounts": 2, "windowMinutes": 1440, "edges": ["login", "fail"] },
+    "bank": { "minAccounts": 2, "windowMinutes": 10080, "edges": ["bank", "payout"] }
+  },
+  "counters": { "cap": 500, "ttlSlackMinutes": 60, "timeoutMs": 50 },
+  "graph": { "intervalMs": 300000, "horizonMinutes": 10080, "maxEvents": 20000, "maxShare": 50, "minMembers": 2, "activeMinutes": 1440, "batch": 500, "timeoutMs": 10000, "maxMembers": 200 },
+  "boost": { "points": 15, "capBand": "grey", "kinds": ["ip", "device", "bank"], "raiseTypes": ["BANK_CHANGED", "PAYOUT_REQUESTED"] }
+}

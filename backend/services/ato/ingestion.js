@@ -34,6 +34,7 @@ import { createAtoScorer } from './scoring.js';
 const LATENCY_WINDOW = 1000;
 const MAX_POLL_BACKOFF_MS = 10000;
 export const PREVENTION_TIMEOUT_MS = 2000;
+export const CAMPAIGN_OBSERVE_MAX_MS = 150;
 const PREVENTION_TIMEOUT = Symbol('prevention_timeout');
 const BLOCKED = new Set(BLOCKED_WHILE_RECOVERING);
 export { errorCode };
@@ -48,6 +49,7 @@ function parseValue(raw) {
 export class AtoIngestion {
   constructor({ stores, identities, history, scorer, groupId = INGESTION_GROUP, consumerId = `ato-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
     Object.assign(this, { stores, identities, history, scorer, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
+    this.campaigns = null;
     this.group = null;
     this.timer = null;
     this.running = false;
@@ -57,13 +59,15 @@ export class AtoIngestion {
     this.lastPollErrorCode = null;
     this._loggedStep = null;         // `${backoff}:${code}` of the last logged poll failure (one line per step)
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, notifyFailed: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, preventionFailed: 0, preventionTimeouts: 0, notifyFailed: 0, campaignObserved: 0, campaignHits: 0, campaignUnavailable: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
     this.prevention = null;
     this.notifier = null;
   }
 
   /** Plan ATO-2: prevention runs after the commit marker; it never fails or retries an ingest (failures are counted). */
   setPrevention(prevention) { this.prevention = prevention; }
+  /** Plan ATO-4: campaign detection (keyed device / payout-account keys stored on the event; bounded observe step). */
+  setCampaigns(service) { this.campaigns = service; }
 
   /** Plan ATO-3: seller notifications after the commit marker (synchronous hook; it never blocks or fails the ingest). */
   setNotifier(notifier) { this.notifier = notifier; }
@@ -116,6 +120,12 @@ export class AtoIngestion {
     const rep = e.ip ? await this.stores.ipReputation.get(e.ip) : null;
     e.asn = rep?.asn ?? null;
     e.networkType = rep?.networkType ?? null;
+    // ATO-4 ruling 13: keyed cross-account keys (HMAC), only while campaign detection runs; the fingerprint is never stored
+    if (this.campaigns?.hasher) {
+      if (n.fingerprint) e.deviceKey = this.campaigns.hasher.key('device', n.fingerprint);
+      const token = e.type === 'BANK_CHANGED' ? e.change?.after?.token : e.type === 'PAYOUT_REQUESTED' ? identity.bank?.token : null;
+      if (token) e.bankKey = this.campaigns.hasher.key('bank', token);
+    }
     // Plan ATO-3 ruling 12: an account an analyst froze (RECOVERING) records and scores sensitive changes, password-reset
     // completions and payout requests but never applies them (a blocked payout is never paid).
     if (identity.state === 'RECOVERING' && BLOCKED.has(e.type)) e.blocked = RECOVERING_BLOCK;
@@ -138,16 +148,36 @@ export class AtoIngestion {
     this.stats.lastIngestedAt = now;
     if (e.score) { this.latencies.push(e.score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
     this._notify(stored, identity, deviceNew);
-    if (this.prevention && e.score) await this._prevent(stored, raw, eventId, identity.watchUntil ?? null);
+    const campaign = this.campaigns && e.score ? await this._observeCampaign(stored) : null;
+    if (this.prevention && e.score) await this._prevent(stored, raw, eventId, identity.watchUntil ?? null, campaign);
     return { status: 'ingested', eventId, score: e.score };
   }
 
+  /** Never rejects and never waits longer than CAMPAIGN_OBSERVE_MAX_MS (the service has its own tighter bound). */
+  async _observeCampaign(stored) {
+    let timer;
+    try {
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ hits: [], status: 'unavailable', reason: 'timeout' }), CAMPAIGN_OBSERVE_MAX_MS); timer.unref?.(); });
+      const r = await Promise.race([Promise.resolve().then(() => this.campaigns.observe(stored)), late]);
+      this.stats.campaignObserved++;
+      if (r?.status !== 'ok') this.stats.campaignUnavailable++;
+      if (r?.hits?.length) this.stats.campaignHits++;
+      return { hits: Array.isArray(r?.hits) ? r.hits : [], status: r?.status ?? 'unavailable', reason: r?.reason ?? null };
+    } catch (err) {
+      this.stats.campaignObserved++;
+      this.stats.campaignUnavailable++;
+      return { hits: [], status: 'unavailable', reason: errorCode(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Hands the committed event to prevention and waits at most preventionTimeoutMs (final fix m8). Never throws. */
-  async _prevent(stored, raw, eventId, watchUntil = null) {
+  async _prevent(stored, raw, eventId, watchUntil = null, campaign = null) {
     let timer;
     const failed = (err) => { this.stats.preventionFailed++; this.log(`[ato] prevention failed for ${eventId}: ${errorCode(err)}`); };
     try {
-      const run = Promise.resolve().then(() => this.prevention.handle(stored, { raw, watchUntil }));
+      const run = Promise.resolve().then(() => this.prevention.handle(stored, { raw, watchUntil, ...(campaign ? { campaign } : {}) }));
       run.catch(() => {});   // a late failure after a timeout stays isolated (prevention never throws by contract)
       const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(PREVENTION_TIMEOUT), this.preventionTimeoutMs); timer.unref?.(); });
       if (await Promise.race([run, timeout]) === PREVENTION_TIMEOUT) {

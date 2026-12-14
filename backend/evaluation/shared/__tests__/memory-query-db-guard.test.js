@@ -71,6 +71,7 @@ describe('memory-query-db', () => {
     expect(resolved("import { a } from '../../evaluation/safety/lab-reports.js';").some(isTestOrEvalOnly)).toBe(false);
     // the closure walk reaches the db through a chain (replay.js imports it; a module importing replay.js is caught)
     expect(transitiveHits([path.join(BACKEND, 'evaluation/ato/replay.js'), path.join(BACKEND, 'evaluation/ato/datasets.js')])).toHaveLength(2);
+    expect(resolved("import { MemoryCounterStore } from '../../evaluation/shared/memory-counter-store.js';").some(isTestOrEvalOnly)).toBe(true);
     expect(transitiveHits([path.join(BACKEND, 'services/ato/ingestion.js')])).toEqual([]);
   });
   it('names itself in its errors (not the old helper name)', async () => {

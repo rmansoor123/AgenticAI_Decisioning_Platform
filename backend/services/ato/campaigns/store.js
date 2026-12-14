@@ -5,12 +5,13 @@
  *  accounts it spans; `runId` is the first, kept for single-run readers) so run cleanup can detach one run (C-F-S3). */
 import { queryAllByRun, queryAllWhere, rowData, isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { INFRA_KINDS, INFRA_KEY_RE } from '../../../agents/core/account-security/infra-hash.js';
+import { NETWORK_KINDS } from './config.js';
 import { CAMPAIGN_ID_RE, CAMPAIGN_STATUSES, SELLER_ID_RE, RUN_ID_RE } from '../constants.js';
 
 export const CAMPAIGN_TABLE = 'ato_campaigns';
 const PK = 'campaign_id';
 const bad = (why) => Object.assign(new Error(`invalid campaign: ${why}`), { code: 'campaign_invalid' });
-const NETS = new Set([null, 'residential', 'mobile', 'hosting', 'vpn', 'tor']);
+const NETS = new Set([null, ...NETWORK_KINDS]);
 const MAX_RUNS = 50;
 const byLastDesc = (a, b) => String(b.lastSeenAt).localeCompare(String(a.lastSeenAt)) || a.campaignId.localeCompare(b.campaignId);
 
