@@ -65,7 +65,7 @@ const GROUP = `ato-ingestion-it4-${tag}`;
 const KAFKA_GROUP = `${GROUP}-${AUTH_TOPIC.replace(/\./g, '-')}`;
 const PROBE_TYPE = `ato-it4:probe-${tag}`;
 const SELLERS = 16;   // >= 14: the ring needs victims and a bait account after the five default campaigns (A-S2)
-const TEST_SECRET = `ato-it4-secret-${randomBytes(16).toString('hex')}`;   // test-only (46 chars): keys never collide with live ones
+const TEST_SECRET = `ato-it4-secret-${randomBytes(16).toString('hex')}`;   // test-only, 47 ASCII chars (15 + 32 hex: >= 32 bytes): keys never collide with live ones
 const ADMIN = `it4-admin-${randomBytes(12).toString('hex')}`;   // local secret for the in-process router (never the real admin token)
 const REDIS_PREFIX = 'ato:infra:v1';
 const ATO_IDS = Object.values(ATO_POLICY_IDS);
@@ -115,9 +115,19 @@ function rawValues(p) {
     if (typeof after === 'string') out.add(after);
     else if (after?.token) out.add(after.token);
   }
-  return [...out].filter(s => typeof s === 'string' && s.length >= 6);
+  // >= 4 chars keeps the short ASNs (AS64500) and drops generic fragments; MFA-method objects never enter (strings only)
+  return [...out].filter(s => typeof s === 'string' && s.length >= 4);
 }
-const rawIn = (json) => rawInfra.filter(s => json.includes(s));
+/** Final fix minor 13: a raw value counts only as a whole token (no letter or digit on either side), so an IP never matches
+ *  inside a longer IP (10.0.0.1 in 10.0.0.12), a short ASN never inside a longer number, and no generic substring of a
+ *  keyed hash or id produces a false positive. */
+const escapeRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const tokenRe = (v) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`);
+let rawRes = null;
+const rawIn = (json) => {
+  rawRes ??= rawInfra.map(v => [v, tokenRe(v)]);
+  return rawRes.filter(([, re]) => re.test(json)).map(([v]) => v);
+};
 
 /** Every counter key the run's events could have touched (ip / asn / device / bank), whether written or only read. */
 function candidateCounterKeys(events, hasher) {
@@ -469,8 +479,12 @@ describe('ATO-4 on the production stack (Triton model step, Redis counters, Neo4
     await ing.stop();   // no in-flight ingestion or tick may re-add rows or nodes while the run is deleted
     await prevention.stop({ timeoutMs: 5000 });
     await campaigns.stop({ timeoutMs: 5000 });
-    const infraKeys = [...new Set(storedCampaigns.flatMap(c => c.infrastructure.map(i => i.key)))];
-    const counterKeys = candidateCounterKeys(await runEvents(), campaigns.hasher);   // read before the events are deleted
+    const events = await runEvents();   // read before the events are deleted
+    // final fix minor 13: every infrastructure key the run's events produced (not only the stored campaigns' seeds), so
+    // orphaned infrastructure nodes of the run are checked exhaustively
+    const infraKeys = [...new Set([...storedCampaigns.flatMap(c => c.infrastructure.map(i => i.key)), ...edgesFromEvents(events, { hasher: campaigns.hasher, accountField: ACCOUNT_FIELD }).edges.map(e => e.infra)])];
+    expect(infraKeys.length).toBeGreaterThan(storedCampaigns.length);   // not vacuous: event-derived keys are included
+    const counterKeys = candidateCounterKeys(events, campaigns.hasher);
     const result = await cleanupRun({ getDb: getDbOps, runId: RUN_ID, graph });
     console.log(`[ato-4] cleanup ${JSON.stringify({ auth_events: result.auth_events, ato_actions: result.ato_actions, ato_campaigns: result.ato_campaigns, neo4j: result.neo4j })}`);
     expect(result).toMatchObject({ auth_events: plan.events.length, seller_identities: SELLERS, ato_ground_truth: plan.labels.length, ato_campaigns: storedCampaigns.length });
