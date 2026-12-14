@@ -183,7 +183,7 @@ export class CampaignService {
   }
 }
 
-/** `secret` comes from resolveInfraSecret (ATO_INFRA_HASH_KEY, >= 32 chars); a short one throws infra_secret_short. */
+/** `secret` comes from resolveInfraSecret (ATO_INFRA_HASH_KEY, trimmed >= 32 UTF-8 bytes, the infra-hash.js rule); a short one throws infra_secret_short. */
 export function createCampaignService({ getDb, secret, counterStore, graph = null, withStore = true, config = CAMPAIGN_CONFIG, clock = Date.now, log, scopeRunId = null }) {
   const hasher = createInfraHasher(secret);
   const counters = new InfraCounters({ store: counterStore, hasher, config, accountField: ACCOUNT_FIELD });

@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RedisCounterStore } from '../campaigns/redis-counter-store.js';
 import { CAMPAIGN_CONFIG, validateCampaignConfig } from '../campaigns/config.js';
 import { resolveInfraSecret } from '../campaigns/hash-key.js';
-import { createInfraHasher, INFRA_KEY_RE } from '../../../agents/core/account-security/infra-hash.js';
+import { createInfraHasher, INFRA_KEY_RE, infraSecretBytes, INFRA_SECRET_MIN_BYTES } from '../../../agents/core/account-security/infra-hash.js';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 import { IdentityStore } from '../identity-store.js';
 import { IpReputationStore } from '../../../agents/core/account-security/ip-reputation.js';
@@ -72,6 +72,18 @@ describe('resolveInfraSecret', () => {
     expect(resolveInfraSecret({})).toEqual({ secret: null, source: 'missing', reason: 'infra_key_missing' });
     expect(resolveInfraSecret({ ATO_INFRA_HASH_KEY: '' })).toEqual({ secret: null, source: 'missing', reason: 'infra_key_missing' });
     expect(resolveInfraSecret({ ATO_INFRA_HASH_KEY: 'short', SAFETY_ADMIN_TOKEN: 'a'.repeat(64) })).toEqual({ secret: null, source: 'invalid', reason: 'infra_key_missing' });
+  });
+  it('final fix minor 1: one length rule (trimmed >= 32 UTF-8 bytes) shared with createInfraHasher', () => {
+    const padded = ' '.repeat(10) + 'a'.repeat(22);                       // 32 chars, 22 bytes once trimmed
+    expect(resolveInfraSecret({ ATO_INFRA_HASH_KEY: padded })).toEqual({ secret: null, source: 'invalid', reason: 'infra_key_missing' });
+    expect(() => createInfraHasher(padded)).toThrow(/infra_secret_short/);
+    const multibyte = '\u00e9'.repeat(16);                                 // 16 chars, 32 bytes
+    const ok = resolveInfraSecret({ ATO_INFRA_HASH_KEY: multibyte });
+    expect(ok.source).toBe('explicit');
+    expect(() => createInfraHasher(ok.secret)).not.toThrow();
+    expect(infraSecretBytes(padded)).toBe(22);
+    expect(infraSecretBytes(Buffer.alloc(40))).toBe(40);
+    expect(INFRA_SECRET_MIN_BYTES).toBe(32);
   });
   it('exposes a key id that is not the key and is stable; the key never appears in an error', () => {
     const key = 'k'.repeat(32);
