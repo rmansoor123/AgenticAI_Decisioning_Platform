@@ -26,6 +26,10 @@ export default function Campaigns() {
   useEffect(() => {
     if (!selected) return
     let live = true
+    // a new selection never shows the previous campaign, graph or error while loading
+    setDetail(null)
+    setGraph(null)
+    setError(null)
     Promise.all([atoRequest(`/campaigns/${selected}`, { admin: true }), atoRequest(`/campaigns/${selected}/graph`, { admin: true })])
       .then(([d, g]) => { if (live) { setDetail(d); setGraph(g) } })
       .catch(e => { if (live) setError(errorText(e)) })

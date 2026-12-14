@@ -8,6 +8,8 @@ export default function ActiveCampaignsTile() {
   const [error, setError] = useState(null)
   useEffect(() => {
     let live = true
+    // Accepted duplicate (final fix minor 12): like the other Overview cards this tile fetches /overview itself; the API's
+    // single-flight cache (OVERVIEW_TTL_MS) answers concurrent identical requests from one computation.
     atoRequest('/overview?hours=24').then(d => { if (live) setState({ c: d.campaigns ?? null, migration: d.campaignsMigrationRequired === true }) }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [])

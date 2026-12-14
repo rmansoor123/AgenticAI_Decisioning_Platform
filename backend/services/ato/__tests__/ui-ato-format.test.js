@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { fmtTime, factorsText, histogramBinBand, RECOVERY_CHECKLIST, checklistRows, secondReviewerNeeded, recoveryErrorText, maskToken, fmtChangeValue, canCloseFalsePositive, toggleFieldSelection, CAMPAIGN_STATUS_CLASS, infraLabel, toGraphData, benchmarkRows, BENCHMARK_CONFIG_LABELS, fmtPct, fmtUsd, escapeHtml, campaignClosedText } from '../../../../src/components/ato/atoFormat.js';
 
 describe('ATO UI helpers (Task 12)', () => {
@@ -156,5 +156,29 @@ describe('ATO-4 UI helpers', () => {
     expect(campaignClosedText({ status: 'CLOSED', closedReason: 'superseded', supersededBy: 'CMP-AB12' })).toBe('closed: superseded by CMP-AB12');
     expect(campaignClosedText({ status: 'CLOSED', closedReason: 'stale', supersededBy: null })).toBe('closed: stale');
     expect(campaignClosedText({ status: 'ACTIVE' })).toBe('');
+  });
+});
+
+describe('final fix minor 12 (Task 14 UI)', () => {
+  it('limitationsNote flags a report whose limitations were cut by the open view (I2), and says nothing otherwise', async () => {
+    const { limitationsNote } = await import('../../../../src/components/ato/atoFormat.js');
+    expect(limitationsNote({ limitationsTruncated: true })).toMatch(/not all limitations/i);
+    expect(limitationsNote({ limitationsTruncated: false })).toBe('');
+    expect(limitationsNote(null)).toBe('');
+  });
+  it('govApi requestJson passes migrationRequired (and adminRequired) through on an API error; success returns data', async () => {
+    const { requestJson, GovError } = await import('../../../../src/components/trust-safety/governance/govApi.js');
+    const respond = (status, body) => vi.fn(async () => ({ ok: status < 400, status, text: async () => JSON.stringify(body) }));
+    const saved = globalThis.fetch;
+    try {
+      globalThis.fetch = respond(503, { success: false, error: 'campaign store needs migration 025', migrationRequired: true });
+      const e = await requestJson('/api/ato/security', '/campaigns').catch(x => x);
+      expect(e).toBeInstanceOf(GovError);
+      expect(e).toMatchObject({ status: 503, migrationRequired: true, adminRequired: false, message: 'campaign store needs migration 025' });
+      globalThis.fetch = respond(401, { success: false, error: 'admin token required' });
+      expect(await requestJson('/x', '/y').catch(x => x)).toMatchObject({ adminRequired: true, migrationRequired: false });
+      globalThis.fetch = respond(200, { success: true, data: { ok: 1 } });
+      expect(await requestJson('/x', '/y')).toEqual({ ok: 1 });
+    } finally { globalThis.fetch = saved; }
   });
 });

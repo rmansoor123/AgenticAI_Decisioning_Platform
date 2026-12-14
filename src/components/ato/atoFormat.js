@@ -173,3 +173,6 @@ export function benchmarkRows(report) {
   rows.push(row('spend', 'Spend', c => `$${Number(c.spendUsd || 0).toFixed(2)}`))
   return rows
 }
+
+/** Final fix minor 12 / I2: the open report view caps limitations (and drops unprintable ones) and says so; the page shows this note then. */
+export const limitationsNote = (report) => (report?.limitationsTruncated === true ? 'Not all limitations of this report are shown (the view keeps the first 20 printable entries; the stored file has the rest).' : '')

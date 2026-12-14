@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { Gauge, AlertTriangle } from 'lucide-react'
 import { atoRequest } from '../../components/ato/atoApi'
-import { benchmarkRows, BENCHMARK_CONFIG_LABELS, fmtTime } from '../../components/ato/atoFormat'
+import { benchmarkRows, BENCHMARK_CONFIG_LABELS, fmtTime, limitationsNote } from '../../components/ato/atoFormat'
 
 // The numbers that cost something or flatter the system if hidden: shown above the full table.
 const HEADLINE = ['takeovers', 'falseCampaigns', 'falseLocks', 'friction', 'bankFriction']
@@ -20,6 +20,9 @@ export default function AtoBenchmark() {
   useEffect(() => {
     if (!id) return
     let live = true
+    // a new selection never shows the previous report or its error while loading
+    setReport(null)
+    setError(null)
     atoRequest(`/benchmark/reports/${id}`).then(d => { if (live) setReport(d) }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [id])
@@ -55,6 +58,7 @@ export default function AtoBenchmark() {
             <section className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
               <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-amber-300"><AlertTriangle className="h-4 w-4" />Limitations</h2>
               <ul className="list-disc pl-5 text-sm text-amber-100/80">{report.limitations.map((l, i) => <li key={i}>{l}</li>)}</ul>
+              {limitationsNote(report) && <p className="mt-2 text-xs text-amber-300">{limitationsNote(report)}</p>}
             </section>
           )}
           <section className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/60 p-4">
