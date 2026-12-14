@@ -32,12 +32,21 @@
   "positiveIndex": 1
  },
  "bands": {
-  "greyFrom": 2,
+  "greyFrom": 10,
   "highFrom": 96
+ },
+ "bandRule": {
+  "greyFloor": 10,
+  "greyPicked": 2,
+  "highPicked": 96,
+  "targets": {
+   "benignHighMax": 0.005,
+   "benignGreyMax": 0.05
+  }
  },
  "scoreRule": "floor(100*p + 0.5)",
  "sha256": "08447cbfcef41b9ff9f140a5883481ba73df8329fa6f3dd9ce33ff5758f0c8e9",
- "trainedAt": "2026-12-14T20:30:33.000Z",
+ "trainedAt": "2026-12-14T20:50:22.000Z",
  "mlflowRunId": null,
  "splits": {
   "train": {

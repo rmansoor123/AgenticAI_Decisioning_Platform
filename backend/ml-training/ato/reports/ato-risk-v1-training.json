@@ -1,6 +1,6 @@
 {
  "model": "ato-risk-v1",
- "trainedAt": "2026-12-14T20:30:33.000Z",
+ "trainedAt": "2026-12-14T20:50:22.000Z",
  "params": {
   "max_iter": 300,
   "learning_rate": 0.08,
@@ -16,8 +16,17 @@
   "benignGreyMax": 0.05
  },
  "bands": {
-  "greyFrom": 2,
+  "greyFrom": 10,
   "highFrom": 96
+ },
+ "bandRule": {
+  "greyFloor": 10,
+  "greyPicked": 2,
+  "highPicked": 96,
+  "targets": {
+   "benignHighMax": 0.005,
+   "benignGreyMax": 0.05
+  }
  },
  "splits": {
   "train": {
@@ -49,13 +58,91 @@
   }
  },
  "onnxParity": 2.875928818424356e-07,
+ "leaveOneTypeOut": {
+  "credential_stuffing": {
+   "auc": 0.5359826779280502,
+   "trainPositives": 1000,
+   "testPositives": 408,
+   "testBenign": 10830
+  },
+  "mfa_fatigue": {
+   "auc": 0.7177516158818097,
+   "trainPositives": 2397,
+   "testPositives": 40,
+   "testBenign": 10830
+  },
+  "phishing": {
+   "auc": 0.9796029547553093,
+   "trainPositives": 2397,
+   "testPositives": 40,
+   "testBenign": 10830
+  },
+  "session_hijack": {
+   "auc": 0.9571606648199447,
+   "trainPositives": 2477,
+   "testPositives": 20,
+   "testBenign": 10830
+  },
+  "sim_swap": {
+   "auc": 0.84689135118498,
+   "trainPositives": 2317,
+   "testPositives": 60,
+   "testBenign": 10830
+  },
+  "takeover_ring": {
+   "auc": 0.960993126090079,
+   "trainPositives": 2197,
+   "testPositives": 90,
+   "testBenign": 10830
+  }
+ },
+ "highFromMassPoint": {
+  "score": 96,
+  "validationEvents": 84,
+  "neighbours": {
+   "95": 21,
+   "97": 7
+  },
+  "massPoint": true,
+  "groups": [
+   {
+    "type": "BANK_CHANGED",
+    "attackType": "takeover_ring",
+    "events": 25
+   },
+   {
+    "type": "PAYOUT_REQUESTED",
+    "attackType": "takeover_ring",
+    "events": 25
+   },
+   {
+    "type": "BANK_CHANGED",
+    "attackType": "benign",
+    "events": 20
+   },
+   {
+    "type": "PAYOUT_REQUESTED",
+    "attackType": "benign",
+    "events": 14
+   }
+  ]
+ },
+ "limitations": [
+  "Trained and tested on simulated traffic only (seeded simulator worlds); no real seller data.",
+  "Features are the deterministic scorer signals (features.json); campaign membership is not a model feature.",
+  "Shadow by default: the score is recorded beside the deterministic score and changes no decision until TS-ATO-MODEL is promoted by a human.",
+  "Per-attack-type numbers rest on 10 test worlds (about 10 labels per takeover type): coarse estimates.",
+  "Held-out test campaigns are new instances of the six simulator attack templates that also appear in training: the test measures recall on known attack shapes, not on new ones.",
+  "An attack type absent from training is detected far less well: see leaveOneTypeOut (train without the type, test AUC on that type against all benign test events).",
+  "Several attack signal values have no benign counterpart in the simulator (high failed-login velocity; a new device mid-session on a bank change), which makes the held-out classes easier than real traffic."
+ ],
  "validation": {
   "rows": 11501,
   "positives": 636,
   "overall": {
    "auc": 0.9986124014853535,
    "averagePrecision": 0.9771015263459963,
-   "benignGreyRate": 0.03985273815002301,
+   "benignGreyRate": 0.03331799355729406,
    "benignHighRate": 0.004786010124252186
   },
   "perAttackType": {
@@ -69,7 +156,7 @@
    },
    "mfa_fatigue": {
     "events": 40,
-    "eventRecallGrey": 1.0,
+    "eventRecallGrey": 0.975,
     "eventRecallHigh": 0.75,
     "labels": 10,
     "labelDetectedGrey": 1.0,
@@ -115,7 +202,7 @@
   "overall": {
    "auc": 0.9991884807202778,
    "averagePrecision": 0.9867405844762667,
-   "benignGreyRate": 0.03536472760849492,
+   "benignGreyRate": 0.03010156971375808,
    "benignHighRate": 0.0033240997229916896
   },
   "perAttackType": {
@@ -161,7 +248,7 @@
    },
    "takeover_ring": {
     "events": 90,
-    "eventRecallGrey": 1.0,
+    "eventRecallGrey": 0.9888888888888889,
     "eventRecallHigh": 0.8777777777777778,
     "labels": 30,
     "labelDetectedGrey": 1.0,
