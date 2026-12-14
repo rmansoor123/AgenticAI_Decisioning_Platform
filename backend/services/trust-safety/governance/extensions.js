@@ -16,12 +16,12 @@ export const extensionControls = () => all().flatMap(e => e.controls ?? []);
 export const extensionNotes = () => all().flatMap(e => e.notes ?? []);
 
 /** Extension model cards appended to the phase e cards; a throwing source is reported, never thrown. */
-export function extensionModelCards({ registry: policyRegistry } = {}) {
+export function extensionModelCards({ registry: policyRegistry, controls } = {}) {
   const out = { cards: [], unavailable: [] };
   for (const e of all()) {
     if (typeof e.modelCards !== 'function') continue;
     try {
-      const r = e.modelCards({ registry: policyRegistry });
+      const r = e.modelCards({ registry: policyRegistry, controls });
       out.cards.push(...(r?.cards ?? []));
       out.unavailable.push(...(r?.unavailable ?? []));
     } catch { out.unavailable.push({ kind: e.name, reason: 'model card unavailable' }); }

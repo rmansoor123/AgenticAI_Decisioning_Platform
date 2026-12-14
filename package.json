@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "eval:safety": "node backend/evaluation/safety/run-safety-eval.js",
-    "safety:fairness": "node backend/services/trust-safety/governance/fairness-runner.js",
+    "safety:fairness": "node backend/services/ato/governance/fairness-cli.js",
     "safety:lab:profile": "bash scripts/safety-lab-profile.sh",
     "safety:golden:import": "node backend/evaluation/safety/golden/import-public.js",
     "safety:golden:generate": "node backend/evaluation/safety/golden/generate-synthetic.js",

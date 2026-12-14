@@ -7,6 +7,11 @@ import { loadAtoChecks, ATO_FAIRNESS_RATES } from './fairness-source.js';
 import { atoModelCards } from '../model/card.js';
 import { ATO_POLICY_IDS } from '../policies/ato-pack.js';
 
+/** The effective mode, as the executor reads it: kill switch on, or controls missing / unreadable -> forced shadow (fail safe). */
+function killSwitchOn(controls) {
+  try { return typeof controls?.isKillSwitchOn !== 'function' || controls.isKillSwitchOn() !== false; } catch { return true; }
+}
+
 export const atoGovernanceExtension = Object.freeze({
   name: 'ato',
   coverage: ATO_COVERAGE,
@@ -14,5 +19,5 @@ export const atoGovernanceExtension = Object.freeze({
   notes: ATO_NOTES,
   fairnessScope: Object.freeze({ scope: 'ato', load: loadAtoChecks, rates: ATO_FAIRNESS_RATES }),
   /** The model card's status follows the live TS-ATO-MODEL mode in the registry (D-m5). */
-  modelCards: ({ registry } = {}) => atoModelCards({ policyMode: registry?.get?.(ATO_POLICY_IDS.MODEL)?.mode ?? 'unknown' })
+  modelCards: ({ registry, controls } = {}) => atoModelCards({ policyMode: registry?.get?.(ATO_POLICY_IDS.MODEL)?.mode ?? 'unknown', forcedShadow: killSwitchOn(controls) })
 });

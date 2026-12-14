@@ -95,8 +95,12 @@ describe('coverage', () => {
   });
   it('identifiers default to unverified (no source in the repository; ruling 19)', () => {
     const attack = FRAMEWORKS.find(x => x.key === 'mitre_attack');
-    const verified = attack.items.filter(i => i.verification === 'verified');
-    if (verified.length) expect(attack.source.url).toMatch(/^https:\/\/attack\.mitre\.org/);
+    for (const k of ['mitre_attack', 'nist_sp_800_63b']) {
+      const f = FRAMEWORKS.find(x => x.key === k);
+      expect(f.items.length).toBeGreaterThan(0);
+      expect(f.items.filter(i => i.verification !== 'unverified').map(i => i.id)).toEqual([]);
+      expect(f.source.url).toBeUndefined();
+    }
     expect(attack.items.map(i => i.id)).toEqual(expect.arrayContaining(['T1078', 'T1110.004', 'T1566', 'T1621', 'T1539', 'T1657']));
   });
 });
@@ -136,6 +140,17 @@ describe('ato-risk-v1 model card (binding: no overstated capability)', () => {
     writeFileSync(f, JSON.stringify({ modelId: 'ato-risk-v1', limitations: [long] }));
     expect(atoModelCards({ url: f }).cards[0].limitations).toEqual([long]);
   });
+  it('no limitation is dropped past 20 items; a nested metric object keeps its structure and a non-numeric leaf survives', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'card-'));
+    const f = path.join(dir, 'model_card.json');
+    const lim = Array.from({ length: 25 }, (_, i) => `limitation ${i}`);
+    writeFileSync(f, JSON.stringify({ modelId: 'ato-risk-v1', limitations: lim, leaveOneTypeOut: { phishing: { auc: 0.9, note: 'coarse', byFold: { a: { auc: 0.8 } } } } }));
+    const [card] = atoModelCards({ url: f }).cards;
+    expect(card.limitations).toEqual(lim);
+    expect(card.metrics.leaveOneTypeOut).toEqual({ phishing: { auc: 0.9, note: 'coarse', byFold: { a: { auc: 0.8 } } } });
+    writeFileSync(f, JSON.stringify({ modelId: 'ato-risk-v1', leaveOneTypeOut: { x: { a: { b: { c: { d: { e: 1 } } } } } } }));
+    expect(atoModelCards({ url: f }).unavailable).toHaveLength(1);
+  });
   it('the status reflects the TS-ATO-MODEL mode given by the caller (D-m5); an unknown mode is not invented', () => {
     expect(atoModelCards().cards[0].status).toBe('SHADOW (TS-ATO-MODEL)');
     expect(atoModelCards({ policyMode: 'flag' }).cards[0].status).toBe('FLAG (TS-ATO-MODEL)');
@@ -150,7 +165,22 @@ describe('governance extension (D-m11: injected, trust-safety never imports serv
     expect(atoGovernanceExtension.notes).toBe(ATO_NOTES);
     expect(atoGovernanceExtension.fairnessScope).toMatchObject({ scope: 'ato', rates: ATO_FAIRNESS_RATES, load: loadAtoChecks });
     const reg = { get: (id) => (id === 'TS-ATO-MODEL' ? { mode: 'flag' } : null) };
-    expect(atoGovernanceExtension.modelCards({ registry: reg }).cards[0]).toMatchObject({ kind: 'ato_model', status: 'FLAG (TS-ATO-MODEL)' });
-    expect(atoGovernanceExtension.modelCards({ registry: { get: () => null } }).cards[0].status).toBe('UNKNOWN (TS-ATO-MODEL)');
+    const off = { isKillSwitchOn: () => false };
+    expect(atoGovernanceExtension.modelCards({ registry: reg, controls: off }).cards[0]).toMatchObject({ kind: 'ato_model', status: 'FLAG (TS-ATO-MODEL)' });
+    // effective mode: kill switch on, controls missing or unreadable -> SHADOW (forced), whatever the registry says
+    for (const controls of [{ isKillSwitchOn: () => true }, undefined, {}, { isKillSwitchOn: () => { throw new Error('x'); } }]) expect(atoGovernanceExtension.modelCards({ registry: reg, controls }).cards[0].status).toBe('SHADOW (forced) (TS-ATO-MODEL)');
+    expect(atoGovernanceExtension.modelCards({ registry: { get: () => null }, controls: off }).cards[0].status).toBe('UNKNOWN (TS-ATO-MODEL)');
+  });
+});
+
+describe('fairness CLI composition root', () => {
+  it('registers the ATO scope, so --scope ato is accepted and --scope nope is not', async () => {
+    const { main } = await import('../governance/fairness-cli.js');
+    const { resetGovernanceExtensions } = await import('../../trust-safety/governance/extensions.js');
+    resetGovernanceExtensions();
+    const deps = { initDb: async () => {}, backendType: () => 'postgres', getDb: () => fakeQueryDb(), log: () => {} };
+    await expect(main(['n', 'c', '--scope', 'nope'], deps)).rejects.toThrow(/marketplace\|ato/);
+    expect(await main(['n', 'c', '--scope', 'ato', '--dry-run', '--end', '2026-12-12'], deps)).toBe(0);
+    resetGovernanceExtensions();
   });
 });

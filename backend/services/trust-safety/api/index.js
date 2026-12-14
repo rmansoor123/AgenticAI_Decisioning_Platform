@@ -890,7 +890,7 @@ router.get('/governance/coverage', handle(async (_req, res) => {
 router.get('/governance/cards', govHandle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const [policies, models] = await Promise.all([policyCardsFor(rt, { includeAppeals: isSafetyAdmin(req) }), buildModelCards({ getDb: rt.getDb })]);
-  const ext = extensionModelCards({ registry: rt.registry });   // e.g. the ATO model card (status read from the registry)
+  const ext = extensionModelCards({ registry: rt.registry, controls: rt.controls });   // e.g. the ATO model card (status read from the registry)
   models.cards.push(...ext.cards);
   models.unavailable.push(...ext.unavailable);
   res.json({ success: true, data: { policies, models } });

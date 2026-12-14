@@ -5,18 +5,16 @@
  * already shows the window) use --dry-run.
  * Weekly fairness audits (plan e ruling 18). The gateway ticks every 6 h (free, no LLM, unref'd timers) and runs an audit
  * when the newest stored window ends >= 7 days before the current window; SAFETY_FAIRNESS_AUDITS=false disables it.
- * Controller CLI: npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--dry-run]
+ * Controller CLI (its composition root registers the extra scopes): npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--dry-run]
  */
 import 'dotenv/config';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common/database-factory.js';
 import { parseFlags } from '../../../evaluation/safety/classifier/cli-args.js';
 import { computeFairness, sizeBucket } from '../../../agents/core/safety/governance/fairness.js';
 import { FairnessStore } from '../../../agents/core/safety/governance/fairness-store.js';
 import { isMissingPhaseETable } from '../../../agents/core/safety/governance/tables.js';
 import { loadSellerChecks } from './fairness-source.js';
-import { extensionFairnessScopes, registerGovernanceExtension } from './extensions.js';
+import { extensionFairnessScopes } from './extensions.js';
 
 const DAY = 86_400_000;
 
@@ -108,9 +106,4 @@ export async function runFairnessCli({ argv = process.argv, scopes = null, initD
   for (const a of result.alerts) log(`  ALERT ${a.kind} ${a.dimension}=${a.group} (${a.size}) vs ${a.reference} (${a.referenceSize}) ${a.basis}.${a.rate}: ${a.groupRate} vs ${a.referenceRate} (ratio ${a.ratio ?? 'n/a'}); policies ${a.contributingPolicies.map(p => p.policyId).join(',') || 'none'}`);
   log(audit ? `stored ${audit.auditId}` : 'dry run: nothing stored');
   return 0;
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  // Composition root of the CLI: the ATO scope is registered here (the gateway does the same at boot).
-  import('../../ato/governance/extension.js').then(({ atoGovernanceExtension }) => { registerGovernanceExtension(atoGovernanceExtension); return runFairnessCli(); }).then((code) => process.exit(code)).catch((err) => { console.error(`safety:fairness: ${err.message}`); process.exit(1); });
 }

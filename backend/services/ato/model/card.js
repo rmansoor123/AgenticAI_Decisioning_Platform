@@ -9,13 +9,22 @@ const FIELDS = ['modelId', 'version', 'type', 'served', 'mode', 'featuresVersion
 const scalar = (v) => (typeof v === 'string' ? v.slice(0, 200) : typeof v === 'number' || typeof v === 'boolean' ? v : undefined);
 const numbers = (o) => (o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).filter(([, v]) => typeof v === 'number' || v === null)) : null);
 
+/** Metric objects keep their structure: scalars and nested objects (depth <= 4), nothing silently dropped; a deeper or non-JSON value is an error (card unavailable). */
+function deep(v, depth = 0) {
+  if (v === null || typeof v === 'number' || typeof v === 'boolean') return v;
+  if (typeof v === 'string') return v.slice(0, 200);
+  if (depth >= 4 || typeof v !== 'object') throw new Error('unsupported metric value');
+  if (Array.isArray(v)) return v.map(x => deep(x, depth + 1));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [String(k).slice(0, 40), deep(x, depth + 1)]));
+}
+const deepMap = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).map(([t, m]) => [String(t).slice(0, 40), deep(m)])) : null);
+
 const MODES = new Set(['shadow', 'flag', 'escalate', 'block', 'draft', 'retired']);
-const statusOf = (mode) => `${(MODES.has(mode) ? mode : 'unknown').toUpperCase()} (TS-ATO-MODEL)`;
-// Limitations are shown to reviewers as written by the trainer: never shortened (a cut caveat reads as a stronger claim).
-const LIMITATION_MAX = 2000;
+const statusOf = (mode, forced) => (forced ? 'SHADOW (forced) (TS-ATO-MODEL)' : `${(MODES.has(mode) ? mode : 'unknown').toUpperCase()} (TS-ATO-MODEL)`);
+// Limitations are shown to reviewers exactly as the trainer wrote them: no count cap, no per-item cut (a cut caveat reads as a stronger claim).
 
 /** `policyMode` is the live TS-ATO-MODEL mode (the cards route reads it from the registry); the default is shadow, the mode it is registered in. */
-export function atoModelCards({ url = MODEL_CARD_URL, policyMode = 'shadow' } = {}) {
+export function atoModelCards({ url = MODEL_CARD_URL, policyMode = 'shadow', forcedShadow = false } = {}) {
   const file = typeof url === 'string' ? url : fileURLToPath(url);
   let c;
   try {
@@ -27,15 +36,14 @@ export function atoModelCards({ url = MODEL_CARD_URL, policyMode = 'shadow' } = 
     return { cards: [], unavailable: [{ kind: 'ato_model', reason: 'model card unreadable' }] };
   }
   const details = Object.fromEntries(FIELDS.map(f => [f, scalar(c[f])]).filter(([, v]) => v !== undefined));
-  const perType = c.testPerAttackType && typeof c.testPerAttackType === 'object' ? Object.fromEntries(Object.entries(c.testPerAttackType).map(([t, m]) => [String(t).slice(0, 40), numbers(m)])) : null;
-  // One extra level is whitelisted (D-m6): per-type metric objects of numeric leaves, as for testPerAttackType.
-  const leaveOne = c.leaveOneTypeOut && typeof c.leaveOneTypeOut === 'object' ? Object.fromEntries(Object.entries(c.leaveOneTypeOut).map(([t, m]) => [String(t).slice(0, 40), numbers(m)])) : null;
+  let perType, leaveOne;
+  try { perType = deepMap(c.testPerAttackType); leaveOne = deepMap(c.leaveOneTypeOut); } catch { return { cards: [], unavailable: [{ kind: 'ato_model', reason: 'model card unreadable' }] }; }
   return {
     cards: [{
-      kind: 'ato_model', modelId: details.modelId ?? 'ato-risk-v1', name: 'ato-risk-v1 (account-takeover risk)', type: details.type ?? null, version: details.version ?? null, status: statusOf(policyMode),
+      kind: 'ato_model', modelId: details.modelId ?? 'ato-risk-v1', name: 'ato-risk-v1 (account-takeover risk)', type: details.type ?? null, version: details.version ?? null, status: statusOf(policyMode, forcedShadow),
       purpose: scalar(c.purpose) ?? null, data: { trainingData: 'seeded simulator replays', trainCount: details.trainCount ?? null, valCount: details.valCount ?? null, testCount: details.testCount ?? null },
       metrics: { test: numbers(c.testMetrics), perAttackType: perType, leaveOneTypeOut: leaveOne, bands: numbers(c.bands) }, promotion: null, artifacts: { modelCard: true },
-      details, limitations: Array.isArray(c.limitations) ? c.limitations.slice(0, 20).map(x => String(x).slice(0, LIMITATION_MAX)) : [], missing: details.mlflowRunId ? [] : ['mlflow run']
+      details, limitations: Array.isArray(c.limitations) ? c.limitations.map(x => String(x)) : [], missing: details.mlflowRunId ? [] : ['mlflow run']
     }],
     unavailable: []
   };

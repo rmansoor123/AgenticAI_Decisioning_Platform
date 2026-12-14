@@ -100,7 +100,7 @@ describe('coverage API (plan e Task 9)', () => {
 
 describe('ATO governance through the injected extension (ATO-4 Task 12)', () => {
   const policies = ATO_POLICIES.map(p => ({ policyId: p.policyId, name: p.name, version: 1, mode: p.policyId === 'TS-ATO-MODEL' ? 'flag' : 'shadow', layers: [], scope: { checkpoints: [] } }));
-  const rt = (db) => baseRuntime({ getDb: () => db, registry: { list: () => policies, get: (id) => policies.find(p => p.policyId === id) ?? null }, labelStore: { list: async () => [] }, verdictStore: { get: async () => null } });
+  const rt = (db, controls = { snapshot: () => ({}), isKillSwitchOn: () => false }) => baseRuntime({ controls, getDb: () => db, registry: { list: () => policies, get: (id) => policies.find(p => p.policyId === id) ?? null }, labelStore: { list: async () => [] }, verdictStore: { get: async () => null } });
   it('without the extension the ATO policies are unmapped; with it none is, and the ATT&CK / SP 800-63B catalogues carry only unverified ids', async () => {
     resetGovernanceExtensions();
     setSafetyRuntime(rt({}));
@@ -125,6 +125,8 @@ describe('ATO governance through the injected extension (ATO-4 Task 12)', () => 
     expect(ato[0].limitations.join(' ')).toMatch(/simulated traffic only/);
     const step = r.body.data.policies.find(c => c.policyId === 'TS-ATO-STEP-UP');
     expect(JSON.stringify(step)).toMatch(/mitre_attack/);
+    setSafetyRuntime(rt(fakeQueryDb(), { snapshot: () => ({}), isKillSwitchOn: () => true }));
+    expect((await get('/governance/cards')).body.data.models.cards.find(c => c.kind === 'ato_model').status).toBe('SHADOW (forced) (TS-ATO-MODEL)');
     resetGovernanceExtensions();
     const bare = await get('/governance/cards');
     expect(bare.body.data.models.cards.some(c => c.kind === 'ato_model')).toBe(false);
