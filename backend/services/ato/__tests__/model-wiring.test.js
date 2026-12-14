@@ -35,10 +35,10 @@ const event = (model, over = {}) => ({ eventId: 'AEV-M1', type: 'PAYOUT_REQUESTE
   score: { value: 35, band: 'grey', bands, factors: [], critical: [], weightsVersion: 'w' }, ...(model === undefined ? {} : { model }), ...over });
 const highModel = { version: 'ato-risk-v1', value: 97, band: 'high', status: 'ok', reason: null, ms: 1 };
 
-async function decide(ev, { modelMode = 'shadow', controls = controlsOff } = {}) {
+async function decide(ev, { modelMode = 'shadow', controls = controlsOff, onDecision = null } = {}) {
   const db = fakeQueryDb();
   const reg = await registry(modelMode);
-  const p = createAtoPrevention({ getDb: () => db, getRegistry: () => reg, getControls: () => controls, log: () => {} });
+  const p = createAtoPrevention({ getDb: () => db, getRegistry: () => reg, getControls: () => controls, onDecision, log: () => {} });
   await p.handle(ev, { raw: null, watchUntil: null });
   await p.stop({ timeoutMs: 1000 });
   return [...(db.tables.get('ato_actions')?.values() || [])].map(r => r.data).sort((a, b) => a.actionId.localeCompare(b.actionId));
@@ -91,6 +91,32 @@ describe('prevention with a model score', () => {
     const killed = await decide(event(highModel), { modelMode: 'block', controls: controlsOn });
     expect(killed.every(a => a.effectiveBand === 'grey')).toBe(true);
     expect(killed[0].model.mode).toBe('shadow');
+  });
+});
+
+describe('unreadable controls fail safe to shadow (no blend)', () => {
+  it('null and throwing getControls: grey stays grey and the model mode is shadow, even with TS-ATO-MODEL at block', async () => {
+    for (const controls of [null, { isKillSwitchOn: () => { throw new Error('boom'); } }]) {
+      const seen = [];
+      const acts = await decide(event(highModel), { modelMode: 'block', controls, onDecision: (_e, d) => seen.push(d.band) });
+      expect(acts.length).toBeGreaterThan(0);
+      expect(acts.every(a => a.effectiveBand === 'grey')).toBe(true);
+      expect(acts.every(a => a.model.mode === 'shadow' && a.model.wouldRaise === true)).toBe(true);
+      expect(seen).toEqual(['grey']);
+    }
+  });
+});
+
+describe('onDecision receives the final band', () => {
+  it('the model-raised band in every blending mode; the unchanged band in shadow', async () => {
+    for (const modelMode of ['flag', 'escalate', 'block']) {
+      const seen = [];
+      await decide(event(highModel), { modelMode, onDecision: (_e, d) => seen.push(d.band) });
+      expect(seen).toEqual(['high']);
+    }
+    const shadow = [];
+    await decide(event(highModel), { modelMode: 'shadow', onDecision: (_e, d) => shadow.push(d.band) });
+    expect(shadow).toEqual(['grey']);
   });
 });
 
