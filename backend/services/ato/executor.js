@@ -126,6 +126,7 @@ export class ActionExecutor {
       [ACCOUNT_FIELD]: sellerId, sessionId: event.sessionId ?? null, eventId: event.eventId, eventType: event.type,
       score: d.score, effectiveBand: d.effectiveBand, chainScore: d.chain?.score ?? 0, killChainStage: d.chain?.stage ?? 'NONE',
       killChainVersion: d.chain?.version ?? KILL_CHAIN_CONFIG.version, weightsVersion: d.weightsVersion ?? null, watchVersion: d.watchVersion ?? null, model: d.model ?? null,
+      campaignVersion: d.campaignVersion ?? null, campaignHits: Array.isArray(d.campaignHits) ? [...d.campaignHits] : [],
       reasonCodes: [...(d.reasonCodes || []).map(reasonCode), ...(fallback ? [fallback] : [])],
       agentReview: d.agentReview ?? null, caseId: null, holdId: null, challengeId: null,
       ts: event.ts, decidedAt: this._now(), runId: event.runId ?? null, simulated: event.simulated === true

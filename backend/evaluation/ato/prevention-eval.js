@@ -15,7 +15,16 @@ import { PolicyRegistry } from '../../agents/core/safety/policy-registry.js';
 import { ATO_PACK } from '../../services/ato/policies/ato-pack.js';
 import { createAtoPrevention } from '../../services/ato/prevention.js';
 import { createStepUpResponder } from '../../services/ato/simulator/step-up-responder.js';
-import { CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
+import { CAMPAIGN_TYPES, ALL_CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
+import { createInfraHasher } from '../../agents/core/account-security/infra-hash.js';
+import { InfraCounters } from '../../agents/core/account-security/infra-counters.js';
+import { CampaignService } from '../../services/ato/campaigns/service.js';
+import { CampaignStore } from '../../services/ato/campaigns/store.js';
+import { CAMPAIGN_CONFIG } from '../../services/ato/campaigns/config.js';
+import { MemoryCounterStore } from '../shared/memory-counter-store.js';
+import { MemoryCampaignGraph } from '../shared/memory-campaign-graph.js';
+import { ModelScorer } from '../../services/ato/model/model-scorer.js';
+import { campaignOutcomes } from './campaign-outcomes.js';
 import { ATO_WEIGHTS } from '../../services/ato/scoring.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
 import { planFor, DATASET_DEFAULTS, ACCOUNT_TAKEOVER_TYPES } from './datasets.js';
@@ -23,6 +32,9 @@ import { EVALUATE_EVENT_PREFIX as EVAL_EVENT_PREFIX } from '../../services/ato/c
 
 export const POSTURES = Object.freeze(['as_configured', 'enforced']);
 export const WATCH_MODES = Object.freeze(['none', 'all']);
+export const CAMPAIGN_BOOST_MODES = Object.freeze(['off', 'on']);
+/** Evaluation-only infrastructure secret (never used live; the live secret comes from the environment). */
+export const EVAL_INFRA_SECRET = 'ato-evaluation-only-infrastructure-secret-v1';
 /** Who answered a challenge: the legitimate seller, or the attack type behind the challenged event. */
 export const ACTOR_CLASSES = Object.freeze(['legitimate', ...CAMPAIGN_TYPES]);
 export { EVAL_EVENT_PREFIX };   // defined once in services/ato/constants.js (final fix m2)
@@ -51,7 +63,7 @@ export async function privateRegistry({ posture }) {
 }
 
 /** The metric layer (the only place ground truth is read). */
-export function summarizePrevention({ plan, db, posture, decisions = null, watch = 'none' }) {
+export function summarizePrevention({ plan, db, posture, decisions = null, watch = 'none', campaignBoost = 'off' }) {
   const labelOf = new Map();
   for (const l of plan.labels) for (const id of l.eventIds) labelOf.set(id, l);
   const planEvents = plan.events.filter(e => !isEval(e.eventId));
@@ -81,6 +93,12 @@ export function summarizePrevention({ plan, db, posture, decisions = null, watch
     benignRevokes: appliedOn('REVOKE_SESSION', benign).length,
     benignHolds: benignHoldRows.length,
     benignHeldUsd: benignHoldRows.reduce((t, h) => t + (h.amount || 0), 0),
+    // Task 10 carry: the bank-change friction. Benign BANK_CHANGED events, and how many drew any action (would-be, any mode).
+    bankChange: {
+      benignEvents: planEvents.filter(e => e.type === 'BANK_CHANGED' && benign(e.eventId)).length,
+      benignWithAction: new Set(benignActions.filter(a => a.eventType === 'BANK_CHANGED').map(a => a.eventId)).size,
+      wouldBeStepUps: benignActions.filter(a => a.eventType === 'BANK_CHANGED' && a.action === 'STEP_UP').length
+    },
     falseLockCases: cases.filter(c => c.recommendedAction === 'LOCK' && !attackedSellers.has(c.sellerId)).length,
     wouldBe: {
       stepUps: benignActions.filter(a => a.action === 'STEP_UP').length,
@@ -138,6 +156,18 @@ export function summarizePrevention({ plan, db, posture, decisions = null, watch
     effectiveBands = { watch, benignDecided: benignDecisions.length, benignHigh: high, benignHighRate: benignDecisions.length ? round(high / benignDecisions.length) : null, benignGrey: grey, benignGreyRate: benignDecisions.length ? round(grey / benignDecisions.length) : null };
   }
 
+  const hitDecisions = (decisions || []).filter(d => !isEval(d.eventId) && d.campaignHits?.length);
+  const allCampaigns = rows(db, 'ato_campaigns');
+  const outcomes = campaignOutcomes(allCampaigns, plan.labels);
+  const benignHitSellers = new Set(hitDecisions.filter(d => benign(d.eventId)).map(d => events.get(d.eventId)?.sellerId).filter(Boolean));
+  const campaigns = {
+    boost: campaignBoost, hitEvents: hitDecisions.length,
+    benignHitEvents: hitDecisions.filter(d => benign(d.eventId)).length, attackHitEvents: hitDecisions.filter(d => !benign(d.eventId)).length,
+    benignHitAccounts: benignHitSellers.size,
+    detected: allCampaigns.length, benignMembers: outcomes.benignMembersInCampaigns,
+    attackCampaigns: outcomes.attackCampaigns, falseCampaigns: outcomes.falseCampaigns, mixedCampaigns: outcomes.mixedCampaigns
+  };
+
   const oraclePrecision = {};
   for (const a of actions) {
     if (posture === 'enforced' ? !['applied', 'case_opened'].includes(a.outcome) : a.outcome !== 'would_have') continue;
@@ -164,6 +194,7 @@ export function summarizePrevention({ plan, db, posture, decisions = null, watch
     challenges: { total, byActor },
     friction,
     effectiveBands,
+    campaigns,
     attacks: { byType, accountTakeover, heldUsd, stoppedPayoutUsd, attackPayoutUsd },
     oraclePrecision,
     // Task 6 ruling: a push step-up does not stop MFA fatigue (the victim already approves pushes), so these pass.
@@ -171,24 +202,51 @@ export function summarizePrevention({ plan, db, posture, decisions = null, watch
   };
 }
 
-export async function evaluatePrevention({ seed, posture = 'enforced', weights = ATO_WEIGHTS, bands = REPLAY_BANDS, sellers = DATASET_DEFAULTS.sellers, minutes = DATASET_DEFAULTS.minutes, historyDays = DATASET_DEFAULTS.historyDays, watch = 'none' }) {
+/** In-process campaign detection for an offline episode: memory counters and graph, the episode's own db, ticks on
+ *  simulated time (every graph.intervalMs, starting activeMinutes before the live window: earlier ticks cannot affect an
+ *  ACTIVE campaign). */
+export function episodeCampaigns({ plan, config = CAMPAIGN_CONFIG }) {
+  const g = config.graph;
+  let nowMs = Date.parse(plan.windows.liveFrom);
+  let nextTick = nowMs - g.activeMinutes * 60000;
+  let service = null;
+  return {
+    attach: ({ getDb, ingestion }) => {
+      const hasher = createInfraHasher(EVAL_INFRA_SECRET);
+      const counters = new InfraCounters({ store: new MemoryCounterStore(), hasher, config, accountField: 'sellerId' });
+      service = new CampaignService({ getDb, counters, hasher, graph: new MemoryCampaignGraph(), store: new CampaignStore({ getDb }), config, clock: () => nowMs, log: () => {} });
+      ingestion.setCampaigns(service);
+    },
+    onBeforeEvent: async (value) => {
+      const t = Date.parse(value.ts);
+      while (service && t >= nextTick) { nowMs = nextTick; await service.tick(); nextTick += g.intervalMs; }
+      nowMs = t;
+    }
+  };
+}
+
+export async function evaluatePrevention({ seed, posture = 'enforced', weights = ATO_WEIGHTS, bands = REPLAY_BANDS, sellers = DATASET_DEFAULTS.sellers, minutes = DATASET_DEFAULTS.minutes, historyDays = DATASET_DEFAULTS.historyDays, watch = 'none', campaignBoost = 'off', ring = false, model = null }) {   // model: { meta, backend } (offline backend, e.g. lookupBackend); null = no model step
   assertPosture(posture);
   if (!WATCH_MODES.includes(watch)) throw new Error(`watch must be one of ${WATCH_MODES.join(', ')}`);
+  if (!CAMPAIGN_BOOST_MODES.includes(campaignBoost)) throw new Error(`campaignBoost must be one of ${CAMPAIGN_BOOST_MODES.join(', ')}`);
   const decisions = [];
-  const plan = planFor(seed, { sellers, minutes, historyDays });
+  const plan = planFor(seed, { sellers, minutes, historyDays, ...(ring ? { campaigns: ALL_CAMPAIGN_TYPES } : {}) });
+  const campaigns = campaignBoost === 'on' ? episodeCampaigns({ plan }) : null;
   const registry = await privateRegistry({ posture });
   const responder = createStepUpResponder({ labels: plan.labels, seed });
   const clock = () => Date.parse(plan.windows.anchor);
   const { db } = await replayPlan({
-    plan, weights, bands, clock,
+    plan, weights, bands, clock, onBeforeEvent: campaigns?.onBeforeEvent ?? null,
     beforeIngest: async ({ getDb, ingestion }) => {
+      if (campaigns) campaigns.attach({ getDb, ingestion });
+      if (model) ingestion.setModel(new ModelScorer({ meta: model.meta, backend: model.backend, timeoutMs: 2000 }));
       if (watch === 'all') {   // every seller is in its post-unlock watch for the whole window
         const until = new Date(Date.parse(plan.windows.anchor) + 14 * 86400000).toISOString();
         for (const r of await getDb().getAll('seller_identities', 100000, 0)) await getDb().update('seller_identities', 'seller_id', r.data.sellerId, { ...r.data, watchUntil: until });
       }
       const prevention = createAtoPrevention({
         getDb, getRegistry: () => registry, getAudit: () => null, getControls: () => EVAL_CONTROLS, clock, log: () => {},
-        onDecision: (event, { band }) => decisions.push({ eventId: event.eventId, band }),
+        onDecision: (event, { band, campaignHits }) => decisions.push({ eventId: event.eventId, band, campaignHits }),
         onChallengeIssued: async (challenge) => {
           const { outcome, delayMs } = responder.respond(challenge);
           await prevention.stepUp.resolve(challenge.challengeId, outcome, new Date(Date.parse(challenge.issuedAt) + delayMs).toISOString());
@@ -197,5 +255,5 @@ export async function evaluatePrevention({ seed, posture = 'enforced', weights =
       ingestion.setPrevention(prevention);
     }
   });
-  return summarizePrevention({ plan, db, posture, decisions, watch });
+  return summarizePrevention({ plan, db, posture, decisions, watch, campaignBoost });
 }

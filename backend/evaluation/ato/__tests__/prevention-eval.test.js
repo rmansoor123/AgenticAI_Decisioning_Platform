@@ -3,6 +3,8 @@
 import { describe, it, expect } from 'vitest';
 import path from 'path';
 import { existsSync, readFileSync } from 'fs';
+import { lookupBackend } from '../../../services/ato/model/model-scorer.js';
+import { loadModelMeta } from '../../../services/ato/model/model-meta.js';
 import { evaluatePrevention, privateRegistry, summarizePrevention, POSTURES, ACTOR_CLASSES } from '../prevention-eval.js';
 import { runPreventionEvalCli } from '../prevention-eval-cli.js';
 import { planFor } from '../datasets.js';
@@ -242,4 +244,33 @@ describe('watch measurement (plan ATO-3 ruling 11)', () => {
     expect(all.effectiveBands.benignGrey).toBeGreaterThan(none.effectiveBands.benignGrey);   // a no-op watch fails here
     expect(all.friction.wouldBe.stepUps).toBeGreaterThan(none.friction.wouldBe.stepUps);
   }, 60000);
+});
+
+describe('campaign boost measurement (plan ATO-4 ruling 15)', () => {
+  it('with the ring: the boost leaves benign high unchanged, hits real events, and never stops fewer ring labels', async () => {
+    const opts = { seed: 9611, posture: 'enforced', sellers: 14, minutes: 60, historyDays: 6, ring: true };
+    const off = await evaluatePrevention({ ...opts, campaignBoost: 'off' });
+    const on = await evaluatePrevention({ ...opts, campaignBoost: 'on' });
+    expect(on.effectiveBands.benignDecided).toBe(off.effectiveBands.benignDecided);
+    expect(on.effectiveBands.benignDecided).toBeGreaterThan(0);
+    expect(on.effectiveBands.benignHigh).toBe(off.effectiveBands.benignHigh);
+    expect(on.campaigns.hitEvents).toBeGreaterThan(0);
+    expect(off.campaigns).toMatchObject({ boost: 'off', hitEvents: 0 });
+    expect(on.attacks.byType.takeover_ring.labels).toBeGreaterThanOrEqual(2);
+    expect(on.attacks.byType.takeover_ring.stoppedBeforeCashout).toBeGreaterThanOrEqual(off.attacks.byType.takeover_ring.stoppedBeforeCashout);
+  }, 120000);
+});
+
+describe('model blend in the offline evaluation', () => {
+  it('a model scoring every event high raises benign bands in enforced posture and never in as_configured (shadow)', async () => {
+    const opts = { seed: 9612, sellers: 10, minutes: 40, historyDays: 6 };
+    const plan = planFor(9612, { sellers: 10, minutes: 40, historyDays: 6 });
+    const probs = new Map(plan.events.map(e => [e.eventId, 0.99]));
+    const model = { meta: loadModelMeta(), backend: lookupBackend(probs) };
+    const none = await evaluatePrevention({ ...opts, posture: 'enforced' });
+    const blended = await evaluatePrevention({ ...opts, posture: 'enforced', model });
+    const shadow = await evaluatePrevention({ ...opts, posture: 'as_configured', model });
+    expect(none.effectiveBands.benignHigh).toBeLessThan(blended.effectiveBands.benignHigh);
+    expect(shadow.effectiveBands.benignHigh).toBe((await evaluatePrevention({ ...opts, posture: 'as_configured' })).effectiveBands.benignHigh);
+  }, 120000);
 });

@@ -26,7 +26,7 @@ export function createCapturingScorer({ weights, bands = REPLAY_BANDS, capture =
   };
 }
 
-export async function replayPlan({ plan, weights, bands = REPLAY_BANDS, capture = null, captureInputs = null, beforeIngest = null, clock = () => Date.parse(plan.windows.anchor) }) {
+export async function replayPlan({ plan, weights, bands = REPLAY_BANDS, capture = null, captureInputs = null, beforeIngest = null, onBeforeEvent = null, clock = () => Date.parse(plan.windows.anchor) }) {
   const db = createMemoryQueryDb({ recordCalls: false, appendOnly: [{ table: 'account_change_journal', allowDelete: (d) => d.simulated === true }] });
   const getDb = () => db;
   const queue = [];
@@ -38,6 +38,7 @@ export async function replayPlan({ plan, weights, bands = REPLAY_BANDS, capture 
   if (beforeIngest) await beforeIngest({ getDb, db, ingestion });
   const results = { ingested: 0, duplicates: 0, rejected: 0, failed: 0 };
   for (const value of queue) {
+    if (onBeforeEvent) await onBeforeEvent(value);
     const r = await ingestion.ingest(value);
     if (r.status === 'ingested') results.ingested++;
     else if (r.status === 'duplicate') results.duplicates++;

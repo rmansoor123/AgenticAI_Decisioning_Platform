@@ -30,6 +30,8 @@ import { ACTION_RULES, effectiveBandOf, firedRules, reasonCode } from './decide.
 import { ATO_POLICY_IDS } from './policies/ato-pack.js';
 import { applyModel } from './model/blend.js';
 import { WATCH_CONFIG, applyWatch, isWatched } from './watch.js';
+import { CAMPAIGN_CONFIG } from './campaigns/config.js';
+import { applyCampaign } from './campaigns/boost.js';
 import { ACCOUNT_FIELD, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE, errorCode } from './constants.js';
 
 export const SWEEP_EVERY_MS = 600000;
@@ -70,8 +72,8 @@ const settledOnce = (fn) => {
 };
 
 export class AtoPrevention {
-  constructor({ tracker, executor, rules = ACTION_RULES, reviewer = null, stepUp = null, holds = null, getRegistry = () => null, clock = Date.now, log = (m) => console.warn(m), queueLimits = QUEUE_LIMITS, watchConfig = WATCH_CONFIG, onDecision = null }) {
-    Object.assign(this, { tracker, executor, rules, reviewer, stepUp, holds, getRegistry, clock, log, watchConfig, onDecision });
+  constructor({ tracker, executor, rules = ACTION_RULES, reviewer = null, stepUp = null, holds = null, getRegistry = () => null, clock = Date.now, log = (m) => console.warn(m), queueLimits = QUEUE_LIMITS, watchConfig = WATCH_CONFIG, campaignConfig = CAMPAIGN_CONFIG, onDecision = null }) {
+    Object.assign(this, { tracker, executor, rules, reviewer, stepUp, holds, getRegistry, clock, log, watchConfig, campaignConfig, onDecision });
     this.queueLimits = { ...QUEUE_LIMITS, ...queueLimits };
     this.pending = new Map();   // sellerId -> queued (not yet settled) tasks
     this.pendingTotal = 0;
@@ -108,7 +110,7 @@ export class AtoPrevention {
     return run;
   }
 
-  handle(event, { raw = null, watchUntil = null } = {}) {
+  handle(event, { raw = null, watchUntil = null, campaign = null } = {}) {
     if (!event?.score) return Promise.resolve(null);
     const key = String(event[ACCOUNT_FIELD] ?? '');
     // Re-review R3: a full queue (per seller or in total) drops this event's prevention step with a code; never waits
@@ -118,10 +120,10 @@ export class AtoPrevention {
       this.log(`[ato] prevention for ${event.eventId}: ${QUEUE_FULL}`);
       return Promise.resolve({ skipped: QUEUE_FULL });
     }
-    return this._serial(key, () => this._handle(event, raw, watchUntil));
+    return this._serial(key, () => this._handle(event, raw, watchUntil, campaign));
   }
 
-  async _handle(event, raw, watchUntil = null) {
+  async _handle(event, raw, watchUntil = null, campaign = null) {
     try {
       this.stats.handled++;
       const watched = isWatched(watchUntil, event.ts);
@@ -135,33 +137,36 @@ export class AtoPrevention {
       const base = { eventBand: event.score.band, chainBand: chain.band, chainStage: chain.stage };
       if (effectiveBandOf(base).band === 'grey' && this.reviewer && REVIEWABLE_TYPES.has(event.type)) {
         const key = String(event[ACCOUNT_FIELD] ?? '');
-        const onSettled = settledOnce((review) => this._serial(key, () => this._decide(event, chain, base, agentReviewOf(review), watched)));
+        const onSettled = settledOnce((review) => this._serial(key, () => this._decide(event, chain, base, agentReviewOf(review), watched, campaign)));
         try {
           this.reviewer.enqueue({ event, chain, band: 'grey' }, onSettled);
         } catch (err) {
           // A reviewer that cannot take the job never costs the decision: decide on the score, recording why.
           this.log(`[ato] review enqueue failed for ${event.eventId}: ${errorCode(err)}`);
           if (!onSettled.claim()) return { deferred: true };   // it settled before throwing: that decision stands
-          return await this._decide(event, chain, base, { status: 'skipped', verdict: null, reason: 'enqueue_failed' }, watched);
+          return await this._decide(event, chain, base, { status: 'skipped', verdict: null, reason: 'enqueue_failed' }, watched, campaign);
         }
         this.stats.reviewsQueued++;
         return { deferred: true };
       }
-      return await this._decide(event, chain, base, null, watched);
+      return await this._decide(event, chain, base, null, watched, campaign);
     } catch (err) {
       return this._failed(event.eventId, err);
     }
   }
 
-  async _decide(event, chain, base, review, watched = false) {
+  async _decide(event, chain, base, review, watched = false, campaign = null) {
     try {
       // By design the watch runs after the agent review: it can re-raise a reviewer-cleared (ALLOW) event to grey (capped
       // at grey, never high). That is a stricter posture during the 14 days after an unlock; there is no second review.
       const watchedEff = applyWatch(effectiveBandOf({ ...base, review }), { watched, type: event.type, score: event.score.value, bands: event.score.bands, config: this.watchConfig });
       // ATO-4 ruling 11: TS-ATO-MODEL raises only above shadow; its mode comes through the executor (kill switch -> shadow)
       const modelMode = this.executor.modeOf?.(ATO_POLICY_IDS.MODEL)?.mode ?? 'shadow';
-      const eff = { ...applyModel(watchedEff, event.model ?? null, { mode: modelMode }), watchVersion: watchedEff.watchVersion };
-      if (this.onDecision) { try { this.onDecision(event, { band: eff.band, watched }); } catch { /* evaluation hook: never affects a decision */ } }
+      // ATO-4 ruling 15: watch -> campaign boost -> model blend; the boost is decision-time only (the reviewer condition
+      // above is on the unboosted band) and never creates high
+      const camp = applyCampaign(watchedEff, { hits: campaign?.hits ?? [], type: event.type, score: event.score.value, bands: event.score.bands, config: this.campaignConfig });
+      const eff = { ...applyModel(camp, event.model ?? null, { mode: modelMode }), watchVersion: watchedEff.watchVersion, campaignVersion: camp.campaignVersion, campaignHits: camp.campaignHits };
+      if (this.onDecision) { try { this.onDecision(event, { band: eff.band, watched, campaignHits: eff.campaignHits }); } catch { /* evaluation hook: never affects a decision */ } }
       const rules = firedRules(this.rules, { type: event.type, band: eff.band, stage: chain.stage, hasSession: Boolean(event.sessionId) });
       if (!rules.length) return [];
       const reasonCodes = [...new Set([
@@ -173,7 +178,7 @@ export class AtoPrevention {
       const decision = {
         score: event.score.value, effectiveBand: eff.band, chain: { stage: chain.stage, score: chain.score, startedAt: chain.startedAt ?? null, key: chain.chainKey ?? null, version: chain.configVersion ?? null },
         reasonCodes, agentReview: review ? { status: review.status, verdict: review.verdict ?? null, reason: review.reason ?? null } : null,
-        weightsVersion: event.score.weightsVersion, watchVersion: eff.watchVersion, model: eff.model
+        weightsVersion: event.score.weightsVersion, watchVersion: eff.watchVersion, model: eff.model, campaignVersion: eff.campaignVersion, campaignHits: eff.campaignHits
       };
       const out = [];
       for (const rule of rules) {
