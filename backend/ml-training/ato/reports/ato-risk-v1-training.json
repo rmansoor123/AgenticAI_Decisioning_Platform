@@ -1,6 +1,6 @@
 {
  "model": "ato-risk-v1",
- "trainedAt": "2026-12-14T20:50:22.000Z",
+ "trainedAt": "2026-12-14T22:44:34.000Z",
  "params": {
   "max_iter": 300,
   "learning_rate": 0.08,
@@ -35,7 +35,7 @@
     540
    ],
    "anchor": "2026-10-11T12:00:00.000Z",
-   "rows": 45774,
+   "rows": 45814,
    "positives": 2557
   },
   "validation": {
@@ -44,7 +44,7 @@
     550
    ],
    "anchor": "2026-10-26T12:00:00.000Z",
-   "rows": 11501,
+   "rows": 11511,
    "positives": 636
   },
   "test": {
@@ -53,55 +53,55 @@
     560
    ],
    "anchor": "2026-11-10T12:00:00.000Z",
-   "rows": 11488,
+   "rows": 11498,
    "positives": 658
   }
  },
- "onnxParity": 2.875928818424356e-07,
+ "onnxParity": 2.3156852335670663e-07,
  "leaveOneTypeOut": {
   "credential_stuffing": {
-   "auc": 0.5359826779280502,
+   "auc": 0.483584310107807,
    "trainPositives": 1000,
    "testPositives": 408,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "mfa_fatigue": {
-   "auc": 0.7177516158818097,
+   "auc": 0.7320364391143912,
    "trainPositives": 2397,
    "testPositives": 40,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "phishing": {
-   "auc": 0.9796029547553093,
+   "auc": 0.9851937269372693,
    "trainPositives": 2397,
    "testPositives": 40,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "session_hijack": {
-   "auc": 0.9571606648199447,
+   "auc": 0.9323062730627305,
    "trainPositives": 2477,
    "testPositives": 20,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "sim_swap": {
-   "auc": 0.84689135118498,
+   "auc": 0.8450192189421895,
    "trainPositives": 2317,
    "testPositives": 60,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "takeover_ring": {
-   "auc": 0.960993126090079,
+   "auc": 0.9640610906109062,
    "trainPositives": 2197,
    "testPositives": 90,
-   "testBenign": 10830
+   "testBenign": 10840
   }
  },
  "highFromMassPoint": {
   "score": 96,
   "validationEvents": 84,
   "neighbours": {
-   "95": 21,
-   "97": 7
+   "95": 22,
+   "97": 5
   },
   "massPoint": true,
   "groups": [
@@ -137,13 +137,13 @@
   "Several attack signal values have no benign counterpart in the simulator (high failed-login velocity; a new device mid-session on a bank change), which makes the held-out classes easier than real traffic."
  ],
  "validation": {
-  "rows": 11501,
+  "rows": 11511,
   "positives": 636,
   "overall": {
-   "auc": 0.9986124014853535,
-   "averagePrecision": 0.9771015263459963,
-   "benignGreyRate": 0.03331799355729406,
-   "benignHighRate": 0.004786010124252186
+   "auc": 0.9985157232704402,
+   "averagePrecision": 0.9759404741904832,
+   "benignGreyRate": 0.03402298850574713,
+   "benignHighRate": 0.004873563218390805
   },
   "perAttackType": {
    "credential_stuffing": {
@@ -157,7 +157,7 @@
    "mfa_fatigue": {
     "events": 40,
     "eventRecallGrey": 0.975,
-    "eventRecallHigh": 0.75,
+    "eventRecallHigh": 0.725,
     "labels": 10,
     "labelDetectedGrey": 1.0,
     "labelDetectedHigh": 1.0
@@ -189,7 +189,7 @@
    "takeover_ring": {
     "events": 90,
     "eventRecallGrey": 1.0,
-    "eventRecallHigh": 0.9111111111111111,
+    "eventRecallHigh": 0.9,
     "labels": 30,
     "labelDetectedGrey": 1.0,
     "labelDetectedHigh": 1.0
@@ -197,13 +197,13 @@
   }
  },
  "test": {
-  "rows": 11488,
+  "rows": 11498,
   "positives": 658,
   "overall": {
-   "auc": 0.9991884807202778,
-   "averagePrecision": 0.9867405844762667,
-   "benignGreyRate": 0.03010156971375808,
-   "benignHighRate": 0.0033240997229916896
+   "auc": 0.9991949074126001,
+   "averagePrecision": 0.9868289529114996,
+   "benignGreyRate": 0.03099630996309963,
+   "benignHighRate": 0.0033210332103321034
   },
   "perAttackType": {
    "credential_stuffing": {
@@ -256,5 +256,5 @@
    }
   }
  },
- "sha256": "08447cbfcef41b9ff9f140a5883481ba73df8329fa6f3dd9ce33ff5758f0c8e9"
+ "sha256": "a3b2e630f494ca4d4602de4044fbd212c9e409ab6e8964fe125ea9cbf0f35fd9"
 }

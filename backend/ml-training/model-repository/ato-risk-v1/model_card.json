@@ -26,9 +26,9 @@
   "benign",
   "attack"
  ],
- "trainCount": 45774,
- "valCount": 11501,
- "testCount": 11488,
+ "trainCount": 45814,
+ "valCount": 11511,
+ "testCount": 11498,
  "trainSeeds": "501-540",
  "valSeeds": "541-550",
  "testSeeds": "551-560",
@@ -46,10 +46,10 @@
   }
  },
  "testMetrics": {
-  "auc": 0.9991884807202778,
-  "averagePrecision": 0.9867405844762667,
-  "benignGreyRate": 0.03010156971375808,
-  "benignHighRate": 0.0033240997229916896
+  "auc": 0.9991949074126001,
+  "averagePrecision": 0.9868289529114996,
+  "benignGreyRate": 0.03099630996309963,
+  "benignHighRate": 0.0033210332103321034
  },
  "testPerAttackType": {
   "credential_stuffing": {
@@ -103,48 +103,48 @@
  },
  "leaveOneTypeOut": {
   "credential_stuffing": {
-   "auc": 0.5359826779280502,
+   "auc": 0.483584310107807,
    "trainPositives": 1000,
    "testPositives": 408,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "mfa_fatigue": {
-   "auc": 0.7177516158818097,
+   "auc": 0.7320364391143912,
    "trainPositives": 2397,
    "testPositives": 40,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "phishing": {
-   "auc": 0.9796029547553093,
+   "auc": 0.9851937269372693,
    "trainPositives": 2397,
    "testPositives": 40,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "session_hijack": {
-   "auc": 0.9571606648199447,
+   "auc": 0.9323062730627305,
    "trainPositives": 2477,
    "testPositives": 20,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "sim_swap": {
-   "auc": 0.84689135118498,
+   "auc": 0.8450192189421895,
    "trainPositives": 2317,
    "testPositives": 60,
-   "testBenign": 10830
+   "testBenign": 10840
   },
   "takeover_ring": {
-   "auc": 0.960993126090079,
+   "auc": 0.9640610906109062,
    "trainPositives": 2197,
    "testPositives": 90,
-   "testBenign": 10830
+   "testBenign": 10840
   }
  },
  "highFromMassPoint": {
   "score": 96,
   "validationEvents": 84,
   "neighbours": {
-   "95": 21,
-   "97": 7
+   "95": 22,
+   "97": 5
   },
   "massPoint": true,
   "groups": [
@@ -171,7 +171,7 @@
   ]
  },
  "notes": [
-  "highFrom=96 sits on a mass point: 84 validation events score exactly 96 (neighbours {'95': 21, '97': 7}): BANK_CHANGED/takeover_ring x25; PAYOUT_REQUESTED/takeover_ring x25; BANK_CHANGED/benign x20; PAYOUT_REQUESTED/benign x14. Attack (takeover_ring) and benign events share that exact score, so a one-point move of highFrom moves all of them together."
+  "highFrom=96 sits on a mass point: 84 validation events score exactly 96 (neighbours {'95': 22, '97': 5}): BANK_CHANGED/takeover_ring x25; PAYOUT_REQUESTED/takeover_ring x25; BANK_CHANGED/benign x20; PAYOUT_REQUESTED/benign x14. Attack (takeover_ring) and benign events share that exact score, so a one-point move of highFrom moves all of them together."
  ],
  "params": {
   "max_iter": 300,
@@ -183,9 +183,9 @@
   "class_weight": "balanced",
   "random_state": 4
  },
- "sha256": "08447cbfcef41b9ff9f140a5883481ba73df8329fa6f3dd9ce33ff5758f0c8e9",
- "trainedAt": "2026-12-14T20:50:22.000Z",
- "mlflowRunId": null,
+ "sha256": "a3b2e630f494ca4d4602de4044fbd212c9e409ab6e8964fe125ea9cbf0f35fd9",
+ "trainedAt": "2026-12-14T22:44:34.000Z",
+ "mlflowRunId": "78777459e2614b89ada4e4af596e7c80",
  "limitations": [
   "Trained and tested on simulated traffic only (seeded simulator worlds); no real seller data.",
   "Features are the deterministic scorer signals (features.json); campaign membership is not a model feature.",
