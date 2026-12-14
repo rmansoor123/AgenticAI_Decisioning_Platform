@@ -41,3 +41,8 @@ export const shortId = (id) => (id ? String(id).slice(0, 12) : null);
 export const isRecoveryCase = (c) => c?.type === ACCOUNT_SECURITY_CASE_TYPE && c?.checkpoint === RECOVERY_CHECKPOINT;
 /** Newest createdAt first, then the id descending (stable order for listings keyed by `idKey`). */
 export const byCreatedDesc = (idKey) => (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b[idKey]).localeCompare(String(a[idKey]));
+
+// ATO-4 (plan rulings 14, 22; F5): campaign ids have their own prefix, never the simulator's CMP- vocabulary.
+export const CAMPAIGN_ID_PREFIX = 'ACX-';
+export const CAMPAIGN_ID_RE = /^ACX-[0-9A-F]{12}$/;
+export const CAMPAIGN_STATUSES = Object.freeze(['ACTIVE', 'CLOSED']);

@@ -53,7 +53,7 @@ const ATO_IDS = Object.values(ATO_POLICY_IDS);
 const OTHER_POLICIES = 25;   // Task 0 snapshot: 25 non-ATO policies (only TS-AGENT-PROMPT-INJECTION in block)
 // Production tables this suite must leave exactly as they were (no /evaluate call here, so no risk_events allowance).
 const OTHER_TABLES = ['sellers', 'ato_events', 'profile_updates', 'risk_events', 'seller_risk_profiles', 'cases', 'payouts', 'safety_verdicts', 'safety_audit_log', 'safety_labels'];
-const ZERO_ROWS = { auth_events: 0, auth_sessions: 0, auth_devices: 0, account_change_journal: 0, seller_identities: 0, ato_ground_truth: 0, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, seller_notifications: 0, safety_labels: 0, risk_events: 0, cases: 0, ip_reputation: 0 };
+const ZERO_ROWS = { auth_events: 0, auth_sessions: 0, auth_devices: 0, account_change_journal: 0, seller_identities: 0, ato_ground_truth: 0, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, seller_notifications: 0, ato_campaigns: 0, safety_labels: 0, risk_events: 0, cases: 0, ip_reputation: 0 };
 const PREVENTION_INDEXES = [
   'idx_kill_chain_states_seller', 'idx_kill_chain_states_last', 'idx_kill_chain_states_run',
   'idx_step_up_challenges_session', 'idx_step_up_challenges_status_exp', 'idx_step_up_challenges_run',

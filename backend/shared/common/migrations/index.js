@@ -27,6 +27,7 @@ import aiTrustSafetyE from './021-ai-trust-safety-e.js';
 import atoIdentity from './022-ato-identity.js';
 import atoPrevention from './023-ato-prevention.js';
 import atoRecovery from './024-ato-recovery.js';
+import atoCampaigns from './025-ato-campaigns.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -52,7 +53,8 @@ const migrations = [
   { version: '021', name: 'ai-trust-safety-e', migration: aiTrustSafetyE },
   { version: '022', name: 'ato-identity', migration: atoIdentity },
   { version: '023', name: 'ato-prevention', migration: atoPrevention },
-  { version: '024', name: 'ato-recovery', migration: atoRecovery }
+  { version: '024', name: 'ato-recovery', migration: atoRecovery },
+  { version: '025', name: 'ato-campaigns', migration: atoCampaigns }
 ];
 
 /**

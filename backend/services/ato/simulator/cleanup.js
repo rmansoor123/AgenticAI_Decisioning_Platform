@@ -9,13 +9,14 @@
  *  the run stop adding rows; the final per-table re-read catches any that slipped in (re-run the cleanup). */
 import { queryAllByRun, queryAllWhere } from '../../../agents/core/account-security/fields.js';
 import { RUN_ID_RE, errorCode } from '../constants.js';
-import { ATO_TABLES, PREVENTION_TABLES, NOTIFICATION_TABLES, SHARED_RUN_TABLES, isMissingAtoTable } from '../tables.js';
+import { ATO_TABLES, PREVENTION_TABLES, NOTIFICATION_TABLES, SHARED_RUN_TABLES, CAMPAIGN_TABLES, isMissingAtoTable } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
+import { CampaignStore, campaignRunIds } from '../campaigns/store.js';
 
 const JOURNAL = 'account_change_journal';
-const PK = Object.freeze({ ...ATO_TABLES, ...PREVENTION_TABLES, ...NOTIFICATION_TABLES, ...SHARED_RUN_TABLES });
+const PK = Object.freeze({ ...ATO_TABLES, ...PREVENTION_TABLES, ...NOTIFICATION_TABLES, ...SHARED_RUN_TABLES, ...CAMPAIGN_TABLES });
 // Tables a missing migration leaves out (023, 024): they hold no rows of any run.
-const OPTIONAL = new Set([...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES)]);
+const OPTIONAL = new Set([...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES), ...Object.keys(CAMPAIGN_TABLES)]);
 const SHARED = Object.freeze(Object.keys(SHARED_RUN_TABLES));
 // [table, primary-key column (from the one table map in tables.js), id field]. seller_identities first (in-flight
 // events of the run are then rejected before they write); prevention rows after the events; ATO-3 rows last (labels
@@ -32,11 +33,12 @@ export const RUN_TABLES = Object.freeze([
   ['step_up_challenges', 'challengeId'],
   ['ato_payout_holds', 'holdId'],
   ['seller_notifications', 'notificationId'],
+  ['ato_campaigns', 'campaignId'],
   ['safety_labels', 'labelId'],
   ['risk_events', 'eventId'],
   ['cases', 'caseId']
 ].map(([table, idField]) => Object.freeze([table, PK[table], idField])));
-const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE, 'ato_actions', 'kill_chain_states', 'step_up_challenges', 'ato_payout_holds', 'seller_notifications', 'safety_labels', 'risk_events', 'cases']);
+const COUNT_ORDER = Object.freeze(['auth_events', 'auth_sessions', 'auth_devices', JOURNAL, 'seller_identities', GROUND_TRUTH_TABLE, 'ato_actions', 'kill_chain_states', 'step_up_challenges', 'ato_payout_holds', 'seller_notifications', 'ato_campaigns', 'safety_labels', 'risk_events', 'cases']);
 
 function assertRun(runId) {
   if (!RUN_ID_RE.test(String(runId))) throw new Error('invalid runId');
@@ -44,6 +46,8 @@ function assertRun(runId) {
 // A table of a migration not yet applied (023, 024) holds no rows of any run; anything else is rethrown.
 async function runRows(getDb, table, runId) {
   try {
+    // A campaign spans runs (C-F-S3): matched by its runIds, not by a single run tag.
+    if (table === 'ato_campaigns') return await new CampaignStore({ getDb }).listSpanningRun(runId);
     return await queryAllByRun(getDb(), table, runId);
   } catch (err) {
     if (OPTIONAL.has(table) && isMissingAtoTable(err)) return [];
@@ -70,7 +74,7 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
   }
   // Ruling 17: the shared platform tables are cleaned only of SIMULATED rows of the run; a real row carrying the run tag
   // stops the cleanup before anything is deleted (like the journal guard above).
-  for (const table of SHARED) {
+  for (const table of [...SHARED, 'ato_campaigns']) {
     const realShared = (await runRows(getDb, table, runId)).filter(r => r.simulated !== true);
     if (realShared.length) {
       throw Object.assign(new Error(`${table}: ${realShared.length} non-simulated row(s) carry run ${runId}; nothing was deleted`), { code: 'shared_row_not_simulated' });
@@ -78,13 +82,33 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
   }
   const recipients = mailbox ? [...new Set((await runRows(getDb, 'seller_notifications', runId)).map(r => r.recipient).filter(Boolean))] : [];
   const result = {};
+  // The run's accounts, read before seller_identities is deleted: they say which members of a spanning campaign to drop.
+  const runSellers = new Set((await runRows(getDb, 'seller_identities', runId)).map(r => r.sellerId));
   for (const [table, pk, field] of RUN_TABLES) {
+    if (table === 'ato_campaigns') continue;   // handled below (partial cleanup)
     const rows = await runRows(getDb, table, runId);
     for (const r of rows) await getDb().delete(table, pk, r[field]);
     const left = await runRows(getDb, table, runId);
     if (left.length) throw stuck(table, left.length);
     result[table] = rows.length;
   }
+  // Campaigns (C-F-S3): a campaign whose runIds are all cleaned is deleted; one that also spans another run loses this
+  // run (its id, its accounts, their links and the keys no remaining link uses) and stays for the next detection tick.
+  let campaignsDeleted = 0;
+  let campaignsDetached = 0;
+  const campaigns = new CampaignStore({ getDb });
+  for (const c of await runRows(getDb, 'ato_campaigns', runId)) {
+    const rest = campaignRunIds(c).filter(x => x !== runId);
+    const members = (c.members || []).filter(m => !runSellers.has(m));
+    if (rest.length === 0 || members.length === 0) { await getDb().delete('ato_campaigns', CAMPAIGN_TABLES.ato_campaigns, c.campaignId); campaignsDeleted++; continue; }
+    const links = (c.links || []).filter(l => members.includes(l.member));
+    const keys = new Set(links.map(l => l.key));
+    await campaigns.upsert({ ...c, runIds: rest, members, memberCount: members.length, links, infrastructure: (c.infrastructure || []).filter(i => keys.has(i.key)) });
+    campaignsDetached++;
+  }
+  const campaignsLeft = await runRows(getDb, 'ato_campaigns', runId);
+  if (campaignsLeft.length) throw stuck('ato_campaigns', campaignsLeft.length);
+  result.ato_campaigns = campaignsDeleted;
   let deleted = 0;
   let detached = 0;
   for (const r of await sharedIpRows(getDb, runId)) {
@@ -96,6 +120,7 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
   if (left.length) throw stuck('ip_reputation', left.length);
   result.ip_reputation = { deleted, detached };
   const out = Object.fromEntries([...COUNT_ORDER, 'ip_reputation'].map(k => [k, result[k]]));
+  if (campaignsDetached) out.ato_campaigns_detached = campaignsDetached;   // only when a spanning campaign survived
   if (mailbox) {
     try {
       const r = await mailbox.deleteRun(runId, { recipients });

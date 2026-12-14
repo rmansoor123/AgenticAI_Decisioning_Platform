@@ -21,7 +21,9 @@ export const NOTIFICATION_TABLES = Object.freeze({ seller_notifications: 'notifi
 /** Shared platform tables that hold run-tagged simulated rows written by ATO-3 (recovery labels, FUNDS_LOST risk events,
  *  recovery and executor cases). Cleanup deletes only their simulated rows of the run (ruling 17). */
 export const SHARED_RUN_TABLES = Object.freeze({ safety_labels: 'label_id', risk_events: 'event_id', cases: 'case_id' });
-const NAMES = new RegExp(`\\b(${[...Object.keys(ATO_TABLES), ...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES)].join('|')})\\b`);
+/** Migration 025 (plan ATO-4): ATO campaigns (accounts sharing keyed infrastructure hashes). */
+export const CAMPAIGN_TABLES = Object.freeze({ ato_campaigns: 'campaign_id' });
+const NAMES = new RegExp(`\\b(${[...Object.keys(ATO_TABLES), ...Object.keys(PREVENTION_TABLES), ...Object.keys(NOTIFICATION_TABLES), ...Object.keys(CAMPAIGN_TABLES)].join('|')})\\b`);
 
 /** A missing-table error naming one of `names` (F5, final fix Minor 9): table-specific, so a missing table elsewhere (or
  *  any other "does not exist" error) is never swallowed. A message-less 42P01 counts (the driver gave no table name). */

@@ -5,7 +5,7 @@ import { selectSellers, writeRun } from '../simulator/runner.js';
 import { cleanupRun, countRunRows, RUN_TABLES } from '../simulator/cleanup.js';
 import { reportRun } from '../simulator/report.js';
 import { GroundTruthStore } from '../simulator/ground-truth-store.js';
-import { ATO_TABLES, PREVENTION_TABLES, NOTIFICATION_TABLES, SHARED_RUN_TABLES } from '../tables.js';
+import { ATO_TABLES, PREVENTION_TABLES, NOTIFICATION_TABLES, SHARED_RUN_TABLES, CAMPAIGN_TABLES } from '../tables.js';
 
 const COUNTRIES = ['US', 'UK', 'CA', 'DE', 'FR', 'JP', 'AU', 'IN', 'BR', 'MX'];
 const journalRule = { table: 'account_change_journal', allowDelete: (d) => d.simulated === true };
@@ -69,9 +69,9 @@ describe('writeRun and cleanupRun (R2)', () => {
     await db.insert('ato_ground_truth', 'label_id', 'GT-OTHER', { labelId: 'GT-OTHER', runId: 'SIM-9-B' });
 
     const before = await countRunRows({ getDb: () => db, runId: 'SIM-3-A' });
-    expect(before).toEqual({ auth_events: 1, auth_sessions: 1, auth_devices: 1, account_change_journal: 1, seller_identities: 8, ato_ground_truth: p.labels.length, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, seller_notifications: 0, safety_labels: 0, risk_events: 0, cases: 0, ip_reputation: p.ipReputation.length });
+    expect(before).toEqual({ auth_events: 1, auth_sessions: 1, auth_devices: 1, account_change_journal: 1, seller_identities: 8, ato_ground_truth: p.labels.length, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, seller_notifications: 0, ato_campaigns: 0, safety_labels: 0, risk_events: 0, cases: 0, ip_reputation: p.ipReputation.length });
     const res = await cleanupRun({ getDb: () => db, runId: 'SIM-3-A' });
-    expect(res).toEqual({ auth_events: 1, auth_sessions: 1, auth_devices: 1, account_change_journal: 1, seller_identities: 8, ato_ground_truth: p.labels.length, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, seller_notifications: 0, safety_labels: 0, risk_events: 0, cases: 0, ip_reputation: { deleted: p.ipReputation.length - 1, detached: 1 } });
+    expect(res).toEqual({ auth_events: 1, auth_sessions: 1, auth_devices: 1, account_change_journal: 1, seller_identities: 8, ato_ground_truth: p.labels.length, ato_actions: 0, kill_chain_states: 0, step_up_challenges: 0, ato_payout_holds: 0, seller_notifications: 0, ato_campaigns: 0, safety_labels: 0, risk_events: 0, cases: 0, ip_reputation: { deleted: p.ipReputation.length - 1, detached: 1 } });
     expect(Object.values(await countRunRows({ getDb: () => db, runId: 'SIM-3-A' })).every(n => n === 0)).toBe(true);
     expect(rows(db, 'ip_reputation')).toEqual([expect.objectContaining({ ip: shared.ip, runIds: ['SIM-9-B'], runId: 'SIM-9-B' })]);
     expect(rows(db, 'auth_events').map(e => e.eventId)).toEqual(['AEV-OTHER']);   // other runs untouched
@@ -99,7 +99,7 @@ describe('writeRun and cleanupRun (R2)', () => {
   });
 
   it('covers every identity table and ground truth', () => {
-    expect(RUN_TABLES.map(([t]) => t).sort()).toEqual(['account_change_journal', 'ato_actions', 'ato_ground_truth', 'ato_payout_holds', 'auth_devices', 'auth_events', 'auth_sessions', 'cases', 'kill_chain_states', 'risk_events', 'safety_labels', 'seller_identities', 'seller_notifications', 'step_up_challenges']);
+    expect(RUN_TABLES.map(([t]) => t).sort()).toEqual(['account_change_journal', 'ato_actions', 'ato_campaigns', 'ato_ground_truth', 'ato_payout_holds', 'auth_devices', 'auth_events', 'auth_sessions', 'cases', 'kill_chain_states', 'risk_events', 'safety_labels', 'seller_identities', 'seller_notifications', 'step_up_challenges']);
   });
 
   it('refuses a malformed run id; a non-simulated journal row stops cleanup before anything is deleted', async () => {
@@ -165,7 +165,7 @@ describe('reportRun', () => {
 
 describe('F5/m4-m5 follow-ups', () => {
   it('cleanup takes each primary key from the one table map (tables.js)', () => {
-    for (const [table, pk] of RUN_TABLES) expect(pk, table).toBe(({ ...ATO_TABLES, ...PREVENTION_TABLES, ...NOTIFICATION_TABLES, ...SHARED_RUN_TABLES })[table]);
+    for (const [table, pk] of RUN_TABLES) expect(pk, table).toBe(({ ...ATO_TABLES, ...PREVENTION_TABLES, ...NOTIFICATION_TABLES, ...SHARED_RUN_TABLES, ...CAMPAIGN_TABLES })[table]);
   });
   it('GroundTruthStore.listByRun is exhaustive (no silent truncation at a fixed limit)', async () => {
     const db = fakeQueryDb();
