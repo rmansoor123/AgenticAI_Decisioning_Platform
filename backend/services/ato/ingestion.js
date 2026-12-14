@@ -120,10 +120,12 @@ export class AtoIngestion {
     // completions and payout requests but never applies them (a blocked payout is never paid).
     if (identity.state === 'RECOVERING' && BLOCKED.has(e.type)) e.blocked = RECOVERING_BLOCK;
     let raw = null;
+    let signal = null;
     if (SCORED_TYPES.has(e.type)) {
-      const { raw: featureRaw = null, ...score } = await this.scorer.score(e, sellerId, this.history);
-      e.score = score;   // stored without raw: byte-identical to ATO-1 (plan ATO-2 ruling 4)
+      const { raw: featureRaw = null, signal: featureSignal = null, ...score } = await this.scorer.score(e, sellerId, this.history);
+      e.score = score;   // stored without raw / signal: byte-identical to ATO-1 (plan ATO-2 ruling 4; ATO-4 ruling 10)
       raw = featureRaw;  // never stored: handed to the post-commit prevention hook only (the kill chain reads it)
+      signal = featureSignal;   // never stored: the model step's input (Task 6)
     } else {
       e.score = null;
     }

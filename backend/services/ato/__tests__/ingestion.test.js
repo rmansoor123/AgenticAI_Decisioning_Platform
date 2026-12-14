@@ -130,6 +130,15 @@ describe('AtoIngestion.ingest', () => {
     expect((await ing.ingest(JSON.stringify(raw(1)))).status).toBe('ingested');
     expect(await ing.ingest('{"broken"')).toMatchObject({ status: 'rejected', reason: 'not_an_object' });
   });
+  it('ATO-4: the stored score never carries the signals (ruling 10: sibling fields only, score shape unchanged)', async () => {
+    const r = await ing.ingest(raw(1));
+    expect(r.status).toBe('ingested');
+    const [ev] = rows(db, 'auth_events');
+    expect(ev.score).toBeTruthy();
+    expect(Object.keys(ev.score)).not.toContain('signal');
+    expect(Object.keys(ev.score)).not.toContain('raw');
+    expect(r.score.signal).toBeUndefined();
+  });
 });
 
 describe('AtoIngestion consumer loop (Kafka stubbed)', () => {

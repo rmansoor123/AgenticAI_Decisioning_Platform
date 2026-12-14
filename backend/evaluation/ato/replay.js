@@ -15,23 +15,23 @@ import { scoreAuthEvent } from '../../agents/core/account-security/score-event.j
 export const REPLAY_BANDS = Object.freeze({ greyFrom: 31, highFrom: 80 });
 
 /** Same contract as createAtoScorer().score, and the same function: it delegates to the production scoreAuthEvent (fixed
- *  bands instead of the ThresholdManager) and hands the { raw, signal } that score was computed from to `capture`, so
+ *  bands instead of the ThresholdManager) and hands the { raw, signal } that score was computed from to `capture` (and the gathered inputs plus the normalized event to `captureInputs`), so
  *  calibration data can never drift from live scoring (parity test in replay.test.js). */
-export function createCapturingScorer({ weights, bands = REPLAY_BANDS, capture }) {
+export function createCapturingScorer({ weights, bands = REPLAY_BANDS, capture = null, captureInputs = null }) {
   return {
     weights,
     bands: () => ({ ...bands }),
-    score: (event, accountId, history) => scoreAuthEvent({ event, accountId, history, weights, bands: { ...bands }, onFeatures: (features) => capture(event.eventId, features) })
+    score: (event, accountId, history) => scoreAuthEvent({ event, accountId, history, weights, bands: { ...bands }, onFeatures: capture ? (features) => capture(event.eventId, features) : null, onInputs: captureInputs ? (inputs) => captureInputs(event.eventId, inputs, event) : null })
   };
 }
 
-export async function replayPlan({ plan, weights, bands = REPLAY_BANDS, capture = null, beforeIngest = null, clock = () => Date.parse(plan.windows.anchor) }) {
+export async function replayPlan({ plan, weights, bands = REPLAY_BANDS, capture = null, captureInputs = null, beforeIngest = null, clock = () => Date.parse(plan.windows.anchor) }) {
   const db = createMemoryQueryDb({ recordCalls: false, appendOnly: [{ table: 'account_change_journal', allowDelete: (d) => d.simulated === true }] });
   const getDb = () => db;
   const queue = [];
   await writeRun({ plan, getDb, produce: async (_topic, _key, value) => { queue.push(value); } });
-  const scorer = capture
-    ? createCapturingScorer({ weights, bands, capture })
+  const scorer = (capture || captureInputs)
+    ? createCapturingScorer({ weights, bands, capture, captureInputs })
     : createAtoScorer({ weights, getThresholds: () => ({ AUTO_APPROVE_MAX_RISK: bands.greyFrom - 1, AUTO_REJECT_MIN_RISK: bands.highFrom }) });
   const ingestion = createAtoIngestion({ getDb, scorer, clock, log: () => {} });
   if (beforeIngest) await beforeIngest({ getDb, db, ingestion });

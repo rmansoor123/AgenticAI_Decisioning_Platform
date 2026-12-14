@@ -1,7 +1,8 @@
 // backend/agents/core/account-security/event-schema.js
 /** Validates and normalizes one auth event (ATO spec §4). The device fingerprint is hashed into a device id and dropped;
  *  the user agent is untrusted text (control characters stripped, 256 code points). Geo coordinates come from the
- *  static city table only (R6). */
+ *  static city table only (R6). The raw fingerprint is also returned beside the event (never inside it) so the domain wiring
+ *  can derive a keyed cross-account device key (ATO-4); it is never stored. */
 import { AUTH_EVENT_TYPES, CHANGE_EVENT_FIELDS, MFA_METHODS, EVENT_OUTCOMES, EVENT_CHANNELS } from './event-types.js';
 import { deviceIdFor } from './devices.js';
 import { cityGeo } from './geo.js';
@@ -62,6 +63,7 @@ export function normalizeAuthEvent(raw, { accountField = 'accountId', requireSim
   return {
     ok: true,
     accountId: id,
+    fingerprint: fp,
     event: {
       schemaVersion: 1, eventId: raw.eventId, type: raw.type, [accountField]: id, sessionId: raw.sessionId ?? null,
       deviceId: fp ? deviceIdFor(id, fp) : null, ip: raw.ip ?? null,
