@@ -12,11 +12,14 @@ import process from 'process';
 import { fileURLToPath } from 'url';
 import { parseFlags } from '../safety/classifier/cli-args.js';
 import { evaluatePrevention, POSTURES, WATCH_MODES, CAMPAIGN_BOOST_MODES } from './prevention-eval.js';
-import { DATASET_DEFAULTS } from './datasets.js';
+import { DATASET_DEFAULTS, planFor } from './datasets.js';
+import { ALL_CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
+import { loadModelMeta } from '../../services/ato/model/model-meta.js';
+import { captureVectors, scoreWithOnnx, benchmarkLookupBackend } from './onnx-scoring.js';
 
-const FLAGS = Object.freeze({ seeds: 'value', posture: 'value', sellers: 'value', minutes: 'value', 'history-days': 'value', watch: 'value', 'campaign-boost': 'value', ring: 'boolean' });
+const FLAGS = Object.freeze({ seeds: 'value', posture: 'value', sellers: 'value', minutes: 'value', 'history-days': 'value', watch: 'value', 'campaign-boost': 'value', ring: 'boolean', model: 'value' });
 export const DEFAULT_SEEDS = '201,202,203,204,205,206';
-export const USAGE = 'Usage: npm run ato:evaluate-prevention -- [--seeds 201,...] [--posture both|enforced|as_configured] [--sellers 30] [--minutes 60] [--history-days 14] [--watch none|all|both] [--campaign-boost off|on|both] [--ring]\n  Free and offline. Prints stop-before-cash-out by attack type, challenge outcomes by actor, friction and oracle precision.';
+export const USAGE = 'Usage: npm run ato:evaluate-prevention -- [--seeds 201,...] [--posture both|enforced|as_configured] [--sellers 30] [--minutes 60] [--history-days 14] [--watch none|all|both] [--campaign-boost off|on|both] [--ring] [--model onnx]\n  Free and offline. Prints stop-before-cash-out by attack type, challenge outcomes by actor, friction and oracle precision.';
 
 const addInto = (target, source) => { for (const [k, v] of Object.entries(source)) target[k] = (target[k] || 0) + v; return target; };
 
@@ -69,7 +72,7 @@ const intFlag = (raw, name, def, lo, hi) => {
   return n;
 };
 
-export async function runPreventionEvalCli({ argv = process.argv, log = console.log } = {}) {
+export async function runPreventionEvalCli({ argv = process.argv, log = console.log, scoreVectors = null } = {}) {
   const parsed = parseFlags(argv.slice(2), FLAGS);
   if (parsed.help) { log(USAGE); return 0; }
   const v = parsed.values;
@@ -85,11 +88,25 @@ export async function runPreventionEvalCli({ argv = process.argv, log = console.
   const boosts = v['campaign-boost'] === undefined ? ['off'] : v['campaign-boost'] === 'both' ? [...CAMPAIGN_BOOST_MODES] : [v['campaign-boost']];
   if (boosts.some(b => !CAMPAIGN_BOOST_MODES.includes(b))) throw new Error('--campaign-boost must be off, on or both');
   const ring = v.ring === true;
+  if (v.model !== undefined && v.model !== 'onnx') throw new Error('--model must be onnx (the committed ONNX scored in process; no Triton)');
+  const modelMeta = v.model === 'onnx' ? loadModelMeta() : null;
+  const modelCache = new Map();   // seed -> { probs, vectors }: features never depend on posture, boost or watch, so score once per seed
+  const modelFor = async (seed) => {
+    if (!modelMeta) return null;
+    if (!modelCache.has(seed)) {
+      const plan = planFor(seed, { sellers, minutes, historyDays, ...(ring ? { campaigns: ALL_CAMPAIGN_TYPES } : {}) });
+      const vecs = await captureVectors(plan, { featureIds: modelMeta.featureIds });
+      const probs = await (scoreVectors ?? scoreWithOnnx)(vecs);
+      modelCache.set(seed, { probs, vectors: new Map(vecs.map(x => [x.id, x.vector])) });
+    }
+    const m = modelCache.get(seed);
+    return { meta: modelMeta, backend: benchmarkLookupBackend(m.probs, m.vectors) };
+  };
   for (const posture of postures) for (const watch of watches) for (const campaignBoost of boosts) {
     const reports = [];
-    for (const seed of seeds.map(Number)) reports.push(await evaluatePrevention({ seed, posture, sellers, minutes, historyDays, watch, campaignBoost, ring }));
+    for (const seed of seeds.map(Number)) reports.push(await evaluatePrevention({ seed, posture, sellers, minutes, historyDays, watch, campaignBoost, ring, model: await modelFor(seed) }));
     const m = mergeReports(reports);
-    log(`ato:evaluate-prevention posture=${posture} seeds=${m.seeds.join(',')} sellers=${sellers} minutes=${minutes} historyDays=${historyDays} watch=${watch} campaignBoost=${campaignBoost} ring=${ring} (agent review off, $0)`);
+    log(`ato:evaluate-prevention posture=${posture} seeds=${m.seeds.join(',')} sellers=${sellers} minutes=${minutes} historyDays=${historyDays} watch=${watch} campaignBoost=${campaignBoost} ring=${ring} model=${modelMeta ? 'onnx' : 'none'} (agent review off, $0)`);
     log(`  ${m.events} events, ${m.benignLogins} benign logins`);
     log(`  effective bands (watch=${watch}): benign high ${m.effectiveBands.benignHigh}/${m.effectiveBands.benignDecided} (${m.effectiveBands.benignHighRate}), grey ${m.effectiveBands.benignGrey}/${m.effectiveBands.benignDecided} (${m.effectiveBands.benignGreyRate})`);
     log(`  campaigns (boost=${campaignBoost}): hit events ${m.campaigns.hitEvents} (benign ${m.campaigns.benignHitEvents} on ${m.campaigns.benignHitAccounts} account-seeds, attack ${m.campaigns.attackHitEvents}), detected ${m.campaigns.detected} (attack ${m.campaigns.attackCampaigns}, false ${m.campaigns.falseCampaigns}, mixed ${m.campaigns.mixedCampaigns}), benign members ${m.campaigns.benignMembers}`);
@@ -101,7 +118,7 @@ export async function runPreventionEvalCli({ argv = process.argv, log = console.
     log(`  step-up challenges: ${JSON.stringify(m.challenges.total)}; step-up challenges by actor: ${JSON.stringify(m.challenges.byActor)}`);
     log(`  friction: ${m.friction.stepUpsPer1000BenignLogins ?? 'n/a'} step-ups per 1,000 benign logins; ${JSON.stringify(m.friction)}`);
     log(`  would-be friction (any mode): ${m.wouldBe.stepUpsPer1000BenignLogins ?? 'n/a'} step-ups per 1,000 benign logins; ${JSON.stringify(m.wouldBe)}`);
-    log(`  benign bank-change friction (would-be, any mode): ${m.bankChange.benignWithAction}/${m.bankChange.benignEvents} benign BANK_CHANGED events drew an action (${m.bankChange.wouldBeStepUps} step-ups)`);
+    log(`  benign bank-change action records (would-be, any mode; record counts, not user burden: step-up dedupes per session): ${m.bankChange.benignWithAction}/${m.bankChange.benignEvents} benign BANK_CHANGED events have an action record (${m.bankChange.wouldBeStepUps} step-up records)`);
     log(`  MFA-fatigue push step-up limitation (Task 6 ruling): ${m.mfaFatiguePushStepUp.passed}/${m.mfaFatiguePushStepUp.challenges} push challenges on MFA-fatigue events passed (the victim approves pushes; push step-up does not stop fatigue)`);
     log(`  oracle precision (simulator ground truth, never a gate input): ${JSON.stringify(Object.fromEntries(Object.entries(m.oracle).map(([p, o]) => [p, { ...o, precision: o.actions ? Math.round((o.onAttack / o.actions) * 1000) / 1000 : null }])))}`);
   }

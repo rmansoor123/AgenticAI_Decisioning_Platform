@@ -254,13 +254,16 @@ describe('watch measurement (plan ATO-3 ruling 11)', () => {
 
 describe('campaign boost measurement (plan ATO-4 ruling 15)', () => {
   it('with the ring: the boost leaves benign high unchanged, hits real events, and never stops fewer ring labels', async () => {
-    const opts = { seed: 9611, posture: 'enforced', sellers: 14, minutes: 60, historyDays: 6, ring: true };
+    const opts = { seed: 9613, posture: 'enforced', sellers: 30, minutes: 60, historyDays: 6, ring: true };
     const off = await evaluatePrevention({ ...opts, campaignBoost: 'off' });
     const on = await evaluatePrevention({ ...opts, campaignBoost: 'on' });
     expect(on.effectiveBands.benignDecided).toBe(off.effectiveBands.benignDecided);
     expect(on.effectiveBands.benignDecided).toBeGreaterThan(0);
     expect(on.effectiveBands.benignHigh).toBe(off.effectiveBands.benignHigh);
     expect(on.campaigns.hitEvents).toBeGreaterThan(0);
+    // a detected-but-ignored boost must fail: at least one benign friction measure is strictly higher with the boost
+    expect(on.effectiveBands.benignGrey > off.effectiveBands.benignGrey || on.friction.wouldBe.stepUps > off.friction.wouldBe.stepUps || on.friction.wouldBe.holds > off.friction.wouldBe.holds).toBe(true);
+    expect(on.effectiveBands.benignGrey).toBeGreaterThanOrEqual(off.effectiveBands.benignGrey);
     expect(off.campaigns).toMatchObject({ boost: 'off', hitEvents: 0 });
     expect(on.attacks.byType.takeover_ring.labels).toBeGreaterThanOrEqual(2);
     expect(on.attacks.byType.takeover_ring.stoppedBeforeCashout).toBeGreaterThanOrEqual(off.attacks.byType.takeover_ring.stoppedBeforeCashout);
@@ -278,5 +281,23 @@ describe('model blend in the offline evaluation', () => {
     const shadow = await evaluatePrevention({ ...opts, posture: 'as_configured', model });
     expect(none.effectiveBands.benignHigh).toBeLessThan(blended.effectiveBands.benignHigh);
     expect(shadow.effectiveBands.benignHigh).toBe((await evaluatePrevention({ ...opts, posture: 'as_configured' })).effectiveBands.benignHigh);
+  }, 120000);
+});
+
+describe('prevention-eval CLI --model onnx (Task 10 fix round 1)', () => {
+  const base = ['node', 'cli', '--seeds', '9612', '--posture', 'enforced', '--sellers', '10', '--minutes', '40', '--history-days', '6'];
+  it('scores through the injected in-process scorer, labels the block, and the model raises benign high; bad values are rejected', async () => {
+    const run = async (extra, scoreVectors) => { const lines = []; await runPreventionEvalCli({ argv: [...base, ...extra], log: (l) => lines.push(l), scoreVectors }); return lines.join('\n'); };
+    const seen = [];
+    const withModel = await run(['--model', 'onnx'], (rows) => { seen.push(rows.length); return new Map(rows.map(r => [r.id, 0.99])); });
+    const without = await run([]);
+    expect(seen.length).toBe(1);
+    expect(seen[0]).toBeGreaterThan(50);
+    expect(withModel).toMatch(/model=onnx/);
+    expect(without).toMatch(/model=none/);
+    const high = (t) => Number(/benign high (\d+)\//.exec(t)[1]);
+    expect(high(withModel)).toBeGreaterThan(high(without));
+    expect(withModel).toMatch(/record counts, not user burden/);
+    await expect(runPreventionEvalCli({ argv: [...base, '--model', 'triton'], log: () => {} })).rejects.toThrow(/--model/);
   }, 120000);
 });

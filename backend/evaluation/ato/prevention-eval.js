@@ -96,7 +96,8 @@ export function summarizePrevention({ plan, db, posture, decisions = null, watch
     benignRevokes: appliedOn('REVOKE_SESSION', benign).length,
     benignHolds: benignHoldRows.length,
     benignHeldUsd: benignHoldRows.reduce((t, h) => t + (h.amount || 0), 0),
-    // Task 10 carry: the bank-change friction. Benign BANK_CHANGED events, and how many drew any action (would-be, any mode).
+    // Task 10 carry: bank-change action RECORDS (not user burden: step-up dedupes per session, so a boost step-up on an
+    // earlier event can absorb a later bank-change's). Benign BANK_CHANGED events, and how many have any action record.
     bankChange: {
       benignEvents: planEvents.filter(e => e.type === 'BANK_CHANGED' && benign(e.eventId)).length,
       benignWithAction: new Set(benignActions.filter(a => a.eventType === 'BANK_CHANGED').map(a => a.eventId)).size,
@@ -213,6 +214,7 @@ export function episodeCampaigns({ plan, config = CAMPAIGN_CONFIG }) {
   let nowMs = Date.parse(plan.windows.liveFrom);
   let nextTick = nowMs - g.activeMinutes * 60000;
   let service = null;
+  let lastT = -Infinity;
   return {
     attach: ({ getDb, ingestion }) => {
       const hasher = createInfraHasher(EVAL_INFRA_SECRET);
@@ -220,10 +222,13 @@ export function episodeCampaigns({ plan, config = CAMPAIGN_CONFIG }) {
       service = new CampaignService({ getDb, counters, hasher, graph: new MemoryCampaignGraph(), store: new CampaignStore({ getDb }), config, clock: () => nowMs, log: () => {} });
       ingestion.setCampaigns(service);
     },
+    // Events must arrive in non-decreasing ts order (replayPlan ingests in plan order); simulated time never goes back.
     onBeforeEvent: async (value) => {
       const t = Date.parse(value.ts);
+      if (t < lastT) throw Object.assign(new Error('episodeCampaigns: events must be replayed in non-decreasing time order'), { code: 'campaign_time_regressed' });
       while (service && t >= nextTick) { nowMs = nextTick; await service.tick(); nextTick += g.intervalMs; }
       nowMs = t;
+      lastT = t;
     }
   };
 }

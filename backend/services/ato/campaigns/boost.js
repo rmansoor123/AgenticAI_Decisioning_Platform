@@ -6,6 +6,7 @@ import { BAND_RANK } from '../../../agents/core/account-security/bands.js';
 import { bandFor } from '../../../agents/core/account-security/scorer.js';
 import { CAMPAIGN_CONFIG } from './config.js';
 
+/** Note: like applyWatch, it can re-raise a reviewer-cleared event to grey; there is no second review. */
 export function applyCampaign({ band, reasons }, { hits = [], type, score, bands, config = CAMPAIGN_CONFIG }) {
   const kinds = [...new Set((hits || []).filter(k => config.boost.kinds.includes(k)))].sort();
   if (!kinds.length) return { band, reasons, campaignVersion: null, campaignHits: [] };

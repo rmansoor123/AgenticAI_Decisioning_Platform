@@ -7,6 +7,12 @@ import { applyWatch } from '../watch.js';
 import { CAMPAIGN_CONFIG } from '../campaigns/config.js';
 import { AtoPrevention } from '../prevention.js';
 import { ACTION_RULES } from '../decide.js';
+import { ActionExecutor } from '../executor.js';
+import { PayoutHoldStore } from '../payout-holds.js';
+import { StepUpStore, StepUpService } from '../../../agents/core/account-security/step-up.js';
+import { SessionStore } from '../../../agents/core/account-security/sessions.js';
+import { IdentityStore } from '../identity-store.js';
+import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 
 const bands = { greyFrom: 31, highFrom: 80 };
 describe('applyCampaign', () => {
@@ -57,5 +63,38 @@ describe('prevention with campaign hits', () => {
     const { p } = make(reviewer);
     await p.handle(event({ eventId: 'AEV-B3', type: 'LOGIN_SUCCESS', score: { value: 20, band: 'low', bands, factors: [], critical: [], weightsVersion: 'w' } }), { raw: null, watchUntil: null, campaign: { hits: ['device'], status: 'ok' } });
     expect(reviewer.enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('boosted decisions through the real ActionExecutor', () => {
+  const TS = '2026-12-12T10:00:00.000Z';
+  const ev = () => ({ eventId: 'AEV-X1', type: 'PAYOUT_REQUESTED', sellerId: 'SLR-X1', sessionId: 'SES-X1', amount: 400, ts: TS, runId: 'SIM-X', simulated: true, score: { value: 5, band: 'low', bands, factors: [], critical: [], weightsVersion: 'w' } });
+  async function run({ mode, controls }) {
+    const db = fakeQueryDb();
+    const sessions = new SessionStore({ getDb: () => db, accountField: 'sellerId' });
+    const identities = new IdentityStore({ getDb: () => db });
+    await identities.provision({ sellerId: 'SLR-X1', email: 'x1@example.test', phone: '+1-555-0100', mfa: { enabled: true, method: 'push', enrolledAt: TS }, bank: { token: 'btok_x1', last4: '1111' }, state: 'ACTIVE', runId: 'SIM-X', simulated: true });
+    await sessions.save({ sessionId: 'SES-X1', sellerId: 'SLR-X1', status: 'ACTIVE', createdAt: TS, lastSeenAt: TS, ip: '198.19.0.7', userAgent: 'UA', runId: 'SIM-X', simulated: true });
+    const registry = { get: (id) => ({ policyId: id, mode, version: 1 }) };
+    const executor = new ActionExecutor({ getDb: () => db, getRegistry: () => registry, getAudit: () => ({ record: () => {} }), getControls: controls, sessions, identities,
+      stepUp: new StepUpService({ challenges: new StepUpStore({ getDb: () => db, accountField: 'sellerId' }), sessions }), holds: new PayoutHoldStore({ getDb: () => db }), clock: () => Date.parse(TS) + 5000, log: () => {} });
+    const p = new AtoPrevention({ tracker: { advance: async () => ({ stage: 'NONE', score: 0, band: 'low', reasons: [], startedAt: null }) }, executor, rules: ACTION_RULES, log: () => {} });
+    await p.handle(ev(), { raw: null, watchUntil: null, campaign: { hits: ['bank'], status: 'ok' } });
+    return (await db.getAll('ato_actions', 100, 0)).map(r => r.data);
+  }
+  it('shadow: the boosted decision writes would_have records carrying campaign kinds, nothing applied', async () => {
+    const recs = await run({ mode: 'shadow', controls: () => ({ isKillSwitchOn: () => false }) });
+    expect(recs.map(r => r.action).sort()).toEqual(['PAYOUT_HOLD', 'STEP_UP']);
+    expect(recs.every(r => r.outcome === 'would_have' && r.campaignVersion === 'ato-campaign-v1' && r.campaignHits.join() === 'bank')).toBe(true);
+    expect(JSON.stringify(recs)).not.toMatch(/bank:[0-9a-f]{24}/);
+  });
+  it('block mode applies; the kill switch on or unreadable controls force would_have', async () => {
+    const applied = await run({ mode: 'block', controls: () => ({ isKillSwitchOn: () => false }) });
+    expect(applied.some(r => r.outcome === 'applied')).toBe(true);
+    for (const controls of [() => ({ isKillSwitchOn: () => true }), () => null, () => ({ isKillSwitchOn: () => { throw new Error('x'); } })]) {
+      const recs = await run({ mode: 'block', controls });
+      expect(recs.length).toBeGreaterThan(0);
+      expect(recs.every(r => r.outcome === 'would_have')).toBe(true);
+    }
   });
 });

@@ -38,6 +38,8 @@ import { CAMPAIGN_CONFIG } from '../../services/ato/campaigns/config.js';
 import { loadModelMeta } from '../../services/ato/model/model-meta.js';
 import { ModelScorer, lookupBackend } from '../../services/ato/model/model-scorer.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
+import { scoreWithOnnx, captureVectors, benchmarkLookupBackend } from './onnx-scoring.js';
+export { scoreWithOnnx, captureVectors, benchmarkLookupBackend };
 import { planFor, ACCOUNT_TAKEOVER_TYPES } from './datasets.js';
 import { privateRegistry, summarizePrevention, episodeCampaigns, EVAL_CONTROLS, rows, round } from './prevention-eval.js';
 import { campaignOutcomes } from './campaign-outcomes.js';
@@ -61,8 +63,6 @@ export const BENCHMARK_REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 1000, calls
 const REVIEW_BOUNDS = Object.freeze({ maxPerHour: [1, 100000], callsPerMinute: [1, 600], queueMax: [1, 10000] });
 export const PARITY_TOLERANCE = 1e-5;
 export const REPORTS_DIR = fileURLToPath(new URL('./reports/benchmark', import.meta.url));
-const ONNX_PATH = fileURLToPath(new URL('../../ml-training/model-repository/ato-risk-v1/1/model.onnx', import.meta.url));
-const SCORER_PY = fileURLToPath(new URL('../../ml-training/ato/ato_score_onnx.py', import.meta.url));
 const LIMITATIONS = Object.freeze([
   'Simulated traffic only; per-type numbers rest on a few labels per seed (6 seeds: about 6 labels per takeover type).',
   'Enforced posture in a private copy: every ATO action policy at block. Live policies stay in shadow.',
@@ -75,23 +75,6 @@ const LIMITATIONS = Object.freeze([
 const CODE_KEY_RE = /^[a-z0-9_]{1,64}(:[a-z0-9_]{1,40})?$/;
 const err = (code, message) => Object.assign(new Error(message), { code });
 
-export function scoreWithOnnx(rowsIn, { python = 'python3', model = ONNX_PATH } = {}) {
-  if (!rowsIn.length) return new Map();
-  const dir = mkdtempSync(path.join(tmpdir(), 'ato-onnx-'));
-  try {
-    const inp = path.join(dir, 'in.jsonl');
-    const out = path.join(dir, 'out.jsonl');
-    writeFileSync(inp, rowsIn.map(r => JSON.stringify({ id: r.id, vector: r.vector })).join('\n') + '\n');
-    const r = spawnSync(python, [SCORER_PY, '--model', model, '--in', inp, '--out', out], { encoding: 'utf8', timeout: 300000 });
-    if (r.status !== 0) throw err('onnx_scoring_failed', `ONNX scoring exited with status ${r.status}`);
-    const probs = new Map(readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)).map(o => [o.id, o.p]));
-    if (rowsIn.some(x => !Number.isFinite(probs.get(x.id)))) throw err('onnx_scoring_incomplete', 'ONNX scoring did not return a probability for every row');
-    return probs;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 export async function scoreWithTriton(rowsIn, { client, batch = 256 }) {
   const out = new Map();
   for (let i = 0; i < rowsIn.length; i += batch) {
@@ -102,29 +85,6 @@ export async function scoreWithTriton(rowsIn, { client, batch = 256 }) {
     chunk.forEach((x, j) => out.set(x.id, r.probs[j]));
   }
   return out;
-}
-
-/** Pass 1: every scored event's model vector (features never depend on the model, so pass 2 sees the same events). */
-export async function captureVectors(plan, { featureIds } = {}) {
-  const out = [];
-  await replayPlan({ plan, weights: ATO_WEIGHTS, bands: REPLAY_BANDS, capture: (id, f) => out.push({ id, vector: toModelVector(f.signal, featureIds) }) });
-  return out;
-}
-
-const sameVector = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
-
-/** Pass 2's model backend: the precomputed probabilities by event id (lookupBackend), plus a check that the vector the
- *  model step scores is the one captured in pass 1 (preflight D-m1: counted, never silently assumed). */
-export function benchmarkLookupBackend(probByEventId, vectorByEventId) {
-  const inner = lookupBackend(probByEventId);
-  const stats = { checked: 0, mismatches: 0 };
-  return {
-    kind: 'lookup', stats,
-    predict: async (vectors, opts = {}) => {
-      (opts.eventIds || []).forEach((id, i) => { stats.checked++; if (!sameVector(vectorByEventId.get(id), vectors[i])) stats.mismatches++; });
-      return inner.predict(vectors, opts);
-    }
-  };
 }
 
 const planOf = (seed, episode) => planFor(seed, { ...BENCHMARK_DEFAULTS, ...episode, anchor: BENCHMARK_ANCHOR, campaigns: ALL_CAMPAIGN_TYPES });

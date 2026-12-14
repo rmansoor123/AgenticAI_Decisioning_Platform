@@ -162,6 +162,7 @@ export class AtoPrevention {
       const watchedEff = applyWatch(effectiveBandOf({ ...base, review }), { watched, type: event.type, score: event.score.value, bands: event.score.bands, config: this.watchConfig });
       // ATO-4 ruling 11: TS-ATO-MODEL raises only above shadow; its mode comes through the executor (kill switch -> shadow)
       const modelMode = this.executor.modeOf?.(ATO_POLICY_IDS.MODEL)?.mode ?? 'shadow';
+      // Like the watch, the boost can re-raise a reviewer-cleared (ALLOW) event to grey (capped at grey) without a second review.
       // ATO-4 ruling 15: watch -> campaign boost -> model blend; the boost is decision-time only (the reviewer condition
       // above is on the unboosted band) and never creates high
       const camp = applyCampaign(watchedEff, { hits: campaign?.hits ?? [], type: event.type, score: event.score.value, bands: event.score.bands, config: this.campaignConfig });
