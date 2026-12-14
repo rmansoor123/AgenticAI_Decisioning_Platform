@@ -1,6 +1,6 @@
 // Enforced-posture evaluation (R5; plan ATO-2 rulings 9, 17): a private registry copy in memory, the simulator responder
 // answering challenges, a private in-memory db; no policy row, live table, Kafka or LLM is touched. Free.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import path from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { lookupBackend } from '../../../services/ato/model/model-scorer.js';
@@ -300,4 +300,17 @@ describe('prevention-eval CLI --model onnx (Task 10 fix round 1)', () => {
     expect(withModel).toMatch(/record counts, not user burden/);
     await expect(runPreventionEvalCli({ argv: [...base, '--model', 'triton'], log: () => {} })).rejects.toThrow(/--model/);
   }, 120000);
+  it('final fix minor 4: --model onnx checks the ONNX file against meta.sha256 (the benchmark\'s helper) before scoring', async () => {
+    const { mkdtempSync, writeFileSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const path = (await import('path')).default;
+    const fake = path.join(mkdtempSync(path.join(tmpdir(), 'ato-onnx-fake-')), 'model.onnx');
+    writeFileSync(fake, 'not the committed model');
+    const scoreVectors = vi.fn((rows) => new Map(rows.map(r => [r.id, 0.5])));
+    await expect(runPreventionEvalCli({ argv: [...base, '--model', 'onnx'], log: () => {}, scoreVectors, onnxPath: fake })).rejects.toMatchObject({ code: 'onnx_sha_mismatch' });
+    expect(scoreVectors).not.toHaveBeenCalled();
+    await expect(runPreventionEvalCli({ argv: [...base, '--model', 'onnx'], log: () => {}, scoreVectors, onnxPath: path.join(path.dirname(fake), 'missing.onnx') })).rejects.toMatchObject({ code: 'onnx_unreadable' });
+    const { verifyOnnxFile, ONNX_PATH } = await import('../onnx-scoring.js');
+    expect(verifyOnnxFile(loadModelMeta(), ONNX_PATH)).toBe(loadModelMeta().sha256);
+  });
 });

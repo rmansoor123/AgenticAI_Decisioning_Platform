@@ -15,7 +15,7 @@ import { evaluatePrevention, POSTURES, WATCH_MODES, CAMPAIGN_BOOST_MODES } from 
 import { DATASET_DEFAULTS, planFor } from './datasets.js';
 import { ALL_CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
 import { loadModelMeta } from '../../services/ato/model/model-meta.js';
-import { captureVectors, scoreWithOnnx, benchmarkLookupBackend } from './onnx-scoring.js';
+import { captureVectors, scoreWithOnnx, benchmarkLookupBackend, verifyOnnxFile, ONNX_PATH } from './onnx-scoring.js';
 
 const FLAGS = Object.freeze({ seeds: 'value', posture: 'value', sellers: 'value', minutes: 'value', 'history-days': 'value', watch: 'value', 'campaign-boost': 'value', ring: 'boolean', model: 'value' });
 export const DEFAULT_SEEDS = '201,202,203,204,205,206';
@@ -72,7 +72,7 @@ const intFlag = (raw, name, def, lo, hi) => {
   return n;
 };
 
-export async function runPreventionEvalCli({ argv = process.argv, log = console.log, scoreVectors = null } = {}) {
+export async function runPreventionEvalCli({ argv = process.argv, log = console.log, scoreVectors = null, onnxPath = ONNX_PATH } = {}) {
   const parsed = parseFlags(argv.slice(2), FLAGS);
   if (parsed.help) { log(USAGE); return 0; }
   const v = parsed.values;
@@ -90,13 +90,14 @@ export async function runPreventionEvalCli({ argv = process.argv, log = console.
   const ring = v.ring === true;
   if (v.model !== undefined && v.model !== 'onnx') throw new Error('--model must be onnx (the committed ONNX scored in process; no Triton)');
   const modelMeta = v.model === 'onnx' ? loadModelMeta() : null;
+  if (modelMeta) verifyOnnxFile(modelMeta, onnxPath);   // final fix minor 4: the scored file must be the one meta.json describes
   const modelCache = new Map();   // seed -> { probs, vectors }: features never depend on posture, boost or watch, so score once per seed
   const modelFor = async (seed) => {
     if (!modelMeta) return null;
     if (!modelCache.has(seed)) {
       const plan = planFor(seed, { sellers, minutes, historyDays, ...(ring ? { campaigns: ALL_CAMPAIGN_TYPES } : {}) });
       const vecs = await captureVectors(plan, { featureIds: modelMeta.featureIds });
-      const probs = await (scoreVectors ?? scoreWithOnnx)(vecs);
+      const probs = await (scoreVectors ?? ((rows) => scoreWithOnnx(rows, { model: onnxPath })))(vecs);
       modelCache.set(seed, { probs, vectors: new Map(vecs.map(x => [x.id, x.vector])) });
     }
     const m = modelCache.get(seed);

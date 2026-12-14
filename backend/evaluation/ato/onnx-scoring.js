@@ -3,6 +3,7 @@
  *  vector, the committed ato-risk-v1 ONNX scores them in a Python onnxruntime process, pass 2 serves the probabilities
  *  to the real ModelScorer (lookupBackend). Shared by the benchmark and the prevention-eval CLI (--model onnx). */
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -15,6 +16,15 @@ import { replayPlan, REPLAY_BANDS } from './replay.js';
 const err = (code, message) => Object.assign(new Error(message), { code });
 export const ONNX_PATH = fileURLToPath(new URL('../../ml-training/model-repository/ato-risk-v1/1/model.onnx', import.meta.url));
 const SCORER_PY = fileURLToPath(new URL('../../ml-training/ato/ato_score_onnx.py', import.meta.url));
+/** Final fix minor 4: the ONNX file scored in process must be the one meta.json describes. Returns its sha256; throws
+ *  onnx_unreadable / onnx_sha_mismatch. Shared by the benchmark and the prevention-eval CLI (--model onnx). */
+export function verifyOnnxFile(meta, onnxPath = ONNX_PATH) {
+  let sha;
+  try { sha = createHash('sha256').update(readFileSync(onnxPath)).digest('hex'); } catch { throw err('onnx_unreadable', 'the ONNX model file is not readable'); }
+  if (sha !== meta?.sha256) throw err('onnx_sha_mismatch', `the ONNX file's sha256 ${sha.slice(0, 12)} differs from meta.json (${String(meta?.sha256).slice(0, 12)})`);
+  return sha;
+}
+
 export function scoreWithOnnx(rowsIn, { python = 'python3', model = ONNX_PATH } = {}) {
   if (!rowsIn.length) return new Map();
   const dir = mkdtempSync(path.join(tmpdir(), 'ato-onnx-'));

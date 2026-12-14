@@ -38,7 +38,7 @@ import { CAMPAIGN_CONFIG } from '../../services/ato/campaigns/config.js';
 import { loadModelMeta, MODEL_CARD_URL } from '../../services/ato/model/model-meta.js';
 import { ModelScorer } from '../../services/ato/model/model-scorer.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
-import { scoreWithOnnx, captureVectors, benchmarkLookupBackend, ONNX_PATH } from './onnx-scoring.js';
+import { scoreWithOnnx, captureVectors, benchmarkLookupBackend, verifyOnnxFile, ONNX_PATH } from './onnx-scoring.js';
 export { scoreWithOnnx, captureVectors, benchmarkLookupBackend };
 import { planFor, ACCOUNT_TAKEOVER_TYPES } from './datasets.js';
 import { privateRegistry, summarizePrevention, episodeCampaigns, EVAL_CONTROLS, rows, round } from './prevention-eval.js';
@@ -120,7 +120,6 @@ export function seedCheck(seeds) {
   const seedsOverride = seeds.length !== BENCHMARK_SEEDS.length || seeds.some((s, i) => s !== BENCHMARK_SEEDS[i]);
   return { seedsOverride, overlap: [...new Set(seeds.filter(s => NON_BENCHMARK_SEEDS.has(s)))].sort((a, b) => a - b) };
 }
-const sha256File = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const CODE_KEY_RE = /^[a-z0-9_]{1,64}(:[a-z0-9_]{1,40})?$/;
 const err = (code, message) => Object.assign(new Error(message), { code });
 
@@ -394,8 +393,7 @@ export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_
   // fix round 1 (4): the ONNX file scored in process must be the one meta.json describes
   let onnxSha256 = null;
   if (withModel && (model === 'onnx' || tritonParity)) {
-    try { onnxSha256 = sha256File(onnxPath); } catch { throw err('onnx_unreadable', 'the ONNX model file is not readable'); }
-    if (onnxSha256 !== meta.sha256) throw err('onnx_sha_mismatch', `the ONNX file's sha256 ${onnxSha256.slice(0, 12)} differs from meta.json (${meta.sha256.slice(0, 12)})`);
+    onnxSha256 = verifyOnnxFile(meta, onnxPath);   // onnx_unreadable / onnx_sha_mismatch (shared with the prevention-eval CLI)
   }
   let paid = null;
   if (paidConfigs.length) {
