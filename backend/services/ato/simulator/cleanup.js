@@ -5,6 +5,9 @@
  *  trigger enforces it too), and a non-simulated row tagged with the run stops the cleanup before anything is deleted.
  *  Anything that survives its delete stops the cleanup loudly (code cleanup_stuck).
  *  With a mailbox (Mailpit client) the run's messages are deleted last ({ deleted, error } under `mailpit`).
+ *  With a graph (Neo4j campaign graph) the run's account nodes and orphaned infrastructure nodes are deleted
+ *  (`neo4j: { deleted, error }`, failure-isolated: a down Neo4j is reported by code, the row cleanup stands). Run it while
+ *  the gateway's graph job is idle, or re-run it: a tick racing the cleanup can re-MERGE the run's nodes (F-m7).
  *  Result: `ato_campaigns` counts campaigns DELETED; `ato_campaigns_detached` (present only when > 0) counts spanning
  *  campaigns that lost this run but survive for other runs.
  *  seller_identities goes first: ingestion rejects events of an unknown identity before writing, so in-flight events of
@@ -68,7 +71,7 @@ export async function countRunRows({ getDb, runId }) {
   return out;
 }
 
-export async function cleanupRun({ getDb, runId, mailbox = null }) {
+export async function cleanupRun({ getDb, runId, mailbox = null, graph = null }) {
   assertRun(runId);
   const real = (await runRows(getDb, JOURNAL, runId)).filter(r => r.simulated !== true);
   if (real.length) {
@@ -130,6 +133,9 @@ export async function cleanupRun({ getDb, runId, mailbox = null }) {
       const r = await mailbox.deleteRun(runId, { recipients });
       out.mailpit = r && typeof r === 'object' ? { deleted: Number.isInteger(r.deleted) ? r.deleted : 0, error: r.error == null ? null : String(r.error).slice(0, 64) } : { deleted: 0, error: 'mailpit_bad_result' };
     } catch (err) { out.mailpit = { deleted: 0, error: errorCode(err) }; }
+  }
+  if (graph) {
+    try { out.neo4j = { deleted: Number(await graph.deleteRun(runId)) || 0, error: null }; } catch (err) { out.neo4j = { deleted: 0, error: errorCode(err) }; }
   }
   return out;
 }

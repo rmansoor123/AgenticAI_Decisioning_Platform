@@ -109,7 +109,10 @@ describe('runSimulatorCli', () => {
     w.logs.length = 0;
     expect(await runSimulatorCli({ ...w.deps, argv: argv('--status', 'SIM-4-20261212T1000') })).toBe(0);
     expect(w.logs[0]).toMatch(/^SIM-4-20261212T1000 rows: \{"auth_events":\d+/);
-    expect(await runSimulatorCli({ ...w.deps, argv: argv('--cleanup', 'SIM-4-20261212T1000') })).toBe(0);
+    const deleteRun = vi.fn(async () => 7);   // Task 9: the injected campaign graph is cleaned of the run too
+    expect(await runSimulatorCli({ ...w.deps, createGraph: () => ({ deleteRun }), argv: argv('--cleanup', 'SIM-4-20261212T1000') })).toBe(0);
+    expect(deleteRun).toHaveBeenCalledWith('SIM-4-20261212T1000');
+    expect(w.logs.find(l => l.startsWith('deleted: '))).toContain('"neo4j":{"deleted":7,"error":null}');
     for (const t of ['auth_events', 'auth_sessions', 'auth_devices', 'account_change_journal', 'seller_identities', 'ato_ground_truth', 'ip_reputation']) expect(count(w.db, t)).toBe(0);
     expect(count(w.db, 'sellers')).toBe(10);
   });

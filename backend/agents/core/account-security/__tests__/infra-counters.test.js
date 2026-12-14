@@ -75,4 +75,24 @@ describe('InfraCounters', () => {
     await c.observe(ev({ accountId: 'A1', ts: at(0) }));   // older redelivery for A1
     expect((await c.observe(ev({ accountId: 'A3', ts: at(102) }))).counts.ip).toBe(3);
   });
+  it('in-flight cap: while maxInFlight observes are pending (e.g. hung past their timeout) a new one answers overloaded without touching the store', async () => {
+    let calls = 0;
+    const release = [];
+    const hung = { addAndCount: () => { calls++; return new Promise(r => release.push(() => r(1))); }, count: () => { calls++; return new Promise(r => release.push(() => r(0))); } };
+    const c = make(hung, { timeoutMs: 10, maxInFlight: 2 });
+    expect(await c.observe(ev({}))).toMatchObject({ reason: 'timeout' });
+    expect(await c.observe(ev({}))).toMatchObject({ reason: 'timeout' });
+    const before = calls;
+    expect(await c.observe(ev({}))).toEqual({ hits: [], counts: {}, status: 'unavailable', reason: 'overloaded' });
+    expect(calls).toBe(before);
+    expect(c.status()).toMatchObject({ countersOverloaded: 1, countersInFlight: 2 });
+    release.forEach(f => f());
+    await new Promise(r => setTimeout(r, 5));
+    expect(c.status().countersInFlight).toBe(0);
+    expect((await c.observe(ev({}))).reason).not.toBe('overloaded');
+  });
+  it('the default in-flight cap comes from the config (counters.maxInFlight)', () => {
+    expect(make().maxInFlight).toBe(CAMPAIGN_CONFIG.counters.maxInFlight);
+    expect(CAMPAIGN_CONFIG.counters.maxInFlight).toBeGreaterThan(0);
+  });
 });

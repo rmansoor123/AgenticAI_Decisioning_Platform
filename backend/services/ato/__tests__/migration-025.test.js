@@ -150,3 +150,40 @@ describe('cleanup', () => {
     expect(await countRunRows({ getDb: () => db, runId: 'SIM-4-B' })).toMatchObject({ ato_campaigns: 0 });
   });
 });
+
+// Task 9: with a graph (the Neo4j campaign graph) cleanup also deletes the run's graph nodes, failure-isolated and reported.
+describe('cleanup with a campaign graph', () => {
+  it('reports neo4j { deleted, error }; a throwing graph is reported by code and the cleanup still completes; no graph -> no key', async () => {
+    const db = fakeQueryDb();
+    const s = new CampaignStore({ getDb: () => db });
+    await s.upsert(row());
+    const calls = [];
+    const ok = await cleanupRun({ getDb: () => db, runId: 'SIM-4-A', graph: { deleteRun: async (r) => { calls.push(r); return 3; } } });
+    expect(ok.neo4j).toEqual({ deleted: 3, error: null });
+    expect(calls).toEqual(['SIM-4-A']);
+    expect(await s.get('ACX-0123456789AB')).toBeNull();
+    await s.upsert(row());
+    const down = await cleanupRun({ getDb: () => db, runId: 'SIM-4-A', graph: { deleteRun: async () => { throw Object.assign(new Error('neo4j:secret@host down'), { code: 'ServiceUnavailable' }); } } });
+    expect(down.neo4j).toEqual({ deleted: 0, error: 'ServiceUnavailable' });
+    expect(await s.get('ACX-0123456789AB')).toBeNull();
+    const none = await cleanupRun({ getDb: () => db, runId: 'SIM-4-A' });
+    expect('neo4j' in none).toBe(false);
+  });
+});
+
+// Task 9 (C-F-S1, C-F-S2): rows carry the key id; a superseded row carries its survivor; both validated and whitelisted.
+describe('CampaignStore: keyId and supersession fields', () => {
+  it('keeps a valid keyId / supersededBy / closedReason and refuses malformed ones', async () => {
+    const db = fakeQueryDb();
+    const s = new CampaignStore({ getDb: () => db });
+    const saved = await s.upsert(row({ status: 'CLOSED', keyId: h.keyId, supersededBy: 'ACX-FFFFFFFFFFFF', closedReason: 'superseded' }));
+    expect(saved).toMatchObject({ keyId: h.keyId, supersededBy: 'ACX-FFFFFFFFFFFF', closedReason: 'superseded' });
+    expect(await s.get('ACX-0123456789AB')).toMatchObject({ keyId: h.keyId, supersededBy: 'ACX-FFFFFFFFFFFF' });
+    for (const bad of [{ keyId: 'k'.repeat(32) }, { supersededBy: 'CMP-1' }, { closedReason: 'phishing campaign' }, { supersededBy: 'ACX-0123456789AB' }]) {
+      await expect(s.upsert(row({ status: 'CLOSED', ...bad }))).rejects.toMatchObject({ code: 'campaign_invalid' });
+    }
+    const plain = await s.upsert(row());
+    expect('supersededBy' in plain).toBe(false);
+    expect('keyId' in plain).toBe(false);
+  });
+});

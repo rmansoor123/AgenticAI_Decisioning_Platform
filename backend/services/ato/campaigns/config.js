@@ -5,9 +5,9 @@ import { AUTH_EVENT_TYPES } from '../../../agents/core/account-security/event-ty
 import { deepFreeze } from '../constants.js';
 
 export const SEED_KINDS = Object.freeze(['ip', 'asn', 'device', 'bank']);
-// Defined once (F5): the seed edge kinds and the network types a stored campaign infrastructure row may carry.
-export const EDGES = new Set(['login', 'fail', 'bank', 'payout']);
-export const NETWORK_KINDS = Object.freeze(['residential', 'mobile', 'hosting', 'vpn', 'tor']);
+// Defined once (F5) in the constants-only kinds.js (store.js and neo4j-graph.js import it without loading this config).
+import { EDGES } from './kinds.js';
+export { EDGES, NETWORK_KINDS } from './kinds.js';
 const CONFIG_URL = new URL('../config/ato-campaign-v1.json', import.meta.url);
 const bad = (why) => Object.assign(new Error(`invalid campaign config: ${why}`), { code: 'campaign_config_invalid' });
 const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -21,7 +21,9 @@ export function validateCampaignConfig(c) {
     if (!intIn(s.windowMinutes, 1, 43200)) throw bad(`seeds.${k}.windowMinutes`);
     if (!Array.isArray(s.edges) || !s.edges.length || s.edges.some(e => !EDGES.has(e))) throw bad(`seeds.${k}.edges`);
   }
-  if (!intIn(c.counters?.cap, 10, 10000) || !intIn(c.counters?.ttlSlackMinutes, 1, 1440) || !intIn(c.counters?.timeoutMs, 5, 1000)) throw bad('counters');
+  // timeoutMs <= 150: never longer than the ingestion's own observe cap (ingestion.js CAMPAIGN_OBSERVE_MAX_MS); maxInFlight
+  // bounds the counter observes still pending (a slow Redis cannot pile up work behind ingestion).
+  if (!intIn(c.counters?.cap, 10, 10000) || !intIn(c.counters?.ttlSlackMinutes, 1, 1440) || !intIn(c.counters?.timeoutMs, 5, 150) || !intIn(c.counters?.maxInFlight, 1, 10000)) throw bad('counters');
   const g = c.graph;
   if (!g || !intIn(g.intervalMs, 60000, 3600000) || !intIn(g.horizonMinutes, 60, 43200) || !intIn(g.maxEvents, 100, 100000) || !intIn(g.maxShare, 2, 1000) || !intIn(g.minMembers, 2, 100) || !intIn(g.activeMinutes, 10, 43200) || !intIn(g.batch, 10, 5000) || !intIn(g.timeoutMs, 100, 60000) || !intIn(g.maxMembers, 2, 200)) throw bad('graph');
   const b = c.boost;

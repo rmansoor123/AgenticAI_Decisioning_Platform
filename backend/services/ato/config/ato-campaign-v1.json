@@ -7,7 +7,7 @@
     "device": { "minAccounts": 2, "windowMinutes": 1440, "edges": ["login", "fail"] },
     "bank": { "minAccounts": 2, "windowMinutes": 10080, "edges": ["bank", "payout"] }
   },
-  "counters": { "cap": 500, "ttlSlackMinutes": 60, "timeoutMs": 50 },
+  "counters": { "cap": 500, "ttlSlackMinutes": 60, "timeoutMs": 50, "maxInFlight": 256 },
   "graph": { "intervalMs": 300000, "horizonMinutes": 10080, "maxEvents": 20000, "maxShare": 50, "minMembers": 2, "activeMinutes": 1440, "batch": 500, "timeoutMs": 10000, "maxMembers": 200 },
   "boost": { "points": 15, "capBand": "grey", "kinds": ["ip", "device", "bank"], "raiseTypes": ["BANK_CHANGED", "PAYOUT_REQUESTED"] }
 }

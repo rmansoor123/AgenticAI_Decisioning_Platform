@@ -2,10 +2,12 @@
 /** ato_campaigns (migration 025; plan ATO-4 rulings 14, 21). Every row is validated: ACX- ids, known kinds, keyed hashes
  *  only (never a raw IP, token or fingerprint), bounded lists. Listings bound lastSeenAt in the WHERE clause; the active
  *  read is exhaustive. Members are seller ids (admin-only routes serve them). A row carries `runIds` (every run whose
- *  accounts it spans; `runId` is the first, kept for single-run readers) so run cleanup can detach one run (C-F-S3). */
+ *  accounts it spans; `runId` is the first, kept for single-run readers) so run cleanup can detach one run (C-F-S3).
+ *  Optional fields (Task 9): `keyId` (the non-reversible id of the infrastructure hash key that produced the row, C-F-S1),
+ *  and on a CLOSED row `closedReason` ('stale' | 'superseded') and `supersededBy` (the surviving campaign id, C-F-S2). */
 import { queryAllWhere, rowData, isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { INFRA_KINDS, INFRA_KEY_RE } from '../../../agents/core/account-security/infra-hash.js';
-import { NETWORK_KINDS } from './config.js';
+import { NETWORK_KINDS } from './kinds.js';
 import { CAMPAIGN_ID_RE, CAMPAIGN_STATUSES, SELLER_ID_RE, RUN_ID_RE } from '../constants.js';
 
 export const CAMPAIGN_TABLE = 'ato_campaigns';
@@ -13,6 +15,8 @@ const PK = 'campaign_id';
 const bad = (why) => Object.assign(new Error(`invalid campaign: ${why}`), { code: 'campaign_invalid' });
 const NETS = new Set([null, ...NETWORK_KINDS]);
 const MAX_RUNS = 50;
+const KEY_ID_RE = /^[0-9a-f]{8}$/;
+export const CLOSED_REASONS = Object.freeze(['stale', 'superseded']);
 const byLastDesc = (a, b) => String(b.lastSeenAt).localeCompare(String(a.lastSeenAt)) || a.campaignId.localeCompare(b.campaignId);
 
 /** The run ids of a row: `runIds` when present, else the single `runId` (older rows), deduplicated, in order. */
@@ -20,6 +24,9 @@ export function campaignRunIds(c) {
   const ids = Array.isArray(c?.runIds) ? c.runIds : (c?.runId ? [c.runId] : []);
   return [...new Set(ids)];
 }
+
+/** The optional fields of `c` that are set (absent ones stay absent from the row). */
+const optional = (c, fields) => Object.fromEntries(fields.filter(f => c?.[f] !== undefined && c?.[f] !== null).map(f => [f, c[f]]));
 
 export function validateCampaign(c) {
   if (!c || !CAMPAIGN_ID_RE.test(String(c.campaignId))) throw bad('id');
@@ -33,6 +40,9 @@ export function validateCampaign(c) {
   if (c.unresolvedMembers !== undefined && (!Number.isInteger(c.unresolvedMembers) || c.unresolvedMembers < 0)) throw bad('unresolvedMembers');
   if (c.runId !== null && c.runId !== undefined && !RUN_ID_RE.test(String(c.runId))) throw bad('runId');
   if (c.runIds !== undefined && (!Array.isArray(c.runIds) || c.runIds.length > MAX_RUNS || c.runIds.some(r => !RUN_ID_RE.test(String(r))))) throw bad('runIds');
+  if (c.keyId !== undefined && !KEY_ID_RE.test(String(c.keyId))) throw bad('keyId');
+  if (c.closedReason !== undefined && (c.status !== 'CLOSED' || !CLOSED_REASONS.includes(c.closedReason))) throw bad('closedReason');
+  if (c.supersededBy !== undefined && (c.status !== 'CLOSED' || !CAMPAIGN_ID_RE.test(String(c.supersededBy)) || c.supersededBy === c.campaignId)) throw bad('supersededBy');
   return c;
 }
 
@@ -46,7 +56,8 @@ export class CampaignStore {
       campaignId: c?.campaignId, status: c?.status, version: c?.version, members: c?.members, memberCount: c?.members?.length ?? 0,
       infrastructure: c?.infrastructure, links: c?.links, seedKinds: c?.seedKinds,
       firstSeenAt: c?.firstSeenAt, lastSeenAt: c?.lastSeenAt, detectedAt: c?.detectedAt, updatedAt: c?.updatedAt,
-      unresolvedMembers: c?.unresolvedMembers ?? 0, runId: runIds[0] ?? null, runIds, simulated: c?.simulated === true
+      unresolvedMembers: c?.unresolvedMembers ?? 0, runId: runIds[0] ?? null, runIds, simulated: c?.simulated === true,
+      ...optional(c, ['keyId', 'closedReason', 'supersededBy'])
     });
     await this.getDb().insert(CAMPAIGN_TABLE, PK, row.campaignId, row);   // insert upserts on an existing id (db_ops)
     return row;

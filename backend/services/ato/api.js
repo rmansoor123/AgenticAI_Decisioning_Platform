@@ -11,6 +11,8 @@
  * ATO-3 (plan ATO-3 rulings 15, 21): open /status gains whitelisted notification and recovery components (counts and codes
  * only; recovery adds `recoveringWithoutCase`, the number of RECOVERING accounts with no live recovery case, e.g. left frozen
  * by an aborted case: a count, never an id; cached like /overview, null on any error) and /overview a recovery aggregate.
+ * ATO-4: open /status gains whitelisted model and campaign components (campaigns: the hash key id, never the key; the
+ * off state with its code, e.g. infra_key_missing; graph state; counts only, never a member, key or campaign id).
  * Query parameters are validated strictly: anything outside the documented range answers 400 with a fixed message
  * (the raw input is never echoed). Errors answer with a code only (never a message).
  */
@@ -118,6 +120,13 @@ export const INGESTION_STATUS_KEYS = Object.freeze({
   ...COMMON_KEYS, topic: 'code', groupId: 'code', consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
   received: 'count', ingested: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count', preventionFailed: 'count', preventionTimeouts: 'count', notifyFailed: 'count', campaignObserved: 'count', campaignHits: 'count', campaignUnavailable: 'count', modelScored: 'count', modelUnavailable: 'count', rejectedBy: 'counts',
   lastEventTs: 'ts', lastIngestedAt: 'ts', lastFailureCode: 'code', latencyMs: 'latency'
+});
+// ATO-4 (Task 9 carry): campaign detection. keyId is the non-reversible id of the infrastructure hash key (never the key);
+// off states carry their code (infra_key_missing, disabled_by_env, ingestion_off, start_failed:<code>, stopped).
+export const CAMPAIGN_STATUS_KEYS = Object.freeze({
+  ...COMMON_KEYS, keyId: 'code', graph: 'code', ticks: 'count', tickFailed: 'count', graphFailed: 'count', lastTickAt: 'ts', lastTickMs: 'count', lastFailureCode: 'code',
+  active: 'count', edgesLastTick: 'count', campaignsFound: 'count', superseded: 'count', truncated: 'bool', graphTruncated: 'bool', graphTruncatedTicks: 'count', indexHits: 'count',
+  countersObserved: 'count', countersUnavailable: 'count', countersTimeouts: 'count', countersOverloaded: 'count', countersInFlight: 'count', countersLastFailureCode: 'code', hotHits: 'counts'
 });
 export const MODEL_STATUS_KEYS = Object.freeze({ ...COMMON_KEYS, version: 'code', backend: 'code', scored: 'count', unavailable: 'count', lastFailureCode: 'code', latencyMs: 'latency', windowSamples: 'count', breaker: 'code' });
 export const SCHEDULER_STATUS_KEYS = Object.freeze({
@@ -276,6 +285,7 @@ export function createAtoSecurityRouter({ getDb, getRuntime, getRegistry = () =>
       ...(rt && 'preventionStatus' in rt ? { prevention: componentStatus(rt.preventionStatus, rt.prevention, PREVENTION_STATUS_KEYS) } : {}),
       ...(rt && 'notificationsStatus' in rt ? { notifications: componentStatus(rt.notificationsStatus, rt.notifier, NOTIFICATION_STATUS_KEYS) } : {}),
       ...(rt && 'modelStatus' in rt ? { model: componentStatus(rt.modelStatus, rt.model, MODEL_STATUS_KEYS) } : {}),
+      ...(rt && 'campaignsStatus' in rt ? { campaigns: componentStatus(rt.campaignsStatus, rt.campaigns, CAMPAIGN_STATUS_KEYS) } : {}),
       ...(recovery ? { recovery } : {}) } });
   });
 

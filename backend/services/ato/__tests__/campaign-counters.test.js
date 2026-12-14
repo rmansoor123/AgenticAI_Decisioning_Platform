@@ -8,7 +8,7 @@ import { createInfraHasher, INFRA_KEY_RE } from '../../../agents/core/account-se
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 import { IdentityStore } from '../identity-store.js';
 import { IpReputationStore } from '../../../agents/core/account-security/ip-reputation.js';
-import { createAtoIngestion } from '../ingestion.js';
+import { createAtoIngestion, CAMPAIGN_OBSERVE_MAX_MS } from '../ingestion.js';
 
 describe('RedisCounterStore', () => {
   const fakeRedis = () => {
@@ -42,6 +42,21 @@ describe('campaign config', () => {
     expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, boost: { ...CAMPAIGN_CONFIG.boost, capBand: 'high' } })).toThrow(/capBand/);
     expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, boost: { ...CAMPAIGN_CONFIG.boost, kinds: ['asn'] } })).toThrow(/kinds/);
     expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, seeds: { ...CAMPAIGN_CONFIG.seeds, device: { ...CAMPAIGN_CONFIG.seeds.device, minAccounts: 1 } } })).toThrow(/minAccounts/);
+  });
+  it('Task 9 carry: the counter timeout never exceeds the ingestion observe cap (150 ms); the in-flight cap is bounded', () => {
+    expect(CAMPAIGN_CONFIG.counters.timeoutMs).toBeLessThanOrEqual(CAMPAIGN_OBSERVE_MAX_MS);
+    expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, counters: { ...CAMPAIGN_CONFIG.counters, timeoutMs: 151 } })).toThrow(/counters/);
+    expect(validateCampaignConfig({ ...CAMPAIGN_CONFIG, counters: { ...CAMPAIGN_CONFIG.counters, timeoutMs: 150 } })).toBeTruthy();
+    expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, counters: { ...CAMPAIGN_CONFIG.counters, maxInFlight: 0 } })).toThrow(/counters/);
+    expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, counters: { ...CAMPAIGN_CONFIG.counters, maxInFlight: 100000 } })).toThrow(/counters/);
+  });
+  it('the edge kinds and network types are defined once (campaigns/kinds.js) and re-exported by config.js', async () => {
+    const kinds = await import('../campaigns/kinds.js');
+    const config = await import('../campaigns/config.js');
+    expect(config.EDGES).toBe(kinds.EDGES);
+    expect(config.NETWORK_KINDS).toBe(kinds.NETWORK_KINDS);
+    expect([...kinds.EDGES].sort()).toEqual(['bank', 'fail', 'login', 'payout']);
+    expect(kinds.NETWORK_KINDS).toEqual(['residential', 'mobile', 'hosting', 'vpn', 'tor']);
   });
 });
 

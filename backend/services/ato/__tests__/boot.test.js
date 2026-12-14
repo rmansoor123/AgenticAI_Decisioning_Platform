@@ -543,3 +543,79 @@ describe('ATO-3 wiring (notifications, recovery with the injected verifier, hold
     expect(rec).toBeLessThan(src.indexOf("app.use('/api/ato/security',"));
   });
 });
+
+// Plan ATO-4 rulings 13-14 (amendment C-F-S1): campaign detection needs ingestion and ATO_INFRA_HASH_KEY (>= 32 chars, no
+// fallback); a missing or short key leaves it OFF (infra_key_missing) and setCampaigns is never called; ingestion unaffected.
+describe('ATO-4 campaigns', () => {
+  const KEY = 'x'.repeat(40);
+  const memCounters = async () => new (await import('../../../evaluation/shared/memory-counter-store.js')).MemoryCounterStore();
+  const memGraph = async () => new (await import('../../../evaluation/shared/memory-campaign-graph.js')).MemoryCampaignGraph();
+  const withCampaigns = async (over = {}) => {
+    const ingestion = fakeIngestion({ setCampaigns: vi.fn() });
+    const counterStore = await memCounters();
+    const graph = await memGraph();
+    const opts = base({ env: { ATO_INFRA_HASH_KEY: KEY }, createIngestion: () => ingestion, createCounterStore: () => counterStore, createGraph: () => graph, ...over });
+    return { opts, ingestion, rt: await startAtoServices(opts) };
+  };
+  it('(a) ATO_CAMPAIGNS=false -> disabled_by_env', async () => {
+    const { rt, ingestion } = await withCampaigns({ env: { ATO_CAMPAIGNS: 'false', ATO_INFRA_HASH_KEY: KEY } });
+    expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'disabled_by_env' });
+    expect(ingestion.setCampaigns).not.toHaveBeenCalled();
+    expect(rt.campaigns).toBeNull();
+  });
+  it('(b) no key, or a short key -> infra_key_missing; setCampaigns is never called; ingestion stays on', async () => {
+    for (const env of [{}, { SAFETY_ADMIN_TOKEN: 'a'.repeat(64) }, { ATO_INFRA_HASH_KEY: 'short' }]) {
+      setAtoRuntime(null);
+      const { rt, ingestion, opts } = await withCampaigns({ env });
+      expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'infra_key_missing' });
+      expect(ingestion.setCampaigns).not.toHaveBeenCalled();
+      expect(rt.campaigns).toBeNull();
+      expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+      expect(opts.log).toHaveBeenCalledWith('[ato] campaign detection OFF: infra_key_missing');
+    }
+  });
+  it('(b2) ingestion off -> ingestion_off', async () => {
+    const { rt } = await withCampaigns({ getStreamingBackendType: () => 'memory' });
+    expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'ingestion_off' });
+  });
+  it('(c) with the key and injected stores: on, wired into ingestion, graph memory, key id (never the key) in status and log', async () => {
+    const { rt, ingestion, opts } = await withCampaigns();
+    expect(rt.campaignsStatus).toMatchObject({ enabled: true, reason: null });
+    expect(rt.campaignsStatus.keyId).toMatch(/^[0-9a-f]{8}$/);
+    expect(ingestion.setCampaigns).toHaveBeenCalledWith(rt.campaigns);
+    expect(rt.campaigns.status()).toMatchObject({ graph: 'memory', keyId: rt.campaignsStatus.keyId });
+    const logged = opts.log.mock.calls.map(c => String(c[0])).join('\n');
+    expect(logged).toMatch(/\[ato\] campaign detection on/);
+    expect(logged).toContain(rt.campaignsStatus.keyId);
+    expect(logged).not.toContain(KEY);
+    await stopAtoServices({ log: vi.fn() });
+  });
+  it('(d) migration 025 missing -> on with a reason (counters only), graph off', async () => {
+    const getDb = () => ({ count: vi.fn(async (t) => { if (t === 'ato_campaigns') throw Object.assign(new Error('relation does not exist'), { code: '42P01' }); return 0; }) });
+    const { rt } = await withCampaigns({ getDb });
+    expect(rt.campaignsStatus).toMatchObject({ enabled: true, reason: 'migration_025_missing' });
+    expect(rt.campaigns.status().graph).toBe('off');
+    await stopAtoServices({ log: vi.fn() });
+  });
+  it('(d2) GRAPH_BACKEND other than neo4j and no injected graph -> graph_backend_not_neo4j (counters keep running)', async () => {
+    const { rt } = await withCampaigns({ env: { ATO_INFRA_HASH_KEY: KEY, GRAPH_BACKEND: 'memory' }, createGraph: null });
+    expect(rt.campaignsStatus).toMatchObject({ enabled: true, reason: 'graph_backend_not_neo4j' });
+    expect(rt.campaigns.status().graph).toBe('off');
+    await stopAtoServices({ log: vi.fn() });
+  });
+  it('(d3) a module load failure -> start_failed:<code>; ingestion unaffected', async () => {
+    const { rt, ingestion } = await withCampaigns({ loadCampaigns: async () => { throw Object.assign(new Error('x'), { code: 'BAD_MOD' }); } });
+    expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'start_failed:BAD_MOD' });
+    expect(ingestion.setCampaigns).not.toHaveBeenCalled();
+    expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
+  });
+  it('(e) stopAtoServices stops the campaign service (status stopped)', async () => {
+    const { rt } = await withCampaigns();
+    const svc = rt.campaigns;
+    const stop = vi.spyOn(svc, 'stop');
+    await stopAtoServices({ log: vi.fn() });
+    expect(stop).toHaveBeenCalled();
+    expect(rt.campaigns).toBeNull();
+    expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'stopped' });
+  });
+});

@@ -24,6 +24,14 @@
  * ATO-4 model (plan ATO-4 ruling 10): attachModel runs right after ingestion (lazily loads ./model/*, needs ingestion, a valid
  * meta.json and TRITON_URL or an injected createModelBackend); failure-isolated with a code-only reason (disabled_by_env |
  * ingestion_off | triton_url_missing | meta_invalid:<code> | start_failed:<code>). The model never changes a decision in shadow.
+ * ATO-4 campaigns (plan ATO-4 rulings 13-14; amendment C-F-S1): attachCampaigns runs after attachModel. It needs ingestion
+ * (setCampaigns) and ATO_INFRA_HASH_KEY (>= 32 chars, resolved by campaigns/hash-key.js; NO fallback to any other secret):
+ * a missing or short key leaves it OFF with reason infra_key_missing and setCampaigns is never called, so ingestion stores
+ * no keyed device / payout keys and is otherwise unaffected. Counters run on Redis (or an injected store); the graph job
+ * needs migration 025 and GRAPH_BACKEND=neo4j (or an injected createGraph), else it is off with a reason while the counters
+ * keep running. Neo4j is never contacted at boot (the schema is ensured on the first tick). Reasons: disabled_by_env |
+ * ingestion_off | infra_key_missing | start_failed:<code> | stopped; when on, migration_025_missing |
+ * graph_backend_not_neo4j | db_probe_failed:<code> (graph off) or null. campaignsStatus carries the key id when on.
  * ATO-3 attach order: ingestion -> notifications -> prevention (with the notifier) -> recovery (with the notifier, the
  * injected verifier, the live safety audit and label store) -> scheduler. Each is failure-isolated with a code-only reason
  * and lazily loaded (`./notifications/notifier.js`, `./recovery/service.js`). Notifications and recovery do not need
@@ -65,10 +73,10 @@ async function ingestionFactory(createIngestion, loadIngestion, off) {
   }
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, createVerifier = null, loadNotifications = loadNotificationsModule, loadRecovery = loadRecoveryModule, loadModel = () => import('./model/model-scorer.js'), loadMeta = () => import('./model/model-meta.js'), createModelBackend = null, now = Date.now, log = console.log }) {
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = loadIngestionModule, startSchedule = null, runTick = null, getSafetyRuntime = null, createReviewer = null, getReviewAgent = null, loadPrevention = loadPreventionModule, createVerifier = null, loadNotifications = loadNotificationsModule, loadRecovery = loadRecoveryModule, loadModel = () => import('./model/model-scorer.js'), loadMeta = () => import('./model/model-meta.js'), createModelBackend = null, loadCampaigns = () => import('./campaigns/service.js'), createCounterStore = null, createGraph = null, now = Date.now, log = console.log }) {
   const runtime = {
     ingestion: null, streaming: null, ingestionStatus: { enabled: false, reason: null }, scheduler: null, schedulerStatus: { enabled: false, reason: 'disabled_by_env' }, prevention: null, preventionStatus: { enabled: false, reason: 'ingestion_off' },
-    notifier: null, notificationsStatus: { enabled: false, reason: 'not_started' }, model: null, modelStatus: { enabled: false, reason: 'not_started' }, recovery: null, recoveryStatus: { enabled: false, reason: 'not_started' }
+    notifier: null, notificationsStatus: { enabled: false, reason: 'not_started' }, model: null, modelStatus: { enabled: false, reason: 'not_started' }, campaigns: null, campaignsStatus: { enabled: false, reason: 'not_started' }, recovery: null, recoveryStatus: { enabled: false, reason: 'not_started' }
   };
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
@@ -91,6 +99,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   }
   log(runtime.ingestionStatus.enabled ? `[ato] ingestion on (Kafka ${AUTH_TOPIC}, group ${INGESTION_GROUP})` : `[ato] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   await attachModel(runtime, { env, loadModel, loadMeta, createModelBackend, log });
+  await attachCampaigns(runtime, { env, getDb, loadCampaigns, createCounterStore, createGraph, log });
   await attachNotifications(runtime, { env, getDb, loadNotifications, log });
   await attachPrevention(runtime, { env, getDb, getSafetyRuntime, createReviewer, getReviewAgent, loadPrevention, log });
   await attachRecovery(runtime, { env, getDb, getSafetyRuntime, createVerifier, loadRecovery, log });
@@ -128,6 +137,49 @@ async function attachModel(runtime, { env, loadModel, loadMeta, createModelBacke
     log(`[ato] model on (${meta.version} via ${backend.kind}; shadow unless TS-ATO-MODEL is promoted; ready: ${ready ? 'yes' : 'no, calls fail open'})`);
   } catch (err) {
     runtime.ingestion?.setModel?.(null);
+    off(`start_failed:${errorCode(err)}`);
+  }
+}
+
+/** Plan ATO-4 rulings 13-14: campaign detection needs ingestion and the infrastructure hash key (C-F-S1). Counters run on
+ *  Redis (failure-soft: Redis down -> observe answers unavailable fast); the graph job needs migration 025 and
+ *  GRAPH_BACKEND=neo4j (else it is off with a reason while the counters keep running). Never in-memory in production. */
+async function attachCampaigns(runtime, { env, getDb, loadCampaigns, createCounterStore, createGraph, log }) {
+  const off = (reason) => { runtime.campaigns = null; runtime.campaignsStatus = { enabled: false, reason }; log(`[ato] campaign detection OFF: ${reason}`); };
+  if (String(env.ATO_CAMPAIGNS ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  if (!runtime.ingestion || typeof runtime.ingestion.setCampaigns !== 'function') return off('ingestion_off');
+  let service = null;
+  try {
+    const { resolveInfraSecret } = await import('./campaigns/hash-key.js');
+    const { secret, source, reason } = resolveInfraSecret(env);
+    if (!secret) return off(reason);   // infra_key_missing: never derived from another secret; the key is never logged
+    const mod = await loadCampaigns();
+    let storeReason = null;
+    try { await getDb().count('ato_campaigns'); } catch (err) { storeReason = isMissingAtoTable(err) ? 'migration_025_missing' : `db_probe_failed:${errorCode(err)}`; }
+    let counterStore = createCounterStore?.() ?? null;
+    if (!counterStore) {
+      const [{ RedisCounterStore }, redis] = await Promise.all([import('./campaigns/redis-counter-store.js'), import('../../shared/common/redis-client.js')]);
+      counterStore = new RedisCounterStore({ getRedis: redis.getRedisClient, isAvailable: redis.isRedisAvailable });
+    }
+    let graph = null;
+    if (!storeReason) {
+      if (createGraph) graph = createGraph();
+      else if (String(env.GRAPH_BACKEND ?? '').toLowerCase() === 'neo4j') {
+        const [{ Neo4jCampaignGraph }, client] = await Promise.all([import('./campaigns/neo4j-graph.js'), import('../../graph/neo4j-client.js')]);
+        graph = new Neo4jCampaignGraph({ getDriver: client.getNeo4jDriver, timeoutMs: mod.CAMPAIGN_CONFIG?.graph?.timeoutMs });
+      } else storeReason = 'graph_backend_not_neo4j';
+    }
+    service = mod.createCampaignService({ getDb, secret, counterStore, graph, withStore: !storeReason, log });
+    await service.start();
+    runtime.ingestion.setCampaigns(service);
+    runtime.campaigns = service;
+    runtime.campaignsStatus = { enabled: true, reason: storeReason, keyId: service.hasher.keyId };
+    log(`[ato] campaign detection on (counters ${createCounterStore ? 'injected' : 'redis'}, graph ${graph ? graph.kind : `off: ${storeReason}`}, key ${source} id ${service.hasher.keyId}; boost changes would-have records only while ATO policies are shadow)`);
+  } catch (err) {
+    if (service) {
+      try { await service.stop({ timeoutMs: 500 }); } catch { /* best effort */ }
+      runtime.ingestion?.setCampaigns?.(null);   // a service may have been wired before the failure
+    }
     off(`start_failed:${errorCode(err)}`);
   }
 }
@@ -311,6 +363,13 @@ export async function stopAtoServices({ timeoutMs = STOP_TIMEOUT_MS, log = conso
       // ATO-3: notifications (and recovery) run without ingestion; their notifier still drains at shutdown.
       const drained = await stopNotifier(runtime, { deadline, timeout, log });
       return drained === null ? 'idle' : drained;
+    }
+    // ATO-4: the campaign service before ingestion (its timers stop; an in-flight graph tick gets the shared budget).
+    const campaigns = runtime.campaigns;
+    if (campaigns) {
+      runtime.campaigns = null;
+      runtime.campaignsStatus = { enabled: false, reason: 'stopped' };
+      if ((await Promise.race([Promise.resolve().then(() => campaigns.stop({ timeoutMs: Math.max(0, deadline - Date.now()) })).then(() => 'stopped'), timeout])) === 'timeout') log('[ato] campaigns stop: stop_timeout');
     }
     runtime.ingestion = null;
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
