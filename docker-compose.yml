@@ -247,13 +247,16 @@ services:
 
   triton:
     image: nvcr.io/nvidia/tritonserver:24.01-py3
+    # Host ports 8010-8012: localhost:8000 belongs to the evaluation service (backend/evaluation, uvicorn).
+    # --exit-on-error=false / --strict-readiness=false: a model folder without weights (onboarding-risk-v1) must not stop
+    # the server or mark it unready; each model reports its own state (/v2/models/<name>/ready).
     ports:
-      - "8000:8000"
-      - "8001:8001"
-      - "8002:8002"
+      - "8010:8000"
+      - "8011:8001"
+      - "8012:8002"
     volumes:
       - ./backend/ml-training/model-repository:/models
-    command: tritonserver --model-repository=/models --strict-model-config=false
+    command: tritonserver --model-repository=/models --strict-model-config=false --exit-on-error=false --strict-readiness=false
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/v2/health/ready"]
       interval: 10s
