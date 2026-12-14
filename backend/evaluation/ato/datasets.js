@@ -19,8 +19,8 @@ export function syntheticSellers(count, seed) {
   return Array.from({ length: count }, (_, i) => ({ sellerId: `SLR-CAL-${seed}-${String(i + 1).padStart(3, '0')}`, country: COUNTRIES[(seed + i) % COUNTRIES.length] }));
 }
 
-export function planFor(seed, { sellers = DATASET_DEFAULTS.sellers, minutes = DATASET_DEFAULTS.minutes, historyDays = DATASET_DEFAULTS.historyDays, anchor = DEFAULT_ANCHOR } = {}) {
-  return planRun({ runId: `CAL-${seed}`, seed, sellers: syntheticSellers(sellers, seed), anchorMs: Date.parse(anchor), minutes, historyDays, campaigns: [...CAMPAIGN_TYPES] });
+export function planFor(seed, { sellers = DATASET_DEFAULTS.sellers, minutes = DATASET_DEFAULTS.minutes, historyDays = DATASET_DEFAULTS.historyDays, anchor = DEFAULT_ANCHOR, campaigns = CAMPAIGN_TYPES } = {}) {
+  return planRun({ runId: `CAL-${seed}`, seed, sellers: syntheticSellers(sellers, seed), anchorMs: Date.parse(anchor), minutes, historyDays, campaigns: [...campaigns] });
 }
 
 export async function buildDataset(seed, opts = {}) {

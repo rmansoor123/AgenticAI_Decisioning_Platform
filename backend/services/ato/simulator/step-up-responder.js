@@ -27,7 +27,7 @@ export function createStepUpResponder({ labels, seed = 0 }) {
       let pass;
       if (actor === null) pass = roll < RESPONDER_RULES.legitPassRate;
       else if (actor === 'sim_swap') pass = challenge.method === 'sms';
-      else if (actor === 'phishing') pass = roll >= RESPONDER_RULES.phishingFailRate;
+      else if (actor === 'phishing' || actor === 'takeover_ring') pass = roll >= RESPONDER_RULES.phishingFailRate;
       else if (actor === 'mfa_fatigue') pass = challenge.method === 'push';
       else if (actor === 'session_hijack') pass = roll >= RESPONDER_RULES.hijackFailRate;
       else pass = false;   // credential stuffing and anything unknown

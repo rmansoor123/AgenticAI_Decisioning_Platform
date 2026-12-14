@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { planRun, CAMPAIGN_TYPES } from '../simulator/plan.js';
+import { planRun, CAMPAIGN_TYPES, ALL_CAMPAIGN_TYPES } from '../simulator/plan.js';
 import { ATTACK_USER_AGENTS, ATTACKER_CITIES, USER_AGENTS, ensureMethodCoverage } from '../simulator/personas.js';
 import { IpAllocator, IP_SPANS, ipIndexOf, networkTypeOf } from '../simulator/ip-pool.js';
 
@@ -56,8 +56,8 @@ describe('I2: no ground-truth token in any emitted field', () => {
     for (const e of plan.events.filter(x => x.deviceFingerprint != null)) expect(e.deviceFingerprint).toMatch(/^fp:[0-9a-f]{24}$/);
   });
   it('every value attackers emit is also emitted by benign traffic (vocabulary and ranges), for several seeds', () => {
-    for (const seed of [7, 11, 23]) {
-      const { attack, benign } = split(seed === 7 ? plan : planRun(args({ seed })));
+    for (const seed of [7, 11, 23, 'ring']) {
+      const { attack, benign } = split(seed === 7 ? plan : seed === 'ring' ? planRun(args({ campaigns: ALL_CAMPAIGN_TYPES })) : planRun(args({ seed })));
       for (const f of [e => e.type, e => e.channel, e => e.outcome, e => e.mfaMethod, e => e.change?.field, e => e.userAgent, e => e.geo && `${e.geo.country}:${e.geo.city}`, e => networkTypeOf(e.ip)]) {
         const b = values(benign, f);
         for (const v of values(attack, f)) expect(b.has(v), `attacker-only value ${v}`).toBe(true);
@@ -167,9 +167,9 @@ const JOINTS = {
 const SIGNAL_WHITELIST = new Set([]);
 
 describe('joint values (N1)', () => {
-  for (const seed of [7, 11, 23]) {
+  for (const seed of [7, 11, 23, 'ring']) {
     it(`every attacker (UA, channel), (UA, network) and (city, network, channel) occurs in benign traffic (seed ${seed})`, () => {
-      const { attack: a, benign: b } = split(seed === 7 ? plan : planRun(args({ seed })));
+      const { attack: a, benign: b } = split(seed === 7 ? plan : seed === 'ring' ? planRun(args({ campaigns: ALL_CAMPAIGN_TYPES })) : planRun(args({ seed })));
       for (const [name, f] of Object.entries(JOINTS)) {
         const seen = new Set(b.map(f));
         const only = [...new Set(a.map(f))].filter(v => !seen.has(v) && !SIGNAL_WHITELIST.has(`${name}:${v}`));
@@ -177,7 +177,7 @@ describe('joint values (N1)', () => {
       }
     });
     it(`no rule "attack UA AND (channel != api OR network != hosting)" catches > 40% of attacker device events (seed ${seed})`, () => {
-      const { attack: a } = split(seed === 7 ? plan : planRun(args({ seed })));
+      const { attack: a } = split(seed === 7 ? plan : seed === 'ring' ? planRun(args({ campaigns: ALL_CAMPAIGN_TYPES })) : planRun(args({ seed })));
       const devices = a.filter(e => e.deviceFingerprint);
       const tool = new Set(ATTACK_USER_AGENTS);
       const caught = devices.filter(e => tool.has(e.userAgent) && (e.channel !== 'api' || net(e) !== 'hosting'));

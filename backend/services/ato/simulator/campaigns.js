@@ -3,7 +3,7 @@
  *  (ruling 11): MFA prompts come only from the account's configured MFA at login. Targets never overlap within a run. */
 import { hashInt } from './rng.js';
 import { ATTACKER_CITIES, ATTACK_INFRA, USER_AGENTS } from './personas.js';
-import { MIN, emitLogin, bankFor, stagesOf, fingerprintFor, changedEmailFor, phoneFor, payoutAmount } from './plan-builder.js';
+import { MIN, DAY, emitLogin, bankFor, stagesOf, fingerprintFor, changedEmailFor, phoneFor, payoutAmount } from './plan-builder.js';
 
 // Fix round 2: browser-based attackers (phishing, hijack, MFA fatigue) use a common browser UA drawn from the same pool
 // benign sellers use; the hijacker replays the cookie through a VPN exit.
@@ -126,4 +126,40 @@ function mfaFatigue(b, { members, rng, campaignId, liveFrom, liveTo, taken, runI
   return { targets: [record(b, { campaignId, attackType: 'mfa_fatigue', member: m, sessionIds: [login.sessionId], keys })] };
 }
 
-export const CAMPAIGNS = Object.freeze({ credential_stuffing: credentialStuffing, phishing, sim_swap: simSwap, session_hijack: sessionHijack, mfa_fatigue: mfaFatigue });
+// ATO-4 (plan ruling 16): one actor takes over several accounts from ONE attacker device through residential proxies,
+// moves each account's payout to ONE mule account and requests a payout, 12 minutes apart. The mule token is derived
+// from the campaign only (never from a seller), so it is shared. Baits (unlabelled, benign): two accounts of one small
+// business, where the second logs in once from the first one's device (a shared device) and adopts the first one's payout
+// account during history (a shared payout account), from its own home IP. Both are real false-positive sources for
+// shared-device and shared-payout-account rules. Opt-in only (not in CAMPAIGN_TYPES).
+const muleBank = (runId, campaignId) => bankFor(runId, `mule:${campaignId}`, campaignId, hashInt(`${campaignId}:mule`));
+const RING_SPAN = 32 * MIN;
+
+function takeoverRing(b, { members, rng, campaignId, liveFrom, liveTo, taken, runId, alloc, methodAt }) {
+  // A-m2: staggered victims need ~30 min plus the MFA lead; a shorter live window would push events past the anchor.
+  if (liveTo - (liveFrom + MIN) < RING_SPAN) return { skipped: 'window_too_short' };
+  const t0 = startAt(rng, liveFrom + MIN, liveTo, RING_SPAN);
+  const victims = pickTargets(members, rng, taken, 3, () => true);
+  if (victims.length < 2) return { skipped: 'not_enough_targets' };
+  const device = atkDevice(runId, campaignId, 0);
+  const userAgent = rng.pick(USER_AGENTS);
+  const mule = muleBank(runId, campaignId);
+  const ids = victims.map((m, i) => {
+    const sellerId = m.seller.sellerId;
+    const ts = t0 + i * 12 * MIN;
+    const login = emitLogin(b, { sellerId, deviceFingerprint: device, ip: alloc.ip('residential', `${campaignId}:proxy:${i}`), geo: attackerGeo(campaignId, i), userAgent, mfa: methodAt(sellerId, ts - 20_000), ts });
+    const keys = [...login.keys];
+    keys.push(b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: mule }, ts: ts + 3 * MIN }));
+    keys.push(b.emit({ ...login.base, type: 'PAYOUT_REQUESTED', outcome: 'success', amount: payoutAmount(rng), ts: ts + 6 * MIN }));
+    return record(b, { campaignId, attackType: 'takeover_ring', member: m, sessionIds: [login.sessionId], keys });
+  });
+  const [owner, partner] = pickTargets(members, rng, taken, 2, () => true);   // bait accounts are never attack targets
+  if (owner && partner) {
+    const ts = Math.floor(liveFrom / DAY) * DAY - 3 * DAY + rng.pick(partner.persona.loginHours) * 3600e3 + rng.int(0, 59) * MIN;
+    const login = emitLogin(b, { sellerId: partner.seller.sellerId, deviceFingerprint: owner.fingerprints[0], ip: partner.homeIp, geo: { ...partner.persona.home }, userAgent: partner.persona.userAgents[0], mfa: methodAt(partner.seller.sellerId, ts - 20_000), ts });
+    b.emit({ ...login.base, type: 'BANK_CHANGED', outcome: 'success', change: { field: 'bank', after: bankFor(runId, owner.seller.sellerId, 'initial', hashInt(`last4:${owner.seller.sellerId}`)) }, ts: ts + 5 * MIN });
+  }
+  return { targets: ids };
+}
+
+export const CAMPAIGNS = Object.freeze({ credential_stuffing: credentialStuffing, phishing, sim_swap: simSwap, session_hijack: sessionHijack, mfa_fatigue: mfaFatigue, takeover_ring: takeoverRing });

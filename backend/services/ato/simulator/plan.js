@@ -15,12 +15,17 @@ import { personaFor, ensureMethodCoverage, ensureDiversity } from './personas.js
 import { PlanBuilder, MIN, DAY, bankFor, fingerprintFor, phoneFor } from './plan-builder.js';
 import { planBenign } from './benign.js';
 import { CAMPAIGNS } from './campaigns.js';
-import { ATTACK_TYPES } from './ground-truth-store.js';
+import { ATTACK_TYPES, ALL_ATTACK_TYPES } from './ground-truth-store.js';
 
-export const CAMPAIGN_TYPES = ATTACK_TYPES;
+export const CAMPAIGN_TYPES = ATTACK_TYPES;   // the default set (unchanged since ATO-1)
+export const RING_CAMPAIGN = 'takeover_ring';
+export const OPT_IN_CAMPAIGN_TYPES = Object.freeze([RING_CAMPAIGN]);
+export const ALL_CAMPAIGN_TYPES = ALL_ATTACK_TYPES;
 export const MIN_SELLERS_WITH_CAMPAIGNS = 8;
 // Campaigns with target constraints go first so their eligible accounts are still free.
-const PROCESS_ORDER = Object.freeze(['mfa_fatigue', 'sim_swap', 'credential_stuffing', 'phishing', 'session_hijack']);
+// The ring goes last, so adding it never changes which accounts the five default campaigns pick (their RNG streams and
+// the IP allocation before it are untouched).
+const PROCESS_ORDER = Object.freeze(['mfa_fatigue', 'sim_swap', 'credential_stuffing', 'phishing', 'session_hijack', RING_CAMPAIGN]);
 const iso = (ms) => new Date(ms).toISOString();
 
 // Every address comes from the plan's one IpAllocator (fix round 1): VPN and Tor exits are shared by several sellers,
@@ -61,7 +66,7 @@ export function planRun({ runId, idPrefix = runId, seed, worldSeed = DEFAULT_WOR
   // M3: the benign bait and diversity need >= 6 days (conference days anchor-5/-4, chores from anchor-3).
   if (!Number.isInteger(historyDays) || historyDays < 6 || historyDays > 30) throw new Error('historyDays must be an integer 6-30');
   if (!Number.isFinite(anchorMs)) throw new Error('anchorMs must be a timestamp');
-  const unknown = campaigns.filter(c => !CAMPAIGN_TYPES.includes(c));
+  const unknown = campaigns.filter(c => !ALL_CAMPAIGN_TYPES.includes(c));
   if (unknown.length) throw new Error(`unknown campaign(s): ${unknown.join(',')}`);
   if (!Array.isArray(sellers) || sellers.length === 0) throw new Error('sellers must be a non-empty array');
   for (const s of sellers) if (!SELLER_ID_RE.test(String(s?.sellerId))) throw new Error('invalid sellerId');

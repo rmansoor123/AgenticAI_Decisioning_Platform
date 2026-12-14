@@ -15,7 +15,7 @@ import { parseFlags } from '../../../evaluation/safety/classifier/cli-args.js';
 import { EventStore } from '../../../agents/core/account-security/events.js';
 import { ACCOUNT_FIELD, AUTH_TOPIC, RUN_ID_RE } from '../constants.js';
 import { isMissingAtoTable } from '../tables.js';
-import { planRun, CAMPAIGN_TYPES, MIN_SELLERS_WITH_CAMPAIGNS } from './plan.js';
+import { planRun, CAMPAIGN_TYPES, ALL_CAMPAIGN_TYPES, MIN_SELLERS_WITH_CAMPAIGNS } from './plan.js';
 import { compactTs } from './plan-builder.js';
 import { selectSellers, writeRun } from './runner.js';
 import { cleanupRun, countRunRows } from './cleanup.js';
@@ -30,7 +30,7 @@ export const USAGE = `Usage: npm run ato:simulate -- --seed N [--minutes 60] [--
        npm run ato:simulate -- --status <runId>
   --seed N          integer seed (required for a run); the same inputs give the same events
   --minutes M       simulated live window ending at --anchor (30-240, default 60); attacks happen inside it
-  --campaigns LIST  comma list of ${CAMPAIGN_TYPES.join(', ')}; 'none' = benign only (default: all five)
+  --campaigns LIST  comma list of ${ALL_CAMPAIGN_TYPES.join(', ')}; 'none' = benign only (default: the five; takeover_ring is opt-in)
   --sellers K       sellers in the run (1-100, default 30; at least ${MIN_SELLERS_WITH_CAMPAIGNS} with campaigns); only sellers not in an uncleaned run
   --history-days D  backdated benign history before the window (6-30, default 14), so baselines exist
   --max-events E    refuse a plan above E events before writing anything (1-${HARD_MAX_EVENTS}, default 20000)
@@ -61,7 +61,7 @@ export function parseOptions(values, nowMs) {
   const seed = int(values.seed, 'seed', 0, 2147483647);
   const campaigns = values.campaigns === undefined ? [...CAMPAIGN_TYPES]
     : values.campaigns === 'none' ? [] : values.campaigns.split(',').map(s => s.trim()).filter(Boolean);
-  const unknown = campaigns.filter(c => !CAMPAIGN_TYPES.includes(c));
+  const unknown = campaigns.filter(c => !ALL_CAMPAIGN_TYPES.includes(c));
   if (unknown.length) throw new Error(`unknown campaign(s): ${unknown.join(',')}`);
   const sellers = int(values.sellers, 'sellers', 1, 100, 30);
   if (campaigns.length && sellers < MIN_SELLERS_WITH_CAMPAIGNS) throw new Error(`--sellers must be >= ${MIN_SELLERS_WITH_CAMPAIGNS} with campaigns`);
