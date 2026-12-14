@@ -27,7 +27,7 @@ describe('meta.json (committed by Task 4)', () => {
 
 describe('ModelScorer', () => {
   it('scores half up and bands with meta.bands', async () => {
-    expect([0.004, 0.005, 0.994, 0.995].map(scoreFromProbability)).toEqual([0, 1, 99, 100]);
+    expect([0.004, 0.005, 0.994, 0.995].map(scoreFromProbability)).toEqual([0, 0, 99, 100]);   // float32 parity: fround(0.005) < 0.005
     expect(modelBandFor(meta.bands.highFrom, meta.bands)).toBe('high');
     const s = new ModelScorer({ meta, backend: lookupBackend(new Map([['E1', 0.995]])) });
     expect(await s.score({ signal, eventId: 'E1' })).toMatchObject({ version: 'ato-risk-v1', value: 100, band: 'high', status: 'ok', reason: null });
@@ -39,6 +39,8 @@ describe('ModelScorer', () => {
     expect(await hung.score({ signal })).toMatchObject({ status: 'unavailable', reason: 'timeout' });
     const missing = new ModelScorer({ meta, backend: lookupBackend(new Map()) });
     expect(await missing.score({ signal, eventId: 'NOPE' })).toMatchObject({ status: 'unavailable', reason: 'not_scored' });
+    const odd = new ModelScorer({ meta, backend: { kind: 'triton', predict: async () => ({ ok: false, reason: 'secret 10.0.0.1 leaked' }) } });
+    expect(await odd.score({ signal })).toMatchObject({ status: 'unavailable', reason: 'backend_error' });
     const throwing = new ModelScorer({ meta, backend: { kind: 'triton', predict: async () => { throw new Error('boom with secret text'); } } });
     const r = await throwing.score({ signal });
     expect(r).toMatchObject({ status: 'unavailable', reason: 'error' });

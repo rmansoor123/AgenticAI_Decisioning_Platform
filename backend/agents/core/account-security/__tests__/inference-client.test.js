@@ -63,3 +63,71 @@ describe('createInferenceClient', () => {
     expect(await make(async () => { throw new Error('x'); }).ready()).toBe(false);
   });
 });
+
+describe('createInferenceClient hardening', () => {
+  const abortable = (init) => new Promise((_r, rej) => init.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+  it('an abort during the body read is a timeout', async () => {
+    const f = async (_u, init) => ({ ok: true, status: 200, json: () => abortable(init) });
+    expect(await make(f, { timeoutMs: 20 }).infer(v())).toEqual({ ok: false, reason: 'timeout' });
+  });
+  it('positiveIndex 0 and batch order are honoured', async () => {
+    const body = { outputs: [{ name: 'probabilities', data: [0.1, 0.9, 0.3, 0.7, 0.5, 0.5] }] };
+    expect(await make(async () => res(200, body), { positiveIndex: 0 }).infer(v(3))).toEqual({ ok: true, probs: [0.1, 0.3, 0.5] });
+    expect(await make(async () => res(200, body)).infer(v(3))).toEqual({ ok: true, probs: [0.9, 0.7, 0.5] });
+  });
+  it('failures older than windowMs do not count toward the breaker', async () => {
+    let t = 0;
+    const c = make(async () => res(500, {}), { now: () => t });
+    for (let i = 0; i < 4; i++) { await c.infer(v()); t += 20000; }
+    expect(c.status().state).toBe('CLOSED');   // only 3 of the 4 are inside 60 s when the 5th lands
+    await c.infer(v());
+    expect(c.status().state).toBe('CLOSED');
+  });
+  it('half-open admits one probe; a second caller is refused; probing clears after a failed probe', async () => {
+    let t = 0;
+    let release;
+    const gate = new Promise(r => { release = r; });
+    let n = 0;
+    const f = vi.fn(async () => { n++; if (n === 6) { await gate; return res(500, {}); } return res(500, {}); });
+    const c = make(f, { now: () => t });
+    for (let i = 0; i < 5; i++) await c.infer(v());
+    t += 30001;
+    const probe = c.infer(v());
+    expect(await c.infer(v())).toEqual({ ok: false, reason: 'breaker_open' });
+    expect(f).toHaveBeenCalledTimes(6);
+    release();
+    expect(await probe).toEqual({ ok: false, reason: 'http_500' });
+    expect(c.status()).toMatchObject({ state: 'OPEN', breakerOpens: 2 });
+    t += 30001;
+    await c.infer(v());   // a new probe is allowed: probing was cleared
+    expect(f).toHaveBeenCalledTimes(7);
+  });
+  it('a stale call finishing during half-open cannot close or re-open the breaker', async () => {
+    let t = 0;
+    let finishStale;
+    let n = 0;
+    const f = vi.fn(async (_u, init) => {
+      n++;
+      if (n === 1) return new Promise(r => { finishStale = () => r(res(200, okBody([0.5]))); });   // stale, slow
+      if (n <= 6) return res(500, {});
+      return abortable(init);   // the half-open probe hangs until its own timeout
+    });
+    const c = make(f, { now: () => t, timeoutMs: 40 });
+    const stale = c.infer(v());
+    for (let i = 0; i < 5; i++) await c.infer(v());
+    expect(c.status().state).toBe('OPEN');
+    t += 30001;
+    const probe = c.infer(v());   // half-open
+    finishStale();
+    expect(await stale).toEqual({ ok: true, probs: [0.5] });
+    expect(c.status().state).toBe('HALF_OPEN');   // the stale success did not close it
+    expect(await probe).toEqual({ ok: false, reason: 'timeout' });
+    expect(c.status()).toMatchObject({ state: 'OPEN', breakerOpens: 2 });
+  });
+  it('cancels unread bodies on non-ok responses and in ready()', async () => {
+    const cancel = vi.fn(async () => {});
+    await make(async () => ({ ok: false, status: 503, body: { cancel } })).infer(v());
+    await make(async () => ({ ok: true, status: 200, body: { cancel } })).ready();
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+});

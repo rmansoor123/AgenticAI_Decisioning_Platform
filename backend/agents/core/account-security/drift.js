@@ -14,7 +14,7 @@ export function featureBin(v) {
   if (v <= 0.75) return 4;
   return 5;
 }
-export const scoreBin = (s) => Math.min(9, Math.max(0, Math.floor(Number(s) / 10)));
+export const scoreBin = (s) => (Number.isFinite(Number(s)) ? Math.min(9, Math.max(0, Math.floor(Number(s) / 10))) : 0);
 
 export function shares(values, binOf, n) {
   const c = Array(n).fill(0);

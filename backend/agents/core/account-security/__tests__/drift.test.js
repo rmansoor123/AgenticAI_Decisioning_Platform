@@ -6,6 +6,7 @@ describe('drift', () => {
   it('bins exactly like ato_train.py (shared vectors)', () => {
     expect([-1, 0, 0.1, 0.25, 0.26, 0.5, 0.75, 0.76, 1].map(featureBin)).toEqual([0, 1, 2, 2, 3, 3, 4, 5, 5]);
     expect([0, 9, 10, 99, 100].map(scoreBin)).toEqual([0, 0, 1, 9, 9]);
+    expect([NaN, undefined, Infinity].map(scoreBin)).toEqual([0, 0, 0]);
   });
   it('psi is 0 for identical shares and grows with the shift', () => {
     const e = [0.5, 0.5];

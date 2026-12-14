@@ -23,19 +23,21 @@ export function createInferenceClient({ baseUrl, model, input = 'features', outp
   let openedAt = 0;
   let probing = false;
   let recent = [];
+  let epoch = 0;   // bumped on every breaker transition; a completion from an older epoch cannot move the breaker
 
-  const open = () => { state = 'OPEN'; openedAt = now(); stats.breakerOpens++; };
-  const fail = (reason) => {
+  const open = () => { state = 'OPEN'; epoch++; openedAt = now(); stats.breakerOpens++; };
+  const fail = (reason, at) => {
     stats.failed++;
     stats.lastFailureCode = reason;
     if (reason === 'timeout') stats.timeouts++;
+    if (at !== epoch) return { ok: false, reason };
     if (state === 'HALF_OPEN') { open(); return { ok: false, reason }; }
     const t = now();
     recent = [...recent.filter(x => t - x < windowMs), t];
     if (state === 'CLOSED' && recent.length >= failures) open();
     return { ok: false, reason };
   };
-  const succeed = (probs) => { stats.ok++; if (state === 'HALF_OPEN') { state = 'CLOSED'; recent = []; } return { ok: true, probs }; };
+  const succeed = (probs, at) => { stats.ok++; if (at === epoch && state === 'HALF_OPEN') { state = 'CLOSED'; epoch++; recent = []; } return { ok: true, probs }; };
   /** One request bounded by one timer; `readBody` runs inside the same bound. */
   const timed = async (path, init, ms, readBody = false) => {
     const ctrl = new AbortController();
@@ -43,7 +45,7 @@ export function createInferenceClient({ baseUrl, model, input = 'features', outp
     timer.unref?.();
     try {
       const res = await fetchImpl(`${base}${path}`, { ...init, signal: ctrl.signal, redirect: 'error' });
-      if (!readBody || !res.ok) return { res, body: undefined };
+      if (!readBody || !res.ok) { try { await res.body?.cancel?.(); } catch { /* ignore */ } return { res, body: undefined }; }
       try { return { res, body: await res.json() }; } catch (err) { if (err?.name === 'AbortError') throw err; return { res, body: undefined }; }
     } finally { clearTimeout(timer); }
   };
@@ -53,29 +55,30 @@ export function createInferenceClient({ baseUrl, model, input = 'features', outp
     if (!d || vectors.some(v => !Array.isArray(v) || v.length !== d || v.some(x => typeof x !== 'number' || !Number.isFinite(x)))) return { ok: false, reason: 'bad_input' };
     if (state === 'OPEN') {
       if (now() - openedAt < cooldownMs) return { ok: false, reason: 'breaker_open' };
-      state = 'HALF_OPEN';
+      state = 'HALF_OPEN'; epoch++;
     }
     let isProbe = false;
     if (state === 'HALF_OPEN') { if (probing) return { ok: false, reason: 'breaker_open' }; probing = true; isProbe = true; }
     stats.calls++;
+    const at = epoch;
     const t0 = now();
     try {
       let out;
       try {
         out = await timed(`/v2/models/${model}/infer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ inputs: [{ name: input, shape: [vectors.length, d], datatype: 'FP32', data: vectors.flat() }], outputs: [{ name: output }] }) }, timeoutMs, true);
       } catch (err) {
-        return fail(err?.name === 'AbortError' ? 'timeout' : 'network');
+        return fail(err?.name === 'AbortError' ? 'timeout' : 'network', at);
       }
       const { res, body } = out;
-      if (!res.ok) return fail(`http_${Number(res.status) || 0}`);
+      if (!res.ok) return fail(`http_${Number(res.status) || 0}`, at);
       const tensor = Array.isArray(body?.outputs) ? body.outputs.find(o => o?.name === output) : null;
       const data = tensor?.data;
-      if (!Array.isArray(data) || data.length !== vectors.length * 2) return fail('bad_output');
+      if (!Array.isArray(data) || data.length !== vectors.length * 2) return fail('bad_output', at);
       const probs = vectors.map((_, i) => data[i * 2 + positiveIndex]);
-      if (probs.some(p => typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1)) return fail('bad_output');
+      if (probs.some(p => typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1)) return fail('bad_output', at);
       latencies.push(now() - t0);
       if (latencies.length > LATENCY_WINDOW) latencies.shift();
-      return succeed(probs);
+      return succeed(probs, at);
     } finally {
       if (isProbe) probing = false;
     }
