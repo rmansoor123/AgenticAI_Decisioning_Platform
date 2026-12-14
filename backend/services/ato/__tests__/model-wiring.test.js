@@ -70,6 +70,44 @@ describe('applyModel', () => {
   });
 });
 
+describe('final fix minor 8: watch + campaign boost + model together', () => {
+  // a low event of a watched account touching an ACTIVE campaign's payout account, with a model score far above highFrom
+  const low = (model) => event(model, { eventId: 'AEV-M8', score: { value: 20, band: 'low', bands, factors: [], critical: [], weightsVersion: 'w' } });
+  async function decideAll(ev, modelMode) {
+    const db = fakeQueryDb();
+    const reg = await registry(modelMode);
+    const decided = [];
+    const p = createAtoPrevention({ getDb: () => db, getRegistry: () => reg, getControls: () => controlsOff, onDecision: (_e, d) => decided.push(d), log: () => {} });
+    await p.handle(ev, { raw: null, watchUntil: '2026-12-26T00:00:00.000Z', campaign: { hits: ['bank'], status: 'ok' } });
+    await p.stop({ timeoutMs: 1000 });
+    const recs = [...(db.tables.get('ato_actions')?.values() || [])].map(r => r.data).sort((a, b) => a.actionId.localeCompare(b.actionId));
+    return { band: decided[0]?.band, recs };
+  }
+  it('model in shadow: watch and boost cap at grey, the model only adds model_would_raise; the same actions as without a model', async () => {
+    const none = await decideAll(low(undefined), 'shadow');
+    const shadow = await decideAll(low(highModel), 'shadow');
+    expect(none.band).toBe('grey');                                   // watch + boost reach grey, never high
+    expect(shadow.band).toBe('grey');
+    expect(shadow.recs.map(a => [a.actionId, a.policyId, a.effectiveBand])).toEqual(none.recs.map(a => [a.actionId, a.policyId, a.effectiveBand]));
+    expect(shadow.recs.length).toBeGreaterThan(0);
+    for (const a of shadow.recs) {
+      expect(a.reasonCodes).toEqual(expect.arrayContaining(['watch_boost', 'campaign_infra_bank', 'model_would_raise']));   // the watch already reached grey: the hit is recorded, no second boost
+      expect(a.reasonCodes).not.toContain('model_raise');
+      expect(a.watchVersion).toBeTruthy();
+      expect(a.model).toMatchObject({ mode: 'shadow', wouldRaise: true });
+    }
+  });
+  it('model at block: high is reached only through the model band (without a model the same event stays grey)', async () => {
+    const none = await decideAll(low(undefined), 'block');
+    const blocked = await decideAll(low(highModel), 'block');
+    expect(none.band).toBe('grey');
+    expect(blocked.band).toBe('high');
+    expect(blocked.recs.every(a => a.effectiveBand === 'high' && a.reasonCodes.includes('model_raise'))).toBe(true);
+    const lowModel = await decideAll(low({ ...highModel, value: 3, band: 'low' }), 'block');
+    expect(lowModel.band).toBe('grey');                               // raise-only: a low model never lowers the boosted band
+  });
+});
+
 describe('prevention with a model score', () => {
   it('shadow: the same rules fire with the same ids and bands as without a model; records carry the model', async () => {
     const without = await decide(event(undefined));
