@@ -165,7 +165,7 @@ async function runEpisode({ plan, seed, config, model, meta, paid }) {
     beforeIngest: async ({ getDb, ingestion }) => {
       if (backend) ingestion.setModel(new ModelScorer({ meta, backend, timeoutMs: 1000 }));
       if (campaigns) campaigns.attach({ getDb, ingestion });
-      if (cfg.agent) reviewer = await paid.agentFactory({ getDb, budget: await episodeBudget(paid.shareUsd), shareUsd: paid.shareUsd, maxUsd: paid.maxUsd, cap: paid.cap, review: paid.review, onStop: paid.onStop });
+      if (cfg.agent) { reviewer = await paid.agentFactory({ getDb, budget: await episodeBudget(paid.shareUsd), shareUsd: paid.shareUsd, maxUsd: paid.maxUsd, cap: paid.cap, review: paid.review, onStop: paid.onStop }); paid.reviewer = reviewer; }
       prevention = createAtoPrevention({
         getDb, getRegistry: () => registry, getAudit: () => null, getControls: () => EVAL_CONTROLS, reviewer, clock, log: () => {},
         onChallengeIssued: async (challenge) => {
@@ -177,6 +177,8 @@ async function runEpisode({ plan, seed, config, model, meta, paid }) {
     }
   });
   await prevention.stop({ timeoutMs: cfg.agent ? 900000 : 5000 });   // deferred reviews settle before the metrics
+  if (paid) paid.reviewer = null;
+  // M1: runBenchmark reads paid.stopped only after this function returns, i.e. after prevention.stop settled the episode
   const st = reviewer?.status?.() ?? null;
   const spendUsd = st ? Number(st.capSpentUsd ?? st.chargedUsd ?? 0) || 0 : 0;
   return { db, spendUsd, withCampaigns: Boolean(campaigns), withModel: cfg.model, vectorMismatch: backend?.stats.mismatches ?? 0, agent: cfg.agent ? agentBlock(st) : null };
@@ -401,8 +403,14 @@ export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_
     const { getAgentSafetyHooks } = await import('../../agents/core/safety/index.js');
     if (getAgentSafetyHooks()) throw err('safety_hooks_present', 'a paid benchmark run needs a process without safety hooks (their paid layers are outside the cap)');
     const { UsdCap } = await import('../safety/classifier/generate-training.js');
-    paid = { agentFactory, cap: new UsdCap(Number(maxUsd)), maxUsd: Number(maxUsd), shareUsd: Number(maxUsd) / (seeds.length * paidConfigs.length), review: reviewConfig, stopped: null };
-    paid.onStop = (reason) => { paid.stopped = paid.stopped || reason || 'cap'; };
+    paid = { agentFactory, cap: new UsdCap(Number(maxUsd)), maxUsd: Number(maxUsd), shareUsd: Number(maxUsd) / (seeds.length * paidConfigs.length), review: reviewConfig, stopped: null, reviewer: null };
+    // final fix minor 11 (M2): a refusal anywhere (the agent's capped client OR a shared client via capSharedClients) flags
+    // the run AND stops the current episode's reviewer at once (queued reviews are skipped, not spent on measurement time)
+    paid.onStop = (reason) => {
+      paid.stopped = paid.stopped || reason || 'cap';
+      const r = paid.reviewer;
+      if (r) void Promise.resolve().then(() => r.stop?.({ timeoutMs: 0 })).catch(() => {});
+    };
   }
   const perConfig = Object.fromEntries(configs.map(c => [c, []]));
   let parity = null;

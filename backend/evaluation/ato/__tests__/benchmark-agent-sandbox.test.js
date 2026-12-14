@@ -202,3 +202,33 @@ describe('final fix I1: neutral sandbox fixtures that echo the call', () => {
     await reviewer.stop({ timeoutMs: 0 });
   });
 });
+
+describe('final fix minor 11 (queued M1 / M2): a refusal anywhere stops the reviewer; the stop flag is read after prevention.stop', () => {
+  it('a shared-client refusal (the run\'s onStop) stops the current reviewer at once; usd_cap_reached is thrown only after prevention.stop settled the episode', async () => {
+    const { runBenchmark } = await import('../benchmark.js');
+    const log = [];
+    let enqueued = 0;
+    const agentFactory = vi.fn(async (args) => ({
+      enqueue: (job, cb) => {
+        enqueued++;
+        log.push(`enqueue:${enqueued}`);
+        if (enqueued === 1) args.onStop('shared_refused');   // what capSharedClients reports on a refused shared-client call
+        void cb({ status: 'done', verdict: 'ALLOW', reason: null });
+      },
+      status: () => ({ done: enqueued, chargedUsd: 0 }),
+      stop: async ({ timeoutMs } = {}) => {
+        log.push(`stop:${timeoutMs === 0 ? 'now' : 'settle'}`);
+        await new Promise(r => setTimeout(r, 20));
+        log.push(`stopped:${timeoutMs === 0 ? 'now' : 'settle'}`);
+      }
+    }));
+    await expect(runBenchmark({ seeds: [9208, 9209], configs: ['rules_agent'], maxUsd: 0.1, agentFactory, episode: { sellers: 30, minutes: 60, historyDays: 6 }, log: () => {} }))
+      .rejects.toMatchObject({ code: 'usd_cap_reached' });
+    expect(agentFactory).toHaveBeenCalledTimes(1);                                   // the second seed never started
+    expect(enqueued).toBeGreaterThan(1);                                             // there were later reviews to stop
+    const stopNow = log.indexOf('stop:now');
+    expect(stopNow).toBeGreaterThan(-1);                                             // M2: the refusal stopped the reviewer ...
+    expect(stopNow).toBeLessThan(log.indexOf('enqueue:2'));                          // ... before the next review
+    expect(log).toContain('stopped:settle');                                         // M1: prevention.stop ran to the end first
+  }, 180000);
+});
