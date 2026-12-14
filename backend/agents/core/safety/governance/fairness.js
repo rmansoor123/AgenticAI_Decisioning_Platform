@@ -7,6 +7,8 @@
  * checks AND >= 5 distinct sellers; otherwise 'insufficient_data' with no counts, rates or ratios. DR = rate(g)/rate(ref);
  * alert when DR < 0.8 or DR > 1.25 and the group or the reference has >= 3 events; rate(ref) = 0 -> ratio null and a
  * reference_zero alert when the group has >= 3 events. Alerts are inputs to human policy review only.
+ * ATO-4: callers may pass `rates` (config.rates) and array actions (a set of action codes per check); `policyByRate` on a check
+ * names the policy behind each rate. Without them the output is unchanged.
  */
 export const FAIRNESS_CONFIG = Object.freeze({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
 export const DIMENSIONS = Object.freeze(['language', 'country', 'account_age']);
@@ -52,17 +54,22 @@ export function groupKeysFor(seller, atIso) {
 }
 
 const actionOf = (check, basis) => (basis === 'wouldBe' ? check.wouldBe : check.effective);
-const matches = (action, rate) => (rate === 'actioned' ? Boolean(action) && action !== 'allow' : action === rate);
+const matches = (action, rate) => (Array.isArray(action)
+  ? (rate === 'actioned' ? action.length > 0 : action.includes(rate))
+  : (rate === 'actioned' ? Boolean(action) && action !== 'allow' : action === rate));
 
-function countActions(list, basis) {
-  const c = Object.fromEntries(ACTION_RATES.map(r => [r, 0]));
-  for (const check of list) for (const r of ACTION_RATES) if (matches(actionOf(check, basis), r)) c[r]++;
+function countActions(list, basis, rates) {
+  const c = Object.fromEntries(rates.map(r => [r, 0]));
+  for (const check of list) for (const r of rates) if (matches(actionOf(check, basis), r)) c[r]++;
   return c;
 }
 
 function topPolicies(list, basis, rate) {
   const counts = new Map();
-  for (const check of list) if (matches(actionOf(check, basis), rate) && check.policyId) counts.set(check.policyId, (counts.get(check.policyId) || 0) + 1);
+  for (const check of list) {
+    const pid = check.policyByRate?.[rate] ?? check.policyId;
+    if (matches(actionOf(check, basis), rate) && pid) counts.set(pid, (counts.get(pid) || 0) + 1);
+  }
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(0, 3).map(([policyId]) => ({ policyId }));
 }
 
@@ -78,6 +85,7 @@ export const sellerBucket = (n) => (n < 20 ? '5-19' : n < 100 ? '20-99' : '100+'
 
 export function computeFairness(checks, config = {}) {
   const cfg = { ...FAIRNESS_CONFIG, ...config };
+  const rates = Array.isArray(config.rates) && config.rates.length ? config.rates : ACTION_RATES;
   const out = { config: cfg, dimensions: {}, alerts: [] };
   for (const dim of DIMENSIONS) {
     const byKey = new Map();
@@ -89,9 +97,9 @@ export function computeFairness(checks, config = {}) {
     const rows = [...byKey.entries()].map(([key, list]) => {
       const sellers = new Set(list.map(c => c.sellerId)).size;
       if (list.length < cfg.minChecks || sellers < cfg.minSellers) return { row: { key, status: 'insufficient_data' }, list };
-      const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b)]));
-      const rates = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(ACTION_RATES.map(r => [r, round2(counts[b][r] / list.length)]))]));
-      const row = { key, status: 'ok', size: sizeBucket(list.length), sellerSize: sellerBucket(sellers), rates };
+      const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b, rates)]));
+      const rateOf = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(rates.map(r => [r, round2(counts[b][r] / list.length)]))]));
+      const row = { key, status: 'ok', size: sizeBucket(list.length), sellerSize: sellerBucket(sellers), rates: rateOf };
       // A check without languageSource is treated as proxy-derived (conservative: seed sellers carry no locale).
       if (dim === 'language' && list.some(c => (c.languageSource ?? 'country_proxy') === 'country_proxy')) row.proxy = true;
       return { row, list, n: list.length, counts };
@@ -102,7 +110,7 @@ export function computeFairness(checks, config = {}) {
       r.row.ratios = {};
       for (const basis of BASES) {
         r.row.ratios[basis] = {};
-        for (const rate of ACTION_RATES) {
+        for (const rate of rates) {
           if (!ref) { r.row.ratios[basis][rate] = null; continue; }
           const ge = r.counts[basis][rate];
           const re = ref.counts[basis][rate];

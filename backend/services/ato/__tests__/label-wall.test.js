@@ -21,7 +21,9 @@ const DETECTION_ENTRIES = ['services/ato/watch.js', 'services/ato/ingestion.js',
   'services/ato/settlement.js', 'services/ato/recovery/service.js', 'services/ato/recovery/case-store.js', 'services/ato/recovery/views.js', 'services/ato/recovery-api.js',
   'services/ato/notifications/notifier.js', 'services/ato/notifications/store.js', 'services/ato/notifications/templates.js', 'services/ato/notifications/transport.js', 'services/ato/notifications/recipients.js', 'services/ato/notifications/mailpit.js',
   'agents/core/account-security/recovery-machine.js', 'agents/core/account-security/delivery-queue.js', 'agents/core/account-security/infra-hash.js', 'agents/core/account-security/infra-counters.js', 'services/ato/campaigns/config.js', 'services/ato/campaigns/hash-key.js', 'services/ato/campaigns/redis-counter-store.js', 'services/ato/campaigns/store.js', 'services/ato/campaigns/kinds.js', 'services/ato/campaigns/detect.js', 'services/ato/campaigns/neo4j-graph.js', 'services/ato/campaigns/service.js',
-  'services/ato/model/model-meta.js', 'services/ato/model/model-scorer.js', 'services/ato/model/blend.js', 'agents/core/account-security/model-vector.js', 'agents/core/account-security/inference-client.js', 'agents/core/account-security/drift.js'].map(p => path.join(BACKEND, p));
+  'services/ato/model/model-meta.js', 'services/ato/model/model-scorer.js', 'services/ato/model/blend.js', 'agents/core/account-security/model-vector.js', 'agents/core/account-security/inference-client.js', 'agents/core/account-security/drift.js',
+  // ATO-4 Task 12: governance (fairness source, coverage, extension, model card)
+  'services/ato/governance/fairness-source.js', 'services/ato/governance/coverage-ato.js', 'services/ato/governance/extension.js', 'services/ato/model/card.js'].map(p => path.join(BACKEND, p));
 const TABLE = 'ato_ground_truth';
 
 /** F1: the table-name check as one helper, so the self-test exercises the exact predicate the scan uses. */

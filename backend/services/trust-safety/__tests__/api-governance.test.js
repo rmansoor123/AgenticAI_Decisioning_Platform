@@ -7,6 +7,9 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import router from '../api/index.js';
 import { setSafetyRuntime } from '../../../agents/core/safety/index.js';
+import { registerGovernanceExtension, resetGovernanceExtensions } from '../governance/extensions.js';
+import { atoGovernanceExtension } from '../../ato/governance/extension.js';
+import { ATO_POLICIES } from '../../ato/policies/ato-pack.js';
 
 let server;
 let base;
@@ -90,8 +93,56 @@ describe('coverage API (plan e Task 9)', () => {
     setSafetyRuntime(baseRuntime({ registry: { list: () => [{ policyId: 'TS-NEW-1', name: 'New' }], get: () => null } }));
     const r = await get('/governance/coverage');
     expect(r.status).toBe(200);
-    expect(r.body.data.frameworks.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001']);
+    expect(r.body.data.frameworks.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001', 'mitre_attack', 'nist_sp_800_63b']);
     expect(r.body.data.errors).toEqual(expect.arrayContaining([{ kind: 'unmapped_subject', subject: { kind: 'policy', id: 'TS-NEW-1' } }]));
+  });
+});
+
+describe('ATO governance through the injected extension (ATO-4 Task 12)', () => {
+  const policies = ATO_POLICIES.map(p => ({ policyId: p.policyId, name: p.name, version: 1, mode: p.policyId === 'TS-ATO-MODEL' ? 'flag' : 'shadow', layers: [], scope: { checkpoints: [] } }));
+  const rt = (db) => baseRuntime({ getDb: () => db, registry: { list: () => policies, get: (id) => policies.find(p => p.policyId === id) ?? null }, labelStore: { list: async () => [] }, verdictStore: { get: async () => null } });
+  it('without the extension the ATO policies are unmapped; with it none is, and the ATT&CK / SP 800-63B catalogues carry only unverified ids', async () => {
+    resetGovernanceExtensions();
+    setSafetyRuntime(rt({}));
+    const before = (await get('/governance/coverage')).body.data;
+    expect(before.errors.filter(e => e.kind === 'unmapped_subject' && e.subject.id.startsWith('TS-ATO-'))).toHaveLength(5);
+    registerGovernanceExtension(atoGovernanceExtension);
+    const after = (await get('/governance/coverage')).body.data;
+    expect(after.errors.filter(e => e.subject?.id?.startsWith('TS-ATO-') || e.kind === 'unknown_framework_item')).toEqual([]);
+    expect(after.notes.join(' ')).toMatch(/unverified/);
+    for (const k of ['mitre_attack', 'nist_sp_800_63b']) expect(after.frameworks.find(f => f.key === k).items.every(i => i.verification === 'unverified')).toBe(true);
+    resetGovernanceExtensions();
+  });
+  it('cards: one ato_model card whose status follows the registry mode of TS-ATO-MODEL (D-m5), with the trainer limitations; ATO policy cards show coverage', async () => {
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    resetGovernanceExtensions();
+    registerGovernanceExtension(atoGovernanceExtension);
+    setSafetyRuntime(rt(fakeQueryDb()));
+    const r = await get('/governance/cards');
+    const ato = r.body.data.models.cards.filter(c => c.kind === 'ato_model');
+    expect(ato).toHaveLength(1);
+    expect(ato[0]).toMatchObject({ modelId: 'ato-risk-v1', status: 'FLAG (TS-ATO-MODEL)' });
+    expect(ato[0].limitations.join(' ')).toMatch(/simulated traffic only/);
+    const step = r.body.data.policies.find(c => c.policyId === 'TS-ATO-STEP-UP');
+    expect(JSON.stringify(step)).toMatch(/mitre_attack/);
+    resetGovernanceExtensions();
+    const bare = await get('/governance/cards');
+    expect(bare.body.data.models.cards.some(c => c.kind === 'ato_model')).toBe(false);
+  });
+  it('the open fairness route is unscoped by default, shows each audit scope and honours ?scope=', async () => {
+    const { FairnessStore } = await import('../../../agents/core/safety/governance/fairness-store.js');
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    const db = fakeQueryDb();
+    const store = new FairnessStore({ getDb: () => db });
+    const base = { windowStart: '2026-12-05T00:00:00.000Z', windowEnd: '2026-12-12T00:00:00.000Z', windowDays: 7, actor: 't', source: {}, result: { config: {}, totals: {}, dimensions: {}, alerts: [] } };
+    await store.record(base);
+    await store.record({ ...base, scope: 'ato' });
+    setSafetyRuntime(rt(db));
+    const all = (await get('/governance/fairness')).body.data;
+    expect(all.history.map(h => h.scope).sort()).toEqual(['ato', 'marketplace']);
+    expect(['ato', 'marketplace']).toContain(all.latest.scope);
+    expect((await get('/governance/fairness?scope=ato')).body.data.history.map(h => h.scope)).toEqual(['ato']);
+    expect((await get('/governance/fairness?scope=marketplace')).body.data.latest.scope).toBe('marketplace');
   });
 });
 

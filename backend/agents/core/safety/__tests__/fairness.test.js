@@ -200,3 +200,29 @@ describe('2 dp publication (fix round 3)', () => {
     expect(candidates.length).toBeGreaterThan(1);
   });
 });
+
+describe('configured rates and array actions (ATO-4)', () => {
+  const mk = (country, i, wouldBe, effective = []) => ({ sellerId: `${country}-${i % 6}`, at: AT, wouldBe, effective, policyByRate: { hold: 'P-HOLD', lock: 'P-LOCK' }, policyId: 'P-HOLD', groups: groupKeysFor({ country, createdAt: '2025-01-01T00:00:00.000Z' }, AT) });
+  const checks = [
+    ...Array.from({ length: 40 }, (_, i) => mk('US', i, i < 4 ? ['hold'] : [])),
+    ...Array.from({ length: 30 }, (_, i) => mk('DE', i, i < 9 ? ['hold', 'lock'] : i < 12 ? ['hold'] : [], i < 3 ? ['hold'] : []))
+  ];
+  const r = computeFairness(checks, { rates: ['hold', 'lock', 'actioned'] });
+  const de = r.dimensions.country.groups.find(g => g.key === 'DE');
+
+  it('rates come from config.rates; a check may carry a set of action codes; actioned = any code', () => {
+    expect(Object.keys(de.rates.wouldBe)).toEqual(['hold', 'lock', 'actioned']);
+    expect(de.rates.wouldBe).toEqual({ hold: 0.4, lock: 0.3, actioned: 0.4 });
+    expect(de.rates.effective).toEqual({ hold: 0.1, lock: 0, actioned: 0.1 });
+    expect(r.config.rates).toEqual(['hold', 'lock', 'actioned']);
+  });
+  it('policyByRate names the policy behind each rate; reference_zero when the reference rate is 0', () => {
+    expect(r.alerts.find(a => a.group === 'DE' && a.basis === 'wouldBe' && a.rate === 'lock')).toMatchObject({ kind: 'reference_zero', contributingPolicies: [{ policyId: 'P-LOCK' }] });
+    expect(r.alerts.find(a => a.group === 'DE' && a.basis === 'wouldBe' && a.rate === 'hold').contributingPolicies).toEqual([{ policyId: 'P-HOLD' }]);
+  });
+  it('without rates the default output is unchanged (config has no rates key)', () => {
+    const d = computeFairness(cohort('US', { n: 25, sellers: 5, blocks: 5 }));
+    expect(d.config).toEqual(FAIRNESS_CONFIG);
+    expect(Object.keys(d.dimensions.country.groups[0].rates.wouldBe)).toEqual(['flag', 'escalate', 'block', 'actioned']);
+  });
+});

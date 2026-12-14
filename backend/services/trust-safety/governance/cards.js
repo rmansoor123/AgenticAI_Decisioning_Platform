@@ -8,6 +8,7 @@ import { CORE_CONTROLS, CORE_COVERAGE } from '../../../agents/core/safety/govern
 import { isMissingPhaseETable } from '../../../agents/core/safety/governance/tables.js';
 import { MARKETPLACE_CONTROLS, MARKETPLACE_COVERAGE } from './coverage-marketplace.js';
 import { governanceFor } from './services.js';
+import { extensionCoverage, extensionControls } from './extensions.js';
 
 const data = (row) => (row ? (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) : null);
 const soft = async (fn, fallback) => { try { return await fn(); } catch (err) { if (isMissingPhaseETable(err)) return fallback; throw err; } };
@@ -22,13 +23,14 @@ export async function policyCardsFor(rt, { now = Date.now(), includeAppeals = fa
     labels = await rt.labelStore.list({ sinceIso: new Date(now - 30 * 86_400_000).toISOString(), limit: 20000 });
     appeals = await soft(() => g.appeals.list({ limit: 500 }), null);
   }
-  const fairness = await soft(() => g.fairnessStore.latest(), null);
-  const matrix = buildCoverageMatrix({ mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE], policies: rt.registry.list(), controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS] });
+  // Both fairness scopes feed the alerts; a card names only its own policies' alerts (contributingPolicies).
+  const [fm, fa] = await Promise.all([soft(() => g.fairnessStore.latest({ scope: 'marketplace' }), null), soft(() => g.fairnessStore.latest({ scope: 'ato' }), null)]);
+  const matrix = buildCoverageMatrix({ mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE, ...extensionCoverage()], policies: rt.registry.list(), controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS, ...extensionControls()] });
   const evalRun = data((await rt.getDb().getAll('safety_eval_runs', 1, 0))[0]);   // newest first (L9)
   return policies.map(p => buildPolicyCard(p, {
     appeals: includeAppeals && appeals ? appealMetrics({ labels, appeals, policyId: p.policyId, nowMs: now, windowDays: 30 }) : null,
     appealsRestricted: !includeAppeals,
-    fairnessAlerts: fairness?.alerts ?? [],
+    fairnessAlerts: [...(fm?.alerts ?? []), ...(fa?.alerts ?? [])],
     coverage: matrix.subjects.find(s => s.kind === 'policy' && s.id === p.policyId)?.items ?? [],
     latestEval: evalRun ? { runId: evalRun.runId, finishedAt: evalRun.finishedAt, perPolicy: evalRun.configs?.full?.perPolicy?.[p.policyId] ?? null } : null
   }));

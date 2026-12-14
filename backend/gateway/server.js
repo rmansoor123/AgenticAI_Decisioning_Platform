@@ -374,6 +374,8 @@ import { enrichUrls } from '../services/trust-safety/messaging/url-safety.js';
 import { createSellerAppealsRouter } from '../services/trust-safety/appeals/seller-api.js';
 import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/governance/fairness-runner.js';
 import { governanceFor } from '../services/trust-safety/governance/services.js';
+import { registerGovernanceExtension } from '../services/trust-safety/governance/extensions.js';
+import { atoGovernanceExtension } from '../services/ato/governance/extension.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
@@ -481,6 +483,7 @@ if (!db_ops) {
 // AI Trust & Safety — engine, containment and agent hooks
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
+  registerGovernanceExtension(atoGovernanceExtension);   // ATO-4: coverage, controls, fairness scope and the ato-risk-v1 card (injected like the pack)
   const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });
   if (safetyRuntime) {
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
@@ -1194,8 +1197,9 @@ if (process.env.SAFETY_SCANNERS_ENABLED !== 'false' && scanSafetyRuntime) {
 // The scheduler never throws into the gateway and stops itself (one warning) when migration 021 is absent.
 if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
   const fairnessStore = governanceFor(getSafetyRuntime()).fairnessStore;
-  startFairnessAudits({ store: fairnessStore, run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler' }) });
-  console.log('[safety] fairness audits: weekly windows, checked every 6 h');
+  startFairnessAudits({ store: fairnessStore, scope: 'marketplace', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'marketplace' }) });
+  startFairnessAudits({ store: fairnessStore, scope: 'ato', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'ato' }) });
+  console.log('[safety] fairness audits: weekly windows (marketplace and ATO scopes), checked every 6 h');
 }
 
 // ATO-1 identity signals (docs/superpowers/specs/2026-12-12-ato-design.md): Kafka auth.events ingestion + deterministic

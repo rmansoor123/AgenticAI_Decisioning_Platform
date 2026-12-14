@@ -31,6 +31,7 @@ import { buildCoverageMatrix } from '../../../agents/core/safety/governance/cove
 import { CORE_CONTROLS, CORE_COVERAGE, CORE_NOTES } from '../../../agents/core/safety/governance/coverage-core.js';
 import { MARKETPLACE_CONTROLS, MARKETPLACE_COVERAGE, MARKETPLACE_NOTES } from '../governance/coverage-marketplace.js';
 import { policyCardsFor } from '../governance/cards.js';
+import { extensionCoverage, extensionControls, extensionNotes, extensionModelCards } from '../governance/extensions.js';
 import { buildModelCards } from '../../../evaluation/safety/governance/model-cards.js';
 import { NATIVE_TYPE } from '../../../agents/core/safety/containment/containment-event-store.js';
 
@@ -815,7 +816,9 @@ router.get('/governance/audit', adminRead, govHandle(async (req, res) => {
 // aggregates is exposed. Nothing here changes a policy (E1): alerts are inputs to human review.
 router.get('/governance/fairness', govHandle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
-  const history = await governanceFor(rt).fairnessStore.list({ limit: parseLimit(req.query.limit, 20) });
+  // D-m4: unscoped by default (both scopes, each row shows its `scope`); ?scope=marketplace|ato narrows the view.
+  const scope = ['marketplace', 'ato'].includes(req.query.scope) ? req.query.scope : null;
+  const history = await governanceFor(rt).fairnessStore.list({ limit: parseLimit(req.query.limit, 20), scope });
   res.json({ success: true, data: { latest: history[0] ? publicAudit(history[0]) : null, history: history.map(summarizeAudit) } });
 }));
 
@@ -877,8 +880,8 @@ router.get('/governance/reviewers', adminRead, govHandle(async (_req, res) => {
 router.get('/governance/coverage', handle(async (_req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   res.json({ success: true, data: buildCoverageMatrix({
-    mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE], policies: rt.registry.list(),
-    controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS], notes: [...CORE_NOTES, ...MARKETPLACE_NOTES]
+    mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE, ...extensionCoverage()], policies: rt.registry.list(),
+    controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS, ...extensionControls()], notes: [...CORE_NOTES, ...MARKETPLACE_NOTES, ...extensionNotes()]
   }) });
 }));
 
@@ -887,6 +890,9 @@ router.get('/governance/coverage', handle(async (_req, res) => {
 router.get('/governance/cards', govHandle(async (req, res) => {
   const rt = runtimeOr503(res); if (!rt) return;
   const [policies, models] = await Promise.all([policyCardsFor(rt, { includeAppeals: isSafetyAdmin(req) }), buildModelCards({ getDb: rt.getDb })]);
+  const ext = extensionModelCards({ registry: rt.registry });   // e.g. the ATO model card (status read from the registry)
+  models.cards.push(...ext.cards);
+  models.unavailable.push(...ext.unavailable);
   res.json({ success: true, data: { policies, models } });
 }));
 

@@ -110,6 +110,23 @@ const ISO_42001 = [
   s('A.10.2', 'Allocation of responsibilities'), s('A.10.3', 'Suppliers'), s('A.10.4', 'Customers')
 ];
 
+// ATO-4 (plan ruling 19): MITRE ATT&CK (Enterprise; T1451 is from ATT&CK for Mobile) and NIST SP 800-63B Revision 3. No source
+// for either is in the repository, so every identifier is 'unverified' until the controller checks it against the primary
+// source (.superpowers/sdd/2026-12-14-ato-4-intelligence/coverage-sources.md) and Task 12 sets exactly those to 'verified'.
+const ATTACK = [
+  u('T1078', 'Valid Accounts'), u('T1078.004', 'Valid Accounts: Cloud Accounts'), u('T1110', 'Brute Force'), u('T1110.003', 'Brute Force: Password Spraying'),
+  u('T1110.004', 'Brute Force: Credential Stuffing'), u('T1566', 'Phishing'), u('T1566.002', 'Phishing: Spearphishing Link'),
+  u('T1621', 'Multi-Factor Authentication Request Generation'), u('T1111', 'Multi-Factor Authentication Interception'), u('T1539', 'Steal Web Session Cookie'),
+  u('T1550.004', 'Use Alternate Authentication Material: Web Session Cookie'), u('T1098', 'Account Manipulation'),
+  u('T1556.006', 'Modify Authentication Process: Multi-Factor Authentication'), u('T1531', 'Account Access Removal'), u('T1657', 'Financial Theft'),
+  u('T1451', 'SIM Card Swap'), u('M1032', 'Multi-factor Authentication'), u('M1036', 'Account Use Policies')
+];
+const SP_800_63B = [
+  u('4.2', 'Authenticator Assurance Level 2'), u('5.1.1.2', 'Memorized Secret Verifiers'), u('5.1.3.3', 'Authentication using the Public Switched Telephone Network'),
+  u('5.2.2', 'Rate Limiting (Throttling)'), u('5.2.5', 'Verifier Impersonation Resistance'), u('6.1.2.3', 'Replacement'), u('6.1.4', 'Invalidation'),
+  u('7.1', 'Session Bindings'), u('7.2', 'Reauthentication'), u('8.1', 'Authenticator Threats'), u('8.2', 'Threat Mitigation Strategies')
+];
+
 export const FRAMEWORKS = Object.freeze([
   { key: 'owasp_llm_2025', name: 'OWASP Top 10 for LLM Applications', version: '2025', scope: 'complete (10 of 10)',
     source: { url: 'https://genai.owasp.org/llm-top-10/', retrieved: '2026-12-12' }, items: OWASP_LLM },
@@ -122,5 +139,9 @@ export const FRAMEWORKS = Object.freeze([
   { key: 'eu_ai_act', name: 'EU AI Act — Regulation (EU) 2024/1689', version: 'OJ L, 12.7.2024', scope: 'selected articles (9–15, 72, 86); alignment only — high-risk classification (Art. 6, Annex III) is not assessed',
     source: { url: 'https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng', retrieved: '2026-12-12' }, items: EU_AI_ACT },
   { key: 'iso_42001', name: 'ISO/IEC 42001:2023 — Annex A controls', version: '2023', scope: 'complete (38 of 38 Annex A controls)',
-    source: { note: 'Control numbers checked against two public summaries (gaicc.org, iso42001toolkit.com) on 2026-12-12; titles paraphrased; the standard text (© ISO) was not read', retrieved: '2026-12-12' }, items: ISO_42001 }
+    source: { note: 'Control numbers checked against two public summaries (gaicc.org, iso42001toolkit.com) on 2026-12-12; titles paraphrased; the standard text (© ISO) was not read', retrieved: '2026-12-12' }, items: ISO_42001 },
+  { key: 'mitre_attack', name: 'MITRE ATT&CK', version: 'unverified (Enterprise; T1451 Mobile)', scope: 'selected: techniques and mitigations relevant to account takeover',
+    source: { note: 'Not verified offline: identifiers and titles are marked unverified until checked against attack.mitre.org (see coverage-sources.md)' }, items: ATTACK },
+  { key: 'nist_sp_800_63b', name: 'NIST SP 800-63B — Digital Identity Guidelines: Authentication and Lifecycle Management', version: 'Revision 3 (June 2017, with updates)', scope: 'selected sections relevant to account takeover',
+    source: { note: 'Not verified offline: section numbers and titles are marked unverified until checked against pages.nist.gov/800-63-3/sp800-63b.html (Rev 4 renumbers sections; see coverage-sources.md)' }, items: SP_800_63B }
 ]);

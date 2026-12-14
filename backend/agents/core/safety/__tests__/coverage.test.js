@@ -5,8 +5,8 @@ import { buildCoverageMatrix } from '../governance/coverage-matrix.js';
 import { AGENT_SAFETY_POLICIES } from '../policies/agent-safety-pack.js';
 
 describe('framework catalogue (controller ruling E3, plan e ruling 19)', () => {
-  it('has the six frameworks, unique ids, a source and a verification state on every item', () => {
-    expect(FRAMEWORKS.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001']);
+  it('has the eight frameworks, unique ids, a source and a verification state on every item', () => {
+    expect(FRAMEWORKS.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001', 'mitre_attack', 'nist_sp_800_63b']);
     for (const f of FRAMEWORKS) {
       expect(f.source.url || f.source.note).toBeTruthy();
       expect(new Set(f.items.map(i => i.id)).size).toBe(f.items.length);

@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { loadSellerChecks } from '../governance/fairness-source.js';
 import { fairnessWindow, runFairnessAudit, startFairnessAudits, runFairnessCli, USAGE } from '../governance/fairness-runner.js';
 import { FairnessStore, summarizeAudit, AUDIT_ID_RE } from '../../../agents/core/safety/governance/fairness-store.js';
+import { registerGovernanceExtension, resetGovernanceExtensions } from '../governance/extensions.js';
+import { atoGovernanceExtension } from '../../ato/governance/extension.js';
+import { ATO_FAIRNESS_RATES } from '../../ato/governance/fairness-source.js';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 
 const W = { windowStart: '2026-12-05T00:00:00.000Z', windowEnd: '2026-12-12T00:00:00.000Z' };
@@ -53,7 +56,8 @@ describe('runner, store and scheduler (ruling 18)', () => {
     expect(result.dimensions.country.groups.every(g => g.status === 'insufficient_data')).toBe(true);   // tiny data -> no ratios
     expect(JSON.stringify(audit)).not.toMatch(/"(sellerId|sellers?|n|counts?)":\s*\d|S1|S2|S9|private/);
     expect((await store.latest()).auditId).toBe(audit.auditId);
-    expect(Object.keys(summarizeAudit(audit)).sort()).toEqual(['alertCount', 'auditId', 'createdAt', 'totals', 'truncated', 'windowDays', 'windowEnd', 'windowStart']);
+    expect(Object.keys(summarizeAudit(audit)).sort()).toEqual(['alertCount', 'auditId', 'createdAt', 'scope', 'totals', 'truncated', 'windowDays', 'windowEnd', 'windowStart']);
+    expect(summarizeAudit(audit).scope).toBe('marketplace');
     const dry = await runFairnessAudit({ getDb: () => db, store, now: new Date('2026-12-12T15:30:00Z'), actor: 't', dryRun: true });
     expect(dry.audit).toBe(null);
     expect((await store.list({ limit: 10 })).length).toBe(1);
@@ -101,3 +105,47 @@ describe('runner, store and scheduler (ruling 18)', () => {
     expect(lines.join('\n')).not.toMatch(/S1|S2|S9|private/);
   });
 });
+
+describe('ATO scope (ATO-4 Task 12; injected through the governance extensions, D-m11)', () => {
+  const NOW = new Date('2026-12-12T15:30:00Z');
+  const atoLoad = vi.fn(async () => ({ checks: [{ sellerId: 'A1', at: '2026-12-10T00:00:00.000Z', wouldBe: ['step_up'], effective: [], policyByRate: { step_up: 'TS-ATO-STEP-UP' }, groups: { language: 'en', country: 'US', account_age: 'y1_2' } }], source: { events: 1, actions: 1, sellersMissing: 0, truncated: false } }));
+  it('stores scope ato, computes with the ATO rates and publishes bucketed event/action counts; marketplace rows stay scope-less', async () => {
+    const db = seed();
+    const store = new FairnessStore({ getDb: () => db, now: () => '2026-12-12T15:30:00.000Z' });
+    const { audit, result, source } = await runFairnessAudit({ getDb: () => db, store, now: NOW, actor: 't', scope: 'ato', scopes: { ato: { load: atoLoad, rates: ATO_FAIRNESS_RATES } } });
+    expect(audit.scope).toBe('ato');
+    expect(result.config.rates).toEqual(ATO_FAIRNESS_RATES);
+    expect(source).toEqual({ events: '1-19', actions: '1-19', sellersMissing: '0', truncated: false });
+    const m = await runFairnessAudit({ getDb: () => db, store, now: NOW, actor: 't' });
+    expect(m.audit.scope).toBeUndefined();
+    expect((await store.latest({ scope: 'ato' })).auditId).toBe(audit.auditId);
+    expect((await store.latest({ scope: 'marketplace' })).auditId).toBe(m.audit.auditId);
+    await expect(runFairnessAudit({ getDb: () => db, store, now: NOW, actor: 't', scope: 'nope' })).rejects.toThrow(/unknown fairness scope/);
+  });
+  it('the scheduler asks the store for the latest audit of ITS scope only and logs the scope', async () => {
+    const latest = vi.fn(async () => ({ windowEnd: '2026-12-05T00:00:00.000Z' }));
+    const run = vi.fn(async () => ({ audit: { auditId: 'FA-20261212-abcd' }, result: { alerts: [] } }));
+    const log = vi.fn();
+    const sched = startFairnessAudits({ store: { latest }, run, scope: 'ato', clock: () => NOW.getTime(), log, checkEveryMs: 3600e3, initialDelayMs: 3600e3 });
+    await sched.tick();
+    expect(latest).toHaveBeenCalledWith({ scope: 'ato' });
+    expect(log.mock.calls.at(-1)[0]).toMatch(/fairness audit \(ato\)/);
+    sched.stop();
+  });
+  it('CLI: --scope ato runs the injected ATO scope (dry run), --scope nope is rejected before any DB access', async () => {
+    resetGovernanceExtensions();
+    registerGovernanceExtension({ ...atoGovernanceExtension, fairnessScope: { ...atoGovernanceExtension.fairnessScope, load: atoLoad } });
+    const lines = [];
+    const db = seed();
+    const deps = { initDb: vi.fn(async () => {}), backendType: () => 'postgres', getDb: () => db, log: (l) => lines.push(l) };
+    await expect(runFairnessCli({ argv: ['n', 'c', '--scope', 'nope'], ...deps })).rejects.toThrow(/--scope must be one of marketplace\|ato/);
+    expect(deps.initDb).not.toHaveBeenCalled();
+    expect(await runFairnessCli({ argv: ['n', 'c', '--scope', 'ato', '--dry-run', '--end', '2026-12-12'], ...deps })).toBe(0);
+    expect(lines.join('\n')).toMatch(/\[ato\] window .*events 1-19, actions 1-19/);
+    expect(atoLoad).toHaveBeenCalled();
+    expect(db.tables.get('safety_fairness_audits')?.size ?? 0).toBe(0);
+    expect(USAGE).toMatch(/--scope marketplace\|ato/);
+    resetGovernanceExtensions();
+  });
+});
+
