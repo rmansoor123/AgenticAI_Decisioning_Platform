@@ -15,8 +15,9 @@ import { scoreAuthEvent } from '../../agents/core/account-security/score-event.j
 export const REPLAY_BANDS = Object.freeze({ greyFrom: 31, highFrom: 80 });
 
 /** Same contract as createAtoScorer().score, and the same function: it delegates to the production scoreAuthEvent (fixed
- *  bands instead of the ThresholdManager) and hands the { raw, signal } that score was computed from to `capture` (and the gathered inputs plus the normalized event to `captureInputs`), so
- *  calibration data can never drift from live scoring (parity test in replay.test.js). */
+ *  bands instead of the ThresholdManager). It hands the { raw, signal } that score was computed from to `capture`, and the
+ *  gathered inputs plus the normalized event to `captureInputs`, so calibration data can never drift from live scoring
+ *  (parity test in replay.test.js). */
 export function createCapturingScorer({ weights, bands = REPLAY_BANDS, capture = null, captureInputs = null }) {
   return {
     weights,

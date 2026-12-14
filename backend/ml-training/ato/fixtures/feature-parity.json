@@ -11388,6 +11388,708 @@
    ]
   },
   {
+   "name": "edge:travel_fractional_between_ramp_ends",
+   "event": {
+    "type": "LOGIN_SUCCESS",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": {
+     "createdAt": "2026-12-01T08:30:00.000Z",
+     "geo": {
+      "lat": 45.68,
+      "lon": 139.69
+     }
+    },
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": 0.4826010697804386,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    0.4826010697804386,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:travel_just_over_100km_floor",
+   "event": {
+    "type": "LOGIN_SUCCESS",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": {
+     "createdAt": "2026-12-01T09:00:00.000Z",
+     "geo": {
+      "lat": 34.68,
+      "lon": 139.69
+     }
+    },
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": 0,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:fail_velocity_m15_only",
+   "event": {
+    "type": "LOGIN_FAILED",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": null,
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": {
+      "m15": 6,
+      "h1": 1,
+      "h24": 1
+     },
+     "ip": {
+      "m15": 12,
+      "h1": 1,
+      "h24": 1
+     },
+     "device": {
+      "m15": 7,
+      "h1": 2,
+      "h24": 2
+     }
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": 0.42857142857142855,
+    "fail_velocity_ip": 0.4666666666666667,
+    "fail_velocity_device": 0.5714285714285714,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    0.42857142857142855,
+    0.4666666666666667,
+    0.5714285714285714,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:fail_velocity_h1_only",
+   "event": {
+    "type": "LOGIN_FAILED",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": null,
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": {
+      "m15": 1,
+      "h1": 12,
+      "h24": 12
+     },
+     "ip": {
+      "m15": 1,
+      "h1": 30,
+      "h24": 30
+     },
+     "device": {
+      "m15": 1,
+      "h1": 11,
+      "h24": 11
+     }
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": 0.4666666666666667,
+    "fail_velocity_ip": 0.5,
+    "fail_velocity_device": 0.4,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    0.4666666666666667,
+    0.5,
+    0.4,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:fail_velocity_h24_only",
+   "event": {
+    "type": "LOGIN_FAILED",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": null,
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": {
+      "m15": 0,
+      "h1": 0,
+      "h24": 25
+     },
+     "ip": {
+      "m15": 0,
+      "h1": 0,
+      "h24": 60
+     },
+     "device": {
+      "m15": 0,
+      "h1": 0,
+      "h24": 22
+     }
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": 0.5,
+    "fail_velocity_ip": 0.5,
+    "fail_velocity_device": 0.4,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    0.5,
+    0.5,
+    0.4,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:login_hours_small_deviation",
+   "event": {
+    "type": "LOGIN_SUCCESS",
+    "ts": "2026-12-01T11:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": [
+     5,
+     6,
+     6,
+     7,
+     5
+    ],
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": 0.5,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    0.5,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:login_hours_wrap_around_midnight",
+   "event": {
+    "type": "LOGIN_SUCCESS",
+    "ts": "2026-12-01T01:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": [
+     21,
+     21,
+     22,
+     20,
+     21
+    ],
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": 0.25,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    0.25,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:login_hours_opposite_side",
+   "event": {
+    "type": "LOGIN_SUCCESS",
+    "ts": "2026-12-01T14:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": null,
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": [
+     9,
+     9,
+     10,
+     10,
+     9
+    ],
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": 0.5,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    0.5,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0,
+    -1,
+    0
+   ]
+  },
+  {
+   "name": "edge:session_match_is_none",
+   "event": {
+    "type": "EMAIL_CHANGED",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": {
+     "deviceId": "dev-1",
+     "ip": "ip-1"
+    },
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0.7,
+    "session_mismatch": 0,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0.7,
+    0,
+    0
+   ]
+  },
+  {
+   "name": "edge:session_unknown_device_is_null",
+   "event": {
+    "type": "MFA_RESET",
+    "ts": "2026-12-01T10:00:00.000Z",
+    "deviceId": "dev-1",
+    "sessionId": "ses-1",
+    "ip": "ip-1",
+    "geo": {
+     "lat": 35.68,
+     "lon": 139.69
+    }
+   },
+   "inputs": {
+    "device": null,
+    "session": {
+     "deviceId": null,
+     "ip": "ip-1"
+    },
+    "previousSession": null,
+    "ipRep": null,
+    "previousIpRep": null,
+    "identity": null,
+    "loginHours": null,
+    "changes72h": 0,
+    "external7d": 0,
+    "failCounts": {
+     "account": null,
+     "ip": null,
+     "device": null
+    }
+   },
+   "signal": {
+    "device_new": 1,
+    "device_untrusted": 0,
+    "travel_kmh": null,
+    "network_risk": null,
+    "ip_abuse": null,
+    "login_hour_deviation": null,
+    "fail_velocity_account": null,
+    "fail_velocity_ip": null,
+    "fail_velocity_device": null,
+    "mfa_method": null,
+    "recent_sensitive_changes": 0,
+    "action_sensitivity": 0.8,
+    "session_mismatch": null,
+    "external_restriction_7d": 0,
+    "campaign_infra": null
+   },
+   "vector": [
+    1,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    -1,
+    0,
+    0.8,
+    -1,
+    0
+   ]
+  },
+  {
    "name": "edge:mfa_disabled_is_none_and_unknown_network",
    "event": {
     "type": "LOGIN_SUCCESS",

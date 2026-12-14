@@ -1,8 +1,10 @@
 // backend/agents/core/account-security/score-event.js — gather -> features -> score, timed (computedMs) for the p95 budget.
 // `raw` (the feature raw values) is returned for the caller's decision logic (kill chain) and offline replays; the domain
-// wiring does not store it (the stored score shape is unchanged). `signal` (ATO-4) is returned like `raw` and never stored: it
-// feeds the model step. `onInputs` (offline only) receives the gathered inputs (feature parity fixture, training export). `onFeatures` (optional) receives the { raw, signal } the score
-// was computed from, so offline capture goes through this exact function instead of a copy of it.
+// wiring does not store it (the stored score shape is unchanged).
+// `signal` (ATO-4) is returned like `raw` and never stored: it feeds the model step.
+// `onFeatures` (optional) receives the { raw, signal } the score was computed from, so offline capture goes through this
+// exact function instead of a copy of it.
+// `onInputs` (offline only) receives the gathered inputs (feature parity fixture, training export).
 import { FEATURE_DEFS, FEATURES_VERSION, computeFeatures } from './features.js';
 import { gatherInputs } from './context.js';
 import { DEFAULT_BANDS, scoreFeatures } from './scorer.js';

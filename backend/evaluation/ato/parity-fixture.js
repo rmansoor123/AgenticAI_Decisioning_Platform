@@ -67,6 +67,16 @@ export const EDGE_CASES = Object.freeze([
   ['external_restriction_present', ev({ type: 'PAYOUT_REQUESTED' }), { ...base, external7d: 1 }],
   ['recent_sensitive_changes_present', ev({ type: 'PAYOUT_REQUESTED' }), { ...base, changes72h: 2 }],
   ['failed_login_device_over_ramp', ev({ type: 'LOGIN_FAILED', sessionId: null }), { ...base, failCounts: { account: null, ip: null, device: { m15: 30, h1: 40, h24: 60 } } }],
+  ['travel_fractional_between_ramp_ends', ev({}), { ...base, previousSession: { createdAt: '2026-12-01T08:30:00.000Z', geo: { lat: 45.68, lon: 139.69 } } }],
+  ['travel_just_over_100km_floor', ev({}), { ...base, previousSession: { createdAt: '2026-12-01T09:00:00.000Z', geo: { lat: 34.68, lon: 139.69 } } }],
+  ['fail_velocity_m15_only', ev({ type: 'LOGIN_FAILED', sessionId: null }), { ...base, failCounts: { account: { m15: 6, h1: 1, h24: 1 }, ip: { m15: 12, h1: 1, h24: 1 }, device: { m15: 7, h1: 2, h24: 2 } } }],
+  ['fail_velocity_h1_only', ev({ type: 'LOGIN_FAILED', sessionId: null }), { ...base, failCounts: { account: { m15: 1, h1: 12, h24: 12 }, ip: { m15: 1, h1: 30, h24: 30 }, device: { m15: 1, h1: 11, h24: 11 } } }],
+  ['fail_velocity_h24_only', ev({ type: 'LOGIN_FAILED', sessionId: null }), { ...base, failCounts: { account: { m15: 0, h1: 0, h24: 25 }, ip: { m15: 0, h1: 0, h24: 60 }, device: { m15: 0, h1: 0, h24: 22 } } }],
+  ['login_hours_small_deviation', ev({ ts: '2026-12-01T11:00:00.000Z' }), { ...base, loginHours: [5, 6, 6, 7, 5] }],
+  ['login_hours_wrap_around_midnight', ev({ ts: '2026-12-01T01:00:00.000Z' }), { ...base, loginHours: [21, 21, 22, 20, 21] }],
+  ['login_hours_opposite_side', ev({ ts: '2026-12-01T14:00:00.000Z' }), { ...base, loginHours: [9, 9, 10, 10, 9] }],
+  ['session_match_is_none', ev({ type: 'EMAIL_CHANGED' }), { ...base, session: { deviceId: 'dev-1', ip: 'ip-1' } }],
+  ['session_unknown_device_is_null', ev({ type: 'MFA_RESET' }), { ...base, session: { deviceId: null, ip: 'ip-1' } }],
   ['mfa_disabled_is_none_and_unknown_network', ev({}), { ...base, identity: { mfa: { enabled: false, method: null } }, ipRep: { networkType: 'satellite', abuseScore: null } }]
 ].map(([name, event, inputs]) => Object.freeze({ name, event, inputs })));
 
