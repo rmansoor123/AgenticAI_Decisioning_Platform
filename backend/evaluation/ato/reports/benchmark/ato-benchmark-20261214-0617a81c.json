@@ -1,7 +1,7 @@
 {
  "reportId": "ato-benchmark-20261214-0617a81c",
  "generator": "ato-benchmark-v1",
- "createdAt": "2026-12-14T21:54:00.551Z",
+ "createdAt": "2026-12-14T22:37:19.577Z",
  "seeds": [
   601,
   602,
@@ -499,6 +499,8 @@
   }
  },
  "limitations": [
+  "An attack type absent from training is detected far less well: see leaveOneTypeOut (train without the type, test AUC on that type against all benign test events).",
+  "Model card leave-one-type-out AUC: credential_stuffing 0.536, mfa_fatigue 0.718, phishing 0.980, session_hijack 0.957, sim_swap 0.847, takeover_ring 0.961 (a type the model never saw in training is caught far less well; the rules_model numbers are on known templates).",
   "Simulated traffic only; per-type numbers rest on a few labels per seed (6 seeds: about 6 labels per takeover type).",
   "Enforced posture in a private copy: every ATO action policy at block. Live policies stay in shadow.",
   "The plan has no defences: attacker events after a stop still arrive and count as prevented.",

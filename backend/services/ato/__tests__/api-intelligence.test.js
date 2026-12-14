@@ -11,7 +11,7 @@ import { createInfraHasher } from '../../../agents/core/account-security/infra-h
 import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
 import { CampaignStore } from '../campaigns/store.js';
 import { createAtoSecurityRouter, actionView, eventView, campaignView, createSingleFlightCache } from '../api.js';
-import { listBenchmarkReports } from '../benchmark-reports.js';
+import { listBenchmarkReports, readBenchmarkReport } from '../benchmark-reports.js';
 
 const TOKEN = 'test-admin-token-0123456789';
 const h = createInfraHasher('k'.repeat(32));
@@ -244,5 +244,17 @@ describe('Task 13 hardening', () => {
     const cache = createSingleFlightCache({ ttlMs: 1e9, maxEntries: 3 });
     for (let i = 0; i < 10; i++) await cache.get(`k${i}`, () => i);
     expect(cache.size()).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('final fix I2: the committed stored benchmark report', () => {
+  it('exactly one stored report; its open view starts with the model card leave-one-type-out caveat and per-type AUC, nothing truncated', () => {
+    const list = listBenchmarkReports();
+    expect(list).toHaveLength(1);
+    const r = readBenchmarkReport(list[0].reportId);
+    expect(r.limitations[0]).toMatch(/absent from training/);
+    expect(r.limitations[1]).toMatch(/^Model card leave-one-type-out AUC: credential_stuffing 0\.536/);
+    expect(r.limitationsTruncated).toBe(false);
+    expect(Object.keys(r.configs)).toEqual(['rules', 'rules_no_campaign', 'rules_model']);
   });
 });
