@@ -213,17 +213,19 @@ describe('Task 13 hardening', () => {
     const v = campaignView(camp({ infrastructure: [{ kind: 'bank', key: 'bank:ZZ<script>', net: null }, { kind: 'evil', key: 'evil:abcdef', net: null }, { kind: 'ip', key: 'ip:0123456789abcdef0123abcd', net: null }] }));
     expect(v.infrastructure.map(i => i.key)).toEqual(['bank:', 'unknown:', 'ip:0123456789ab']);
   });
-  it('limitations are printable, <= 300 chars, <= 10; an oversize report file is refused; the list needs the .json suffix and slices before reading', async () => {
+  it('limitations are printable (Unicode allowed, no control chars), <= 600 chars, <= 20 with a truncation flag; an oversize report file is refused; the list needs the .json suffix and slices before reading', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'bench-'));
-    const lims = ['ok', 'bad\u0000ctl', 'x'.repeat(400), ...Array.from({ length: 20 }, (_, i) => `l${i}`)];
+    const lims = ['ok', 'bad\u0000ctl', 'x'.repeat(700), 'unicode \u2014 dash and \u2264 sign', ...Array.from({ length: 25 }, (_, i) => `l${i}`)];
     writeFileSync(path.join(dir, 'ato-benchmark-20261214-0123abcd.json'), JSON.stringify(report({ limitations: lims })));
     writeFileSync(path.join(dir, 'ato-benchmark-20261213-0123abcd'), JSON.stringify(report({ reportId: 'ato-benchmark-20261213-0123abcd' })));
     writeFileSync(path.join(dir, 'ato-benchmark-20261215-0123abcd.json'), JSON.stringify(report({ reportId: 'ato-benchmark-20261215-0123abcd', pad: 'p'.repeat(2.1 * 1024 * 1024) })));
     const { get, close } = await server({ dir });
     try {
       const one = (await get('/benchmark/reports/ato-benchmark-20261214-0123abcd')).body.data;
-      expect(one.limitations).toHaveLength(10);
-      expect(one.limitations.every(l => l.length <= 300 && /^[\x20-\x7e]+$/.test(l))).toBe(true);
+      expect(one.limitations).toHaveLength(20);
+      expect(one.limitationsTruncated).toBe(true);
+      expect(one.limitations.slice(0, 2)).toEqual(['ok', 'unicode \u2014 dash and \u2264 sign']);
+      expect(one.limitations.every(l => l.length <= 600 && !/[\u0000-\u001f\u007f]/.test(l))).toBe(true);
       expect(one.limitations).not.toContain('bad\u0000ctl');
       expect((await get('/benchmark/reports/ato-benchmark-20261215-0123abcd')).status).toBe(404);   // > 2 MB
       expect((await get('/benchmark/reports/ato-benchmark-20261213-0123abcd')).status).toBe(404);   // no .json suffix

@@ -48,8 +48,19 @@ export function benchmarkReportView(r) {
     modelSource: code(r.modelSource), tritonParity: r.tritonParity ? pick(r.tritonParity, ['maxAbsDiff', 'n']) : null,
     review: r.review ? pick(r.review, ['maxPerHour', 'callsPerMinute', 'queueMax']) : null,
     configs: Object.fromEntries(Object.entries(r.configs ?? {}).filter(([k]) => CODE_RE.test(k)).map(([k, c]) => [k, configView(c)])),
-    limitations: Array.isArray(r.limitations) ? r.limitations.filter(x => typeof x === 'string' && x.length <= 300 && /^[\x20-\x7e]+$/.test(x)).slice(0, 10) : []
+    ...limitationsView(r.limitations)
   };
+}
+
+/** Final fix I2: printable text (Unicode allowed: React renders it as text; no control characters), <= 600 chars each,
+ *  at most 20; anything dropped or cut is flagged (limitationsTruncated) instead of vanishing silently. The benchmark
+ *  writes the model card's caveats first, so the cap never removes them. */
+const LIMITATION_MAX = 20;
+const PRINTABLE_RE = /^[^\u0000-\u001f\u007f-\u009f]+$/u;
+function limitationsView(list) {
+  if (!Array.isArray(list)) return { limitations: [], limitationsTruncated: false };
+  const ok = list.filter(x => typeof x === 'string' && x.length <= 600 && PRINTABLE_RE.test(x));
+  return { limitations: ok.slice(0, LIMITATION_MAX), limitationsTruncated: ok.length !== list.length || ok.length > LIMITATION_MAX };
 }
 
 function readFile(dir, id) {

@@ -35,7 +35,7 @@ import { ATO_WEIGHTS } from '../../services/ato/scoring.js';
 import { KILL_CHAIN_CONFIG } from '../../services/ato/kill-chain.js';
 import { ACTION_RULES } from '../../services/ato/decide.js';
 import { CAMPAIGN_CONFIG } from '../../services/ato/campaigns/config.js';
-import { loadModelMeta } from '../../services/ato/model/model-meta.js';
+import { loadModelMeta, MODEL_CARD_URL } from '../../services/ato/model/model-meta.js';
 import { ModelScorer } from '../../services/ato/model/model-scorer.js';
 import { replayPlan, REPLAY_BANDS } from './replay.js';
 import { scoreWithOnnx, captureVectors, benchmarkLookupBackend, ONNX_PATH } from './onnx-scoring.js';
@@ -72,12 +72,32 @@ const LIMITATIONS = Object.freeze([
   'Time to detect is measured from event timestamps: the agent\'s decision latency (a deferred grey review) is not in it.',
   'Push step-up does not stop MFA fatigue (the victim already approves pushes).'
 ]);
+/** Final fix I2 (controller ruling): the model card's leave-one-type-out caveat qualifies the most flattering row
+ *  (rules_model), so the report's limitations START with it: the card limitation matched by content, then the per-type
+ *  leave-one-type-out AUC from the card, then the benchmark's own list. No readable card -> the benchmark list alone. */
+const LEAVE_ONE_OUT_RE = /leave-?one-?type-?out|absent from training/i;
+export function benchmarkLimitations(card) {
+  const caveats = [];
+  const lims = Array.isArray(card?.limitations) ? card.limitations.filter(x => typeof x === 'string') : [];
+  caveats.push(...lims.filter(x => LEAVE_ONE_OUT_RE.test(x)));
+  const loto = card?.leaveOneTypeOut && typeof card.leaveOneTypeOut === 'object' ? Object.entries(card.leaveOneTypeOut)
+    .filter(([t, m]) => /^[a-z0-9_]{1,40}$/.test(t) && Number.isFinite(m?.auc)).sort(([a], [b]) => a.localeCompare(b)) : [];
+  if (loto.length) caveats.push(`Model card leave-one-type-out AUC: ${loto.map(([t, m]) => `${t} ${m.auc.toFixed(3)}`).join(', ')} (a type the model never saw in training is caught far less well; the rules_model numbers are on known templates).`);
+  return [...caveats, ...LIMITATIONS];
+}
+function readModelCard(url = MODEL_CARD_URL) {
+  try { return JSON.parse(readFileSync(url, 'utf8')); } catch { return null; }
+}
 /** Fix round 1 (6): every sandboxed tool answers with an EMPTY SUCCESS in its own result shape — what the live tool returns
  *  when its tables hold nothing for the seller (legacy ato_events tools; get_session_risk_profile with no sellers row and no
  *  profile updates; empty KB and memory) — so the agent never re-plans around a failed tool (extra paid calls). Only
- *  get_session_timeline carries data (the episode db). */
+ *  get_session_timeline carries data (the episode db).
+ *  Final fix I1: the fixtures are NEUTRAL. The live check_device_trust answers an empty table with riskLevel HIGH ("Unknown
+ *  device"), which in the sandbox would tell the agent every device of every seller is high risk; here it answers "no data"
+ *  (riskLevel UNKNOWN, trustScore and isKnownDevice null). No fixture carries a HIGH / MEDIUM / CRITICAL level or a non-zero
+ *  score. The call's sellerId / deviceFingerprint are echoed where the live tool returns them (SANDBOX_TOOL_ECHO). */
 export const SANDBOX_TOOL_FIXTURES = Object.freeze({
-  check_device_trust: { deviceFingerprint: null, trustScore: 0, isKnownDevice: false, eventsCount: 0, riskLevel: 'HIGH', reason: 'Unknown device — never seen before' },
+  check_device_trust: { deviceFingerprint: null, trustScore: null, isKnownDevice: null, eventsCount: 0, riskLevel: 'UNKNOWN', reason: 'No device history in the sandbox (no data)' },
   detect_impossible_travel: { impossibleTravel: false, reason: 'No previous events to compare', riskScore: 0 },
   check_login_velocity: { totalAttempts: { '15min': [], '1h': [], '24h': [] }, failedCounts: { '15min': 0, '1h': 0, '24h': 0 }, bruteForce: false, sustainedAttack: false, distributedAttack: false, riskScore: 0, riskLevel: 'LOW' },
   check_credential_patterns: { totalAttempts: 0, failedAttempts: 0, failRate: 0, uniqueUserAgents: 0, uniqueIPs: 0, highDiversity: false, multiIP: false, credentialStuffingLikely: false, riskScore: 0, riskLevel: 'LOW' },
@@ -85,6 +105,15 @@ export const SANDBOX_TOOL_FIXTURES = Object.freeze({
   search_knowledge_base: { results: [], count: 0 },
   retrieve_memory: { memories: [], count: 0 }
 });
+/** The params each live tool returns in its data (same field names): echoed from the call, strings only. */
+export const SANDBOX_TOOL_ECHO = Object.freeze({ check_device_trust: Object.freeze(['deviceFingerprint']), get_session_risk_profile: Object.freeze(['sellerId']) });
+/** The sandbox result of one tool call: a fresh copy of its neutral fixture with the call's params echoed. */
+export function sandboxToolResult(name, params = {}) {
+  if (!Object.hasOwn(SANDBOX_TOOL_FIXTURES, name)) return { success: false, error: 'no_sandbox_fixture' };
+  const data = structuredClone(SANDBOX_TOOL_FIXTURES[name]);
+  for (const k of SANDBOX_TOOL_ECHO[name] || []) data[k] = typeof params?.[k] === 'string' ? params[k] : null;
+  return { success: true, data };
+}
 const NON_BENCHMARK_SEEDS = new Set([...CALIBRATION_SEEDS_USED, PARITY_SEED, ...Object.values(TRAINING_SPLITS).flatMap(s => s.seeds), ...BOOST_SEEDS]);
 /** Fix round 1 (9): a --seeds override is flagged, with any seed already used for calibration, parity, training or the boost. */
 export function seedCheck(seeds) {
@@ -300,6 +329,10 @@ export async function createBenchmarkReviewer({ getDb, budget, shareUsd, cap, re
   // Every tool serves its empty-success fixture (SANDBOX_TOOL_FIXTURES) and never reads a live table; a tool the agent
   // registers without a fixture would fail ({ success: false }) — the fixture test pins that none does.
   sandbox.sandboxAgent(agent, { tools: structuredClone(SANDBOX_TOOL_FIXTURES), memory: [], kb: [] }, { llmClient: llm, costTracker });
+  // final fix I1: the fixture handlers echo the call's params (sandboxToolResult); late registrations get the same handler
+  const echoing = (name) => async (params) => sandboxToolResult(name, params);
+  for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: echoing(name) });
+  agent.registerTool = (name, description, _handler, meta = {}) => agent.tools.set(name, { name, description, meta, handler: echoing(name) });
   const timeline = agent.tools.get('get_session_timeline');
   agent.tools.set('get_session_timeline', { ...timeline, handler: createSessionTimelineTool({ getDb }) });
   // the judge reviews BLOCK decisions: same capped client, same private tracker (sandboxAgent gave it the shared one)
@@ -408,7 +441,7 @@ export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_
   const frozen = { onnxSha256, weightsVersion: ATO_WEIGHTS.version, featuresVersion: FEATURES_VERSION, killChainVersion: KILL_CHAIN_CONFIG.version, actionRulesVersion: ACTION_RULES.version, campaignVersion: CAMPAIGN_CONFIG.version, modelVersion: meta.version, modelSha256: meta.sha256, modelBands: { ...meta.bands }, bands: { ...REPLAY_BANDS } };
   const createdAt = now().toISOString();
   const digest = createHash('sha256').update(JSON.stringify({ seeds, episode, frozen, configs: agg })).digest('hex').slice(0, 8);
-  const report = { reportId: `ato-benchmark-${createdAt.slice(0, 10).replace(/-/g, '')}-${digest}`, generator: BENCHMARK_GENERATOR, createdAt, seeds: [...seeds], ...seedCheck(seeds), anchor: BENCHMARK_ANCHOR, episode: { ...BENCHMARK_DEFAULTS, ...episode }, frozen, modelSource: withModel ? model : null, tritonParity: parity, review: reviewConfig, configs: agg, limitations: [...LIMITATIONS] };
+  const report = { reportId: `ato-benchmark-${createdAt.slice(0, 10).replace(/-/g, '')}-${digest}`, generator: BENCHMARK_GENERATOR, createdAt, seeds: [...seeds], ...seedCheck(seeds), anchor: BENCHMARK_ANCHOR, episode: { ...BENCHMARK_DEFAULTS, ...episode }, frozen, modelSource: withModel ? model : null, tritonParity: parity, review: reviewConfig, configs: agg, limitations: benchmarkLimitations(readModelCard()) };
   if (write) { mkdirSync(reportsDir, { recursive: true }); writeFileSync(path.join(reportsDir, `${report.reportId}.json`), `${JSON.stringify(report, null, 1)}\n`); }
   return report;
 }

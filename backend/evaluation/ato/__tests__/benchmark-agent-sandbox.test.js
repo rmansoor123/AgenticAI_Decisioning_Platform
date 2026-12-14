@@ -144,7 +144,7 @@ describe('fix round 1 (paid path, stubbed provider)', () => {
       const r = await agent.tools.get(name).handler({ sellerId: 'SLR-B1', sessionId: 'SES-B1', deviceFingerprint: 'fp' });
       expect(r.success, name).toBe(true);
       if (name === 'get_session_timeline') { expect(r.data.session.sessionId).toBe('SES-B1'); continue; }
-      expect(r.data, name).toEqual(SANDBOX_TOOL_FIXTURES[name]);
+      expect(r.data, name).toEqual({ ...SANDBOX_TOOL_FIXTURES[name], ...(name === 'check_device_trust' ? { deviceFingerprint: 'fp' } : {}), ...(name === 'get_session_risk_profile' ? { sellerId: 'SLR-B1' } : {}) });
     }
     expect(SANDBOX_TOOL_FIXTURES.check_login_velocity).toMatchObject({ riskScore: 0, riskLevel: 'LOW' });
     expect(SANDBOX_TOOL_FIXTURES.search_knowledge_base).toEqual({ results: [], count: 0 });
@@ -167,4 +167,38 @@ describe('fix round 1 (paid path, stubbed provider)', () => {
     expect(create).not.toHaveBeenCalled();
     expect(readdirSync(dir)).toEqual([]);
   }, 180000);
+});
+
+describe('final fix I1: neutral sandbox fixtures that echo the call', () => {
+  const RISKY = new Set(['HIGH', 'MEDIUM', 'CRITICAL']);
+  it('no fixture asserts risk (device trust is UNKNOWN, not HIGH); every fixture is an empty success', async () => {
+    const { SANDBOX_TOOL_FIXTURES } = await import('../benchmark.js');
+    for (const [name, data] of Object.entries(SANDBOX_TOOL_FIXTURES)) {
+      expect(RISKY.has(data.riskLevel), name).toBe(false);
+      expect(data.riskScore ?? 0, name).toBe(0);
+    }
+    expect(SANDBOX_TOOL_FIXTURES.check_device_trust).toMatchObject({ riskLevel: 'UNKNOWN', trustScore: null, isKnownDevice: null, eventsCount: 0 });
+    expect(SANDBOX_TOOL_FIXTURES.check_device_trust.reason).not.toMatch(/unknown device/i);
+  });
+
+  it('the sandboxed agent\'s tools echo sellerId / deviceFingerprint where the live tool returns them, never a HIGH risk', async () => {
+    const db = await episodeDb();
+    const { client } = stubLlm();
+    const reviewer = await createBenchmarkReviewer({ getDb: () => db, budget: budget(), shareUsd: 0.5, cap: new UsdCap(1), llmClient: client });
+    const agent = await reviewer.getAgent();
+    const device = await agent.tools.get('check_device_trust').handler({ sellerId: 'SLR-X9', deviceFingerprint: 'fp-77' });
+    expect(device).toMatchObject({ success: true, data: { deviceFingerprint: 'fp-77', riskLevel: 'UNKNOWN' } });
+    const profile = await agent.tools.get('get_session_risk_profile').handler({ sellerId: 'SLR-X9' });
+    expect(profile).toMatchObject({ success: true, data: { sellerId: 'SLR-X9', riskLevel: 'LOW' } });
+    for (const [name, tool] of agent.tools) {
+      if (name === 'get_session_timeline') continue;
+      const r = await tool.handler({ sellerId: 'SLR-X9', deviceFingerprint: 'fp-77' });
+      expect(r.success, name).toBe(true);
+      expect(RISKY.has(r.data?.riskLevel), name).toBe(false);
+    }
+    // a late registration (tool discovery) also gets the echoing fixture handler
+    agent.registerTool('check_device_trust', 'late', async () => ({ success: true, data: { riskLevel: 'HIGH' } }));
+    expect((await agent.tools.get('check_device_trust').handler({ deviceFingerprint: 'fp-88' })).data).toMatchObject({ deviceFingerprint: 'fp-88', riskLevel: 'UNKNOWN' });
+    await reviewer.stop({ timeoutMs: 0 });
+  });
 });

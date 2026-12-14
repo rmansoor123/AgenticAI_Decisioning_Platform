@@ -5,7 +5,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { runBenchmark, CONFIGS, DEFAULT_CONFIGS, MAX_USD_PER_RUN, BENCHMARK_REVIEW_DEFAULTS, scoreWithOnnx, scoreWithTriton, benchmarkLookupBackend, aggregate, summarizeCampaigns, seedCheck } from '../benchmark.js';
+import { runBenchmark, CONFIGS, DEFAULT_CONFIGS, MAX_USD_PER_RUN, BENCHMARK_REVIEW_DEFAULTS, scoreWithOnnx, scoreWithTriton, benchmarkLookupBackend, aggregate, summarizeCampaigns, seedCheck, benchmarkLimitations } from '../benchmark.js';
+import { readBenchmarkReport } from '../../../services/ato/benchmark-reports.js';
 import { writeFileSync, existsSync } from 'fs';
 import { setSafetyRuntime } from '../../../agents/core/safety/index.js';
 import { loadModelMeta } from '../../../services/ato/model/model-meta.js';
@@ -102,7 +103,22 @@ describe('runBenchmark (offline, free)', () => {
     const r = await runBenchmark({ seeds: [9204], configs: ['rules'], episode, write: true, reportsDir: dir, log: () => {} });
     expect(readdirSync(dir)).toEqual([`${r.reportId}.json`]);
     expect(JSON.parse(readFileSync(path.join(dir, `${r.reportId}.json`), 'utf8'))).toEqual(r);
+    // final fix I2: the model card's leave-one-type-out caveat leads the limitations and survives the open view
+    const served = readBenchmarkReport(r.reportId, { dir });
+    expect(served.limitations[0]).toMatch(/absent from training/);
+    expect(served.limitations[1]).toMatch(/^Model card leave-one-type-out AUC: credential_stuffing 0\.536/);
+    expect(served.limitationsTruncated).toBe(false);
+    expect(served.limitations).toEqual(r.limitations);
   }, 120000);
+  it('final fix I2: benchmarkLimitations puts the card caveat (matched by content) and its per-type AUC first; no card -> base list', () => {
+    const card = { limitations: ['unrelated', 'An attack type absent from training is detected far less well: see leaveOneTypeOut (x).'], leaveOneTypeOut: { b_type: { auc: 0.91234 }, a_type: { auc: 0.5 } } };
+    const out = benchmarkLimitations(card);
+    expect(out[0]).toBe(card.limitations[1]);
+    expect(out[1]).toBe('Model card leave-one-type-out AUC: a_type 0.500, b_type 0.912 (a type the model never saw in training is caught far less well; the rules_model numbers are on known templates).');
+    expect(out).not.toContain('unrelated');
+    expect(out.length).toBe(2 + benchmarkLimitations(null).length);
+    expect(benchmarkLimitations(null).some(l => /leave-one-type-out/i.test(l))).toBe(false);
+  });
 });
 
 describe('model scoring: ONNX in process, Triton parity (stubbed backend, never the real Triton)', () => {
