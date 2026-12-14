@@ -33,6 +33,7 @@ backend/coverage
 *.db-wal
 
 # Runtime data caches (OFAC SDN list, local SQLite stores)
+/backend/ml-training/ato/data/
 /data/
 /backend/data/
 

@@ -30,6 +30,7 @@
     "safety:reviewers": "node backend/services/trust-safety/governance/reviewers-cli.js",
     "ato:simulate": "node backend/services/ato/simulator/cli.js",
     "ato:calibrate": "node backend/evaluation/ato/calibrate-cli.js",
+    "ato:export-training": "node backend/evaluation/ato/training-export-cli.js",
     "ato:evaluate-prevention": "node backend/evaluation/ato/prevention-eval-cli.js",
     "dev": "vite",
     "build": "vite build",
