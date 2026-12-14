@@ -8,7 +8,8 @@
  * alert when DR < 0.8 or DR > 1.25 and the group or the reference has >= 3 events; rate(ref) = 0 -> ratio null and a
  * reference_zero alert when the group has >= 3 events. Alerts are inputs to human policy review only.
  * ATO-4: callers may pass `rates` (config.rates) and array actions (a set of action codes per check); `policyByRate` on a check
- * names the policy behind each rate. Without them the output is unchanged.
+ * names the policy behind each rate, and `policyByBasis` ({ wouldBe, effective }: rate -> policy) overrides it per basis
+ * (the policy actually recorded on that basis). Without them the output is unchanged.
  */
 export const FAIRNESS_CONFIG = Object.freeze({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
 export const DIMENSIONS = Object.freeze(['language', 'country', 'account_age']);
@@ -67,7 +68,7 @@ function countActions(list, basis, rates) {
 function topPolicies(list, basis, rate) {
   const counts = new Map();
   for (const check of list) {
-    const pid = check.policyByRate?.[rate] ?? check.policyId;
+    const pid = (check.policyByBasis?.[basis] ?? check.policyByRate)?.[rate] ?? check.policyId;
     if (matches(actionOf(check, basis), rate) && pid) counts.set(pid, (counts.get(pid) || 0) + 1);
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(0, 3).map(([policyId]) => ({ policyId }));

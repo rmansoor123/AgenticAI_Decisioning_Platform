@@ -15,6 +15,7 @@ export const ATO_FAIRNESS_RATES = Object.freeze(['step_up', 'lock', 'actioned'])
 const RATE_OF = Object.freeze({ [ATO_POLICY_IDS.STEP_UP]: 'step_up', [ATO_POLICY_IDS.LOCK]: 'lock' });
 const APPLIED = Object.freeze({ step_up: 'applied', lock: 'case_opened' });
 const POLICY_BY_RATE = Object.freeze({ step_up: ATO_POLICY_IDS.STEP_UP, lock: ATO_POLICY_IDS.LOCK });
+const byBasis = (rates) => (rates.length === 1 ? { ...POLICY_BY_RATE, actioned: POLICY_BY_RATE[rates[0]] } : POLICY_BY_RATE);
 const ELIGIBLE = new Set(ACTION_RULES.rules.filter(r => r.policyId === ATO_POLICY_IDS.STEP_UP).flatMap(r => r.types));
 const WHERE = "data->>'ts' >= ? AND data->>'ts' < ?";
 
@@ -33,10 +34,14 @@ export async function loadAtoChecks(getDb, { windowStart, windowEnd, limit = 200
   const checks = events.sort((a, b) => a.ts.localeCompare(b.ts)).map((e) => {
     const acts = byEvent.get(e.eventId) ?? [];
     const seller = sellers.get(e.sellerId);
+    const wouldBe = sorted(acts.map(a => RATE_OF[a.policyId]));
+    const effective = sorted(acts.filter(a => a.outcome === APPLIED[RATE_OF[a.policyId]]).map(a => RATE_OF[a.policyId]));
     return {
       sellerId: e.sellerId, at: e.ts, source: 'ato', policyId: ATO_POLICY_IDS.STEP_UP, policyByRate: POLICY_BY_RATE,
-      wouldBe: sorted(acts.map(a => RATE_OF[a.policyId])), effective: sorted(acts.filter(a => a.outcome === APPLIED[RATE_OF[a.policyId]]).map(a => RATE_OF[a.policyId])),
-      groups: groupKeysFor(seller, e.ts), languageSource: languageSourceOf(seller)
+      // final fix minor 10: `actioned` names the policy actually recorded on that basis when exactly one fired (lock-only ->
+      // TS-ATO-LOCK); with both, the step-up default stands
+      policyByBasis: { wouldBe: byBasis(wouldBe), effective: byBasis(effective) },
+      wouldBe, effective, groups: groupKeysFor(seller, e.ts), languageSource: languageSourceOf(seller)
     };
   });
   return { checks, source: { events: checks.length, actions: actions.length, sellersMissing: [...sellers.values()].filter(s => !s).length, truncated: evRows.length >= limit || actRows.length >= limit, windowStart, windowEnd } };

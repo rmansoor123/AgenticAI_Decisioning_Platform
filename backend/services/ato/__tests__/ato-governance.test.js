@@ -80,6 +80,32 @@ describe('loadAtoChecks', () => {
   });
 });
 
+describe('final fix minor 10: actioned attribution follows the policy actually recorded', () => {
+  it('lock-only checks name TS-ATO-LOCK for the actioned rate on both bases (not the step-up default)', async () => {
+    const db = fakeQueryDb();
+    let n = 0;
+    const add = async (sellerId, country, lock) => {
+      const id = `AEV-F${n++}`;
+      const ts = `2026-12-0${6 + (n % 4)}T00:00:00.000Z`;
+      if (n <= 1 || !(await db.getById('sellers', 'seller_id', sellerId))) await db.insert('sellers', 'seller_id', sellerId, { sellerId, country, createdAt: '2024-01-01T00:00:00.000Z' });
+      await db.insert('auth_events', 'event_id', id, { eventId: id, sellerId, type: 'LOGIN_SUCCESS', ts, score: { value: 60, band: 'grey' } });
+      if (lock) await db.insert('ato_actions', 'action_id', `ACT-${id}`, { actionId: `ACT-${id}`, eventId: id, policyId: ATO_POLICY_IDS.LOCK, action: 'LOCK', outcome: 'case_opened', ts });
+    };
+    for (let i = 0; i < 40; i++) await add(`SLR-US-${i % 8}`, 'US', false);
+    for (let i = 0; i < 25; i++) await add(`SLR-DE-${i % 5}`, 'DE', i < 10);
+    const { checks } = await loadAtoChecks(() => db, W);
+    const r = computeFairness(checks, { rates: ATO_FAIRNESS_RATES });
+    for (const basis of ['wouldBe', 'effective']) {
+      const alert = r.alerts.find(a => a.dimension === 'country' && a.group === 'DE' && a.rate === 'actioned' && a.basis === basis);
+      expect(alert, basis).toBeTruthy();
+      expect(alert.contributingPolicies, basis).toEqual([{ policyId: 'TS-ATO-LOCK' }]);
+    }
+    // the default (scalar, no policyByBasis) attribution is unchanged
+    const plain = checks.map(({ policyByBasis, ...c }) => c);
+    expect(computeFairness(plain, { rates: ATO_FAIRNESS_RATES }).alerts.find(a => a.group === 'DE' && a.rate === 'actioned').contributingPolicies).toEqual([{ policyId: 'TS-ATO-STEP-UP' }]);
+  });
+});
+
 describe('coverage', () => {
   const policies = [...AGENT_SAFETY_POLICIES, ...MARKETPLACE_PACK.policies, ...ATO_POLICIES];
   const m = buildCoverageMatrix({ mappings: [...CORE_COVERAGE, ...MARKETPLACE_COVERAGE, ...ATO_COVERAGE], policies, controls: [...CORE_CONTROLS, ...MARKETPLACE_CONTROLS, ...ATO_CONTROLS], notes: ATO_NOTES });
