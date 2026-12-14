@@ -110,6 +110,21 @@ describe('detectCampaigns', () => {
     expect(d).toMatchObject({ runId: null, simulated: false });
     expect(d.runIds).toEqual(['SIM-9']);
   });
+  it('final fix minor 5: the store keeps the detector\'s runId semantics (single run, all simulated) instead of runIds[0]', async () => {
+    const { CampaignStore } = await import('../campaigns/store.js');
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    const db = fakeQueryDb();
+    const store = new CampaignStore({ getDb: () => db });
+    const [single] = run([e('V1', 'BANK_CHANGED', 0, { bankKey: mule }), e('V2', 'BANK_CHANGED', 1, { bankKey: mule })]);
+    const [mixed] = run([e('V1', 'BANK_CHANGED', 0, { bankKey: mule }), e('V2', 'BANK_CHANGED', 1, { bankKey: mule, simulated: false, runId: null })]);
+    const [twoRuns] = run([e('V1', 'BANK_CHANGED', 0, { bankKey: mule }), e('V2', 'BANK_CHANGED', 1, { bankKey: mule, runId: 'SIM-OTHER' })]);
+    for (const c of [single, mixed, twoRuns]) {
+      const stored = await store.upsert({ ...c, status: 'ACTIVE', detectedAt: NOW, updatedAt: NOW });
+      expect(stored.runId, JSON.stringify(c.runIds)).toBe(c.runId);
+    }
+    expect(single.runId).toBe('SIM-9');
+    expect((await store.upsert({ ...mixed, runId: 'SIM-9', status: 'ACTIVE', detectedAt: NOW, updatedAt: NOW })).runId).toBeNull();   // derived, not trusted
+  });
   it('label wall: campaign rows carry no simulator vocabulary and no raw values', () => {
     const [c] = run([e('V1', 'BANK_CHANGED', 0, { bankKey: mule }), e('V2', 'BANK_CHANGED', 1, { bankKey: mule })]);
     expect(JSON.stringify(c)).not.toMatch(/CMP-|GT-|phishing|sim_swap|session_hijack|mfa_fatigue|credential_stuffing|takeover|ring|btok_|198\.51|fp:/i);

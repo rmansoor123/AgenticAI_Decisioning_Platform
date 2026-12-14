@@ -2,7 +2,8 @@
 /** ato_campaigns (migration 025; plan ATO-4 rulings 14, 21). Every row is validated: ACX- ids, known kinds, keyed hashes
  *  only (never a raw IP, token or fingerprint), bounded lists. Listings bound lastSeenAt in the WHERE clause; the active
  *  read is exhaustive. Members are seller ids (admin-only routes serve them). A row carries `runIds` (every run whose
- *  accounts it spans; `runId` is the first, kept for single-run readers) so run cleanup can detach one run (C-F-S3).
+ *  accounts it spans) so run cleanup can detach one run (C-F-S3), and `runId` only for a wholly simulated single-run
+ *  campaign (singleRunId: the detector's rule, final fix minor 5).
  *  Optional fields (Task 9): `keyId` (the non-reversible id of the infrastructure hash key that produced the row, C-F-S1),
  *  and on a CLOSED row `closedReason` ('stale' | 'superseded') and `supersededBy` (the surviving campaign id, C-F-S2). */
 import { queryAllWhere, rowData, isIsoTs } from '../../../agents/core/account-security/fields.js';
@@ -24,6 +25,11 @@ export function campaignRunIds(c) {
   const ids = Array.isArray(c?.runIds) ? c.runIds : (c?.runId ? [c.runId] : []);
   return [...new Set(ids)];
 }
+
+/** The single-run tag (final fix minor 5): the run id only when the campaign is wholly simulated and spans exactly one run
+ *  (the detector's rule: all members simulated, one run); null for a mixed, multi-run or real campaign. Derived from
+ *  runIds and simulated on every write, never taken from the caller. */
+export const singleRunId = (runIds, simulated) => (simulated === true && runIds.length === 1 ? runIds[0] : null);
 
 /** The optional fields of `c` that are set (absent ones stay absent from the row). */
 const optional = (c, fields) => Object.fromEntries(fields.filter(f => c?.[f] !== undefined && c?.[f] !== null).map(f => [f, c[f]]));
@@ -56,7 +62,7 @@ export class CampaignStore {
       campaignId: c?.campaignId, status: c?.status, version: c?.version, members: c?.members, memberCount: c?.members?.length ?? 0,
       infrastructure: c?.infrastructure, links: c?.links, seedKinds: c?.seedKinds,
       firstSeenAt: c?.firstSeenAt, lastSeenAt: c?.lastSeenAt, detectedAt: c?.detectedAt, updatedAt: c?.updatedAt,
-      unresolvedMembers: c?.unresolvedMembers ?? 0, runId: runIds[0] ?? null, runIds, simulated: c?.simulated === true,
+      unresolvedMembers: c?.unresolvedMembers ?? 0, runId: singleRunId(runIds, c?.simulated), runIds, simulated: c?.simulated === true,
       ...optional(c, ['keyId', 'closedReason', 'supersededBy'])
     });
     await this.getDb().insert(CAMPAIGN_TABLE, PK, row.campaignId, row);   // insert upserts on an existing id (db_ops)

@@ -125,6 +125,7 @@ export function detectCampaigns(rows, { config, nowIso, accountIdOf = new Map(),
       seedKinds: [...new Set(group.map(s => s.row.kind))].sort(),
       firstSeenAt: minOf(group.map(s => s.firstTs)),
       lastSeenAt: maxOf(group.map(s => s.lastTs)),
+      // the same rule as the store's singleRunId (final fix minor 5): one run, every member simulated
       runId: runIdSet.size === 1 && runs.every(r => r.simulated) ? [...runIdSet][0] : null,
       // C-F-S3: every member run, so each run's cleanup finds (and detaches or deletes) the campaign
       runIds: [...new Set(runs.map(r => r.runId).filter(Boolean))].sort().slice(0, 50),   // the store bound
