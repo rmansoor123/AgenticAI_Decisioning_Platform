@@ -5,6 +5,7 @@ import ScoreOverviewCard from '../../components/ato/ScoreOverviewCard'
 import RiskySellersCard from '../../components/ato/RiskySellersCard'
 import ActionsByModeCard from '../../components/ato/ActionsByModeCard'
 import KillChainFunnelCard from '../../components/ato/KillChainFunnelCard'
+import ActiveCampaignsTile from '../../components/ato/ActiveCampaignsTile'
 import LegacyEvaluationsCard from '../../components/ato/LegacyEvaluationsCard'
 
 export default function AtoOverview() {
@@ -22,6 +23,7 @@ export default function AtoOverview() {
       <div className="grid gap-6 xl:grid-cols-2">
         <ActionsByModeCard />
         <KillChainFunnelCard />
+        <ActiveCampaignsTile />
       </div>
       <RiskySellersCard />
       <LegacyEvaluationsCard />

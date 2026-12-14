@@ -111,3 +111,65 @@ const RECOVERY_ERRORS = Object.freeze({
 })
 export const recoveryErrorText = (code) => RECOVERY_ERRORS[code] ?? code
 export const maskToken = (t) => (t ? `${String(t).slice(0, 4)}…${String(t).slice(-2)}` : '')
+
+// ATO-4: campaigns and benchmark (pure; React children only)
+export const CAMPAIGN_STATUS_CLASS = { ACTIVE: 'bg-red-500/15 text-red-300', CLOSED: 'bg-gray-700/60 text-gray-300' }
+export const INFRA_KIND_LABEL = { bank: 'Payout account', device: 'Device', ip: 'IP', asn: 'Network (ASN)' }
+export function infraLabel(i) {
+  const name = INFRA_KIND_LABEL[i?.kind]
+  if (!name) return '—'
+  const prefix = String(i.key || '').split(':')[1] || ''
+  return `${name}${i.kind === 'ip' && i.net ? ` (${i.net})` : ''} · ${prefix}`
+}
+export function toGraphData(graph) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes.map(n => ({ id: String(n.id), kind: String(n.kind), label: String(n.label ?? '') })) : []
+  const ids = new Set(nodes.map(n => n.id))
+  const links = Array.isArray(graph?.links) ? graph.links.filter(l => ids.has(l.source) && ids.has(l.target)).map(l => ({ source: l.source, target: l.target })) : []
+  return { nodes, links }
+}
+/** react-force-graph-2d renders nodeLabel through float-tooltip's .html(): escape every label (defense in depth, D-m8). */
+export const escapeHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+/** Why a closed campaign is closed (the API's closedReason / supersededBy); '' for an active one. */
+export function campaignClosedText(c) {
+  if (c?.status !== 'CLOSED') return ''
+  const why = c.closedReason ? String(c.closedReason).replace(/_/g, ' ') : 'no reason recorded'
+  return `closed: ${why}${c.supersededBy ? ` by ${c.supersededBy}` : ''}`
+}
+export const fmtPct = (x) => (typeof x === 'number' && Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : '—')
+export const fmtUsd = (x) => (typeof x === 'number' && Number.isFinite(x) ? `$${Math.round(x).toLocaleString('en-US')}` : '—')
+export const BENCHMARK_CONFIG_LABELS = Object.freeze({ rules: 'Rules', rules_no_campaign: 'Rules without campaigns', rules_model: 'Rules + model', rules_agent: 'Rules + agent', all: 'All' })
+const frac = (d, n, rate) => (Number.isFinite(n) && n > 0 ? `${d}/${n} (${fmtPct(rate ?? d / n)})` : '—')
+const str = (v) => (v === null || v === undefined ? '—' : String(v))
+export function benchmarkRows(report) {
+  const configs = report?.configs
+  if (!configs || typeof configs !== 'object') return []
+  const names = Object.keys(configs)
+  const row = (key, label, fn) => ({ key, label, values: Object.fromEntries(names.map(n => { try { return [n, fn(configs[n]) ?? '—'] } catch { return [n, '—'] } })) })
+  const any = (fn) => names.some(n => { try { return fn(configs[n]) != null } catch { return false } })
+  const types = [...new Set(names.flatMap(n => Object.keys(configs[n]?.detection?.byType || {})))].sort()
+  const stopTypes = [...new Set(names.flatMap(n => Object.keys(configs[n]?.cashout?.byType || {})))].sort()
+  const name = (t) => t.replace(/_/g, ' ')
+  const rows = [
+    row('takeovers', 'Account takeovers detected', c => frac(c.detection.accountTakeover.detected, c.detection.accountTakeover.labels, c.detection.accountTakeover.rate)),
+    ...types.map(t => row(`type:${t}`, `Detected: ${name(t)}`, c => { const m = c.detection.byType[t]; return m ? frac(m.detected, m.labels, m.rate) : '—' })),
+    row('stopped', 'Stopped before cash-out (all takeovers)', c => frac(c.cashout.stoppedBeforeCashout, c.cashout.withCashout)),
+    ...stopTypes.map(t => row(`stop:${t}`, `Stopped before cash-out: ${name(t)}`, c => { const m = c.cashout.byType[t]; return m ? (m.withCashout > 0 ? frac(m.stoppedBeforeCashout, m.withCashout) : 'no cash-out') : '—' })),
+    row('held', 'Payout dollars held', c => `${fmtUsd(c.payoutHeldUsd)} of ${fmtUsd(c.attackPayoutUsd)}`),
+    row('friction', 'Step-ups per 1,000 benign logins', c => str(c.friction.stepUpsPer1000BenignLogins)),
+    row('benignActions', 'Benign step-ups / holds', c => `${str(c.friction.benignStepUps)} / ${str(c.friction.benignHolds)}`),
+    row('bankFriction', 'Bank changes: benign events actioned', c => { const b = c.friction.bankChange; return b ? `${frac(b.benignWithAction, b.benignEvents)}, would-be step-ups ${str(b.wouldBeStepUps)}` : '—' }),
+    row('falseLocks', 'False lock recommendations', c => str(c.falseLockRecommendations)),
+    ...types.map(t => row(`ttd:${t}`, `Time to detect, median s: ${name(t)}`, c => str(c.detection.byType[t]?.ttdSeconds?.median))),
+    row('campaignJaccard', 'Campaign match (mean Jaccard)', c => (c.campaigns ? str(c.campaigns.meanJaccard) : 'n/a')),
+    row('attackCampaigns', 'Attack campaigns found', c => (c.campaigns ? str(c.campaigns.attackCampaigns) : 'n/a')),
+    row('mixedCampaigns', 'Mixed campaigns (attack and benign members)', c => (c.campaigns ? str(c.campaigns.mixedCampaigns) : 'n/a')),
+    row('falseCampaigns', 'False campaigns', c => (c.campaigns ? str(c.campaigns.falseCampaigns) : 'n/a')),
+    row('supersededCampaigns', 'Superseded campaigns', c => (c.campaigns ? str(c.campaigns.supersededCampaigns) : 'n/a')),
+    row('staleCampaigns', 'Stale campaigns (false stale)', c => (c.campaigns ? `${str(c.campaigns.staleCampaigns)} (${str(c.campaigns.staleFalseCampaigns)})` : 'n/a'))
+  ]
+  if (any(c => c.model)) rows.push(row('vectorMismatch', 'Model vector mismatches', c => (c.model ? str(c.model.vectorMismatch) : 'n/a')))
+  if (any(c => c.agent)) rows.push(row('agentReviewed', 'Agent reviews', c => (c.agent ? `${str(c.agent.reviewed)} (${str(c.agent.capRefused ?? 0)} cap-refused)` : 'n/a')))
+  if (any(c => c.paid)) rows.push(row('paid', 'Paid run', c => (c.paid ? `$${Number(c.paid.spentUsd || 0).toFixed(2)} spent of $${Number(c.paid.maxUsd || 0).toFixed(2)} cap` : 'n/a')))
+  rows.push(row('spend', 'Spend', c => `$${Number(c.spendUsd || 0).toFixed(2)}`))
+  return rows
+}

@@ -67,6 +67,8 @@ export default function Layout({ children, wsConnected }) {
       children: [
         { name: 'ATO Overview', href: '/ato' },
         { name: 'Recovery Cases', href: '/ato/recovery' },
+        { name: 'Campaigns', href: '/ato/campaigns' },
+        { name: 'ATO Benchmark', href: '/ato/benchmark' },
         { name: 'Live ATO Detection', href: '/ato/live' }
       ]
     },

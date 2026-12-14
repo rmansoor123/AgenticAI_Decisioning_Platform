@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fmtTime, factorsText, histogramBinBand, RECOVERY_CHECKLIST, checklistRows, secondReviewerNeeded, recoveryErrorText, maskToken, fmtChangeValue, canCloseFalsePositive, toggleFieldSelection } from '../../../../src/components/ato/atoFormat.js';
+import { fmtTime, factorsText, histogramBinBand, RECOVERY_CHECKLIST, checklistRows, secondReviewerNeeded, recoveryErrorText, maskToken, fmtChangeValue, canCloseFalsePositive, toggleFieldSelection, CAMPAIGN_STATUS_CLASS, infraLabel, toGraphData, benchmarkRows, BENCHMARK_CONFIG_LABELS, fmtPct, fmtUsd, escapeHtml, campaignClosedText } from '../../../../src/components/ato/atoFormat.js';
 
 describe('ATO UI helpers (Task 12)', () => {
   it('formats ISO timestamps and rejects junk', () => {
@@ -98,5 +98,63 @@ describe('recovery UI helpers (ATO-3 Task 15)', () => {
     expect(recoveryErrorText('field_selection_incomplete')).toMatch(/every change of that field/i);
     expect(secondReviewerNeeded('close_false_positive', { step: 'OPENED', recovering: true })).toBe(true);
     expect(secondReviewerNeeded('close_false_positive', { step: 'OPENED', recovering: false })).toBe(false);
+  });
+});
+
+describe('ATO-4 UI helpers', () => {
+  it('infrastructure labels show the kind and the key prefix only', () => {
+    expect(infraLabel({ kind: 'bank', key: 'bank:0123456789ab', net: null })).toBe('Payout account · 0123456789ab');
+    expect(infraLabel({ kind: 'ip', key: 'ip:abcdefabcdef', net: 'vpn' })).toBe('IP (vpn) · abcdefabcdef');
+    expect(infraLabel({ kind: 'nope', key: 'x', net: null })).toBe('—');
+  });
+  it('toGraphData keeps nodes and links the API returned and drops links to unknown nodes', () => {
+    const g = toGraphData({ nodes: [{ id: 'acct:SLR-1', kind: 'account', label: 'SLR-1' }, { id: 'infra:bank:0123456789ab', kind: 'bank', label: 'bank:0123456789ab' }], links: [{ source: 'acct:SLR-1', target: 'infra:bank:0123456789ab' }, { source: 'acct:SLR-9', target: 'infra:bank:0123456789ab' }] });
+    expect(g.nodes).toHaveLength(2);
+    expect(g.links).toEqual([{ source: 'acct:SLR-1', target: 'infra:bank:0123456789ab' }]);
+    expect(toGraphData(null)).toEqual({ nodes: [], links: [] });
+  });
+  it('benchmarkRows: one row per metric with a value per configuration', () => {
+    const cfg = (detected) => ({ detection: { byType: { phishing: { labels: 6, detected, rate: detected / 6, ttdSeconds: { median: 30, p90: 60 } } }, accountTakeover: { labels: 24, detected: detected + 18, rate: (detected + 18) / 24 } }, cashout: { withCashout: 24, stoppedBeforeCashout: 24 }, payoutHeldUsd: 1000, attackPayoutUsd: 1200, friction: { stepUpsPer1000BenignLogins: 197.5 }, falseLockRecommendations: 5, campaigns: { meanJaccard: 0.9, falseCampaigns: 1 }, spendUsd: 0 });
+    const rows = benchmarkRows({ configs: { rules: cfg(5), rules_model: cfg(6) } });
+    const at = rows.find(r => r.key === 'takeovers');
+    expect(at.values).toEqual({ rules: '23/24 (95.8%)', rules_model: '24/24 (100.0%)' });
+    expect(rows.find(r => r.key === 'type:phishing').values.rules).toBe('5/6 (83.3%)');
+    expect(rows.find(r => r.key === 'friction').values.rules).toBe('197.5');
+    expect(rows.find(r => r.key === 'held').values.rules).toBe('$1,000 of $1,200');
+    expect(benchmarkRows(null)).toEqual([]);
+    expect(Object.keys(BENCHMARK_CONFIG_LABELS)).toEqual(['rules', 'rules_no_campaign', 'rules_model', 'rules_agent', 'all']);
+  });
+  it('benchmarkRows shows the honest numbers: false campaigns, per-type stop-before-cash-out (ring too), bank-change friction, model mismatch, paid cap', () => {
+    const c = {
+      detection: { byType: { takeover_ring: { labels: 18, detected: 16, rate: 0.8889, ttdSeconds: { median: 20, p90: 20 } } }, accountTakeover: { labels: 24, detected: 24, rate: 1 } },
+      cashout: { withCashout: 24, stoppedBeforeCashout: 24, byType: { takeover_ring: { labels: 18, withCashout: 18, stoppedBeforeCashout: 17 }, credential_stuffing: { labels: 48, withCashout: 0, stoppedBeforeCashout: 0 } } },
+      payoutHeldUsd: 10, attackPayoutUsd: 20, friction: { stepUpsPer1000BenignLogins: 3, benignStepUps: 4, benignHolds: 2, benignHeldUsd: 50, bankChange: { benignEvents: 10, benignWithAction: 3, wouldBeStepUps: 2 } },
+      falseLockRecommendations: 7,
+      campaigns: { attackCampaigns: 3, mixedCampaigns: 1, falseCampaigns: 2, supersededCampaigns: 1, staleCampaigns: 0, meanJaccard: 0.5 },
+      model: { scoredEvents: 100, unscoredEvents: 4, vectorMismatch: 3 }, agent: { reviewed: 12, capRefused: 1, skippedBy: { rate_limit: 5 } },
+      paid: { maxUsd: 1, allocatedUsd: 0.9, spentUsd: 0.42, capRefused: 0 }, spendUsd: 0.42
+    };
+    const rows = benchmarkRows({ configs: { all: c } });
+    const v = (k) => rows.find(r => r.key === k)?.values.all;
+    expect(v('stop:takeover_ring')).toBe('17/18 (94.4%)');
+    expect(v('stop:credential_stuffing')).toBe('no cash-out');
+    expect(v('falseCampaigns')).toBe('2');
+    expect(v('mixedCampaigns')).toBe('1');
+    expect(v('supersededCampaigns')).toBe('1');
+    expect(v('falseLocks')).toBe('7');
+    expect(v('bankFriction')).toBe('3/10 (30.0%), would-be step-ups 2');
+    expect(v('vectorMismatch')).toBe('3');
+    expect(v('agentReviewed')).toBe('12 (1 cap-refused)');
+    expect(v('paid')).toBe('$0.42 spent of $1.00 cap');
+  });
+  it('percent and dollar formatting; HTML escaping; closed-campaign text', () => {
+    expect(fmtPct(0.9583)).toBe('95.8%');
+    expect(fmtPct(null)).toBe('—');
+    expect(fmtUsd(1234.4)).toBe('$1,234');
+    expect(escapeHtml('<img src=x onerror=1>&"\'')).toBe('&lt;img src=x onerror=1&gt;&amp;&quot;&#39;');
+    expect(CAMPAIGN_STATUS_CLASS.ACTIVE).toContain('red');
+    expect(campaignClosedText({ status: 'CLOSED', closedReason: 'superseded', supersededBy: 'CMP-AB12' })).toBe('closed: superseded by CMP-AB12');
+    expect(campaignClosedText({ status: 'CLOSED', closedReason: 'stale', supersededBy: null })).toBe('closed: stale');
+    expect(campaignClosedText({ status: 'ACTIVE' })).toBe('');
   });
 });
