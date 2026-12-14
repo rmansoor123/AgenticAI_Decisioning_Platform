@@ -51,6 +51,12 @@ describe('privateRegistry', () => {
     expect(enforced.list()).toHaveLength(5);
     expect(POSTURES).toEqual(['as_configured', 'enforced']);
   });
+  it('overrides set one policy\'s mode in the private copy (the benchmark pins TS-ATO-MODEL per configuration)', async () => {
+    const r = await privateRegistry({ posture: 'enforced', overrides: { 'TS-ATO-MODEL': 'shadow' } });
+    expect(r.list().map(p => [p.policyId, p.mode])).toEqual([['TS-ATO-STEP-UP', 'block'], ['TS-ATO-REVOKE-SESSION', 'block'], ['TS-ATO-PAYOUT-HOLD', 'block'], ['TS-ATO-LOCK', 'block'], ['TS-ATO-MODEL', 'shadow']]);
+    const s = await privateRegistry({ posture: 'as_configured', overrides: { 'TS-ATO-MODEL': 'block' } });
+    expect(s.list().filter(p => p.mode === 'block').map(p => p.policyId)).toEqual(['TS-ATO-MODEL']);
+  });
   it('rejects an unknown posture', async () => {
     await expect(privateRegistry({ posture: 'live' })).rejects.toThrow(/posture/);
     await expect(evaluatePrevention({ seed: 1, posture: 'live', ...SMALL })).rejects.toThrow(/posture/);

@@ -1,0 +1,131 @@
+// Amendments D-S1 / D-S4 (Task 11): the paid agent configurations run a fresh ATO agent inside the MarketDojo sandbox:
+// no live ato_events / sellers reads, no agent_costs / memory / decision writes (asserted on a guarded query db that
+// stands in for BOTH database.js and the database factory), the episode db is the only data source (get_session_timeline),
+// and every LLM attempt — the agent's and its judge's — goes through one hard USD cap (capLlmClient). No real LLM: the
+// provider SDK is a stub; nothing here costs money.
+import { describe, it, expect, vi } from 'vitest';
+
+const guard = vi.hoisted(() => {
+  const calls = [];
+  const empty = { getAll: [], getById: null, query: [], count: 0, findBy: [], search: [] };
+  const db = new Proxy({}, {
+    get: (_t, op) => (op === 'then' ? undefined : async (table, ...rest) => {
+      calls.push({ op: String(op), table: typeof table === 'string' ? table : null });
+      return Object.hasOwn(empty, op) ? structuredClone(empty[op]) : (rest.at(-1) ?? null);
+    })
+  });
+  return { calls, db };
+});
+vi.mock('../../../shared/common/database.js', async (orig) => ({ ...(await orig()), db_ops: guard.db }));
+vi.mock('../../../shared/common/database-factory.js', async (orig) => ({ ...(await orig()), getDbOps: () => guard.db }));
+
+const { createBenchmarkReviewer } = await import('../benchmark.js');
+const { LLMClient } = await import('../../../agents/core/llm-client.js');
+const { getCostTracker } = await import('../../../agents/core/cost-tracker.js');
+const { UsdCap } = await import('../../safety/classifier/generate-training.js');
+const { SafetyBudget } = await import('../../../agents/core/safety/budget.js');
+const { fakeQueryDb } = await import('../../shared/memory-query-db.js');
+
+const LIVE_READS = new Set(['ato_events', 'sellers']);
+const WRITE_OPS = /^(insert|update|upsert|delete|remove|set|save|run|exec|transaction)/i;
+const T = (min) => new Date(Date.parse('2026-12-08T10:00:00.000Z') + min * 60e3).toISOString();
+
+async function episodeDb() {
+  const db = fakeQueryDb();
+  await db.insert('auth_sessions', 'session_id', 'SES-B1', { sessionId: 'SES-B1', sellerId: 'SLR-B1', deviceId: 'dev-a', createdAt: T(0), lastSeenAt: T(5), status: 'ACTIVE', riskScore: 55, riskBand: 'grey', networkType: 'residential', mfaMethod: 'sms', stepUpSatisfied: false });
+  await db.insert('auth_devices', 'device_id', 'dev-a', { deviceId: 'dev-a', sellerId: 'SLR-B1', trust: 'new', loginCount: 1, firstSeen: T(0) });
+  await db.insert('auth_events', 'event_id', 'AEV-B1', { eventId: 'AEV-B1', type: 'LOGIN_SUCCESS', sellerId: 'SLR-B1', sessionId: 'SES-B1', deviceId: 'dev-a', ts: T(0), outcome: 'success', score: { value: 55, band: 'grey' } });
+  await db.insert('auth_events', 'event_id', 'AEV-B2', { eventId: 'AEV-B2', type: 'BANK_CHANGED', sellerId: 'SLR-B1', sessionId: 'SES-B1', deviceId: 'dev-a', ts: T(4), outcome: 'success', score: { value: 60, band: 'grey' } });
+  return db;
+}
+const job = () => ({ event: { eventId: 'AEV-B2', sellerId: 'SLR-B1', sessionId: 'SES-B1', type: 'BANK_CHANGED', ts: T(4), score: { value: 60, band: 'grey', factors: [{ feature: 'device_untrusted' }] } }, chain: { stage: 'ACCESS' }, band: 'grey' });
+
+function stubLlm() {
+  const c = new LLMClient({ useLlm: false });
+  const create = vi.fn(async () => ({ choices: [{ message: { content: '{"action":"BLOCK","confidence":0.8,"reason":"bench_stub"}' } }], usage: { prompt_tokens: 400, completion_tokens: 40 } }));
+  Object.assign(c, { enabled: true, provider: 'openai', model: 'gpt-4o-mini', client: { chat: { completions: { create } } } });
+  return { client: c, create };
+}
+const budget = () => new SafetyBudget({ dailyCapUsd: 0.5, redisProvider: () => null, keyPrefix: `test:ato-bench-${Math.random()}` });
+const review = (reviewer) => new Promise((resolve) => reviewer.enqueue(job(), resolve));
+
+describe('createBenchmarkReviewer (paid path, stubbed provider)', () => {
+  it('D-S1: a sandboxed fresh agent reads only the episode db (timeline) and writes nothing live; D-S4: every attempt is metered by the hard cap', async () => {
+    const db = await episodeDb();
+    const reads = [];
+    const getDb = () => new Proxy(db, { get: (t, k) => (typeof t[k] === 'function' ? (...a) => { reads.push(a[0]); return t[k](...a); } : t[k]) });
+    const { client, create } = stubLlm();
+    const cap = new UsdCap(1);
+    const trackedBefore = getCostTracker().getAgentCost('ATO_DETECTION')?.totalCostUsd ?? 0;
+    guard.calls.length = 0;
+    const reviewer = await createBenchmarkReviewer({ getDb, budget: budget(), shareUsd: 0.5, cap, llmClient: client, review: { maxPerHour: 1000, callsPerMinute: 60 } });
+    const settled = await review(reviewer);
+    await reviewer.stop({ timeoutMs: 5000 });
+
+    expect(settled.status).toBe('done');
+    expect(create).toHaveBeenCalled();                                  // the agent really used the (stubbed) provider ...
+    expect(cap.spentUsd).toBeGreaterThan(0);                            // ... and every attempt went through the cap
+    const st = reviewer.status();
+    expect(st.done).toBe(1);
+    expect(st.capSpentUsd).toBeCloseTo(cap.spentUsd, 9);
+    expect(st.capRefused).toBe(0);
+    expect(reads).toContain('auth_sessions');                           // the session timeline read the EPISODE db
+    expect(guard.calls.filter(c => LIVE_READS.has(c.table))).toEqual([]);   // no live ato_events / sellers reads
+    expect(guard.calls.filter(c => WRITE_OPS.test(c.op))).toEqual([]);      // no agent_costs / memory / decision / checkpoint writes
+    expect(getCostTracker().getAgentCost('ATO_DETECTION')?.totalCostUsd ?? 0).toBe(trackedBefore);   // cost stayed on the private tracker
+  }, 60000);
+
+  it('D-S4: a cap that cannot fit one attempt refuses every provider call (nothing is sent) and the refusals are counted', async () => {
+    const db = await episodeDb();
+    const { client, create } = stubLlm();
+    const cap = new UsdCap(1e-9);
+    const reviewer = await createBenchmarkReviewer({ getDb: () => db, budget: budget(), shareUsd: 0.5, cap, llmClient: client });
+    const settled = await review(reviewer);
+    await reviewer.stop({ timeoutMs: 5000 });
+    expect(['done', 'skipped']).toContain(settled.status);
+    expect(create).not.toHaveBeenCalled();
+    expect(cap.spentUsd).toBe(0);
+    expect(reviewer.status().capRefused).toBeGreaterThan(0);
+  }, 60000);
+
+  it('refuses to measure the agent on its no-LLM fallback (a disabled client is an error, not a silent $0 agent)', async () => {
+    const db = await episodeDb();
+    await expect(createBenchmarkReviewer({ getDb: () => db, budget: budget(), shareUsd: 0.5, cap: new UsdCap(1), llmClient: new LLMClient({ useLlm: false }) }))
+      .rejects.toMatchObject({ code: 'agent_llm_disabled' });
+  });
+});
+
+describe('the free benchmark path (isolation)', () => {
+  it('never touches a live table: every read and write goes to the private episode db (guarded query db sees nothing)', async () => {
+    const { runBenchmark } = await import('../benchmark.js');
+    guard.calls.length = 0;
+    const r = await runBenchmark({ seeds: [9206], configs: ['rules', 'rules_model'], scoreVectors: (rows) => new Map(rows.map(x => [x.id, 0.5])), episode: { sellers: 14, minutes: 60, historyDays: 6 }, log: () => {} });
+    expect(r.configs.rules.detection.accountTakeover.labels).toBeGreaterThan(0);
+    expect(guard.calls).toEqual([]);
+  }, 120000);
+});
+
+describe('paid run hardening (stub reviewer, stubbed provider)', () => {
+  it('D-S4: the shared LLM client (also the judge\'s) is under the run cap with a private tracker for the paid run, then restored', async () => {
+    const { runBenchmark } = await import('../benchmark.js');
+    const { getLLMClient } = await import('../../../agents/core/llm-client.js');
+    const shared = getLLMClient();
+    const saved = { enabled: shared.enabled, provider: shared.provider, model: shared.model, client: shared.client };
+    const create = vi.fn();
+    Object.assign(shared, { enabled: true, provider: 'openai', model: 'gpt-4o-mini', client: { chat: { completions: { create } } } });
+    let during = null;
+    const agentFactory = async () => {
+      during = { capped: shared._callOpenAI !== LLMClient.prototype._callOpenAI, tracker: shared.costTracker !== undefined, promptTracking: shared.promptTracking };
+      return { enqueue: (job, cb) => { void cb({ status: 'done', verdict: 'ALLOW', reason: null }); }, status: () => ({ done: 0, chargedUsd: 0 }), stop: async () => {} };
+    };
+    try {
+      await runBenchmark({ seeds: [9207], configs: ['rules_agent'], maxUsd: 0.05, agentFactory, episode: { sellers: 14, minutes: 60, historyDays: 6 }, log: () => {} });
+    } finally {
+      const after = { capped: shared._callOpenAI !== LLMClient.prototype._callOpenAI, tracker: Object.hasOwn(shared, 'costTracker'), promptTracking: Object.hasOwn(shared, 'promptTracking') };
+      Object.assign(shared, saved);
+      expect(after).toEqual({ capped: false, tracker: false, promptTracking: false });
+    }
+    expect(during).toEqual({ capped: true, tracker: true, promptTracking: false });
+    expect(create).not.toHaveBeenCalled();
+  }, 120000);
+});

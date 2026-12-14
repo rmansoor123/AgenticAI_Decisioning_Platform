@@ -40,15 +40,18 @@ export const ACTOR_CLASSES = Object.freeze(['legitimate', ...CAMPAIGN_TYPES]);
 export { EVAL_EVENT_PREFIX };   // defined once in services/ato/constants.js (final fix m2)
 const STATUSES = Object.freeze(['ISSUED', 'PASSED', 'FAILED', 'EXPIRED']);
 /** Private controls: kill switch off, so the private registry's modes are what the executor applies. */
-const EVAL_CONTROLS = Object.freeze({ isKillSwitchOn: () => false });
+export const EVAL_CONTROLS = Object.freeze({ isKillSwitchOn: () => false });
 
 const isEval = (id) => typeof id === 'string' && id.startsWith(EVAL_EVENT_PREFIX);
-const rows = (db, t) => [...(db.tables.get(t)?.values() || [])].map(r => r.data);
-const round = (x, d = 4) => (x === null ? null : Math.round(x * 10 ** d) / 10 ** d);
+/** Shared evaluation helpers (defined once; the benchmark imports them, preflight D-m3). */
+export const rows = (db, t) => [...(db.tables.get(t)?.values() || [])].map(r => r.data);
+export const round = (x, d = 4) => (x === null || x === undefined ? null : Math.round(x * 10 ** d) / 10 ** d);
 const zeroStatuses = () => Object.fromEntries(STATUSES.map(s => [s, 0]));
 const assertPosture = (posture) => { if (!POSTURES.includes(posture)) throw new Error(`posture must be one of ${POSTURES.join(', ')}`); };
 
-export async function privateRegistry({ posture }) {
+/** A private in-memory registry holding only the ATO pack: every policy at block (enforced) or shadow (as configured),
+ *  unless `overrides` names a mode for a policy id (the benchmark sets TS-ATO-MODEL explicitly per configuration). */
+export async function privateRegistry({ posture, overrides = {} }) {
   assertPosture(posture);
   const saved = new Map();
   const store = {
@@ -58,7 +61,7 @@ export async function privateRegistry({ posture }) {
   };
   const registry = new PolicyRegistry({ store, audit: null });
   await registry.init();
-  for (const def of ATO_PACK.policies) await registry.register({ ...def, mode: posture === 'enforced' ? 'block' : 'shadow' });
+  for (const def of ATO_PACK.policies) await registry.register({ ...def, mode: overrides[def.policyId] ?? (posture === 'enforced' ? 'block' : 'shadow') });
   return registry;
 }
 

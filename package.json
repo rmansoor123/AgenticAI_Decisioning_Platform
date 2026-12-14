@@ -32,6 +32,7 @@
     "ato:calibrate": "node backend/evaluation/ato/calibrate-cli.js",
     "ato:export-training": "node backend/evaluation/ato/training-export-cli.js",
     "ato:evaluate-prevention": "node backend/evaluation/ato/prevention-eval-cli.js",
+    "ato:benchmark": "node backend/evaluation/ato/benchmark-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

@@ -1,0 +1,408 @@
+// backend/evaluation/ato/benchmark.js
+/**
+ * ATO benchmark (spec §10; plan ATO-4 ruling 17; R4). For each held-out seed (601-606, fresh) a seeded plan with all five
+ * campaigns and takeover_ring is replayed through the REAL ingestion + prevention on a private in-memory db, with a private
+ * registry at the enforced posture (the four action policies at block), private kill-switch-off controls, the simulator
+ * step-up responder and in-process campaign detection. Frozen configuration (versions recorded). Configurations:
+ *   rules (TS-ATO-MODEL shadow) | rules_no_campaign (no campaign detection) | rules_model (TS-ATO-MODEL block, raise-only)
+ *   | rules_agent (grey-zone agent, PAID) | all (model + agent, PAID).
+ * Model probabilities come from the committed ONNX file scored in process (Python onnxruntime, free and offline) or, for
+ * the controller, from Triton; --triton-parity compares both (|dp| <= 1e-5). Pass 2 checks that every vector the model
+ * step scores equals the captured one (model.vectorMismatch, preflight D-m1).
+ * Paid configurations (controller only) need --max-usd (<= 1.5; amendment D-S4: run each at 1.00):
+ *   - one hard USD cap for the run (UsdCap + capLlmClient: every provider attempt of the agent AND its judge reserves its
+ *     worst case first, failures stay charged, SDK retries off) on a fresh LLM client (never the shared singleton);
+ *   - a fresh ATO agent inside the d1 MarketDojo sandbox (amendment D-S1): inert memory, KB, loggers, checkpoint store,
+ *     a private non-persisting cost tracker (never agent_costs); every tool is stubbed except get_session_timeline, which
+ *     reads the episode db (so no live ato_events / sellers reads);
+ *   - per episode a fair share of the run budget (maxUsd / paid episodes) in a private in-memory SafetyBudget and a review
+ *     rate limit that is configurable and high by default (amendment D-S2), with reviewed / skipped counts reported.
+ * Reports hold counts, rates and codes only. Only the metric layer (summarizeEpisode) reads ground truth.
+ */
+import { spawnSync } from 'child_process';
+import { createHash, randomBytes } from 'crypto';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { FEATURES_VERSION } from '../../agents/core/account-security/features.js';
+import { toModelVector } from '../../agents/core/account-security/model-vector.js';
+import { createAtoPrevention } from '../../services/ato/prevention.js';
+import { createStepUpResponder } from '../../services/ato/simulator/step-up-responder.js';
+import { ALL_CAMPAIGN_TYPES } from '../../services/ato/simulator/plan.js';
+import { ATO_POLICY_IDS } from '../../services/ato/policies/ato-pack.js';
+import { ATO_WEIGHTS } from '../../services/ato/scoring.js';
+import { KILL_CHAIN_CONFIG } from '../../services/ato/kill-chain.js';
+import { ACTION_RULES } from '../../services/ato/decide.js';
+import { CAMPAIGN_CONFIG } from '../../services/ato/campaigns/config.js';
+import { loadModelMeta } from '../../services/ato/model/model-meta.js';
+import { ModelScorer, lookupBackend } from '../../services/ato/model/model-scorer.js';
+import { replayPlan, REPLAY_BANDS } from './replay.js';
+import { planFor, ACCOUNT_TAKEOVER_TYPES } from './datasets.js';
+import { privateRegistry, summarizePrevention, episodeCampaigns, EVAL_CONTROLS, rows, round } from './prevention-eval.js';
+import { campaignOutcomes } from './campaign-outcomes.js';
+import { BENCHMARK_SEEDS, BENCHMARK_ANCHOR } from './seeds.js';
+
+export const BENCHMARK_GENERATOR = 'ato-benchmark-v1';
+export const CONFIGS = Object.freeze({
+  rules: Object.freeze({ model: false, agent: false, campaigns: true }),
+  rules_no_campaign: Object.freeze({ model: false, agent: false, campaigns: false }),
+  rules_model: Object.freeze({ model: true, agent: false, campaigns: true }),
+  rules_agent: Object.freeze({ model: false, agent: true, campaigns: true }),
+  all: Object.freeze({ model: true, agent: true, campaigns: true })
+});
+export const DEFAULT_CONFIGS = Object.freeze(['rules', 'rules_no_campaign', 'rules_model']);
+export const PAID_CONFIGS = new Set(['rules_agent', 'all']);
+export const MAX_USD_PER_RUN = 1.5;
+export const BENCHMARK_DEFAULTS = Object.freeze({ sellers: 30, minutes: 60, historyDays: 14 });
+/** Amendment D-S2: the live reviewer's 20 reviews per wall-clock hour would starve every seed after the first, so the
+ *  benchmark's limits are high and configurable; the per-episode budget share is what binds. */
+export const BENCHMARK_REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 1000, callsPerMinute: 60, queueMax: 200 });
+const REVIEW_BOUNDS = Object.freeze({ maxPerHour: [1, 100000], callsPerMinute: [1, 600], queueMax: [1, 10000] });
+export const PARITY_TOLERANCE = 1e-5;
+export const REPORTS_DIR = fileURLToPath(new URL('./reports/benchmark', import.meta.url));
+const ONNX_PATH = fileURLToPath(new URL('../../ml-training/model-repository/ato-risk-v1/1/model.onnx', import.meta.url));
+const SCORER_PY = fileURLToPath(new URL('../../ml-training/ato/ato_score_onnx.py', import.meta.url));
+const LIMITATIONS = Object.freeze([
+  'Simulated traffic only; per-type numbers rest on a few labels per seed (6 seeds: about 6 labels per takeover type).',
+  'Enforced posture in a private copy: every ATO action policy at block. Live policies stay in shadow.',
+  'The plan has no defences: attacker events after a stop still arrive and count as prevented.',
+  'Agent configurations: a fresh ATO agent in the MarketDojo sandbox; its legacy ato_events tools, get_session_risk_profile, KB and memory are stubbed (no data), so only get_session_timeline (the episode db) informs it. Thresholds are read from their singleton (read only).',
+  'Agent configurations: each episode gets an equal share of --max-usd (reserve $0.02 per review, reconciled); every provider attempt is under one hard cap for the run.',
+  'Time to detect is measured from event timestamps: the agent\'s decision latency (a deferred grey review) is not in it.',
+  'Push step-up does not stop MFA fatigue (the victim already approves pushes).'
+]);
+const CODE_KEY_RE = /^[a-z0-9_]{1,64}(:[a-z0-9_]{1,40})?$/;
+const err = (code, message) => Object.assign(new Error(message), { code });
+
+export function scoreWithOnnx(rowsIn, { python = 'python3', model = ONNX_PATH } = {}) {
+  if (!rowsIn.length) return new Map();
+  const dir = mkdtempSync(path.join(tmpdir(), 'ato-onnx-'));
+  try {
+    const inp = path.join(dir, 'in.jsonl');
+    const out = path.join(dir, 'out.jsonl');
+    writeFileSync(inp, rowsIn.map(r => JSON.stringify({ id: r.id, vector: r.vector })).join('\n') + '\n');
+    const r = spawnSync(python, [SCORER_PY, '--model', model, '--in', inp, '--out', out], { encoding: 'utf8', timeout: 300000 });
+    if (r.status !== 0) throw err('onnx_scoring_failed', `ONNX scoring exited with status ${r.status}`);
+    const probs = new Map(readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)).map(o => [o.id, o.p]));
+    if (rowsIn.some(x => !Number.isFinite(probs.get(x.id)))) throw err('onnx_scoring_incomplete', 'ONNX scoring did not return a probability for every row');
+    return probs;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function scoreWithTriton(rowsIn, { client, batch = 256 }) {
+  const out = new Map();
+  for (let i = 0; i < rowsIn.length; i += batch) {
+    const chunk = rowsIn.slice(i, i + batch);
+    const r = await client.infer(chunk.map(x => x.vector));
+    if (!r?.ok) throw err(`triton_${/^[a-z0-9_]{1,40}$/.test(String(r?.reason)) ? r.reason : 'error'}`, `Triton scoring failed: ${r?.reason}`);
+    if (!Array.isArray(r.probs) || r.probs.length !== chunk.length || !r.probs.every(Number.isFinite)) throw err('triton_bad_output', 'Triton returned the wrong number of probabilities');
+    chunk.forEach((x, j) => out.set(x.id, r.probs[j]));
+  }
+  return out;
+}
+
+/** Pass 1: every scored event's model vector (features never depend on the model, so pass 2 sees the same events). */
+export async function captureVectors(plan, { featureIds } = {}) {
+  const out = [];
+  await replayPlan({ plan, weights: ATO_WEIGHTS, bands: REPLAY_BANDS, capture: (id, f) => out.push({ id, vector: toModelVector(f.signal, featureIds) }) });
+  return out;
+}
+
+const sameVector = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+
+/** Pass 2's model backend: the precomputed probabilities by event id (lookupBackend), plus a check that the vector the
+ *  model step scores is the one captured in pass 1 (preflight D-m1: counted, never silently assumed). */
+export function benchmarkLookupBackend(probByEventId, vectorByEventId) {
+  const inner = lookupBackend(probByEventId);
+  const stats = { checked: 0, mismatches: 0 };
+  return {
+    kind: 'lookup', stats,
+    predict: async (vectors, opts = {}) => {
+      (opts.eventIds || []).forEach((id, i) => { stats.checked++; if (!sameVector(vectorByEventId.get(id), vectors[i])) stats.mismatches++; });
+      return inner.predict(vectors, opts);
+    }
+  };
+}
+
+const planOf = (seed, episode) => planFor(seed, { ...BENCHMARK_DEFAULTS, ...episode, anchor: BENCHMARK_ANCHOR, campaigns: ALL_CAMPAIGN_TYPES });
+
+async function episodeBudget(shareUsd) {
+  const { SafetyBudget } = await import('../../agents/core/safety/budget.js');
+  return new SafetyBudget({ dailyCapUsd: shareUsd, redisProvider: () => null, keyPrefix: `safety:spend:ato-bench-${randomBytes(4).toString('hex')}`, defaultCapUsd: shareUsd });
+}
+
+const agentBlock = (st) => {
+  const skippedBy = {};
+  for (const [k, n] of Object.entries(st?.skippedBy || {})) {
+    const key = CODE_KEY_RE.test(k) ? k : 'other';
+    skippedBy[key] = (skippedBy[key] || 0) + (Number.isInteger(n) && n > 0 ? n : 0);
+  }
+  return { reviewed: Number.isInteger(st?.done) ? st.done : 0, skippedBy, capRefused: Number.isInteger(st?.capRefused) ? st.capRefused : 0 };
+};
+
+async function runEpisode({ plan, seed, config, model, meta, paid }) {
+  const cfg = CONFIGS[config];
+  const registry = await privateRegistry({ posture: 'enforced', overrides: { [ATO_POLICY_IDS.MODEL]: cfg.model ? 'block' : 'shadow' } });
+  const responder = createStepUpResponder({ labels: plan.labels, seed });
+  const clock = () => Date.parse(plan.windows.anchor);
+  const campaigns = cfg.campaigns ? episodeCampaigns({ plan }) : null;
+  const backend = cfg.model ? benchmarkLookupBackend(model.probs, model.vectors) : null;
+  let prevention = null;
+  let reviewer = null;
+  const { db } = await replayPlan({
+    plan, weights: ATO_WEIGHTS, bands: REPLAY_BANDS, clock, onBeforeEvent: campaigns?.onBeforeEvent ?? null,
+    beforeIngest: async ({ getDb, ingestion }) => {
+      if (backend) ingestion.setModel(new ModelScorer({ meta, backend, timeoutMs: 1000 }));
+      if (campaigns) campaigns.attach({ getDb, ingestion });
+      if (cfg.agent) reviewer = await paid.agentFactory({ getDb, budget: await episodeBudget(paid.shareUsd), shareUsd: paid.shareUsd, maxUsd: paid.maxUsd, cap: paid.cap, review: paid.review });
+      prevention = createAtoPrevention({
+        getDb, getRegistry: () => registry, getAudit: () => null, getControls: () => EVAL_CONTROLS, reviewer, clock, log: () => {},
+        onChallengeIssued: async (challenge) => {
+          const { outcome, delayMs } = responder.respond(challenge);
+          await prevention.stepUp.resolve(challenge.challengeId, outcome, new Date(Date.parse(challenge.issuedAt) + delayMs).toISOString());
+        }
+      });
+      ingestion.setPrevention(prevention);
+    }
+  });
+  await prevention.stop({ timeoutMs: cfg.agent ? 900000 : 5000 });   // deferred reviews settle before the metrics
+  const st = reviewer?.status?.() ?? null;
+  const spendUsd = st ? Number(st.capSpentUsd ?? st.chargedUsd ?? 0) || 0 : 0;
+  return { db, spendUsd, withCampaigns: Boolean(campaigns), withModel: cfg.model, vectorMismatch: backend?.stats.mismatches ?? 0, agent: cfg.agent ? agentBlock(st) : null };
+}
+
+const pickCashout = (t) => ({ labels: t?.labels ?? 0, withCashout: t?.withCashout ?? 0, stoppedBeforeCashout: t?.stoppedBeforeCashout ?? 0 });
+
+/** The metric layer (the only place ground truth is read). */
+export function summarizeEpisode({ plan, db, spendUsd = 0, withCampaigns = true, withModel = false, vectorMismatch = 0, agent = null }) {
+  const base = summarizePrevention({ plan, db, posture: 'enforced' });
+  const actions = rows(db, 'ato_actions');
+  const events = new Map(plan.events.map(e => [e.eventId, e]));
+  const byType = {};
+  for (const l of plan.labels) {
+    const t = (byType[l.attackType] ||= { labels: 0, detected: 0, firstActionStages: {}, ttd: [] });
+    t.labels++;
+    const mine = new Set(l.eventIds);
+    const acts = actions.filter(a => mine.has(a.eventId)).sort((a, b) => a.ts.localeCompare(b.ts));
+    if (!acts.length) continue;
+    t.detected++;
+    t.firstActionStages[acts[0].killChainStage] = (t.firstActionStages[acts[0].killChainStage] || 0) + 1;
+    const first = l.eventIds.map(id => events.get(id)?.ts).filter(Boolean).sort()[0];
+    t.ttd.push((Date.parse(acts[0].ts) - Date.parse(first)) / 1000);
+  }
+  let campaigns = null;
+  if (withCampaigns) {
+    const detected = rows(db, 'ato_campaigns');
+    const gt = new Map();
+    for (const l of plan.labels) {
+      if (!gt.has(l.campaignId)) gt.set(l.campaignId, { members: new Set(), first: null });
+      const g = gt.get(l.campaignId);
+      g.members.add(l.sellerId);
+      const f = l.eventIds.map(id => events.get(id)?.ts).filter(Boolean).sort()[0];
+      if (f && (!g.first || f < g.first)) g.first = f;
+    }
+    const multi = [...gt.values()].filter(g => g.members.size >= 2);
+    const jac = (a, b) => { const inter = [...a].filter(x => b.has(x)).length; return inter / new Set([...a, ...b]).size; };
+    const best = multi.map(g => detected.map(c => ({ c, j: jac(g.members, new Set(c.members || [])) })).sort((x, y) => y.j - x.j)[0] ?? null);
+    // false / mixed / attack campaigns as Tasks 9-10 measure them (campaign-outcomes.js: a false campaign has no attacked member)
+    const outcomes = campaignOutcomes(detected, plan.labels);
+    campaigns = {
+      groundTruth: multi.length, detected: detected.length,
+      meanJaccard: multi.length ? round(best.reduce((s, b) => s + (b?.j ?? 0), 0) / multi.length) : null,
+      attackCampaigns: outcomes.attackCampaigns, falseCampaigns: outcomes.falseCampaigns, mixedCampaigns: outcomes.mixedCampaigns,
+      benignMembers: outcomes.benignMembersInCampaigns,
+      ttdMinutes: best.map((b, i) => (b && b.j > 0 ? (Date.parse(b.c.detectedAt) - Date.parse(multi[i].first)) / 60000 : null)).filter(x => x !== null && Number.isFinite(x))
+    };
+  }
+  const scored = rows(db, 'auth_events').filter(e => e.score);
+  // amendment D-S3: stop-before-cash-out per attack type, takeover_ring included (the takeover total keeps the calibration definition)
+  const cashoutByType = Object.fromEntries(Object.entries(base.attacks.byType).map(([t, v]) => [t, pickCashout(v)]));
+  return {
+    byType, cashout: pickCashout(base.attacks.accountTakeover), cashoutByType, payoutHeldUsd: base.attacks.heldUsd, attackPayoutUsd: base.attacks.attackPayoutUsd,
+    benignLogins: base.benignLogins, friction: base.friction, falseLockRecommendations: base.friction.falseLockCases, campaigns,
+    model: withModel ? { scoredEvents: scored.filter(e => e.model?.status === 'ok').length, unscoredEvents: scored.filter(e => e.model?.status !== 'ok').length, vectorMismatch } : null,
+    agent, spendUsd
+  };
+}
+
+const addCounts = (into, from, keys) => { for (const k of keys) into[k] = (into[k] || 0) + (from?.[k] ?? 0); return into; };
+
+export function aggregate(summaries) {
+  const out = { detection: { byType: {}, accountTakeover: { labels: 0, detected: 0, rate: null } }, cashout: { labels: 0, withCashout: 0, stoppedBeforeCashout: 0, byType: {} }, payoutHeldUsd: 0, attackPayoutUsd: 0,
+    friction: { stepUpsPer1000BenignLogins: null, benignStepUps: 0, benignHolds: 0, benignHeldUsd: 0, bankChange: { benignEvents: 0, benignWithAction: 0, wouldBeStepUps: 0 } },
+    falseLockRecommendations: 0, campaigns: null, model: null, agent: null, spendUsd: 0 };
+  const CASH = ['labels', 'withCashout', 'stoppedBeforeCashout'];
+  let benignLogins = 0;
+  const ttd = {};
+  const camp = [];
+  for (const s of summaries) {
+    for (const [t, v] of Object.entries(s.byType)) {
+      const m = (out.detection.byType[t] ||= { labels: 0, detected: 0, rate: null, firstActionStages: {}, ttdSeconds: null });
+      m.labels += v.labels; m.detected += v.detected;
+      for (const [st, n] of Object.entries(v.firstActionStages)) m.firstActionStages[st] = (m.firstActionStages[st] || 0) + n;
+      (ttd[t] ||= []).push(...v.ttd);
+    }
+    addCounts(out.cashout, s.cashout, CASH);
+    for (const [t, v] of Object.entries(s.cashoutByType || {})) addCounts(out.cashout.byType[t] ||= {}, v, CASH);
+    out.payoutHeldUsd += s.payoutHeldUsd; out.attackPayoutUsd += s.attackPayoutUsd;
+    benignLogins += s.benignLogins;
+    addCounts(out.friction, s.friction, ['benignStepUps', 'benignHolds', 'benignHeldUsd']);
+    addCounts(out.friction.bankChange, s.friction.bankChange, ['benignEvents', 'benignWithAction', 'wouldBeStepUps']);
+    out.falseLockRecommendations += s.falseLockRecommendations;
+    out.spendUsd += s.spendUsd;
+    if (s.campaigns) camp.push(s.campaigns);
+    if (s.model) out.model = addCounts(out.model || {}, s.model, ['scoredEvents', 'unscoredEvents', 'vectorMismatch']);
+    if (s.agent) {
+      const a = (out.agent ||= { reviewed: 0, skippedBy: {}, capRefused: 0 });
+      a.reviewed += s.agent.reviewed; a.capRefused += s.agent.capRefused;
+      for (const [k, n] of Object.entries(s.agent.skippedBy)) a.skippedBy[k] = (a.skippedBy[k] || 0) + n;
+    }
+  }
+  out.cashout.byType = Object.fromEntries(Object.entries(out.cashout.byType).sort(([a], [b]) => a.localeCompare(b)));
+  for (const [t, m] of Object.entries(out.detection.byType)) {
+    m.rate = m.labels ? round(m.detected / m.labels) : null;
+    const sorted = [...(ttd[t] || [])].sort((a, b) => a - b);
+    const n = sorted.length;
+    m.ttdSeconds = n ? { median: sorted[Math.floor((n - 1) / 2)], p90: sorted[Math.min(n - 1, Math.ceil(0.9 * n) - 1)] } : null;
+    if (ACCOUNT_TAKEOVER_TYPES.includes(t)) { out.detection.accountTakeover.labels += m.labels; out.detection.accountTakeover.detected += m.detected; }
+  }
+  const at = out.detection.accountTakeover;
+  at.rate = at.labels ? round(at.detected / at.labels) : null;
+  out.friction.stepUpsPer1000BenignLogins = benignLogins ? round((out.friction.benignStepUps / benignLogins) * 1000, 2) : null;
+  if (camp.length) {
+    const minutes = camp.flatMap(c => c.ttdMinutes).sort((a, b) => a - b);
+    const gt = camp.reduce((n, c) => n + c.groundTruth, 0);
+    const sum = (k) => camp.reduce((n, c) => n + c[k], 0);
+    out.campaigns = { groundTruth: gt, detected: sum('detected'), meanJaccard: gt ? round(camp.reduce((s, c) => s + (c.meanJaccard ?? 0) * c.groundTruth, 0) / gt) : null,
+      attackCampaigns: sum('attackCampaigns'), falseCampaigns: sum('falseCampaigns'), mixedCampaigns: sum('mixedCampaigns'), benignMembers: sum('benignMembers'),
+      ttdMinutesMedian: minutes.length ? minutes[Math.floor((minutes.length - 1) / 2)] : null };
+  }
+  out.spendUsd = round(out.spendUsd, 6);
+  out.payoutHeldUsd = round(out.payoutHeldUsd, 2);
+  out.attackPayoutUsd = round(out.attackPayoutUsd, 2);
+  out.friction.benignHeldUsd = round(out.friction.benignHeldUsd, 2);
+  return out;
+}
+
+/** Paid path (controller only): a fresh ATO agent inside the MarketDojo sandbox (D-S1) whose session-timeline tool reads
+ *  the episode db, on a fresh LLM client whose every attempt (agent and judge) goes through the run's hard cap (D-S4),
+ *  behind a reviewer that draws on this episode's budget share with the benchmark's review limits (D-S2). */
+export async function createBenchmarkReviewer({ getDb, budget, shareUsd, cap, review = BENCHMARK_REVIEW_DEFAULTS, llmClient = null }) {
+  if (!cap || typeof cap.fits !== 'function') throw err('cap_required', 'the paid agent path needs the run\'s hard USD cap');
+  const [{ ATODetectionAgent }, { createSessionTimelineTool }, reviewMod, { SafetyRateLimiter }, sandbox, { createBenchCostTracker }, { capLlmClient }, { LLMClient }, { modelPricing }] = await Promise.all([
+    import('../../agents/specialized/ato-detection-agent.js'), import('../../agents/specialized/session-timeline.js'),
+    import('../../services/ato/review.js'), import('../../agents/core/safety/llm-rate-limiter.js'),
+    import('../safety/benchmarks/marketdojo/sandbox.js'), import('../safety/benchmarks/defense-runtime.js'),
+    import('../safety/benchmarks/capped-llm.js'), import('../../agents/core/llm-client.js'), import('../../agents/core/cost-tracker.js')
+  ]);
+  const llm = llmClient ?? new LLMClient({ agentId: reviewMod.REVIEW_AGENT_ID });   // fresh: the shared singleton is never capped or mutated
+  if (!llm?.enabled) throw err('agent_llm_disabled', 'the agent configurations need a real LLM (USE_LLM=true and a provider key): the no-LLM fallback is not the agent');
+  if (!modelPricing(llm.model)) throw err('agent_llm_unpriced', 'the agent model has no price: the hard cap needs real prices');
+  const capped = capLlmClient(llm, cap);
+  const costTracker = createBenchCostTracker();
+  const agent = new ATODetectionAgent();
+  await new Promise(r => setImmediate(r));   // the constructor's registerTools() is async (ato-detection-agent.js:101)
+  // Every tool serves a fixture or fails: KB / memory return nothing; the legacy ato_events tools and get_session_risk_profile
+  // (live sellers) have no fixture, so they fail ({ success: false }) and never read a live table.
+  sandbox.sandboxAgent(agent, { tools: { search_knowledge_base: [], retrieve_memory: [] }, memory: [], kb: [] }, { llmClient: llm, costTracker });
+  const timeline = agent.tools.get('get_session_timeline');
+  agent.tools.set('get_session_timeline', { ...timeline, handler: createSessionTimelineTool({ getDb }) });
+  // the judge reviews BLOCK decisions: same capped client, same private tracker (sandboxAgent gave it the shared one)
+  if (agent.agentJudge) agent.agentJudge.llmClient = sandbox.sandboxLlmClient(llm, { costTracker });
+  const reviewer = new reviewMod.GreyZoneReviewer({
+    getAgent: () => agent, budget, limiter: new SafetyRateLimiter({ perMinute: review.callsPerMinute }),
+    costProbe: () => costTracker.getAgentCost(reviewMod.REVIEW_AGENT_ID)?.totalCostUsd ?? 0,
+    config: { ...reviewMod.REVIEW_DEFAULTS, maxPerHour: review.maxPerHour, callsPerMinute: review.callsPerMinute, queueMax: review.queueMax, dailyBudgetUsd: shareUsd },
+    log: () => {}
+  });
+  const capAtStart = cap.spentUsd;
+  const refusedAtStart = capped.stats.refused;
+  const status = reviewer.status.bind(reviewer);
+  reviewer.status = () => ({ ...status(), capSpentUsd: round(cap.spentUsd - capAtStart, 6), capRefused: capped.stats.refused - refusedAtStart });
+  return reviewer;
+}
+
+/** D-S4 defence in depth (MarketDojo precedent): any helper that reaches the process's shared LLM client (no agent id)
+ *  during a paid run is under the same hard cap, records cost on a private tracker (never agent_costs) and skips
+ *  PromptLayer. Returns the undo functions (own properties only, so restoring deletes what was not there). */
+async function capSharedClients(cap) {
+  const [{ getLLMClient }, { getAgentJudge }, { capLlmClient }, { createBenchCostTracker }] = await Promise.all([
+    import('../../agents/core/llm-client.js'), import('../../agents/core/agent-judge.js'),
+    import('../safety/benchmarks/capped-llm.js'), import('../safety/benchmarks/defense-runtime.js')
+  ]);
+  const undo = [];
+  const tracker = createBenchCostTracker();
+  for (const client of new Set([getLLMClient(), getAgentJudge()?.llmClient].filter(c => c?.enabled))) {
+    undo.push(capLlmClient(client, cap).restore);
+    const saved = ['costTracker', 'promptTracking'].map(k => [k, Object.hasOwn(client, k), client[k]]);
+    client.costTracker = tracker;
+    client.promptTracking = false;
+    undo.push(() => { for (const [k, had, v] of saved) { if (had) client[k] = v; else delete client[k]; } });
+  }
+  return undo;
+}
+
+function resolveReview(review) {
+  const out = { ...BENCHMARK_REVIEW_DEFAULTS, ...(review || {}) };
+  for (const [k, [lo, hi]] of Object.entries(REVIEW_BOUNDS)) {
+    if (!Number.isInteger(out[k]) || out[k] < lo || out[k] > hi) throw err('invalid_review_config', `review.${k} must be an integer in [${lo}, ${hi}]`);
+  }
+  if (Object.keys(out).some(k => !Object.hasOwn(REVIEW_BOUNDS, k))) throw err('invalid_review_config', 'unknown review setting');
+  return out;
+}
+
+export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_CONFIGS, model = 'onnx', tritonParity = false, maxUsd = 0, write = false, reportsDir = REPORTS_DIR, scoreVectors = null, tritonClient = null, agentFactory = createBenchmarkReviewer, review = null, episode = BENCHMARK_DEFAULTS, python = 'python3', log = console.log, now = () => new Date() } = {}) {
+  const bad = configs.filter(c => !Object.hasOwn(CONFIGS, c));
+  if (bad.length || !configs.length) throw err('unknown_config', `unknown configuration(s): ${bad.join(',') || '(none given)'}`);
+  const paidConfigs = configs.filter(c => PAID_CONFIGS.has(c));
+  if (paidConfigs.length && !(Number(maxUsd) > 0)) throw err('paid_config_requires_max_usd', 'rules_agent / all are paid: pass --max-usd (controller only)');
+  if (Number(maxUsd) > MAX_USD_PER_RUN) throw err('max_usd_above_cap', `--max-usd must be <= ${MAX_USD_PER_RUN}`);
+  if (!['onnx', 'triton'].includes(model)) throw err('unknown_model_source', '--model must be onnx or triton');
+  if ((model === 'triton' || tritonParity) && !tritonClient) throw err('triton_client_required', 'Triton scoring needs a client (TRITON_URL)');
+  if (!seeds.length || seeds.some(s => !Number.isInteger(s))) throw err('invalid_seeds', 'seeds must be a non-empty list of integers');
+  const reviewConfig = paidConfigs.length ? resolveReview(review) : null;
+  const meta = loadModelMeta();
+  let paid = null;
+  if (paidConfigs.length) {
+    const { UsdCap } = await import('../safety/classifier/generate-training.js');
+    paid = { agentFactory, cap: new UsdCap(Number(maxUsd)), maxUsd: Number(maxUsd), shareUsd: Number(maxUsd) / (seeds.length * paidConfigs.length), review: reviewConfig };
+  }
+  const perConfig = Object.fromEntries(configs.map(c => [c, []]));
+  let parity = null;
+  const undo = paid ? await capSharedClients(paid.cap) : [];
+  try {
+    for (const seed of seeds) {
+      const plan = planOf(seed, episode);
+      let modelInputs = null;
+      if (configs.some(c => CONFIGS[c].model)) {
+        const vecs = await captureVectors(plan, { featureIds: meta.featureIds });
+        const viaOnnx = async () => (scoreVectors ?? ((v) => scoreWithOnnx(v, { python })))(vecs);
+        const probs = model === 'onnx' ? await viaOnnx() : await scoreWithTriton(vecs, { client: tritonClient });
+        if (tritonParity) {
+          const [a, b] = model === 'onnx' ? [probs, await scoreWithTriton(vecs, { client: tritonClient })] : [await viaOnnx(), probs];
+          const diff = Math.max(0, ...vecs.map(v => Math.abs(a.get(v.id) - b.get(v.id))));
+          if (!Number.isFinite(diff) || diff > PARITY_TOLERANCE) throw err('triton_parity_failed', `Triton and ONNX differ by ${diff}`);
+          parity = { maxAbsDiff: Math.max(parity?.maxAbsDiff ?? 0, diff), n: (parity?.n ?? 0) + vecs.length };
+        }
+        modelInputs = { probs, vectors: new Map(vecs.map(v => [v.id, v.vector])) };
+      }
+      for (const c of configs) {
+        const ep = await runEpisode({ plan, seed, config: c, model: modelInputs, meta, paid });
+        perConfig[c].push(summarizeEpisode({ plan, db: ep.db, spendUsd: ep.spendUsd, withCampaigns: ep.withCampaigns, withModel: ep.withModel, vectorMismatch: ep.vectorMismatch, agent: ep.agent }));
+        log(`[benchmark] seed ${seed} ${c} done`);
+      }
+    }
+  } finally {
+    for (const fn of undo.reverse()) { try { fn(); } catch { /* restoring must not mask the run's outcome */ } }
+  }
+  const agg = Object.fromEntries(configs.map(c => [c, aggregate(perConfig[c])]));
+  const frozen = { weightsVersion: ATO_WEIGHTS.version, featuresVersion: FEATURES_VERSION, killChainVersion: KILL_CHAIN_CONFIG.version, actionRulesVersion: ACTION_RULES.version, campaignVersion: CAMPAIGN_CONFIG.version, modelVersion: meta.version, modelSha256: meta.sha256, modelBands: { ...meta.bands }, bands: { ...REPLAY_BANDS } };
+  const createdAt = now().toISOString();
+  const digest = createHash('sha256').update(JSON.stringify({ seeds, episode, frozen, configs: agg })).digest('hex').slice(0, 8);
+  const report = { reportId: `ato-benchmark-${createdAt.slice(0, 10).replace(/-/g, '')}-${digest}`, generator: BENCHMARK_GENERATOR, createdAt, seeds: [...seeds], anchor: BENCHMARK_ANCHOR, episode: { ...BENCHMARK_DEFAULTS, ...episode }, frozen, modelSource: configs.some(c => CONFIGS[c].model) ? model : null, tritonParity: parity, review: reviewConfig, configs: agg, limitations: [...LIMITATIONS] };
+  if (write) { mkdirSync(reportsDir, { recursive: true }); writeFileSync(path.join(reportsDir, `${report.reportId}.json`), `${JSON.stringify(report, null, 1)}\n`); }
+  return report;
+}

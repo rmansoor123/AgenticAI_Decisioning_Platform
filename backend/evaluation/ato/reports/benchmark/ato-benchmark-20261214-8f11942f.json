@@ -1,0 +1,498 @@
+{
+ "reportId": "ato-benchmark-20261214-8f11942f",
+ "generator": "ato-benchmark-v1",
+ "createdAt": "2026-12-14T21:37:47.656Z",
+ "seeds": [
+  601,
+  602,
+  603,
+  604,
+  605,
+  606
+ ],
+ "anchor": "2026-12-08T12:00:00.000Z",
+ "episode": {
+  "sellers": 30,
+  "minutes": 60,
+  "historyDays": 14
+ },
+ "frozen": {
+  "weightsVersion": "ato-weights-v4",
+  "featuresVersion": "ato-features-v2",
+  "killChainVersion": "kill-chain-v2",
+  "actionRulesVersion": "ato-actions-v1",
+  "campaignVersion": "ato-campaign-v1",
+  "modelVersion": "ato-risk-v1",
+  "modelSha256": "08447cbfcef41b9ff9f140a5883481ba73df8329fa6f3dd9ce33ff5758f0c8e9",
+  "modelBands": {
+   "greyFrom": 10,
+   "highFrom": 96
+  },
+  "bands": {
+   "greyFrom": 31,
+   "highFrom": 80
+  }
+ },
+ "modelSource": "onnx",
+ "tritonParity": null,
+ "review": null,
+ "configs": {
+  "rules": {
+   "detection": {
+    "byType": {
+     "mfa_fatigue": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 6
+      },
+      "ttdSeconds": {
+       "median": 140,
+       "p90": 200
+      }
+     },
+     "sim_swap": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 6
+      },
+      "ttdSeconds": {
+       "median": 300,
+       "p90": 300
+      }
+     },
+     "credential_stuffing": {
+      "labels": 48,
+      "detected": 12,
+      "rate": 0.25,
+      "firstActionStages": {
+       "ACCESS": 12
+      },
+      "ttdSeconds": {
+       "median": 18,
+       "p90": 26
+      }
+     },
+     "phishing": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 3,
+       "NONE": 3
+      },
+      "ttdSeconds": {
+       "median": 20,
+       "p90": 560
+      }
+     },
+     "session_hijack": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "CASHOUT_SETUP": 6
+      },
+      "ttdSeconds": {
+       "median": 0,
+       "p90": 0
+      }
+     },
+     "takeover_ring": {
+      "labels": 18,
+      "detected": 16,
+      "rate": 0.8889,
+      "firstActionStages": {
+       "NONE": 6,
+       "PERSISTENCE": 1,
+       "CASHOUT": 1,
+       "ACCESS": 8
+      },
+      "ttdSeconds": {
+       "median": 20,
+       "p90": 20
+      }
+     }
+    },
+    "accountTakeover": {
+     "labels": 24,
+     "detected": 24,
+     "rate": 1
+    }
+   },
+   "cashout": {
+    "labels": 24,
+    "withCashout": 24,
+    "stoppedBeforeCashout": 24,
+    "byType": {
+     "credential_stuffing": {
+      "labels": 48,
+      "withCashout": 0,
+      "stoppedBeforeCashout": 0
+     },
+     "mfa_fatigue": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "phishing": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "session_hijack": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "sim_swap": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "takeover_ring": {
+      "labels": 18,
+      "withCashout": 18,
+      "stoppedBeforeCashout": 16
+     }
+    }
+   },
+   "payoutHeldUsd": 174031,
+   "attackPayoutUsd": 185940,
+   "friction": {
+    "stepUpsPer1000BenignLogins": 211.2,
+    "benignStepUps": 1150,
+    "benignHolds": 100,
+    "benignHeldUsd": 458304,
+    "bankChange": {
+     "benignEvents": 54,
+     "benignWithAction": 3,
+     "wouldBeStepUps": 3
+    }
+   },
+   "falseLockRecommendations": 5,
+   "campaigns": {
+    "groundTruth": 12,
+    "detected": 23,
+    "meanJaccard": 1,
+    "attackCampaigns": 12,
+    "falseCampaigns": 11,
+    "mixedCampaigns": 0,
+    "benignMembers": 12,
+    "ttdMinutesMedian": 4.45
+   },
+   "model": null,
+   "agent": null,
+   "spendUsd": 0
+  },
+  "rules_no_campaign": {
+   "detection": {
+    "byType": {
+     "mfa_fatigue": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 6
+      },
+      "ttdSeconds": {
+       "median": 140,
+       "p90": 200
+      }
+     },
+     "sim_swap": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 6
+      },
+      "ttdSeconds": {
+       "median": 300,
+       "p90": 300
+      }
+     },
+     "credential_stuffing": {
+      "labels": 48,
+      "detected": 12,
+      "rate": 0.25,
+      "firstActionStages": {
+       "ACCESS": 12
+      },
+      "ttdSeconds": {
+       "median": 18,
+       "p90": 26
+      }
+     },
+     "phishing": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 3,
+       "NONE": 3
+      },
+      "ttdSeconds": {
+       "median": 20,
+       "p90": 560
+      }
+     },
+     "session_hijack": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "CASHOUT_SETUP": 6
+      },
+      "ttdSeconds": {
+       "median": 0,
+       "p90": 0
+      }
+     },
+     "takeover_ring": {
+      "labels": 18,
+      "detected": 13,
+      "rate": 0.7222,
+      "firstActionStages": {
+       "NONE": 3,
+       "PERSISTENCE": 1,
+       "CASHOUT": 1,
+       "ACCESS": 8
+      },
+      "ttdSeconds": {
+       "median": 20,
+       "p90": 200
+      }
+     }
+    },
+    "accountTakeover": {
+     "labels": 24,
+     "detected": 24,
+     "rate": 1
+    }
+   },
+   "cashout": {
+    "labels": 24,
+    "withCashout": 24,
+    "stoppedBeforeCashout": 24,
+    "byType": {
+     "credential_stuffing": {
+      "labels": 48,
+      "withCashout": 0,
+      "stoppedBeforeCashout": 0
+     },
+     "mfa_fatigue": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "phishing": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "session_hijack": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "sim_swap": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "takeover_ring": {
+      "labels": 18,
+      "withCashout": 18,
+      "stoppedBeforeCashout": 13
+     }
+    }
+   },
+   "payoutHeldUsd": 165951,
+   "attackPayoutUsd": 185940,
+   "friction": {
+    "stepUpsPer1000BenignLogins": 209.73,
+    "benignStepUps": 1142,
+    "benignHolds": 96,
+    "benignHeldUsd": 443934,
+    "bankChange": {
+     "benignEvents": 54,
+     "benignWithAction": 4,
+     "wouldBeStepUps": 4
+    }
+   },
+   "falseLockRecommendations": 5,
+   "campaigns": null,
+   "model": null,
+   "agent": null,
+   "spendUsd": 0
+  },
+  "rules_model": {
+   "detection": {
+    "byType": {
+     "mfa_fatigue": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 6
+      },
+      "ttdSeconds": {
+       "median": 140,
+       "p90": 200
+      }
+     },
+     "sim_swap": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 6
+      },
+      "ttdSeconds": {
+       "median": 300,
+       "p90": 300
+      }
+     },
+     "credential_stuffing": {
+      "labels": 48,
+      "detected": 12,
+      "rate": 0.25,
+      "firstActionStages": {
+       "ACCESS": 12
+      },
+      "ttdSeconds": {
+       "median": 18,
+       "p90": 26
+      }
+     },
+     "phishing": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "ACCESS": 3,
+       "NONE": 3
+      },
+      "ttdSeconds": {
+       "median": 20,
+       "p90": 260
+      }
+     },
+     "session_hijack": {
+      "labels": 6,
+      "detected": 6,
+      "rate": 1,
+      "firstActionStages": {
+       "CASHOUT_SETUP": 6
+      },
+      "ttdSeconds": {
+       "median": 0,
+       "p90": 0
+      }
+     },
+     "takeover_ring": {
+      "labels": 18,
+      "detected": 18,
+      "rate": 1,
+      "firstActionStages": {
+       "NONE": 8,
+       "PERSISTENCE": 1,
+       "CASHOUT": 1,
+       "ACCESS": 8
+      },
+      "ttdSeconds": {
+       "median": 20,
+       "p90": 20
+      }
+     }
+    },
+    "accountTakeover": {
+     "labels": 24,
+     "detected": 24,
+     "rate": 1
+    }
+   },
+   "cashout": {
+    "labels": 24,
+    "withCashout": 24,
+    "stoppedBeforeCashout": 24,
+    "byType": {
+     "credential_stuffing": {
+      "labels": 48,
+      "withCashout": 0,
+      "stoppedBeforeCashout": 0
+     },
+     "mfa_fatigue": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "phishing": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "session_hijack": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "sim_swap": {
+      "labels": 6,
+      "withCashout": 6,
+      "stoppedBeforeCashout": 6
+     },
+     "takeover_ring": {
+      "labels": 18,
+      "withCashout": 18,
+      "stoppedBeforeCashout": 18
+     }
+    }
+   },
+   "payoutHeldUsd": 185940,
+   "attackPayoutUsd": 185940,
+   "friction": {
+    "stepUpsPer1000BenignLogins": 231.22,
+    "benignStepUps": 1259,
+    "benignHolds": 104,
+    "benignHeldUsd": 479417,
+    "bankChange": {
+     "benignEvents": 54,
+     "benignWithAction": 11,
+     "wouldBeStepUps": 4
+    }
+   },
+   "falseLockRecommendations": 7,
+   "campaigns": {
+    "groundTruth": 12,
+    "detected": 23,
+    "meanJaccard": 1,
+    "attackCampaigns": 12,
+    "falseCampaigns": 11,
+    "mixedCampaigns": 0,
+    "benignMembers": 12,
+    "ttdMinutesMedian": 4.45
+   },
+   "model": {
+    "scoredEvents": 6819,
+    "unscoredEvents": 0,
+    "vectorMismatch": 0
+   },
+   "agent": null,
+   "spendUsd": 0
+  }
+ },
+ "limitations": [
+  "Simulated traffic only; per-type numbers rest on a few labels per seed (6 seeds: about 6 labels per takeover type).",
+  "Enforced posture in a private copy: every ATO action policy at block. Live policies stay in shadow.",
+  "The plan has no defences: attacker events after a stop still arrive and count as prevented.",
+  "Agent configurations: a fresh ATO agent in the MarketDojo sandbox; its legacy ato_events tools, get_session_risk_profile, KB and memory are stubbed (no data), so only get_session_timeline (the episode db) informs it. Thresholds are read from their singleton (read only).",
+  "Agent configurations: each episode gets an equal share of --max-usd (reserve $0.02 per review, reconciled); every provider attempt is under one hard cap for the run.",
+  "Time to detect is measured from event timestamps: the agent's decision latency (a deferred grey review) is not in it.",
+  "Push step-up does not stop MFA fatigue (the victim already approves pushes)."
+ ]
+}
