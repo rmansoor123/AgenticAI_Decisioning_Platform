@@ -14,7 +14,11 @@
  * here throws into ingestion or boot.
  * Known limits: each tick re-MERGEs the whole horizon window (<= maxEvents events, about maxEvents / batch transactions),
  * so Neo4j mirrors the Postgres window (F-m6); a tick racing `ato:simulate --cleanup` can re-MERGE a run's graph nodes
- * after their deleteRun (clean up with the graph job idle, or re-run the cleanup: F-m7).
+ * after their deleteRun (clean up with the graph job idle, or re-run the cleanup: F-m7). The in-memory ACTIVE-campaign
+ * index is rebuilt only by refreshIndex (start and the end of every tick): after `ato:simulate --cleanup` (a separate
+ * process) deletes or detaches campaigns, their infrastructure keys can keep boosting in a running gateway for up to one
+ * graph interval (5 min) until the next tick (final fix minor 7: documented window; in shadow it changes would-have
+ * records only).
  */
 import { EventStore } from '../../../agents/core/account-security/events.js';
 import { createInfraHasher } from '../../../agents/core/account-security/infra-hash.js';
