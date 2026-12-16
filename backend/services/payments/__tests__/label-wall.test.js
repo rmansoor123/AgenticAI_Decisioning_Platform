@@ -1,0 +1,59 @@
+// R4 / ruling 15: payments ground truth is never visible to detection code; payments never reaches ATO ground truth.
+import { describe, it, expect } from 'vitest';
+import path from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { BACKEND, listSourceFiles, findImports, resolveImport } from '../../../agents/core/account-security/__tests__/helpers/import-scan.js';
+
+const GT = path.join(BACKEND, 'services/payments/simulator/ground-truth-store.js');
+const ATO_GT = path.join(BACKEND, 'services/ato/simulator/ground-truth-store.js');
+const SIM = path.join(BACKEND, 'services/payments/simulator');
+const TABLE = 'pay_ground_truth';
+const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/payments/tables.js')]);
+const DETECTION_ENTRIES = ['ingestion.js', 'scoring.js', 'history.js', 'ato-linkage.js', 'risk-events.js', 'stores.js', 'boot.js', 'runtime.js', 'constants.js', 'tables.js', 'hash-key.js', 'bins.js', 'mask.js']
+  .map(f => path.join(BACKEND, 'services/payments', f))
+  .concat(['features.js', 'context.js', 'scorer.js', 'score-event.js', 'event-schema.js', 'hashing.js', 'pan-guard.js'].map(f => path.join(BACKEND, 'agents/core/payment-risk', f)));
+// Task 11 adds api.js, overview.js and status-view.js to this list.
+
+const scanned = () => [...listSourceFiles(path.join(BACKEND, 'agents')), ...listSourceFiles(path.join(BACKEND, 'services/payments'), { exclude: [SIM] })];
+const isTarget = (to, target) => to === target || to === target.replace(/\.js$/, '');
+const directHits = (files, target) => files.flatMap(f => findImports(readFileSync(f, 'utf8')).filter(s => isTarget(resolveImport(f, s), target)).map(s => `${path.relative(BACKEND, f)} -> ${s}`));
+function closure(entry) {
+  const seen = new Set();
+  const visit = (f) => {
+    if (seen.has(f) || !existsSync(f)) return;
+    seen.add(f);
+    for (const spec of findImports(readFileSync(f, 'utf8'))) { const to = resolveImport(f, spec); if (to) visit(/\.(js|json)$/.test(to) ? to : `${to}.js`); }
+  };
+  visit(entry);
+  return seen;
+}
+
+describe('payments label wall', () => {
+  it('the ground-truth module is where the wall expects it', () => {
+    expect(readFileSync(GT, 'utf8')).toContain("export const GROUND_TRUTH_TABLE = 'pay_ground_truth'");
+  });
+  it('scans agents/** and services/payments/** without the simulator (not vacuous)', () => {
+    const files = scanned();
+    expect(files).toContain(path.join(BACKEND, 'services/payments/ingestion.js'));
+    expect(files.some(f => f.startsWith(SIM + path.sep))).toBe(false);
+  });
+  it('no scanned module imports the ground-truth module or names its table', () => {
+    expect(directHits(scanned(), GT)).toEqual([]);
+    expect(scanned().filter(f => !TABLE_NAME_ALLOWED.has(f) && readFileSync(f, 'utf8').includes(TABLE)).map(f => path.relative(BACKEND, f))).toEqual([]);
+  });
+  it('the detection entry points do not reach it, even transitively', () => {
+    for (const e of DETECTION_ENTRIES) {
+      expect(existsSync(e), path.relative(BACKEND, e)).toBe(true);
+      expect([...closure(e)].filter(f => isTarget(f, GT))).toEqual([]);
+    }
+    expect(closure(path.join(BACKEND, 'services/payments/ingestion.js')).size).toBeGreaterThan(10);   // the walk is real
+  });
+  it('no payments file (simulator included) reaches ATO ground truth or names its table', () => {
+    const all = listSourceFiles(path.join(BACKEND, 'services/payments'));
+    for (const f of all) expect([...closure(f)].filter(x => isTarget(x, ATO_GT)), path.relative(BACKEND, f)).toEqual([]);
+    expect(all.filter(f => readFileSync(f, 'utf8').includes('ato_ground_truth'))).toEqual([]);
+  });
+  it('self-test: the simulator itself does reach the module', () => {
+    expect([...closure(path.join(SIM, 'plan.js'))].some(f => isTarget(f, GT))).toBe(true);
+  });
+});

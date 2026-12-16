@@ -1,0 +1,110 @@
+// backend/services/payments/simulator/benign.js — legitimate checkouts and their lookalikes (ruling 13): travellers abroad
+// (foreign IP country, sometimes a VPN), gifts shipped elsewhere (the first one across a border), bulk and digital-goods
+// buyers (many small purchases), households sharing an address, a card and sometimes a device, brand-new legitimate
+// accounts buying high-resale goods, privacy users on VPN / hosting / Tor egress, retries after insufficient funds, rare
+// card typos / expired / lost cards, and a shared egress with ATO-linked infrastructure. ensureCoverage forces one benign
+// checkout for every value class an attack can show, so the leakage test holds on every seed.
+import { RESALE_CLASSES } from '../../../agents/core/payment-risk/vocabulary.js';
+import { AMOUNT_RANGES, amountIn, COUNTRIES, HOUR, MIN } from './catalog.js';
+import { issuerOutcome } from './issuer.js';
+import { addressHash } from './world.js';
+import { cardTokenFor } from './ids.js';
+import { egressCountry } from './ip-pool.js';
+
+const REGULAR = [['low', 40], ['medium', 40], ['high', 12], ['digital', 8]];
+const RESALE = Object.freeze({ regular: REGULAR, traveller: REGULAR, household: REGULAR, privacy: REGULAR, gifter: [['low', 30], ['medium', 45], ['high', 20], ['digital', 5]], bulk_digital: [['digital', 80], ['low', 20]], new_legit: [['high', 35], ['medium', 40], ['low', 25]] });
+const BENIGN_STATES = Object.freeze([['valid', 920], ['insufficient', 40], ['do_not_honor', 20], ['expired', 10], ['cvv_mismatch', 7], ['invalid', 3]]);
+const liveTs = (ctx) => ctx.rng.int(ctx.windows.liveFrom, ctx.windows.anchor - 1);
+
+function benignNet(ctx, buyer, live, n) {
+  const { rng, alloc } = ctx;
+  if (buyer.persona === 'privacy') { const type = ['vpn', 'hosting', 'tor'][n % 3]; const ip = alloc.ip(type, `privacy:${buyer.index}:${type}`); return { ip, type, country: egressCountry(ip) }; }
+  if (buyer.persona === 'traveller' && live) {
+    if (rng.chance(0.15)) { const ip = alloc.ip('vpn', `travel-vpn:${buyer.index}`); return { ip, type: 'vpn', country: egressCountry(ip) }; }
+    const type = rng.chance(0.7) ? 'residential' : 'mobile';
+    return { ip: alloc.ip(type, `hotel:${buyer.index}:${type}`), type, country: buyer.abroad };
+  }
+  return rng.chance(0.3) ? { ip: buyer.mobileIp, type: 'mobile', country: buyer.country } : { ip: buyer.homeIp, type: 'residential', country: buyer.country };
+}
+
+function benignShipping(ctx, buyer, n) {
+  const { rng, hasher, runId } = ctx;
+  if (buyer.persona !== 'gifter' || !(n === 0 || rng.chance(0.4))) return buyer.home;
+  const cross = n === 0 || rng.chance(0.3);
+  return { hash: addressHash(hasher, runId, `gift:${buyer.index}:${n}`), country: cross ? rng.pick(COUNTRIES.filter(c => c !== buyer.country)) : buyer.country };
+}
+
+/** One legitimate checkout (and, after an insufficient-funds decline, sometimes a smaller retry). Options force a value
+ *  class (coverage, friendly fraud): resale, amount, net, shipping, state, issuer. */
+export function benignCheckout(ctx, buyer, tsMs, { live = false, resale = null, amount = null, net = null, shipping = null, state = null, issuer = null } = {}) {
+  const { b, rng, runId } = ctx;
+  const n = buyer.n++;
+  const resaleClass = resale ?? rng.weighted(RESALE[buyer.persona]);
+  const small = amount === null && buyer.persona === 'bulk_digital' && rng.chance(0.3);
+  const value = amount ?? amountIn(rng, small ? AMOUNT_RANGES.small : AMOUNT_RANGES[resaleClass]);
+  const device = rng.chance(0.85) ? buyer.devices[0] : buyer.devices[buyer.devices.length - 1];
+  const network = net ?? benignNet(ctx, buyer, live, n);
+  const card = buyer.sharedCard && rng.chance(0.5) ? buyer.sharedCard : buyer.cards[0];
+  ctx.world.benignBins.add(card.bin);
+  const ship = shipping ?? benignShipping(ctx, buyer, n);
+  const cardState = state ?? rng.weighted(BENIGN_STATES);
+  const outcome = issuer ?? issuerOutcome(rng, { state: cardState, cardCountry: card.info.country, amount: value, holder: 'owner' });
+  const ref = b.checkout({ tsMs, buyer, merchantId: rng.pick(ctx.merchants), card, token: cardTokenFor(runId, card.key, buyer.buyerId), device, net: network, billing: buyer.home, shipping: ship, amount: value, resaleClass, itemCount: rng.int(1, 3), channel: rng.chance(0.7) ? 'web' : 'app', issuer: outcome, issuerDelayMs: rng.int(1000, 4000) });
+  if (!issuer && outcome.responseCode === '51' && rng.chance(0.5)) benignCheckout(ctx, buyer, tsMs + rng.int(2, 10) * MIN, { live, resale: resaleClass, amount: Math.max(1, Math.round(value * 60) / 100), net: network, shipping: ship, state: 'valid' });
+  return ref;
+}
+
+const FORCED_ISSUER = Object.freeze([
+  { decision: 'approved', responseCode: '00', threeDS: 'frictionless', liabilityShift: true },
+  { decision: 'approved', responseCode: '00', threeDS: 'challenge_passed', liabilityShift: true },
+  { decision: 'not_authorized', responseCode: null, threeDS: 'challenge_failed', liabilityShift: false },
+  { decision: 'not_authorized', responseCode: null, threeDS: 'abandoned', liabilityShift: false },
+  ...['05', '14', '41', '43', '51', '54', '59', 'N7'].map(responseCode => ({ decision: 'declined', responseCode, threeDS: 'not_attempted', liabilityShift: false }))
+]);
+
+function ensureCoverage(ctx) {
+  const { world, alloc, hasher, runId, rng } = ctx;
+  const first = (p) => world.buyers.find(x => x.persona === p);
+  const regular = first('regular');
+  if (regular) {
+    for (const resale of RESALE_CLASSES) benignCheckout(ctx, regular, liveTs(ctx), { live: true, resale });
+    for (const issuer of FORCED_ISSUER) benignCheckout(ctx, regular, liveTs(ctx), { live: true, issuer });
+    for (const count of [1, 2, 3]) { const ref = benignCheckout(ctx, regular, liveTs(ctx), { live: true }); ref.itemCount = count; }
+  }
+  const bulk = first('bulk_digital');
+  if (bulk) benignCheckout(ctx, bulk, liveTs(ctx), { live: true, resale: 'digital', amount: 2.5 });
+  for (const fresh of world.buyers.filter(x => x.persona === 'new_legit').slice(0, 2)) benignCheckout(ctx, fresh, liveTs(ctx), { live: true, resale: 'high' });
+  const gifter = first('gifter');
+  if (gifter) {
+    benignCheckout(ctx, gifter, liveTs(ctx), { live: true, shipping: { hash: addressHash(hasher, runId, `gift:${gifter.index}:abroad`), country: COUNTRIES.find(c => c !== gifter.country) } });
+    benignCheckout(ctx, gifter, liveTs(ctx), { live: true, shipping: { hash: addressHash(hasher, runId, `gift:${gifter.index}:home-country`), country: gifter.country } });
+  }
+  const traveller = first('traveller');
+  if (traveller) benignCheckout(ctx, traveller, liveTs(ctx), { live: true });
+  const prepaid = world.buyers.find(x => x.cards[0].info.type === 'prepaid');
+  if (prepaid) benignCheckout(ctx, prepaid, liveTs(ctx), { live: true });
+  const privacy = first('privacy');
+  if (privacy) for (const type of ['vpn', 'hosting', 'tor']) { const ip = alloc.ip(type, `privacy:${privacy.index}:${type}`); benignCheckout(ctx, privacy, liveTs(ctx), { live: true, net: { ip, type, country: egressCountry(ip) } }); }
+  for (const member of world.households.slice(0, 3)) benignCheckout(ctx, member, liveTs(ctx), { live: true });
+  // every merchant, every BIN in use and every channel appear in benign traffic
+  if (regular) for (const merchantId of ctx.merchants) { const ref = benignCheckout(ctx, regular, liveTs(ctx), { live: true }); ref.merchantId = merchantId; }
+  if (regular) for (const channel of ['web', 'app']) { const ref = benignCheckout(ctx, regular, liveTs(ctx), { live: true }); ref.channel = channel; }
+  void rng;
+}
+
+export function planBenign(ctx) {
+  const { world, rng, windows, atoLinked } = ctx;
+  for (const buyer of world.buyers) {
+    const from = Math.max(windows.historyFrom, buyer.createdMs + HOUR);
+    const history = buyer.persona === 'bulk_digital' ? rng.int(6, 15) : buyer.persona === 'privacy' ? rng.int(3, 6) : rng.int(0, 4);
+    for (let k = 0; k < history && from < windows.liveFrom; k++) benignCheckout(ctx, buyer, rng.int(from, windows.liveFrom - 1));
+    const live = buyer.persona === 'bulk_digital' ? rng.int(1, 3) : buyer.persona === 'new_legit' ? (rng.chance(0.6) ? 1 : 0) : (rng.chance(0.25) ? 1 : 0) + (buyer.persona === 'traveller' ? 1 : 0);
+    for (let k = 0; k < live; k++) benignCheckout(ctx, buyer, liveTs(ctx), { live: true });
+  }
+  ensureCoverage(ctx);
+  // shared egress: legitimate accounts on a VPN / hosting exit that ATO detection also saw (prefer those network types)
+  const egressPool = atoLinked.filter(l => l.networkType === 'vpn' || l.networkType === 'hosting');
+  const pool = egressPool.length ? egressPool : atoLinked;
+  const candidates = world.buyers.filter(x => x.persona === 'regular' || x.persona === 'traveller').slice(0, 2);
+  if (pool.length) candidates.forEach((buyer, j) => { const l = pool[j % pool.length]; benignCheckout(ctx, buyer, liveTs(ctx), { live: true, net: { ip: l.ip, type: l.networkType ?? null, country: l.country ?? null } }); });
+}
