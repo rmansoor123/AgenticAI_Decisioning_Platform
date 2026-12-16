@@ -103,6 +103,12 @@ describe('PAN guard hardening (review round 1)', () => {
     };
     for (const [name, v] of Object.entries(variants)) expect(findPanLike({ note: `x ${v} y` }), name).toBe('note');
   });
+  it('flags a PAN separated by Hangul fillers and by stacked combining marks', () => {
+    const marks = '\u0301'.repeat(5);
+    for (const sep of ['\u3164', '\u115f', marks, ' ' + marks, '\u3164\u115f\u3164\u115f\u3164']) {
+      expect(findPanLike({ note: groups.join(sep) }), JSON.stringify(sep)).toBe('note');
+    }
+  });
   it('still passes timestamps, IPv4, digit-free ids, hashes and money (non-vacuity)', () => {
     expect(findPanLike({ ts: '2026-12-16T01:17:00.123Z', ip: '100.72.0.1', ip2: '192.168.100.200', id: 'CHK-ABCDEFGH-000123',
       fp: 'ipk_' + 'a'.repeat(32), money: '$1,234,567.89', amt: 49.99, ph: '+1 (555) 010-0199' })).toBeNull();

@@ -16,7 +16,7 @@ function asciiDigit(ch) {
 }
 /** NFKC, drop format characters (zero-width and the like), map every Unicode decimal digit to ASCII. */
 export function normalizeForScan(s) {
-  return String(s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : asciiDigit(c)));
+  return String(s).normalize('NFKC').replace(/[\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : asciiDigit(c)));
 }
 
 export function luhnValid(value) {
@@ -44,6 +44,7 @@ function hasRun(raw) {
   return false;
 }
 
+/** Returns null when clean, else a non-empty string path (possibly ending '#too_deep'); callers must reject on any truthy result. */
 export function findPanLike(value, path = '', depth = 0) {
   if (typeof value === 'string') return hasRun(value) ? (path || '<value>') : null;
   if (typeof value === 'bigint') return value >= 10n ** 12n || value <= -(10n ** 12n) ? (path || '<value>') : null;
