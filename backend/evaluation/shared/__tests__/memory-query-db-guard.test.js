@@ -12,7 +12,7 @@ const LEGACY = path.join(BACKEND, 'agents/core/safety/__tests__/helpers/fake-que
 const FORBIDDEN = [TARGET, LEGACY];
 const isTarget = (to) => FORBIDDEN.some(t => to === t || to === t.replace(/\.js$/, ''));
 // Production must not import test code, nor the evaluation-only trees that wrap the in-memory db (replay, datasets).
-const EVAL_ONLY = ['evaluation/shared', 'evaluation/ato'].map(d => path.join(BACKEND, d));
+const EVAL_ONLY = ['evaluation/shared', 'evaluation/ato', 'evaluation/payments'].map(d => path.join(BACKEND, d));
 const isTestOrEvalOnly = (to) => to.split(path.sep).includes('__tests__') || EVAL_ONLY.some(d => to === d || to.startsWith(d + path.sep));
 const PRODUCTION_DIRS = ['agents', 'services', 'gateway'];
 const asFile = (to) => (/\.(m?js|json)$/.test(to) ? to : `${to}.js`);

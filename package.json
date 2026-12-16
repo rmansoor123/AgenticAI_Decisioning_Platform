@@ -34,6 +34,7 @@
     "ato:evaluate-prevention": "node backend/evaluation/ato/prevention-eval-cli.js",
     "ato:benchmark": "node backend/evaluation/ato/benchmark-cli.js",
     "payments:simulate": "node backend/services/payments/simulator/cli.js",
+    "payments:calibrate": "node backend/evaluation/payments/calibrate-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

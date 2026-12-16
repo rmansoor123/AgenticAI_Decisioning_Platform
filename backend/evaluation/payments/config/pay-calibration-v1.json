@@ -1,0 +1,15 @@
+{
+  "version": "pay-calibration-v1",
+  "candidate": "pay-weights-v1",
+  "base": "pay-weights-v0",
+  "calibrationSeeds": [1101, 1102, 1103, 1104, 1105, 1106],
+  "referenceSeeds": [1201, 1202, 1203, 1204, 1205, 1206],
+  "heldOutSeeds": [1301, 1302, 1303, 1304, 1305, 1306],
+  "targets": {
+    "benignHighPlusMax": 0.02,
+    "benignCriticalMax": 0.002,
+    "labelDetection": { "card_testing": 0.9, "bin_attack": 0.9 },
+    "checkoutRecallHighPlus": { "stolen_card": 0.5, "reshipping_ring": 0.5, "ato_linked_spend": 0.5 }
+  },
+  "search": { "rounds": 12, "steps": [8, 4, 2, 1], "bounds": { "min": 0, "max": 40 }, "trainMargin": 0.5 }
+}
