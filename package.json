@@ -47,7 +47,8 @@
     "test:vitest": "vitest run",
     "test:watch": "vitest",
     "test:integration:safety": "vitest run --config vitest.integration.config.js backend/agents/core/safety backend/services/trust-safety",
-    "test:integration:ato": "vitest run --config vitest.integration.config.js backend/services/ato"
+    "test:integration:ato": "vitest run --config vitest.integration.config.js backend/services/ato",
+    "test:integration:payments": "vitest run --config vitest.integration.config.js backend/services/payments"
   },
   "dependencies": {
     "@opentelemetry/auto-instrumentations-node": "^0.72.0",
