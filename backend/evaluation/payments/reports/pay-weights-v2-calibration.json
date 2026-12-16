@@ -1,0 +1,951 @@
+{
+  "version": "pay-weights-v2",
+  "featuresVersion": "pay-features-v1",
+  "base": "pay-weights-v0",
+  "config": "pay-calibration-v2",
+  "calibrationSeeds": [
+    1101,
+    1102,
+    1103,
+    1104,
+    1105,
+    1106
+  ],
+  "referenceSeeds": [
+    1201,
+    1202,
+    1203,
+    1204,
+    1205,
+    1206
+  ],
+  "heldOutSeeds": [
+    1401,
+    1402,
+    1403,
+    1404,
+    1405,
+    1406
+  ],
+  "targets": {
+    "benignHighPlusMax": 0.02,
+    "benignCriticalMax": 0.002,
+    "labelDetection": {
+      "card_testing": 0.9,
+      "bin_attack": 0.9
+    },
+    "checkoutRecallHighPlus": {
+      "stolen_card": 0.5,
+      "reshipping_ring": 0.5,
+      "ato_linked_spend": 0.5
+    }
+  },
+  "trainMargin": 0.5,
+  "objective": 0.7622,
+  "calibration": {
+    "base": {
+      "benign": {
+        "n": 3526,
+        "grey": 333,
+        "high": 36,
+        "critical": 0,
+        "highPlusRate": 0.0102,
+        "criticalRate": 0,
+        "falseDeclinePer1000": 0,
+        "challengePer1000": 94.4413,
+        "byPersona": {
+          "bulk_digital": {
+            "n": 913,
+            "grey": 1,
+            "highPlus": 6,
+            "critical": 0,
+            "greyRate": 0.0011,
+            "highPlusRate": 0.0066,
+            "criticalRate": 0,
+            "challengePer1000": 1.0953
+          },
+          "gifter": {
+            "n": 213,
+            "grey": 20,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.0939,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 93.8967
+          },
+          "household": {
+            "n": 215,
+            "grey": 21,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.0977,
+            "highPlusRate": 0.0047,
+            "criticalRate": 0,
+            "challengePer1000": 97.6744
+          },
+          "new_legit": {
+            "n": 335,
+            "grey": 190,
+            "highPlus": 17,
+            "critical": 0,
+            "greyRate": 0.5672,
+            "highPlusRate": 0.0507,
+            "criticalRate": 0,
+            "challengePer1000": 567.1642
+          },
+          "privacy": {
+            "n": 175,
+            "grey": 55,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.3143,
+            "highPlusRate": 0.0057,
+            "criticalRate": 0,
+            "challengePer1000": 314.2857
+          },
+          "regular": {
+            "n": 1380,
+            "grey": 30,
+            "highPlus": 10,
+            "critical": 0,
+            "greyRate": 0.0217,
+            "highPlusRate": 0.0072,
+            "criticalRate": 0,
+            "challengePer1000": 21.7391
+          },
+          "traveller": {
+            "n": 295,
+            "grey": 16,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.0542,
+            "highPlusRate": 0.0034,
+            "criticalRate": 0,
+            "challengePer1000": 54.2373
+          }
+        }
+      },
+      "patterns": {
+        "card_testing": {
+          "checkouts": 183,
+          "highPlus": 158,
+          "critical": 138,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8634,
+          "recallCritical": 0.7541,
+          "labelDetection": 1
+        },
+        "bin_attack": {
+          "checkouts": 208,
+          "highPlus": 170,
+          "critical": 147,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8173,
+          "recallCritical": 0.7067,
+          "labelDetection": 1
+        },
+        "stolen_card": {
+          "checkouts": 46,
+          "highPlus": 8,
+          "critical": 0,
+          "labels": 23,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.1739,
+          "recallCritical": 0,
+          "labelDetection": 0.2609
+        },
+        "reshipping_ring": {
+          "checkouts": 45,
+          "highPlus": 19,
+          "critical": 1,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.4222,
+          "recallCritical": 0.0222,
+          "labelDetection": 1
+        },
+        "friendly_fraud": {
+          "checkouts": 15,
+          "highPlus": 1,
+          "critical": 0,
+          "labels": 15,
+          "labelsDetected": 1,
+          "recallHighPlus": 0.0667,
+          "recallCritical": 0,
+          "labelDetection": 0.0667
+        },
+        "ato_linked_spend": {
+          "checkouts": 19,
+          "highPlus": 19,
+          "critical": 1,
+          "labels": 13,
+          "labelsDetected": 13,
+          "recallHighPlus": 1,
+          "recallCritical": 0.0526,
+          "labelDetection": 1
+        }
+      },
+      "precisionHighPlus": 0.9124,
+      "precisionCritical": 1
+    },
+    "candidate": {
+      "benign": {
+        "n": 3526,
+        "grey": 408,
+        "high": 34,
+        "critical": 1,
+        "highPlusRate": 0.0099,
+        "criticalRate": 0.0003,
+        "falseDeclinePer1000": 0.2836,
+        "challengePer1000": 115.7119,
+        "byPersona": {
+          "bulk_digital": {
+            "n": 913,
+            "grey": 4,
+            "highPlus": 6,
+            "critical": 0,
+            "greyRate": 0.0044,
+            "highPlusRate": 0.0066,
+            "criticalRate": 0,
+            "challengePer1000": 4.3812
+          },
+          "gifter": {
+            "n": 213,
+            "grey": 32,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.1502,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 150.2347
+          },
+          "household": {
+            "n": 215,
+            "grey": 76,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.3535,
+            "highPlusRate": 0.0047,
+            "criticalRate": 0,
+            "challengePer1000": 353.4884
+          },
+          "new_legit": {
+            "n": 335,
+            "grey": 192,
+            "highPlus": 17,
+            "critical": 1,
+            "greyRate": 0.5731,
+            "highPlusRate": 0.0507,
+            "criticalRate": 0.003,
+            "challengePer1000": 573.1343
+          },
+          "privacy": {
+            "n": 175,
+            "grey": 56,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.32,
+            "highPlusRate": 0.0057,
+            "criticalRate": 0,
+            "challengePer1000": 320
+          },
+          "regular": {
+            "n": 1380,
+            "grey": 29,
+            "highPlus": 9,
+            "critical": 0,
+            "greyRate": 0.021,
+            "highPlusRate": 0.0065,
+            "criticalRate": 0,
+            "challengePer1000": 21.0145
+          },
+          "traveller": {
+            "n": 295,
+            "grey": 19,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.0644,
+            "highPlusRate": 0.0034,
+            "criticalRate": 0,
+            "challengePer1000": 64.4068
+          }
+        }
+      },
+      "patterns": {
+        "card_testing": {
+          "checkouts": 183,
+          "highPlus": 164,
+          "critical": 153,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8962,
+          "recallCritical": 0.8361,
+          "labelDetection": 1
+        },
+        "bin_attack": {
+          "checkouts": 208,
+          "highPlus": 178,
+          "critical": 163,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8558,
+          "recallCritical": 0.7837,
+          "labelDetection": 1
+        },
+        "stolen_card": {
+          "checkouts": 46,
+          "highPlus": 16,
+          "critical": 0,
+          "labels": 23,
+          "labelsDetected": 8,
+          "recallHighPlus": 0.3478,
+          "recallCritical": 0,
+          "labelDetection": 0.3478
+        },
+        "reshipping_ring": {
+          "checkouts": 45,
+          "highPlus": 32,
+          "critical": 10,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.7111,
+          "recallCritical": 0.2222,
+          "labelDetection": 1
+        },
+        "friendly_fraud": {
+          "checkouts": 15,
+          "highPlus": 1,
+          "critical": 0,
+          "labels": 15,
+          "labelsDetected": 1,
+          "recallHighPlus": 0.0667,
+          "recallCritical": 0,
+          "labelDetection": 0.0667
+        },
+        "ato_linked_spend": {
+          "checkouts": 19,
+          "highPlus": 19,
+          "critical": 5,
+          "labels": 13,
+          "labelsDetected": 13,
+          "recallHighPlus": 1,
+          "recallCritical": 0.2632,
+          "labelDetection": 1
+        }
+      },
+      "precisionHighPlus": 0.9213,
+      "precisionCritical": 0.997
+    }
+  },
+  "reference": {
+    "base": {
+      "benign": {
+        "n": 3758,
+        "grey": 314,
+        "high": 39,
+        "critical": 1,
+        "highPlusRate": 0.0106,
+        "criticalRate": 0.0003,
+        "falseDeclinePer1000": 0.2661,
+        "challengePer1000": 83.5551,
+        "byPersona": {
+          "bulk_digital": {
+            "n": 980,
+            "grey": 0,
+            "highPlus": 2,
+            "critical": 0,
+            "greyRate": 0,
+            "highPlusRate": 0.002,
+            "criticalRate": 0,
+            "challengePer1000": 0
+          },
+          "gifter": {
+            "n": 225,
+            "grey": 14,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.0622,
+            "highPlusRate": 0.0044,
+            "criticalRate": 0,
+            "challengePer1000": 62.2222
+          },
+          "household": {
+            "n": 253,
+            "grey": 36,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.1423,
+            "highPlusRate": 0.004,
+            "criticalRate": 0,
+            "challengePer1000": 142.2925
+          },
+          "new_legit": {
+            "n": 361,
+            "grey": 166,
+            "highPlus": 30,
+            "critical": 0,
+            "greyRate": 0.4598,
+            "highPlusRate": 0.0831,
+            "criticalRate": 0,
+            "challengePer1000": 459.8338
+          },
+          "privacy": {
+            "n": 180,
+            "grey": 58,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.3222,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 322.2222
+          },
+          "regular": {
+            "n": 1432,
+            "grey": 21,
+            "highPlus": 2,
+            "critical": 1,
+            "greyRate": 0.0147,
+            "highPlusRate": 0.0014,
+            "criticalRate": 0.0007,
+            "challengePer1000": 14.6648
+          },
+          "traveller": {
+            "n": 327,
+            "grey": 19,
+            "highPlus": 4,
+            "critical": 0,
+            "greyRate": 0.0581,
+            "highPlusRate": 0.0122,
+            "criticalRate": 0,
+            "challengePer1000": 58.104
+          }
+        }
+      },
+      "patterns": {
+        "card_testing": {
+          "checkouts": 202,
+          "highPlus": 177,
+          "critical": 160,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8762,
+          "recallCritical": 0.7921,
+          "labelDetection": 1
+        },
+        "bin_attack": {
+          "checkouts": 186,
+          "highPlus": 151,
+          "critical": 122,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8118,
+          "recallCritical": 0.6559,
+          "labelDetection": 1
+        },
+        "stolen_card": {
+          "checkouts": 44,
+          "highPlus": 6,
+          "critical": 0,
+          "labels": 22,
+          "labelsDetected": 4,
+          "recallHighPlus": 0.1364,
+          "recallCritical": 0,
+          "labelDetection": 0.1818
+        },
+        "reshipping_ring": {
+          "checkouts": 47,
+          "highPlus": 16,
+          "critical": 0,
+          "labels": 6,
+          "labelsDetected": 5,
+          "recallHighPlus": 0.3404,
+          "recallCritical": 0,
+          "labelDetection": 0.8333
+        },
+        "friendly_fraud": {
+          "checkouts": 22,
+          "highPlus": 0,
+          "critical": 0,
+          "labels": 22,
+          "labelsDetected": 0,
+          "recallHighPlus": 0,
+          "recallCritical": 0,
+          "labelDetection": 0
+        },
+        "ato_linked_spend": {
+          "checkouts": 26,
+          "highPlus": 26,
+          "critical": 1,
+          "labels": 16,
+          "labelsDetected": 16,
+          "recallHighPlus": 1,
+          "recallCritical": 0.0385,
+          "labelDetection": 1
+        }
+      },
+      "precisionHighPlus": 0.9038,
+      "precisionCritical": 0.9965
+    },
+    "candidate": {
+      "benign": {
+        "n": 3758,
+        "grey": 418,
+        "high": 33,
+        "critical": 5,
+        "highPlusRate": 0.0101,
+        "criticalRate": 0.0013,
+        "falseDeclinePer1000": 1.3305,
+        "challengePer1000": 111.2294,
+        "byPersona": {
+          "bulk_digital": {
+            "n": 980,
+            "grey": 3,
+            "highPlus": 2,
+            "critical": 0,
+            "greyRate": 0.0031,
+            "highPlusRate": 0.002,
+            "criticalRate": 0,
+            "challengePer1000": 3.0612
+          },
+          "gifter": {
+            "n": 225,
+            "grey": 36,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.16,
+            "highPlusRate": 0.0044,
+            "criticalRate": 0,
+            "challengePer1000": 160
+          },
+          "household": {
+            "n": 253,
+            "grey": 111,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.4387,
+            "highPlusRate": 0.004,
+            "criticalRate": 0,
+            "challengePer1000": 438.7352
+          },
+          "new_legit": {
+            "n": 361,
+            "grey": 169,
+            "highPlus": 26,
+            "critical": 4,
+            "greyRate": 0.4681,
+            "highPlusRate": 0.072,
+            "criticalRate": 0.0111,
+            "challengePer1000": 468.144
+          },
+          "privacy": {
+            "n": 180,
+            "grey": 61,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.3389,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 338.8889
+          },
+          "regular": {
+            "n": 1432,
+            "grey": 18,
+            "highPlus": 4,
+            "critical": 1,
+            "greyRate": 0.0126,
+            "highPlusRate": 0.0028,
+            "criticalRate": 0.0007,
+            "challengePer1000": 12.5698
+          },
+          "traveller": {
+            "n": 327,
+            "grey": 20,
+            "highPlus": 4,
+            "critical": 0,
+            "greyRate": 0.0612,
+            "highPlusRate": 0.0122,
+            "criticalRate": 0,
+            "challengePer1000": 61.1621
+          }
+        }
+      },
+      "patterns": {
+        "card_testing": {
+          "checkouts": 202,
+          "highPlus": 185,
+          "critical": 174,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.9158,
+          "recallCritical": 0.8614,
+          "labelDetection": 1
+        },
+        "bin_attack": {
+          "checkouts": 186,
+          "highPlus": 154,
+          "critical": 138,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.828,
+          "recallCritical": 0.7419,
+          "labelDetection": 1
+        },
+        "stolen_card": {
+          "checkouts": 44,
+          "highPlus": 8,
+          "critical": 0,
+          "labels": 22,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.1818,
+          "recallCritical": 0,
+          "labelDetection": 0.2727
+        },
+        "reshipping_ring": {
+          "checkouts": 47,
+          "highPlus": 32,
+          "critical": 5,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.6809,
+          "recallCritical": 0.1064,
+          "labelDetection": 1
+        },
+        "friendly_fraud": {
+          "checkouts": 22,
+          "highPlus": 0,
+          "critical": 0,
+          "labels": 22,
+          "labelsDetected": 0,
+          "recallHighPlus": 0,
+          "recallCritical": 0,
+          "labelDetection": 0
+        },
+        "ato_linked_spend": {
+          "checkouts": 26,
+          "highPlus": 26,
+          "critical": 8,
+          "labels": 16,
+          "labelsDetected": 16,
+          "recallHighPlus": 1,
+          "recallCritical": 0.3077,
+          "labelDetection": 1
+        }
+      },
+      "precisionHighPlus": 0.9142,
+      "precisionCritical": 0.9848
+    }
+  },
+  "heldOut": {
+    "base": {
+      "benign": {
+        "n": 3570,
+        "grey": 316,
+        "high": 31,
+        "critical": 2,
+        "highPlusRate": 0.0092,
+        "criticalRate": 0.0006,
+        "falseDeclinePer1000": 0.5602,
+        "challengePer1000": 88.5154,
+        "byPersona": {
+          "bulk_digital": {
+            "n": 928,
+            "grey": 5,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.0054,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 5.3879
+          },
+          "gifter": {
+            "n": 224,
+            "grey": 16,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.0714,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 71.4286
+          },
+          "household": {
+            "n": 236,
+            "grey": 18,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.0763,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 76.2712
+          },
+          "new_legit": {
+            "n": 353,
+            "grey": 186,
+            "highPlus": 19,
+            "critical": 2,
+            "greyRate": 0.5269,
+            "highPlusRate": 0.0538,
+            "criticalRate": 0.0057,
+            "challengePer1000": 526.9122
+          },
+          "privacy": {
+            "n": 180,
+            "grey": 45,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.25,
+            "highPlusRate": 0.0056,
+            "criticalRate": 0,
+            "challengePer1000": 250
+          },
+          "regular": {
+            "n": 1338,
+            "grey": 24,
+            "highPlus": 12,
+            "critical": 0,
+            "greyRate": 0.0179,
+            "highPlusRate": 0.009,
+            "criticalRate": 0,
+            "challengePer1000": 17.9372
+          },
+          "traveller": {
+            "n": 311,
+            "grey": 22,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.0707,
+            "highPlusRate": 0.0032,
+            "criticalRate": 0,
+            "challengePer1000": 70.7395
+          }
+        }
+      },
+      "patterns": {
+        "card_testing": {
+          "checkouts": 186,
+          "highPlus": 167,
+          "critical": 143,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8978,
+          "recallCritical": 0.7688,
+          "labelDetection": 1
+        },
+        "bin_attack": {
+          "checkouts": 194,
+          "highPlus": 156,
+          "critical": 130,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8041,
+          "recallCritical": 0.6701,
+          "labelDetection": 1
+        },
+        "stolen_card": {
+          "checkouts": 42,
+          "highPlus": 5,
+          "critical": 0,
+          "labels": 21,
+          "labelsDetected": 5,
+          "recallHighPlus": 0.119,
+          "recallCritical": 0,
+          "labelDetection": 0.2381
+        },
+        "reshipping_ring": {
+          "checkouts": 39,
+          "highPlus": 8,
+          "critical": 0,
+          "labels": 6,
+          "labelsDetected": 5,
+          "recallHighPlus": 0.2051,
+          "recallCritical": 0,
+          "labelDetection": 0.8333
+        },
+        "friendly_fraud": {
+          "checkouts": 22,
+          "highPlus": 0,
+          "critical": 0,
+          "labels": 22,
+          "labelsDetected": 0,
+          "recallHighPlus": 0,
+          "recallCritical": 0,
+          "labelDetection": 0
+        },
+        "ato_linked_spend": {
+          "checkouts": 20,
+          "highPlus": 15,
+          "critical": 0,
+          "labels": 14,
+          "labelsDetected": 11,
+          "recallHighPlus": 0.75,
+          "recallCritical": 0,
+          "labelDetection": 0.7857
+        }
+      },
+      "precisionHighPlus": 0.9141,
+      "precisionCritical": 0.9927
+    },
+    "candidate": {
+      "benign": {
+        "n": 3570,
+        "grey": 392,
+        "high": 29,
+        "critical": 2,
+        "highPlusRate": 0.0087,
+        "criticalRate": 0.0006,
+        "falseDeclinePer1000": 0.5602,
+        "challengePer1000": 109.8039,
+        "byPersona": {
+          "bulk_digital": {
+            "n": 928,
+            "grey": 4,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.0043,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 4.3103
+          },
+          "gifter": {
+            "n": 224,
+            "grey": 29,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.1295,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 129.4643
+          },
+          "household": {
+            "n": 236,
+            "grey": 77,
+            "highPlus": 0,
+            "critical": 0,
+            "greyRate": 0.3263,
+            "highPlusRate": 0,
+            "criticalRate": 0,
+            "challengePer1000": 326.2712
+          },
+          "new_legit": {
+            "n": 353,
+            "grey": 188,
+            "highPlus": 15,
+            "critical": 2,
+            "greyRate": 0.5326,
+            "highPlusRate": 0.0425,
+            "criticalRate": 0.0057,
+            "challengePer1000": 532.5779
+          },
+          "privacy": {
+            "n": 180,
+            "grey": 44,
+            "highPlus": 1,
+            "critical": 0,
+            "greyRate": 0.2444,
+            "highPlusRate": 0.0056,
+            "criticalRate": 0,
+            "challengePer1000": 244.4444
+          },
+          "regular": {
+            "n": 1338,
+            "grey": 25,
+            "highPlus": 12,
+            "critical": 0,
+            "greyRate": 0.0187,
+            "highPlusRate": 0.009,
+            "criticalRate": 0,
+            "challengePer1000": 18.6846
+          },
+          "traveller": {
+            "n": 311,
+            "grey": 25,
+            "highPlus": 3,
+            "critical": 0,
+            "greyRate": 0.0804,
+            "highPlusRate": 0.0096,
+            "criticalRate": 0,
+            "challengePer1000": 80.3859
+          }
+        }
+      },
+      "patterns": {
+        "card_testing": {
+          "checkouts": 186,
+          "highPlus": 169,
+          "critical": 157,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.9086,
+          "recallCritical": 0.8441,
+          "labelDetection": 1
+        },
+        "bin_attack": {
+          "checkouts": 194,
+          "highPlus": 164,
+          "critical": 148,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.8454,
+          "recallCritical": 0.7629,
+          "labelDetection": 1
+        },
+        "stolen_card": {
+          "checkouts": 42,
+          "highPlus": 9,
+          "critical": 0,
+          "labels": 21,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.2143,
+          "recallCritical": 0,
+          "labelDetection": 0.2857
+        },
+        "reshipping_ring": {
+          "checkouts": 39,
+          "highPlus": 28,
+          "critical": 1,
+          "labels": 6,
+          "labelsDetected": 6,
+          "recallHighPlus": 0.7179,
+          "recallCritical": 0.0256,
+          "labelDetection": 1
+        },
+        "friendly_fraud": {
+          "checkouts": 22,
+          "highPlus": 0,
+          "critical": 0,
+          "labels": 22,
+          "labelsDetected": 0,
+          "recallHighPlus": 0,
+          "recallCritical": 0,
+          "labelDetection": 0
+        },
+        "ato_linked_spend": {
+          "checkouts": 20,
+          "highPlus": 17,
+          "critical": 2,
+          "labels": 14,
+          "labelsDetected": 12,
+          "recallHighPlus": 0.85,
+          "recallCritical": 0.1,
+          "labelDetection": 0.8571
+        }
+      },
+      "precisionHighPlus": 0.9258,
+      "precisionCritical": 0.9935
+    }
+  },
+  "limitations": [
+    "Simulated data only: recall measures how separable the simulator's own attack templates are, not real-world detection.",
+    "Friendly fraud is a genuine purchase by the card holder and is undetectable at checkout by construction.",
+    "Reference seeds 1201-1206 were seen while the plan was written; held-out seeds 1401-1406 decide adoption and were evaluated once, after the weights were frozen.",
+    "Re-fitted from pay-weights-v0 after the final-review I1 simulator fix (young legitimate accounts now ship elsewhere; the pairwise leakage gate covers account age x shipping). Targets, margin and search are pay-calibration-v1's, unchanged.",
+    "Held-out seeds 1301-1306 are SPENT: they decided the earlier pay-weights-v1 adoption (pay-calibration-v1, previous simulator) and judge nothing here."
+  ],
+  "skipped": [],
+  "accepted": false,
+  "failedTargets": [
+    "checkoutRecallHighPlus.stolen_card"
+  ]
+}

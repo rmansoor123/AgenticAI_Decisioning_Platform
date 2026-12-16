@@ -5,8 +5,10 @@ import { readFileSync } from 'fs';
 import { validateWeights } from '../../agents/core/payment-risk/scorer.js';
 import { scoreCheckout } from '../../agents/core/payment-risk/score-event.js';
 
-// Switched by Task 10 only when the held-out targets are met (plan ruling 16).
-export const ACTIVE_WEIGHTS_FILE = 'pay-weights-v1.json';
+// Switched only when a candidate meets every held-out target (plan ruling 16). pay-calibration-v2 (after the final-review
+// I1 simulator fix; fresh held-out seeds 1401-1406) did not adopt pay-weights-v2 (stolen_card recall), so the base stays
+// active. pay-weights-v1 was fitted on the earlier simulator and is no longer active.
+export const ACTIVE_WEIGHTS_FILE = 'pay-weights-v0.json';
 export const weightsUrl = (file) => new URL(`../../agents/core/payment-risk/weights/${file}`, import.meta.url);
 
 export function loadPaymentsWeights(url = weightsUrl(ACTIVE_WEIGHTS_FILE)) {
