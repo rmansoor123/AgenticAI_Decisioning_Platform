@@ -9,10 +9,9 @@ const ATO_GT = path.join(BACKEND, 'services/ato/simulator/ground-truth-store.js'
 const SIM = path.join(BACKEND, 'services/payments/simulator');
 const TABLE = 'pay_ground_truth';
 const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/payments/tables.js')]);
-const DETECTION_ENTRIES = ['ingestion.js', 'scoring.js', 'history.js', 'ato-linkage.js', 'risk-events.js', 'stores.js', 'boot.js', 'runtime.js', 'constants.js', 'tables.js', 'hash-key.js', 'bins.js', 'mask.js']
+const DETECTION_ENTRIES = ['ingestion.js', 'scoring.js', 'history.js', 'ato-linkage.js', 'risk-events.js', 'stores.js', 'boot.js', 'runtime.js', 'constants.js', 'tables.js', 'hash-key.js', 'bins.js', 'mask.js', 'api.js', 'overview.js', 'status-view.js']
   .map(f => path.join(BACKEND, 'services/payments', f))
   .concat(['features.js', 'context.js', 'scorer.js', 'score-event.js', 'event-schema.js', 'hashing.js', 'pan-guard.js'].map(f => path.join(BACKEND, 'agents/core/payment-risk', f)));
-// Task 11 adds api.js, overview.js and status-view.js to this list.
 
 const scanned = () => [...listSourceFiles(path.join(BACKEND, 'agents')), ...listSourceFiles(path.join(BACKEND, 'services/payments'), { exclude: [SIM] })];
 const isTarget = (to, target) => to === target || to === target.replace(/\.js$/, '');

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import cors from 'cors';
-import { isTrustSafetyPath, isMessagingPath, isAtoSecurityPath, safetyCorsDelegate } from '../safety-cors.js';
+import { isTrustSafetyPath, isMessagingPath, isAtoSecurityPath, isPaymentsRiskPath, safetyCorsDelegate } from '../safety-cors.js';
 
 describe('isTrustSafetyPath', () => {
   it('matches the safety API case-insensitively', () => {
@@ -74,5 +74,17 @@ describe('ATO security API CORS (ATO-1 R9)', () => {
     expect(await acao('/api/ato/security/status', 'http://evil.test')).toBeNull();
     expect(await acao('/api/ato/security/status', 'http://ui.test')).toBe('http://ui.test');
     expect(await acao('/api/ato/stats', 'http://evil.test')).toBe('*');
+  });
+});
+
+describe('isPaymentsRiskPath (Payments P1)', () => {
+  it('matches the payments risk API only', () => {
+    for (const p of ['/api/payments/risk', '/api/payments/risk/status', '/API/Payments/Risk/checkouts']) expect(isPaymentsRiskPath(p)).toBe(true);
+    for (const p of ['/api/payments/riskX', '/api/payment', '/api/payments']) expect(isPaymentsRiskPath(p)).toBe(false);
+  });
+  it('the delegate restricts its origin and allows the admin token header', () => {
+    let opts;
+    safetyCorsDelegate(['http://ui.test'])({ path: '/api/payments/risk/status' }, (_e, o) => { opts = o; });
+    expect(opts).toMatchObject({ origin: ['http://ui.test'], allowedHeaders: expect.arrayContaining(['X-Safety-Admin-Token']) });
   });
 });

@@ -378,6 +378,8 @@ import { registerGovernanceExtension } from '../services/trust-safety/governance
 import { atoGovernanceExtension } from '../services/ato/governance/extension.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';
+import { createPaymentsRiskRouter } from '../services/payments/api.js';
+import { getPaymentsRuntime } from '../services/payments/runtime.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
 import { createAtoRecoveryRouter } from '../services/ato/recovery-api.js';
@@ -945,6 +947,7 @@ app.use('/api/onboarding', sellerOnboardingRouter);
 // /api/ato/security so its own admin gates apply.
 app.use('/api/ato/security/recovery', createAtoRecoveryRouter({ getRecovery: () => getAtoRuntime()?.recovery ?? null, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));
+app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime }));   // Payments P1: open counts, admin masked checkouts
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);
