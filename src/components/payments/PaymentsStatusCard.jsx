@@ -26,7 +26,7 @@ export default function PaymentsStatusCard() {
           <Stat label="Rejected / failed">{s.rejected ?? 0} / {s.failed ?? 0}</Stat>
           <Stat label="Scoring p50 / p95">{s.latencyMs?.p50 ?? '—'} / {s.latencyMs?.p95 ?? '—'} ms</Stat>
           <p className="col-span-full text-xs text-gray-500">
-            ATO linkage unavailable {s.linkageUnavailable ?? 0} · issuer results dropped on mismatch {s.issuer_mismatch_dropped ?? 0} · risk events {s.riskEvents ?? 0}{s.riskEventsCapped ? ` (capped ${s.riskEventsCapped})` : ''}
+            ATO linkage unavailable {s.linkageUnavailable ?? 0} · issuer results dropped on mismatch {s.issuerMismatchDropped ?? 0} · risk events {s.riskEvents ?? 0}{s.riskEventsCapped ? ` (capped ${s.riskEventsCapped})` : ''}
             {s.statusError ? ` · status error ${s.statusError}` : ''}{s.lastFailureCode ? ` · last failure ${s.lastFailureCode}` : ''}
           </p>
         </div>

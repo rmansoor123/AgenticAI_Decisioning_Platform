@@ -2,6 +2,10 @@
 // bounds ts in its WHERE clause (db_ops.query orders by insertion time, database-pg.js:110-119) and is re-filtered in JS.
 // Issuer-only stub rows (pendingCheckout) carry no ts, so window and history reads never see them.
 import { assertField, rowData, queryAllByRun } from '../../agents/core/account-security/fields.js';
+import { shipBillKind } from '../../agents/core/payment-risk/features.js';
+
+/** Shipping vs billing of a STORED checkout row, through the core's single definition (none | same_country | cross_border | null). */
+export const storedShipKind = (c) => shipBillKind({ hash: c.billingHash, country: c.billingCountry }, { hash: c.shippingHash, country: c.shippingCountry });
 
 export const PRIOR_FIELDS = Object.freeze({ card: 'cardFingerprint', device: 'deviceKey', ip: 'ipKey', bin: 'bin', shipping: 'shippingHash', account: 'buyerId' });
 const asc = (a, b) => String(a.ts).localeCompare(String(b.ts)) || String(a.checkoutId).localeCompare(String(b.checkoutId));

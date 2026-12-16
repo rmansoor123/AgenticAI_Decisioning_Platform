@@ -3,6 +3,8 @@
 // persona (the hashed keys may; the output never does). Vault secrets and address strings are HMAC inputs, never emitted.
 import { createHash } from 'crypto';
 import { toLetters } from '../../../agents/core/payment-risk/hashing.js';
+import { SIM_RUN_PREFIX } from '../constants.js';
+import { compactTs } from './catalog.js';
 
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
 export const lettersOf = (key, n) => toLetters(sha(key)).slice(0, n);
@@ -13,3 +15,5 @@ export const deviceFingerprintFor = (runId, key) => `dfp_${lettersOf(`device:${r
 export const vaultSecretFor = (runId, cardKey) => `vault:${runId}:${cardKey}`;
 export const addressFor = (runId, key) => `address:${runId}:${key}`;
 export const seq6 = (n) => String(n).padStart(6, '0');
+/** The simulator CLI's run id, PSIM-<seed>_<compact anchor> (defined once: the CLI and the integration test use it). */
+export const simRunIdFor = (seed, anchorMs) => `${SIM_RUN_PREFIX}${seed}_${compactTs(anchorMs)}`;

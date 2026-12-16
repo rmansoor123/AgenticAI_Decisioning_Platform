@@ -9,9 +9,10 @@ import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
 import { createSingleFlightCache } from '../ato/api.js';
 import { BANDS } from '../../agents/core/payment-risk/bands.js';
+import { accountAgeDays } from '../../agents/core/payment-risk/features.js';
 import { errorCode } from './constants.js';
 import { isMissingPaymentsTable } from './tables.js';
-import { CheckoutStore, ScoreStore } from './stores.js';
+import { CheckoutStore, ScoreStore, storedShipKind } from './stores.js';
 import { maskBuyerId, maskLast4 } from './mask.js';
 import { summarizeScores, summarizeCheckouts } from './overview.js';
 import { INGESTION_STATUS_KEYS, componentStatus } from './status-view.js';
@@ -42,13 +43,12 @@ function enumParam(q, name, allowed) {
   return v;
 }
 
-const shipKind = (c) => (!c.billingHash || !c.shippingHash ? null : c.billingHash === c.shippingHash ? 'none' : c.billingCountry === c.shippingCountry ? 'same_country' : 'cross_border');
 export const checkoutView = (c, s) => ({
   checkoutId: c.checkoutId, ts: c.ts, merchantId: c.merchantId, buyer: maskBuyerId(c.buyerId),
-  accountAgeDays: Number.isFinite(Date.parse(c.accountCreatedAt)) ? Math.max(0, Math.floor((Date.parse(c.ts) - Date.parse(c.accountCreatedAt)) / 86400e3)) : null,
+  accountAgeDays: accountAgeDays(c.accountCreatedAt, c.ts),
   card: { brand: c.cardBrand ?? null, type: c.cardType ?? null, country: c.cardCountry ?? null, last4: maskLast4(c.last4) },
   amount: c.amount, currency: c.currency, itemCount: c.itemCount, resaleClass: c.resaleClass, channel: c.channel,
-  billingCountry: c.billingCountry, shippingCountry: c.shippingCountry, shipping: shipKind(c), ipCountry: c.ipCountry ?? null, networkType: c.networkType ?? null,
+  billingCountry: c.billingCountry, shippingCountry: c.shippingCountry, shipping: storedShipKind(c), ipCountry: c.ipCountry ?? null, networkType: c.networkType ?? null,
   score: s ? { value: s.value, band: s.band, factors: (s.factors || []).slice(0, 4).map(f => ({ feature: f.feature, points: f.points })), floors: [...(s.floors || [])], weightsVersion: s.weightsVersion, inputsUnavailable: [...(s.inputsUnavailable || [])] } : null,
   issuer: c.issuer ? { decision: c.issuer.decision, responseCode: c.issuer.responseCode, threeDS: c.issuer.threeDS, liabilityShift: c.issuer.liabilityShift } : null,
   runId: c.runId ?? null, simulated: c.simulated === true

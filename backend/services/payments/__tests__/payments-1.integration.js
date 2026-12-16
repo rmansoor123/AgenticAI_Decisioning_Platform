@@ -29,14 +29,14 @@ import { selectMerchants, writeRun } from '../simulator/runner.js';
 import { resolveAtoLinkedIps } from '../simulator/ato-linkage-source.js';
 import { readFileSync } from 'fs';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
-import { compactTs } from '../simulator/catalog.js';
+import { simRunIdFor } from '../simulator/ids.js';
 import { snapshotSafety, countTables, stripProductionEvidence } from '../../ato/__tests__/helpers/stack.js';
 
 const tag = randomBytes(3).toString('hex');
 const SEED = Number(process.env.PAYMENTS_IT_SEED ?? 1616);   // 0-9999 (run ids stay under 13 digits in a row); 13b uses 1616 / 1617
 if (!Number.isInteger(SEED) || SEED < 0 || SEED > 9999) throw new Error('PAYMENTS_IT_SEED must be an integer 0-9999');
 const ANCHOR_MS = Math.floor(Date.now() / 60000) * 60000;
-const RUN_ID = `PSIM-${SEED}_${compactTs(ANCHOR_MS)}`;   // the CLI's run id format
+const RUN_ID = simRunIdFor(SEED, ANCHOR_MS);   // the CLI's run id format
 const BINS = JSON.parse(readFileSync(new URL('../config/synthetic-bins.json', import.meta.url), 'utf8')).bins.map(b => b.bin);
 const BIN_LEAK = new RegExp(`(?<![\\d.])(${BINS.join('|')})(?![\\d.])`);
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/;

@@ -15,7 +15,7 @@ export const INGESTION_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'code', statusError: 'code', checkoutTopic: 'code', issuerTopic: 'code', groupId: 'code',
   consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
   received: 'count', ingested: 'count', issuerIngested: 'count', issuerPending: 'count', duplicates: 'count', rejected: 'count', failed: 'count', retried: 'count',
-  riskEvents: 'count', riskEventsCapped: 'count', riskEventsFailed: 'count', linkageUnavailable: 'count', issuer_mismatch_dropped: 'count',
+  riskEvents: 'count', riskEventsCapped: 'count', riskEventsFailed: 'count', linkageUnavailable: 'count', issuerMismatchDropped: 'count',
   linkageChecked: 'count', linkageLinked: 'count', linkageFailures: 'count', linkageLastFailureCode: 'code',
   rejectedBy: 'counts', lastEventTs: 'ts', lastIngestedAt: 'ts', lastFailureCode: 'code', latencyMs: 'latency'
 });

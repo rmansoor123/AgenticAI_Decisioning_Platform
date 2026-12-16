@@ -9,12 +9,12 @@ import 'dotenv/config';
 import { pathToFileURL } from 'url';
 import { parseFlags } from '../../../evaluation/safety/classifier/cli-args.js';
 import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
-import { RUN_ID_RE, SIM_RUN_PREFIX, errorCode } from '../constants.js';
+import { RUN_ID_RE, errorCode } from '../constants.js';
 import { isMissingPaymentsTable } from '../tables.js';
 import { resolvePaymentsHashKey } from '../hash-key.js';
 import { ScoreStore } from '../stores.js';
 import { planRun, PATTERNS, MIN_BUYERS_WITH_PATTERNS } from './plan.js';
-import { compactTs } from './catalog.js';
+import { simRunIdFor } from './ids.js';
 import { selectMerchants, writeRun } from './runner.js';
 import { resolveAtoLinkedIps } from './ato-linkage-source.js';
 import { cleanupRun, countRunRows } from './cleanup.js';
@@ -104,7 +104,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     try { await getDb().count('pay_checkouts'); } catch (e) { err(`refused: ${isMissingPaymentsTable(e) ? 'migration_026_missing' : `db_probe_failed:${errorCode(e)}`}`); return 1; }
     if (opts.mode === 'cleanup') { out(JSON.stringify({ runId: opts.runId, deleted: await cleanupRun({ getDb, runId: opts.runId }) })); return 0; }
     if (opts.mode === 'status') { out(JSON.stringify({ runId: opts.runId, rows: await countRunRows({ getDb, runId: opts.runId }) })); return 0; }
-    const runId = `${SIM_RUN_PREFIX}${opts.seed}_${compactTs(opts.anchorMs)}`;
+    const runId = simRunIdFor(opts.seed, opts.anchorMs);
     const merchants = await selectMerchants({ getDb, count: opts.merchants, seed: opts.seed });
     const atoLinked = opts.patterns.includes('ato_linked_spend') ? await resolveAtoLinkedIps({ getDb, nowMs: opts.anchorMs }) : [];
     const plan = planRun({ runId, seed: opts.seed, hasher: createKeyedHasher(key.secret), merchants, buyers: opts.buyers, anchorMs: opts.anchorMs, minutes: opts.minutes, historyDays: opts.historyDays, patterns: opts.patterns, atoLinked });

@@ -2,9 +2,11 @@
 // stored buyerId to the core's accountId; the linkage source is injected (ato-linkage.js in production, null offline).
 import { PRIOR_FIELDS } from './stores.js';
 
-// A17: the core receives canonical toISOString() text whatever valid ISO form is stored; an unparseable ts is dropped.
-const canonTs = (v) => { const t = Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
-const toCoreRow = (r) => ({ ts: canonTs(r.ts), checkoutId: r.checkoutId, accountId: r.buyerId, cardFingerprint: r.cardFingerprint, deviceKey: r.deviceKey, ipKey: r.ipKey, bin: r.bin, shippingHash: r.shippingHash, amount: r.amount, issuer: r.issuer ?? null });
+// A17: the core receives canonical toISOString() text whatever valid ISO form is STORED; an unparseable ts is dropped.
+// Deliberately lenient (stored rows, not input): the strict instant grammar for incoming events is defined once in the core
+// (agents/core/payment-risk/event-schema.js TS_RE / canonTs), and ingestion stores only what that grammar accepted.
+const canonStoredTs = (v) => { const t = Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+const toCoreRow = (r) => ({ ts: canonStoredTs(r.ts), checkoutId: r.checkoutId, accountId: r.buyerId, cardFingerprint: r.cardFingerprint, deviceKey: r.deviceKey, ipKey: r.ipKey, bin: r.bin, shippingHash: r.shippingHash, amount: r.amount, issuer: r.issuer ?? null });
 
 export class CheckoutHistory {
   constructor({ checkouts, linkage = null }) { this.checkouts = checkouts; this.linkageSource = linkage; }

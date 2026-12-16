@@ -104,7 +104,7 @@ describe('issuer merge (ruling 6)', () => {
       expect(row).toMatchObject({ eventId: 'PCE-TEST-000001', buyerId: 'BYR-ABCDEFGHIJ', issuer: null });
       expect(row.pendingCheckout).toBeUndefined();
       expect(db.tables.get('pay_scores').size).toBe(1);
-      expect(ing.status().issuer_mismatch_dropped).toBe(1);
+      expect(ing.status().issuerMismatchDropped).toBe(1);
       expect(await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'duplicate' });
     }
   });

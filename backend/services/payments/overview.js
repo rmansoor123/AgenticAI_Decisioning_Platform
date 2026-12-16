@@ -4,6 +4,7 @@ import { percentiles } from '../../agents/core/account-security/stats.js';
 import { BANDS } from '../../agents/core/payment-risk/bands.js';
 import { ISSUER_DECISIONS, THREE_DS_OUTCOMES, RESALE_CLASSES } from '../../agents/core/payment-risk/vocabulary.js';
 import { CODE_RE } from './constants.js';
+import { storedShipKind } from './stores.js';
 
 const zero = (keys) => Object.fromEntries(keys.map(k => [k, 0]));
 const isBounds = (b) => b && ['greyFrom', 'highFrom', 'criticalFrom'].every(k => Number.isInteger(b[k]));
@@ -47,7 +48,7 @@ export function summarizeCheckouts(checkouts, { truncated = false } = {}) {
       if (i.liabilityShift === true) liabilityShift.shifted++; else liabilityShift.notShifted++;
     }
     if (Object.hasOwn(resaleClass, c.resaleClass)) resaleClass[c.resaleClass]++;
-    if (c.billingHash && c.shippingHash && c.billingHash !== c.shippingHash && c.billingCountry !== c.shippingCountry) crossBorder++;
+    if (storedShipKind(c) === 'cross_border') crossBorder++;
     if (Number.isFinite(c.amount)) cents += Math.round(c.amount * 100);
   }
   return { checkouts: checkouts.length, issuer, threeDS, liabilityShift, resaleClass, crossBorder, amountUsd: cents / 100, truncated };

@@ -12,7 +12,8 @@ import { normalizeCheckoutEvent, normalizeIssuerEvent, assertNoAddressShape } fr
 import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
-import { createSerialPollLoop } from '../../agents/core/payment-risk/poll-loop.js';
+import { createSerialPollLoop, DEFAULT_MAX_BACKOFF_MS } from '../../agents/core/payment-risk/poll-loop.js';
+import { findPanLike } from '../../agents/core/payment-risk/pan-guard.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, errorCode } from './constants.js';
 import { binInfo } from './bins.js';
 import { CheckoutStore, ScoreStore, CardStore } from './stores.js';
@@ -22,16 +23,15 @@ import { createPaymentsScorer } from './scoring.js';
 import { createRiskEventWriter } from './risk-events.js';
 
 const LATENCY_WINDOW = 1000;
-const MAX_POLL_BACKOFF_MS = 10000;
 const TOPICS = Object.freeze([CHECKOUT_TOPIC, ISSUER_TOPIC]);
 
 function parseValue(raw) {
   if (typeof raw !== 'string') return raw;
   try { return JSON.parse(raw); } catch { return raw; }
 }
-/** The one echo rule for untrusted ids (M1, M7): a well-formed, address-free, digit-run-free id, else null. Every result and
- *  log line that carries an event id goes through it. */
-const cleanId = (id) => (typeof id === 'string' && ENTITY_ID_RE.test(id) && assertNoAddressShape(id) && !/\d{13,}/.test(id) && !/(?:\d[ -]?){13,}/.test(id) ? id : null);
+/** The one echo rule for untrusted ids (M1, M7): a well-formed, address-free id that the core PAN guard passes (the single
+ *  digit-run rule), else null. Every result and log line that carries an event id goes through it. */
+const cleanId = (id) => (typeof id === 'string' && ENTITY_ID_RE.test(id) && assertNoAddressShape(id) && findPanLike(id) === null ? id : null);
 const safeEventId = (v) => cleanId(v?.eventId);
 const storedIssuer = (i) => ({ eventId: i.eventId, ts: i.ts, decision: i.decision, responseCode: i.responseCode, threeDS: i.threeDS, liabilityShift: i.liabilityShift });
 
@@ -52,9 +52,9 @@ export class PaymentsIngestion {
   constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, groupId, consumerId, pollMs, batch, clock, log });
     this.groups = [];
-    this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: MAX_POLL_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
+    this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: DEFAULT_MAX_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuer_mismatch_dropped: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuerMismatchDropped: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
   }
 
   _reject(reason, eventId) {
@@ -114,7 +114,7 @@ export class PaymentsIngestion {
     }
     // M4: an issuer stub that does not match this checkout (account or run) is dropped and counted; it never denies scoring.
     const stub = existing && existing.buyerId === event.accountId && existing.runId === event.runId ? existing : null;
-    if (existing && !stub) this.stats.issuer_mismatch_dropped++;
+    if (existing && !stub) this.stats.issuerMismatchDropped++;
     const e = { ...event, cardInfo: { brand: info.brand, type: info.type, country: info.country }, deviceKey: this.hasher.hash('device', transient.deviceFingerprint), ipKey: this.hasher.hash('ip', transient.ip) };
     await this.stores.cards.upsert({ cardToken: e.card.token, fingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4, brand: info.brand, type: info.type, country: info.country, ts: e.ts, runId: e.runId, simulated: true });
     const { raw: _raw, signal: _signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
