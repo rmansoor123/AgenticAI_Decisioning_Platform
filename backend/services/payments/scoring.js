@@ -6,7 +6,7 @@ import { validateWeights } from '../../agents/core/payment-risk/scorer.js';
 import { scoreCheckout } from '../../agents/core/payment-risk/score-event.js';
 
 // Switched by Task 10 only when the held-out targets are met (plan ruling 16).
-export const ACTIVE_WEIGHTS_FILE = 'pay-weights-v0.json';
+export const ACTIVE_WEIGHTS_FILE = 'pay-weights-v1.json';
 export const weightsUrl = (file) => new URL(`../../agents/core/payment-risk/weights/${file}`, import.meta.url);
 
 export function loadPaymentsWeights(url = weightsUrl(ACTIVE_WEIGHTS_FILE)) {

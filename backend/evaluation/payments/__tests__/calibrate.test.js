@@ -10,10 +10,11 @@ import { loadCalibrationConfig, assertWritable } from '../calibrate-cli.js';
 import { PAY_CALIBRATION_SEEDS, PAY_REFERENCE_SEEDS, PAY_HELD_OUT_SEEDS } from '../seeds.js';
 import { scoreFeatures, valueAndBand, validateWeights } from '../../../agents/core/payment-risk/scorer.js';
 import { FEATURE_IDS } from '../../../agents/core/payment-risk/features.js';
-import { PAYMENTS_WEIGHTS, ACTIVE_WEIGHTS_FILE } from '../../../services/payments/scoring.js';
+import { PAYMENTS_WEIGHTS, ACTIVE_WEIGHTS_FILE, loadPaymentsWeights, weightsUrl } from '../../../services/payments/scoring.js';
 import { PATTERNS } from '../../../services/payments/simulator/plan.js';
 
 const SMALL = { buyers: 60, merchants: 6, minutes: 30, historyDays: 3 };
+const V0 = loadPaymentsWeights(weightsUrl('pay-weights-v0.json'));   // fixed numbers for the hand-built cases (independent of adoption)
 let ds;
 const data = async () => (ds ||= [await buildDataset(1104, SMALL)]);
 
@@ -35,13 +36,13 @@ describe('calibration', () => {
     ];
     const seen = new Set();
     for (const c of cases) {
-      const core = valueAndBand(c, PAYMENTS_WEIGHTS);
-      expect(rowScore(c, PAYMENTS_WEIGHTS)).toEqual({ value: core.value, band: core.band });
+      const core = valueAndBand(c, V0);
+      expect(rowScore(c, V0)).toEqual({ value: core.value, band: core.band });
       seen.add(core.band);
     }
     expect([...seen].sort()).toEqual(['critical', 'high', 'low']);
-    expect(rowScore(cases[1], PAYMENTS_WEIGHTS).value).toBe(100);
-    expect(rowScore(cases[4], PAYMENTS_WEIGHTS).value).toBe(3);
+    expect(rowScore(cases[1], V0).value).toBe(100);
+    expect(rowScore(cases[4], V0).value).toBe(3);
   });
   it('evaluateWeights reports every pattern, benign rates and per-persona rates (not vacuous)', async () => {
     const m = evaluateWeights(PAYMENTS_WEIGHTS, await data());
