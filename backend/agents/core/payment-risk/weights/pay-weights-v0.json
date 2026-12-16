@@ -1,0 +1,17 @@
+{
+  "version": "pay-weights-v0",
+  "featuresVersion": "pay-features-v1",
+  "note": "Domain priors, not calibrated. P1 Task 10 calibrates pay-weights-v1 on the calibration seeds; held-out seeds decide adoption.",
+  "bands": { "greyFrom": 30, "highFrom": 60, "criticalFrom": 85 },
+  "weights": {
+    "card_velocity_h1": 10, "card_devices_d7": 10, "device_cards_h24": 25, "ip_cards_h1": 15, "bin_small_m15": 20, "small_device_h1": 10,
+    "declines_device_h24": 15, "declines_card_h24": 10, "three_ds_failed_card_d7": 10, "ship_bill_mismatch": 12, "ship_accounts_d30": 18,
+    "account_age_days": 10, "account_history_d90": 6, "card_type": 5, "bin_ip_country": 10, "amount_vs_baseline": 8, "resale_class": 8,
+    "network_risk": 10, "ato_linked_ip": 20
+  },
+  "floors": [
+    { "feature": "device_cards_h24", "rawGte": 6, "band": "high" },
+    { "feature": "bin_small_m15", "rawGte": 10, "band": "high" },
+    { "feature": "device_cards_h24", "rawGte": 12, "band": "critical" }
+  ]
+}

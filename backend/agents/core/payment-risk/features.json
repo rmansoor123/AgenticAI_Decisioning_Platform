@@ -1,0 +1,30 @@
+{
+  "version": "pay-features-v1",
+  "description": "Checkout risk features for per-checkout scoring. One definition for the Node scorer and a later Python trainer (parity test in P4). Times are UTC ISO-8601. A window is seconds and ends at the checkout ts (exclusive); history rows are earlier checkouts sharing the key. An issuer result of an earlier checkout counts only when its own ts is before the checkout ts. Distinct counts include the checkout's own value. The score is the weighted sum of signals, rounded half up and capped at 100. A non-finite raw value counts as missing (null).",
+  "rounding": "half_up",
+  "windows": { "m15": 900, "h1": 3600, "h24": 86400, "d7": 604800, "d30": 2592000, "d90": 7776000 },
+  "historyLookback": { "card": "d7", "device": "h24", "ip": "h1", "bin": "m15", "shipping": "d30", "account": "d90" },
+  "historyCap": 500,
+  "params": { "smallAmount": 5, "fraudDeclineCodes": ["14", "41", "43", "54", "59", "N7"], "failedThreeDs": ["challenge_failed", "abandoned"], "baselineMinPriors": 3 },
+  "features": [
+    { "id": "card_velocity_h1", "raw": "earlier checkouts with the same card fingerprint in h1; null without a fingerprint", "transform": { "kind": "ramp", "from": 1, "to": 6 } },
+    { "id": "card_devices_d7", "raw": "distinct device keys among earlier checkouts of the card in d7, plus this checkout's device; null without a fingerprint", "transform": { "kind": "ramp", "from": 1, "to": 4 } },
+    { "id": "device_cards_h24", "raw": "distinct card fingerprints among earlier checkouts from the device key in h24, plus this card; null without a device key", "transform": { "kind": "ramp", "from": 2, "to": 8 } },
+    { "id": "ip_cards_h1", "raw": "distinct card fingerprints among earlier checkouts from the IP key in h1, plus this card; null without an IP key", "transform": { "kind": "ramp", "from": 2, "to": 10 } },
+    { "id": "bin_small_m15", "raw": "earlier checkouts in the BIN in m15 with amount <= params.smallAmount, plus 1 when this amount is small; null without a BIN", "transform": { "kind": "ramp", "from": 2, "to": 15 } },
+    { "id": "small_device_h1", "raw": "earlier checkouts from the device key in h1 with amount <= params.smallAmount, plus 1 when this amount is small; null without a device key", "transform": { "kind": "ramp", "from": 2, "to": 8 } },
+    { "id": "declines_device_h24", "raw": "earlier checkouts from the device key in h24 whose issuer result (ts before the checkout) is a decline with a code in params.fraudDeclineCodes; null without a device key", "transform": { "kind": "ramp", "from": 0, "to": 4 } },
+    { "id": "declines_card_h24", "raw": "as declines_device_h24 for the card fingerprint; null without a fingerprint", "transform": { "kind": "ramp", "from": 0, "to": 3 } },
+    { "id": "three_ds_failed_card_d7", "raw": "earlier checkouts of the card in d7 whose issuer result (ts before the checkout) has a 3-D Secure outcome in params.failedThreeDs; null without a fingerprint", "transform": { "kind": "ramp", "from": 0, "to": 2 } },
+    { "id": "ship_bill_mismatch", "raw": "'none' when the billing and shipping hashes are equal, 'same_country' when they differ within one country, 'cross_border' otherwise; null when either hash is missing (addresses are keyed hashes plus country, so a distance is country level only)", "transform": { "kind": "lookup", "map": { "none": 0, "same_country": 0.3, "cross_border": 1 }, "default": null } },
+    { "id": "ship_accounts_d30", "raw": "distinct accounts among earlier checkouts shipping to the same shipping hash in d30, plus this account; null without a shipping hash", "transform": { "kind": "ramp", "from": 1, "to": 4 } },
+    { "id": "account_age_days", "raw": "whole days between the account's createdAt and the checkout ts (floored, at least 0); null without createdAt", "transform": { "kind": "inv_ramp", "from": 1, "to": 30 } },
+    { "id": "account_history_d90", "raw": "earlier checkouts of the account in d90 whose issuer result (ts before the checkout) is approved", "transform": { "kind": "inv_ramp", "from": 0, "to": 5 } },
+    { "id": "card_type", "raw": "the card type from the BIN table (credit, debit, prepaid); null when unknown", "transform": { "kind": "lookup", "map": { "credit": 0, "debit": 0.2, "prepaid": 1 }, "default": null } },
+    { "id": "bin_ip_country", "raw": "'match' when the card's issuing country equals the IP country, else 'mismatch'; null when either is unknown", "transform": { "kind": "lookup", "map": { "match": 0, "mismatch": 1 }, "default": null } },
+    { "id": "amount_vs_baseline", "raw": "the amount divided by the median amount of the account's earlier approved checkouts in d90; null with fewer than params.baselineMinPriors of them", "transform": { "kind": "ramp", "from": 2, "to": 6 } },
+    { "id": "resale_class", "raw": "the items' resale class", "transform": { "kind": "lookup", "map": { "low": 0, "medium": 0.3, "digital": 0.6, "high": 1 }, "default": null } },
+    { "id": "network_risk", "raw": "the network type of the IP (edge enrichment); null when unknown", "transform": { "kind": "lookup", "map": { "residential": 0, "mobile": 0.1, "vpn": 0.5, "hosting": 0.7, "tor": 1 }, "default": null } },
+    { "id": "ato_linked_ip", "raw": "1 when the domain wiring's linkage source reports the checkout IP as linked (account-security detection output in the previous 7 days), else 0; null when the source is unavailable or there is no IP", "transform": { "kind": "identity" } }
+  ]
+}
