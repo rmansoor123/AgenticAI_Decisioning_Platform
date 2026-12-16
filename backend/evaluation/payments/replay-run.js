@@ -10,6 +10,7 @@
  * Any hash key works for the replay: features depend on hash EQUALITY only. Output: counts only (no ids, keys or IPs).
  * Free: no LLM, no Kafka, writes nothing.
  */
+import 'dotenv/config';   // DB_BACKEND=postgres lives in .env; without it the factory would fall back to SQLite (final re-review N2)
 import { pathToFileURL } from 'url';
 import { parseFlags } from '../safety/classifier/cli-args.js';
 import { BANDS, atLeast } from '../../agents/core/payment-risk/bands.js';
