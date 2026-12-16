@@ -82,6 +82,26 @@ describe('normalizeCheckoutEvent', () => {
   });
 });
 
+describe('address-shaped ids (R2)', () => {
+  const base = () => ({ schemaVersion: 1, eventId: 'PIE-T-000001', checkoutId: 'CHK-T-000001', ts: TS, runId: 'PSIM-T', simulated: true, payer: 'ACC-ONE', decision: 'approved', responseCode: '00', threeDS: { outcome: 'frictionless' }, liabilityShift: true });
+  const bad = { ok: false, reason: 'id_address_shaped' };
+  it('rejects an IPv4 or IPv6-shaped value in eventId, merchantId and the account id (checkout and issuer)', () => {
+    for (const v of ['100.72.0.10', 'SLR-10.0.0.1', 'x-100.72.0.10-y', 'fe80::1', 'ACC:1']) {
+      expect(normalizeCheckoutEvent({ ...ok(), eventId: v }, opts), `eventId ${v}`).toEqual(bad);
+      expect(normalizeCheckoutEvent({ ...ok(), merchantId: v }, opts), `merchantId ${v}`).toEqual(bad);
+      expect(normalizeCheckoutEvent({ ...ok(), payer: v }, opts), `payer ${v}`).toEqual(bad);
+      expect(normalizeIssuerEvent({ ...base(), eventId: v }, opts), `issuer eventId ${v}`).toEqual(bad);
+      expect(normalizeIssuerEvent({ ...base(), payer: v }, opts), `issuer payer ${v}`).toEqual(bad);
+    }
+  });
+  it('still accepts ordinary ids, including dotted ids that are not dotted quads', () => {
+    for (const v of ['ACC-ONE', 'ato.user.7', 'v1.2.3', 'M_1.2', '1.2.3']) {
+      expect(normalizeCheckoutEvent({ ...ok(), eventId: v, merchantId: v, payer: v }, opts).ok, v).toBe(true);
+      expect(normalizeIssuerEvent({ ...base(), eventId: v, payer: v }, opts).ok, v).toBe(true);
+    }
+  });
+});
+
 describe('normalizeIssuerEvent', () => {
   it('ts: invalid is rejected; a valid non-canonical instant comes out canonical (A16)', () => {
     const b = { schemaVersion: 1, eventId: 'PIE-T-000001', checkoutId: 'CHK-T-000001', ts: TS, runId: 'PSIM-T', simulated: true, payer: 'ACC-ONE', decision: 'approved', responseCode: '00', threeDS: { outcome: 'frictionless' }, liabilityShift: true };

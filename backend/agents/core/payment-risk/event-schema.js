@@ -30,6 +30,11 @@ function canonTs(v) {
   return iso.slice(0, 19) === v.slice(0, 19) ? iso : null;   // a rolled-over date (Feb 30 -> Mar 2) is invalid, not corrected
 }
 
+/** Ids come from the shared ENTITY_ID_RE grammar, which allows dots and colons; a raw IP must never ride inside an id of
+ *  the returned event (R2). Rejects any id containing a dotted quad (unanchored, derived from IPV4_RE) or a ':' (IPv6-shaped). */
+const IPV4_ANYWHERE_RE = new RegExp(IPV4_RE.source.replace(/^\^/, '').replace(/\$$/, ''));
+export const assertNoAddressShape = (id) => !(IPV4_ANYWHERE_RE.test(String(id)) || String(id).includes(':'));
+
 const fail = (reason) => ({ ok: false, reason });
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const only = (o, keys) => Object.keys(o).every(k => keys.includes(k));
@@ -44,9 +49,11 @@ function common(value, accountField, extraKeys) {
   if (value.simulated !== true) return fail('not_simulated');
   if (!str(value.runId, RUN_ID_RE)) return fail('run_id');
   if (!str(value.eventId, ENTITY_ID_RE)) return fail('event_id');
+  if (!assertNoAddressShape(value.eventId)) return fail('id_address_shaped');
   if (!str(value.checkoutId, CHECKOUT_ID_RE)) return fail('checkout_id');
   if (!canonTs(value.ts)) return fail('ts');
   if (!str(value[accountField], ENTITY_ID_RE)) return fail('account_id');
+  if (!assertNoAddressShape(value[accountField])) return fail('id_address_shaped');
   return null;
 }
 
@@ -59,6 +66,7 @@ export function normalizeCheckoutEvent(value, { accountField = 'accountId' } = {
   const a = value.account;
   if (!isObj(a) || !only(a, ['createdAt', 'country']) || !canonTs(a.createdAt) || canonTs(a.createdAt) > canonTs(value.ts) || !str(a.country, COUNTRY_RE)) return fail('account');
   if (!str(value.merchantId, ENTITY_ID_RE)) return fail('merchant_id');
+  if (!assertNoAddressShape(value.merchantId)) return fail('id_address_shaped');
   const c = value.card;
   if (!isObj(c) || !only(c, ['token', 'fingerprint', 'bin', 'last4']) || !str(c.token, CARD_TOKEN_RE) || !str(c.fingerprint, CARD_FINGERPRINT_RE) || !str(c.bin, /^\d{6}$/) || !str(c.last4, /^\d{4}$/)) return fail('card');
   const d = value.device;
