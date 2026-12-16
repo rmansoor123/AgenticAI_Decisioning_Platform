@@ -22,9 +22,9 @@ const msg = (value) => ({ partition: 0, message: { value: Buffer.from(JSON.strin
 beforeEach(() => { published.length = 0; });
 
 describe('private topics', () => {
-  it('auth.events is private', () => {
-    expect(PRIVATE_TOPICS).toEqual(['auth.events']);
-    expect(isPrivateTopic('auth.events')).toBe(true);
+  it('auth.events and the three payments topics are private', () => {
+    expect(PRIVATE_TOPICS).toEqual(['auth.events', 'payments.checkout', 'payments.issuer', 'payments.disputes']);
+    for (const t of PRIVATE_TOPICS) expect(isPrivateTopic(t)).toBe(true);
     expect(isPrivateTopic('risk.events')).toBe(false);
   });
 
@@ -50,6 +50,18 @@ describe('private topics', () => {
     await kafka.eachMessage['g-pub-risk-events']({ topic: 'risk.events', ...msg({ a: 1 }) });
     expect(published.map(p => p.type)).toEqual(['risk:event']);
     expect(pub.poll('c', 10)).toHaveLength(1);
+  });
+
+  it('KafkaStreamEngine creates the payments topics at connect and never bridges them (produce and consume)', async () => {
+    const engine = new KafkaStreamEngine();
+    await engine.connect();
+    for (const t of ['payments.checkout', 'payments.issuer', 'payments.disputes']) expect(kafka.created).toContain(t);
+    await engine.produce('payments.checkout', 'BYR-X', { ip: '100.72.0.1' });
+    const g = engine.createConsumerGroup('g-pay', 'payments.issuer');
+    await tick();
+    await kafka.eachMessage['g-pay-payments-issuer']({ topic: 'payments.issuer', ...msg({ decision: 'approved' }) });
+    expect(published).toEqual([]);
+    expect(g.poll('c', 10).map(m => m.value)).toEqual([{ decision: 'approved' }]);
   });
 
   it('the in-process engine has the topic and does not bridge it', () => {

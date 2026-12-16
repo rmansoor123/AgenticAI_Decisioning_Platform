@@ -1,0 +1,31 @@
+{
+  "version": "synthetic-bins-v1",
+  "synthetic": true,
+  "note": "SYNTHETIC test data for the payments simulator. These six-digit prefixes (990001-990024, ISO/IEC 7812 major industry identifier 9) are not real issuer BINs; the brands, types, countries and issuer names are invented. No card number exists anywhere in this repository.",
+  "bins": [
+    { "bin": "990001", "brand": "visa", "type": "credit", "country": "US", "issuer": "Synthetic Issuer 01" },
+    { "bin": "990002", "brand": "mastercard", "type": "debit", "country": "US", "issuer": "Synthetic Issuer 02" },
+    { "bin": "990003", "brand": "visa", "type": "prepaid", "country": "US", "issuer": "Synthetic Issuer 03" },
+    { "bin": "990004", "brand": "amex", "type": "credit", "country": "US", "issuer": "Synthetic Issuer 04" },
+    { "bin": "990005", "brand": "visa", "type": "credit", "country": "GB", "issuer": "Synthetic Issuer 05" },
+    { "bin": "990006", "brand": "mastercard", "type": "debit", "country": "GB", "issuer": "Synthetic Issuer 06" },
+    { "bin": "990007", "brand": "visa", "type": "prepaid", "country": "GB", "issuer": "Synthetic Issuer 07" },
+    { "bin": "990008", "brand": "mastercard", "type": "credit", "country": "DE", "issuer": "Synthetic Issuer 08" },
+    { "bin": "990009", "brand": "visa", "type": "debit", "country": "DE", "issuer": "Synthetic Issuer 09" },
+    { "bin": "990010", "brand": "mastercard", "type": "prepaid", "country": "DE", "issuer": "Synthetic Issuer 10" },
+    { "bin": "990011", "brand": "visa", "type": "credit", "country": "FR", "issuer": "Synthetic Issuer 11" },
+    { "bin": "990012", "brand": "mastercard", "type": "debit", "country": "FR", "issuer": "Synthetic Issuer 12" },
+    { "bin": "990013", "brand": "visa", "type": "credit", "country": "CA", "issuer": "Synthetic Issuer 13" },
+    { "bin": "990014", "brand": "mastercard", "type": "debit", "country": "CA", "issuer": "Synthetic Issuer 14" },
+    { "bin": "990015", "brand": "visa", "type": "credit", "country": "NL", "issuer": "Synthetic Issuer 15" },
+    { "bin": "990016", "brand": "mastercard", "type": "credit", "country": "ES", "issuer": "Synthetic Issuer 16" },
+    { "bin": "990017", "brand": "visa", "type": "debit", "country": "IT", "issuer": "Synthetic Issuer 17" },
+    { "bin": "990018", "brand": "visa", "type": "credit", "country": "AU", "issuer": "Synthetic Issuer 18" },
+    { "bin": "990019", "brand": "mastercard", "type": "debit", "country": "AU", "issuer": "Synthetic Issuer 19" },
+    { "bin": "990020", "brand": "jcb", "type": "credit", "country": "JP", "issuer": "Synthetic Issuer 20" },
+    { "bin": "990021", "brand": "mastercard", "type": "prepaid", "country": "BR", "issuer": "Synthetic Issuer 21" },
+    { "bin": "990022", "brand": "visa", "type": "credit", "country": "SG", "issuer": "Synthetic Issuer 22" },
+    { "bin": "990023", "brand": "visa", "type": "debit", "country": "IN", "issuer": "Synthetic Issuer 23" },
+    { "bin": "990024", "brand": "mastercard", "type": "credit", "country": "MX", "issuer": "Synthetic Issuer 24" }
+  ]
+}
