@@ -16,6 +16,7 @@ export const riskEventRow = (eventId, checkout, score) => ({
 });
 
 export function createRiskEventWriter({ getDb, clock = Date.now, enabled = true, maxPerHour = RISK_EVENTS_MAX_PER_HOUR }) {
+  // Known limit (M3): the cap is per process and resets on restart (Task 13a documents it).
   const writes = [];   // write times (ms) inside the last hour
   return {
     async write({ checkout, score }) {

@@ -94,9 +94,19 @@ describe('issuer merge (ruling 6)', () => {
     await ing.ingest(CHECKOUT_TOPIC, checkoutEvent());
     expect(await ing.ingest(ISSUER_TOPIC, issuerEvent({ buyerId: 'BYR-ZZZZZZZZZZ' }))).toMatchObject({ status: 'rejected', reason: 'issuer_account_mismatch' });
     expect(await ing.ingest(ISSUER_TOPIC, issuerEvent({ runId: 'PSIM-OTHER' }))).toMatchObject({ status: 'rejected', reason: 'issuer_run_mismatch' });
-    const { ing: ing2 } = setup();
-    await ing2.ingest(ISSUER_TOPIC, issuerEvent({ buyerId: 'BYR-ZZZZZZZZZZ' }));
-    expect(await ing2.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'rejected', reason: 'issuer_account_mismatch' });
+  });
+  it('a mismatched issuer stub never denies scoring: the checkout commits without it, the stub is dropped and counted (M4)', async () => {
+    for (const foreign of [{ buyerId: 'BYR-ZZZZZZZZZZ' }, { runId: 'PSIM-OTHER' }]) {
+      const { db, ing } = setup();
+      await ing.ingest(ISSUER_TOPIC, issuerEvent(foreign));
+      expect(await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'ingested' });
+      const row = [...db.tables.get('pay_checkouts').values()][0].data;
+      expect(row).toMatchObject({ eventId: 'PCE-TEST-000001', buyerId: 'BYR-ABCDEFGHIJ', issuer: null });
+      expect(row.pendingCheckout).toBeUndefined();
+      expect(db.tables.get('pay_scores').size).toBe(1);
+      expect(ing.status().issuer_mismatch_dropped).toBe(1);
+      expect(await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'duplicate' });
+    }
   });
 });
 
@@ -148,48 +158,113 @@ describe('failures, risk events, linkage', () => {
   });
 });
 
+describe('echo rule, risk-event recovery, batches', () => {
+  it('never echoes an address-shaped or digit-run id in a result or a log (M1, M7)', async () => {
+    const { ing, logs, db } = setup();
+    const r1 = await ing.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: '100.72.0.10' }));
+    expect(r1).toMatchObject({ status: 'rejected', reason: 'id_address_shaped', eventId: null });
+    const run = '1234567890123456';
+    const r2 = await ing.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: 'PCE-' + run }));
+    expect(r2.status).toBe('rejected');
+    expect(r2.eventId).toBeNull();
+    const insert = db.insert;
+    db.insert = async (...a) => { if (a[0] === 'pay_cards') throw Object.assign(new Error('x'), { code: 'EBROKEN' }); return insert(...a); };
+    const r3 = await ing.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: 'PCE-TEST-000009', checkoutId: 'CHK-TEST-000009' }));
+    expect(r3.status).toBe('failed');
+    expect(r3.eventId).toBe('PCE-TEST-000009');   // a well-formed id is echoed
+    const all3 = JSON.stringify([r1, r2, r3, logs]);
+    expect(all3).not.toContain('100.72.0.10');
+    expect(all3).not.toContain(run);
+    expect(logs.at(-1)).toBe('[payments] ingest failed for PCE-TEST-000009: EBROKEN');
+  });
+  it('a risk event lost between the commit marker and its write is recovered on redelivery, exactly once (M2)', async () => {
+    const scorer = { score: async () => ({ value: 90, band: 'critical', floors: [], factors: [], weightsVersion: 'w', featuresVersion: 'pay-features-v1', bands: {}, inputsUnavailable: [], truncated: [], computedMs: 1 }) };
+    const { db, ing } = setup({ scorer });
+    const insert = db.insert;
+    db.insert = async (...a) => { if (a[0] === 'risk_events') throw Object.assign(new Error('down'), { code: 'EDOWN' }); return insert(...a); };
+    expect(await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'ingested' });
+    expect(db.tables.get('risk_events')?.size ?? 0).toBe(0);
+    db.insert = insert;
+    expect(await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'duplicate' });
+    expect(db.tables.get('risk_events').size).toBe(1);
+    expect(await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).toMatchObject({ status: 'duplicate' });
+    expect(db.tables.get('risk_events').size).toBe(1);
+    expect(ing.status().riskEvents).toBe(1);
+  });
+  it('a duplicate of a low-band checkout writes no risk event', async () => {
+    const { db, ing } = setup({ scorer: { score: async () => ({ value: 5, band: 'low', floors: [], factors: [], weightsVersion: 'w', featuresVersion: 'pay-features-v1', bands: {}, inputsUnavailable: [], truncated: [], computedMs: 1 }) } });
+    await ing.ingest(CHECKOUT_TOPIC, checkoutEvent());
+    await ing.ingest(CHECKOUT_TOPIC, checkoutEvent());
+    expect(db.tables.get('risk_events')?.size ?? 0).toBe(0);
+  });
+});
+
 describe('consumer loop', () => {
+  const fake = () => { vi.useFakeTimers(); return () => vi.useRealTimers(); };
   it('polls the checkout and issuer groups in one serial loop and stops cleanly', async () => {
-    const polled = [];
-    const group = (topic) => ({ addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => { polled.push(topic); return topic === CHECKOUT_TOPIC ? [{ value: checkoutEvent() }] : []; }) });
-    const streaming = { createConsumerGroup: vi.fn((_g, topic) => group(topic)) };
-    const { ing } = setup();
-    ing.pollMs = 5;
-    await ing.start({ streaming });
-    expect(streaming.createConsumerGroup.mock.calls.map(c => c[1])).toEqual([CHECKOUT_TOPIC, ISSUER_TOPIC]);
-    await new Promise(r => setTimeout(r, 30));
-    await ing.stop();
-    expect(polled.slice(0, 2)).toEqual([CHECKOUT_TOPIC, ISSUER_TOPIC]);
-    expect(ing.status().ingested).toBe(1);
-    expect(ing.status()).toMatchObject({ consuming: false });
+    const restore = fake();
+    try {
+      const polled = [];
+      const group = (topic) => ({ addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => { polled.push(topic); return topic === CHECKOUT_TOPIC ? [{ value: checkoutEvent() }] : []; }) });
+      const streaming = { createConsumerGroup: vi.fn((_g, topic) => group(topic)) };
+      const { ing } = setup();
+      ing.pollMs = 5;
+      await ing.start({ streaming });
+      expect(streaming.createConsumerGroup.mock.calls.map(c => c[1])).toEqual([CHECKOUT_TOPIC, ISSUER_TOPIC]);
+      await vi.advanceTimersByTimeAsync(30);
+      await ing.stop();
+      expect(polled.slice(0, 2)).toEqual([CHECKOUT_TOPIC, ISSUER_TOPIC]);
+      expect(ing.status().ingested).toBe(1);
+      expect(ing.status()).toMatchObject({ consuming: false });
+    } finally { restore(); }
   });
   it('a failing poll backs off and is reported by code only (the serial loop is shared, A5)', async () => {
-    const logs = [];
-    const bad = { addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => { throw Object.assign(new Error('secret 100.72.0.10'), { code: 'EKAFKA' }); }) };
-    const { ing } = setup({ log: (m) => logs.push(m) });
-    ing.pollMs = 5;
-    await ing.start({ streaming: { createConsumerGroup: () => bad } });
-    await new Promise(r => setTimeout(r, 40));
-    expect(ing.status()).toMatchObject({ lastPollErrorCode: 'EKAFKA' });
-    expect(ing.status().pollBackoffMs).toBeGreaterThanOrEqual(5);
-    await ing.stop();
-    expect(logs[0]).toBe('[payments] ingestion poll failed: EKAFKA');
-    expect(JSON.stringify(logs)).not.toContain('100.72.0.10');
+    const restore = fake();
+    try {
+      const logs = [];
+      const bad = { addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => { throw Object.assign(new Error('secret 100.72.0.10'), { code: 'EKAFKA' }); }) };
+      const { ing } = setup({ log: (m) => logs.push(m) });
+      ing.pollMs = 5;
+      await ing.start({ streaming: { createConsumerGroup: () => bad } });
+      await vi.advanceTimersByTimeAsync(40);
+      expect(ing.status()).toMatchObject({ lastPollErrorCode: 'EKAFKA' });
+      expect(ing.status().pollBackoffMs).toBeGreaterThanOrEqual(5);
+      await ing.stop();
+      expect(logs[0]).toBe('[payments] ingestion poll failed: EKAFKA');
+      expect(JSON.stringify(logs)).not.toContain('100.72.0.10');
+    } finally { restore(); }
+  });
+  it('a null or garbage entry in a batch is rejected on its own; the rest of the batch continues (M5)', async () => {
+    const restore = fake();
+    try {
+      const batch = [null, undefined, 42, { value: null }, { value: checkoutEvent() }];
+      const queues = new Map([[CHECKOUT_TOPIC, [batch]], [ISSUER_TOPIC, []]]);
+      const group = (topic) => ({ addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => queues.get(topic).shift() ?? []) });
+      const { ing } = setup();
+      ing.pollMs = 5;
+      await ing.start({ streaming: { createConsumerGroup: (_g, topic) => group(topic) } });
+      await vi.advanceTimersByTimeAsync(20);
+      await ing.stop();
+      expect(ing.status()).toMatchObject({ ingested: 1, lastPollErrorCode: null });
+      expect(ing.status().rejectedBy.not_an_object).toBe(4);
+    } finally { restore(); }
   });
   it('never produces: the stream is only consumed, across valid, invalid and duplicate events (A6)', async () => {
-    const produce = vi.fn();
-    const events = [checkoutEvent(), checkoutEvent(), { ...checkoutEvent({ eventId: 'PCE-TEST-000003', checkoutId: 'CHK-TEST-000003' }), cardNumber: 'x' }, 'not json', issuerEvent()];
-    const queues = new Map([[CHECKOUT_TOPIC, events.slice(0, 4)], [ISSUER_TOPIC, [events[4]]]]);
-    const group = (topic) => ({ addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => (queues.get(topic).splice(0).map(value => ({ value })))) });
-    const streaming = { produce, createConsumerGroup: vi.fn((_g, topic) => group(topic)) };
-    const { ing } = setup();
-    ing.pollMs = 5;
-    await ing.start({ streaming });
-    await new Promise(r => setTimeout(r, 40));
-    await ing.stop();
-    const s = ing.status();
-    expect(s).toMatchObject({ ingested: 1, duplicates: 1, rejected: 2, issuerIngested: 1 });
-    expect(produce).not.toHaveBeenCalled();
-    expect(Object.getOwnPropertyNames(PaymentsIngestion.prototype)).not.toContain('produce');
+    const restore = fake();
+    try {
+      const produce = vi.fn();
+      const events = [checkoutEvent(), checkoutEvent(), { ...checkoutEvent({ eventId: 'PCE-TEST-000003', checkoutId: 'CHK-TEST-000003' }), cardNumber: 'x' }, 'not json', issuerEvent()];
+      const queues = new Map([[CHECKOUT_TOPIC, events.slice(0, 4)], [ISSUER_TOPIC, [events[4]]]]);
+      const group = (topic) => ({ addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => (queues.get(topic).splice(0).map(value => ({ value })))) });
+      const streaming = { produce, createConsumerGroup: vi.fn((_g, topic) => group(topic)) };
+      const { ing } = setup();
+      ing.pollMs = 5;
+      await ing.start({ streaming });
+      await vi.advanceTimersByTimeAsync(40);
+      await ing.stop();
+      expect(ing.status()).toMatchObject({ ingested: 1, duplicates: 1, rejected: 2, issuerIngested: 1 });
+      expect(produce).not.toHaveBeenCalled();
+      expect(Object.getOwnPropertyNames(PaymentsIngestion.prototype)).not.toContain('produce');
+    } finally { restore(); }
   });
 });

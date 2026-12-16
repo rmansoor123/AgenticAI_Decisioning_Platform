@@ -17,14 +17,16 @@ export function createSerialPollLoop({ tick, onError = null, backoff = {}, logPr
   let backoffMs = 0;
   let lastErrorCode = null;
   let loggedStep = null;
+  let generation = 0;   // one per start(): a tick of an older run cannot change the new run's backoff
 
   const schedule = (ms) => {
-    if (!running) return;
+    if (!running || timer) return;
     timer = setTimeout(run, ms);
     timer.unref?.();
   };
 
-  function failed(err) {
+  function failed(err, gen) {
+    if (gen !== generation) return;   // a stale run's failure
     const code = errorCode(err);
     backoffMs = backoffMs ? Math.min(backoffMs * 2, maxMs) : Math.min(intervalMs, maxMs);
     lastErrorCode = code;
@@ -35,12 +37,13 @@ export function createSerialPollLoop({ tick, onError = null, backoff = {}, logPr
 
   function run() {
     timer = null;
+    const gen = generation;
     inflight = Promise.resolve().then(tick).then(
-      () => { backoffMs = 0; lastErrorCode = null; loggedStep = null; },
-      failed
+      () => { if (gen === generation) { backoffMs = 0; lastErrorCode = null; loggedStep = null; } },
+      (err) => failed(err, gen)
     ).finally(() => {
       inflight = null;
-      schedule(backoffMs || intervalMs);
+      schedule(backoffMs || intervalMs);   // also adopts a start() made while this tick was still in flight
     });
   }
 
@@ -49,10 +52,11 @@ export function createSerialPollLoop({ tick, onError = null, backoff = {}, logPr
       if (running) return;
       intervalMs = Number.isFinite(ms) && ms > 0 ? ms : 250;
       running = true;
+      generation++;
       backoffMs = 0;
       lastErrorCode = null;
       loggedStep = null;
-      schedule(intervalMs);
+      if (!inflight) schedule(intervalMs);   // a tick still in flight (stop() pending) re-arms the loop itself when it settles: one chain, never two
     },
     async stop() {
       running = false;

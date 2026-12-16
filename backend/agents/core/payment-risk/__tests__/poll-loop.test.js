@@ -93,4 +93,22 @@ describe('createSerialPollLoop', () => {
     expect(tick).toHaveBeenCalledTimes(2);
     await loop.stop();
   });
+
+  it('a restart while a stopped tick is still in flight never arms a second chain (I1)', async () => {
+    let active = 0; let maxActive = 0; const releases = [];
+    const tick = vi.fn(() => new Promise((res) => { active++; maxActive = Math.max(maxActive, active); releases.push(() => { active--; res(); }); }));
+    const loop = createSerialPollLoop({ tick, log: () => {} });
+    loop.start(5);
+    await vi.advanceTimersByTimeAsync(5);      // tick 1 is now pending
+    const stopping = loop.stop();              // not awaited
+    loop.start(5);                             // restart during the pending stop
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tick).toHaveBeenCalledTimes(1);     // the old tick is still the only one
+    releases.shift()();
+    await stopping;
+    for (let i = 0; i < 6; i++) { await vi.advanceTimersByTimeAsync(5); releases.splice(0).forEach(r => r()); }
+    expect(tick.mock.calls.length).toBeGreaterThan(1);   // the loop carries on, as ONE chain
+    expect(maxActive).toBe(1);
+    await loop.stop();
+  });
 });

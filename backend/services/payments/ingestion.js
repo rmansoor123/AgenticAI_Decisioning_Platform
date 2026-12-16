@@ -8,7 +8,7 @@
  * and then counted (failed, lastFailureCode). Logs carry an event id and a code only (no payload, no card or address data,
  * no IP). The raw IP and device fingerprint exist only in memory: they are keyed (HMAC) and dropped.
  */
-import { normalizeCheckoutEvent, normalizeIssuerEvent } from '../../agents/core/payment-risk/event-schema.js';
+import { normalizeCheckoutEvent, normalizeIssuerEvent, assertNoAddressShape } from '../../agents/core/payment-risk/event-schema.js';
 import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
@@ -29,8 +29,10 @@ function parseValue(raw) {
   if (typeof raw !== 'string') return raw;
   try { return JSON.parse(raw); } catch { return raw; }
 }
-/** Echo an id only when it is a well-formed, digit-run-free event id (never raw untrusted text). */
-const safeEventId = (v) => (typeof v?.eventId === 'string' && ENTITY_ID_RE.test(v.eventId) && !/\d{13,}/.test(v.eventId) ? v.eventId : null);
+/** The one echo rule for untrusted ids (M1, M7): a well-formed, address-free, digit-run-free id, else null. Every result and
+ *  log line that carries an event id goes through it. */
+const cleanId = (id) => (typeof id === 'string' && ENTITY_ID_RE.test(id) && assertNoAddressShape(id) && !/\d{13,}/.test(id) && !/(?:\d[ -]?){13,}/.test(id) ? id : null);
+const safeEventId = (v) => cleanId(v?.eventId);
 const storedIssuer = (i) => ({ eventId: i.eventId, ts: i.ts, decision: i.decision, responseCode: i.responseCode, threeDS: i.threeDS, liabilityShift: i.liabilityShift });
 
 export function toStoredCheckout(e, issuer, ingestedAt) {
@@ -52,21 +54,22 @@ export class PaymentsIngestion {
     this.groups = [];
     this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: MAX_POLL_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuer_mismatch_dropped: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
   }
 
   _reject(reason, eventId) {
     this.stats.rejected++;
     this.stats.rejectedBy[reason] = (this.stats.rejectedBy[reason] || 0) + 1;
-    return { status: 'rejected', eventId, reason };
+    return { status: 'rejected', eventId: cleanId(eventId), reason };
   }
 
   _fail(eventId, err) {
     const code = errorCode(err);
+    const id = cleanId(eventId);
     this.stats.failed++;
     this.stats.lastFailureCode = code;
-    this.log(`[payments] ingest failed for ${eventId ?? 'an unparsed event'}: ${code}`);
-    return { status: 'failed', eventId, reason: code };
+    this.log(`[payments] ingest failed for ${id ?? 'an unparsed event'}: ${code}`);
+    return { status: 'failed', eventId: id, reason: code };
   }
 
   async ingest(topic, raw) {
@@ -100,31 +103,38 @@ export class PaymentsIngestion {
   async _checkoutOnce({ event, transient }, info) {
     const existing = await this.stores.checkouts.get(event.checkoutId);
     if (existing?.eventId) {
-      if (existing.eventId === event.eventId) { this.stats.duplicates++; return { status: 'duplicate', eventId: event.eventId }; }
+      if (existing.eventId === event.eventId) {
+        this.stats.duplicates++;
+        // M2: the commit marker may have landed without its risk event (crash, timeout, cap). The write is idempotent by id.
+        const stored = await this.stores.scores.get(event.checkoutId);
+        if (stored) await this._riskEvent(existing, stored);
+        return { status: 'duplicate', eventId: cleanId(event.eventId) };
+      }
       return this._reject('checkout_conflict', event.eventId);
     }
-    if (existing && existing.buyerId !== event.accountId) return this._reject('issuer_account_mismatch', event.eventId);
-    if (existing && existing.runId !== event.runId) return this._reject('issuer_run_mismatch', event.eventId);
+    // M4: an issuer stub that does not match this checkout (account or run) is dropped and counted; it never denies scoring.
+    const stub = existing && existing.buyerId === event.accountId && existing.runId === event.runId ? existing : null;
+    if (existing && !stub) this.stats.issuer_mismatch_dropped++;
     const e = { ...event, cardInfo: { brand: info.brand, type: info.type, country: info.country }, deviceKey: this.hasher.hash('device', transient.deviceFingerprint), ipKey: this.hasher.hash('ip', transient.ip) };
     await this.stores.cards.upsert({ cardToken: e.card.token, fingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4, brand: info.brand, type: info.type, country: info.country, ts: e.ts, runId: e.runId, simulated: true });
     const { raw: _raw, signal: _signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
     if (score.inputsUnavailable?.includes('ato_linkage')) this.stats.linkageUnavailable++;
     await this.stores.scores.put({ checkoutId: e.checkoutId, ts: e.ts, runId: e.runId, simulated: true, merchantId: e.merchantId, ...score });
     const now = new Date(this.clock()).toISOString();
-    const row = toStoredCheckout(e, existing?.issuer ?? null, now);
+    const row = toStoredCheckout(e, stub?.issuer ?? null, now);
     await this.stores.checkouts.put(row);   // the commit marker (ruling 11)
     this.stats.ingested++;
     this.stats.lastEventTs = e.ts;
     this.stats.lastIngestedAt = now;
     if (Number.isFinite(score.computedMs)) { this.latencies.push(score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
     await this._riskEvent(row, score);
-    return { status: 'ingested', eventId: e.eventId, checkoutId: e.checkoutId, band: score.band };
+    return { status: 'ingested', eventId: cleanId(e.eventId), checkoutId: e.checkoutId, band: score.band };
   }
 
   async _issuerOnce(i) {
     const existing = await this.stores.checkouts.get(i.checkoutId);
     if (existing?.issuer) {
-      if (existing.issuer.eventId === i.eventId) { this.stats.duplicates++; return { status: 'duplicate', eventId: i.eventId }; }
+      if (existing.issuer.eventId === i.eventId) { this.stats.duplicates++; return { status: 'duplicate', eventId: cleanId(i.eventId) }; }
       return this._reject('issuer_conflict', i.eventId);
     }
     if (existing && existing.buyerId !== i.accountId) return this._reject('issuer_account_mismatch', i.eventId);
@@ -134,7 +144,7 @@ export class PaymentsIngestion {
       : { checkoutId: i.checkoutId, runId: i.runId, simulated: true, buyerId: i.accountId, pendingCheckout: true, issuer: storedIssuer(i) };
     await this.stores.checkouts.put(next);
     if (existing) this.stats.issuerIngested++; else this.stats.issuerPending++;
-    return { status: existing ? 'ingested' : 'pending', eventId: i.eventId, checkoutId: i.checkoutId };
+    return { status: existing ? 'ingested' : 'pending', eventId: cleanId(i.eventId), checkoutId: i.checkoutId };
   }
 
   /** Never throws: a risk-event failure is counted and logged by code; the checkout stays committed. */
@@ -145,7 +155,7 @@ export class PaymentsIngestion {
       else if (r === 'capped') this.stats.riskEventsCapped++;
     } catch (err) {
       this.stats.riskEventsFailed++;
-      this.log(`[payments] risk event failed for ${row.checkoutId}: ${errorCode(err)}`);
+      this.log(`[payments] risk event failed for ${cleanId(row.eventId) ?? 'a checkout'}: ${errorCode(err)}`);
     }
   }
 
@@ -173,7 +183,10 @@ export class PaymentsIngestion {
     let n = 0;
     for (const { topic, group } of groups) {
       const messages = (await group.poll(this.consumerId, this.batch)) || [];
-      for (const m of messages) { await this.ingest(topic, m.value); n++; }
+      for (const m of messages) {
+        try { await this.ingest(topic, m?.value); } catch { this.stats.failed++; }   // M5: one bad message never aborts the batch
+        n++;
+      }
     }
     return n;
   }
