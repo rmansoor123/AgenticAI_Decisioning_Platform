@@ -169,7 +169,8 @@ describe('Payments P1 on the production stack', () => {
     expect(admin.body.data.checkouts.every(c => c.buyer === null || /^BYR-…[A-Za-z0-9]{2,4}$/.test(c.buyer))).toBe(true);
     expect(admin.body.data.checkouts.every(c => /^(•••• \d{4}|••••)$/.test(c.card.last4))).toBe(true);
     expect(JSON.stringify(admin.body)).not.toMatch(BIN_LEAK);
-    expect(JSON.stringify(admin.body)).not.toMatch(/"(last4|bin|cardToken)"/);
+    // last4 is shown masked by design (asserted above); these keys must never reach the admin body
+    expect(JSON.stringify(admin.body)).not.toMatch(/"(bin|cardToken|cardFingerprint|shippingHash|billingHash|deviceKey|ipKey)"/);
     expect(JSON.stringify(admin.body)).not.toMatch(/ctok_|cfp_|adr_|dvk_|ipk_|dfp_|BYR-[A-P]{10}/);
   });
   it('nothing reached the WebSocket bus', () => {
