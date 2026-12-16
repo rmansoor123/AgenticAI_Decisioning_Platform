@@ -377,6 +377,7 @@ import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { registerGovernanceExtension } from '../services/trust-safety/governance/extensions.js';
 import { atoGovernanceExtension } from '../services/ato/governance/extension.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
+import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
 import { createAtoRecoveryRouter } from '../services/ato/recovery-api.js';
@@ -1212,6 +1213,10 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
 // ATO_RECOVERY_SIM_VERIFIER=false -> analyst attestation), so boot never reaches the ground-truth module.
 const createAtoRecoveryVerifier = ({ getDb }) => createSimulatedIdentityVerifier({ getDb, seed: Number(process.env.ATO_SIMULATOR_WORLD_SEED) || 0 });
 await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getReviewAgent: getATODetectionAgent, startSchedule: startAtoSimulatorSchedule, runTick: runScheduledTick, createVerifier: createAtoRecoveryVerifier });   // schedule off unless ATO_SIMULATOR_SCHEDULE=true
+// Payments P1 (docs/superpowers/specs/2026-12-16-payments-risk-design.md): Kafka payments.checkout + payments.issuer ingestion
+// with deterministic checkout scoring. Never blocks boot: PAYMENTS_HASH_KEY missing, Kafka down, PAYMENTS_INGESTION=false or
+// migration 026 missing -> ingestion OFF with a code on GET /api/payments/risk/status. Registers no policy (P2).
+await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType });
 
 // Observability
 app.use('/api/observability', observabilityRouter);
@@ -1503,6 +1508,7 @@ process.on('SIGTERM', async () => {
   returnsAbuseAgent.stop();
   scanWorker?.stop();
   await stopAtoServices();   // bounded (5 s): stops the simulator schedule, waits for an in-flight auth.events batch, then releases the consumer
+  await stopPaymentsServices();   // bounded (5 s): waits for an in-flight batch, then releases both consumers
   server.close(() => process.exit(0));
 });
 
