@@ -5,7 +5,7 @@
 import { createRng } from '../../ato/simulator/rng.js';
 import { normalizeAddress } from '../../../agents/core/payment-risk/hashing.js';
 import { BINS, binInfo } from '../bins.js';
-import { COUNTRIES, COUNTRY_WEIGHTS, DAY, HOUR } from './catalog.js';
+import { COUNTRIES, COUNTRY_WEIGHTS, DAY, HOUR, MIN } from './catalog.js';
 import { assignPersonas } from './personas.js';
 import { buyerIdFor, deviceFingerprintFor, vaultSecretFor, addressFor } from './ids.js';
 
@@ -24,7 +24,7 @@ export function buildWorld({ runId, seed, hasher, count, windows, alloc }) {
   const buyers = personas.map((persona, i) => {
     const country = rng.weighted(COUNTRY_WEIGHTS);
     // uniform millisecond offsets: no account class lands on a whole hour (attack accounts draw theirs the same way)
-    const createdMs = persona === 'new_legit' ? windows.anchor - rng.int(2 * HOUR, 6 * DAY) : windows.anchor - rng.int(60 * DAY, 2000 * DAY);
+    const createdMs = persona === 'new_legit' ? windows.anchor - rng.int(70 * MIN, 6 * DAY) : windows.anchor - rng.int(60 * DAY, 2000 * DAY);
     const devices = [deviceFingerprintFor(runId, `b${i}:d0`)];
     if (rng.chance(0.4)) devices.push(deviceFingerprintFor(runId, `b${i}:d1`));
     const type = rng.chance(0.08) ? 'prepaid' : rng.chance(0.7) ? 'credit' : 'debit';
@@ -36,11 +36,9 @@ export function buildWorld({ runId, seed, hasher, count, windows, alloc }) {
       cards: [makeCard({ rng, hasher, runId, key: `b${i}:c0`, country, type })], sharedCard: null, n: 0
     };
   });
-  const [fresh, fresh2] = buyers.filter(b => b.persona === 'new_legit');
-  const [, , fresh3] = buyers.filter(b => b.persona === 'new_legit');
-  if (fresh) fresh.createdMs = windows.anchor - rng.int(3 * HOUR, 12 * HOUR);      // a few-hours-old legitimate account
-  if (fresh2) fresh2.createdMs = windows.anchor - rng.int(DAY, 2 * DAY);           // a one-day-old one
-  if (fresh3) fresh3.createdMs = windows.anchor - rng.int(10 * DAY, 11 * DAY);     // and a ten-day-old one
+  // forced young legitimate accounts across the age bands attack accounts occupy (minutes, hours, a day, ten days)
+  const FRESH_AGES = [[25 * MIN, 70 * MIN], [70 * MIN, 12 * HOUR], [DAY, 2 * DAY], [10 * DAY, 11 * DAY]];
+  buyers.filter(b => b.persona === 'new_legit').slice(0, FRESH_AGES.length).forEach((b, k) => { b.createdMs = windows.anchor - rng.int(...FRESH_AGES[k]); });
   const prepaid = buyers.filter(b => b.cards[0].info.type === 'prepaid').length;
   for (const b of buyers.filter(x => x.persona === 'regular').slice(0, Math.max(0, 2 - prepaid))) b.cards[0] = makeCard({ rng, hasher, runId, key: `b${b.index}:c0`, country: b.country, type: 'prepaid' });
   const hh = buyers.filter(b => b.persona === 'household');

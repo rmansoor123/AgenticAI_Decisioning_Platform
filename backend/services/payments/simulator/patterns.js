@@ -62,7 +62,7 @@ function cardTesting(ctx) {
     const card = makeCard({ rng, hasher, runId, key: `probe:card:${i}`, bin: benignBin(ctx) });
     const billing = { hash: addressHash(hasher, runId, `probe:bill:${i}`), country: card.info.country };
     for (let k = 0, attempts = rng.chance(0.2) ? 2 : 1; k < attempts; k++) {
-      t += rng.int(5, 30) * 1000;
+      t += rng.int(5000, 30000);
       refs.push(attackCheckout(ctx, { tsMs: t, acct: accts[i % accts.length], card, device, net, billing, shipping: billing, amount: amountIn(rng, AMOUNT_RANGES.small), resaleClass: 'digital', state: rng.weighted(STATES.card_testing), merchantId }));
     }
   }
@@ -86,7 +86,7 @@ function binAttack(ctx) {
     const card = makeCard({ rng, hasher, runId, key: `enum:card:${i}`, bin, last4: String(base + i).padStart(4, '0') });
     const j = i % devices.length;
     const billing = { hash: addressHash(hasher, runId, `enum:bill:${i}`), country: card.info.country };
-    t += rng.int(3, 20) * 1000;
+    t += rng.int(3000, 20000);
     refs.push(attackCheckout(ctx, { tsMs: t, acct: accts[i % accts.length], card, device: devices[j], net: nets[j], billing, shipping: billing, amount: amountIn(rng, AMOUNT_RANGES.small), resaleClass: 'digital', state: rng.weighted(STATES.bin_attack), merchantId }));
   }
   b.label('bin_attack', refs);
@@ -109,7 +109,7 @@ function stolenCard(ctx) {
     const device = deviceFingerprintFor(runId, `taker:device:${k}`);
     const refs = [];
     let t = start;
-    for (let i = 0, m = rng.int(1, 3); i < m; i++) { t += rng.int(2, 15) * MIN; refs.push(attackCheckout(ctx, { tsMs: t, acct, card, device, net, billing: v.home, shipping, amount: amountIn(rng, [300, 1500]), resaleClass: rng.chance(0.7) ? 'high' : 'medium', state })); }
+    for (let i = 0, m = rng.int(1, 3); i < m; i++) { t += rng.int(2 * MIN, 15 * MIN); refs.push(attackCheckout(ctx, { tsMs: t, acct, card, device, net, billing: v.home, shipping, amount: amountIn(rng, [300, 1500]), resaleClass: rng.chance(0.7) ? 'high' : 'medium', state })); }
     b.label('stolen_card', refs);
   });
   return {};
@@ -124,11 +124,11 @@ function reshippingRing(ctx) {
   const start = liveStart(ctx, 50 * MIN);
   const refs = [];
   holders.forEach((v, k) => {
-    let t = start + k * rng.int(3, 8) * MIN;
+    let t = start + k * rng.int(3 * MIN, 8 * MIN);
     const acct = account(ctx, `mule:${k}`, t, 20);
     const device = deviceFingerprintFor(runId, `mule:device:${k}`);
     const net = { ip: ctx.alloc.ip('residential', `mule:proxy:${k}`), type: 'residential', country: dropCountry };
-    for (let i = 0, n = rng.int(1, 3); i < n; i++) { t += rng.int(1, 6) * MIN; refs.push(attackCheckout(ctx, { tsMs: t, acct, card: v.cards[0], device, net, billing: v.home, shipping: drops[(k + i) % drops.length], amount: amountIn(rng, AMOUNT_RANGES.high), resaleClass: 'high' })); }
+    for (let i = 0, n = rng.int(1, 3); i < n; i++) { t += rng.int(1 * MIN, 6 * MIN); refs.push(attackCheckout(ctx, { tsMs: t, acct, card: v.cards[0], device, net, billing: v.home, shipping: drops[(k + i) % drops.length], amount: amountIn(rng, AMOUNT_RANGES.high), resaleClass: 'high' })); }
   });
   b.label('reshipping_ring', refs);
   return {};
@@ -164,7 +164,7 @@ function atoLinkedSpend(ctx) {
     const device = deviceFingerprintFor(runId, `linked:device:${i}`);
     const refs = [];
     let t = start;
-    for (let j = 0, n = rng.int(1, 2); j < n; j++) { t += rng.int(2, 12) * MIN; refs.push(attackCheckout(ctx, { tsMs: t, acct, card, device, net: { ip: l.ip, type: l.networkType ?? null, country: l.country ?? null }, billing, shipping, amount: amountIn(rng, [100, 800]), resaleClass: 'high' })); }
+    for (let j = 0, n = rng.int(1, 2); j < n; j++) { t += rng.int(2 * MIN, 12 * MIN); refs.push(attackCheckout(ctx, { tsMs: t, acct, card, device, net: { ip: l.ip, type: l.networkType ?? null, country: l.country ?? null }, billing, shipping, amount: amountIn(rng, [100, 800]), resaleClass: 'high' })); }
     b.label('ato_linked_spend', refs);
   }
   return {};

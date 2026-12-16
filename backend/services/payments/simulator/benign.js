@@ -5,20 +5,21 @@
 // card typos / expired / lost cards, and a shared egress with ATO-linked infrastructure. ensureCoverage forces one benign
 // checkout for every value class an attack can show, so the leakage test holds on every seed.
 import { RESALE_CLASSES } from '../../../agents/core/payment-risk/vocabulary.js';
-import { AMOUNT_RANGES, amountIn, COUNTRIES, HOUR, MIN } from './catalog.js';
+import { AMOUNT_RANGES, amountIn, COUNTRIES, DAY, HOUR, MIN } from './catalog.js';
 import { issuerOutcome } from './issuer.js';
-import { addressHash } from './world.js';
+import { addressHash, makeCard } from './world.js';
 import { cardTokenFor } from './ids.js';
 import { egressCountry } from './ip-pool.js';
 
 const REGULAR = [['low', 40], ['medium', 40], ['high', 12], ['digital', 8]];
-const RESALE = Object.freeze({ regular: REGULAR, traveller: REGULAR, household: REGULAR, privacy: REGULAR, gifter: [['low', 30], ['medium', 45], ['high', 20], ['digital', 5]], bulk_digital: [['digital', 80], ['low', 20]], new_legit: [['high', 35], ['medium', 40], ['low', 25]] });
+const RESALE = Object.freeze({ regular: REGULAR, traveller: REGULAR, household: REGULAR, privacy: REGULAR, gifter: [['low', 30], ['medium', 45], ['high', 20], ['digital', 5]], bulk_digital: [['digital', 80], ['low', 20]], new_legit: [['high', 30], ['medium', 35], ['low', 20], ['digital', 15]] });
 const BENIGN_STATES = Object.freeze([['valid', 920], ['insufficient', 40], ['do_not_honor', 20], ['expired', 10], ['cvv_mismatch', 7], ['invalid', 3]]);
 const liveTs = (ctx) => ctx.rng.int(ctx.windows.liveFrom, ctx.windows.anchor - 1);
 
 function benignNet(ctx, buyer, live, n) {
   const { rng, alloc } = ctx;
   if (buyer.persona === 'privacy') { const type = ['vpn', 'hosting', 'tor'][n % 3]; const ip = alloc.ip(type, `privacy:${buyer.index}:${type}`); return { ip, type, country: egressCountry(ip) }; }
+  if (buyer.persona === 'new_legit' && rng.chance(0.14)) { const type = rng.chance(0.15) ? 'tor' : rng.chance(0.5) ? 'vpn' : 'hosting'; const ip = alloc.ip(type, `young:${buyer.index}:${type}`); return { ip, type, country: egressCountry(ip) }; }   // privacy-minded newcomers
   if (buyer.persona === 'traveller' && live) {
     if (rng.chance(0.15)) { const ip = alloc.ip('vpn', `travel-vpn:${buyer.index}`); return { ip, type: 'vpn', country: egressCountry(ip) }; }
     const type = rng.chance(0.7) ? 'residential' : 'mobile';
@@ -39,8 +40,9 @@ function benignShipping(ctx, buyer, n) {
 export function benignCheckout(ctx, buyer, tsMs, { live = false, resale = null, amount = null, net = null, shipping = null, state = null, issuer = null } = {}) {
   const { b, rng, runId } = ctx;
   const n = buyer.n++;
+  tsMs = Math.max(tsMs, buyer.createdMs + 3 * MIN + rng.int(0, 17 * MIN));   // never before the account existed (fresh accounts are minutes old)
   const resaleClass = resale ?? rng.weighted(RESALE[buyer.persona]);
-  const small = amount === null && buyer.persona === 'bulk_digital' && rng.chance(0.3);
+  const small = amount === null && ((buyer.persona === 'bulk_digital' && rng.chance(0.3)) || (buyer.persona === 'new_legit' && rng.chance(0.15)));   // young accounts also buy small items
   // a thin tail of expensive legitimate baskets (electronics bundles, bulk orders) overlaps the stolen-card range
   const value = amount ?? (resaleClass === 'high' && rng.chance(0.12) ? amountIn(rng, [900, 1800]) : amountIn(rng, small ? AMOUNT_RANGES.small : AMOUNT_RANGES[resaleClass]));
   const device = rng.chance(0.85) ? buyer.devices[0] : buyer.devices[buyer.devices.length - 1];
@@ -51,7 +53,7 @@ export function benignCheckout(ctx, buyer, tsMs, { live = false, resale = null, 
   const cardState = state ?? rng.weighted(BENIGN_STATES);
   const outcome = issuer ?? issuerOutcome(rng, { state: cardState, cardCountry: card.info.country, amount: value, holder: 'owner' });
   const ref = b.checkout({ tsMs, buyer, merchantId: rng.pick(ctx.merchants), card, token: cardTokenFor(runId, card.key, buyer.buyerId), device, net: network, billing: buyer.home, shipping: ship, amount: value, resaleClass, itemCount: rng.int(1, 3), channel: rng.chance(0.7) ? 'web' : 'app', issuer: outcome, issuerDelayMs: rng.int(1000, 4000) });
-  if (!issuer && outcome.responseCode === '51' && rng.chance(0.5)) benignCheckout(ctx, buyer, tsMs + rng.int(2, 10) * MIN, { live, resale: resaleClass, amount: Math.max(1, Math.round(value * 60) / 100), net: network, shipping: ship, state: 'valid' });
+  if (!issuer && outcome.responseCode === '51' && rng.chance(0.5)) benignCheckout(ctx, buyer, tsMs + rng.int(2 * MIN, 10 * MIN), { live, resale: resaleClass, amount: Math.max(1, Math.round(value * 60) / 100), net: network, shipping: ship, state: 'valid' });
   return ref;
 }
 
@@ -76,8 +78,31 @@ function ensureCoverage(ctx) {
     for (const count of [1, 2, 3]) { const ref = benignCheckout(ctx, nextRegular(), liveTs(ctx), { live: true }); ref.itemCount = count; }
     for (let i = 0; i < 3; i++) benignCheckout(ctx, nextRegular(), liveTs(ctx), { live: true, resale: 'high', amount: amountIn(rng, [900, 1800]) });
   }
+  // young legitimate accounts (< 3 days) also show the lookalike values: digital / small items, privacy egress, ordinary declines,
+  // a prepaid card and one expensive basket (kept modest: a few checkouts, so age stays a signal and not a tell)
+  const young = world.buyers.filter(x => x.persona === 'new_legit' && x.createdMs > ctx.windows.anchor - 3 * DAY);
+  if (young.length) {
+    let yi = 0;
+    const nextYoung = () => young[yi++ % young.length];
+    for (let i = 0; i < 3; i++) benignCheckout(ctx, nextYoung(), liveTs(ctx), { live: true, resale: 'digital', amount: amountIn(rng, AMOUNT_RANGES.small), state: 'valid' });
+    for (const type of ['vpn', 'hosting', 'vpn', 'hosting', 'tor']) { const b = nextYoung(); const ip = alloc.ip(type, `young:${b.index}:${type}`); benignCheckout(ctx, b, liveTs(ctx), { live: true, net: { ip, type, country: egressCountry(ip) } }); }
+    for (const issuer of FORCED_ISSUER.filter(f => f.decision !== 'approved')) benignCheckout(ctx, nextYoung(), liveTs(ctx), { live: true, issuer });
+    benignCheckout(ctx, nextYoung(), liveTs(ctx), { live: true, resale: 'high', amount: amountIn(rng, [900, 1800]), state: 'valid' });
+    const b = nextYoung(); const vip = alloc.ip('vpn', `young:${b.index}:small`);
+    benignCheckout(ctx, b, liveTs(ctx), { live: true, amount: amountIn(rng, AMOUNT_RANGES.small), state: 'valid', net: { ip: vip, type: 'vpn', country: egressCountry(vip) } });
+    const pre = young[young.length - 1]; if (pre.cards[0].info.type !== 'prepaid') pre.cards[0] = makeCard({ rng, hasher, runId, key: `b${pre.index}:c0`, country: pre.home.country, type: 'prepaid' });
+    benignCheckout(ctx, pre, liveTs(ctx), { live: true });
+  }
+  const mid = world.buyers.filter(x => x.persona === 'new_legit' && x.createdMs <= ctx.windows.anchor - 3 * DAY && x.createdMs > ctx.windows.anchor - 30 * DAY);   // 3-30 days old
+  if (mid.length) {
+    const m = mid[mid.length - 1];
+    if (m.cards[0].info.type !== 'prepaid') m.cards[0] = makeCard({ rng, hasher, runId, key: `b${m.index}:c0`, country: m.home.country, type: 'prepaid' });
+    benignCheckout(ctx, m, liveTs(ctx), { live: true });
+    for (const issuer of FORCED_ISSUER.filter(f => f.decision === 'not_authorized')) benignCheckout(ctx, m, liveTs(ctx), { live: true, issuer });
+  }
   const bulk = first('bulk_digital');
   if (bulk) benignCheckout(ctx, bulk, liveTs(ctx), { live: true, resale: 'digital', amount: amountIn(rng, AMOUNT_RANGES.small) });
+  if (bulk) for (let i = 0; i < 2; i++) benignCheckout(ctx, bulk, liveTs(ctx), { live: true, resale: 'digital', amount: amountIn(rng, [0.5, 1]) });   // micro-purchases
   for (const fresh of world.buyers.filter(x => x.persona === 'new_legit').slice(0, 2)) benignCheckout(ctx, fresh, liveTs(ctx), { live: true, resale: 'high' });
   const gifter = first('gifter');
   if (gifter) {
@@ -89,6 +114,7 @@ function ensureCoverage(ctx) {
   const prepaid = world.buyers.find(x => x.cards[0].info.type === 'prepaid');
   if (prepaid) benignCheckout(ctx, prepaid, liveTs(ctx), { live: true });
   const privacy = first('privacy');
+  if (privacy) { const vip = alloc.ip('vpn', `privacy:${privacy.index}:small`); benignCheckout(ctx, privacy, liveTs(ctx), { live: true, amount: amountIn(rng, AMOUNT_RANGES.small), net: { ip: vip, type: 'vpn', country: egressCountry(vip) } }); }
   if (privacy) for (const type of ['vpn', 'hosting', 'tor']) { const ip = alloc.ip(type, `privacy:${privacy.index}:${type}`); benignCheckout(ctx, privacy, liveTs(ctx), { live: true, net: { ip, type, country: egressCountry(ip) } }); }
   for (const member of world.households.slice(0, 3)) benignCheckout(ctx, member, liveTs(ctx), { live: true });
   // every merchant, every BIN in use and every channel appear in benign traffic
