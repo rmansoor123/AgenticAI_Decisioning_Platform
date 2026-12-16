@@ -91,6 +91,36 @@ describe('PAN guard', () => {
   });
 });
 
+describe('PAN guard hardening (review round 1)', () => {
+  const pan = withCheckDigit('4' + '1'.repeat(14));
+  const groups = pan.match(/\d{4}/g);
+  const nd = (zero) => pan.replace(/\d/g, (d) => String.fromCodePoint(zero + Number(d)));
+  it('flags a PAN under every separator and digit-script bypass, by key path', () => {
+    const variants = {
+      dots: groups.join('.'), slashes: groups.join('/'), underscores: groups.join('_'), doubleSpace: groups.join('  '),
+      spacedDash: groups.join(' - '), tabs: groups.join('\t'), nbsp: groups.join('\u00a0'), enDash: groups.join('\u2013'),
+      zeroWidth: pan.split('').join('\u200b'), fullWidth: nd(0xff10), arabicIndic: nd(0x0660), mathBold: nd(0x1d7ce)
+    };
+    for (const [name, v] of Object.entries(variants)) expect(findPanLike({ note: `x ${v} y` }), name).toBe('note');
+  });
+  it('still passes timestamps, IPv4, digit-free ids, hashes and money (non-vacuity)', () => {
+    expect(findPanLike({ ts: '2026-12-16T01:17:00.123Z', ip: '100.72.0.1', ip2: '192.168.100.200', id: 'CHK-ABCDEFGH-000123',
+      fp: 'ipk_' + 'a'.repeat(32), money: '$1,234,567.89', amt: 49.99, ph: '+1 (555) 010-0199' })).toBeNull();
+  });
+  it('fails closed past the depth cap (PAN at depth 10, and a deep PAN-free object)', () => {
+    const nest = (leaf, n) => { let o = leaf; for (let i = 0; i < n; i++) o = { k: o }; return o; };
+    expect(findPanLike(nest({ pan }, 9))).toMatch(/too_deep$/);
+    expect(findPanLike(nest({ ok: 'fine' }, 12))).toMatch(/too_deep$/);
+    const cyc = {}; cyc.self = cyc;
+    expect(findPanLike(cyc)).toMatch(/too_deep$/);
+    expect(findPanLike(nest({ ok: 'fine' }, 5))).toBeNull();
+  });
+  it('luhnValid and bigint handle non-string input', () => {
+    expect(luhnValid(1234567890123)).toBe(false);
+    expect(findPanLike({ n: 10n ** 13n })).toBe('n');
+  });
+});
+
 describe('bands and vocabulary', () => {
   it('orders low < grey < high < critical', () => {
     expect(BANDS).toEqual(['low', 'grey', 'high', 'critical']);
