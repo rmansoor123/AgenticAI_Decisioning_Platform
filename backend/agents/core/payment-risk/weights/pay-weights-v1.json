@@ -1,0 +1,48 @@
+{
+  "version": "pay-weights-v1",
+  "featuresVersion": "pay-features-v1",
+  "note": "Calibrated by npm run payments:calibrate from pay-weights-v0 on calibration seeds 1101,1102,1103,1104,1105,1106; held-out seeds 1301,1302,1303,1304,1305,1306 decide adoption (plan P1 ruling 16). Bands and floors are the base file's.",
+  "bands": {
+    "greyFrom": 30,
+    "highFrom": 60,
+    "criticalFrom": 85
+  },
+  "weights": {
+    "card_velocity_h1": 18,
+    "card_devices_d7": 23,
+    "device_cards_h24": 33,
+    "ip_cards_h1": 31,
+    "bin_small_m15": 32,
+    "small_device_h1": 18,
+    "declines_device_h24": 23,
+    "declines_card_h24": 18,
+    "three_ds_failed_card_d7": 18,
+    "ship_bill_mismatch": 24,
+    "ship_accounts_d30": 26,
+    "account_age_days": 10,
+    "account_history_d90": 16,
+    "card_type": 5,
+    "bin_ip_country": 10,
+    "amount_vs_baseline": 8,
+    "resale_class": 8,
+    "network_risk": 8,
+    "ato_linked_ip": 20
+  },
+  "floors": [
+    {
+      "feature": "device_cards_h24",
+      "rawGte": 6,
+      "band": "high"
+    },
+    {
+      "feature": "bin_small_m15",
+      "rawGte": 10,
+      "band": "high"
+    },
+    {
+      "feature": "device_cards_h24",
+      "rawGte": 12,
+      "band": "critical"
+    }
+  ]
+}
