@@ -140,7 +140,7 @@ describe('Payments P1 on the production stack', () => {
     const events = (await queryAllByRun(getDbOps(), 'risk_events', RUN_ID)).filter(r => r.domain === 'payments');
     const scores = new Map((await new ScoreStore({ getDb: getDbOps }).listByRun(RUN_ID)).map(s => [s.checkoutId, s]));
     for (const r of events) {
-      expect(Object.keys(r).sort()).toEqual(['createdAt', 'domain', 'eventId', 'eventType', 'metadata', 'riskScore', 'runId', 'sellerId', 'simulated']);
+      expect(Object.keys(r).sort()).toEqual(['createdAt', 'domain', 'eventId', 'eventType', 'merchantId', 'metadata', 'riskScore', 'runId', 'simulated']);
       expect(['high', 'critical']).toContain(r.metadata.band);
       expect(scores.get(r.metadata.checkoutId)?.band).toBe(r.metadata.band);
       expect(r).toMatchObject({ eventType: 'CHECKOUT_SCORED', simulated: true });

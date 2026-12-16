@@ -1,7 +1,9 @@
 // backend/services/payments/risk-events.js — plan P1 ruling 12. high/critical checkouts become risk_events rows written
 // DIRECTLY (deterministic id of 16 digit-free LETTERS (a-p, from sha256; not hex), getById then insert: the ATO-3 pattern recovery/service.js:425-429), never through
-// emitRiskEvent (it publishes risk:event on the WebSocket bus and recalculates the profile). Subject = the merchant's seller
-// id (every risk_events reader keys by sellerId); metadata carries ids and versions only. Bounded per rolling hour.
+// emitRiskEvent (it publishes risk:event on the WebSocket bus and recalculates the profile). Subject = `merchantId`, NOT
+// `sellerId` (final review I3): the existing seller-level readers (risk profile, policy-enforcement and cross-domain agent
+// tools) key by sellerId only, so a merchant-keyed row never counts as the merchant's own violation. Wiring payments events
+// into merchant risk is P2's decision. Metadata carries ids and versions only. Bounded per rolling hour.
 import { createHash } from 'crypto';
 import { toLetters } from '../../agents/core/payment-risk/hashing.js';
 import { RISK_EVENT_DOMAIN, RISK_EVENT_TYPE, RISK_EVENT_BANDS, RISK_EVENTS_MAX_PER_HOUR } from './constants.js';
@@ -10,7 +12,7 @@ import { RISK_EVENT_DOMAIN, RISK_EVENT_TYPE, RISK_EVENT_BANDS, RISK_EVENTS_MAX_P
 export const riskEventIdFor = (checkoutId) => `RE-PAY-${toLetters(createHash('sha256').update(`checkout:${checkoutId}`).digest('hex')).slice(0, 16)}`;
 
 export const riskEventRow = (eventId, checkout, score) => ({
-  eventId, sellerId: checkout.merchantId, domain: RISK_EVENT_DOMAIN, eventType: RISK_EVENT_TYPE, riskScore: score.value,
+  eventId, merchantId: checkout.merchantId, domain: RISK_EVENT_DOMAIN, eventType: RISK_EVENT_TYPE, riskScore: score.value,
   metadata: { checkoutId: checkout.checkoutId, band: score.band, weightsVersion: score.weightsVersion, featuresVersion: score.featuresVersion },
   createdAt: checkout.ts, runId: checkout.runId, simulated: checkout.simulated === true
 });

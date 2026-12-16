@@ -18,9 +18,9 @@ describe('risk events', () => {
     expect(await w.write({ checkout: checkout('CHK-R-000002'), score: score('critical') })).toBe('written');
     const rows = [...db.tables.get('risk_events').values()].map(r => r.data);
     expect(rows).toHaveLength(2);
-    expect(Object.keys(rows[0]).sort()).toEqual(['createdAt', 'domain', 'eventId', 'eventType', 'metadata', 'riskScore', 'runId', 'sellerId', 'simulated']);
+    expect(Object.keys(rows[0]).sort()).toEqual(['createdAt', 'domain', 'eventId', 'eventType', 'merchantId', 'metadata', 'riskScore', 'runId', 'simulated']);
     expect(Object.keys(rows[0].metadata).sort()).toEqual(['band', 'checkoutId', 'featuresVersion', 'weightsVersion']);
-    expect(rows[0]).toMatchObject({ domain: 'payments', eventType: 'CHECKOUT_SCORED', sellerId: 'SLR-ONE', createdAt: '2026-12-10T12:00:00.000Z', runId: 'PSIM-R', simulated: true });
+    expect(rows[0]).toMatchObject({ domain: 'payments', eventType: 'CHECKOUT_SCORED', merchantId: 'SLR-ONE', createdAt: '2026-12-10T12:00:00.000Z', runId: 'PSIM-R', simulated: true });
     expect(JSON.stringify(rows)).not.toMatch(/BYR-|ctok_|cfp_|adr_|dvk_|ipk_/);
     expect(riskEventIdFor('CHK-R-000001')).toMatch(/^RE-PAY-[a-p]{16}$/);
     expect(riskEventIdFor('CHK-R-000001')).toBe(riskEventIdFor('CHK-R-000001'));
