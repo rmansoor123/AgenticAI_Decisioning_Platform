@@ -14,6 +14,20 @@ export const PARAMS = Object.freeze({ ...DEFS.params });
 export const ROUNDING = DEFS.rounding;
 const DAY_MS = 86400e3;
 
+/** Shipping vs billing (the single definition, F5): 'none' when the hashes are equal, 'same_country' when they differ
+ *  within one country, 'cross_border' otherwise; null when either hash is missing. */
+export function shipBillKind(billing, shipping) {
+  if (!billing?.hash || !shipping?.hash) return null;
+  if (billing.hash === shipping.hash) return 'none';
+  return billing.country === shipping.country ? 'same_country' : 'cross_border';
+}
+/** Whole days between an account's createdAt and a ts (floored, at least 0); null when either is unparseable (F5). */
+export function accountAgeDays(createdAt, ts) {
+  const c = Date.parse(createdAt);
+  const t = Date.parse(ts);
+  return Number.isFinite(c) && Number.isFinite(t) ? Math.max(0, Math.floor((t - c) / DAY_MS)) : null;
+}
+
 export function ramp(x, from, to) {
   if (x <= from) return 0;
   if (x >= to) return 1;
@@ -56,16 +70,9 @@ function computeRaw(id, e, inp) {
     case 'declines_device_h24': return e.deviceKey ? within(inp.byDevice, e, 'h24').filter(r => fraudDecline(issuerBefore(r, e))).length : null;
     case 'declines_card_h24': return fp ? within(inp.byCard, e, 'h24').filter(r => fraudDecline(issuerBefore(r, e))).length : null;
     case 'three_ds_failed_card_d7': return fp ? within(inp.byCard, e, 'd7').filter(r => failedThreeDs(issuerBefore(r, e))).length : null;
-    case 'ship_bill_mismatch': {
-      if (!e.billing?.hash || !e.shipping?.hash) return null;
-      if (e.billing.hash === e.shipping.hash) return 'none';
-      return e.billing.country === e.shipping.country ? 'same_country' : 'cross_border';
-    }
+    case 'ship_bill_mismatch': return shipBillKind(e.billing, e.shipping);
     case 'ship_accounts_d30': return e.shipping?.hash ? distinct([...within(inp.byShipping, e, 'd30').map(r => r.accountId), e.accountId]) : null;
-    case 'account_age_days': {
-      const c = Date.parse(e.account?.createdAt);
-      return Number.isFinite(c) ? Math.max(0, Math.floor((Date.parse(e.ts) - c) / DAY_MS)) : null;
-    }
+    case 'account_age_days': return accountAgeDays(e.account?.createdAt, e.ts);
     case 'account_history_d90': return within(inp.byAccount, e, 'd90').filter(r => issuerBefore(r, e)?.decision === 'approved').length;
     case 'card_type': return e.cardInfo?.type ?? null;
     case 'bin_ip_country': return e.cardInfo?.country && e.network?.ipCountry ? (e.cardInfo.country === e.network.ipCountry ? 'match' : 'mismatch') : null;

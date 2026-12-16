@@ -28,11 +28,29 @@ function benignNet(ctx, buyer, live, n) {
   return rng.chance(0.3) ? { ip: buyer.mobileIp, type: 'mobile', country: buyer.home.country } : { ip: buyer.homeIp, type: 'residential', country: buyer.home.country };
 }
 
-function benignShipping(ctx, buyer, n) {
+// How often a legitimate buyer ships away from the billing address, and how often that address is abroad (final review
+// I1: shipping elsewhere must not be attack-only for young accounts). Gifters do it most; brand-new accounts a realistic
+// share (an account opened to send a gift, a work address, a recent move whose card still bills the old address, sometimes
+// in another country); privacy users sometimes (gifts, parcel lockers); travellers on a live trip ship to where they are.
+const SHIP_ELSEWHERE = Object.freeze({ gifter: [0.4, 0.3], new_legit: [0.25, 0.35], privacy: [0.2, 0.3] });
+const REASONS = Object.freeze(['gift', 'work', 'moved']);
+
+/** A shipping address other than billing: kind 'cross' (abroad) or 'same' (same country), keyed by why it differs. */
+export function elsewhere(ctx, buyer, n, kind, country = null) {
   const { rng, hasher, runId } = ctx;
-  if (buyer.persona !== 'gifter' || !(n === 0 || rng.chance(0.4))) return buyer.home;
-  const cross = n === 0 || rng.chance(0.3);
-  return { hash: addressHash(hasher, runId, `gift:${buyer.index}:${n}`), country: cross ? rng.pick(COUNTRIES.filter(c => c !== buyer.home.country)) : buyer.home.country };
+  const reason = buyer.persona === 'gifter' ? 'gift' : rng.pick(REASONS);
+  const abroad = country ?? rng.pick(COUNTRIES.filter(c => c !== buyer.home.country));
+  return { hash: addressHash(hasher, runId, `${reason}:${buyer.index}:${n}`), country: kind === 'cross' ? abroad : buyer.home.country };
+}
+
+function benignShipping(ctx, buyer, n, live) {
+  const { rng } = ctx;
+  if (buyer.persona === 'traveller' && live && buyer.abroad && rng.chance(0.15)) return elsewhere(ctx, buyer, n, 'cross', buyer.abroad);
+  const rates = SHIP_ELSEWHERE[buyer.persona];
+  if (!rates) return buyer.home;
+  const first = buyer.persona === 'gifter' && n === 0;   // a gifter's first gift crosses a border
+  if (!first && !rng.chance(rates[0])) return buyer.home;
+  return elsewhere(ctx, buyer, n, first || rng.chance(rates[1]) ? 'cross' : 'same');
 }
 
 /** One legitimate checkout (and, after an insufficient-funds decline, sometimes a smaller retry). Options force a value
@@ -49,7 +67,7 @@ export function benignCheckout(ctx, buyer, tsMs, { live = false, resale = null, 
   const network = net ?? benignNet(ctx, buyer, live, n);
   const card = buyer.sharedCard && rng.chance(0.5) ? buyer.sharedCard : buyer.cards[0];
   ctx.world.benignBins.add(card.bin);
-  const ship = shipping ?? benignShipping(ctx, buyer, n);
+  const ship = shipping ?? benignShipping(ctx, buyer, n, live);
   const cardState = state ?? rng.weighted(BENIGN_STATES);
   const outcome = issuer ?? issuerOutcome(rng, { state: cardState, cardCountry: card.info.country, amount: value, holder: 'owner' });
   const ref = b.checkout({ tsMs, buyer, merchantId: rng.pick(ctx.merchants), card, token: cardTokenFor(runId, card.key, buyer.buyerId), device, net: network, billing: buyer.home, shipping: ship, amount: value, resaleClass, itemCount: rng.int(1, 3), channel: rng.chance(0.7) ? 'web' : 'app', issuer: outcome, issuerDelayMs: rng.int(1000, 4000) });
@@ -90,6 +108,9 @@ function ensureCoverage(ctx) {
     benignCheckout(ctx, nextYoung(), liveTs(ctx), { live: true, resale: 'high', amount: amountIn(rng, [900, 1800]), state: 'valid' });
     const b = nextYoung(); const vip = alloc.ip('vpn', `young:${b.index}:small`);
     benignCheckout(ctx, b, liveTs(ctx), { live: true, amount: amountIn(rng, AMOUNT_RANGES.small), state: 'valid', net: { ip: vip, type: 'vpn', country: egressCountry(vip) } });
+    // and ship elsewhere: a gift abroad, a work address, a gift abroad over a VPN (final review I1)
+    for (const kind of ['cross', 'same']) { const y = nextYoung(); benignCheckout(ctx, y, liveTs(ctx), { live: true, shipping: elsewhere(ctx, y, `forced:${kind}`, kind) }); }
+    { const y = nextYoung(); const ip = alloc.ip('vpn', `young:${y.index}:ship`); benignCheckout(ctx, y, liveTs(ctx), { live: true, net: { ip, type: 'vpn', country: egressCountry(ip) }, shipping: elsewhere(ctx, y, 'forced:vpn', 'cross') }); }
     const pre = young[young.length - 1]; if (pre.cards[0].info.type !== 'prepaid') pre.cards[0] = makeCard({ rng, hasher, runId, key: `b${pre.index}:c0`, country: pre.home.country, type: 'prepaid' });
     benignCheckout(ctx, pre, liveTs(ctx), { live: true });
   }
@@ -99,6 +120,7 @@ function ensureCoverage(ctx) {
     if (m.cards[0].info.type !== 'prepaid') m.cards[0] = makeCard({ rng, hasher, runId, key: `b${m.index}:c0`, country: m.home.country, type: 'prepaid' });
     benignCheckout(ctx, m, liveTs(ctx), { live: true });
     for (const issuer of FORCED_ISSUER.filter(f => f.decision === 'not_authorized')) benignCheckout(ctx, m, liveTs(ctx), { live: true, issuer });
+    for (const kind of ['cross', 'same']) benignCheckout(ctx, mid[0], liveTs(ctx), { live: true, shipping: elsewhere(ctx, mid[0], `forced:${kind}`, kind) });   // a recent mover
   }
   const bulk = first('bulk_digital');
   if (bulk) benignCheckout(ctx, bulk, liveTs(ctx), { live: true, resale: 'digital', amount: amountIn(rng, AMOUNT_RANGES.small) });
@@ -116,6 +138,7 @@ function ensureCoverage(ctx) {
   const privacy = first('privacy');
   if (privacy) { const vip = alloc.ip('vpn', `privacy:${privacy.index}:small`); benignCheckout(ctx, privacy, liveTs(ctx), { live: true, amount: amountIn(rng, AMOUNT_RANGES.small), net: { ip: vip, type: 'vpn', country: egressCountry(vip) } }); }
   if (privacy) for (const type of ['vpn', 'hosting', 'tor']) { const ip = alloc.ip(type, `privacy:${privacy.index}:${type}`); benignCheckout(ctx, privacy, liveTs(ctx), { live: true, net: { ip, type, country: egressCountry(ip) } }); }
+  if (privacy) for (const type of ['vpn', 'hosting']) { const ip = alloc.ip(type, `privacy:${privacy.index}:${type}`); benignCheckout(ctx, privacy, liveTs(ctx), { live: true, net: { ip, type, country: egressCountry(ip) }, shipping: elsewhere(ctx, privacy, `forced:${type}`, 'cross') }); }   // a gift abroad over privacy egress
   for (const member of world.households.slice(0, 3)) benignCheckout(ctx, member, liveTs(ctx), { live: true });
   // every merchant, every BIN in use and every channel appear in benign traffic
   if (regular) for (const merchantId of ctx.merchants) { const ref = benignCheckout(ctx, nextRegular(), liveTs(ctx), { live: true }); ref.merchantId = merchantId; }
@@ -135,6 +158,12 @@ export function planBenign(ctx) {
   // shared egress: legitimate accounts on a VPN / hosting exit that ATO detection also saw (prefer those network types)
   const egressPool = atoLinked.filter(l => l.networkType === 'vpn' || l.networkType === 'hosting');
   const pool = egressPool.length ? egressPool : atoLinked;
-  const candidates = world.buyers.filter(x => x.persona === 'regular' || x.persona === 'traveller').slice(0, 2);
-  if (pool.length) candidates.forEach((buyer, j) => { const l = pool[j % pool.length]; benignCheckout(ctx, buyer, liveTs(ctx), { live: true, net: { ip: l.ip, type: l.networkType ?? null, country: l.country ?? null } }); });
+  // (one established and one young account; each also ships one order elsewhere, a gift abroad or a work address: I1)
+  const candidates = [...world.buyers.filter(x => x.persona === 'regular' || x.persona === 'traveller').slice(0, 2), ...world.buyers.filter(x => x.persona === 'new_legit').slice(0, 1)];
+  if (pool.length) candidates.forEach((buyer, j) => {
+    const l = pool[j % pool.length];
+    const net = { ip: l.ip, type: l.networkType ?? null, country: l.country ?? null };
+    benignCheckout(ctx, buyer, liveTs(ctx), { live: true, net });
+    benignCheckout(ctx, buyer, liveTs(ctx), { live: true, net, shipping: elsewhere(ctx, buyer, `egress:${j}`, j % 2 ? 'same' : 'cross') });
+  });
 }

@@ -5,6 +5,7 @@ import { planRun } from '../simulator/plan.js';
 import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
 import { binInfo } from '../bins.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC } from '../constants.js';
+import { shipBillKind } from '../../../agents/core/payment-risk/features.js';
 
 const hasher = createKeyedHasher('cd'.repeat(32));
 const MERCHANTS = Array.from({ length: 8 }, (_, i) => `SLR-L${String.fromCharCode(65 + i)}`);
@@ -112,7 +113,9 @@ function gateRows(seed) {
     const dims = {
       age: ageDays < 3 ? 'age<3d' : ageDays < 30 ? 'age<30d' : 'age>=30d',
       category: `cat:${v.items.resaleClass}`, amount: amt <= 5 ? 'amt<=5' : amt < 50 ? 'amt<50' : amt < 250 ? 'amt<250' : amt < 900 ? 'amt<900' : 'amt>=900',
-      ipType: `ip:${v.network.networkType}`, cardType: `card:${binInfo(v.card.bin).type}`, mismatch: v.account.country !== v.billing.country ? 'acct!=billing' : 'acct==billing', issuer: issuerClass
+      ipType: `ip:${v.network.networkType}`, cardType: `card:${binInfo(v.card.bin).type}`, mismatch: v.account.country !== v.billing.country ? 'acct!=billing' : 'acct==billing', issuer: issuerClass,
+      ship: `ship:${shipBillKind(v.billing, v.shipping)}`, shipCountry: v.billing.country !== v.shipping.country ? 'bill!=ship country' : 'bill==ship country',
+      linkedIp: LINKED.some(l => l.ip === v.ip) ? 'atoLinkedIp' : 'notLinkedIp'
     };
     return { attack: attackIds.has(v.checkoutId), dims, cells: { ...Object.fromEntries(Object.entries(f).map(([k, x]) => [`field ${k}`, x])), ...Object.fromEntries(Object.entries(views).map(([k, x]) => [`view ${k}`, x])) } };
   });
@@ -132,7 +135,10 @@ function attackOnlyCells(rows) {
 // Pairwise gate: conjunctions a scorer or model could combine (single-field gates cannot see them). Curated pairs:
 //  account-age band x {item category, amount bucket, ip type, card type (prepaid included), issuer result}  (young-account lookalikes)
 //  ip type x {amount bucket, category}   card type x amount bucket   country mismatch x ip type
-const PAIRS = [['age', 'category'], ['age', 'amount'], ['age', 'ipType'], ['age', 'cardType'], ['age', 'issuer'], ['ipType', 'amount'], ['ipType', 'category'], ['cardType', 'amount'], ['mismatch', 'ipType']];
+//  account-age band x {shipping kind, billing/shipping country mismatch}, shipping kind x {ip type, ATO-linked ip}
+//  (final review I1: young account x ship elsewhere was attack-only and is made of two scored features)
+const PAIRS = [['age', 'category'], ['age', 'amount'], ['age', 'ipType'], ['age', 'cardType'], ['age', 'issuer'], ['ipType', 'amount'], ['ipType', 'category'], ['cardType', 'amount'], ['mismatch', 'ipType'],
+  ['age', 'ship'], ['age', 'shipCountry'], ['ship', 'ipType'], ['ship', 'linkedIp']];
 // Allow-listed pair cells (legitimate mechanisms, each needs a justification). None today: every cell must have benign support.
 const ALLOW_PAIR_CELLS = new Set([]);
 function attackOnlyPairs(rows) {
