@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { ListChecks, Lock } from 'lucide-react'
 import { paymentsRequest, hasAdminToken } from './paymentsApi'
-import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, THREE_DS_LABELS } from './paymentsFormat'
+import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, errorText, THREE_DS_LABELS } from './paymentsFormat'
 
 const PAGE = 50
 const WINDOWS = [[24, '24 h'], [168, '7 d'], [720, '30 d']]
@@ -18,10 +18,10 @@ export default function CheckoutsTable() {
     if (!allowed) return
     let live = true
     setData(null)
-    paymentsRequest(`/checkouts${checkoutsQuery({ hours, band, limit: PAGE, offset })}`, { admin: true }).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(e.message) })
+    paymentsRequest(`/checkouts${checkoutsQuery({ hours, band, limit: PAGE, offset })}`, { admin: true }).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [allowed, hours, band, offset])
-  if (!allowed) return <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 text-sm text-gray-400"><Lock className="mr-2 inline h-4 w-4" />Checkout details need the admin token. Save it in the Trust &amp; Safety Command Center, then reload.</section>
+  if (!allowed) return <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 text-sm text-gray-400"><Lock className="mr-2 inline h-4 w-4" />Checkout details need the admin token. Save it on the Review Queue page, then reload.</section>
   return (
     <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

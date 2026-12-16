@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
 import { paymentsRequest } from './paymentsApi'
+import { errorText } from './paymentsFormat'
 
 const Stat = ({ label, children }) => <div className="rounded-lg bg-gray-800/60 p-3"><div className="text-xs text-gray-500">{label}</div><div className="tabular-nums text-white">{children}</div></div>
 
@@ -10,7 +11,7 @@ export default function PaymentsStatusCard() {
   const [error, setError] = useState(null)
   useEffect(() => {
     let live = true
-    paymentsRequest('/status').then(d => { if (live) setStatus(d.ingestion) }).catch(e => { if (live) setError(e.message) })
+    paymentsRequest('/status').then(d => { if (live) setStatus(d.ingestion) }).catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [])
   const s = status

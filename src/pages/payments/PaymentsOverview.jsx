@@ -5,6 +5,7 @@ import PaymentsStatusCard from '../../components/payments/PaymentsStatusCard'
 import PaymentsScoresCard from '../../components/payments/PaymentsScoresCard'
 import IssuerOutcomesCard from '../../components/payments/IssuerOutcomesCard'
 import { paymentsRequest } from '../../components/payments/paymentsApi'
+import { errorText } from '../../components/payments/paymentsFormat'
 
 // The API snaps the requested window up to one of exactly these and reports the value it used.
 const WINDOWS = [[1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '7 d'], [720, '30 d']]
@@ -16,7 +17,7 @@ export default function PaymentsOverview() {
   useEffect(() => {
     let live = true
     setData(null)
-    paymentsRequest(`/overview?hours=${hours}`).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(e.message) })
+    paymentsRequest(`/overview?hours=${hours}`).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [hours])
   const shown = Number.isFinite(data?.hours) ? data.hours : hours
@@ -37,8 +38,8 @@ export default function PaymentsOverview() {
       </div>
       {error && <p className="text-sm text-red-300">{error}</p>}
       <PaymentsStatusCard />
-      <PaymentsScoresCard data={data} />
-      <IssuerOutcomesCard data={data} />
+      <PaymentsScoresCard data={data} error={error} />
+      <IssuerOutcomesCard data={data} error={error} />
     </div>
   )
 }

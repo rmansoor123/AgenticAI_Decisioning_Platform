@@ -1,7 +1,7 @@
 // backend/services/payments/__tests__/ui-payments-format.test.js — R8: pure UI helpers; static checks on the pages.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { BAND_CLASS, fmtUsd, paymentsBinBand, issuerText, shippingText, checkoutsQuery, THREE_DS_LABELS } from '../../../../src/components/payments/paymentsFormat.js';
+import { BAND_CLASS, fmtUsd, paymentsBinBand, issuerText, shippingText, checkoutsQuery, THREE_DS_LABELS, errorText } from '../../../../src/components/payments/paymentsFormat.js';
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
 const FILES = ['components/payments/PaymentsStatusCard.jsx', 'components/payments/PaymentsScoresCard.jsx', 'components/payments/IssuerOutcomesCard.jsx', 'components/payments/CheckoutsTable.jsx', 'pages/payments/PaymentsOverview.jsx', 'pages/payments/Checkouts.jsx'];
@@ -23,6 +23,13 @@ describe('payments UI helpers', () => {
     expect(THREE_DS_LABELS.challenge_failed).toBe('challenge failed');
     expect(shippingText({ shipping: 'cross_border', billingCountry: 'US', shippingCountry: 'DE' })).toBe('US → DE (cross-border)');
     expect(shippingText({ shipping: 'none', billingCountry: 'US', shippingCountry: 'US' })).toBe('US (billing address)');
+  });
+  it('renders an unknown shipping kind as unknown and points a rejected token to the Review Queue', () => {
+    expect(shippingText({ shipping: null, billingCountry: 'US', shippingCountry: null })).toBe('unknown');
+    expect(shippingText({ shipping: 'same_country', billingCountry: 'US', shippingCountry: 'US' })).toBe('US (other address)');
+    expect(errorText({ status: 403, message: 'Forbidden' })).toMatch(/Review Queue/);
+    expect(errorText({ status: 401, adminRequired: true, message: 'x' })).toMatch(/Review Queue/);
+    expect(errorText({ status: 500, message: 'boom' })).toBe('boom');
   });
   it('builds only documented query strings', () => {
     expect(checkoutsQuery({ hours: 24, band: 'high', limit: 50, offset: 0 })).toBe('?hours=24&band=high&limit=50&offset=0');

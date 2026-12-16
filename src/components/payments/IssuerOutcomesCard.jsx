@@ -4,12 +4,12 @@ import { THREE_DS_LABELS, fmtUsd } from './paymentsFormat'
 
 const Tile = ({ label, value }) => <div className="rounded-lg bg-gray-800/60 p-3"><div className="text-xs text-gray-500">{label}</div><div className="text-lg font-semibold tabular-nums text-white">{value}</div></div>
 
-export default function IssuerOutcomesCard({ data }) {
+export default function IssuerOutcomesCard({ data, error }) {
   const c = data?.checkouts
   return (
     <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><CreditCard className="h-4 w-4" />Issuer and 3-D Secure (simulated)</h2>
-      {!c && <p className="text-sm text-gray-500">Loading…</p>}
+      {!c && (error ? <p className="text-sm text-red-300">Could not load: {error}</p> : <p className="text-sm text-gray-500">Loading…</p>)}
       {c && (
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

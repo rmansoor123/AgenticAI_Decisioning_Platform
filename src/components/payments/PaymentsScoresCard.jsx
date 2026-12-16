@@ -2,13 +2,13 @@
 import { BarChart3 } from 'lucide-react'
 import { BAND_CLASS, BAND_BAR, paymentsBinBand } from './paymentsFormat'
 
-export default function PaymentsScoresCard({ data }) {
+export default function PaymentsScoresCard({ data, error }) {
   const s = data?.scores
   const max = Math.max(1, ...(s?.histogram || []).map(b => b.count))
   return (
     <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><BarChart3 className="h-4 w-4" />Checkout scores</h2>
-      {!s && <p className="text-sm text-gray-500">Loading…</p>}
+      {!s && (error ? <p className="text-sm text-red-300">Could not load: {error}</p> : <p className="text-sm text-gray-500">Loading…</p>)}
       {s && s.scored === 0 && <p className="text-sm text-gray-500">No scored checkouts in this window. Run the simulator (npm run payments:simulate -- --help).</p>}
       {s && s.scored > 0 && (
         <>

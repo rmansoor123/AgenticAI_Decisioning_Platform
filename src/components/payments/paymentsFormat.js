@@ -30,6 +30,7 @@ export function issuerText(issuer) {
 }
 
 export function shippingText(c) {
+  if (c.shipping !== 'none' && c.shipping !== 'cross_border' && c.shipping !== 'same_country') return 'unknown'
   if (c.shipping === 'none') return `${c.billingCountry} (billing address)`
   return c.shipping === 'cross_border' ? `${c.billingCountry} → ${c.shippingCountry} (cross-border)` : `${c.shippingCountry} (other address)`
 }
@@ -40,4 +41,10 @@ export function checkoutsQuery({ hours, band, limit, offset }) {
   q.set('limit', String(limit))
   q.set('offset', String(offset))
   return `?${q.toString()}`
+}
+
+/** Error line for a failed request: a rejected admin token (401/403) says where to set it, like the ATO pages. */
+export function errorText(e) {
+  if (e?.adminRequired || e?.status === 401 || e?.status === 403) return 'The admin token was rejected (set it on the Review Queue page).'
+  return e?.migrationRequired ? 'Apply migration 026 first.' : (e?.message || 'Request failed')
 }
