@@ -35,6 +35,7 @@
     "ato:benchmark": "node backend/evaluation/ato/benchmark-cli.js",
     "payments:simulate": "node backend/services/payments/simulator/cli.js",
     "payments:calibrate": "node backend/evaluation/payments/calibrate-cli.js",
+    "payments:replay-run": "node backend/evaluation/payments/replay-run.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
