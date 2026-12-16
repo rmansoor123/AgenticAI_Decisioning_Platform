@@ -36,6 +36,12 @@ describe('026-payments-checkout migration', () => {
   });
   it('the Postgres twin and init-postgres.sql carry the same DDL; idempotent; no destructive statement; registered; id map', () => {
     for (const text of [read('../../../shared/common/migrations/026-payments-checkout.pg.sql'), read('../../../shared/common/init-postgres.sql')]) for (const s of PG) expect(text).toContain(s);
+    const norm = (x) => x.replace(/\s+/g, ' ').trim();
+    const pgBody = read('../../../shared/common/migrations/026-payments-checkout.pg.sql').split('\n').filter(l => !l.startsWith('--')).join('\n');
+    expect(norm(read('../../../shared/common/init-postgres.sql'))).toContain(norm(pgBody));
+    for (const t of Object.keys(PAYMENTS_TABLES)) expect(norm(pgBody)).toContain(`${t} (`);
+    expect(pgBody.match(/created_at TIMESTAMPTZ NOT NULL DEFAULT NOW\(\),\s+updated_at TIMESTAMPTZ/g)).toHaveLength(4);
+    expect(pgBody).toContain("CREATE INDEX IF NOT EXISTS idx_pay_cards_fp ON pay_cards ((data->>'fingerprint'));");
     expect(read('../../../shared/common/migrations/026-payments-checkout.pg.sql')).not.toMatch(/\bDROP\b|\bTRUNCATE\b|\bDELETE\b/);
     expect(read('../../../shared/common/migrations/index.js')).toMatch(/version: '026', name: 'payments-checkout'/);
     const db = read('../../../shared/common/database.js');
@@ -47,5 +53,10 @@ describe('026-payments-checkout migration', () => {
     expect(isMissingPaymentsTable(new Error('no such table: pay_scores'))).toBe(true);
     expect(isMissingPaymentsTable(Object.assign(new Error('relation "auth_events" does not exist'), { code: '42P01' }))).toBe(false);
     expect(isMissingPaymentsTable(new Error('connection refused'))).toBe(false);
+    expect(isMissingPaymentsTable(Object.assign(new Error('column "x" of relation "pay_checkouts" does not exist'), { code: '42703' }))).toBe(false);
+    expect(isMissingPaymentsTable(new Error('column "x" of relation "pay_checkouts" does not exist'))).toBe(false);
+    expect(isMissingPaymentsTable(Object.assign(new Error('relation "pay_cards" does not exist'), { code: '42P01' }))).toBe(true);
+    expect(isMissingPaymentsTable(new Error('no such table: auth_events'))).toBe(false);
+    expect(isMissingPaymentsTable(null)).toBe(false);
   });
 });
