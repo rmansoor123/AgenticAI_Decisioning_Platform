@@ -1,0 +1,207 @@
+// backend/services/payments/ingestion.js
+/**
+ * Kafka payments.checkout + payments.issuer -> pay_cards / pay_scores / pay_checkouts (plan P1 rulings 3, 6, 9, 11, 12).
+ * Checkout order: validate (PAN guard first, strict keys) -> BIN table -> duplicate / conflict check -> card upsert ->
+ * score (reads earlier rows only) -> pay_scores -> pay_checkouts LAST (the commit marker) -> risk event (high/critical).
+ * Issuer events merge into the checkout row; one that arrives first creates a stub the checkout merges into. One serial
+ * loop (the domain-neutral createSerialPollLoop) polls both consumer groups, so the two writers never interleave. Never throws; a failed attempt is retried once
+ * and then counted (failed, lastFailureCode). Logs carry an event id and a code only (no payload, no card or address data,
+ * no IP). The raw IP and device fingerprint exist only in memory: they are keyed (HMAC) and dropped.
+ */
+import { normalizeCheckoutEvent, normalizeIssuerEvent } from '../../agents/core/payment-risk/event-schema.js';
+import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
+import { percentiles } from '../../agents/core/account-security/stats.js';
+import { ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
+import { createSerialPollLoop } from '../../agents/core/payment-risk/poll-loop.js';
+import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, errorCode } from './constants.js';
+import { binInfo } from './bins.js';
+import { CheckoutStore, ScoreStore, CardStore } from './stores.js';
+import { CheckoutHistory } from './history.js';
+import { AtoLinkage } from './ato-linkage.js';
+import { createPaymentsScorer } from './scoring.js';
+import { createRiskEventWriter } from './risk-events.js';
+
+const LATENCY_WINDOW = 1000;
+const MAX_POLL_BACKOFF_MS = 10000;
+const TOPICS = Object.freeze([CHECKOUT_TOPIC, ISSUER_TOPIC]);
+
+function parseValue(raw) {
+  if (typeof raw !== 'string') return raw;
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+/** Echo an id only when it is a well-formed, digit-run-free event id (never raw untrusted text). */
+const safeEventId = (v) => (typeof v?.eventId === 'string' && ENTITY_ID_RE.test(v.eventId) && !/\d{13,}/.test(v.eventId) ? v.eventId : null);
+const storedIssuer = (i) => ({ eventId: i.eventId, ts: i.ts, decision: i.decision, responseCode: i.responseCode, threeDS: i.threeDS, liabilityShift: i.liabilityShift });
+
+export function toStoredCheckout(e, issuer, ingestedAt) {
+  return {
+    checkoutId: e.checkoutId, eventId: e.eventId, ts: e.ts, runId: e.runId, simulated: true, buyerId: e.accountId,
+    accountCreatedAt: e.account.createdAt, accountCountry: e.account.country, merchantId: e.merchantId,
+    cardToken: e.card.token, cardFingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4,
+    cardBrand: e.cardInfo.brand, cardType: e.cardInfo.type, cardCountry: e.cardInfo.country,
+    deviceKey: e.deviceKey, ipKey: e.ipKey, ipCountry: e.network.ipCountry, networkType: e.network.networkType,
+    billingHash: e.billing.hash, billingCountry: e.billing.country, shippingHash: e.shipping.hash, shippingCountry: e.shipping.country,
+    amount: e.amount, currency: e.currency, itemCount: e.items.count, resaleClass: e.items.resaleClass, channel: e.channel,
+    issuer: issuer ?? null, ingestedAt
+  };
+}
+
+export class PaymentsIngestion {
+  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, groupId, consumerId, pollMs, batch, clock, log });
+    this.groups = [];
+    this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: MAX_POLL_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
+    this.latencies = [];
+    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+  }
+
+  _reject(reason, eventId) {
+    this.stats.rejected++;
+    this.stats.rejectedBy[reason] = (this.stats.rejectedBy[reason] || 0) + 1;
+    return { status: 'rejected', eventId, reason };
+  }
+
+  _fail(eventId, err) {
+    const code = errorCode(err);
+    this.stats.failed++;
+    this.stats.lastFailureCode = code;
+    this.log(`[payments] ingest failed for ${eventId ?? 'an unparsed event'}: ${code}`);
+    return { status: 'failed', eventId, reason: code };
+  }
+
+  async ingest(topic, raw) {
+    this.stats.received++;
+    if (!TOPICS.includes(topic)) return this._reject('unknown_topic', null);
+    const value = parseValue(raw);
+    const isCheckout = topic === CHECKOUT_TOPIC;
+    let n;
+    try {
+      n = isCheckout ? normalizeCheckoutEvent(value, { accountField: ACCOUNT_FIELD }) : normalizeIssuerEvent(value, { accountField: ACCOUNT_FIELD });
+    } catch (err) {
+      return this._fail(null, err);
+    }
+    if (!n.ok) return this._reject(n.reason, n.reason === 'pan_like_value' ? null : safeEventId(value));
+    if (!BUYER_ID_RE.test(n.event.accountId)) return this._reject('account_id', n.event.eventId);   // A18
+    const info = isCheckout ? binInfo(n.event.card.bin) : null;
+    if (isCheckout && !info) return this._reject('unknown_bin', n.event.eventId);
+    const once = () => (isCheckout ? this._checkoutOnce(n, info) : this._issuerOnce(n.event));
+    try {
+      return await once();
+    } catch {
+      this.stats.retried++;
+    }
+    try {
+      return await once();   // one retry: every write before the commit marker is safe to repeat
+    } catch (err) {
+      return this._fail(n.event.eventId, err);
+    }
+  }
+
+  async _checkoutOnce({ event, transient }, info) {
+    const existing = await this.stores.checkouts.get(event.checkoutId);
+    if (existing?.eventId) {
+      if (existing.eventId === event.eventId) { this.stats.duplicates++; return { status: 'duplicate', eventId: event.eventId }; }
+      return this._reject('checkout_conflict', event.eventId);
+    }
+    if (existing && existing.buyerId !== event.accountId) return this._reject('issuer_account_mismatch', event.eventId);
+    if (existing && existing.runId !== event.runId) return this._reject('issuer_run_mismatch', event.eventId);
+    const e = { ...event, cardInfo: { brand: info.brand, type: info.type, country: info.country }, deviceKey: this.hasher.hash('device', transient.deviceFingerprint), ipKey: this.hasher.hash('ip', transient.ip) };
+    await this.stores.cards.upsert({ cardToken: e.card.token, fingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4, brand: info.brand, type: info.type, country: info.country, ts: e.ts, runId: e.runId, simulated: true });
+    const { raw: _raw, signal: _signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
+    if (score.inputsUnavailable?.includes('ato_linkage')) this.stats.linkageUnavailable++;
+    await this.stores.scores.put({ checkoutId: e.checkoutId, ts: e.ts, runId: e.runId, simulated: true, merchantId: e.merchantId, ...score });
+    const now = new Date(this.clock()).toISOString();
+    const row = toStoredCheckout(e, existing?.issuer ?? null, now);
+    await this.stores.checkouts.put(row);   // the commit marker (ruling 11)
+    this.stats.ingested++;
+    this.stats.lastEventTs = e.ts;
+    this.stats.lastIngestedAt = now;
+    if (Number.isFinite(score.computedMs)) { this.latencies.push(score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
+    await this._riskEvent(row, score);
+    return { status: 'ingested', eventId: e.eventId, checkoutId: e.checkoutId, band: score.band };
+  }
+
+  async _issuerOnce(i) {
+    const existing = await this.stores.checkouts.get(i.checkoutId);
+    if (existing?.issuer) {
+      if (existing.issuer.eventId === i.eventId) { this.stats.duplicates++; return { status: 'duplicate', eventId: i.eventId }; }
+      return this._reject('issuer_conflict', i.eventId);
+    }
+    if (existing && existing.buyerId !== i.accountId) return this._reject('issuer_account_mismatch', i.eventId);
+    if (existing && existing.runId !== i.runId) return this._reject('issuer_run_mismatch', i.eventId);
+    const next = existing
+      ? { ...existing, issuer: storedIssuer(i) }
+      : { checkoutId: i.checkoutId, runId: i.runId, simulated: true, buyerId: i.accountId, pendingCheckout: true, issuer: storedIssuer(i) };
+    await this.stores.checkouts.put(next);
+    if (existing) this.stats.issuerIngested++; else this.stats.issuerPending++;
+    return { status: existing ? 'ingested' : 'pending', eventId: i.eventId, checkoutId: i.checkoutId };
+  }
+
+  /** Never throws: a risk-event failure is counted and logged by code; the checkout stays committed. */
+  async _riskEvent(row, score) {
+    try {
+      const r = await this.riskEvents.write({ checkout: row, score });
+      if (r === 'written') this.stats.riskEvents++;
+      else if (r === 'capped') this.stats.riskEventsCapped++;
+    } catch (err) {
+      this.stats.riskEventsFailed++;
+      this.log(`[payments] risk event failed for ${row.checkoutId}: ${errorCode(err)}`);
+    }
+  }
+
+  async start({ streaming }) {
+    await this.stop();
+    if (!streaming?.createConsumerGroup) throw Object.assign(new Error('streaming engine unavailable'), { code: 'streaming_unavailable' });
+    this.groups = TOPICS.map((topic) => {
+      const group = streaming.createConsumerGroup(this.groupId, topic);
+      group.addConsumer?.(this.consumerId);
+      return { topic, group };
+    });
+    this.loop.start(this.pollMs);
+  }
+
+  async stop() {
+    await this.loop.stop();   // no further tick, waits for the one in flight (A5)
+    const groups = this.groups;
+    this.groups = [];
+    for (const { group } of groups) group?.removeConsumer?.(this.consumerId);
+  }
+
+  /** One serial pass: checkout group, then issuer group (ruling 6: the two writers never interleave). */
+  async _poll() {
+    const groups = this.groups;
+    let n = 0;
+    for (const { topic, group } of groups) {
+      const messages = (await group.poll(this.consumerId, this.batch)) || [];
+      for (const m of messages) { await this.ingest(topic, m.value); n++; }
+    }
+    return n;
+  }
+
+  _consumerReady() {
+    if (!this.groups.length) return false;
+    return this.groups.every(({ group }) => ('_kafkaConsumer' in group ? Boolean(group._kafkaConsumer) : true));
+  }
+
+  status() {
+    const consumerReady = this._consumerReady();
+    const { running, backoffMs, lastErrorCode } = this.loop.status();
+    return {
+      checkoutTopic: CHECKOUT_TOPIC, issuerTopic: ISSUER_TOPIC, groupId: this.groupId, keyId: this.hasher.keyId,
+      consuming: Boolean(this.groups.length && running && consumerReady), consumerReady, pollBackoffMs: backoffMs, lastPollErrorCode: lastErrorCode,
+      ...this.stats, rejectedBy: { ...this.stats.rejectedBy }, latencyMs: percentiles(this.latencies), ...(this.linkage?.status?.() || {})
+    };
+  }
+}
+
+export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage } = {}) {
+  const hasher = createKeyedHasher(secret);   // throws hash_key_invalid
+  const stores = { checkouts: new CheckoutStore({ getDb }), scores: new ScoreStore({ getDb }), cards: new CardStore({ getDb }) };
+  const atoLinkage = linkage === undefined ? new AtoLinkage({ getDb }) : linkage;
+  return new PaymentsIngestion({
+    stores, hasher, linkage: atoLinkage, history: new CheckoutHistory({ checkouts: stores.checkouts, linkage: atoLinkage }),
+    scorer: scorer ?? createPaymentsScorer(weights ? { weights } : {}),
+    riskEvents: createRiskEventWriter({ getDb, ...(clock ? { clock } : {}), enabled: riskEventsEnabled }),
+    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {})
+  });
+}
