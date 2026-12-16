@@ -72,6 +72,12 @@ describe('private topics', () => {
     expect(published.map(p => p.type)).toEqual(['risk:event']);
   });
 
+  it('the in-process engine does not bridge payments.checkout either', () => {
+    const engine = getStreamEngine();
+    engine.produce('payments.checkout', 'BYR-X', { ip: '100.72.0.1' });
+    expect(published).toEqual([]);
+  });
+
   it('the in-process engine delivers auth.events to its consumer group via poll() without publishing to the bus', () => {
     const engine = getStreamEngine();
     const group = engine.createConsumerGroup('g-priv-mem', 'auth.events');

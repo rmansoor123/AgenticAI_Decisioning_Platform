@@ -2,9 +2,9 @@
 // privacy guard, so the producer, the consumer and the "never bridged" rule cannot drift apart.
 export { PAYMENTS_CHECKOUT_TOPIC as CHECKOUT_TOPIC, PAYMENTS_ISSUER_TOPIC as ISSUER_TOPIC, PAYMENTS_DISPUTES_TOPIC as DISPUTES_TOPIC } from '../../streaming/private-topics.js';
 export { RUN_ID_RE, ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
-export { CHECKOUT_ID_RE } from '../../agents/core/payment-risk/event-schema.js';
+export { CHECKOUT_ID_RE, TS_RE } from '../../agents/core/payment-risk/event-schema.js';
 export { errorCode } from '../../agents/core/account-security/fields.js';
-export { CODE_RE, TS_RE } from '../ato/constants.js';
+export { CODE_RE } from '../ato/constants.js';
 
 export const INGESTION_GROUP = 'payments-ingestion';    // KafkaJS groups payments-ingestion-payments-checkout / -payments-issuer
 export const ACCOUNT_FIELD = 'buyerId';                 // the wire and storage name of the paying account

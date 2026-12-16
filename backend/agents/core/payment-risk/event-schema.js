@@ -21,13 +21,14 @@ export const IPV4_RE = new RegExp(`^${OCTET}(?:\\.${OCTET}){3}$`);
 
 /** A16: accepts any ISO-8601 UTC instant (seconds required, optional 1-3 fraction digits, Z) and returns the canonical
  *  new Date(x).toISOString() form, or null. Canonical form keeps text ordering of ts correct downstream. */
-const TS_IN_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+/** Instant grammar defined once; services/payments re-exports it. Floor of 1970 is enforced in canonTs. */
+export const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 function canonTs(v) {
-  if (typeof v !== 'string' || !TS_IN_RE.test(v)) return null;
+  if (typeof v !== 'string' || !TS_RE.test(v)) return null;
   const ms = Date.parse(v);
   if (!Number.isFinite(ms)) return null;
   const iso = new Date(ms).toISOString();
-  return iso.slice(0, 19) === v.slice(0, 19) ? iso : null;   // a rolled-over date (Feb 30 -> Mar 2) is invalid, not corrected
+  return iso.slice(0, 19) === v.slice(0, 19) && ms >= 0 ? iso : null;   // floor: 1970-01-01 (epoch)   // a rolled-over date (Feb 30 -> Mar 2) is invalid, not corrected
 }
 
 /** Ids come from the shared ENTITY_ID_RE grammar, which allows dots and colons; a raw IP must never ride inside an id of

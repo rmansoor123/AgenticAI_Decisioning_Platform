@@ -1,6 +1,8 @@
 // Task 4 (rulings 4-6): topics derived from the privacy guard, the hash-key rule, the synthetic BIN table, masks.
 import { describe, it, expect } from 'vitest';
-import { CHECKOUT_TOPIC, ISSUER_TOPIC, DISPUTES_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE } from '../constants.js';
+import { CHECKOUT_TOPIC, ISSUER_TOPIC, DISPUTES_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, TS_RE } from '../constants.js';
+import { TS_RE as CORE_TS_RE } from '../../../agents/core/payment-risk/event-schema.js';
+import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
 import { isPrivateTopic, PRIVATE_TOPICS } from '../../../streaming/private-topics.js';
 import { resolvePaymentsHashKey } from '../hash-key.js';
 import { BINS, BIN_TABLE_VERSION, binInfo, SCA_COUNTRIES } from '../bins.js';
@@ -36,8 +38,24 @@ describe('resolvePaymentsHashKey (ruling 4)', () => {
       expect(JSON.stringify(r)).not.toContain(k.slice(0, 8));
     }
     const good = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: TEST_KEY });
-    expect(good.keyId).not.toContain(TEST_KEY.slice(0, 8));
-    expect(good.keyId).toHaveLength(8);
+  });
+  it('the success result never exposes the secret enumerably; hashing still works', () => {
+    const r = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: TEST_KEY });
+    const probes = [JSON.stringify(r), JSON.stringify(Object.keys(r)), JSON.stringify({ ...r }), JSON.stringify(Object.entries(r))];
+    for (const text of probes) for (let i = 0; i + 8 <= 64; i += 8) expect(text).not.toContain(TEST_KEY.slice(i, i + 8));
+    expect(Object.keys(r).sort()).toEqual(['keyId', 'ok']);
+    expect(r.secret).toBe(TEST_KEY);                                  // still readable by the caller that needs it
+    expect(createKeyedHasher(r.secret).hash('card', 'v')).toBe(createKeyedHasher(TEST_KEY).hash('card', 'v'));
+  });
+  it('keyId is a stable HMAC-derived id: same key same id, different key different id, not a slice of the key', () => {
+    const a = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: TEST_KEY }).keyId;
+    const b = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: ` ${TEST_KEY}\n` }).keyId;
+    const other = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: 'cd'.repeat(32) }).keyId;
+    expect(a).toMatch(/^[0-9a-f]{8}$/);
+    expect(b).toBe(a);
+    expect(other).not.toBe(a);
+    expect(TEST_KEY.includes(a)).toBe(false);
+    expect(a).not.toBe(TEST_KEY.slice(0, 8));
   });
   it('a 64-hex key resolves with a key id; there is no fallback to other secrets', () => {
     const r = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: ` ${TEST_KEY}\n` });
@@ -64,11 +82,22 @@ describe('synthetic BIN table (ruling 5)', () => {
   });
 });
 
+describe('ts grammar is defined once', () => {
+  it('services/payments re-exports the payment-risk core regex', () => {
+    expect(TS_RE).toBe(CORE_TS_RE);
+  });
+});
+
 describe('masks', () => {
   it('buyer ids keep the prefix and last four; last 4 is shown behind dots', () => {
     expect(maskBuyerId('BYR-ABCDEFGHIJ')).toBe('BYR-…GHIJ');
     expect(maskBuyerId('SLR-1')).toBeNull();
     expect(maskLast4('4242')).toBe('•••• 4242');
     expect(maskLast4('42')).toBe('••••');
+    expect(maskBuyerId('BYR-ABCD')).toBe('BYR-…CD');                 // short body: never the whole id
+    expect(maskBuyerId('BYR-ABCDEF')).toBe('BYR-…EF');
+    expect(maskBuyerId('BYR-ABCDEFG')).toBe('BYR-…DEFG');
+    for (const id of ['BYR-ABCD', 'BYR-ABCDEF', 'BYR-ABCDEFG', 'BYR-' + 'Z'.repeat(40)]) expect(maskBuyerId(id).length).toBeLessThan(id.length);
+    expect(maskBuyerId('BYR-' + 'Q'.repeat(20) + 'WXYZ')).toBe('BYR-…WXYZ');
   });
 });

@@ -70,6 +70,14 @@ describe('normalizeCheckoutEvent', () => {
     const e = ok(); e.account.createdAt = '2026-01-02T00:00:00Z';
     expect(normalizeCheckoutEvent(e, opts).event.account.createdAt).toBe('2026-01-02T00:00:00.000Z');
   });
+  it('ts and account.createdAt before 1970 are rejected (year floor)', () => {
+    expect(normalizeCheckoutEvent({ ...ok(), ts: '1969-12-31T23:59:59Z' }, opts)).toEqual({ ok: false, reason: 'ts' });
+    expect(normalizeCheckoutEvent({ ...ok(), ts: '0000-01-01T00:00:00Z' }, opts)).toEqual({ ok: false, reason: 'ts' });
+    const e = ok(); e.account.createdAt = '1969-06-01T00:00:00Z';
+    expect(normalizeCheckoutEvent(e, opts)).toEqual({ ok: false, reason: 'account' });
+    const f = ok(); f.ts = '1970-01-01T00:00:00Z'; f.account.createdAt = '1970-01-01T00:00:00Z';
+    expect(normalizeCheckoutEvent(f, opts).ok).toBe(true);
+  });
   it('hash and ip formats are derived once: shared regexes accept keyed hashes only', () => {
     expect(CARD_FINGERPRINT_RE.test(h.hash('card', 'x'))).toBe(true);
     expect(CARD_FINGERPRINT_RE.test(h.hash('address', 'x'))).toBe(false);

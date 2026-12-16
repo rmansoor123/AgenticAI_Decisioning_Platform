@@ -8,5 +8,8 @@ export function resolvePaymentsHashKey(env = process.env) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return { ok: false, reason: 'hash_key_missing' };
   const secret = String(raw).trim();
   if (!HASH_SECRET_RE.test(secret)) return { ok: false, reason: 'hash_key_invalid' };
-  return { ok: true, secret, keyId: createKeyedHasher(secret).keyId };
+  // `secret` is non-enumerable: logging, spreading or JSON-serialising the result cannot leak it; callers read r.secret.
+  const result = { ok: true, keyId: createKeyedHasher(secret).keyId };
+  Object.defineProperty(result, 'secret', { value: secret, enumerable: false, writable: false });
+  return result;
 }
