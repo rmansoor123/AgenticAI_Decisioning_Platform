@@ -6,6 +6,8 @@ import { EventStore } from '../../agents/core/account-security/events.js';
 import { errorCode } from './constants.js';
 
 export const ATO_LINKAGE_DAYS = 7;
+// Known limit (controller ruling, P1): only the newest 200 ATO events per IP in the 7-day window are scanned; an older
+// high-band event on a busier IP reads as unlinked (fail-open signal; bounded read keeps scoring latency flat).
 export const ATO_LINKAGE_SCAN = 200;
 
 export class AtoLinkage {
