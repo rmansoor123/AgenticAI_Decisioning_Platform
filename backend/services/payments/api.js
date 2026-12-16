@@ -19,6 +19,9 @@ import { INGESTION_STATUS_KEYS, componentStatus } from './status-view.js';
 export const MAX_HOURS = 720;
 export const OVERVIEW_TTL_MS = 20000;
 export const CHECKOUTS_PAGE_MAX = 200;
+/** /overview windows snap UP to one of these, so the open route has five cache keys, not 720 (read amplification bound). */
+export const OVERVIEW_HOURS = Object.freeze([1, 6, 24, 168, 720]);
+const snapHours = (h) => OVERVIEW_HOURS.find(x => x >= h) ?? MAX_HOURS;
 const MAX_OFFSET = 10000;
 const WINDOW_SCAN = 20000;
 const sinceOf = (hours, nowMs) => new Date(nowMs - hours * 3600e3).toISOString();
@@ -69,7 +72,7 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, adminRead = requir
 
   router.get('/overview', async (req, res) => {
     try {
-      const hours = intParam(req.query, 'hours', 24, 1, MAX_HOURS);
+      const hours = snapHours(intParam(req.query, 'hours', 24, 1, MAX_HOURS));
       const data = await cache.get(hours, async () => {
         const since = sinceOf(hours, now());
         const [s, c] = await Promise.all([scores().listWindow({ sinceIso: since, limit: WINDOW_SCAN }), checkouts().listWindow({ sinceIso: since, limit: WINDOW_SCAN })]);

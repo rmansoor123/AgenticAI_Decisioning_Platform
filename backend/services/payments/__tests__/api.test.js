@@ -9,6 +9,8 @@ import { AtoLinkage } from '../ato-linkage.js';
 import { INGESTION_STATUS_KEYS, INGESTION_STATUS_WITHHELD } from '../status-view.js';
 import { createPaymentsRiskRouter, CHECKOUTS_PAGE_MAX } from '../api.js';
 import { checkoutEvent, issuerEvent, TEST_KEY } from './helpers/events.js';
+import { withCheckDigit } from '../../../agents/core/payment-risk/__tests__/helpers/luhn.js';
+import { luhnValid } from '../../../agents/core/payment-risk/pan-guard.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC } from '../constants.js';
 
 const TOKEN = 'test-admin-token';
@@ -127,7 +129,8 @@ describe('status whitelist covers the real status() key sets', () => {
 describe('adversarial injected rows never reach any response', () => {
   it('raw IP, PAN-shaped string and token in unexpected fields are absent from open and admin responses', async () => {
     const db = fakeQueryDb();
-    const PAN_SHAPED = '4' + '1'.repeat(15);
+    const PAN_SHAPED = withCheckDigit('4' + '1'.repeat(14));   // Luhn-valid, built at runtime: no PAN literal in the file
+    expect(luhnValid(PAN_SHAPED)).toBe(true);
     const evil = { rawIp: '203.0.113.77', ip: '203.0.113.78', note: PAN_SHAPED, pan: PAN_SHAPED, token: 'ctok_zzzzzzzzzzzzzzzzzzzzzzzz', secret: 'sekret-value-xyz' };
     const ing2 = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, linkage: null, log: () => {}, clock: () => NOW });
     await ing2.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: 'PCE-ADV-000001', checkoutId: 'CHK-ADV-000001', ts: '2026-12-10T12:05:00.000Z' }));
@@ -143,10 +146,40 @@ describe('adversarial injected rows never reach any response', () => {
     try {
       const u = (p, t) => fetch(`http://127.0.0.1:${srv.address().port}${p}`, { headers: t ? { 'X-Safety-Admin-Token': t } : {} }).then(x => x.text());
       const bodies = [await u('/a/status'), await u('/a/overview?hours=720'), await u('/a/checkouts?hours=720', TOKEN), await u('/a/checkouts?hours=720&band=low', TOKEN), await u('/a/checkouts?hours=720&band=high', TOKEN)];
-      for (const b of bodies) expect(b).not.toMatch(/203\.0\.113|4111111111111111|ctok_|sekret|cfp_|adr_|dvk_|ipk_|dfp_|990001/);
+      for (const b of bodies) expect(b).not.toContain(PAN_SHAPED);
+      for (const b of bodies) expect(b).not.toMatch(/203\.0\.113|ctok_|sekret|cfp_|adr_|dvk_|ipk_|dfp_|990001/);
       expect(bodies[2]).toContain('CHK-ADV-000001');   // the admin row really was returned
       expect(bodies[0]).toContain('"ingested":1');
       for (const b of [bodies[0], bodies[1]]) expect(b).not.toMatch(/CHK-|BYR-|SLR-/);
     } finally { srv.close(); }
+  });
+});
+
+describe('/overview cache and window snapping', () => {
+  it('serves a second request within the TTL without touching the database; reloads after it', async () => {
+    const db = fakeQueryDb();
+    let queries = 0;
+    const counted = { ...db, query: (...a) => { queries++; return db.query(...a); }, getById: (...a) => db.getById(...a) };
+    let t = NOW;
+    const app = express();
+    app.use('/c', createPaymentsRiskRouter({ getDb: () => counted, getRuntime: () => null, adminRead: requireSafetyAdminRead({ getToken: () => TOKEN }), now: () => t, overviewTtlMs: 1000 }));
+    const srv = await new Promise(r => { const s2 = app.listen(0, () => r(s2)); });
+    const u = (p) => fetch(`http://127.0.0.1:${srv.address().port}${p}`).then(x => x.json());
+    try {
+      await u('/c/overview?hours=24');
+      const first = queries;
+      expect(first).toBeGreaterThan(0);
+      await Promise.all([u('/c/overview?hours=24'), u('/c/overview?hours=20')]);   // 20 snaps to the 24 bucket: same key
+      expect(queries).toBe(first);
+      t += 1500;
+      await u('/c/overview?hours=24');
+      expect(queries).toBeGreaterThan(first);
+    } finally { srv.close(); }
+  });
+  it('snaps hours up to a fixed set, so distinct cache keys are bounded', async () => {
+    expect((await get('/p/overview?hours=2')).body.data.hours).toBe(6);
+    expect((await get('/p/overview?hours=169')).body.data.hours).toBe(720);
+    expect((await get('/p/overview?hours=1')).body.data.hours).toBe(1);
+    expect((await get('/p/overview?hours=721')).status).toBe(400);
   });
 });
