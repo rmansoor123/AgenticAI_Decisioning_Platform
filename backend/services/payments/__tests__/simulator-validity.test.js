@@ -32,7 +32,7 @@ describe('simulator plan validity', () => {
       const strings = [];
       const walk = (v) => { if (typeof v === 'string') strings.push(v); else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
       p.events.forEach(e => walk(e.value));
-      const words = [...PATTERNS, 'probe', 'enum', 'taker', 'mule', 'linked', 'label', 'ground'];   // hash bodies use letters a-p only, so these cannot occur by chance
+      const words = [...PATTERNS, 'probe', 'enum', 'taker', 'mule', 'ground'];   // each contains a letter outside a-p, so a hash body cannot spell it by chance
       for (const s of new Set(strings)) for (const w of words) expect(s.toLowerCase(), `${s} ~ ${w}`).not.toContain(w);
       const keys = new Set(p.events.flatMap(e => Object.keys(e.value)));
       for (const k of ['pattern', 'label', 'labelId', 'checkoutIds', 'groundTruth', 'persona']) expect(keys.has(k)).toBe(false);

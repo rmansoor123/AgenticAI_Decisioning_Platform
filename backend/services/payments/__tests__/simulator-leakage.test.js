@@ -52,3 +52,81 @@ describe('simulator leakage', () => {
     expect(shapes(true)).toEqual(shapes(false));
   });
 });
+
+// Generic single-field gate (fix round 1): for EVERY scalar payload field and a set of derived views (sub-hour remainders,
+// country mismatches, amount buckets and thresholds, account-age thresholds, issuer latency), no value may be
+// attack-only (support >= 10 attack checkouts, zero benign). The fixed `pairs` list above could not see fields nobody
+// thought of; this walks the payload itself. Checked pooled over 5 seeds and per seed.
+const HOUR = 3600e3;
+// Allow-list of fields exempt from the gate, each a legitimate mechanism and not a payload tell:
+//  - entity identifiers (keyed hashes, tokens, ids, ip, last4): attack-only VALUES are expected, because one probing device /
+//    card / address reused across many checkouts is exactly what the scorer's velocity and linkage features measure; the
+//    scorer computes those from history, they are not separating payload fields.
+//  - raw timestamps (ts, account.createdAt): unique per row; their derived views (remainders, age) are checked below.
+const ALLOW_LISTED_FIELDS = new Set(['eventId', 'checkoutId', 'runId', 'buyerId', 'ts', 'account.createdAt', 'card.token', 'card.fingerprint', 'card.last4', 'device.fingerprint', 'ip', 'billing.hash', 'shipping.hash']);
+const GATE_SEEDS = [101, 202, 7, 55, 9];
+
+function flatten(obj, prefix = '', out = {}) {
+  for (const [k, v] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === 'object') flatten(v, path, out); else out[path] = v;
+  }
+  return out;
+}
+
+function gateRows(seed) {
+  const p = planRun({ runId: `PSIM-${seed}-20261210T1200`, seed, hasher, merchants: MERCHANTS, buyers: 80, anchorMs: Date.parse('2026-12-10T12:00:00.000Z'), minutes: 60, historyDays: 7, atoLinked: LINKED });
+  const attackIds = new Set(p.labels.filter(l => l.pattern !== 'friendly_fraud').flatMap(l => l.checkoutIds));
+  const issuerOf = new Map(p.events.filter(e => e.topic === ISSUER_TOPIC).map(e => [e.value.checkoutId, e.value]));
+  return p.events.filter(e => e.topic === CHECKOUT_TOPIC).map(({ value: v }) => {
+    const i = issuerOf.get(v.checkoutId);
+    const f = flatten(v);
+    for (const k of Object.keys(f)) if (ALLOW_LISTED_FIELDS.has(k)) delete f[k];
+    for (const [k, x] of Object.entries({ decision: i.decision, responseCode: i.responseCode, threeDS: i.threeDS.outcome, liabilityShift: i.liabilityShift })) f[`issuer.${k}`] = x;
+    const created = Date.parse(v.account.createdAt); const ts = Date.parse(v.ts); const ageDays = (ts - created) / DAY; const amt = v.amount.value;
+    const cardCountry = binInfo(v.card.bin).country;
+    const views = {
+      'createdAt.onTheHour': created % HOUR === 0, 'createdAt.wholeSecond': created % 1000 === 0, 'ts.wholeSecond': ts % 1000 === 0,
+      'account!=billing country': v.account.country !== v.billing.country, 'account!=card country': v.account.country !== cardCountry,
+      'account!=ip country': v.account.country !== v.network.ipCountry, 'billing!=shipping country': v.billing.country !== v.shipping.country,
+      'billing!=shipping address': v.billing.hash !== v.shipping.hash, 'card!=ip country': cardCountry !== v.network.ipCountry,
+      'amount bucket100': Math.floor(amt / 100), 'amount wholeDollars': Math.round(amt * 100) % 100 === 0, 'amount multipleOf10': Math.round(amt * 100) % 1000 === 0,
+      'issuer latency s': Math.floor((Date.parse(i.ts) - ts) / 1000)
+    };
+    for (let t = 0; t <= 2000; t += 50) views[`amount>${t}`] = amt > t;
+    for (const t of [1, 2, 5, 10, 25, 50, 100]) views[`amount<${t}`] = amt < t;
+    for (const t of [0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 7, 10, 14, 30, 90, 365]) { views[`age>${t}d`] = ageDays > t; views[`age<${t}d`] = ageDays < t; }
+    return { attack: attackIds.has(v.checkoutId), cells: { ...Object.fromEntries(Object.entries(f).map(([k, x]) => [`field ${k}`, x])), ...Object.fromEntries(Object.entries(views).map(([k, x]) => [`view ${k}`, x])) } };
+  });
+}
+
+function attackOnlyCells(rows) {
+  const tally = new Map();
+  for (const r of rows) for (const [k, x] of Object.entries(r.cells)) {
+    const key = `${k} = ${JSON.stringify(x)}`;
+    const t = tally.get(key) || { attack: 0, benign: 0 };
+    t[r.attack ? 'attack' : 'benign']++;
+    tally.set(key, t);
+  }
+  return [...tally].filter(([, t]) => t.attack >= 10 && t.benign === 0).map(([key, t]) => `${key} (attack ${t.attack}, benign 0)`);
+}
+
+describe('simulator leakage: generic single-field gate', () => {
+  const perSeed = GATE_SEEDS.map(gateRows);
+  it('no scalar payload field value or derived view is attack-only (pooled over seeds)', () => {
+    expect(attackOnlyCells(perSeed.flat())).toEqual([]);
+  });
+  for (const [n, rows] of perSeed.entries()) {
+    it(`seed ${GATE_SEEDS[n]}: no attack-only value with support >= 10`, () => {
+      // a single reshipping ring concentrates its drop country within one seed (cluster noise, not a systematic tell);
+      // country values are therefore gated on the pooled run only
+      expect(attackOnlyCells(rows).filter(c => !/^field .*[cC]ountry/.test(c))).toEqual([]);
+    });
+  }
+  it('is not vacuous: it covers many cells and flags a planted tell', () => {
+    const rows = perSeed.flat();
+    expect(new Set(rows.flatMap(r => Object.keys(r.cells))).size).toBeGreaterThan(60);
+    const planted = rows.map(r => ({ attack: r.attack, cells: { ...r.cells, 'view planted': r.attack } }));
+    expect(attackOnlyCells(planted)).toContain('view planted = true (attack ' + rows.filter(r => r.attack).length + ', benign 0)');
+  });
+});

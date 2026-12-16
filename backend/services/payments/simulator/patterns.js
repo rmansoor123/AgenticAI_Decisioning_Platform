@@ -17,7 +17,7 @@ const STATES = Object.freeze({
 
 const liveStart = (ctx, spanMs) => ctx.rng.int(ctx.windows.liveFrom, Math.max(ctx.windows.liveFrom, ctx.windows.anchor - spanMs - 1));
 function account(ctx, key, firstTsMs, maxAgeDays) {
-  return { buyerId: buyerIdFor(ctx.runId, `acct:${key}`), country: ctx.rng.pick(COUNTRIES), createdMs: firstTsMs - ctx.rng.int(0, maxAgeDays) * DAY - ctx.rng.int(10, 600) * MIN };
+  return { buyerId: buyerIdFor(ctx.runId, `acct:${key}`), country: ctx.rng.pick(COUNTRIES), createdMs: firstTsMs - ctx.rng.int(0, maxAgeDays) * DAY - ctx.rng.int(10 * MIN, 600 * MIN) };
 }
 function egress(ctx, key, types) {
   const type = ctx.rng.weighted(types);

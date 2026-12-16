@@ -41,10 +41,14 @@ describe('payments label wall', () => {
     expect(directHits(scanned(), GT)).toEqual([]);
     expect(scanned().filter(f => !TABLE_NAME_ALLOWED.has(f) && readFileSync(f, 'utf8').includes(TABLE)).map(f => path.relative(BACKEND, f))).toEqual([]);
   });
+  it('no scanned module imports anything under the simulator (ids, world, patterns ... can re-derive attacker ids)', () => {
+    const hits = scanned().flatMap(f => findImports(readFileSync(f, 'utf8')).filter(s => { const to = resolveImport(f, s); return to && (to === SIM || to.startsWith(SIM + path.sep)); }).map(s => `${path.relative(BACKEND, f)} -> ${s}`));
+    expect(hits).toEqual([]);
+  });
   it('the detection entry points do not reach it, even transitively', () => {
     for (const e of DETECTION_ENTRIES) {
       expect(existsSync(e), path.relative(BACKEND, e)).toBe(true);
-      expect([...closure(e)].filter(f => isTarget(f, GT))).toEqual([]);
+      expect([...closure(e)].filter(f => isTarget(f, GT) || f.startsWith(SIM + path.sep))).toEqual([]);
     }
     expect(closure(path.join(BACKEND, 'services/payments/ingestion.js')).size).toBeGreaterThan(10);   // the walk is real
   });
