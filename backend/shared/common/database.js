@@ -247,7 +247,11 @@ function getIdField(table) {
     ato_actions: 'action_id',
     ato_payout_holds: 'hold_id',
     seller_notifications: 'notification_id',
-    ato_campaigns: 'campaign_id'
+    ato_campaigns: 'campaign_id',
+    pay_cards: 'card_token',
+    pay_checkouts: 'checkout_id',
+    pay_scores: 'checkout_id',
+    pay_ground_truth: 'label_id'
   };
   return idFields[table] || 'id';
 }
