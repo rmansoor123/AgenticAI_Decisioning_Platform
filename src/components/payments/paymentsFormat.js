@@ -1,0 +1,43 @@
+// src/components/payments/paymentsFormat.js — pure helpers for the Payments pages (tested from the backend suite).
+export { fmtTime, factorsText } from '../ato/atoFormat.js'
+
+export const BAND_CLASS = {
+  low: 'bg-emerald-500/15 text-emerald-300',
+  grey: 'bg-amber-500/15 text-amber-300',
+  high: 'bg-red-500/15 text-red-300',
+  critical: 'bg-fuchsia-500/20 text-fuchsia-200'
+}
+export const BAND_BAR = { low: 'bg-emerald-500/60', grey: 'bg-amber-500/60', high: 'bg-red-500/60', critical: 'bg-fuchsia-500/70' }
+export const THREE_DS_LABELS = { not_attempted: 'not attempted', frictionless: 'frictionless', challenge_passed: 'challenge passed', challenge_failed: 'challenge failed', abandoned: 'abandoned' }
+
+export function fmtUsd(n) {
+  return Number.isFinite(n) ? n.toLocaleString('en-US', { style: 'currency', currency: 'USD' }) : '—'
+}
+
+/** The band most of a histogram bin's scores fall in, by the bounds the API reports; null without bounds. */
+export function paymentsBinBand(bin, bounds) {
+  if (!bounds || !['greyFrom', 'highFrom', 'criticalFrom'].every(k => Number.isFinite(bounds[k]))) return null
+  const mid = (bin.from + bin.to) / 2
+  if (mid >= bounds.criticalFrom) return 'critical'
+  if (mid >= bounds.highFrom) return 'high'
+  return mid >= bounds.greyFrom ? 'grey' : 'low'
+}
+
+export function issuerText(issuer) {
+  if (!issuer) return 'pending'
+  if (issuer.decision === 'not_authorized') return 'not authorized'
+  return issuer.decision === 'declined' ? `declined (${issuer.responseCode})` : 'approved'
+}
+
+export function shippingText(c) {
+  if (c.shipping === 'none') return `${c.billingCountry} (billing address)`
+  return c.shipping === 'cross_border' ? `${c.billingCountry} → ${c.shippingCountry} (cross-border)` : `${c.shippingCountry} (other address)`
+}
+
+export function checkoutsQuery({ hours, band, limit, offset }) {
+  const q = new URLSearchParams({ hours: String(hours) })
+  if (band && band !== 'all') q.set('band', band)
+  q.set('limit', String(limit))
+  q.set('offset', String(offset))
+  return `?${q.toString()}`
+}

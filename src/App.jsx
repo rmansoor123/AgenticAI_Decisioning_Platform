@@ -14,6 +14,8 @@ import SellerSecurityTimeline from './pages/ato/SellerSecurityTimeline'
 import RecoveryCases from './pages/ato/RecoveryCases'
 import Campaigns from './pages/ato/Campaigns'
 import AtoBenchmark from './pages/ato/AtoBenchmark'
+import PaymentsOverview from './pages/payments/PaymentsOverview'
+import Checkouts from './pages/payments/Checkouts'
 import Shipping from './pages/Shipping'
 import AgenticAI from './pages/AgenticAI'
 import Onboarding from './pages/Onboarding'
@@ -230,6 +232,8 @@ function App() {
           <Route path="/ato/campaigns" element={<Campaigns />} />
           <Route path="/ato/benchmark" element={<AtoBenchmark />} />
           <Route path="/ato/sellers/:sellerId" element={<SellerSecurityTimeline />} />
+          <Route path="/payments" element={<PaymentsOverview />} />
+          <Route path="/payments/checkouts" element={<Checkouts />} />
           <Route path="/shipping" element={<Shipping />} />
           <Route path="/shipping/live" element={<ShippingLive />} />
           <Route path="/agents" element={<AgenticAI />} />

@@ -146,7 +146,9 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Review Queue', href: '/trust-safety/review' },
         { name: 'Safety Lab', href: '/trust-safety/lab' },
         { name: 'Red Team Lab', href: '/trust-safety/redteam' },
-        { name: 'Governance', href: '/trust-safety/governance' }
+        { name: 'Governance', href: '/trust-safety/governance' },
+        { name: 'Payments Overview', href: '/payments' },
+        { name: 'Payment Checkouts', href: '/payments/checkouts' }
       ]
     },
     {
