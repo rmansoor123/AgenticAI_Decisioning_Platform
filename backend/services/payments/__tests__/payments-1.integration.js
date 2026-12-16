@@ -27,6 +27,7 @@ import { CHECKOUT_TOPIC } from '../constants.js';
 import { planRun } from '../simulator/plan.js';
 import { selectMerchants, writeRun } from '../simulator/runner.js';
 import { resolveAtoLinkedIps } from '../simulator/ato-linkage-source.js';
+import { readFileSync } from 'fs';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
 import { compactTs } from '../simulator/catalog.js';
 import { snapshotSafety, countTables, stripProductionEvidence } from '../../ato/__tests__/helpers/stack.js';
@@ -36,6 +37,8 @@ const SEED = Number(process.env.PAYMENTS_IT_SEED ?? 1616);   // 0-9999 (run ids 
 if (!Number.isInteger(SEED) || SEED < 0 || SEED > 9999) throw new Error('PAYMENTS_IT_SEED must be an integer 0-9999');
 const ANCHOR_MS = Math.floor(Date.now() / 60000) * 60000;
 const RUN_ID = `PSIM-${SEED}_${compactTs(ANCHOR_MS)}`;   // the CLI's run id format
+const BINS = JSON.parse(readFileSync(new URL('../config/synthetic-bins.json', import.meta.url), 'utf8')).bins.map(b => b.bin);
+const BIN_LEAK = new RegExp(`(?<![\\d.])(${BINS.join('|')})(?![\\d.])`);
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/;
 const GROUP = `payments-ingestion-it-${tag}`;
 const TEST_SECRET = randomBytes(32).toString('hex');
@@ -90,7 +93,7 @@ beforeAll(async () => {
 }, 300000);
 
 afterAll(async () => {
-  await ing?.stop();
+  try { await ing?.stop(); } catch (err) { console.warn(`[payments-1] stop failed: ${err?.code || err?.message}`); }
   if (!cleaned) { try { await sleep(1000); await cleanupRun({ getDb: getDbOps, runId: RUN_ID }); } catch (err) { console.warn(`[payments-1] safety-net cleanup failed: ${err?.code || err?.message}`); } }
   unsubscribe?.();
   server?.close();
@@ -125,7 +128,7 @@ describe('Payments P1 on the production stack', () => {
     expect((await runCheckouts()).length).toBe(plan.counts.checkouts);
   });
   it('stores keyed hashes only: no raw IP, device fingerprint or PAN-like value at rest', async () => {
-    const rows = [...await runCheckouts(), ...await new ScoreStore({ getDb: getDbOps }).listByRun(RUN_ID), ...await new CardStore({ getDb: getDbOps }).listByRun(RUN_ID)];
+    const rows = [...await new CheckoutStore({ getDb: getDbOps }).listByRun(RUN_ID), ...await new ScoreStore({ getDb: getDbOps }).listByRun(RUN_ID), ...await new CardStore({ getDb: getDbOps }).listByRun(RUN_ID)];
     const json = JSON.stringify(rows);
     for (const e of plan.events.filter(x => x.topic === CHECKOUT_TOPIC)) { expect(json).not.toContain(`"${e.value.ip}"`); expect(json).not.toContain(e.value.device.fingerprint); }
     for (const r of rows) expect(findPanLike(r)).toBeNull();
@@ -147,9 +150,11 @@ describe('Payments P1 on the production stack', () => {
     expect(JSON.stringify(events)).not.toMatch(/BYR-|ctok_|cfp_|adr_|dvk_|ipk_/);
   });
   it('open routes carry no ids; the admin route needs the token and is masked', async () => {
-    const LEAK = /CHK-|BYR-|ctok_|cfp_|adr_|dvk_|ipk_|dfp_|SLR-|990\d{3}/;
+    const LEAK = new RegExp(`CHK-|BYR-|ctok_|cfp_|adr_|dvk_|ipk_|dfp_|SLR-|${BIN_LEAK.source}`);
     const overview = await get('/p/overview?hours=720');
     expect(overview.status).toBe(200);
+    expect(plan.counts.checkouts).toBeGreaterThan(0);
+    expect(overview.body.data.scores.scored).toBeGreaterThanOrEqual(plan.counts.checkouts);   // real data in the window, not an empty answer
     expect(JSON.stringify(overview.body)).not.toMatch(LEAK);
     expect(JSON.stringify((await get('/p/status')).body)).not.toMatch(LEAK);
     expect(JSON.stringify((await get('/p/status')).body)).not.toContain(TEST_SECRET);
@@ -160,6 +165,11 @@ describe('Payments P1 on the production stack', () => {
     expect(admin.status).toBe(200);
     expect(admin.body.data.checkouts.length).toBeGreaterThan(0);
     expect(JSON.stringify(admin.body)).not.toMatch(IPV4);
+    expect(admin.body.data.checkouts.some(c => /^BYR-…/.test(c.buyer))).toBe(true);
+    expect(admin.body.data.checkouts.every(c => c.buyer === null || /^BYR-…[A-Za-z0-9]{2,4}$/.test(c.buyer))).toBe(true);
+    expect(admin.body.data.checkouts.every(c => /^(•••• \d{4}|••••)$/.test(c.card.last4))).toBe(true);
+    expect(JSON.stringify(admin.body)).not.toMatch(BIN_LEAK);
+    expect(JSON.stringify(admin.body)).not.toMatch(/"(last4|bin|cardToken)"/);
     expect(JSON.stringify(admin.body)).not.toMatch(/ctok_|cfp_|adr_|dvk_|ipk_|dfp_|BYR-[A-P]{10}/);
   });
   it('nothing reached the WebSocket bus', () => {
@@ -179,9 +189,13 @@ describe('Payments P1 on the production stack', () => {
   it('cleanup leaves zero rows of the run (risk events included)', async () => {
     await ing.stop();
     await sleep(1000);
+    expect(plan.counts.checkouts).toBeGreaterThan(0);
+    const pre = await countRunRows({ getDb: getDbOps, runId: RUN_ID });
+    for (const t of ['pay_cards', 'pay_checkouts', 'pay_scores', 'pay_ground_truth', 'risk_events']) expect(pre[t], `${t} rows before cleanup`).toBeGreaterThan(0);
     const deleted = await cleanupRun({ getDb: getDbOps, runId: RUN_ID });
     console.log(`[payments-1] cleanup ${JSON.stringify(deleted)}`);
     cleaned = true;
+    expect(deleted).toEqual(pre);
     const left = await countRunRows({ getDb: getDbOps, runId: RUN_ID });
     expect(Object.keys(left).sort()).toEqual(['pay_cards', 'pay_checkouts', 'pay_ground_truth', 'pay_scores', 'risk_events']);
     expect(Object.values(left).every(n => n === 0)).toBe(true);
