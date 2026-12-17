@@ -181,7 +181,9 @@ export class PaymentsPrevention {
   }
 }
 
-export function createPaymentsPrevention({ getDb, getRegistry = () => null, getControls = () => null, getAudit = () => null, reviewer = null, config, clock, log }) {
+/** `breaker` (optional) overrides BREAKER_DEFAULTS; production passes none. The offline evaluation (P2 Task 8) passes an
+ *  explicit disabled breaker and still fails loudly on any skip. */
+export function createPaymentsPrevention({ getDb, getRegistry = () => null, getControls = () => null, getAudit = () => null, reviewer = null, config, clock, log, breaker }) {
   const executor = new PaymentsExecutor({ getDb, getRegistry, getControls, getAudit, ...(config ? { config } : {}), ...(clock ? { clock } : {}), ...(log ? { log } : {}) });
-  return new PaymentsPrevention({ executor, checkouts: new CheckoutStore({ getDb }), scores: new ScoreStore({ getDb }), reviewer, ...(clock ? { clock } : {}), ...(log ? { log } : {}) });
+  return new PaymentsPrevention({ executor, checkouts: new CheckoutStore({ getDb }), scores: new ScoreStore({ getDb }), reviewer, ...(clock ? { clock } : {}), ...(log ? { log } : {}), ...(breaker ? { breaker } : {}) });
 }

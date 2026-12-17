@@ -15,3 +15,7 @@ export const PAY_DATASET_ANCHOR = '2026-12-10T12:00:00.000Z';
 export const PAY_DATASET_DEFAULTS = Object.freeze({ buyers: 150, merchants: 20, minutes: 60, historyDays: 14 });
 /** Evaluation-only hash key (features depend on hash EQUALITY only, never on the key; never the live key). */
 export const EVAL_SECRET = 'e7'.repeat(32);
+/** P2 prevention (plan P2 ruling 18): thresholds are chosen on the calibration seeds only. */
+export const PAY_PREVENTION_SELECTION_SEEDS = PAY_CALIBRATION_SEEDS;
+/** P2 prevention held-out: fresh (never evaluated before P2 Task 9); evaluated ONCE, the report is write-once. */
+export const PAY_PREVENTION_HELD_OUT_SEEDS = range(1501, 1506);
