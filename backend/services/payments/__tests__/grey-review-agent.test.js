@@ -10,9 +10,11 @@ import { withCheckDigit } from '../../../agents/core/payment-risk/__tests__/help
 
 const bus = [];
 const subs = [];   // [type, callback] in subscription order (fix round 1: outcome events are deliverable in the test)
-vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (type, data) => { bus.push({ type, data }); }, subscribe: (type, cb) => { subs.push([type, cb]); } }) }));
+// Fix round 2: publish delivers to exact-topic subscribers, so a real ActiveLearningManager reacts to what agents emit.
+vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (type, data) => { bus.push({ type, data }); for (const [t, cb] of [...subs]) if (t === type) cb(data); }, subscribe: (type, cb) => { subs.push([type, cb]); return () => {}; } }) }));
 const getAll = vi.fn(async () => []);
-vi.mock('../../../shared/common/database.js', async (importOriginal) => ({ ...(await importOriginal()), db_ops: { getAll, getById: async () => null, query: async () => [], insert: async () => ({}), update: async () => ({}), count: async () => 0 } }));
+const dbInsert = vi.fn(async () => ({}));
+vi.mock('../../../shared/common/database.js', async (importOriginal) => ({ ...(await importOriginal()), db_ops: { getAll, getById: async () => null, query: async () => [], insert: dbInsert, update: async () => ({}), count: async () => 0 } }));
 
 // Seeded leaking records (A1). The PAN is built at runtime, so no PAN-shaped literal is in this file.
 const PAN = withCheckDigit('5' + '3'.repeat(14));
@@ -59,9 +61,10 @@ const PHASE = Object.freeze({
 });
 const phaseOf = (system, user) => (user.includes('<recent_activity>') ? 'think' : user.includes('<past_experience>') ? 'plan' : user.includes('<proposed_decision>') ? 'reflect' : system.includes('follow-up investigation round') ? 'followUp' : system.includes('independent judge') ? 'judge' : 'decision');
 const phasesSeen = new Set();
+let phaseOverride = {};   // fix round 2: per-test replies (reflection revision, judge overturn)
 const llm = {
   enabled: true,
-  complete: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); const ph = phaseOf(system, user); phasesSeen.add(ph); return { content: PHASE[ph] ?? reply }; }),
+  complete: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); const ph = phaseOf(system, user); phasesSeen.add(ph); return { content: phaseOverride[ph] ?? PHASE[ph] ?? reply }; }),
   completeWithJsonRetry: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); phasesSeen.add('replan'); return { actions: [{ tool: 'detect_3ds_bypass', params: {} }, { tool: 'unknown_replan_tool', params: {} }] }; })
 };
 vi.mock('../../../agents/core/llm-client.js', async (importOriginal) => ({ ...(await importOriginal()), getLLMClient: () => llm }));
@@ -81,7 +84,15 @@ const { getOutcomeSimulator } = await import('../../../agents/core/outcome-simul
 const { getPlatformIntegrator } = await import('../../../agents/core/platform-integrator.js');
 const { getAgentMessenger } = await import('../../../agents/core/agent-messenger.js');
 const { getAgentRateLimiter } = await import('../../../agents/core/agent-rate-limiter.js');
-const { GREY_REVIEW_RATE_LIMIT_KEY } = await import('../agent/grey-review-agent.js');
+const { GREY_REVIEW_RATE_LIMIT_KEY, ACTIVE_LEARNING_TOPICS } = await import('../agent/grey-review-agent.js');
+const { getActiveLearningManager } = await import('../../../agents/core/active-learning.js');
+const { getReasoningCheckpoint } = await import('../../../agents/core/reasoning-checkpoint.js');
+const { getPolicyEngine } = await import('../../../agents/core/policy-engine.js');
+const checkpointSave = vi.spyOn(getReasoningCheckpoint(), 'save').mockImplementation(async () => {});
+const checkpointClear = vi.spyOn(getReasoningCheckpoint(), 'clear').mockImplementation(async () => {});
+// Every topic the process ActiveLearningManager subscribes to (active-learning.js start()); each becomes a live `cases` row.
+const AL_TOPICS = ['agent:decision:complete', 'agent:policy:override', 'agent:reflection:revision', 'agent:eval:regression', 'agent:judge:overturn', 'agent:citation:downgrade'];
+const caseInserts = () => dbInsert.mock.calls.filter(([table]) => table === 'cases');
 // Live, shared learning state (fix round 1): spied with no-op bodies (no DB write, no timer); a review must call none.
 const LIVE = {
   recordOutcome: vi.spyOn(getThresholdManager(), 'recordOutcome').mockImplementation(() => {}),
@@ -115,7 +126,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-10T12:00:05.000Z'));
   expect(luhnValid(String(Date.now()))).toBe(false);
-  bus.length = 0; prompts.length = 0; phasesSeen.clear(); getAll.mockClear(); clearMocks([...SHARED_READS(), ...SHARED_WRITES(), ...Object.values(LIVE)]); reply = '{"action":"CHALLENGE","confidence":0.6,"reason":"grey"}'; setSafetyRuntime(null);
+  bus.length = 0; prompts.length = 0; phasesSeen.clear(); phaseOverride = {}; getAll.mockClear(); dbInsert.mockClear(); checkpointSave.mockClear(); checkpointClear.mockClear(); clearMocks([...SHARED_READS(), ...SHARED_WRITES(), ...Object.values(LIVE)]); reply = '{"action":"CHALLENGE","confidence":0.6,"reason":"grey"}'; setSafetyRuntime(null);
 });
 afterEach(() => { setSafetyRuntime(null); vi.useRealTimers(); });
 
@@ -319,5 +330,54 @@ describe('PaymentsGreyReviewAgent (ruling 12)', () => {
       limiter.windows.delete('PAYMENT_RISK');
       limiter.windows.delete(GREY_REVIEW_RATE_LIMIT_KEY);
     }
+  });
+  it('active learning (I-5): the adapter publishes none of the topics that open live cases; a plain agent does', async () => {
+    const manager = getActiveLearningManager();
+    manager.start();
+    expect(subs.filter(([t]) => AL_TOPICS.includes(t)).length).toBe(AL_TOPICS.length);   // the real manager listens
+    expect([...ACTIVE_LEARNING_TOPICS].sort()).toEqual([...AL_TOPICS].sort());
+    const adapter = new PaymentsGreyReviewAgent();
+    adapter.evalTracker = { evaluateDecision: vi.fn(async () => null) };
+    for (const t of AL_TOPICS) adapter.emitEvent(t, { agentId: 'PAYMENT_RISK', originalAction: 'CHALLENGE', enforcedAction: 'REVIEW', revisedAction: 'BLOCK', confidence: 0.1 });
+    const ctx = await ctxFor(await world());
+    // run 1: REFLECT revises CHALLENGE to BLOCK at 0.9, so the judge runs and overturns (reflection revision + judge overturn)
+    phaseOverride = { reflect: JSON.stringify({ shouldRevise: true, revisedAction: 'BLOCK', revisedConfidence: 0.9, concerns: ['x'], contraArgument: 'x' }), judge: JSON.stringify({ quality: 0.2, recommendation: 'overturn', issues: ['x'], reasoning: 'x' }) };
+    await runPrivate(() => runWithReview(ctx, () => adapter.review(reviewInput(ctx))));
+    // run 2: the policy engine overrides the decision (policy override)
+    const override = { allowed: false, enforcedDecision: { action: 'REVIEW', confidence: 0.5 }, originalDecision: { action: 'BLOCK' }, violations: [{ policyId: 'POL-TEST' }], flags: [] };
+    const enforce = vi.spyOn(getPolicyEngine(), 'enforce').mockImplementation(() => override);
+    try {
+      await runPrivate(() => runWithReview(ctx, () => adapter.review(reviewInput(ctx))));
+      await settle();
+      expect(phasesSeen.has('judge')).toBe(true);
+      expect(enforce).toHaveBeenCalled();
+      expect(bus.filter(e => AL_TOPICS.includes(e.type))).toEqual([]);
+      expect(caseInserts()).toEqual([]);
+      expect(bus.filter(e => e.type === 'active_learning:case_created')).toEqual([]);
+      // non-vacuity: a plain agent under the same stubs opens cases through the same manager
+      const plain = new PaymentRiskAgent();
+      plain.evalTracker = { evaluateDecision: vi.fn(async () => null) };
+      await runPrivate(() => plain.reason(reviewInput(ctx), { input: reviewInput(ctx) }));
+      await settle();
+      const topics = new Set(bus.filter(e => AL_TOPICS.includes(e.type)).map(e => e.type));
+      expect(topics.has('agent:reflection:revision')).toBe(true);
+      expect(topics.has('agent:policy:override')).toBe(true);
+      expect(caseInserts().length).toBeGreaterThan(0);
+    } finally {
+      enforce.mockRestore();
+    }
+  });
+  it('reasoning checkpoints (M-6): a review writes none; a plain agent does', async () => {
+    const adapter = new PaymentsGreyReviewAgent();
+    adapter.evalTracker = { evaluateDecision: vi.fn(async () => null) };
+    const ctx = await ctxFor(await world());
+    await runPrivate(() => runWithReview(ctx, () => adapter.review(reviewInput(ctx))));
+    await settle();
+    expect(checkpointSave).not.toHaveBeenCalled();
+    expect(checkpointClear).not.toHaveBeenCalled();
+    const plain = new PaymentRiskAgent();
+    plain.evalTracker = { evaluateDecision: vi.fn(async () => null) };
+    await runPrivate(() => plain.reason(reviewInput(ctx), { input: reviewInput(ctx) }));
+    expect(checkpointSave).toHaveBeenCalled();
   });
 });

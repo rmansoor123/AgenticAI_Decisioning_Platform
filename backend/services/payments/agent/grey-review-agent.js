@@ -46,6 +46,14 @@ const NO_OUTCOMES = Object.freeze({ scheduleOutcome: () => null });
 const NO_PATTERNS = Object.freeze({ matchPatterns: () => ({ matches: [], recommendation: null }), learnPattern: () => null, provideFeedback: () => null, getTopPatterns: () => [], getStats: () => ({}) });
 // Fix round 1 (I-2): the shared messenger is never touched; every messenger call is a refused no-op.
 const NO_MESSENGER = new Proxy(Object.freeze({}), { get: (_t, k) => (k === 'then' ? undefined : k === 'register' ? () => () => {} : () => Promise.resolve({ ...GREY_ONLY })) });
+// Fix round 2 (I-5): every topic the process ActiveLearningManager subscribes to (active-learning.js start()). Each one
+// becomes a live ACTIVE_LEARNING `cases` row attributed to the event's agentId and spends PAYMENT_RISK's hourly case quota,
+// so the adapter never publishes them (policy override, reflection revision, judge overturn, citation downgrade; the
+// other two are published by services / the eval tracker, listed so a future base-agent emit cannot slip through).
+export const ACTIVE_LEARNING_TOPICS = Object.freeze(['agent:decision:complete', 'agent:policy:override', 'agent:reflection:revision', 'agent:eval:regression', 'agent:judge:overturn', 'agent:citation:downgrade']);
+const SUPPRESSED_TOPICS = new Set(ACTIVE_LEARNING_TOPICS);
+// Fix round 2 (M-6): no reasoning_checkpoints rows (base-agent.js:157 per-instance hook, as the MarketDojo sandbox does).
+const NO_CHECKPOINTS = Object.freeze({ save: async () => {}, load: async () => null, loadAll: async () => [], clear: async () => {} });
 // A1: the shared memory store, read-blind and write-dead for this instance. Reads base-agent makes (queryLongTerm,
 // getShortTerm) answer empty; writes (saveShortTerm, saveLongTerm, saveEpisode, ...) and the pattern consolidation are
 // no-ops; anything else passes through.
@@ -66,6 +74,7 @@ export class PaymentsGreyReviewAgent extends PaymentRiskAgent {
     this.skipPlatformEnrich = true;          // I-4
     this.allowToolDiscovery = false;         // M-2
     this.rateLimitKey = GREY_REVIEW_RATE_LIMIT_KEY;   // M-5
+    this.reasoningCheckpoint = NO_CHECKPOINTS;        // M-6
     for (const [name, description, handler] of boundedTools()) this.registerTool(name, description, handler);
     this._toolsSealed = true;
   }
@@ -104,6 +113,7 @@ export class PaymentsGreyReviewAgent extends PaymentRiskAgent {
   sanitizeInput(input) { return privateInputView(input); }
 
   emitEvent(eventType, data) {
+    if (SUPPRESSED_TOPICS.has(eventType)) return;   // I-5: never a live active-learning case
     const correlationId = this._correlationId;
     this._correlationId = null;
     try { return super.emitEvent(eventType, privateEventPayload(data, PAYMENTS_GREY_REVIEW_TYPE)); } finally { this._correlationId = correlationId; }
