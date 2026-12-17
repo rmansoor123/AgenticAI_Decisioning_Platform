@@ -61,14 +61,14 @@ export function actionsText(actions) {
   if (!Array.isArray(actions)) return '—'
   if (!actions.length) return 'none'
   return actions.map(a => {
-    const extra = [a.carrier, ...(a.holds || []).map(h => h.kind)].filter(Boolean).join(', ')
+    const extra = [a.carrier, ...(a.holds || []).map(h => HOLD_KIND_LABELS[h.kind] ?? h.kind)].filter(Boolean).join(', ')
     return `${policyShort(a.policyId)} ${OUTCOME_LABELS[a.outcome] ?? a.outcome}${extra ? ` (${extra})` : ''}`
   }).join(' · ')
 }
 
 export function agentText(agent) {
   if (!agent) return '—'
-  if (agent.status !== 'done') return 'skipped'
+  if (agent.status !== 'done') return typeof agent.status === 'string' && agent.status ? agent.status : 'unknown'
   if (!agent.verdict) return 'no verdict'
-  return agent.raised ? `${agent.verdict} → ${agent.band}` : agent.verdict
+  return agent.raised ? `${agent.verdict} → ${agent.band ?? '—'}` : agent.verdict
 }

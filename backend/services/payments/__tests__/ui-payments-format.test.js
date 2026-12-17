@@ -76,6 +76,12 @@ describe('prevention UI helpers (plan P2 ruling 21)', () => {
     expect(agentText({ status: 'done', verdict: 'BLOCK', band: 'high', raised: true })).toBe('BLOCK → high');
     expect(agentText({ status: 'done', verdict: 'CHALLENGE', band: 'grey', raised: false })).toBe('CHALLENGE');
     expect(agentText({ status: 'skipped' })).toBe('skipped');
+    expect(agentText({ status: 'failed' })).toBe('failed');
+    expect(agentText({ status: 'timeout' })).toBe('timeout');
+    expect(agentText({})).toBe('unknown');
+    expect(agentText({ status: 'done', verdict: 'BLOCK', band: null, raised: true })).toBe('BLOCK → —');
+    expect(agentText({ status: 'done', verdict: 'BLOCK', raised: true })).not.toMatch(/null|undefined/);
+    expect(actionsText([{ policyId: 'TS-PAY-VELOCITY-HOLD', outcome: 'would_have', carrier: 'issuer', holds: [{ kind: 'bin' }] }])).toBe('hold would have (issuer, BIN)');
   });
   it('the Overview renders the prevention card with the A18 subtitle; the Checkouts table has Actions and Agent columns', () => {
     expect(read('pages/payments/PaymentsOverview.jsx')).toMatch(/<PreventionCard data=\{data\} error=\{error\} \/>/);
