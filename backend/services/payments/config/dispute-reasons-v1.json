@@ -1,0 +1,14 @@
+{
+  "version": "dispute-reasons-v1",
+  "verified": false,
+  "note": "Reason codes follow the public naming of the card networks where known (Visa 10.4 / 13.x, Mastercard 48xx, Amex F/C codes); the JCB codes are invented placeholders. None is verified against a repository source (spec §8 coverage rule). Response and decision windows are in SIMULATED days (each dispute event carries its own day length).",
+  "responseDays": { "fraud": 20, "not_received": 30, "not_as_described": 30, "credit_not_processed": 30 },
+  "escalateDays": 3,
+  "decisionDays": 5,
+  "networks": {
+    "visa": { "10.4": "fraud", "13.1": "not_received", "13.3": "not_as_described", "13.6": "credit_not_processed" },
+    "mastercard": { "4837": "fraud", "4855": "not_received", "4853": "not_as_described", "4860": "credit_not_processed" },
+    "amex": { "F29": "fraud", "C08": "not_received", "C32": "not_as_described", "C02": "credit_not_processed" },
+    "jcb": { "J-FR": "fraud", "J-NR": "not_received", "J-ND": "not_as_described", "J-CR": "credit_not_processed" }
+  }
+}
