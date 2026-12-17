@@ -1,5 +1,11 @@
 // A stored checkout + score for P3 dispute and loss tests (plan P3 Tasks 5-11). Identity-shaped values are deliberate: leak
 // tests assert none of them reaches facts, prompts, packets, ledger rows, risk events, audit summaries or open routes.
+import ledgerModule from '../../../financial-platform/services/ledger.js';
+import { PaymentsLedger } from '../../disputes/ledger-adapter.js';
+import { LossService } from '../../disputes/losses.js';
+import { createDisputeRiskEventWriter } from '../../disputes/risk-events.js';
+import { DisputeService } from '../../disputes/dispute-service.js';
+
 export const CHECKOUT_TS = '2026-12-10T12:00:00.000Z';
 export const IDENTITY_RE = /BYR-|SLR-|ctok_|cfp_|adr_|dvk_|ipk_|990001|4242|100\.72\./;
 
@@ -20,4 +26,15 @@ export async function seedCheckout(db, over = {}, scoreOver = {}) {
     factors: [{ feature: 'device_cards_h24', raw: 7, signal: 1, weight: 30, points: 30 }], floors: [], weightsVersion: 'pay-weights-v0', featuresVersion: 'pay-features-v1', ...scoreOver
   });
   return c;
+}
+
+/** The dispute service on a fake query db with the REAL FinancialLedger (the calling test file must vi.mock the database
+ *  factory so the ledger writes to the same db). One LossService instance is injected (amendment A17), as boot does. */
+export function buildDisputeService({ db, clock, evidence = null, decider = null, drafter = null, audit = null, config = {} }) {
+  const getDb = () => db;
+  const ledger = new PaymentsLedger({ getDb, ledger: new ledgerModule.FinancialLedger(), clock });
+  const riskEvents = createDisputeRiskEventWriter({ getDb, clock });
+  const losses = new LossService({ getDb, ledger, riskEvents, getAudit: () => audit, clock, log: () => {} });
+  const service = new DisputeService({ getDb, ledger, losses, riskEvents, evidence, decider, drafter, getAudit: () => audit, clock, log: () => {}, config });
+  return { service, ledger, losses };
 }

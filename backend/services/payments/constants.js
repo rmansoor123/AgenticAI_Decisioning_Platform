@@ -37,3 +37,8 @@ export const REVIEW_AGENT_ID = 'PAYMENT_RISK';
 
 /** Plan P3 ruling 11: dispute and loss risk events, merchant-keyed like CHECKOUT_SCORED; no risk-profile weight (deferred). */
 export const DISPUTE_RISK_EVENT_TYPES = Object.freeze({ DISPUTE_LOST: 'DISPUTE_LOST', LOSS_POSTED: 'LOSS_POSTED' });
+
+/** Plan P3 ruling 12: dispute cases in the existing case queue (written directly, gated, moved only by the disputes API). */
+export const DISPUTE_CASE_TYPE = 'payments_dispute';
+export const DISPUTE_CASE_CHECKPOINT = 'PAYMENTS_DISPUTE';
+export const isDisputeCase = (c) => c?.type === DISPUTE_CASE_TYPE;

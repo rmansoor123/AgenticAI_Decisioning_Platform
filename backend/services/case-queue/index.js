@@ -3,13 +3,14 @@ import { randomUUID } from 'crypto';
 import { db_ops } from '../../shared/common/database.js';
 import { isSafetyAdmin } from '../trust-safety/api/admin-auth.js';
 import { isRecoveryCase } from '../ato/constants.js';
+import { isDisputeCase } from '../payments/constants.js';
 
 const router = express.Router();
 
 // trust_safety cases carry (PII-redacted) private buyer<->seller message text; account_security cases (ATO prevention,
 // plan ATO-2 ruling 16) feed promotion evidence later, so both are admin-gated for mutations and read redacted without
 // the token.
-const GATED_CASE_TYPES = new Set(['trust_safety', 'account_security']);
+const GATED_CASE_TYPES = new Set(['trust_safety', 'account_security', 'payments_dispute']);
 const isSafetyCase = (c) => GATED_CASE_TYPES.has(c?.type);
 const MESSAGE_FIELDS = ['content', 'extra', 'message', 'messageBody', 'body'];
 // ATO-2 final fix m13: account_security cases also lose their ids and reason codes without the token (the account id,
@@ -20,6 +21,9 @@ const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCode
 // ATO-3 final fix I5: without the token account_security timestamps keep the day only (a precise open time next to the
 // case id, the queue position and the counts could help single out the account under recovery).
 const ACCOUNT_SECURITY_TIMES = ['createdAt', 'updatedAt', 'resolvedAt'];
+// Payments P3 (plan P3 ruling 12): dispute cases lose their payments ids, amount, reason, deadline, resolution and run
+// without the token (open routes carry counts only); timestamps keep the day.
+const PAYMENTS_DISPUTE_FIELDS = ['entityId', 'disputeId', 'checkoutId', 'merchantId', 'reasonCategory', 'amount', 'dueAt', 'resolution', 'runId', 'notes', 'reasoning'];
 const dayOnly = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) ? `${v.slice(0, 10)}T00:00:00.000Z` : v ?? null);
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;
@@ -27,6 +31,10 @@ function redactSafetyCase(c) {
   for (const f of MESSAGE_FIELDS) delete out[f];
   if (c.type === 'account_security') {
     for (const f of ACCOUNT_SECURITY_FIELDS) delete out[f];
+    for (const f of ACCOUNT_SECURITY_TIMES) if (f in out) out[f] = dayOnly(out[f]);
+  }
+  if (c.type === 'payments_dispute') {
+    for (const f of PAYMENTS_DISPUTE_FIELDS) delete out[f];
     for (const f of ACCOUNT_SECURITY_TIMES) if (f in out) out[f] = dayOnly(out[f]);
   }
   out.redacted = true;
@@ -212,6 +220,8 @@ router.patch('/:caseId/status', async (req, res) => {
     if (denyUnlessAdmin(record, req, res)) return;
     // Plan ATO-3 ruling 2: a recovery case moves only through the recovery API (guarded checklist, second reviewer).
     if (isRecoveryCase(record.data)) return res.status(409).json({ success: false, error: 'recovery_case_managed' });
+    // Plan P3 ruling 12: a dispute case moves only through the disputes API.
+    if (isDisputeCase(record.data)) return res.status(409).json({ success: false, error: 'dispute_case_managed' });
 
     const updated = {
       ...record.data,
@@ -250,6 +260,8 @@ router.patch('/:caseId/assign', async (req, res) => {
     if (denyUnlessAdmin(record, req, res)) return;
     // Plan ATO-3 ruling 2: a recovery case moves only through the recovery API (guarded checklist, second reviewer).
     if (isRecoveryCase(record.data)) return res.status(409).json({ success: false, error: 'recovery_case_managed' });
+    // Plan P3 ruling 12: a dispute case moves only through the disputes API.
+    if (isDisputeCase(record.data)) return res.status(409).json({ success: false, error: 'dispute_case_managed' });
 
     const updated = {
       ...record.data,
@@ -280,7 +292,7 @@ router.post('/:caseId/notes', async (req, res) => {
     if (denyUnlessAdmin(record, req, res)) return;
 
     const note = { author, text, timestamp: new Date().toISOString() };
-    if (isRecoveryCase(record.data)) {
+    if (isRecoveryCase(record.data) || isDisputeCase(record.data)) {
       // F-m6: merge only `notes` into the latest row (re-read right before the write), never rewrite the row read above,
       // so a recovery step written concurrently is never reverted (the recovery store, in turn, keeps notes on its writes).
       const fresh = await db_ops.getById('cases', 'case_id', req.params.caseId);

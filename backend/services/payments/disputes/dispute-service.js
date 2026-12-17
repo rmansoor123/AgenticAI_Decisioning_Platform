@@ -1,0 +1,379 @@
+// backend/services/payments/disputes/dispute-service.js
+/**
+ * The dispute service (spec §7; plan P3 R2, R5, rulings 3, 4, 7, 11, 12, 14; amendments A1, A5, A11-A14, A16, A17).
+ * Intake: a normalized payments.disputes event becomes one pay_disputes row (id from the network's dispute reference:
+ * a redelivery is a duplicate, another event for the same reference a conflict). An event whose response window
+ * (dueAt - openedAt) is shorter than its category's response days is refused (response_window, A11). With its checkout
+ * stored, the chargeback is checked against it (same run, authorised, network = card brand, amount <= checkout amount; any
+ * failure is refused with a code and never moves money) and opened; without it, it waits as `received` and the sweep opens
+ * it once the checkout arrives. Opening posts the amount to SUSPENSE, writes the gated case and assembles the deterministic
+ * evidence (injected EvidenceBuilder): opened -> evidence_due.
+ * Transitions go through the core machine with their only allowed actor. Every money step is a follow-up run under the
+ * dispute's lock (A12: every PaymentsLedger posting happens inside it) and is idempotent: postings are write-ahead (a
+ * pending record is stored before the ledger call; the adapter adopts a pair that already landed), the loss row and the
+ * risk events have deterministic ids, the case is synced by value. A step that throws ends the pass (A1): the row is
+ * re-read and returned, followUpsDone stays false and the sweep retries; no later step runs on a stale row, so DISPUTE_LOST,
+ * the label and the case resolution never precede the terminal posting. Refused (key_conflict included, A14) or imbalanced
+ * postings are final and flag the dispute (`attention`) for an analyst. Every chargeback loss (lost / accepted /
+ * deadline-missed) is posted ONLY through the injected LossService.postChargebackLoss (A16, A17: one shared instance, whose
+ * per-checkout lock makes the capacity check and the ledger write one step; over_amount is refused there before any
+ * write); its amount must equal the posted opened amount (A13, else loss_amount_mismatch) so SUSPENSE nets to zero.
+ * The sweep (every SERVICE_DEFAULTS.sweepMs, single-flight) reads the open and the unfinished disputes exhaustively (A5),
+ * takes at most maxScan per pass (unfinished first, then the earliest deadline; truncated is flagged), relinks received
+ * disputes, escalates the case to CRITICAL once when the deadline is near (escalateDays before due), loses a missed deadline
+ * (deadline_missed -> lost, decidedBy deadline_missed), applies the injected issuer decision once the decision delay passed
+ * (decide_won / decide_lost, decidedBy simulated_issuer; without a decider the dispute waits, counted) and re-runs unfinished
+ * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
+ */
+import { transition, isTerminal, deadlineStatus } from '../../../agents/core/payment-risk/disputes.js';
+import { centsOf } from '../../../agents/core/payment-risk/actions.js';
+import { errorCode, DISPUTE_RISK_EVENT_TYPES } from '../constants.js';
+import { CheckoutStore } from '../stores.js';
+import { DisputeStore, EvidenceStore } from './stores.js';
+import { REASONS } from './reasons.js';
+import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock } from './ids.js';
+import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
+import { syncCase } from './case-sync.js';
+
+export const SERVICE_DEFAULTS = Object.freeze({ sweepMs: 15000, maxScan: 5000, maxAssembleAttempts: 5 });
+export const LABEL_VERSION = 'pay-dispute-label-v1';
+export const OPEN_SCAN_STATES = Object.freeze(['received', 'opened', 'evidence_due', 'submitted']);
+const LOSS_KINDS = Object.freeze(['lost', 'accepted']);
+
+export class DisputeError extends Error {
+  constructor(code, status = 409, extra = {}) { super(code); this.name = 'DisputeError'; this.code = code; this.status = status; Object.assign(this, extra); }
+}
+
+const finalPosting = (p) => Boolean(p) && FINAL_POSTING_STATUSES.includes(p.status);
+const categoryIn = (reasons, network, code) => (typeof network === 'string' && typeof code === 'string' && Object.hasOwn(reasons.networks, network) && Object.hasOwn(reasons.networks[network], code) ? reasons.networks[network][code] : null);
+const responseDaysIn = (reasons, category) => (Object.hasOwn(reasons.responseDays, category) ? reasons.responseDays[category] : null);
+const sweepOrder = (a, b) => Number(a.followUpsDone !== false) - Number(b.followUpsDone !== false)
+  || String(a.dueAt ?? '').localeCompare(String(b.dueAt ?? '')) || String(a.disputeId).localeCompare(String(b.disputeId));
+
+export class DisputeService {
+  constructor({ getDb, ledger, losses, riskEvents = null, evidence = null, decider = null, drafter = null, getAudit = () => null, reasons = REASONS, clock = Date.now, log = (m) => console.warn(m), config = {} }) {
+    // A17: the ONE LossService instance boot constructs (its per-checkout lock is per instance); never a private one.
+    if (!losses || typeof losses.postChargebackLoss !== 'function' || typeof losses.recordChargebackLoss !== 'function') {
+      throw new Error('DisputeService needs the shared LossService instance (losses)');
+    }
+    Object.assign(this, { getDb, ledger, losses, riskEvents, evidence, decider, drafter, getAudit, reasons, clock, log });
+    this.config = { ...SERVICE_DEFAULTS, ...config };
+    this.checkouts = new CheckoutStore({ getDb });
+    this.disputes = new DisputeStore({ getDb });
+    this.evidenceStore = new EvidenceStore({ getDb });
+    this.withLock = createKeyedLock();
+    this.timer = null;
+    this._sweeping = null;
+    this.stats = {
+      received: 0, opened: 0, intakeReceived: 0, duplicates: 0, rejected: 0, rejectedBy: {}, relinked: 0, assembled: 0, assembleFailed: 0,
+      escalated: 0, deadlineMissed: 0, decided: 0, awaitingIssuer: 0, submitted: 0, won: 0, lost: 0, accepted: 0,
+      postingsPosted: 0, postingsRefused: 0, postingsImbalanced: 0, attention: 0, lossesRecorded: 0, riskEvents: 0, riskEventsCapped: 0, labels: 0,
+      followUpFailed: 0, sweeps: 0, sweepFailed: 0, sweepTruncated: 0, lastSweepAt: null, lastFailureCode: null
+    };
+  }
+
+  _nowIso() { return new Date(this.clock()).toISOString(); }
+  _fail(step, err) { this.stats.followUpFailed++; this.stats.lastFailureCode = `${step}:${errorCode(err)}`.slice(0, 80); this.log(`[payments] dispute ${step} failed: ${errorCode(err)}`); }
+  _reject(code) { this.stats.rejected++; this.stats.rejectedBy[code] = (this.stats.rejectedBy[code] || 0) + 1; return { status: 'rejected', code }; }
+  _moved(row, t, actor, extra = {}) {
+    return { ...row, ...extra, state: t.to, stateHistory: [...(row.stateHistory || []), { from: t.from, to: t.to, action: t.action, actor, at: this._nowIso() }], followUpsDone: false };
+  }
+
+  get(disputeId) { return this.disputes.get(disputeId); }
+
+  _checkoutRefusal(d, checkout) {
+    if (checkout.runId !== d.runId) return 'run_mismatch';
+    if (checkout.issuer?.decision !== 'approved') return 'checkout_not_authorized';
+    if (checkout.cardBrand !== d.network) return 'network_mismatch';
+    const cents = centsOf(checkout.amount);
+    if (cents === null || d.amountCents > cents) return 'amount_exceeds_checkout';
+    return null;
+  }
+
+  /** A11: the response window must cover the category's response days (an instant-loss window never moves money). */
+  _windowOk(event, category) {
+    const days = responseDaysIn(this.reasons, category);
+    const span = Date.parse(event.dueAt) - Date.parse(event.openedAt);
+    return Number.isInteger(days) && Number.isInteger(event.dayMs) && Number.isFinite(span) && span >= days * event.dayMs;
+  }
+
+  async intake(event) {
+    const disputeId = disputeIdFor(event.disputeRef);
+    return this.withLock(disputeId, async () => {
+      const existing = await this.disputes.get(disputeId);
+      if (existing) {
+        if (existing.eventId === event.eventId) { this.stats.duplicates++; return { status: 'duplicate', disputeId }; }
+        return this._reject('dispute_conflict');
+      }
+      const reasonCategory = categoryIn(this.reasons, event.network, event.reasonCode);
+      if (!reasonCategory) return this._reject('reason_code');
+      if (!this._windowOk(event, reasonCategory)) return this._reject('response_window');
+      const now = this._nowIso();
+      const row = {
+        disputeId, disputeRef: event.disputeRef, eventId: event.eventId, checkoutId: event.checkoutId, runId: event.runId, simulated: event.simulated === true,
+        merchantId: null, network: event.network, reasonCode: event.reasonCode, reasonCategory, amount: event.amount, amountCents: event.amountCents, currency: event.currency,
+        openedAt: event.openedAt, dueAt: event.dueAt, dayMs: event.dayMs, receivedAt: now, state: 'received',
+        stateHistory: [{ from: null, to: 'received', action: 'receive', actor: 'system', at: now }],
+        caseId: null, caseResolved: false, escalatedAt: null, reviewedAt: null, submission: null, outcome: null, label: null, postings: {},
+        lossId: null, riskEvent: null, followUpsDone: false, assembleAttempts: 0, attention: null, refused: null, lastFailureCode: null
+      };
+      const checkout = await this.checkouts.get(event.checkoutId);
+      if (checkout?.ts) { const code = this._checkoutRefusal(row, checkout); if (code) return this._reject(code); }
+      await this.disputes.put(row);
+      this.stats.received++;
+      if (!checkout?.ts) { this.stats.intakeReceived++; return { status: 'received', disputeId }; }
+      await this._open(row, checkout);
+      return { status: 'opened', disputeId };
+    });
+  }
+
+  /** Caller holds the dispute lock. */
+  async _open(row, checkout) {
+    const t = transition(row.state, 'open', { actor: 'system' });
+    if (!t.ok) return row;
+    const opened = this._moved(row, t, 'system', { merchantId: checkout.merchantId ?? null });
+    await this.disputes.update(opened);
+    this.stats.opened++;
+    return this._followUps(opened);
+  }
+
+  /** After a failed step (A1): the stored row (never the in-memory one a later step would write back). */
+  async _reread(cur) {
+    try { return (await this.disputes.get(cur.disputeId)) ?? cur; } catch { return cur; }
+  }
+
+  /** Idempotent follow-ups of the dispute's current state (caller holds the dispute lock). A step that throws ends the pass
+   *  (A1): the row is re-read and returned with followUpsDone false; the sweep retries from the stored row. */
+  async _followUps(d) {
+    if (d.state === 'received' || d.refused) return d;
+    let cur = d;
+    const run = async (name, fn) => {
+      try { const next = await fn(cur); if (next) cur = next; return true; } catch (err) { this._fail(name, err); return false; }
+    };
+    if (!(await run('posting_opened', (x) => this._ensurePosting(x, 'opened')))) return this._reread(cur);
+    if (!isTerminal(cur.state)) {
+      if (!(await run('case', (x) => this._syncCase(x)))) return this._reread(cur);
+      if (cur.state === 'opened' && !(await run('assemble', (x) => this._assemble(x)))) return this._reread(cur);
+    } else {
+      const kind = cur.state;
+      if (!(await run(`posting_${kind}`, (x) => this._ensurePosting(x, kind)))) return this._reread(cur);
+      if (kind !== 'won' && cur.postings?.[kind]?.status === 'posted' && !(await run('loss', (x) => this._ensureLoss(x)))) return this._reread(cur);
+      if (kind === 'lost' && !(await run('risk_event', (x) => this._ensureRiskEvent(x)))) return this._reread(cur);
+      if (!(await run('label', (x) => this._ensureLabel(x)))) return this._reread(cur);
+      if (!(await run('case_resolve', (x) => this._syncCase(x)))) return this._reread(cur);
+    }
+    const done = this._complete(cur);
+    if (cur.followUpsDone !== done) { cur = { ...cur, followUpsDone: done }; await this.disputes.update(cur); }
+    return cur;
+  }
+
+  _complete(d) {
+    if (!finalPosting(d.postings?.opened) || !d.caseId) return false;
+    if (d.state === 'opened') return !this.evidence || (d.assembleAttempts || 0) >= this.config.maxAssembleAttempts;
+    if (!isTerminal(d.state)) return true;
+    const p = d.postings?.[d.state];
+    if (!finalPosting(p)) return false;
+    if (d.state !== 'won' && p.status === 'posted' && !d.lossId) return false;
+    if (d.state === 'lost' && !d.riskEvent) return false;
+    return Boolean(d.label) && d.caseResolved === true;
+  }
+
+  /** One posting of the dispute (caller holds the dispute lock, A12). Write-ahead: the pending intent is stored before the
+   *  ledger call; a ledger error keeps it pending (thrown: the sweep retries); a refusal is final and flags the dispute. */
+  async _ensurePosting(d, kind) {
+    const cur = d.postings?.[kind];
+    if (finalPosting(cur)) return d;
+    const opened = d.postings?.opened;
+    const isLoss = LOSS_KINDS.includes(kind);
+    const amountCents = cur?.amountCents ?? (kind === 'won' ? opened?.amountCents : d.amountCents);
+    const intent = cur ?? { kind, postingKey: postingKeyFor(kind, d.disputeId), status: 'pending', amountCents, at: this._nowIso() };
+    let row = cur ? d : { ...d, postings: { ...(d.postings || {}), [kind]: intent } };
+    const refuse = (code) => {
+      row = { ...row, postings: { ...row.postings, [kind]: { ...intent, status: 'refused', code } }, attention: `posting_refused:${code}` };
+      this.stats.postingsRefused++;
+      this.stats.attention++;
+    };
+    if (!cur) await this.disputes.update(row);   // write-ahead intent
+    if (isLoss && opened?.status === 'posted' && opened.amountCents !== amountCents) {
+      refuse('loss_amount_mismatch');   // A13: SUSPENSE must net to zero per dispute
+    } else {
+      try {
+        // A16/A17: a chargeback loss only through the shared LossService (capacity check + ledger write under its
+        // per-checkout lock); the opening and the reversal through the ledger adapter directly.
+        const r = isLoss
+          ? await this.losses.postChargebackLoss({ dispute: row, kind, amountCents, prior: row.postings })
+          : await this.ledger.post({ kind, ref: d.disputeId, amountCents, maxCents: d.amountCents, prior: row.postings, simulated: d.simulated });
+        row = { ...row, postings: { ...row.postings, [kind]: r.record } };
+        if (r.status === 'imbalanced') { row.attention = 'ledger_imbalanced'; this.stats.postingsImbalanced++; this.stats.attention++; }
+        else if (r.status === 'posted') this.stats.postingsPosted++;
+      } catch (err) {
+        if (!(err instanceof PostingRefused)) throw err;   // a ledger error: the intent stays pending, the sweep retries
+        refuse(err.code);   // A14: key_conflict included — final, never retried
+      }
+    }
+    await this.disputes.update(row);
+    return row;
+  }
+
+  async _syncCase(d) {
+    const r = await syncCase({ getDb: this.getDb, dispute: d, now: this._nowIso() });
+    if (d.caseId === r.caseId && d.caseResolved === r.resolved) return d;
+    const row = { ...d, caseId: r.caseId, caseResolved: r.resolved };
+    await this.disputes.update(row);
+    return row;
+  }
+
+  async _assemble(d) {
+    if (!this.evidence) return d;
+    const attempts = (d.assembleAttempts || 0) + 1;
+    let row = { ...d, assembleAttempts: attempts };
+    let evidence;
+    try {
+      evidence = await this.evidence.assemble({ dispute: row });
+    } catch (err) {
+      this.stats.assembleFailed++;
+      row = { ...row, lastFailureCode: `assemble:${errorCode(err)}`.slice(0, 80), ...(attempts >= this.config.maxAssembleAttempts ? { attention: 'assemble_failed' } : {}) };
+      await this.disputes.update(row);
+      return row;
+    }
+    const t = transition(row.state, 'assemble', { actor: 'system' });
+    if (!t.ok) return row;
+    row = this._moved(row, t, 'system');
+    await this.disputes.update(row);
+    this.stats.assembled++;
+    await this._afterAssemble(row, evidence);
+    return row;
+  }
+
+  /** Plan P3 Task 8 wires the drafter here; a no-op until then. */
+  async _afterAssemble(_dispute, _evidence) {}
+
+  /** A terminal move (caller holds the dispute lock): the core machine with its only allowed actor, then the follow-ups. */
+  async _terminal(d, action, { actor, outcome, extra = {} }) {
+    const t = transition(d.state, action, { actor });
+    if (!t.ok) throw new DisputeError(t.code, 409);
+    const row = this._moved(d, t, actor, { ...extra, outcome });
+    await this.disputes.update(row);
+    this.stats[t.to]++;
+    return this._followUps(row);
+  }
+
+  async _ensureLoss(d) {
+    if (d.lossId) return d;
+    const r = await this.losses.recordChargebackLoss({ dispute: d });
+    if (r.status === 'recorded') this.stats.lossesRecorded++;
+    const row = { ...d, lossId: r.loss.lossId };
+    await this.disputes.update(row);
+    return row;
+  }
+
+  async _ensureRiskEvent(d) {
+    if (d.riskEvent) return d;
+    let r = 'disabled';
+    if (this.riskEvents) {
+      r = await this.riskEvents.write(DISPUTE_RISK_EVENT_TYPES.DISPUTE_LOST, { ref: d.disputeId, merchantId: d.merchantId, at: d.outcome?.at ?? this._nowIso(), runId: d.runId, simulated: d.simulated, metadata: { disputeId: d.disputeId, reasonCategory: d.reasonCategory, amountUsd: d.amount, decidedBy: d.outcome?.decidedBy ?? null } });
+      if (r === 'written') this.stats.riskEvents++;
+      else if (r === 'capped') this.stats.riskEventsCapped++;
+    }
+    const row = { ...d, riskEvent: r };
+    await this.disputes.update(row);
+    return row;
+  }
+
+  async _ensureLabel(d) {
+    if (d.label) return d;
+    const row = { ...d, label: { version: LABEL_VERSION, outcome: d.state, reasonCategory: d.reasonCategory, fraudReason: d.reasonCategory === 'fraud', decidedBy: d.outcome?.decidedBy ?? null, labeledAt: this._nowIso() } };
+    await this.disputes.update(row);
+    this.stats.labels++;
+    return row;
+  }
+
+  sweep() {
+    if (!this._sweeping) this._sweeping = this._sweep().finally(() => { this._sweeping = null; });
+    return this._sweeping;
+  }
+
+  async _sweep() {
+    const out = { scanned: 0, relinked: 0, escalated: 0, missed: 0, decided: 0, followUps: 0, failed: 0, truncated: false };
+    try {
+      // A5: both reads are exhaustive (never a newest-first window); maxScan bounds the work of one pass instead.
+      const open = await this.disputes.listAllByStates(OPEN_SCAN_STATES);
+      const pending = await this.disputes.listAllPendingFollowUps();
+      const byId = new Map();
+      for (const r of [...pending, ...open]) if (!byId.has(r.disputeId)) byId.set(r.disputeId, r);
+      const all = [...byId.values()].sort(sweepOrder);
+      out.truncated = all.length > this.config.maxScan;
+      for (const { disputeId: id } of all.slice(0, this.config.maxScan)) {
+        out.scanned++;
+        try { await this.withLock(id, () => this._sweepOne(id, out)); } catch (err) { out.failed++; this._fail('sweep_one', err); }
+      }
+      this.stats.sweeps++;
+      if (out.truncated) this.stats.sweepTruncated++;
+    } catch (err) {
+      this.stats.sweepFailed++;
+      this._fail('sweep', err);
+    }
+    this.stats.lastSweepAt = this._nowIso();
+    return out;
+  }
+
+  async _sweepOne(id, out) {
+    let d = await this.disputes.get(id);   // re-read under the lock
+    if (!d || d.refused) return;
+    if (d.state === 'received') {
+      const checkout = await this.checkouts.get(d.checkoutId);
+      if (!checkout?.ts) return;
+      const code = this._checkoutRefusal(d, checkout);
+      if (code) { await this.disputes.update({ ...d, refused: code, followUpsDone: true }); this._reject(code); return; }
+      out.relinked++;
+      this.stats.relinked++;
+      await this._open(d, checkout);
+      return;
+    }
+    if (!d.followUpsDone) { d = await this._followUps(d); out.followUps++; }
+    const deadline = deadlineStatus({ state: d.state, nowMs: this.clock(), dueAt: d.dueAt, dayMs: d.dayMs, escalateDays: this.reasons.escalateDays });
+    if (deadline === 'missed') {
+      out.missed++;
+      this.stats.deadlineMissed++;
+      await this._terminal(d, 'deadline_missed', { actor: 'system', outcome: { state: 'lost', decidedBy: 'deadline_missed', at: this._nowIso() } });
+      return;
+    }
+    if (deadline === 'near' && !d.escalatedAt) {
+      out.escalated++;
+      this.stats.escalated++;
+      // The case first: if its write fails, escalatedAt is not stored and the next sweep escalates again (idempotent).
+      const row = await this._syncCase({ ...d, escalatedAt: this._nowIso() });
+      await this.disputes.update(row);
+      return;
+    }
+    if (d.state === 'submitted' && typeof d.submission?.decisionDueAt === 'string' && this.clock() >= Date.parse(d.submission.decisionDueAt)) {
+      if (!this.decider) { this.stats.awaitingIssuer++; return; }
+      const evidence = await this.evidenceStore.get(evidenceIdFor(d.disputeId));
+      const decision = await this.decider.decide({ dispute: d, evidence });
+      if (!decision || (decision.outcome !== 'won' && decision.outcome !== 'lost')) { this.stats.awaitingIssuer++; return; }
+      out.decided++;
+      this.stats.decided++;
+      await this._terminal(d, decision.outcome === 'won' ? 'decide_won' : 'decide_lost', {
+        actor: 'system', outcome: { state: decision.outcome, decidedBy: 'simulated_issuer', at: this._nowIso(), strength: decision.strength, roll: decision.roll, model: decision.model }
+      });
+    }
+  }
+
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => { this.sweep().catch(() => {}); }, this.config.sweepMs);
+    this.timer.unref?.();
+  }
+
+  async stop({ timeoutMs = 5000 } = {}) {
+    clearInterval(this.timer);
+    this.timer = null;
+    const running = this._sweeping;
+    if (!running) return;
+    let t;
+    await Promise.race([running.catch(() => {}), new Promise(r => { t = setTimeout(r, timeoutMs); t.unref?.(); })]);
+    clearTimeout(t);
+  }
+
+  status() { return { ...this.stats, rejectedBy: { ...this.stats.rejectedBy } }; }
+}

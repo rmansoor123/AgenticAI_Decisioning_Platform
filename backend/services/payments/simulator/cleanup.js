@@ -1,12 +1,12 @@
 // backend/services/payments/simulator/cleanup.js — --cleanup <runId> (R4): deletes a run's rows from every payments table (P1 tables, `pay_actions`, `pay_holds`, `pay_disputes`, `pay_dispute_evidence`, `pay_losses`),
-// its ground truth, its payments risk_events and its `financial_ledger` rows (found by the posting keys its disputes and
+// its ground truth, its payments risk_events, its dispute cases (`cases` rows of type payments_dispute) and its `financial_ledger` rows (found by the posting keys its disputes and
 // losses recorded: ledger rows carry no run id), exhaustively (queryAllByRun never truncates). A non-simulated row carrying
 // the run tag stops the cleanup before anything is deleted (not_simulated); a row that survives its delete stops it loudly
 // (cleanup_stuck); a ledger row of a run's posting key that is not a simulated payments row (metadata.source 'payments' and
 // metadata.simulated true) also stops it (not_simulated). risk_events of other domains are never touched. Run it after ingestion went idle (a late event of the
 // run would otherwise re-create rows; re-run the cleanup).
 import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
-import { RUN_ID_RE, RISK_EVENT_DOMAIN } from '../constants.js';
+import { RUN_ID_RE, RISK_EVENT_DOMAIN, DISPUTE_CASE_TYPE } from '../constants.js';
 import { PAYMENTS_TABLES, PREVENTION_TABLES, DISPUTE_TABLES, isMissingPreventionTable, isMissingDisputeTable } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 import { ledgerRowsOf } from '../disputes/ledger-adapter.js';
@@ -58,11 +58,17 @@ async function ledgerRows(getDb, keys) {
   }
   return out;
 }
+/** A run's dispute cases (plan P3 ruling 12): `cases` rows of type payments_dispute carrying the run id (idx_cases_run);
+ *  other case types of the run (none today) are never touched. */
+async function disputeCases(getDb, runId) {
+  return (await queryAllByRun(getDb(), 'cases', runId)).filter(c => c.type === DISPUTE_CASE_TYPE);
+}
 const isSimulatedPaymentsEntry = (r) => r.metadata?.source === 'payments' && r.metadata?.simulated === true;
 
 async function readRun(getDb, runId) {
   const rows = {};
   for (const [table] of RUN_TABLES) rows[table] = await runRows(getDb, table, runId);
+  rows.cases = await disputeCases(getDb, runId);
   return rows;
 }
 
@@ -71,6 +77,7 @@ export async function countRunRows({ getDb, runId }) {
   const rows = await readRun(getDb, runId);
   const out = {};
   for (const [table] of RUN_TABLES) out[table] = rows[table].length;
+  out.cases = rows.cases.length;
   out.financial_ledger = (await ledgerRows(getDb, postingKeysOf(rows))).length;
   return out;
 }
@@ -91,10 +98,14 @@ export async function cleanupRun({ getDb, runId }) {
     for (const r of rows[table]) await getDb().delete(table, pk, r[idField]);
     deleted[table] = rows[table].length;
   }
+  for (const c of rows.cases) await getDb().delete('cases', 'case_id', c.caseId);
+  deleted.cases = rows.cases.length;
   for (const [table] of RUN_TABLES) {
     const left = (await runRows(getDb, table, runId)).length;
     if (left) throw Object.assign(new Error(`cleanup stuck: ${left} ${table} row(s) survived their delete`), { code: 'cleanup_stuck' });
   }
+  const casesLeft = (await disputeCases(getDb, runId)).length;
+  if (casesLeft) throw Object.assign(new Error(`cleanup stuck: ${casesLeft} cases row(s) survived their delete`), { code: 'cleanup_stuck' });
   const ledgerLeft = (await ledgerRows(getDb, keys)).length;
   if (ledgerLeft) throw Object.assign(new Error(`cleanup stuck: ${ledgerLeft} financial_ledger row(s) survived their delete`), { code: 'cleanup_stuck' });
   return deleted;

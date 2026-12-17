@@ -27,6 +27,15 @@ export class DisputeStore {
     const rows = (await this.getDb().query('pay_disputes', "data->>'followUpsDone' = ?", ['false'], limit + 1)).map(rowData).filter(r => r && r.followUpsDone === false);
     return { rows: rows.slice(0, limit), truncated: rows.length > limit };
   }
+  /** Every dispute in one of `states`, exhaustively (plan P3 amendment A5: the deadline sweep never reads a newest-first
+   *  window, so the oldest open dispute is never starved). */
+  listAllByStates(states) {
+    return queryAllWhere(this.getDb(), 'pay_disputes', `data->>'state' IN (${placeholders(states.length)})`, [...states], r => states.includes(r.state), 1000);
+  }
+  /** Every dispute whose follow-ups are not done, exhaustively (A5). */
+  listAllPendingFollowUps() {
+    return queryAllWhere(this.getDb(), 'pay_disputes', "data->>'followUpsDone' = ?", ['false'], r => r.followUpsDone === false, 1000);
+  }
   listByCheckout(checkoutId) { return queryAllWhere(this.getDb(), 'pay_disputes', "data->>'checkoutId' = ?", [checkoutId], r => r.checkoutId === checkoutId, 50); }
   async listByCheckouts(ids) {
     const out = [];
