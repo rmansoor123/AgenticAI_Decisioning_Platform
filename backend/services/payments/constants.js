@@ -23,3 +23,7 @@ export const PREVENTION_TIMEOUT_MS = 2000;
 export const PREVENTION_MAX_QUEUE_DEPTH = 50;
 export const PREVENTION_BREAKER_FAILURES = 3;
 export const PREVENTION_BREAKER_COOLDOWN_MS = 30000;
+
+/** The grey-zone agent's stored result version and the agent it wraps (plan P2 ruling 14). */
+export const AGENT_REVIEW_VERSION = 'pay-grey-review-v1';
+export const REVIEW_AGENT_ID = 'PAYMENT_RISK';

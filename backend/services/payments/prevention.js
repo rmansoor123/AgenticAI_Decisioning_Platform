@@ -14,12 +14,13 @@
  * half-opens it and its outcome closes or re-opens it. A skipped checkout gets no pass-1 record and a skipped settle leaves
  * its rows pending (an issuer redelivery re-drives it); both are counted by code only.
  */
-import { canonicalInstant } from '../../agents/core/payment-risk/actions.js';
+import { canonicalInstant, AGENT_VERDICTS, agentBand } from '../../agents/core/payment-risk/actions.js';
 import { PaymentsExecutor } from './executor.js';
 import { CheckoutStore, ScoreStore } from './stores.js';
-import { errorCode, PREVENTION_TIMEOUT_MS, PREVENTION_MAX_QUEUE_DEPTH, PREVENTION_BREAKER_FAILURES, PREVENTION_BREAKER_COOLDOWN_MS } from './constants.js';
+import { errorCode, AGENT_REVIEW_VERSION, REVIEW_AGENT_ID, PREVENTION_TIMEOUT_MS, PREVENTION_MAX_QUEUE_DEPTH, PREVENTION_BREAKER_FAILURES, PREVENTION_BREAKER_COOLDOWN_MS } from './constants.js';
 
 export const ROLLUP_TIMER_MS = 60000;
+const REASON_RE = /^[a-z0-9_]{1,64}$/;
 export const BREAKER_DEFAULTS = Object.freeze({ slowMs: PREVENTION_TIMEOUT_MS, failuresToOpen: PREVENTION_BREAKER_FAILURES, cooldownMs: PREVENTION_BREAKER_COOLDOWN_MS, maxQueueDepth: PREVENTION_MAX_QUEUE_DEPTH });
 
 export class PaymentsPrevention {
@@ -128,8 +129,36 @@ export class PaymentsPrevention {
     return this._guarded(adm.probe, () => this.executor.settleLiability(checkout));
   }
 
-  /** Task 7: stores the agent result beside the deterministic score and runs pass 2 on a raise. */
-  async onReviewSettled(_checkoutId, _review) { return null; }
+  /** Plan P2 rulings 14, 16: stores the agent result beside the deterministic score; only BLOCK on a grey checkout raises
+   *  (to high) and runs pass 2 (band rules only; one row per policy). Skips and failures change nothing else; no risk event
+   *  is written. Pass 2 gets the canonical UTC ts like pass 1 (A20). Never throws. */
+  async onReviewSettled(checkoutId, review) {
+    try {
+      const score = await this.scores.get(checkoutId);
+      if (!score) return null;
+      const done = review?.status === 'done';
+      const verdict = done && AGENT_VERDICTS.includes(review.verdict) ? review.verdict : null;
+      const reason = review?.reason == null ? null : (typeof review.reason === 'string' && REASON_RE.test(review.reason) ? review.reason : 'reason_invalid');
+      const band = agentBand({ verdict, band: score.band });
+      const agent = { version: AGENT_REVIEW_VERSION, agentId: REVIEW_AGENT_ID, status: done ? 'done' : 'skipped', verdict, reason, band, raised: band !== score.band, reviewedAt: new Date(this.clock()).toISOString() };
+      await this.scores.setAgent(checkoutId, agent);
+      this.stats.agentStored++;
+      if (agent.raised) {
+        this.stats.agentRaised++;
+        const checkout = await this.checkouts.get(checkoutId);
+        if (checkout?.eventId) {
+          await this.executor.decide({ checkout: { ...checkout, ts: canonicalInstant(checkout.ts) }, score, band, basis: 'agent_raise', raw: null });
+          const latest = await this.checkouts.get(checkoutId);   // the issuer may have merged meanwhile
+          if (latest?.issuer) await this.executor.settleLiability(latest);
+        }
+      }
+      return agent;
+    } catch (err) {
+      this.stats.agentFailed++;
+      this.log(`[payments] agent result failed for ${checkoutId}: ${errorCode(err)}`);
+      return null;
+    }
+  }
 
   start() {
     if (this.timer) return;
