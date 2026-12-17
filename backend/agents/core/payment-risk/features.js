@@ -14,12 +14,16 @@ export const PARAMS = Object.freeze({ ...DEFS.params });
 export const ROUNDING = DEFS.rounding;
 const DAY_MS = 86400e3;
 
+/** The values of the two category features (single definitions, F5; plan P2 amendment A11). */
+export const SHIP_BILL_KINDS = Object.freeze(['none', 'same_country', 'cross_border']);
+export const BIN_IP_COUNTRY_KINDS = Object.freeze(['match', 'mismatch']);
 /** Shipping vs billing (the single definition, F5): 'none' when the hashes are equal, 'same_country' when they differ
  *  within one country, 'cross_border' otherwise; null when either hash is missing. */
 export function shipBillKind(billing, shipping) {
+  const [NONE, SAME_COUNTRY, CROSS_BORDER] = SHIP_BILL_KINDS;
   if (!billing?.hash || !shipping?.hash) return null;
-  if (billing.hash === shipping.hash) return 'none';
-  return billing.country === shipping.country ? 'same_country' : 'cross_border';
+  if (billing.hash === shipping.hash) return NONE;
+  return billing.country === shipping.country ? SAME_COUNTRY : CROSS_BORDER;
 }
 /** Whole days between an account's createdAt and a ts (floored, at least 0); null when either is unparseable (F5). */
 export function accountAgeDays(createdAt, ts) {
@@ -75,7 +79,7 @@ function computeRaw(id, e, inp) {
     case 'account_age_days': return accountAgeDays(e.account?.createdAt, e.ts);
     case 'account_history_d90': return within(inp.byAccount, e, 'd90').filter(r => issuerBefore(r, e)?.decision === 'approved').length;
     case 'card_type': return e.cardInfo?.type ?? null;
-    case 'bin_ip_country': return e.cardInfo?.country && e.network?.ipCountry ? (e.cardInfo.country === e.network.ipCountry ? 'match' : 'mismatch') : null;
+    case 'bin_ip_country': return e.cardInfo?.country && e.network?.ipCountry ? BIN_IP_COUNTRY_KINDS[e.cardInfo.country === e.network.ipCountry ? 0 : 1] : null;
     case 'amount_vs_baseline': {
       const amounts = within(inp.byAccount, e, 'd90').filter(r => issuerBefore(r, e)?.decision === 'approved' && Number.isFinite(r.amount)).map(r => r.amount);
       if (amounts.length < PARAMS.baselineMinPriors) return null;

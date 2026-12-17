@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { FRAUD_DECLINE_CODES, FAILED_THREE_DS, RESALE_CLASSES, CARD_TYPES, NETWORK_TYPES, DECLINE_CODES, THREE_DS_OUTCOMES } from '../vocabulary.js';
-import { shipBillKind } from '../features.js';
+import { shipBillKind, SHIP_BILL_KINDS, BIN_IP_COUNTRY_KINDS } from '../features.js';
 
 const DEFS = JSON.parse(readFileSync(new URL('../features.json', import.meta.url), 'utf8'));
 const sorted = (xs) => [...xs].sort();
@@ -21,6 +21,8 @@ function drift(defs) {
   same('card_type.map', lookup('card_type'), CARD_TYPES);
   same('network_risk.map', lookup('network_risk'), NETWORK_TYPES);
   same('ship_bill_mismatch.map', lookup('ship_bill_mismatch'), SHIP_KINDS);
+  same('ship_bill_mismatch.map (SHIP_BILL_KINDS)', lookup('ship_bill_mismatch'), SHIP_BILL_KINDS);
+  same('bin_ip_country.map (BIN_IP_COUNTRY_KINDS)', lookup('bin_ip_country'), BIN_IP_COUNTRY_KINDS);
   return out;
 }
 
@@ -34,6 +36,7 @@ describe('features.json and vocabulary.js parity', () => {
     const a = { hash: 'adr_a', country: 'US' };
     expect([shipBillKind(a, a), shipBillKind(a, { hash: 'adr_b', country: 'US' }), shipBillKind(a, { hash: 'adr_b', country: 'DE' })]).toEqual(SHIP_KINDS);
     expect(shipBillKind(a, { hash: null, country: 'US' })).toBeNull();
+    expect(SHIP_BILL_KINDS).toEqual(SHIP_KINDS);   // plan P2 A11: the exported single definition
   });
   it('is live: a drifted copy is flagged', () => {
     const copy = JSON.parse(JSON.stringify(DEFS));
