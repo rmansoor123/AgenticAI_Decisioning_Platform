@@ -15,6 +15,8 @@ export function loadActionsConfig(url = actionsUrl(ACTIVE_ACTIONS_FILE)) {
   let parsed;
   try { parsed = JSON.parse(text); } catch (err) { throw Object.assign(new Error('actions file is not valid JSON', { cause: err }), { code: 'actions_parse' }); }
   validateActionsConfig(parsed, { featureIds: FEATURE_IDS });
+  const base = decodeURIComponent(String(url.pathname || url).split('/').pop()).replace(/\.json$/, '');
+  if (parsed.version !== base) throw Object.assign(new Error('actions version does not match its file name'), { code: 'actions_schema' });
   for (const r of parsed.rules) if (!POLICY_BY_ACTION[r.action]) throw Object.assign(new Error(`no policy for action ${r.action}`), { code: 'actions_schema' });
   return deepFreeze(parsed);
 }

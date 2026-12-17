@@ -84,11 +84,49 @@ describe('rules config validation', () => {
     ['ttl too long', (c) => { c.rules[3].triggers[0].ttlMinutes = 20000; }],
     ['fractional ttl', (c) => { c.rules[3].triggers[0].ttlMinutes = 1.5; }],
     ['no triggers', (c) => { c.rules[3].triggers = []; }],
-    ['bad rule id', (c) => { c.rules[0].id = 'Three DS'; }]
+    ['bad rule id', (c) => { c.rules[0].id = 'Three DS'; }],
+    ['duplicate rule id', (c) => { c.rules[1].id = 'three_ds'; }],
+    ['decline listing low', (c) => { c.rules[2].bands = ['low', 'critical']; }],
+    ['decline listing grey', (c) => { c.rules[2].bands = ['grey']; }],
+    ['minAmount above the ceiling', (c) => { c.rules[0].minAmount = 50001; }],
+    ['duplicate trigger kind', (c) => { c.rules[3].triggers[1].kind = 'device'; }]
   ])('rejects %s with code actions_schema', (_n, mutate) => {
     const c = structuredClone(CFG);
     mutate(c);
     expect(() => validateActionsConfig(c, { featureIds: FEATURE_IDS })).toThrow(expect.objectContaining({ code: 'actions_schema' }));
+  });
+});
+
+describe('hardening (fix round 1)', () => {
+  it('M1 sub-cent positive amounts are null, never 0 cents', () => {
+    for (const a of [0.004, 1e-9, 0.0049]) expect(centsOf(a)).toBeNull();
+    expect(centsOf(0.01)).toBe(1);
+  });
+  it('M2 an issuer object without a known decision is pending; approved without authentication is the merchant', () => {
+    for (const i of [{}, [], { decision: 'APPROVED' }, { decision: 5 }]) expect(liabilityOf(i)).toEqual({ carrier: 'pending', basis: 'issuer_pending', threeDS: null });
+    for (const t of ['abandoned', 'challenge_failed']) expect(liabilityOf({ decision: 'approved', threeDS: t, liabilityShift: true }).carrier).toBe('merchant');
+  });
+  it('M3 expiry and activity reject non-canonical input instead of throwing or guessing', () => {
+    for (const bad of ['2026-12-10T12:00:00', '2026-12-10T12:00:00+02:00', 'garbage', null, 5]) expect(expiresAtOf(bad, 60)).toBeNull();
+    const t = '2026-12-10T12:00:00.000Z';
+    for (const ttl of [-60, 0, 1.5, '60', NaN, 10081, null]) expect(expiresAtOf(t, ttl)).toBeNull();
+    expect(expiresAtOf(t, 10080)).toBe('2026-12-17T12:00:00.000Z');
+    const h = { heldAt: t, expiresAt: '2026-12-10T13:00:00.000Z', smallAmountOnly: false };
+    expect(() => holdActive(h, { ts: 'garbage', amount: 1, smallAmount: 5 })).not.toThrow();
+    expect(holdActive(h, { ts: '2026-12-10T07:30:00-05:00', amount: 1, smallAmount: 5 })).toBe(false);
+    expect(holdActive({ ...h, expiresAt: 'bogus' }, { ts: '2026-12-10T12:30:00.000Z', amount: 1, smallAmount: 5 })).toBe(false);
+    expect(holdActive({ ...h, heldAt: '2026-12-10T12:00:00Z' }, { ts: '2026-12-10T12:00:00.500Z', amount: 1, smallAmount: 5 })).toBe(true);
+  });
+  it('M4 a missing featureIds is a clean schema error; inherited raw properties never fire', () => {
+    expect(() => validateActionsConfig(structuredClone(CFG), {})).toThrow(expect.objectContaining({ code: 'actions_schema' }));
+    expect(selectActions({ band: 'low', amount: 2, raw: Object.create({ declines_card_h24: 9 }) }, ok())).toEqual([]);
+  });
+  it('M6 amounts compare in integer cents', () => {
+    const cfg = ok();
+    expect(selectActions({ band: 'grey', amount: 24.999, raw: null }, cfg).length).toBe(1);   // rounds to 2500 cents
+    expect(selectActions({ band: 'grey', amount: 'x', raw: null }, cfg)).toEqual([]);
+    const h = { heldAt: '2026-12-10T12:00:00.000Z', expiresAt: '2026-12-10T13:00:00.000Z', smallAmountOnly: true };
+    expect(holdActive(h, { ts: '2026-12-10T12:10:00.000Z', amount: 5.004, smallAmount: 5 })).toBe(true);
   });
 });
 

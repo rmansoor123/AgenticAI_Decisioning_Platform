@@ -23,6 +23,14 @@ describe('pay-actions config', () => {
     expect(ACTIONS_CONFIG.rules.filter(r => r.bands).map(r => [r.action, r.bands])).toEqual([['require_3ds', ['grey']], ['manual_review', ['high']], ['decline', ['critical']]]);
     expect(PARAMS.smallAmount).toBe(5);
   });
+  it('M5 the version must equal the file name', () => {
+    const d = mkdtempSync(path.join(tmpdir(), 'payacts-'));
+    const f = path.join(d, 'pay-actions-v9.json');
+    writeFileSync(f, JSON.stringify({ ...ACTIONS_CONFIG, version: 'pay-actions-v1' }));
+    expect(() => loadActionsConfig(pathToFileURL(f))).toThrow(expect.objectContaining({ code: 'actions_schema' }));
+    writeFileSync(f, JSON.stringify({ ...ACTIONS_CONFIG, version: 'pay-actions-v9' }));
+    expect(loadActionsConfig(pathToFileURL(f)).version).toBe('pay-actions-v9');
+  });
   it('codes: parse and schema errors', () => {
     expect(() => loadActionsConfig(tmp('{'))).toThrow(expect.objectContaining({ code: 'actions_parse' }));
     expect(() => loadActionsConfig(tmp(JSON.stringify({ version: 'pay-actions-x', rules: [] })))).toThrow(expect.objectContaining({ code: 'actions_schema' }));
