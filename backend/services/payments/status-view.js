@@ -42,3 +42,20 @@ export function componentStatus(base, live, keys) {
   }
   return whitelist(out, keys);
 }
+
+/** Plan P2 ruling 21: the prevention component (executor + pipeline + breaker counters; codes and counts only). */
+export const PREVENTION_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'code', statusError: 'code', killSwitch: 'bool',
+  decided: 'count', wouldHave: 'count', flagged: 'count', reviewQueued: 'count', executed: 'count', deduped: 'count', policyOff: 'count',
+  failed: 'count', lastFailureCode: 'code', holdsPlaced: 'count', holdsExisting: 'count', holdFailed: 'count', heldMatches: 'count',
+  liabilitySettled: 'count', liabilityConflicts: 'count', auditFailed: 'count', rollupPending: 'count', queueDepth: 'count',
+  checkouts: 'count', issuers: 'count', reviewsQueued: 'count', agentStored: 'count', agentRaised: 'count', agentFailed: 'count',
+  skippedBreaker: 'count', skippedQueueFull: 'count', issuersSkipped: 'count', breakerTrips: 'count', breakerState: 'code', consecutiveFailures: 'count'
+});
+/** prevention.status().review is served through its own whitelist (REVIEW_STATUS_KEYS), never nested. */
+export const PREVENTION_STATUS_WITHHELD = Object.freeze(['review']);
+/** The grey-zone reviewer: counts, codes, spend counters and its caps (numeric operational data). */
+export const REVIEW_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'code', statusError: 'code', queued: 'count', inFlight: 'count', done: 'count', skipped: 'count', skippedBy: 'counts',
+  reservedUsd: 'count', chargedUsd: 'count', hourlyUsed: 'count', runsTracked: 'count', caps: 'counts'
+});

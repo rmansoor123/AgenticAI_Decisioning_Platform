@@ -10,12 +10,15 @@ import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
 import { createSingleFlightCache } from '../ato/api.js';
 import { BANDS } from '../../agents/core/payment-risk/bands.js';
 import { accountAgeDays } from '../../agents/core/payment-risk/features.js';
+import { LIFECYCLE } from '../../agents/core/safety/constants.js';
 import { errorCode } from './constants.js';
-import { isMissingPaymentsTable } from './tables.js';
+import { isMissingPaymentsTable, isMissingPreventionTable } from './tables.js';
+import { ActionStore, HoldStore } from './action-store.js';
+import { PAYMENTS_POLICY_IDS } from './policies/payments-pack.js';
 import { CheckoutStore, ScoreStore, storedShipKind } from './stores.js';
 import { maskBuyerId, maskLast4 } from './mask.js';
-import { summarizeScores, summarizeCheckouts } from './overview.js';
-import { INGESTION_STATUS_KEYS, componentStatus } from './status-view.js';
+import { summarizeScores, summarizeCheckouts, summarizeActions } from './overview.js';
+import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, componentStatus } from './status-view.js';
 
 export const MAX_HOURS = 720;
 export const OVERVIEW_TTL_MS = 20000;
@@ -54,7 +57,21 @@ export const checkoutView = (c, s) => ({
   runId: c.runId ?? null, simulated: c.simulated === true
 });
 
-export function createPaymentsRiskRouter({ getDb, getRuntime, adminRead = requireSafetyAdminRead(), now = Date.now, overviewTtlMs = OVERVIEW_TTL_MS }) {
+/** Admin view of one action row (ruling 21): codes, amounts and hold kinds/expiry only; never the hold target, any id or a value. */
+export const actionView = (a) => ({
+  policyId: a.policyId, action: a.action, outcome: a.outcome, mode: a.mode, basis: a.basis, band: a.band,
+  carrier: a.liability?.carrier ?? null, amountAtRisk: Number.isFinite(a.amountAtRisk) ? a.amountAtRisk : null, preventionState: a.preventionState ?? null,
+  holds: (a.holds || []).map(h => ({ kind: h.kind, expiresAt: h.expiresAt })), heldBy: (a.heldBy || []).map(h => ({ kind: h.kind })), reasonCodes: [...(a.reasonCodes || [])]
+});
+export const agentView = (g) => (g ? { version: g.version, status: g.status, verdict: g.verdict ?? null, band: g.band ?? null, raised: g.raised === true } : null);
+
+function policyModes(getRegistry) {
+  let reg = null;
+  try { reg = getRegistry?.() ?? null; } catch { reg = null; }
+  return Object.fromEntries(Object.values(PAYMENTS_POLICY_IDS).map(id => { let m = null; try { m = reg?.get(id)?.mode ?? null; } catch { m = null; } return [id, LIFECYCLE.includes(m) ? m : null]; }));
+}
+
+export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () => null, adminRead = requireSafetyAdminRead(), now = Date.now, overviewTtlMs = OVERVIEW_TTL_MS }) {
   const router = express.Router();
   const cache = createSingleFlightCache({ ttlMs: overviewTtlMs, now });
   const checkouts = () => new CheckoutStore({ getDb });
@@ -67,7 +84,11 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, adminRead = requir
 
   router.get('/status', (_req, res) => {
     const rt = getRuntime?.() || null;
-    res.json({ success: true, data: { ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion, INGESTION_STATUS_KEYS) } });
+    res.json({ success: true, data: {
+      ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion, INGESTION_STATUS_KEYS),
+      prevention: componentStatus(rt?.preventionStatus, rt?.prevention, PREVENTION_STATUS_KEYS),
+      review: componentStatus(rt?.reviewStatus, rt?.prevention?.reviewer ?? null, REVIEW_STATUS_KEYS)
+    } });
   });
 
   router.get('/overview', async (req, res) => {
@@ -76,7 +97,18 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, adminRead = requir
       const data = await cache.get(hours, async () => {
         const since = sinceOf(hours, now());
         const [s, c] = await Promise.all([scores().listWindow({ sinceIso: since, limit: WINDOW_SCAN }), checkouts().listWindow({ sinceIso: since, limit: WINDOW_SCAN })]);
-        return { hours, since, scores: summarizeScores(s.scores, { truncated: s.truncated }), checkouts: summarizeCheckouts(c.checkouts, { truncated: c.truncated }) };
+        let prevention = null;
+        let preventionMigrationRequired = false;
+        try {
+          const [a, h] = await Promise.all([new ActionStore({ getDb }).listWindow({ sinceIso: since, limit: WINDOW_SCAN }), new HoldStore({ getDb }).listWindow({ sinceIso: since, limit: WINDOW_SCAN })]);
+          prevention = { ...summarizeActions(a.actions, h.holds, { truncated: a.truncated, holdsTruncated: h.truncated }), policyModes: policyModes(getRegistry) };
+        } catch (err) {
+          preventionMigrationRequired = isMissingPreventionTable(err);   // any other error: prevention null, never a 500
+        }
+        return {
+          hours, since, scores: summarizeScores(s.scores, { truncated: s.truncated }), checkouts: summarizeCheckouts(c.checkouts, { truncated: c.truncated }),
+          prevention, ...(preventionMigrationRequired ? { preventionMigrationRequired: true } : {})
+        };
       });
       res.json({ success: true, data });
     } catch (err) { fail(res, err); }
@@ -102,7 +134,12 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, adminRead = requir
         const page = w.checkouts.slice(offset, offset + limit);
         rows = await Promise.all(page.map(async c => [c, await scores().get(c.checkoutId)]));
       }
-      res.json({ success: true, data: { hours, band, limit, offset, truncated, checkouts: rows.filter(([c]) => c && c.ts).map(([c, s]) => checkoutView(c, s)) } });
+      const actionsOf = async (id) => {
+        try { return (await new ActionStore({ getDb }).listByCheckout(id)).map(actionView); } catch (err) { if (isMissingPreventionTable(err)) return null; throw err; }
+      };
+      const out = [];
+      for (const [c, s] of rows) { if (c && c.ts) out.push({ ...checkoutView(c, s), actions: await actionsOf(c.checkoutId), agent: agentView(s?.agent) }); }
+      res.json({ success: true, data: { hours, band, limit, offset, truncated, checkouts: out } });
     } catch (err) { fail(res, err); }
   });
 

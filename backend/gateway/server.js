@@ -951,7 +951,7 @@ app.use('/api/onboarding', sellerOnboardingRouter);
 // /api/ato/security so its own admin gates apply.
 app.use('/api/ato/security/recovery', createAtoRecoveryRouter({ getRecovery: () => getAtoRuntime()?.recovery ?? null, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));
-app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime }));   // Payments P1: open counts, admin masked checkouts
+app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));   // Payments P1: open counts, admin masked checkouts
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);
