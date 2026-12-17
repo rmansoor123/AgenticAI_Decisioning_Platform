@@ -80,6 +80,48 @@ describe('idempotency per (subject, kind) — double posting', () => {
     expect(rows()).toHaveLength(2);
     expect(pl.status().adopted).toBe(1);
   });
+  // Fix round 1 (review I1): crash recovery adopts a pair only when it is exactly the pair this posting would have written.
+  it('adopts a matching won pair (type, swapped accounts, source, kind, simulated, amount, original group)', async () => {
+    const o = await opened();
+    const w = (await pl.post({ kind: 'won', ref: D, amountCents: 4999, maxCents: 4999, prior: { opened: o }, simulated: true })).record;
+    const again = await pl.post({ kind: 'won', ref: D, amountCents: 4999, maxCents: 4999, prior: { opened: o }, simulated: true });
+    expect(again.status).toBe('exists');
+    expect(again.record).toMatchObject({ status: 'posted', entryId: w.entryId, amountCents: 4999 });
+    expect(rows()).toHaveLength(4);
+  });
+  it('a foreign pair under the posting key (as the open /loan/service route writes it) is refused, never adopted', async () => {
+    await new FinancialLedger().record({ type: 'LOAN_REPAYMENT', amount: 0.01, reference: postingKeyFor('opened', D) });
+    await expect(pl.post({ kind: 'opened', ref: D, amountCents: 4999, maxCents: 4999, simulated: true })).rejects.toMatchObject({ name: 'PostingRefused', code: 'key_conflict' });
+    expect(rows()).toHaveLength(2);
+    expect(net('SUSPENSE')).toBe(0);
+    expect(pl.status()).toMatchObject({ adopted: 0, refused: 1, posted: 0 });
+  });
+  const tamper = (fn) => async () => { for (const r of rows()) { fn(r); await db.insert('financial_ledger', 'entry_id', r.entryId, r); } };
+  it.each([
+    ['amount', tamper(r => { r.amount = 0.01; })],
+    ['transaction type', tamper(r => { r.transactionType = 'DISPUTE_LOSS'; })],
+    ['accounts', tamper(r => { r.accountType = r.entryType === 'DEBIT' ? 'SELLER_WALLET' : 'SELLER_ESCROW'; })],
+    ['source', tamper(r => { r.metadata = { ...r.metadata, source: 'loans' }; })],
+    ['posting kind', tamper(r => { r.metadata = { ...r.metadata, postingKind: 'refund' }; })],
+    ['simulated flag', tamper(r => { r.metadata = { ...r.metadata, simulated: false }; })]
+  ])('a pair whose %s differs is refused (key_conflict), never adopted or re-posted', async (_n, mutate) => {
+    await opened();
+    await mutate();
+    await expect(pl.post({ kind: 'opened', ref: D, amountCents: 4999, maxCents: 4999, simulated: true })).rejects.toMatchObject({ code: 'key_conflict' });
+    expect(rows()).toHaveLength(2);
+    expect(pl.status().adopted).toBe(0);
+  });
+  it('a retry with another amount than the pair on file is refused (key_conflict), never answered exists', async () => {
+    await pl.post({ kind: 'write_off', ref: 'CHK-TEST-000009', amountCents: 1000, maxCents: 4999, simulated: true });
+    await expect(pl.post({ kind: 'write_off', ref: 'CHK-TEST-000009', amountCents: 2000, maxCents: 4999, simulated: true })).rejects.toMatchObject({ code: 'key_conflict' });
+    expect(rows()).toHaveLength(2);
+  });
+  it('a won pair reversing another group than the stored opened is refused (key_conflict)', async () => {
+    const o = await opened();
+    await pl.post({ kind: 'won', ref: D, amountCents: 4999, maxCents: 4999, prior: { opened: o }, simulated: true });
+    await expect(pl.post({ kind: 'won', ref: D, amountCents: 4999, maxCents: 4999, prior: { opened: { ...o, entryId: 'LED-OTHER' } }, simulated: true })).rejects.toMatchObject({ code: 'key_conflict' });
+    expect(rows()).toHaveLength(4);
+  });
   it('a half-written pair (partial ledger write) is imbalanced and never re-posted', async () => {
     let n = 0;
     const real = db.insert;

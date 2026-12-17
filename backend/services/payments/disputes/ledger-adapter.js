@@ -6,14 +6,16 @@
  * plus our reference; reverse() itself scans 50,000 rows and cannot carry it), lost / accepted (SUSPENSE to FRAUD_LOSS),
  * write_off and refund (analyst-only losses, posted by the loss service). Idempotent per posting key = (kind, subject):
  * a stored 'posted' record answers exists; otherwise the ledger is searched by reference (the posting key): one complete
- * pair -> adopted (a crash after the write), anything else -> imbalanced (never re-posted: a second write would double the
- * surviving side; the caller flags it for an analyst), nothing -> written. Guards run BEFORE any write (PostingRefused with
+ * pair that is exactly this posting's pair -> adopted (a crash after the write); a complete pair that differs in type,
+ * accounts, source, kind, simulated flag or amount -> refused key_conflict (no write); anything else -> imbalanced
+ * (never re-posted: a second write would double the surviving side; the caller flags it for an analyst), nothing ->
+ * written. Guards run BEFORE any write (PostingRefused with
  * a code): integer cents in (0, max]; won / lost / accepted need a posted opened; at most one of won / lost / accepted per
  * dispute (a pending or posted one blocks the others: no posting after a reversal); won reverses exactly the opened amount.
  * Ledger rows carry no checkout, dispute, account or run id (the ledger's read routes are open): reference = the opaque
  * posting key; metadata = source, postingKind, simulated (+ the swapped accounts and the original group of a reversal).
  */
-import { getLedger } from '../../financial-platform/services/ledger.js';
+import { getLedger, TRANSACTION_TYPES } from '../../financial-platform/services/ledger.js';
 import { rowData } from '../../../agents/core/account-security/fields.js';
 import { errorCode } from '../constants.js';
 import { postingKeyFor } from './ids.js';
@@ -60,6 +62,19 @@ export async function ledgerRowsOf(db, postingKey) {
 
 const centsOfLedgerAmount = (a) => Math.round(Number(a) * 100);
 
+/** Crash recovery adopts a pair only when it is exactly the pair post() would have written for this posting (review I1):
+ *  the kind's transaction type and accounts (swapped for won), metadata source / postingKind / simulated, the amount in
+ *  integer cents and, for won, the reversed opened group. */
+function isOwnPair({ debit, credit, kind, amountCents, prior, simulated }) {
+  const spec = POSTING_KINDS[kind];
+  const accounts = kind === 'won' ? { debit: spec.debitAccount, credit: spec.creditAccount } : TRANSACTION_TYPES[spec.type];
+  const metaOk = (m) => m?.source === LEDGER_SOURCE && m.postingKind === kind && m.simulated === (simulated === true)
+    && (kind !== 'won' || (m.originalEntryId === prior.opened?.entryId && m.debitAccount === spec.debitAccount && m.creditAccount === spec.creditAccount));
+  return [debit, credit].every(r => r.transactionType === spec.type && metaOk(r.metadata))
+    && debit.accountType === accounts?.debit && credit.accountType === accounts?.credit
+    && centsOfLedgerAmount(debit.amount) === amountCents && centsOfLedgerAmount(credit.amount) === amountCents;
+}
+
 export class PaymentsLedger {
   constructor({ getDb, ledger = null, clock = Date.now }) {
     this.getDb = getDb;
@@ -88,6 +103,12 @@ export class PaymentsLedger {
       const debit = found.find(r => r.entryType === 'DEBIT');
       const credit = found.find(r => r.entryType === 'CREDIT');
       const pair = found.length === 2 && debit && credit && debit.ledgerEntryGroup === credit.ledgerEntryGroup && debit.amount === credit.amount;
+      if (pair && !isOwnPair({ debit, credit, kind, amountCents, prior, simulated })) {
+        // A complete pair that is not exactly the one this posting writes (a foreign record under the key, e.g. through the
+        // open /loan/service route, or a retry with another amount): never adopted, never re-posted; the caller flags it.
+        this.stats.refused++;
+        throw new PostingRefused('key_conflict');
+      }
       if (pair) {
         this.stats.adopted++;
         return { status: 'exists', record: { kind, postingKey, status: 'posted', amountCents: centsOfLedgerAmount(debit.amount), entryId: debit.ledgerEntryGroup, entryIds: [debit.entryId, credit.entryId], at } };
