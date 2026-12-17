@@ -19,8 +19,13 @@ import { SellerFinancialProfile } from '../models/SellerFinancialProfile.js';
 import { getLedger } from '../services/ledger.js';
 import { getPaymentProcessor } from '../services/payment-processor.js';
 import { getAllRules } from '../rules/credit-policies.js';
+import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
 
 const router = express.Router();
+
+// Plan P3 ruling 1: migration 028 created financial_ledger (no migration had); the four ledger mutation routes below were
+// failing until then and are now admin-only, so nobody can reverse or forge a payments posting through an open route.
+const ledgerWrite = requireSafetyAdmin();
 
 // POST /underwrite — trigger underwriting
 router.post('/underwrite', async (req, res) => {
@@ -153,7 +158,7 @@ router.get('/rules', async (req, res) => {
 });
 
 // Enhanced Ledger endpoints
-router.post('/ledger/record', async (req, res) => {
+router.post('/ledger/record', ledgerWrite, async (req, res) => {
   try {
     const ledger = getLedger();
     const result = await ledger.record(req.body);
@@ -163,7 +168,7 @@ router.post('/ledger/record', async (req, res) => {
   }
 });
 
-router.post('/ledger/reverse', async (req, res) => {
+router.post('/ledger/reverse', ledgerWrite, async (req, res) => {
   try {
     const ledger = getLedger();
     const result = await ledger.reverse(req.body.entryId, req.body.reason);
@@ -173,7 +178,7 @@ router.post('/ledger/reverse', async (req, res) => {
   }
 });
 
-router.post('/ledger/hold', async (req, res) => {
+router.post('/ledger/hold', ledgerWrite, async (req, res) => {
   try {
     const ledger = getLedger();
     const result = await ledger.placeHold(req.body.sellerId, req.body.amount, req.body.reason);
@@ -183,7 +188,7 @@ router.post('/ledger/hold', async (req, res) => {
   }
 });
 
-router.post('/ledger/release', async (req, res) => {
+router.post('/ledger/release', ledgerWrite, async (req, res) => {
   try {
     const ledger = getLedger();
     const result = await ledger.releaseHold(req.body.sellerId, req.body.amount, req.body.reason);

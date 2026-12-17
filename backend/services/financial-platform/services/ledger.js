@@ -12,6 +12,7 @@
  *   PLATFORM_ESCROW   — funds in transit between parties
  *   SETTLEMENT        — bank settlement account
  *   SUSPENSE          — unmatched or disputed funds
+ *   FRAUD_LOSS        — fraud and chargeback losses (expense; payments disputes, write-offs, refunds)
  *
  * Core Principles:
  *   1. Immutable — entries never modified, only corrected with reversals
@@ -23,7 +24,7 @@ import { getDbOps } from '../../../shared/common/database-factory.js';
 
 const ACCOUNT_TYPES = [
   'SELLER_WALLET', 'SELLER_ESCROW', 'SELLER_RESERVE',
-  'PLATFORM_REVENUE', 'PLATFORM_ESCROW', 'SETTLEMENT', 'SUSPENSE'
+  'PLATFORM_REVENUE', 'PLATFORM_ESCROW', 'SETTLEMENT', 'SUSPENSE', 'FRAUD_LOSS'
 ];
 
 const TRANSACTION_TYPES = {
@@ -40,6 +41,10 @@ const TRANSACTION_TYPES = {
   INTEREST_PAYMENT:    { debit: 'PLATFORM_REVENUE',   credit: 'SELLER_WALLET',    description: 'Savings interest paid' },
   FX_CONVERSION:       { debit: 'SELLER_WALLET',      credit: 'SELLER_WALLET',    description: 'Currency conversion' },
   ADJUSTMENT:          { debit: 'SUSPENSE',           credit: 'SELLER_WALLET',    description: 'Manual adjustment' },
+  DISPUTE_OPENED:      { debit: 'SUSPENSE',          credit: 'SETTLEMENT',       description: 'Chargeback amount withdrawn by the issuer, held in suspense pending the dispute' },
+  DISPUTE_LOSS:        { debit: 'FRAUD_LOSS',        credit: 'SUSPENSE',         description: 'Lost or accepted chargeback moved from suspense to fraud loss' },
+  FRAUD_WRITE_OFF:     { debit: 'FRAUD_LOSS',        credit: 'PLATFORM_ESCROW',  description: 'Analyst write-off of an unrecoverable fraud amount' },
+  FRAUD_REFUND:        { debit: 'FRAUD_LOSS',        credit: 'SETTLEMENT',       description: 'Analyst refund of a fraudulent checkout' },
   REVERSAL:            { debit: null,                  credit: null,               description: 'Reversal of previous entry' }
 };
 
@@ -309,7 +314,8 @@ class FinancialLedger {
         PLATFORM_REVENUE: 'Fees and commissions earned by platform',
         PLATFORM_ESCROW: 'Funds in transit between buyer and seller',
         SETTLEMENT: 'Bank settlement account for external transfers',
-        SUSPENSE: 'Unmatched or disputed funds pending resolution'
+        SUSPENSE: 'Unmatched or disputed funds pending resolution',
+        FRAUD_LOSS: 'Fraud and chargeback losses (expense)'
       }[type] || type
     }));
   }
@@ -318,6 +324,8 @@ class FinancialLedger {
     return { ...this.stats };
   }
 }
+
+export { ACCOUNT_TYPES, TRANSACTION_TYPES };
 
 let instance = null;
 export function getLedger() {

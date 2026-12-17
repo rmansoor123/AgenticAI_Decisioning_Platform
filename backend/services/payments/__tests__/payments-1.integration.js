@@ -198,7 +198,7 @@ describe('Payments P1 on the production stack', () => {
     cleaned = true;
     expect(deleted).toEqual(pre);
     const left = await countRunRows({ getDb: getDbOps, runId: RUN_ID });
-    expect(Object.keys(left).sort()).toEqual(['pay_actions', 'pay_cards', 'pay_checkouts', 'pay_dispute_evidence', 'pay_disputes', 'pay_ground_truth', 'pay_holds', 'pay_losses', 'pay_scores', 'risk_events']);
+    expect(Object.keys(left).sort()).toEqual(['financial_ledger', 'pay_actions', 'pay_cards', 'pay_checkouts', 'pay_dispute_evidence', 'pay_disputes', 'pay_ground_truth', 'pay_holds', 'pay_losses', 'pay_scores', 'risk_events']);
     expect(Object.values(left).every(n => n === 0)).toBe(true);
     // independent of cleanup.js: query every pay_* table and the payments risk events directly
     for (const t of Object.keys(PAYMENTS_TABLES)) expect((await queryAllByRun(getDbOps(), t, RUN_ID)).length).toBe(0);
