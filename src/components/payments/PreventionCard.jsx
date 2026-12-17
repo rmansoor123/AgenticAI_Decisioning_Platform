@@ -2,11 +2,12 @@
 import { useEffect, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import { paymentsRequest } from './paymentsApi'
-import { POLICY_LABELS, OUTCOME_LABELS, CARRIER_LABELS, HOLD_KIND_LABELS, fmtUsd } from './paymentsFormat'
+import { POLICY_LABELS, OUTCOME_LABELS, CARRIER_LABELS, HOLD_KIND_LABELS, fmtUsd, platformAtRisk, carrierAmountsText } from './paymentsFormat'
 
 const Tile = ({ label, value }) => <div className="rounded-lg bg-gray-800/60 p-3"><div className="text-xs text-gray-500">{label}</div><div className="text-lg font-semibold tabular-nums text-white">{value}</div></div>
 const OUTCOMES = ['would_have', 'flagged', 'review_queued', 'executed']
 const n = (v) => (Number.isFinite(v) ? v : 0)
+const ms = (v) => (Number.isFinite(v) ? `${Math.round(v)} ms` : '—')
 const pairs = (o, labels) => Object.entries(o && typeof o === 'object' ? o : {}).map(([k, v]) => `${labels[k] ?? k} ${n(v)}`)
 
 export default function PreventionCard({ data, error }) {
@@ -28,7 +29,7 @@ export default function PreventionCard({ data, error }) {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Tile label="Action records" value={n(p.actions)} />
             <Tile label="Checkouts with an action" value={n(p.checkouts)} />
-            <Tile label="Amount at risk" value={fmtUsd(p.amountAtRiskUsd)} />
+            <Tile label="Platform-carried amount at risk" value={platformAtRisk(p.amountAtRiskByCarrierUsd)} />
             <Tile label="Holds placed" value={n(p.holds?.placed)} />
           </div>
           <div className="overflow-x-auto">
@@ -44,6 +45,9 @@ export default function PreventionCard({ data, error }) {
             </table>
           </div>
           <p className="text-xs text-gray-400">
+            Amount at risk by liability carrier (per checkout): {carrierAmountsText(p.amountAtRiskByCarrierUsd)} · all carriers {fmtUsd(p.amountAtRiskUsd)}
+          </p>
+          <p className="text-xs text-gray-400">
             Liability (records): {pairs(p.liability, CARRIER_LABELS).join(' · ') || 'none'}
             {' · '}holds by kind: {pairs(p.holds?.byKind, HOLD_KIND_LABELS).join(', ') || 'none'}
             {agent ? ` · grey-zone agent: ${n(agent.reviewed)} reviewed, ${n(agent.raised)} raised to high, ${n(agent.skipped)} skipped` : ''}
@@ -53,7 +57,7 @@ export default function PreventionCard({ data, error }) {
       )}
       {live && (
         <p className="mt-3 text-xs text-gray-500">
-          Pipeline: {live.enabled ? 'on' : `off${live.reason ? ` (${live.reason})` : ''}`} · queue {n(live.queueDepth)} · hold failures {n(live.holdFailed)} · breaker {live.breakerState ?? '—'} ({n(live.consecutiveFailures)} consecutive failures, {n(live.breakerTrips)} trips) · skipped: breaker {n(live.skippedBreaker)}, queue full {n(live.skippedQueueFull)}, issuers {n(live.issuersSkipped)}
+          Pipeline: {live.enabled ? 'on' : `off${live.reason ? ` (${live.reason})` : ''}`} · queue {n(live.queueDepth)} · hold failures {n(live.holdFailed)} · breaker {live.breakerState ?? '—'} ({n(live.consecutiveFailures)} consecutive failures, {n(live.breakerTrips)} trips) · skipped: breaker {n(live.skippedBreaker)}, queue full {n(live.skippedQueueFull)}, issuers {n(live.issuersSkipped)} · step latency p50 {ms(live.stepLatencyMs?.p50)} / p95 {ms(live.stepLatencyMs?.p95)} · settle sweep {n(live.settleSwept)} settled
         </p>
       )}
     </section>

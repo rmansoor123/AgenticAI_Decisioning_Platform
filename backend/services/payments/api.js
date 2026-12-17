@@ -27,6 +27,8 @@ export const CHECKOUTS_PAGE_MAX = 200;
 export const OVERVIEW_HOURS = Object.freeze([1, 6, 24, 168, 720]);
 const snapHours = (h) => OVERVIEW_HOURS.find(x => x >= h) ?? MAX_HOURS;
 const MAX_OFFSET = 10000;
+/** Final fix M4: the code-only marker of a checkout row whose pay_actions read failed. */
+export const ACTIONS_READ_FAILED = 'actions_read_failed';
 const WINDOW_SCAN = 20000;
 const sinceOf = (hours, nowMs) => new Date(nowMs - hours * 3600e3).toISOString();
 const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
@@ -134,11 +136,13 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
         const page = w.checkouts.slice(offset, offset + limit);
         rows = await Promise.all(page.map(async c => [c, await scores().get(c.checkoutId)]));
       }
+      // Final fix M4: a pay_actions read error degrades that row only (actions null + a code-only marker), never the page;
+      // a missing 027 table keeps its plain null.
       const actionsOf = async (id) => {
-        try { return (await new ActionStore({ getDb }).listByCheckout(id)).map(actionView); } catch (err) { if (isMissingPreventionTable(err)) return null; throw err; }
+        try { return { actions: (await new ActionStore({ getDb }).listByCheckout(id)).map(actionView) }; } catch (err) { return isMissingPreventionTable(err) ? { actions: null } : { actions: null, actionsError: ACTIONS_READ_FAILED }; }
       };
       const out = [];
-      for (const [c, s] of rows) { if (c && c.ts) out.push({ ...checkoutView(c, s), actions: await actionsOf(c.checkoutId), agent: agentView(s?.agent) }); }
+      for (const [c, s] of rows) { if (c && c.ts) out.push({ ...checkoutView(c, s), ...(await actionsOf(c.checkoutId)), agent: agentView(s?.agent) }); }
       res.json({ success: true, data: { hours, band, limit, offset, truncated, checkouts: out } });
     } catch (err) { fail(res, err); }
   });

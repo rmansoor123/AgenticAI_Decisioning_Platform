@@ -50,7 +50,10 @@ export const PREVENTION_STATUS_KEYS = Object.freeze({
   failed: 'count', lastFailureCode: 'code', holdsPlaced: 'count', holdsExisting: 'count', holdFailed: 'count', heldMatches: 'count',
   liabilitySettled: 'count', liabilityConflicts: 'count', auditFailed: 'count', rollupPending: 'count', queueDepth: 'count',
   checkouts: 'count', issuers: 'count', reviewsQueued: 'count', agentStored: 'count', agentRaised: 'count', agentFailed: 'count',
-  skippedBreaker: 'count', skippedQueueFull: 'count', issuersSkipped: 'count', breakerTrips: 'count', breakerState: 'code', consecutiveFailures: 'count'
+  skippedBreaker: 'count', skippedQueueFull: 'count', issuersSkipped: 'count', breakerTrips: 'count', breakerState: 'code', consecutiveFailures: 'count',
+  // final fix: the hand-off (I1: step latency, passes in flight, background failures), M3 and the settle sweep (M6)
+  stepLatencyMs: 'latency', inFlight: 'count', passFailed: 'count', agentRowMissing: 'count',
+  sweeps: 'count', settleSwept: 'count', sweepSkipped: 'count', sweepFailed: 'count'
 });
 /** prevention.status().review is served through its own whitelist (REVIEW_STATUS_KEYS), never nested. */
 export const PREVENTION_STATUS_WITHHELD = Object.freeze(['review']);

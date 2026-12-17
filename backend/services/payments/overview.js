@@ -63,8 +63,24 @@ export function summarizeCheckouts(checkouts, { truncated = false } = {}) {
 const POLICY_IDS = Object.freeze(Object.values(PAYMENTS_POLICY_IDS));
 const BASES = Object.freeze(['deterministic', 'agent_raise']);
 
+/** Overview-only carrier of a checkout whose settled rows disagree (final fix M2); never stored, never a liability code. */
+export const MIXED_CARRIER = 'mixed';
+
+/** Final fix M2: one deterministic carrier per checkout: 'pending' if any of its rows is still pending, else the settled
+ *  carrier its rows share (one issuer result per checkout), else 'mixed' when settled rows disagree; null when no row
+ *  carries a known carrier. */
+export function checkoutCarrier(carriers) {
+  const known = carriers.filter(c => LIABILITY_CARRIERS.includes(c));
+  if (!known.length) return null;
+  if (known.includes('pending')) return 'pending';
+  const settled = [...new Set(known)];
+  return settled.length === 1 ? settled[0] : MIXED_CARRIER;
+}
+
 /** Plan P2 ruling 21: action and hold counts for the open Overview. Values outside the vocabularies are dropped; amounts
- *  are summed once per checkout (a checkout with several actions is one amount at risk), in integer cents. */
+ *  are summed once per checkout (a checkout with several actions is one amount at risk), in integer cents, under the
+ *  checkout's one carrier (checkoutCarrier, M2). Final fix M1: amountAtRiskByCarrierUsd splits the total by who carries the
+ *  loss: merchant (the platform as merchant of record), issuer (3-D Secure shift), none (not authorised), pending, mixed. */
 export function summarizeActions(actions, holds, { truncated = false, holdsTruncated = false } = {}) {
   const byPolicy = Object.fromEntries(POLICY_IDS.map(id => [id, zero(OUTCOMES)]));
   const byOutcome = zero(OUTCOMES);
@@ -80,16 +96,27 @@ export function summarizeActions(actions, holds, { truncated = false, holdsTrunc
     const carrier = a.liability?.carrier;
     if (Object.hasOwn(liability, carrier)) liability[carrier]++;
     if (Object.hasOwn(basis, a.basis)) basis[a.basis]++;
-    if (typeof a.checkoutId === 'string' && Number.isFinite(a.amountAtRisk) && a.amountAtRisk > 0 && !perCheckout.has(a.checkoutId)) perCheckout.set(a.checkoutId, { cents: Math.round(a.amountAtRisk * 100), carrier });
+    if (typeof a.checkoutId !== 'string') continue;
+    const cur = perCheckout.get(a.checkoutId) ?? { cents: null, carriers: [] };
+    if (cur.cents === null && Number.isFinite(a.amountAtRisk) && a.amountAtRisk > 0) cur.cents = Math.round(a.amountAtRisk * 100);
+    cur.carriers.push(carrier);
+    perCheckout.set(a.checkoutId, cur);
   }
-  const byCarrierCents = zero(LIABILITY_CARRIERS);
+  const byCarrierCents = zero([...LIABILITY_CARRIERS, MIXED_CARRIER]);
   let cents = 0;
-  for (const { cents: c, carrier } of perCheckout.values()) { cents += c; if (Object.hasOwn(byCarrierCents, carrier)) byCarrierCents[carrier] += c; }
+  let checkouts = 0;
+  for (const { cents: c, carriers } of perCheckout.values()) {
+    if (c === null) continue;
+    checkouts++;
+    cents += c;
+    const carrier = checkoutCarrier(carriers);
+    if (carrier) byCarrierCents[carrier] += c;
+  }
   const byKind = zero(HOLD_KINDS);
   const holdOutcomes = { would_have: 0, executed: 0 };
   for (const h of holds) { if (Object.hasOwn(byKind, h.kind)) byKind[h.kind]++; if (Object.hasOwn(holdOutcomes, h.outcome)) holdOutcomes[h.outcome]++; }
   return {
-    actions: counted, checkouts: perCheckout.size, byPolicy, byOutcome, liability, basis,
+    actions: counted, checkouts, byPolicy, byOutcome, liability, basis,
     amountAtRiskUsd: cents / 100, amountAtRiskByCarrierUsd: Object.fromEntries(Object.entries(byCarrierCents).map(([k, v]) => [k, v / 100])),
     holds: { placed: holds.length, byKind, byOutcome: holdOutcomes, truncated: holdsTruncated }, truncated
   };

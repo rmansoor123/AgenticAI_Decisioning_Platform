@@ -59,3 +59,29 @@ describe('agent result storage and pass 2', () => {
     expect(p.status().agentFailed).toBe(1);
   });
 });
+
+describe('final fix M3: a late review result never re-creates rows after cleanup', () => {
+  it('cleanup between enqueue and settle: no score row, no pass 2, nothing written; counted by code', async () => {
+    const { db, p } = await world();
+    expect(actions(db)).toHaveLength(1);
+    // the run is cleaned while the review is in flight
+    for (const t of ['pay_scores', 'pay_checkouts', 'pay_actions', 'pay_holds']) for (const id of [...(db.tables.get(t)?.keys() || [])]) await db.delete(t, 'x', id);
+    expect(await p.onReviewSettled('CHK-AG-000001', { status: 'done', verdict: 'BLOCK' })).toBeNull();
+    for (const t of ['pay_scores', 'pay_checkouts', 'pay_actions', 'pay_holds']) expect(db.tables.get(t)?.size ?? 0, t).toBe(0);
+    expect(p.status()).toMatchObject({ agentStored: 0, agentRaised: 0, agentRowMissing: 1, agentFailed: 0 });
+  });
+  it('the score row deleted between the read and the write stays deleted (update-only); pass 2 does not run', async () => {
+    const { db, p } = await world();
+    const realGet = p.scores.get.bind(p.scores);
+    let reads = 0;
+    p.scores.get = async (id) => { const r = await realGet(id); if (++reads === 2) await db.delete('pay_scores', 'checkout_id', id); return r; };   // setAgent's own read, then cleanup
+    expect(await p.onReviewSettled('CHK-AG-000001', { status: 'done', verdict: 'BLOCK' })).toMatchObject({ raised: true });
+    expect(db.tables.get('pay_scores').size).toBe(0);
+  });
+  it('the checkout row gone after the score update: pass 2 does not run', async () => {
+    const { db, p } = await world();
+    await db.delete('pay_checkouts', 'checkout_id', 'CHK-AG-000001');
+    expect(await p.onReviewSettled('CHK-AG-000001', { status: 'done', verdict: 'BLOCK' })).toMatchObject({ raised: true });
+    expect(actions(db).map(a => a.policyId)).toEqual(['TS-PAY-3DS']);
+  });
+});

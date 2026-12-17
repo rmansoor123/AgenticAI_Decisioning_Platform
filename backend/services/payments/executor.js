@@ -57,11 +57,14 @@ export class PaymentsExecutor {
   /** One decision or settle at a time: the get-then-put idempotency check and the one-active-hold rule hold under
    *  concurrent deliveries (db_ops.insert is an upsert, so a lost race would otherwise overwrite the first decision).
    *  Each item is bounded by timeoutMs: on timeout it fails with code decide_timeout, answers `fallback` and the queue moves
-   *  on; the abandoned run is marked aborted, so it writes no action row or hold later (ctx checks before every write). */
-  _serial(fn, fallback) {
+   *  on; the abandoned run is marked aborted, so it writes no action row or hold later (ctx checks before every write).
+   *  hooks.onStart (optional) is called when the item itself starts, i.e. after every item queued before it finished, so a
+   *  caller can time the step's own duration (final fix I1: the breaker never counts time spent waiting in the queue). */
+  _serial(fn, fallback, hooks = null) {
     this._depth++;
     const ctx = { aborted: false, checkoutId: null };
     const run = this._queue.then(() => new Promise((resolve) => {
+      try { hooks?.onStart?.(); } catch { /* a caller's hook never breaks the queue */ }
       let done = false;
       const finish = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
       const timer = setTimeout(() => {
@@ -122,8 +125,9 @@ export class PaymentsExecutor {
     this.log(`[payments] prevention failed for ${id}: ${errorCode(err)}`);
   }
 
-  /** Pass 1 (basis deterministic, raw features in memory) or pass 2 (basis agent_raise, raw null). Never throws. */
-  decide(args) { return this._serial((ctx) => this._decide(args, ctx), []); }
+  /** Pass 1 (basis deterministic, raw features in memory) or pass 2 (basis agent_raise, raw null). Never throws. The item is
+   *  enqueued synchronously, in call order (hold matching relies on it); `hooks` as in _serial. */
+  decide(args, hooks = null) { return this._serial((ctx) => this._decide(args, ctx), [], hooks); }
 
   async _decide(args, ctx) {
     try {
@@ -255,7 +259,7 @@ export class PaymentsExecutor {
 
   /** Settles every 'pending' liability of a checkout from its merged issuer result, once (ruling 5). An issuer result
    *  the core cannot price (unknown decision) settles nothing. Never throws. */
-  settleLiability(checkout) { return this._serial((ctx) => this._settle(checkout, ctx), 0); }
+  settleLiability(checkout, hooks = null) { return this._serial((ctx) => this._settle(checkout, ctx), 0, hooks); }
 
   async _settle(checkout, ctx) {
     try {

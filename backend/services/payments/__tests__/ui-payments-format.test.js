@@ -1,7 +1,7 @@
 // backend/services/payments/__tests__/ui-payments-format.test.js — R8: pure UI helpers; static checks on the pages.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { BAND_CLASS, fmtUsd, paymentsBinBand, issuerText, shippingText, checkoutsQuery, THREE_DS_LABELS, errorText, POLICY_LABELS, OUTCOME_LABELS, CARRIER_LABELS, policyShort, actionsText, agentText } from '../../../../src/components/payments/paymentsFormat.js';
+import { BAND_CLASS, fmtUsd, paymentsBinBand, issuerText, shippingText, checkoutsQuery, THREE_DS_LABELS, errorText, POLICY_LABELS, OUTCOME_LABELS, CARRIER_LABELS, policyShort, actionsText, agentText, AMOUNT_CARRIER_LABELS, platformAtRisk, carrierAmountsText } from '../../../../src/components/payments/paymentsFormat.js';
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
 const FILES = ['components/payments/PaymentsStatusCard.jsx', 'components/payments/PaymentsScoresCard.jsx', 'components/payments/IssuerOutcomesCard.jsx', 'components/payments/CheckoutsTable.jsx', 'pages/payments/PaymentsOverview.jsx', 'pages/payments/Checkouts.jsx', 'components/payments/PreventionCard.jsx'];
@@ -89,5 +89,23 @@ describe('prevention UI helpers (plan P2 ruling 21)', () => {
     const table = read('components/payments/CheckoutsTable.jsx');
     expect(table).toMatch(/<th>Actions<\/th><th>Agent<\/th>/);
     expect(read('components/payments/PreventionCard.jsx')).toMatch(/shadow/i);
+  });
+});
+
+describe('amount at risk by carrier (final fix M1)', () => {
+  it('the headline is the platform-carried (merchant) amount; the split names every carrier in a fixed order', () => {
+    const by = { issuer: 20.5, merchant: 100, none: 7, pending: 3, mixed: 0 };
+    expect(platformAtRisk(by)).toBe('$100.00');
+    expect(platformAtRisk(null)).toBe('—');
+    expect(Object.keys(AMOUNT_CARRIER_LABELS)).toEqual(['merchant', 'issuer', 'none', 'pending', 'mixed']);
+    expect(carrierAmountsText(by)).toBe('platform (merchant of record) $100.00 · issuer (3-D Secure shift) $20.50 · none (not authorised) $7.00 · awaiting issuer $3.00');
+    expect(carrierAmountsText({ merchant: 0, issuer: 0 })).toBe('none');
+    expect(carrierAmountsText(undefined)).toBe('—');
+  });
+  it('the Prevention card labels its headline tile as platform-carried and shows the split', () => {
+    const src = readFileSync(new URL('../../../../src/components/payments/PreventionCard.jsx', import.meta.url), 'utf8');
+    expect(src).toContain('label="Platform-carried amount at risk" value={platformAtRisk(p.amountAtRiskByCarrierUsd)}');
+    expect(src).toContain('carrierAmountsText(p.amountAtRiskByCarrierUsd)');
+    expect(src).not.toMatch(/label="Amount at risk"/);
   });
 });

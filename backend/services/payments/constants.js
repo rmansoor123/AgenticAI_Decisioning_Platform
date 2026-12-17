@@ -15,7 +15,8 @@ export const RISK_EVENT_TYPE = 'CHECKOUT_SCORED';       // spec §9 kind checkou
 export const RISK_EVENT_BANDS = Object.freeze(['high', 'critical']);
 export const RISK_EVENTS_MAX_PER_HOUR = 1000;
 
-/** Ingestion waits at most this long for the prevention hook, then lets it settle in the background (plan P2 ruling 9). */
+/** Final fix I1: ingestion waits only for the synchronous hand-off (admission); this bound is its backstop, and a step whose
+ *  own run in the executor FIFO exceeds it counts as slow for the circuit breaker (plan P2 ruling 9). */
 export const PREVENTION_TIMEOUT_MS = 2000;
 /** Circuit breaker of the prevention pipeline (review I1): P1 ingestion never degrades because of prevention. Pass 1 (and
  *  the issuer settle) is skipped at once while the executor queue holds this many items, or for the cool-down after this

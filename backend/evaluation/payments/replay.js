@@ -5,8 +5,10 @@
  * events are off. Events are ingested in plan order (ts order), exactly as the runner publishes them. Evaluation-only:
  * this tree may read the plan's labels (label wall).
  * P2 (Task 8): an optional `prevention({ getDb, clock })` factory attaches the REAL prevention pipeline after the ingestion
- * is created; every step is awaited (REPLAY_PREVENTION_TIMEOUT_MS) and the replay throws prevention_incomplete when any
- * checkout or settle was skipped (circuit breaker, queue bound), failed or timed out. Existing callers pass no factory.
+ * is created; ingestion hands each step off at admission (final fix I1) and the replay waits for every admitted pass, its
+ * follow-ups and the executor FIFO (pipeline.drain, REPLAY_PREVENTION_TIMEOUT_MS) before it throws prevention_incomplete
+ * when any checkout or settle was skipped (circuit breaker, queue bound), failed or timed out. The FIFO runs the steps in
+ * ingest order, so results do not depend on timing. Existing callers pass no factory.
  */
 import { createMemoryQueryDb } from '../shared/memory-query-db.js';
 import { writeRun } from '../../services/payments/simulator/runner.js';
@@ -22,7 +24,7 @@ export function createCapturingScorer({ weights, capture }) {
 export const REPLAY_PREVENTION_TIMEOUT_MS = 600000;
 
 /** The prevention counters that mean a checkout or a settle was skipped, failed or timed out (P2 Task 8). */
-const PREVENTION_GAPS = Object.freeze(['skippedBreaker', 'skippedQueueFull', 'issuersSkipped', 'breakerTrips', 'agentFailed', 'failed', 'holdFailed']);
+const PREVENTION_GAPS = Object.freeze(['skippedBreaker', 'skippedQueueFull', 'issuersSkipped', 'breakerTrips', 'agentFailed', 'failed', 'holdFailed', 'passFailed']);
 
 /** Fails loudly (code prevention_incomplete) unless every ingested checkout reached pass 1 and nothing was skipped, failed or
  *  timed out: an offline evaluation never produces metrics over skipped checkouts. Returns the prevention status. */
@@ -58,7 +60,7 @@ export async function replayPaymentsPlan({ plan, secret, weights, atoRows = [], 
   if (results.rejected || results.failed) throw Object.assign(new Error(`replay of ${plan.runId} incomplete: ${JSON.stringify(results)}`), { code: 'replay_incomplete' });
   let preventionStatus = null;
   if (pipeline) {
-    if ((await pipeline.executor.drain()) === 'timeout') throw Object.assign(new Error(`prevention replay of ${plan.runId} incomplete: drain_timeout`), { code: 'prevention_incomplete' });
+    if ((await pipeline.drain({ timeoutMs: REPLAY_PREVENTION_TIMEOUT_MS })) === 'timeout') throw Object.assign(new Error(`prevention replay of ${plan.runId} incomplete: drain_timeout`), { code: 'prevention_incomplete' });
     preventionStatus = assertPreventionComplete({ runId: plan.runId, prevention: pipeline, ingestion });
   }
   return { db, getDb, ingestion, results, prevention: preventionStatus };

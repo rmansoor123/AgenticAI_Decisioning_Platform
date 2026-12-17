@@ -551,3 +551,23 @@ describe('drain (review M2, Task 5)', () => {
     expect(await ex2.drain({ timeoutMs: 20 })).toBe('timeout');
   });
 });
+
+describe('step hooks (final fix I1)', () => {
+  it('onStart fires when the item itself starts (after the items queued before it), in call order', async () => {
+    const base = fakeQueryDb();
+    const db = { ...base, insert: async (...a) => { await new Promise(r => setTimeout(r, 30)); return base.insert(...a); } };
+    const ex = make({ db });
+    const events = [];
+    const a = ex.decide({ checkout: checkout(), score: score(), band: 'grey', raw: null }, { onStart: () => events.push('start-1') }).then(() => events.push('end-1'));
+    const b = ex.settleLiability({ ...checkout(), issuer: { eventId: 'PIE-EXEC-000001', decision: 'approved', threeDS: 'frictionless', liabilityShift: true } }, { onStart: () => events.push('start-2') }).then(() => events.push('end-2'));
+    expect(events).toEqual([]);   // enqueued synchronously, started later
+    await Promise.all([a, b]);
+    expect(events).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
+    expect(ex.status().liabilitySettled).toBe(1);
+  });
+  it('a throwing hook never breaks the queue', async () => {
+    const ex = make();
+    const r = await ex.decide({ checkout: checkout(), score: score(), band: 'grey', raw: null }, { onStart: () => { throw new Error('x'); } });
+    expect(r.map(x => x.policyId)).toEqual([P.THREE_DS]);
+  });
+});

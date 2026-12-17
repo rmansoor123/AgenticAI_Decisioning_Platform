@@ -269,7 +269,7 @@ describe('consumer loop', () => {
   });
 });
 
-describe('prevention hook (plan P2 ruling 9)', () => {
+describe('prevention hook (plan P2 ruling 9; final fix I1: admission hand-off)', () => {
   const mk = (prevention, extra = {}) => {
     const db = fakeQueryDb();   // one db per ingestion (getDb must return the same instance every call)
     const ing = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, linkage: null, riskEventsEnabled: false, log: () => {}, ...extra });
@@ -278,7 +278,7 @@ describe('prevention hook (plan P2 ruling 9)', () => {
   };
   it('runs after the commit marker with the stored row, the stored score and the in-memory raw values', async () => {
     const seen = [];
-    const ing = mk({ onCheckout: vi.fn(async (a) => { seen.push(a); return []; }), onIssuer: vi.fn(async () => 0) });
+    const ing = mk({ admitCheckout: vi.fn((a) => { seen.push(a); return { admitted: true, done: Promise.resolve([]) }; }), admitIssuer: vi.fn(() => ({ admitted: true, done: Promise.resolve(0) })) });
     expect((await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
     expect(seen).toHaveLength(1);
     expect(seen[0].checkout).toMatchObject({ checkoutId: 'CHK-TEST-000001', eventId: 'PCE-TEST-000001' });
@@ -288,16 +288,16 @@ describe('prevention hook (plan P2 ruling 9)', () => {
     expect(await ing.stores.checkouts.get('CHK-TEST-000001')).toBeTruthy();   // committed before the hook ran
   });
   it('a throwing or hanging prevention never fails the ingest (counted; bounded wait)', async () => {
-    const thrower = mk({ onCheckout: async () => { throw Object.assign(new Error('x'), { code: 'EBOOM' }); }, onIssuer: async () => 0 });
+    const thrower = mk({ admitCheckout: () => { throw Object.assign(new Error('x'), { code: 'EBOOM' }); }, admitIssuer: () => ({ admitted: true, done: Promise.resolve(0) }) });
     expect((await thrower.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
     expect(thrower.status()).toMatchObject({ preventionFailed: 1, preventionTimeouts: 0, failed: 0 });
-    const hang = mk({ onCheckout: () => new Promise(() => {}), onIssuer: async () => 0 }, { preventionTimeoutMs: 20 });
+    const hang = mk({ admitCheckout: () => new Promise(() => {}), admitIssuer: () => ({ admitted: true, done: Promise.resolve(0) }) }, { preventionTimeoutMs: 20 });
     expect((await hang.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
     expect(hang.status().preventionTimeouts).toBe(1);
   });
-  it('an issuer merged into a committed checkout calls onIssuer with the merged row; without prevention nothing changes', async () => {
-    const onIssuer = vi.fn(async () => 0);
-    const ing = mk({ onCheckout: async () => [], onIssuer });
+  it('an issuer merged into a committed checkout admits the settle with the merged row; without prevention nothing changes', async () => {
+    const onIssuer = vi.fn(() => ({ admitted: true, done: Promise.resolve(0) }));
+    const ing = mk({ admitCheckout: () => ({ admitted: true, done: Promise.resolve([]) }), admitIssuer: onIssuer });
     await ing.ingest(CHECKOUT_TOPIC, checkoutEvent());
     await ing.ingest(ISSUER_TOPIC, issuerEvent());
     expect(onIssuer).toHaveBeenCalledWith(expect.objectContaining({ checkoutId: 'CHK-TEST-000001', issuer: expect.objectContaining({ eventId: 'PIE-TEST-000001' }) }));
@@ -305,5 +305,22 @@ describe('prevention hook (plan P2 ruling 9)', () => {
     const plain = createPaymentsIngestion({ getDb: () => plainDb, secret: TEST_KEY, linkage: null, riskEventsEnabled: false, log: () => {} });
     expect((await plain.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
     expect(plain.status()).toMatchObject({ preventionFailed: 0, preventionTimeouts: 0 });
+  });
+});
+
+describe('ingestion never waits for prevention beyond admission (final fix I1)', () => {
+  it('ingest returns while the admitted pass is still running; the pass is never awaited by ingestion', async () => {
+    let release;
+    const running = new Promise((r) => { release = r; });
+    const db = fakeQueryDb();
+    const ing = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, linkage: null, riskEventsEnabled: false, log: () => {}, preventionTimeoutMs: 5000 });
+    const admitCheckout = vi.fn(() => ({ admitted: true, done: running }));
+    ing.setPrevention({ admitCheckout, admitIssuer: () => ({ admitted: true, done: Promise.resolve(0) }) });
+    const t0 = performance.now();
+    expect((await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
+    expect(performance.now() - t0).toBeLessThan(1000);   // far below the 5 s backstop: nothing waited for `done`
+    expect(admitCheckout).toHaveBeenCalledTimes(1);
+    expect(ing.status()).toMatchObject({ preventionTimeouts: 0, preventionFailed: 0 });
+    release([]);
   });
 });

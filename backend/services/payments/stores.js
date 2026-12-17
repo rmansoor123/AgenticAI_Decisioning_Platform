@@ -42,13 +42,14 @@ export class ScoreStore {
   constructor({ getDb }) { this.getDb = getDb; }
   async get(checkoutId) { return checkoutId ? rowData(await this.getDb().getById('pay_scores', 'checkout_id', checkoutId)) : null; }
   async put(row) { await this.getDb().insert('pay_scores', 'checkout_id', row.checkoutId, row); return row; }
-  /** Plan P2 ruling 14: adds ONE key (`agent`) to the stored score; value, band, factors and versions are never touched. */
+  /** Plan P2 ruling 14: adds ONE key (`agent`) to the stored score; value, band, factors and versions are never touched.
+   *  Final fix M3: update-only (SQL UPDATE, never an insert), so a row deleted by a run cleanup stays deleted. Returns a code:
+   *  'updated' or 'missing' (no row to update). */
   async setAgent(checkoutId, agent) {
     const cur = await this.get(checkoutId);
-    if (!cur) return null;
-    const row = { ...cur, agent };
-    await this.put(row);
-    return row;
+    if (!cur) return 'missing';
+    await this.getDb().update('pay_scores', 'checkout_id', checkoutId, { ...cur, agent });
+    return 'updated';
   }
   async listWindow({ sinceIso, untilIso = null, band = null, limit }) { const { rows, truncated } = await windowRead(this.getDb(), 'pay_scores', { sinceIso, untilIso, extra: band ? { field: 'band', value: band } : null, limit }); return { scores: rows, truncated }; }
   listByRun(runId) { return queryAllByRun(this.getDb(), 'pay_scores', runId); }

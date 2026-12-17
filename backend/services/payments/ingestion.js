@@ -3,7 +3,8 @@
  * Kafka payments.checkout + payments.issuer -> pay_cards / pay_scores / pay_checkouts (plan P1 rulings 3, 6, 9, 11, 12).
  * Checkout order: validate (PAN guard first, strict keys) -> BIN table -> duplicate / conflict check -> card upsert ->
  * score (reads earlier rows only) -> pay_scores -> pay_checkouts LAST (the commit marker) -> risk event (high/critical)
- * -> prevention pass 1 (P2; bounded, never fails the ingest; the issuer merge into a committed checkout settles liability).
+ * -> prevention pass 1 admitted (P2; ingestion waits for the synchronous admission only, final fix I1; the issuer merge
+ * into a committed checkout admits the liability settle the same way).
  * Issuer events merge into the checkout row; one that arrives first creates a stub the checkout merges into. One serial
  * loop (the domain-neutral createSerialPollLoop) polls both consumer groups, so the two writers never interleave. Never throws; a failed attempt is retried once
  * and then counted (failed, lastFailureCode). Logs carry an event id and a code only (no payload, no card or address data,
@@ -130,7 +131,7 @@ export class PaymentsIngestion {
     this.stats.lastIngestedAt = now;
     if (Number.isFinite(score.computedMs)) { this.latencies.push(score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
     await this._riskEvent(row, score);
-    await this._prevent((p) => p.onCheckout({ checkout: row, score, raw }), e.eventId);   // pass 1 after the commit marker (ruling 9)
+    await this._prevent((p) => p.admitCheckout({ checkout: row, score, raw }), e.eventId);   // pass 1 admitted after the commit marker (ruling 9, I1)
     return { status: 'ingested', eventId: cleanId(e.eventId), checkoutId: e.checkoutId, band: score.band };
   }
 
@@ -141,7 +142,7 @@ export class PaymentsIngestion {
         this.stats.duplicates++;
         // Review M1: the merge may have committed without its settle (crash, retry after a lost ack). settleLiability only
         // touches 'pending' rows, so re-driving it on a redelivery is idempotent. A stub (no checkout yet) never settles.
-        if (existing.eventId) await this._prevent((p) => p.onIssuer(existing), i.eventId);
+        if (existing.eventId) await this._prevent((p) => p.admitIssuer(existing), i.eventId);
         return { status: 'duplicate', eventId: cleanId(i.eventId) };
       }
       return this._reject('issuer_conflict', i.eventId);
@@ -152,7 +153,7 @@ export class PaymentsIngestion {
       ? { ...existing, issuer: storedIssuer(i) }
       : { checkoutId: i.checkoutId, runId: i.runId, simulated: true, buyerId: i.accountId, pendingCheckout: true, issuer: storedIssuer(i) };
     await this.stores.checkouts.put(next);
-    if (existing?.eventId) await this._prevent((p) => p.onIssuer(next), i.eventId);   // settles pending liability (ruling 5); a stub never does
+    if (existing?.eventId) await this._prevent((p) => p.admitIssuer(next), i.eventId);   // admits the pending-liability settle (ruling 5); a stub never does
     if (existing) this.stats.issuerIngested++; else this.stats.issuerPending++;
     return { status: existing ? 'ingested' : 'pending', eventId: cleanId(i.eventId), checkoutId: i.checkoutId };
   }
@@ -161,8 +162,11 @@ export class PaymentsIngestion {
    *  at start is committed without its pass-1 decision. */
   setPrevention(prevention) { this.prevention = prevention ?? null; }
 
-  /** Runs one prevention step bounded by preventionTimeoutMs; never throws, never fails the ingest. On timeout the step
-   *  keeps settling in the background (counted, logged by code). At-most-once: a crash here loses the decision. */
+  /** Runs one prevention hand-off; never throws, never fails the ingest. Final fix I1: the hand-off is the synchronous
+   *  admission (breaker check + enqueue into the executor FIFO: admitCheckout / admitIssuer), so ingestion never waits for
+   *  prevention's database work; the step runs in the background (prevention counts its own failures and latency). The
+   *  preventionTimeoutMs bound stays as a backstop for a hand-off that does not return. At-most-once: a crash after the
+   *  commit marker loses the decision. */
   async _prevent(step, eventId) {
     const p = this.prevention;
     if (!p) return;

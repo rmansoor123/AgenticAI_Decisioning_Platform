@@ -34,6 +34,7 @@ beforeAll(async () => {
   }
   // the disabled reviewer settles each grey checkout at once as skipped (disabled_by_env); let those writes land, then give
   // checkout 1 a stored BLOCK result (raised) so the overview and the admin view have one of each
+  await prevention.drain({ timeoutMs: 2000 });   // final fix I1: ingestion waited for admission only
   await new Promise(r => setTimeout(r, 20));
   await db.insert('pay_scores', 'checkout_id', 'CHK-TEST-000001', { ...(await prevention.scores.get('CHK-TEST-000001')), agent: { version: 'pay-grey-review-v1', agentId: 'PAYMENT_RISK', status: 'done', verdict: 'BLOCK', reason: null, band: 'high', raised: true, reviewedAt: '2026-12-10T12:01:30.000Z' } });
   runtime = { ingestionStatus: { enabled: true, reason: null }, ingestion: ing, preventionStatus: { enabled: true, reason: null }, prevention, reviewStatus: { enabled: false, reason: 'disabled_by_env' } };
@@ -73,6 +74,7 @@ describe('open /overview', () => {
     expect(p.basis).toEqual({ deterministic: 6, agent_raise: 0 });
     expect(p.checkouts).toBe(3);
     expect(p.amountAtRiskUsd).toBe(149.97);
+    expect(p.amountAtRiskByCarrierUsd).toEqual({ issuer: 149.97, merchant: 0, none: 0, pending: 0, mixed: 0 });   // M1: by carrier
     expect(p.holds).toMatchObject({ placed: 1, byKind: { card: 0, device: 1, bin: 0 }, byOutcome: { would_have: 1, executed: 0 } });
     expect(p.policyModes).toEqual({ 'TS-PAY-3DS': 'shadow', 'TS-PAY-DECLINE': 'shadow', 'TS-PAY-VELOCITY-HOLD': 'shadow', 'TS-PAY-REVIEW': 'shadow' });
     expect(r.body.data.scores.agent).toEqual({ reviewed: 1, raised: 1, skipped: 2 });
@@ -103,7 +105,16 @@ describe('admin /checkouts', () => {
     expect(JSON.stringify(r.body.data.checkouts.map(c => c.actions))).not.toMatch(/PAC-|PHD-|dvk_|cfp_|targetRef|990001/);
     const m = await get('/no027/checkouts?hours=24', TOKEN);
     expect(m.status).toBe(200);
-    expect(m.body.data.checkouts.every(c => c.actions === null)).toBe(true);
+    expect(m.body.data.checkouts.every(c => c.actions === null && !('actionsError' in c))).toBe(true);   // missing 027: unchanged
+    expect(row).not.toHaveProperty('actionsError');
+  });
+  it('final fix M4: a pay_actions read error degrades each row to actions null + a code-only marker, never a 500', async () => {
+    const r = await get('/broken/checkouts?hours=24', TOKEN);
+    expect(r.status).toBe(200);
+    expect(r.body.data.checkouts.length).toBe(3);   // the P1 columns stay readable
+    for (const c of r.body.data.checkouts) expect(c).toMatchObject({ actions: null, actionsError: 'actions_read_failed' });
+    expect(r.body.data.checkouts.find(c => c.checkoutId === 'CHK-TEST-000001').agent).toMatchObject({ verdict: 'BLOCK' });
+    expect(JSON.stringify(r.body)).not.toMatch(/boom|ECONNRESET/);
   });
 });
 
@@ -115,6 +126,15 @@ describe('status pins and boot isolation', () => {
       expect(r.body.data.prevention).toHaveProperty(k);
     }
     expect(PREVENTION_STATUS_KEYS.breakerState).toBe('code');
+    // final fix I1 / M3 / M6: step latency (p50/p95, ms, rolling window) and the hand-off / sweep counters reach the open route
+    expect(PREVENTION_STATUS_KEYS.stepLatencyMs).toBe('latency');
+    expect(Object.keys(r.body.data.prevention.stepLatencyMs).sort()).toEqual(['p50', 'p95', 'samples']);
+    expect(r.body.data.prevention.stepLatencyMs.samples).toBeGreaterThan(0);
+    expect(Number.isFinite(r.body.data.prevention.stepLatencyMs.p95)).toBe(true);
+    for (const k of ['inFlight', 'passFailed', 'agentRowMissing', 'sweeps', 'settleSwept', 'sweepSkipped', 'sweepFailed']) {
+      expect(PREVENTION_STATUS_KEYS[k]).toBe('count');
+      expect(r.body.data.prevention).toHaveProperty(k);
+    }
     expect(r.body.data.prevention.breakerState).toBe('closed');
     expect(r.body.data.prevention).not.toHaveProperty('review');
   });

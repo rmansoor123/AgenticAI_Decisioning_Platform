@@ -157,10 +157,11 @@ beforeAll(async () => {
     if (rows.length >= plan.counts.checkouts && rows.every(r => r.issuer)) break;
     await sleep(2000);
   }
-  // every queued decision and settle lands before the assertions (each item is itself bounded by the executor timeout)
-  if ((await prevention.executor.drain({ timeoutMs: 60000 })) !== 'drained') console.warn('[payments-2] executor drain timed out');
+  // every admitted pass (ingestion waits for admission only, final fix I1), its follow-ups and every queued decision and
+  // settle land before the assertions (each item is itself bounded by the executor timeout)
+  if ((await prevention.drain({ timeoutMs: 60000 })) !== 'drained') console.warn('[payments-2] prevention drain timed out');
   if (PAID && !(await waitReviewerIdle(300000))) console.warn('[payments-2] reviewer still busy after 300 s');
-  await prevention.executor.drain({ timeoutMs: 30000 });   // pass 2 after an agent raise
+  await prevention.drain({ timeoutMs: 30000 });   // pass 2 after an agent raise
   await sleep(1000);
 }, 600000);
 
@@ -193,8 +194,9 @@ describe('Payments P2 on the production stack (TS-PAY-* shadow, read-only regist
     expect(s).toMatchObject({ rejected: 0, failed: 0, preventionFailed: 0 });
     expect(p.checkouts).toBe(plan.counts.checkouts);   // pass 1 was offered every scored checkout
     // the circuit breaker must not have skipped anything in this run (a skipped checkout has no pass-1 record)
-    expect(p).toMatchObject({ skippedBreaker: 0, skippedQueueFull: 0, issuersSkipped: 0, breakerTrips: 0, failed: 0, holdFailed: 0, queueDepth: 0 });
+    expect(p).toMatchObject({ skippedBreaker: 0, skippedQueueFull: 0, issuersSkipped: 0, breakerTrips: 0, failed: 0, holdFailed: 0, queueDepth: 0, inFlight: 0, passFailed: 0 });
     expect(p.decided).toBeGreaterThan(0);
+    console.log(`[payments-2] prevention step latency ${JSON.stringify(p.stepLatencyMs)} ms, scoring latency ${JSON.stringify(s.latencyMs)} ms`);
   });
 
   it('would-have only: every pay_actions / pay_holds row of the run is a shadow would-have record', async () => {
@@ -211,6 +213,11 @@ describe('Payments P2 on the production stack (TS-PAY-* shadow, read-only regist
       for (const code of FALLBACK_CODES) expect(a.reasonCodes).not.toContain(code);
       if (!ksOn) expect(a.reasonCodes).not.toContain('kill_switch');
     }
+    // 12a non-vacuity: card testing / BIN attacks drive the velocity triggers, so a plan with checkouts of either pattern
+    // must have fired at least one would-have hold before the hold checks below mean anything
+    const velocityPatterns = plan.labels.filter(l => ['bin_attack', 'card_testing'].includes(l.pattern) && l.checkoutIds.length > 0).map(l => l.pattern);
+    if (velocityPatterns.length) expect(holds.length, `holds for ${[...new Set(velocityPatterns)].join(',')}`).toBeGreaterThan(0);
+    else console.log(`[payments-2] no would-have hold expected: the plan has no bin_attack / card_testing checkouts (patterns ${plan.patterns.join(',')}, skipped ${JSON.stringify(plan.skipped)})`);
     for (const h of holds) {
       expect(h).toMatchObject({ outcome: 'would_have', policyId: PAYMENTS_POLICY_IDS.VELOCITY_HOLD, runId: RUN_ID, simulated: true });
       expect(HOLD_KINDS).toContain(h.kind);
@@ -263,7 +270,7 @@ describe('Payments P2 on the production stack (TS-PAY-* shadow, read-only regist
     const end = Date.now() + 60000;
     while (ing.status().duplicates < dupBefore + replay.length && Date.now() < end) await sleep(1000);
     expect(ing.status().duplicates).toBeGreaterThanOrEqual(dupBefore + replay.length);
-    await prevention.executor.drain({ timeoutMs: 30000 });
+    await prevention.drain({ timeoutMs: 30000 });
     expect(prevention.status().checkouts).toBe(offered);   // a redelivered checkout never reaches pass 1 again
 
     // first decision wins on real Postgres: re-deciding a decided checkout (band rules only) writes nothing
@@ -405,7 +412,11 @@ describe('Payments P2 on the production stack (TS-PAY-* shadow, read-only regist
     const grey = scores.filter(s => s.band === 'grey');
     expect(grey.length).toBeGreaterThan(0);
     const withAgent = scores.filter(s => s.agent);
-    expect(withAgent.length).toBe(grey.length);   // every grey checkout settled (done or skipped), nothing else reviewed
+    // timing-safe (12a): every stored agent result belongs to a grey checkout, and done + skipped accounts for every review
+    // pass 1 enqueued (a result whose write had not landed yet, or found its row gone, never breaks the count)
+    expect(withAgent.length).toBeGreaterThan(0);
+    expect(withAgent.length).toBeLessThanOrEqual(grey.length);
+    expect(r.done + r.skipped).toBe(prevention.status().reviewsQueued);
     for (const s of withAgent) {
       expect(s.band).toBe('grey');
       expect(Object.keys(s.agent).sort()).toEqual(['agentId', 'band', 'raised', 'reason', 'reviewedAt', 'status', 'verdict', 'version']);

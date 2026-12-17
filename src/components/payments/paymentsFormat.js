@@ -53,6 +53,8 @@ export const POLICY_LABELS = { 'TS-PAY-3DS': '3-D Secure challenge', 'TS-PAY-DEC
 const POLICY_SHORT = { 'TS-PAY-3DS': '3DS', 'TS-PAY-DECLINE': 'decline', 'TS-PAY-VELOCITY-HOLD': 'hold', 'TS-PAY-REVIEW': 'review' }
 export const OUTCOME_LABELS = { would_have: 'would have', flagged: 'flagged', review_queued: 'review queued', executed: 'executed' }
 export const CARRIER_LABELS = { issuer: 'issuer', merchant: 'merchant (platform)', none: 'none (not authorised)', pending: 'awaiting issuer' }
+// Amount at risk is split per checkout (one carrier each); 'mixed' = a checkout whose settled rows disagree (Overview only).
+export const AMOUNT_CARRIER_LABELS = { merchant: 'platform (merchant of record)', issuer: 'issuer (3-D Secure shift)', none: 'none (not authorised)', pending: 'awaiting issuer', mixed: 'mixed' }
 // The page files may not name the BIN field (ui-payments-format.test.js static scan); the label lives here.
 export const HOLD_KIND_LABELS = { card: 'card', device: 'device', bin: 'BIN' }
 export const policyShort = (id) => POLICY_SHORT[id] ?? id
@@ -71,4 +73,16 @@ export function agentText(agent) {
   if (agent.status !== 'done') return typeof agent.status === 'string' && agent.status ? agent.status : 'unknown'
   if (!agent.verdict) return 'no verdict'
   return agent.raised ? `${agent.verdict} → ${agent.band ?? '—'}` : agent.verdict
+}
+
+/** The platform-carried (merchant liability) amount: the headline of the Prevention card; '—' when unknown. */
+export function platformAtRisk(byCarrier) {
+  return fmtUsd(byCarrier && typeof byCarrier === 'object' ? byCarrier.merchant : null)
+}
+
+/** 'platform (merchant of record) $1.00 · issuer (3-D Secure shift) $2.00 · …' in a fixed order; zero carriers are left out. */
+export function carrierAmountsText(byCarrier) {
+  if (!byCarrier || typeof byCarrier !== 'object') return '—'
+  const parts = Object.keys(AMOUNT_CARRIER_LABELS).filter(k => Number.isFinite(byCarrier[k]) && byCarrier[k] > 0).map(k => `${AMOUNT_CARRIER_LABELS[k]} ${fmtUsd(byCarrier[k])}`)
+  return parts.length ? parts.join(' · ') : 'none'
 }

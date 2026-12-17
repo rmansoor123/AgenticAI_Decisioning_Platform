@@ -73,3 +73,17 @@ describe('CheckoutHistory', () => {
     expect(r.rows.map(x => x.ts)).toEqual(['2026-12-10T11:17:00.000Z']);
   });
 });
+
+describe('ScoreStore.setAgent is update-only (final fix M3)', () => {
+  it('updates an existing row with one key and answers updated; a missing row answers missing and inserts nothing', async () => {
+    const db = fakeQueryDb();
+    const s = new ScoreStore({ getDb: () => db });
+    await s.put({ checkoutId: 'CHK-TEST-000001', ts: '2026-12-10T12:00:00.000Z', value: 45, band: 'grey' });
+    expect(await s.setAgent('CHK-TEST-000001', { status: 'done' })).toBe('updated');
+    expect(await s.get('CHK-TEST-000001')).toEqual({ checkoutId: 'CHK-TEST-000001', ts: '2026-12-10T12:00:00.000Z', value: 45, band: 'grey', agent: { status: 'done' } });
+    expect(await s.setAgent('CHK-TEST-000002', { status: 'done' })).toBe('missing');
+    expect(await s.get('CHK-TEST-000002')).toBeNull();
+    expect(db.calls.filter(c => c.op === 'insert' && c.table === 'pay_scores')).toHaveLength(1);   // only the put above
+    expect(db.calls.filter(c => c.op === 'update' && c.table === 'pay_scores')).toHaveLength(1);
+  });
+});
