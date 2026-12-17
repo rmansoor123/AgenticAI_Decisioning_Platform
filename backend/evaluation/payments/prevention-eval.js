@@ -25,6 +25,12 @@ import { EVAL_SECRET } from './seeds.js';
 import { preventionMetrics } from './prevention-metrics.js';
 
 export const POSTURES = Object.freeze(['as_configured', 'enforced']);
+/** Fixed disclosures carried in every evaluation output (review I1, M3, M4): `<code>: <text>`. */
+export const PREVENTION_DISCLOSURES = Object.freeze([
+  '3ds_counterfactual_label_derived: a TS-PAY-3DS challenge the issuer did not run is answered with the issuer simulator\'s response tables, selected by the ground-truth label (owner for benign and friendly_fraud, impostor otherwise); every TS-PAY-3DS block, benign challenge failure and passed-challenge liability shift from such a challenge is simulated, not observed. Blocked figures are split into *Observed* (decline or hold executed by the policy itself, or an issuer-run challenge) and *Simulated*.',
+  'as_configured_would_have: under as_configured every TS-PAY policy is in shadow, so its review load, reviewUsd and would-have stops are would-have records; nothing was queued, challenged or stopped.',
+  'ato_linked_spend_own_card_impostor_table: the simulator issues every attack checkout as impostor, including ato_linked_spend on the attacker\'s own prepaid card; the counterfactual follows it, which is optimistic for own-card spend.'
+]);
 export const PRIVATE_CONTROLS = Object.freeze({ isKillSwitchOn: () => false });
 /** The breaker can never skip an offline checkout: no queue bound, no trip on slow or failed steps (failures still fail the
  *  replay through assertPreventionComplete). */
@@ -56,23 +62,27 @@ export function outcomeRow({ checkout, actions, pattern, seed }) {
   const issuerApproved = issuer?.decision === 'approved';
   let challenge = null;
   let challengeSimulated = false;
+  const stoppedByState = STOP_STATES.has(state);
   if (executed.some(a => a.action === 'require_3ds')) {
     const actual = typeof issuer?.threeDS === 'string' ? issuer.threeDS : null;
     if (actual && actual !== 'not_attempted') challenge = actual;
-    else { challenge = createRng(`pay-3ds:${seed}:${checkout.checkoutId}`).weighted(holderOf(pattern) === 'owner' ? OWNER_3DS : IMPOSTOR_3DS); challengeSimulated = true; }
+    // Review M2: never simulate a challenge on a checkout already declined / held, or one the issuer did not authorise.
+    else if (issuerApproved && !stoppedByState) { challenge = createRng(`pay-3ds:${seed}:${checkout.checkoutId}`).weighted(holderOf(pattern) === 'owner' ? OWNER_3DS : IMPOSTOR_3DS); challengeSimulated = true; }
   }
-  const stoppedByState = STOP_STATES.has(state);
   const stoppedByChallenge = !stoppedByState && FAILED.has(challenge);
   const stopped = stoppedByState || stoppedByChallenge;
   const authorized = issuerApproved && !stopped;
   const carrier = !authorized ? 'none' : PASSED.has(challenge) ? 'issuer' : liabilityOf(issuer).carrier;
   const fired3ds = actions.some(a => a.action === 'require_3ds');
+  const reviewAction = actions.find(a => a.action === 'manual_review') ?? null;
   return {
     checkoutId: checkout.checkoutId, pattern, amount: Number.isFinite(checkout.amount) ? checkout.amount : 0, issuerApproved,
     fired: actions.map(a => ({ policyId: a.policyId, outcome: a.outcome })), state, challenge, challengeSimulated,
     challengeRequired: fired3ds, netNewChallenge: fired3ds && (!issuer || issuer.threeDS === 'not_attempted'),
-    review: actions.some(a => a.action === 'manual_review') && !stopped, stopped,
+    review: reviewAction !== null && !stopped, reviewOutcome: reviewAction && !stopped ? reviewAction.outcome : null, stopped,
     stoppedBy: stoppedByState ? (executed.find(a => a.preventionState === state)?.policyId ?? null) : stoppedByChallenge ? P.THREE_DS : null,
+    // Review I1: 'simulated' when the stop rests on the label-selected counterfactual challenge, else 'observed'.
+    blockBasis: !stopped ? null : stoppedByChallenge && challengeSimulated ? 'simulated' : 'observed',
     authorized, carrier
   };
 }
