@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { ListChecks, Lock } from 'lucide-react'
 import { paymentsRequest, hasAdminToken } from './paymentsApi'
-import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, errorText, THREE_DS_LABELS } from './paymentsFormat'
+import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, errorText, THREE_DS_LABELS, actionsText, agentText } from './paymentsFormat'
 
 const PAGE = 50
 const WINDOWS = [[24, '24 h'], [168, '7 d'], [720, '30 d']]
@@ -36,7 +36,7 @@ export default function CheckoutsTable() {
       {data && data.checkouts.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="text-gray-500"><tr><th className="py-1">Time</th><th>Checkout</th><th>Merchant</th><th>Buyer</th><th>Card</th><th className="text-right">Amount</th><th>Items</th><th>Shipping</th><th>Network</th><th>Score</th><th>Top factors</th><th>Issuer</th><th>3-D Secure</th><th>Liability</th></tr></thead>
+            <thead className="text-gray-500"><tr><th className="py-1">Time</th><th>Checkout</th><th>Merchant</th><th>Buyer</th><th>Card</th><th className="text-right">Amount</th><th>Items</th><th>Shipping</th><th>Network</th><th>Score</th><th>Top factors</th><th>Issuer</th><th>3-D Secure</th><th>Liability</th><th>Actions</th><th>Agent</th></tr></thead>
             <tbody>
               {data.checkouts.map(c => (
                 <tr key={c.checkoutId} className="border-t border-gray-800 align-top text-gray-300">
@@ -54,6 +54,8 @@ export default function CheckoutsTable() {
                   <td>{issuerText(c.issuer)}</td>
                   <td>{c.issuer ? (THREE_DS_LABELS[c.issuer.threeDS] ?? c.issuer.threeDS) : '—'}</td>
                   <td>{c.issuer ? (c.issuer.liabilityShift ? 'issuer' : 'merchant') : '—'}</td>
+                  <td className="max-w-xs">{actionsText(c.actions)}</td>
+                  <td>{agentText(c.agent)}</td>
                 </tr>
               ))}
             </tbody>

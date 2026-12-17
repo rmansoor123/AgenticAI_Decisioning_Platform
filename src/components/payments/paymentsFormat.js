@@ -48,3 +48,27 @@ export function errorText(e) {
   if (e?.adminRequired || e?.status === 401 || e?.status === 403) return 'The admin token was rejected (set it on the Review Queue page).'
   return e?.migrationRequired ? 'Apply migration 026 first.' : (e?.message || 'Request failed')
 }
+
+export const POLICY_LABELS = { 'TS-PAY-3DS': '3-D Secure challenge', 'TS-PAY-DECLINE': 'Decline', 'TS-PAY-VELOCITY-HOLD': 'Velocity hold', 'TS-PAY-REVIEW': 'Manual review' }
+const POLICY_SHORT = { 'TS-PAY-3DS': '3DS', 'TS-PAY-DECLINE': 'decline', 'TS-PAY-VELOCITY-HOLD': 'hold', 'TS-PAY-REVIEW': 'review' }
+export const OUTCOME_LABELS = { would_have: 'would have', flagged: 'flagged', review_queued: 'review queued', executed: 'executed' }
+export const CARRIER_LABELS = { issuer: 'issuer', merchant: 'merchant (platform)', none: 'none (not authorised)', pending: 'awaiting issuer' }
+// The page files may not name the BIN field (ui-payments-format.test.js static scan); the label lives here.
+export const HOLD_KIND_LABELS = { card: 'card', device: 'device', bin: 'BIN' }
+export const policyShort = (id) => POLICY_SHORT[id] ?? id
+
+export function actionsText(actions) {
+  if (!Array.isArray(actions)) return '—'
+  if (!actions.length) return 'none'
+  return actions.map(a => {
+    const extra = [a.carrier, ...(a.holds || []).map(h => h.kind)].filter(Boolean).join(', ')
+    return `${policyShort(a.policyId)} ${OUTCOME_LABELS[a.outcome] ?? a.outcome}${extra ? ` (${extra})` : ''}`
+  }).join(' · ')
+}
+
+export function agentText(agent) {
+  if (!agent) return '—'
+  if (agent.status !== 'done') return 'skipped'
+  if (!agent.verdict) return 'no verdict'
+  return agent.raised ? `${agent.verdict} → ${agent.band}` : agent.verdict
+}
