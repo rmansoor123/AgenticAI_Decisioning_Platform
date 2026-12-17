@@ -97,7 +97,16 @@ export function selectActions({ band, amount, raw }, cfg) {
   return out;
 }
 
-const instantOf = (iso) => (typeof iso === 'string' && TS_RE.test(iso) ? Date.parse(iso) : NaN);
+/** The canonical UTC ISO form (toISOString) of an event-grammar instant, else null. The single definition (F5): an impossible
+ *  calendar date (V8 rolls 2026-02-31 over to 3 March) is rejected, because its calendar fields do not survive the round trip. */
+export function canonicalInstant(ts) {
+  if (typeof ts !== 'string' || !TS_RE.test(ts)) return null;
+  const t = Date.parse(ts);
+  if (!Number.isFinite(t)) return null;
+  const iso = new Date(t).toISOString();
+  return iso.slice(0, 19) === ts.slice(0, 19) ? iso : null;
+}
+const instantOf = (iso) => { const c = canonicalInstant(iso); return c === null ? NaN : Date.parse(c); };
 
 /** Expiry instant (canonical UTC ISO) of a hold placed at heldAtIso; null for a non-canonical instant or a ttl outside 1..MAX_TTL_MINUTES. */
 export function expiresAtOf(heldAtIso, ttlMinutes) {

@@ -332,3 +332,101 @@ describe('no identity values in logs or audit', () => {
     for (const [x] of audit.record.mock.calls) expect(JSON.stringify(x)).not.toMatch(/BYR-|SLR-|dvk_|cfp_|ipk_|990001|4242/);
   });
 });
+
+describe('fix round 1', () => {
+  const holdsOf = (db) => [...(db.tables.get('pay_holds')?.values() || [])].map(x => x.data);
+  it('I1: modes are resolved once per decision (a promotion between reads never executes on shadow-only evidence)', async () => {
+    const db = fakeQueryDb();
+    await decide(make({ db }), { band: 'low', raw: { device_cards_h24: 6 } });   // a shadow would_have hold
+    let reads = 0;
+    const flip = { get: (id) => { const p = PAYMENTS_POLICIES.find(x => x.policyId === id); if (id === P.VELOCITY_HOLD) reads++; return { ...p, mode: id === P.VELOCITY_HOLD && reads === 1 ? 'shadow' : 'block', version: 2 }; } };
+    const [r] = await decide(make({ db, reg: flip }), { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-I1A', ts: '2026-12-10T12:30:00.000Z' }) });
+    expect(r).toMatchObject({ mode: 'shadow', outcome: 'would_have', preventionState: null, reasonCodes: ['held_target_device'] });
+    expect(reads).toBe(1);
+  });
+  it('I1: the kill switch is read once per decision (released between reads -> still shadow for that decision)', async () => {
+    const db = fakeQueryDb();
+    await decide(make({ db }), { band: 'low', raw: { device_cards_h24: 6 } });
+    let ks = 0;
+    const controls = { isKillSwitchOn: () => ks++ === 0 };
+    const [k] = await decide(make({ db, mode: 'block', controls }), { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-I1B', ts: '2026-12-10T12:31:00.000Z' }) });
+    expect(k).toMatchObject({ mode: 'shadow', outcome: 'would_have', preventionState: null, reasonCodes: ['held_target_device', 'kill_switch'] });
+    expect(ks).toBe(1);
+  });
+  it('M2: a hung db call times out (decide_timeout), the queue moves on, and the abandoned run writes nothing late', async () => {
+    const base = fakeQueryDb();
+    let n = 0;
+    const db = { ...base, query: (...a) => (n++ === 0 ? new Promise(r => setTimeout(() => r([]), 120)) : base.query(...a)) };
+    const ex = new PaymentsExecutor({ getDb: () => db, getRegistry: () => registry('block'), getControls: () => controlsOff, config: ACTIONS_V1, log: () => {}, timeoutMs: 30 });
+    const p1 = decide(ex, { band: 'critical', raw: { device_cards_h24: 9 } });
+    const p2 = decide(ex, { band: 'grey', c: checkout({ checkoutId: 'CHK-EXEC-M2B' }) });
+    expect(ex.status().queueDepth).toBe(2);
+    expect(await p1).toEqual([]);
+    expect((await p2).map(r => r.policyId)).toEqual([P.THREE_DS]);
+    expect(ex.status()).toMatchObject({ failed: 1, lastFailureCode: 'decide_timeout', queueDepth: 0 });
+    await new Promise(r => setTimeout(r, 160));   // the hung query resolves: the abandoned decision must not write
+    expect([...base.tables.get('pay_actions').values()].map(x => x.data.checkoutId)).toEqual(['CHK-EXEC-M2B']);
+    expect(base.tables.get('pay_holds')?.size ?? 0).toBe(0);
+  });
+  it('M2: a never-resolving db times out every queued item and never wedges; settle is bounded too', async () => {
+    const never = () => new Promise(() => {});
+    const db = { ...fakeQueryDb(), query: never, getById: never, insert: never, update: never };
+    const ex = new PaymentsExecutor({ getDb: () => db, getRegistry: () => registry('shadow'), getControls: () => controlsOff, config: ACTIONS_V1, log: () => {}, timeoutMs: 20 });
+    const all = await Promise.all([decide(ex, { band: 'grey' }), ex.settleLiability(checkout({ issuer: { eventId: 'PIE-M2-000001', decision: 'approved', threeDS: null, liabilityShift: false } })), decide(ex, { band: 'grey' })]);
+    expect(all).toEqual([[], 0, []]);
+    expect(ex.status()).toMatchObject({ failed: 3, lastFailureCode: 'decide_timeout', queueDepth: 0 });
+  });
+  it('M3: a failing hold write leaves the executed row and its audit entry, marked hold_write_failed_<kind>, and no hold', async () => {
+    const base = fakeQueryDb();
+    const db = { ...base, insert: async (t, ...rest) => { if (t === 'pay_holds') throw Object.assign(new Error('x'), { code: 'EHOLD' }); return base.insert(t, ...rest); } };
+    const audit = { record: vi.fn(async () => {}) };
+    const [r] = await decide(make({ db, mode: 'block', audit }), { band: 'low', raw: { device_cards_h24: 9 } });
+    expect(r).toMatchObject({ outcome: 'executed', preventionState: 'held', holds: [], reasonCodes: expect.arrayContaining(['hold_write_failed_device']) });
+    expect((await new PaymentsExecutor({ getDb: () => base, config: ACTIONS_V1, log: () => {} }).actions.get(r.actionId)).reasonCodes).toContain('hold_write_failed_device');
+    expect(audit.record.mock.calls.map(([e]) => e.type)).toEqual(['payments.action_executed']);
+    expect(base.tables.get('pay_holds')?.size ?? 0).toBe(0);
+  });
+  it('M3: a failing action-row write places no hold and emits no audit entry', async () => {
+    const base = fakeQueryDb();
+    const db = { ...base, insert: async (t, ...rest) => { if (t === 'pay_actions') throw Object.assign(new Error('x'), { code: 'EROW' }); return base.insert(t, ...rest); } };
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = make({ db, mode: 'block', audit });
+    expect(await decide(ex, { band: 'low', raw: { device_cards_h24: 9, declines_card_h24: 3 } })).toEqual([]);
+    expect(base.tables.get('pay_holds')?.size ?? 0).toBe(0);
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(ex.status()).toMatchObject({ failed: 1, lastFailureCode: 'EROW', executed: 0 });
+  });
+  it('M3: every executed hold has its action row (hold rows reference stored actions)', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db, mode: 'block' });
+    await decide(ex, { band: 'critical', raw: { device_cards_h24: 12, bin_small_m15: 11, declines_card_h24: 3 }, c: checkout({ amount: 3 }) });
+    const holds = holdsOf(db);
+    expect(holds.length).toBe(3);
+    for (const h of holds) expect((await ex.actions.get(h.actionId))?.holds.map(x => x.holdId)).toContain(h.holdId);
+  });
+  it('M4: a simulated checkout matches only holds of its own run', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    await decide(ex, { band: 'low', raw: { bin_small_m15: 10 }, c: checkout({ amount: 1, runId: 'PSIM-RUNA', deviceKey: null, cardFingerprint: null }) });
+    const other = (over) => checkout({ ts: '2026-12-10T12:05:00.000Z', amount: 2, runId: 'PSIM-RUNB', deviceKey: null, cardFingerprint: null, ...over });
+    expect(await decide(ex, { band: 'low', c: other({ checkoutId: 'CHK-EXEC-M4B1' }) })).toEqual([]);
+    const [own] = await decide(ex, { band: 'low', raw: { bin_small_m15: 11 }, c: other({ checkoutId: 'CHK-EXEC-M4B2' }) });
+    expect(own.reasonCodes).toEqual(['trigger_bin_small_m15']);
+    expect(own.holds).toEqual([expect.objectContaining({ kind: 'bin', existing: false })]);
+    expect(holdsOf(db).map(h => h.runId).sort()).toEqual(['PSIM-RUNA', 'PSIM-RUNB']);
+    const [sameRun] = await decide(ex, { band: 'low', c: other({ checkoutId: 'CHK-EXEC-M4B3', ts: '2026-12-10T12:06:00.000Z' }) });
+    expect(sameRun.heldBy).toEqual([{ holdId: own.holds[0].holdId, kind: 'bin' }]);
+  });
+  it('M4: a non-simulated checkout never matches a simulated hold, and live holds match live checkouts', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    await decide(ex, { band: 'low', raw: { device_cards_h24: 6 } });   // simulated hold, run PSIM-EXEC
+    const live = (over) => checkout({ runId: null, simulated: false, ts: '2026-12-10T12:30:00.000Z', ...over });
+    expect(await decide(ex, { band: 'low', c: live({ checkoutId: 'CHK-EXEC-M4L1' }) })).toEqual([]);
+    const [placed] = await decide(ex, { band: 'low', raw: { device_cards_h24: 6 }, c: live({ checkoutId: 'CHK-EXEC-M4L2' }) });
+    expect(placed.holds).toEqual([expect.objectContaining({ kind: 'device', existing: false })]);
+    const [m] = await decide(ex, { band: 'low', c: live({ checkoutId: 'CHK-EXEC-M4L3', ts: '2026-12-10T12:40:00.000Z' }) });
+    expect(m.heldBy).toEqual([{ holdId: placed.holds[0].holdId, kind: 'device' }]);
+    expect(await decide(ex, { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-M4S1', runId: 'PSIM-OTHER', ts: '2026-12-10T12:45:00.000Z' }) })).toEqual([]);
+  });
+});

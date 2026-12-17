@@ -4,8 +4,7 @@
 import { createHash } from 'crypto';
 import { rowData, queryAllWhere, queryAllByRun } from '../../agents/core/account-security/fields.js';
 import { toLetters } from '../../agents/core/payment-risk/hashing.js';
-import { expiresAtOf } from '../../agents/core/payment-risk/actions.js';
-import { TS_RE } from '../../agents/core/payment-risk/event-schema.js';
+import { expiresAtOf, canonicalInstant } from '../../agents/core/payment-risk/actions.js';
 import { PREVENTION_TABLES } from './tables.js';
 
 const ACTIONS = 'pay_actions';
@@ -17,16 +16,10 @@ export const holdIdFor = (kind, targetRef, actionId) => `PHD-${letters(`${kind}:
 export const HOLD_SCAN = 20;
 const newestFirst = (field, idField) => (a, b) => String(b[field]).localeCompare(String(a[field])) || String(a[idField]).localeCompare(String(b[idField]));
 
-/** The canonical UTC ISO form (toISOString) of an event-grammar instant, else null. Stored hold instants are always
- *  canonical, so the text bound in the WHERE clause orders like the instants; the JS re-filter compares numbers. */
-export function canonicalInstant(ts) {
-  if (typeof ts !== 'string' || !TS_RE.test(ts)) return null;
-  const t = Date.parse(ts);
-  if (!Number.isFinite(t)) return null;
-  const iso = new Date(t).toISOString();
-  // V8 rolls an impossible date over (Feb 31 -> Mar 3); the calendar fields must survive the round trip.
-  return iso.slice(0, 19) === ts.slice(0, 19) ? iso : null;
-}
+const inScope = (h, scope) => {
+  if (!scope) return true;
+  return scope.simulated === true ? h.simulated === true && h.runId === (scope.runId ?? null) : h.simulated !== true;
+};
 const instant = (iso) => { const c = canonicalInstant(iso); return c === null ? NaN : Date.parse(c); };
 
 async function windowRead(db, table, field, idField, sinceIso, limit) {
@@ -50,14 +43,15 @@ export class ActionStore {
 export class HoldStore {
   constructor({ getDb }) { this.getDb = getDb; }
   async get(holdId) { return holdId ? rowData(await this.getDb().getById(HOLDS, PREVENTION_TABLES.pay_holds, holdId)) : null; }
-  /** Active holds of one target and class at event time ts (heldAt <= ts < expiresAt, compared as instants). */
-  async activeFor({ kind, targetRef, ts, outcome }) {
+  /** Active holds of one target and class at event time ts (heldAt <= ts < expiresAt, compared as instants). With a scope
+   *  (controller ruling M4): a simulated checkout sees only holds of its own run; a live one sees only live holds. */
+  async activeFor({ kind, targetRef, ts, outcome, scope }) {
     const at = canonicalInstant(ts);
     if (!targetRef || at === null) return [];
     const ref = String(targetRef);
     const t = Date.parse(at);
     const rows = (await this.getDb().query(HOLDS, "data->>'targetRef' = ? AND data->>'expiresAt' >= ?", [ref, at], HOLD_SCAN + 1)).map(rowData);
-    return rows.filter(h => h && h.kind === kind && h.outcome === outcome && h.targetRef === ref && instant(h.heldAt) <= t && t < instant(h.expiresAt));
+    return rows.filter(h => h && h.kind === kind && h.outcome === outcome && h.targetRef === ref && inScope(h, scope) && instant(h.heldAt) <= t && t < instant(h.expiresAt));
   }
   /** Places a hold once per (kind, target, action). A non-canonical heldAt or a ttl outside 1..7 days places nothing
    *  ({ hold: null, invalid: true }): no hold rather than a mis-boxed one. */

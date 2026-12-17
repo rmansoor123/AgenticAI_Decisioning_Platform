@@ -10,7 +10,9 @@
  * mode records would_have (unknown_mode). "Executed" changes payments tables only: the executor writes pay_actions and
  * pay_holds and nothing else (no checkout row, no case, no risk event, no processor; ruling 4). One row per (checkout,
  * policy): first decision wins (ruling 6); decide and settleLiability run one at a time per executor, so concurrent
- * deliveries never double-write a row or place a second active hold on a target. Every row carries the liability carrier
+ * deliveries never double-write a row or place a second active hold on a target; each queued item is bounded (decide_timeout).
+ * Every policy's mode is resolved once per decision (one registry + kill-switch snapshot). The action row is written before
+ * its holds, so no hold exists without its row and audit entry. Holds are scoped by run for simulated checkouts. Every row carries the liability carrier
  * under the 3-D Secure liability shift and the amount at risk; rows decided before the issuer result are 'pending' and
  * settled once by settleLiability (ruling 5). Fail safe on the core's null / false returns: an unpriceable amount records
  * amount_invalid, an unusable hold instant or ttl places no hold (hold_invalid_<kind>), an unknown issuer decision stays
@@ -28,6 +30,8 @@ import { ActionStore, HoldStore, actionIdFor } from './action-store.js';
 
 export const ROLLUP_EVERY_MS = 300000;
 export const ROLLUP_MAX = 200;
+/** Upper bound of one queued decision or settle (review M2): a hung query fails it with decide_timeout, never the queue. */
+export const DECIDE_TIMEOUT_MS = 10000;
 const ACTOR = 'payments-prevention';
 const AUDIT_TYPE_OF = Object.freeze({ flagged: 'payments.action_flagged', review_queued: 'payments.review_queued', executed: 'payments.action_executed' });
 const STAT_OF = Object.freeze({ would_have: 'wouldHave', flagged: 'flagged', review_queued: 'reviewQueued', executed: 'executed' });
@@ -37,24 +41,42 @@ const HOLD_TARGET = Object.freeze({ card: (c) => c.cardFingerprint ?? null, devi
 const invalid = (code) => Object.assign(new Error(code), { code });
 
 export class PaymentsExecutor {
-  constructor({ getDb, getRegistry = () => null, getControls = () => null, getAudit = () => null, config = ACTIONS_CONFIG, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { getDb, getRegistry, getControls, getAudit, config, clock, log });
+  constructor({ getDb, getRegistry = () => null, getControls = () => null, getAudit = () => null, config = ACTIONS_CONFIG, clock = Date.now, log = (m) => console.warn(m), timeoutMs = DECIDE_TIMEOUT_MS }) {
+    Object.assign(this, { getDb, getRegistry, getControls, getAudit, config, clock, log, timeoutMs });
     this.actions = new ActionStore({ getDb });
     this.holds = new HoldStore({ getDb });
-    this.stats = { decided: 0, wouldHave: 0, flagged: 0, reviewQueued: 0, executed: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, holdsPlaced: 0, holdsExisting: 0, heldMatches: 0, liabilitySettled: 0, liabilityConflicts: 0, auditFailed: 0 };
+    this.stats = { decided: 0, wouldHave: 0, flagged: 0, reviewQueued: 0, executed: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, holdsPlaced: 0, holdsExisting: 0, holdFailed: 0, heldMatches: 0, liabilitySettled: 0, liabilityConflicts: 0, auditFailed: 0 };
     this.rollup = { counts: {}, total: 0, since: null };
     this._queue = Promise.resolve();
+    this._depth = 0;
   }
 
   _now() { return new Date(this.clock()).toISOString(); }
 
   /** One decision or settle at a time: the get-then-put idempotency check and the one-active-hold rule hold under
-   *  concurrent deliveries (db_ops.insert is an upsert, so a lost race would otherwise overwrite the first decision). */
-  _serial(fn) {
-    const run = this._queue.then(fn);
+   *  concurrent deliveries (db_ops.insert is an upsert, so a lost race would otherwise overwrite the first decision).
+   *  Each item is bounded by timeoutMs: on timeout it fails with code decide_timeout, answers `fallback` and the queue moves
+   *  on; the abandoned run is marked aborted, so it writes no action row or hold later (ctx checks before every write). */
+  _serial(fn, fallback) {
+    this._depth++;
+    const ctx = { aborted: false, checkoutId: null };
+    const run = this._queue.then(() => new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+      const timer = setTimeout(() => {
+        if (done) return;
+        ctx.aborted = true;
+        this._fail(ctx.checkoutId, invalid('decide_timeout'));
+        finish(fallback);
+      }, this.timeoutMs);
+      timer.unref?.();
+      Promise.resolve().then(() => fn(ctx)).then(finish, () => finish(fallback));
+    })).finally(() => { this._depth--; });
     this._queue = run.then(() => {}, () => {});
     return run;
   }
+
+  _guard(ctx) { if (ctx?.aborted) throw invalid('decide_timeout'); }
 
   /** Kill switch: null/undefined controls, a throwing getter, or a missing/throwing/non-false isKillSwitchOn count as ON. */
   _killSwitchOn() {
@@ -64,20 +86,31 @@ export class PaymentsExecutor {
   }
   killSwitchOn() { return this._killSwitchOn(); }
 
-  _mode(policyId) {
-    let reg;
-    try { reg = this.getRegistry?.() ?? null; } catch { return { mode: 'shadow', version: null, fallback: 'registry_unreadable' }; }
-    if (!reg) return { mode: 'shadow', version: null, fallback: 'registry_unavailable' };
-    let p;
-    try { p = reg.get(policyId); } catch { return { mode: 'shadow', version: null, fallback: 'registry_unreadable' }; }
-    if (!p) return { mode: 'shadow', version: null, fallback: 'policy_not_registered' };
-    const version = p.version ?? null;
-    if (p.mode === 'draft' || p.mode === 'retired') return { mode: p.mode, version, fallback: null };
-    if (this._killSwitchOn()) return { mode: 'shadow', version, fallback: 'kill_switch' };
-    if (typeof p.mode !== 'string' || !Object.hasOwn(MODE_RANK, p.mode)) return { mode: 'shadow', version, fallback: 'unknown_mode' };
-    return { mode: p.mode, version, fallback: null };
+  /** One reading of the registry and the kill switch for a set of policies (review I1): a decision resolves every policy's
+   *  mode once, at its start, so a promotion or a kill-switch change between two reads can never mix hold classes or
+   *  execute on shadow-only evidence. The kill switch is read at most once per snapshot. */
+  _snapshot(policyIds = Object.values(POLICY_BY_ACTION)) {
+    let reg = null;
+    let regFail = null;
+    try { reg = this.getRegistry?.() ?? null; } catch { regFail = 'registry_unreadable'; }
+    if (!regFail && !reg) regFail = 'registry_unavailable';
+    let ks;
+    const ksOn = () => (ks === undefined ? (ks = this._killSwitchOn()) : ks);
+    const out = {};
+    for (const policyId of policyIds) {
+      if (regFail) { out[policyId] = { mode: 'shadow', version: null, fallback: regFail }; continue; }
+      let p;
+      try { p = reg.get(policyId); } catch { out[policyId] = { mode: 'shadow', version: null, fallback: 'registry_unreadable' }; continue; }
+      if (!p) { out[policyId] = { mode: 'shadow', version: null, fallback: 'policy_not_registered' }; continue; }
+      const version = p.version ?? null;
+      if (p.mode === 'draft' || p.mode === 'retired') out[policyId] = { mode: p.mode, version, fallback: null };
+      else if (ksOn()) out[policyId] = { mode: 'shadow', version, fallback: 'kill_switch' };
+      else if (typeof p.mode !== 'string' || !Object.hasOwn(MODE_RANK, p.mode)) out[policyId] = { mode: 'shadow', version, fallback: 'unknown_mode' };
+      else out[policyId] = { mode: p.mode, version, fallback: null };
+    }
+    return out;
   }
-  modeOf(policyId) { return this._mode(policyId); }
+  modeOf(policyId) { return this._snapshot([policyId])[policyId]; }
 
   /** Logs the checkout id and an error code only (never the message: no identity values, no secrets). */
   _fail(checkoutId, err) {
@@ -88,37 +121,39 @@ export class PaymentsExecutor {
   }
 
   /** Pass 1 (basis deterministic, raw features in memory) or pass 2 (basis agent_raise, raw null). Never throws. */
-  decide(args) { return this._serial(() => this._decide(args)); }
+  decide(args) { return this._serial((ctx) => this._decide(args, ctx), []); }
 
-  async _decide(args) {
-    let checkoutId = null;
+  async _decide(args, ctx) {
     try {
       const { checkout, score, band, basis = 'deterministic', raw = null } = args || {};
-      checkoutId = checkout?.checkoutId ?? null;
+      ctx.checkoutId = checkout?.checkoutId ?? null;
       if (!checkout || typeof checkout.checkoutId !== 'string' || !checkout.checkoutId) throw invalid('checkout_invalid');
+      const modes = this._snapshot();
+      const scope = { runId: checkout.runId ?? null, simulated: checkout.simulated === true };
       const picked = selectActions({ band, amount: checkout.amount, raw }, this.config).map(p => ({ ...p, reasonCodes: [...p.reasonCodes], holds: [...p.holds] }));
-      if (basis === 'deterministic') await this._matchHolds(checkout, picked);
+      if (basis === 'deterministic') await this._matchHolds(checkout, picked, modes, scope);
       const out = [];
       for (const item of picked) {
-        const rec = await this._one(checkout, score, band, basis, item);
+        const rec = await this._one(checkout, score, band, basis, item, modes, scope, ctx);
         if (rec) out.push(rec);
       }
       return out;
     } catch (err) {
-      this._fail(checkoutId, err);
+      if (!ctx.aborted) this._fail(ctx.checkoutId, err);   // a timed-out run was already counted
       return [];
     }
   }
 
   /** A checkout touching an active hold of the velocity policy's class gets (or extends) its velocity-hold action (ruling 8).
-   *  Only shadow (would_have holds) and block (executed holds) match: flag / escalate place no holds and match none (A7). */
-  async _matchHolds(checkout, picked) {
-    const { mode } = this._mode(POLICY_BY_ACTION.velocity_hold);
+   *  Only shadow (would_have holds) and block (executed holds) match: flag / escalate place no holds and match none (A7).
+   *  Holds are scoped by run (controller ruling M4): a simulated checkout matches its own run's holds, a live one live holds. */
+  async _matchHolds(checkout, picked, modes, scope) {
+    const { mode } = modes[POLICY_BY_ACTION.velocity_hold];
     if (mode !== 'shadow' && mode !== 'block') return;
     const outcome = mode === 'block' ? 'executed' : 'would_have';
     const heldBy = [];
     for (const kind of HOLD_KINDS) {
-      const active = await this.holds.activeFor({ kind, targetRef: HOLD_TARGET[kind](checkout), ts: checkout.ts, outcome });
+      const active = await this.holds.activeFor({ kind, targetRef: HOLD_TARGET[kind](checkout), ts: checkout.ts, outcome, scope });
       for (const h of active) if (holdActive(h, { ts: checkout.ts, amount: checkout.amount, smallAmount: PARAMS.smallAmount })) heldBy.push({ holdId: h.holdId, kind });
     }
     if (!heldBy.length) return;
@@ -129,11 +164,12 @@ export class PaymentsExecutor {
     for (const kind of [...new Set(heldBy.map(h => h.kind))]) item.reasonCodes.push(`held_target_${kind}`);
   }
 
-  async _one(checkout, score, band, basis, item) {
+  async _one(checkout, score, band, basis, item, modes, scope, ctx) {
     const policyId = POLICY_BY_ACTION[item.action];
-    const { mode, version, fallback } = this._mode(policyId);
+    const { mode, version, fallback } = modes[policyId];
     if (mode === 'draft' || mode === 'retired') { this.stats.policyOff++; return null; }
     const actionId = actionIdFor(policyId, checkout.checkoutId);
+    this._guard(ctx);
     if (await this.actions.get(actionId)) { this.stats.deduped++; return null; }
     const outcome = outcomeFor(mode);
     const cents = centsOf(checkout.amount);
@@ -149,37 +185,56 @@ export class PaymentsExecutor {
       reasonCodes: [...item.reasonCodes, ...(cents === null ? ['amount_invalid'] : []), ...(fallback ? [fallback] : [])],
       ts: checkout.ts ?? null, decidedAt: this._now(), runId: checkout.runId ?? null, simulated: checkout.simulated === true
     };
-    if (item.action === 'velocity_hold' && (outcome === 'would_have' || outcome === 'executed')) await this._placeHolds(record, checkout, item, outcome);
+    this._guard(ctx);
+    // The action row first (review M3): no hold can exist without its row; once the row exists the audit entry follows.
     await this.actions.put(record);
     this.stats.decided++;
     this.stats[STAT_OF[outcome]]++;
+    if (item.action === 'velocity_hold' && (outcome === 'would_have' || outcome === 'executed') && (item.holds || []).length) {
+      const before = record.holds.length + record.reasonCodes.length;
+      await this._placeHolds(record, checkout, item, outcome, scope, ctx);
+      if (record.holds.length + record.reasonCodes.length !== before) {
+        try { await this.actions.replace(record); } catch (err) { record.reasonCodes.push('row_update_failed'); this.log(`[payments] prevention row update failed for ${record.checkoutId}: ${errorCode(err)}`); }
+      }
+    }
     this._audit(record);
     return record;
   }
 
-  async _placeHolds(record, checkout, item, outcome) {
+  /** Places (or references) each hold of the velocity action. A failing hold read or write is recorded on the row as
+   *  hold_write_failed_<kind> and places nothing (fail safe); a timed-out decision places no further hold. */
+  async _placeHolds(record, checkout, item, outcome, scope, ctx) {
     for (const h of item.holds || []) {
       const ref = HOLD_TARGET[h.kind](checkout);
       if (!ref) { record.reasonCodes.push(`hold_target_missing_${h.kind}`); continue; }
-      const active = await this.holds.activeFor({ kind: h.kind, targetRef: ref, ts: checkout.ts, outcome });
-      if (active.length) {
-        this.stats.holdsExisting++;
-        record.holds.push({ holdId: active[0].holdId, kind: h.kind, expiresAt: active[0].expiresAt, existing: true });
-        continue;
+      if (ctx?.aborted) { record.reasonCodes.push(`hold_timeout_${h.kind}`); continue; }
+      try {
+        const active = await this.holds.activeFor({ kind: h.kind, targetRef: ref, ts: checkout.ts, outcome, scope });
+        if (active.length) {
+          this.stats.holdsExisting++;
+          record.holds.push({ holdId: active[0].holdId, kind: h.kind, expiresAt: active[0].expiresAt, existing: true });
+          continue;
+        }
+        if (ctx?.aborted) { record.reasonCodes.push(`hold_timeout_${h.kind}`); continue; }
+        const placed = await this.holds.place({ kind: h.kind, targetRef: ref, outcome, ttlMinutes: h.ttlMinutes, smallAmountOnly: h.smallAmountOnly, heldAt: checkout.ts, actionId: record.actionId, policyId: record.policyId, checkoutId: record.checkoutId, actionsVersion: record.actionsVersion, runId: record.runId, simulated: record.simulated });
+        if (!placed.hold) { record.reasonCodes.push(`hold_invalid_${h.kind}`); continue; }   // no hold rather than a mis-boxed one
+        if (placed.created) this.stats.holdsPlaced++;
+        record.holds.push({ holdId: placed.hold.holdId, kind: h.kind, expiresAt: placed.hold.expiresAt, existing: !placed.created });
+      } catch (err) {
+        this.stats.holdFailed++;
+        record.reasonCodes.push(`hold_write_failed_${h.kind}`);
+        this.log(`[payments] prevention hold failed for ${record.checkoutId}: ${errorCode(err)}`);
       }
-      const placed = await this.holds.place({ kind: h.kind, targetRef: ref, outcome, ttlMinutes: h.ttlMinutes, smallAmountOnly: h.smallAmountOnly, heldAt: checkout.ts, actionId: record.actionId, policyId: record.policyId, checkoutId: record.checkoutId, actionsVersion: record.actionsVersion, runId: record.runId, simulated: record.simulated });
-      if (!placed.hold) { record.reasonCodes.push(`hold_invalid_${h.kind}`); continue; }   // no hold rather than a mis-boxed one
-      if (placed.created) this.stats.holdsPlaced++;
-      record.holds.push({ holdId: placed.hold.holdId, kind: h.kind, expiresAt: placed.hold.expiresAt, existing: !placed.created });
     }
   }
 
   /** Settles every 'pending' liability of a checkout from its merged issuer result, once (ruling 5). An issuer result
    *  the core cannot price (unknown decision) settles nothing. Never throws. */
-  settleLiability(checkout) { return this._serial(() => this._settle(checkout)); }
+  settleLiability(checkout) { return this._serial((ctx) => this._settle(checkout, ctx), 0); }
 
-  async _settle(checkout) {
+  async _settle(checkout, ctx) {
     try {
+      ctx.checkoutId = checkout?.checkoutId ?? null;
       const issuer = checkout?.issuer;
       if (!issuer || typeof checkout.checkoutId !== 'string' || !checkout.checkoutId) return 0;
       const liability = liabilityOf(issuer);
@@ -190,13 +245,14 @@ export class PaymentsExecutor {
           if (r.liability?.issuerEventId && issuer.eventId && r.liability.issuerEventId !== issuer.eventId) this.stats.liabilityConflicts++;
           continue;
         }
+        this._guard(ctx);
         await this.actions.replace({ ...r, liability: { ...liability, issuerEventId: issuer.eventId ?? null, settledAt: this._now() } });
         n++;
       }
       this.stats.liabilitySettled += n;
       return n;
     } catch (err) {
-      this._fail(checkout?.checkoutId, err);
+      if (!ctx.aborted) this._fail(checkout?.checkoutId, err);
       return 0;
     }
   }
@@ -245,5 +301,5 @@ export class PaymentsExecutor {
     this._emit({ type: 'payments.would_have_rollup', actor: ACTOR, subject: { kind: 'policy_pack', id: 'payments' }, summary, refs: [] });
   }
 
-  status() { return { ...this.stats, rollupPending: this.rollup.total }; }
+  status() { return { ...this.stats, rollupPending: this.rollup.total, queueDepth: this._depth }; }
 }

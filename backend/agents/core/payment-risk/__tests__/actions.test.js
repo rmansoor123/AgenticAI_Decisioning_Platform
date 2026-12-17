@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import {
   ACTIONS, OUTCOMES, HOLD_KINDS, LIABILITY_CARRIERS, PREVENTION_STATE_OF, STATE_RANK, outcomeFor, centsOf, usdOf, liabilityOf,
-  validateActionsConfig, selectActions, expiresAtOf, holdActive, preventionStateOf, agentBand
+  validateActionsConfig, selectActions, expiresAtOf, holdActive, preventionStateOf, agentBand, canonicalInstant
 } from '../actions.js';
 import { FEATURE_IDS } from '../features.js';
 
@@ -186,5 +186,21 @@ describe('holds and states', () => {
 describe('domain neutrality', () => {
   it('actions.js never names the account roles or the marketplace', () => {
     expect(readFileSync(new URL('../actions.js', import.meta.url), 'utf8')).not.toMatch(/buyer|seller|marketplace/i);
+  });
+});
+
+describe('canonical instants (Task 4 fix round 1, M1)', () => {
+  it('canonicalInstant normalises the event grammar and rejects impossible calendar dates (V8 rolls Feb 31 over)', () => {
+    expect(canonicalInstant('2026-12-10T12:00:00Z')).toBe('2026-12-10T12:00:00.000Z');
+    expect(canonicalInstant('2026-12-10T12:00:00.5Z')).toBe('2026-12-10T12:00:00.500Z');
+    for (const bad of ['2026-02-31T12:00:00.000Z', '2026-02-29T00:00:00.000Z', '2026-12-09T36:00:00.000Z', '2026-12-10T12:60:00.000Z', '2026-13-01T00:00:00.000Z', '2026-12-10 12:00:00', null, 5]) expect(canonicalInstant(bad)).toBeNull();
+    expect(canonicalInstant('2028-02-29T00:00:00.000Z')).toBe('2028-02-29T00:00:00.000Z');
+  });
+  it('expiresAtOf and holdActive refuse a rolled-over date instead of mis-boxing a hold', () => {
+    expect(expiresAtOf('2026-02-31T12:00:00.000Z', 60)).toBeNull();
+    const h = { heldAt: '2026-03-03T11:00:00.000Z', expiresAt: '2026-03-03T13:00:00.000Z', smallAmountOnly: false };
+    expect(holdActive(h, { ts: '2026-03-03T12:00:00.000Z', amount: 1, smallAmount: 5 })).toBe(true);
+    expect(holdActive(h, { ts: '2026-02-31T12:00:00.000Z', amount: 1, smallAmount: 5 })).toBe(false);
+    expect(holdActive({ ...h, heldAt: '2026-02-31T11:00:00.000Z' }, { ts: '2026-03-03T12:00:00.000Z', amount: 1, smallAmount: 5 })).toBe(false);
   });
 });

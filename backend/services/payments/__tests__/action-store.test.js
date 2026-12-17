@@ -77,3 +77,27 @@ describe('payments action and hold stores', () => {
     expect(db.calls.filter(c => c.op === 'query' && c.table === 'pay_holds').every(c => /data->>'(runId|heldAt)'/.test(c.where))).toBe(true);
   });
 });
+
+describe('single definitions and run scope (Task 4 fix round 1)', () => {
+  it('the store uses the core canonicalInstant (no local copy, no own TS_RE)', async () => {
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../action-store.js', import.meta.url), 'utf8');
+    expect(src).toMatch(/import \{[^}]*canonicalInstant[^}]*\} from '..\/..\/agents\/core\/payment-risk\/actions\.js'/);
+    expect(src).not.toMatch(/function canonicalInstant|TS_RE/);
+    const ex = readFileSync(new URL('../executor.js', import.meta.url), 'utf8');
+    expect(ex).not.toMatch(/function canonicalInstant|TS_RE|toISOString\(\)\.slice/);
+  });
+  it('activeFor with a scope keeps only holds of that run (simulated) or live holds (not simulated)', async () => {
+    const db = fakeQueryDb();
+    const h = new HoldStore({ getDb: () => db });
+    const ref = 'dvk_' + 'n'.repeat(32);
+    const base = { kind: 'device', targetRef: ref, outcome: 'would_have', ttlMinutes: 60, heldAt: '2026-12-10T12:00:00.000Z', policyId: 'TS-PAY-VELOCITY-HOLD', checkoutId: 'CHK-S', actionsVersion: 'pay-actions-v1' };
+    await h.place({ ...base, actionId: 'PAC-' + 'a'.repeat(20), runId: 'PSIM-A', simulated: true });
+    await h.place({ ...base, actionId: 'PAC-' + 'b'.repeat(20), runId: null, simulated: false });
+    const at = (scope) => h.activeFor({ kind: 'device', targetRef: ref, ts: '2026-12-10T12:30:00.000Z', outcome: 'would_have', scope });
+    expect((await at({ runId: 'PSIM-A', simulated: true })).map(x => x.runId)).toEqual(['PSIM-A']);
+    expect(await at({ runId: 'PSIM-B', simulated: true })).toEqual([]);
+    expect((await at({ runId: null, simulated: false })).map(x => x.simulated)).toEqual([false]);
+    expect(await at({ runId: 'PSIM-A', simulated: false })).toHaveLength(1);   // not simulated: live holds only, runId ignored
+  });
+});
