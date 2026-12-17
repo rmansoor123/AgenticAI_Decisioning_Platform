@@ -60,7 +60,7 @@ describe('runner', () => {
     expect(deleted.pay_checkouts).toBe(plan.counts.checkouts);
     expect(Object.values(await countRunRows({ getDb, runId: plan.runId })).every(n => n === 0)).toBe(true);
     expect(await db.getById('risk_events', 'event_id', 'RE-OTHER')).not.toBeNull();
-    expect(RUN_TABLES.map(t => t[0])).toEqual(['pay_checkouts', 'pay_scores', 'pay_cards', 'pay_ground_truth', 'risk_events']);
+    expect(RUN_TABLES.map(t => t[0])).toEqual(['pay_checkouts', 'pay_scores', 'pay_cards', 'pay_ground_truth', 'risk_events', 'pay_actions', 'pay_holds']);
   });
   it('refuses to delete anything when a non-simulated row carries the run tag; reports stuck rows', async () => {
     const db = fakeQueryDb();

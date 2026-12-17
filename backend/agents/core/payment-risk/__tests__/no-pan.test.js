@@ -10,7 +10,8 @@ const ROOT = path.resolve(BACKEND, '..');
 const SCOPE = [
   'backend/agents/core/payment-risk', 'backend/services/payments', 'backend/evaluation/payments',
   'src/components/payments', 'src/pages/payments',
-  'backend/shared/common/migrations/026-payments-checkout.js', 'backend/shared/common/migrations/026-payments-checkout.pg.sql'
+  'backend/shared/common/migrations/026-payments-checkout.js', 'backend/shared/common/migrations/026-payments-checkout.pg.sql',
+  'backend/shared/common/migrations/027-payments-prevention.js', 'backend/shared/common/migrations/027-payments-prevention.pg.sql'
 ].map(p => path.join(ROOT, p));
 const EXT = /\.(m?js|jsx|json|sql|md)$/;
 

@@ -762,3 +762,24 @@ CREATE TABLE IF NOT EXISTS pay_ground_truth (
     updated_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_pay_ground_truth_run ON pay_ground_truth ((data->>'runId'));
+
+-- Payments P2 (migration 027): checkout actions and velocity holds (shadow-first; no PAN, keyed hashes only)
+CREATE TABLE IF NOT EXISTS pay_actions (
+    action_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_actions_checkout ON pay_actions ((data->>'checkoutId'));
+CREATE INDEX IF NOT EXISTS idx_pay_actions_ts ON pay_actions ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_pay_actions_policy_ts ON pay_actions ((data->>'policyId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_pay_actions_run ON pay_actions ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS pay_holds (
+    hold_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_holds_target_exp ON pay_holds ((data->>'targetRef'), (data->>'expiresAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_holds_held ON pay_holds ((data->>'heldAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_holds_run ON pay_holds ((data->>'runId'));

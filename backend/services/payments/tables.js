@@ -13,3 +13,17 @@ export function isMissingPaymentsTable(err) {
   if (err?.code === '42P01') return !msg || NAMES.test(msg);
   return SQLITE_MISSING.test(msg);
 }
+
+/** Migration 027 (plan P2 ruling 20). Boot never fails without them: prevention reports migration_027_missing. */
+export const PREVENTION_TABLES = Object.freeze({ pay_actions: 'action_id', pay_holds: 'hold_id' });
+const PREV_ALT = Object.keys(PREVENTION_TABLES).join('|');
+const PREV_NAMES = new RegExp(`\\b(${PREV_ALT})\\b`);
+const PREV_SQLITE_MISSING = new RegExp(`no such table:\\s*(${PREV_ALT})\\b`, 'i');
+
+/** Missing P2 table: Postgres 42P01 naming pay_actions / pay_holds (a message-less 42P01 counts), or SQLite "no such
+ *  table". Same rules as isMissingPaymentsTable, for the 027 tables only. */
+export function isMissingPreventionTable(err) {
+  const msg = String(err?.message || '');
+  if (err?.code === '42P01') return !msg || PREV_NAMES.test(msg);
+  return PREV_SQLITE_MISSING.test(msg);
+}

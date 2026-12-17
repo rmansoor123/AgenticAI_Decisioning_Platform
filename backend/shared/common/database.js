@@ -251,7 +251,9 @@ function getIdField(table) {
     pay_cards: 'card_token',
     pay_checkouts: 'checkout_id',
     pay_scores: 'checkout_id',
-    pay_ground_truth: 'label_id'
+    pay_ground_truth: 'label_id',
+    pay_actions: 'action_id',
+    pay_holds: 'hold_id'
   };
   return idFields[table] || 'id';
 }
