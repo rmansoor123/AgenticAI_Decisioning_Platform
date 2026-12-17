@@ -9,13 +9,21 @@
  *    retrieval (dualRetrieve), relevant memory (in-process short-term, long-term, temporal), pattern-memory matches, the
  *    shared memory store's reads and writes, and the context engine. The live agent shares these stores (its memory
  *    holds seller ids, the shared KB holds legacy buyer ids), so a review prompt must never read them.
+ *  - (fix round 1) no effect on the live PAYMENT_RISK agent or on shared learning state: no simulated outcome is scheduled
+ *    and no outcome event is handled (agent_thresholds, long-term memory, calibrator), no route on the shared messenger
+ *    (the live agent keeps its PAYMENT_RISK route), no pattern-memory or in-process memory learning, no platform
+ *    enrichment (legacy rule/experiment reads, telemetry rows, risk-score change), no tool discovery (only the seven
+ *    bounded tools can ever be registered), and its own decision rate-limit window (PAYMENTS_GREY_REVIEW).
+ *    The agent id stays PAYMENT_RISK on purpose: it selects the privileged PAYMENT_RISK capability manifest (tool and
+ *    action allowlists, free-text quarantine) and the payment-risk prompts; a new id would fall back to the permissive
+ *    default manifest.
  * One dedicated instance (getPaymentsGreyReviewAgent) serves reviews only; the live /api/payment agent singleton
  * (payment-risk-agent.js:503) is untouched. The caller runs every review inside runPrivate (verdict previews, approval
  * events and the paid eval tracker follow the core private scope).
  */
 import { PaymentRiskAgent } from '../../../agents/specialized/payment-risk-agent.js';
 import { privateEventPayload, scopeAware, privateTraceMethods, privateDecisionMethods } from '../../../agents/core/private-agent-view.js';
-import { boundedTools } from './bounded-tools.js';
+import { boundedTools, BOUNDED_TOOL_NAMES } from './bounded-tools.js';
 import { PAYMENTS_GREY_REVIEW_TYPE } from './review-context.js';
 
 const CODE_RE = /^[A-Za-z0-9_]{1,40}$/;
@@ -30,6 +38,14 @@ const DECISIONS = privateDecisionMethods(privateInputView);
 const NO_KB = Object.freeze({ addKnowledge: () => {}, searchKnowledge: async () => [] });
 const NO_SELF_CORRECTION = Object.freeze({ logPrediction: () => {}, getAccuracy: () => ({}) });
 const NO_CONTEXT_ENGINE = Object.freeze({ assembleContext: async () => ({}) });
+export const GREY_REVIEW_RATE_LIMIT_KEY = 'PAYMENTS_GREY_REVIEW';
+const GREY_ONLY = Object.freeze({ success: false, error: 'grey_review_only' });
+// Fix round 1 (I-1, I-3): no simulated outcome (its event would reach the live agent's feedback handler) and no
+// pattern-memory read or write.
+const NO_OUTCOMES = Object.freeze({ scheduleOutcome: () => null });
+const NO_PATTERNS = Object.freeze({ matchPatterns: () => ({ matches: [], recommendation: null }), learnPattern: () => null, provideFeedback: () => null, getTopPatterns: () => [], getStats: () => ({}) });
+// Fix round 1 (I-2): the shared messenger is never touched; every messenger call is a refused no-op.
+const NO_MESSENGER = new Proxy(Object.freeze({}), { get: (_t, k) => (k === 'then' ? undefined : k === 'register' ? () => () => {} : () => Promise.resolve({ ...GREY_ONLY })) });
 // A1: the shared memory store, read-blind and write-dead for this instance. Reads base-agent makes (queryLongTerm,
 // getShortTerm) answer empty; writes (saveShortTerm, saveLongTerm, saveEpisode, ...) and the pattern consolidation are
 // no-ops; anything else passes through.
@@ -45,8 +61,32 @@ export class PaymentsGreyReviewAgent extends PaymentRiskAgent {
     this.knowledgeBase = NO_KB;
     this.selfCorrection = NO_SELF_CORRECTION;
     this.contextEngine = NO_CONTEXT_ENGINE;
+    this.outcomeSimulator = NO_OUTCOMES;
+    this.patternMemory = NO_PATTERNS;
+    this.skipPlatformEnrich = true;          // I-4
+    this.allowToolDiscovery = false;         // M-2
+    this.rateLimitKey = GREY_REVIEW_RATE_LIMIT_KEY;   // M-5
     for (const [name, description, handler] of boundedTools()) this.registerTool(name, description, handler);
+    this._toolsSealed = true;
   }
+
+  // I-2: BaseAgent's constructor assigns the process messenger and registers this.agentId on it (base-agent.js:114,143);
+  // the getter hands it an inert stub instead, so the live agent's route is never overwritten.
+  get messenger() { return NO_MESSENGER; }
+  set messenger(_v) { /* the shared messenger is never kept */ }
+  async handleMessage() { return { ...GREY_ONLY }; }
+
+  // M-2: only the seven bounded tools, ever.
+  registerTool(name, description, handler, meta) {
+    if (this._toolsSealed || !BOUNDED_TOOL_NAMES.includes(name)) return;   // discovered or late tools are refused
+    return super.registerTool(name, description, handler, meta);
+  }
+
+  // I-1: outcome events for PAYMENT_RISK (the live agent's real outcomes) are not handled here, so nothing is double-counted.
+  handleOutcomeFeedback() { /* never */ }
+  // I-3: no learning into shared pattern memory or the in-process / persistent memory.
+  learnFromResult() { /* never */ }
+  updateMemory() { /* never */ }
 
   // BaseAgent assigns these lazily (base-agent.js:116,120-121,171-176); the setters wrap whatever it assigns.
   get traceCollector() { return this._payTrace ?? null; }

@@ -248,7 +248,8 @@ export class BaseAgent {
 
     // Rate limit check
     const rateLimiter = getAgentRateLimiter();
-    const rateCheck = rateLimiter.checkLimit(this.agentId, 'decision');
+    // rateLimitKey: a subclass serving a separate workload under the same agent id can take its own window (default: agentId).
+    const rateCheck = rateLimiter.checkLimit(this.rateLimitKey || this.agentId, 'decision');
     if (!rateCheck.allowed) {
       return {
         timestamp: new Date().toISOString(),
@@ -1209,7 +1210,8 @@ export class BaseAgent {
         if (parsed?.actions?.length > 0) {
           // Dynamic tool discovery: try to find unknown tools via MCP
           for (const action of parsed.actions) {
-            if (!this.tools.has(action.tool)) {
+            // allowToolDiscovery === false: a fixed-toolset subclass never asks the shared discovery service (no lookup, no cache write).
+            if (!this.tools.has(action.tool) && this.allowToolDiscovery !== false) {
               try {
                 const toolDiscovery = getToolDiscovery();
                 const discovered = await toolDiscovery.discoverTools(action.tool);

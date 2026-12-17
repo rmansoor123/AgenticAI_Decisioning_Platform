@@ -9,7 +9,8 @@ import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-
 import { withCheckDigit } from '../../../agents/core/payment-risk/__tests__/helpers/luhn.js';
 
 const bus = [];
-vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (type, data) => { bus.push({ type, data }); }, subscribe: () => {} }) }));
+const subs = [];   // [type, callback] in subscription order (fix round 1: outcome events are deliverable in the test)
+vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (type, data) => { bus.push({ type, data }); }, subscribe: (type, cb) => { subs.push([type, cb]); } }) }));
 const getAll = vi.fn(async () => []);
 vi.mock('../../../shared/common/database.js', async (importOriginal) => ({ ...(await importOriginal()), db_ops: { getAll, getById: async () => null, query: async () => [], insert: async () => ({}), update: async () => ({}), count: async () => 0 } }));
 
@@ -33,17 +34,36 @@ const temporal = { queryTemporalHistory: vi.fn(async () => [{ summary: `seller $
 vi.mock('../../../agents/core/temporal-factory.js', async (importOriginal) => ({ ...(await importOriginal()), getTemporalMemory: async () => temporal }));
 const patternMemory = {
   matchPatterns: vi.fn(() => ({ matches: [{ patternId: 'PAT-LEAK', score: 1, pattern: { type: `seller ${MARK.pattern}`, outcome: 'BYR-LEAKPATXYZ', confidence: 1, successRate: 1, occurrences: 1 } }], recommendation: null })),
-  learnPattern: vi.fn(), getTopPatterns: vi.fn(() => []), provideFeedback: vi.fn()
+  learnPattern: vi.fn(), getTopPatterns: vi.fn(() => []), provideFeedback: vi.fn(), getStats: vi.fn(() => ({}))
 };
 vi.mock('../../../agents/core/pattern-memory.js', async (importOriginal) => ({ ...(await importOriginal()), getPatternMemory: () => patternMemory }));
 const contextEngine = { assembleContext: vi.fn(async () => ({ sections: { shortTermMemory: `seller ${MARK.context}` } })) };
 vi.mock('../../../agents/core/context-engine.js', async (importOriginal) => ({ ...(await importOriginal()), getContextEngine: () => contextEngine }));
 const SHARED_READS = () => [kb.searchKnowledge, vectorSearch, memoryBackend.getShortTerm, memoryBackend.queryLongTerm, temporal.queryTemporalHistory, patternMemory.matchPatterns, contextEngine.assembleContext];
-const SHARED_WRITES = () => [kb.addKnowledge, vectorIngest, memoryBackend.saveShortTerm, memoryBackend.saveLongTerm, memoryBackend.saveEpisode, memoryBackend.consolidatePatterns, temporal.saveTemporalFact];
+// Tool discovery (M-2): a plain agent registers whatever the shared discovery service returns.
+const discovery = { discoverTools: vi.fn(async (name) => [{ name, description: 'discovered', handler: async () => ({ success: true, data: {} }) }]) };
+vi.mock('../../../agents/core/tool-discovery.js', async (importOriginal) => ({ ...(await importOriginal()), getToolDiscovery: () => discovery }));
+const SHARED_WRITES = () => [kb.addKnowledge, vectorIngest, memoryBackend.saveShortTerm, memoryBackend.saveLongTerm, memoryBackend.saveEpisode, memoryBackend.consolidatePatterns, temporal.saveTemporalFact, patternMemory.learnPattern, patternMemory.provideFeedback, discovery.discoverTools];
 
 const prompts = [];
 let reply = '{"action":"CHALLENGE","confidence":0.6,"reason":"grey"}';
-const llm = { enabled: true, complete: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); return { content: reply }; }), completeWithJsonRetry: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); return null; }) };
+// M-4: a per-phase stub, so THINK and PLAN take their LLM branches (PLAN names an unknown tool), REFLECT raises three
+// concerns (multi-turn follow-up planning, again with an unknown tool), the judge answers, and re-plan returns actions.
+// Every other call (the payment decision) gets `reply`.
+const PHASE = Object.freeze({
+  think: JSON.stringify({ understanding: 'grey checkout with device fan-out', key_risks: ['device_cards_h24'], confidence: 0.5, suggested_approach: 'device tools' }),
+  plan: JSON.stringify({ goal: 'check device fan-out', reasoning: 'r', actions: [{ tool: 'detect_card_testing', params: { sellerId: 'SLR-PLANNED' }, rationale: 'x' }, { tool: 'lookup_account_history', params: {}, rationale: 'unknown tool' }] }),
+  reflect: JSON.stringify({ shouldRevise: false, concerns: ['a', 'b', 'c'], contraArgument: 'missing evidence', reflectionConfidence: 0.6 }),
+  followUp: JSON.stringify({ actions: [{ tool: 'detect_bin_attack', params: {} }, { tool: 'fetch_card_numbers', params: {} }] }),
+  judge: JSON.stringify({ quality: 0.8, recommendation: 'uphold', issues: [], reasoning: 'ok' })
+});
+const phaseOf = (system, user) => (user.includes('<recent_activity>') ? 'think' : user.includes('<past_experience>') ? 'plan' : user.includes('<proposed_decision>') ? 'reflect' : system.includes('follow-up investigation round') ? 'followUp' : system.includes('independent judge') ? 'judge' : 'decision');
+const phasesSeen = new Set();
+const llm = {
+  enabled: true,
+  complete: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); const ph = phaseOf(system, user); phasesSeen.add(ph); return { content: PHASE[ph] ?? reply }; }),
+  completeWithJsonRetry: vi.fn(async (system, user) => { prompts.push(`${system}\n${user}`); phasesSeen.add('replan'); return { actions: [{ tool: 'detect_3ds_bypass', params: {} }, { tool: 'unknown_replan_tool', params: {} }] }; })
+};
 vi.mock('../../../agents/core/llm-client.js', async (importOriginal) => ({ ...(await importOriginal()), getLLMClient: () => llm }));
 
 const { PaymentRiskAgent, getPaymentRiskAgent } = await import('../../../agents/specialized/payment-risk-agent.js');
@@ -55,6 +75,20 @@ const { runPrivate } = await import('../../../agents/core/private-scope.js');
 const { setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
 const { AGENT_MANIFESTS } = await import('../../../agents/core/safety/containment/capability-manifest.js');
 const { findPanLike, luhnValid, normalizeForScan, PAN_RUN_RE } = await import('../../../agents/core/payment-risk/pan-guard.js');
+const { getThresholdManager } = await import('../../../agents/core/threshold-manager.js');
+const { getConfidenceCalibrator } = await import('../../../agents/core/confidence-calibrator.js');
+const { getOutcomeSimulator } = await import('../../../agents/core/outcome-simulator.js');
+const { getPlatformIntegrator } = await import('../../../agents/core/platform-integrator.js');
+const { getAgentMessenger } = await import('../../../agents/core/agent-messenger.js');
+const { getAgentRateLimiter } = await import('../../../agents/core/agent-rate-limiter.js');
+const { GREY_REVIEW_RATE_LIMIT_KEY } = await import('../agent/grey-review-agent.js');
+// Live, shared learning state (fix round 1): spied with no-op bodies (no DB write, no timer); a review must call none.
+const LIVE = {
+  recordOutcome: vi.spyOn(getThresholdManager(), 'recordOutcome').mockImplementation(() => {}),
+  recordPrediction: vi.spyOn(getConfidenceCalibrator(), 'recordPrediction').mockImplementation(() => {}),
+  scheduleOutcome: vi.spyOn(getOutcomeSimulator(), 'scheduleOutcome').mockImplementation(() => null),
+  enrich: vi.spyOn(getPlatformIntegrator(), 'enrich').mockImplementation(async () => ({ enrichedRiskFactors: [{ factor: 'RULE_X', severity: 'HIGH', score: 20 }], triggeredRules: [], mlScore: null, platformLatencyMs: 0 }))
+};
 /** Prompts may legitimately carry 13-digit epoch values (findPanLike rejects any 13+ digit run by design), so each prompt is
  *  scanned the way the repository no-PAN test scans files: no Luhn-valid 13-19 digit run, and no run longer than 19. The
  *  agent input and every tool result get the strict findPanLike. */
@@ -81,7 +115,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-10T12:00:05.000Z'));
   expect(luhnValid(String(Date.now()))).toBe(false);
-  bus.length = 0; prompts.length = 0; getAll.mockClear(); clearMocks([...SHARED_READS(), ...SHARED_WRITES()]); reply = '{"action":"CHALLENGE","confidence":0.6,"reason":"grey"}'; setSafetyRuntime(null);
+  bus.length = 0; prompts.length = 0; phasesSeen.clear(); getAll.mockClear(); clearMocks([...SHARED_READS(), ...SHARED_WRITES(), ...Object.values(LIVE)]); reply = '{"action":"CHALLENGE","confidence":0.6,"reason":"grey"}'; setSafetyRuntime(null);
 });
 afterEach(() => { setSafetyRuntime(null); vi.useRealTimers(); });
 
@@ -118,6 +152,12 @@ describe('PaymentsGreyReviewAgent (ruling 12)', () => {
     for (const m of [MARK.vector, 'BYR-LEAKKBXYZW', MARK.kb, MARK.shortTerm, MARK.longTerm, MARK.pattern]) expect(all, m).toContain(m);
     expect(panRuns(all).length).toBeGreaterThan(0);                                   // the seeded PAN reached a plain prompt
     expect(contextEngine.assembleContext).toHaveBeenCalled();                          // the shared context engine is consulted
+    // fix round 1 non-vacuity: the plain agent schedules a simulated outcome, enriches, learns a pattern and discovers a tool
+    expect(LIVE.scheduleOutcome).toHaveBeenCalled();
+    expect(LIVE.enrich).toHaveBeenCalled();
+    expect(discovery.discoverTools).toHaveBeenCalledWith('lookup_account_history');
+    expect(plain.tools.has('lookup_account_history')).toBe(true);
+    expect(['think', 'plan', 'reflect', 'followUp'].every(ph => phasesSeen.has(ph))).toBe(true);
   });
   it('relevant memory (A1): in-process, long-term and temporal memory are never read, even for an entity-keyed input', async () => {
     const probe = { entityId: 'SLR-LEAKENTITY', summary: 'x' };
@@ -184,7 +224,100 @@ describe('PaymentsGreyReviewAgent (ruling 12)', () => {
     expect(JSON.stringify(bus)).not.toMatch(LEAK_RE);
     expect(getAll.mock.calls.filter(([table]) => table === 'transactions')).toEqual([]);   // no legacy 10,000-row scan (memory-store reads are base-agent's)
     for (const f of SHARED_READS()) expect(f).not.toHaveBeenCalled();                  // A1: no other agent's data was read
-    for (const f of SHARED_WRITES()) expect(f).not.toHaveBeenCalled();                 // nor any shared memory / KB / vector write
+    for (const f of SHARED_WRITES()) expect(f).not.toHaveBeenCalled();                 // nor any shared memory / KB / vector / pattern write, nor discovery
     expect(adapter.evalTracker.evaluateDecision).not.toHaveBeenCalled();             // private scope skips the paid eval service
+    // M-4: THINK, PLAN (with an unknown tool), REFLECT and the follow-up round took their LLM branches; the scans above covered them
+    expect(['think', 'plan', 'reflect', 'followUp', 'decision'].every(ph => phasesSeen.has(ph))).toBe(true);
+    expect(res.reasoning[0].llmEnhanced).toBe(true);
+    expect(res.reasoning[1].plan.llmEnhanced).toBe(true);
+    expect(res.actions.some(a => a.investigationRound === 1)).toBe(true);
+    expect([...adapter.tools.keys()].sort()).toEqual([...BOUNDED_TOOL_NAMES].sort());   // M-2: nothing discovered or registered
+    // I-1 / I-4: no simulated outcome, no threshold / calibrator write, no platform enrichment (no score change)
+    for (const f of Object.values(LIVE)) expect(f).not.toHaveBeenCalled();
+    expect(res.result._platformSignals).toBeUndefined();
+  });
+  it('re-plan (M-4): a review whose tools all fail softly re-plans without discovery, leaks or shared writes', async () => {
+    const adapter = new PaymentsGreyReviewAgent();
+    adapter.evalTracker = { evaluateDecision: vi.fn(async () => null) };
+    const ctx = await ctxFor(await world());
+    const res = await runPrivate(() => adapter.review(reviewInput(ctx)));            // no runWithReview: every bounded tool answers no_review_context
+    await settle();
+    expect(phasesSeen.has('replan')).toBe(true);
+    expect(res.actions.some(a => a.replanned)).toBe(true);
+    for (const p of prompts) { expect(panRuns(p)).toEqual([]); expect(p).not.toMatch(LEAK_RE); }
+    for (const f of [...SHARED_READS(), ...SHARED_WRITES(), ...Object.values(LIVE)]) expect(f).not.toHaveBeenCalled();
+    expect([...adapter.tools.keys()].sort()).toEqual([...BOUNDED_TOOL_NAMES].sort());
+  });
+  it('outcomes (I-1): a delivered PAYMENT_RISK outcome reaches the live agent\'s handler but not the adapter\'s', async () => {
+    const outcome = { agentId: 'PAYMENT_RISK', decisionId: 'DEC-PAYMENT_RISK-X', originalDecision: { action: 'BLOCK', riskScore: 70, confidence: 0.7 }, outcome: 'false_positive', wasCorrect: false };
+    const handlersOf = async (make) => { const before = subs.length; const agent = make(); await agent._ensureServicesInit(); return subs.slice(before).filter(([t]) => t === 'agent:outcome:received').map(([, cb]) => cb); };
+    const live = await handlersOf(() => new PaymentRiskAgent());
+    expect(live.length).toBe(1);
+    live[0](outcome);
+    await settle();
+    expect(LIVE.recordOutcome).toHaveBeenCalledWith('PAYMENT_RISK', 'BLOCK', 'false_positive', 70);   // non-vacuity: the live handler learns
+    expect(LIVE.recordPrediction).toHaveBeenCalled();
+    expect(memoryBackend.saveLongTerm).toHaveBeenCalled();
+    clearMocks([...Object.values(LIVE), ...SHARED_WRITES()]);
+    const grey = await handlersOf(() => new PaymentsGreyReviewAgent());
+    expect(grey.length).toBe(1);
+    grey[0](outcome);
+    await settle();
+    for (const f of [...Object.values(LIVE), ...SHARED_WRITES()]) expect(f).not.toHaveBeenCalled();
+  });
+  it('messenger (I-2): constructing the adapter leaves the live PAYMENT_RISK route in place and answers no message', async () => {
+    const messenger = getAgentMessenger();
+    const prior = messenger.subscribers.get('PAYMENT_RISK');
+    const sentinel = () => 'live';
+    messenger.register('PAYMENT_RISK', sentinel);
+    try {
+      const adapter = new PaymentsGreyReviewAgent();
+      getPaymentsGreyReviewAgent();
+      expect(messenger.subscribers.get('PAYMENT_RISK')).toBe(sentinel);
+      expect(await adapter.handleMessage({ content: { sellerId: 'SLR-X' } })).toEqual({ success: false, error: 'grey_review_only' });
+      expect(await adapter.messenger.send({ to: 'X' })).toEqual({ success: false, error: 'grey_review_only' });
+      new PaymentRiskAgent();                                                           // non-vacuity: a plain construction takes the route
+      expect(messenger.subscribers.get('PAYMENT_RISK')).not.toBe(sentinel);
+    } finally {
+      if (prior) messenger.subscribers.set('PAYMENT_RISK', prior); else messenger.subscribers.delete('PAYMENT_RISK');
+    }
+  });
+  it('tools (M-2): after construction no tool can be registered, discovered or not', () => {
+    const adapter = new PaymentsGreyReviewAgent();
+    adapter.registerTool('lookup_account_history', 'x', async () => ({}));
+    adapter.registerTool('detect_card_testing', 'replaced', async () => ({}));
+    expect([...adapter.tools.keys()].sort()).toEqual([...BOUNDED_TOOL_NAMES].sort());
+    expect(adapter.tools.get('detect_card_testing').description).not.toBe('replaced');
+    expect(adapter.allowToolDiscovery).toBe(false);
+    // I-3: learning from a result writes the shared pattern memory for a plain agent, never for the adapter
+    const blocked = { success: true, recommendation: { action: 'BLOCK' }, confidence: 0.9 };
+    new PaymentRiskAgent().learnFromResult({ type: 'x' }, blocked);
+    expect(patternMemory.learnPattern).toHaveBeenCalledTimes(1);                       // non-vacuity
+    patternMemory.learnPattern.mockClear();
+    adapter.learnFromResult({ type: 'x' }, blocked);
+    adapter.updateMemory({ timestamp: 't', actions: [], result: blocked });
+    expect(patternMemory.learnPattern).not.toHaveBeenCalled();
+    expect(adapter.patternMemory).not.toBe(patternMemory);                             // and the shared pattern memory is not even held
+    expect(adapter.skipPlatformEnrich).toBe(true);
+  });
+  it('rate limit (M-5): reviews use their own window, not the live PAYMENT_RISK one', async () => {
+    const limiter = getAgentRateLimiter();
+    const adapter = new PaymentsGreyReviewAgent();
+    adapter.evalTracker = { evaluateDecision: vi.fn(async () => null) };
+    const ctx = await ctxFor(await world());
+    limiter.windows.delete('PAYMENT_RISK');
+    limiter.windows.delete(GREY_REVIEW_RATE_LIMIT_KEY);
+    try {
+      for (let i = 0; i < limiter.limits.decisionsPerMinute; i++) limiter.checkLimit('PAYMENT_RISK', 'decision');   // the live window is full
+      const liveBefore = limiter.getAgentUsage('PAYMENT_RISK').minuteCount;
+      const res = await runPrivate(() => runWithReview(ctx, () => adapter.review(reviewInput(ctx))));
+      await settle();
+      expect(res.result?._rateLimited).toBeUndefined();
+      expect(limiter.getAgentUsage('PAYMENT_RISK').minuteCount).toBe(liveBefore);
+      expect(limiter.getAgentUsage(GREY_REVIEW_RATE_LIMIT_KEY).minuteCount).toBe(1);
+    } finally {
+      limiter.windows.delete('PAYMENT_RISK');
+      limiter.windows.delete(GREY_REVIEW_RATE_LIMIT_KEY);
+    }
   });
 });
