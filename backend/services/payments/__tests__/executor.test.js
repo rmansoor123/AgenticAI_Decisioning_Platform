@@ -430,3 +430,108 @@ describe('fix round 1', () => {
     expect(await decide(ex, { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-M4S1', runId: 'PSIM-OTHER', ts: '2026-12-10T12:45:00.000Z' }) })).toEqual([]);
   });
 });
+
+describe('fix round 2 (N1): an aborted decide / settle writes and audits nothing after the timeout', () => {
+  /** A db whose call number `nth` of (op, table) waits for release(); the base write itself is not cancelled. */
+  function gatedDb(op0, table0, nth) {
+    const base = fakeQueryDb();
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const counts = {};
+    const wrap = (op) => async (table, ...rest) => {
+      const k = `${op}:${table}`;
+      counts[k] = (counts[k] || 0) + 1;
+      if (op === op0 && table === table0 && counts[k] === nth) await gate;
+      return base[op](table, ...rest);
+    };
+    return { db: { ...base, ...Object.fromEntries(['query', 'getById', 'insert', 'update'].map(op => [op, wrap(op)])) }, base, release: () => release() };
+  }
+  const tick = () => new Promise(r => setTimeout(r, 30));
+  const exOf = (db, audit) => new PaymentsExecutor({ getDb: () => db, getRegistry: () => registry('block'), getControls: () => controlsOff, getAudit: () => audit, config: ACTIONS_V1, log: () => {}, timeoutMs: 30 });
+  const rowsOf = (base, t) => [...(base.tables.get(t)?.values() || [])].map(x => x.data);
+  const opsAfter = (base, from) => base.calls.slice(from).filter(c => c.op === 'insert' || c.op === 'update');
+
+  it('reviewer reproduction: a hold read hangs after the row write; settle sets merchant; the late resolve never reverts it and emits nothing', async () => {
+    const { db, base, release } = gatedDb('query', 'pay_holds', 4);   // 3 match reads, then the first hold read in _placeHolds
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = exOf(db, audit);
+    expect(await decide(ex, { band: 'low', raw: { device_cards_h24: 9 } })).toEqual([]);
+    expect(ex.status()).toMatchObject({ failed: 1, lastFailureCode: 'decide_timeout' });
+    const issuer = { eventId: 'PIE-N1-000001', decision: 'approved', threeDS: 'not_attempted', liabilityShift: false };
+    expect(await ex.settleLiability(checkout({ issuer }))).toBe(1);
+    const audits = audit.record.mock.calls.length;
+    const from = base.calls.length;
+    release(); await tick();
+    const [row] = rowsOf(base, 'pay_actions');
+    expect(row.liability).toMatchObject({ carrier: 'merchant', issuerEventId: 'PIE-N1-000001' });
+    expect(rowsOf(base, 'pay_holds')).toEqual([]);
+    expect(opsAfter(base, from)).toEqual([]);
+    expect(audit.record.mock.calls.length).toBe(audits);
+  });
+  it('row insert: aborted during the idempotency read -> no action row is ever written', async () => {
+    const { db, base, release } = gatedDb('getById', 'pay_actions', 1);
+    const ex = exOf(db, null);
+    expect(await decide(ex, { band: 'critical' })).toEqual([]);
+    release(); await tick();
+    expect(rowsOf(base, 'pay_actions')).toEqual([]);
+    expect(ex.status()).toMatchObject({ failed: 1, decided: 0, executed: 0 });
+  });
+  it('audit: aborted while the row insert is in flight -> the row lands, but no audit entry and no decided/executed count', async () => {
+    const { db, base, release } = gatedDb('insert', 'pay_actions', 1);
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = exOf(db, audit);
+    expect(await decide(ex, { band: 'low', raw: { device_cards_h24: 9 } })).toEqual([]);
+    release(); await tick();
+    expect(rowsOf(base, 'pay_actions')).toHaveLength(1);
+    expect(rowsOf(base, 'pay_holds')).toEqual([]);   // no hold without its audit entry
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(ex.status()).toMatchObject({ failed: 1, decided: 0, executed: 0, rollupPending: 0 });
+  });
+  it('hold insert: aborted inside place (before its insert) -> no hold row', async () => {
+    const { db, base, release } = gatedDb('getById', 'pay_holds', 1);
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = exOf(db, audit);
+    expect(await decide(ex, { band: 'low', raw: { device_cards_h24: 9 } })).toEqual([]);
+    const from = base.calls.length;
+    release(); await tick();
+    expect(rowsOf(base, 'pay_holds')).toEqual([]);
+    expect(opsAfter(base, from)).toEqual([]);
+    expect(audit.record).toHaveBeenCalledTimes(1);   // the row's own audit entry, emitted with the row before the timeout
+  });
+  it('post-hold update: aborted during the fresh read -> the row is never updated late', async () => {
+    const { db, base, release } = gatedDb('getById', 'pay_actions', 2);   // 1: idempotency read, 2: fresh read before the merge
+    const ex = exOf(db, null);
+    expect(await decide(ex, { band: 'low', raw: { device_cards_h24: 9 } })).toEqual([]);
+    const from = base.calls.length;
+    release(); await tick();
+    expect(opsAfter(base, from)).toEqual([]);
+    expect(rowsOf(base, 'pay_holds')).toHaveLength(1);
+    expect(rowsOf(base, 'pay_actions')[0].actionId).toBe(rowsOf(base, 'pay_holds')[0].actionId);
+  });
+  it('settle: aborted during the row read -> no liability write after the timeout', async () => {
+    const { db, base, release } = gatedDb('query', 'pay_actions', 1);
+    const ex = exOf(db, null);
+    await base.insert('pay_actions', 'action_id', 'PAC-' + 'q'.repeat(20), { actionId: 'PAC-' + 'q'.repeat(20), checkoutId: 'CHK-EXEC-000001', liability: { carrier: 'pending', basis: 'issuer_pending', threeDS: null, issuerEventId: null, settledAt: null } });
+    expect(await ex.settleLiability(checkout({ issuer: { eventId: 'PIE-N1-000002', decision: 'declined', threeDS: null, liabilityShift: false } }))).toBe(0);
+    const from = base.calls.length;
+    release(); await tick();
+    expect(opsAfter(base, from)).toEqual([]);
+    expect(rowsOf(base, 'pay_actions')[0].liability.carrier).toBe('pending');
+    expect(ex.status()).toMatchObject({ failed: 1, lastFailureCode: 'decide_timeout', liabilitySettled: 0 });
+  });
+  it('the post-hold update merges holds and reason codes onto a fresh read (a concurrent liability write survives)', async () => {
+    const base = fakeQueryDb();
+    const db = { ...base, insert: async (t, pk, id, data) => {
+      await base.insert(t, pk, id, data);
+      if (t === 'pay_holds') {   // a concurrent writer settles the action row while its holds are being placed
+        const row = base.tables.get('pay_actions').get(data.actionId).data;
+        await base.update('pay_actions', pk, data.actionId, { ...row, liability: { carrier: 'merchant', basis: 'no_shift', threeDS: null, issuerEventId: 'PIE-N1-000003', settledAt: '2026-12-10T12:00:01.000Z' } });
+      }
+    } };
+    const [r] = await decide(make({ db, mode: 'block' }), { band: 'low', raw: { device_cards_h24: 9 } });
+    const row = base.tables.get('pay_actions').get(r.actionId).data;
+    expect(row.liability).toMatchObject({ carrier: 'merchant', issuerEventId: 'PIE-N1-000003' });
+    expect(row.holds).toEqual([expect.objectContaining({ kind: 'device', existing: false })]);
+    expect(row.reasonCodes).toEqual(['trigger_device_cards_h24']);
+  });
+});

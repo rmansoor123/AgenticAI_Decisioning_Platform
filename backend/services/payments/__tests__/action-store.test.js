@@ -101,3 +101,25 @@ describe('single definitions and run scope (Task 4 fix round 1)', () => {
     expect(await at({ runId: 'PSIM-A', simulated: false })).toHaveLength(1);   // not simulated: live holds only, runId ignored
   });
 });
+
+describe('fix round 2 (N2): the run scope is in the hold query itself', () => {
+  it('more than 21 newer holds of other runs (and of the other class) on one BIN hide nothing', async () => {
+    const db = fakeQueryDb();
+    const h = new HoldStore({ getDb: () => db });
+    const base = { kind: 'bin', targetRef: '990001', ttlMinutes: 60, smallAmountOnly: true, heldAt: '2026-12-10T12:00:00.000Z', policyId: 'TS-PAY-VELOCITY-HOLD', checkoutId: 'CHK-S', actionsVersion: 'pay-actions-v1' };
+    await h.place({ ...base, outcome: 'would_have', actionId: 'PAC-' + 'a'.repeat(20), runId: 'PSIM-OWN', simulated: true });
+    await h.place({ ...base, outcome: 'would_have', actionId: 'PAC-' + 'b'.repeat(20), runId: null, simulated: false });
+    const letters = 'cdefghijklmnop';
+    for (let i = 0; i < 26; i++) await h.place({ ...base, outcome: i % 2 ? 'executed' : 'would_have', actionId: `PAC-${letters[i % 14].repeat(10)}${letters[Math.floor(i / 14)].repeat(10)}`, runId: `PSIM-OTHER${'abcdefghijklmnopqrstuvwxyz'[i]}`, simulated: true });
+    expect(db.tables.get('pay_holds').size).toBe(28);
+    const at = (scope) => h.activeFor({ kind: 'bin', targetRef: '990001', ts: '2026-12-10T12:30:00.000Z', outcome: 'would_have', scope });
+    expect((await at({ runId: 'PSIM-OWN', simulated: true })).map(x => x.actionId)).toEqual(['PAC-' + 'a'.repeat(20)]);
+    expect((await at({ runId: null, simulated: false })).map(x => x.actionId)).toEqual(['PAC-' + 'b'.repeat(20)]);
+    const scoped = db.calls.filter(c => c.op === 'query' && c.table === 'pay_holds').slice(-2);
+    expect(scoped.map(c => c.where)).toEqual([
+      "data->>'targetRef' = ? AND data->>'expiresAt' >= ? AND data->>'kind' = ? AND data->>'outcome' = ? AND data->>'simulated' = ? AND data->>'runId' = ?",
+      "data->>'targetRef' = ? AND data->>'expiresAt' >= ? AND data->>'kind' = ? AND data->>'outcome' = ? AND data->>'simulated' = ?"
+    ]);
+    expect(scoped.every(c => c.limit <= 21)).toBe(true);
+  });
+});

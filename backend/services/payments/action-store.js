@@ -44,18 +44,27 @@ export class HoldStore {
   constructor({ getDb }) { this.getDb = getDb; }
   async get(holdId) { return holdId ? rowData(await this.getDb().getById(HOLDS, PREVENTION_TABLES.pay_holds, holdId)) : null; }
   /** Active holds of one target and class at event time ts (heldAt <= ts < expiresAt, compared as instants). With a scope
-   *  (controller ruling M4): a simulated checkout sees only holds of its own run; a live one sees only live holds. */
+   *  (controller ruling M4): a simulated checkout sees only holds of its own run; a live one sees only live holds. The scope,
+   *  kind and class are part of the WHERE clause (re-review N2), so other runs' holds on a shared BIN never fill the limit. */
   async activeFor({ kind, targetRef, ts, outcome, scope }) {
     const at = canonicalInstant(ts);
     if (!targetRef || at === null) return [];
     const ref = String(targetRef);
     const t = Date.parse(at);
-    const rows = (await this.getDb().query(HOLDS, "data->>'targetRef' = ? AND data->>'expiresAt' >= ?", [ref, at], HOLD_SCAN + 1)).map(rowData);
+    let where = "data->>'targetRef' = ? AND data->>'expiresAt' >= ?";
+    const params = [ref, at];
+    if (scope) {
+      where += " AND data->>'kind' = ? AND data->>'outcome' = ? AND data->>'simulated' = ?";
+      params.push(String(kind), String(outcome), scope.simulated === true ? 'true' : 'false');
+      if (scope.simulated === true && scope.runId != null) { where += " AND data->>'runId' = ?"; params.push(String(scope.runId)); }
+    }
+    const rows = (await this.getDb().query(HOLDS, where, params, HOLD_SCAN + 1)).map(rowData);
     return rows.filter(h => h && h.kind === kind && h.outcome === outcome && h.targetRef === ref && inScope(h, scope) && instant(h.heldAt) <= t && t < instant(h.expiresAt));
   }
   /** Places a hold once per (kind, target, action). A non-canonical heldAt or a ttl outside 1..7 days places nothing
-   *  ({ hold: null, invalid: true }): no hold rather than a mis-boxed one. */
-  async place({ kind, targetRef, outcome, ttlMinutes, smallAmountOnly, heldAt, actionId, policyId, checkoutId, actionsVersion, runId, simulated }) {
+   *  ({ hold: null, invalid: true }): no hold rather than a mis-boxed one. beforeWrite (optional) runs right before the insert
+   *  and may throw to refuse it (the executor's abort guard). */
+  async place({ kind, targetRef, outcome, ttlMinutes, smallAmountOnly, heldAt, actionId, policyId, checkoutId, actionsVersion, runId, simulated }, { beforeWrite } = {}) {
     const at = canonicalInstant(heldAt);
     const expiresAt = at === null ? null : expiresAtOf(at, ttlMinutes);
     if (expiresAt === null || !targetRef) return { hold: null, created: false, invalid: true };
@@ -63,6 +72,7 @@ export class HoldStore {
     const existing = await this.get(holdId);
     if (existing) return { hold: existing, created: false };
     const hold = { holdId, kind, targetRef: String(targetRef), outcome, ttlMinutes, smallAmountOnly: smallAmountOnly === true, heldAt: at, expiresAt, actionId, policyId, checkoutId, actionsVersion, runId: runId ?? null, simulated: simulated === true };
+    beforeWrite?.();
     await this.getDb().insert(HOLDS, PREVENTION_TABLES.pay_holds, holdId, hold);
     return { hold, created: true };
   }

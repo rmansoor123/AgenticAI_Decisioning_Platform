@@ -12,7 +12,8 @@
  * policy): first decision wins (ruling 6); decide and settleLiability run one at a time per executor, so concurrent
  * deliveries never double-write a row or place a second active hold on a target; each queued item is bounded (decide_timeout).
  * Every policy's mode is resolved once per decision (one registry + kill-switch snapshot). The action row is written before
- * its holds, so no hold exists without its row and audit entry. Holds are scoped by run for simulated checkouts. Every row carries the liability carrier
+ * its holds and audited at once, so no hold exists without its row and audit entry; a timed-out run writes and audits
+ * nothing more (one abort guard before every write), and the hold list is merged onto a fresh read of the row. Holds are scoped by run for simulated checkouts. Every row carries the liability carrier
  * under the 3-D Secure liability shift and the amount at risk; rows decided before the issuer result are 'pending' and
  * settled once by settleLiability (ruling 5). Fail safe on the core's null / false returns: an unpriceable amount records
  * amount_invalid, an unusable hold instant or ttl places no hold (hold_invalid_<kind>), an unknown issuer decision stays
@@ -76,6 +77,7 @@ export class PaymentsExecutor {
     return run;
   }
 
+  /** The one abort guard (re-review N1): called before every write and after every await on a write path. */
   _guard(ctx) { if (ctx?.aborted) throw invalid('decide_timeout'); }
 
   /** Kill switch: null/undefined controls, a throwing getter, or a missing/throwing/non-false isKillSwitchOn count as ON. */
@@ -185,29 +187,50 @@ export class PaymentsExecutor {
       reasonCodes: [...item.reasonCodes, ...(cents === null ? ['amount_invalid'] : []), ...(fallback ? [fallback] : [])],
       ts: checkout.ts ?? null, decidedAt: this._now(), runId: checkout.runId ?? null, simulated: checkout.simulated === true
     };
+    // The action row first (review M3), then its audit entry at once (synchronous, no await in between), then the holds:
+    // no hold can exist without its row and audit entry. Every write and the audit pass the abort guard (re-review N1):
+    // once the queue timed this run out, it writes and audits nothing more. A row whose insert was already in flight when
+    // the timeout fired can land without an audit entry; it then places no hold and is counted as failed only.
     this._guard(ctx);
-    // The action row first (review M3): no hold can exist without its row; once the row exists the audit entry follows.
     await this.actions.put(record);
+    this._guard(ctx);
     this.stats.decided++;
     this.stats[STAT_OF[outcome]]++;
-    if (item.action === 'velocity_hold' && (outcome === 'would_have' || outcome === 'executed') && (item.holds || []).length) {
-      const before = record.holds.length + record.reasonCodes.length;
-      await this._placeHolds(record, checkout, item, outcome, scope, ctx);
-      if (record.holds.length + record.reasonCodes.length !== before) {
-        try { await this.actions.replace(record); } catch (err) { record.reasonCodes.push('row_update_failed'); this.log(`[payments] prevention row update failed for ${record.checkoutId}: ${errorCode(err)}`); }
-      }
-    }
     this._audit(record);
+    if (item.action === 'velocity_hold' && (outcome === 'would_have' || outcome === 'executed') && (item.holds || []).length) {
+      const codes = record.reasonCodes.length;
+      await this._placeHolds(record, checkout, item, outcome, scope, ctx);
+      if (record.holds.length || record.reasonCodes.length !== codes) await this._mergeHolds(record, record.reasonCodes.slice(codes), ctx);
+    }
     return record;
   }
 
+  /** Writes the hold list and the hold reason codes onto a fresh read of the row (never the whole in-memory record), so a
+   *  field written by anyone else meanwhile, e.g. a settled liability, is never reverted. Guarded; a failure is logged by
+   *  code and marked on the returned record (row_update_failed). */
+  async _mergeHolds(record, addedCodes, ctx) {
+    try {
+      this._guard(ctx);
+      const cur = await this.actions.get(record.actionId);
+      this._guard(ctx);
+      if (!cur) throw invalid('row_missing');
+      const reasonCodes = [...(cur.reasonCodes || [])];
+      for (const c of addedCodes) if (!reasonCodes.includes(c)) reasonCodes.push(c);
+      await this.actions.replace({ ...cur, holds: [...record.holds], reasonCodes });
+    } catch (err) {
+      if (ctx?.aborted) throw err;
+      record.reasonCodes.push('row_update_failed');
+      this.log(`[payments] prevention row update failed for ${record.checkoutId}: ${errorCode(err)}`);
+    }
+  }
+
   /** Places (or references) each hold of the velocity action. A failing hold read or write is recorded on the row as
-   *  hold_write_failed_<kind> and places nothing (fail safe); a timed-out decision places no further hold. */
+   *  hold_write_failed_<kind> and places nothing (fail safe); an aborted run throws out of the loop (abort guard). */
   async _placeHolds(record, checkout, item, outcome, scope, ctx) {
     for (const h of item.holds || []) {
       const ref = HOLD_TARGET[h.kind](checkout);
       if (!ref) { record.reasonCodes.push(`hold_target_missing_${h.kind}`); continue; }
-      if (ctx?.aborted) { record.reasonCodes.push(`hold_timeout_${h.kind}`); continue; }
+      this._guard(ctx);
       try {
         const active = await this.holds.activeFor({ kind: h.kind, targetRef: ref, ts: checkout.ts, outcome, scope });
         if (active.length) {
@@ -215,12 +238,14 @@ export class PaymentsExecutor {
           record.holds.push({ holdId: active[0].holdId, kind: h.kind, expiresAt: active[0].expiresAt, existing: true });
           continue;
         }
-        if (ctx?.aborted) { record.reasonCodes.push(`hold_timeout_${h.kind}`); continue; }
-        const placed = await this.holds.place({ kind: h.kind, targetRef: ref, outcome, ttlMinutes: h.ttlMinutes, smallAmountOnly: h.smallAmountOnly, heldAt: checkout.ts, actionId: record.actionId, policyId: record.policyId, checkoutId: record.checkoutId, actionsVersion: record.actionsVersion, runId: record.runId, simulated: record.simulated });
+        this._guard(ctx);
+        const placed = await this.holds.place({ kind: h.kind, targetRef: ref, outcome, ttlMinutes: h.ttlMinutes, smallAmountOnly: h.smallAmountOnly, heldAt: checkout.ts, actionId: record.actionId, policyId: record.policyId, checkoutId: record.checkoutId, actionsVersion: record.actionsVersion, runId: record.runId, simulated: record.simulated }, { beforeWrite: () => this._guard(ctx) });
+        this._guard(ctx);
         if (!placed.hold) { record.reasonCodes.push(`hold_invalid_${h.kind}`); continue; }   // no hold rather than a mis-boxed one
         if (placed.created) this.stats.holdsPlaced++;
         record.holds.push({ holdId: placed.hold.holdId, kind: h.kind, expiresAt: placed.hold.expiresAt, existing: !placed.created });
       } catch (err) {
+        if (ctx?.aborted) throw err;   // an aborted run stops here: no further hold, update or count
         this.stats.holdFailed++;
         record.reasonCodes.push(`hold_write_failed_${h.kind}`);
         this.log(`[payments] prevention hold failed for ${record.checkoutId}: ${errorCode(err)}`);
@@ -240,7 +265,9 @@ export class PaymentsExecutor {
       const liability = liabilityOf(issuer);
       if (liability.carrier === 'pending') return 0;
       let n = 0;
-      for (const r of await this.actions.listByCheckout(checkout.checkoutId)) {
+      const rows = await this.actions.listByCheckout(checkout.checkoutId);
+      this._guard(ctx);
+      for (const r of rows) {
         if (r.liability?.carrier !== 'pending') {
           if (r.liability?.issuerEventId && issuer.eventId && r.liability.issuerEventId !== issuer.eventId) this.stats.liabilityConflicts++;
           continue;
@@ -248,6 +275,7 @@ export class PaymentsExecutor {
         this._guard(ctx);
         await this.actions.replace({ ...r, liability: { ...liability, issuerEventId: issuer.eventId ?? null, settledAt: this._now() } });
         n++;
+        this._guard(ctx);
       }
       this.stats.liabilitySettled += n;
       return n;
