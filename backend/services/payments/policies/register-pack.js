@@ -12,6 +12,8 @@ import { PAYMENTS_PACK } from './payments-pack.js';
 export async function registerPaymentsPack({ registry, pack = PAYMENTS_PACK, log = console.log }) {
   if (!registry) { log('[payments] PAYMENTS_PACK not registered: no policy registry (safety disabled)'); return { registered: 0, reason: 'registry_unavailable' }; }
   for (const p of pack.policies) if (!/^TS-PAY-[A-Z0-9-]{1,40}$/.test(String(p.policyId))) throw Object.assign(new Error('a payments pack policy id must start with TS-PAY-'), { code: 'pack_invalid' });
+  // A TS-PAY row is only ever created in shadow; promotion is the user's, through the registry's gates (review M1).
+  for (const p of pack.policies) if (p.mode !== 'shadow') throw Object.assign(new Error(`payments pack policy ${p.policyId} must be defined in shadow`), { code: 'pack_invalid' });
   const own = new Set(pack.policies.map(p => p.policyId));
   const before = new Set(registry.list().map(p => p.policyId));
   const { policies } = mergePacks([pack], { coreDetectorNames: Object.keys(DETECTORS), existingPolicyIds: [...before].filter(id => !own.has(id)) });

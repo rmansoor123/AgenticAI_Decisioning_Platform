@@ -125,6 +125,19 @@ describe('registerPaymentsPack (ruling 2): the bootstrap pack path next to initS
     await expect(registerPaymentsPack({ registry: reg, pack: dup, log: () => {} })).rejects.toThrow(/defined twice/);
     expect(store.rows.size).toBe(30);
   });
+  it('refuses, before writing anything, a pack entry whose mode is not shadow (a TS-PAY row is only ever created in shadow)', async () => {
+    const store = memoryStore();
+    const reg = new PolicyRegistry({ store });
+    await reg.init();
+    for (const def of ALL_BEFORE()) await reg.register(def);
+    const spy = vi.spyOn(reg, 'register');
+    for (const mode of ['block', 'escalate', 'flag', 'draft', undefined]) {
+      const bad = { name: 'payments', detectors: {}, policies: [PAYMENTS_POLICIES[0], { ...PAYMENTS_POLICIES[1], mode }] };
+      await expect(registerPaymentsPack({ registry: reg, pack: bad, log: () => {} })).rejects.toMatchObject({ code: 'pack_invalid' });
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(store.rows.size).toBe(30);
+  });
 });
 
 describe('payments audit types (plan P2 ruling 11)', () => {
