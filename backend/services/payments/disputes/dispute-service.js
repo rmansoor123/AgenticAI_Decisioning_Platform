@@ -27,6 +27,7 @@
  */
 import { transition, isTerminal, deadlineStatus } from '../../../agents/core/payment-risk/disputes.js';
 import { centsOf } from '../../../agents/core/payment-risk/actions.js';
+import { ISSUER_DECISIONS } from '../../../agents/core/payment-risk/vocabulary.js';
 import { errorCode, DISPUTE_RISK_EVENT_TYPES } from '../constants.js';
 import { CheckoutStore } from '../stores.js';
 import { DisputeStore, EvidenceStore } from './stores.js';
@@ -44,6 +45,18 @@ export class DisputeError extends Error {
   constructor(code, status = 409, extra = {}) { super(code); this.name = 'DisputeError'; this.code = code; this.status = status; Object.assign(this, extra); }
 }
 
+export const MAX_ATTENTION_CODES = 10;
+/** Review fix I2: `attention` keeps the FIRST code (the root cause) and is never overwritten; every code is appended to
+ *  `attentionCodes` (deduplicated, at most MAX_ATTENTION_CODES). */
+export function withAttention(row, code) {
+  const codes = Array.isArray(row.attentionCodes) ? row.attentionCodes : (row.attention ? [row.attention] : []);
+  const next = codes.includes(code) || codes.length >= MAX_ATTENTION_CODES ? codes : [...codes, code];
+  return { ...row, attention: row.attention ?? code, attentionCodes: next };
+}
+/** Review fix I3: an issuer result is final once its decision is one of the issuer vocabulary's decisions; before that the
+ *  checkout is not linkable yet (the dispute waits as `received`). */
+const issuerFinal = (checkout) => ISSUER_DECISIONS.includes(checkout?.issuer?.decision);
+const linkable = (checkout) => Boolean(checkout?.ts) && issuerFinal(checkout);
 const finalPosting = (p) => Boolean(p) && FINAL_POSTING_STATUSES.includes(p.status);
 const categoryIn = (reasons, network, code) => (typeof network === 'string' && typeof code === 'string' && Object.hasOwn(reasons.networks, network) && Object.hasOwn(reasons.networks[network], code) ? reasons.networks[network][code] : null);
 const responseDaysIn = (reasons, category) => (Object.hasOwn(reasons.responseDays, category) ? reasons.responseDays[category] : null);
@@ -83,7 +96,7 @@ export class DisputeService {
 
   _checkoutRefusal(d, checkout) {
     if (checkout.runId !== d.runId) return 'run_mismatch';
-    if (checkout.issuer?.decision !== 'approved') return 'checkout_not_authorized';
+    if (issuerFinal(checkout) && checkout.issuer.decision !== 'approved') return 'checkout_not_authorized';
     if (checkout.cardBrand !== d.network) return 'network_mismatch';
     const cents = centsOf(checkout.amount);
     if (cents === null || d.amountCents > cents) return 'amount_exceeds_checkout';
@@ -115,13 +128,13 @@ export class DisputeService {
         openedAt: event.openedAt, dueAt: event.dueAt, dayMs: event.dayMs, receivedAt: now, state: 'received',
         stateHistory: [{ from: null, to: 'received', action: 'receive', actor: 'system', at: now }],
         caseId: null, caseResolved: false, escalatedAt: null, reviewedAt: null, submission: null, outcome: null, label: null, postings: {},
-        lossId: null, riskEvent: null, followUpsDone: false, assembleAttempts: 0, attention: null, refused: null, lastFailureCode: null
+        lossId: null, riskEvent: null, followUpsDone: false, assembleAttempts: 0, attention: null, attentionCodes: [], refused: null, lastFailureCode: null
       };
       const checkout = await this.checkouts.get(event.checkoutId);
       if (checkout?.ts) { const code = this._checkoutRefusal(row, checkout); if (code) return this._reject(code); }
       await this.disputes.put(row);
       this.stats.received++;
-      if (!checkout?.ts) { this.stats.intakeReceived++; return { status: 'received', disputeId }; }
+      if (!linkable(checkout)) { this.stats.intakeReceived++; return { status: 'received', disputeId }; }
       await this._open(row, checkout);
       return { status: 'opened', disputeId };
     });
@@ -175,7 +188,8 @@ export class DisputeService {
     if (!finalPosting(p)) return false;
     if (d.state !== 'won' && p.status === 'posted' && !d.lossId) return false;
     if (d.state === 'lost' && !d.riskEvent) return false;
-    return Boolean(d.label) && d.caseResolved === true;
+    // Review fix I1: a final refused / imbalanced terminal posting keeps the case open (CRITICAL, attention) on purpose.
+    return Boolean(d.label) && d.caseResolved === (p.status === 'posted');
   }
 
   /** One posting of the dispute (caller holds the dispute lock, A12). Write-ahead: the pending intent is stored before the
@@ -189,7 +203,7 @@ export class DisputeService {
     const intent = cur ?? { kind, postingKey: postingKeyFor(kind, d.disputeId), status: 'pending', amountCents, at: this._nowIso() };
     let row = cur ? d : { ...d, postings: { ...(d.postings || {}), [kind]: intent } };
     const refuse = (code) => {
-      row = { ...row, postings: { ...row.postings, [kind]: { ...intent, status: 'refused', code } }, attention: `posting_refused:${code}` };
+      row = withAttention({ ...row, postings: { ...row.postings, [kind]: { ...intent, status: 'refused', code } } }, `posting_refused:${code}`);
       this.stats.postingsRefused++;
       this.stats.attention++;
     };
@@ -204,7 +218,7 @@ export class DisputeService {
           ? await this.losses.postChargebackLoss({ dispute: row, kind, amountCents, prior: row.postings })
           : await this.ledger.post({ kind, ref: d.disputeId, amountCents, maxCents: d.amountCents, prior: row.postings, simulated: d.simulated });
         row = { ...row, postings: { ...row.postings, [kind]: r.record } };
-        if (r.status === 'imbalanced') { row.attention = 'ledger_imbalanced'; this.stats.postingsImbalanced++; this.stats.attention++; }
+        if (r.status === 'imbalanced') { row = withAttention(row, 'ledger_imbalanced'); this.stats.postingsImbalanced++; this.stats.attention++; }
         else if (r.status === 'posted') this.stats.postingsPosted++;
       } catch (err) {
         if (!(err instanceof PostingRefused)) throw err;   // a ledger error: the intent stays pending, the sweep retries
@@ -232,7 +246,8 @@ export class DisputeService {
       evidence = await this.evidence.assemble({ dispute: row });
     } catch (err) {
       this.stats.assembleFailed++;
-      row = { ...row, lastFailureCode: `assemble:${errorCode(err)}`.slice(0, 80), ...(attempts >= this.config.maxAssembleAttempts ? { attention: 'assemble_failed' } : {}) };
+      row = { ...row, lastFailureCode: `assemble:${errorCode(err)}`.slice(0, 80) };
+      if (attempts >= this.config.maxAssembleAttempts) row = withAttention(row, 'assemble_failed');
       await this.disputes.update(row);
       return row;
     }
@@ -324,6 +339,7 @@ export class DisputeService {
       const checkout = await this.checkouts.get(d.checkoutId);
       if (!checkout?.ts) return;
       const code = this._checkoutRefusal(d, checkout);
+      if (!code && !issuerFinal(checkout)) return;   // I3: wait for the issuer result
       if (code) { await this.disputes.update({ ...d, refused: code, followUpsDone: true }); this._reject(code); return; }
       out.relinked++;
       this.stats.relinked++;

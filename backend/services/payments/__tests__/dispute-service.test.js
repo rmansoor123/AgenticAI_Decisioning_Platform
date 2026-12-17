@@ -13,7 +13,7 @@ import { normalizeDisputeEvent } from '../../../agents/core/payment-risk/dispute
 import { isKnownReason } from '../disputes/reasons.js';
 import { disputeIdFor, evidenceIdFor, disputeCaseIdFor, lossIdFor, postingKeyFor } from '../disputes/ids.js';
 import { PostingRefused } from '../disputes/ledger-adapter.js';
-import { DisputeService, DisputeError, LABEL_VERSION } from '../disputes/dispute-service.js';
+import { DisputeService, DisputeError, LABEL_VERSION, withAttention } from '../disputes/dispute-service.js';
 import { disputeEvent } from './helpers/dispute-events.js';
 import { seedCheckout, buildDisputeService } from './helpers/dispute-world.js';
 
@@ -347,5 +347,99 @@ describe('money safety through the service', () => {
     const b = service.sweep();
     expect(a).toBe(b);
     await a;
+  });
+});
+
+describe('fix round 1 (review I1-I3)', () => {
+  const plantSingle = (key) => db.insert('financial_ledger', 'entry_id', `LED-PLANT-${key}`, { entryId: `LED-PLANT-${key}`, ledgerEntryGroup: 'LED-PLANT', accountType: 'SUSPENSE', entryType: 'DEBIT', amount: 49.99, transactionType: 'DISPUTE_LOSS', reference: key, metadata: { source: 'payments', simulated: true } });
+  const caseRow = () => table('cases')[0];
+
+  it('I1: a final refusal (over_amount) records lost, DISPUTE_LOST and the label, but keeps the case open at CRITICAL with the code', async () => {
+    await service.intake(ev());
+    await db.insert('pay_losses', 'loss_id', 'PLS-refund', { lossId: 'PLS-refund', source: 'refund', checkoutId: 'CHK-TEST-000001', amountCents: 4999, posting: { status: 'posted' }, runId: 'PSIM-TEST', simulated: true });
+    clock.t = T('2026-12-20T12:21:00.000Z');
+    await service.sweep();
+    expect(dispute()).toMatchObject({ state: 'lost', followUpsDone: true, riskEvent: 'written', caseResolved: false, label: { outcome: 'lost' }, attention: 'posting_refused:over_amount' });
+    expect(caseRow()).toMatchObject({ status: 'OPEN', priority: 'CRITICAL', resolution: null, attention: 'posting_refused:over_amount' });
+    expect(table('risk_events').map(r => r.eventType)).toEqual(['DISPUTE_LOST']);
+    const n = table('financial_ledger').length;
+    await service.sweep();
+    expect(table('financial_ledger')).toHaveLength(n);
+    expect(dispute().followUpsDone).toBe(true);
+    expect(caseRow().status).toBe('OPEN');
+  });
+  it('I1: an imbalanced loss posting is recorded the same way (final, case open at CRITICAL)', async () => {
+    await service.intake(ev());
+    await plantSingle(postingKeyFor('lost', D));
+    clock.t = T('2026-12-20T12:21:00.000Z');
+    await service.sweep();
+    expect(dispute()).toMatchObject({ state: 'lost', followUpsDone: true, label: { outcome: 'lost' }, riskEvent: 'written', attention: 'ledger_imbalanced', postings: { lost: { status: 'imbalanced' } }, caseResolved: false });
+    expect(caseRow()).toMatchObject({ status: 'OPEN', priority: 'CRITICAL', resolution: null, attention: 'ledger_imbalanced' });
+  });
+  it('I1: a key_conflict on the loss posting keeps the case open too; a posted outcome resolves it', async () => {
+    await service.intake(ev());
+    await new ledgerModule.FinancialLedger().record({ type: 'LOAN_REPAYMENT', amount: 49.99, reference: postingKeyFor('lost', D) });
+    clock.t = T('2026-12-20T12:21:00.000Z');
+    await service.sweep();
+    expect(caseRow()).toMatchObject({ status: 'OPEN', priority: 'CRITICAL', resolution: null, attention: 'posting_refused:key_conflict' });
+    expect(dispute().followUpsDone).toBe(true);
+  });
+  it('I2: key_conflict (opened) then opened_not_posted keeps the first code; both are listed', async () => {
+    await new ledgerModule.FinancialLedger().record({ type: 'LOAN_REPAYMENT', amount: 49.99, reference: postingKeyFor('opened', D) });
+    await service.intake(ev());
+    clock.t = T('2026-12-20T12:21:00.000Z');
+    await service.sweep();
+    expect(dispute()).toMatchObject({ attention: 'posting_refused:key_conflict', attentionCodes: ['posting_refused:key_conflict', 'posting_refused:opened_not_posted'], postings: { lost: { status: 'refused', code: 'opened_not_posted' } } });
+    expect(caseRow()).toMatchObject({ status: 'OPEN', attention: 'posting_refused:key_conflict' });
+  });
+  it('I2: ledger_imbalanced (opened) then a terminal refusal keeps ledger_imbalanced first', async () => {
+    await plantSingle(postingKeyFor('opened', D));
+    await service.intake(ev());
+    expect(dispute().attention).toBe('ledger_imbalanced');
+    clock.t = T('2026-12-20T12:21:00.000Z');
+    await service.sweep();
+    expect(dispute()).toMatchObject({ attention: 'ledger_imbalanced', attentionCodes: ['ledger_imbalanced', 'posting_refused:opened_not_posted'] });
+  });
+  it('I2: a posting code then assemble_failed keeps the posting code first', async () => {
+    evidence.assemble.mockRejectedValue(new Error('builder down'));
+    ({ service } = buildDisputeService({ db, clock: now, evidence, decider, config: { maxAssembleAttempts: 1 } }));
+    await new ledgerModule.FinancialLedger().record({ type: 'LOAN_REPAYMENT', amount: 49.99, reference: postingKeyFor('opened', D) });
+    await service.intake(ev());
+    expect(dispute()).toMatchObject({ state: 'opened', attention: 'posting_refused:key_conflict', attentionCodes: ['posting_refused:key_conflict', 'assemble_failed'] });
+  });
+  it('I2: attentionCodes are deduplicated and bounded to 10; attention is never overwritten', () => {
+    let row = { attention: null, attentionCodes: [] };
+    for (let i = 0; i < 15; i++) row = withAttention(row, `code_${String.fromCharCode(97 + i)}`);
+    row = withAttention(row, 'code_a');
+    expect(row.attention).toBe('code_a');
+    expect(row.attentionCodes).toHaveLength(10);
+    expect(new Set(row.attentionCodes).size).toBe(10);
+    expect(withAttention({}, 'x')).toEqual({ attention: 'x', attentionCodes: ['x'] });
+  });
+  it('I3: a checkout whose issuer result has not arrived waits as received (no money, no case), at intake and on relink; it opens once the result is approved', async () => {
+    db = fakeQueryDb(); dbRef.current = db;
+    ({ service } = buildDisputeService({ db, clock: now, evidence, decider }));
+    expect(await service.intake(ev())).toEqual({ status: 'received', disputeId: D });   // no checkout yet
+    await seedCheckout(db, { issuer: null });
+    await service.sweep();   // relink: the checkout exists, its issuer result does not
+    expect(dispute()).toMatchObject({ state: 'received', refused: null });
+    expect(table('financial_ledger')).toHaveLength(0);
+    expect(table('cases')).toHaveLength(0);
+    const c = db.tables.get('pay_checkouts').get('CHK-TEST-000001').data;
+    await db.update('pay_checkouts', 'checkout_id', c.checkoutId, { ...c, issuer: { eventId: 'PIE-TEST-000001', ts: '2026-12-10T12:00:02.000Z', decision: 'approved', responseCode: '00', threeDS: 'challenge_passed', liabilityShift: false } });
+    expect((await service.sweep()).relinked).toBe(1);
+    expect(dispute().state).toBe('evidence_due');
+    expect(net('SUSPENSE')).toBe(-4999);
+  });
+  it('I3: at intake a stored checkout without an issuer result gives received; a final non-approved result on relink refuses', async () => {
+    db = fakeQueryDb(); dbRef.current = db;
+    ({ service } = buildDisputeService({ db, clock: now, evidence, decider }));
+    await seedCheckout(db, { issuer: null });
+    expect(await service.intake(ev())).toEqual({ status: 'received', disputeId: D });
+    const c = db.tables.get('pay_checkouts').get('CHK-TEST-000001').data;
+    await db.update('pay_checkouts', 'checkout_id', c.checkoutId, { ...c, issuer: { eventId: 'PIE-TEST-000001', ts: '2026-12-10T12:00:02.000Z', decision: 'declined', responseCode: '05', threeDS: 'not_attempted', liabilityShift: false } });
+    await service.sweep();
+    expect(dispute()).toMatchObject({ state: 'received', refused: 'checkout_not_authorized' });
+    expect(table('financial_ledger')).toHaveLength(0);
   });
 });

@@ -21,9 +21,10 @@ const ACCOUNT_SECURITY_FIELDS = ['sellerId', 'entityId', 'actionId', 'reasonCode
 // ATO-3 final fix I5: without the token account_security timestamps keep the day only (a precise open time next to the
 // case id, the queue position and the counts could help single out the account under recovery).
 const ACCOUNT_SECURITY_TIMES = ['createdAt', 'updatedAt', 'resolvedAt'];
-// Payments P3 (plan P3 ruling 12): dispute cases lose their payments ids, amount, reason, deadline, resolution and run
+// Payments P3 (plan P3 ruling 12): dispute cases lose their payments ids, amount, reason, deadline, resolution, run and
+// attention codes
 // without the token (open routes carry counts only); timestamps keep the day.
-const PAYMENTS_DISPUTE_FIELDS = ['entityId', 'disputeId', 'checkoutId', 'merchantId', 'reasonCategory', 'amount', 'dueAt', 'resolution', 'runId', 'notes', 'reasoning'];
+const PAYMENTS_DISPUTE_FIELDS = ['entityId', 'disputeId', 'checkoutId', 'merchantId', 'reasonCategory', 'amount', 'dueAt', 'resolution', 'runId', 'notes', 'reasoning', 'attention', 'attentionCodes'];
 const dayOnly = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) ? `${v.slice(0, 10)}T00:00:00.000Z` : v ?? null);
 function redactSafetyCase(c) {
   if (!isSafetyCase(c)) return c;

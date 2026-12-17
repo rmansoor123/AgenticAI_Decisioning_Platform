@@ -12,12 +12,16 @@ export const RESOLUTION_OF = Object.freeze({ won: 'DISPUTE_WON', lost: 'DISPUTE_
 
 export function caseFieldsFor(d) {
   const terminal = isTerminal(d.state);
-  const status = terminal ? 'RESOLVED' : (d.state === 'submitted' || d.reviewedAt) ? 'IN_REVIEW' : 'OPEN';
+  // Review fix I1: a terminal dispute whose terminal posting is not `posted` (refused / imbalanced: SUSPENSE not cleared)
+  // keeps its case open at CRITICAL with the attention code until an analyst acts.
+  const unsettled = terminal && d.postings?.[d.state]?.status !== 'posted';
+  const resolved = terminal && !unsettled;
+  const status = resolved ? 'RESOLVED' : unsettled ? 'OPEN' : (d.state === 'submitted' || d.reviewedAt) ? 'IN_REVIEW' : 'OPEN';
   return {
-    type: DISPUTE_CASE_TYPE, checkpoint: DISPUTE_CASE_CHECKPOINT, priority: d.escalatedAt ? 'CRITICAL' : 'HIGH', status,
+    type: DISPUTE_CASE_TYPE, checkpoint: DISPUTE_CASE_CHECKPOINT, priority: d.escalatedAt || unsettled ? 'CRITICAL' : 'HIGH', status,
     sellerId: null, entityId: d.disputeId, entityType: DISPUTE_CASE_TYPE, disputeId: d.disputeId, checkoutId: d.checkoutId, merchantId: d.merchantId ?? null,
     reasonCategory: d.reasonCategory, amount: d.amount, dueAt: d.dueAt, decision: null, riskScore: 0, reasoning: null, agentId: null,
-    resolution: terminal ? RESOLUTION_OF[d.state] : null, runId: d.runId ?? null, simulated: d.simulated === true
+    resolution: resolved ? RESOLUTION_OF[d.state] : null, attention: d.attention ?? null, attentionCodes: Array.isArray(d.attentionCodes) ? d.attentionCodes : [], runId: d.runId ?? null, simulated: d.simulated === true
   };
 }
 

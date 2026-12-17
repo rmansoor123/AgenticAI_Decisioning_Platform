@@ -30,7 +30,7 @@ beforeAll(() => {
   base = `http://127.0.0.1:${server.address().port}/api/cases`;
 });
 afterAll(() => { server.close(); delete process.env.SAFETY_ADMIN_TOKEN; });
-beforeEach(() => { reads.length = 0; rows.clear(); rows.set(ID, { caseId: ID, type: 'payments_dispute', checkpoint: 'PAYMENTS_DISPUTE', priority: 'HIGH', status: 'OPEN', sellerId: null, entityId: 'PDS-abcdefghijabcdefghij', disputeId: 'PDS-abcdefghijabcdefghij', checkoutId: 'CHK-TEST-000001', merchantId: 'SLR-TESTONE', reasonCategory: 'fraud', amount: 49.99, dueAt: '2026-12-20T12:20:00.000Z', resolution: null, runId: 'PSIM-TEST', simulated: true, createdAt: '2026-12-20T12:00:31.000Z', updatedAt: '2026-12-20T12:00:31.000Z' }); });
+beforeEach(() => { reads.length = 0; rows.clear(); rows.set(ID, { caseId: ID, type: 'payments_dispute', checkpoint: 'PAYMENTS_DISPUTE', priority: 'HIGH', status: 'OPEN', sellerId: null, entityId: 'PDS-abcdefghijabcdefghij', disputeId: 'PDS-abcdefghijabcdefghij', checkoutId: 'CHK-TEST-000001', merchantId: 'SLR-TESTONE', reasonCategory: 'fraud', amount: 49.99, dueAt: '2026-12-20T12:20:00.000Z', resolution: null, attention: 'posting_refused:over_amount', attentionCodes: ['posting_refused:over_amount'], runId: 'PSIM-TEST', simulated: true, createdAt: '2026-12-20T12:00:31.000Z', updatedAt: '2026-12-20T12:00:31.000Z' }); });
 const send = (method, path, body, token) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(token ? { 'x-safety-admin-token': token } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 describe('payments_dispute cases', () => {
@@ -38,12 +38,12 @@ describe('payments_dispute cases', () => {
     const list = (await (await send('GET', '/')).json()).data.find(c => c.caseId === ID);
     const one = (await (await send('GET', `/${ID}`)).json()).data;
     for (const v of [list, one]) {
-      for (const k of ['entityId', 'disputeId', 'checkoutId', 'merchantId', 'reasonCategory', 'amount', 'dueAt', 'runId', 'resolution']) expect(v, k).not.toHaveProperty(k);
+      for (const k of ['entityId', 'disputeId', 'checkoutId', 'merchantId', 'reasonCategory', 'amount', 'dueAt', 'runId', 'resolution', 'attention', 'attentionCodes']) expect(v, k).not.toHaveProperty(k);
       expect(v).toMatchObject({ redacted: true, type: 'payments_dispute', priority: 'HIGH', status: 'OPEN', createdAt: '2026-12-20T00:00:00.000Z', updatedAt: '2026-12-20T00:00:00.000Z' });
     }
     expect(JSON.stringify(list)).not.toMatch(/PDS-|CHK-|SLR-|PSIM-|49\.99/);
     const admin = (await (await send('GET', `/${ID}`, undefined, TOKEN)).json()).data;
-    expect(admin).toMatchObject({ disputeId: 'PDS-abcdefghijabcdefghij', checkoutId: 'CHK-TEST-000001', amount: 49.99 });
+    expect(admin).toMatchObject({ disputeId: 'PDS-abcdefghijabcdefghij', checkoutId: 'CHK-TEST-000001', amount: 49.99, attention: 'posting_refused:over_amount' });
     expect(admin.redacted).toBeUndefined();
   });
   it('status and assign: 401 without the token, 409 dispute_case_managed with it (disputes move only through the disputes API)', async () => {
