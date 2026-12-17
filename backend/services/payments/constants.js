@@ -34,3 +34,6 @@ export const AGENT_REVIEW_VERSION = 'pay-grey-review-v1';
 /** Code shape of an escalation marker on a stored grey review (policy ids such as POL-004, or a fixed code). */
 export const ESCALATION_CODE_RE = /^[A-Za-z0-9_-]{1,40}$/;
 export const REVIEW_AGENT_ID = 'PAYMENT_RISK';
+
+/** Plan P3 ruling 11: dispute and loss risk events, merchant-keyed like CHECKOUT_SCORED; no risk-profile weight (deferred). */
+export const DISPUTE_RISK_EVENT_TYPES = Object.freeze({ DISPUTE_LOST: 'DISPUTE_LOST', LOSS_POSTED: 'LOSS_POSTED' });

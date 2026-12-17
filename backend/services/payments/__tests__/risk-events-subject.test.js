@@ -94,3 +94,20 @@ describe('P2 writes no new kind of risk event (plan P2 ruling 19)', () => {
     expect([r.repeat, r.correlation, r.timeline]).toEqual([0, 0, 0]);
   });
 });
+describe('P3 dispute and loss risk events stay merchant-keyed (plan P3 ruling 11)', () => {
+  it('DISPUTE_LOST and LOSS_POSTED rows carry merchantId, no seller key, and the seller-level tools count zero', async () => {
+    const { disputeRiskEventRow } = await import('../disputes/risk-events.js');
+    const at = now;
+    const lost = disputeRiskEventRow('DISPUTE_LOST', { ref: 'PDS-a', merchantId: MERCHANT, at, runId: 'PSIM-S', simulated: true, metadata: { disputeId: 'PDS-a', reasonCategory: 'fraud', amountUsd: 10, decidedBy: 'deadline_missed', extra: 'dropped' } });
+    const posted = disputeRiskEventRow('LOSS_POSTED', { ref: 'PLS-a', merchantId: MERCHANT, at, runId: 'PSIM-S', simulated: true, metadata: { lossId: 'PLS-a', source: 'chargeback_lost', basis: 'deadline_missed', amountUsd: 10, reasonCategory: 'fraud' } });
+    for (const r of [lost, posted]) {
+      expect(r).toMatchObject({ merchantId: MERCHANT, domain: 'payments', riskScore: null });
+      expect(Object.keys(r)).not.toContain('sellerId');
+    }
+    expect(lost.metadata).toEqual({ disputeId: 'PDS-a', reasonCategory: 'fraud', amountUsd: 10, decidedBy: 'deadline_missed' });
+    rows.length = 0;
+    rows.push(lost, posted);
+    const r = await readings();
+    expect([r.repeat, r.correlation, r.timeline]).toEqual([0, 0, 0]);
+  });
+});

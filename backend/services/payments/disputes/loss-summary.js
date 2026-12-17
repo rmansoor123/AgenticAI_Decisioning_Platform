@@ -1,0 +1,32 @@
+// backend/services/payments/disputes/loss-summary.js — the unified loss view (spec §7 "one loss view with attribution by
+// pattern and source"; plan P3 R6, ruling 8). Sums in integer cents; attribution by observable fields only; outcomes decided
+// by the SIMULATED issuer are split from deterministic ones (deadline missed, analyst, ATO recovery) and disclosed.
+import { usdOf } from '../../../agents/core/payment-risk/actions.js';
+import { LOSS_SOURCES, LOSS_BASES } from './losses.js';
+
+export const LOSS_DISCLOSURES = Object.freeze(['simulated_runs', 'issuer_decisions_simulated', 'ato_funds_lost_mirrored_read_only', 'attribution_observable_only']);
+const TOP_FACTORS = 8;
+
+function group(losses, keyOf, seed = []) {
+  const acc = Object.fromEntries(seed.map(k => [k, 0]));
+  const n = Object.fromEntries(seed.map(k => [k, 0]));
+  for (const l of losses) { const k = keyOf(l) ?? 'none'; acc[k] = (acc[k] || 0) + l.amountCents; n[k] = (n[k] || 0) + 1; }
+  return Object.fromEntries(Object.keys(acc).map(k => [k, { count: n[k], usd: usdOf(acc[k]) }]));
+}
+
+export function summarizeLosses({ losses, disputes = [], truncated = false }) {
+  const valid = losses.filter(l => Number.isInteger(l?.amountCents) && l.amountCents > 0);
+  const total = valid.reduce((s, l) => s + l.amountCents, 0);
+  const simulated = valid.filter(l => l.basis === 'simulated_issuer').reduce((s, l) => s + l.amountCents, 0);
+  const factors = Object.entries(group(valid, l => l.attribution?.topFactor)).sort((a, b) => b[1].usd - a[1].usd || a[0].localeCompare(b[0])).slice(0, TOP_FACTORS);
+  const won = disputes.filter(d => d?.state === 'won' && Number.isInteger(d.amountCents));
+  return {
+    count: valid.length, totalUsd: usdOf(total),
+    bySource: group(valid, l => l.source, LOSS_SOURCES), byBasis: group(valid, l => l.basis, LOSS_BASES),
+    byReasonCategory: group(valid, l => l.attribution?.reasonCategory), byBand: group(valid, l => l.attribution?.band),
+    byTopFactor: Object.fromEntries(factors), byCarrier: group(valid, l => l.attribution?.carrier),
+    split: { simulatedDecisionUsd: usdOf(simulated), deterministicUsd: usdOf(total - simulated) },
+    recovered: { count: won.length, usd: usdOf(won.reduce((s, d) => s + d.amountCents, 0)), basis: 'simulated_issuer' },
+    truncated: truncated === true, disclosures: LOSS_DISCLOSURES
+  };
+}
