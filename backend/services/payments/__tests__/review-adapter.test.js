@@ -28,13 +28,14 @@ const PHASE = Object.freeze({
 });
 const phaseOf = (system, user) => (user.includes('<recent_activity>') ? 'think' : user.includes('<past_experience>') ? 'plan' : user.includes('<proposed_decision>') ? 'reflect' : system.includes('follow-up investigation round') ? 'followUp' : system.includes('independent judge') ? 'judge' : 'decision');
 const phases = [];
+const hang = { on: false, pending: [] };   // fix round 1 M-2: a never-resolving LLM stub until released
 const CALL = Object.freeze({ model: 'gpt-4o-mini', inputTokens: 100000, outputTokens: 10000 });
 let tracker = null;
 // As the real shared client (llm-client.js:192): a call without options.agentId is recorded under 'SYSTEM'.
 const record = () => tracker?.recordCost('SYSTEM', CALL.model, CALL.inputTokens, CALL.outputTokens, 1);
 const llm = {
   enabled: true,
-  complete: vi.fn(async (system, user) => { const ph = phaseOf(system, user); phases.push(ph); record(); return { content: PHASE[ph] ?? '{"action":"BLOCK","confidence":0.9,"reason":"grey"}' }; }),
+  complete: vi.fn(async (system, user) => { if (hang.on) return new Promise((res) => hang.pending.push(() => res({ content: '{"action":"CHALLENGE","confidence":0.5,"reason":"grey"}' }))); const ph = phaseOf(system, user); phases.push(ph); record(); return { content: PHASE[ph] ?? '{"action":"BLOCK","confidence":0.9,"reason":"grey"}' }; }),
   completeWithJsonRetry: vi.fn(async () => { phases.push('replan'); record(); return { actions: [] }; })
 };
 vi.mock('../../../agents/core/llm-client.js', async (importOriginal) => ({ ...(await importOriginal()), getLLMClient: () => llm }));
@@ -72,7 +73,9 @@ const reviewOnce = async (reviewer) => {
   await new Promise(r => setTimeout(r, 30));
   return settled;
 };
-const enabledReviewer = (db) => createPaymentsReviewer({ env: { PAYMENTS_AGENT_REVIEW: 'true' }, getDb: () => db, redisProvider: () => null, log: () => {} });
+// The production late-reconcile wait (30 s, I-1) is shortened here; its default is asserted in the fix-round-1 tests.
+const fast = (r) => { r.config = { ...r.config, lateReconcileMs: 0 }; return r; };
+const enabledReviewer = (db) => fast(createPaymentsReviewer({ env: { PAYMENTS_AGENT_REVIEW: 'true' }, getDb: () => db, redisProvider: () => null, log: () => {} }));
 
 beforeEach(() => {
   bus.length = 0; phases.length = 0; dbInsert.mockClear(); llm.complete.mockClear(); setSafetyRuntime(null);
@@ -117,9 +120,34 @@ describe('A22: no judge LLM call outside the caps; every tracked call is charged
   });
   it('a daily budget below the reserve skips before any LLM call', async () => {
     const db = await world();
-    const r = createPaymentsReviewer({ env: { PAYMENTS_AGENT_REVIEW: 'true', PAYMENTS_REVIEW_DAILY_BUDGET_USD: '0.01' }, getDb: () => db, redisProvider: () => null, log: () => {} });
+    const r = fast(createPaymentsReviewer({ env: { PAYMENTS_AGENT_REVIEW: 'true', PAYMENTS_REVIEW_DAILY_BUDGET_USD: '0.01' }, getDb: () => db, redisProvider: () => null, log: () => {} }));
     expect(await reviewOnce(r)).toEqual({ status: 'skipped', reason: 'budget_exhausted' });
     expect(llm.complete).not.toHaveBeenCalled();
+  });
+});
+
+describe('fix round 1 M-2: one agent run at a time on the adapter instance', () => {
+  it('a hung LLM call times out; the next review is skipped agent_busy and makes no LLM call until the hung run settles', async () => {
+    const db = await world();
+    const r = enabledReviewer(db);
+    r.config = { ...r.config, timeoutMs: 30 };
+    hang.on = true;
+    try {
+      const first = await new Promise((resolve) => r.enqueue({ checkoutId: CHK, runId: 'PSIM-ADAPT', raw: {} }, resolve));
+      expect(first).toEqual({ status: 'skipped', reason: 'timeout' });
+      await new Promise(res => setTimeout(res, 60));                          // past the grace: the slot is released
+      const callsBefore = llm.complete.mock.calls.length;
+      expect(callsBefore).toBeGreaterThan(0);
+      const second = await new Promise((resolve) => r.enqueue({ checkoutId: CHK, runId: 'PSIM-ADAPT', raw: {} }, resolve));
+      expect(second).toEqual({ status: 'skipped', reason: 'agent_busy' });
+      expect(llm.complete.mock.calls.length).toBe(callsBefore);
+    } finally {
+      hang.on = false;
+      for (let i = 0; i < 50 && (hang.pending.length || r.agentBusy); i++) { hang.pending.splice(0).forEach(f => f()); await new Promise(res => setTimeout(res, 10)); }
+    }
+    expect(r.agentBusy).toBe(false);
+    const third = await reviewOnce(r);
+    expect(third.status).toBe('done');
   });
 });
 
