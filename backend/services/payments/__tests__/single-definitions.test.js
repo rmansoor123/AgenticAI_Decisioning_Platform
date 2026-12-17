@@ -41,7 +41,7 @@ describe('single definitions (F5)', () => {
     const anchor = Date.parse('2026-12-10T12:00:00.000Z');
     expect(simRunIdFor(1616, anchor)).toBe(`PSIM-1616_${compactTs(anchor)}`);
     expect(RUN_ID_RE.test(simRunIdFor(9999, anchor))).toBe(true);
-    for (const f of ['../simulator/cli.js', './payments-1.integration.js']) {
+    for (const f of ['../simulator/cli.js', './payments-1.integration.js', './payments-2.integration.js']) {
       expect(src(f)).toMatch(/simRunIdFor\(/);
       expect(src(f)).not.toMatch(/PSIM-\$\{|SIM_RUN_PREFIX\}\$\{/);
     }
