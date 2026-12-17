@@ -55,7 +55,7 @@ describe('027-payments-prevention migration', () => {
     expect(isMissingPreventionTable(null)).toBe(false);
   });
   it('cleanup covers pay_actions and pay_holds by runId and counts them as 0 when migration 027 is missing', async () => {
-    expect(RUN_TABLES.map(t => t[0])).toEqual(['pay_checkouts', 'pay_scores', 'pay_cards', 'pay_ground_truth', 'risk_events', 'pay_actions', 'pay_holds']);
+    expect(RUN_TABLES.map(t => t[0])).toEqual(['pay_checkouts', 'pay_scores', 'pay_cards', 'pay_ground_truth', 'risk_events', 'pay_actions', 'pay_holds', 'pay_disputes', 'pay_dispute_evidence', 'pay_losses']);
     const db = fakeQueryDb();
     await db.insert('pay_actions', 'action_id', 'PAC-AAAA', { actionId: 'PAC-AAAA', runId: 'PSIM-C', simulated: true });
     await db.insert('pay_holds', 'hold_id', 'PHD-AAAA', { holdId: 'PHD-AAAA', runId: 'PSIM-C', simulated: true });

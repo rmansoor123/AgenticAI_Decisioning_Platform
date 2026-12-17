@@ -461,7 +461,7 @@ describe('Payments P2 on the production stack (TS-PAY-* shadow, read-only regist
     cleaned = true;
     expect(deleted).toEqual(pre);
     const left = await countRunRows({ getDb: getDbOps, runId: RUN_ID });
-    expect(Object.keys(left).sort()).toEqual(['pay_actions', 'pay_cards', 'pay_checkouts', 'pay_ground_truth', 'pay_holds', 'pay_scores', 'risk_events']);
+    expect(Object.keys(left).sort()).toEqual(['pay_actions', 'pay_cards', 'pay_checkouts', 'pay_dispute_evidence', 'pay_disputes', 'pay_ground_truth', 'pay_holds', 'pay_losses', 'pay_scores', 'risk_events']);
     expect(Object.values(left).every(n => n === 0)).toBe(true);
     // independent of cleanup.js: query every pay_* table and the payments risk events directly
     for (const t of [...Object.keys(PAYMENTS_TABLES), ...Object.keys(PREVENTION_TABLES)]) expect((await queryAllByRun(db(), t, RUN_ID)).length, t).toBe(0);

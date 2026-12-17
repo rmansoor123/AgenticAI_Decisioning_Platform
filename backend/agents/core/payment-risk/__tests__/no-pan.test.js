@@ -12,6 +12,7 @@ const SCOPE = [
   'src/components/payments', 'src/pages/payments',
   'backend/shared/common/migrations/026-payments-checkout.js', 'backend/shared/common/migrations/026-payments-checkout.pg.sql',
   'backend/shared/common/migrations/027-payments-prevention.js', 'backend/shared/common/migrations/027-payments-prevention.pg.sql',
+  'backend/shared/common/migrations/028-payments-disputes.js', 'backend/shared/common/migrations/028-payments-disputes.pg.sql',
   'backend/agents/core/private-agent-view.js'
 ].map(p => path.join(ROOT, p));
 const EXT = /\.(m?js|jsx|json|sql|md)$/;

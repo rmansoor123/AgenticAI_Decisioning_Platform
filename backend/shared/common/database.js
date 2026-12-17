@@ -253,7 +253,11 @@ function getIdField(table) {
     pay_scores: 'checkout_id',
     pay_ground_truth: 'label_id',
     pay_actions: 'action_id',
-    pay_holds: 'hold_id'
+    pay_holds: 'hold_id',
+    pay_disputes: 'dispute_id',
+    pay_dispute_evidence: 'evidence_id',
+    pay_losses: 'loss_id',
+    financial_ledger: 'entry_id'
   };
   return idFields[table] || 'id';
 }

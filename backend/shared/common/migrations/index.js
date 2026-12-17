@@ -30,6 +30,7 @@ import atoRecovery from './024-ato-recovery.js';
 import atoCampaigns from './025-ato-campaigns.js';
 import paymentsCheckout from './026-payments-checkout.js';
 import paymentsPrevention from './027-payments-prevention.js';
+import paymentsDisputes from './028-payments-disputes.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -58,7 +59,8 @@ const migrations = [
   { version: '024', name: 'ato-recovery', migration: atoRecovery },
   { version: '025', name: 'ato-campaigns', migration: atoCampaigns },
   { version: '026', name: 'payments-checkout', migration: paymentsCheckout },
-  { version: '027', name: 'payments-prevention', migration: paymentsPrevention }
+  { version: '027', name: 'payments-prevention', migration: paymentsPrevention },
+  { version: '028', name: 'payments-disputes', migration: paymentsDisputes }
 ];
 
 /**
