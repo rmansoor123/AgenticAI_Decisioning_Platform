@@ -1,0 +1,10 @@
+{
+  "version": "dispute-evidence-v1",
+  "note": "Fixed a priori (plan P3 ruling 16): how much each cited, favorable stored fact strengthens a representment per reason category. Used for the analyst's strength indicator and by the SIMULATED issuer decision; never tuned on evaluation seeds.",
+  "weights": {
+    "fraud": { "three_ds": 3, "liability_shift": 2, "cvv_result": 1, "avs_country": 1, "device_continuity": 2, "shipping_continuity": 1, "prior_undisputed": 2, "account_age": 1 },
+    "not_received": { "delivery": 4, "device_continuity": 1, "prior_undisputed": 1, "shipping_continuity": 1 },
+    "not_as_described": { "prior_undisputed": 2, "device_continuity": 1, "account_age": 1 },
+    "credit_not_processed": { "refund_processed": 5, "prior_undisputed": 1 }
+  }
+}
