@@ -75,6 +75,7 @@ describe('prevention UI helpers (plan P2 ruling 21)', () => {
     expect(agentText(null)).toBe('—');
     expect(agentText({ status: 'done', verdict: 'BLOCK', band: 'high', raised: true })).toBe('BLOCK → high');
     expect(agentText({ status: 'done', verdict: 'CHALLENGE', band: 'grey', raised: false })).toBe('CHALLENGE');
+    expect(agentText({ status: 'done', verdict: 'BLOCK', escalated: true, band: 'grey', raised: false })).toBe('BLOCK (escalated, not raised)');
     expect(agentText({ status: 'skipped' })).toBe('skipped');
     expect(agentText({ status: 'failed' })).toBe('failed');
     expect(agentText({ status: 'timeout' })).toBe('timeout');

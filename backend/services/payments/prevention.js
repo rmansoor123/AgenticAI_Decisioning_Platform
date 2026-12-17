@@ -23,7 +23,7 @@ import { canonicalInstant, AGENT_VERDICTS, agentBand } from '../../agents/core/p
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { PaymentsExecutor } from './executor.js';
 import { CheckoutStore, ScoreStore } from './stores.js';
-import { errorCode, AGENT_REVIEW_VERSION, REVIEW_AGENT_ID, PREVENTION_TIMEOUT_MS, PREVENTION_MAX_QUEUE_DEPTH, PREVENTION_BREAKER_FAILURES, PREVENTION_BREAKER_COOLDOWN_MS } from './constants.js';
+import { errorCode, AGENT_REVIEW_VERSION, ESCALATION_CODE_RE, REVIEW_AGENT_ID, PREVENTION_TIMEOUT_MS, PREVENTION_MAX_QUEUE_DEPTH, PREVENTION_BREAKER_FAILURES, PREVENTION_BREAKER_COOLDOWN_MS } from './constants.js';
 
 export const ROLLUP_TIMER_MS = 60000;
 const REASON_RE = /^[a-z0-9_]{1,64}$/;
@@ -240,8 +240,8 @@ export class PaymentsPrevention {
     return 'drained';
   }
 
-  /** Plan P2 rulings 14, 16: stores the agent result beside the deterministic score; only BLOCK on a grey checkout raises
-   *  (to high) and runs pass 2 (band rules only; one row per policy). Skips and failures change nothing else; no risk event
+  /** Plan P2 rulings 14, 16: stores the agent result beside the deterministic score; only a non-escalated BLOCK on a grey
+   *  checkout raises (to high) and runs pass 2 (band rules only; one row per policy). Skips and failures change nothing else; no risk event
    *  is written. Pass 2 gets the canonical UTC ts like pass 1 (A20). Never throws. Final fix M3: the agent key is written
    *  update-only; when the score or checkout row is gone (the run was cleaned meanwhile) nothing is written and pass 2 does
    *  not run, so a late review never re-creates rows. */
@@ -252,8 +252,12 @@ export class PaymentsPrevention {
       const done = review?.status === 'done';
       const verdict = done && AGENT_VERDICTS.includes(review.verdict) ? review.verdict : null;
       const reason = review?.reason == null ? null : (typeof review.reason === 'string' && REASON_RE.test(review.reason) ? review.reason : 'reason_invalid');
-      const band = agentBand({ verdict, band: score.band });
-      const agent = { version: AGENT_REVIEW_VERSION, agentId: REVIEW_AGENT_ID, status: done ? 'done' : 'skipped', verdict, reason, band, raised: band !== score.band, reviewedAt: new Date(this.clock()).toISOString() };
+      // Live fix: a review whose final action platform governance escalated to REVIEW keeps the agent's own verdict with a
+      // code-only marker; an escalated review never raises the band (agentBand).
+      const escalated = done && review.escalated === true;
+      const overriddenBy = escalated && Array.isArray(review.overriddenBy) ? review.overriddenBy.filter(c => typeof c === 'string' && ESCALATION_CODE_RE.test(c)).slice(0, 5) : [];
+      const band = agentBand({ verdict, band: score.band, escalated });
+      const agent = { version: AGENT_REVIEW_VERSION, agentId: REVIEW_AGENT_ID, status: done ? 'done' : 'skipped', verdict, reason, escalated, overriddenBy, band, raised: band !== score.band, reviewedAt: new Date(this.clock()).toISOString() };
       if ((await this.scores.setAgent(checkoutId, agent)) !== 'updated') { this.stats.agentRowMissing++; return null; }
       this.stats.agentStored++;
       if (agent.raised) {

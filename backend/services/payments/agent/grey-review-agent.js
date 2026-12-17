@@ -39,6 +39,10 @@ const NO_KB = Object.freeze({ addKnowledge: () => {}, searchKnowledge: async () 
 const NO_SELF_CORRECTION = Object.freeze({ logPrediction: () => {}, getAccuracy: () => ({}) });
 const NO_CONTEXT_ENGINE = Object.freeze({ assembleContext: async () => ({}) });
 export const GREY_REVIEW_RATE_LIMIT_KEY = 'PAYMENTS_GREY_REVIEW';
+/** The five deterministic detector tools whose output PaymentRiskAgent.analyzeEvidence reads (payment-risk-agent.js:407-433). */
+export const DETECTOR_TOOL_NAMES = Object.freeze(BOUNDED_TOOL_NAMES.slice(0, 5));
+export const DETECTOR_COVERAGE_RATIONALE = 'grey_review_detector_coverage';
+const MAX_PLAN_ACTIONS = 10;
 const GREY_ONLY = Object.freeze({ success: false, error: 'grey_review_only' });
 // Fix round 1 (I-1, I-3): no simulated outcome (its event would reach the live agent's feedback handler) and no
 // pattern-memory read or write.
@@ -120,6 +124,20 @@ export class PaymentsGreyReviewAgent extends PaymentRiskAgent {
   }
 
   async writeBackKnowledge() { /* never: a review verdict must not feed the shared KB or vector store */ }
+
+  /** Live fix (root cause 2): the LLM planner (base-agent.js plan) runs only the tools it picks, and PaymentRiskAgent's
+   *  analyzeEvidence turns a signal into a risk factor only when the detector that carries it ran (63% of grey checkouts on
+   *  the calibration seeds carry their signals only in check_stolen_card_velocity). The five detectors are deterministic and
+   *  free (in-memory, over this review's context), so every review runs all of them: the LLM's own actions first, in its
+   *  order and with its rationale (at most 5, leaving room for every detector), then any detector it left out; so at most
+   *  10 actions (the base guardrail). Only the two no-op retrieval tools can be trimmed from a longer LLM plan. */
+  async plan(analysis, context) {
+    const p = await super.plan(analysis, context);
+    const head = (Array.isArray(p?.actions) ? p.actions : []).slice(0, MAX_PLAN_ACTIONS - DETECTOR_TOOL_NAMES.length);
+    const planned = new Set(head.map(a => a?.type));
+    const missing = DETECTOR_TOOL_NAMES.filter(t => !planned.has(t)).map(t => ({ type: t, params: {}, rationale: DETECTOR_COVERAGE_RATIONALE }));
+    return { ...p, actions: [...head, ...missing] };
+  }
 
   /** One review: the agent's full reasoning loop over the identity-free input. */
   review(input) { return this.reason(input, { input, evaluationType: PAYMENTS_GREY_REVIEW_TYPE }); }

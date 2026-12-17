@@ -72,7 +72,8 @@ export function agentText(agent) {
   if (!agent) return '—'
   if (agent.status !== 'done') return typeof agent.status === 'string' && agent.status ? agent.status : 'unknown'
   if (!agent.verdict) return 'no verdict'
-  return agent.raised ? `${agent.verdict} → ${agent.band ?? '—'}` : agent.verdict
+  if (agent.raised) return `${agent.verdict} → ${agent.band ?? '—'}`
+  return agent.escalated ? `${agent.verdict} (escalated, not raised)` : agent.verdict
 }
 
 /** The platform-carried (merchant liability) amount: the headline of the Prevention card; '—' when unknown. */

@@ -31,4 +31,6 @@ export const PREVENTION_BREAKER_COOLDOWN_MS = 30000;
 
 /** The grey-zone agent's stored result version and the agent it wraps (plan P2 ruling 14). */
 export const AGENT_REVIEW_VERSION = 'pay-grey-review-v1';
+/** Code shape of an escalation marker on a stored grey review (policy ids such as POL-004, or a fixed code). */
+export const ESCALATION_CODE_RE = /^[A-Za-z0-9_-]{1,40}$/;
 export const REVIEW_AGENT_ID = 'PAYMENT_RISK';

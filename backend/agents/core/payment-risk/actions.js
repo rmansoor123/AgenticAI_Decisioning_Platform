@@ -137,5 +137,6 @@ export function preventionStateOf(records) {
   return best;
 }
 
-/** Raise-only agent band (ruling 14): BLOCK lifts grey to high; nothing else moves a band. */
-export const agentBand = ({ verdict, band }) => (verdict === 'BLOCK' && band === 'grey' ? 'high' : band);
+/** Raise-only agent band (ruling 14): BLOCK lifts grey to high; nothing else moves a band. An escalated verdict (the
+ *  platform's governance overrode the agent's action to REVIEW) never raises: the override is honoured, not bypassed. */
+export const agentBand = ({ verdict, band, escalated = false }) => (escalated !== true && verdict === 'BLOCK' && band === 'grey' ? 'high' : band);

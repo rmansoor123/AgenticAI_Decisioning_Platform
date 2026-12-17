@@ -32,7 +32,7 @@ import { SafetyRateLimiter } from '../../agents/core/safety/llm-rate-limiter.js'
 import { getRedisClient, isRedisAvailable } from '../../shared/common/redis-client.js';
 import { runPrivate } from '../../agents/core/private-scope.js';
 import { AGENT_VERDICTS } from '../../agents/core/payment-risk/actions.js';
-import { errorCode, REVIEW_AGENT_ID } from './constants.js';
+import { errorCode, ESCALATION_CODE_RE, REVIEW_AGENT_ID } from './constants.js';
 import { CheckoutStore, ScoreStore } from './stores.js';
 import { buildReviewContext, reviewInput, runWithReview } from './agent/review-context.js';
 
@@ -46,10 +46,41 @@ export const REVIEW_LATE_RECONCILE_MS = 30000;
 const HOUR = 3600000;
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
+const actionOf = (v) => (v && typeof v === 'object' ? v.action : v);
+const noOutcome = () => ({ verdict: null, escalated: false, overriddenBy: [] });
+
+/**
+ * Live fix (root cause 1): the agent's own verdict and whether platform governance escalated it, from the real result
+ * shape. PaymentRiskAgent.observe returns `decision` as an object ({ action, confidence, reason }); the base agent's
+ * escalations replace the final action with REVIEW and keep the agent's action as `originalAction` (an object or a
+ * string): the policy engine (policyOverride, recommendation.overriddenBy = policy ids, policy-engine.js:211-220,
+ * base-agent.js:836-841), the citation gate (base-agent.js:603-610), the judge (base-agent.js:889-896) and the safety
+ * final-decision checkpoint (result.safetyOverride.originalAction, base-agent.js:221-225). REVIEW is not an agent
+ * verdict, so an escalated review records the agent's own action with a code-only marker (`escalated`, `overriddenBy`);
+ * the caller never raises on it (agentBand). A REVIEW chosen by the agent's own reflection is not an escalation: no verdict.
+ */
+export function reviewOutcome(res) {
+  const r = res?.result;
+  if (!r || typeof r !== 'object') return noOutcome();
+  const rec = r.recommendation && typeof r.recommendation === 'object' ? r.recommendation : null;
+  const final = actionOf(rec ?? r.decision);
+  if (AGENT_VERDICTS.includes(final)) return { verdict: final, escalated: false, overriddenBy: [] };
+  if (final !== 'REVIEW') return noOutcome();
+  const by = [];
+  if (r.policyOverride === true) by.push(...(Array.isArray(rec?.overriddenBy) ? rec.overriddenBy : []).filter(c => typeof c === 'string' && ESCALATION_CODE_RE.test(c)));
+  if (rec?.citationDowngrade === true || r._citationDowngrade === true) by.push('citation_downgrade');
+  if (rec?.judgeOverturned === true || r._judgeOverturned === true) by.push('judge_overturn');
+  if (r.safetyOverride && typeof r.safetyOverride === 'object') by.push('safety_override');
+  if (r.policyOverride === true && !by.length) by.push('policy_override');
+  if (!by.length) return noOutcome();
+  // the safety checkpoint runs last and records the action it overrode; otherwise the escalation kept it as originalAction
+  const original = r.safetyOverride && typeof r.safetyOverride === 'object' ? actionOf(r.safetyOverride.originalAction) : actionOf(rec?.originalAction);
+  return { verdict: AGENT_VERDICTS.includes(original) ? original : null, escalated: true, overriddenBy: [...new Set(by)].slice(0, 5) };
+}
+
+/** The agent's own verdict (APPROVE / CHALLENGE / BLOCK), also when governance escalated the final action to REVIEW. */
 export function verdictOf(result) {
-  const rec = result?.result?.recommendation || result?.result?.decision;
-  const action = rec && typeof rec === 'object' ? rec.action : rec;
-  return AGENT_VERDICTS.includes(action) ? action : null;
+  return reviewOutcome(result).verdict;
 }
 
 export class PaymentsGreyReviewer {
@@ -64,7 +95,7 @@ export class PaymentsGreyReviewer {
     this.agentBusy = false;
     this._pendingReconcile = null;
     this._wakeLate = null;
-    this.stats = { queuedTotal: 0, done: 0, skipped: 0, skippedBy: {}, reservedUsd: 0, chargedUsd: 0 };
+    this.stats = { queuedTotal: 0, done: 0, escalated: 0, skipped: 0, skippedBy: {}, reservedUsd: 0, chargedUsd: 0 };
   }
 
   _settle(cb, review) {
@@ -183,7 +214,9 @@ export class PaymentsGreyReviewer {
         return;
       }
       this.stats.done++;
-      this._settle(cb, { status: 'done', verdict: verdictOf(res) });
+      const out = reviewOutcome(res);
+      if (out.escalated) this.stats.escalated++;
+      this._settle(cb, out.escalated ? { status: 'done', verdict: out.verdict, escalated: true, overriddenBy: out.overriddenBy } : { status: 'done', verdict: out.verdict });
     } catch (err) {
       this.log(`[payments] grey-zone review failed for ${ctx.checkoutId}: ${errorCode(err)}`);
       this._skip(cb, 'agent_error', `agent_error:${errorCode(err)}`);
@@ -208,7 +241,7 @@ export class PaymentsGreyReviewer {
   status() {
     const now = this.clock();
     return {
-      enabled: this.enabled, queued: this.queue.length, inFlight: this.inFlight, done: this.stats.done, skipped: this.stats.skipped,
+      enabled: this.enabled, queued: this.queue.length, inFlight: this.inFlight, done: this.stats.done, escalated: this.stats.escalated, skipped: this.stats.skipped,
       skippedBy: { ...this.stats.skippedBy }, reservedUsd: this.stats.reservedUsd, chargedUsd: this.stats.chargedUsd,
       hourlyUsed: this.hourly.filter(t => now - t < HOUR).length, runsTracked: this.perRun.size,
       caps: { maxPerRun: this.config.maxPerRun, maxPerHour: this.config.maxPerHour, dailyBudgetUsd: this.config.dailyBudgetUsd, reserveUsd: this.config.reserveUsd }

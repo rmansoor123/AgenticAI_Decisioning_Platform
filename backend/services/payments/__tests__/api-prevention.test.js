@@ -101,7 +101,7 @@ describe('admin /checkouts', () => {
     const hold = row.actions.find(a => a.policyId === 'TS-PAY-VELOCITY-HOLD');
     expect(hold).toMatchObject({ outcome: 'would_have', mode: 'shadow', carrier: 'issuer', amountAtRisk: 49.99, holds: [{ kind: 'device', expiresAt: '2026-12-11T12:01:00.000Z' }] });
     expect(Object.keys(hold).sort()).toEqual(['action', 'amountAtRisk', 'band', 'basis', 'carrier', 'heldBy', 'holds', 'mode', 'outcome', 'policyId', 'preventionState', 'reasonCodes']);
-    expect(row.agent).toEqual({ version: 'pay-grey-review-v1', status: 'done', verdict: 'BLOCK', band: 'high', raised: true });
+    expect(row.agent).toEqual({ version: 'pay-grey-review-v1', status: 'done', verdict: 'BLOCK', escalated: false, band: 'high', raised: true });
     expect(JSON.stringify(r.body.data.checkouts.map(c => c.actions))).not.toMatch(/PAC-|PHD-|dvk_|cfp_|targetRef|990001/);
     const m = await get('/no027/checkouts?hours=24', TOKEN);
     expect(m.status).toBe(200);

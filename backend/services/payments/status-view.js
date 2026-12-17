@@ -59,6 +59,6 @@ export const PREVENTION_STATUS_KEYS = Object.freeze({
 export const PREVENTION_STATUS_WITHHELD = Object.freeze(['review']);
 /** The grey-zone reviewer: counts, codes, spend counters and its caps (numeric operational data). */
 export const REVIEW_STATUS_KEYS = Object.freeze({
-  enabled: 'bool', reason: 'code', statusError: 'code', queued: 'count', inFlight: 'count', done: 'count', skipped: 'count', skippedBy: 'counts',
+  enabled: 'bool', reason: 'code', statusError: 'code', queued: 'count', inFlight: 'count', done: 'count', escalated: 'count', skipped: 'count', skippedBy: 'counts',
   reservedUsd: 'count', chargedUsd: 'count', hourlyUsed: 'count', runsTracked: 'count', caps: 'counts'
 });

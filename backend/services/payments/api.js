@@ -65,7 +65,7 @@ export const actionView = (a) => ({
   carrier: a.liability?.carrier ?? null, amountAtRisk: Number.isFinite(a.amountAtRisk) ? a.amountAtRisk : null, preventionState: a.preventionState ?? null,
   holds: (a.holds || []).map(h => ({ kind: h.kind, expiresAt: h.expiresAt })), heldBy: (a.heldBy || []).map(h => ({ kind: h.kind })), reasonCodes: [...(a.reasonCodes || [])]
 });
-export const agentView = (g) => (g ? { version: g.version, status: g.status, verdict: g.verdict ?? null, band: g.band ?? null, raised: g.raised === true } : null);
+export const agentView = (g) => (g ? { version: g.version, status: g.status, verdict: g.verdict ?? null, escalated: g.escalated === true, band: g.band ?? null, raised: g.raised === true } : null);
 
 function policyModes(getRegistry) {
   let reg = null;
