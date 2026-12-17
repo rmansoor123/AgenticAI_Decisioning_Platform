@@ -115,4 +115,23 @@ describe('payments:simulate', () => {
     expect(d.initializeDb).not.toHaveBeenCalled();
     expect(d.getStreamingBackend).not.toHaveBeenCalled();
   });
+  it('P3: --disputes is opt-in, --dispute-day-ms is bounded and needs --disputes', () => {
+    expect(parseOptions({ seed: '5' }, NOW)).toMatchObject({ disputes: false, disputeDayMs: 60000 });
+    expect(parseOptions({ seed: '5', disputes: true, 'dispute-day-ms': '2000' }, NOW)).toMatchObject({ disputes: true, disputeDayMs: 2000 });
+    expect(() => parseOptions({ seed: '5', disputes: true, 'dispute-day-ms': '50' }, NOW)).toThrow(/--dispute-day-ms/);
+    expect(() => parseOptions({ seed: '5', 'dispute-day-ms': '2000' }, NOW)).toThrow(/needs --disputes/);
+  });
+  it('P3: a run with --disputes produces the planned chargebacks after the checkouts (sleep injected)', async () => {
+    const d = await deps();
+    const produce = vi.fn(async () => {});
+    d.getStreamingBackend = vi.fn(async () => ({ produce }));
+    const out = []; const err = [];
+    const code = await main(['--seed', '5', '--disputes', '--dispute-day-ms', '100'], { env: { PAYMENTS_HASH_KEY: TEST_KEY }, out: (m) => out.push(m), err: (m) => err.push(m), now: () => NOW, deps: d, sleep: async () => {} });
+    expect(code).toBe(0);
+    const topics = produce.mock.calls.map(c => c[0]);
+    const first = topics.indexOf('payments.disputes');
+    expect(first).toBeGreaterThan(0);
+    expect(topics.slice(first).every(t => t === 'payments.disputes')).toBe(true);
+    expect(out.join('\n')).toMatch(/"disputesProduced":\d+/);
+  });
 });
