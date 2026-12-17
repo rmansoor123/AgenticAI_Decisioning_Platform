@@ -7,7 +7,7 @@ import { FEATURE_IDS } from '../../agents/core/payment-risk/features.js';
 import { deepFreeze } from '../ato/constants.js';
 import { POLICY_BY_ACTION } from './policies/payments-pack.js';
 
-export const ACTIVE_ACTIONS_FILE = 'pay-actions-v1.json';
+export const ACTIVE_ACTIONS_FILE = 'pay-actions-v2.json';
 export const actionsUrl = (file) => new URL(`./config/${file}`, import.meta.url);
 
 export function loadActionsConfig(url = actionsUrl(ACTIVE_ACTIONS_FILE)) {
