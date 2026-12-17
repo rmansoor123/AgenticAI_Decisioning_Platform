@@ -137,7 +137,13 @@ export class PaymentsIngestion {
   async _issuerOnce(i) {
     const existing = await this.stores.checkouts.get(i.checkoutId);
     if (existing?.issuer) {
-      if (existing.issuer.eventId === i.eventId) { this.stats.duplicates++; return { status: 'duplicate', eventId: cleanId(i.eventId) }; }
+      if (existing.issuer.eventId === i.eventId) {
+        this.stats.duplicates++;
+        // Review M1: the merge may have committed without its settle (crash, retry after a lost ack). settleLiability only
+        // touches 'pending' rows, so re-driving it on a redelivery is idempotent. A stub (no checkout yet) never settles.
+        if (existing.eventId) await this._prevent((p) => p.onIssuer(existing), i.eventId);
+        return { status: 'duplicate', eventId: cleanId(i.eventId) };
+      }
       return this._reject('issuer_conflict', i.eventId);
     }
     if (existing && existing.buyerId !== i.accountId) return this._reject('issuer_account_mismatch', i.eventId);

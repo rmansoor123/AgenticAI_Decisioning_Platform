@@ -535,3 +535,19 @@ describe('fix round 2 (N1): an aborted decide / settle writes and audits nothing
     expect(row.reasonCodes).toEqual(['trigger_device_cards_h24']);
   });
 });
+
+describe('drain (review M2, Task 5)', () => {
+  it('waits for every item queued before the call, bounded by timeoutMs', async () => {
+    const db = fakeQueryDb({ slow: true });
+    const ex = new PaymentsExecutor({ getDb: () => db, getRegistry: () => registry(), getControls: () => controlsOff, config: ACTIONS_V1, log: () => {} });
+    const done = [];
+    ex.decide({ checkout: checkout(), score: score(), band: 'grey', raw: null }).then(() => done.push('decide'));
+    expect(await ex.drain({ timeoutMs: 2000 })).toBe('drained');
+    expect(done).toEqual(['decide']);
+    expect(ex.status().queueDepth).toBe(0);
+    const hung = { ...fakeQueryDb(), getById: () => new Promise(() => {}) };
+    const ex2 = new PaymentsExecutor({ getDb: () => hung, getRegistry: () => registry(), getControls: () => controlsOff, config: ACTIONS_V1, log: () => {} });
+    ex2.decide({ checkout: checkout(), score: score(), band: 'grey', raw: null });
+    expect(await ex2.drain({ timeoutMs: 20 })).toBe('timeout');
+  });
+});

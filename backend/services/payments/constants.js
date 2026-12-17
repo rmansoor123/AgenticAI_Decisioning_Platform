@@ -17,3 +17,9 @@ export const RISK_EVENTS_MAX_PER_HOUR = 1000;
 
 /** Ingestion waits at most this long for the prevention hook, then lets it settle in the background (plan P2 ruling 9). */
 export const PREVENTION_TIMEOUT_MS = 2000;
+/** Circuit breaker of the prevention pipeline (review I1): P1 ingestion never degrades because of prevention. Pass 1 (and
+ *  the issuer settle) is skipped at once while the executor queue holds this many items, or for the cool-down after this
+ *  many consecutive slow (> PREVENTION_TIMEOUT_MS) or failed steps; then one probe half-opens it. */
+export const PREVENTION_MAX_QUEUE_DEPTH = 50;
+export const PREVENTION_BREAKER_FAILURES = 3;
+export const PREVENTION_BREAKER_COOLDOWN_MS = 30000;

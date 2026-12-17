@@ -124,3 +124,154 @@ describe('pass-1 hardening (amendments A13, A20, A21)', () => {
     expect(logs).toContain('[payments] prevention failed for CHK-TEST-000001: decide_timeout');
   });
 });
+
+describe('circuit breaker: P1 ingestion never degrades because of prevention (review I1)', () => {
+  const grey = { value: 45, band: 'grey', weightsVersion: 'pay-weights-v0' };
+  const breaker = { slowMs: 30, failuresToOpen: 3, cooldownMs: 30000, maxQueueDepth: 50 };
+  // An executor whose decide hangs (or answers fast once `healthy`), with a real in-flight depth like the serial queue's.
+  function stubExecutor() {
+    const ex = { healthy: false, depth: 0, failed: 0 };
+    ex.decide = vi.fn(() => {
+      if (ex.healthy) return Promise.resolve([]);
+      ex.depth++;
+      return new Promise(() => {});
+    });
+    ex.settleLiability = vi.fn(async () => 0);
+    ex.status = () => ({ queueDepth: ex.depth, failed: ex.failed });
+    ex.killSwitchOn = () => false;
+    ex.flushRollup = vi.fn();
+    return ex;
+  }
+  const mkStub = (over = {}) => {
+    const clock = { now: Date.parse('2026-12-10T12:00:00.000Z') };
+    const executor = stubExecutor();
+    const reviewer = { enqueue: vi.fn(), status: () => ({}), stop: vi.fn(async () => {}) };
+    const logs = [];
+    const p = new PaymentsPrevention({ executor, checkouts: { get: vi.fn(async () => null) }, scores: {}, reviewer, clock: () => clock.now, log: (m) => logs.push(m), breaker, ...over });
+    return { p, executor, reviewer, clock, logs };
+  };
+  const co = (i) => ({ checkoutId: `CHK-TEST-${String(i).padStart(6, '0')}`, ts: '2026-12-10T12:00:00.000Z', amount: 20, runId: 'PSIM-TEST', simulated: true, issuer: null });
+
+  it('after K consecutive slow pass-1 steps the breaker opens: later ingests are not bounded by the hook wait, nothing is queued', async () => {
+    const db = fakeQueryDb();
+    const { p, executor } = mkStub();
+    const ing = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, linkage: null, riskEventsEnabled: false, log: () => {}, preventionTimeoutMs: 50 });
+    ing.setPrevention(p);
+    for (let i = 1; i <= 3; i++) expect((await ing.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: `PCE-TEST-00000${i}`, checkoutId: `CHK-TEST-00000${i}` }))).status).toBe('ingested');
+    expect(p.status()).toMatchObject({ breakerState: 'open', breakerTrips: 1, consecutiveFailures: 3 });
+    const t0 = performance.now();
+    for (let i = 4; i <= 13; i++) expect((await ing.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: `PCE-TEST-0000${String(i).padStart(2, '0')}`, checkoutId: `CHK-TEST-0000${String(i).padStart(2, '0')}` }))).status).toBe('ingested');
+    expect(performance.now() - t0).toBeLessThan(250);   // 10 waited steps would cost >= 500 ms
+    expect(executor.decide).toHaveBeenCalledTimes(3);
+    expect(executor.depth).toBe(3);                       // the queue stops growing while open
+    expect(p.status()).toMatchObject({ checkouts: 13, skippedBreaker: 10, skippedQueueFull: 0 });
+    expect(ing.status()).toMatchObject({ preventionTimeouts: 3, ingested: 13 });
+  });
+  it('a full executor queue skips pass 1 at once (no decide, no review enqueue), counted by code only', async () => {
+    const { p, executor, reviewer } = mkStub();
+    executor.depth = 50;
+    expect(await p.onCheckout({ checkout: co(1), score: grey, raw: {} })).toEqual([]);
+    expect(executor.decide).not.toHaveBeenCalled();
+    expect(reviewer.enqueue).not.toHaveBeenCalled();
+    expect(await p.onIssuer({ ...co(1), issuer: { eventId: 'PIE-TEST-000001' } })).toBe(0);
+    expect(executor.settleLiability).not.toHaveBeenCalled();
+    executor.depth = 49;
+    executor.healthy = true;
+    await p.onCheckout({ checkout: co(2), score: grey, raw: {} });
+    expect(executor.decide).toHaveBeenCalledTimes(1);
+    expect(p.status()).toMatchObject({ skippedQueueFull: 1, issuersSkipped: 1, breakerState: 'closed' });
+    expect(JSON.stringify(p.status())).not.toMatch(/CHK-|PIE-/);
+  });
+  it('opens once per trip (one log line), half-opens after the cool-down with ONE probe, and closes again after recovery', async () => {
+    const { p, executor, clock, logs } = mkStub();
+    for (let i = 1; i <= 3; i++) { p.onCheckout({ checkout: co(i), score: grey, raw: {} }); await new Promise(r => setTimeout(r, 40)); }
+    expect(p.status().breakerState).toBe('open');
+    await p.onCheckout({ checkout: co(4), score: grey, raw: {} });
+    expect(logs.filter(l => l.startsWith('[payments] prevention breaker open'))).toEqual(['[payments] prevention breaker open: consecutive_failures']);
+    // still cooling down
+    clock.now += 29000;
+    await p.onCheckout({ checkout: co(5), score: grey, raw: {} });
+    expect(executor.decide).toHaveBeenCalledTimes(3);
+    // cool-down over, still unhealthy: one probe, others skipped while it runs; it fails -> open again
+    clock.now += 1000;
+    p.onCheckout({ checkout: co(6), score: grey, raw: {} });
+    await p.onCheckout({ checkout: co(7), score: grey, raw: {} });
+    expect(executor.decide).toHaveBeenCalledTimes(4);
+    expect(p.status().breakerState).toBe('half_open');
+    await new Promise(r => setTimeout(r, 40));
+    expect(p.status()).toMatchObject({ breakerState: 'open', breakerTrips: 2 });
+    // recovered: the next probe succeeds and closes the breaker; traffic flows again
+    clock.now += 30000;
+    executor.healthy = true;
+    await p.onCheckout({ checkout: co(8), score: grey, raw: {} });
+    expect(p.status()).toMatchObject({ breakerState: 'closed', consecutiveFailures: 0 });
+    await p.onCheckout({ checkout: co(9), score: grey, raw: {} });
+    expect(executor.decide).toHaveBeenCalledTimes(6);
+    expect(logs).toContain('[payments] prevention breaker closed');
+    expect(p.status().skippedBreaker).toBe(3);   // co(4), co(5), co(7)
+  });
+  it('executor failures during a step count as failures; a success resets the count', async () => {
+    const { p, executor } = mkStub();
+    executor.healthy = true;
+    executor.decide.mockImplementation(async () => { executor.failed++; return []; });
+    await p.onCheckout({ checkout: co(1), score: grey, raw: {} });
+    await p.onCheckout({ checkout: co(2), score: grey, raw: {} });
+    expect(p.status().consecutiveFailures).toBe(2);
+    executor.decide.mockImplementation(async () => []);
+    await p.onCheckout({ checkout: co(3), score: grey, raw: {} });
+    expect(p.status()).toMatchObject({ consecutiveFailures: 0, breakerState: 'closed' });
+  });
+});
+
+describe('stop drains the executor queue before the final rollup flush (review M2)', () => {
+  it('order: reviewer stop, executor drain (bounded), flush', async () => {
+    const order = [];
+    const reviewer = { enqueue: vi.fn(), status: () => ({}), stop: vi.fn(async () => { order.push('reviewer'); }) };
+    const executor = { decide: vi.fn(async () => []), settleLiability: vi.fn(async () => 0), status: () => ({ queueDepth: 0 }), killSwitchOn: () => false, flushRollup: vi.fn(() => order.push('flush')), drain: vi.fn(async () => { order.push('drain'); return 'drained'; }) };
+    const p = new PaymentsPrevention({ executor, checkouts: {}, scores: {}, reviewer, log: () => {} });
+    await p.stop({ timeoutMs: 25 });
+    expect(order).toEqual(['reviewer', 'drain', 'flush']);
+    expect(executor.drain).toHaveBeenCalledWith({ timeoutMs: 25 });
+  });
+  it('a decision still queued at stop lands in the final rollup (real executor, slow db)', async () => {
+    const db = fakeQueryDb({ slow: true });
+    const events = [];
+    const p = createPaymentsPrevention({ getDb: () => db, getRegistry: () => shadowRegistry, getControls: () => controlsOff, getAudit: () => ({ record: (e) => { events.push(e); } }), config: ACTIONS_V1, log: () => {} });
+    const pending = p.onCheckout({ checkout: { checkoutId: 'CHK-TEST-000001', ts: '2026-12-10T12:00:00.000Z', amount: 49.99, deviceKey: 'dvk_' + 'a'.repeat(32), runId: 'PSIM-TEST', simulated: true, issuer: null }, score: { value: 45, band: 'grey' }, raw: { device_cards_h24: 6, bin_small_m15: 1, declines_card_h24: 0 } });
+    await p.stop({ timeoutMs: 2000 });
+    expect(events.map(e => [e.type, e.summary.total])).toEqual([['payments.would_have_rollup', 2]]);
+    await pending;
+  });
+  it('a hung queue does not hang stop (bounded by timeoutMs)', async () => {
+    const db = fakeQueryDb();
+    const hung = { ...db, getById: () => new Promise(() => {}) };
+    const p = createPaymentsPrevention({ getDb: () => hung, getRegistry: () => shadowRegistry, getControls: () => controlsOff, config: ACTIONS_V1, log: () => {} });
+    p.onCheckout({ checkout: { checkoutId: 'CHK-TEST-000001', ts: '2026-12-10T12:00:00.000Z', amount: 20, runId: 'PSIM-TEST', simulated: true, issuer: null }, score: { value: 45, band: 'grey' }, raw: {} });
+    const t0 = performance.now();
+    await p.stop({ timeoutMs: 30 });
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+});
+
+describe('a redelivered issuer re-drives the idempotent settle (review M1)', () => {
+  it('the merged issuer committed without its settle: the duplicate delivery settles the pending rows', async () => {
+    const { db, ingestion, prevention } = pipeline();
+    await ingestion.ingest(CHECKOUT_TOPIC, checkoutEvent());
+    expect(rows(db, 'pay_actions').map(a => a.liability.carrier)).toEqual(['pending', 'pending']);
+    // the crash window: the issuer merge committed, onIssuer never ran
+    const stored = await ingestion.stores.checkouts.get('CHK-TEST-000001');
+    await ingestion.stores.checkouts.put({ ...stored, issuer: { eventId: 'PIE-TEST-000001', ts: '2026-12-10T12:00:02.000Z', decision: 'approved', responseCode: '00', threeDS: 'frictionless', liabilityShift: true } });
+    expect((await ingestion.ingest(ISSUER_TOPIC, issuerEvent())).status).toBe('duplicate');
+    expect(rows(db, 'pay_actions').map(a => a.liability.carrier)).toEqual(['issuer', 'issuer']);
+    expect(prevention.status().liabilitySettled).toBe(2);
+    // a second redelivery settles nothing more (idempotent)
+    expect((await ingestion.ingest(ISSUER_TOPIC, issuerEvent())).status).toBe('duplicate');
+    expect(prevention.status().liabilitySettled).toBe(2);
+  });
+  it('a duplicate issuer for a stub (no committed checkout) never reaches prevention', async () => {
+    const { ingestion, prevention } = pipeline();
+    await ingestion.ingest(ISSUER_TOPIC, issuerEvent());
+    expect((await ingestion.ingest(ISSUER_TOPIC, issuerEvent())).status).toBe('duplicate');
+    expect(prevention.status().issuers).toBe(0);
+  });
+});

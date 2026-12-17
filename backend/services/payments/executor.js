@@ -329,5 +329,14 @@ export class PaymentsExecutor {
     this._emit({ type: 'payments.would_have_rollup', actor: ACTOR, subject: { kind: 'policy_pack', id: 'payments' }, summary, refs: [] });
   }
 
+  /** Waits for every item queued before this call (each is itself bounded by timeoutMs of the queue), at most timeoutMs
+   *  here: 'drained' | 'timeout'. Used by prevention.stop before the final rollup flush (review M2). Never throws. */
+  async drain({ timeoutMs = this.timeoutMs } = {}) {
+    let timer;
+    const r = await Promise.race([this._queue.then(() => 'drained', () => 'drained'), new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs); timer.unref?.(); })]);
+    clearTimeout(timer);
+    return r;
+  }
+
   status() { return { ...this.stats, rollupPending: this.rollup.total, queueDepth: this._depth }; }
 }
