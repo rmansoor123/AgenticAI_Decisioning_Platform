@@ -1,0 +1,334 @@
+// Plan P2 rulings 3-8, 11 (R2). Mode semantics x actions, forced shadow, "executed" writes payments tables only, idempotency
+// per (checkout, policy), liability settle, money, holds, audit. Adversarial cases for money and mode paths.
+import { describe, it, expect, vi } from 'vitest';
+import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
+import { PaymentsExecutor } from '../executor.js';
+import { ACTIONS_V1 } from './helpers/actions-v1.js';
+import { PAYMENTS_POLICIES, PAYMENTS_POLICY_IDS as P, POLICY_BY_ACTION } from '../policies/payments-pack.js';
+import { KEYED_HASH_RE } from '../../../agents/core/payment-risk/hashing.js';
+
+const registry = (mode = 'shadow', over = {}) => ({ get: (id) => { const p = PAYMENTS_POLICIES.find(x => x.policyId === id); return p ? { ...p, mode: over[id] ?? mode, version: 2 } : null; } });
+const controlsOff = { isKillSwitchOn: () => false };
+const DEV = 'dvk_' + 'd'.repeat(32);
+const CARD = 'cfp_' + 'c'.repeat(32);
+const checkout = (over = {}) => ({ checkoutId: 'CHK-EXEC-000001', eventId: 'PCE-EXEC-000001', ts: '2026-12-10T12:00:00.000Z', runId: 'PSIM-EXEC', simulated: true, buyerId: 'BYR-SECRETBUYER', merchantId: 'SLR-MERCH', cardFingerprint: CARD, deviceKey: DEV, ipKey: 'ipk_' + 'e'.repeat(32), bin: '990001', last4: '4242', amount: 49.99, issuer: null, ...over });
+const score = (band = 'grey', value = 45) => ({ value, band, weightsVersion: 'pay-weights-v0', factors: [] });
+function recordingDb() {
+  const db = fakeQueryDb();
+  const writes = [];
+  const wrap = (op) => async (table, ...rest) => { writes.push({ op, table }); return db[op](table, ...rest); };
+  return { db: { ...db, insert: wrap('insert'), update: wrap('update'), delete: wrap('delete') }, writes, raw: db };
+}
+const make = ({ mode = 'shadow', over = {}, controls = controlsOff, reg, audit = null, db = fakeQueryDb(), clock } = {}) =>
+  new PaymentsExecutor({ getDb: () => db, getRegistry: () => (reg === undefined ? registry(mode, over) : reg), getControls: () => controls, getAudit: () => audit, config: ACTIONS_V1, log: () => {}, ...(clock ? { clock } : {}) });
+const decide = (ex, { c = checkout(), band = 'grey', raw = null, basis } = {}) => ex.decide({ checkout: c, score: score(band), band, raw, ...(basis ? { basis } : {}) });
+
+describe('mode semantics (ruling 3) for every action', () => {
+  const cases = [['grey', 'require_3ds', 'challenge_required'], ['high', 'manual_review', 'review_required'], ['critical', 'decline', 'declined']];
+  it.each(cases)('band %s -> %s: shadow would_have, flag flagged, escalate review_queued, block executed, draft/retired nothing', async (band, action, state) => {
+    const expectOutcome = { shadow: ['would_have', null], flag: ['flagged', null], escalate: ['review_queued', 'review_required'], block: ['executed', state] };
+    for (const [mode, [outcome, preventionState]] of Object.entries(expectOutcome)) {
+      const [r] = await decide(make({ mode }), { band });
+      expect(r).toMatchObject({ policyId: POLICY_BY_ACTION[action], action, mode, outcome, wouldHave: outcome === 'would_have', preventionState, policyVersion: 2 });
+    }
+    for (const mode of ['draft', 'retired']) {
+      const ex = make({ mode });
+      expect(await decide(ex, { band })).toEqual([]);
+      expect(ex.status().policyOff).toBe(1);
+    }
+  });
+  it('velocity hold: shadow places a would_have hold; block places an executed hold; flag / escalate place none', async () => {
+    for (const [mode, holdOutcome] of [['shadow', 'would_have'], ['block', 'executed'], ['flag', null], ['escalate', null]]) {
+      const db = fakeQueryDb();
+      const [r] = await decide(make({ mode, db }), { band: 'low', raw: { device_cards_h24: 7 } });
+      expect(r.action).toBe('velocity_hold');
+      const holds = [...(db.tables.get('pay_holds')?.values() || [])].map(x => (typeof x.data === 'string' ? JSON.parse(x.data) : x.data));
+      expect(holds.map(h => h.outcome)).toEqual(holdOutcome ? [holdOutcome] : []);
+      if (holdOutcome) expect(r.holds).toEqual([{ holdId: holds[0].holdId, kind: 'device', expiresAt: '2026-12-11T12:00:00.000Z', existing: false }]);
+    }
+  });
+});
+
+describe('forced shadow (R2: fail-closed to shadow)', () => {
+  const reasons = async (opts) => (await decide(make({ mode: 'block', ...opts }), { band: 'critical' }))[0];
+  it.each([
+    ['no registry', { reg: null }, 'registry_unavailable'],
+    ['policy missing', { reg: { get: () => null } }, 'policy_not_registered'],
+    ['registry.get throws', { reg: { get: () => { throw new Error('boom'); } } }, 'registry_unreadable'],
+    ['kill switch on', { controls: { isKillSwitchOn: () => true } }, 'kill_switch'],
+    ['controls null with a registry', { controls: null }, 'kill_switch'],
+    ['isKillSwitchOn missing', { controls: {} }, 'kill_switch'],
+    ['isKillSwitchOn throws', { controls: { isKillSwitchOn: () => { throw new Error('x'); } } }, 'kill_switch'],
+    ['isKillSwitchOn returns a non-boolean', { controls: { isKillSwitchOn: () => 'no' } }, 'kill_switch']
+  ])('%s -> shadow would_have with reason %s, never executed', async (_n, opts, reason) => {
+    const r = await reasons(opts);
+    expect(r).toMatchObject({ mode: 'shadow', outcome: 'would_have', preventionState: null });
+    expect(r.reasonCodes).toContain(reason);
+  });
+  it('a throwing controls getter and a throwing registry getter force shadow too', async () => {
+    const ex = new PaymentsExecutor({ getDb: () => fakeQueryDb(), getRegistry: () => registry('block'), getControls: () => { throw new Error('x'); }, config: ACTIONS_V1, log: () => {} });
+    expect((await decide(ex, { band: 'critical' }))[0]).toMatchObject({ outcome: 'would_have', reasonCodes: expect.arrayContaining(['kill_switch']) });
+    const ex2 = new PaymentsExecutor({ getDb: () => fakeQueryDb(), getRegistry: () => { throw new Error('x'); }, getControls: () => controlsOff, config: ACTIONS_V1, log: () => {} });
+    expect((await decide(ex2, { band: 'critical' }))[0]).toMatchObject({ outcome: 'would_have', reasonCodes: expect.arrayContaining(['registry_unreadable']) });
+  });
+  it('an unknown mode records would_have with unknown_mode', async () => {
+    const [r] = await decide(make({ mode: 'enforce' }), { band: 'critical' });
+    expect(r).toMatchObject({ outcome: 'would_have', reasonCodes: expect.arrayContaining(['unknown_mode']) });
+  });
+});
+
+describe('"executed" changes payments tables only (ruling 4)', () => {
+  it('every action at block (incl. holds and a held later checkout) writes only pay_actions and pay_holds; no produce/publish', async () => {
+    const { db, writes } = recordingDb();
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = make({ mode: 'block', db, audit });
+    await decide(ex, { band: 'critical', raw: { device_cards_h24: 12, bin_small_m15: 11, declines_card_h24: 3 }, c: checkout({ amount: 3 }) });
+    await decide(ex, { band: 'high', c: checkout({ checkoutId: 'CHK-EXEC-000002', ts: '2026-12-10T12:10:00.000Z' }) });
+    await decide(ex, { band: 'grey', c: checkout({ checkoutId: 'CHK-EXEC-000003', ts: '2026-12-10T12:20:00.000Z', amount: 2 }) });
+    await ex.settleLiability(checkout({ issuer: { eventId: 'PIE-EXEC-000001', decision: 'approved', threeDS: 'frictionless', liabilityShift: true } }));
+    expect(writes.length).toBeGreaterThan(4);
+    expect([...new Set(writes.map(w => w.table))].sort()).toEqual(['pay_actions', 'pay_holds']);
+    expect(writes.some(w => w.op === 'delete')).toBe(false);
+    expect(audit.record.mock.calls.map(([e]) => e.type).every(t => t.startsWith('payments.'))).toBe(true);
+  });
+  it('rows carry the checkout id and codes only: no buyer, merchant, card, device, IP, BIN or last-4 value', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ mode: 'shadow', db });
+    await decide(ex, { band: 'critical', raw: { device_cards_h24: 12, bin_small_m15: 11, declines_card_h24: 4 }, c: checkout({ amount: 3 }) });
+    const rows = [...db.tables.get('pay_actions').values()].map(x => JSON.stringify(x.data ?? x));
+    expect(rows.length).toBe(2);
+    for (const r of rows) for (const v of ['BYR-SECRETBUYER', 'SLR-MERCH', CARD, DEV, 'ipk_', '990001', '4242', 'buyerId', 'merchantId']) expect(r).not.toContain(v);
+    const holds = [...db.tables.get('pay_holds').values()].map(x => (typeof x.data === 'string' ? JSON.parse(x.data) : x.data));
+    expect(holds.map(h => h.kind).sort()).toEqual(['bin', 'card', 'device']);
+    for (const h of holds) expect(h.kind === 'bin' ? /^99\d{4}$/.test(h.targetRef) : KEYED_HASH_RE.test(h.targetRef)).toBe(true);
+  });
+});
+
+describe('idempotency per (checkout, policy) (ruling 6)', () => {
+  it('re-delivery writes nothing new; pass 2 (agent raise) adds only the newly matching policy', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    expect((await decide(ex, { band: 'grey' })).map(r => r.policyId)).toEqual([P.THREE_DS]);
+    expect(await decide(ex, { band: 'grey' })).toEqual([]);
+    expect(ex.status().deduped).toBe(1);
+    const pass2 = await decide(ex, { band: 'high', basis: 'agent_raise' });
+    expect(pass2.map(r => [r.policyId, r.basis, r.band, r.deterministicBand])).toEqual([[P.REVIEW, 'agent_raise', 'high', 'high']]);
+    expect(await decide(ex, { band: 'high', basis: 'agent_raise' })).toEqual([]);
+    expect(db.tables.get('pay_actions').size).toBe(2);
+  });
+});
+
+describe('liability and money (ruling 5; adversarial)', () => {
+  it('pending until the issuer merges; settle is idempotent; a conflicting issuer never changes a settled row', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    const [r] = await decide(ex, { band: 'grey' });
+    expect(r.liability).toMatchObject({ carrier: 'pending', basis: 'issuer_pending', settledAt: null });
+    const issuer = { eventId: 'PIE-EXEC-000001', decision: 'approved', threeDS: 'not_attempted', liabilityShift: false };
+    expect(await ex.settleLiability(checkout({ issuer }))).toBe(1);
+    expect(await ex.settleLiability(checkout({ issuer }))).toBe(0);
+    expect(await ex.settleLiability(checkout({ issuer: { ...issuer, eventId: 'PIE-OTHER-000001', liabilityShift: true, threeDS: 'frictionless' } }))).toBe(0);
+    expect(ex.status().liabilityConflicts).toBe(1);
+    const row = await ex.actions.get(r.actionId);
+    expect(row.liability).toMatchObject({ carrier: 'merchant', basis: 'no_shift', issuerEventId: 'PIE-EXEC-000001' });
+  });
+  it('an issuer already merged (stub first) is priced at decision time', async () => {
+    const [r] = await decide(make(), { band: 'grey', c: checkout({ issuer: { eventId: 'PIE-X-000001', decision: 'approved', threeDS: 'challenge_passed', liabilityShift: true } }) });
+    expect(r.liability).toMatchObject({ carrier: 'issuer', basis: 'three_ds_shift' });
+  });
+  it.each([[12.35, 12.35], [0.1 + 0.2, 0.3], [NaN, null], [-5, null], [0, null], [50000.01, null], ['49.99', null]])('amount %p -> amountAtRisk %p (never negative)', async (amount, expected) => {
+    const [r] = await decide(make(), { band: 'grey', c: checkout({ amount }) });
+    expect(r.amountAtRisk).toBe(expected);
+    expect(r.reasonCodes.includes('amount_invalid')).toBe(expected === null);
+  });
+});
+
+describe('velocity holds (ruling 8)', () => {
+  it('a later checkout on a held device within the ttl is matched (held_target_device); after expiry it is not', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    await decide(ex, { band: 'low', raw: { device_cards_h24: 6 } });
+    const [m] = await decide(ex, { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-000002', ts: '2026-12-11T11:59:00.000Z' }) });
+    expect(m).toMatchObject({ policyId: P.VELOCITY_HOLD, reasonCodes: ['held_target_device'], heldBy: [{ kind: 'device' }] });
+    expect(await decide(ex, { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-000003', ts: '2026-12-11T12:00:00.000Z' }) })).toEqual([]);
+    expect(ex.status()).toMatchObject({ holdsPlaced: 1, heldMatches: 1 });
+  });
+  it('a BIN hold covers small amounts only; a second trigger while active places no second hold', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    await decide(ex, { band: 'low', raw: { bin_small_m15: 10 }, c: checkout({ amount: 1, deviceKey: null, cardFingerprint: null }) });
+    expect(await decide(ex, { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-000004', ts: '2026-12-10T12:05:00.000Z', amount: 50, deviceKey: 'dvk_' + 'z'.repeat(32), cardFingerprint: 'cfp_' + 'y'.repeat(32) }) })).toEqual([]);
+    const [m] = await decide(ex, { band: 'low', raw: { bin_small_m15: 12 }, c: checkout({ checkoutId: 'CHK-EXEC-000005', ts: '2026-12-10T12:06:00.000Z', amount: 2, deviceKey: 'dvk_' + 'x'.repeat(32), cardFingerprint: 'cfp_' + 'w'.repeat(32) }) });
+    expect(m.reasonCodes).toEqual(['trigger_bin_small_m15', 'held_target_bin']);
+    expect(m.holds).toEqual([expect.objectContaining({ kind: 'bin', existing: true })]);
+    expect(ex.status().holdsExisting).toBe(1);
+  });
+  it('hold classes never mix: a shadow hold does not hold a block-mode checkout', async () => {
+    const db = fakeQueryDb();
+    await decide(make({ db }), { band: 'low', raw: { device_cards_h24: 6 } });
+    expect(await decide(make({ db, mode: 'block' }), { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-000006', ts: '2026-12-10T12:30:00.000Z' }) })).toEqual([]);
+  });
+  it('a missing target key records hold_target_missing_<kind> and places nothing', async () => {
+    const [r] = await decide(make(), { band: 'low', raw: { device_cards_h24: 6 }, c: checkout({ deviceKey: null }) });
+    expect(r.reasonCodes).toContain('hold_target_missing_device');
+    expect(r.holds).toEqual([]);
+  });
+});
+
+describe('audit (ruling 11) and failure isolation', () => {
+  it('shadow rows roll up (counts only, at 200 or 5 min); flagged / review_queued / executed are individual entries', async () => {
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = make({ audit });
+    for (let i = 0; i < 200; i++) await decide(ex, { band: 'grey', c: checkout({ checkoutId: `CHK-EXEC-${String(i).padStart(6, '0')}` }) });
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    const [e] = audit.record.mock.calls[0];
+    expect(e).toMatchObject({ type: 'payments.would_have_rollup', summary: { total: 200, threeDs: 200, decline: 0, velocityHold: 0, review: 0 }, refs: [] });
+    const ex2 = make({ audit: { record: vi.fn() }, over: { [P.DECLINE]: 'block', [P.REVIEW]: 'flag', [P.THREE_DS]: 'escalate' } });
+    await decide(ex2, { band: 'critical' }); await decide(ex2, { band: 'high', c: checkout({ checkoutId: 'CHK-EXEC-777777' }) }); await decide(ex2, { band: 'grey', c: checkout({ checkoutId: 'CHK-EXEC-888888' }) });
+    expect(ex2.getAudit().record.mock.calls.map(([x]) => x.type)).toEqual(['payments.action_executed', 'payments.action_flagged', 'payments.review_queued']);
+    for (const [x] of ex2.getAudit().record.mock.calls) expect(JSON.stringify(x)).not.toMatch(/BYR-|SLR-|dvk_|cfp_|ipk_|990001/);
+  });
+  it('a throwing audit never changes the outcome; a failing store returns [] and counts failed (never throws)', async () => {
+    const ex = make({ mode: 'block', audit: { record: () => { throw new Error('audit down'); } } });
+    expect((await decide(ex, { band: 'critical' }))[0].outcome).toBe('executed');
+    expect(ex.status().auditFailed).toBe(1);
+    const bad = make({ db: { ...fakeQueryDb(), getById: async () => { throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); } } });
+    await expect(decide(bad, { band: 'grey' })).resolves.toEqual([]);
+    expect(bad.status()).toMatchObject({ failed: 1, lastFailureCode: 'ECONNRESET' });
+  });
+});
+
+describe('A7: holds are matched only in shadow and block', () => {
+  it('a shadow hold exists and the velocity policy is at flag (or escalate) -> no held match, []', async () => {
+    const db = fakeQueryDb();
+    await decide(make({ db }), { band: 'low', raw: { device_cards_h24: 6 } });
+    expect(db.tables.get('pay_holds').size).toBe(1);
+    for (const mode of ['flag', 'escalate']) {
+      const ex = make({ db, over: { [P.VELOCITY_HOLD]: mode } });
+      expect(await decide(ex, { band: 'low', c: checkout({ checkoutId: `CHK-EXEC-A7${mode.toUpperCase()}`, ts: '2026-12-10T12:30:00.000Z' }) })).toEqual([]);
+      expect(ex.status().heldMatches).toBe(0);
+    }
+    // control: the same later checkout in shadow is held
+    const [m] = await decide(make({ db }), { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-A7SHADOW', ts: '2026-12-10T12:30:00.000Z' }) });
+    expect(m.reasonCodes).toEqual(['held_target_device']);
+  });
+});
+
+describe('forced shadow under block (adversarial money/mode)', () => {
+  it.each([
+    ['kill switch on', { controls: { isKillSwitchOn: () => true } }],
+    ['controls null', { controls: null }],
+    ['controls unreadable', { controls: { isKillSwitchOn: () => { throw new Error('x'); } } }],
+    ['mode unreadable', { reg: { get: () => { throw new Error('x'); } } }],
+    ['mode null', { reg: { get: (id) => ({ ...PAYMENTS_POLICIES.find(x => x.policyId === id), mode: null, version: 2 }) } }]
+  ])('%s: every action records would_have, holds are would_have, no executed state anywhere', async (_n, opts) => {
+    const { db, writes, raw } = recordingDb();
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = make({ mode: 'block', db, audit, ...opts });
+    const recs = await decide(ex, { band: 'critical', raw: { device_cards_h24: 12, bin_small_m15: 11, declines_card_h24: 3 }, c: checkout({ amount: 3 }) });
+    expect(recs.map(r => r.action).sort()).toEqual(['decline', 'velocity_hold']);
+    for (const r of recs) expect(r).toMatchObject({ mode: 'shadow', outcome: 'would_have', wouldHave: true, preventionState: null });
+    const holds = [...raw.tables.get('pay_holds').values()].map(x => x.data);
+    expect(holds.length).toBe(3);
+    expect(holds.every(h => h.outcome === 'would_have')).toBe(true);
+    expect([...new Set(writes.map(w => w.table))].sort()).toEqual(['pay_actions', 'pay_holds']);
+    expect(ex.status().executed).toBe(0);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+  it('modeOf and killSwitchOn report the forced reading', () => {
+    expect(make({ mode: 'block', controls: null }).killSwitchOn()).toBe(true);
+    expect(make({ mode: 'block' }).killSwitchOn()).toBe(false);
+    expect(make({ mode: 'block', controls: null }).modeOf(P.DECLINE)).toEqual({ mode: 'shadow', version: 2, fallback: 'kill_switch' });
+    expect(make({ mode: 'block' }).modeOf(P.DECLINE)).toEqual({ mode: 'block', version: 2, fallback: null });
+  });
+});
+
+describe('idempotency under concurrency (ruling 6)', () => {
+  it('concurrent decide calls for one checkout write one row per policy and return each record once', async () => {
+    const db = fakeQueryDb({ slow: true });
+    const ex = make({ db, mode: 'block' });
+    const results = await Promise.all(Array.from({ length: 5 }, () => decide(ex, { band: 'critical', raw: { device_cards_h24: 9 } })));
+    expect(results.flat().map(r => r.policyId).sort()).toEqual([P.DECLINE, P.VELOCITY_HOLD].sort());
+    expect(db.tables.get('pay_actions').size).toBe(2);
+    expect(db.tables.get('pay_holds').size).toBe(1);
+    expect(ex.status()).toMatchObject({ executed: 2, deduped: 8, holdsPlaced: 1 });
+  });
+  it('concurrent triggers on one device from different checkouts place one hold (the rest reference it)', async () => {
+    const db = fakeQueryDb({ slow: true });
+    const ex = make({ db });
+    const recs = (await Promise.all([1, 2, 3].map(i => decide(ex, { band: 'low', raw: { device_cards_h24: 7 }, c: checkout({ checkoutId: `CHK-EXEC-CC000${i}`, ts: `2026-12-10T12:0${i}:00.000Z` }) })))).flat();
+    expect(recs).toHaveLength(3);
+    expect(db.tables.get('pay_holds').size).toBe(1);
+    expect(recs.map(r => r.holds[0].existing).sort()).toEqual([false, true, true]);
+    expect(new Set(recs.map(r => r.holds[0].holdId)).size).toBe(1);
+  });
+  it('a settle issued while a decide is in flight still settles the new row', async () => {
+    const db = fakeQueryDb({ slow: true });
+    const ex = make({ db });
+    const issuer = { eventId: 'PIE-EXEC-000009', decision: 'declined', threeDS: null, liabilityShift: false };
+    const [recs, n] = await Promise.all([decide(ex, { band: 'grey' }), ex.settleLiability(checkout({ issuer }))]);
+    expect(recs).toHaveLength(1);
+    expect(n).toBe(1);
+    expect((await ex.actions.get(recs[0].actionId)).liability).toMatchObject({ carrier: 'none', basis: 'not_authorized', issuerEventId: 'PIE-EXEC-000009' });
+  });
+});
+
+describe('fail-safe handling of the Task 3 null / false returns', () => {
+  it('an issuer with an unknown decision prices pending (no event id) and never settles a row', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    const odd = { eventId: 'PIE-ODD-000001', decision: 'maybe', threeDS: 'frictionless', liabilityShift: true };
+    const [r] = await decide(ex, { band: 'grey', c: checkout({ issuer: odd }) });
+    expect(r.liability).toEqual({ carrier: 'pending', basis: 'issuer_pending', threeDS: null, issuerEventId: null, settledAt: null });
+    expect(await ex.settleLiability(checkout({ issuer: odd }))).toBe(0);
+    expect((await ex.actions.get(r.actionId)).liability.carrier).toBe('pending');
+    expect(await ex.settleLiability(checkout({ issuer: { ...odd, decision: 'approved' } }))).toBe(1);
+  });
+  it('a sub-cent amount is not priced (amount_invalid) and does not satisfy a small-amount hold', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    const [r] = await decide(ex, { band: 'grey', c: checkout({ amount: 0.004 }) });
+    expect(r).toMatchObject({ amountAtRisk: null, reasonCodes: expect.arrayContaining(['amount_invalid']) });
+    await decide(ex, { band: 'low', raw: { bin_small_m15: 10 }, c: checkout({ checkoutId: 'CHK-EXEC-SUBC01', amount: 1, deviceKey: null, cardFingerprint: null }) });
+    expect(await decide(ex, { band: 'low', c: checkout({ checkoutId: 'CHK-EXEC-SUBC02', ts: '2026-12-10T12:01:00.000Z', amount: 0.004, deviceKey: null, cardFingerprint: null }) })).toEqual([]);
+  });
+  it.each([['2026-12-10 12:00:00'], ['not a time'], [null], ['2026-02-31T12:00:00.000Z']])('checkout ts %p: the velocity action records hold_invalid_<kind> and places no hold', async (ts) => {
+    const db = fakeQueryDb();
+    const [r] = await decide(make({ db, mode: 'block' }), { band: 'low', raw: { device_cards_h24: 7, declines_card_h24: 3 }, c: checkout({ ts }) });
+    expect(r).toMatchObject({ action: 'velocity_hold', outcome: 'executed', holds: [] });
+    expect(r.reasonCodes).toEqual(expect.arrayContaining(['hold_invalid_device', 'hold_invalid_card']));
+    expect(db.tables.get('pay_holds')?.size ?? 0).toBe(0);
+  });
+  it('a checkout without a usable id is refused (no row), counted as failed and never throws', async () => {
+    const db = fakeQueryDb();
+    const ex = make({ db });
+    for (const c of [checkout({ checkoutId: null }), checkout({ checkoutId: '' }), null, undefined]) await expect(ex.decide({ checkout: c, score: score(), band: 'grey' })).resolves.toEqual([]);
+    await expect(ex.decide()).resolves.toEqual([]);
+    expect(db.tables.get('pay_actions')?.size ?? 0).toBe(0);
+    expect(ex.status()).toMatchObject({ failed: 5, lastFailureCode: 'checkout_invalid' });
+    await expect(ex.settleLiability(null)).resolves.toBe(0);
+  });
+});
+
+describe('no identity values in logs or audit', () => {
+  it('a failure logs the checkout id and an error code only, never the error message or identity values', async () => {
+    const lines = [];
+    const err = Object.assign(new Error('row for BYR-SECRETBUYER card ' + CARD + ' 990001'), { code: 'XX001' });
+    const db = { ...fakeQueryDb(), getById: async () => { throw err; }, query: async () => { throw err; } };
+    const ex = new PaymentsExecutor({ getDb: () => db, getRegistry: () => registry('block'), getControls: () => controlsOff, getAudit: () => null, config: ACTIONS_V1, log: (m) => lines.push(m) });
+    await decide(ex, { band: 'critical', raw: { device_cards_h24: 9 } });
+    await ex.settleLiability(checkout({ issuer: { eventId: 'PIE-X-000002', decision: 'approved', threeDS: null, liabilityShift: false } }));
+    expect(lines.length).toBe(2);
+    for (const l of lines) {
+      expect(l).toContain('XX001');
+      expect(l).not.toMatch(/BYR-|SLR-|dvk_|cfp_|ipk_|990001|4242/);
+    }
+  });
+  it('a velocity hold at block audits codes only (no target values)', async () => {
+    const audit = { record: vi.fn(async () => {}) };
+    const ex = make({ mode: 'block', audit });
+    await decide(ex, { band: 'critical', raw: { device_cards_h24: 12, bin_small_m15: 11, declines_card_h24: 3 }, c: checkout({ amount: 3 }) });
+    expect(audit.record).toHaveBeenCalledTimes(2);
+    for (const [x] of audit.record.mock.calls) expect(JSON.stringify(x)).not.toMatch(/BYR-|SLR-|dvk_|cfp_|ipk_|990001|4242/);
+  });
+});
