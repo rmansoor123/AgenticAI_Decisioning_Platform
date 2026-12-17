@@ -67,3 +67,30 @@ describe('payments risk events subject (I3)', () => {
     expect(r.timeline).toBe(4);
   });
 });
+
+describe('P2 writes no new kind of risk event (plan P2 ruling 19)', () => {
+  it('the executor at every mode writes no risk_events row and no seller key; the seller-level tools still count zero', async () => {
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    const { PaymentsExecutor } = await import('../executor.js');
+    const { PAYMENTS_POLICIES } = await import('../policies/payments-pack.js');
+    const { ACTIONS_V1 } = await import('./helpers/actions-v1.js');
+    const dbs = [];
+    for (const mode of ['shadow', 'flag', 'escalate', 'block']) {
+      const db = fakeQueryDb();
+      dbs.push(db);
+      const ex = new PaymentsExecutor({ getDb: () => db, getRegistry: () => ({ get: (id) => ({ ...PAYMENTS_POLICIES.find(p => p.policyId === id), mode }) }), getControls: () => ({ isKillSwitchOn: () => false }), config: ACTIONS_V1, log: () => {} });
+      for (const band of ['grey', 'high', 'critical']) await ex.decide({ checkout: { checkoutId: `CHK-S-${band}`, ts: now, amount: 20, merchantId: MERCHANT, deviceKey: 'dvk_' + 'a'.repeat(32), runId: 'PSIM-S', simulated: true }, score: { value: 70, band }, band, raw: { device_cards_h24: 9 } });
+      expect(db.tables.has('risk_events')).toBe(false);
+      expect(JSON.stringify([...db.tables.values()].flatMap(t => [...t.values()]))).not.toMatch(/sellerId|SLR-PAYSUBJ/);
+    }
+    // A2 (not vacuous): the seller tools read every row the executor wrote at every mode, next to real payments risk rows
+    expect(dbs.every(db => (db.tables.get('pay_actions')?.size ?? 0) > 0)).toBe(true);
+    expect(dbs.some(db => (db.tables.get('pay_holds')?.size ?? 0) > 0)).toBe(true);
+    rows.length = 0;
+    for (let i = 1; i <= 4; i++) rows.push(payRow(i));
+    for (const db of dbs) for (const t of db.tables.values()) for (const { data } of t.values()) rows.push(data);
+    expect(rows.length).toBeGreaterThan(4);
+    const r = await readings();
+    expect([r.repeat, r.correlation, r.timeline]).toEqual([0, 0, 0]);
+  });
+});

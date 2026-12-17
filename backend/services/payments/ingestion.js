@@ -2,7 +2,8 @@
 /**
  * Kafka payments.checkout + payments.issuer -> pay_cards / pay_scores / pay_checkouts (plan P1 rulings 3, 6, 9, 11, 12).
  * Checkout order: validate (PAN guard first, strict keys) -> BIN table -> duplicate / conflict check -> card upsert ->
- * score (reads earlier rows only) -> pay_scores -> pay_checkouts LAST (the commit marker) -> risk event (high/critical).
+ * score (reads earlier rows only) -> pay_scores -> pay_checkouts LAST (the commit marker) -> risk event (high/critical)
+ * -> prevention pass 1 (P2; bounded, never fails the ingest; the issuer merge into a committed checkout settles liability).
  * Issuer events merge into the checkout row; one that arrives first creates a stub the checkout merges into. One serial
  * loop (the domain-neutral createSerialPollLoop) polls both consumer groups, so the two writers never interleave. Never throws; a failed attempt is retried once
  * and then counted (failed, lastFailureCode). Logs carry an event id and a code only (no payload, no card or address data,
@@ -14,7 +15,7 @@ import { percentiles } from '../../agents/core/account-security/stats.js';
 import { ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { createSerialPollLoop, DEFAULT_MAX_BACKOFF_MS } from '../../agents/core/payment-risk/poll-loop.js';
 import { findPanLike } from '../../agents/core/payment-risk/pan-guard.js';
-import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, errorCode } from './constants.js';
+import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, PREVENTION_TIMEOUT_MS, errorCode } from './constants.js';
 import { binInfo } from './bins.js';
 import { CheckoutStore, ScoreStore, CardStore } from './stores.js';
 import { CheckoutHistory } from './history.js';
@@ -49,12 +50,13 @@ export function toStoredCheckout(e, issuer, ingestedAt) {
 }
 
 export class PaymentsIngestion {
-  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, groupId, consumerId, pollMs, batch, clock, log });
+  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
+    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
+    this.prevention = null;
     this.groups = [];
     this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: DEFAULT_MAX_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuerMismatchDropped: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuerMismatchDropped: 0, preventionTimeouts: 0, preventionFailed: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
   }
 
   _reject(reason, eventId) {
@@ -117,7 +119,7 @@ export class PaymentsIngestion {
     if (existing && !stub) this.stats.issuerMismatchDropped++;
     const e = { ...event, cardInfo: { brand: info.brand, type: info.type, country: info.country }, deviceKey: this.hasher.hash('device', transient.deviceFingerprint), ipKey: this.hasher.hash('ip', transient.ip) };
     await this.stores.cards.upsert({ cardToken: e.card.token, fingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4, brand: info.brand, type: info.type, country: info.country, ts: e.ts, runId: e.runId, simulated: true });
-    const { raw: _raw, signal: _signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
+    const { raw, signal: _signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
     if (score.inputsUnavailable?.includes('ato_linkage')) this.stats.linkageUnavailable++;
     await this.stores.scores.put({ checkoutId: e.checkoutId, ts: e.ts, runId: e.runId, simulated: true, merchantId: e.merchantId, ...score });
     const now = new Date(this.clock()).toISOString();
@@ -128,6 +130,7 @@ export class PaymentsIngestion {
     this.stats.lastIngestedAt = now;
     if (Number.isFinite(score.computedMs)) { this.latencies.push(score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
     await this._riskEvent(row, score);
+    await this._prevent((p) => p.onCheckout({ checkout: row, score, raw }), e.eventId);   // pass 1 after the commit marker (ruling 9)
     return { status: 'ingested', eventId: cleanId(e.eventId), checkoutId: e.checkoutId, band: score.band };
   }
 
@@ -143,8 +146,29 @@ export class PaymentsIngestion {
       ? { ...existing, issuer: storedIssuer(i) }
       : { checkoutId: i.checkoutId, runId: i.runId, simulated: true, buyerId: i.accountId, pendingCheckout: true, issuer: storedIssuer(i) };
     await this.stores.checkouts.put(next);
+    if (existing?.eventId) await this._prevent((p) => p.onIssuer(next), i.eventId);   // settles pending liability (ruling 5); a stub never does
     if (existing) this.stats.issuerIngested++; else this.stats.issuerPending++;
     return { status: existing ? 'ingested' : 'pending', eventId: cleanId(i.eventId), checkoutId: i.checkoutId };
+  }
+
+  /** Plan P2 ruling 9: the prevention pipeline (null = off). Set by boot BEFORE ingestion.start (A6), so no checkout polled
+   *  at start is committed without its pass-1 decision. */
+  setPrevention(prevention) { this.prevention = prevention ?? null; }
+
+  /** Runs one prevention step bounded by preventionTimeoutMs; never throws, never fails the ingest. On timeout the step
+   *  keeps settling in the background (counted, logged by code). At-most-once: a crash here loses the decision. */
+  async _prevent(step, eventId) {
+    const p = this.prevention;
+    if (!p) return;
+    let timer;
+    const run = Promise.resolve().then(() => step(p)).then(() => 'done', (err) => {
+      this.stats.preventionFailed++;
+      this.log(`[payments] prevention failed for ${cleanId(eventId) ?? 'an event'}: ${errorCode(err)}`);
+      return 'failed';
+    });
+    const r = await Promise.race([run, new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), this.preventionTimeoutMs); timer.unref?.(); })]);
+    clearTimeout(timer);
+    if (r === 'timeout') { this.stats.preventionTimeouts++; this.log(`[payments] prevention_timeout for ${cleanId(eventId) ?? 'an event'}`); }
   }
 
   /** Never throws: a risk-event failure is counted and logged by code; the checkout stays committed. */
@@ -207,7 +231,7 @@ export class PaymentsIngestion {
   }
 }
 
-export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage } = {}) {
+export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage, preventionTimeoutMs } = {}) {
   const hasher = createKeyedHasher(secret);   // throws hash_key_invalid
   const stores = { checkouts: new CheckoutStore({ getDb }), scores: new ScoreStore({ getDb }), cards: new CardStore({ getDb }) };
   const atoLinkage = linkage === undefined ? new AtoLinkage({ getDb }) : linkage;
@@ -215,6 +239,6 @@ export function createPaymentsIngestion({ getDb, secret, scorer = null, weights 
     stores, hasher, linkage: atoLinkage, history: new CheckoutHistory({ checkouts: stores.checkouts, linkage: atoLinkage }),
     scorer: scorer ?? createPaymentsScorer(weights ? { weights } : {}),
     riskEvents: createRiskEventWriter({ getDb, ...(clock ? { clock } : {}), enabled: riskEventsEnabled }),
-    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {})
+    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {}), ...(preventionTimeoutMs ? { preventionTimeoutMs } : {})
   });
 }

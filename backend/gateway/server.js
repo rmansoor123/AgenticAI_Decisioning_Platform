@@ -1223,7 +1223,9 @@ await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, get
 // Payments P1 (docs/superpowers/specs/2026-12-16-payments-risk-design.md): Kafka payments.checkout + payments.issuer ingestion
 // with deterministic checkout scoring. Never blocks boot: PAYMENTS_HASH_KEY missing, Kafka down, PAYMENTS_INGESTION=false or
 // migration 026 missing -> ingestion OFF with a code on GET /api/payments/risk/status. Registers no policy (P2).
-await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType });
+// P2: prevention (PAYMENTS_PACK modes from the registry, real SafetyControls; shadow writes would-have records only;
+// PAYMENTS_PREVENTION=false or migration 027 missing -> OFF). The grey-zone agent runs only with PAYMENTS_AGENT_REVIEW=true.
+await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime });
 
 // Observability
 app.use('/api/observability', observabilityRouter);

@@ -7,8 +7,12 @@
  * ingestion module (which validates the weights at load / construction) is imported lazily, so a bad weights file is
  * weights_invalid:<code>; a start error stops the half-started ingestion -> start_failed:<code>. Reasons are codes only: the
  * key, error messages and payloads are never logged. A second start while running (or in flight) returns the same runtime.
+ * P2 prevention (plan P2 rulings 9, 15, 20) is prepared after the ingestion is created and attached BEFORE ingestion.start
+ * (A6); its rollup timer starts only once ingestion runs. It needs ingestion and migration 027, and is reached only by the
+ * dynamic import below (A19: a bad rules file fails the import -> config_invalid:<code>); every failure leaves it OFF with a
+ * code and never stops ingestion or the gateway.
  */
-import { isMissingPaymentsTable } from './tables.js';
+import { isMissingPaymentsTable, isMissingPreventionTable } from './tables.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, errorCode } from './constants.js';
 import { resolvePaymentsHashKey } from './hash-key.js';
 import { getPaymentsRuntime, setPaymentsRuntime } from './runtime.js';
@@ -30,8 +34,9 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, createIngestion = null, loadIngestion = () => import('./ingestion.js'), log = console.log }) {
-  const runtime = { ingestion: null, ingestionStatus: { enabled: false, reason: null } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), createReviewer = null, log = console.log }) {
+  const runtime = { ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' } };
+  let prepared = null;
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
     const disabled = String(env.PAYMENTS_INGESTION ?? 'true').toLowerCase() === 'false';
@@ -51,6 +56,8 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
             ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false' });
           } catch (err) { off(`weights_invalid:${errorCode(err)}`); }
           if (ingestion) {
+            // never fails the ingestion start: an unexpected throw is prevention start_failed:<code>
+            prepared = await preparePrevention(runtime, ingestion, { env, getDb, getSafetyRuntime, loadPrevention, createReviewer, log }).catch((err) => ({ reason: `start_failed:${errorCode(err)}` }));
             try {
               await ingestion.start({ streaming });
             } catch (err) {
@@ -70,8 +77,81 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   log(runtime.ingestionStatus.enabled
     ? `[payments] ingestion on (Kafka ${CHECKOUT_TOPIC} + ${ISSUER_TOPIC}, group ${INGESTION_GROUP}, key id ${runtime.ingestion.status?.().keyId ?? 'unknown'})`
     : `[payments] ingestion OFF: ${runtime.ingestionStatus.reason}`);
+  await finishPrevention(runtime, prepared, { env, log });
   setPaymentsRuntime(runtime);
   return runtime;
+}
+
+const stopQuietly = async (x) => { try { await x?.stop?.({ timeoutMs: 1000 }); } catch { /* best effort */ } };
+
+/** Prepares prevention after the ingestion exists and attaches it BEFORE ingestion.start (A6). Never throws: returns
+ *  { reason } (OFF) or { prevention, reviewer, safety }. The safety runtime is read at call time: no registry -> shadow
+ *  fallback, no controls with a registry -> kill switch (the executor's fail-safe). The grey-zone reviewer exists only when
+ *  PAYMENTS_AGENT_REVIEW is exactly 'true' (off by default; R3). The prevention modules are reached only by loadPrevention
+ *  (dynamic import, A19). */
+async function preparePrevention(runtime, ingestion, { env, getDb, getSafetyRuntime, loadPrevention, createReviewer, log }) {
+  if (String(env.PAYMENTS_PREVENTION ?? 'true').toLowerCase() === 'false') return { reason: 'disabled_by_env' };
+  try { await getDb().count('pay_actions'); await getDb().count('pay_holds'); } catch (err) { return { reason: isMissingPreventionTable(err) ? 'migration_027_missing' : `db_probe_failed:${errorCode(err)}` }; }
+  let mod;
+  try {
+    mod = await loadPrevention();
+    if (typeof mod?.createPaymentsPrevention !== 'function') throw Object.assign(new Error('prevention module has no createPaymentsPrevention'), { code: 'prevention_module_invalid' });
+  } catch (err) { return { reason: `config_invalid:${errorCode(err)}` }; }
+  const safety = () => { try { return (typeof getSafetyRuntime === 'function' ? getSafetyRuntime() : null) ?? null; } catch { return null; } };
+  let reviewer = null;
+  if (env.PAYMENTS_AGENT_REVIEW === 'true') {
+    try {
+      const factory = createReviewer ?? (async (o) => (await import('./review.js')).createPaymentsReviewer(o));
+      reviewer = await factory({ env, getDb, log });
+      runtime.reviewStatus = { enabled: true, reason: null };
+    } catch (err) {
+      runtime.reviewStatus = { enabled: false, reason: `start_failed:${errorCode(err)}` };
+      log(`[payments] grey-zone review OFF: ${errorCode(err)}`);
+    }
+  }
+  let prevention = null;
+  try {
+    prevention = mod.createPaymentsPrevention({ getDb, reviewer, log, getRegistry: () => safety()?.registry ?? null, getControls: () => safety()?.controls ?? null, getAudit: () => safety()?.audit ?? null });
+    ingestion.setPrevention?.(prevention);
+    return { prevention, reviewer, safety };
+  } catch (err) {
+    try { ingestion.setPrevention?.(null); } catch { /* best effort */ }
+    await stopQuietly(prevention);
+    await stopQuietly(reviewer);   // A18: a reviewer created before a failing prevention never leaks
+    return { reason: `start_failed:${errorCode(err)}` };
+  }
+}
+
+/** After the ingestion start: starts the rollup timer and publishes prevention, or reports why it is OFF (logged by code). */
+async function finishPrevention(runtime, prepared, { env, log }) {
+  // With prevention OFF the reviewer is not running: a reviewer factory failure keeps its start_failed code; otherwise
+  // PAYMENTS_AGENT_REVIEW=true reads prevention_off (the default stays disabled_by_env).
+  const reviewOff = () => { if (!String(runtime.reviewStatus.reason ?? '').startsWith('start_failed:') && env.PAYMENTS_AGENT_REVIEW === 'true') runtime.reviewStatus = { enabled: false, reason: 'prevention_off' }; };
+  const off = (reason) => {
+    runtime.prevention = null;
+    runtime.preventionStatus = { enabled: false, reason };
+    reviewOff();
+    log(`[payments] prevention OFF: ${reason}`);
+  };
+  if (!runtime.ingestion) {
+    await stopQuietly(prepared?.prevention ?? prepared?.reviewer);   // prepared but never started: stops its reviewer too
+    runtime.preventionStatus = { enabled: false, reason: 'ingestion_off' };
+    reviewOff();
+    return;
+  }
+  if (!prepared?.prevention) return off(prepared?.reason ?? 'not_started');
+  const { prevention, reviewer, safety } = prepared;
+  try {
+    prevention.start();
+    runtime.prevention = prevention;
+    runtime.preventionStatus = { enabled: true, reason: null };
+    log(safety()?.registry ? '[payments] prevention on (policy modes from the registry)' : '[payments] prevention on (no policy registry: shadow fallback, nothing is executed)');
+    if (reviewer) { const c = reviewer.status?.()?.caps ?? {}; log(`[payments] grey-zone review on (caps: ${c.maxPerRun ?? '?'}/run, ${c.maxPerHour ?? '?'}/hour, $${c.dailyBudgetUsd ?? '?'}/day)`); }
+  } catch (err) {
+    try { runtime.ingestion.setPrevention?.(null); } catch { /* best effort */ }
+    await stopQuietly(prevention);   // also stops the reviewer (A18)
+    off(`start_failed:${errorCode(err)}`);
+  }
 }
 
 export async function stopPaymentsServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log } = {}) {
@@ -86,6 +166,15 @@ export async function stopPaymentsServices({ timeoutMs = STOP_TIMEOUT_MS, log = 
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
     const r = await Promise.race([Promise.resolve().then(() => ingestion.stop()).then(() => 'stopped', (err) => { log(`[payments] ingestion stop failed: ${errorCode(err)}`); return 'failed'; }), timeout]);
     if (r === 'timeout') log('[payments] ingestion stop: stop_timeout');
+    // Prevention after ingestion (no hook runs once the loop stopped), within the same bounded wait; a runtime without
+    // prevention (P1 shape) behaves as before. After an ingestion stop timeout the flush is started but not awaited.
+    const prevention = runtime.prevention;
+    if (runtime.preventionStatus || prevention) { runtime.prevention = null; runtime.preventionStatus = { enabled: false, reason: 'stopped' }; }
+    if (!prevention) return r;
+    const stopping = Promise.resolve().then(() => prevention.stop({ timeoutMs: 1000 })).then(() => 'stopped', (err) => { log(`[payments] prevention stop failed: ${errorCode(err)}`); return 'failed'; });
+    if (r === 'timeout') return r;
+    const p = await Promise.race([stopping, timeout]);
+    if (p === 'timeout') { log('[payments] prevention stop: stop_timeout'); return 'timeout'; }
     return r;
   } finally {
     clearTimeout(timer);

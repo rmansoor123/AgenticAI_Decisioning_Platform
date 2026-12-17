@@ -14,3 +14,6 @@ export const RISK_EVENT_DOMAIN = 'payments';
 export const RISK_EVENT_TYPE = 'CHECKOUT_SCORED';       // spec §9 kind checkout_scored, in the existing upper-case convention
 export const RISK_EVENT_BANDS = Object.freeze(['high', 'critical']);
 export const RISK_EVENTS_MAX_PER_HOUR = 1000;
+
+/** Ingestion waits at most this long for the prevention hook, then lets it settle in the background (plan P2 ruling 9). */
+export const PREVENTION_TIMEOUT_MS = 2000;

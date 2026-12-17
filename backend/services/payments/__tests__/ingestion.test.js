@@ -268,3 +268,42 @@ describe('consumer loop', () => {
     } finally { restore(); }
   });
 });
+
+describe('prevention hook (plan P2 ruling 9)', () => {
+  const mk = (prevention, extra = {}) => {
+    const db = fakeQueryDb();   // one db per ingestion (getDb must return the same instance every call)
+    const ing = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, linkage: null, riskEventsEnabled: false, log: () => {}, ...extra });
+    ing.setPrevention(prevention);
+    return ing;
+  };
+  it('runs after the commit marker with the stored row, the stored score and the in-memory raw values', async () => {
+    const seen = [];
+    const ing = mk({ onCheckout: vi.fn(async (a) => { seen.push(a); return []; }), onIssuer: vi.fn(async () => 0) });
+    expect((await ing.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].checkout).toMatchObject({ checkoutId: 'CHK-TEST-000001', eventId: 'PCE-TEST-000001' });
+    expect(seen[0].score).not.toHaveProperty('raw');
+    expect(seen[0].score).not.toHaveProperty('signal');
+    expect(Object.keys(seen[0].raw)).toContain('device_cards_h24');
+    expect(await ing.stores.checkouts.get('CHK-TEST-000001')).toBeTruthy();   // committed before the hook ran
+  });
+  it('a throwing or hanging prevention never fails the ingest (counted; bounded wait)', async () => {
+    const thrower = mk({ onCheckout: async () => { throw Object.assign(new Error('x'), { code: 'EBOOM' }); }, onIssuer: async () => 0 });
+    expect((await thrower.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
+    expect(thrower.status()).toMatchObject({ preventionFailed: 1, preventionTimeouts: 0, failed: 0 });
+    const hang = mk({ onCheckout: () => new Promise(() => {}), onIssuer: async () => 0 }, { preventionTimeoutMs: 20 });
+    expect((await hang.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
+    expect(hang.status().preventionTimeouts).toBe(1);
+  });
+  it('an issuer merged into a committed checkout calls onIssuer with the merged row; without prevention nothing changes', async () => {
+    const onIssuer = vi.fn(async () => 0);
+    const ing = mk({ onCheckout: async () => [], onIssuer });
+    await ing.ingest(CHECKOUT_TOPIC, checkoutEvent());
+    await ing.ingest(ISSUER_TOPIC, issuerEvent());
+    expect(onIssuer).toHaveBeenCalledWith(expect.objectContaining({ checkoutId: 'CHK-TEST-000001', issuer: expect.objectContaining({ eventId: 'PIE-TEST-000001' }) }));
+    const plainDb = fakeQueryDb();
+    const plain = createPaymentsIngestion({ getDb: () => plainDb, secret: TEST_KEY, linkage: null, riskEventsEnabled: false, log: () => {} });
+    expect((await plain.ingest(CHECKOUT_TOPIC, checkoutEvent())).status).toBe('ingested');
+    expect(plain.status()).toMatchObject({ preventionFailed: 0, preventionTimeouts: 0 });
+  });
+});
