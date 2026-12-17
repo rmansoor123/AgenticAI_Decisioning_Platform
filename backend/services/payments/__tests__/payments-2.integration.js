@@ -419,7 +419,10 @@ describe('Payments P2 on the production stack (TS-PAY-* shadow, read-only regist
     expect(r.done + r.skipped).toBe(prevention.status().reviewsQueued);
     for (const s of withAgent) {
       expect(s.band).toBe('grey');
-      expect(Object.keys(s.agent).sort()).toEqual(['agentId', 'band', 'raised', 'reason', 'reviewedAt', 'status', 'verdict', 'version']);
+      // escalated / overriddenBy: the live fix (60b7748) records an agent-policy escalation (e.g. POL-004) as codes; it never raises
+      expect(Object.keys(s.agent).sort()).toEqual(['agentId', 'band', 'escalated', 'overriddenBy', 'raised', 'reason', 'reviewedAt', 'status', 'verdict', 'version']);
+      expect(s.agent.overriddenBy.every(c => /^[A-Z0-9_-]{1,32}$/.test(c))).toBe(true);
+      if (s.agent.escalated) expect(s.agent.raised).toBe(false);
       expect(s.agent).toMatchObject({ version: AGENT_REVIEW_VERSION, agentId: REVIEW_AGENT_ID });
       expect(['done', 'skipped']).toContain(s.agent.status);
       if (s.agent.verdict !== null) expect(AGENT_VERDICTS).toContain(s.agent.verdict);
