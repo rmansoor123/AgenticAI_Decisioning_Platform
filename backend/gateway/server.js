@@ -364,6 +364,7 @@ import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-
 import { initSafety } from '../agents/core/safety/bootstrap.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { ATO_PACK } from '../services/ato/policies/ato-pack.js';
+import { registerPaymentsPack } from '../services/payments/policies/register-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
 import { getSafetyRuntime } from '../agents/core/safety/index.js';
 import { AutoDemoter, startAutoDemotion } from '../agents/core/safety/auto-demotion.js';
@@ -489,6 +490,9 @@ try {
   registerGovernanceExtension(atoGovernanceExtension);   // ATO-4: coverage, controls, fairness scope and the ato-risk-v1 card (injected like the pack)
   const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });
   if (safetyRuntime) {
+    // Payments P2: PAYMENTS_PACK (4 checkout-friction policies, shadow) through the bootstrap's pack path (mergePacks +
+    // registry.register; never overwrites a mode). A failure leaves payments prevention in its shadow fallback.
+    try { await registerPaymentsPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[payments] PAYMENTS_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
     const autoDemoter = new AutoDemoter({
       registry: safetyRuntime.registry,
