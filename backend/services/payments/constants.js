@@ -21,7 +21,11 @@ export const PREVENTION_TIMEOUT_MS = 2000;
 /** Circuit breaker of the prevention pipeline (review I1): P1 ingestion never degrades because of prevention. Pass 1 (and
  *  the issuer settle) is skipped at once while the executor queue holds this many items, or for the cool-down after this
  *  many consecutive slow (> PREVENTION_TIMEOUT_MS) or failed steps; then one probe half-opens it. */
-export const PREVENTION_MAX_QUEUE_DEPTH = 50;
+/** Controller ruling (final fix I1 follow-up): with the admission-only hand-off a normal Kafka backlog burst (P1's live run
+ *  ingested ~700 checkouts in seconds) queues hundreds of steps, so the queue-full bound is 5,000 queued steps. Memory-bounded:
+ *  each entry is a small reference (a closure over the checkout row already in memory); steps are skipped only under extreme
+ *  overload. The slow-step breaker is unchanged. */
+export const PREVENTION_MAX_QUEUE_DEPTH = 5000;
 export const PREVENTION_BREAKER_FAILURES = 3;
 export const PREVENTION_BREAKER_COOLDOWN_MS = 30000;
 

@@ -4,8 +4,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 import { createPaymentsIngestion } from '../ingestion.js';
-import { createPaymentsPrevention, PaymentsPrevention } from '../prevention.js';
-import { CHECKOUT_TOPIC, ISSUER_TOPIC } from '../constants.js';
+import { createPaymentsPrevention, PaymentsPrevention, BREAKER_DEFAULTS } from '../prevention.js';
+import { CHECKOUT_TOPIC, ISSUER_TOPIC, PREVENTION_MAX_QUEUE_DEPTH } from '../constants.js';
 import { PAYMENTS_POLICIES } from '../policies/payments-pack.js';
 import { checkoutEvent, issuerEvent, TEST_KEY } from './helpers/events.js';
 import { ACTIONS_V1 } from './helpers/actions-v1.js';
@@ -410,4 +410,51 @@ describe('final fix M6: bounded settle sweep of liability left pending', () => {
       expect(p.status().sweeps).toBe(1);
     } finally { vi.useRealTimers(); }
   });
+});
+
+describe('controller ruling: queue-full bound 5,000 (a backlog burst is queued, not skipped)', () => {
+  const highScorer = { weights: {}, score: async () => ({ value: 70, band: 'high', floors: [], factors: [], weightsVersion: 'pay-weights-v0', featuresVersion: 'pay-features-v1', bands: { greyFrom: 30, highFrom: 60, criticalFrom: 85 }, inputsUnavailable: [], truncated: [], computedMs: 1, raw: { device_cards_h24: 1, bin_small_m15: 0, declines_card_h24: 0 }, signal: {} }) };
+  const id = (i) => `CHK-TEST-${String(i).padStart(6, '0')}`;
+
+  it('the default bound is 5,000 queued steps', () => {
+    expect(PREVENTION_MAX_QUEUE_DEPTH).toBe(5000);
+    expect(BREAKER_DEFAULTS.maxQueueDepth).toBe(5000);
+  });
+  it('a burst of 1,000 checkouts with fast steps: no queue_full skip; exactly one pass-1 record each, in ingest order', async () => {
+    const base = fakeQueryDb({ recordCalls: false });
+    const order = [];
+    const db = { ...base, insert: async (t, pk, rid, data) => { if (t === 'pay_actions') order.push(data.checkoutId); return base.insert(t, pk, rid, data); } };
+    const ingestion = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, scorer: highScorer, linkage: null, riskEventsEnabled: false, log: () => {} });
+    const prevention = createPaymentsPrevention({ getDb: () => db, getRegistry: () => shadowRegistry, getControls: () => controlsOff, getAudit: () => null, config: ACTIONS_V1, log: () => {} });
+    ingestion.setPrevention(prevention);
+    const N = 1000;
+    let maxDepth = 0;
+    for (let i = 1; i <= N; i++) {
+      expect((await ingestion.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: `PCE-TEST-${String(i).padStart(6, '0')}`, checkoutId: id(i) }))).status).toBe('ingested');
+      maxDepth = Math.max(maxDepth, prevention.status().queueDepth);
+    }
+    expect(await prevention.drain({ timeoutMs: 30000 })).toBe('drained');
+    const expected = Array.from({ length: N }, (_, i) => id(i + 1));
+    expect(order).toEqual(expected);
+    expect(rows(base, 'pay_actions').map(a => a.checkoutId).sort()).toEqual(expected);
+    expect(prevention.status()).toMatchObject({ checkouts: N, decided: N, skippedQueueFull: 0, skippedBreaker: 0, breakerTrips: 0, queueDepth: 0, inFlight: 0 });
+    expect(maxDepth).toBeGreaterThan(0);   // the burst really queued behind the FIFO
+  }, 60000);
+  it('a burst beyond the bound skips the excess at once and counts it; the admitted steps still all land', async () => {
+    const base = fakeQueryDb({ recordCalls: false });
+    let open;
+    const gate = new Promise((r) => { open = r; });
+    const db = { ...base, getById: async (...a) => { await gate; return base.getById(...a); } };   // every step waits until released
+    const p = createPaymentsPrevention({ getDb: () => db, getRegistry: () => shadowRegistry, getControls: () => controlsOff, getAudit: () => null, config: ACTIONS_V1, log: () => {} });
+    p.executor.timeoutMs = 600000;
+    const extra = 7;
+    const results = [];
+    for (let i = 1; i <= PREVENTION_MAX_QUEUE_DEPTH + extra; i++) results.push(p.admitCheckout({ checkout: { checkoutId: id(i), ts: '2026-12-10T12:00:00.000Z', amount: 20, runId: 'PSIM-TEST', simulated: true, issuer: null }, score: { value: 70, band: 'high' }, raw: {} }));
+    expect(results.filter(r => r.admitted)).toHaveLength(PREVENTION_MAX_QUEUE_DEPTH);
+    expect(results.filter(r => !r.admitted).every(r => r.skip === 'queue_full')).toBe(true);
+    expect(p.status()).toMatchObject({ skippedQueueFull: extra, checkouts: PREVENTION_MAX_QUEUE_DEPTH + extra, queueDepth: PREVENTION_MAX_QUEUE_DEPTH });
+    open();
+    expect(await p.drain({ timeoutMs: 60000 })).toBe('drained');
+    expect(base.tables.get('pay_actions').size).toBe(PREVENTION_MAX_QUEUE_DEPTH);
+  }, 120000);
 });

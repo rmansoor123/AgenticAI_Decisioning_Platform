@@ -9,7 +9,7 @@
  * Hand-off (final fix I1): ingestion waits only for the synchronous admission of a step (breaker check + enqueue into the
  * executor's serial FIFO; admitCheckout / admitIssuer), never for its database reads and writes. Order is kept by the FIFO:
  * items run one at a time in ingestion order, so hold matching sees every earlier decision and an issuer settle runs after
- * its checkout's pass 1. The breaker's queue bound (PREVENTION_MAX_QUEUE_DEPTH) caps the backlog. Still at-most-once.
+ * its checkout's pass 1. The breaker's queue bound (PREVENTION_MAX_QUEUE_DEPTH, 5,000 steps) caps the backlog. Still at-most-once.
  * Amendments: the executor always gets a canonical UTC ISO ts (A20; pay_actions.ts is compared as text); a pass 1 that
  * lands after the issuer merge settles its own pending rows from the stored checkout (A13); a decide_timeout is state
  * unknown, so a decision is never retried (A21: the executor answers [] and first-decision-wins still holds).
