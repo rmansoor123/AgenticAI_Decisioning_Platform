@@ -2,7 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import { summarizeLosses, LOSS_DISCLOSURES } from '../disputes/loss-summary.js';
 
-const l = (lossId, source, basis, cents, attribution = {}) => ({ lossId, source, basis, amountCents: cents, attribution: { reasonCategory: null, band: null, topFactor: null, carrier: null, ...attribution } });
+// A realised loss is a posted payments row or an ATO mirror row (posting null, ATO never posted one): fix round 1 (I2).
+const l = (lossId, source, basis, cents, attribution = {}, posting = source === 'ato_funds_lost' ? null : { status: 'posted' }) => ({ lossId, source, basis, amountCents: cents, posting, attribution: { reasonCategory: null, band: null, topFactor: null, carrier: null, ...attribution } });
 describe('summarizeLosses', () => {
   it('sums in cents, by source / basis / category / band / factor / carrier, splits simulated decisions, reports recoveries', () => {
     const s = summarizeLosses({
@@ -24,5 +25,26 @@ describe('summarizeLosses', () => {
     expect(s.recovered).toEqual({ count: 1, usd: 7, basis: 'simulated_issuer' });
     expect(s.disclosures).toEqual(LOSS_DISCLOSURES);
     expect(LOSS_DISCLOSURES).toContain('issuer_decisions_simulated');
+  });
+});
+
+describe('summarizeLosses counts only posted, balanced rows as losses (fix round 1, I2)', () => {
+  it('refused, pending and imbalanced rows are reported as counts apart, never as loss amounts', () => {
+    const s = summarizeLosses({
+      losses: [
+        l('a', 'write_off', 'analyst', 2000),
+        l('r', 'write_off', 'analyst', 1000, {}, { status: 'refused', code: 'key_conflict' }),
+        l('p', 'refund', 'analyst', 500, {}, { status: 'pending' }),
+        l('i', 'chargeback_lost', 'simulated_issuer', 700, {}, { status: 'imbalanced' }),
+        l('n', 'write_off', 'analyst', 300, {}, null),
+        l('m', 'ato_funds_lost', 'ato_recovery', 900)
+      ]
+    });
+    expect(s.count).toBe(2);
+    expect(s.totalUsd).toBe(29);
+    expect(s.bySource).toMatchObject({ write_off: { count: 1, usd: 20 }, refund: { count: 0, usd: 0 }, chargeback_lost: { count: 0, usd: 0 }, ato_funds_lost: { count: 1, usd: 9 } });
+    expect(s.split).toEqual({ simulatedDecisionUsd: 0, deterministicUsd: 29 });
+    expect(s.unposted).toEqual({ count: 4, pending: 1, refused: 1, imbalanced: 1, other: 1 });
+    expect(JSON.stringify(s.unposted)).not.toMatch(/usd/i);
   });
 });

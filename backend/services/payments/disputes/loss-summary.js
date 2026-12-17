@@ -15,7 +15,17 @@ function group(losses, keyOf, seed = []) {
 }
 
 export function summarizeLosses({ losses, disputes = [], truncated = false }) {
-  const valid = losses.filter(l => Number.isInteger(l?.amountCents) && l.amountCents > 0);
+  // Fix round 1 (I2): a loss is a posted payments row or an ATO mirror row (posting null: ATO never posted one); refused,
+  // pending and imbalanced rows (and a payments row without a posting) are reported apart as counts, never as amounts.
+  const realised = (l) => l.posting?.status === 'posted' || (l.source === 'ato_funds_lost' && l.posting == null);
+  const rows = losses.filter(l => Number.isInteger(l?.amountCents) && l.amountCents > 0);
+  const valid = rows.filter(realised);
+  const unposted = { count: 0, pending: 0, refused: 0, imbalanced: 0, other: 0 };
+  for (const l of rows.filter(r => !realised(r))) {
+    unposted.count++;
+    const st = l.posting?.status;
+    unposted[['pending', 'refused', 'imbalanced'].includes(st) ? st : 'other']++;
+  }
   const total = valid.reduce((s, l) => s + l.amountCents, 0);
   const simulated = valid.filter(l => l.basis === 'simulated_issuer').reduce((s, l) => s + l.amountCents, 0);
   const factors = Object.entries(group(valid, l => l.attribution?.topFactor)).sort((a, b) => b[1].usd - a[1].usd || a[0].localeCompare(b[0])).slice(0, TOP_FACTORS);
@@ -27,6 +37,6 @@ export function summarizeLosses({ losses, disputes = [], truncated = false }) {
     byTopFactor: Object.fromEntries(factors), byCarrier: group(valid, l => l.attribution?.carrier),
     split: { simulatedDecisionUsd: usdOf(simulated), deterministicUsd: usdOf(total - simulated) },
     recovered: { count: won.length, usd: usdOf(won.reduce((s, d) => s + d.amountCents, 0)), basis: 'simulated_issuer' },
-    truncated: truncated === true, disclosures: LOSS_DISCLOSURES
+    unposted, truncated: truncated === true, disclosures: LOSS_DISCLOSURES
   };
 }

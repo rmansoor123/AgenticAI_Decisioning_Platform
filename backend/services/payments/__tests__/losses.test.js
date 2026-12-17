@@ -6,7 +6,7 @@ const { dbRef } = vi.hoisted(() => ({ dbRef: { current: null } }));
 vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => dbRef.current }));
 import ledgerModule from '../../financial-platform/services/ledger.js';
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
-import { PaymentsLedger } from '../disputes/ledger-adapter.js';
+import { PaymentsLedger, PostingRefused } from '../disputes/ledger-adapter.js';
 import { LossService, LossError, attributionOf, ANALYST_LOSS_REASONS } from '../disputes/losses.js';
 import { createDisputeRiskEventWriter } from '../disputes/risk-events.js';
 import { disputeIdFor, lossIdFor, postingKeyFor, reviewerIdOf, LOSS_ID_RE } from '../disputes/ids.js';
@@ -152,5 +152,50 @@ describe('amendments A2, A3, A12, A14', () => {
     expect(table('risk_events')).toHaveLength(0);
     expect(audit.record).not.toHaveBeenCalled();
     expect(await losses.capacityCents({ checkout: { checkoutId: 'CHK-TEST-000001', amount: 49.99 } })).toBe(4999);   // a refused row holds no capacity
+  });
+});
+
+describe('chargeback loss postings hold checkout capacity (fix round 1, I1 / A16)', () => {
+  const opened = async (disputeId) => (await ledger.post({ kind: 'opened', ref: disputeId, amountCents: 4999, maxCents: 4999, simulated: true })).record;
+  async function lostDispute(ref, extra = {}) {
+    const disputeId = disputeIdFor(ref);
+    const row = { disputeId, checkoutId: 'CHK-TEST-000001', merchantId: 'SLR-TESTONE', state: 'lost', amountCents: 4999, runId: 'PSIM-TEST', simulated: true, followUpsDone: false, postings: { opened: await opened(disputeId), lost: { kind: 'lost', postingKey: postingKeyFor('lost', disputeId), status: 'pending', amountCents: 4999 } }, ...extra };
+    await db.insert('pay_disputes', 'dispute_id', disputeId, row);
+    return row;
+  }
+  const lossRows = () => table('financial_ledger').filter(r => r.accountType === 'FRAUD_LOSS');
+  it('two lost disputes on one checkout posted concurrently: one posts, the second is refused over_amount', async () => {
+    const [a, b] = [await lostDispute('PDR-CAP-A'), await lostDispute('PDR-CAP-B')];
+    const res = await Promise.allSettled([a, b].map(d => losses.postChargebackLoss({ dispute: d, kind: 'lost', amountCents: 4999, prior: d.postings })));
+    expect(res.filter(r => r.status === 'fulfilled').map(r => r.value.status)).toEqual(['posted']);
+    const refused = res.find(r => r.status === 'rejected').reason;
+    expect(refused).toBeInstanceOf(PostingRefused);
+    expect(refused.code).toBe('over_amount');
+    expect(lossRows().reduce((s, r) => s + Math.round(r.amount * 100), 0)).toBe(4999);
+  });
+  it('a posted lost posting without a loss row yet holds capacity (other disputes and analyst losses see it)', async () => {
+    const a = await lostDispute('PDR-CAP-C');
+    const r = await losses.postChargebackLoss({ dispute: a, kind: 'lost', amountCents: 4999, prior: a.postings });
+    await db.update('pay_disputes', 'dispute_id', a.disputeId, { ...a, postings: { ...a.postings, lost: r.record } });   // no loss row written yet
+    const b = await lostDispute('PDR-CAP-D');
+    await expect(losses.postChargebackLoss({ dispute: b, kind: 'lost', amountCents: 4999, prior: b.postings })).rejects.toMatchObject({ code: 'over_amount' });
+    expect(await losses.capacityCents({ checkout: { checkoutId: 'CHK-TEST-000001', amount: 49.99 } })).toBe(0);
+    expect(await losses.capacityCents({ checkout: { checkoutId: 'CHK-TEST-000001', amount: 49.99 }, exceptDisputeId: a.disputeId })).toBe(4999);   // b's pending intent holds nothing (no ledger rows)
+    // once the loss row exists the amount is counted once, not twice
+    await losses.recordChargebackLoss({ dispute: { ...a, postings: { ...a.postings, lost: r.record }, outcome: { decidedBy: 'simulated_issuer', at: '2026-12-20T12:10:00.000Z' } } });
+    await db.delete('pay_disputes', 'dispute_id', b.disputeId);
+    expect(await losses.capacityCents({ checkout: { checkoutId: 'CHK-TEST-000001', amount: 49.99 }, exceptDisputeId: a.disputeId })).toBe(4999);
+    expect(await losses.capacityCents({ checkout: { checkoutId: 'CHK-TEST-000001', amount: 49.99 } })).toBe(0);
+  });
+  it('a refused or not-yet-written intent holds no capacity; withCheckoutLock is the shared per-checkout lock', async () => {
+    const a = await lostDispute('PDR-CAP-E', { postings: undefined });
+    await db.update('pay_disputes', 'dispute_id', a.disputeId, { ...a, postings: { lost: { kind: 'lost', status: 'refused', code: 'over_amount', amountCents: 4999 } } });
+    expect(await losses.capacityCents({ checkout: { checkoutId: 'CHK-TEST-000001', amount: 49.99 } })).toBe(4999);
+    const order = [];
+    await Promise.all([
+      losses.withCheckoutLock('CHK-TEST-000001', async () => { order.push('a1'); await new Promise(r => setTimeout(r, 5)); order.push('a2'); }),
+      losses.withCheckoutLock('CHK-TEST-000001', async () => { order.push('b'); })
+    ]);
+    expect(order).toEqual(['a1', 'a2', 'b']);
   });
 });

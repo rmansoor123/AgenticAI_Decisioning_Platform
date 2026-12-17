@@ -58,15 +58,49 @@ export class LossService {
   _now() { return new Date(this.clock()).toISOString(); }
   _fail(err) { this.stats.failed++; this.stats.lastFailureCode = errorCode(err); }
 
-  /** Remaining loss capacity of a checkout in cents: its amount minus every payments loss row on it that is not refused
-   *  (pending counts: it may still land). exceptLossId leaves one row out (resuming that row's own posting). */
-  async capacityCents({ checkout, exceptLossId = null }) {
+  /** The shared per-checkout lock (amendment A16): every capacity check and every loss posting of a checkout (analyst
+   *  write-offs and refunds here, chargeback loss postings through postChargebackLoss) runs inside it. Not re-entrant. */
+  withCheckoutLock(checkoutId, fn) { return this.withLock(`checkout:${checkoutId}`, fn); }
+
+  /** Remaining loss capacity of a checkout in cents: its amount minus
+   *  (a) every payments loss row on it that is not refused (pending counts: it may still land), and
+   *  (b) every lost / accepted dispute posting on it that already consumed money but has no loss row yet (fix round 1, I1):
+   *      posted or imbalanced, or pending with ledger rows under its key (a crash after the ledger write). A pending intent
+   *      with no ledger rows holds nothing: its check and its write happen together under withCheckoutLock.
+   *  exceptLossId leaves one loss row out (resuming that row's own posting); exceptDisputeId leaves one dispute (its
+   *  postings and its loss rows) out (that dispute's own posting). */
+  async capacityCents({ checkout, exceptLossId = null, exceptDisputeId = null }) {
     const total = centsOf(checkout?.amount);
     if (total === null) return 0;
-    const used = (await this.losses.listByCheckout(checkout.checkoutId))
-      .filter(l => PAYMENT_LOSS_SOURCES.includes(l.source) && l.lossId !== exceptLossId && l.posting?.status !== 'refused')
-      .reduce((s, l) => s + (Number.isInteger(l.amountCents) ? l.amountCents : 0), 0);
+    const rows = (await this.losses.listByCheckout(checkout.checkoutId))
+      .filter(l => PAYMENT_LOSS_SOURCES.includes(l.source) && l.lossId !== exceptLossId && l.posting?.status !== 'refused' && !(exceptDisputeId && l.disputeId === exceptDisputeId));
+    const counted = new Set(rows.map(l => l.lossId));
+    let used = rows.reduce((s, l) => s + (Number.isInteger(l.amountCents) ? l.amountCents : 0), 0);
+    for (const d of await this.disputes.listByCheckout(checkout.checkoutId)) {
+      if (d.refused || d.disputeId === exceptDisputeId) continue;
+      for (const kind of ['lost', 'accepted']) {
+        const p = d.postings?.[kind];
+        if (!p || p.status === 'refused' || !Number.isInteger(p.amountCents)) continue;
+        if (counted.has(lossIdFor(kind === 'accepted' ? 'chargeback_accepted' : 'chargeback_lost', d.disputeId))) continue;
+        if (p.status === 'pending' && !(typeof p.postingKey === 'string' && (await this.ledger.rowsOf(p.postingKey)).length)) continue;
+        used += p.amountCents;
+      }
+    }
     return Math.max(0, total - used);
+  }
+
+  /** A lost / accepted dispute's loss posting (amendment A16; the dispute service posts every chargeback loss through
+   *  here): under the per-checkout lock, refused over_amount (PostingRefused, before any write) when it would push the
+   *  checkout's losses above its amount, else PaymentsLedger.post. Returns the ledger result; the caller stores it. */
+  async postChargebackLoss({ dispute, kind, amountCents, prior }) {
+    if (kind !== 'lost' && kind !== 'accepted') { this.stats.refused++; throw new PostingRefused('not_a_loss_kind'); }
+    if (typeof dispute?.checkoutId !== 'string' || typeof dispute.disputeId !== 'string') { this.stats.refused++; throw new PostingRefused('ref_invalid'); }
+    return this.withCheckoutLock(dispute.checkoutId, async () => {
+      const checkout = await this.checkouts.get(dispute.checkoutId);
+      const capacity = await this.capacityCents({ checkout, exceptDisputeId: dispute.disputeId });
+      if (Number.isInteger(amountCents) && amountCents > capacity) { this.stats.refused++; throw new PostingRefused('over_amount'); }
+      return this.ledger.post({ kind, ref: dispute.disputeId, amountCents, maxCents: capacity, prior: prior ?? dispute.postings ?? {}, simulated: dispute.simulated });
+    });
   }
 
   async _riskEvent(loss) {
@@ -88,7 +122,7 @@ export class LossService {
     if (!Number.isInteger(posting.amountCents) || posting.amountCents < 1) throw new LossError('posting_invalid');
     const source = kind === 'accepted' ? 'chargeback_accepted' : 'chargeback_lost';
     const lossId = lossIdFor(source, dispute.disputeId);
-    return this.withLock(`checkout:${dispute.checkoutId}`, async () => {
+    return this.withCheckoutLock(dispute.checkoutId, async () => {
       const existing = await this.losses.get(lossId);
       if (existing) { this.stats.exists++; return { status: 'exists', loss: existing }; }
       const [checkout, score] = await Promise.all([this.checkouts.get(dispute.checkoutId), this.scores.get(dispute.checkoutId)]);
@@ -119,7 +153,7 @@ export class LossService {
     if (cents === null || Math.abs(cents - amountUsd * 100) > 1e-6) throw new LossError('amount_invalid', 422);
     if (typeof checkoutId !== 'string' || !checkoutId) throw new LossError('checkout_not_found', 404);
     const lossId = lossIdFor(kind, checkoutId);
-    return this.withLock(`checkout:${checkoutId}`, async () => {
+    return this.withCheckoutLock(checkoutId, async () => {
       const checkout = await this.checkouts.get(checkoutId);
       if (!checkout?.ts) throw new LossError('checkout_not_found', 404);
       // A2: open while non-terminal OR its follow-ups are not done (a terminal posting may still be pending); a refused
