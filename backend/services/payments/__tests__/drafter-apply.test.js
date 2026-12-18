@@ -103,3 +103,16 @@ describe('draft application: Task 8 additions', () => {
     expect(s3.status().lastFailureCode).toMatch(/^draft_queue:/);
   });
 });
+
+describe('draft application: fix round 1 (review I-1)', () => {
+  it('R5: while attempt a1 is pending, a result carrying another attempt id is refused and changes nothing', async () => {
+    expect(await jobs[0].cbs.onStart('a1')).toBe(true);
+    const before = structuredClone(evidence());
+    expect(before.draft).toMatchObject({ status: 'pending', attemptId: 'a1' });
+    expect(await service.applyDraftResult(D, { status: 'passed', codes: [], output: GOOD, attemptId: 'a0' })).toBe('stale');
+    expect(evidence()).toEqual(before);
+    expect(evidence().packet).toMatchObject({ version: 1, source: 'manual' });
+    expect(evidence().draft).toMatchObject({ status: 'pending', attemptId: 'a1' });
+    expect(service.status()).toMatchObject({ draftsLateDiscarded: 1, draftsApplied: 0, draftsStored: 0 });
+  });
+});
