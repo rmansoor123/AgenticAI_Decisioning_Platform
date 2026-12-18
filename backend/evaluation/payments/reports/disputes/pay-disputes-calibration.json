@@ -1,0 +1,367 @@
+{
+  "reportVersion": "pay-dispute-eval-v1",
+  "seeds": [
+    1101,
+    1102,
+    1103,
+    1104,
+    1105,
+    1106
+  ],
+  "dayMs": 60000,
+  "complete": true,
+  "models": {
+    "reasons": "dispute-reasons-v1",
+    "evidenceWeights": "dispute-evidence-v1",
+    "issuerDecision": "sim-issuer-decision-v1"
+  },
+  "policies": {
+    "submit_manual": {
+      "byPattern": {
+        "ato_linked_spend": {
+          "approved": 10,
+          "perThousandApproved": 800,
+          "perThousandApprovedNatural": 800,
+          "plannedPerThousand": 850,
+          "lostUsd": 2137.24,
+          "acceptedUsd": 0,
+          "chargebacks": 8,
+          "coverageForced": 0,
+          "decided": 8,
+          "won": 2,
+          "winRate": 0.25,
+          "meanStrength": 0.2115
+        },
+        "benign": {
+          "approved": 3100,
+          "perThousandApproved": 11.6129,
+          "perThousandApprovedNatural": 8.0645,
+          "plannedPerThousand": 6,
+          "lostUsd": 2578.57,
+          "acceptedUsd": 0,
+          "chargebacks": 36,
+          "coverageForced": 11,
+          "decided": 36,
+          "won": 12,
+          "winRate": 0.3333,
+          "meanStrength": 0.2968
+        },
+        "bin_attack": {
+          "approved": 21,
+          "perThousandApproved": 285.7143,
+          "perThousandApprovedNatural": 285.7143,
+          "plannedPerThousand": 250,
+          "lostUsd": 9.56,
+          "acceptedUsd": 0,
+          "chargebacks": 6,
+          "coverageForced": 0,
+          "decided": 6,
+          "won": 2,
+          "winRate": 0.3333,
+          "meanStrength": 0.282
+        },
+        "card_testing": {
+          "approved": 64,
+          "perThousandApproved": 312.5,
+          "perThousandApprovedNatural": 312.5,
+          "plannedPerThousand": 250,
+          "lostUsd": 26.65,
+          "acceptedUsd": 0,
+          "chargebacks": 20,
+          "coverageForced": 0,
+          "decided": 20,
+          "won": 9,
+          "winRate": 0.45,
+          "meanStrength": 0.4077
+        },
+        "friendly_fraud": {
+          "approved": 15,
+          "perThousandApproved": 1000,
+          "perThousandApprovedNatural": 1000,
+          "plannedPerThousand": 1000,
+          "lostUsd": 2701.52,
+          "acceptedUsd": 0,
+          "chargebacks": 15,
+          "coverageForced": 0,
+          "decided": 15,
+          "won": 8,
+          "winRate": 0.5333,
+          "meanStrength": 0.5
+        },
+        "reshipping_ring": {
+          "approved": 14,
+          "perThousandApproved": 428.5714,
+          "perThousandApprovedNatural": 428.5714,
+          "plannedPerThousand": 800,
+          "lostUsd": 1667.27,
+          "acceptedUsd": 0,
+          "chargebacks": 6,
+          "coverageForced": 0,
+          "decided": 6,
+          "won": 2,
+          "winRate": 0.3333,
+          "meanStrength": 0.282
+        },
+        "stolen_card": {
+          "approved": 16,
+          "perThousandApproved": 625,
+          "perThousandApprovedNatural": 625,
+          "plannedPerThousand": 900,
+          "lostUsd": 5026.25,
+          "acceptedUsd": 0,
+          "chargebacks": 10,
+          "coverageForced": 0,
+          "decided": 10,
+          "won": 3,
+          "winRate": 0.3,
+          "meanStrength": 0.2538
+        }
+      },
+      "byCategory": {
+        "fraud": {
+          "chargebacks": 60,
+          "coverageForced": 6,
+          "decided": 60,
+          "won": 20,
+          "winRate": 0.3333,
+          "meanStrength": 0.3307
+        },
+        "not_received": {
+          "chargebacks": 24,
+          "coverageForced": 0,
+          "decided": 24,
+          "won": 12,
+          "winRate": 0.5,
+          "meanStrength": 0.3691
+        },
+        "not_as_described": {
+          "chargebacks": 10,
+          "coverageForced": 2,
+          "decided": 10,
+          "won": 5,
+          "winRate": 0.5,
+          "meanStrength": 0.525
+        },
+        "credit_not_processed": {
+          "chargebacks": 7,
+          "coverageForced": 3,
+          "decided": 7,
+          "won": 1,
+          "winRate": 0.1429,
+          "meanStrength": 0
+        }
+      },
+      "losses": {
+        "totalUsd": 14147.06,
+        "bySource": {
+          "chargeback_lost": 14147.06,
+          "chargeback_accepted": 0,
+          "write_off": 0,
+          "refund": 0,
+          "ato_funds_lost": 0
+        },
+        "byBasis": {
+          "simulated_issuer": 14147.06,
+          "deadline_missed": 0,
+          "analyst": 0,
+          "ato_recovery": 0
+        }
+      },
+      "split": {
+        "simulatedDecisionUsd": 14147.06,
+        "deterministicUsd": 0,
+        "decisions": {
+          "simulated_issuer": 101,
+          "deterministic": 0
+        }
+      },
+      "ledgerBalanced": true,
+      "refused": {},
+      "received": 0,
+      "attention": {}
+    },
+    "accept_all": {
+      "byPattern": {
+        "ato_linked_spend": {
+          "approved": 10,
+          "perThousandApproved": 800,
+          "perThousandApprovedNatural": 800,
+          "plannedPerThousand": 850,
+          "lostUsd": 0,
+          "acceptedUsd": 3021.8,
+          "chargebacks": 8,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.2115
+        },
+        "benign": {
+          "approved": 3100,
+          "perThousandApproved": 11.6129,
+          "perThousandApprovedNatural": 8.0645,
+          "plannedPerThousand": 6,
+          "lostUsd": 0,
+          "acceptedUsd": 3132.93,
+          "chargebacks": 36,
+          "coverageForced": 11,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.2968
+        },
+        "bin_attack": {
+          "approved": 21,
+          "perThousandApproved": 285.7143,
+          "perThousandApprovedNatural": 285.7143,
+          "plannedPerThousand": 250,
+          "lostUsd": 0,
+          "acceptedUsd": 16.64,
+          "chargebacks": 6,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.282
+        },
+        "card_testing": {
+          "approved": 64,
+          "perThousandApproved": 312.5,
+          "perThousandApprovedNatural": 312.5,
+          "plannedPerThousand": 250,
+          "lostUsd": 0,
+          "acceptedUsd": 46.26,
+          "chargebacks": 20,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.4077
+        },
+        "friendly_fraud": {
+          "approved": 15,
+          "perThousandApproved": 1000,
+          "perThousandApprovedNatural": 1000,
+          "plannedPerThousand": 1000,
+          "lostUsd": 0,
+          "acceptedUsd": 5374.61,
+          "chargebacks": 15,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.5
+        },
+        "reshipping_ring": {
+          "approved": 14,
+          "perThousandApproved": 428.5714,
+          "perThousandApprovedNatural": 428.5714,
+          "plannedPerThousand": 800,
+          "lostUsd": 0,
+          "acceptedUsd": 2977.78,
+          "chargebacks": 6,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.282
+        },
+        "stolen_card": {
+          "approved": 16,
+          "perThousandApproved": 625,
+          "perThousandApprovedNatural": 625,
+          "plannedPerThousand": 900,
+          "lostUsd": 0,
+          "acceptedUsd": 7588.64,
+          "chargebacks": 10,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.2538
+        }
+      },
+      "byCategory": {
+        "fraud": {
+          "chargebacks": 60,
+          "coverageForced": 6,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.3307
+        },
+        "not_received": {
+          "chargebacks": 24,
+          "coverageForced": 0,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.3691
+        },
+        "not_as_described": {
+          "chargebacks": 10,
+          "coverageForced": 2,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0.525
+        },
+        "credit_not_processed": {
+          "chargebacks": 7,
+          "coverageForced": 3,
+          "decided": 0,
+          "won": 0,
+          "winRate": null,
+          "meanStrength": 0
+        }
+      },
+      "losses": {
+        "totalUsd": 22158.66,
+        "bySource": {
+          "chargeback_lost": 0,
+          "chargeback_accepted": 22158.66,
+          "write_off": 0,
+          "refund": 0,
+          "ato_funds_lost": 0
+        },
+        "byBasis": {
+          "simulated_issuer": 0,
+          "deadline_missed": 0,
+          "analyst": 22158.66,
+          "ato_recovery": 0
+        }
+      },
+      "split": {
+        "simulatedDecisionUsd": 0,
+        "deterministicUsd": 22158.66,
+        "decisions": {
+          "simulated_issuer": 0,
+          "deterministic": 101
+        }
+      },
+      "ledgerBalanced": true,
+      "refused": {},
+      "received": 0,
+      "attention": {}
+    }
+  },
+  "disclosures": [
+    "simulated_data_only",
+    "issuer_decisions_simulated",
+    "manual_packet_only_no_drafter",
+    "delivery_proof_unavailable_physical_goods",
+    "evidence_weights_and_decision_model_fixed_a_priori",
+    "benign_dispute_coverage_floor",
+    "credit_not_processed_strength_structural"
+  ],
+  "limitations": [
+    "Every won / lost outcome is decided by the simulated issuer (p(win) = min(0.9, 0.05 + 0.85 x strength), seeded roll); win rates measure the evidence model, not a real issuer.",
+    "Only the deterministic manual packet is submitted: the LLM drafter is not exercised offline (no draft packet, no drafter cost).",
+    "Analyst-edited packets are not evaluated. An edited packet can raise its strength by citing favorable facts a claim does not state (Task 9 M1), so simulated win rates for edited packets would be optimistic.",
+    "Delivery proof is unavailable for physical goods (no fulfilment data is stored), which lowers strength for not-received claims.",
+    "Losses are per simulated chargeback only (no fees); attribution by simulator pattern exists only in this offline evaluation.",
+    "Each plan forces at least one legitimate chargeback per reason category (simulator coverage floor); the planned legitimate dispute rate is 0.006 per approved checkout, so the padded benign rate and the benign reason mix are inflated, most in the categories rare at that rate (fraud, credit_not_processed). Per pattern, coverageForced counts the padded chargebacks and perThousandApprovedNatural excludes them; padded chargebacks stay in the strength and win-rate cells.",
+    "credit_not_processed packets can only earn strength from a posted refund, which the evaluation never posts: strength is 0 by construction and every win is the decision model's 0.05 floor on few cases.",
+    "Under accept_all, meanStrength is the strength of the manual packet that was not submitted."
+  ]
+}
