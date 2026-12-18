@@ -29,6 +29,7 @@ import { selectMerchants, writeRun } from '../simulator/runner.js';
 import { resolveAtoLinkedIps } from '../simulator/ato-linkage-source.js';
 import { readFileSync } from 'fs';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
+import { assertGatewayStopped } from './helpers/gateway-guard.js';
 import { simRunIdFor } from '../simulator/ids.js';
 import { snapshotSafety, countTables, stripProductionEvidence } from '../../ato/__tests__/helpers/stack.js';
 
@@ -71,6 +72,7 @@ beforeAll(async () => {
   countsBefore = await countTables(db(), OTHER_TABLES);
   streaming = await getStreamingBackend();
   if (getStreamingBackendType() !== 'kafka') throw new Error('payments-1.integration requires STREAMING_BACKEND=kafka with Kafka reachable');
+  await assertGatewayStopped({ streaming, suite: 'payments-1.integration' });   // P3 final review I1: fail fast, before anything is produced
   unsubscribe = getEventBus().subscribe('*', (event) => { bus.push(event); });
   ing = createPaymentsIngestion({ getDb: getDbOps, secret: TEST_SECRET, groupId: GROUP, log: (m) => console.warn(m) });
   await ing.start({ streaming });

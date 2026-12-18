@@ -41,6 +41,7 @@ import { planRun } from '../simulator/plan.js';
 import { selectMerchants, writeRun } from '../simulator/runner.js';
 import { resolveAtoLinkedIps } from '../simulator/ato-linkage-source.js';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
+import { assertGatewayStopped } from './helpers/gateway-guard.js';
 import { simRunIdFor } from '../simulator/ids.js';
 import { snapshotSafety, countTables, stripProductionEvidence } from '../../ato/__tests__/helpers/stack.js';
 
@@ -129,6 +130,7 @@ beforeAll(async () => {
 
   streaming = await getStreamingBackend();
   if (getStreamingBackendType() !== 'kafka') throw new Error('payments-2.integration requires STREAMING_BACKEND=kafka with Kafka reachable');
+  await assertGatewayStopped({ streaming, suite: 'payments-2.integration' });   // P3 final review I1: fail fast, before anything is produced
   unsubscribe = getEventBus().subscribe('*', (event) => { bus.push(event); });
   getEventBus().publish(PROBE_TYPE, { probe: tag });   // proves the subscription sees events (the leak checks are not vacuous)
 

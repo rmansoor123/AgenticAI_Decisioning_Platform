@@ -54,6 +54,7 @@ import { selectMerchants, writeRun } from '../simulator/runner.js';
 import { writeDisputes } from '../simulator/dispute-writer.js';
 import { createSimulatedIssuerDecider, ISSUER_DECISION_MODEL } from '../simulator/issuer-decision.js';
 import { cleanupRun, countRunRows } from '../simulator/cleanup.js';
+import { assertGatewayStopped } from './helpers/gateway-guard.js';
 import { simRunIdFor } from '../simulator/ids.js';
 import { snapshotSafety, countTables, stripProductionEvidence } from '../../ato/__tests__/helpers/stack.js';
 
@@ -142,6 +143,7 @@ beforeAll(async () => {
   trackedBefore = await countTables(db(), TRACKED_TABLES);
   streaming = await getStreamingBackend();
   if (getStreamingBackendType() !== 'kafka') throw new Error('payments-3.integration requires STREAMING_BACKEND=kafka with Kafka reachable');
+  await assertGatewayStopped({ streaming, suite: 'payments-3.integration' });   // P3 final review I1: fail fast, before anything is produced
   unsubscribe = getEventBus().subscribe('*', (event) => { bus.push(event); });
   getEventBus().publish(PROBE_TYPE, { probe: tag });   // A4: proves the subscription sees events (the leak check is not vacuous)
 
