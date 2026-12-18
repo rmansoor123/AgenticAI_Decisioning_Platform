@@ -381,6 +381,7 @@ import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';
 import { createPaymentsRiskRouter } from '../services/payments/api.js';
 import { getPaymentsRuntime } from '../services/payments/runtime.js';
+import { createPaymentsDisputesRouter, createPaymentsLossesRouter } from '../services/payments/disputes/api.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
 import { createAtoRecoveryRouter } from '../services/ato/recovery-api.js';
@@ -952,6 +953,10 @@ app.use('/api/onboarding', sellerOnboardingRouter);
 // /api/ato/security so its own admin gates apply.
 app.use('/api/ato/security/recovery', createAtoRecoveryRouter({ getRecovery: () => getAtoRuntime()?.recovery ?? null, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));
+// Payments P3: disputes queue + representment actions and losses (admin read token; every action also needs a per-reviewer
+// token). Mounted before /api/payments/risk so their own admin gates apply.
+app.use('/api/payments/risk/disputes', createPaymentsDisputesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
+app.use('/api/payments/risk/losses', createPaymentsLossesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));   // Payments P1: open counts, admin masked checkouts
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);

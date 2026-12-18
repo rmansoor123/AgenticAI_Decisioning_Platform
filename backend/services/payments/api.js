@@ -1,7 +1,7 @@
 // backend/services/payments/api.js
 /**
  * /api/payments/risk (plan P1 ruling 17, R8). Open: /status (whitelisted) and /overview (counts only, TTL single-flight
- * cache). Admin read token: /checkouts (masked: the buyer id as BYR-…WXYZ, last 4 behind dots; never the card token,
+ * cache; P3 adds dispute and loss counts, never an id or amount). Admin read token: /checkouts (masked: the buyer id as BYR-…WXYZ, last 4 behind dots; never the card token,
  * fingerprint, BIN, address hashes, device or IP keys). Strict query validation (fixed 400 messages; raw input never
  * echoed); errors answer with a code only. Read-only: nothing here changes a row, a policy or a control. No WS event.
  */
@@ -12,12 +12,15 @@ import { BANDS } from '../../agents/core/payment-risk/bands.js';
 import { accountAgeDays } from '../../agents/core/payment-risk/features.js';
 import { LIFECYCLE } from '../../agents/core/safety/constants.js';
 import { errorCode } from './constants.js';
-import { isMissingPaymentsTable, isMissingPreventionTable } from './tables.js';
+import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable } from './tables.js';
 import { ActionStore, HoldStore } from './action-store.js';
 import { PAYMENTS_POLICY_IDS } from './policies/payments-pack.js';
 import { CheckoutStore, ScoreStore, storedShipKind } from './stores.js';
 import { maskBuyerId, maskLast4 } from './mask.js';
 import { summarizeScores, summarizeCheckouts, summarizeActions } from './overview.js';
+import { DisputeStore, LossStore } from './disputes/stores.js';
+import { summarizeDisputesOpen } from './disputes/overview.js';
+import { REASONS } from './disputes/reasons.js';
 import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, DISPUTES_STATUS_KEYS, DRAFTER_STATUS_KEYS, componentStatus } from './status-view.js';
 
 export const MAX_HOURS = 720;
@@ -29,19 +32,22 @@ const snapHours = (h) => OVERVIEW_HOURS.find(x => x >= h) ?? MAX_HOURS;
 const MAX_OFFSET = 10000;
 /** Final fix M4: the code-only marker of a checkout row whose pay_actions read failed. */
 export const ACTIONS_READ_FAILED = 'actions_read_failed';
-const WINDOW_SCAN = 20000;
-const sinceOf = (hours, nowMs) => new Date(nowMs - hours * 3600e3).toISOString();
-const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
+// Plan P3 amendment A3: one definition of the window bound, the query validators, the 400 error class and the error-code
+// sanitiser, shared with disputes/api.js (which imports them from here).
+export const WINDOW_SCAN = 20000;
+export const sinceOf = (hours, nowMs) => new Date(nowMs - hours * 3600e3).toISOString();
+export const safeCode = (err) => errorCode(err).replace(/[^A-Za-z0-9_:.-]/g, '_');
 
-class BadQuery extends Error {}
-function intParam(q, name, dflt, min, max) {
+/** A request the route refuses with 400 and a fixed message (raw input never echoed). */
+export class BadQuery extends Error {}
+export function intParam(q, name, dflt, min, max) {
   const v = q[name];
   if (v === undefined) return dflt;
   const n = typeof v === 'string' && /^\d{1,6}$/.test(v) ? Number(v) : NaN;
   if (!(n >= min && n <= max)) throw new BadQuery(`invalid ${name}: expected an integer ${min}..${max}`);
   return n;
 }
-function enumParam(q, name, allowed) {
+export function enumParam(q, name, allowed) {
   const v = q[name];
   if (v === undefined) return null;
   if (typeof v !== 'string' || !allowed.includes(v)) throw new BadQuery(`invalid ${name}: expected one of the documented values`);
@@ -109,9 +115,19 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
         } catch (err) {
           preventionMigrationRequired = isMissingPreventionTable(err);   // any other error: prevention null, never a 500
         }
+        // Plan P3 ruling 13: dispute and loss COUNTS only (no id, no amount); amounts are on the admin losses routes.
+        let disputes = null;
+        let disputesMigrationRequired = false;
+        try {
+          const [dw, lw] = await Promise.all([new DisputeStore({ getDb }).listWindow({ sinceIso: since, limit: WINDOW_SCAN }), new LossStore({ getDb }).listWindow({ sinceIso: since, limit: WINDOW_SCAN })]);
+          disputes = summarizeDisputesOpen({ disputes: dw.disputes, losses: lw.losses, nowMs: now(), escalateDays: REASONS.escalateDays, truncated: dw.truncated || lw.truncated });
+        } catch (err) {
+          disputesMigrationRequired = isMissingDisputeTable(err);   // any other error: disputes null, never a 500
+        }
         return {
           hours, since, scores: summarizeScores(s.scores, { truncated: s.truncated }), checkouts: summarizeCheckouts(c.checkouts, { truncated: c.truncated }),
-          prevention, ...(preventionMigrationRequired ? { preventionMigrationRequired: true } : {})
+          prevention, ...(preventionMigrationRequired ? { preventionMigrationRequired: true } : {}),
+          disputes, ...(disputesMigrationRequired ? { disputesMigrationRequired: true } : {})
         };
       });
       res.json({ success: true, data });
