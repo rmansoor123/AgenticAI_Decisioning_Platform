@@ -35,11 +35,15 @@ import { REASONS } from './reasons.js';
 import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock } from './ids.js';
 import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
 import { syncCase } from './case-sync.js';
+import { buildDraftPrompt, DRAFTER_VERSION } from './drafter-prompt.js';
+import { checkPacket } from '../../../agents/core/payment-risk/representment.js';
+import { EVIDENCE_PHRASES } from './evidence-config.js';
 
 export const SERVICE_DEFAULTS = Object.freeze({ sweepMs: 15000, maxScan: 5000, maxAssembleAttempts: 5 });
 export const LABEL_VERSION = 'pay-dispute-label-v1';
 export const OPEN_SCAN_STATES = Object.freeze(['received', 'opened', 'evidence_due', 'submitted']);
 const LOSS_KINDS = Object.freeze(['lost', 'accepted']);
+const DRAFT_RESULT_STATUSES = Object.freeze(['passed', 'rejected', 'failed', 'timeout', 'skipped']);
 
 export class DisputeError extends Error {
   constructor(code, status = 409, extra = {}) { super(code); this.name = 'DisputeError'; this.code = code; this.status = status; Object.assign(this, extra); }
@@ -81,6 +85,7 @@ export class DisputeService {
       received: 0, opened: 0, intakeReceived: 0, duplicates: 0, rejected: 0, rejectedBy: {}, relinked: 0, assembled: 0, assembleFailed: 0,
       escalated: 0, deadlineMissed: 0, decided: 0, awaitingIssuer: 0, submitted: 0, won: 0, lost: 0, accepted: 0,
       postingsPosted: 0, postingsRefused: 0, postingsImbalanced: 0, attention: 0, lossesRecorded: 0, riskEvents: 0, riskEventsCapped: 0, labels: 0,
+      draftsQueued: 0, draftsSkipped: 0, draftsApplied: 0, draftsStored: 0, draftsLateDiscarded: 0,
       followUpFailed: 0, sweeps: 0, sweepFailed: 0, sweepTruncated: 0, lastSweepAt: null, lastFailureCode: null
     };
   }
@@ -256,12 +261,71 @@ export class DisputeService {
     row = this._moved(row, t, 'system');
     await this.disputes.update(row);
     this.stats.assembled++;
-    await this._afterAssemble(row, evidence);
+    // The draft request is optional (R3): a failure to queue it is counted and never fails the follow-ups.
+    try { await this._afterAssemble(row, evidence); } catch (err) { this._fail('draft_queue', err); }
     return row;
   }
 
-  /** Plan P3 Task 8 wires the drafter here; a no-op until then. */
-  async _afterAssemble(_dispute, _evidence) {}
+  /** Plan P3 R3/R5: one draft request per dispute, decided once at assembly. Without a drafter the manual packet stands.
+   *  The prompt is built from the stored facts and the category only (drafter-prompt.js: no id, hash or reason code). */
+  async _afterAssemble(d, ev) {
+    if (!ev || ev.draft?.status !== 'not_requested') return;
+    const now = this._nowIso();
+    if (!this.drafter) {
+      await this.evidenceStore.update({ ...ev, draft: { ...ev.draft, status: 'skipped', reason: 'drafter_off', at: now } });
+      this.stats.draftsSkipped++;
+      return;
+    }
+    const prompt = buildDraftPrompt({ category: d.reasonCategory, facts: ev.facts });
+    await this.evidenceStore.update({ ...ev, draft: { ...ev.draft, status: 'queued', at: now } });
+    this.stats.draftsQueued++;
+    this.drafter.enqueue({ disputeId: d.disputeId, runId: d.runId, prompt, facts: ev.facts }, {
+      onStart: (attemptId) => this.withLock(d.disputeId, () => this._markDraftPending(d.disputeId, attemptId)),
+      onSettled: (r) => this.withLock(d.disputeId, () => this.applyDraftResult(d.disputeId, r)).catch((err) => this._fail('draft_apply', err))
+    });
+  }
+
+  /** R5: the attempt id is written BEFORE the call; false (the call is not made) once the manual packet moved on. */
+  async _markDraftPending(disputeId, attemptId) {
+    if (typeof attemptId !== 'string' || !attemptId) return false;
+    const [d, ev] = await Promise.all([this.disputes.get(disputeId), this.evidenceStore.get(evidenceIdFor(disputeId))]);
+    if (!d || !ev || d.state !== 'evidence_due' || ev.packet?.version !== 1 || ev.packet?.approvedBy || ev.draft?.status !== 'queued') return false;
+    await this.evidenceStore.update({ ...ev, draft: { ...ev.draft, status: 'pending', attemptId, at: this._nowIso() } });
+    return true;
+  }
+
+  /** Stores what the drafter produced (R3: passed or rejected, with its codes) and applies a passing draft as packet v2
+   *  (source draft) only while packet v1 is the untouched manual packet and the dispute is evidence_due. A result whose
+   *  attempt is not the pending one (a timeout already settled it, or it was never started) is discarded (R5). Caller: the
+   *  dispute lock. Returns 'applied' | 'stored' | 'skipped' | 'stale' | 'missing'. */
+  async applyDraftResult(disputeId, r) {
+    const [d, ev] = await Promise.all([this.disputes.get(disputeId), this.evidenceStore.get(evidenceIdFor(disputeId))]);
+    if (!d || !ev) return 'missing';
+    const now = this._nowIso();
+    if (!r?.attemptId) {
+      if (ev.draft?.status !== 'queued') { this.stats.draftsLateDiscarded++; return 'stale'; }
+      await this.evidenceStore.update({ ...ev, draft: { ...ev.draft, status: 'skipped', reason: typeof r?.reason === 'string' ? r.reason.slice(0, 64) : 'skipped', at: now } });
+      this.stats.draftsSkipped++;
+      return 'skipped';
+    }
+    if (ev.draft?.status !== 'pending' || ev.draft?.attemptId !== r.attemptId) { this.stats.draftsLateDiscarded++; return 'stale'; }
+    const status = DRAFT_RESULT_STATUSES.includes(r.status) ? r.status : 'failed';
+    const draft = {
+      status, reason: typeof r.reason === 'string' ? r.reason.slice(0, 64) : null, codes: Array.isArray(r.codes) ? r.codes.filter(c => typeof c === 'string').slice(0, 32) : [],
+      output: r.output ?? null, attemptId: r.attemptId, version: DRAFTER_VERSION, costUsd: Number.isFinite(r.costUsd) ? r.costUsd : null, applied: false, at: now
+    };
+    let packet = ev.packet;
+    if (status === 'passed' && r.output) {
+      const recheck = checkPacket(r.output, ev.facts, { phrases: EVIDENCE_PHRASES });
+      if (recheck.ok && d.state === 'evidence_due' && packet?.version === 1 && packet?.source === 'manual' && !packet?.approvedBy && !packet?.editedBy) {
+        packet = { version: 2, source: 'draft', sections: r.output.sections, approvedBy: null, approvedAt: null, editedBy: null, updatedAt: now };
+        draft.applied = true;
+      } else draft.notAppliedReason = recheck.ok ? 'analyst_already_acted' : 'checks_failed_after_sanitize';
+    }
+    await this.evidenceStore.update({ ...ev, draft, packet });
+    this.stats[draft.applied ? 'draftsApplied' : 'draftsStored']++;
+    return draft.applied ? 'applied' : 'stored';
+  }
 
   /** A terminal move (caller holds the dispute lock): the core machine with its only allowed actor, then the follow-ups. */
   async _terminal(d, action, { actor, outcome, extra = {} }) {
