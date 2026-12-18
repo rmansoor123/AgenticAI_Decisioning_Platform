@@ -32,14 +32,16 @@ function categoryFor(rng, group, checkout) {
 }
 
 /** Every reason category has at least one legitimate chargeback on every plan (leakage gate): a missing category goes to a
- *  random undisputed legitimate approved checkout (fraud needs one whose liability did not shift). Mutates `picked`. */
+ *  random undisputed legitimate approved checkout (fraud needs one whose liability did not shift). Mutates `picked`.
+ *  Padded entries carry `coverage: true` on the PLAN row only (plan P3 Task 13 fix I1: the offline evaluation reports the
+ *  natural rate without them); the emitted payments.disputes event never carries it (dispute-writer.js whitelists). */
 export function ensureDisputeCoverage({ rng, picked, benignFree }) {
   for (const category of REASON_CATEGORIES) {
     if (picked.some(p => p.group === 'benign' && p.category === category)) continue;
     const taken = new Set(picked.map(p => p.c.checkoutId));
     const pool = benignFree.filter(c => !taken.has(c.checkoutId) && (category !== 'fraud' || c.issuer.liabilityShift !== true));
     const c = rng.pick(pool);
-    if (c) picked.push({ c, category, group: 'benign' });
+    if (c) picked.push({ c, category, group: 'benign', coverage: true });
   }
   return picked;
 }
@@ -62,6 +64,7 @@ export function planDisputes({ runId, seed, checkouts, labels }) {
   const tag = runTag(runId);
   return timed.map((p, i) => ({
     eventId: `PDE-${tag}-${seq6(i + 1)}`, disputeRef: `PDR-${tag}-${seq6(i + 1)}`, checkoutId: p.c.checkoutId, network: p.c.brand,
-    reasonCode: p.reasonCode, amount: p.c.amount, delayDays: p.delayDays, responseDays: responseDaysOf(p.category)
+    reasonCode: p.reasonCode, amount: p.c.amount, delayDays: p.delayDays, responseDays: responseDaysOf(p.category),
+    ...(p.coverage ? { coverage: true } : {})
   }));
 }

@@ -4,6 +4,8 @@
  * Free and offline (plan P3 Task 13). Default: the calibration seeds 1101-1106 (or --seeds), both analyst policies, printed;
  * --write stores reports/disputes/pay-disputes-calibration.json (refuses to overwrite). --held-out: the fresh seeds 1601-1606,
  * ONCE (write-once: refuses when the report exists; takes no --seeds or --write). Nothing is selected from either (ruling 16).
+ * Every run that writes a file is STRICT (fix I2): a refused, received, flagged or missing chargeback fails it with
+ * dispute_eval_incomplete and NO file is written (the run is checked again on its report before the write).
  * Exit 0 ok, 1 error.
  */
 import { pathToFileURL, fileURLToPath } from 'url';
@@ -30,6 +32,13 @@ const parseSeeds = (v) => {
   return nums;
 };
 
+/** Fix I2, defence in depth: a report to be written must say it is complete (the strict run already throws). */
+export function assertReportComplete(report) {
+  const bad = report?.complete === false || Object.values(report?.policies || {}).some(m => Object.keys(m?.refused || {}).length || Object.keys(m?.attention || {}).length || m?.received);
+  if (bad) throw Object.assign(new Error('dispute_eval_incomplete: refused, received or flagged chargebacks; no file written'), { code: 'dispute_eval_incomplete' });
+  return report;
+}
+
 /** `run` and `paths` are injectable for unit tests (stubbed evaluations, temp files); the CLI uses the real ones. */
 export async function main(argv = process.argv.slice(2), { out = console.log, err = console.error, run = runDisputeEvaluation, paths = DEFAULT_PATHS } = {}) {
   try {
@@ -39,7 +48,7 @@ export async function main(argv = process.argv.slice(2), { out = console.log, er
     if (v['held-out'] && (v.seeds !== undefined || v.write)) throw new Error('--held-out takes no --seeds or --write (it always writes its report once)');
     if (v['held-out']) {
       assertDisputeHeldOutUnspent(paths.heldOut);
-      const report = { ...(await run({ seeds: PAY_DISPUTE_HELD_OUT_SEEDS })), evaluatedOnce: true };
+      const report = { ...assertReportComplete(await run({ seeds: PAY_DISPUTE_HELD_OUT_SEEDS, strict: true })), evaluatedOnce: true };
       assertDisputeHeldOutUnspent(paths.heldOut);
       mkdirSync(path.dirname(paths.heldOut), { recursive: true });
       writeFileSync(paths.heldOut, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx' });
@@ -48,7 +57,8 @@ export async function main(argv = process.argv.slice(2), { out = console.log, er
     }
     if (v.write && v.seeds !== undefined) throw new Error('--write stores the calibration report of the calibration seeds only (no --seeds)');
     if (v.write && existsSync(paths.calibration)) throw new Error('refusing to overwrite the calibration dispute report');
-    const report = await run({ seeds: v.seeds !== undefined ? parseSeeds(v.seeds) : PAY_DISPUTE_SEEDS });
+    const report = await run({ seeds: v.seeds !== undefined ? parseSeeds(v.seeds) : PAY_DISPUTE_SEEDS, strict: v.write === true });
+    if (v.write) assertReportComplete(report);
     out(JSON.stringify(report, null, 2));
     if (v.write) {
       mkdirSync(path.dirname(paths.calibration), { recursive: true });

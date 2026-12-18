@@ -5,7 +5,7 @@ import { planRun, PATTERNS } from '../simulator/plan.js';
 import { DISPUTE_RATES, DELAY_DAYS } from '../simulator/disputes.js';
 import { writeDisputes } from '../simulator/dispute-writer.js';
 import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
-import { normalizeDisputeEvent } from '../../../agents/core/payment-risk/dispute-event.js';
+import { normalizeDisputeEvent, DISPUTE_EVENT_KEYS } from '../../../agents/core/payment-risk/dispute-event.js';
 import { REASON_CATEGORIES } from '../../../agents/core/payment-risk/disputes.js';
 import { isKnownReason, reasonCategoryOf } from '../disputes/reasons.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, DISPUTES_TOPIC } from '../constants.js';
@@ -60,6 +60,34 @@ describe('planned chargebacks', () => {
     }
     const delays = q.disputes.map(d => d.delayDays);
     expect([...delays].sort((a, b) => a - b)).toEqual(delays);   // ids are numbered in delay order, never by pattern
+  });
+});
+
+describe('coverage padding (Task 13 fix I1): plan rows only', () => {
+  it.each([1101, 1102, 1103])('seed %i: padded rows carry coverage: true, are legitimate and fill only categories the natural draw missed', (seed) => {
+    const q = plan(seed);
+    const pat = patternOf(q);
+    const padded = q.disputes.filter(d => d.coverage === true);
+    expect(padded.length).toBeGreaterThan(0);
+    expect(q.disputes.every(d => d.coverage === true || !Object.hasOwn(d, 'coverage'))).toBe(true);
+    const naturalBenignCats = new Set(q.disputes.filter(d => d.coverage !== true && !pat.has(d.checkoutId)).map(d => reasonCategoryOf(d.network, d.reasonCode)));
+    for (const d of padded) {
+      expect(pat.has(d.checkoutId)).toBe(false);
+      expect(naturalBenignCats.has(reasonCategoryOf(d.network, d.reasonCode))).toBe(false);
+    }
+    expect(new Set(padded.map(d => reasonCategoryOf(d.network, d.reasonCode))).size).toBe(padded.length);
+  });
+  it('the emitted payments.disputes event key set is unchanged (coverage never leaves the plan)', async () => {
+    const p = plan(1101);
+    expect(p.disputes.some(d => d.coverage === true)).toBe(true);
+    const produced = [];
+    let t = Date.parse('2026-12-20T12:00:00.000Z');
+    await writeDisputes({ plan: p, dayMs: 1000, now: () => t, sleep: async (ms) => { t += ms; }, produce: async (_topic, _key, value) => { produced.push(value); } });
+    expect(produced.length).toBe(p.disputes.length);
+    for (const v of produced) {
+      expect(Object.keys(v).sort()).toEqual([...DISPUTE_EVENT_KEYS].sort());
+      expect(JSON.stringify(v)).not.toMatch(/coverage/);
+    }
   });
 });
 
