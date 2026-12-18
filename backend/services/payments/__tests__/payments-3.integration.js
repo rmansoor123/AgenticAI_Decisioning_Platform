@@ -4,7 +4,8 @@
 // financial_ledger, migration 028), evidence, case-queue rows, analyst actions with an in-process reviewer, the seeded
 // simulated issuer, losses, risk events and the read-only ATO mirror; balanced postings; no identity value at rest, on open
 // routes or on the WebSocket; no policy / containment / control change; cleanup to zero rows. Free by default;
-// PAYMENTS_IT_DRAFTER=1 adds at most 2 paid drafts under a private in-memory $0.05 budget (controller only, 14b).
+// PAYMENTS_IT_DRAFTER=1 adds at most 2 paid drafts under a private Redis-backed $0.05 daily cap, cumulative across reruns
+// (controller only, 14b).
 /**
  * Prerequisites (14b): all Docker services up, DB_BACKEND=postgres, STREAMING_BACKEND=kafka, migrations 026-028 applied,
  * the gateway STOPPED. Time is driven by a test clock: chargebacks are produced on that clock (writeDisputes with an injected
@@ -12,8 +13,8 @@
  * The dispute service is built exactly as disputes/boot.js builds it (one PaymentsLedger, ONE LossService shared with the
  * service and the routes (A17), one weights object for the evidence builder, the service and the simulated issuer (A19)),
  * but its sweep timer is NOT started: the suite sweeps by hand after moving the clock. No prevention is attached (P2 covers
- * it), so pay_actions / pay_holds stay untouched. The ATO mirror case also mirrors any live FUNDS_LOST row inside its 30-day
- * window (what the gateway would do anyway; it writes pay_losses only and never an ATO row).
+ * it), so pay_actions / pay_holds stay untouched. The ATO mirror case reads a 5-minute window and leaves pay_losses exactly
+ * as it found it (fix round 1, I1). Whole-table counts of every table P3 writes are compared before / after (I3).
  * Paid case (PAYMENTS_IT_DRAFTER=1): the drafter's late reconcile is 30 s per draft, so the case waits up to 240 s for the
  * drafter to go idle. The afterAll safety-net cleanup also runs when only the paid case is selected (-t "paid").
  * This file reads ground truth nowhere; it sits under __tests__/ (outside the label wall in any case).
@@ -25,6 +26,7 @@ import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common
 import { getStreamingBackend, getStreamingBackendType } from '../../../streaming/streaming-factory.js';
 import { getEventBus } from '../../../gateway/websocket/event-bus.js';
 import { SafetyBudget } from '../../../agents/core/safety/budget.js';
+import { getRedisClient, isRedisAvailable, closeRedis } from '../../../shared/common/redis-client.js';
 import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
 import { findPanLike } from '../../../agents/core/payment-risk/pan-guard.js';
 import { queryAllByRun, rowData } from '../../../agents/core/account-security/fields.js';
@@ -40,8 +42,10 @@ import { EvidenceBuilder } from '../disputes/evidence.js';
 import { EVIDENCE_WEIGHTS, EVIDENCE_PHRASES } from '../disputes/evidence-config.js';
 import { DisputeService, LABEL_VERSION } from '../disputes/dispute-service.js';
 import { PaymentsDisputeIngestion } from '../disputes/dispute-ingestion.js';
-import { AtoLossReader } from '../disputes/ato-loss-reader.js';
-import { createRepresentmentDrafter } from '../disputes/drafter.js';
+import { AtoLossReader, ATO_SYNC_DEFAULTS } from '../disputes/ato-loss-reader.js';
+import { LossStore } from '../disputes/stores.js';
+import { createRepresentmentDrafter, DRAFTER_DEFAULTS } from '../disputes/drafter.js';
+import { REASONS } from '../disputes/reasons.js';
 import { createPaymentsDisputesRouter } from '../disputes/api.js';
 import { createPaymentsRiskRouter } from '../api.js';
 import { lossIdFor, evidenceIdFor, disputeCaseIdFor } from '../disputes/ids.js';
@@ -60,6 +64,12 @@ const ANCHOR_MS = Math.floor(Date.now() / 60000) * 60000;
 const RUN_ID = simRunIdFor(SEED, ANCHOR_MS);   // the CLI's run id format
 const PAID = process.env.PAYMENTS_IT_DRAFTER === '1';
 const PAID_CAP_USD = 0.05;
+/** I2 (fix round 1): the paid cap is CUMULATIVE across reruns: a Redis key private to this suite (never the shared
+ *  safety:spend:payments_drafter partition), per UTC day (SafetyBudget appends the day; 1-day TTL). Before every draft the
+ *  drafter asks the budget for the per-draft WORST case ($0.02), not only its $0.01 reserve, so a draft that could push the
+ *  day's total above $0.05 is never started. */
+const PAID_BUDGET_PREFIX = 'test:payments3:paid_spend';
+const PAID_WORST_CASE_USD = DRAFTER_DEFAULTS.perDraftCapUsd;
 const PAID_MAX_DRAFTS = 2;
 const DAY_MS = 60000;   // one simulated day per minute of the test clock (the CLI default)
 const TEST_SECRET = randomBytes(32).toString('hex');
@@ -68,13 +78,20 @@ const RTOKEN = `it3-reviewer-${tag}-0123456789abcdef`;
 const ANALYST = { reviewerId: 'it3-analyst' };
 const PROBE_TYPE = `payments-it3:probe-${tag}`;
 const IDENTITY_RE = /BYR-|ctok_|cfp_|adr_|dvk_|ipk_|\b\d{1,3}(?:\.\d{1,3}){3}\b/;
+/** I3 (fix round 1): whole-table counts of every table P3 writes; the gateway is stopped, so only this suite changes them. */
+const TRACKED_TABLES = ['financial_ledger', 'pay_disputes', 'pay_dispute_evidence', 'pay_losses', 'cases', 'risk_events'];
+/** M1 (fix round 1): identity key names that must never appear in a P3 row, at any depth. */
+const IDENTITY_KEYS = new Set(['bin', 'last4', 'cardToken', 'cardFingerprint', 'fingerprint', 'buyerId', 'deviceKey', 'ipKey', 'deviceFingerprint', 'ip', 'billingHash', 'shippingHash']);
+/** Every network reason code (some are 4-digit strings, e.g. Mastercard 4837): the only legitimate collision with a last 4. */
+const REASON_CODES = new Set(Object.values(REASONS.networks).flatMap(m => Object.keys(m)));
+const keysDeep = (v, out = new Set()) => { if (Array.isArray(v)) v.forEach(x => keysDeep(x, out)); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { out.add(k); keysDeep(x, out); } return out; };
 const OTHER_TABLES = ['sellers', 'payments', 'buyer_checks', 'transactions', 'seller_risk_profiles', 'auth_events', 'ato_actions', 'pay_actions'];
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const db = () => getDbOps();
 const bus = [];
 const clock = { t: ANCHOR_MS + 86400000 };   // one real day after the anchor: every checkout of the run is in the past
 const now = () => clock.t;
-let streaming, ing, disputeIng, service, losses, drafter = null, plan, before, countsBefore, riskBefore, casesBefore, unsubscribe, cleaned = false, server;
+let streaming, ing, disputeIng, service, losses, drafter = null, plan, before, countsBefore, trackedBefore, paidSpentBefore = 0, unsubscribe, cleaned = false, server;
 const walked = { submitted: 0, accepted: 0 };   // what the analyst walk did (read by the terminal case)
 
 const runDisputes = () => queryAllByRun(db(), 'pay_disputes', RUN_ID);
@@ -122,8 +139,7 @@ beforeAll(async () => {
   for (const t of [...Object.keys(DISPUTE_TABLES), ...Object.keys(LEDGER_TABLE)]) await db().count(t);   // throws if 028 is missing
   before = await snapshotSafety(db());
   countsBefore = await countTables(db(), OTHER_TABLES);
-  riskBefore = await db().count('risk_events');
-  casesBefore = await db().count('cases');
+  trackedBefore = await countTables(db(), TRACKED_TABLES);
   streaming = await getStreamingBackend();
   if (getStreamingBackendType() !== 'kafka') throw new Error('payments-3.integration requires STREAMING_BACKEND=kafka with Kafka reachable');
   unsubscribe = getEventBus().subscribe('*', (event) => { bus.push(event); });
@@ -139,8 +155,20 @@ beforeAll(async () => {
       env: { PAYMENTS_DISPUTE_DRAFTER: 'true', PAYMENTS_DRAFTER_MAX_PER_RUN: String(PAID_MAX_DRAFTS), PAYMENTS_DRAFTER_MAX_PER_HOUR: String(PAID_MAX_DRAFTS), PAYMENTS_DRAFTER_DAILY_BUDGET_USD: String(PAID_CAP_USD) },
       redisProvider: () => null, log: (m) => console.warn(m)
     });
-    // private, in-memory (no Redis): never touches the shared safety:spend:payments_drafter partition
-    drafter.budget = new SafetyBudget({ dailyCapUsd: PAID_CAP_USD, redisProvider: () => null, keyPrefix: 'safety:spend:payments_drafter_it', defaultCapUsd: PAID_CAP_USD });
+    // I2: Redis-backed and cumulative across reruns (private key); no Redis -> the paid case refuses to start. The provider
+    // throws while Redis is not ready, so the budget answers canSpend false (never a silent in-memory fallback).
+    const redis = getRedisClient();
+    if (!redis) throw new Error('payments-3 paid case requires CACHE_BACKEND=redis (cumulative paid cap)');
+    for (const end = Date.now() + 10000; !isRedisAvailable() && Date.now() < end;) await sleep(200);
+    if (!isRedisAvailable()) throw new Error('payments-3 paid case requires Redis (cumulative paid cap)');
+    const inner = new SafetyBudget({ dailyCapUsd: PAID_CAP_USD, redisProvider: () => { if (!isRedisAvailable()) throw new Error('redis_unavailable'); return redis; }, keyPrefix: PAID_BUDGET_PREFIX, defaultCapUsd: PAID_CAP_USD });
+    paidSpentBefore = await inner.spentToday();
+    if (!(await inner.canSpend(PAID_WORST_CASE_USD))) throw new Error(`payments-3 paid cap reached for today: $${paidSpentBefore} of $${PAID_CAP_USD} already spent by earlier runs`);
+    drafter.budget = {
+      canSpend: (estimateUsd) => inner.canSpend(Math.max(Number(estimateUsd) || 0, PAID_WORST_CASE_USD)),   // the worst case, not the reserve
+      record: (costUsd) => inner.record(costUsd),
+      spentToday: () => inner.spentToday()
+    };
   }
   const evidence = new EvidenceBuilder({ getDb: getDbOps, weights, phrases: EVIDENCE_PHRASES, clock: now });
   service = new DisputeService({ getDb: getDbOps, ledger, losses, riskEvents, evidence, decider: createSimulatedIssuerDecider({ weights }), drafter, getAudit: () => null, weights, clock: now, log: (m) => console.warn(m) });
@@ -198,6 +226,7 @@ afterAll(async () => {
     } catch (err) { warn('safety-net cleanup')(err); }
   }
   unsubscribe?.();
+  if (PAID) { try { await closeRedis(); } catch (err) { warn('redis close')(err); } }
   await new Promise(r => (server ? server.close(() => r()) : r()));
 }, 300000);
 
@@ -240,8 +269,10 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     expect(s.caps).toMatchObject({ maxPerRun: PAID_MAX_DRAFTS, maxPerHour: PAID_MAX_DRAFTS, dailyBudgetUsd: PAID_CAP_USD });
     expect(s.done + s.failed + s.timeouts).toBeGreaterThanOrEqual(1);
     expect(s.done + s.failed + s.timeouts).toBeLessThanOrEqual(PAID_MAX_DRAFTS);
-    expect(s.chargedUsd).toBeLessThanOrEqual(PAID_CAP_USD + 0.02);   // the last draft can overshoot by at most its $0.02 per-draft cap
-    expect(await drafter.budget.spentToday()).toBeCloseTo(s.chargedUsd, 6);   // the private partition carried every charge
+    const spent = await drafter.budget.spentToday();
+    expect(spent - paidSpentBefore).toBeCloseTo(s.chargedUsd, 6);   // the private Redis key carried every charge of this run
+    expect(spent).toBeLessThanOrEqual(PAID_CAP_USD + 1e-9);   // cumulative over every rerun today: never above the cap
+    expect(s.chargedUsd).toBeLessThanOrEqual(PAID_CAP_USD);
     const evs = await runEvidence();
     const drafted = evs.filter(e => ['passed', 'rejected', 'failed', 'timeout'].includes(e.draft?.status));
     expect(drafted.length).toBeGreaterThan(0);
@@ -341,6 +372,9 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     const credit = ledger.filter(x => x.entryType === 'CREDIT').reduce((s, x) => s + Math.round(x.amount * 100), 0);
     expect(debit).toBe(credit);
     for (const x of ledger) expect(x.metadata).toMatchObject({ source: 'payments', simulated: true });
+    expect(JSON.stringify(ledger)).not.toMatch(IDENTITY_RE);
+    // I3: the whole table grew by exactly the rows under the run's recorded keys (a pair under an unexpected key is caught)
+    expect((await db().count('financial_ledger')) - trackedBefore.financial_ledger).toBe(ledger.length);
     expect(ls.map(l => l.source).sort()).toEqual([...ds.filter(d => d.state !== 'won').map(d => (d.state === 'accepted' ? 'chargeback_accepted' : 'chargeback_lost')), 'refund', 'write_off'].sort());
 
     const events = (await queryAllByRun(db(), 'risk_events', RUN_ID)).filter(e => e.domain === RISK_EVENT_DOMAIN && e.eventType !== 'CHECKOUT_SCORED');
@@ -353,24 +387,51 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
       expect(e).toMatchObject({ riskScore: null, simulated: true });
       expect(Object.keys(e.metadata).sort()).toEqual(e.eventType === DISPUTE_RISK_EVENT_TYPES.DISPUTE_LOST ? ['amountUsd', 'decidedBy', 'disputeId', 'reasonCategory'] : ['amountUsd', 'basis', 'lossId', 'reasonCategory', 'source']);
     }
+    expect(JSON.stringify(events)).not.toMatch(IDENTITY_RE);
+    const caseRows = (await queryAllByRun(db(), 'cases', RUN_ID)).filter(c => c.type === DISPUTE_CASE_TYPE);
+    expect(caseRows).toHaveLength(ds.length);
+    expect(JSON.stringify(caseRows)).not.toMatch(IDENTITY_RE);
     const count = (xs, key) => xs.reduce((m, x) => { const k = key(x); m[k] = (m[k] || 0) + 1; return m; }, {});
     console.log(`[payments-3] outcomes ${JSON.stringify(count(ds, d => `${d.state}:${d.outcome.decidedBy}`))}, losses ${JSON.stringify(count(ls, l => l.source))}, ledger rows ${ledger.length}, risk events ${events.length}`);
   });
 
-  // Note: the reader also mirrors any live FUNDS_LOST rows in its window (what the gateway would do anyway); it never writes ATO rows.
-  it('the ATO funds_lost mirror is read-only and follows its source', async () => {
+  // I1 (fix round 1): the reader reads a 5-minute window (the test's own event is 60 s old), so it cannot mirror the live
+  // ATO history; and the case leaves pay_losses exactly as it found it: any mirror row it caused (its own, or a live
+  // FUNDS_LOST row of the last minutes) is deleted and verified by id, and a pre-existing mirror row the reader's removal
+  // pass dropped (its ATO source already gone) is restored unchanged. No row carrying a seller id is left behind.
+  it('the ATO funds_lost mirror is read-only and follows its source; the case leaves pay_losses unchanged', async () => {
     const id = `RE-ATO-FL-it3${tag}`;
+    const mirrorId = lossIdFor('ato_funds_lost', id);
+    const store = new LossStore({ getDb: getDbOps });
+    const preRows = await store.listBySource('ato_funds_lost');
+    const preIds = new Set(preRows.map(r => r.lossId));
+    const preCount = await db().count('pay_losses');
     await db().insert('risk_events', 'event_id', id, { eventId: id, sellerId: 'SLR-IT3-NOPE', domain: 'ato', eventType: 'FUNDS_LOST', riskScore: 100, metadata: { amountUsd: 12.34, currency: 'USD', caseId: 'CASE-ATO-IT3', journalEntryIds: [], payoutEventIds: [] }, createdAt: new Date(Date.now() - 60000).toISOString(), runId: `${RUN_ID}-ato`, simulated: true });
-    const reader = new AtoLossReader({ getDb: getDbOps });
+    const reader = new AtoLossReader({ getDb: getDbOps, config: { ...ATO_SYNC_DEFAULTS, lookbackDays: 5 / 1440 } });
     try {
       expect((await reader.sync()).mirrored).toBeGreaterThanOrEqual(1);
-      expect(rowData(await db().getById('pay_losses', 'loss_id', lossIdFor('ato_funds_lost', id)))).toMatchObject({ amountCents: 1234, source: 'ato_funds_lost', basis: 'ato_recovery', posting: null, sourceRef: id, subjectKind: 'seller' });
+      expect(rowData(await db().getById('pay_losses', 'loss_id', mirrorId))).toMatchObject({ amountCents: 1234, source: 'ato_funds_lost', basis: 'ato_recovery', posting: null, sourceRef: id, subjectKind: 'seller' });
       expect(rowData(await db().getById('risk_events', 'event_id', id))).toMatchObject({ domain: 'ato', eventType: 'FUNDS_LOST' });   // the source is never touched
-    } finally {
       await db().delete('risk_events', 'event_id', id);
       await reader.sync();
+      expect(rowData(await db().getById('pay_losses', 'loss_id', mirrorId))).toBeNull();   // follows its source
+    } finally {
+      try { await db().delete('risk_events', 'event_id', id); } catch { /* already deleted */ }
+      for (const r of await store.listBySource('ato_funds_lost')) {
+        if (preIds.has(r.lossId)) continue;
+        await db().delete('pay_losses', 'loss_id', r.lossId);   // a mirror row this case caused
+        if (rowData(await db().getById('pay_losses', 'loss_id', r.lossId))) throw new Error('payments-3: a mirror row this case caused survived its delete');
+        if (r.lossId !== mirrorId) console.warn('[payments-3] removed a mirror row of a live FUNDS_LOST event the ATO case caused');
+      }
+      for (const r of preRows) {
+        if (await store.get(r.lossId)) continue;
+        await db().insert('pay_losses', 'loss_id', r.lossId, r);   // restored unchanged: the case never removes a row it did not create
+        console.warn('[payments-3] restored a pre-existing mirror row the reader dropped');
+      }
     }
-    expect(rowData(await db().getById('pay_losses', 'loss_id', lossIdFor('ato_funds_lost', id)))).toBeNull();
+    expect(rowData(await db().getById('risk_events', 'event_id', id))).toBeNull();
+    expect((await store.listBySource('ato_funds_lost')).map(r => r.lossId).sort()).toEqual([...preIds].sort());
+    expect(await db().count('pay_losses')).toBe(preCount);
   });
 
   it('privacy: no identity value at rest in P3 rows; open overview and status counts only; admin views masked; nothing on the WebSocket', async () => {
@@ -384,7 +445,17 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     expect(text).not.toMatch(IDENTITY_RE);
     for (const r of rows) expect(findPanLike(r)).toBeNull();
     const checkouts = await runCheckouts();
-    for (const c of checkouts) for (const v of [c.buyerId, c.cardToken, c.cardFingerprint, c.deviceKey, c.ipKey, c.billingHash, c.shippingHash]) if (v) expect(text).not.toContain(`"${v}"`);
+    // M1 (fix round 1): the prefixed identity values are covered by IDENTITY_RE above; the unprefixed ones are the BIN
+    // (6 digits: cannot collide with a reason code) and the last 4 (skipped only when it equals a network reason code).
+    expect(checkouts.length).toBeGreaterThan(0);
+    let scanned = 0;
+    for (const c of checkouts) {
+      if (c.bin) { expect(text, 'a BIN at rest').not.toContain(`"${c.bin}"`); scanned++; }
+      if (c.last4 && !REASON_CODES.has(String(c.last4))) { expect(text, 'a last 4 at rest').not.toContain(`"${c.last4}"`); scanned++; }
+    }
+    expect(scanned).toBeGreaterThan(0);
+    const keys = keysDeep(rows);
+    for (const k of IDENTITY_KEYS) expect(keys.has(k), `identity key ${k} in a P3 row`).toBe(false);
 
     const o = await (await fetch(`${base()}/p/overview?hours=720`)).json();
     expect(o.data.disputes.total).toBeGreaterThanOrEqual(plan.disputes.length);   // non-vacuous (other runs in the window may add)
@@ -417,11 +488,21 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     expect(after.manifests).toBe(before.manifests);
     expect(after.controls).toBe(before.controls);
     expect(await countTables(db(), OTHER_TABLES)).toEqual(countsBefore);
-    const runEvents = (await queryAllByRun(db(), 'risk_events', RUN_ID)).filter(e => e.domain === RISK_EVENT_DOMAIN);
-    expect((await db().count('risk_events')) - riskBefore).toBe(runEvents.length);   // the ATO mirror case removed its own row
+    // I3 (fix round 1): every table P3 writes grew by exactly this run's rows (the ATO case left pay_losses / risk_events as found)
+    const ds = await runDisputes();
+    const ls = await runLosses();
     const runCases = (await queryAllByRun(db(), 'cases', RUN_ID)).filter(c => c.type === DISPUTE_CASE_TYPE);
     expect(runCases).toHaveLength(plan.disputes.length);
-    expect((await db().count('cases')) - casesBefore).toBe(runCases.length);   // written directly: no triage agent, no other case
+    const expected = {
+      financial_ledger: (await ledgerRowsFor(postingKeysOf(ds, ls))).length,
+      pay_disputes: ds.length,
+      pay_dispute_evidence: (await runEvidence()).length,
+      pay_losses: ls.length,
+      cases: runCases.length,   // written directly: no triage agent, no other case
+      risk_events: (await queryAllByRun(db(), 'risk_events', RUN_ID)).filter(e => e.domain === RISK_EVENT_DOMAIN).length
+    };
+    const counts = await countTables(db(), TRACKED_TABLES);
+    expect(Object.fromEntries(TRACKED_TABLES.map(t => [t, counts[t] - trackedBefore[t]]))).toEqual(expected);
   });
 
   it('cleanup by runId leaves zero rows (P3 tables, ledger rows by posting key, dispute cases, payments risk events)', async () => {
@@ -451,6 +532,8 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     expect((await queryAllByRun(db(), 'cases', RUN_ID)).filter(c => c.type === DISPUTE_CASE_TYPE).length).toBe(0);
     expect((await ledgerRowsFor(keys)).length).toBe(0);
     expect((await queryAllByRun(db(), 'risk_events', RUN_ID)).filter(r => r.domain === RISK_EVENT_DOMAIN).length).toBe(0);
+    // I3 (fix round 1): whole tables back to their counts before the suite (nothing under an unexpected key survives)
+    expect(await countTables(db(), TRACKED_TABLES)).toEqual(trackedBefore);
     const after = await snapshotSafety(db());   // cleanup touched no policy, containment or control either
     expect(stripProductionEvidence(after.policies)).toEqual(stripProductionEvidence(before.policies));
     expect(after.modes).toBe(before.modes);
