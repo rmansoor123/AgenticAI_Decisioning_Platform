@@ -42,3 +42,7 @@ export const DISPUTE_RISK_EVENT_TYPES = Object.freeze({ DISPUTE_LOST: 'DISPUTE_L
 export const DISPUTE_CASE_TYPE = 'payments_dispute';
 export const DISPUTE_CASE_CHECKPOINT = 'PAYMENTS_DISPUTE';
 export const isDisputeCase = (c) => c?.type === DISPUTE_CASE_TYPE;
+
+/** Plan P3 Task 10: the payments.disputes consumer group and the ATO funds_lost mirror interval. */
+export const DISPUTES_GROUP = 'payments-disputes';   // KafkaJS group payments-disputes-payments-disputes
+export const ATO_LOSS_SYNC_MS = 60000;

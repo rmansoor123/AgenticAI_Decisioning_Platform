@@ -18,7 +18,7 @@ import { PAYMENTS_POLICY_IDS } from './policies/payments-pack.js';
 import { CheckoutStore, ScoreStore, storedShipKind } from './stores.js';
 import { maskBuyerId, maskLast4 } from './mask.js';
 import { summarizeScores, summarizeCheckouts, summarizeActions } from './overview.js';
-import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, componentStatus } from './status-view.js';
+import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, DISPUTES_STATUS_KEYS, DRAFTER_STATUS_KEYS, componentStatus } from './status-view.js';
 
 export const MAX_HOURS = 720;
 export const OVERVIEW_TTL_MS = 20000;
@@ -89,7 +89,9 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
     res.json({ success: true, data: {
       ingestion: componentStatus(rt?.ingestionStatus, rt?.ingestion, INGESTION_STATUS_KEYS),
       prevention: componentStatus(rt?.preventionStatus, rt?.prevention, PREVENTION_STATUS_KEYS),
-      review: componentStatus(rt?.reviewStatus, rt?.prevention?.reviewer ?? null, REVIEW_STATUS_KEYS)
+      review: componentStatus(rt?.reviewStatus, rt?.prevention?.reviewer ?? null, REVIEW_STATUS_KEYS),
+      disputes: componentStatus(rt?.disputesStatus, rt?.disputes ?? null, DISPUTES_STATUS_KEYS),
+      drafter: componentStatus(rt?.drafterStatus, rt?.disputes?.drafter ?? null, DRAFTER_STATUS_KEYS)
     } });
   });
 

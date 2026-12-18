@@ -19,7 +19,7 @@ describe('failure-isolated prevention boot (A19)', () => {
   it('a throwing rules loader disables prevention only; ingestion starts and boot resolves', async () => {
     const ing = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}), setPrevention: vi.fn(), status: () => ({ keyId: 'abcd1234' }) };
     const log = vi.fn();
-    const rt = await startPaymentsServices({ env: { PAYMENTS_HASH_KEY: TEST_KEY }, getDb: () => ({ count: async () => 0 }), getStreaming: async () => ({ createConsumerGroup: vi.fn() }), getStreamingBackendType: () => 'kafka', createIngestion: () => ing, log });
+    const rt = await startPaymentsServices({ env: { PAYMENTS_HASH_KEY: TEST_KEY }, getDb: () => ({ count: async () => 0 }), getStreaming: async () => ({ createConsumerGroup: vi.fn() }), getStreamingBackendType: () => 'kafka', createIngestion: () => ing, loadDisputes: async () => ({ startDisputes: async () => ({ status: { enabled: false, reason: 'test_stub' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' }, component: null }) }), log });
     expect(reads.rules).toBeGreaterThan(0);   // the real loader ran and hit the throwing rules read (not vacuous)
     expect(rt.ingestionStatus).toEqual({ enabled: true, reason: null });
     expect(ing.start).toHaveBeenCalledTimes(1);

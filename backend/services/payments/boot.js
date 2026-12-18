@@ -12,8 +12,8 @@
  * dynamic import below (A19: a bad rules file fails the import -> config_invalid:<code>); every failure leaves it OFF with a
  * code and never stops ingestion or the gateway.
  */
-import { isMissingPaymentsTable, isMissingPreventionTable } from './tables.js';
-import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, errorCode } from './constants.js';
+import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable } from './tables.js';
+import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, DISPUTES_TOPIC, DISPUTES_GROUP, errorCode } from './constants.js';
 import { resolvePaymentsHashKey } from './hash-key.js';
 import { getPaymentsRuntime, setPaymentsRuntime } from './runtime.js';
 
@@ -34,9 +34,10 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), createReviewer = null, log = console.log }) {
-  const runtime = { ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, log = console.log }) {
+  const runtime = { ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
   let prepared = null;
+  let streamingRef = null;
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
   try {
     const disabled = String(env.PAYMENTS_INGESTION ?? 'true').toLowerCase() === 'false';
@@ -48,6 +49,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
       try { await getDb().count('pay_checkouts'); } catch (err) { probeOk = false; off(isMissingPaymentsTable(err) ? 'migration_026_missing' : `db_probe_failed:${errorCode(err)}`); }
       if (probeOk) {
         const streaming = await getStreaming();
+        streamingRef = streaming;
         if (getStreamingBackendType() !== 'kafka') off('kafka_unavailable');
         else {
           let ingestion = null;
@@ -78,8 +80,29 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     ? `[payments] ingestion on (Kafka ${CHECKOUT_TOPIC} + ${ISSUER_TOPIC}, group ${INGESTION_GROUP}, key id ${runtime.ingestion.status?.().keyId ?? 'unknown'})`
     : `[payments] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   await finishPrevention(runtime, prepared, { env, log });
+  await startDisputesComponent(runtime, { env, getDb, streaming: streamingRef, getSafetyRuntime, loadDisputes, createIssuerDecider, log });
   setPaymentsRuntime(runtime);
   return runtime;
+}
+
+/** Plan P3 Task 10: disputes start after ingestion (and prevention), never stop either, and report a code for every failure. */
+async function startDisputesComponent(runtime, { env, getDb, streaming, getSafetyRuntime, loadDisputes, createIssuerDecider, log }) {
+  const off = (reason) => { runtime.disputes = null; runtime.disputesStatus = { enabled: false, reason }; log(`[payments] disputes OFF: ${reason}`); };
+  if (!runtime.ingestion) { runtime.disputesStatus = { enabled: false, reason: 'ingestion_off' }; return; }
+  if (String(env.PAYMENTS_DISPUTES ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  try { for (const t of ['pay_disputes', 'pay_dispute_evidence', 'pay_losses', 'financial_ledger']) await getDb().count(t); } catch (err) { return off(isMissingDisputeTable(err) ? 'migration_028_missing' : `db_probe_failed:${errorCode(err)}`); }
+  let mod;
+  try {
+    mod = await loadDisputes();
+    if (typeof mod?.startDisputes !== 'function') throw Object.assign(new Error('disputes module has no startDisputes'), { code: 'disputes_module_invalid' });
+  } catch (err) { return off(`config_invalid:${errorCode(err)}`); }
+  try {
+    const r = await mod.startDisputes({ env, getDb, streaming, getSafetyRuntime, createIssuerDecider, log });
+    runtime.disputes = r.component ?? null;
+    runtime.disputesStatus = r.status;
+    runtime.drafterStatus = r.drafterStatus ?? runtime.drafterStatus;
+    if (runtime.disputes) log(`[payments] disputes on (Kafka ${DISPUTES_TOPIC}, group ${DISPUTES_GROUP}; drafter ${runtime.drafterStatus.enabled ? 'on' : 'off'})`);
+  } catch (err) { off(`start_failed:${errorCode(err)}`); }
 }
 
 const stopQuietly = async (x) => { try { await x?.stop?.({ timeoutMs: 1000 }); } catch { /* best effort */ } };
@@ -166,15 +189,19 @@ export async function stopPaymentsServices({ timeoutMs = STOP_TIMEOUT_MS, log = 
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
     const r = await Promise.race([Promise.resolve().then(() => ingestion.stop()).then(() => 'stopped', (err) => { log(`[payments] ingestion stop failed: ${errorCode(err)}`); return 'failed'; }), timeout]);
     if (r === 'timeout') log('[payments] ingestion stop: stop_timeout');
-    // Prevention after ingestion (no hook runs once the loop stopped), within the same bounded wait; a runtime without
-    // prevention (P1 shape) behaves as before. After an ingestion stop timeout the flush is started but not awaited.
+    // Prevention, then disputes, after ingestion (no hook runs once the loop stopped), within the same bounded wait; a runtime
+    // without them (P1 / P2 shape) behaves as before. After an ingestion stop timeout they are started but not awaited.
     const prevention = runtime.prevention;
+    const disputes = runtime.disputes;
     if (runtime.preventionStatus || prevention) { runtime.prevention = null; runtime.preventionStatus = { enabled: false, reason: 'stopped' }; }
-    if (!prevention) return r;
-    const stopping = Promise.resolve().then(() => prevention.stop({ timeoutMs: 1000 })).then(() => 'stopped', (err) => { log(`[payments] prevention stop failed: ${errorCode(err)}`); return 'failed'; });
+    if (disputes) { runtime.disputes = null; runtime.disputesStatus = { enabled: false, reason: 'stopped' }; }
+    if (!prevention && !disputes) return r;
+    let phase = 'prevention';
+    const stopOne = (x, name) => (x ? Promise.resolve().then(() => x.stop({ timeoutMs: 1000 })).catch((err) => { log(`[payments] ${name} stop failed: ${errorCode(err)}`); }) : null);
+    const stopping = Promise.resolve().then(() => stopOne(prevention, 'prevention')).then(() => { phase = 'disputes'; return stopOne(disputes, 'disputes'); }).then(() => 'stopped');
     if (r === 'timeout') return r;
     const p = await Promise.race([stopping, timeout]);
-    if (p === 'timeout') { log('[payments] prevention stop: stop_timeout'); return 'timeout'; }
+    if (p === 'timeout') { log(`[payments] ${prevention && phase === 'prevention' ? 'prevention' : 'disputes'} stop: stop_timeout`); return 'timeout'; }
     return r;
   } finally {
     clearTimeout(timer);

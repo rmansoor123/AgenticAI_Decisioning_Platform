@@ -62,3 +62,23 @@ export const REVIEW_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'code', statusError: 'code', queued: 'count', inFlight: 'count', done: 'count', escalated: 'count', skipped: 'count', skippedBy: 'counts',
   reservedUsd: 'count', chargedUsd: 'count', hourlyUsed: 'count', runsTracked: 'count', caps: 'counts'
 });
+
+/** Plan P3 Task 10: the disputes component (consumer + service + ledger + losses + ATO mirror; counts, codes, instants). */
+export const DISPUTES_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'code', statusError: 'code', consuming: 'bool', consumerReady: 'bool', pollBackoffMs: 'count', lastPollErrorCode: 'code',
+  eventsReceived: 'count', eventsRejected: 'count', eventsRejectedBy: 'counts', eventsFailed: 'count', lastEventAt: 'ts',
+  received: 'count', opened: 'count', intakeReceived: 'count', duplicates: 'count', rejected: 'count', rejectedBy: 'counts', relinked: 'count',
+  assembled: 'count', assembleFailed: 'count', escalated: 'count', deadlineMissed: 'count', decided: 'count', awaitingIssuer: 'count', submitted: 'count',
+  won: 'count', lost: 'count', accepted: 'count', postingsPosted: 'count', postingsRefused: 'count', postingsImbalanced: 'count', attention: 'count',
+  lossesRecorded: 'count', riskEvents: 'count', riskEventsCapped: 'count', labels: 'count', followUpFailed: 'count',
+  sweeps: 'count', sweepFailed: 'count', sweepTruncated: 'count', lastSweepAt: 'ts', lastFailureCode: 'code',
+  draftsQueued: 'count', draftsSkipped: 'count', draftsApplied: 'count', draftsStored: 'count', draftsLateDiscarded: 'count',
+  ledgerPosted: 'count', ledgerAdopted: 'count', ledgerExists: 'count', ledgerImbalanced: 'count', ledgerRefused: 'count', ledgerFailed: 'count',
+  lossRows: 'count', lossExists: 'count', lossRefused: 'count', lossFailed: 'count', lossRiskEvents: 'count',
+  atoSyncs: 'count', atoMirrored: 'count', atoRemoved: 'count', atoInvalid: 'count', atoTruncated: 'count', atoSyncFailed: 'count', lastAtoSyncAt: 'ts'
+});
+/** The representment drafter: counts, codes, spend counters and its caps (numeric operational data, like the P2 reviewer). */
+export const DRAFTER_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'code', statusError: 'code', queued: 'count', inFlight: 'count', done: 'count', passed: 'count', rejected: 'count',
+  failed: 'count', timeouts: 'count', skipped: 'count', skippedBy: 'counts', reservedUsd: 'count', chargedUsd: 'count', hourlyUsed: 'count', runsTracked: 'count', caps: 'counts'
+});

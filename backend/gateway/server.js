@@ -385,6 +385,7 @@ import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
 import { createAtoRecoveryRouter } from '../services/ato/recovery-api.js';
 import { createSimulatedIdentityVerifier } from '../services/ato/simulator/identity-verifier.js';   // injected: boot and recovery must not reach ground truth (label wall)
+import { createSimulatedIssuerDecider } from '../services/payments/simulator/issuer-decision.js';   // injected: production payments modules never import the simulator (label wall)
 import { startAtoSimulatorSchedule, runScheduledTick } from '../services/ato/simulator/scheduler.js';   // injected: boot must not reach ground truth (label wall)
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
@@ -1225,7 +1226,8 @@ await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, get
 // migration 026 missing -> ingestion OFF with a code on GET /api/payments/risk/status. Registers no policy (P2).
 // P2: prevention (PAYMENTS_PACK modes from the registry, real SafetyControls; shadow writes would-have records only;
 // PAYMENTS_PREVENTION=false or migration 027 missing -> OFF). The grey-zone agent runs only with PAYMENTS_AGENT_REVIEW=true.
-await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime });
+// P3: disputes (Kafka payments.disputes, deadline sweep, ledger postings, ATO funds_lost mirror; PAYMENTS_DISPUTES=false or migration 028 missing -> OFF). The representment drafter runs only with PAYMENTS_DISPUTE_DRAFTER=true.
+await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, createIssuerDecider: createSimulatedIssuerDecider });
 
 // Observability
 app.use('/api/observability', observabilityRouter);
