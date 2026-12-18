@@ -15,6 +15,7 @@ import { isKnownReason } from '../disputes/reasons.js';
 import { EvidenceBuilder } from '../disputes/evidence.js';
 import { createSimulatedIssuerDecider } from '../simulator/issuer-decision.js';
 import { createPaymentsDisputesRouter, createPaymentsLossesRouter } from '../disputes/api.js';
+import { lossView } from '../disputes/views.js';
 import { createPaymentsRiskRouter } from '../api.js';
 import { disputeIdFor, lossIdFor } from '../disputes/ids.js';
 import { disputeEvent } from './helpers/dispute-events.js';
@@ -41,6 +42,7 @@ beforeAll(async () => {
   await seedCheckout(db, { checkoutId: 'CHK-TEST-000002', eventId: 'PCE-TEST-000002' });
   await seedCheckout(db, { checkoutId: 'CHK-TEST-000003', eventId: 'PCE-TEST-000003' });
   await seedCheckout(db, { checkoutId: 'CHK-TEST-000004', eventId: 'PCE-TEST-000004' });
+  await seedCheckout(db, { checkoutId: 'CHK-TEST-000005', eventId: 'PCE-TEST-000005' });
   await service.intake(normalizeDisputeEvent(disputeEvent(), { isKnownReason }).event);
   await service.intake(normalizeDisputeEvent(disputeEvent({ eventId: 'PDE-TEST-000002', disputeRef: 'PDR-TEST-000002', checkoutId: 'CHK-TEST-000002' }), { isKnownReason }).event);
   await db.insert('pay_losses', 'loss_id', 'PLS-ato', { lossId: 'PLS-ato', source: 'ato_funds_lost', basis: 'ato_recovery', amountCents: 10000, ts: '2026-12-19T00:00:00.000Z', subjectKind: 'seller', subjectId: 'SLR-VICTIM', attribution: { reasonCategory: 'account_takeover', carrier: 'platform' }, runId: 'SIM-1', simulated: true });
@@ -238,5 +240,42 @@ describe('A3 / A17 single definitions', () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0][0].reviewer.reviewerId).toBe('ana');
     spy.mockRestore();
+  });
+});
+
+describe('fix round 1 (review I1): write-off and refund answer the masked lossView, never the raw loss row', () => {
+  const LOSS_VIEW_KEYS = Object.keys(lossView({ lossId: 'PLS-x', source: 'write_off', basis: 'analyst', amountCents: 1, ts: '2026-12-20T12:00:00.000Z' })).sort();
+  it('both routes: exactly the lossView keys; no stored posting key, riskEvent or ledger entry id outside journalEntryIds', async () => {
+    expect(LOSS_VIEW_KEYS).toContain('journalEntryIds');
+    expect(LOSS_VIEW_KEYS).not.toContain('posting');
+    for (const [path, body] of [['/l/write-off', { checkoutId: 'CHK-TEST-000005', amountUsd: 2, reasonCode: 'unrecoverable' }], ['/l/refund', { checkoutId: 'CHK-TEST-000005', amountUsd: 1, reasonCode: 'goodwill' }]]) {
+      const r = await call('POST', path, { admin: true, reviewer: true, body });
+      expect(r.status).toBe(200);
+      expect(Object.keys(r.body).sort()).toEqual(['data', 'success']);
+      expect(Object.keys(r.body.data).sort()).toEqual(['loss', 'status']);
+      expect(Object.keys(r.body.data.loss).sort()).toEqual(LOSS_VIEW_KEYS);
+      const stored = await db.getById('pay_losses', 'loss_id', r.body.data.loss.lossId);
+      const row = stored.data;
+      expect(row.posting.postingKey).toMatch(/^PLG-[a-p]{20}$/);
+      expect(row.posting.entryIds.length).toBeGreaterThan(0);
+      expect(row.riskEvent).toBeTruthy();
+      const text = JSON.stringify(r.body);
+      expect(text).not.toContain(row.posting.postingKey);
+      expect(text).not.toMatch(/"riskEvent"|"posting"|"sourceRef"|"recordedAt"|PLG-/);
+      // Ledger entry ids are admin metadata shown only in loss.journalEntryIds (as the brief's lossView specifies).
+      const { journalEntryIds, ...rest } = r.body.data.loss;
+      expect(journalEntryIds).toEqual(row.journalEntryIds);
+      const outside = JSON.stringify({ ...r.body, data: { ...r.body.data, loss: rest } });
+      for (const id of row.posting.entryIds) expect(outside).not.toContain(id);
+    }
+  });
+  it('no stored posting key (losses and dispute postings) appears in any response of this file', async () => {
+    const keys = [
+      ...(await rowsOf('pay_losses')).map(l => l.posting?.postingKey),
+      ...(await rowsOf('pay_disputes')).flatMap(d => Object.values(d.postings || {}).map(p => p?.postingKey))
+    ].filter(k => typeof k === 'string' && k);
+    expect(keys.length).toBeGreaterThanOrEqual(5);
+    expect(responses.length).toBeGreaterThan(20);
+    for (const body of responses) for (const k of keys) expect(body).not.toContain(k);
   });
 });
