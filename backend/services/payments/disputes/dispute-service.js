@@ -4,8 +4,8 @@
  * Intake: a normalized payments.disputes event becomes one pay_disputes row (id from the network's dispute reference:
  * a redelivery is a duplicate, another event for the same reference a conflict). An event whose response window
  * (dueAt - openedAt) is shorter than its category's response days is refused (response_window, A11). With its checkout
- * stored, the chargeback is checked against it (same run, authorised, network = card brand, amount <= checkout amount; any
- * failure is refused with a code and never moves money) and opened; without it, it waits as `received` and the sweep opens
+ * stored, the chargeback is checked against it (same run, authorised, network = card brand, amount <= checkout amount, no
+ * other non-refused dispute on the checkout (final review M2); any failure is refused with a code and never moves money) and opened; without it, it waits as `received` and the sweep opens
  * it once the checkout arrives. Opening posts the amount to SUSPENSE, writes the gated case and assembles the deterministic
  * evidence (injected EvidenceBuilder): opened -> evidence_due.
  * Transitions go through the core machine with their only allowed actor. Every money step is a follow-up run under the
@@ -19,7 +19,7 @@
  * per-checkout lock makes the capacity check and the ledger write one step; over_amount is refused there before any
  * write); its amount must equal the posted opened amount (A13, else loss_amount_mismatch) so SUSPENSE nets to zero.
  * The sweep (every SERVICE_DEFAULTS.sweepMs, single-flight) reads the open and the unfinished disputes exhaustively (A5),
- * takes at most maxScan per pass (unfinished first, then the earliest deadline; truncated is flagged), relinks received
+ * takes at most maxScan per pass (unfinished first, then the earliest deadline, received rows last; truncated is flagged), relinks received
  * disputes, escalates the case to CRITICAL once when the deadline is near (escalateDays before due), loses a missed deadline
  * (deadline_missed -> lost, decidedBy deadline_missed), applies the injected issuer decision once the decision delay passed
  * (decide_won / decide_lost, decidedBy simulated_issuer; without a decider the dispute waits, counted) and re-runs unfinished
@@ -67,7 +67,11 @@ const linkable = (checkout) => Boolean(checkout?.ts) && issuerFinal(checkout);
 const finalPosting = (p) => Boolean(p) && FINAL_POSTING_STATUSES.includes(p.status);
 const categoryIn = (reasons, network, code) => (typeof network === 'string' && typeof code === 'string' && Object.hasOwn(reasons.networks, network) && Object.hasOwn(reasons.networks[network], code) ? reasons.networks[network][code] : null);
 const responseDaysIn = (reasons, category) => (Object.hasOwn(reasons.responseDays, category) ? reasons.responseDays[category] : null);
-const sweepOrder = (a, b) => Number(a.followUpsDone !== false) - Number(b.followUpsDone !== false)
+/** Sweep priority: unfinished follow-ups of linked disputes first, then the other open disputes by earliest deadline, and
+ *  `received` rows (waiting for their checkout; they never time out) LAST, so stale received rows cannot take the whole
+ *  maxScan budget from real deadlines and issuer decisions (final review M5). */
+const sweepRank = (d) => (d.state === 'received' ? 2 : d.followUpsDone === false ? 0 : 1);
+export const sweepOrder = (a, b) => sweepRank(a) - sweepRank(b)
   || String(a.dueAt ?? '').localeCompare(String(b.dueAt ?? '')) || String(a.disputeId).localeCompare(String(b.disputeId));
 
 export class DisputeService {
@@ -111,6 +115,15 @@ export class DisputeService {
     return null;
   }
 
+  /** This service's own per-checkout key (on its keyed lock; never LossService's checkout lock, which postings take). */
+  _withCheckoutKey(checkoutId, fn) { return this.withLock(`checkout:${checkoutId}`, fn); }
+
+  /** Final review M2: another stored, non-refused dispute on the same checkout (any state: a second chargeback of one
+   *  checkout is refused at intake and on relink, so it never moves money). */
+  async _otherDispute(d) {
+    return (await this.disputes.listByCheckout(d.checkoutId)).some(x => x.disputeId !== d.disputeId && !x.refused);
+  }
+
   /** A11: the response window must cover the category's response days (an instant-loss window never moves money). */
   _windowOk(event, category) {
     const days = responseDaysIn(this.reasons, category);
@@ -140,7 +153,14 @@ export class DisputeService {
       };
       const checkout = await this.checkouts.get(event.checkoutId);
       if (checkout?.ts) { const code = this._checkoutRefusal(row, checkout); if (code) return this._reject(code); }
-      await this.disputes.put(row);
+      // Final review M2: one chargeback per checkout. The check and the write run under the checkout key (lock order:
+      // dispute -> checkout), so two references for one checkout arriving together cannot both be stored.
+      const duplicate = await this._withCheckoutKey(row.checkoutId, async () => {
+        if (await this._otherDispute(row)) return true;
+        await this.disputes.put(row);
+        return false;
+      });
+      if (duplicate) return this._reject('duplicate_checkout_dispute');
       this.stats.received++;
       if (!linkable(checkout)) { this.stats.intakeReceived++; return { status: 'received', disputeId }; }
       await this._open(row, checkout);
@@ -540,8 +560,9 @@ export class DisputeService {
     if (d.state === 'received') {
       const checkout = await this.checkouts.get(d.checkoutId);
       if (!checkout?.ts) return;
-      const code = this._checkoutRefusal(d, checkout);
+      let code = this._checkoutRefusal(d, checkout);
       if (!code && !issuerFinal(checkout)) return;   // I3: wait for the issuer result
+      if (!code && await this._withCheckoutKey(d.checkoutId, () => this._otherDispute(d))) code = 'duplicate_checkout_dispute';   // M2
       if (code) { await this.disputes.update({ ...d, refused: code, followUpsDone: true }); this._reject(code); return; }
       out.relinked++;
       this.stats.relinked++;

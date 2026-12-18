@@ -199,3 +199,45 @@ describe('chargeback loss postings hold checkout capacity (fix round 1, I1 / A16
     expect(order).toEqual(['a1', 'a2', 'b']);
   });
 });
+
+describe('final review M1 / M6: an analyst loss write-ahead intent', () => {
+  const C = { checkoutId: 'CHK-TEST-000001', amount: 49.99 };
+  it('M1: stores its posting key, so the run cleanup finds the ledger pair of a crash between the ledger write and the row update', async () => {
+    const realUpdate = db.update;
+    db.update = async (t, ...a) => { if (t === 'pay_losses') throw new Error('crash'); return realUpdate(t, ...a); };
+    await expect(losses.writeOff({ checkoutId: 'CHK-TEST-000001', amountUsd: 10, reasonCode: 'confirmed_fraud', reviewer: R })).rejects.toThrow(/crash/);
+    db.update = realUpdate;
+    const row = table('pay_losses')[0];
+    expect(row.posting).toMatchObject({ status: 'pending', postingKey: postingKeyFor('write_off', 'CHK-TEST-000001') });
+    expect(table('financial_ledger')).toHaveLength(2);
+    const { countRunRows, cleanupRun } = await import('../simulator/cleanup.js');
+    expect(await countRunRows({ getDb: () => db, runId: 'PSIM-TEST' })).toMatchObject({ pay_losses: 1, financial_ledger: 2 });
+    expect(await cleanupRun({ getDb: () => db, runId: 'PSIM-TEST' })).toMatchObject({ pay_losses: 1, financial_ledger: 2 });
+    expect(table('financial_ledger')).toHaveLength(0);
+  });
+  it('M1: a pending row written without the key (before the fix) still leads the cleanup to its ledger rows', async () => {
+    const realUpdate = db.update;
+    db.update = async (t, ...a) => { if (t === 'pay_losses') throw new Error('crash'); return realUpdate(t, ...a); };
+    await expect(losses.refund({ checkoutId: 'CHK-TEST-000001', amountUsd: 7, reasonCode: 'goodwill', reviewer: R })).rejects.toThrow(/crash/);
+    db.update = realUpdate;
+    const row = table('pay_losses')[0];
+    const { postingKey: _k, ...legacyPosting } = row.posting;
+    await db.update('pay_losses', 'loss_id', row.lossId, { ...row, posting: legacyPosting });
+    expect(table('pay_losses')[0].posting.postingKey).toBeUndefined();
+    const { cleanupRun } = await import('../simulator/cleanup.js');
+    expect(await cleanupRun({ getDb: () => db, runId: 'PSIM-TEST' })).toMatchObject({ pay_losses: 1, financial_ledger: 2 });
+    expect(table('financial_ledger')).toHaveLength(0);
+  });
+  it('M6: a pending write-off whose ledger call failed holds no capacity; one whose pair landed does', async () => {
+    const realRecord = ledger._ledger().record.bind(ledger._ledger());
+    ledger._ledger().record = async () => { throw new Error('ledger down'); };
+    await expect(losses.writeOff({ checkoutId: 'CHK-TEST-000001', amountUsd: 20, reasonCode: 'confirmed_fraud', reviewer: R })).rejects.toThrow(/ledger down/);
+    ledger._ledger().record = realRecord;
+    expect(table('pay_losses')[0].posting.status).toBe('pending');
+    expect(table('financial_ledger')).toHaveLength(0);
+    expect(await losses.capacityCents({ checkout: C })).toBe(4999);
+    // the pair lands under the row's key (a crash after the ledger write): now it holds its amount
+    await ledger.post({ kind: 'write_off', ref: 'CHK-TEST-000001', amountCents: 2000, maxCents: 4999, simulated: true });
+    expect(await losses.capacityCents({ checkout: C })).toBe(2999);
+  });
+});

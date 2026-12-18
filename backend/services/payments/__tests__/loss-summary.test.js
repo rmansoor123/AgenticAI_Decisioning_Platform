@@ -13,7 +13,7 @@ describe('summarizeLosses', () => {
         l('c', 'write_off', 'analyst', 2000, { band: 'grey' }),
         l('d', 'ato_funds_lost', 'ato_recovery', 123450, { reasonCategory: 'account_takeover', carrier: 'platform' })
       ],
-      disputes: [{ state: 'won', amountCents: 700, outcome: { decidedBy: 'simulated_issuer' } }, { state: 'lost', amountCents: 4999 }]
+      disputes: [{ state: 'won', amountCents: 700, postings: { won: { status: 'posted', amountCents: 700 } }, outcome: { decidedBy: 'simulated_issuer' } }, { state: 'lost', amountCents: 4999 }]
     });
     expect(s.count).toBe(4);
     expect(s.totalUsd).toBe(1314.5);
@@ -44,7 +44,19 @@ describe('summarizeLosses counts only posted, balanced rows as losses (fix round
     expect(s.totalUsd).toBe(29);
     expect(s.bySource).toMatchObject({ write_off: { count: 1, usd: 20 }, refund: { count: 0, usd: 0 }, chargeback_lost: { count: 0, usd: 0 }, ato_funds_lost: { count: 1, usd: 9 } });
     expect(s.split).toEqual({ simulatedDecisionUsd: 0, deterministicUsd: 29 });
-    expect(s.unposted).toEqual({ count: 4, pending: 1, refused: 1, imbalanced: 1, other: 1 });
+    expect(s.unposted).toEqual({ count: 4, pending: 1, refused: 1, imbalanced: 1, other: 1, recoveries: 0 });
     expect(JSON.stringify(s.unposted)).not.toMatch(/usd/i);
+  });
+});
+
+describe('summarizeLosses counts only posted reversals as recoveries (final review M3)', () => {
+  it('a won dispute whose reversal is pending, refused, imbalanced or missing is a count apart, never recovered dollars', () => {
+    const won = (cents, won) => ({ state: 'won', amountCents: cents, postings: won ? { won } : {}, outcome: { decidedBy: 'simulated_issuer' } });
+    const s = summarizeLosses({
+      losses: [],
+      disputes: [won(700, { status: 'posted', amountCents: 700 }), won(500, { status: 'pending' }), won(400, { status: 'refused', code: 'opened_not_posted' }), won(300, { status: 'imbalanced' }), won(200, null)]
+    });
+    expect(s.recovered).toEqual({ count: 1, usd: 7, basis: 'simulated_issuer' });
+    expect(s.unposted).toMatchObject({ count: 0, recoveries: 4 });
   });
 });

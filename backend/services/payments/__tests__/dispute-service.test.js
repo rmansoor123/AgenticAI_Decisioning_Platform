@@ -443,3 +443,62 @@ describe('fix round 1 (review I1-I3)', () => {
     expect(table('financial_ledger')).toHaveLength(0);
   });
 });
+
+describe('final review M2: one chargeback per checkout', () => {
+  const second = (over = {}) => ev({ eventId: 'PDE-TEST-000002', disputeRef: 'PDR-TEST-000002', ...over });
+  it('a second reference on the same checkout is refused at intake (no row, no posting, no case); a refused first one does not block', async () => {
+    expect((await service.intake(ev())).status).toBe('opened');
+    expect(await service.intake(second())).toEqual({ status: 'rejected', code: 'duplicate_checkout_dispute' });
+    expect(table('pay_disputes')).toHaveLength(1);
+    expect(table('financial_ledger')).toHaveLength(2);
+    expect(table('cases')).toHaveLength(1);
+    expect(net('SUSPENSE')).toBe(-4999);
+    expect(service.status().rejectedBy.duplicate_checkout_dispute).toBe(1);
+    await db.update('pay_disputes', 'dispute_id', D, { ...dispute(), refused: 'run_mismatch' });
+    expect((await service.intake(second())).status).toBe('opened');
+  });
+  it('two references on one checkout arriving together: exactly one is stored and moves money', async () => {
+    const res = await Promise.all([service.intake(ev()), service.intake(second())]);
+    expect(res.map(r => r.status).sort()).toEqual(['opened', 'rejected']);
+    expect(res.find(r => r.status === 'rejected').code).toBe('duplicate_checkout_dispute');
+    expect(table('pay_disputes')).toHaveLength(1);
+    expect(table('financial_ledger')).toHaveLength(2);
+  });
+  it('a second received row on the same checkout (stored before the check existed) is refused on relink; the other opens', async () => {
+    db = fakeQueryDb(); dbRef.current = db;
+    ({ service } = buildDisputeService({ db, clock: now, evidence, decider }));
+    expect((await service.intake(ev())).status).toBe('received');
+    const D2 = disputeIdFor('PDR-TEST-000002');
+    await db.insert('pay_disputes', 'dispute_id', D2, { ...dispute(), disputeId: D2, disputeRef: 'PDR-TEST-000002', eventId: 'PDE-TEST-000002' });
+    await seedCheckout(db);
+    expect((await service.sweep()).relinked).toBe(1);
+    const rows = table('pay_disputes');
+    expect(rows.filter(r => r.refused === 'duplicate_checkout_dispute')).toHaveLength(1);
+    expect(rows.filter(r => r.state === 'evidence_due' && !r.refused)).toHaveLength(1);
+    expect(table('financial_ledger')).toHaveLength(2);
+    expect(net('SUSPENSE')).toBe(-4999);
+  });
+});
+
+describe('final review M5: received rows never starve the sweep', () => {
+  it('stale received rows sort after deadlines and decisions: with maxScan 1 a missed deadline is reached first', async () => {
+    await service.intake(ev());   // opened -> evidence_due on CHK-TEST-000001
+    for (const i of [3, 4]) {   // two received rows whose checkouts never arrive, due EARLIER than the open dispute
+      await service.intake(ev({ eventId: `PDE-TEST-00000${i}`, disputeRef: `PDR-TEST-00000${i}`, checkoutId: `CHK-NONE-00000${i}`, openedAt: '2026-12-20T11:00:00.000Z', dueAt: '2026-12-20T11:20:00.000Z' }));
+    }
+    expect(table('pay_disputes').filter(d => d.state === 'received')).toHaveLength(2);
+    ({ service } = buildDisputeService({ db, clock: now, evidence, decider, config: { maxScan: 1 } }));
+    clock.t = T('2026-12-20T12:21:00.000Z');
+    expect(await service.sweep()).toMatchObject({ scanned: 1, missed: 1, truncated: true });
+    expect(dispute()).toMatchObject({ state: 'lost' });
+  });
+  it('sweepOrder: unfinished linked rows, then open rows by deadline, then received rows', async () => {
+    const { sweepOrder } = await import('../disputes/dispute-service.js');
+    const rows = [
+      { disputeId: 'r', state: 'received', followUpsDone: false, dueAt: '2026-01-01' },
+      { disputeId: 'o', state: 'evidence_due', followUpsDone: true, dueAt: '2026-02-01' },
+      { disputeId: 'u', state: 'lost', followUpsDone: false, dueAt: '2026-03-01' }
+    ];
+    expect([...rows].sort(sweepOrder).map(r => r.disputeId)).toEqual(['u', 'o', 'r']);
+  });
+});

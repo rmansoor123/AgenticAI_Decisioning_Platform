@@ -21,7 +21,7 @@ import { isTerminal } from '../../../agents/core/payment-risk/disputes.js';
 import { errorCode, DISPUTE_RISK_EVENT_TYPES } from '../constants.js';
 import { CheckoutStore, ScoreStore } from '../stores.js';
 import { DisputeStore, LossStore } from './stores.js';
-import { lossIdFor, reviewerIdOf, createKeyedLock } from './ids.js';
+import { lossIdFor, postingKeyFor, reviewerIdOf, createKeyedLock } from './ids.js';
 import { PostingRefused } from './ledger-adapter.js';
 
 export const LOSS_SOURCES = Object.freeze(['chargeback_lost', 'chargeback_accepted', 'write_off', 'refund', 'ato_funds_lost']);
@@ -30,6 +30,10 @@ export const LOSS_BASES = Object.freeze(['simulated_issuer', 'deadline_missed', 
 export const ANALYST_LOSS_REASONS = Object.freeze(['confirmed_fraud', 'unrecoverable', 'goodwill']);
 const BASIS_OF_DECISION = Object.freeze({ simulated_issuer: 'simulated_issuer', deadline_missed: 'deadline_missed', analyst_accepted: 'analyst' });
 const AUDIT_TYPE = Object.freeze({ write_off: 'payments.loss_written_off', refund: 'payments.loss_refunded' });
+const ANALYST_SOURCES = Object.freeze(['write_off', 'refund']);
+/** The posting key of an analyst write-off / refund row: the one its write-ahead intent stores (final review M1), else the
+ *  key the adapter derives from (kind, checkout) — rows written before the intent carried it. */
+export const analystPostingKeyOf = (loss) => (typeof loss?.posting?.postingKey === 'string' ? loss.posting.postingKey : postingKeyFor(loss.source, loss.checkoutId));
 
 export class LossError extends Error {
   constructor(code, status = 409) { super(code); this.name = 'LossError'; this.code = code; this.status = status; }
@@ -63,7 +67,8 @@ export class LossService {
   withCheckoutLock(checkoutId, fn) { return this.withLock(`checkout:${checkoutId}`, fn); }
 
   /** Remaining loss capacity of a checkout in cents: its amount minus
-   *  (a) every payments loss row on it that is not refused (pending counts: it may still land), and
+   *  (a) every payments loss row on it that is not refused (a pending analyst row counts only with ledger rows under its
+   *      key: a crash after the ledger write; final review M6), and
    *  (b) every lost / accepted dispute posting on it that already consumed money but has no loss row yet (fix round 1, I1):
    *      posted or imbalanced, or pending with ledger rows under its key (a crash after the ledger write). A pending intent
    *      with no ledger rows holds nothing: its check and its write happen together under withCheckoutLock.
@@ -72,8 +77,14 @@ export class LossService {
   async capacityCents({ checkout, exceptLossId = null, exceptDisputeId = null }) {
     const total = centsOf(checkout?.amount);
     if (total === null) return 0;
-    const rows = (await this.losses.listByCheckout(checkout.checkoutId))
-      .filter(l => PAYMENT_LOSS_SOURCES.includes(l.source) && l.lossId !== exceptLossId && l.posting?.status !== 'refused' && !(exceptDisputeId && l.disputeId === exceptDisputeId));
+    const rows = [];
+    for (const l of await this.losses.listByCheckout(checkout.checkoutId)) {
+      if (!PAYMENT_LOSS_SOURCES.includes(l.source) || l.lossId === exceptLossId || l.posting?.status === 'refused' || (exceptDisputeId && l.disputeId === exceptDisputeId)) continue;
+      // Final review M6: a pending analyst write-off / refund holds capacity only once its ledger pair landed (the same rule
+      // as a pending dispute intent); a write-ahead row whose ledger call failed and was never retried moved no money.
+      if (ANALYST_SOURCES.includes(l.source) && l.posting?.status === 'pending' && !(await this.ledger.rowsOf(analystPostingKeyOf(l))).length) continue;
+      rows.push(l);
+    }
     const counted = new Set(rows.map(l => l.lossId));
     let used = rows.reduce((s, l) => s + (Number.isInteger(l.amountCents) ? l.amountCents : 0), 0);
     for (const d of await this.disputes.listByCheckout(checkout.checkoutId)) {
@@ -170,7 +181,7 @@ export class LossService {
         const score = await this.scores.get(checkoutId);
         loss = {
           lossId, source: kind, basis: 'analyst', amountCents: cents, amountUsd: usdOf(cents), currency: 'USD', checkoutId, disputeId: null, merchantId: checkout.merchantId ?? null,
-          analystReason: reasonCode, reviewerId, attribution: attributionOf({ checkout, score }), posting: { kind, status: 'pending', amountCents: cents, at: now },
+          analystReason: reasonCode, reviewerId, attribution: attributionOf({ checkout, score }), posting: { kind, postingKey: postingKeyFor(kind, checkoutId), status: 'pending', amountCents: cents, at: now },
           journalEntryIds: [], sourceRef: null, subjectKind: null, ts: now, runId: checkout.runId ?? null, simulated: checkout.simulated === true, recordedAt: now, attention: null
         };
         await this.losses.put(loss);   // write-ahead

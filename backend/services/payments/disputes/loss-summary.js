@@ -29,14 +29,18 @@ export function summarizeLosses({ losses, disputes = [], truncated = false }) {
   const total = valid.reduce((s, l) => s + l.amountCents, 0);
   const simulated = valid.filter(l => l.basis === 'simulated_issuer').reduce((s, l) => s + l.amountCents, 0);
   const factors = Object.entries(group(valid, l => l.attribution?.topFactor)).sort((a, b) => b[1].usd - a[1].usd || a[0].localeCompare(b[0])).slice(0, TOP_FACTORS);
-  const won = disputes.filter(d => d?.state === 'won' && Number.isInteger(d.amountCents));
+  // Final review M3: a recovery is a won dispute whose reversal is posted; a won dispute whose reversal is pending, refused
+  // or imbalanced recovered nothing yet and is reported apart as a count (unposted.recoveries), never as an amount.
+  const wonAll = disputes.filter(d => d?.state === 'won' && Number.isInteger(d.amountCents));
+  const won = wonAll.filter(d => d.postings?.won?.status === 'posted');
+  unposted.recoveries = wonAll.length - won.length;
   return {
     count: valid.length, totalUsd: usdOf(total),
     bySource: group(valid, l => l.source, LOSS_SOURCES), byBasis: group(valid, l => l.basis, LOSS_BASES),
     byReasonCategory: group(valid, l => l.attribution?.reasonCategory), byBand: group(valid, l => l.attribution?.band),
     byTopFactor: Object.fromEntries(factors), byCarrier: group(valid, l => l.attribution?.carrier),
     split: { simulatedDecisionUsd: usdOf(simulated), deterministicUsd: usdOf(total - simulated) },
-    recovered: { count: won.length, usd: usdOf(won.reduce((s, d) => s + d.amountCents, 0)), basis: 'simulated_issuer' },
+    recovered: { count: won.length, usd: usdOf(won.reduce((s, d) => s + (d.postings.won.amountCents ?? d.amountCents), 0)), basis: 'simulated_issuer' },
     unposted, truncated: truncated === true, disclosures: LOSS_DISCLOSURES
   };
 }

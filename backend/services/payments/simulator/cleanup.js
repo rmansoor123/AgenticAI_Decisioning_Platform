@@ -10,6 +10,7 @@ import { RUN_ID_RE, RISK_EVENT_DOMAIN, DISPUTE_CASE_TYPE } from '../constants.js
 import { PAYMENTS_TABLES, PREVENTION_TABLES, DISPUTE_TABLES, isMissingPreventionTable, isMissingDisputeTable } from '../tables.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 import { ledgerRowsOf } from '../disputes/ledger-adapter.js';
+import { postingKeyFor } from '../disputes/ids.js';
 
 export const RUN_TABLES = Object.freeze([
   ['pay_checkouts', PAYMENTS_TABLES.pay_checkouts, 'checkoutId'],
@@ -45,7 +46,13 @@ async function runRows(getDb, table, runId) {
 function postingKeysOf(rows) {
   const keys = new Set();
   for (const d of rows.pay_disputes || []) for (const p of Object.values(d.postings || {})) if (typeof p?.postingKey === 'string') keys.add(p.postingKey);
-  for (const l of rows.pay_losses || []) if (typeof l.posting?.postingKey === 'string') keys.add(l.posting.postingKey);
+  for (const l of rows.pay_losses || []) {
+    if (typeof l.posting?.postingKey === 'string') keys.add(l.posting.postingKey);
+    // Final review M1: an analyst write-off / refund's key is a pure function of (kind, checkout), so a row whose write-ahead
+    // intent lacks it (a crash between the ledger write and the row update, written before the intent carried it) still
+    // leads to its ledger rows.
+    if ((l.source === 'write_off' || l.source === 'refund') && typeof l.checkoutId === 'string' && l.checkoutId) keys.add(postingKeyFor(l.source, l.checkoutId));
+  }
   return [...keys].sort();
 }
 async function ledgerRows(getDb, keys) {
