@@ -37,6 +37,7 @@
     "payments:calibrate": "node backend/evaluation/payments/calibrate-cli.js",
     "payments:replay-run": "node backend/evaluation/payments/replay-run.js",
     "payments:evaluate-prevention": "node backend/evaluation/payments/prevention-eval-cli.js",
+    "payments:evaluate-disputes": "node backend/evaluation/payments/dispute-eval-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

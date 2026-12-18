@@ -19,3 +19,7 @@ export const EVAL_SECRET = 'e7'.repeat(32);
 export const PAY_PREVENTION_SELECTION_SEEDS = PAY_CALIBRATION_SEEDS;
 /** P2 prevention held-out: fresh (never evaluated before P2 Task 9); evaluated ONCE, the report is write-once. */
 export const PAY_PREVENTION_HELD_OUT_SEEDS = range(1501, 1506);
+/** P3 disputes (plan P3 ruling 16): nothing is selected in P3; the calibration seeds give the reported baseline and the fresh
+ *  held-out seeds 1601-1606 are evaluated ONCE (write-once report). */
+export const PAY_DISPUTE_SEEDS = PAY_CALIBRATION_SEEDS;
+export const PAY_DISPUTE_HELD_OUT_SEEDS = range(1601, 1606);
