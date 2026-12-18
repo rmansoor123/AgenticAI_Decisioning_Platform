@@ -6,10 +6,11 @@ vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => d
 import { fakeQueryDb } from '../../../agents/core/safety/__tests__/helpers/fake-query-db.js';
 import { findPanLike } from '../../../agents/core/payment-risk/pan-guard.js';
 import { normalizeDisputeEvent } from '../../../agents/core/payment-risk/dispute-event.js';
-import { checkPacket } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, manualPacket } from '../../../agents/core/payment-risk/representment.js';
+import { REASON_CATEGORIES } from '../../../agents/core/payment-risk/disputes.js';
 import { isKnownReason } from '../disputes/reasons.js';
 import { EvidenceBuilder, buildFacts, EVIDENCE_VERSION } from '../disputes/evidence.js';
-import { EVIDENCE_WEIGHTS_VERSION } from '../disputes/evidence-config.js';
+import { EVIDENCE_WEIGHTS_VERSION, EVIDENCE_PHRASES } from '../disputes/evidence-config.js';
 import { disputeIdFor, evidenceIdFor } from '../disputes/ids.js';
 import { disputeEvent } from './helpers/dispute-events.js';
 import { seedCheckout, buildDisputeService, IDENTITY_RE } from './helpers/dispute-world.js';
@@ -59,13 +60,21 @@ describe('facts', () => {
   });
 });
 
+describe('committed value phrases (fix round 1, ruling I3)', () => {
+  it.each(REASON_CATEGORIES)('%s: the manual packet from stored facts passes the check with the committed phrase table', async (category) => {
+    const facts = await new EvidenceBuilder({ getDb: () => db }).gather({ dispute: { checkoutId: 'CHK-TEST-000001' } });
+    expect(Object.keys(EVIDENCE_PHRASES).sort()).toEqual(['avs_country', 'cvv_result', 'delivery', 'liability_shift', 'three_ds']);
+    expect(checkPacket(manualPacket(facts, category, { phrases: EVIDENCE_PHRASES }), facts, { phrases: EVIDENCE_PHRASES }).ok).toBe(true);
+  });
+});
+
 describe('assembly', () => {
   it('writes one evidence row with the manual packet (passing the check) and is idempotent', async () => {
     const b = new EvidenceBuilder({ getDb: () => db, clock: () => Date.parse('2026-12-20T12:00:30.000Z') });
     const dispute = { disputeId: D, checkoutId: 'CHK-TEST-000001', reasonCategory: 'fraud', runId: 'PSIM-TEST', simulated: true };
     const ev = await b.assemble({ dispute });
     expect(ev).toMatchObject({ evidenceId: evidenceIdFor(D), disputeId: D, version: EVIDENCE_VERSION, weightsVersion: EVIDENCE_WEIGHTS_VERSION, category: 'fraud', packet: { version: 1, source: 'manual', approvedBy: null }, draft: { status: 'not_requested' }, reviews: [] });
-    expect(checkPacket({ sections: ev.packet.sections }, ev.facts).ok).toBe(true);
+    expect(checkPacket({ sections: ev.packet.sections }, ev.facts, { phrases: EVIDENCE_PHRASES }).ok).toBe(true);
     expect(ev.manualStrength).toBeGreaterThan(0.5);
     expect(await b.assemble({ dispute })).toEqual(ev);
     expect(db.tables.get('pay_dispute_evidence').size).toBe(1);

@@ -4,13 +4,23 @@
  * { sections: [{ heading, claims: [{ text, cites: [factId] }] }] }. Facts are stored values only (the services layer builds
  * them); the manual packet states one available fact per claim with a fixed sentence. checkPacket is the "no invented
  * facts" gate applied to every draft AND every analyst edit: exact schema and bounds; every claim cites at least one
- * existing, available fact; every number in a claim equals a number of a cited fact (the phrase "3-D Secure" excepted);
- * topic words (authentication, CVV, AVS / billing, delivery / tracking / carrier / signature, refund, liability) need a
- * cited fact of that kind; no identifier, e-mail address, IP address or PAN-like run anywhere. Evidence strength counts
- * the category's weights of cited, available, favorable facts (once per kind) over the category total.
+ * existing, available fact. Fix round 1 (review I1-I4, controller rulings):
+ *  - text is NFKC-normalised, then every heading and claim must be printable ASCII (`non_ascii_text`): no zero-width
+ *    character, homoglyph, dash variant or non-ASCII digit can hide a number, topic word or identifier;
+ *  - a date-valued fact licenses only its whole ISO date token (YYYY-MM-DD), never its parts; every other number in a
+ *    claim equals a cited NUMERIC fact (the phrase "3-D Secure" excepted);
+ *  - the enum / boolean facts (3-D Secure outcome, liability shift, CVV, AVS country, delivery) have a value-phrase table
+ *    (committed config, passed in as `phrases`): a claim citing one states >= 1 phrase of the cited value and no phrase of
+ *    another value of that kind (`contradicts_fact`); a value phrase without a cited fact of its kind is unsupported;
+ *  - topic rules match word stems and a fixed synonym list (deliver*, ship*, track*, carrier, signature, receipt, refund*,
+ *    zip, postal, billing address, AVS, CVV, authenticat*, 3-D Secure, liability, device*, prior / previous / earlier
+ *    order*, dispute*, chargeback*) and apply to headings too (against the section's cited facts);
+ *  - no identifier, e-mail address, IPv4 / IPv6 address or PAN-like run anywhere.
+ * Evidence strength counts the category's weights of cited, available, favorable facts (once per kind) over the total.
  */
 import { findPanLike, PAN_RUN_RE } from './pan-guard.js';
 import { REASON_CATEGORIES } from './disputes.js';
+import { THREE_DS_OUTCOMES } from './vocabulary.js';
 
 export const FACT_KINDS = Object.freeze(['three_ds', 'liability_shift', 'cvv_result', 'avs_country', 'device_continuity', 'shipping_continuity', 'prior_undisputed', 'account_age', 'delivery', 'item_class', 'refund_processed', 'amount', 'order_date']);
 export const FACT_FIELDS = Object.freeze({
@@ -19,46 +29,64 @@ export const FACT_FIELDS = Object.freeze({
   prior_undisputed: 'history.priorUndisputedOrders', account_age: 'checkout.accountCreatedAt', delivery: 'fulfilment.delivery', item_class: 'checkout.resaleClass',
   refund_processed: 'losses.refundedUsd', amount: 'checkout.amount', order_date: 'checkout.ts'
 });
-const section = (heading, kinds) => Object.freeze({ heading, kinds: Object.freeze(kinds) });
+const section = (heading, kinds, fallback = null) => Object.freeze({ heading, kinds: Object.freeze(kinds), fallback });
 const HISTORY = ['device_continuity', 'shipping_continuity', 'prior_undisputed', 'account_age'];
 const ORDER = ['amount', 'order_date', 'item_class'];
 export const CATEGORY_TEMPLATES = Object.freeze({
-  fraud: Object.freeze([section('Cardholder authentication', ['three_ds', 'liability_shift', 'cvv_result', 'avs_country']), section('Account history', HISTORY), section('Order', ORDER)]),
+  fraud: Object.freeze([section('Cardholder authentication', ['three_ds', 'liability_shift', 'cvv_result', 'avs_country'], 'Card checks'), section('Account history', HISTORY), section('Order', ORDER)]),
   not_received: Object.freeze([section('Delivery', ['delivery']), section('Account history', HISTORY), section('Order', ORDER)]),
   not_as_described: Object.freeze([section('Order', ['item_class', 'amount', 'order_date']), section('Account history', ['prior_undisputed', 'device_continuity'])]),
   credit_not_processed: Object.freeze([section('Refund', ['refund_processed']), section('Order', ['amount', 'order_date'])])
 });
 export const PACKET_LIMITS = Object.freeze({ sections: 6, claims: 8, text: 300, heading: 80, cites: 6 });
+/** Topic stems (ruling I4). A rule fires on a claim (or a heading) and needs a cited, available fact of one of its kinds. */
 export const TOPIC_RULES = Object.freeze([
-  { re: /3-?D[ -]?S(?:ecure)?|authenticat/i, kind: 'three_ds', code: 'unsupported_authentication_claim' },
-  { re: /\b(?:cvv|cvc|security code)\b/i, kind: 'cvv_result', code: 'unsupported_cvv_claim' },
-  { re: /\bavs\b|\bbilling (?:address|country)\b/i, kind: 'avs_country', code: 'unsupported_avs_claim' },
-  { re: /\bdeliver(?:ed|y|s)?\b|\btracking\b|\bcarrier\b|\bsignature\b/i, kind: 'delivery', code: 'unsupported_delivery_claim' },
-  { re: /\brefund(?:ed|s)?\b/i, kind: 'refund_processed', code: 'unsupported_refund_claim' },
-  { re: /\bliability\b/i, kind: 'liability_shift', code: 'unsupported_liability_claim' }
-].map(r => Object.freeze(r)));
-export const IDENTITY_TEXT_RE = /\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE)-|RE-PAY|ctok_|cfp_|adr_|dvk_|ipk_|@|\b\d{1,3}(?:\.\d{1,3}){3}\b/i;
+  { re: /3-?D[ -]?S(?:ecure)?\b|\bauthenticat\w*/i, kinds: ['three_ds'], code: 'unsupported_authentication_claim' },
+  { re: /\bc(?:vv|vc)2?\b|\bsecurity codes?\b/i, kinds: ['cvv_result'], code: 'unsupported_cvv_claim' },
+  { re: /\bavs\b|\bbilling (?:address\w*|country)\b|\baddress verification\b|\bzip\w*|\bpostal\w*|\bpostcode\w*/i, kinds: ['avs_country'], code: 'unsupported_avs_claim' },
+  { re: /\bdeliver\w*|\bship(?!ping address)\w*|\btrack\w*|\bcarrier\w*|\bsignature\w*|\breceipt\w*/i, kinds: ['delivery'], code: 'unsupported_delivery_claim' },
+  { re: /\brefund\w*/i, kinds: ['refund_processed'], code: 'unsupported_refund_claim' },
+  { re: /\bliabilit\w*/i, kinds: ['liability_shift'], code: 'unsupported_liability_claim' },
+  { re: /\bdevice\w*/i, kinds: ['device_continuity'], code: 'unsupported_device_claim' },
+  { re: /\bshipping address\w*/i, kinds: ['shipping_continuity'], code: 'unsupported_history_claim' },
+  { re: /\b(?:prior|previous|earlier)(?: \w+)? orders?\b/i, kinds: ['prior_undisputed', 'device_continuity', 'shipping_continuity'], code: 'unsupported_history_claim' },
+  { re: /\b(?:un)?disput\w*|\bchargeback\w*/i, kinds: ['prior_undisputed'], code: 'unsupported_history_claim' }
+].map(r => Object.freeze({ ...r, kinds: Object.freeze(r.kinds) })));
+/** The enum / boolean fact kinds and the values the value-phrase table must cover (ruling I3). */
+export const VALUE_PHRASE_KINDS = Object.freeze({
+  three_ds: THREE_DS_OUTCOMES, liability_shift: Object.freeze(['true', 'false']), cvv_result: Object.freeze(['match']),
+  avs_country: Object.freeze(['match', 'mismatch']), delivery: Object.freeze(['digital_goods'])
+});
+const VALUE_KIND_CODE = Object.freeze({ three_ds: 'unsupported_authentication_claim', liability_shift: 'unsupported_liability_claim', cvv_result: 'unsupported_cvv_claim', avs_country: 'unsupported_avs_claim', delivery: 'unsupported_delivery_claim' });
+const IPV6 = String.raw`\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|::[0-9a-f]{1,4}\b`;
+export const IDENTITY_TEXT_RE = /\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE)-|RE-PAY|ctok_|cfp_|adr_|dvk_|ipk_|@|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|::[0-9a-f]{1,4}\b/i;
 /** Redaction for stored drafts: the WHOLE identifier token (prefix and body), e-mail address, IP address and PAN-like run. */
 const REDACT_RE = new RegExp([
   String.raw`\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE)-[A-Za-z0-9-]*`, String.raw`RE-PAY[A-Za-z0-9-]*`,
-  String.raw`\b(?:ctok|cfp|adr|dvk|ipk)_\w*`, String.raw`[\w.+-]*@[\w-]*(?:\.[\w-]+)*`, String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`, PAN_RUN_RE.source
+  String.raw`\b(?:ctok|cfp|adr|dvk|ipk)_\w*`, String.raw`[\w.+-]*@[\w-]*(?:\.[\w-]+)*`, String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`, IPV6, PAN_RUN_RE.source
 ].join('|'), 'gi');
 
-const THREE_DS_TEXT = Object.freeze({ not_attempted: 'not attempted', frictionless: 'frictionless authentication', challenge_passed: 'challenge passed', challenge_failed: 'challenge failed', abandoned: 'abandoned' });
+/** Manual sentence around the cited value's first phrase (the phrase itself comes from the committed table). */
+const cap = (p) => p.charAt(0).toUpperCase() + p.slice(1);
+const MANUAL_FORMAT = Object.freeze({
+  three_ds: (p) => `3-D Secure result: ${p}.`, liability_shift: (p) => `${cap(p)}.`, cvv_result: (p) => `${cap(p)}.`,
+  avs_country: (p) => `AVS (country level): ${p}.`, delivery: (p) => `${cap(p)}: delivered electronically, no physical delivery.`
+});
+const valueKey = (v) => String(v);
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const money = (v) => `$${Number(v).toFixed(2)}`;
 
-export function claimTextFor(f) {
+/** The manual sentence of one fact. Enum / boolean kinds need the value-phrase table (null without it or for an unlisted value). */
+export function claimTextFor(f, phrases = null) {
+  if (f && Object.hasOwn(MANUAL_FORMAT, f.kind)) {
+    const p = phrases?.[f.kind]?.[valueKey(f.value)]?.[0];
+    return typeof p === 'string' ? MANUAL_FORMAT[f.kind](p) : null;
+  }
   switch (f?.kind) {
-    case 'three_ds': return `3-D Secure result: ${THREE_DS_TEXT[f.value] ?? 'unknown'}.`;
-    case 'liability_shift': return `Liability shifted to the issuer: ${f.value === true ? 'yes' : 'no'}.`;
-    case 'cvv_result': return 'Card security code (CVV) check: match.';
-    case 'avs_country': return f.value === 'match' ? 'Billing country matches the card issuing country (AVS, country level).' : 'Billing country differs from the card issuing country (AVS, country level).';
     case 'device_continuity': return `${count(f.value, 'earlier approved order', 'earlier approved orders')} from the same device.`;
     case 'shipping_continuity': return `${count(f.value, 'earlier approved order', 'earlier approved orders')} to the same shipping address.`;
     case 'prior_undisputed': return `${count(f.value, 'earlier approved order', 'earlier approved orders')} with no dispute.`;
     case 'account_age': return `Account age at the time of the order: ${count(f.value, 'day', 'days')}.`;
-    case 'delivery': return 'Digital goods: delivered electronically, no physical delivery.';
     case 'item_class': return `Item category: ${f.value}.`;
     case 'refund_processed': return `Refund already processed: ${money(f.value)}.`;
     case 'amount': return `Order amount: ${money(f.value)}.`;
@@ -67,32 +95,79 @@ export function claimTextFor(f) {
   }
 }
 
-export function manualPacket(facts, category) {
+const phrasesRequired = () => Object.assign(new Error('value_phrases_required'), { code: 'value_phrases_required' });
+
+/** The deterministic packet: one available fact per claim, in the category template's order. A heading whose topic the
+ *  section's cited facts do not support (e.g. no 3-D Secure result) falls back to the template's neutral heading. */
+export function manualPacket(facts, category, { phrases } = {}) {
+  if (!isObj(phrases)) throw phrasesRequired();
   const tpl = CATEGORY_TEMPLATES[category];
   if (!tpl) throw Object.assign(new Error('unknown_category'), { code: 'unknown_category' });
   const byKind = new Map(facts.map(f => [f.kind, f]));
-  const sections = tpl.map(s => ({
-    heading: s.heading,
-    claims: s.kinds.map(k => byKind.get(k)).filter(f => f && f.available === true).map(f => ({ text: claimTextFor(f), cites: [f.id] })).slice(0, PACKET_LIMITS.claims)
-  })).filter(s => s.claims.length);
+  const sections = tpl.map(s => {
+    const used = s.kinds.map(k => byKind.get(k)).filter(f => f && f.available === true && claimTextFor(f, phrases) !== null).slice(0, PACKET_LIMITS.claims);
+    const heading = headingCodes(s.heading, used, phrases).size ? (s.fallback ?? 'Evidence') : s.heading;
+    return { heading, claims: used.map(f => ({ text: claimTextFor(f, phrases), cites: [f.id] })) };
+  }).filter(s => s.claims.length);
   if (sections.length) return { sections };
   const amount = byKind.get('amount');
-  return { sections: [{ heading: 'Order', claims: [{ text: claimTextFor(amount), cites: [amount.id] }] }] };
+  return { sections: [{ heading: 'Order', claims: [{ text: claimTextFor(amount, phrases), cites: [amount.id] }] }] };
 }
 
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const onlyKeys = (o, keys) => Object.keys(o).every(k => keys.includes(k));
 const NUMBER_RE = /\d+(?:\.\d+)?/g;
+const DATE_TOKEN_RE = /\b\d{4}-\d{2}-\d{2}\b/g;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_PHRASES = /3-?D[ -]?S(?:ecure)?/gi;
-const numbersOf = (v) => (typeof v === 'number' && Number.isFinite(v) ? [v] : typeof v === 'string' ? (v.match(NUMBER_RE) || []).map(Number) : []);
+const PRINTABLE_ASCII_RE = /^[\x20-\x7E]*$/;
+/** The one normalisation of packet text (ruling I1), used by checkPacket and sanitizePacket. */
+const normText = (t) => String(t).normalize('NFKC');
 const identityIn = (t) => IDENTITY_TEXT_RE.test(t) || findPanLike(t) !== null;
+const escapeRe = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const phraseIn = (lower, p) => new RegExp(`(?<![a-z0-9])${escapeRe(p.toLowerCase())}(?![a-z0-9])`).test(lower);
 
+/** Ruling I2: dates are whole tokens licensed by a cited date-valued fact; other numbers by cited numeric facts only. */
 function inventedNumber(text, usable) {
-  const allowed = usable.flatMap(f => numbersOf(f.value));
-  return (text.replace(SAFE_PHRASES, '').match(NUMBER_RE) || []).map(Number).some(n => !allowed.some(a => Math.abs(a - n) < 1e-9));
+  const dates = new Set(usable.filter(f => typeof f.value === 'string' && ISO_DATE_RE.test(f.value)).map(f => f.value));
+  let bad = false;
+  const rest = text.replace(SAFE_PHRASES, ' ').replace(DATE_TOKEN_RE, (d) => { if (!dates.has(d)) bad = true; return ' '; });
+  const allowed = usable.filter(f => typeof f.value === 'number' && Number.isFinite(f.value)).map(f => f.value);
+  return bad || (rest.match(NUMBER_RE) || []).map(Number).some(n => !allowed.some(a => Math.abs(a - n) < 1e-9));
 }
 
-export function checkPacket(packet, facts) {
+/** Topic and value-phrase codes of a text against the usable (cited, available) facts. `stated`: a claim must state the
+ *  value of every enum / boolean fact it cites; a heading only must not contradict its section's facts. */
+function topicCodes(text, usable, phrases, { stated }) {
+  const out = new Set();
+  const kinds = new Set(usable.map(f => f.kind));
+  for (const rule of TOPIC_RULES) if (rule.re.test(text) && !rule.kinds.some(k => kinds.has(k))) out.add(rule.code);
+  const lower = text.toLowerCase();
+  for (const kind of Object.keys(phrases)) {
+    const table = phrases[kind];
+    const present = Object.keys(table).filter(v => table[v].some(p => phraseIn(lower, p)));
+    const cited = usable.filter(f => f.kind === kind);
+    if (present.length && !cited.length) out.add(VALUE_KIND_CODE[kind]);
+    for (const f of cited) {
+      const own = valueKey(f.value);
+      if (present.some(v => v !== own) || (stated && !present.includes(own))) out.add('contradicts_fact');
+    }
+  }
+  return out;
+}
+
+function headingCodes(heading, usable, phrases) {
+  const h = normText(heading);
+  const out = new Set();
+  if (!PRINTABLE_ASCII_RE.test(h)) { out.add('non_ascii_text'); return out; }
+  if (/\d/.test(h)) out.add('heading_has_number');
+  if (identityIn(h)) out.add('identity_in_text');
+  for (const c of topicCodes(h, usable, phrases, { stated: false })) out.add(c);
+  return out;
+}
+
+export function checkPacket(packet, facts, { phrases } = {}) {
+  if (!isObj(phrases)) throw phrasesRequired();
   const byId = new Map((facts || []).map(f => [f.id, f]));
   const codes = new Set();
   const claims = [];
@@ -100,8 +175,7 @@ export function checkPacket(packet, facts) {
   packet.sections.forEach((s, si) => {
     if (!isObj(s) || !onlyKeys(s, ['heading', 'claims']) || typeof s.heading !== 'string' || s.heading.length < 1 || s.heading.length > PACKET_LIMITS.heading
       || !Array.isArray(s.claims) || s.claims.length < 1 || s.claims.length > PACKET_LIMITS.claims) { codes.add('schema_invalid'); return; }
-    if (/\d/.test(s.heading)) codes.add('heading_has_number');
-    if (identityIn(s.heading)) codes.add('identity_in_text');
+    const sectionUsable = [];
     s.claims.forEach((c, ci) => {
       const own = new Set();
       if (!isObj(c) || !onlyKeys(c, ['text', 'cites']) || typeof c.text !== 'string' || c.text.length < 1 || c.text.length > PACKET_LIMITS.text || !Array.isArray(c.cites)) {
@@ -113,13 +187,20 @@ export function checkPacket(packet, facts) {
         if (cited.some(f => !f)) own.add('unknown_fact');
         if (cited.some(f => f && f.available !== true)) own.add('cites_unavailable_fact');
         const usable = cited.filter(f => f && f.available === true);
-        if (inventedNumber(c.text, usable)) own.add('invented_number');
-        for (const rule of TOPIC_RULES) if (rule.re.test(c.text) && !usable.some(f => f.kind === rule.kind)) own.add(rule.code);
-        if (identityIn(c.text)) own.add('identity_in_text');
+        sectionUsable.push(...usable);
+        const text = normText(c.text);
+        if (!PRINTABLE_ASCII_RE.test(text)) {
+          own.add('non_ascii_text');   // ruling I1: nothing else is judged on text a rule could be blind to
+        } else {
+          if (inventedNumber(text, usable)) own.add('invented_number');
+          for (const x of topicCodes(text, usable, phrases, { stated: true })) own.add(x);
+          if (identityIn(text)) own.add('identity_in_text');
+        }
       }
       for (const x of own) codes.add(x);
       claims.push({ section: si, claim: ci, codes: [...own].sort() });
     });
+    for (const x of headingCodes(s.heading, sectionUsable, phrases)) codes.add(x);
   });
   return { ok: codes.size === 0, codes: [...codes].sort(), claims };
 }
@@ -156,7 +237,10 @@ export function evidenceStrength({ facts, citedIds, category, weights }) {
 /** A draft as stored for the analyst: only the schema's keys, strings cut to the limits, identifiers redacted. */
 export function sanitizePacket(value) {
   if (!isObj(value) || !Array.isArray(value.sections)) return null;
-  const clean = (t, max) => String(t ?? '').slice(0, max * 2).replace(REDACT_RE, '[redacted]').slice(0, max);
+  // Ruling I1: the same NFKC normalisation as the check; invisible characters dropped, dash variants mapped to '-', any
+  // other non-ASCII character shown as '?', so no identifier survives redaction by hiding behind Unicode.
+  const ascii = (t) => normText(t ?? '').replace(/[\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[^\x20-\x7E]/g, '?');
+  const clean = (t, max) => ascii(t).slice(0, max * 2).replace(REDACT_RE, '[redacted]').slice(0, max);
   return {
     sections: value.sections.slice(0, PACKET_LIMITS.sections).filter(isObj).map(s => ({
       heading: clean(s.heading, PACKET_LIMITS.heading),
@@ -176,4 +260,31 @@ export function validateEvidenceWeights(cfg) {
   }
   if (Object.keys(cfg.weights).some(c => !REASON_CATEGORIES.includes(c))) fail('unknown category');
   return Object.freeze({ version: cfg.version, weights: Object.freeze(Object.fromEntries(Object.entries(cfg.weights).map(([c, w]) => [c, Object.freeze({ ...w })]))) });
+}
+
+/** The committed value-phrase table (ruling I3): exactly the enum / boolean kinds, every value of VALUE_PHRASE_KINDS
+ *  covered (extra values, e.g. a CVV mismatch, allowed), phrases printable ASCII without digits, no phrase of one value
+ *  inside a phrase of another value of the same kind, and each value's manual sentence free of other values' phrases. */
+export function validateValuePhrases(table) {
+  const fail = (m) => { throw Object.assign(new Error(`value phrases invalid: ${m}`), { code: 'value_phrases_invalid' }); };
+  if (!isObj(table)) fail('shape');
+  if (Object.keys(table).sort().join() !== Object.keys(VALUE_PHRASE_KINDS).sort().join()) fail('kinds');
+  const out = {};
+  for (const [kind, required] of Object.entries(VALUE_PHRASE_KINDS)) {
+    const t = table[kind];
+    if (!isObj(t)) fail(kind);
+    const values = Object.keys(t).filter(v => t[v] !== undefined);
+    for (const v of required) if (!values.includes(v)) fail(`${kind}.${v} missing`);
+    for (const v of values) {
+      const ps = t[v];
+      if (!Array.isArray(ps) || ps.length < 1 || !ps.every(p => typeof p === 'string' && p.length >= 2 && p.length <= 80 && p === p.trim() && PRINTABLE_ASCII_RE.test(p) && !/\d/.test(p))) fail(`${kind}.${v}`);
+    }
+    for (const a of values) for (const b of values) {
+      if (a === b) continue;
+      if (t[a].some(pa => t[b].some(pb => phraseIn(pa.toLowerCase(), pb)))) fail(`${kind}.${a} contains a ${b} phrase`);
+      if (t[b].some(pb => phraseIn(MANUAL_FORMAT[kind](t[a][0]).toLowerCase(), pb))) fail(`${kind}.${a} manual sentence contains a ${b} phrase`);
+    }
+    out[kind] = Object.freeze(Object.fromEntries(values.map(v => [v, Object.freeze([...t[v]])])));
+  }
+  return Object.freeze(out);
 }

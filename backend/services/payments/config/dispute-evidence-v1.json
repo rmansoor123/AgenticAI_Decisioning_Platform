@@ -2,9 +2,92 @@
   "version": "dispute-evidence-v1",
   "note": "Fixed a priori (plan P3 ruling 16): how much each cited, favorable stored fact strengthens a representment per reason category. Used for the analyst's strength indicator and by the SIMULATED issuer decision; never tuned on evaluation seeds.",
   "weights": {
-    "fraud": { "three_ds": 3, "liability_shift": 2, "cvv_result": 1, "avs_country": 1, "device_continuity": 2, "shipping_continuity": 1, "prior_undisputed": 2, "account_age": 1 },
-    "not_received": { "delivery": 4, "device_continuity": 1, "prior_undisputed": 1, "shipping_continuity": 1 },
-    "not_as_described": { "prior_undisputed": 2, "device_continuity": 1, "account_age": 1 },
-    "credit_not_processed": { "refund_processed": 5, "prior_undisputed": 1 }
+    "fraud": {
+      "three_ds": 3,
+      "liability_shift": 2,
+      "cvv_result": 1,
+      "avs_country": 1,
+      "device_continuity": 2,
+      "shipping_continuity": 1,
+      "prior_undisputed": 2,
+      "account_age": 1
+    },
+    "not_received": {
+      "delivery": 4,
+      "device_continuity": 1,
+      "prior_undisputed": 1,
+      "shipping_continuity": 1
+    },
+    "not_as_described": {
+      "prior_undisputed": 2,
+      "device_continuity": 1,
+      "account_age": 1
+    },
+    "credit_not_processed": {
+      "refund_processed": 5,
+      "prior_undisputed": 1
+    }
+  },
+  "phrasesNote": "Fix round 1 (controller ruling I3): value phrases for the enum / boolean facts. A claim citing such a fact states >= 1 phrase of the cited value and no phrase of another value of that kind (contradicts_fact); the manual packet states the first phrase. Matched case-insensitively on whole words.",
+  "phrases": {
+    "three_ds": {
+      "not_attempted": [
+        "not attempted"
+      ],
+      "frictionless": [
+        "frictionless"
+      ],
+      "challenge_passed": [
+        "challenge passed"
+      ],
+      "challenge_failed": [
+        "challenge failed"
+      ],
+      "abandoned": [
+        "abandoned"
+      ]
+    },
+    "liability_shift": {
+      "true": [
+        "liability shifted to the issuer",
+        "liability shift applies"
+      ],
+      "false": [
+        "liability not shifted to the issuer",
+        "no liability shift",
+        "liability did not shift"
+      ]
+    },
+    "cvv_result": {
+      "match": [
+        "CVV check: match",
+        "CVV matched",
+        "CVV match"
+      ],
+      "mismatch": [
+        "CVV check: mismatch",
+        "CVV mismatch",
+        "CVV did not match"
+      ]
+    },
+    "avs_country": {
+      "match": [
+        "billing country matches the card issuing country",
+        "AVS match"
+      ],
+      "mismatch": [
+        "billing country differs from the card issuing country",
+        "AVS mismatch"
+      ]
+    },
+    "delivery": {
+      "digital_goods": [
+        "digital goods"
+      ],
+      "unavailable": [
+        "no proof of delivery",
+        "delivery proof unavailable"
+      ]
+    }
   }
 }

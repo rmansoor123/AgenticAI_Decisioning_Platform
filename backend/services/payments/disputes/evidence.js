@@ -13,7 +13,7 @@ import { usdOf } from '../../../agents/core/payment-risk/actions.js';
 import { CheckoutStore } from '../stores.js';
 import { DisputeStore, EvidenceStore, LossStore } from './stores.js';
 import { evidenceIdFor } from './ids.js';
-import { EVIDENCE_WEIGHTS, EVIDENCE_WEIGHTS_VERSION } from './evidence-config.js';
+import { EVIDENCE_WEIGHTS, EVIDENCE_WEIGHTS_VERSION, EVIDENCE_PHRASES } from './evidence-config.js';
 
 export const EVIDENCE_VERSION = 'pay-dispute-evidence-v1';
 export const HISTORY_DAYS = 180;
@@ -44,8 +44,8 @@ export function buildFacts({ checkout, prior, disputedIds, refundedCents }) {
 }
 
 export class EvidenceBuilder {
-  constructor({ getDb, weights = EVIDENCE_WEIGHTS, clock = Date.now }) {
-    Object.assign(this, { getDb, weights, clock });
+  constructor({ getDb, weights = EVIDENCE_WEIGHTS, phrases = EVIDENCE_PHRASES, clock = Date.now }) {
+    Object.assign(this, { getDb, weights, phrases, clock });
     this.checkouts = new CheckoutStore({ getDb });
     this.disputes = new DisputeStore({ getDb });
     this.evidenceStore = new EvidenceStore({ getDb });
@@ -68,8 +68,8 @@ export class EvidenceBuilder {
     const existing = await this.evidenceStore.get(evidenceId);
     if (existing) return existing;
     const facts = await this.gather({ dispute });
-    const packet = manualPacket(facts, dispute.reasonCategory);
-    if (!checkPacket(packet, facts).ok) throw Object.assign(new Error('manual_packet_invalid'), { code: 'manual_packet_invalid' });
+    const packet = manualPacket(facts, dispute.reasonCategory, { phrases: this.phrases });
+    if (!checkPacket(packet, facts, { phrases: this.phrases }).ok) throw Object.assign(new Error('manual_packet_invalid'), { code: 'manual_packet_invalid' });
     const now = new Date(this.clock()).toISOString();
     const row = {
       evidenceId, disputeId: dispute.disputeId, runId: dispute.runId ?? null, simulated: dispute.simulated === true, version: EVIDENCE_VERSION, weightsVersion: EVIDENCE_WEIGHTS_VERSION,
