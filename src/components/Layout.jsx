@@ -148,7 +148,9 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Red Team Lab', href: '/trust-safety/redteam' },
         { name: 'Governance', href: '/trust-safety/governance' },
         { name: 'Payments Overview', href: '/payments' },
-        { name: 'Payment Checkouts', href: '/payments/checkouts' }
+        { name: 'Payment Checkouts', href: '/payments/checkouts' },
+        { name: 'Payment Disputes', href: '/payments/disputes' },
+        { name: 'Payment Losses', href: '/payments/losses' }
       ]
     },
     {

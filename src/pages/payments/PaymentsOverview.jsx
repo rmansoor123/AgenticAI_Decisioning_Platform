@@ -5,6 +5,7 @@ import PaymentsStatusCard from '../../components/payments/PaymentsStatusCard'
 import PaymentsScoresCard from '../../components/payments/PaymentsScoresCard'
 import IssuerOutcomesCard from '../../components/payments/IssuerOutcomesCard'
 import PreventionCard from '../../components/payments/PreventionCard'
+import DisputesOverviewCard from '../../components/payments/disputes/DisputesOverviewCard'
 import { paymentsRequest } from '../../components/payments/paymentsApi'
 import { errorText } from '../../components/payments/paymentsFormat'
 
@@ -29,7 +30,7 @@ export default function PaymentsOverview() {
           <CreditCard className="h-7 w-7 text-rose-400" />
           <div>
             <h1 className="text-2xl font-bold text-white">Payments — Overview</h1>
-            <p className="text-sm text-gray-400">Every simulated checkout is scored deterministically (low, grey, high, critical). P2 adds checkout-friction policies in shadow: would-have records only. No card number exists anywhere; cards are tokens and keyed fingerprints.</p>
+            <p className="text-sm text-gray-400">Every simulated checkout is scored deterministically (low, grey, high, critical). P2 adds checkout-friction policies in shadow: would-have records only. No card number exists anywhere; cards are tokens and keyed fingerprints. P3 adds chargeback disputes and losses (counts here; details on the admin pages).</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1">
@@ -42,6 +43,7 @@ export default function PaymentsOverview() {
       <PaymentsScoresCard data={data} error={error} />
       <IssuerOutcomesCard data={data} error={error} />
       <PreventionCard data={data} error={error} />
+      <DisputesOverviewCard data={data} error={error} />
     </div>
   )
 }
