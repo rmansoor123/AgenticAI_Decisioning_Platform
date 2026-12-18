@@ -25,23 +25,26 @@
  * (decide_won / decide_lost, decidedBy simulated_issuer; without a decider the dispute waits, counted) and re-runs unfinished
  * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
  */
-import { transition, isTerminal, deadlineStatus } from '../../../agents/core/payment-risk/disputes.js';
+import { transition, isTerminal, deadlineStatus, instantPlusDays } from '../../../agents/core/payment-risk/disputes.js';
 import { centsOf } from '../../../agents/core/payment-risk/actions.js';
 import { ISSUER_DECISIONS } from '../../../agents/core/payment-risk/vocabulary.js';
 import { errorCode, DISPUTE_RISK_EVENT_TYPES } from '../constants.js';
 import { CheckoutStore } from '../stores.js';
 import { DisputeStore, EvidenceStore } from './stores.js';
 import { REASONS } from './reasons.js';
-import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock } from './ids.js';
+import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock, reviewerIdOf } from './ids.js';
 import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
 import { syncCase } from './case-sync.js';
 import { buildDraftPrompt, DRAFTER_VERSION } from './drafter-prompt.js';
-import { checkPacket } from '../../../agents/core/payment-risk/representment.js';
-import { EVIDENCE_PHRASES } from './evidence-config.js';
+import { checkPacket, citedFactIds, evidenceStrength } from '../../../agents/core/payment-risk/representment.js';
+import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
+import { EVIDENCE_PHRASES, EVIDENCE_WEIGHTS } from './evidence-config.js';
 
 export const SERVICE_DEFAULTS = Object.freeze({ sweepMs: 15000, maxScan: 5000, maxAssembleAttempts: 5 });
 export const LABEL_VERSION = 'pay-dispute-label-v1';
 export const OPEN_SCAN_STATES = Object.freeze(['received', 'opened', 'evidence_due', 'submitted']);
+/** Why an analyst declines to fight (accept): codes only, stored on the outcome, the loss row and the audit entry. */
+export const ACCEPT_REASONS = Object.freeze(['not_worth_contesting', 'confirmed_fraud', 'evidence_insufficient']);
 const LOSS_KINDS = Object.freeze(['lost', 'accepted']);
 const DRAFT_RESULT_STATUSES = Object.freeze(['passed', 'rejected', 'failed', 'timeout', 'skipped']);
 
@@ -68,12 +71,12 @@ const sweepOrder = (a, b) => Number(a.followUpsDone !== false) - Number(b.follow
   || String(a.dueAt ?? '').localeCompare(String(b.dueAt ?? '')) || String(a.disputeId).localeCompare(String(b.disputeId));
 
 export class DisputeService {
-  constructor({ getDb, ledger, losses, riskEvents = null, evidence = null, decider = null, drafter = null, getAudit = () => null, reasons = REASONS, clock = Date.now, log = (m) => console.warn(m), config = {} }) {
+  constructor({ getDb, ledger, losses, riskEvents = null, evidence = null, decider = null, drafter = null, getAudit = () => null, reasons = REASONS, weights = EVIDENCE_WEIGHTS, clock = Date.now, log = (m) => console.warn(m), config = {} }) {
     // A17: the ONE LossService instance boot constructs (its per-checkout lock is per instance); never a private one.
     if (!losses || typeof losses.postChargebackLoss !== 'function' || typeof losses.recordChargebackLoss !== 'function') {
       throw new Error('DisputeService needs the shared LossService instance (losses)');
     }
-    Object.assign(this, { getDb, ledger, losses, riskEvents, evidence, decider, drafter, getAudit, reasons, clock, log });
+    Object.assign(this, { getDb, ledger, losses, riskEvents, evidence, decider, drafter, getAudit, reasons, weights, clock, log });
     this.config = { ...SERVICE_DEFAULTS, ...config };
     this.checkouts = new CheckoutStore({ getDb });
     this.disputes = new DisputeStore({ getDb });
@@ -365,6 +368,141 @@ export class DisputeService {
     await this.disputes.update(row);
     this.stats.labels++;
     return row;
+  }
+
+  // ---- Analyst actions (plan P3 Task 9; R2, rulings 6, 15; amendments A3, A12, A14, A16, A18) ----------------------------
+  // Each action is analyst-initiated only (nothing automatic submits or accepts). The reviewer and the reason are checked
+  // before the lock is taken (a refusal reads, writes and audits nothing); everything else runs under withLock(disputeId)
+  // (A18: _terminal, _ensurePosting and _followUps assume the caller holds it), so parallel actions on one dispute give one
+  // outcome and one posting. Postings go only through _ensurePosting -> LossService.postChargebackLoss (A16); a refused
+  // posting (key_conflict included, A14) is final and flags the dispute. Audit entries carry codes, counts and payments ids.
+
+  /** The reviewer id comes from the per-reviewer token (the route passes req.reviewer); anything else is refused (R2). */
+  _reviewer(reviewer) {
+    const id = reviewerIdOf(reviewer);   // A3: the one definition, shared with the loss service
+    if (!id) throw new DisputeError('reviewer_required', 401);
+    return id;
+  }
+
+  async _forAction(disputeId) {
+    const d = await this.disputes.get(disputeId);
+    if (!d) throw new DisputeError('dispute_not_found', 404);
+    return { d, ev: await this.evidenceStore.get(evidenceIdFor(disputeId)) };
+  }
+
+  _packetAction(d, ev, packetVersion) {
+    if (d.state !== 'evidence_due') throw new DisputeError('invalid_state', 409);
+    if (!ev) throw new DisputeError('evidence_missing', 409);
+    if (ev.packet?.version !== packetVersion) throw new DisputeError('packet_version_mismatch', 409);
+  }
+
+  /** Ruling 6: an analyst's packet passes the same no-invented-facts check as a draft (a submitted packet is fully cited). */
+  _checked(sections, facts) {
+    const r = checkPacket({ sections }, facts, { phrases: EVIDENCE_PHRASES });
+    if (!r.ok) throw new DisputeError('packet_check_failed', 422, { codes: r.codes });
+  }
+
+  _audit(type, reviewerId, d, summary) {
+    notifyAudit(this.getAudit(), { type, actor: reviewerId, subject: { kind: 'dispute', id: d.disputeId }, summary, refs: [d.disputeId, d.checkoutId] });
+  }
+
+  /** The first analyst action moves the case to IN_REVIEW (caller holds the dispute lock). */
+  async _reviewed(d) {
+    if (d.reviewedAt) return d;
+    const row = { ...d, reviewedAt: this._nowIso() };
+    await this.disputes.update(row);
+    return this._syncCase(row);
+  }
+
+  async approvePacket({ disputeId, packetVersion, reviewer }) {
+    const reviewerId = this._reviewer(reviewer);
+    return this.withLock(disputeId, async () => {
+      const { d, ev } = await this._forAction(disputeId);
+      this._packetAction(d, ev, packetVersion);
+      if (ev.packet.approvedBy) throw new DisputeError('packet_already_approved', 409);
+      this._checked(ev.packet.sections, ev.facts);
+      const now = this._nowIso();
+      await this.evidenceStore.update({ ...ev, packet: { ...ev.packet, approvedBy: reviewerId, approvedAt: now }, reviews: [...(ev.reviews || []), { reviewerId, action: 'approve', packetVersion, at: now }] });
+      await this._reviewed(d);
+      this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'approve', packetVersion, source: ev.packet.source });
+      return { packetVersion, approvedBy: reviewerId };
+    });
+  }
+
+  async editPacket({ disputeId, packetVersion, sections, reviewer }) {
+    const reviewerId = this._reviewer(reviewer);
+    return this.withLock(disputeId, async () => {
+      const { d, ev } = await this._forAction(disputeId);
+      this._packetAction(d, ev, packetVersion);
+      this._checked(sections, ev.facts);   // an edit passes the same check as a draft (ruling 6)
+      const now = this._nowIso();
+      const packet = { version: ev.packet.version + 1, source: 'edit', sections: JSON.parse(JSON.stringify(sections)), approvedBy: null, approvedAt: null, editedBy: reviewerId, updatedAt: now };
+      await this.evidenceStore.update({ ...ev, packet, reviews: [...(ev.reviews || []), { reviewerId, action: 'edit', packetVersion: packet.version, at: now }] });
+      await this._reviewed(d);
+      this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'edit', packetVersion: packet.version, source: 'edit' });
+      return { packetVersion: packet.version };
+    });
+  }
+
+  async declineDraft({ disputeId, packetVersion, reviewer }) {
+    const reviewerId = this._reviewer(reviewer);
+    return this.withLock(disputeId, async () => {
+      const { d, ev } = await this._forAction(disputeId);
+      this._packetAction(d, ev, packetVersion);
+      if (ev.packet.source !== 'draft') throw new DisputeError('not_a_draft', 409);
+      const now = this._nowIso();
+      const packet = { version: ev.packet.version + 1, source: 'manual', sections: ev.manualPacket.sections, approvedBy: null, approvedAt: null, editedBy: null, updatedAt: now };
+      await this.evidenceStore.update({ ...ev, packet, draft: { ...ev.draft, declinedBy: reviewerId, declinedAt: now }, reviews: [...(ev.reviews || []), { reviewerId, action: 'decline', packetVersion: packet.version, at: now }] });
+      await this._reviewed(d);
+      this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'decline', packetVersion: packet.version, source: 'manual' });
+      return { packetVersion: packet.version };
+    });
+  }
+
+  /** Analyst-initiated only (R2): an approved, passing packet of the exact version, before the deadline. The strength is
+   *  recomputed here from the stored facts and the packet's cited fact ids (ruling 7: never a value the analyst sends). */
+  async submit({ disputeId, packetVersion, reviewer }) {
+    const reviewerId = this._reviewer(reviewer);
+    return this.withLock(disputeId, async () => {
+      const { d, ev } = await this._forAction(disputeId);
+      this._packetAction(d, ev, packetVersion);
+      if (!ev.packet.approvedBy) throw new DisputeError('packet_not_approved', 409);
+      const deadline = deadlineStatus({ state: d.state, nowMs: this.clock(), dueAt: d.dueAt, dayMs: d.dayMs, escalateDays: this.reasons.escalateDays });
+      if (deadline === 'missed' || deadline === 'invalid') throw new DisputeError('deadline_passed', 409);
+      this._checked(ev.packet.sections, ev.facts);
+      const t = transition(d.state, 'submit', { actor: 'analyst' });
+      if (!t.ok) throw new DisputeError(t.code, 409);
+      const now = this._nowIso();
+      const decisionDueAt = instantPlusDays(now, this.reasons.decisionDays, d.dayMs);
+      if (!decisionDueAt) throw new DisputeError('deadline_passed', 409);
+      const cited = citedFactIds(ev.packet);
+      const submission = {
+        reviewerId, at: now, packetVersion, packetSource: ev.packet.source, approvedBy: ev.packet.approvedBy, citedFactIds: cited,
+        strength: evidenceStrength({ facts: ev.facts, citedIds: cited, category: d.reasonCategory, weights: this.weights }), decisionDueAt
+      };
+      const row = this._moved(d, t, 'analyst', { submission, reviewedAt: d.reviewedAt ?? now });
+      await this.disputes.update(row);
+      this.stats.submitted++;
+      await this._followUps(row);
+      this._audit('payments.dispute_submitted', reviewerId, d, { packetVersion, source: ev.packet.source, strength: submission.strength, citedFacts: cited.length });
+      return { state: 'submitted', decisionDueAt };
+    });
+  }
+
+  /** Decline to fight (analyst-only): the chargeback amount moves from SUSPENSE to FRAUD_LOSS through the shared
+   *  LossService (A16); a refused posting is final and flags the dispute (A14). */
+  async accept({ disputeId, reasonCode, reviewer }) {
+    const reviewerId = this._reviewer(reviewer);
+    if (!ACCEPT_REASONS.includes(reasonCode)) throw new DisputeError('invalid_reason', 400);
+    return this.withLock(disputeId, async () => {
+      const d = await this.disputes.get(disputeId);
+      if (!d) throw new DisputeError('dispute_not_found', 404);
+      const now = this._nowIso();
+      const row = await this._terminal(d, 'accept', { actor: 'analyst', outcome: { state: 'accepted', decidedBy: 'analyst_accepted', at: now, reviewerId, analystReason: reasonCode }, extra: { reviewedAt: d.reviewedAt ?? now } });
+      const postingStatus = row.postings?.accepted?.status ?? null;
+      this._audit('payments.dispute_accepted', reviewerId, d, { reason: reasonCode, amountUsd: d.amount, postingStatus });
+      return { state: row.state, postingStatus, lossId: row.lossId ?? null };
+    });
   }
 
   sweep() {
