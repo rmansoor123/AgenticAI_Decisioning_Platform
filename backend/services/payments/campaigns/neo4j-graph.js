@@ -7,7 +7,7 @@
  * infrastructure (bounded rounds).
  * Known limits (as ATO's adapter): live account nodes (runId null) and stale edges are never pruned (no retention; each tick
  * re-MERGEs the job's Postgres window); an account node takes the runId / simulated of the latest merged edge (runIds keeps
- * every run, so deleteRun still finds it); a tick racing a run cleanup can re-MERGE that run's nodes (re-run the cleanup).
+ * every run, so deleteRun still finds it and detaches a node another run still lists); a tick racing a run cleanup can re-MERGE that run's nodes (re-run the cleanup).
  */
 import neo4j from 'neo4j-driver';
 import { infraKindOf } from '../../../agents/core/payment-risk/hashing.js';
@@ -41,8 +41,14 @@ const SCHEMA = [
 ];
 const DELETE_BATCH = 10000;
 export const DELETE_ROUNDS = 100;
-const DELETE_TAGGED = `MATCH (a:PayAccount {runId: $runId}) WITH a LIMIT ${DELETE_BATCH} DETACH DELETE a RETURN count(*) AS n`;
-const DELETE_LISTED = `MATCH (a:PayAccount) WHERE $runId IN coalesce(a.runIds, []) WITH a LIMIT ${DELETE_BATCH} DETACH DELETE a RETURN count(*) AS n`;
+// Ruling 23 (review M2): a node is deleted only when it belongs to the cleaned run alone (its latest edge is that run's and every
+// run it lists is that run); a node that also lists another run, or whose latest edge is live, is detached (the run id leaves
+// runIds; runId falls back to the last remaining run), never deleted.
+const DELETE_RUN_ONLY = `MATCH (a:PayAccount {runId: $runId}) WHERE all(r IN coalesce(a.runIds, []) WHERE r = $runId) WITH a LIMIT ${DELETE_BATCH} DETACH DELETE a RETURN count(*) AS n`;
+const DETACH_RUN = `MATCH (a:PayAccount) WHERE $runId IN coalesce(a.runIds, []) OR a.runId = $runId WITH a LIMIT ${DELETE_BATCH}
+WITH a, [r IN coalesce(a.runIds, []) WHERE r <> $runId] AS rest
+SET a.runIds = rest, a.runId = CASE WHEN a.runId = $runId THEN last(rest) ELSE a.runId END
+RETURN count(*) AS n`;
 const DELETE_ORPHANS = `MATCH (i:PayInfra) WHERE NOT (i)--() WITH i LIMIT ${DELETE_BATCH} DELETE i RETURN count(*) AS n`;
 const invalid = () => Object.assign(new Error('graph row invalid'), { code: 'graph_row_invalid' });
 const toNum = (n) => (typeof n === 'number' ? n : Number(n?.toNumber?.() ?? 0));
@@ -98,12 +104,13 @@ export class Neo4jPaymentsGraph {
     }));
   }
 
-  /** Deletes the run's account nodes (tagged with it, or listing it in runIds), then orphaned infrastructure, in bounded
-   *  rounds. Returns the number of account nodes deleted (orphans are not counted). */
+  /** Deletes the account nodes that belong to the run alone, detaches the run from every other node listing it, then deletes
+   *  orphaned infrastructure, in bounded rounds. Returns the number of account nodes deleted (detached nodes and orphans are
+   *  not counted). */
   async deleteRun(runId) {
     if (!RUN_ID_RE.test(String(runId))) throw invalid();
-    let deleted = 0;
-    for (const q of [DELETE_TAGGED, DELETE_LISTED]) deleted += await this._drain(q, { runId });
+    const deleted = await this._drain(DELETE_RUN_ONLY, { runId });
+    await this._drain(DETACH_RUN, { runId });
     await this._drain(DELETE_ORPHANS, {});
     return deleted;
   }

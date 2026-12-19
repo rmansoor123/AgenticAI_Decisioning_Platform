@@ -95,8 +95,8 @@ async function defaultDeps() {
 
 /** The payments graph for a cleanup, and how to close its shared driver (lazy: neo4j is imported only for GRAPH_BACKEND=neo4j). */
 async function defaultCreateGraph() {
-  const [{ Neo4jPaymentsGraph }, client] = await Promise.all([import('../campaigns/neo4j-graph.js'), import('../../../graph/neo4j-client.js')]);
-  return { graph: new Neo4jPaymentsGraph({ getDriver: client.getNeo4jDriver }), close: () => client.closeNeo4j() };
+  const [{ Neo4jPaymentsGraph }, { CAMPAIGN_CONFIG }, client] = await Promise.all([import('../campaigns/neo4j-graph.js'), import('../campaigns/config.js'), import('../../../graph/neo4j-client.js')]);
+  return { graph: new Neo4jPaymentsGraph({ getDriver: client.getNeo4jDriver, timeoutMs: CAMPAIGN_CONFIG.graph.txTimeoutMs }), close: () => client.closeNeo4j() };
 }
 
 export async function main(argv = process.argv.slice(2), { env = process.env, out = console.log, err = console.error, now = Date.now, deps = null, sleep = (ms) => new Promise(r => setTimeout(r, ms)) } = {}) {

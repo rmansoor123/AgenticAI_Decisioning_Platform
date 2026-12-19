@@ -172,7 +172,7 @@ async function prepareIntelligence(runtime, { env, secret, getDb, loadIntelligen
     const counters = getClient() ? mod.createVelocityCounters({ store: mod.createRedisCounterStore({ getRedis: getClient, isAvailable }), config: mod.CAMPAIGN_CONFIG }) : null;
     const hasher = mod.createKeyedHasher(secret);
     const hook = new mod.IntelligenceHook({ hasher, counters, config: mod.CAMPAIGN_CONFIG });
-    const graph = await prepareGraph(runtime, { env, getDb, hasher, hook, loadGraph, getNeo4jDriver, log });
+    const graph = await prepareGraph(runtime, { env, getDb, hasher, hook, config: mod.CAMPAIGN_CONFIG, loadGraph, getNeo4jDriver, log });
     runtime.intelligence = hook;
     runtime.campaignsStatus = { enabled: true, reason: null, countersEnabled: Boolean(counters), countersReason: counters ? null : 'redis_not_configured', graphEnabled: graph.ok, graphReason: graph.ok ? null : graph.reason };
     const firstTick = Math.round(mod.CAMPAIGN_CONFIG.graph.firstTickMs / 1000);
@@ -183,7 +183,7 @@ async function prepareIntelligence(runtime, { env, secret, getDb, loadIntelligen
 
 /** Plan P4 ruling 13: the campaign graph service, or a code. Never throws, never opens a Neo4j session (the driver getter is
  *  called only inside a transaction, on the first tick). */
-async function prepareGraph(runtime, { env, getDb, hasher, hook, loadGraph, getNeo4jDriver, log }) {   // log: the service's own sink
+async function prepareGraph(runtime, { env, getDb, hasher, hook, config, loadGraph, getNeo4jDriver, log }) {   // log: the service's own sink
   runtime.campaigns = null;
   if (env.GRAPH_BACKEND !== 'neo4j') return { ok: false, reason: 'graph_backend_not_neo4j' };
   try { await getDb().count('pay_campaigns'); } catch (err) { return { ok: false, reason: isMissingIntelligenceTable(err) ? 'migration_029_missing' : `db_probe_failed:${errorCode(err)}` }; }
@@ -195,7 +195,8 @@ async function prepareGraph(runtime, { env, getDb, hasher, hook, loadGraph, getN
   try {
     let driverOf = getNeo4jDriver;
     if (typeof driverOf !== 'function') driverOf = (await import('../../graph/neo4j-client.js')).getNeo4jDriver;
-    const service = new mod.CampaignService({ getDb, hasher, graph: new mod.Neo4jPaymentsGraph({ getDriver: () => driverOf() }), store: new mod.CampaignStore({ getDb }), log: (m) => log(m) });
+    // one definition (F5): the loaded campaign config drives the service and the Neo4j transaction bound (graph.txTimeoutMs)
+    const service = new mod.CampaignService({ getDb, hasher, config, graph: new mod.Neo4jPaymentsGraph({ getDriver: () => driverOf(), timeoutMs: config.graph.txTimeoutMs }), store: new mod.CampaignStore({ getDb }), log: (m) => log(m) });
     hook.setCampaigns(service);
     runtime.campaigns = service;
     return { ok: true, reason: null };

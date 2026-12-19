@@ -140,6 +140,61 @@ describe('CampaignService', () => {
     expect(await store.get(mixedRow.campaignId)).toEqual(mixedRow);
     expect(await store.get(mineRow.campaignId)).toMatchObject({ status: 'CLOSED', closedReason: 'stale', updatedAt: scopedNow });
   });
+  it('a scoped tick never rewrites a live or other-run campaign that its own run\'s accounts also name (found-side guard, review I1)', async () => {
+    // the live accounts 0-2 and the run's accounts 4-6 ship to ONE drop: the full tick finds one mixed campaign; the run-scoped
+    // tick, seeing only 4-6, detects the SAME PCX- id from the same seed; it must leave the stored row byte-identical
+    for (const otherRun of [null, 'PSIM-Q']) {
+      const base = [co(0), co(1), co(2)].map(r => (otherRun ? { ...r, runId: otherRun } : { ...r, runId: undefined, simulated: false }));
+      const mine = [co(4), co(5), co(6)];
+      const { db } = await world([...base, ...mine]);
+      const store = new CampaignStore({ getDb: () => db });
+      const full = new CampaignService({ getDb: () => db, hasher, graph: new MemoryPayGraph(), store, config: CAMPAIGN_CONFIG, clock: () => Date.parse(NOW), log: () => {} });
+      expect(await full.tick({ nowIso: NOW })).toMatchObject({ status: 'ok', found: 1, active: 1 });
+      const [row] = await store.listActive();
+      expect(row.members).toHaveLength(6);
+      expect(row.campaignId).toBe(campaignIdFor(hasher.infraKey('shipping', ship('d'))));
+      for (const at of [NOW, '2026-12-13T12:00:00.000Z']) {   // found ACTIVE (would be rewritten), then found CLOSED (would be closed)
+        const scoped = new CampaignService({ getDb: () => db, hasher, graph: new MemoryPayGraph(), store, config: CAMPAIGN_CONFIG, clock: () => Date.parse(NOW), log: () => {}, scopeRunId: 'PSIM-R' });
+        const r = await scoped.tick({ nowIso: at });
+        expect(r).toMatchObject({ status: 'ok', found: 1 });
+        expect(await store.get(row.campaignId)).toEqual(row);
+      }
+    }
+  });
+  it('a CLOSED campaign found again keeps its stored reason and supersededBy, and is not rewritten when unchanged (review M1)', async () => {
+    const { db, svc } = await world([co(0), co(1), co(2)]);
+    const store = new CampaignStore({ getDb: () => db });
+    const t1 = '2026-12-12T13:00:00.000Z';
+    await svc.tick({ nowIso: NOW });
+    await svc.tick({ nowIso: t1 });
+    const [c] = await store.listClosedSince(t1);
+    expect(c).toMatchObject({ status: 'CLOSED', closedReason: 'stale', updatedAt: t1 });
+    // unchanged: the row (updatedAt included) is not rewritten
+    await svc.tick({ nowIso: '2026-12-13T13:00:00.000Z' });
+    expect(await store.get(c.campaignId)).toEqual(c);
+    // a superseded row found again CLOSED with different content keeps superseded + supersededBy
+    const other = campaignIdFor(hasher.infraKey('device', DEV_X));
+    await store.upsert({ ...c, closedReason: 'superseded', supersededBy: other, lastSeenAt: '2026-12-10T11:00:00.000Z' });
+    const t3 = '2026-12-14T13:00:00.000Z';
+    await svc.tick({ nowIso: t3 });
+    expect(await store.get(c.campaignId)).toMatchObject({ status: 'CLOSED', closedReason: 'superseded', supersededBy: other, updatedAt: t3, lastSeenAt: c.lastSeenAt });
+  });
+  it('the boost index is rebuilt from the stored ACTIVE rows seen within activeHours (review M1)', async () => {
+    const { db, graph, svc } = await world([co(0), co(1), co(2)]);
+    await svc.tick({ nowIso: NOW });
+    const keys = infraKeysOf(hasher, storedKeySource(co(0)));
+    // a fresh service after a truncated tick that did not find the campaign: still indexed (it was not closed)
+    const small = { ...CAMPAIGN_CONFIG, graph: { ...CAMPAIGN_CONFIG.graph, readLimit: 1 } };
+    const cut = new CampaignService({ getDb: () => db, hasher, graph, store: new CampaignStore({ getDb: () => db }), config: small, clock: () => Date.parse(NOW), log: () => {} });
+    expect(await cut.tick({ nowIso: NOW })).toMatchObject({ status: 'ok', found: 0, truncated: true });
+    expect(cut.hitsFor(keys)).toEqual(['account', 'shipping']);
+    // an ACTIVE row last seen more than activeHours before the refresh instant is not indexed
+    await svc.refreshIndex(Date.parse('2026-12-12T13:00:00.000Z'));
+    expect(svc.hitsFor(keys)).toEqual([]);
+    expect(svc.status()).toMatchObject({ indexSize: 0, campaignsActive: 0 });
+    await svc.refreshIndex(Date.parse(NOW));
+    expect(svc.hitsFor(keys)).toEqual(['account', 'shipping']);
+  });
   it('start never touches the graph at boot; the first tick is delayed', async () => {
     vi.useFakeTimers();
     const { svc, graph } = await world([]);
@@ -227,6 +282,18 @@ describe('boot: the graph service (OFF with a code; started only after ingestion
     expect(svc.first).toBeNull();
     expect(svc.timer).toBeNull();
     expect(rt.campaignsStatus).toMatchObject({ enabled: false, reason: 'stopped', graphEnabled: false, graphReason: 'stopped' });
+  });
+  it('the Neo4j transaction bound is the campaign config\'s graph.txTimeoutMs (one definition; review M3)', async () => {
+    const o = opts({ GRAPH_BACKEND: 'neo4j' }, { loadGraph: realLoadGraph, getNeo4jDriver: () => null, getDb: () => fakeQueryDb() });
+    expect((await startPaymentsServices(o)).campaigns.graph.timeoutMs).toBe(CAMPAIGN_CONFIG.graph.txTimeoutMs);
+    await stopPaymentsServices({ log: () => {} });
+    setPaymentsRuntime(null);
+    const tuned = { ...CAMPAIGN_CONFIG, graph: { ...CAMPAIGN_CONFIG.graph, txTimeoutMs: 1234 } };
+    const loadIntelligence = async () => ({ ...(await import('../campaigns/config.js')), ...(await import('../campaigns/counters.js')), ...(await import('../campaigns/hook.js')), ...(await import('../../../agents/core/payment-risk/hashing.js')), CAMPAIGN_CONFIG: tuned });
+    const rt = await startPaymentsServices(opts({ GRAPH_BACKEND: 'neo4j' }, { loadGraph: realLoadGraph, loadIntelligence, getNeo4jDriver: () => null, getDb: () => fakeQueryDb() }));
+    expect(rt.campaigns.graph.timeoutMs).toBe(1234);
+    expect(rt.campaigns.config).toBe(tuned);
+    await stopPaymentsServices({ log: () => {} });
   });
   it('the service is started and its index refreshed only when ingestion started; an ingestion that never starts leaves it null (ingestion_off)', async () => {
     services.length = 0;

@@ -28,8 +28,12 @@ import { infraKeysOf, storedKeySource } from './keys.js';
 
 const DAY = 86400e3;
 const HOUR = 3600e3;
-/** A row belongs to run `runId` when every run it spans is that run (a live row spans none). */
-const ofRun = (row, runId) => { const ids = runIdsOf(row); return ids.length > 0 && ids.every(r => r === runId); };
+/** A row belongs to run `runId` when every member and checkout carries that run (a live member's null run tag does not count
+ *  as the run: runIdsOf alone would call a live + run mixed row the run's; review I1). */
+const ofRun = (row, runId) => {
+  const tags = [...(row?.members || []), ...(row?.checkouts || [])].map(x => x?.runId ?? null);
+  return tags.length > 0 && tags.every(r => r === runId) && runIdsOf(row).every(r => r === runId);
+};
 const SAME_FIELDS = ['members', 'infrastructure', 'seedKinds', 'checkouts', 'firstSeenAt', 'lastSeenAt', 'simulated', 'version', 'keyId'];
 const sameRow = (a, b) => SAME_FIELDS.every(f => JSON.stringify(a?.[f] ?? null) === JSON.stringify(b?.[f] ?? null));
 
