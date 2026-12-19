@@ -4,6 +4,7 @@
  * cache; P3 adds dispute and loss counts, never an id or amount). Admin read token: /checkouts (masked: the buyer id as BYR-…WXYZ, last 4 behind dots; never the card token,
  * fingerprint, BIN, address hashes, device or IP keys). Strict query validation (fixed 400 messages; raw input never
  * echoed); errors answer with a code only. Read-only: nothing here changes a row, a policy or a control. No WS event.
+ * P4: open /status.model (whitelisted counts and codes) and admin GET /model/drift (PSI report; 503 model_off when off).
  */
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
@@ -21,7 +22,7 @@ import { summarizeScores, summarizeCheckouts, summarizeActions } from './overvie
 import { DisputeStore, LossStore } from './disputes/stores.js';
 import { summarizeDisputesOpen } from './disputes/overview.js';
 import { REASONS } from './disputes/reasons.js';
-import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, DISPUTES_STATUS_KEYS, DRAFTER_STATUS_KEYS, componentStatus } from './status-view.js';
+import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, DISPUTES_STATUS_KEYS, DRAFTER_STATUS_KEYS, MODEL_STATUS_KEYS, componentStatus } from './status-view.js';
 
 export const MAX_HOURS = 720;
 export const OVERVIEW_TTL_MS = 20000;
@@ -97,7 +98,8 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
       prevention: componentStatus(rt?.preventionStatus, rt?.prevention, PREVENTION_STATUS_KEYS),
       review: componentStatus(rt?.reviewStatus, rt?.prevention?.reviewer ?? null, REVIEW_STATUS_KEYS),
       disputes: componentStatus(rt?.disputesStatus, rt?.disputes ?? null, DISPUTES_STATUS_KEYS),
-      drafter: componentStatus(rt?.drafterStatus, rt?.disputes?.drafter ?? null, DRAFTER_STATUS_KEYS)
+      drafter: componentStatus(rt?.drafterStatus, rt?.disputes?.drafter ?? null, DRAFTER_STATUS_KEYS),
+      model: componentStatus(rt?.modelStatus, rt?.model ?? null, MODEL_STATUS_KEYS)
     } });
   });
 
@@ -163,6 +165,13 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
       for (const [c, s] of rows) { if (c && c.ts) out.push({ ...checkoutView(c, s), ...(await actionsOf(c.checkoutId)), agent: agentView(s?.agent) }); }
       res.json({ success: true, data: { hours, band, limit, offset, truncated, checkouts: out } });
     } catch (err) { fail(res, err); }
+  });
+
+  // Plan P4 ruling 10: PSI per feature and for the score over the in-memory window (admin read; no id, no vector).
+  router.get('/model/drift', adminRead, (_req, res) => {
+    const rt = getRuntime?.() || null;
+    if (!rt?.model) return res.status(503).json({ success: false, error: 'model_off', reason: safeCode({ code: rt?.modelStatus?.reason ?? 'not_started' }) });
+    try { res.json({ success: true, data: rt.model.drift() }); } catch (err) { res.status(500).json({ success: false, error: `payments_api_error:${safeCode(err)}` }); }
   });
 
   return router;

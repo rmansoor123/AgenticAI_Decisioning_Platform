@@ -8,6 +8,7 @@
  * mode-change audit. The executor (services/payments/executor.js) reads mode and version: shadow records the would-have
  * action, flag records and audits, escalate queues the checkout for manual review (recorded, no case-queue write in P2),
  * block executes the action on the simulated checkout (payments tables only). Promotions are the user's.
+ * P4 adds a fifth pack row, the scoring-layer policy TS-PAY-MODEL (shadow, packVersion 1), so the registry holds 35 policies.
  */
 export const PAYMENTS_ACTION_CHECKPOINT = 'payment_action';
 export const PAYMENTS_CONTENT_TYPE = 'checkout_event';
@@ -42,4 +43,15 @@ export const PAYMENTS_POLICIES = Object.freeze([
 /** action -> policy id (one policy per action; defined once, F5). */
 export const POLICY_BY_ACTION = Object.freeze(Object.fromEntries(PAYMENTS_POLICIES.map(p => [p.action, p.policyId])));
 
-export const PAYMENTS_PACK = Object.freeze({ name: 'payments', policies: PAYMENTS_POLICIES, detectors: {} });
+/** Plan P4 (R1, ruling 8): the scoring-layer policy. Its mode decides whether the pay-risk-v1 score blends into the effective
+ *  band (raise-only, at most high) above shadow; in shadow the model score is recorded only. It produces no action records,
+ *  so it collects no labels; any promotion is by override with a reason (ATO-4 B-S1 precedent). Not in PAYMENTS_POLICIES /
+ *  POLICY_BY_ACTION: those are the four checkout-friction ACTION policies the executor and the actions config map. */
+export const PAYMENTS_MODEL_POLICY_ID = 'TS-PAY-MODEL';
+export const PAYMENTS_MODEL_POLICY = Object.freeze({
+  ...base, policyId: PAYMENTS_MODEL_POLICY_ID, name: 'Payments model score blend (pay-risk-v1)', action: 'model_blend', automaticAtBlock: false, scope: scope(),
+  description: 'Blend the trained pay-risk-v1 score into the effective checkout band, raise-only and at most to high. In shadow the model score is recorded beside the deterministic score and never changes a decision.',
+  constitution: 'Scoring-layer policy (not a content policy and not an action). In shadow, draft or retired the model score is recorded on the score row and on action records only. At flag, escalate or block the effective band becomes the higher of the deterministic effective band and the model band capped at high (the model never produces critical and never lowers a band; at flag this blends, unlike the usual record-and-alert meaning of flag). Triton unavailable or a missing model: the deterministic score decides (fail-open). It collects no labels; any promotion is by override with a reason.'
+});
+
+export const PAYMENTS_PACK = Object.freeze({ name: 'payments', policies: Object.freeze([...PAYMENTS_POLICIES, PAYMENTS_MODEL_POLICY]), detectors: {} });

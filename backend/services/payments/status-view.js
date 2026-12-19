@@ -82,3 +82,9 @@ export const DRAFTER_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'code', statusError: 'code', queued: 'count', inFlight: 'count', done: 'count', passed: 'count', rejected: 'count',
   failed: 'count', timeouts: 'count', skipped: 'count', skippedBy: 'counts', reservedUsd: 'count', chargedUsd: 'count', hourlyUsed: 'count', runsTracked: 'count', caps: 'counts'
 });
+
+/** Plan P4 ruling 9: the model component (codes, counts, latency; never a vector or an id). */
+export const MODEL_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'code', statusError: 'code', version: 'code', backend: 'code', scored: 'count', unavailable: 'count',
+  lastFailureCode: 'code', latencyMs: 'latency', windowSamples: 'count', breaker: 'code'
+});

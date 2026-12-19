@@ -1,4 +1,4 @@
-// PAYMENTS_PACK (R1; plan P2 ruling 2): four action policies, all shadow, non-content scope, registered next to initSafety
+// PAYMENTS_PACK (R1; plan P2 ruling 2; P4 R1): four action policies + TS-PAY-MODEL, all shadow, non-content scope, registered next to initSafety
 // packs; the registry serves them unchanged, never matches them at a content checkpoint, never overwrites an existing mode.
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
@@ -10,7 +10,7 @@ import { DETECTORS } from '../../../agents/core/safety/layers/rules-layer.js';
 import { AUDIT_EVENT_TYPES, sanitizeAuditEvent } from '../../../agents/core/safety/governance/audit-log.js';
 import { MARKETPLACE_PACK } from '../../trust-safety/policies/marketplace-pack.js';
 import { ATO_PACK } from '../../ato/policies/ato-pack.js';
-import { PAYMENTS_PACK, PAYMENTS_POLICIES, PAYMENTS_POLICY_IDS, POLICY_BY_ACTION, PAYMENTS_ACTION_CHECKPOINT, PAYMENTS_CONTENT_TYPE } from '../policies/payments-pack.js';
+import { PAYMENTS_PACK, PAYMENTS_POLICIES, PAYMENTS_POLICY_IDS, POLICY_BY_ACTION, PAYMENTS_ACTION_CHECKPOINT, PAYMENTS_CONTENT_TYPE, PAYMENTS_MODEL_POLICY, PAYMENTS_MODEL_POLICY_ID } from '../policies/payments-pack.js';
 import { registerPaymentsPack } from '../policies/register-pack.js';
 
 const memoryStore = () => {
@@ -33,10 +33,21 @@ describe('PAYMENTS_PACK definitions', () => {
     }
     expect(POLICY_BY_ACTION).toEqual({ require_3ds: 'TS-PAY-3DS', decline: 'TS-PAY-DECLINE', velocity_hold: 'TS-PAY-VELOCITY-HOLD', manual_review: 'TS-PAY-REVIEW' });
   });
-  it('merges with the agent, marketplace and ATO packs into 30 + 4 = 34 policies (no duplicate id, no detector)', () => {
+  it('P4 (R1): the pack holds the four action policies plus TS-PAY-MODEL (shadow, packVersion 1, scoring layer, never automatic)', () => {
+    expect(PAYMENTS_PACK.policies.map(p => p.policyId)).toEqual([...PAYMENTS_POLICIES.map(p => p.policyId), 'TS-PAY-MODEL']);
+    expect(PAYMENTS_MODEL_POLICY_ID).toBe('TS-PAY-MODEL');
+    expect(PAYMENTS_MODEL_POLICY).toMatchObject({ mode: 'shadow', packVersion: 1, action: 'model_blend', automaticAtBlock: false, layers: ['rules'], scope: { checkpoints: [PAYMENTS_ACTION_CHECKPOINT], contentTypes: [PAYMENTS_CONTENT_TYPE] } });
+    expect(Object.isFrozen(PAYMENTS_MODEL_POLICY)).toBe(true);
+    expect(Object.isFrozen(PAYMENTS_PACK.policies)).toBe(true);
+    expect(() => validatePolicy(normalizePolicy(PAYMENTS_MODEL_POLICY))).not.toThrow();
+    expect(JSON.stringify(PAYMENTS_MODEL_POLICY)).not.toMatch(/buyer|seller|marketplace/i);
+    expect(Object.values(POLICY_BY_ACTION)).not.toContain('TS-PAY-MODEL');
+    expect(Object.values(PAYMENTS_POLICY_IDS)).not.toContain('TS-PAY-MODEL');
+  });
+  it('merges with the agent, marketplace and ATO packs into 30 + 5 = 35 policies (no duplicate id, no detector)', () => {
     const { policies, extraDetectors } = mergePacks([MARKETPLACE_PACK, ATO_PACK, PAYMENTS_PACK], { coreDetectorNames: Object.keys(DETECTORS), existingPolicyIds: AGENT_SAFETY_POLICIES.map(p => p.policyId) });
     expect(AGENT_SAFETY_POLICIES.length + MARKETPLACE_PACK.policies.length + ATO_PACK.policies.length).toBe(30);
-    expect(AGENT_SAFETY_POLICIES.length + policies.length).toBe(34);
+    expect(AGENT_SAFETY_POLICIES.length + policies.length).toBe(35);
     expect(Object.keys(extraDetectors).sort()).toEqual(Object.keys(MARKETPLACE_PACK.detectors).sort());
   });
   it('the gateway registers the pack right after initSafety, whose (ATO-pinned) call text is unchanged', () => {
@@ -97,22 +108,48 @@ describe('the existing registry serves PAYMENTS_PACK unchanged (no extension)', 
 });
 
 describe('registerPaymentsPack (ruling 2): the bootstrap pack path next to initSafety', () => {
-  it('30 existing rows -> 34; re-registration is a no-op; a promoted row keeps its mode; no registry -> nothing, a code', async () => {
+  it('30 existing rows -> 35; re-registration is a no-op; a promoted row keeps its mode; no registry -> nothing, a code', async () => {
     const store = memoryStore();
     const audit = { record: vi.fn() };
     const reg = new PolicyRegistry({ store, audit });
     await reg.init();
     for (const def of ALL_BEFORE()) await reg.register(def);
     const log = vi.fn();
-    expect(await registerPaymentsPack({ registry: reg, log })).toEqual({ registered: 4, total: 34 });
-    expect(log).toHaveBeenCalledWith('[payments] PAYMENTS_PACK: 4 policies (4 new, shadow), registry now 34');
-    expect(audit.record.mock.calls.filter(([e]) => e.type === 'policy.registered' && e.subject.id.startsWith('TS-PAY-'))).toHaveLength(4);
+    expect(await registerPaymentsPack({ registry: reg, log })).toEqual({ registered: 5, total: 35 });
+    expect(log).toHaveBeenCalledWith('[payments] PAYMENTS_PACK: 5 policies (5 new, shadow), registry now 35');
+    expect(audit.record.mock.calls.filter(([e]) => e.type === 'policy.registered' && e.subject.id.startsWith('TS-PAY-'))).toHaveLength(5);
+    expect(store.rows.get('TS-PAY-MODEL')).toMatchObject({ mode: 'shadow', version: 1 });
     const row = structuredClone(store.rows.get('TS-PAY-REVIEW')); row.mode = 'flag'; store.rows.set('TS-PAY-REVIEW', row);
     const reg2 = new PolicyRegistry({ store, audit });
     await reg2.init();
-    expect(await registerPaymentsPack({ registry: reg2, log })).toEqual({ registered: 0, total: 34 });
+    expect(await registerPaymentsPack({ registry: reg2, log })).toEqual({ registered: 0, total: 35 });
     expect(store.rows.get('TS-PAY-REVIEW').mode).toBe('flag');
     expect(await registerPaymentsPack({ registry: null, log })).toEqual({ registered: 0, reason: 'registry_unavailable' });
+  });
+  it('P4 upgrade boot: 30 + the four P2 rows (one promoted to flag) -> only TS-PAY-MODEL is added, in shadow; the four rows are untouched', async () => {
+    const store = memoryStore();
+    const reg = new PolicyRegistry({ store });
+    await reg.init();
+    for (const def of ALL_BEFORE()) await reg.register(def);
+    for (const def of PAYMENTS_POLICIES) await reg.register(def);
+    const promoted = structuredClone(store.rows.get('TS-PAY-3DS')); promoted.mode = 'flag'; promoted.version = 2;
+    promoted.versions = [...(promoted.versions || []), { version: 1, mode: 'shadow', at: '2026-12-17T00:00:00.000Z' }];
+    store.rows.set('TS-PAY-3DS', promoted);
+    expect(store.rows.size).toBe(34);
+    const pick = (p) => ({ mode: p.mode, version: p.version, versions: p.versions, packVersion: p.packVersion, layers: p.layers });
+    const fourBefore = PAYMENTS_POLICIES.map(p => structuredClone(pick(store.rows.get(p.policyId))));
+    const othersBefore = JSON.stringify([...store.rows.keys()].filter(id => !id.startsWith('TS-PAY-')).map(id => store.rows.get(id)));
+    const audit = { record: vi.fn() };
+    const reg2 = new PolicyRegistry({ store, audit });
+    await reg2.init();
+    const log = vi.fn();
+    expect(await registerPaymentsPack({ registry: reg2, log })).toEqual({ registered: 1, total: 35 });
+    expect(log).toHaveBeenCalledWith('[payments] PAYMENTS_PACK: 5 policies (1 new, shadow), registry now 35');
+    expect(PAYMENTS_POLICIES.map(p => pick(store.rows.get(p.policyId)))).toEqual(fourBefore);
+    expect(store.rows.get('TS-PAY-3DS')).toMatchObject({ mode: 'flag', version: 2 });
+    expect(JSON.stringify([...store.rows.keys()].filter(id => !id.startsWith('TS-PAY-')).map(id => store.rows.get(id)))).toBe(othersBefore);
+    expect(store.rows.get('TS-PAY-MODEL')).toMatchObject({ mode: 'shadow', version: 1, packVersion: 1 });
+    expect(audit.record.mock.calls.map(([e]) => [e.type, e.subject.id])).toEqual([['policy.registered', 'TS-PAY-MODEL']]);
   });
   it('refuses, before writing anything, a pack id outside TS-PAY- (it could otherwise claim another policy) or a duplicate id', async () => {
     const store = memoryStore();

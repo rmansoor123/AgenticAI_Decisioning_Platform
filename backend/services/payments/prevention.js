@@ -138,11 +138,13 @@ export class PaymentsPrevention {
 
   /** Final fix I1: what ingestion waits for. Breaker check + enqueue of pass 1, both synchronous; the step and its
    *  follow-ups (A13 settle, review enqueue) run in the background. Never throws. */
-  admitCheckout({ checkout, score, raw = null }) {
+  admitCheckout({ checkout, score, raw = null, model = null, campaign = null }) {
     this.stats.checkouts++;
     // A20: canonical UTC ISO (Z, milliseconds) or null; a null instant prices the row but places no hold (executor fail safe).
     const c = { ...checkout, ts: canonicalInstant(checkout?.ts) };
-    const s = this._enqueue((hooks) => this.executor.decide({ checkout: c, score, band: score?.band, basis: 'deterministic', raw }, hooks), []);
+    // P4: the model result (and Task 9's campaign hits) ride along to the executor, which blends inside its one snapshot.
+    // The reviewer condition below stays on the deterministic band: a model raise never routes a checkout to the paid reviewer.
+    const s = this._enqueue((hooks) => this.executor.decide({ checkout: c, score, band: score?.band, basis: 'deterministic', raw, model, campaign }, hooks), []);
     if (!s.admitted) { this.stats[s.skip === 'queue_full' ? 'skippedQueueFull' : 'skippedBreaker']++; return { admitted: false, skip: s.skip, done: s.done }; }
     const done = this._track(s.done.then((records) => this._afterPass1(c, score, raw, records)).catch((err) => {
       this.stats.passFailed++;

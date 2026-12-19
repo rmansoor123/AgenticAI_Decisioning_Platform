@@ -11,6 +11,9 @@
  * (A6); its rollup timer starts only once ingestion runs. It needs ingestion and migration 027, and is reached only by the
  * dynamic import below (A19: a bad rules file fails the import -> config_invalid:<code>); every failure leaves it OFF with a
  * code and never stops ingestion or the gateway.
+ * P4 (rulings 2, 9): the pay-risk-v1 model step is prepared right before the ingestion is created and handed to it only when
+ * on; PAYMENTS_MODEL=false, a missing TRITON_URL, a missing / invalid placed model or a hash mismatch leave it OFF with a code
+ * (runtime.modelStatus) and the deterministic path unchanged. The model modules are reached only by loadModel (dynamic).
  */
 import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable } from './tables.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, DISPUTES_TOPIC, DISPUTES_GROUP, errorCode } from './constants.js';
@@ -34,8 +37,8 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, log = console.log }) {
-  const runtime = { ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, loadModel = defaultLoadModel, log = console.log }) {
+  const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
   let prepared = null;
   let streamingRef = null;
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
@@ -55,7 +58,8 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
           let ingestion = null;
           try {
             const create = await ingestionFactory(createIngestion, loadIngestion);
-            ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false' });
+            const model = await prepareModel(runtime, { env, loadModel, log });
+            ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false', ...(model ? { model } : {}) });
           } catch (err) { off(`weights_invalid:${errorCode(err)}`); }
           if (ingestion) {
             // never fails the ingestion start: an unexpected throw is prevention start_failed:<code>
@@ -79,6 +83,8 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   log(runtime.ingestionStatus.enabled
     ? `[payments] ingestion on (Kafka ${CHECKOUT_TOPIC} + ${ISSUER_TOPIC}, group ${INGESTION_GROUP}, key id ${runtime.ingestion.status?.().keyId ?? 'unknown'})`
     : `[payments] ingestion OFF: ${runtime.ingestionStatus.reason}`);
+  // The model scores only inside ingestion: without a running ingestion it is OFF (a code it already had is kept).
+  if (!runtime.ingestion) { runtime.model = null; if (runtime.modelStatus.enabled || runtime.modelStatus.reason === 'not_started') runtime.modelStatus = { enabled: false, reason: 'ingestion_off' }; }
   await finishPrevention(runtime, prepared, { env, log });
   await startDisputesComponent(runtime, { env, getDb, streaming: streamingRef, getSafetyRuntime, loadDisputes, createIssuerDecider, log });
   setPaymentsRuntime(runtime);
@@ -103,6 +109,29 @@ async function startDisputesComponent(runtime, { env, getDb, streaming, getSafet
     runtime.drafterStatus = r.drafterStatus ?? runtime.drafterStatus;
     if (runtime.disputes) log(`[payments] disputes on (Kafka ${DISPUTES_TOPIC}, group ${DISPUTES_GROUP}; drafter ${runtime.drafterStatus.enabled ? 'on' : 'off'})`);
   } catch (err) { off(`start_failed:${errorCode(err)}`); }
+}
+
+const defaultLoadModel = async () => ({ ...(await import('./model/model-meta.js')), ...(await import('./model/model-scorer.js')) });
+
+/** Plan P4 rulings 2, 9: the pay-risk-v1 scorer over Triton, or OFF with a code (never stops ingestion or the gateway). Node
+ *  serves only the PLACED model (model-repository/pay-risk-v1); its ONNX hash must match the meta. Readiness is probed in the
+ *  background (an unready model fails open per call). */
+async function prepareModel(runtime, { env, loadModel, log }) {
+  const off = (reason) => { runtime.model = null; runtime.modelStatus = { enabled: false, reason }; log(`[payments] model OFF: ${reason}`); return null; };
+  if (String(env.PAYMENTS_MODEL ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  if (!String(env.TRITON_URL ?? '').trim()) return off('triton_url_missing');
+  let mod;
+  try { mod = await loadModel(); } catch (err) { return off(`config_invalid:${errorCode(err)}`); }
+  let scorer;
+  try {
+    const meta = mod.loadModelMeta();
+    mod.verifyModelFile(meta);
+    scorer = mod.createTritonModelScorer({ env, meta });
+  } catch (err) { return off(errorCode(err)); }
+  runtime.model = scorer;
+  runtime.modelStatus = { enabled: true, reason: null };
+  Promise.resolve().then(() => scorer.backend?.ready?.()).then((ok) => log(`[payments] model on (pay-risk-v1 via triton; shadow unless TS-PAY-MODEL is promoted; ready: ${ok ? 'yes' : 'no'})`), () => log('[payments] model on (pay-risk-v1 via triton; ready: no)'));
+  return scorer;
 }
 
 const stopQuietly = async (x) => { try { await x?.stop?.({ timeoutMs: 1000 }); } catch { /* best effort */ } };
@@ -187,6 +216,7 @@ export async function stopPaymentsServices({ timeoutMs = STOP_TIMEOUT_MS, log = 
     if (!ingestion) return 'idle';
     runtime.ingestion = null;
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
+    if (runtime.modelStatus) { runtime.model = null; runtime.modelStatus = { enabled: false, reason: 'stopped' }; }   // P4: scores only inside ingestion
     const r = await Promise.race([Promise.resolve().then(() => ingestion.stop()).then(() => 'stopped', (err) => { log(`[payments] ingestion stop failed: ${errorCode(err)}`); return 'failed'; }), timeout]);
     if (r === 'timeout') log('[payments] ingestion stop: stop_timeout');
     // Prevention, then disputes, after ingestion (no hook runs once the loop stopped), within the same bounded wait; a runtime

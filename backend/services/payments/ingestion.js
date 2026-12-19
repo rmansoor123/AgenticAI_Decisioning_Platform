@@ -16,7 +16,8 @@ import { percentiles } from '../../agents/core/account-security/stats.js';
 import { ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { createSerialPollLoop, DEFAULT_MAX_BACKOFF_MS } from '../../agents/core/payment-risk/poll-loop.js';
 import { findPanLike } from '../../agents/core/payment-risk/pan-guard.js';
-import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, PREVENTION_TIMEOUT_MS, errorCode } from './constants.js';
+import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, ACCOUNT_FIELD, BUYER_ID_RE, PREVENTION_TIMEOUT_MS, CODE_RE, errorCode } from './constants.js';
+import { BANDS as MODEL_BANDS } from '../../agents/core/payment-risk/bands.js';
 import { binInfo } from './bins.js';
 import { CheckoutStore, ScoreStore, CardStore } from './stores.js';
 import { CheckoutHistory } from './history.js';
@@ -51,8 +52,8 @@ export function toStoredCheckout(e, issuer, ingestedAt) {
 }
 
 export class PaymentsIngestion {
-  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
-    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
+  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, model = null, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
+    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, model, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
     this.prevention = null;
     this.groups = [];
     this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: DEFAULT_MAX_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
@@ -120,9 +121,12 @@ export class PaymentsIngestion {
     if (existing && !stub) this.stats.issuerMismatchDropped++;
     const e = { ...event, cardInfo: { brand: info.brand, type: info.type, country: info.country }, deviceKey: this.hasher.hash('device', transient.deviceFingerprint), ipKey: this.hasher.hash('ip', transient.ip) };
     await this.stores.cards.upsert({ cardToken: e.card.token, fingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4, brand: info.brand, type: info.type, country: info.country, ts: e.ts, runId: e.runId, simulated: true });
-    const { raw, signal: _signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
+    const { raw, signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
     if (score.inputsUnavailable?.includes('ato_linkage')) this.stats.linkageUnavailable++;
-    await this.stores.scores.put({ checkoutId: e.checkoutId, ts: e.ts, runId: e.runId, simulated: true, merchantId: e.merchantId, ...score });
+    // Plan P4 ruling 9: the model step never throws (fail-open) and is bounded by the scorer's own timeout; the deterministic
+    // fields are stored unchanged, the model result is one sibling key.
+    const model = this.model ? await this._modelScore(signal, e.checkoutId) : null;
+    await this.stores.scores.put({ checkoutId: e.checkoutId, ts: e.ts, runId: e.runId, simulated: true, merchantId: e.merchantId, ...score, ...(model ? { model } : {}) });
     const now = new Date(this.clock()).toISOString();
     const row = toStoredCheckout(e, stub?.issuer ?? null, now);
     await this.stores.checkouts.put(row);   // the commit marker (ruling 11)
@@ -131,8 +135,19 @@ export class PaymentsIngestion {
     this.stats.lastIngestedAt = now;
     if (Number.isFinite(score.computedMs)) { this.latencies.push(score.computedMs); if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift(); }
     await this._riskEvent(row, score);
-    await this._prevent((p) => p.admitCheckout({ checkout: row, score, raw }), e.eventId);   // pass 1 admitted after the commit marker (ruling 9, I1)
+    await this._prevent((p) => p.admitCheckout({ checkout: row, score, raw, model }), e.eventId);   // pass 1 admitted after the commit marker (ruling 9, I1)
     return { status: 'ingested', eventId: cleanId(e.eventId), checkoutId: e.checkoutId, band: score.band };
+  }
+
+  /** The stored model result: exactly { version, value, band, status, reason, ms } with codes only. A scorer that throws or
+   *  answers garbage is 'unavailable' (reason error / bad_output): the deterministic score always stands (ruling 9). */
+  async _modelScore(signal, checkoutId) {
+    let r;
+    try { r = await this.model.score({ signal, checkoutId }); } catch { r = { status: 'unavailable', reason: 'error' }; }
+    const code = (v) => (typeof v === 'string' && CODE_RE.test(v) ? v : null);
+    const version = code(r?.version) ?? code(this.model.version);
+    if (r?.status === 'ok' && Number.isFinite(r.value) && MODEL_BANDS.includes(r.band)) return { version, value: r.value, band: r.band, status: 'ok', reason: null, ms: Number.isFinite(r.ms) ? r.ms : null };
+    return { version, value: null, band: null, status: 'unavailable', reason: r?.status === 'unavailable' ? (code(r.reason) ?? 'error') : 'bad_output', ms: Number.isFinite(r?.ms) ? r.ms : null };
   }
 
   async _issuerOnce(i) {
@@ -241,7 +256,7 @@ export class PaymentsIngestion {
   }
 }
 
-export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage, preventionTimeoutMs } = {}) {
+export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage, preventionTimeoutMs, model = null } = {}) {
   const hasher = createKeyedHasher(secret);   // throws hash_key_invalid
   const stores = { checkouts: new CheckoutStore({ getDb }), scores: new ScoreStore({ getDb }), cards: new CardStore({ getDb }) };
   const atoLinkage = linkage === undefined ? new AtoLinkage({ getDb }) : linkage;
@@ -249,6 +264,7 @@ export function createPaymentsIngestion({ getDb, secret, scorer = null, weights 
     stores, hasher, linkage: atoLinkage, history: new CheckoutHistory({ checkouts: stores.checkouts, linkage: atoLinkage }),
     scorer: scorer ?? createPaymentsScorer(weights ? { weights } : {}),
     riskEvents: createRiskEventWriter({ getDb, ...(clock ? { clock } : {}), enabled: riskEventsEnabled }),
-    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {}), ...(preventionTimeoutMs ? { preventionTimeoutMs } : {})
+    ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {}), ...(preventionTimeoutMs ? { preventionTimeoutMs } : {}),
+    ...(model ? { model } : {})
   });
 }

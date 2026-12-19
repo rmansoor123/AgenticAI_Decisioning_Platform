@@ -18,14 +18,19 @@
  * settled once by settleLiability (ruling 5). Fail safe on the core's null / false returns: an unpriceable amount records
  * amount_invalid, an unusable hold instant or ttl places no hold (hold_invalid_<kind>), an unknown issuer decision stays
  * pending. Rows carry the checkout id and codes only: no account, merchant, card, device, IP, BIN or last-4 value. Never throws.
+ * P4 (ruling 8): the snapshot also resolves the scoring-layer TS-PAY-MODEL; on pass 1 a pay-risk-v1 result blends raise-only
+ * (at most high) when that mode enforces, otherwise it is recorded as a would-raise code. Records carry `model` only when a
+ * model result was passed.
  */
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
 import { HOLD_KINDS, PREVENTION_STATE_OF, outcomeFor, liabilityOf, centsOf, usdOf, selectActions, holdActive } from '../../agents/core/payment-risk/actions.js';
 import { PARAMS } from '../../agents/core/payment-risk/features.js';
 import { killSwitchOn } from '../ato/constants.js';
-import { errorCode } from './constants.js';
-import { POLICY_BY_ACTION, PAYMENTS_POLICY_IDS as P } from './policies/payments-pack.js';
+import { errorCode, CODE_RE } from './constants.js';
+import { BANDS } from '../../agents/core/payment-risk/bands.js';
+import { POLICY_BY_ACTION, PAYMENTS_POLICY_IDS as P, PAYMENTS_MODEL_POLICY_ID } from './policies/payments-pack.js';
+import { applyModel } from '../../agents/core/payment-risk/band-raise.js';
 import { ACTIONS_CONFIG } from './actions-config.js';
 import { ActionStore, HoldStore, actionIdFor } from './action-store.js';
 
@@ -40,6 +45,12 @@ const ROLLUP_KEYS = Object.freeze({ [P.THREE_DS]: 'threeDs', [P.DECLINE]: 'decli
 /** The stored value each hold kind targets (ruling 8): keyed card fingerprint, keyed device key, or the BIN. */
 const HOLD_TARGET = Object.freeze({ card: (c) => c.cardFingerprint ?? null, device: (c) => c.deviceKey ?? null, bin: (c) => c.bin ?? null });
 const invalid = (code) => Object.assign(new Error(code), { code });
+const MODEL_STATUS = Object.freeze(['ok', 'unavailable']);
+/** Model fields reach the record as codes only (never free text from a backend). */
+const codeOrNull = (v) => (typeof v === 'string' && CODE_RE.test(v) ? v : null);
+/** The policies one decision reads in ONE registry + kill-switch snapshot: the four action policies and the scoring-layer
+ *  TS-PAY-MODEL (plan P4 ruling 8; P2 review I1). */
+const SNAPSHOT_IDS = Object.freeze([...Object.values(POLICY_BY_ACTION), PAYMENTS_MODEL_POLICY_ID]);
 
 export class PaymentsExecutor {
   constructor({ getDb, getRegistry = () => null, getControls = () => null, getAudit = () => null, config = ACTIONS_CONFIG, clock = Date.now, log = (m) => console.warn(m), timeoutMs = DECIDE_TIMEOUT_MS }) {
@@ -94,7 +105,7 @@ export class PaymentsExecutor {
   /** One reading of the registry and the kill switch for a set of policies (review I1): a decision resolves every policy's
    *  mode once, at its start, so a promotion or a kill-switch change between two reads can never mix hold classes or
    *  execute on shadow-only evidence. The kill switch is read at most once per snapshot. */
-  _snapshot(policyIds = Object.values(POLICY_BY_ACTION)) {
+  _snapshot(policyIds = SNAPSHOT_IDS) {
     let reg = null;
     let regFail = null;
     try { reg = this.getRegistry?.() ?? null; } catch { regFail = 'registry_unreadable'; }
@@ -131,16 +142,28 @@ export class PaymentsExecutor {
 
   async _decide(args, ctx) {
     try {
-      const { checkout, score, band, basis = 'deterministic', raw = null } = args || {};
+      const { checkout, score, band: given, basis = 'deterministic', raw = null, model = null, campaign = null } = args || {};
       ctx.checkoutId = checkout?.checkoutId ?? null;
       if (!checkout || typeof checkout.checkoutId !== 'string' || !checkout.checkoutId) throw invalid('checkout_invalid');
-      const modes = this._snapshot();
+      const modes = this._snapshot();   // ONE registry + kill-switch reading for the four actions AND TS-PAY-MODEL (P2 review I1)
       const scope = { runId: checkout.runId ?? null, simulated: checkout.simulated === true };
-      const picked = selectActions({ band, amount: checkout.amount, raw }, this.config).map(p => ({ ...p, reasonCodes: [...p.reasonCodes], holds: [...p.holds] }));
+      // Plan P4 ruling 8: the model blends on pass 1 only, raise-only, at most high, and only when TS-PAY-MODEL's resolved
+      // mode enforces (flag / escalate / block); shadow, draft, retired, unknown and every forced-shadow fallback record a
+      // would-raise code and never change the band.
+      let eff = { band: given, reasons: [] };
+      let modelInfo = null;
+      if (basis === 'deterministic' && model) {
+        const m = modes[PAYMENTS_MODEL_POLICY_ID];
+        const r = applyModel(eff, { model, mode: m.mode });
+        eff = { band: r.band, reasons: r.reasons };
+        modelInfo = { version: codeOrNull(model.version), value: Number.isFinite(model.value) ? model.value : null, band: BANDS.includes(model.band) ? model.band : null, status: MODEL_STATUS.includes(model.status) ? model.status : null, reason: codeOrNull(model.reason), mode: m.mode, fallback: m.fallback ?? null, wouldRaise: r.wouldRaise, raised: r.raised };
+      }
+      const extra = { model: modelInfo, campaign: basis === 'deterministic' && campaign?.hits?.length ? { version: campaign.version ?? null, hits: [...campaign.hits] } : null };
+      const picked = selectActions({ band: eff.band, amount: checkout.amount, raw }, this.config).map(p => ({ ...p, reasonCodes: [...p.reasonCodes, ...eff.reasons], holds: [...p.holds] }));
       if (basis === 'deterministic') await this._matchHolds(checkout, picked, modes, scope);
       const out = [];
       for (const item of picked) {
-        const rec = await this._one(checkout, score, band, basis, item, modes, scope, ctx);
+        const rec = await this._one(checkout, score, eff.band, basis, item, modes, scope, ctx, extra);
         if (rec) out.push(rec);
       }
       return out;
@@ -170,7 +193,7 @@ export class PaymentsExecutor {
     for (const kind of [...new Set(heldBy.map(h => h.kind))]) item.reasonCodes.push(`held_target_${kind}`);
   }
 
-  async _one(checkout, score, band, basis, item, modes, scope, ctx) {
+  async _one(checkout, score, band, basis, item, modes, scope, ctx, extra = {}) {
     const policyId = POLICY_BY_ACTION[item.action];
     const { mode, version, fallback } = modes[policyId];
     if (mode === 'draft' || mode === 'retired') { this.stats.policyOff++; return null; }
@@ -191,6 +214,10 @@ export class PaymentsExecutor {
       reasonCodes: [...item.reasonCodes, ...(cents === null ? ['amount_invalid'] : []), ...(fallback ? [fallback] : [])],
       ts: checkout.ts ?? null, decidedAt: this._now(), runId: checkout.runId ?? null, simulated: checkout.simulated === true
     };
+    // P4: keys present only when a model result / campaign hit was passed, so every P2 record shape is unchanged. record.band
+    // is the effective band; deterministicBand stays the score's own band.
+    if (extra.model) record.model = { ...extra.model };
+    if (extra.campaign) record.campaign = { ...extra.campaign, hits: [...extra.campaign.hits] };
     // The action row first (review M3), then its audit entry at once (synchronous, no await in between), then the holds:
     // no hold can exist without its row and audit entry. Every write and the audit pass the abort guard (re-review N1):
     // once the queue timed this run out, it writes and audits nothing more. A row whose insert was already in flight when
