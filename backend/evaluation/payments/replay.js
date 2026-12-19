@@ -15,9 +15,17 @@ import { writeRun } from '../../services/payments/simulator/runner.js';
 import { createPaymentsIngestion } from '../../services/payments/ingestion.js';
 import { scoreCheckout } from '../../agents/core/payment-risk/score-event.js';
 
-/** Same contract as createPaymentsScorer().score and the same function underneath; it hands { raw, signal } to `capture`. */
-export function createCapturingScorer({ weights, capture }) {
-  return { weights, score: (event, history, transient) => scoreCheckout({ event, history, transient, weights, onFeatures: (f) => capture(event.checkoutId, f) }) };
+/** Same contract as createPaymentsScorer().score and the same function underneath; it hands { raw, signal } to `capture` and,
+ *  when given, the gathered inputs and the scored (enriched) event to `captureInputs` (plan P4 Task 2; additive). */
+export function createCapturingScorer({ weights, capture, captureInputs = null }) {
+  return {
+    weights,
+    score: (event, history, transient) => scoreCheckout({
+      event, history, transient, weights,
+      onInputs: captureInputs ? (inputs) => captureInputs(event.checkoutId, inputs, event) : null,
+      onFeatures: (f) => capture(event.checkoutId, f)
+    })
+  };
 }
 
 /** An offline replay waits for every prevention step (results never depend on timing). */
@@ -39,13 +47,13 @@ export function assertPreventionComplete({ runId, prevention, ingestion }) {
   return st;
 }
 
-export async function replayPaymentsPlan({ plan, secret, weights, atoRows = [], capture = null, clock = () => Date.parse(plan.windows.anchor), prevention = null }) {
+export async function replayPaymentsPlan({ plan, secret, weights, atoRows = [], capture = null, captureInputs = null, clock = () => Date.parse(plan.windows.anchor), prevention = null }) {
   const db = createMemoryQueryDb({ recordCalls: false });
   const getDb = () => db;
   for (const r of atoRows) await db.insert('auth_events', 'event_id', r.eventId, r);
   const queue = [];
   await writeRun({ plan, getDb, produce: async (topic, _key, value) => { queue.push({ topic, value }); } });
-  const ingestion = createPaymentsIngestion({ getDb, secret, scorer: capture ? createCapturingScorer({ weights, capture }) : null, weights, clock, log: () => {}, riskEventsEnabled: false, preventionTimeoutMs: REPLAY_PREVENTION_TIMEOUT_MS });
+  const ingestion = createPaymentsIngestion({ getDb, secret, scorer: capture ? createCapturingScorer({ weights, capture, captureInputs }) : null, weights, clock, log: () => {}, riskEventsEnabled: false, preventionTimeoutMs: REPLAY_PREVENTION_TIMEOUT_MS });
   const pipeline = prevention ? prevention({ getDb, clock }) : null;
   if (pipeline) ingestion.setPrevention(pipeline);
   const results = { ingested: 0, pending: 0, duplicates: 0, rejected: 0, failed: 0 };

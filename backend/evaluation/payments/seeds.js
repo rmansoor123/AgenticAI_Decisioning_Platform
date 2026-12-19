@@ -23,3 +23,21 @@ export const PAY_PREVENTION_HELD_OUT_SEEDS = range(1501, 1506);
  *  held-out seeds 1601-1606 are evaluated ONCE (write-once report). */
 export const PAY_DISPUTE_SEEDS = PAY_CALIBRATION_SEEDS;
 export const PAY_DISPUTE_HELD_OUT_SEEDS = range(1601, 1606);
+/** P4 (plan P4 rulings 5-6, R3): model training worlds, each seed its own world; anchors put every split strictly after the
+ *  previous one's events (history + live window = 14 d + 60 min). Fit on train only; validation / test are reported. */
+export const PAY_TRAINING_SPLITS = Object.freeze({
+  train: Object.freeze({ seeds: range(2001, 2040), anchor: '2026-09-10T12:00:00.000Z' }),
+  validation: Object.freeze({ seeds: range(2041, 2050), anchor: '2026-10-01T12:00:00.000Z' }),
+  test: Object.freeze({ seeds: range(2051, 2060), anchor: '2026-10-22T12:00:00.000Z' })
+});
+/** Model bands (and the one permitted campaign-threshold check) are chosen on the calibration seeds only (R3). */
+export const PAY_MODEL_BAND_SEEDS = PAY_CALIBRATION_SEEDS;
+/** Fresh held-out seeds, each evaluated ONCE (write-once reports): the model + boost evaluation and the benchmark episode. */
+export const PAY_INTELLIGENCE_HELD_OUT_SEEDS = range(1701, 1706);
+export const PAY_BENCHMARK_SEEDS = range(1801, 1806);
+/** The Node <-> Python parity fixture is captured on this seed only. */
+export const PAY_PARITY_SEED = 1990;
+/** Free smoke runs of the benchmark / evaluation CLIs (never a held-out seed; tests and subagents use it). */
+export const PAY_SMOKE_SEED = 9801;
+/** Every range already seen or spent before P4 (reference 1201-1206 and the held-out sets of P1-P3): never reused. */
+export const PAY_SPENT_HELD_OUT_RANGES = Object.freeze([...PAY_REFERENCE_SEEDS, ...PAY_SPENT_HELD_OUT_SEEDS, ...PAY_HELD_OUT_SEEDS, ...PAY_PREVENTION_HELD_OUT_SEEDS, ...PAY_DISPUTE_HELD_OUT_SEEDS]);
