@@ -257,7 +257,8 @@ function getIdField(table) {
     pay_disputes: 'dispute_id',
     pay_dispute_evidence: 'evidence_id',
     pay_losses: 'loss_id',
-    financial_ledger: 'entry_id'
+    financial_ledger: 'entry_id',
+    pay_campaigns: 'campaign_id'
   };
   return idFields[table] || 'id';
 }

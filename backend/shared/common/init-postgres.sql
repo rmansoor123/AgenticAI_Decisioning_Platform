@@ -822,3 +822,15 @@ CREATE TABLE IF NOT EXISTS financial_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_financial_ledger_reference ON financial_ledger ((data->>'reference'));
 CREATE INDEX IF NOT EXISTS idx_financial_ledger_group ON financial_ledger ((data->>'ledgerEntryGroup'));
+
+-- Payments P4 (migration 029): detected campaigns (keyed infrastructure keys only)
+CREATE TABLE IF NOT EXISTS pay_campaigns (
+    campaign_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_status_last ON pay_campaigns ((data->>'status'), (data->>'lastSeenAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_last ON pay_campaigns ((data->>'lastSeenAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_run ON pay_campaigns ((data->>'runId'));
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_runids ON pay_campaigns USING GIN ((data->'runIds') jsonb_path_ops);

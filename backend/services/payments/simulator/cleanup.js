@@ -1,13 +1,14 @@
 // backend/services/payments/simulator/cleanup.js — --cleanup <runId> (R4): deletes a run's rows from every payments table (P1 tables, `pay_actions`, `pay_holds`, `pay_disputes`, `pay_dispute_evidence`, `pay_losses`),
-// its ground truth, its payments risk_events, its dispute cases (`cases` rows of type payments_dispute) and its `financial_ledger` rows (found by the posting keys its disputes and
+// its ground truth, its payments risk_events, its dispute cases (`cases` rows of type payments_dispute) and its `pay_campaigns` rows (plan P4 ruling 23: spanning semantics — a campaign that only cleaned runs touched is deleted, one spanning a kept run or with live members is detached, never deleted; a missing 029 table holds none), the run's Neo4j nodes through an optional `graph.deleteRun` (after Postgres, failure isolated, code only) and its `financial_ledger` rows (found by the posting keys its disputes and
 // losses recorded: ledger rows carry no run id), exhaustively (queryAllByRun never truncates). A non-simulated row carrying
 // the run tag stops the cleanup before anything is deleted (not_simulated); a row that survives its delete stops it loudly
 // (cleanup_stuck); a ledger row of a run's posting key that is not a simulated payments row (metadata.source 'payments' and
 // metadata.simulated true) also stops it (not_simulated). risk_events of other domains are never touched. Run it after ingestion went idle (a late event of the
 // run would otherwise re-create rows; re-run the cleanup).
 import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
-import { RUN_ID_RE, RISK_EVENT_DOMAIN, DISPUTE_CASE_TYPE } from '../constants.js';
-import { PAYMENTS_TABLES, PREVENTION_TABLES, DISPUTE_TABLES, isMissingPreventionTable, isMissingDisputeTable } from '../tables.js';
+import { RUN_ID_RE, RISK_EVENT_DOMAIN, DISPUTE_CASE_TYPE, errorCode } from '../constants.js';
+import { PAYMENTS_TABLES, PREVENTION_TABLES, DISPUTE_TABLES, isMissingPreventionTable, isMissingDisputeTable, isMissingIntelligenceTable } from '../tables.js';
+import { CampaignStore } from '../campaigns/store.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 import { ledgerRowsOf } from '../disputes/ledger-adapter.js';
 import { postingKeyFor } from '../disputes/ids.js';
@@ -70,12 +71,17 @@ async function ledgerRows(getDb, keys) {
 async function disputeCases(getDb, runId) {
   return (await queryAllByRun(getDb(), 'cases', runId)).filter(c => c.type === DISPUTE_CASE_TYPE);
 }
+/** A run's campaigns (plan P4 ruling 23): every pay_campaigns row whose runIds contain the run; a missing 029 table holds none. */
+async function runCampaigns(getDb, runId) {
+  try { return await new CampaignStore({ getDb }).listSpanningRun(runId); } catch (err) { if (isMissingIntelligenceTable(err)) return []; throw err; }
+}
 const isSimulatedPaymentsEntry = (r) => r.metadata?.source === 'payments' && r.metadata?.simulated === true;
 
 async function readRun(getDb, runId) {
   const rows = {};
   for (const [table] of RUN_TABLES) rows[table] = await runRows(getDb, table, runId);
   rows.cases = await disputeCases(getDb, runId);
+  rows.pay_campaigns = await runCampaigns(getDb, runId);
   return rows;
 }
 
@@ -85,16 +91,17 @@ export async function countRunRows({ getDb, runId }) {
   const out = {};
   for (const [table] of RUN_TABLES) out[table] = rows[table].length;
   out.cases = rows.cases.length;
+  out.pay_campaigns = rows.pay_campaigns.length;
   out.financial_ledger = (await ledgerRows(getDb, postingKeysOf(rows))).length;
   return out;
 }
 
-export async function cleanupRun({ getDb, runId }) {
+export async function cleanupRun({ getDb, runId, graph = null }) {
   assertRun(runId);
   const rows = await readRun(getDb, runId);
   const keys = postingKeysOf(rows);
   const ledger = await ledgerRows(getDb, keys);
-  const real = Object.values(rows).flat().filter(r => r.simulated !== true).length + ledger.filter(r => !isSimulatedPaymentsEntry(r)).length;
+  const real = Object.entries(rows).filter(([t]) => t !== 'pay_campaigns').flatMap(([, v]) => v).filter(r => r.simulated !== true).length + ledger.filter(r => !isSimulatedPaymentsEntry(r)).length;
   if (real) throw Object.assign(new Error(`${real} non-simulated row(s) carry run ${runId}; nothing was deleted`), { code: 'not_simulated' });
   const deleted = {};
   // The ledger rows first: their posting keys live on the dispute / loss rows, so a crash after those were deleted
@@ -107,6 +114,15 @@ export async function cleanupRun({ getDb, runId }) {
   }
   for (const c of rows.cases) await getDb().delete('cases', 'case_id', c.caseId);
   deleted.cases = rows.cases.length;
+  // Plan P4 ruling 23: a campaign only this run (and other cleaned runs) touched is deleted; one spanning a kept run or with
+  // live members is detached (the run's members, checkouts and tag removed), never deleted.
+  const store = new CampaignStore({ getDb });
+  for (const c of rows.pay_campaigns) {
+    const rest = store.detachRun(c, runId);
+    if (rest.runIds.length === 0 && c.simulated === true && rest.members.length === 0) await store.delete(c.campaignId);
+    else await store.upsert({ ...rest, updatedAt: new Date().toISOString() });
+  }
+  deleted.pay_campaigns = rows.pay_campaigns.length;
   for (const [table] of RUN_TABLES) {
     const left = (await runRows(getDb, table, runId)).length;
     if (left) throw Object.assign(new Error(`cleanup stuck: ${left} ${table} row(s) survived their delete`), { code: 'cleanup_stuck' });
@@ -115,5 +131,11 @@ export async function cleanupRun({ getDb, runId }) {
   if (casesLeft) throw Object.assign(new Error(`cleanup stuck: ${casesLeft} cases row(s) survived their delete`), { code: 'cleanup_stuck' });
   const ledgerLeft = (await ledgerRows(getDb, keys)).length;
   if (ledgerLeft) throw Object.assign(new Error(`cleanup stuck: ${ledgerLeft} financial_ledger row(s) survived their delete`), { code: 'cleanup_stuck' });
+  const campaignsLeft = (await runCampaigns(getDb, runId)).length;
+  if (campaignsLeft) throw Object.assign(new Error(`cleanup stuck: ${campaignsLeft} pay_campaigns row(s) still carry the run`), { code: 'cleanup_stuck' });
+  // Plan P4 ruling 23: the run's Neo4j nodes, after Postgres (failure isolated, code only; never the message).
+  if (graph && typeof graph.deleteRun === 'function') {
+    try { deleted.neo4j = { deleted: await graph.deleteRun(runId) }; } catch (err) { deleted.neo4j = { error: errorCode(err) }; }
+  }
   return deleted;
 }

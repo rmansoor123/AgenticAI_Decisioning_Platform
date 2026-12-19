@@ -43,3 +43,17 @@ export function isMissingDisputeTable(err) {
   if (err?.code === '42P01') return !msg || DSP_NAMES.test(msg);
   return DSP_SQLITE_MISSING.test(msg);
 }
+
+/** Migration 029 (plan P4 Task 1). Boot never fails without it: payments campaign detection reports migration_029_missing. */
+export const INTELLIGENCE_TABLES = Object.freeze({ pay_campaigns: 'campaign_id' });
+const INT_ALT = Object.keys(INTELLIGENCE_TABLES).join('|');
+const INT_NAMES = new RegExp(`\\b(${INT_ALT})\\b`);
+const INT_SQLITE_MISSING = new RegExp(`no such table:\\s*(${INT_ALT})\\b`, 'i');
+
+/** Missing 029 table: Postgres 42P01 naming pay_campaigns (a message-less 42P01 counts), or SQLite "no such table".
+ *  Same rules as isMissingPaymentsTable. */
+export function isMissingIntelligenceTable(err) {
+  const msg = String(err?.message || '');
+  if (err?.code === '42P01') return !msg || INT_NAMES.test(msg);
+  return INT_SQLITE_MISSING.test(msg);
+}

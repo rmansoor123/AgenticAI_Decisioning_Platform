@@ -527,7 +527,7 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     cleaned = true;
     expect(deleted).toEqual(pre);
     const left = await countRunRows({ getDb: getDbOps, runId: RUN_ID });
-    expect(Object.keys(left).sort()).toEqual(['cases', 'financial_ledger', 'pay_actions', 'pay_cards', 'pay_checkouts', 'pay_dispute_evidence', 'pay_disputes', 'pay_ground_truth', 'pay_holds', 'pay_losses', 'pay_scores', 'risk_events']);
+    expect(Object.keys(left).sort()).toEqual(['cases', 'financial_ledger', 'pay_actions', 'pay_campaigns', 'pay_cards', 'pay_checkouts', 'pay_dispute_evidence', 'pay_disputes', 'pay_ground_truth', 'pay_holds', 'pay_losses', 'pay_scores', 'risk_events']);
     expect(Object.values(left).every(n => n === 0)).toBe(true);
     // independent of cleanup.js: the P3 tables, the run's dispute cases, its ledger rows by the recorded posting keys
     for (const t of Object.keys(DISPUTE_TABLES)) expect((await queryAllByRun(db(), t, RUN_ID)).length, t).toBe(0);

@@ -40,3 +40,12 @@ export function createKeyedHasher(secretHex) {
 
 /** The one address normalisation (the hash input): Unicode-folded, lower case, single spaces, trimmed. */
 export const normalizeAddress = (text) => String(text ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** Keyed infrastructure keys for counters, the graph and campaigns (plan P4 ruling 11): `pi<k>_` + 24 letters a-p. Distinct
+ *  from every stored hash prefix (HASH_KINDS), digit-free, defined once (F5). */
+export const INFRA_PREFIXES = Object.freeze({ account: 'pia_', card: 'pic_', device: 'pid_', ip: 'pii_', bin: 'pib_', shipping: 'pis_' });
+export const INFRA_KINDS = Object.freeze(Object.keys(INFRA_PREFIXES));
+export const INFRA_BODY_RE_SOURCE = '[a-p]{24}';
+export const INFRA_KEY_RE = new RegExp(`^(${Object.values(INFRA_PREFIXES).map(p => p.slice(0, -1)).join('|')})_${INFRA_BODY_RE_SOURCE}$`);
+const KIND_OF_PREFIX = Object.freeze(Object.fromEntries(Object.entries(INFRA_PREFIXES).map(([k, p]) => [p, k])));
+export const infraKindOf = (key) => (typeof key === 'string' && INFRA_KEY_RE.test(key) ? KIND_OF_PREFIX[key.slice(0, 4)] : null);
