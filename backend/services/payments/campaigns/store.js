@@ -12,7 +12,7 @@ export const CAMPAIGN_TABLE = 'pay_campaigns';
 const PK = INTELLIGENCE_TABLES.pay_campaigns;
 export const CAMPAIGN_VERSION = 'pay-campaign-v1';
 export const CAMPAIGN_STATUSES = Object.freeze(['ACTIVE', 'CLOSED']);
-export const CLOSED_REASONS = Object.freeze(['stale', 'superseded']);
+export const CLOSED_REASONS = Object.freeze(['stale', 'superseded', 'below_min_members']);   // A17: a detach left it under graph.minMembers
 export const CAMPAIGN_LIMITS = Object.freeze({ members: 200, infrastructure: 200, checkouts: 100, runIds: 50, seedKinds: 6 });
 const KEY_ID_RE = /^[0-9a-f]{8}$/;
 const bad = (field) => Object.assign(new Error(`campaign_invalid:${field}`), { code: `campaign_invalid:${field}` });

@@ -173,7 +173,7 @@ describe('boot: prepareIntelligence (OFF with a code; never stops ingestion)', (
   it('PAYMENTS_CAMPAIGNS=false: OFF disabled_by_env, nothing passed to the ingestion', async () => {
     const o = opts({ PAYMENTS_CAMPAIGNS: 'false' }, { loadIntelligence: async () => { throw new Error('should not load'); } });
     const rt = await startPaymentsServices(o);
-    expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'disabled_by_env', countersEnabled: false, countersReason: 'disabled_by_env' });
+    expect(rt.campaignsStatus).toEqual({ enabled: false, reason: 'disabled_by_env', countersEnabled: false, countersReason: 'disabled_by_env', graphEnabled: false, graphReason: 'disabled_by_env' });
     expect(rt.intelligence).toBeNull();
     expect(o.createIngestion.mock.calls[0][0]).not.toHaveProperty('intelligence');
     expect(logs(o)).toContain('[payments] campaigns OFF: disabled_by_env');
@@ -188,19 +188,19 @@ describe('boot: prepareIntelligence (OFF with a code; never stops ingestion)', (
   it('no Redis configured (CACHE_BACKEND=memory in unit tests): the hook runs without counters (redis_not_configured)', async () => {
     const o = opts();
     const rt = await startPaymentsServices(o);
-    expect(rt.campaignsStatus).toEqual({ enabled: true, reason: null, countersEnabled: false, countersReason: 'redis_not_configured' });
+    expect(rt.campaignsStatus).toEqual({ enabled: true, reason: null, countersEnabled: false, countersReason: 'redis_not_configured', graphEnabled: false, graphReason: 'graph_backend_not_neo4j' });
     expect(rt.intelligence).toBeInstanceOf(IntelligenceHook);
     expect(rt.intelligence.counters).toBeNull();
     expect(o.createIngestion.mock.calls[0][0].intelligence).toBe(rt.intelligence);
-    expect(logs(o).some(l => l.startsWith('[payments] campaigns on (counters off: redis_not_configured'))).toBe(true);
+    expect(logs(o)).toContain('[payments] campaigns on (counters off: redis_not_configured; graph OFF: graph_backend_not_neo4j)');
   });
   it('Redis present: counters on under the payments prefix; the key never reaches a log', async () => {
     const redis = { pipeline: vi.fn(), zcount: vi.fn() };
     const o = opts({}, { getRedis: () => redis, redisAvailable: () => true });
     const rt = await startPaymentsServices(o);
-    expect(rt.campaignsStatus).toEqual({ enabled: true, reason: null, countersEnabled: true, countersReason: null });
+    expect(rt.campaignsStatus).toEqual({ enabled: true, reason: null, countersEnabled: true, countersReason: null, graphEnabled: false, graphReason: 'graph_backend_not_neo4j' });
     expect(rt.intelligence.counters).not.toBeNull();
-    expect(logs(o)).toContain('[payments] campaigns on (counters redis pay:infra:v1; graph pending)');
+    expect(logs(o)).toContain('[payments] campaigns on (counters redis pay:infra:v1; graph OFF: graph_backend_not_neo4j)');
     expect(JSON.stringify(o.log.mock.calls)).not.toContain(TEST_KEY);
     expect(redis.pipeline).not.toHaveBeenCalled();   // boot never writes to Redis
   });

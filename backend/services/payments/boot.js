@@ -14,13 +14,17 @@
  * P4 (rulings 2, 9): the pay-risk-v1 model step is prepared right before the ingestion is created and handed to it only when
  * on; PAYMENTS_MODEL=false, a missing TRITON_URL, a missing / invalid placed model or a hash mismatch leave it OFF with a code
  * (runtime.modelStatus) and the deterministic path unchanged. The model modules are reached only by loadModel (dynamic).
- * P4 (rulings 11-12): the ingestion intelligence hook (keyed infrastructure keys + Redis velocity counters; the graph joins in
- * Task 8) is prepared beside the model and handed to the ingestion only when on; PAYMENTS_CAMPAIGNS=false or a bad campaign
- * module leave it OFF with a code (runtime.campaignsStatus). Redis is resolved lazily (only when campaigns are on); without it
- * the hook runs with counters off (redis_not_configured). The campaign modules are reached only by loadIntelligence (dynamic),
+ * P4 (rulings 11-12): the ingestion intelligence hook (keyed infrastructure keys + Redis velocity counters) is prepared beside
+ * the model and handed to the ingestion only when on; PAYMENTS_CAMPAIGNS=false or a bad campaign module leave it OFF with a
+ * code (runtime.campaignsStatus). Redis is resolved lazily (only when campaigns are on); without it the hook runs with
+ * counters off (redis_not_configured). The campaign modules are reached only by loadIntelligence (dynamic),
  * and prevention never imports them (A7), so a bad campaign file never stops ingestion or prevention.
+ * P4 (ruling 13): with the hook on, the campaign graph service (Neo4j) is built when GRAPH_BACKEND=neo4j and migration 029 is
+ * present (else graphReason graph_backend_not_neo4j / migration_029_missing / db_probe_failed:<code> / config_invalid:<code>),
+ * reached only by loadGraph (dynamic). It is started only after ingestion.start succeeded, never touches Neo4j at boot (its
+ * first tick is 30 s later) and is stopped after prevention, before disputes.
  */
-import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable } from './tables.js';
+import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable, isMissingIntelligenceTable } from './tables.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, DISPUTES_TOPIC, DISPUTES_GROUP, errorCode } from './constants.js';
 import { resolvePaymentsHashKey } from './hash-key.js';
 import { getPaymentsRuntime, setPaymentsRuntime } from './runtime.js';
@@ -42,8 +46,8 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, getRedis = null, redisAvailable = null, log = console.log }) {
-  const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, intelligence: null, campaignsStatus: { enabled: false, reason: 'not_started', countersEnabled: false, countersReason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, loadGraph = defaultLoadGraph, getNeo4jDriver = null, getRedis = null, redisAvailable = null, log = console.log }) {
+  const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, intelligence: null, campaigns: null, campaignsStatus: { enabled: false, reason: 'not_started', countersEnabled: false, countersReason: 'not_started', graphEnabled: false, graphReason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
   let prepared = null;
   let streamingRef = null;
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
@@ -64,7 +68,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
           try {
             const create = await ingestionFactory(createIngestion, loadIngestion);
             const model = await prepareModel(runtime, { env, loadModel, log });
-            const intelligence = await prepareIntelligence(runtime, { env, secret: key.secret, loadIntelligence, getRedis, redisAvailable, log });
+            const intelligence = await prepareIntelligence(runtime, { env, secret: key.secret, getDb, loadIntelligence, loadGraph, getNeo4jDriver, getRedis, redisAvailable, log });
             ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false', ...(model ? { model } : {}), ...(intelligence ? { intelligence } : {}) });
           } catch (err) { off(`weights_invalid:${errorCode(err)}`); }
           if (ingestion) {
@@ -92,8 +96,9 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   // The model scores only inside ingestion: without a running ingestion it is OFF (a code it already had is kept).
   if (!runtime.ingestion) { runtime.model = null; if (runtime.modelStatus.enabled || runtime.modelStatus.reason === 'not_started') runtime.modelStatus = { enabled: false, reason: 'ingestion_off' }; }
   // Likewise the intelligence hook observes only inside ingestion.
-  if (!runtime.ingestion) { runtime.intelligence = null; if (runtime.campaignsStatus.enabled || runtime.campaignsStatus.reason === 'not_started') runtime.campaignsStatus = { enabled: false, reason: 'ingestion_off', countersEnabled: false, countersReason: 'ingestion_off' }; }
+  if (!runtime.ingestion) { runtime.intelligence = null; runtime.campaigns = null; if (runtime.campaignsStatus.enabled || runtime.campaignsStatus.reason === 'not_started') runtime.campaignsStatus = { enabled: false, reason: 'ingestion_off', countersEnabled: false, countersReason: 'ingestion_off', graphEnabled: false, graphReason: 'ingestion_off' }; }
   await finishPrevention(runtime, prepared, { env, log });
+  startCampaigns(runtime, { log });
   await startDisputesComponent(runtime, { env, getDb, streaming: streamingRef, getSafetyRuntime, loadDisputes, createIssuerDecider, log });
   setPaymentsRuntime(runtime);
   return runtime;
@@ -144,11 +149,13 @@ async function prepareModel(runtime, { env, loadModel, log }) {
 
 const defaultLoadIntelligence = async () => ({ ...(await import('./campaigns/config.js')), ...(await import('./campaigns/counters.js')), ...(await import('./campaigns/hook.js')), ...(await import('../../agents/core/payment-risk/hashing.js')) });
 
-/** Plan P4 rulings 12-13: the ingestion hook (counters now; the graph service joins in Task 8). OFF with a code; never stops
+const defaultLoadGraph = async () => ({ ...(await import('./campaigns/service.js')), ...(await import('./campaigns/neo4j-graph.js')), ...(await import('./campaigns/store.js')) });
+
+/** Plan P4 rulings 12-13: the ingestion hook (counters) and, beside it, the campaign graph service. OFF with a code; never stops
  *  ingestion and never throws. Counters need CACHE_BACKEND=redis (getRedisClient returns null otherwise: redis_not_configured);
- *  a Redis outage later is per call (unavailable with a code). Boot never writes to Redis. */
-async function prepareIntelligence(runtime, { env, secret, loadIntelligence, getRedis, redisAvailable, log }) {
-  const off = (reason) => { runtime.intelligence = null; runtime.campaignsStatus = { enabled: false, reason, countersEnabled: false, countersReason: reason }; log(`[payments] campaigns OFF: ${reason}`); return null; };
+ *  a Redis outage later is per call (unavailable with a code). Boot never writes to Redis and never opens a Neo4j session. */
+async function prepareIntelligence(runtime, { env, secret, getDb, loadIntelligence, loadGraph, getNeo4jDriver, getRedis, redisAvailable, log }) {
+  const off = (reason) => { runtime.intelligence = null; runtime.campaigns = null; runtime.campaignsStatus = { enabled: false, reason, countersEnabled: false, countersReason: reason, graphEnabled: false, graphReason: reason }; log(`[payments] campaigns OFF: ${reason}`); return null; };
   if (String(env.PAYMENTS_CAMPAIGNS ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
   let mod;
   try {
@@ -163,12 +170,54 @@ async function prepareIntelligence(runtime, { env, secret, loadIntelligence, get
     const isAvailable = () => { try { return Boolean(avail()); } catch { return false; } };
     const getClient = () => { try { return redis() ?? null; } catch { return null; } };
     const counters = getClient() ? mod.createVelocityCounters({ store: mod.createRedisCounterStore({ getRedis: getClient, isAvailable }), config: mod.CAMPAIGN_CONFIG }) : null;
-    const hook = new mod.IntelligenceHook({ hasher: mod.createKeyedHasher(secret), counters, config: mod.CAMPAIGN_CONFIG });
+    const hasher = mod.createKeyedHasher(secret);
+    const hook = new mod.IntelligenceHook({ hasher, counters, config: mod.CAMPAIGN_CONFIG });
+    const graph = await prepareGraph(runtime, { env, getDb, hasher, hook, loadGraph, getNeo4jDriver, log });
     runtime.intelligence = hook;
-    runtime.campaignsStatus = { enabled: true, reason: null, countersEnabled: Boolean(counters), countersReason: counters ? null : 'redis_not_configured' };
-    log(`[payments] campaigns on (counters ${counters ? `redis ${mod.COUNTER_PREFIX}` : 'off: redis_not_configured'}; graph pending)`);
+    runtime.campaignsStatus = { enabled: true, reason: null, countersEnabled: Boolean(counters), countersReason: counters ? null : 'redis_not_configured', graphEnabled: graph.ok, graphReason: graph.ok ? null : graph.reason };
+    const firstTick = Math.round(mod.CAMPAIGN_CONFIG.graph.firstTickMs / 1000);
+    log(`[payments] campaigns on (counters ${counters ? `redis ${mod.COUNTER_PREFIX}` : 'off: redis_not_configured'}; ${graph.ok ? `graph neo4j, key id ${hasher.keyId}, first tick in ${firstTick} s` : `graph OFF: ${graph.reason}`})`);
     return hook;
   } catch (err) { return off(`start_failed:${errorCode(err)}`); }
+}
+
+/** Plan P4 ruling 13: the campaign graph service, or a code. Never throws, never opens a Neo4j session (the driver getter is
+ *  called only inside a transaction, on the first tick). */
+async function prepareGraph(runtime, { env, getDb, hasher, hook, loadGraph, getNeo4jDriver, log }) {   // log: the service's own sink
+  runtime.campaigns = null;
+  if (env.GRAPH_BACKEND !== 'neo4j') return { ok: false, reason: 'graph_backend_not_neo4j' };
+  try { await getDb().count('pay_campaigns'); } catch (err) { return { ok: false, reason: isMissingIntelligenceTable(err) ? 'migration_029_missing' : `db_probe_failed:${errorCode(err)}` }; }
+  let mod;
+  try {
+    mod = await loadGraph();
+    if (typeof mod?.CampaignService !== 'function' || typeof mod?.Neo4jPaymentsGraph !== 'function' || typeof mod?.CampaignStore !== 'function') throw Object.assign(new Error('graph module incomplete'), { code: 'graph_module_invalid' });
+  } catch (err) { return { ok: false, reason: `config_invalid:${errorCode(err)}` }; }
+  try {
+    let driverOf = getNeo4jDriver;
+    if (typeof driverOf !== 'function') driverOf = (await import('../../graph/neo4j-client.js')).getNeo4jDriver;
+    const service = new mod.CampaignService({ getDb, hasher, graph: new mod.Neo4jPaymentsGraph({ getDriver: () => driverOf() }), store: new mod.CampaignStore({ getDb }), log: (m) => log(m) });
+    hook.setCampaigns(service);
+    runtime.campaigns = service;
+    return { ok: true, reason: null };
+  } catch (err) { return { ok: false, reason: `start_failed:${errorCode(err)}` }; }
+}
+
+/** After ingestion started (beside prevention): start the graph service's timer (first tick later, never now) and refresh its
+ *  ACTIVE index once in the background, so a restart restores the boost index without waiting for a tick (a failure is
+ *  ignored by design: the first tick rebuilds it). */
+function startCampaigns(runtime, { log }) {
+  const svc = runtime.campaigns;
+  if (!svc) return;
+  if (!runtime.ingestion) { runtime.campaigns = null; return; }
+  try {
+    svc.start();
+    Promise.resolve().then(() => svc.refreshIndex()).catch(() => {});
+  } catch (err) {
+    runtime.campaigns = null;
+    try { runtime.intelligence?.setCampaigns?.(null); } catch { /* best effort */ }
+    runtime.campaignsStatus = { ...runtime.campaignsStatus, graphEnabled: false, graphReason: `start_failed:${errorCode(err)}` };
+    log(`[payments] campaign graph OFF: start_failed:${errorCode(err)}`);
+  }
 }
 
 const stopQuietly = async (x) => { try { await x?.stop?.({ timeoutMs: 1000 }); } catch { /* best effort */ } };
@@ -254,22 +303,26 @@ export async function stopPaymentsServices({ timeoutMs = STOP_TIMEOUT_MS, log = 
     runtime.ingestion = null;
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
     if (runtime.modelStatus) { runtime.model = null; runtime.modelStatus = { enabled: false, reason: 'stopped' }; }   // P4: scores only inside ingestion
-    if (runtime.campaignsStatus) { runtime.intelligence = null; runtime.campaignsStatus = { enabled: false, reason: 'stopped', countersEnabled: false, countersReason: 'stopped' }; }   // P4: observes only inside ingestion
+    const campaigns = runtime.campaigns ?? null;
+    if (runtime.campaignsStatus) { runtime.intelligence = null; runtime.campaigns = null; runtime.campaignsStatus = { enabled: false, reason: 'stopped', countersEnabled: false, countersReason: 'stopped', graphEnabled: false, graphReason: 'stopped' }; }   // P4: observes only inside ingestion
     const r = await Promise.race([Promise.resolve().then(() => ingestion.stop()).then(() => 'stopped', (err) => { log(`[payments] ingestion stop failed: ${errorCode(err)}`); return 'failed'; }), timeout]);
     if (r === 'timeout') log('[payments] ingestion stop: stop_timeout');
-    // Prevention, then disputes, after ingestion (no hook runs once the loop stopped), within the same bounded wait; a runtime
-    // without them (P1 / P2 shape) behaves as before. After an ingestion stop timeout they are started but not awaited.
+    // Prevention, then the campaign graph service (P4), then disputes, after ingestion (no hook runs once the loop stopped),
+    // within the same bounded wait; a runtime without them (P1 / P2 shape) behaves as before. After an ingestion stop timeout
+    // they are started but not awaited.
     const prevention = runtime.prevention;
     const disputes = runtime.disputes;
     if (runtime.preventionStatus || prevention) { runtime.prevention = null; runtime.preventionStatus = { enabled: false, reason: 'stopped' }; }
     if (disputes) { runtime.disputes = null; runtime.disputesStatus = { enabled: false, reason: 'stopped' }; }
-    if (!prevention && !disputes) return r;
+    if (!prevention && !campaigns && !disputes) return r;
     let phase = 'prevention';
     const stopOne = (x, name) => (x ? Promise.resolve().then(() => x.stop({ timeoutMs: 1000 })).catch((err) => { log(`[payments] ${name} stop failed: ${errorCode(err)}`); }) : null);
-    const stopping = Promise.resolve().then(() => stopOne(prevention, 'prevention')).then(() => { phase = 'disputes'; return stopOne(disputes, 'disputes'); }).then(() => 'stopped');
+    const stopping = Promise.resolve().then(() => stopOne(prevention, 'prevention'))
+      .then(() => { phase = 'campaigns'; return stopOne(campaigns, 'campaigns'); })
+      .then(() => { phase = 'disputes'; return stopOne(disputes, 'disputes'); }).then(() => 'stopped');
     if (r === 'timeout') return r;
     const p = await Promise.race([stopping, timeout]);
-    if (p === 'timeout') { log(`[payments] ${prevention && phase === 'prevention' ? 'prevention' : 'disputes'} stop: stop_timeout`); return 'timeout'; }
+    if (p === 'timeout') { log(`[payments] ${phase} stop: stop_timeout`); return 'timeout'; }
     return r;
   } finally {
     clearTimeout(timer);

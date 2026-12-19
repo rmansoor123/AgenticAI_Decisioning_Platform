@@ -5,7 +5,7 @@
  * fingerprint, BIN, address hashes, device or IP keys). Strict query validation (fixed 400 messages; raw input never
  * echoed); errors answer with a code only. Read-only: nothing here changes a row, a policy or a control. No WS event.
  * P4: open /status.model (whitelisted counts and codes) and admin GET /model/drift (PSI report; 503 model_off when off);
- * open /status.campaigns (the ingestion intelligence hook and its velocity counters: counts and codes only).
+ * open /status.campaigns (the ingestion intelligence hook, its velocity counters and the campaign graph service: counts and codes only).
  */
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
@@ -24,6 +24,9 @@ import { DisputeStore, LossStore } from './disputes/stores.js';
 import { summarizeDisputesOpen } from './disputes/overview.js';
 import { REASONS } from './disputes/reasons.js';
 import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, DISPUTES_STATUS_KEYS, DRAFTER_STATUS_KEYS, MODEL_STATUS_KEYS, CAMPAIGNS_STATUS_KEYS, componentStatus } from './status-view.js';
+
+/** Plan P4 ruling 13: the open campaigns component is the hook's status merged with the graph service's (both whitelisted). */
+const campaignsLive = (rt) => (rt?.intelligence ? { status: () => ({ ...rt.intelligence.status(), ...(rt.campaigns?.status?.() ?? {}) }) } : null);
 
 export const MAX_HOURS = 720;
 export const OVERVIEW_TTL_MS = 20000;
@@ -101,7 +104,7 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
       disputes: componentStatus(rt?.disputesStatus, rt?.disputes ?? null, DISPUTES_STATUS_KEYS),
       drafter: componentStatus(rt?.drafterStatus, rt?.disputes?.drafter ?? null, DRAFTER_STATUS_KEYS),
       model: componentStatus(rt?.modelStatus, rt?.model ?? null, MODEL_STATUS_KEYS),
-      campaigns: componentStatus(rt?.campaignsStatus, rt?.intelligence ?? null, CAMPAIGNS_STATUS_KEYS)
+      campaigns: componentStatus(rt?.campaignsStatus, campaignsLive(rt), CAMPAIGNS_STATUS_KEYS)
     } });
   });
 

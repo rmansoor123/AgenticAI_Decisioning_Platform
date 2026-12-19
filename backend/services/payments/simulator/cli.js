@@ -93,6 +93,12 @@ async function defaultDeps() {
   return { initializeDb: db.initializeDb, getDbOps: db.getDbOps, getDbBackendType: db.getDbBackendType, getStreamingBackend: streaming.getStreamingBackend, getStreamingBackendType: streaming.getStreamingBackendType };
 }
 
+/** The payments graph for a cleanup, and how to close its shared driver (lazy: neo4j is imported only for GRAPH_BACKEND=neo4j). */
+async function defaultCreateGraph() {
+  const [{ Neo4jPaymentsGraph }, client] = await Promise.all([import('../campaigns/neo4j-graph.js'), import('../../../graph/neo4j-client.js')]);
+  return { graph: new Neo4jPaymentsGraph({ getDriver: client.getNeo4jDriver }), close: () => client.closeNeo4j() };
+}
+
 export async function main(argv = process.argv.slice(2), { env = process.env, out = console.log, err = console.error, now = Date.now, deps = null, sleep = (ms) => new Promise(r => setTimeout(r, ms)) } = {}) {
   let opts;
   try {
@@ -108,7 +114,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     if (d.getDbBackendType() !== 'postgres') { err('refused: db_backend_not_postgres'); return 1; }
     const getDb = d.getDbOps;
     try { await getDb().count('pay_checkouts'); } catch (e) { err(`refused: ${isMissingPaymentsTable(e) ? 'migration_026_missing' : `db_probe_failed:${errorCode(e)}`}`); return 1; }
-    if (opts.mode === 'cleanup') { out(JSON.stringify({ runId: opts.runId, deleted: await cleanupRun({ getDb, runId: opts.runId }) })); return 0; }
+    if (opts.mode === 'cleanup') {
+      // Plan P4 ruling 23: the run's Neo4j nodes too, only when the payments graph is the configured backend (no driver otherwise)
+      const g = env.GRAPH_BACKEND === 'neo4j' ? await (d.createGraph ?? defaultCreateGraph)() : null;
+      try { out(JSON.stringify({ runId: opts.runId, deleted: await cleanupRun({ getDb, runId: opts.runId, graph: g?.graph ?? null }) })); } finally { await g?.close?.().catch(() => {}); }
+      return 0;
+    }
     if (opts.mode === 'status') { out(JSON.stringify({ runId: opts.runId, rows: await countRunRows({ getDb, runId: opts.runId }) })); return 0; }
     const runId = simRunIdFor(opts.seed, opts.anchorMs);
     const merchants = await selectMerchants({ getDb, count: opts.merchants, seed: opts.seed });

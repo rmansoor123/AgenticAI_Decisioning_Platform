@@ -74,6 +74,29 @@ describe('memory-query-db', () => {
     expect(resolved("import { MemoryCounterStore } from '../../evaluation/shared/memory-counter-store.js';").some(isTestOrEvalOnly)).toBe(true);
     expect(transitiveHits([path.join(BACKEND, 'services/ato/ingestion.js')])).toEqual([]);
   });
+  it('no production module reaches the in-memory doubles of the counter store or the payments graph, even transitively (plan P4 Task 8)', () => {
+    const doubles = ['evaluation/shared/memory-counter-store.js', 'evaluation/payments/memory-pay-graph.js'].map(f => path.join(BACKEND, f));
+    for (const d of doubles) expect(existsSync(d)).toBe(true);
+    const isDouble = (to) => doubles.some(t => to === t || to === t.replace(/\.js$/, ''));
+    const files = PRODUCTION_DIRS.flatMap(d => listSourceFiles(path.join(BACKEND, d)));
+    expect(files.length).toBeGreaterThan(200);
+    const memo = new Map();
+    const reaches = (f, stack) => {
+      if (isDouble(f)) return true;
+      if (memo.has(f)) return memo.get(f);
+      if (stack.has(f) || !existsSync(f)) return false;
+      stack.add(f);
+      const hit = findImports(readFileSync(f, 'utf8')).some(s => { const to = resolveImport(f, s); return to ? reaches(asFile(to), stack) : false; });
+      stack.delete(f);
+      memo.set(f, hit);
+      return hit;
+    };
+    expect(files.filter(f => reaches(f, new Set())).map(f => path.relative(BACKEND, f))).toEqual([]);
+    // self-test: the walk catches a module that imports the graph double
+    const from = path.join(BACKEND, 'services/payments/x.js');
+    expect(findImports("import { MemoryPayGraph } from '../../evaluation/payments/memory-pay-graph.js';").map(s => resolveImport(from, s)).some(isDouble)).toBe(true);
+    expect(reaches(path.join(BACKEND, 'services/payments/campaigns/service.js'), new Set())).toBe(false);
+  });
   it('names itself in its errors (not the old helper name)', async () => {
     await expect(createMemoryQueryDb().query('t', 'foo = ?', [1], 10)).rejects.toThrow(/^memory-query-db: unsupported clause "foo = \?"$/);
   });
