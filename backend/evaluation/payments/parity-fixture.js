@@ -1,7 +1,8 @@
 // backend/evaluation/payments/parity-fixture.js
 /**
- * Node <-> Python parity (plan P4 ruling 4). exportEvent / exportInputs are the plain views of exactly what features.js reads
- * (the scored, enriched event and the gathered history rows): no card token, last 4, merchant, run id or label. The fixture
+ * Node <-> Python parity (plan P4 ruling 4). exportEvent / exportInputs are the plain views of what features.js reads
+ * (the scored, enriched event and the gathered history rows): no card token, last 4, merchant, run id or label. A history row
+ * keeps only ROW_KEYS (the fields computeRaw reads from a row: ts, accountId, cardFingerprint, deviceKey, amount, issuer). The fixture
  * is captured from the production scoring path (scoreCheckout's onInputs / onFeatures through the real ingestion replay) on
  * PAY_PARITY_SEED, plus hand-made edge cases; ids are synthetic and every keyed hash is under the evaluation-only key.
  * Every replay case is checked against the live capture: the features recomputed from the export views must equal the
@@ -22,8 +23,11 @@ import { EVAL_SECRET, PAY_PARITY_SEED } from './seeds.js';
 
 export const FIXTURE_PATH = fileURLToPath(new URL('../../ml-training/payments/fixtures/feature-parity.json', import.meta.url));
 const pick = (o, keys) => (o && typeof o === 'object' ? Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k] ?? null])) : null);
-const issuerView = (i) => (i ? pick(i, ['ts', 'decision', 'responseCode', 'threeDS']) : null);
-const ROW_KEYS = ['ts', 'checkoutId', 'accountId', 'cardFingerprint', 'deviceKey', 'ipKey', 'bin', 'shippingHash', 'amount'];
+const issuerView = (i) => (i ? pick(i, ISSUER_KEYS) : null);
+/** The history-row fields features.js reads (computeRaw: r.ts, r.accountId, r.cardFingerprint, r.deviceKey, r.amount; r.issuer
+ *  through issuerView). checkoutId, ipKey, bin and shippingHash select rows in context.js but are never read from a row. */
+export const ROW_KEYS = Object.freeze(['ts', 'accountId', 'cardFingerprint', 'deviceKey', 'amount']);
+export const ISSUER_KEYS = Object.freeze(['ts', 'decision', 'responseCode', 'threeDS']);
 const INPUT_KEYS = ['byCard', 'byDevice', 'byIp', 'byBin', 'byShipping', 'byAccount'];
 
 export function exportEvent(e) {
@@ -78,10 +82,13 @@ export async function buildParityCases({ seed = PAY_PARITY_SEED, perPattern = 20
 const T = '2026-12-10T12:00:00.000Z';
 const ago = (ms) => new Date(Date.parse(T) - ms).toISOString();
 const ev = (over = {}) => ({ checkoutId: 'CHK-EDGE', ts: T, accountId: 'BYR-EDGEAAAA', amount: 50, card: { fingerprint: 'cfp_' + 'a'.repeat(32), bin: '990001' }, cardInfo: { type: 'credit', country: 'US' }, deviceKey: 'dvk_' + 'a'.repeat(32), ipKey: 'ipk_' + 'a'.repeat(32), billing: { hash: 'adr_' + 'a'.repeat(32), country: 'US' }, shipping: { hash: 'adr_' + 'a'.repeat(32), country: 'US' }, account: { createdAt: ago(40 * 86400e3) }, network: { ipCountry: 'US', networkType: 'residential' }, items: { resaleClass: 'low' }, ...over });
-const row = (over = {}) => ({ ts: ago(60e3), checkoutId: 'CHK-P', accountId: 'BYR-EDGEAAAA', cardFingerprint: 'cfp_' + 'a'.repeat(32), deviceKey: 'dvk_' + 'a'.repeat(32), ipKey: 'ipk_' + 'a'.repeat(32), bin: '990001', shippingHash: 'adr_' + 'a'.repeat(32), amount: 20, issuer: { ts: ago(50e3), decision: 'approved', responseCode: '00', threeDS: 'frictionless' }, ...over });
+const row = (over = {}) => ({ ts: ago(60e3), accountId: 'BYR-EDGEAAAA', cardFingerprint: 'cfp_' + 'a'.repeat(32), deviceKey: 'dvk_' + 'a'.repeat(32), amount: 20, issuer: { ts: ago(50e3), decision: 'approved', responseCode: '00', threeDS: 'frictionless' }, ...over });
 const inp = (over = {}) => ({ byCard: [], byDevice: [], byIp: [], byBin: [], byShipping: [], byAccount: [], linkage: null, ...over });
 const cfp = (c) => 'cfp_' + c.repeat(32);
 const dvk = (c) => 'dvk_' + c.repeat(32);
+const DAY = 86400e3;
+/** A history row `msAgo` before the checkout whose issuer result lands 10 s after it (still before the checkout). */
+const at = (msAgo, over = {}, issuer = {}) => row({ ts: ago(msAgo), ...over, issuer: { ts: ago(msAgo - 10e3), decision: 'approved', responseCode: '00', threeDS: 'frictionless', ...issuer } });
 
 /** Hand-made edge cases (one per branch the replay may not reach). */
 export const EDGE_CASES = Object.freeze([
@@ -109,6 +116,18 @@ export const EDGE_CASES = Object.freeze([
   ['distinct_ignores_empty_and_null', ev(), inp({ byDevice: [row({ cardFingerprint: '' }), row({ cardFingerprint: null }), row({ cardFingerprint: cfp('b') }), row({ cardFingerprint: cfp('c') })] })],
   // even prior count: median (20 + 30) / 2 = 25, 100 / 25 = 4, strictly inside the 2..6 ramp
   ['baseline_even_mid_ramp', ev({ amount: 100 }), inp({ byAccount: [row({ amount: 10 }), row({ amount: 30 }), row({ amount: 20 }), row({ amount: 40 })] })],
+  // Fix round 1 (review I1): boundaries and window keys, each signal strictly inside its ramp so the wrong port changes it.
+  // amount <= smallAmount (not <): bin_small_m15 raw 3 (2 x 5.00 + own 5.00) = 1/13; small_device_h1 raw 3 (4.99, 5.00 + own) = 1/6
+  ['small_amount_le_mid_ramp', ev({ amount: 5 }), inp({ byBin: [row({ amount: 5 }), row({ amount: 5 }), row({ amount: 5.01 })], byDevice: [row({ amount: 4.99 }), row({ amount: 5 })] })],
+  // three_ds_failed_card_d7: failed 3-D Secure at -3 d counts, at -8 d does not: raw 1 = 0.5 (h24 window gives 0, d30 gives 1)
+  ['three_ds_window_d7', ev(), inp({ byCard: [at(3 * DAY, {}, { threeDS: 'challenge_failed' }), at(8 * DAY, {}, { threeDS: 'abandoned' })] })],
+  // ship_accounts_d30: other accounts at -3 d, -20 d, -40 d: d30 gives {own, B, C} = 3 -> 2/3 (d7 gives 1/3, d90 gives 1)
+  ['shipping_window_d30', ev(), inp({ byShipping: [at(3 * DAY, { accountId: 'BYR-EDGEBBBB' }), at(20 * DAY, { accountId: 'BYR-EDGECCCC' }), at(40 * DAY, { accountId: 'BYR-EDGEDDDD' })] })],
+  // account_history_d90 / amount_vs_baseline: approved priors at -3, -20, -60 and -100 d: d90 gives 3 -> 0.4 (d30: 2 -> 0.6) and
+  // median 20, 70 / 20 = 3.5 -> 0.375 (d30: 2 priors -> null; a 180 d window: 4 priors, median 25 -> 0.2)
+  ['account_window_d90', ev({ amount: 70 }), inp({ byAccount: [at(3 * DAY, { amount: 10 }), at(20 * DAY, { amount: 20 }), at(60 * DAY, { amount: 30 }), at(100 * DAY, { amount: 40 })] })],
+  // account_age_days floors: created 10.75 d before -> 10 -> 1 - 9/29 (rounding gives 11 -> 1 - 10/29)
+  ['account_age_fraction_floor', ev({ account: { createdAt: ago(10.75 * DAY) } }), inp()],
   // A3: every distinct-count / small-amount velocity strictly inside its ramp (0 < signal < 1), so a wrong ramp end is visible:
   // card_devices_d7 3 of 1..4, device_cards_h24 4 of 2..8, ip_cards_h1 5 of 2..10, bin_small_m15 6 of 2..15, small_device_h1 4 of 2..8
   ['velocity_fanout_mid_ramp', ev({ amount: 1 }), inp({
@@ -119,10 +138,19 @@ export const EDGE_CASES = Object.freeze([
   })]
 ].map(([id, event, inputs]) => Object.freeze({ id, event, inputs })));
 
+/** An edge case goes through the same export views as the replay cases (the fixture rows carry only ROW_KEYS + issuer). */
+export function edgeCase(c) {
+  const event = exportEvent(c.event);
+  const inputs = exportInputs(c.inputs);
+  const out = caseOf(`edge-${c.id}`, `edge:${c.id}`, event, inputs);
+  if (!isDeepStrictEqual(out.signal, computeFeatures(c.event, c.inputs).signal)) throw Object.assign(new Error(`edge case ${c.id}: the export views change the signal`), { code: 'export_not_faithful' });
+  return out;
+}
+
 export async function writeParityFixture(file = FIXTURE_PATH, opts = {}) {
   const perPattern = opts.perPattern ?? 20;
   const benign = opts.benign ?? 60;
-  const cases = [...(await buildParityCases({ seed: PAY_PARITY_SEED, perPattern, benign })), ...EDGE_CASES.map(c => caseOf(`edge-${c.id}`, `edge:${c.id}`, c.event, c.inputs))];
+  const cases = [...(await buildParityCases({ seed: PAY_PARITY_SEED, perPattern, benign })), ...EDGE_CASES.map(c => edgeCase(c))];
   const doc = { featuresVersion: FEATURES_VERSION, featureIds: [...MODEL_FEATURE_IDS], seed: PAY_PARITY_SEED, perPattern, benign, cases };
   writeFileSync(file, JSON.stringify(doc, null, 1) + '\n');
   return doc;
