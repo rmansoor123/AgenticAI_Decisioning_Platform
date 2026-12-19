@@ -8,7 +8,7 @@ import { TEST_KEY } from './helpers/events.js';
 const okDb = () => ({ count: vi.fn(async () => 0) });
 const fakeIngestion = (over = {}) => ({ start: vi.fn(async () => {}), stop: vi.fn(async () => {}), status: () => ({ keyId: 'abcd1234' }), ...over });
 const fakePrevention = (over = {}) => ({ start: vi.fn(), stop: vi.fn(async () => {}), status: () => ({ decided: 0 }), ...over });
-const base = (over = {}) => ({ env: { PAYMENTS_HASH_KEY: TEST_KEY }, getDb: okDb, getStreaming: vi.fn(async () => ({ createConsumerGroup: vi.fn() })), getStreamingBackendType: () => 'kafka', createIngestion: vi.fn(() => fakeIngestion()), loadPrevention: async () => ({ createPaymentsPrevention: () => fakePrevention() }), loadDisputes: async () => ({ startDisputes: async () => ({ status: { enabled: false, reason: 'test_stub' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' }, component: null }) }), log: vi.fn(), ...over });
+const base = (over = {}) => ({ env: { PAYMENTS_HASH_KEY: TEST_KEY, PAYMENTS_CAMPAIGNS: 'false' }, getDb: okDb, getStreaming: vi.fn(async () => ({ createConsumerGroup: vi.fn() })), getStreamingBackendType: () => 'kafka', createIngestion: vi.fn(() => fakeIngestion()), loadPrevention: async () => ({ createPaymentsPrevention: () => fakePrevention() }), loadDisputes: async () => ({ startDisputes: async () => ({ status: { enabled: false, reason: 'test_stub' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' }, component: null }) }), log: vi.fn(), ...over });
 
 beforeEach(() => setPaymentsRuntime(null));
 

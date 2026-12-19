@@ -14,6 +14,11 @@
  * P4 (rulings 2, 9): the pay-risk-v1 model step is prepared right before the ingestion is created and handed to it only when
  * on; PAYMENTS_MODEL=false, a missing TRITON_URL, a missing / invalid placed model or a hash mismatch leave it OFF with a code
  * (runtime.modelStatus) and the deterministic path unchanged. The model modules are reached only by loadModel (dynamic).
+ * P4 (rulings 11-12): the ingestion intelligence hook (keyed infrastructure keys + Redis velocity counters; the graph joins in
+ * Task 8) is prepared beside the model and handed to the ingestion only when on; PAYMENTS_CAMPAIGNS=false or a bad campaign
+ * module leave it OFF with a code (runtime.campaignsStatus). Redis is resolved lazily (only when campaigns are on); without it
+ * the hook runs with counters off (redis_not_configured). The campaign modules are reached only by loadIntelligence (dynamic),
+ * and prevention never imports them (A7), so a bad campaign file never stops ingestion or prevention.
  */
 import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable } from './tables.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, DISPUTES_TOPIC, DISPUTES_GROUP, errorCode } from './constants.js';
@@ -37,8 +42,8 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, loadModel = defaultLoadModel, log = console.log }) {
-  const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, getRedis = null, redisAvailable = null, log = console.log }) {
+  const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, intelligence: null, campaignsStatus: { enabled: false, reason: 'not_started', countersEnabled: false, countersReason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
   let prepared = null;
   let streamingRef = null;
   const off = (reason) => { runtime.ingestionStatus = { enabled: false, reason }; };
@@ -59,7 +64,8 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
           try {
             const create = await ingestionFactory(createIngestion, loadIngestion);
             const model = await prepareModel(runtime, { env, loadModel, log });
-            ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false', ...(model ? { model } : {}) });
+            const intelligence = await prepareIntelligence(runtime, { env, secret: key.secret, loadIntelligence, getRedis, redisAvailable, log });
+            ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false', ...(model ? { model } : {}), ...(intelligence ? { intelligence } : {}) });
           } catch (err) { off(`weights_invalid:${errorCode(err)}`); }
           if (ingestion) {
             // never fails the ingestion start: an unexpected throw is prevention start_failed:<code>
@@ -85,6 +91,8 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
     : `[payments] ingestion OFF: ${runtime.ingestionStatus.reason}`);
   // The model scores only inside ingestion: without a running ingestion it is OFF (a code it already had is kept).
   if (!runtime.ingestion) { runtime.model = null; if (runtime.modelStatus.enabled || runtime.modelStatus.reason === 'not_started') runtime.modelStatus = { enabled: false, reason: 'ingestion_off' }; }
+  // Likewise the intelligence hook observes only inside ingestion.
+  if (!runtime.ingestion) { runtime.intelligence = null; if (runtime.campaignsStatus.enabled || runtime.campaignsStatus.reason === 'not_started') runtime.campaignsStatus = { enabled: false, reason: 'ingestion_off', countersEnabled: false, countersReason: 'ingestion_off' }; }
   await finishPrevention(runtime, prepared, { env, log });
   await startDisputesComponent(runtime, { env, getDb, streaming: streamingRef, getSafetyRuntime, loadDisputes, createIssuerDecider, log });
   setPaymentsRuntime(runtime);
@@ -132,6 +140,35 @@ async function prepareModel(runtime, { env, loadModel, log }) {
   runtime.modelStatus = { enabled: true, reason: null };
   Promise.resolve().then(() => scorer.backend?.ready?.()).then((ok) => log(`[payments] model on (pay-risk-v1 via triton; shadow unless TS-PAY-MODEL is promoted; ready: ${ok ? 'yes' : 'no'})`), () => log('[payments] model on (pay-risk-v1 via triton; ready: no)'));
   return scorer;
+}
+
+const defaultLoadIntelligence = async () => ({ ...(await import('./campaigns/config.js')), ...(await import('./campaigns/counters.js')), ...(await import('./campaigns/hook.js')), ...(await import('../../agents/core/payment-risk/hashing.js')) });
+
+/** Plan P4 rulings 12-13: the ingestion hook (counters now; the graph service joins in Task 8). OFF with a code; never stops
+ *  ingestion and never throws. Counters need CACHE_BACKEND=redis (getRedisClient returns null otherwise: redis_not_configured);
+ *  a Redis outage later is per call (unavailable with a code). Boot never writes to Redis. */
+async function prepareIntelligence(runtime, { env, secret, loadIntelligence, getRedis, redisAvailable, log }) {
+  const off = (reason) => { runtime.intelligence = null; runtime.campaignsStatus = { enabled: false, reason, countersEnabled: false, countersReason: reason }; log(`[payments] campaigns OFF: ${reason}`); return null; };
+  if (String(env.PAYMENTS_CAMPAIGNS ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  let mod;
+  try {
+    mod = await loadIntelligence();
+    if (typeof mod?.IntelligenceHook !== 'function' || typeof mod?.createVelocityCounters !== 'function' || typeof mod?.createRedisCounterStore !== 'function' || typeof mod?.createKeyedHasher !== 'function' || !mod?.CAMPAIGN_CONFIG) throw Object.assign(new Error('campaign module incomplete'), { code: 'campaign_module_invalid' });
+  } catch (err) { return off(`config_invalid:${errorCode(err)}`); }
+  try {
+    let redis = getRedis;
+    let avail = redisAvailable;
+    if (!redis) { const rc = await import('../../shared/common/redis-client.js'); redis = rc.getRedisClient; avail = rc.isRedisAvailable; }
+    if (typeof avail !== 'function') avail = () => true;
+    const isAvailable = () => { try { return Boolean(avail()); } catch { return false; } };
+    const getClient = () => { try { return redis() ?? null; } catch { return null; } };
+    const counters = getClient() ? mod.createVelocityCounters({ store: mod.createRedisCounterStore({ getRedis: getClient, isAvailable }), config: mod.CAMPAIGN_CONFIG }) : null;
+    const hook = new mod.IntelligenceHook({ hasher: mod.createKeyedHasher(secret), counters, config: mod.CAMPAIGN_CONFIG });
+    runtime.intelligence = hook;
+    runtime.campaignsStatus = { enabled: true, reason: null, countersEnabled: Boolean(counters), countersReason: counters ? null : 'redis_not_configured' };
+    log(`[payments] campaigns on (counters ${counters ? `redis ${mod.COUNTER_PREFIX}` : 'off: redis_not_configured'}; graph pending)`);
+    return hook;
+  } catch (err) { return off(`start_failed:${errorCode(err)}`); }
 }
 
 const stopQuietly = async (x) => { try { await x?.stop?.({ timeoutMs: 1000 }); } catch { /* best effort */ } };
@@ -217,6 +254,7 @@ export async function stopPaymentsServices({ timeoutMs = STOP_TIMEOUT_MS, log = 
     runtime.ingestion = null;
     runtime.ingestionStatus = { enabled: false, reason: 'stopped' };
     if (runtime.modelStatus) { runtime.model = null; runtime.modelStatus = { enabled: false, reason: 'stopped' }; }   // P4: scores only inside ingestion
+    if (runtime.campaignsStatus) { runtime.intelligence = null; runtime.campaignsStatus = { enabled: false, reason: 'stopped', countersEnabled: false, countersReason: 'stopped' }; }   // P4: observes only inside ingestion
     const r = await Promise.race([Promise.resolve().then(() => ingestion.stop()).then(() => 'stopped', (err) => { log(`[payments] ingestion stop failed: ${errorCode(err)}`); return 'failed'; }), timeout]);
     if (r === 'timeout') log('[payments] ingestion stop: stop_timeout');
     // Prevention, then disputes, after ingestion (no hook runs once the loop stopped), within the same bounded wait; a runtime

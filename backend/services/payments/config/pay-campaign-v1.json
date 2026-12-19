@@ -1,0 +1,18 @@
+{
+  "version": "pay-campaign-v1",
+  "note": "A-priori thresholds (plan P4 rulings 12-13, 15). At most one adjustment round on calibration seeds 1101-1106 (ruling 16); held-out seeds never tune them.",
+  "counters": { "cap": 500, "ttlSlackMinutes": 60, "timeoutMs": 50, "maxInFlight": 256 },
+  "seeds": {
+    "device_cards": { "key": "device", "member": "card", "windowMinutes": 1440, "minDistinct": 5 },
+    "ip_cards": { "key": "ip", "member": "card", "windowMinutes": 60, "minDistinct": 6 },
+    "bin_small_cards": { "key": "bin", "member": "card", "windowMinutes": 15, "minDistinct": 8, "smallAmountOnly": true },
+    "card_accounts": { "key": "card", "member": "account", "windowMinutes": 10080, "minDistinct": 3 }
+  },
+  "graph": {
+    "tickMs": 300000, "firstTickMs": 30000, "readDays": 30, "readLimit": 20000, "batch": 500, "txTimeoutMs": 10000,
+    "maxShare": 50, "sharedLimit": 5000, "minMembers": 3, "maxMembers": 200, "activeHours": 24,
+    "seeds": { "shipping": { "windowDays": 30, "minAccounts": 3 }, "device": { "windowDays": 7, "minAccounts": 3 }, "card": { "windowDays": 30, "minAccounts": 3 } },
+    "reportOnly": ["ip"]
+  },
+  "boost": { "counterPoints": 15, "capBand": "grey", "graphMinBand": "grey" }
+}

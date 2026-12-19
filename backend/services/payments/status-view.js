@@ -88,3 +88,10 @@ export const MODEL_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'code', statusError: 'code', version: 'code', backend: 'code', scored: 'count', unavailable: 'count',
   lastFailureCode: 'code', latencyMs: 'latency', windowSamples: 'count', breaker: 'code'
 });
+
+/** Plan P4 rulings 12-13: campaign detection (counters now, graph from Task 8): counts and codes only (no key, no key id). */
+export const CAMPAIGNS_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'code', statusError: 'code', countersEnabled: 'bool', countersReason: 'code',
+  observed: 'count', failed: 'count', counterHits: 'count', graphHits: 'count',
+  countersObserved: 'count', countersUnavailable: 'count', countersTimeouts: 'count', countersOverloaded: 'count', countersLastFailureCode: 'code', countersInFlight: 'count', hotHits: 'counts'
+});
