@@ -7,7 +7,8 @@ import numpy as np
 import pay_dataset as D
 import pay_features as F
 import pay_train as T
-from helpers import write_export
+from helpers import CALIBRATION_SEEDS, graded, write_export
+from pay_shared import onnx_probabilities
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAGING = os.path.normpath(os.path.join(HERE, '..', 'artifacts', 'pay-risk-v1'))
@@ -54,7 +55,7 @@ def test_train_writes_consistent_artifacts_and_is_deterministic(tmp_path):
     assert meta['input'] == {'name': 'features', 'datatype': 'FP32', 'dims': [-1, len(meta['featureIds'])]}
     assert meta['output'] == {'name': 'probabilities', 'positiveIndex': 1}
     assert 10 <= meta['bands']['greyFrom'] <= meta['bands']['highFrom'] <= 101
-    assert meta['bandSeeds'] == [4]                                    # the calibration split only
+    assert meta['bandSeeds'] == CALIBRATION_SEEDS                      # the calibration split only
     for fid in meta['featureIds']:
         assert len(meta['reference']['features'][fid]['expected']) == 6
     assert abs(sum(meta['reference']['score']['expected']) - 1) < 1e-6
@@ -68,21 +69,85 @@ def test_train_writes_consistent_artifacts_and_is_deterministic(tmp_path):
                 'trainSeeds', 'valSeeds', 'testSeeds', 'bandSeeds', 'sha256', 'trainedAt', 'mlflowRunId', 'metrics', 'perPattern',
                 'leaveOnePatternOut', 'labels', 'limitations', 'disclosures'):
         assert key in card, key
-    assert card['trainCount'] == 400 and card['bandSeeds'] == '4-4'
+    assert card['trainCount'] == 400 and card['bandSeeds'] == '1101-1106'
+    assert 'bands_from_calibration_seeds_1101_1106' in card['disclosures']
     assert r1['onnxParity'] <= 1e-5
     assert r1['mlflow'] == {'status': 'off', 'runId': None}
 
 
+def _picks(data, onnx_path):
+    """(grey, high) raw picks per split, scored with the trained ONNX itself."""
+    onnx = onnx_path.read_bytes()
+    _, splits = D.load_export(str(data))
+    out = {}
+    for n in D.SPLITS:
+        scores = [T.score_of(p) for p in onnx_probabilities(onnx, D.matrix(splits[n])[0])]
+        benign = [s for r, s in zip(splits[n], scores) if r['pattern'] is None]
+        out[n] = (T.pick_threshold(benign, T.TARGETS['benignGreyMax']), T.pick_threshold(benign, T.TARGETS['benignHighMax']))
+    return out
+
+
 def test_bands_are_picked_on_the_calibration_split_only(tmp_path):
-    # Moving every validation/test benign row to a high score must not move the bands: only calibration benign rows choose.
+    # I1: benign score distributions differ by split (graded export), so each split would pick other thresholds; the
+    # chosen bands must be the calibration pick (a trainer picking from train, validation or test fails here).
+    data = tmp_path / 'data'
+    write_export(str(data), mutate=graded)
+    r = T.train(str(data), str(tmp_path / 'o'), str(tmp_path / 'r.json'))
+    picks = _picks(data, tmp_path / 'o' / '1' / 'model.onnx')
+    cal_grey, cal_high = picks['calibration']
+    for other in ('train', 'validation', 'test'):
+        assert picks[other][0] != cal_grey and picks[other][1] != cal_high, (other, picks)
+    assert cal_grey > T.GREY_FLOOR                                     # the floor does not mask the comparison
+    assert r['bands'] == {'greyFrom': max(T.GREY_FLOOR, cal_grey), 'highFrom': max(cal_high, max(T.GREY_FLOOR, cal_grey))}
+    assert (r['bandEvidence']['pickedGrey'], r['bandEvidence']['pickedHigh']) == (cal_grey, cal_high)
+
+
+def test_calibration_metrics_are_marked_in_sample(tmp_path):
+    # M2
     data = tmp_path / 'data'
     write_export(str(data))
-    r1 = T.train(str(data), str(tmp_path / 'a'), str(tmp_path / 'r1.json'))
-    cal = r1['bandEvidence']
-    assert cal['split'] == 'calibration' and cal['benignRows'] > 0
-    scores = cal['benignScores']
-    assert T.pick_threshold(scores, T.TARGETS['benignHighMax']) == cal['pickedHigh']
-    assert max(T.GREY_FLOOR, T.pick_threshold(scores, T.TARGETS['benignGreyMax'])) == r1['bands']['greyFrom']
+    T.train(str(data), str(tmp_path / 'o'), str(tmp_path / 'r.json'))
+    card = json.loads((tmp_path / 'o' / 'model_card.json').read_text())
+    rep = json.loads((tmp_path / 'r.json').read_text())
+    for m in (card['metrics'], rep['metrics']):
+        assert m['calibration']['bandFit'] is True and 'in-sample' in m['calibration']['note']
+        assert 'bandFit' not in m['validation'] and 'bandFit' not in m['test']
+    assert any('Calibration benign' in l and 'in-sample' in l for l in card['limitations'])
+
+
+def test_friendly_fraud_limitation_states_the_numbers(tmp_path):
+    # M3: AUC with its positive count and the leave-one-pattern-out value, not "indistinguishable" beside a 0.67
+    def mutate(name, rows):
+        benign = [r for r in rows if r['pattern'] is None]
+        for k, r in enumerate(benign[:6]):
+            pos = k < 2
+            r.update({'pattern': 'friendly_fraud', 'labelId': 'PGT-FF-%s' % r['checkoutId'], 'persona': None,
+                      'yDispute': 1 if pos else 0, 'y': 1 if pos else 0, 'disputeState': 'lost' if pos else None})
+    data = tmp_path / 'data'
+    write_export(str(data), mutate=mutate)
+    r = T.train(str(data), str(tmp_path / 'o'), str(tmp_path / 'r.json'))
+    card = json.loads((tmp_path / 'o' / 'model_card.json').read_text())
+    assert not any('indistinguishable' in l for l in card['limitations'])
+    ff = card['perPattern']['friendly_fraud']
+    line = next(l for l in card['limitations'] if l.startswith('Friendly fraud on the test split'))
+    assert str(ff['aucVsBenign']) in line and 'only %d carry' % ff['positives'] in line and ff['positives'] == 2
+    assert str(r['leaveOnePatternOut']['friendly_fraud']) in line
+
+
+def test_seed_sets_are_verified(tmp_path):
+    # M1: calibration must be exactly 1101-1106 and split seed sets must not overlap (exit 3); the disclosure follows.
+    data = tmp_path / 'data'
+    write_export(str(data))
+    m = json.loads((data / 'manifest.json').read_text())
+    m['splits']['calibration']['seeds'] = CALIBRATION_SEEDS + [1107]
+    (data / 'manifest.json').write_text(json.dumps(m))
+    assert T.main(['--data', str(data), '--out', str(tmp_path / 'o'), '--report', str(tmp_path / 'r.json')]) == 3
+    m['splits']['calibration']['seeds'] = CALIBRATION_SEEDS
+    m['splits']['validation']['seeds'] = [1, 2]
+    (data / 'manifest.json').write_text(json.dumps(m))
+    assert T.main(['--data', str(data), '--out', str(tmp_path / 'o'), '--report', str(tmp_path / 'r.json')]) == 3
+    assert not (tmp_path / 'o' / 'meta.json').exists()
+    assert T.disclosures([1103, 1101, 1106])[-2] == 'bands_from_calibration_seeds_1101_1106'
 
 
 def test_report_is_rounded_for_the_no_pan_scan(tmp_path):

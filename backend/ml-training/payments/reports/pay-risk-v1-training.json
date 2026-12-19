@@ -441,7 +441,9 @@
           "greyRate": 0.0068,
           "highRate": 0.0
         }
-      }
+      },
+      "bandFit": true,
+      "note": "in-sample for the band choice (the bands were picked on these benign rows); validation and test are the out-of-sample estimates"
     }
   },
   "leaveOnePatternOut": {

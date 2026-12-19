@@ -30,14 +30,20 @@ PATTERNS = ['card_testing', 'bin_attack', 'stolen_card', 'reshipping_ring', 'fri
 LIMITATIONS = [
     'Trained and tested on simulated checkouts only (seeded simulator worlds); no real card or buyer data.',
     'Held-out test campaigns are new instances of the six simulator attack templates that also appear in training: the test measures recall on known attack shapes, not on new ones (see leaveOnePatternOut).',
-    'Friendly fraud is a genuine purchase by the card holder and is indistinguishable at checkout by construction; it is labelled only through a lost dispute.',
+    'Friendly fraud is a genuine purchase by the card holder and looks like the holder\'s own purchase at checkout by construction; it is labelled only through a lost dispute (see the friendly_fraud numbers below).',
     'Dispute labels come from the SIMULATED issuer (a model of evidence strength, not a card network): a benign checkout can carry a dispute label (label noise, counted in labels.benignWithDisputeLabel).',
     'Features are the deterministic scorer signals (features.json pay-features-v1); campaign membership and Redis counters are not model features.',
     'Shadow by default: the score is recorded beside the deterministic score and changes no decision until a human promotes TS-PAY-MODEL; even then it can raise a band at most to high and never lowers one.',
     'Per-pattern numbers rest on ten test worlds (a handful of labels per pattern): coarse estimates.'
 ]
-DISCLOSURES = ['simulated_data_only', 'dispute_labels_simulated_issuer', 'friendly_fraud_undetectable_at_checkout', 'bands_from_calibration_seeds_1101_1106',
-               'dispute_only_positives_and_benign_dispute_labels']
+BASE_DISCLOSURES = ['simulated_data_only', 'dispute_labels_simulated_issuer', 'friendly_fraud_undetectable_at_checkout']
+LABEL_NOISE_DISCLOSURE = 'dispute_only_positives_and_benign_dispute_labels'
+CALIBRATION_IN_SAMPLE_NOTE = 'in-sample for the band choice (the bands were picked on these benign rows); validation and test are the out-of-sample estimates'
+
+
+def disclosures(band_seeds):
+    """The band-seed code is derived from the verified calibration seed set (pay_dataset.assert_seed_sets)."""
+    return BASE_DISCLOSURES + ['bands_from_calibration_seeds_%d_%d' % (min(band_seeds), max(band_seeds)), LABEL_NOISE_DISCLOSURE]
 FEATURE_BINS = ['missing', 'zero', 'q1', 'q2', 'q3', 'q4']
 
 
@@ -174,6 +180,22 @@ def label_noise_limitation(noise):
             'dispute-only positives per split: %s (see labelNoise).' % (total, per, dis))
 
 
+def friendly_fraud_limitation(test_metrics, lopo):
+    ff = test_metrics['perPattern'].get('friendly_fraud')
+    if not ff:
+        return None
+    return ('Friendly fraud on the test split: full-model AUC vs benign %s over %d checkouts, of which only %d carry a positive (dispute) '
+            'label; without friendly-fraud training rows (leave-one-pattern-out) it is %s. The model has no reliable friendly-fraud '
+            'signal at checkout: treat the difference as noise.' % (ff['aucVsBenign'], ff['checkouts'], ff['positives'], lopo.get('friendly_fraud')))
+
+
+def mark_in_sample(metrics):
+    """M2: the calibration metrics are marked in-sample for the band choice."""
+    out = dict(metrics)
+    out['calibration'] = dict(metrics['calibration'], bandFit=True, note=CALIBRATION_IN_SAMPLE_NOTE)
+    return out
+
+
 def reference(train_rows, val_scores, ids):
     feats = {}
     for j, fid in enumerate(ids):
@@ -215,6 +237,7 @@ def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT
     if head.get('featureIds') != ids or head.get('featuresVersion') != defs['version']:
         raise D.ParityMismatch('export was made for another features file')
     manifest, splits = D.load_export(data_dir)
+    band_seeds = D.assert_seed_sets(manifest)
     for n in D.SPLITS:
         D.verify_parity(splits[n], defs)
     D.assert_split_integrity(splits)
@@ -236,15 +259,18 @@ def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT
     bands = {'greyFrom': max(GREY_FLOOR, grey_picked), 'highFrom': high_picked}
     bands['highFrom'] = max(bands['highFrom'], bands['greyFrom'])
     evidence = _band_evidence(splits['calibration'], scores['calibration'], bands, grey_picked, high_picked)
-    metrics = {n: evaluate(splits[n], probs[n], scores[n], bands) for n in ('validation', 'test', 'calibration')}
+    raw_metrics = {n: evaluate(splits[n], probs[n], scores[n], bands) for n in ('validation', 'test', 'calibration')}
     lopo = leave_one_pattern_out(splits['train'], splits['test'])
+    metrics = mark_in_sample(raw_metrics)
     noise = {n: label_noise(splits[n]) for n in D.SPLITS}
+    limitations = LIMITATIONS + [l for l in (friendly_fraud_limitation(raw_metrics['test'], lopo), label_noise_limitation(noise),
+                                             'Calibration benign grey/high rates are %s.' % CALIBRATION_IN_SAMPLE_NOTE) if l]
     io = describe(onnx_bytes)
     meta = {
         'modelName': MODEL_NAME, 'version': MODEL_NAME, 'featuresVersion': defs['version'], 'featureIds': ids, 'missing': -1,
         'input': {'name': 'features', 'datatype': 'FP32', 'dims': [-1, len(ids)]}, 'output': {'name': 'probabilities', 'positiveIndex': 1},
         'bands': bands, 'bandRule': 'greyFrom = max(10, smallest score with benign calibration rate <= 5%%); highFrom = smallest with <= 0.5%% (picked grey %d)' % grey_picked,
-        'bandSeeds': manifest['splits']['calibration']['seeds'], 'reference': reference(splits['train'], scores['validation'], ids),
+        'bandSeeds': band_seeds, 'reference': reference(splits['train'], scores['validation'], ids),
         'sha256': sha, 'exportVersion': manifest['version'], 'onnxIo': io
     }
     rng = lambda n: '%d-%d' % (min(manifest['splits'][n]['seeds']), max(manifest['splits'][n]['seeds']))  # noqa: E731
@@ -258,7 +284,7 @@ def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT
         'perPattern': metrics['test']['perPattern'], 'leaveOnePatternOut': lopo,
         'labels': {n: {k: manifest['splits'][n].get(k) for k in ('positives', 'positivesBySource', 'benignWithDisputeLabel')} for n in D.SPLITS},
         'labelNoise': noise,
-        'limitations': LIMITATIONS + [label_noise_limitation(noise)], 'disclosures': DISCLOSURES, 'bands': bands, 'bandRule': meta['bandRule']
+        'limitations': limitations, 'disclosures': disclosures(band_seeds), 'bands': bands, 'bandRule': meta['bandRule']
     }
     if mlflow:
         client = _mlflow_soft(lambda: MlflowRest(mlflow, opener=opener), mlstate)
@@ -268,7 +294,7 @@ def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT
             run_id, art = created
             mlstate.update({'status': 'ok', 'runId': run_id})
             card['mlflowRunId'] = run_id
-            flat = {'%s_%s' % (n, k): v for n, m in metrics.items() for k, v in m.items() if isinstance(v, (int, float)) and v is not None}
+            flat = {'%s_%s' % (n, k): v for n, m in raw_metrics.items() for k, v in m.items() if isinstance(v, (int, float)) and not isinstance(v, bool) and v is not None}
             flat.update({'lopo_%s' % k: v for k, v in lopo.items() if v is not None})
             _mlflow_soft(lambda: client.log_batch(run_id, {**PARAMS, 'greyFrom': bands['greyFrom'], 'highFrom': bands['highFrom']}, flat, {'sha256': sha, 'bandRule': meta['bandRule']}), mlstate)
             uploads = {}

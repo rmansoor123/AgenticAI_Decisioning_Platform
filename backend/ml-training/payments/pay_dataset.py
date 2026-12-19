@@ -1,9 +1,10 @@
 """Training export loading, parity on every row and split integrity (plan P4 rulings 4-6; amendments A19-A21).
 
 The trainer reads only the split files the manifest lists, requires all four splits and one featuresVersion (A20), checks
-the files against the manifest's row and label counts (a stale file from an earlier export is refused), re-computes every
-row's vector with pay_features.py (parity), asserts seed/account/label/checkout disjointness and strict time order on the
-rows' actual timestamps (A21), and builds the feature matrix from `vector` alone (A19)."""
+the files against the manifest's row and label counts (a stale file from an earlier export is refused), requires pairwise
+disjoint manifest seed sets and the calibration split to be exactly the calibration seeds 1101-1106 (R3: the bands are
+chosen there), re-computes every row's vector with pay_features.py (parity), asserts account/label/checkout disjointness and
+strict time order on the rows' actual timestamps (A21), and builds the feature matrix from `vector` alone (A19)."""
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import pay_features as F
 
 SPLITS = ('train', 'validation', 'test', 'calibration')
 LABEL_STAT_KEYS = ('positives', 'positivesBySource', 'benignWithDisputeLabel')
+CALIBRATION_SEEDS = tuple(range(1101, 1107))     # evaluation/payments/seeds.js PAY_CALIBRATION_SEEDS = PAY_MODEL_BAND_SEEDS (R3)
 
 
 class ParityMismatch(Exception):
@@ -56,9 +58,23 @@ def _split_file(name, entry):
     return f
 
 
+def assert_seed_sets(manifest, calibration_seeds=CALIBRATION_SEEDS):
+    """The manifest's split seed sets are pairwise disjoint and the calibration split is exactly `calibration_seeds`
+    (raises SplitIntegrityError). Returns the verified calibration seeds, sorted."""
+    sets = {n: set(manifest['splits'][n].get('seeds') or []) for n in SPLITS}
+    for i, a in enumerate(SPLITS):
+        for b in SPLITS[i + 1:]:
+            if sets[a] & sets[b]:
+                raise SplitIntegrityError('seed overlap between %s and %s' % (a, b))
+    if sorted(sets['calibration']) != sorted(calibration_seeds):
+        raise SplitIntegrityError('calibration seeds must be exactly %d-%d (the band seeds)' % (min(calibration_seeds), max(calibration_seeds)))
+    return sorted(sets['calibration'])
+
+
 def load_export(data_dir):
     """(manifest, {split: rows}) for exactly the four splits the manifest lists (A20). Refuses a partial export, an unknown
-    split, more than one featuresVersion, a file outside the export folder, and a file whose rows, splits, seeds or label
+    split, more than one featuresVersion, overlapping seed sets or calibration seeds other than 1101-1106
+    (SplitIntegrityError), a file outside the export folder, and a file whose rows, splits, seeds or label
     counts differ from the manifest (a stale file left by an earlier export)."""
     manifest = load_manifest(data_dir)
     listed = manifest.get('splits') or {}
@@ -71,6 +87,7 @@ def load_export(data_dir):
     versions = {manifest.get('featuresVersion')} | {listed[n]['featuresVersion'] for n in SPLITS if 'featuresVersion' in listed[n]}
     if len(versions) != 1 or None in versions:
         raise ExportInvalid('the export must carry one featuresVersion, found %s' % sorted(map(str, versions)))
+    assert_seed_sets(manifest)
     files = {n: _split_file(n, listed[n]) for n in SPLITS}
     if len(set(files.values())) != len(files):
         raise ExportInvalid('two splits name the same file')
