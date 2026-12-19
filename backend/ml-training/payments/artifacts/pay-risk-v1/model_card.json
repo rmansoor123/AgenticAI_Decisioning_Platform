@@ -1,0 +1,216 @@
+{
+  "modelId": "pay-risk-v1",
+  "version": "pay-risk-v1",
+  "type": "HistGradientBoostingClassifier (ONNX, opset 17, zipmap off)",
+  "served": "triton (shadow until TS-PAY-MODEL is promoted)",
+  "mode": "shadow",
+  "featuresVersion": "pay-features-v1",
+  "trainCount": 27346,
+  "valCount": 6842,
+  "testCount": 6886,
+  "calibrationCount": 4042,
+  "trainSeeds": "2001-2040",
+  "valSeeds": "2041-2050",
+  "testSeeds": "2051-2060",
+  "bandSeeds": "1101-1106",
+  "sha256": "4d6eaa17c20f1fdae3581dae5b63122dbef6cffe30f9db0fcff22afe8bd617c1",
+  "trainedAt": "2026-12-19T22:35:42.000Z",
+  "mlflowRunId": null,
+  "metrics": {
+    "validation": {
+      "rows": 6842,
+      "positives": 889,
+      "positivesTruth": 885,
+      "auc": 0.9975,
+      "aucTruth": 0.9996,
+      "ap": 0.9955,
+      "apTruth": 0.9985,
+      "benignGreyRate": 0.0147,
+      "benignHighRate": 0.0029
+    },
+    "test": {
+      "rows": 6886,
+      "positives": 878,
+      "positivesTruth": 875,
+      "auc": 0.9992,
+      "aucTruth": 0.9999,
+      "ap": 0.9975,
+      "apTruth": 0.9995,
+      "benignGreyRate": 0.0139,
+      "benignHighRate": 0.002
+    },
+    "calibration": {
+      "rows": 4042,
+      "positives": 504,
+      "positivesTruth": 501,
+      "auc": 0.9974,
+      "aucTruth": 0.9996,
+      "ap": 0.994,
+      "apTruth": 0.9978,
+      "benignGreyRate": 0.0182,
+      "benignHighRate": 0.0048
+    }
+  },
+  "perPattern": {
+    "card_testing": {
+      "checkouts": 342,
+      "labels": 10,
+      "positives": 342,
+      "aucVsBenign": 1.0,
+      "checkoutRecallGrey": 1.0,
+      "checkoutRecallHigh": 1.0,
+      "labelDetectedGrey": 1.0,
+      "labelDetectedHigh": 1.0
+    },
+    "bin_attack": {
+      "checkouts": 342,
+      "labels": 10,
+      "positives": 342,
+      "aucVsBenign": 1.0,
+      "checkoutRecallGrey": 1.0,
+      "checkoutRecallHigh": 1.0,
+      "labelDetectedGrey": 1.0,
+      "labelDetectedHigh": 1.0
+    },
+    "stolen_card": {
+      "checkouts": 77,
+      "labels": 38,
+      "positives": 77,
+      "aucVsBenign": 0.999,
+      "checkoutRecallGrey": 0.987,
+      "checkoutRecallHigh": 0.9221,
+      "labelDetectedGrey": 1.0,
+      "labelDetectedHigh": 1.0
+    },
+    "reshipping_ring": {
+      "checkouts": 78,
+      "labels": 10,
+      "positives": 78,
+      "aucVsBenign": 1.0,
+      "checkoutRecallGrey": 1.0,
+      "checkoutRecallHigh": 1.0,
+      "labelDetectedGrey": 1.0,
+      "labelDetectedHigh": 1.0
+    },
+    "friendly_fraud": {
+      "checkouts": 32,
+      "labels": 32,
+      "positives": 3,
+      "aucVsBenign": 0.6703,
+      "checkoutRecallGrey": 0.0,
+      "checkoutRecallHigh": 0.0,
+      "labelDetectedGrey": 0.0,
+      "labelDetectedHigh": 0.0
+    },
+    "ato_linked_spend": {
+      "checkouts": 36,
+      "labels": 24,
+      "positives": 36,
+      "aucVsBenign": 1.0,
+      "checkoutRecallGrey": 1.0,
+      "checkoutRecallHigh": 1.0,
+      "labelDetectedGrey": 1.0,
+      "labelDetectedHigh": 1.0
+    }
+  },
+  "leaveOnePatternOut": {
+    "card_testing": 0.9996,
+    "bin_attack": 1.0,
+    "stolen_card": 0.8723,
+    "reshipping_ring": 0.9059,
+    "friendly_fraud": 0.5009,
+    "ato_linked_spend": 0.9496
+  },
+  "labels": {
+    "train": {
+      "positives": 3402,
+      "positivesBySource": {
+        "truth_only": 3158,
+        "dispute_only": 17,
+        "both": 227
+      },
+      "benignWithDisputeLabel": 2
+    },
+    "validation": {
+      "positives": 889,
+      "positivesBySource": {
+        "truth_only": 825,
+        "dispute_only": 4,
+        "both": 60
+      },
+      "benignWithDisputeLabel": 2
+    },
+    "test": {
+      "positives": 878,
+      "positivesBySource": {
+        "truth_only": 815,
+        "dispute_only": 3,
+        "both": 60
+      },
+      "benignWithDisputeLabel": 0
+    },
+    "calibration": {
+      "positives": 504,
+      "positivesBySource": {
+        "truth_only": 469,
+        "dispute_only": 3,
+        "both": 32
+      },
+      "benignWithDisputeLabel": 0
+    }
+  },
+  "labelNoise": {
+    "train": {
+      "disputeOnlyPositives": 17,
+      "disputeOnlyByPattern": {
+        "benign": 2,
+        "friendly_fraud": 15
+      },
+      "benignWithDisputeLabel": 2
+    },
+    "validation": {
+      "disputeOnlyPositives": 4,
+      "disputeOnlyByPattern": {
+        "benign": 2,
+        "friendly_fraud": 2
+      },
+      "benignWithDisputeLabel": 2
+    },
+    "test": {
+      "disputeOnlyPositives": 3,
+      "disputeOnlyByPattern": {
+        "friendly_fraud": 3
+      },
+      "benignWithDisputeLabel": 0
+    },
+    "calibration": {
+      "disputeOnlyPositives": 3,
+      "disputeOnlyByPattern": {
+        "friendly_fraud": 3
+      },
+      "benignWithDisputeLabel": 0
+    }
+  },
+  "limitations": [
+    "Trained and tested on simulated checkouts only (seeded simulator worlds); no real card or buyer data.",
+    "Held-out test campaigns are new instances of the six simulator attack templates that also appear in training: the test measures recall on known attack shapes, not on new ones (see leaveOnePatternOut).",
+    "Friendly fraud is a genuine purchase by the card holder and is indistinguishable at checkout by construction; it is labelled only through a lost dispute.",
+    "Dispute labels come from the SIMULATED issuer (a model of evidence strength, not a card network): a benign checkout can carry a dispute label (label noise, counted in labels.benignWithDisputeLabel).",
+    "Features are the deterministic scorer signals (features.json pay-features-v1); campaign membership and Redis counters are not model features.",
+    "Shadow by default: the score is recorded beside the deterministic score and changes no decision until a human promotes TS-PAY-MODEL; even then it can raise a band at most to high and never lowers one.",
+    "Per-pattern numbers rest on ten test worlds (a handful of labels per pattern): coarse estimates.",
+    "Label noise: 4 benign checkouts (no ground-truth label) carry a positive dispute label from the simulated issuer (train 2, validation 2, test 0, calibration 0); dispute-only positives per split: train 17, validation 4, test 3, calibration 3 (see labelNoise)."
+  ],
+  "disclosures": [
+    "simulated_data_only",
+    "dispute_labels_simulated_issuer",
+    "friendly_fraud_undetectable_at_checkout",
+    "bands_from_calibration_seeds_1101_1106",
+    "dispute_only_positives_and_benign_dispute_labels"
+  ],
+  "bands": {
+    "greyFrom": 10,
+    "highFrom": 71
+  },
+  "bandRule": "greyFrom = max(10, smallest score with benign calibration rate <= 5%); highFrom = smallest with <= 0.5% (picked grey 3)"
+}
