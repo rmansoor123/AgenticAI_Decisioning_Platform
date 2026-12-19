@@ -58,7 +58,9 @@ const r4 = (x) => Math.round(x * 1e4) / 1e4;
 const incomplete = (msg) => Object.assign(new Error(msg), { code: 'dispute_eval_incomplete' });
 const bump = (m, k, n = 1) => { m[k] = (m[k] || 0) + n; return m; };
 
-export async function runDisputeEpisode({ seed, policy, dataset = {}, serviceConfig = {} }) {
+/** P4 Task 3 (additive): `disputeFilter(plannedDispute) -> boolean` selects which planned chargebacks are filed (default: all);
+ *  the result gains `outcomes` (one per opened dispute, sorted by checkoutId) for the offline training labels. */
+export async function runDisputeEpisode({ seed, policy, dataset = {}, serviceConfig = {}, disputeFilter = null }) {
   if (!ANALYST_POLICIES.includes(policy)) throw new Error(`unknown analyst policy ${policy}`);
   const { plan, fixture } = planFor(seed, dataset);
   const anchorMs = Date.parse(plan.windows.anchor);
@@ -74,7 +76,8 @@ export async function runDisputeEpisode({ seed, policy, dataset = {}, serviceCon
   const start = anchorMs + REAL_DAY_MS;
   const refused = {};
   let received = 0;
-  for (const d of plan.disputes) {
+  const planned = disputeFilter ? plan.disputes.filter(disputeFilter) : plan.disputes;
+  for (const d of planned) {
     const at = start + d.delayDays * EVAL_DAY_MS;
     clock.t = at;
     const n = normalizeDisputeEvent({ schemaVersion: 1, eventId: d.eventId, disputeRef: d.disputeRef, checkoutId: d.checkoutId, runId: plan.runId, simulated: true, network: d.network, reasonCode: d.reasonCode, amount: { value: d.amount, currency: 'USD' }, openedAt: iso(at), dueAt: iso(at + d.responseDays * EVAL_DAY_MS), dayMs: EVAL_DAY_MS }, { isKnownReason });
@@ -115,7 +118,8 @@ export async function runDisputeEpisode({ seed, policy, dataset = {}, serviceCon
   // Balanced: debits equal credits, and SUSPENSE nets to zero once every dispute is terminal (A13).
   const suspenseNet = cents(r => r.accountType === 'SUSPENSE' && r.entryType === 'DEBIT') - cents(r => r.accountType === 'SUSPENSE' && r.entryType === 'CREDIT');
   const ledgerBalanced = cents(r => r.entryType === 'DEBIT') === cents(r => r.entryType === 'CREDIT') && suspenseNet === 0;
-  return { seed, runId: plan.runId, policy, planned: plan.disputes.length, approvedByPattern, rows, losses: lossRows, ledgerBalanced, refused, received, attention };
+  const outcomes = disputes.map(d => ({ checkoutId: d.checkoutId, state: d.state, category: d.reasonCategory, coverage: padded.has(d.checkoutId), decidedBy: d.outcome?.decidedBy ?? null })).sort((a, b) => a.checkoutId.localeCompare(b.checkoutId));
+  return { seed, runId: plan.runId, policy, planned: planned.length, approvedByPattern, rows, losses: lossRows, ledgerBalanced, refused, received, attention, outcomes };
 }
 
 /** Fix I2: a file-writing run needs every planned chargeback opened, decided and posted cleanly. */
