@@ -455,8 +455,13 @@
     "ato_linked_spend": 0.9496
   },
   "mlflow": {
-    "status": "off",
-    "runId": null
+    "status": "ok",
+    "runId": "50b8eed5610f42b6bf9efd7401525c89",
+    "artifacts": {
+      "model.onnx": "ok",
+      "meta.json": "ok",
+      "model_card.json": "ok"
+    }
   },
   "bandEvidence": {
     "split": "calibration",

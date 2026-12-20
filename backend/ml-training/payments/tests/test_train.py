@@ -312,7 +312,10 @@ def test_committed_staging_artifacts_are_consistent():
     report = json.load(open(REPORT))
     assert card['sha256'] == report['sha256'] == meta['sha256']
     assert card['bandSeeds'] == '1101-1106' and meta['bandSeeds'] == [1101, 1102, 1103, 1104, 1105, 1106]
-    assert card['mlflowRunId'] is None and report['mlflow']['status'] == 'off'
+    # Either the offline staging (Task 4: no MLflow) or the 14b training of record (MLflow run id on both).
+    assert (card['mlflowRunId'] is None and report['mlflow']['status'] == 'off') or \
+        (isinstance(card['mlflowRunId'], str) and len(card['mlflowRunId']) == 32 and report['mlflow']['status'] == 'ok'
+         and report['mlflow'].get('runId') == card['mlflowRunId'])
     assert report['onnxParity'] <= 1e-5
 
 

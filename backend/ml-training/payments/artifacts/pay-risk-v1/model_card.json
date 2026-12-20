@@ -14,8 +14,8 @@
   "testSeeds": "2051-2060",
   "bandSeeds": "1101-1106",
   "sha256": "4d6eaa17c20f1fdae3581dae5b63122dbef6cffe30f9db0fcff22afe8bd617c1",
-  "trainedAt": "2026-12-19T22:47:53.000Z",
-  "mlflowRunId": null,
+  "trainedAt": "2026-12-20T02:52:00.000Z",
+  "mlflowRunId": "50b8eed5610f42b6bf9efd7401525c89",
   "metrics": {
     "validation": {
       "rows": 6842,
