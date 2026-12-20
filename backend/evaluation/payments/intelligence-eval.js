@@ -42,6 +42,7 @@ import { MemoryPayGraph } from './memory-pay-graph.js';
 import { replayPaymentsPlan } from './replay.js';
 import { planFor } from './datasets.js';
 import { onnxLookupScorer } from './onnx-scoring.js';
+import { assertPinnedModel } from './benchmark-config.js';
 import { privateRegistry, outcomeRow, PRIVATE_CONTROLS, OFFLINE_BREAKER, POSTURES } from './prevention-eval.js';
 import { preventionMetrics } from './prevention-metrics.js';
 import { OBJECTIVE_PATTERNS } from './calibrate.js';
@@ -423,14 +424,17 @@ export function resolveSeeds({ seeds = null, heldOut = false }) {
 /** heldOut (review M1, mirroring A10): refuses before anything runs when the held-out report exists (held_out_spent) or when a
  *  dataset override is passed (held_out_dataset: the seeds are spent on the default-size worlds only), and a complete held-out
  *  run is written (write-once) INSIDE this function before it returns, so no caller can see held-out numbers unspent.
- *  `reportFile` and `episode` are injectable for tests only. */
-export async function runIntelligenceEvaluation({ seeds = null, heldOut = false, dataset = {}, log = () => {}, reportFile = HELD_OUT_REPORT, episode = runIntelligenceEpisode } = {}) {
+ *  It also refuses model_sha_mismatch before any work when the loaded model differs from the benchmark's pinned sha256 (final
+ *  review M1: the same pin and check as runBenchmark). `reportFile`, `episode` and `loadMeta` are injectable for tests only. */
+export async function runIntelligenceEvaluation({ seeds = null, heldOut = false, dataset = {}, log = () => {}, reportFile = HELD_OUT_REPORT, episode = runIntelligenceEpisode, loadMeta = () => loadModelMeta(STAGING_DIR) } = {}) {
   const list = resolveSeeds({ seeds, heldOut });
   if (heldOut) {
     if (existsSync(reportFile)) throw fail('held_out_spent', 'held_out_spent: the held-out report already exists');
     if (dataset && typeof dataset === 'object' && Object.keys(dataset).length) throw fail('held_out_dataset', 'held_out_dataset: the held-out run uses the default dataset only');
   }
-  const meta = loadModelMeta(STAGING_DIR);
+  const meta = loadMeta();
+  // Final review M1: the held-out seeds are spent on the ONE pinned model (the benchmark's pin and check), before any work.
+  if (heldOut) assertPinnedModel(meta);
   const episodes = [];
   for (const seed of list) {
     const t0 = Date.now();

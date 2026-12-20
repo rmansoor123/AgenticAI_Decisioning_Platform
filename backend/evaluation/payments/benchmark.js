@@ -30,7 +30,6 @@ import { tickEvery, capturingIntelligence, collectCampaigns, accountTruth, class
 import { FileUsdCap, RUN_CAP_USD, PAID_LEDGER_PATH } from './paid-ledger.js';
 import { EVAL_SECRET, PAY_BENCHMARK_SEEDS, PAY_SPENT_HELD_OUT_RANGES, PAY_INTELLIGENCE_HELD_OUT_SEEDS, PAY_TRAINING_SPLITS, PAY_DATASET_DEFAULTS } from './seeds.js';
 import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
-import { FEATURES_VERSION } from '../../agents/core/payment-risk/features.js';
 import { createPaymentsPrevention } from '../../services/payments/prevention.js';
 import { PAYMENTS_WEIGHTS } from '../../services/payments/scoring.js';
 import { PAYMENTS_MODEL_POLICY } from '../../services/payments/policies/payments-pack.js';
@@ -38,25 +37,11 @@ import { ACTIONS_CONFIG } from '../../services/payments/actions-config.js';
 import { CAMPAIGN_CONFIG } from '../../services/payments/campaigns/config.js';
 import { PATTERNS } from '../../services/payments/simulator/plan.js';
 import { loadModelMeta, STAGING_DIR } from '../../services/payments/model/model-meta.js';
+import { BENCHMARK_VERSION, BENCHMARK_CONFIG, assertPinnedModel } from './benchmark-config.js';
 
-export const BENCHMARK_VERSION = 'pay-benchmark-v1';
+export { BENCHMARK_VERSION, validateBenchmarkConfig, BENCHMARK_CONFIG, PINNED_MODEL_SHA256, assertPinnedModel } from './benchmark-config.js';
 const err = (code, m = code) => Object.assign(new Error(m), { code });
 
-/** The frozen configuration, validated against the code it freezes (a drifted version refuses to load). */
-export function validateBenchmarkConfig(c) {
-  const bad = (why) => err('benchmark_config_invalid', `benchmark_config_invalid: ${why}`);
-  if (c?.version !== BENCHMARK_VERSION) throw bad('version');
-  if (JSON.stringify(c.seeds) !== JSON.stringify([...PAY_BENCHMARK_SEEDS])) throw bad('seeds');
-  if (JSON.stringify(c.dataset) !== JSON.stringify({ ...PAY_DATASET_DEFAULTS })) throw bad('dataset');
-  const f = c.frozen || {};
-  if (!/^[0-9a-f]{64}$/.test(String(f.modelSha256))) throw bad('model_sha256');
-  if (f.weightsVersion !== PAYMENTS_WEIGHTS.version || f.actionsVersion !== ACTIONS_CONFIG.version || f.campaignVersion !== CAMPAIGN_CONFIG.version || f.featuresVersion !== FEATURES_VERSION) throw bad('frozen_versions');
-  if (c.analystPolicy !== 'submit_manual') throw bad('analyst_policy');
-  if (!Array.isArray(c.networkThresholds) || !c.networkThresholds.length || !c.networkThresholds.every(t => t.verification === 'unverified' && typeof t.note === 'string')) throw bad('network_thresholds');
-  return c;
-}
-const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); } return o; };
-export const BENCHMARK_CONFIG = deepFreeze(validateBenchmarkConfig(JSON.parse(readFileSync(new URL('./config/pay-benchmark-v1.json', import.meta.url), 'utf8'))));
 export const CONFIGS = Object.freeze(['rules', 'rules_no_campaign', 'rules_model', 'rules_agent', 'all']);
 export const FREE_CONFIGS = Object.freeze(['rules', 'rules_no_campaign', 'rules_model']);
 export const PAID_CONFIGS = Object.freeze(['rules_agent', 'all']);
@@ -445,7 +430,7 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
   }
   const meta = loadMeta();
   // M4: every configuration of the benchmark (each run in its own call) uses the one pinned model.
-  if (meta.sha256 !== BENCHMARK_CONFIG.frozen.modelSha256) throw err('model_sha_mismatch', 'model_sha_mismatch: the staging model differs from the sha256 pinned in pay-benchmark-v1; nothing runs');
+  assertPinnedModel(meta);
   let parity = null;
   if (withParity) {
     const backend = tritonBackend ?? (await import('../../services/payments/model/model-scorer.js')).createTritonModelScorer({ meta }).backend;

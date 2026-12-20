@@ -6,6 +6,8 @@ import { runIntelligenceEvaluation, writeIntelligenceReport, intelligenceMetrics
 import { verifyOnnxFile, STAGING_ONNX } from '../onnx-scoring.js';
 import { loadModelMeta, STAGING_DIR } from '../../../services/payments/model/model-meta.js';
 import { main } from '../intelligence-eval-cli.js';
+import { assertPinnedModel, PINNED_MODEL_SHA256 } from '../benchmark-config.js';
+import { BENCHMARK_CONFIG } from '../benchmark.js';
 import { replayPaymentsPlan } from '../replay.js';
 import { planFor } from '../datasets.js';
 import { EVAL_SECRET } from '../seeds.js';
@@ -99,6 +101,25 @@ describe('held-out guard in the library (review M1) and the final tick (review M
     expect(existsSync(fresh)).toBe(false);
     // Positive control: past every guard the (injected) episode does run, proving the refusals above came from the guards.
     await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: fresh, episode: never })).rejects.toMatchObject({ code: 'ran' });
+    expect(existsSync(fresh)).toBe(false);
+  });
+  it('final review M1: the held-out run refuses model_sha_mismatch before any work when the model differs from the benchmark pin', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pay-int-sha-'));
+    const fresh = path.join(dir, 'fresh.json');
+    const meta = loadModelMeta(STAGING_DIR);
+    expect(meta.sha256).toBe(PINNED_MODEL_SHA256);   // the committed staging model is the pinned one
+    const other = () => ({ ...meta, sha256: 'ab'.repeat(32) });
+    await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: fresh, episode: never, loadMeta: other })).rejects.toMatchObject({ code: 'model_sha_mismatch' });
+    expect(existsSync(fresh)).toBe(false);
+    // the one pin and check, shared with the benchmark (not a copy)
+    expect(() => assertPinnedModel(other())).toThrow(/model_sha_mismatch/);
+    expect(PINNED_MODEL_SHA256).toBe(BENCHMARK_CONFIG.frozen.modelSha256);
+    const src = readFileSync(new URL('../intelligence-eval.js', import.meta.url), 'utf8');
+    expect(src).toMatch(/assertPinnedModel\(/);
+    expect(src).not.toMatch(/[0-9a-f]{64}/);
+    // positive control: the pinned model passes the check and the (injected) episode runs; a calibration run is not pinned
+    await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: fresh, episode: never, loadMeta: () => meta })).rejects.toMatchObject({ code: 'ran' });
+    await expect(runIntelligenceEvaluation({ seeds: [9801], heldOut: false, episode: never, loadMeta: other })).rejects.toMatchObject({ code: 'ran' });
     expect(existsSync(fresh)).toBe(false);
   });
   it('the CLI writes before it prints: a failing calibration write prints nothing', async () => {
