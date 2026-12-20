@@ -1,0 +1,14 @@
+{
+  "version": "pay-benchmark-v1",
+  "note": "Frozen before any benchmark run (plan P4 ruling 17). Seeds 1801-1806 are evaluated once per configuration (write-once).",
+  "seeds": [1801, 1802, 1803, 1804, 1805, 1806],
+  "dataset": { "buyers": 150, "merchants": 20, "minutes": 60, "historyDays": 14 },
+  "frozen": { "weightsVersion": "pay-weights-v0", "actionsVersion": "pay-actions-v2", "campaignVersion": "pay-campaign-v1", "featuresVersion": "pay-features-v1", "model": "pay-risk-v1 (staging ONNX, sha256 from meta.json)" },
+  "posture": "enforced: the four TS-PAY action policies at block in a private registry; TS-PAY-MODEL at block only in rules_model and all",
+  "analystPolicy": "submit_manual",
+  "networkThresholds": [
+    { "program": "Visa Acquirer Monitoring Program (VAMP, 2025)", "metric": "dispute and fraud ratio", "threshold": null, "verification": "unverified", "note": "From general knowledge, not a repository source; the 2025 program replaced VDMP/VFMP. Verify against the current Visa rules before use." },
+    { "program": "Visa Dispute Monitoring Program (VDMP, legacy) standard threshold", "metric": "chargeback rate and count per month", "threshold": { "rate": 0.009, "count": 100 }, "verification": "unverified", "note": "From general knowledge, not a repository source. Verify before use." },
+    { "program": "Mastercard Excessive Chargeback Program (ECP) excessive threshold", "metric": "chargeback rate and count per month", "threshold": { "rate": 0.015, "count": 100 }, "verification": "unverified", "note": "From general knowledge, not a repository source. Verify before use." }
+  ]
+}
