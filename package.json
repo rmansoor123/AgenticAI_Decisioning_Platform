@@ -39,6 +39,7 @@
     "payments:evaluate-prevention": "node backend/evaluation/payments/prevention-eval-cli.js",
     "payments:evaluate-disputes": "node backend/evaluation/payments/dispute-eval-cli.js",
     "payments:export-training": "node backend/evaluation/payments/training-export-cli.js",
+    "payments:evaluate-intelligence": "node backend/evaluation/payments/intelligence-eval-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

@@ -9,6 +9,11 @@
  * follow-ups and the executor FIFO (pipeline.drain, REPLAY_PREVENTION_TIMEOUT_MS) before it throws prevention_incomplete
  * when any checkout or settle was skipped (circuit breaker, queue bound), failed or timed out. The FIFO runs the steps in
  * ingest order, so results do not depend on timing. Existing callers pass no factory.
+ * P4 (Task 9, A8): `model` (a ModelScorer) is handed to the ingestion; `intelligence` is a factory
+ * `({ getDb, clock }) => ({ hook, service }) | null`, called right after the private db exists and before the ingestion is
+ * created, whose `hook` the ingestion observes (offline, the hook's backstop timeout is the replay's, so results never depend
+ * on timing); `onBeforeIngest({ topic, value, ctx })` runs before each event is ingested (e.g. campaign ticks on simulated time).
+ * The factory's result is returned as `intelligence`.
  */
 import { createMemoryQueryDb } from '../shared/memory-query-db.js';
 import { writeRun } from '../../services/payments/simulator/runner.js';
@@ -47,17 +52,22 @@ export function assertPreventionComplete({ runId, prevention, ingestion }) {
   return st;
 }
 
-export async function replayPaymentsPlan({ plan, secret, weights, atoRows = [], capture = null, captureInputs = null, clock = () => Date.parse(plan.windows.anchor), prevention = null }) {
+export async function replayPaymentsPlan({ plan, secret, weights, atoRows = [], capture = null, captureInputs = null, clock = () => Date.parse(plan.windows.anchor), prevention = null, model = null, intelligence = null, onBeforeIngest = null }) {
   const db = createMemoryQueryDb({ recordCalls: false });
   const getDb = () => db;
+  const ctx = intelligence ? (intelligence({ getDb, clock }) ?? null) : null;
   for (const r of atoRows) await db.insert('auth_events', 'event_id', r.eventId, r);
   const queue = [];
   await writeRun({ plan, getDb, produce: async (topic, _key, value) => { queue.push({ topic, value }); } });
-  const ingestion = createPaymentsIngestion({ getDb, secret, scorer: capture ? createCapturingScorer({ weights, capture, captureInputs }) : null, weights, clock, log: () => {}, riskEventsEnabled: false, preventionTimeoutMs: REPLAY_PREVENTION_TIMEOUT_MS });
+  const ingestion = createPaymentsIngestion({
+    getDb, secret, scorer: capture ? createCapturingScorer({ weights, capture, captureInputs }) : null, weights, clock, log: () => {}, riskEventsEnabled: false, preventionTimeoutMs: REPLAY_PREVENTION_TIMEOUT_MS,
+    ...(model ? { model } : {}), ...(ctx?.hook ? { intelligence: ctx.hook, intelligenceTimeoutMs: REPLAY_PREVENTION_TIMEOUT_MS } : {})
+  });
   const pipeline = prevention ? prevention({ getDb, clock }) : null;
   if (pipeline) ingestion.setPrevention(pipeline);
   const results = { ingested: 0, pending: 0, duplicates: 0, rejected: 0, failed: 0 };
   for (const { topic, value } of queue) {
+    if (onBeforeIngest) await onBeforeIngest({ topic, value, ctx });
     const r = await ingestion.ingest(topic, value);
     if (r.status === 'ingested') results.ingested++;
     else if (r.status === 'pending') results.pending++;
@@ -71,5 +81,5 @@ export async function replayPaymentsPlan({ plan, secret, weights, atoRows = [], 
     if ((await pipeline.drain({ timeoutMs: REPLAY_PREVENTION_TIMEOUT_MS })) === 'timeout') throw Object.assign(new Error(`prevention replay of ${plan.runId} incomplete: drain_timeout`), { code: 'prevention_incomplete' });
     preventionStatus = assertPreventionComplete({ runId: plan.runId, prevention: pipeline, ingestion });
   }
-  return { db, getDb, ingestion, results, prevention: preventionStatus };
+  return { db, getDb, ingestion, results, prevention: preventionStatus, intelligence: ctx };
 }

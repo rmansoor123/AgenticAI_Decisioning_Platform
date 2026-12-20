@@ -21,6 +21,10 @@
  * P4 (ruling 8): the snapshot also resolves the scoring-layer TS-PAY-MODEL; on pass 1 a pay-risk-v1 result blends raise-only
  * (at most high) when that mode enforces, otherwise it is recorded as a would-raise code. Records carry `model` only when a
  * model result was passed.
+ * P4 (ruling 15, A7, A23): on pass 1 the campaign boost runs BEFORE the model blend: hot counter seeds re-band score +
+ * counterPoints, ACTIVE campaign membership lifts to grey, both capped at grey (core applyBoost). The boost parameters ride with
+ * the hook result (campaign.boost); this module never imports the campaign config, so a bad campaign file can never break
+ * prevention, and without parameters the boost is skipped. record.campaign keeps codes only (version code + hit codes).
  */
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
@@ -30,7 +34,7 @@ import { killSwitchOn } from '../ato/constants.js';
 import { errorCode, CODE_RE } from './constants.js';
 import { BANDS } from '../../agents/core/payment-risk/bands.js';
 import { POLICY_BY_ACTION, PAYMENTS_POLICY_IDS as P, PAYMENTS_MODEL_POLICY_ID } from './policies/payments-pack.js';
-import { applyModel } from '../../agents/core/payment-risk/band-raise.js';
+import { applyModel, applyBoost, isBoostHit } from '../../agents/core/payment-risk/band-raise.js';
 import { ACTIONS_CONFIG } from './actions-config.js';
 import { ActionStore, HoldStore, actionIdFor } from './action-store.js';
 
@@ -51,6 +55,13 @@ const codeOrNull = (v) => (typeof v === 'string' && CODE_RE.test(v) ? v : null);
 /** The policies one decision reads in ONE registry + kill-switch snapshot: the four action policies and the scoring-layer
  *  TS-PAY-MODEL (plan P4 ruling 8; P2 review I1). */
 const SNAPSHOT_IDS = Object.freeze([...Object.values(POLICY_BY_ACTION), PAYMENTS_MODEL_POLICY_ID]);
+const MAX_CAMPAIGN_HITS = 16;
+/** A23: the campaign hook result reduced to codes only (version code + well-formed hit codes, sorted, deduplicated); null when
+ *  no valid hit remains. Keys and any other field never reach a record. */
+export function sanitizeCampaign(campaign) {
+  const hits = Array.isArray(campaign?.hits) ? [...new Set(campaign.hits.filter(isBoostHit))].sort().slice(0, MAX_CAMPAIGN_HITS) : [];
+  return hits.length ? { version: codeOrNull(campaign.version), hits } : null;
+}
 
 export class PaymentsExecutor {
   constructor({ getDb, getRegistry = () => null, getControls = () => null, getAudit = () => null, config = ACTIONS_CONFIG, clock = Date.now, log = (m) => console.warn(m), timeoutMs = DECIDE_TIMEOUT_MS }) {
@@ -151,6 +162,12 @@ export class PaymentsExecutor {
       // mode enforces (flag / escalate / block); shadow, draft, retired, unknown and every forced-shadow fallback record a
       // would-raise code and never change the band.
       let eff = { band: given, reasons: [] };
+      const camp = basis === 'deterministic' ? sanitizeCampaign(campaign) : null;
+      // Plan P4 ruling 15: the campaign boost first (pass 1 only, capped at grey, raise-only); skipped without parameters (A7).
+      if (camp && campaign?.boost) {
+        const b = applyBoost(eff, { hits: camp.hits, score: Number.isFinite(score?.value) ? score.value : null, bands: score?.bands ?? null, boost: campaign.boost });
+        eff = { band: b.band, reasons: b.reasons };
+      }
       let modelInfo = null;
       if (basis === 'deterministic' && model) {
         const m = modes[PAYMENTS_MODEL_POLICY_ID];
@@ -158,7 +175,7 @@ export class PaymentsExecutor {
         eff = { band: r.band, reasons: r.reasons };
         modelInfo = { version: codeOrNull(model.version), value: Number.isFinite(model.value) ? model.value : null, band: BANDS.includes(model.band) ? model.band : null, status: MODEL_STATUS.includes(model.status) ? model.status : null, reason: codeOrNull(model.reason), mode: m.mode, fallback: m.fallback ?? null, wouldRaise: r.wouldRaise, raised: r.raised };
       }
-      const extra = { model: modelInfo, campaign: basis === 'deterministic' && campaign?.hits?.length ? { version: campaign.version ?? null, hits: [...campaign.hits] } : null };
+      const extra = { model: modelInfo, campaign: camp };
       const picked = selectActions({ band: eff.band, amount: checkout.amount, raw }, this.config).map(p => ({ ...p, reasonCodes: [...p.reasonCodes, ...eff.reasons], holds: [...p.holds] }));
       if (basis === 'deterministic') await this._matchHolds(checkout, picked, modes, scope);
       const out = [];
