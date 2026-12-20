@@ -10,6 +10,11 @@ import { summarizeCheckouts } from '../overview.js';
 import { simRunIdFor } from '../simulator/ids.js';
 import { compactTs } from '../simulator/catalog.js';
 import { RUN_ID_RE } from '../constants.js';
+import { PAYMENTS_MODEL_POLICY_ID } from '../policies/payments-pack.js';
+import { paymentsModelCards } from '../model/card.js';
+import { STAGING_DIR } from '../model/model-meta.js';
+import { CAMPAIGN_CONFIG, validateCampaignConfig } from '../campaigns/config.js';
+import { CAMPAIGN_VERSION } from '../campaigns/store.js';
 
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const row = (over) => ({ checkoutId: 'CHK-X-000001', ts: '2026-12-10T12:00:00.000Z', accountCreatedAt: '2026-12-01T13:00:00.000Z', merchantId: 'SLR-A', buyerId: 'BYR-ABCDEFGHIJ', last4: '1234', amount: 10, currency: 'USD', billingHash: 'adr_a', billingCountry: 'US', shippingHash: 'adr_a', shippingCountry: 'US', ...over });
@@ -48,5 +53,19 @@ describe('single definitions (F5)', () => {
   });
   it('history.js normalises stored ts leniently and points at the core grammar for incoming events', () => {
     expect(src('../history.js')).toMatch(/event-schema\.js/);
+  });
+  it('P4 final review M3: the model card names its policy through PAYMENTS_MODEL_POLICY_ID (no second literal)', () => {
+    const card = paymentsModelCards({ dir: STAGING_DIR, policyMode: 'shadow' }).cards[0];
+    expect(card.policyId).toBe(PAYMENTS_MODEL_POLICY_ID);
+    expect(src('../model/card.js')).toMatch(/PAYMENTS_MODEL_POLICY_ID/);
+    expect(src('../model/card.js')).not.toMatch(/'TS-PAY-MODEL'/);
+  });
+  it('P4 final review M3: one campaign version: the config is validated against the store\'s CAMPAIGN_VERSION (no drift between hook and rows)', () => {
+    expect(CAMPAIGN_CONFIG.version).toBe(CAMPAIGN_VERSION);
+    expect(() => validateCampaignConfig({ ...CAMPAIGN_CONFIG, version: 'pay-campaign-v2' })).toThrow(/campaign_config:version/);
+    expect(src('../campaigns/config.js')).toMatch(/CAMPAIGN_VERSION/);
+    expect(src('../campaigns/config.js')).not.toMatch(/'pay-campaign-v\d+'/);
+    // the store must not import the config: a bad campaign file must never break api.js / cleanup.js, which import the store
+    expect(src('../campaigns/store.js')).not.toMatch(/config\.js/);
   });
 });

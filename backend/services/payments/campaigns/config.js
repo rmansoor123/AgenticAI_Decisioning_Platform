@@ -1,15 +1,19 @@
 // backend/services/payments/campaigns/config.js — the versioned campaign config (plan P4 rulings 12-15), validated at load; a
 // bad file fails the dynamic import in boot (campaigns OFF config_invalid:<code>), never the gateway. Defined once (F5).
 // Loadable on its own: prevention never imports it (A7), so a bad campaign file can never break prevention.
+// The version code has ONE definition, CAMPAIGN_VERSION in store.js (P4 final review M3): the file's version must equal it, so
+// hook results (config.version) and stored campaign rows can never disagree. The direction is deliberate: the store (imported
+// statically by the payments router and the run cleanup) never imports this file, so a bad campaign file cannot break them.
 import { readFileSync } from 'fs';
 import { INFRA_KINDS } from '../../../agents/core/payment-risk/hashing.js';
+import { CAMPAIGN_VERSION } from './store.js';
 
 const bad = (why) => Object.assign(new Error(`campaign_config:${why}`), { code: `campaign_config:${why}` });
 const posInt = (v) => Number.isInteger(v) && v > 0;
 const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(deepFreeze); } return o; };
 
 export function validateCampaignConfig(c) {
-  if (c?.version !== 'pay-campaign-v1') throw bad('version');
+  if (c?.version !== CAMPAIGN_VERSION) throw bad('version');
   const k = c.counters || {};
   if (![k.cap, k.ttlSlackMinutes, k.timeoutMs, k.maxInFlight].every(posInt) || k.timeoutMs > 150) throw bad('counters');
   const seeds = c.seeds;

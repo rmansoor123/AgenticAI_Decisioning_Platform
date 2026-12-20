@@ -3,6 +3,7 @@
 // status follows the effective TS-PAY-MODEL mode (forced shadow when the kill switch is on or controls are unreadable).
 import { readFileSync, lstatSync } from 'fs';
 import { SERVED_DIR } from './model-meta.js';
+import { PAYMENTS_MODEL_POLICY_ID } from '../policies/payments-pack.js';
 
 const FIELDS = ['modelId', 'version', 'type', 'served', 'featuresVersion', 'trainCount', 'valCount', 'testCount', 'calibrationCount', 'trainSeeds', 'valSeeds', 'testSeeds', 'bandSeeds', 'sha256', 'trainedAt', 'mlflowRunId', 'bandRule'];
 const MAX_BYTES = 256 * 1024;
@@ -26,7 +27,7 @@ export function paymentsModelCards({ dir = SERVED_DIR, policyMode = 'shadow', fo
     card.limitations = Array.isArray(raw.limitations) ? raw.limitations.map(String) : [];
     card.disclosures = Array.isArray(raw.disclosures) ? raw.disclosures.map(String) : [];
     card.kind = 'payments_model';
-    card.policyId = 'TS-PAY-MODEL';
+    card.policyId = PAYMENTS_MODEL_POLICY_ID;
     card.status = forcedShadow ? 'SHADOW (forced: kill switch)' : String(policyMode ?? 'shadow').toUpperCase();
     return { cards: [card], unavailable: [] };
   } catch {
