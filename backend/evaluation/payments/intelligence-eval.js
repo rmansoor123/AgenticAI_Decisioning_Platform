@@ -22,7 +22,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { queryAllByRun } from '../../agents/core/account-security/fields.js';
 import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
-import { applyBoost } from '../../agents/core/payment-risk/band-raise.js';
+import { applyBoost, applyModel } from '../../agents/core/payment-risk/band-raise.js';
 import { PAYMENTS_MODEL_POLICY } from '../../services/payments/policies/payments-pack.js';
 import { createPaymentsPrevention } from '../../services/payments/prevention.js';
 import { sanitizeCampaign } from '../../services/payments/executor.js';
@@ -153,33 +153,56 @@ export function finalTickIso(plan) {
   return new Date(last).toISOString();
 }
 
-/** One replay of the plan: posture x intelligence on / off. Rows carry the outcome, the effective band recomputed here, the
- *  persona and the account key (in process only). */
-async function replayOnce({ plan, fixture, seed, posture, on, scorer, personaOf, hasher, patternOf, stats }) {
-  const registry = await evaluationRegistry(posture);
-  const hookResults = new Map();
-  const intelligence = on ? ({ getDb }) => {
+/** A8 intelligence factory that records each checkout's hook result (in process) into `hookResults`, so the effective band
+ *  can be recomputed from the stored score and the hook result with the same core functions the executor uses. */
+export function capturingIntelligence(hookResults) {
+  return ({ getDb }) => {
     const ctx = createEpisodeIntelligence({ getDb, enabled: true });
     const inner = ctx.hook;
     const hook = { observe: async (e) => { const r = await inner.observe(e); hookResults.set(e.checkoutId, r); return r; }, status: () => inner.status() };
     return { ...ctx, hook };
-  } : null;
-  const res = await replayPaymentsPlan({
-    plan, secret: EVAL_SECRET, weights: PAYMENTS_WEIGHTS, atoRows: fixture.rows, model: scorer,
-    intelligence, onBeforeIngest: on ? tickEvery(CAMPAIGN_CONFIG.graph.tickMs, stats) : null,
-    prevention: ({ getDb: g, clock }) => createPaymentsPrevention({ getDb: g, getRegistry: () => registry, getControls: () => PRIVATE_CONTROLS, getAudit: () => null, reviewer: null, config: ACTIONS_CONFIG, clock, log: () => {}, breaker: OFFLINE_BREAKER })
-  });
-  const db = res.getDb();
-  let campaigns = [];
-  if (on) {
-    const fin = await res.intelligence.service.tick({ nowIso: finalTickIso(plan) });   // the final tick (outcome counts only; review M3)
-    stats.ticks++;
-    if (fin?.status !== 'ok') throw fail('intelligence_eval_incomplete', `campaign tick failed: ${fin?.code ?? 'unknown'}`);
-    const store = res.intelligence.store;
-    const byId = new Map();
-    for (const c of [...await store.listActive(), ...await store.listClosedSince(plan.windows.historyFrom)]) byId.set(c.campaignId, c);
-    campaigns = [...byId.values()].sort((a, b) => a.campaignId.localeCompare(b.campaignId));
+  };
+}
+
+/** The final campaign tick just after the run's last checkout (outcome counts only; it cannot boost anything), then every
+ *  campaign the episode db holds (ACTIVE plus CLOSED since the history start), sorted by id. A failed tick fails the run
+ *  (`failCode`). `stats.ticks` counts the tick. */
+export async function collectCampaigns({ intelligence, plan, stats, failCode = 'intelligence_eval_incomplete' }) {
+  const fin = await intelligence.service.tick({ nowIso: finalTickIso(plan) });
+  stats.ticks++;
+  if (fin?.status !== 'ok') throw fail(failCode, `campaign tick failed: ${fin?.code ?? 'unknown'}`);
+  const byId = new Map();
+  for (const c of [...await intelligence.store.listActive(), ...await intelligence.store.listClosedSince(plan.windows.historyFrom)]) byId.set(c.campaignId, c);
+  return [...byId.values()].sort((a, b) => a.campaignId.localeCompare(b.campaignId));
+}
+
+/** Campaign account truth: { <account infra key>: { attack, persona } }; an account is an attack account when any of its
+ *  checkouts belongs to a ground-truth label (any pattern). Keys stay in process. */
+export function accountTruth({ plan, hasher, labelOf, personaOf }) {
+  const accounts = {};
+  for (const e of plan.events) {
+    if (e.topic !== CHECKOUT_TOPIC) continue;
+    const v = e.value;
+    const k = hasher.infraKey('account', v.buyerId);
+    accounts[k] = { attack: (accounts[k]?.attack ?? false) || labelOf.has(v.checkoutId), persona: personaOf.get(v.buyerId) ?? null };
   }
+  return accounts;
+}
+
+/** attack (every member an attack account) | false (majority benign) | mixed, for a campaign's member keys. */
+export function classifyCampaign(members, accounts) {
+  const atk = members.filter(k => accounts[k]?.attack === true).length;
+  if (members.length && atk === members.length) return 'attack';
+  if (members.length - atk > members.length / 2) return 'false';
+  return 'mixed';
+}
+
+/** One row per committed checkout of the episode db (ts order): the outcome row, persona, account key (in process only), the
+ *  effective band recomputed from the stored deterministic score + the hook result (+ the stored model result under
+ *  `modelMode`, when given) with the core functions, and whether the boost raised it. Counts modelUnavailable and
+ *  bandMismatches (a pass-1 action record whose band differs from the recomputed one) in `stats`. `extend(row, ctx)` may add
+ *  fields (evaluation-only). Reads exhaustively by run. */
+export async function episodeRows({ db, plan, seed, hookResults = null, patternOf, personaOf, hasher, stats, modelMode = null, extend = null }) {
   const checkouts = (await queryAllByRun(db, 'pay_checkouts', plan.runId)).filter(c => c.eventId);
   const scores = new Map((await queryAllByRun(db, 'pay_scores', plan.runId)).map(s => [s.checkoutId, s]));
   const byCheckout = new Map();
@@ -190,18 +213,42 @@ async function replayOnce({ plan, fixture, seed, posture, on, scorer, personaOf,
     if (s?.model?.status !== 'ok') stats.modelUnavailable++;
     let band = s?.band ?? null;
     let boosted = false;
-    const hook = on ? hookResults.get(c.checkoutId) ?? null : null;
+    const hook = hookResults ? hookResults.get(c.checkoutId) ?? null : null;
     const camp = hook ? sanitizeCampaign(hook) : null;
     if (camp && hook.boost) {
       const b = applyBoost({ band, reasons: [] }, { hits: camp.hits, score: Number.isFinite(s?.value) ? s.value : null, bands: s?.bands ?? null, boost: hook.boost });
       band = b.band;
       boosted = b.boosted;
     }
+    let modelWouldRaise = false;
+    let modelRaised = false;
+    if (modelMode !== null) {
+      const m = applyModel({ band, reasons: [] }, { model: s?.model ?? null, mode: modelMode });
+      band = m.band;
+      modelWouldRaise = m.wouldRaise;
+      modelRaised = m.raised;
+    }
     const actions = (byCheckout.get(c.checkoutId) || []).sort((x, y) => x.policyId.localeCompare(y.policyId));
     for (const a of actions) if (a.basis === 'deterministic' && a.band !== band) stats.bandMismatches++;
     const pattern = patternOf.get(c.checkoutId) ?? null;
-    rows.push({ ...outcomeRow({ checkout: c, actions, pattern, seed }), persona: personaOf.get(c.buyerId) ?? null, accountKey: hasher.infraKey('account', c.buyerId), band, boosted });
+    const row = { ...outcomeRow({ checkout: c, actions, pattern, seed }), persona: personaOf.get(c.buyerId) ?? null, accountKey: hasher.infraKey('account', c.buyerId), band, boosted, ...(modelMode !== null ? { modelWouldRaise, modelRaised } : {}) };
+    rows.push(extend ? extend(row, { checkout: c, score: s ?? null, actions }) : row);
   }
+  return rows;
+}
+
+/** One replay of the plan: posture x intelligence on / off. Rows carry the outcome, the effective band recomputed here, the
+ *  persona and the account key (in process only). */
+async function replayOnce({ plan, fixture, seed, posture, on, scorer, personaOf, hasher, patternOf, stats }) {
+  const registry = await evaluationRegistry(posture);
+  const hookResults = new Map();
+  const res = await replayPaymentsPlan({
+    plan, secret: EVAL_SECRET, weights: PAYMENTS_WEIGHTS, atoRows: fixture.rows, model: scorer,
+    intelligence: on ? capturingIntelligence(hookResults) : null, onBeforeIngest: on ? tickEvery(CAMPAIGN_CONFIG.graph.tickMs, stats) : null,
+    prevention: ({ getDb: g, clock }) => createPaymentsPrevention({ getDb: g, getRegistry: () => registry, getControls: () => PRIVATE_CONTROLS, getAudit: () => null, reviewer: null, config: ACTIONS_CONFIG, clock, log: () => {}, breaker: OFFLINE_BREAKER })
+  });
+  const campaigns = on ? await collectCampaigns({ intelligence: res.intelligence, plan, stats }) : [];
+  const rows = await episodeRows({ db: res.getDb(), plan, seed, hookResults: on ? hookResults : null, patternOf, personaOf, hasher, stats });
   return { rows, campaigns };
 }
 
@@ -223,12 +270,7 @@ export async function runIntelligenceEpisode({ seed, dataset = {} }) {
     return { pattern: l?.pattern ?? null, labelId: l ? `${seed}:${l.labelId}` : null, persona: personaOf.get(buyerOf.get(id)) ?? null, p, value, band: modelBandFor(value, meta.bands) };
   });
   // Campaign truth: an account is an attack account when any of its checkouts carries a label (any pattern).
-  const accounts = {};
-  for (const v of checkoutEvents) {
-    const k = hasher.infraKey('account', v.buyerId);
-    const attack = labelOf.has(v.checkoutId);
-    accounts[k] = { attack: (accounts[k]?.attack ?? false) || attack, persona: personaOf.get(v.buyerId) ?? null };
-  }
+  const accounts = accountTruth({ plan, hasher, labelOf, personaOf });
   const attackLabels = plan.labels.map(l => {
     const keys = [...new Set(l.checkoutIds.map(id => buyerOf.get(id)).filter(Boolean).map(b => hasher.infraKey('account', b)))];
     const firstTs = l.checkoutIds.map(id => tsOf.get(id)).filter(Boolean).sort()[0] ?? null;
@@ -291,10 +333,9 @@ function campaignSection(episodes) {
     for (const c of e.campaigns) {
       detected++;
       const members = c.members || [];
-      const atk = members.filter(k => e.accounts[k]?.attack === true).length;
-      const benign = members.length - atk;
-      if (members.length && atk === members.length) attack++;
-      else if (benign > members.length / 2) falseCampaigns++;
+      const kind = classifyCampaign(members, e.accounts);
+      if (kind === 'attack') attack++;
+      else if (kind === 'false') falseCampaigns++;
       else mixed++;
       for (const k of members) if (e.accounts[k]?.attack !== true) benignAccounts.set(`${e.seed}|${k}`, e.accounts[k]?.persona ?? null);
     }

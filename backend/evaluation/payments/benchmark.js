@@ -26,7 +26,7 @@ import { privateRegistry, outcomeRow, PRIVATE_CONTROLS, OFFLINE_BREAKER, PREVENT
 import { preventionMetrics } from './prevention-metrics.js';
 import { runDisputeEpisode, assertEpisodeComplete } from './dispute-eval.js';
 import { onnxLookupScorer } from './onnx-scoring.js';
-import { createEpisodeIntelligence, tickEvery, finalTickIso } from './intelligence-eval.js';
+import { tickEvery, capturingIntelligence, collectCampaigns, accountTruth, classifyCampaign, episodeRows } from './intelligence-eval.js';
 import { FileUsdCap, RUN_CAP_USD, PAID_LEDGER_PATH } from './paid-ledger.js';
 import { EVAL_SECRET, PAY_BENCHMARK_SEEDS, PAY_SPENT_HELD_OUT_RANGES, PAY_INTELLIGENCE_HELD_OUT_SEEDS, PAY_TRAINING_SPLITS, PAY_DATASET_DEFAULTS } from './seeds.js';
 import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
@@ -37,9 +37,7 @@ import { PAYMENTS_MODEL_POLICY } from '../../services/payments/policies/payments
 import { ACTIONS_CONFIG } from '../../services/payments/actions-config.js';
 import { CAMPAIGN_CONFIG } from '../../services/payments/campaigns/config.js';
 import { PATTERNS } from '../../services/payments/simulator/plan.js';
-import { CHECKOUT_TOPIC } from '../../services/payments/constants.js';
 import { loadModelMeta, STAGING_DIR } from '../../services/payments/model/model-meta.js';
-import { queryAllByRun } from '../../agents/core/account-security/fields.js';
 
 export const BENCHMARK_VERSION = 'pay-benchmark-v1';
 const err = (code, m = code) => Object.assign(new Error(m), { code });
@@ -51,6 +49,7 @@ export function validateBenchmarkConfig(c) {
   if (JSON.stringify(c.seeds) !== JSON.stringify([...PAY_BENCHMARK_SEEDS])) throw bad('seeds');
   if (JSON.stringify(c.dataset) !== JSON.stringify({ ...PAY_DATASET_DEFAULTS })) throw bad('dataset');
   const f = c.frozen || {};
+  if (!/^[0-9a-f]{64}$/.test(String(f.modelSha256))) throw bad('model_sha256');
   if (f.weightsVersion !== PAYMENTS_WEIGHTS.version || f.actionsVersion !== ACTIONS_CONFIG.version || f.campaignVersion !== CAMPAIGN_CONFIG.version || f.featuresVersion !== FEATURES_VERSION) throw bad('frozen_versions');
   if (c.analystPolicy !== 'submit_manual') throw bad('analyst_policy');
   if (!Array.isArray(c.networkThresholds) || !c.networkThresholds.length || !c.networkThresholds.every(t => t.verification === 'unverified' && typeof t.note === 'string')) throw bad('network_thresholds');
@@ -88,11 +87,15 @@ const BENCHMARK_LIMITATIONS = Object.freeze([
   'The chargeback rate counts the simulator\'s coverage-floor chargebacks (one forced legitimate chargeback per missing reason category); rateNatural excludes them.'
 ]);
 
-/** Model card limitations (every entry, copied from the staging card) then the benchmark's own. */
+/** Model card limitations (every entry, copied from the staging card) then the benchmark's own. An unreadable card, or one
+ *  without a non-empty list of string limitations, refuses the run (model_card_unreadable): a report is never written with
+ *  the card's caveats silently missing (review M2). */
 export function benchmarkLimitations(readCard = () => JSON.parse(readFileSync(MODEL_CARD_URL, 'utf8'))) {
-  let card = [];
-  try { const c = readCard(); card = Array.isArray(c?.limitations) ? c.limitations.filter(x => typeof x === 'string') : []; } catch { card = []; }
-  return [...card, ...BENCHMARK_LIMITATIONS];
+  let card;
+  try { card = readCard(); } catch { throw err('model_card_unreadable', 'model_card_unreadable: the staging model card cannot be read; nothing runs'); }
+  const lim = card?.limitations;
+  if (!Array.isArray(lim) || !lim.length || !lim.every(x => typeof x === 'string' && x.length)) throw err('model_card_unreadable', 'model_card_unreadable: the staging model card has no valid limitations list; nothing runs');
+  return [...lim, ...BENCHMARK_LIMITATIONS];
 }
 
 // ---------------------------------------------------------------------------------------------------------------- paid path
@@ -102,7 +105,7 @@ export function benchmarkLimitations(readCard = () => JSON.parse(readFileSync(MO
  *  seven bounded tools re-attached (they read only the in-memory review context), behind a PaymentsGreyReviewer with an
  *  in-memory SafetyBudget and the benchmark limits. The judge is the production grey-review judge (A22: switched off, no
  *  LLM call), exactly as loadGreyReviewAgent does. */
-export async function createBenchmarkReviewer({ getDb, cap, llmClient = null, onStop = () => {} }) {
+export async function createBenchmarkReviewer({ getDb, cap, llmClient = null, onStop = () => {}, reviewConfig = {} }) {
   if (!cap || typeof cap.fits !== 'function' || typeof cap.record !== 'function') throw err('cap_required', 'the paid agent path needs the durable USD cap');
   const [{ LLMClient }, { capLlmClient }, { createBenchCostTracker }, sandbox, { PaymentsGreyReviewAgent }, { boundedTools }, reviewMod, { buildReviewContext }, { SafetyBudget }, { SafetyRateLimiter }, { CheckoutStore, ScoreStore }, { modelPricing }, { REVIEW_AGENT_ID }] = await Promise.all([
     import('../../agents/core/llm-client.js'), import('../safety/benchmarks/capped-llm.js'), import('../safety/benchmarks/defense-runtime.js'),
@@ -129,13 +132,21 @@ export async function createBenchmarkReviewer({ getDb, cap, llmClient = null, on
     limiter: new SafetyRateLimiter({ perMinute: BENCHMARK_REVIEW.callsPerMinute }),
     costProbe: () => costTracker.getAgentCost(REVIEW_AGENT_ID)?.totalCostUsd ?? 0,
     enabled: true,
-    config: { ...reviewMod.REVIEW_DEFAULTS, ...BENCHMARK_REVIEW, lateReconcileMs: 0, dailyBudgetUsd: cap.maxUsd },
+    config: { ...reviewMod.REVIEW_DEFAULTS, ...BENCHMARK_REVIEW, lateReconcileMs: 0, dailyBudgetUsd: cap.maxUsd, ...reviewConfig },
     buildContext: (job) => buildReviewContext({ checkouts, scores, checkoutId: job.checkoutId, raw: job.raw }),
     log: () => {}
   });
   const status = reviewer.status.bind(reviewer);
   reviewer.status = () => ({ ...status(), capRefused: capped.stats.refused, capAttempts: capped.stats.attempts });
-  reviewer.restoreLlm = () => capped.restore();
+  // Review I1: a timed-out review's agent call keeps running after the reviewer settles it, so the cap wrappers are never
+  // removed while the agent is busy. A fresh per-episode client is discarded after the episode and is NEVER unwrapped (a late
+  // attempt is still reserved and recorded in the durable ledger); only an injected client (tests) is restored, and only
+  // once its agent has settled. Returns whether the wrappers were removed.
+  reviewer.restoreLlm = () => {
+    if (!llmClient || reviewer.agentBusy === true) return false;
+    capped.restore();
+    return true;
+  };
   return reviewer;
 }
 
@@ -174,9 +185,20 @@ function trackSettles(reviewer) {
         return p;
       }),
       status: () => reviewer.status(),
-      stop: (o) => reviewer.stop(o)
+      stop: (o) => reviewer.stop(o),
+      get agentBusy() { return reviewer.agentBusy === true; }
     }
   };
+}
+
+/** Bounded wait until the reviewer's agent call (also a timed-out one, which keeps running) has settled: true when idle. */
+export async function waitForAgentIdle(reviewer, timeoutMs = REPLAY_PREVENTION_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  while (reviewer?.agentBusy === true) {
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(IDLE_POLL_MS, Math.max(1, deadline - Date.now())));
+  }
+  return true;
 }
 
 async function waitForReviews({ reviewer, settles, timeoutMs = REPLAY_PREVENTION_TIMEOUT_MS }) {
@@ -195,19 +217,6 @@ async function waitForReviews({ reviewer, settles, timeoutMs = REPLAY_PREVENTION
 
 // ------------------------------------------------------------------------------------------------------------------ episode
 
-/** Campaign truth: an account is an attack account when any of its checkouts carries a label (any pattern; Task 9 rule). */
-function campaignCounts(campaigns, accountAttack) {
-  let attack = 0; let falseCampaigns = 0; let mixed = 0;
-  for (const c of campaigns) {
-    const members = (c.members || []).map(m => m.key);
-    const atk = members.filter(k => accountAttack.get(k) === true).length;
-    if (members.length && atk === members.length) attack++;
-    else if (members.length - atk > members.length / 2) falseCampaigns++;
-    else mixed++;
-  }
-  return { detected: campaigns.length, attack, falseCampaigns, mixed };
-}
-
 /** One configuration on one seed (internal shape: counts, codes and booleans; ids stay in process). Throws
  *  usd_cap_reached when the cap refused anything, benchmark_incomplete on an honesty-check failure. */
 export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, cap = null, onStop = () => {}, stopped = () => false, deps = {} }) {
@@ -222,18 +231,22 @@ export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, ca
 
   let episodeGetDb = null;
   const lateGetDb = () => { if (!episodeGetDb) throw err('episode_db_not_ready'); return episodeGetDb(); };
+  const agentSettleMs = deps.agentSettleMs ?? REPLAY_PREVENTION_TIMEOUT_MS;
   let reviewer = null;
   let tracked = null;
   if (setup.agent) {
     reviewer = await createReviewer({ getDb: lateGetDb, cap, onStop });
+    deps.onReviewer?.(reviewer);
     tracked = trackSettles(reviewer);
   }
   const tickStats = { ticks: 0 };
+  const hookResults = new Map();
   let pipeline = null;
+  let agentSettled = null;
   try {
     const res = await replayPaymentsPlan({
       plan, secret: EVAL_SECRET, weights: PAYMENTS_WEIGHTS, atoRows: fixture.rows, model: scorer,
-      intelligence: setup.campaigns ? ({ getDb }) => createEpisodeIntelligence({ getDb, enabled: true }) : null,
+      intelligence: setup.campaigns ? capturingIntelligence(hookResults) : null,
       onBeforeIngest: setup.campaigns ? tickEvery(CAMPAIGN_CONFIG.graph.tickMs, tickStats) : null,
       prevention: ({ getDb, clock }) => {
         episodeGetDb = getDb;
@@ -244,45 +257,32 @@ export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, ca
     if (stopped()) throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
     if (tracked) {
       await waitForReviews({ reviewer: tracked.reviewer, settles: tracked.settles });
+      // I1: a timed-out review's agent call may still be running (and paying): the episode is complete only once it settled.
+      agentSettled = await waitForAgentIdle(tracked.reviewer, agentSettleMs);
+      if (!agentSettled) throw err('benchmark_incomplete', 'benchmark_incomplete: a timed-out agent call did not settle');
       if ((await pipeline.drain({ timeoutMs: REPLAY_PREVENTION_TIMEOUT_MS })) === 'timeout') throw err('benchmark_incomplete', 'benchmark_incomplete: prevention drain timed out after the reviews');
       if (stopped()) throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
       assertPreventionComplete({ runId: plan.runId, prevention: pipeline, ingestion: res.ingestion });
     }
     const db = res.getDb();
+    const stats = { ticks: tickStats.ticks, modelUnavailable: 0, bandMismatches: 0 };
+    const campaigns = setup.campaigns ? await collectCampaigns({ intelligence: res.intelligence, plan, stats, failCode: 'benchmark_incomplete' }) : null;
 
-    // Campaigns: one final tick just after the last checkout (outcome counts only; it cannot boost anything).
-    let campaigns = null;
-    if (setup.campaigns) {
-      const fin = await res.intelligence.service.tick({ nowIso: finalTickIso(plan) });
-      tickStats.ticks++;
-      if (fin?.status !== 'ok') throw err('benchmark_incomplete', `benchmark_incomplete: campaign tick failed (${fin?.code ?? 'unknown'})`);
-      const byId = new Map();
-      for (const c of [...await res.intelligence.store.listActive(), ...await res.intelligence.store.listClosedSince(plan.windows.historyFrom)]) byId.set(c.campaignId, c);
-      campaigns = [...byId.values()];
-    }
-
-    // Rows: one per committed checkout, with the evaluation-only label fields.
+    // Rows (shared with Task 9, M3): one per committed checkout; boosted / model raise and would-raise recomputed for EVERY
+    // scored checkout from the stored score, the hook result and the stored model result under this configuration's mode
+    // (M1), not read from action records (a checkout with no action would be invisible).
     const labelOf = new Map(plan.labels.flatMap(l => l.checkoutIds.map(id => [id, l])));
+    const patternOf = new Map([...labelOf].map(([id, l]) => [id, l.pattern]));
     const personaOf = new Map(plan.actors.map(a => [a.buyerId, a.persona]));
-    const checkouts = (await queryAllByRun(db, 'pay_checkouts', plan.runId)).filter(c => c.eventId);
-    const scores = new Map((await queryAllByRun(db, 'pay_scores', plan.runId)).map(s => [s.checkoutId, s]));
-    const byCheckout = new Map();
-    for (const a of await queryAllByRun(db, 'pay_actions', plan.runId)) { if (!byCheckout.has(a.checkoutId)) byCheckout.set(a.checkoutId, []); byCheckout.get(a.checkoutId).push(a); }
-    let modelUnavailable = 0;
-    const rows = [];
-    for (const c of checkouts.sort((x, y) => x.ts.localeCompare(y.ts) || x.checkoutId.localeCompare(y.checkoutId))) {
-      if (scores.get(c.checkoutId)?.model?.status !== 'ok') modelUnavailable++;
-      const actions = (byCheckout.get(c.checkoutId) || []).sort((x, y) => x.policyId.localeCompare(y.policyId));
-      const l = labelOf.get(c.checkoutId) ?? null;
-      const reasonCodes = [...new Set(actions.flatMap(a => a.reasonCodes || []))].sort();
-      rows.push({
-        ...outcomeRow({ checkout: c, actions, pattern: l?.pattern ?? null, seed }), labelId: l ? l.labelId : null, persona: personaOf.get(c.buyerId) ?? null, reasonCodes,
-        boosted: reasonCodes.includes('campaign_boost'), modelRaised: reasonCodes.includes('model_raise'), modelWouldRaise: reasonCodes.includes('model_would_raise'),
-        agentRaised: actions.some(a => a.basis === 'agent_raise')
-      });
-    }
-    const rowOf = new Map(rows.map(r => [r.checkoutId, r]));
-    const labels = plan.labels.map(l => ({ pattern: l.pattern, detected: l.checkoutIds.some(id => { const r = rowOf.get(id); return Boolean(r && (r.stopped || r.review)); }) }));
+    const hasher = createKeyedHasher(EVAL_SECRET);
+    const rows = await episodeRows({
+      db, plan, seed, hookResults: setup.campaigns ? hookResults : null, patternOf, personaOf, hasher, stats, modelMode: setup.model,
+      extend: (row, { actions }) => ({ ...row, agentRaised: actions.some(a => a.basis === 'agent_raise') })
+    });
+    const labels = plan.labels.map(l => {
+      const ids = new Set(l.checkoutIds);
+      return { pattern: l.pattern, detected: rows.some(r => ids.has(r.checkoutId) && (r.stopped || r.review)) };
+    });
 
     // Chargebacks of authorized checkouts through the REAL P3 pipeline (submit_manual, simulated issuer).
     const authorized = new Set(rows.filter(r => r.authorized === true).map(r => r.checkoutId));
@@ -291,31 +291,25 @@ export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, ca
     let disputeComplete = true;
     try { assertEpisodeComplete(dispute); } catch { disputeComplete = false; }
 
-    // Campaign account truth (keys in process only).
     let campaignOut = null;
     if (campaigns) {
-      const hasher = createKeyedHasher(EVAL_SECRET);
-      const accountAttack = new Map();
-      for (const e of plan.events) {
-        const v = e.value;
-        if (e.topic !== CHECKOUT_TOPIC || !v?.checkoutId || !v.buyerId) continue;
-        const k = hasher.infraKey('account', v.buyerId);
-        accountAttack.set(k, accountAttack.get(k) === true || labelOf.has(v.checkoutId));
-      }
-      campaignOut = { ...campaignCounts(campaigns, accountAttack), ticks: tickStats.ticks };
+      const accounts = accountTruth({ plan, hasher, labelOf, personaOf });
+      const kinds = campaigns.map(c => classifyCampaign((c.members || []).map(m => m.key), accounts));
+      campaignOut = { detected: campaigns.length, attack: kinds.filter(k => k === 'attack').length, falseCampaigns: kinds.filter(k => k === 'false').length, mixed: kinds.filter(k => k === 'mixed').length, ticks: stats.ticks };
     }
 
     const st = tracked ? tracked.reviewer.status() : null;
     const prev = pipeline.status();
+    const scored = rows.length;
     return {
       seed,
       skipped: plan.skipped.map(x => `${seed}:${x.pattern}:${x.reason}`),
-      rows: rows.map(({ checkoutId, labelId, ...rest }) => rest),   // ids stay in process
+      rows: rows.map(({ checkoutId, accountKey, ...rest }) => rest),   // ids and keys stay in process
       labels,
       chargebacks: plannedOnAuthorized.map(d => ({ pattern: labelOf.get(d.checkoutId)?.pattern ?? 'benign', coverage: d.coverage === true })),
       disputes: dispute.rows.map(r => ({ decidedBy: r.decidedBy, state: r.state })),
-      checks: { vectorMismatches: modelStats.vectorMismatches, modelUnavailable, disputeComplete },
-      model: { vectorsChecked: modelStats.checked, vectorMismatches: modelStats.vectorMismatches, modelUnavailable, raised: rows.filter(r => r.modelRaised).length, wouldRaise: rows.filter(r => r.modelWouldRaise).length },
+      checks: { vectorMismatches: modelStats.vectorMismatches, modelUnavailable: stats.modelUnavailable, bandMismatches: stats.bandMismatches, disputeComplete },
+      model: { vectorsChecked: modelStats.checked, vectorMismatches: modelStats.vectorMismatches, modelUnavailable: stats.modelUnavailable, scored, raised: rows.filter(r => r.modelRaised).length, wouldRaise: rows.filter(r => r.modelWouldRaise).length },
       campaigns: campaignOut ? { ...campaignOut, boostedCheckouts: rows.filter(r => r.boosted).length, benignBoosted: rows.filter(r => r.boosted && r.pattern === null).length } : null,
       reviewer: st ? {
         queued: prev.reviewsQueued ?? 0, done: st.done ?? 0, escalated: st.escalated ?? 0, skipped: st.skipped ?? 0, skippedBy: { ...(st.skippedBy || {}) },
@@ -325,6 +319,8 @@ export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, ca
   } finally {
     if (reviewer) {
       try { await reviewer.stop({ timeoutMs: 5000 }); } catch { /* stopping must not mask the episode's outcome */ }
+      // I1: never unwrap while an agent call can still run (restoreLlm refuses then); a fresh client is never unwrapped at all.
+      if (agentSettled === null) { try { await waitForAgentIdle(reviewer, agentSettleMs); } catch { /* bounded */ } }
       try { reviewer.restoreLlm?.(); } catch { /* idem */ }
     }
   }
@@ -369,7 +365,7 @@ export function benchmarkMetrics(episodes, { config }) {
     reviewLoadPer1000: m.reviewLoad.per1000Checkouts,
     model: {
       mode: setup.model, vectorsChecked: sum(episodes, e => e.model.vectorsChecked), vectorMismatches: sum(episodes, e => e.model.vectorMismatches), modelUnavailable: sum(episodes, e => e.model.modelUnavailable),
-      raisedCheckouts: sum(episodes, e => e.model.raised), wouldRaiseCheckouts: sum(episodes, e => e.model.wouldRaise)
+      scoredCheckouts: sum(episodes, e => e.model.scored), raisedCheckouts: sum(episodes, e => e.model.raised), wouldRaiseCheckouts: sum(episodes, e => e.model.wouldRaise)
     },
     campaigns: setup.campaigns ? {
       enabled: true, detected: sum(episodes, e => e.campaigns?.detected), attack: sum(episodes, e => e.campaigns?.attack), falseCampaigns: sum(episodes, e => e.campaigns?.falseCampaigns), mixed: sum(episodes, e => e.campaigns?.mixed),
@@ -424,13 +420,13 @@ const defaultSafetyHooks = async () => (await import('../../agents/core/safety/i
 
 /**
  * Runs the configurations in order (each over every seed). `deps` is injectable for tests only: createReviewer, writeReport,
- * safetyHooks, capShared, episode (runBenchmarkEpisode), reportPathFor, tritonBackend, python, readCard.
+ * safetyHooks, capShared, episode (runBenchmarkEpisode), reportPathFor, tritonBackend, python, readCard. (also agentSettleMs, loadMeta)
  * Returns { reports: { <config>: report }, written: { <config>: file } }; throws on any guard, cap breach or incomplete run.
  */
 export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE_CONFIGS, maxUsd = 0, write = false, dataset = BENCHMARK_CONFIG.dataset, ledgerFile = PAID_LEDGER_PATH, runId = `PBR-${randomBytes(4).toString('hex')}`, tritonParity: withParity = false, log = console.log, deps = {} } = {}) {
   const {
     createReviewer = createBenchmarkReviewer, writeReport = writeBenchmarkReport, safetyHooks = defaultSafetyHooks, capShared = capSharedClients,
-    episode = runBenchmarkEpisode, reportPathFor: pathFor = reportPathFor, tritonBackend = null, python = null, readCard
+    episode = runBenchmarkEpisode, reportPathFor: pathFor = reportPathFor, tritonBackend = null, python = null, readCard, agentSettleMs, loadMeta = () => loadModelMeta(STAGING_DIR)
   } = deps;
   // 1. Everything that can refuse, before any work.
   if (!Array.isArray(configs) || !configs.length || configs.some(c => !CONFIGS.includes(c)) || new Set(configs).size !== configs.length) throw err('unknown_config', `configurations must be distinct values of ${CONFIGS.join(', ')}`);
@@ -447,7 +443,9 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
     if (Number(maxUsd) > RUN_CAP_USD) throw err('run_cap_too_high', `--max-usd must be <= ${RUN_CAP_USD}`);
     if (await safetyHooks()) throw err('safety_hooks_present', 'a paid run needs a process without the safety runtime\'s agent hooks (stop the gateway)');
   }
-  const meta = loadModelMeta(STAGING_DIR);
+  const meta = loadMeta();
+  // M4: every configuration of the benchmark (each run in its own call) uses the one pinned model.
+  if (meta.sha256 !== BENCHMARK_CONFIG.frozen.modelSha256) throw err('model_sha_mismatch', 'model_sha_mismatch: the staging model differs from the sha256 pinned in pay-benchmark-v1; nothing runs');
   let parity = null;
   if (withParity) {
     const backend = tritonBackend ?? (await import('../../services/payments/model/model-scorer.js')).createTritonModelScorer({ meta }).backend;
@@ -468,24 +466,26 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
     let undo = [];
     let status = 'failed';
     const episodes = [];
+    const reviewers = [];
     try {
       if (paid) undo = await capShared(cap, onStop);
       for (const seed of list) {
         const t0 = Date.now();
-        episodes.push(await episode({ seed, config, dataset, meta, cap, onStop, stopped, deps: { createReviewer, ...(python ? { python } : {}) } }));
+        episodes.push(await episode({ seed, config, dataset, meta, cap, onStop, stopped, deps: { createReviewer, onReviewer: (r) => reviewers.push(r), ...(agentSettleMs !== undefined ? { agentSettleMs } : {}), ...(python ? { python } : {}) } }));
         if (stopped()) throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
         log(`[benchmark] ${config} seed ${seed} done in ${Math.round((Date.now() - t0) / 1000)} s`);
       }
       const checks = {
         vectorMismatches: sum(episodes, e => e.checks.vectorMismatches), modelUnavailable: sum(episodes, e => e.checks.modelUnavailable),
+        bandMismatches: sum(episodes, e => e.checks.bandMismatches),
         disputeEpisodesIncomplete: episodes.filter(e => e.checks.disputeComplete !== true).length
       };
-      if (checks.vectorMismatches || checks.modelUnavailable || checks.disputeEpisodesIncomplete) throw err('benchmark_incomplete', `benchmark_incomplete: ${config} failed its honesty checks ${JSON.stringify(checks)}; nothing written`);
+      if (checks.vectorMismatches || checks.modelUnavailable || checks.bandMismatches || checks.disputeEpisodesIncomplete) throw err('benchmark_incomplete', `benchmark_incomplete: ${config} failed its honesty checks ${JSON.stringify(checks)}; nothing written`);
       status = 'complete';
       const metrics = benchmarkMetrics(episodes, { config });
       const report = {
         version: BENCHMARK_VERSION, config, seeds: list, dataset: ds, complete: true,
-        frozen: { ...BENCHMARK_CONFIG.frozen, modelSha256: meta.sha256, bandsModel: { ...meta.bands } },
+        frozen: { ...BENCHMARK_CONFIG.frozen, bandsModel: { ...meta.bands } },
         posture: BENCHMARK_CONFIG.posture, setup: { ...SETUP[config] }, analystPolicy: BENCHMARK_CONFIG.analystPolicy, checks,
         metrics, model: metrics.model, campaigns: metrics.campaigns, reviewer: metrics.reviewer,
         paid: paid ? { maxUsd: Number(maxUsd), spentUsd: r6(cap.spentUsd), capRefused: metrics.reviewer?.capRefused ?? 0, ledgerTotalUsd: r6(cap.totalUsd) } : null,
@@ -500,7 +500,10 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
       if (status === 'cap_reached' && e?.code !== 'usd_cap_reached') throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
       throw e;
     } finally {
-      for (const fn of undo.reverse()) { try { fn(); } catch { /* restoring must not mask the run's outcome */ } }
+      // I1: the shared clients stay capped while any of this configuration's agents still has a call running (a late
+      // attempt is then still reserved and recorded); they are restored only once every agent has settled.
+      if (reviewers.some(r => r?.agentBusy === true)) log(`[benchmark] ${config}: an agent call is still running; the shared LLM clients stay capped`);
+      else for (const fn of undo.reverse()) { try { fn(); } catch { /* restoring must not mask the run's outcome */ } }
       if (cap) { try { cap.finish(status); } catch { /* the spend itself is already on disk */ } }
     }
   }

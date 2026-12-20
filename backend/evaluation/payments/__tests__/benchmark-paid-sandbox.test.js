@@ -22,10 +22,10 @@ vi.mock('../../../shared/common/database.js', async (orig) => ({ ...(await orig(
 vi.mock('../../../shared/common/database-factory.js', async (orig) => ({ ...(await orig()), getDbOps: () => guard.db }));
 vi.mock('../../../shared/common/redis-client.js', () => ({ getRedisClient: () => { throw new Error('live redis touched'); }, isRedisAvailable: () => false }));
 
-const { createBenchmarkReviewer, capSharedClients } = await import('../benchmark.js');
+const { createBenchmarkReviewer, capSharedClients, waitForAgentIdle } = await import('../benchmark.js');
 const { FileUsdCap, readLedger } = await import('../paid-ledger.js');
 const { LLMClient, getLLMClient } = await import('../../../agents/core/llm-client.js');
-const { getCostTracker } = await import('../../../agents/core/cost-tracker.js');
+const { getCostTracker, modelPricing } = await import('../../../agents/core/cost-tracker.js');
 const { GREY_REVIEW_JUDGE } = await import('../../../services/payments/review.js');
 const { BOUNDED_TOOL_NAMES } = await import('../../../services/payments/agent/bounded-tools.js');
 const { fakeQueryDb } = await import('../../shared/memory-query-db.js');
@@ -87,6 +87,43 @@ describe('createBenchmarkReviewer (stubbed provider)', () => {
     client.model = 'no-such-model-x';
     await expect(createBenchmarkReviewer({ getDb: () => null, cap, llmClient: client })).rejects.toMatchObject({ code: 'agent_llm_unpriced' });
   });
+});
+
+describe('I1: a timed-out review cannot escape the cap', () => {
+  it('the slow call and every attempt after the timeout stay capped and land in the ledger; the wrappers are refused removal while the agent is busy; positive control: late attempts really happened after the timeout', async () => {
+    const db = await episodeDb();
+    const { client, create } = stubLlm();
+    const fast = create.getMockImplementation();
+    let first = true;
+    create.mockImplementation(async (...a) => {
+      if (first) { first = false; await new Promise(r => setTimeout(r, 400)); }   // the first provider call outlives the review timeout
+      return fast(...a);
+    });
+    const file = ledger();
+    const cap = new FileUsdCap({ file, runId: 'PBR-SLOW', maxUsd: 0.5 });
+    const reviewer = await createBenchmarkReviewer({ getDb: () => db, cap, llmClient: client, reviewConfig: { timeoutMs: 50 } });
+    const settled = await new Promise((resolve) => reviewer.enqueue(job(), resolve));
+    expect(settled).toMatchObject({ status: 'skipped', reason: 'timeout' });
+    await reviewer.stop({ timeoutMs: 0 });
+    const callsAtTimeout = create.mock.calls.length;
+    const spentAtTimeout = readLedger(file).runs['PBR-SLOW'].spentUsd;
+    expect(reviewer.agentBusy).toBe(true);                                 // the agent call is still running
+    expect(reviewer.restoreLlm()).toBe(false);                             // ... so the cap wrappers stay installed
+    expect(client._callOpenAI).not.toBe(LLMClient.prototype._callOpenAI);
+    expect(await waitForAgentIdle(reviewer, 30000)).toBe(true);
+    const calls = create.mock.calls.length;
+    expect(calls).toBeGreaterThan(callsAtTimeout);                         // positive control: provider attempts AFTER the timeout
+    expect(reviewer.status().capAttempts).toBe(calls);                     // every provider call went through the cap
+    const spent = readLedger(file).runs['PBR-SLOW'].spentUsd;
+    // At the timeout the ledger held the slow call's worst-case reservation; once everything settled it holds exactly the
+    // reported usage of EVERY call, the late ones included (stub usage 400 in / 40 out each).
+    expect(spentAtTimeout).toBeGreaterThan(0);
+    const p = modelPricing('gpt-4o-mini');
+    expect(spent).toBeCloseTo(calls * (400 * p.input + 40 * p.output) / 1e6, 9);
+    expect(spent).toBeCloseTo(cap.spentUsd, 9);
+    expect(reviewer.restoreLlm()).toBe(true);                              // an injected client is restored once idle
+    expect(client._callOpenAI).toBe(LLMClient.prototype._callOpenAI);
+  }, 60000);
 });
 
 describe('capSharedClients (defence in depth)', () => {

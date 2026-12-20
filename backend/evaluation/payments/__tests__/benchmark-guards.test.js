@@ -226,3 +226,67 @@ describe('the CLI', () => {
     expect(out.join('\n')).toMatch(/not stored/);
   });
 });
+
+describe('fix round 1', () => {
+  it('I1: an episode is incomplete while a timed-out agent call is still running, and the shared clients then stay capped; positive control: once it settles the run completes and they are restored', async () => {
+    const mk = (busyForMs) => async ({ onStop: _s }) => {
+      const r = { agentBusy: true, enqueue: (_job, cb) => { cb({ status: 'skipped', reason: 'timeout' }); }, status: () => ({ queued: 0, inFlight: 0, done: 0, escalated: 0, skipped: 1, skippedBy: { timeout: 1 }, capRefused: 0 }), stop: async () => {} };
+      if (Number.isFinite(busyForMs)) setTimeout(() => { r.agentBusy = false; }, busyForMs).unref?.();
+      return r;
+    };
+    const dir = tmp();
+    const ledgerFile = path.join(dir, 'l.json');
+    const undo = vi.fn();
+    await expect(runBenchmark({ seeds: [9801], configs: ['rules_agent'], maxUsd: 0.5, dataset: SMALL, ledgerFile, runId: 'PBR-BUSY', deps: { createReviewer: mk(Infinity), safetyHooks: () => null, capShared: async () => [undo], agentSettleMs: 150 }, log: quiet })).rejects.toMatchObject({ code: 'benchmark_incomplete' });
+    expect(undo).not.toHaveBeenCalled();                                   // shared clients stay capped
+    expect(readLedger(ledgerFile).runs['PBR-BUSY-rules_agent'].status).toBe('failed');
+    const undo2 = vi.fn();
+    const r = await runBenchmark({ seeds: [9801], configs: ['rules_agent'], maxUsd: 0.5, dataset: SMALL, ledgerFile, runId: 'PBR-SETTLES', deps: { createReviewer: mk(300), safetyHooks: () => null, capShared: async () => [undo2], agentSettleMs: 10000 }, log: quiet });
+    expect(r.reports.rules_agent.complete).toBe(true);
+    expect(undo2).toHaveBeenCalledTimes(1);
+    expect(readLedger(ledgerFile).runs['PBR-SETTLES-rules_agent'].status).toBe('complete');
+  }, 300000);
+  it('M1: model raise / would-raise and boost are counted on every scored checkout, also one with no action', async () => {
+    const { episodeRows } = await import('../intelligence-eval.js');
+    const { createMemoryQueryDb } = await import('../../shared/memory-query-db.js');
+    const { createKeyedHasher } = await import('../../../agents/core/payment-risk/hashing.js');
+    const db = createMemoryQueryDb({ recordCalls: false });
+    const runId = 'PCAL-9801';
+    const base = { runId, simulated: true, ts: '2026-12-10T11:00:00.000Z', amount: 40, buyerId: 'BYR-AAAAAAAAAA', issuer: { decision: 'approved', threeDS: 'not_attempted' } };
+    await db.insert('pay_checkouts', 'checkout_id', 'CHK-NOACTIONMODEL', { ...base, checkoutId: 'CHK-NOACTIONMODEL', eventId: 'E1' });
+    await db.insert('pay_scores', 'checkout_id', 'CHK-NOACTIONMODEL', { checkoutId: 'CHK-NOACTIONMODEL', runId, value: 10, band: 'low', model: { version: 'pay-risk-v1', value: 50, band: 'grey', status: 'ok', reason: null, ms: 1 } });
+    await db.insert('pay_checkouts', 'checkout_id', 'CHK-NOACTIONBOOST', { ...base, checkoutId: 'CHK-NOACTIONBOOST', eventId: 'E2', ts: '2026-12-10T11:01:00.000Z' });
+    await db.insert('pay_scores', 'checkout_id', 'CHK-NOACTIONBOOST', { checkoutId: 'CHK-NOACTIONBOOST', runId, value: 10, band: 'low', model: { version: 'pay-risk-v1', value: 1, band: 'low', status: 'ok', reason: null, ms: 1 } });
+    const hookResults = new Map([['CHK-NOACTIONBOOST', { version: 'pay-campaign-v1', hits: ['graph:device'], boost: { counterPoints: 15, capBand: 'grey', graphMinBand: 'grey' } }]]);
+    const args = { db, plan: { runId }, seed: 9801, hookResults, patternOf: new Map(), personaOf: new Map(), hasher: createKeyedHasher('e7'.repeat(32)) };
+    const shadow = await episodeRows({ ...args, stats: { modelUnavailable: 0, bandMismatches: 0 }, modelMode: 'shadow' });
+    expect(shadow.every(r => r.fired.length === 0)).toBe(true);           // neither checkout has an action record
+    expect(shadow.map(r => [r.modelWouldRaise, r.modelRaised, r.boosted, r.band])).toEqual([[true, false, false, 'low'], [false, false, true, 'grey']]);
+    const block = await episodeRows({ ...args, stats: { modelUnavailable: 0, bandMismatches: 0 }, modelMode: 'block' });
+    expect(block.map(r => [r.modelRaised, r.band])).toEqual([[true, 'grey'], [false, 'grey']]);
+    const none = await episodeRows({ ...args, stats: { modelUnavailable: 0, bandMismatches: 0 } });   // Task 9 shape unchanged
+    expect(none[0]).not.toHaveProperty('modelWouldRaise');
+  });
+  it('M2: an unreadable or empty model card refuses the run before any episode; positive control: the committed card loads', async () => {
+    throwing.mockClear();
+    for (const readCard of [() => { throw new Error('ENOENT'); }, () => ({ limitations: [] }), () => ({ limitations: ['ok', 3] }), () => ({})]) {
+      await expect(runBenchmark({ seeds: [9801], configs: ['rules'], dataset: SMALL, deps: { episode: throwing, readCard }, log: quiet })).rejects.toMatchObject({ code: 'model_card_unreadable' });
+    }
+    expect(throwing).not.toHaveBeenCalled();
+    const { benchmarkLimitations } = await import('../benchmark.js');
+    expect(benchmarkLimitations().length).toBeGreaterThan(3);
+    await expect(runBenchmark({ seeds: [9801], configs: ['rules'], dataset: SMALL, deps: { episode: throwing }, log: quiet })).rejects.toBe(REACHED);
+  });
+  it('M4: the model sha256 is pinned in the frozen config; a different loaded model refuses the run; positive control: the staging model passes', async () => {
+    const { loadModelMeta, STAGING_DIR } = await import('../../../services/payments/model/model-meta.js');
+    const meta = loadModelMeta(STAGING_DIR);
+    expect(BENCHMARK_CONFIG.frozen.modelSha256).toBe(meta.sha256);
+    expect(() => validateBenchmarkConfig({ ...BENCHMARK_CONFIG, frozen: { ...BENCHMARK_CONFIG.frozen, modelSha256: 'abc' } })).toThrow(/model_sha256/);
+    throwing.mockClear();
+    await expect(runBenchmark({ seeds: [9801], configs: ['rules'], dataset: SMALL, deps: { episode: throwing, loadMeta: () => ({ ...meta, sha256: 'ab'.repeat(32) }) }, log: quiet })).rejects.toMatchObject({ code: 'model_sha_mismatch' });
+    expect(throwing).not.toHaveBeenCalled();
+    await expect(runBenchmark({ seeds: [9801], configs: ['rules'], dataset: SMALL, deps: { episode: throwing }, log: quiet })).rejects.toBe(REACHED);
+    const r = await runBenchmark({ seeds: [9801], configs: ['rules'], dataset: SMALL, deps: { episode: canned() }, log: quiet });
+    expect(r.reports.rules.frozen.modelSha256).toBe(meta.sha256);
+  });
+});
