@@ -32,6 +32,6 @@ export function extensionModelCards({ registry: policyRegistry, controls } = {})
 /** Fairness scopes beyond marketplace: { [scope]: { load, rates, dimensions } }. */
 export function extensionFairnessScopes() {
   const out = {};
-  for (const e of all()) if (e.fairnessScope?.scope) out[e.fairnessScope.scope] = { load: e.fairnessScope.load, rates: e.fairnessScope.rates, dimensions: e.fairnessScope.dimensions ?? null };
+  for (const e of all()) if (e.fairnessScope?.scope) out[e.fairnessScope.scope] = { load: e.fairnessScope.load, rates: e.fairnessScope.rates, dimensions: e.fairnessScope.dimensions ?? null, subjectLabel: e.fairnessScope.subjectLabel ?? null };
   return out;
 }

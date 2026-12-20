@@ -41,6 +41,8 @@ export async function runFairnessAudit({ getDb, store, now = new Date(), windowD
   const { checks, source } = await load(getDb, window);
   // Adapted to the bucketed computeFairness: no exact totals, so the runner publishes bucketed totals and source counts.
   const result = { ...computeFairness(checks, { ...(rates ? { rates } : {}), ...(dimensions ? { dimensions } : {}) }), totals: { checks: countBucket(checks.length), sellers: countBucket(new Set(checks.map(c => c.subjectId ?? c.sellerId)).size) } };
+  // M2: a scope may name its subjects (payments: buyers); `sellers` stays for the existing readers (FairnessCard)
+  if (def.subjectLabel) result.totals[def.subjectLabel] = result.totals.sellers;
   const published = scope === 'marketplace' ? publishSource(source) : publishScopedSource(source);
   const audit = dryRun ? null : await store.record({ ...window, result, source: published, actor, scope });
   return { audit, result, window, source: published, scope };
@@ -96,9 +98,10 @@ export async function runFairnessCli({ argv = process.argv, scopes = null, initD
   await initDb();
   if (backendType() !== 'postgres') throw new Error('safety:fairness requires DB_BACKEND=postgres (the database factory is not on Postgres)');
   const store = new FairnessStore({ getDb });
+  const subjectLabel = available[scope].subjectLabel ?? 'sellers';
   const { audit, result, window, source } = await runFairnessAudit({ getDb, store, scope, scopes: available, windowDays, end: v.end ?? null, actor: v.actor || process.env.USER || 'controller', dryRun: v['dry-run'] === true });
   const counts = scope === 'marketplace' ? `scans ${source.scans}, messages ${source.messages}` : `events ${source.events}, actions ${source.actions}`;
-  log(`[${scope}] window ${window.windowStart} .. ${window.windowEnd}: checks ${result.totals.checks}, sellers ${result.totals.sellers} (${counts}, sellers missing ${source.sellersMissing}${source.truncated ? ', TRUNCATED: window capped' : ''})`);
+  log(`[${scope}] window ${window.windowStart} .. ${window.windowEnd}: checks ${result.totals.checks}, ${subjectLabel} ${result.totals.sellers} (${counts}, ${subjectLabel} missing ${source.sellersMissing}${source.truncated ? ', TRUNCATED: window capped' : ''})`);
   for (const [dim, d] of Object.entries(result.dimensions)) {
     const ok = d.groups.filter(g => g.status === 'ok').length;
     log(`  ${dim}${d.source ? ` (${d.source})` : ''}: reference ${d.reference ?? '—'}${d.referenceSize ? ` (${d.referenceSize})` : ''}; ${ok} group(s) with enough data, ${d.insufficientGroups} insufficient`);

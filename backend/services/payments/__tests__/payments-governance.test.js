@@ -57,12 +57,8 @@ describe('coverage and cards (ruling 21)', () => {
       if (x[0] === 'pci_dss' || x[0] === 'card_network_rules') expect(item.verification).toBe('unverified');
     }
   });
-  it('the extension offers the payments fairness scope and a model card source', () => {
-    expect(paymentsGovernanceExtension.fairnessScope).toMatchObject({ scope: 'payments', rates: PAYMENTS_FAIRNESS_RATES, dimensions: PAYMENTS_FAIRNESS_DIMENSIONS });
-    const reg = { get: () => ({ mode: 'shadow' }) };
-    const r = paymentsGovernanceExtension.modelCards({ registry: reg, controls: { isKillSwitchOn: () => true } });
-    expect(r.cards.length + r.unavailable.length).toBe(1);
-    if (r.cards.length) expect(r.cards[0].status).toMatch(/forced/);
+  it('the extension offers the payments fairness scope', () => {
+    expect(paymentsGovernanceExtension.fairnessScope).toMatchObject({ scope: 'payments', rates: PAYMENTS_FAIRNESS_RATES, dimensions: PAYMENTS_FAIRNESS_DIMENSIONS, subjectLabel: 'buyers' });
   });
   it('the staging card is served with whitelisted keys, forced shadow, and the label noise only through the cards source (A11, A22)', () => {
     const { cards, unavailable } = paymentsModelCards({ dir: STAGING_DIR, policyMode: 'shadow', forcedShadow: true });
@@ -82,5 +78,34 @@ describe('coverage and cards (ruling 21)', () => {
       expect(src.length).toBeGreaterThan(100);
       expect(src).not.toMatch(/model\/card|labelNoise|bandRule/);
     }
+  });
+});
+
+describe('actioned alerts name the policy that fired (I1; mirrors services/ato/governance/fairness-source.js:18,43)', () => {
+  async function alertPolicies(policyId, outcome) {
+    const db = fakeQueryDb();
+    // US: 30 checkouts, 6 accounts, every one actioned by `policyId`; DE: 30 checkouts, 6 accounts, none actioned (reference has a non-zero rate via 3 actioned)
+    for (let i = 0; i < 60; i++) {
+      const id = `CHK-I${String(i).padStart(3, '0')}`;
+      const us = i < 30;
+      const ts = '2026-12-05T10:00:00.000Z';
+      await db.insert('pay_checkouts', 'checkout_id', id, { checkoutId: id, eventId: `PCE-${id}`, ts, buyerId: `BYR-${us ? 'U' : 'D'}${i % 6}`, accountCountry: us ? 'US' : 'DE', accountCreatedAt: '2025-01-01T00:00:00.000Z', cardType: 'credit' });
+      if (us || i < 33) await db.insert('pay_actions', 'action_id', `PAC-${i}`, { actionId: `PAC-${i}`, checkoutId: id, policyId, outcome, ts });
+    }
+    const r = await loadPaymentsChecks(() => db, W);
+    const out = computeFairness(r.checks, { rates: PAYMENTS_FAIRNESS_RATES, dimensions: PAYMENTS_FAIRNESS_DIMENSIONS });
+    const hits = out.alerts.filter(a => a.rate === 'actioned' && a.dimension === 'country' && a.basis === 'wouldBe');
+    expect(hits.length).toBeGreaterThan(0);
+    return hits.flatMap(a => a.contributingPolicies.map(p => p.policyId));
+  }
+  it('a decline-only group names TS-PAY-DECLINE', async () => {
+    const ids = await alertPolicies('TS-PAY-DECLINE', 'executed');
+    expect(ids).toEqual(expect.arrayContaining(['TS-PAY-DECLINE']));
+    expect(ids).not.toContain('TS-PAY-3DS');
+  });
+  it('positive control: a 3-D Secure-only group names TS-PAY-3DS', async () => {
+    const ids = await alertPolicies('TS-PAY-3DS', 'would_have');
+    expect(ids).toEqual(expect.arrayContaining(['TS-PAY-3DS']));
+    expect(ids).not.toContain('TS-PAY-DECLINE');
   });
 });

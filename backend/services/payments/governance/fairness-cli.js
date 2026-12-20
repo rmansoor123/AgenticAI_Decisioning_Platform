@@ -10,6 +10,11 @@ import { paymentsGovernanceExtension } from './extension.js';
 
 export async function main(argv = process.argv, deps = {}) {
   registerGovernanceExtension(paymentsGovernanceExtension);
+  // M2: this root only audits payments; with no --scope it defaults to payments, and another scope is refused, so it can never
+  // store a marketplace (or ATO) audit by accident.
+  const i = argv.indexOf('--scope');
+  if (i === -1) argv = [...argv, '--scope', 'payments'];
+  else if (argv[i + 1] !== 'payments' && !argv.includes('--help') && !argv.includes('-h')) throw new Error('payments:fairness only audits --scope payments');
   return runFairnessCli({ argv, ...deps });
 }
 

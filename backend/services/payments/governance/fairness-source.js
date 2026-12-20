@@ -17,6 +17,9 @@ export const PAYMENTS_FAIRNESS_RATES = Object.freeze(['three_ds', 'decline', 'ac
 export const PAYMENTS_FAIRNESS_DIMENSIONS = Object.freeze(['country', 'card_type', 'account_age']);
 const RATE_OF = Object.freeze({ [P.THREE_DS]: 'three_ds', [P.DECLINE]: 'decline' });
 const POLICY_BY_RATE = Object.freeze({ three_ds: P.THREE_DS, decline: P.DECLINE });
+// I1: `actioned` names the policy actually recorded on that basis when exactly one fired (decline-only -> TS-PAY-DECLINE); with
+// both, the 3-D Secure default stands. Mirrors services/ato/governance/fairness-source.js:18 (byBasis) and :43 (policyByBasis).
+const byBasis = (rates) => (rates.length === 1 ? { ...POLICY_BY_RATE, actioned: POLICY_BY_RATE[rates[0]] } : POLICY_BY_RATE);
 const WHERE = "data->>'ts' >= ? AND data->>'ts' < ?";
 const CARD_TYPES = new Set(['credit', 'debit', 'prepaid']);
 
@@ -32,9 +35,12 @@ export async function loadPaymentsChecks(getDb, { windowStart, windowEnd, limit 
   const sorted = (xs) => [...new Set(xs)].sort();
   const checks = checkouts.sort((a, b) => a.ts.localeCompare(b.ts)).map((c) => {
     const acts = byCheckout.get(c.checkoutId) ?? [];
+    const wouldBe = sorted(acts.map(a => RATE_OF[a.policyId]));
+    const effective = sorted(acts.filter(a => a.outcome === 'executed').map(a => RATE_OF[a.policyId]));
     return {
       subjectId: c.buyerId, at: c.ts, source: 'payments', policyId: P.THREE_DS, policyByRate: POLICY_BY_RATE,
-      wouldBe: sorted(acts.map(a => RATE_OF[a.policyId])), effective: sorted(acts.filter(a => a.outcome === 'executed').map(a => RATE_OF[a.policyId])),
+      policyByBasis: { wouldBe: byBasis(wouldBe), effective: byBasis(effective) },
+      wouldBe, effective,
       groups: { country: /^[A-Za-z]{2}$/.test(String(c.accountCountry)) ? c.accountCountry.toUpperCase() : UNKNOWN, card_type: CARD_TYPES.has(c.cardType) ? c.cardType : UNKNOWN, account_age: ageBand(c.accountCreatedAt, c.ts) }
     };
   });

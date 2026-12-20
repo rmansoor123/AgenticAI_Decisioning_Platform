@@ -12,7 +12,7 @@ export const paymentsGovernanceExtension = Object.freeze({
   coverage: PAYMENTS_COVERAGE,
   controls: PAYMENTS_CONTROLS,
   notes: PAYMENTS_NOTES,
-  fairnessScope: Object.freeze({ scope: 'payments', load: loadPaymentsChecks, rates: PAYMENTS_FAIRNESS_RATES, dimensions: PAYMENTS_FAIRNESS_DIMENSIONS }),
+  fairnessScope: Object.freeze({ scope: 'payments', load: loadPaymentsChecks, rates: PAYMENTS_FAIRNESS_RATES, dimensions: PAYMENTS_FAIRNESS_DIMENSIONS, subjectLabel: 'buyers' }),
   /** The card's status follows the live TS-PAY-MODEL mode in the registry; the kill switch (or unreadable controls) forces shadow. */
   modelCards: ({ registry, controls } = {}) => paymentsModelCards({ policyMode: registry?.get?.(PAYMENTS_MODEL_POLICY_ID)?.mode ?? 'unknown', forcedShadow: killSwitchOn(controls) })
 });
