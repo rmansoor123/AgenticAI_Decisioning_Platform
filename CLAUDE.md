@@ -1859,6 +1859,178 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Snapshots after everything: policies (34) byte-identical, modes, containment and controls identical; `sellers`, `payments`, `buyer_checks`, `transactions`, `seller_risk_profiles`, `auth_events`, `ato_actions` unchanged; `cases` +20 (the kept run's dispute cases), `risk_events` +112 (the kept run's 73 `CHECKOUT_SCORED`, 18 `DISPUTE_LOST`, 21 `LOSS_POSTED`), `safety_verdicts` +8 (the platform checkpoint on drafter outputs); audit: `reviewer.added` 1, `payments.dispute_packet_reviewed` 4, `.dispute_submitted` 3, `.dispute_accepted` 1, `.loss_written_off` 1, `.loss_refunded` 1, plus 6 hourly `payments.would_have_rollup`.
   - Spend: drafter partition `safety:spend:payments_drafter` $0.08 for 9 drafts (7 live: `/status` `chargedUsd` $0.06; 2 integration: $0.02), platform safety spend $0.0015: about $0.08 of the $2 cap. The gateway was left running on `feature/payments-3` in default mode (drafter off).
 
+## Payments — intelligence (P4)
+
+- **Spec / plan / ledger:** `docs/superpowers/specs/2026-12-16-payments-risk-design.md` (§8) · `docs/superpowers/plans/2026-12-19-payments-4-intelligence.md`. Task briefs, reports, reviews, the binding amendments (A1–A30), the rulings (controller R1–R10, plan-writer 1–28) and the controller ledger (`progress.md`, with every ruling and the parked items) in `.superpowers/sdd/2026-12-19-payments-4-intelligence/`.
+- **Scope:**
+  - An ML model `pay-risk-v1` shadow-scored beside the deterministic score. Its policy `TS-PAY-MODEL` is raise-only (at most `high`, never `critical`) and blends only when promoted.
+  - Cross-account campaign detection: Redis velocity counters, a Neo4j ring graph and `pay_campaigns`. A campaign boost, capped at `grey`.
+  - A held-out evaluation of the model and the boost, and an isolated, seeded benchmark with a durable paid cap.
+  - Payments governance: fairness (decline / 3-D Secure by country, card type, account age), PCI DSS and card-network coverage catalogues, and the model card.
+  - Two pages (Payment Campaigns, Payments Benchmark) and an Overview card.
+  - **The only new policy row is `TS-PAY-MODEL`**, created in **shadow** by the existing `PAYMENTS_PACK` bootstrap (registry 34 → 35). No mode, containment or control was changed.
+  - Spend: $0 through Task 14a; the controller's 14b spend is recorded under Real results (pending).
+- **Migration 029** (`backend/shared/common/migrations/029-payments-intelligence.pg.sql`, also in `init-postgres.sql`): `pay_campaigns` plus 4 indexes (status + lastSeenAt, lastSeenAt, runId, a GIN index on `runIds`). The model score needs no DDL: it is one JSONB key on `pay_scores`. Without 029, campaign detection's graph is OFF `migration_029_missing` (counters and boost still run), and the admin campaign routes answer 503 `migrationRequired`. `/overview.intelligence` is `null` with `intelligenceMigrationRequired: true`. Ingestion, scoring and prevention are unaffected.
+- **Model `pay-risk-v1`:**
+  - Input: every `pay-features-v1` signal in `features.json` order → a 19-column vector, defined once in core `payment-risk/model-vector.js` (`MODEL_FEATURE_IDS`, `toModelVector`, missing = `MODEL_MISSING` = −1; every signal is in [0, 1]). The same vector in Node and Python (`backend/ml-training/payments/pay_features.py`).
+  - Parity has three layers:
+    - a committed fixture `backend/ml-training/payments/fixtures/feature-parity.json` (production scoring path on parity seed 1990, plus edge cases), checked exactly by a Node test and to 1e-12 by a pytest;
+    - the training export recomputes every row (`export_not_faithful`);
+    - the trainer recomputes every vector and aborts on the first mismatch (`parity_mismatch`, exit 2).
+  - Training export: `npm run payments:export-training` replays seeded plans through the real ingestion on the in-memory query db (no live table is read or written) into `backend/ml-training/payments/data/` (gitignored).
+    - Splits: train 2001–2040 (27,346 rows / 3,402 positive), validation 2041–2050 (6,842 / 889), test 2051–2060 (6,886 / 878), calibration 1101–1106 (4,042 / 504).
+    - The anchors put each split strictly later than the one before (`split_integrity`, exit 3). Every seed is its own world, so splits are disjoint by account and by whole campaign.
+    - Labels: `y = yTruth OR yDispute`. `yTruth` covers the checkout-detectable patterns; `yDispute` is a lost fraud-category chargeback in the real P3 pipeline under `submit_manual` (simulated issuer).
+  - Trainer: `python3 backend/ml-training/payments/pay_train.py --mlflow none|<uri>`. HistGradientBoosting with the ATO-4 parameters, fixed a priori (`max_iter` 300, `learning_rate` 0.08, `max_leaf_nodes` 31, `min_samples_leaf` 40, `l2_regularization` 1.0, `class_weight` balanced, `random_state` 4) → ONNX (skl2onnx, zipmap off). ONNX parity 1.44e-07.
+  - Bands come from the **calibration split only**: `greyFrom` 10 (floored; the picked value was 3), `highFrom` 71. The rule (`bandRule` in `meta.json`) is the smallest score whose benign calibration rate at or above it is ≤ 5% (grey) or ≤ 0.5% (high), with grey floored at 10. Model score = `floor(100·fround(p) + 0.5)`.
+  - Artifacts:
+    - The committed **staging** folder `backend/ml-training/payments/artifacts/pay-risk-v1/` holds `config.pbtxt` (onnxruntime, input `features` FP32 [-1, 19], outputs `label` and `probabilities` [-1, 2]), `1/model.onnx` (682,126 bytes, deterministic, sha256 `4d6eaa17…`), `meta.json` (features, bands, PSI reference) and `model_card.json`. The training report is `backend/ml-training/payments/reports/pay-risk-v1-training.json`.
+    - Node serves only the **placed** copy `backend/ml-training/model-repository/pay-risk-v1/` (`SERVED_DIR`). Before placement, boot reports `model OFF: model_meta_missing` and the deterministic path is unchanged.
+    - Offline evaluation and the benchmark score the staging ONNX in a local Python onnxruntime process (`evaluation/payments/onnx-scoring.js`, sha256 checked against `meta.json`).
+  - Who trains: Task 4 trained offline with `--mlflow none` (subagent, CPU). 14b retrains with `--mlflow "$MLFLOW_TRACKING_URI"` (experiment `pay-risk`), must reproduce the committed sha256, copies staging to the model repository (placement) and runs `docker compose restart triton` (the default model-control mode needs a restart; no compose change).
+  - MLflow over REST: params, metrics and tags are the record; artifact upload is best-effort and failure-soft.
+  - Model step in ingestion (`services/payments/model/model-scorer.js`, core `account-security/inference-client.js`):
+    - It runs right after the deterministic score and before `scores.put`, in parallel with the intelligence hook.
+    - Per-call timeout `PAYMENTS_MODEL_TIMEOUT_MS` (default 25 ms, clamped 5–200). The circuit breaker opens after 5 failures in 60 s, with a 30 s cooldown and a half-open probe.
+    - Fail-open with a code-only reason (`timeout`, `breaker_open`, `network`, `http_<n>`, `bad_output`, `bad_input`, `error`, …).
+    - Off states: `disabled_by_env` (`PAYMENTS_MODEL=false`), `triton_url_missing`, `model_meta_missing` / `model_meta_invalid:<why>`, `model_sha_mismatch`, `config_invalid:<code>`, `ingestion_off`, `stopped`.
+  - Stored: `pay_scores.model` = exactly `{ version, value, band, status, reason, ms }`, beside the unchanged deterministic fields (sanitised to codes and numbers). Action records carry `model` (with the resolved `TS-PAY-MODEL` mode, `fallback`, `wouldRaise`, `raised`).
+  - Blend (core `band-raise.js` `applyModel`): the mode of `TS-PAY-MODEL` is resolved in the same registry + kill-switch snapshot as the four action policies. In flag / escalate / block, `band = max(effective, min(modelBand, 'high'))` with reason `model_raise`. In shadow (and every forced-shadow fallback) the record only gets `model_would_raise`. The blend runs on pass 1 only.
+  - `/status.model` (version, backend, scored, unavailable, latency p50/p95, window samples, breaker). Admin `GET /api/payments/risk/model/drift`: PSI per feature and for the score over an in-memory window of the last 5,000 scores (warn ≥ 0.1, alert ≥ 0.25, `insufficient` below 200 samples). It answers 503 `model_off` when the model is off.
+- **Campaigns** (`services/payments/campaigns/`, config `services/payments/config/pay-campaign-v1.json`, validated and deep-frozen at load by `campaigns/config.js`):
+  - Infrastructure keys (core `hashing.js` `infraKey`): `pi<k>_` + 24 letters a–p of `HMAC-SHA256(PAYMENTS_HASH_KEY, "pay-infra:v1:<kind>:<value>")`. The kinds are `account` `pia_`, `card` `pic_`, `device` `pid_`, `ip` `pii_`, `bin` `pib_` and `shipping` `pis_`.
+    - The inputs are the STORED values (account id, `cardFingerprint`, `deviceKey`, `ipKey`, BIN, `shippingHash`), derived once in `campaigns/keys.js` (`infraKeysOf`), so the graph job rebuilds keys from `pay_checkouts` without any raw value.
+    - The keys are digit-free and distinct from every stored hash prefix. There is one secret (no new env var).
+  - Real-time counters (core `velocity-counters.js`; ATO's domain-neutral `RedisCounterStore`, imported, not modified): one sorted set per counter key `pay:infra:v1:<seed>:<infra key>`, member = an infrastructure key, score = event time.
+    - Seeds (a priori; no adjustment was spent): `device_cards` ≥ 5 cards per device in 24 h; `ip_cards` ≥ 6 cards per IP in 1 h; `bin_small_cards` ≥ 8 cards with a small amount per BIN in 15 min; `card_accounts` ≥ 3 accounts per card in 7 d.
+    - Cap 500 members, TTL = window + 60 min, observe timeout 50 ms, 256 in flight; ingestion's own backstop is 250 ms. Failure-soft: `unavailable` with a code (`timeout`, `overloaded`, `ts_invalid`, `redis_unavailable`, `redis_error`).
+    - Without `CACHE_BACKEND=redis` the hook runs with counters off (`redis_not_configured`).
+  - Graph job (`campaigns/service.js`, `campaigns/neo4j-graph.js`):
+    - Every 5 min, with the first tick 30 s after boot (never at boot), it reads the last 30 days of `pay_checkouts` (≤ 20,000 rows; a truncated read never supersedes).
+    - It MERGEs `(:PayAccount {key, runId, simulated, runIds})-[:PAY_USED {edge, firstTs, lastTs}]->(:PayInfra {key, kind})` in batches of 500 with a 10 s transaction bound. These labels are distinct from ATO's `AtoAccount` / `AtoInfra`. Constraints `pay_account_key` and `pay_infra_key`.
+    - It reads infrastructure shared by 2–50 accounts (≤ 5,000 rows) and clusters with core `campaign-detect.js`. Seeds: `shipping` ≥ 3 accounts in 30 d, `device` ≥ 3 in 7 d, `card` ≥ 3 in 30 d; `ip` is reported only. A campaign needs ≥ 3 members.
+  - `pay_campaigns` rows hold keys only:
+    - members (account keys with their run tag, ≤ 200), infrastructure `{ kind, key }` (≤ 200), `seedKinds`, checkout ids (≤ 100, admin views only), `firstSeenAt` / `lastSeenAt` / `detectedAt` / `updatedAt`, `keyId`, `version`, and `runIds` / `runId` / `simulated`.
+    - Ids are `PCX-` + 16 letters A–P of `sha256("pay-campaign:v1:" + naming seed key)` (core `campaign-ids.js`). The naming seed is the one whose rule held first.
+    - Status is `ACTIVE` while the last member activity is < 24 h old, otherwise `CLOSED` with `closedReason` `stale`, `superseded` (+ `supersededBy`) or `below_min_members` (A17: a run cleanup detached members).
+  - Boot: the ACTIVE index (infra and member keys → campaign id) is refreshed once in the background after ingestion starts, and rebuilt at the end of every tick. A run-scoped tick (`scopeRunId`, integration only) reads and reconciles only that run's campaigns.
+  - Cleanup (`payments:simulate -- --cleanup`): `pay_campaigns` uses spanning semantics. A campaign that only cleaned runs touched is deleted. One spanning a kept run, or with live members, is detached and never deleted. Then the run's `PayAccount` nodes go (a node another run still lists is detached), then orphaned `PayInfra` nodes, in bounded rounds; the result is `neo4j: { deleted } | { error }`. Redis keys are not deleted: they expire by TTL.
+- **Boost** (core `band-raise.js` `applyBoost`, executor pass 1 only, before the model blend):
+  - A hot counter key gives `max(band, min(bandFor(score + 15), 'grey'))`. A keyed value of the checkout in an ACTIVE campaign gives at least `grey`. Both are capped at grey and raise only.
+  - Codes: `campaign_boost`, `campaign_counter_<seed>`, `campaign_graph_<kind>`. The action record gains `campaign: { version, hits }` (codes only, sanitised).
+  - The boost parameters travel with the hook result (A7): the executor and prevention never import the campaign config, so a bad campaign file can never stop prevention.
+  - The paid grey reviewer still keys on the deterministic band, so the boost never routes a checkout to it. With every action policy in shadow, the boost changes would-have records only. `PAYMENTS_CAMPAIGNS=false` disables the counters, the graph and the boost.
+- **Evaluation** (`npm run payments:evaluate-intelligence -- [--seeds a,b] [--write] | --held-out`, `backend/evaluation/payments/intelligence-eval.js`; free, offline):
+  - ONNX runs in process, with memory counters, a memory graph and campaign ticks every 5 simulated minutes (plus one final tick at `finalTickIso`).
+  - Honesty checks make a run incomplete, so nothing is written: `vectorMismatches`, `modelUnavailable`, `bandMismatches` and `campaignPostureMismatches` must all be 0.
+  - Calibration 1101–1106 (report `backend/evaluation/payments/reports/intelligence/pay-intelligence-calibration.json`).
+  - Held-out **1701–1706** is write-once and controller-only: the library refuses `held_out_spent`, `held_out_dataset` and `seed_not_allowed`, writes before it returns, and an incomplete run writes nothing. Report `pay-intelligence-held-out-1701-1706.json` (14b).
+- **Benchmark** (`npm run payments:benchmark -- [--configs a,b] [--seeds a,b] [--max-usd N] [--write] [--no-write] [--triton-parity]`, `backend/evaluation/payments/benchmark.js`, frozen config `evaluation/payments/config/pay-benchmark-v1.json`):
+  - Each episode is fresh and isolated per seed: a private in-memory db, memory counters, a memory graph, and a private registry with the four action policies at `block` (TS-PAY-MODEL at `block` only in `rules_model` / `all`).
+  - Also private: kill-switch-off controls and the P2 3-D Secure counterfactual. Frozen `pay-weights-v0`, `pay-actions-v2`, `pay-campaign-v1` and the model sha.
+  - Seeds **1801–1806** at the default size (150 buyers, 20 merchants, 60 min, 14 d).
+  - Configurations: `rules` (model shadow, boost on), `rules_no_campaign` (boost off) and `rules_model` (model blended) are free. `rules_agent` and `all` are PAID (controller only).
+  - Metrics:
+    - label detection by pattern (a label counts as detected when any of its checkouts was stopped or routed to review);
+    - fraud USD blocked (observed / simulated split);
+    - 3-D Secure challenges per 1,000 legitimate checkouts (all and net-new);
+    - false declines (count, per 1,000, USD);
+    - chargeback rate (natural and with coverage padding), beside network thresholds marked `unverified` (Visa VAMP, legacy VDMP 0.9 % / 100, Mastercard ECP 1.5 % / 100). They classify nothing.
+    - dispute win rate (the real P3 pipeline, `submit_manual`, simulated issuer);
+    - review load, plus model / campaign / reviewer counters.
+  - **`rules_model` can show less fraud "blocked" than `rules`** (A27). The model raises grey checkouts to high, and the P2 rules route high to `manual_review` instead of the grey `require_3ds` challenge from $100. A review is not a block, and most blocked dollars in `rules` are simulated 3-D Secure counterfactual stops. On the free smoke seed 9801 (default size): `rules` $1,667.48 vs `rules_model` $29.74 blocked, with the same detection (9/13). The 1801–1806 row is expected to read the same way.
+  - Reports: `backend/evaluation/payments/reports/benchmark/pay-benchmark-<config>-1801-1806.json`, write-once per configuration and written only by a complete run inside `runBenchmark`.
+  - Refusals:
+    - any 1801–1806 seed without `--write` (`held_out_requires_write`);
+    - `--write` with other seeds (`write_requires_benchmark_seeds`) or another dataset (`held_out_dataset`);
+    - a spent report (`held_out_spent`);
+    - a loaded model whose sha256 differs from the pinned `4d6eaa17c20f1fdae3581dae5b63122dbef6cffe30f9db0fcff22afe8bd617c1` (`model_sha_mismatch`, before any work).
+  - Honesty checks (`vectorMismatches`, `modelUnavailable`, `bandMismatches`, incomplete dispute episodes) make the run fail with `benchmark_incomplete`, and no report is written.
+  - Paid (controller only): `--max-usd` ≤ 1.00 per run, with a durable ledger `backend/evaluation/payments/reports/benchmark/paid-ledger.json` (`FileUsdCap`, `evaluation/payments/paid-ledger.js`).
+    - The ledger is fsync'd and re-read on every call. It refuses when this run's spend + the worst case exceeds $1.00, or the P4 total + the worst case exceeds $2.00. A cap refusal stops the run (`usd_cap_reached`) and writes no report.
+    - The agent is a fresh `PaymentsGreyReviewAgent` in the MarketDojo sandbox (private cost tracker, the 7 bounded tools re-attached, judge = `GREY_REVIEW_JUDGE`, `maxPerRun` 8 per seed). A paid run refuses while the safety runtime's agent hooks are installed (`safety_hooks_present`: stop the gateway).
+    - **Disclosure:** the platform confidence calibrator escalates every LLM-agent decision via POL-004 (P2 Known limits; R9 forbids touching it), so `rules_agent` is expected to equal `rules` in detection. Every report lists `agent_escalated_by_platform_calibrator_pol_004`.
+- **Governance:**
+  - Fairness scope `payments` (`services/payments/governance/`, registered as a governance extension by the gateway):
+    - rates `three_ds`, `decline` and `actioned`, by `country`, `card_type` and `account_age` (the core `ageBand`), with the phase e bucketing and minimum-cell rules;
+    - the subject is the stored account id, in process only (A16), and totals carry `buyers`;
+    - core `computeFairness(checks, { rates, dimensions })` is additive, with defaults unchanged.
+  - CLI `npm run payments:fairness -- [--scope payments] [--dry-run]` (payments only). The gateway starts a third weekly scheduler (first check 10 min after boot, every 6 h). `actioned` alerts name the policy actually recorded on that basis.
+  - Coverage catalogues `pci_dss` (v4.0.1 principal requirements 3, 6, 7, 8, 10, 12) and `card_network_rules` (VISA-VAMP, MC-ECP, EMV-3DS-LIABILITY; program names only) in `agents/core/safety/governance/frameworks.js`: **every identifier is `unverified`** (no PCI DSS or network source exists in the repo; no sub-requirement or rule numbers). The five TS-PAY policies and the payments controls are mapped (the P2 `unmapped_subject` errors are gone).
+  - Model card through the phase e cards (`/api/trust-safety/governance/cards`). Its status comes from the effective mode of `TS-PAY-MODEL` (forced shadow under the kill switch). It carries the `bandRule`, `labelNoise` per split and the limitations, and is served only through that route (A22), never in records, risk events or logs.
+- **API:**
+  - Open `/api/payments/risk/status.model` and `/status.campaigns` (whitelisted counts and codes) and `/overview.intelligence` (model band counts and campaign counts only).
+  - Open `GET /api/payments/risk/intelligence/benchmark/reports`, `/benchmark/reports/:config`, `/evaluation/reports` and `/evaluation/reports/:key` (`held_out` | `calibration`). These serve allow-listed stored files with whitelisted fields (keys filtered at every depth, ids dropped, 512 KiB cap, no symlinks).
+  - Admin read token:
+    - `GET /api/payments/risk/model/drift`;
+    - `GET /api/payments/risk/intelligence/campaigns?hours&status&limit&offset`, `/campaigns/:campaignId` (members and infrastructure as 16-character prefixes `pi<k>_` + 12 letters; checkout ids and run ids in the detail only) and `/campaigns/:campaignId/graph` (built on demand from at most 100 stored checkouts with the runtime's hasher, ≤ 500 links; 503 `campaigns_off` without a hasher).
+  - No WebSocket event.
+- **UI:** `/payments/campaigns` (Payment Campaigns, admin, key prefixes and a force graph), `/payments/benchmark` (Payments Benchmark: stored reports, held-out / calibration / not-held-out badges, thresholds badged unverified with their note, "Not yet run" before any report), an intelligence card on `/payments`. The fairness card shows "buyers" for the payments scope (A29).
+- **Env:** `PAYMENTS_MODEL` (default on; `false` → OFF), `PAYMENTS_MODEL_TIMEOUT_MS` (25, clamped 5–200), `PAYMENTS_CAMPAIGNS` (default on); all three are in `.env.example`. These also need `TRITON_URL`, `CACHE_BACKEND=redis` / `REDIS_URL`, `GRAPH_BACKEND=neo4j` / `NEO4J_*` and `PAYMENTS_HASH_KEY` (unchanged). Boot logs `[payments] model on|OFF: <code>` and `[payments] campaigns on (counters …; graph …)` / `OFF: <code>`.
+- **Known limits:**
+  - **Simulated data only.** The model's numbers measure how separable the simulator's own templates are. The test campaigns are new instances of the training patterns, so the test AUC is not generalisation.
+    - Leave-one-pattern-out AUC: card_testing 0.9996, bin_attack 1.0, stolen_card 0.8723, reshipping_ring 0.9059, ato_linked_spend 0.9496, friendly_fraud 0.5009.
+    - Pre-retrain test AUC 0.9992 / AP 0.9975, benign grey 1.39 % / high 0.20 %; new_legit grey 7.95 % / high 1.86 %.
+  - **Friendly fraud is not detectable at checkout** (calibration model AUC 0.5542, AP 0.0053; label detection 0 at grey and high). It becomes a positive only through a lost fraud-category dispute (ruling 5), as real labels would arrive.
+  - Dispute labels come from the simulated issuer: dispute-only positives per split are train 17 / validation 4 / test 3 / calibration 3, and benign rows carrying a dispute label are train 2 / validation 2 (in the model card as `labelNoise`).
+  - Model bands: `greyFrom` 10 is floored (calibration picked 3); calibration grey / high rates are in-sample for the bands. Retraining must reproduce the committed sha256.
+  - `TS-PAY-MODEL` collects no labels, so promotion is by override only; in shadow it never changes a decision.
+  - The drift window is in memory (it resets on restart). An ingest retry scores the model twice, which double-counts the drift window and the status counters (parked).
+  - The campaign index, the graph job and the drift window are per process: single gateway.
+  - The ingest path grows by at most `PAYMENTS_MODEL_TIMEOUT_MS + 5` ms per checkout while the model is on. The deterministic `computedMs` is unaffected; the model's own latency is `/status.model.latencyMs`.
+  - A Triton restart (model placement) fails both `ato-risk-v1` and `pay-risk-v1` open briefly (`network` / `timeout`).
+  - **Redis:**
+    - Keys expire by TTL only (≤ 7 d + 1 h); run cleanup never deletes them.
+    - Rotating `PAYMENTS_HASH_KEY` re-keys counters, graph and campaigns: stored infrastructure keys stop matching.
+    - A25: a checkout that fails to ingest after the hook ran is still counted in the Redis velocity counters (it is never stored, so counters and the graph can disagree).
+    - A25: event timestamps have no upper bound in the counters (a far-future member stays hot until its TTL).
+  - A30: the admin campaign graph re-hashes stored checkouts with the live `PAYMENTS_HASH_KEY`. After a key rotation, older campaigns show nodes without links (the row's `keyId` differs; no hint is shown).
+  - Neo4j nodes outside the read window are pruned only by run cleanup (each tick re-MERGEs the whole 30-day window). A tick racing a run cleanup can re-MERGE that run's nodes: re-run the cleanup.
+  - After a run cleanup (a separate process), a running gateway's ACTIVE index can keep a deleted campaign's keys for up to one tick (5 min). This is record-only while every action policy is shadow.
+  - **Campaign precision on benign lookalikes** (calibration 1101–1106): 19 campaigns = 6 attack + 13 false, **precision 0.32**.
+    - All 13 false campaigns are 3-member households (39 of 90 household accounts). All 6 reshipping rings were found exactly (Jaccard 1.0, 7.7–16.7 min to detection). 2-account card_testing / bin_attack labels cannot form a campaign (≥ 3 members).
+    - **On calibration the boost raised no fraud checkout:** 18 benign household checkouts on 15 accounts were boosted (+1.70 would-be 3-D Secure per 1,000 benign checkouts), with fraud blocked unchanged at $7,969.54.
+    - Raising `minAccounts` to 4 would lose 4 of the 6 rings, so no adjustment was spent. Held-out numbers: see Real results (pending).
+  - Benchmark: `rules_model` can show less fraud blocked than `rules` (A27, see Benchmark). The agent configurations measure a capped sample (`maxPerRun` 8 per seed) and the POL-004 escalation more than agent judgement. Agent errors and timeouts count in `reviewer.skippedBy` and do not void a run: check them before accepting a paid report (A28).
+  - **Paid benchmark runs:**
+    - The paid ledger has **no inter-process lock**: run one benchmark process at a time.
+    - Run **each paid configuration in its own `payments:benchmark` call** (A28). In a multi-configuration writing call, earlier complete configurations keep their reports when a later one fails.
+    - There is no `--run-id` resume; the $2.00 total cap still holds.
+  - The benchmark refuses to run (`model_sha_mismatch`) if the loaded model's sha256 differs from the pinned `4d6eaa17…`.
+  - **The held-out and benchmark guards are enforced in the library** (`runIntelligenceEvaluation`, `runBenchmark`). But `runBenchmarkEpisode` and the test-injection parameters (`reportFile`, `episode`, `deps.*`) are not seed-guarded: use the CLIs. The held-out sets are run only by the controller.
+  - The open `/api/trust-safety/governance/cards` route shows the model card's pattern names (per-pattern `labelNoise`, limitations). A22 allows this: pattern names are not identity data.
+  - **Every PCI DSS and card-network identifier is `unverified`**, as are the network chargeback thresholds (general knowledge; verify before use).
+  - Fairness is thin under shadow: `effective` counts only executed actions, and every TS-PAY policy is shadow.
+  - Parked (not fixed in P4):
+    - `validateCampaign` accepts `closedReason` on ACTIVE rows; cleanup detach is an unlocked read-modify-write (run it after ingestion went idle).
+    - The 250 ms hook backstop is not counted in status; the model card's `deep()` filter drops the whole card on one odd value.
+    - The report whitelist's unanchored id patterns over-filter some words (fail-closed); the benchmark's `restoreLlm` production path is untested.
+- **Tests:**
+  - Unit: `npx vitest run backend/agents/core/payment-risk backend/services/payments backend/evaluation/payments backend/streaming/__tests__ backend/gateway/__tests__/safety-cors.test.js backend/evaluation/shared/__tests__ backend/services/ato/__tests__/label-wall.test.js backend/services/ato/__tests__/topic-privacy.test.js backend/services/ato/__tests__/ato-pack.test.js backend/agents/core/account-security/__tests__/import-boundary.test.js backend/agents/core/safety/__tests__/audit-log.test.js backend/agents/core/safety/__tests__/private-scope.test.js backend/agents/core/safety/__tests__/private-agent-view.test.js backend/agents/core/safety/__tests__/budget.test.js backend/agents/core/safety/__tests__/llm-rate-limiter.test.js backend/agents/core/safety/__tests__/fairness.test.js backend/agents/core/safety/__tests__/coverage.test.js backend/agents/specialized/__tests__ backend/services/trust-safety/__tests__ backend/services/case-queue backend/services/financial-platform/__tests__` (6 pre-existing failing files under `agents/specialized/__tests__`); every LLM, HTTP (Triton, MLflow), Redis and Neo4j call is stubbed. Python: `python3 -m pytest backend/ml-training/payments/tests -q` (and the unchanged `backend/ml-training/ato/tests`). UI: `npx vite build`.
+  - Integration (controller only): `npm run test:integration:payments` runs `payments-1` … `payments-4`.
+    - Preconditions: gateway stopped (shared guard); Postgres with 026–029; Kafka; `CACHE_BACKEND=redis` with Redis answering PING; `GRAPH_BACKEND=neo4j` with Neo4j answering `RETURN 1`; Triton serving the placed `pay-risk-v1` (`/v2/models/pay-risk-v1/ready` = 200, sha256 equal to the meta); the gateway booted once on the branch so `TS-PAY-MODEL` exists in shadow.
+    - `payments-4.integration.js` (`PAYMENTS_IT_SEED` default 1646; never a kept run's seed) ingests one simulator run (60 buyers, 5 merchants, 30 live minutes, 3 history days, all patterns). It uses its own consumer group `payments-ingestion-it4-<tag>`, under a test-only hash key, with the real Triton model step, Redis counters, one run-scoped Neo4j graph tick and read-only policies and controls (free; no reviewer). It checks:
+      - a model key on every score, ≥ 95 % `ok` (else known codes), and the deterministic band equal to the bands rule over the stored value and floors (`pay-weights-v0`); the live-vs-replay band difference is logged, not asserted (A14);
+      - would-have records only, no `model_raise`, band ≠ deterministic band only as low → grey with `campaign_boost`, record model mode shadow;
+      - Redis counter keys with TTL ≤ window + 60 min and infra-key members only (no identity, IPv4 or BIN in any `pay:infra:v1:*` key or member);
+      - keys-only `PayAccount` / `PayInfra` nodes, ATO label counts unchanged, the ring's mules sharing a drop in one ACTIVE `PCX-` campaign (when the plan has ≥ 3), every run campaign valid and identifier-free, every non-run `pay_campaigns` row byte-identical;
+      - open `/status` and `/overview` carry no ids, keys or BINs; the admin campaign views answer 401 without the token and show 16-character prefixes only;
+      - nothing on the WebSocket bus;
+      - 35 policies (34 earlier rows identical, `TS-PAY-MODEL` shadow v1), manifests and controls identical;
+      - the free benchmark (seed 9801, `write: false`) leaves the 14 whole-table counts, the Redis key set (no key added) and the four Neo4j label counts unchanged;
+      - cleanup to zero run rows (`pay_campaigns` included) and zero run nodes, whole-table counts back to the start snapshot, the kept runs' counts unchanged, and the run's Redis keys left to expire by TTL (test key only).
+    - Summary lines are prefixed `[payments-4]`. As in P1–P3: the suite publishes to the shared `payments.*` topics while the gateway is stopped. After a run, restart the gateway, let `/status` settle, then `payments:simulate -- --cleanup <the test's PSIM run id>`.
+- **Real results (14b):** pending. The controller records one bullet per measurement:
+  - Retrain with MLflow (run id): reproduced sha256 `4d6eaa17…` (yes / no); staging and served files byte-identical; Triton `pay-risk-v1` ready; Triton vs local onnxruntime parity (`--triton-parity`).
+  - Migration 029 applied twice (idempotent; indexes).
+  - Boot lines (`PAYMENTS_PACK: 5 policies (1 new, shadow), registry now 35`, model on, campaigns on with key id); snapshot rule (34 rows byte-identical, `TS-PAY-MODEL` shadow v1, containment and controls identical).
+  - Held-out evaluation 1701–1706: model AUC / AP per pattern, benign model grey / high and by persona, campaigns attack / false / mixed and precision on benign lookalikes, boost off / on benign grey and would-be 3-D Secure per 1,000, fraud checkouts boosted.
+  - Benchmark 1801–1806, one row per configuration (`rules`, `rules_no_campaign`, `rules_model`, `rules_agent`, `all`): detection by pattern, fraud USD blocked, 3-D Secure per 1,000, false declines, chargeback rate, dispute win rate, `reviewer.skippedBy`; paid spend and the ledger total.
+  - Kept live run `PSIM-4646_…`: checkouts, model ok / unavailable and latency, Redis keys, Neo4j nodes, campaigns (by id and status, A26), would-have records with campaign evidence, drift.
+  - Governance: the payments fairness audit and its alerts, coverage errors, cards.
+  - Integration: `npm run test:integration:payments` result, and the re-ingested integration runs cleaned.
+  - End snapshots and total P4 spend.
+
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)
