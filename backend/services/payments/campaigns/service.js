@@ -14,7 +14,9 @@
  * again CLOSED keeps its reason and supersededBy.
  * A run-scoped service (scopeRunId: the integration test) reads ONLY that run's checkouts and reconciles ONLY campaigns whose
  * runIds are all that run: live, other-run and mixed-run rows are never written, closed or superseded (ATO-4 15a I1 lesson).
- * Fails soft: any error keeps the previous index and counts a code. Logs and status carry codes and counts only.
+ * Fails soft: any error counts a code and rebuilds the index from the stored ACTIVE rows (Postgres only; final review I2), so
+ * a campaign whose last activity is older than activeHours stops boosting even while Neo4j is down; if that read fails too,
+ * the index is cleared. Logs and status carry codes and counts only.
  * Known limits: each tick re-MERGEs the whole window; after a run cleanup (a separate process) the running index can keep a
  * deleted campaign's keys for up to one tick (record-only while every action policy is shadow).
  */
@@ -152,7 +154,21 @@ export class CampaignService {
       this.stats.tickFailed++;
       this.stats.lastTickCode = code;
       this.log(`[payments] campaign tick failed: ${code}`);
+      await this._refreshAfterFailure(Date.parse(nowIso));
       return { status: 'failed', code };
+    }
+  }
+
+  /** Final review I2: a failed tick (Neo4j down, or any other error) must not freeze the boost index. It is rebuilt from the
+   *  stored ACTIVE rows (Postgres only), which drops every campaign whose last activity is older than activeHours; if that
+   *  read fails too, the index is cleared, so the deterministic band stands. Never throws. */
+  async _refreshAfterFailure(nowMs) {
+    try {
+      await this.refreshIndex(Number.isFinite(nowMs) ? nowMs : this.clock());
+    } catch (err) {
+      this.index = new Map();
+      this.stats.campaignsActive = 0;
+      this.log(`[payments] campaign index cleared after a failed tick: ${errorCode(err)}`);
     }
   }
 

@@ -195,6 +195,34 @@ describe('CampaignService', () => {
     await svc.refreshIndex(Date.parse(NOW));
     expect(svc.hitsFor(keys)).toEqual(['account', 'shipping']);
   });
+  it('final review I2: with Neo4j failing, a failed tick re-reads the index from Postgres, so an expired campaign stops boosting', async () => {
+    const { db, graph, svc } = await world([co(0), co(1), co(2)]);
+    expect(await svc.tick({ nowIso: NOW })).toMatchObject({ status: 'ok', active: 1 });
+    const keys = infraKeysOf(hasher, storedKeySource(co(0)));
+    expect(svc.hitsFor(keys)).toEqual(['account', 'shipping']);
+    // Neo4j goes down: every tick fails at the graph write; the stored row stays ACTIVE (no reconcile runs)
+    vi.spyOn(graph, 'upsertEdges').mockRejectedValue(Object.assign(new Error('down'), { code: 'neo4j_unavailable' }));
+    // within activeHours the campaign still boosts (its last activity is recent)
+    expect(await svc.tick({ nowIso: '2026-12-10T12:05:00.000Z' })).toMatchObject({ status: 'failed', code: 'neo4j_unavailable' });
+    expect(svc.hitsFor(keys)).toEqual(['account', 'shipping']);
+    // four days later: still failing, but the campaign's last activity is older than activeHours -> no longer indexed
+    expect(await svc.tick({ nowIso: '2026-12-14T12:00:00.000Z' })).toMatchObject({ status: 'failed', code: 'neo4j_unavailable' });
+    expect(svc.hitsFor(keys)).toEqual([]);
+    expect(svc.status()).toMatchObject({ indexSize: 0, campaignsActive: 0, tickFailed: 2, lastTickCode: 'neo4j_unavailable' });
+    const [row] = await new CampaignStore({ getDb: () => db }).listActive();
+    expect(row.status).toBe('ACTIVE');   // nothing was written while the graph was down
+  });
+  it('final review I2: when the Postgres re-read also fails after a failed tick, the index is cleared (deterministic band stands)', async () => {
+    const { graph, svc } = await world([co(0), co(1), co(2)]);
+    await svc.tick({ nowIso: NOW });
+    const keys = infraKeysOf(hasher, storedKeySource(co(0)));
+    expect(svc.hitsFor(keys)).toEqual(['account', 'shipping']);
+    vi.spyOn(graph, 'upsertEdges').mockRejectedValue(new Error('down'));
+    vi.spyOn(svc.store, 'listActive').mockRejectedValue(new Error('pg down'));
+    expect(await svc.tick({ nowIso: '2026-12-10T12:05:00.000Z' })).toMatchObject({ status: 'failed' });
+    expect(svc.hitsFor(keys)).toEqual([]);
+    expect(svc.status()).toMatchObject({ indexSize: 0, campaignsActive: 0 });
+  });
   it('start never touches the graph at boot; the first tick is delayed', async () => {
     vi.useFakeTimers();
     const { svc, graph } = await world([]);
