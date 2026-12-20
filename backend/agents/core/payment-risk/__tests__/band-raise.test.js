@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyModel, applyBoost, MODEL_MAX_BAND, BLENDING_MODES, minBand } from '../band-raise.js';
+import { applyModel, applyBoost, parseBoostHit, isBoostHit, MODEL_MAX_BAND, BLENDING_MODES, minBand } from '../band-raise.js';
 
 const m = (band, status = 'ok') => ({ version: 'pay-risk-v1', value: 90, band, status, reason: null });
 describe('applyModel (plan P4 ruling 8)', () => {
@@ -42,5 +42,18 @@ describe('applyBoost (plan P4 ruling 15)', () => {
     expect(applyBoost({ band: 'low', reasons: [] }, { hits: ['graph:SHIPPING', 'other:x', 'counter:'], score: 50, bands, boost })).toMatchObject({ band: 'low', boosted: false, reasons: [] });
     expect(applyBoost({ band: 'low', reasons: [] }, { hits: ['counter:device_cards'], score: null, bands, boost })).toMatchObject({ band: 'low', boosted: false });
     expect(applyBoost({ band: 'critical', reasons: [] }, { hits: ['graph:card'], score: 95, bands, boost })).toMatchObject({ band: 'critical', boosted: false });
+  });
+  it('final review I1 (ruling 15): a member account of an ACTIVE campaign (graph:account) lifts to grey, capped at grey, raise-only', () => {
+    expect(parseBoostHit('graph:account')).toEqual({ source: 'graph', code: 'account' });
+    expect(isBoostHit('graph:account')).toBe(true);
+    expect(applyBoost({ band: 'low', reasons: [] }, { hits: ['graph:account'], score: 0, bands, boost })).toEqual({ band: 'grey', reasons: ['campaign_boost', 'campaign_graph_account'], boosted: true });
+    // cap: account + infrastructure + a counter jump that would reach high still stops at grey
+    expect(applyBoost({ band: 'grey', reasons: [] }, { hits: ['graph:account', 'graph:shipping', 'counter:device_cards'], score: 55, bands, boost })).toMatchObject({ band: 'grey', boosted: false });
+    expect(applyBoost({ band: 'low', reasons: [] }, { hits: ['graph:account', 'counter:device_cards'], score: 29, bands, boost: { ...boost, counterPoints: 30 } }).band).toBe('grey');
+    // never lowers
+    expect(applyBoost({ band: 'high', reasons: [] }, { hits: ['graph:account'], score: 70, bands, boost })).toMatchObject({ band: 'high', boosted: false });
+    // codes only: an account key in a hit is not a hit
+    expect(parseBoostHit('graph:pia_abcdefghabcdefghabcdefgh')).toBeNull();
+    expect(parseBoostHit('graph:accounts')).toBeNull();
   });
 });

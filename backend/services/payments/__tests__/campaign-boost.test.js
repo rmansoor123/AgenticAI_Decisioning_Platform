@@ -11,6 +11,10 @@ import { CAMPAIGN_CONFIG } from '../campaigns/config.js';
 import { IntelligenceHook } from '../campaigns/hook.js';
 import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
 import { readFileSync } from 'fs';
+import { CampaignService } from '../campaigns/service.js';
+import { CampaignStore } from '../campaigns/store.js';
+import { MemoryPayGraph } from '../../../evaluation/payments/memory-pay-graph.js';
+import { TEST_KEY } from './helpers/events.js';
 
 const ALL = [...PAYMENTS_POLICIES, PAYMENTS_MODEL_POLICY];
 const registry = (over = {}) => ({ get: (id) => { const p = ALL.find(x => x.policyId === id); return p ? { ...p, mode: over[id] ?? 'shadow', version: 1 } : null; } });
@@ -80,6 +84,37 @@ describe('campaign boost in the executor', () => {
     const r = await hook.observe({ checkoutId: 'CHK-BOOST-0040', ts: '2026-12-10T12:00:00.000Z', accountId: 'BYR-ABCDEFGHIJ', card: { fingerprint: 'cfp_x', bin: '990001' }, deviceKey: 'dvk_x', ipKey: 'ipk_x', shipping: { hash: 'adr_x' }, amount: 20 });
     expect(r.hits).toEqual(['graph:shipping']);
     expect(r.boost).toEqual({ counterPoints: 15, capBand: 'grey', graphMinBand: 'grey' });
+  });
+  it('final review I1 (ruling 15): a member account of an ACTIVE campaign on FRESH infrastructure is boosted to grey; a non-member is not; the cap holds', async () => {
+    const hasher = createKeyedHasher(TEST_KEY);
+    const NOW = '2026-12-10T12:00:00.000Z';
+    const at = (min) => new Date(Date.parse(NOW) - min * 60000).toISOString();
+    const L = 'ABC';
+    // three accounts sharing one shipping drop: one ACTIVE campaign (members = their account keys)
+    const ring = [0, 1, 2].map(i => ({ checkoutId: `CHK-RING-${L[i]}`, eventId: `PCE-RING-${L[i]}`, ts: at(30 + i), runId: 'PSIM-B', simulated: true, buyerId: `BYR-RING${L[i]}AAAAA`, cardFingerprint: 'cfp_' + 'abc'[i].repeat(32), deviceKey: 'dvk_' + 'abc'[i].repeat(32), ipKey: 'ipk_' + 'abc'[i].repeat(32), bin: '990001', shippingHash: 'adr_' + 'd'.repeat(32), amount: 300 }));
+    const db = fakeQueryDb();
+    for (const r of ring) await db.insert('pay_checkouts', 'checkout_id', r.checkoutId, r);
+    const svc = new CampaignService({ getDb: () => db, hasher, graph: new MemoryPayGraph(), store: new CampaignStore({ getDb: () => db }), config: CAMPAIGN_CONFIG, clock: () => Date.parse(NOW), log: () => {} });
+    expect(await svc.tick({ nowIso: NOW })).toMatchObject({ status: 'ok', found: 1, active: 1 });
+    const hook = new IntelligenceHook({ hasher, counters: null, campaigns: svc, config: CAMPAIGN_CONFIG });
+    // the member checks out with a fresh card, device, IP, BIN-mate and shipping address: only its account key is indexed
+    const fresh = (accountId, id) => ({ checkoutId: id, ts: NOW, accountId, card: { fingerprint: 'cfp_' + 'z'.repeat(32), bin: '990002' }, deviceKey: 'dvk_' + 'z'.repeat(32), ipKey: 'ipk_' + 'z'.repeat(32), shipping: { hash: 'adr_' + 'z'.repeat(32) }, amount: 300 });
+    const member = await hook.observe(fresh('BYR-RINGAAAAAA', 'CHK-RING-M'));
+    expect(member.hits).toEqual(['graph:account']);
+    const r = await exec().decide({ checkout: checkout('CHK-RING-M'), score: { value: 10, band: 'low', bands }, band: 'low', campaign: member });
+    expect(r.map(x => [x.policyId, x.band, x.deterministicBand, x.outcome])).toEqual([['TS-PAY-3DS', 'grey', 'low', 'would_have']]);
+    expect(r[0].reasonCodes).toEqual(expect.arrayContaining(['campaign_boost', 'campaign_graph_account']));
+    expect(r[0].campaign).toEqual({ version: 'pay-campaign-v1', hits: ['graph:account'] });
+    expect(JSON.stringify(r[0])).not.toMatch(/pia_|BYR-/);
+    // a non-member on the same fresh infrastructure: no hit, no boost, no record
+    const other = await hook.observe(fresh('BYR-OUTSIDEAAA', 'CHK-RING-N'));
+    expect(other.hits).toEqual([]);
+    expect(await exec().decide({ checkout: checkout('CHK-RING-N'), score: { value: 10, band: 'low', bands }, band: 'low', campaign: other })).toEqual([]);
+    // the cap: a member at deterministic grey with a counter hit that would re-band to high stays grey (3-D Secure, not review)
+    const capped = await exec().decide({ checkout: checkout('CHK-RING-C'), score: { value: 55, band: 'grey', bands }, band: 'grey', campaign: { ...member, hits: ['counter:device_cards', 'graph:account'] } });
+    expect(capped.map(x => [x.policyId, x.band])).toEqual([['TS-PAY-3DS', 'grey']]);
+    expect(capped[0].reasonCodes).not.toContain('campaign_boost');
+    expect(capped[0].campaign.hits).toEqual(['counter:device_cards', 'graph:account']);
   });
   it('A7: neither the executor nor prevention imports the campaign config (a bad campaign file never breaks prevention)', () => {
     for (const f of ['../executor.js', '../prevention.js']) {

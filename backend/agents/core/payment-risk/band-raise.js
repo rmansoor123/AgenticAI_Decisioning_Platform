@@ -22,12 +22,13 @@ export function applyModel({ band, reasons = [] }, { model, mode }) {
 /** A hit code the boost accepts: 'counter:<seed>' or 'graph:<kind>' (lower-case codes only; anything else is ignored). */
 const HIT_RE = /^(counter|graph):([a-z_]{1,32})$/;
 const BOOST_CAP = 'grey';
-/** The parsed hit, or null: a graph hit names an infrastructure kind (never 'account'); a counter hit names a seed id that
+/** The parsed hit, or null: a graph hit names a keyed kind of the checkout found in an ACTIVE campaign: an infrastructure kind
+ *  or 'account' (the checkout's account is a campaign member; ruling 15, final review I1); a counter hit names a seed id that
  *  is not shaped like a keyed infrastructure value (codes only, never a key). */
 export function parseBoostHit(h) {
   const m = typeof h === 'string' ? HIT_RE.exec(h) : null;
   if (!m) return null;
-  if (m[1] === 'graph') return INFRA_KINDS.includes(m[2]) && m[2] !== 'account' ? { source: 'graph', code: m[2] } : null;
+  if (m[1] === 'graph') return INFRA_KINDS.includes(m[2]) ? { source: 'graph', code: m[2] } : null;
   return INFRA_KEY_RE.test(m[2]) ? null : { source: 'counter', code: m[2] };
 }
 export const isBoostHit = (h) => parseBoostHit(h) !== null;
