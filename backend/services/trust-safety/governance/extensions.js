@@ -1,7 +1,7 @@
 // backend/services/trust-safety/governance/extensions.js
 /** Governance extensions from other domains (ATO-4 minor D-m11). The gateway (composition root) registers an extension the way
  *  it injects a policy pack; trust-safety never imports the domain. An extension: { name, coverage?, controls?, notes?,
- *  modelCards?({ registry }) -> { cards, unavailable }, fairnessScope?: { scope, load, rates } }. Re-registering a name replaces it. */
+ *  modelCards?({ registry }) -> { cards, unavailable }, fairnessScope?: { scope, load, rates, dimensions? } }. Re-registering a name replaces it. */
 const registry = new Map();
 
 export function registerGovernanceExtension(ext) {
@@ -29,9 +29,9 @@ export function extensionModelCards({ registry: policyRegistry, controls } = {})
   return out;
 }
 
-/** Fairness scopes beyond marketplace: { [scope]: { load, rates } }. */
+/** Fairness scopes beyond marketplace: { [scope]: { load, rates, dimensions } }. */
 export function extensionFairnessScopes() {
   const out = {};
-  for (const e of all()) if (e.fairnessScope?.scope) out[e.fairnessScope.scope] = { load: e.fairnessScope.load, rates: e.fairnessScope.rates };
+  for (const e of all()) if (e.fairnessScope?.scope) out[e.fairnessScope.scope] = { load: e.fairnessScope.load, rates: e.fairnessScope.rates, dimensions: e.fairnessScope.dimensions ?? null };
   return out;
 }

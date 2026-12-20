@@ -377,6 +377,7 @@ import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/
 import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { registerGovernanceExtension } from '../services/trust-safety/governance/extensions.js';
 import { atoGovernanceExtension } from '../services/ato/governance/extension.js';
+import { paymentsGovernanceExtension } from '../services/payments/governance/extension.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';
 import { createPaymentsRiskRouter } from '../services/payments/api.js';
@@ -490,6 +491,7 @@ if (!db_ops) {
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
   registerGovernanceExtension(atoGovernanceExtension);   // ATO-4: coverage, controls, fairness scope and the ato-risk-v1 card (injected like the pack)
+  registerGovernanceExtension(paymentsGovernanceExtension);   // Payments P4: coverage, controls, fairness scope and the pay-risk-v1 card
   const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });
   if (safetyRuntime) {
     // Payments P2: PAYMENTS_PACK (4 checkout-friction policies, shadow) through the bootstrap's pack path (mergePacks +
@@ -1213,7 +1215,8 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
   const fairnessStore = governanceFor(getSafetyRuntime()).fairnessStore;
   startFairnessAudits({ store: fairnessStore, scope: 'marketplace', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'marketplace' }) });
   startFairnessAudits({ store: fairnessStore, scope: 'ato', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'ato' }) });
-  console.log('[safety] fairness audits: weekly windows (marketplace and ATO scopes), checked every 6 h');
+  startFairnessAudits({ store: fairnessStore, scope: 'payments', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'payments' }) });
+  console.log('[safety] fairness audits: weekly windows (marketplace, ATO and payments scopes), checked every 6 h');
 }
 
 // ATO-1 identity signals (docs/superpowers/specs/2026-12-12-ato-design.md): Kafka auth.events ingestion + deterministic

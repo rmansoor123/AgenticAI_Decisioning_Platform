@@ -24,7 +24,7 @@ const publishSource = (s) => ({ scans: countBucket(s.scans), messages: countBuck
 // ATO-4 scopes: the marketplace scope is built in; other scopes (ATO) are injected by the gateway / CLI root through the governance
 // extensions (D-m11), so this module never imports a domain. Their sources count events and actions, bucketed like the rest.
 const publishScopedSource = (s) => ({ events: countBucket(s.events), actions: countBucket(s.actions), sellersMissing: countBucket(s.sellersMissing), truncated: s.truncated === true });
-export const fairnessScopes = (extra = extensionFairnessScopes()) => ({ marketplace: { load: loadSellerChecks, rates: null }, ...extra });
+export const fairnessScopes = (extra = extensionFairnessScopes()) => ({ marketplace: { load: loadSellerChecks, rates: null, dimensions: null }, ...extra });
 
 export function fairnessWindow(now, days = 7) {
   const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -36,10 +36,11 @@ export async function runFairnessAudit({ getDb, store, now = new Date(), windowD
   if (!def) throw new Error(`unknown fairness scope: ${String(scope).slice(0, 40)}`);
   load = load ?? def.load;
   rates = rates ?? def.rates;
+  const dimensions = def.dimensions ?? null;
   const window = end ? fairnessWindow(new Date(`${end}T00:00:00.000Z`), windowDays) : fairnessWindow(now, windowDays);
   const { checks, source } = await load(getDb, window);
   // Adapted to the bucketed computeFairness: no exact totals, so the runner publishes bucketed totals and source counts.
-  const result = { ...computeFairness(checks, rates ? { rates } : {}), totals: { checks: countBucket(checks.length), sellers: countBucket(new Set(checks.map(c => c.sellerId)).size) } };
+  const result = { ...computeFairness(checks, { ...(rates ? { rates } : {}), ...(dimensions ? { dimensions } : {}) }), totals: { checks: countBucket(checks.length), sellers: countBucket(new Set(checks.map(c => c.subjectId ?? c.sellerId)).size) } };
   const published = scope === 'marketplace' ? publishSource(source) : publishScopedSource(source);
   const audit = dryRun ? null : await store.record({ ...window, result, source: published, actor, scope });
   return { audit, result, window, source: published, scope };
@@ -72,11 +73,11 @@ export function startFairnessAudits({ store, run, scope = 'marketplace', checkEv
   return { tick, stop };
 }
 
-export const USAGE = `Usage: npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--scope marketplace|ato] [--dry-run]
+export const USAGE = `Usage: npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--scope marketplace|ato|payments] [--dry-run]
   --window-days N  days in the window (1-90, default 7)
   --end DATE       window end (exclusive, UTC midnight); default today
   --actor NAME     recorded on the audit (default $USER)
-  --scope S        marketplace (default) or ato
+  --scope S        marketplace (default), ato or payments
   --dry-run        compute and print; store nothing
   --help, -h       print this and exit (no DB access)
 Free: read-only analytics, no LLM. Requires DB_BACKEND=postgres and migration 021 (unless --dry-run).`;

@@ -4,12 +4,13 @@
  * group keys. For group g with n_g checks: rate_a(g) = |action = a| / n_g for a in flag/escalate/block, actioned(g) =
  * |action != allow| / n_g, on two bases (wouldBe = what enforcement would do; effective = what happened). Reference
  * group per dimension = the eligible group with the largest n (ties: smallest key; 'unknown' never). Eligible = n >= 20
- * checks AND >= 5 distinct sellers; otherwise 'insufficient_data' with no counts, rates or ratios. DR = rate(g)/rate(ref);
+ * checks AND >= 5 distinct subjects (sellers by default; a check may carry `subjectId`, which is counted instead); otherwise 'insufficient_data' with no counts, rates or ratios. DR = rate(g)/rate(ref);
  * alert when DR < 0.8 or DR > 1.25 and the group or the reference has >= 3 events; rate(ref) = 0 -> ratio null and a
  * reference_zero alert when the group has >= 3 events. Alerts are inputs to human policy review only.
  * ATO-4: callers may pass `rates` (config.rates) and array actions (a set of action codes per check); `policyByRate` on a check
  * names the policy behind each rate, and `policyByBasis` ({ wouldBe, effective }: rate -> policy) overrides it per basis
  * (the policy actually recorded on that basis). Without them the output is unchanged.
+ * Payments P4: `config.dimensions` selects the dimension list (default DIMENSIONS); `check.subjectId ?? check.sellerId` is the subject.
  */
 export const FAIRNESS_CONFIG = Object.freeze({ minChecks: 20, minSellers: 5, low: 0.8, high: 1.25, minEvents: 3 });
 export const DIMENSIONS = Object.freeze(['language', 'country', 'account_age']);
@@ -85,10 +86,13 @@ export const sizeBucket = (n) => (n < 50 ? '20-49' : n < 100 ? '50-99' : n < 500
 export const sellerBucket = (n) => (n < 20 ? '5-19' : n < 100 ? '20-99' : '100+');
 
 export function computeFairness(checks, config = {}) {
-  const cfg = { ...FAIRNESS_CONFIG, ...config };
+  const { dimensions: dimConfig, ...configRest } = config;   // the dimension list is not echoed in the result config
+  const cfg = { ...FAIRNESS_CONFIG, ...configRest };
+  const dims = Array.isArray(dimConfig) && dimConfig.length ? dimConfig : DIMENSIONS;
+  const subjectOf = (c) => c.subjectId ?? c.sellerId;
   const rates = Array.isArray(config.rates) && config.rates.length ? config.rates : ACTION_RATES;
   const out = { config: cfg, dimensions: {}, alerts: [] };
-  for (const dim of DIMENSIONS) {
+  for (const dim of dims) {
     const byKey = new Map();
     for (const check of checks) {
       const key = check.groups?.[dim] || UNKNOWN;
@@ -96,7 +100,7 @@ export function computeFairness(checks, config = {}) {
       byKey.get(key).push(check);
     }
     const rows = [...byKey.entries()].map(([key, list]) => {
-      const sellers = new Set(list.map(c => c.sellerId)).size;
+      const sellers = new Set(list.map(subjectOf)).size;
       if (list.length < cfg.minChecks || sellers < cfg.minSellers) return { row: { key, status: 'insufficient_data' }, list };
       const counts = Object.fromEntries(BASES.map(b => [b, countActions(list, b, rates)]));
       const rateOf = Object.fromEntries(BASES.map(b => [b, Object.fromEntries(rates.map(r => [r, round2(counts[b][r] / list.length)]))]));

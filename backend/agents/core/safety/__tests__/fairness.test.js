@@ -226,3 +226,24 @@ describe('configured rates and array actions (ATO-4)', () => {
     expect(Object.keys(d.dimensions.country.groups[0].rates.wouldBe)).toEqual(['flag', 'escalate', 'block', 'actioned']);
   });
 });
+
+describe('dimensions and subjects (plan P4 ruling 20; additive, defaults pinned)', () => {
+  const mk = (i, over = {}) => ({ sellerId: `S${i % 7}`, at: '2026-12-10T12:00:00.000Z', wouldBe: i % 3 ? [] : ['three_ds'], effective: [], groups: { country: i % 2 ? 'US' : 'DE', card_type: i % 4 ? 'credit' : 'prepaid', account_age: 'y2_plus', language: 'en' }, ...over });
+  it('default dimensions and subject field are unchanged', () => {
+    const r = computeFairness(Array.from({ length: 60 }, (_, i) => mk(i)));
+    expect(Object.keys(r.dimensions)).toEqual(['language', 'country', 'account_age']);
+  });
+  it('a dimension list and subjectId are honoured; the minimum cell counts distinct subjects', () => {
+    const checks = Array.from({ length: 60 }, (_, i) => mk(i, { sellerId: undefined, subjectId: `B${i % 4}` }));
+    const r = computeFairness(checks, { rates: ['three_ds', 'actioned'], dimensions: ['country', 'card_type'] });
+    expect(Object.keys(r.dimensions)).toEqual(['country', 'card_type']);
+    expect(r.dimensions.country.groups.length).toBeGreaterThan(0);
+    expect(r.dimensions.country.groups.every(g => g.status === 'insufficient_data')).toBe(true);   // 4 subjects < 5
+    expect(r.config.dimensions).toBeUndefined();
+  });
+  it('with 7 distinct subjects the same cells become eligible', () => {
+    const checks = Array.from({ length: 60 }, (_, i) => mk(i, { sellerId: undefined, subjectId: `B${i % 7}` }));
+    const r = computeFairness(checks, { rates: ['three_ds'], dimensions: ['country'] });
+    expect(r.dimensions.country.groups.every(g => g.status === 'ok')).toBe(true);
+  });
+});
