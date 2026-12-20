@@ -1,12 +1,19 @@
 """Trains pay-risk-v1 (spec section 8; plan P4 rulings 2-10; amendments A1, A18-A21). May read labels (label wall:
 ml-training is outside detection). Offline unless --mlflow is a URI (controller only, Task 14b). Deterministic: fixed params,
 no early-stopping split. Bands are chosen on the calibration split (1101-1106) ONLY (R3); validation and test are reported.
-Writes the STAGING artifacts; the controller places them into the Triton model repository (ruling 2)."""
+Writes the STAGING artifacts; the controller places them into the Triton model repository (ruling 2).
+Final review M1: staging is never overwritten silently. Artifacts are written to a temporary folder beside the target and
+swapped in only when no staged model exists or the new ONNX reproduces the staged sha256 (the 14b retrain refreshes the card
+and report that way); otherwise staging and the report stay untouched, the new artifacts and their report go to the candidate
+folder (default data/candidate/pay-risk-v1/, gitignored) and the CLI exits 5 (staging_sha_mismatch). --replace-staging
+overrides that explicitly."""
 import argparse
 import hashlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 import numpy as np
@@ -213,6 +220,55 @@ class OnnxParityError(Exception):
     code = 'onnx_parity'
 
 
+class StagingShaMismatch(Exception):
+    """The new ONNX does not reproduce the staged sha256; staging was left untouched (CLI exit 5)."""
+
+
+def default_candidate_dir(data_dir):
+    return os.path.join(data_dir, 'candidate', MODEL_NAME)
+
+
+def _staged_sha(out_dir):
+    """None when nothing is staged (no folder or an empty one); else the staged meta.json sha256, or 'unreadable'."""
+    if not os.path.isdir(out_dir) or not os.listdir(out_dir):
+        return None
+    try:
+        with open(os.path.join(out_dir, 'meta.json'), encoding='utf-8') as f:
+            sha = json.load(f).get('sha256')
+        return sha if isinstance(sha, str) and sha else 'unreadable'
+    except Exception:  # noqa: BLE001 — a staged folder we cannot read is never overwritten without the flag
+        return 'unreadable'
+
+
+def _write_json(path, obj):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, indent=2)
+        f.write('\n')
+
+
+def _replace_dir(target, write):
+    """Writes a fresh folder with write(tmp) next to target, then swaps it in (rename; the old folder is removed after the
+    swap). A failing write removes the temporary folder and leaves target as it was."""
+    target = os.path.abspath(target)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix='.%s.tmp-' % os.path.basename(target), dir=parent)
+    try:
+        write(tmp)
+        os.chmod(tmp, 0o755)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    old = None
+    if os.path.exists(target):
+        old = tempfile.mkdtemp(prefix='.%s.old-' % os.path.basename(target), dir=parent)
+        os.rmdir(old)
+        os.rename(target, old)
+    os.rename(tmp, target)
+    if old:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 def _mlflow_soft(fn, state):
     try:
         return fn()
@@ -230,7 +286,7 @@ def _band_evidence(cal_rows, cal_scores, bands, grey_picked, high_picked):
             'benignScores': benign}
 
 
-def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT, mlflow=None, opener=None):
+def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT, mlflow=None, opener=None, candidate_dir=None, replace_staging=False):
     defs = F.load_defs()
     ids = F.model_feature_ids(defs)
     head = D.load_manifest(data_dir)
@@ -302,27 +358,31 @@ def train(data_dir=DEFAULT_DATA, out_dir=DEFAULT_OUT, report_path=DEFAULT_REPORT
                 uploads[rel] = _mlflow_soft(lambda: client.upload_artifact(run_id, art, rel, data), {'status': ''}) or 'failed'
             mlstate['artifacts'] = uploads
             _mlflow_soft(lambda: client.finish(run_id, 'FINISHED' if mlstate['status'] == 'ok' else 'FAILED'), mlstate)
-    os.makedirs(os.path.join(out_dir, '1'), exist_ok=True)
-    with open(os.path.join(out_dir, '1', 'model.onnx'), 'wb') as f:
-        f.write(onnx_bytes)
-    with open(os.path.join(out_dir, 'config.pbtxt'), 'w', encoding='utf-8') as f:
-        f.write(config_pbtxt(len(ids)))
-    with open(os.path.join(out_dir, 'meta.json'), 'w', encoding='utf-8') as f:
-        json.dump(meta, f, indent=2)
-        f.write('\n')
-    with open(os.path.join(out_dir, 'model_card.json'), 'w', encoding='utf-8') as f:
-        json.dump(card, f, indent=2)
-        f.write('\n')
+    def write_artifacts(d, with_report=False):
+        os.makedirs(os.path.join(d, '1'), exist_ok=True)
+        with open(os.path.join(d, '1', 'model.onnx'), 'wb') as f:
+            f.write(onnx_bytes)
+        with open(os.path.join(d, 'config.pbtxt'), 'w', encoding='utf-8') as f:
+            f.write(config_pbtxt(len(ids)))
+        _write_json(os.path.join(d, 'meta.json'), meta)
+        _write_json(os.path.join(d, 'model_card.json'), card)
+        if with_report:
+            _write_json(os.path.join(d, '%s-training.json' % MODEL_NAME), report)
     result = {'model': MODEL_NAME, 'sha256': sha, 'sizeBytes': len(onnx_bytes), 'featuresVersion': defs['version'], 'exportVersion': manifest['version'],
               'params': PARAMS, 'bands': bands, 'bandRule': meta['bandRule'], 'onnxParity': sig3(parity),
               'splits': {n: {'seeds': rng(n), 'rows': len(splits[n]), 'positives': int(mats[n][1].sum())} for n in D.SPLITS},
               'labels': card['labels'], 'labelNoise': noise,
               'metrics': metrics, 'leaveOnePatternOut': lopo, 'mlflow': mlstate, 'bandEvidence': evidence}
     report = dict(result, bandEvidence={k: v for k, v in evidence.items() if k != 'benignScores'})
+    staged = _staged_sha(out_dir)
+    if staged is not None and staged != sha and not replace_staging:
+        cand = candidate_dir or default_candidate_dir(data_dir)
+        _replace_dir(cand, lambda d: write_artifacts(d, with_report=True))
+        raise StagingShaMismatch('new sha256 %s differs from the staged %s; staging and the report are untouched; candidate kept at %s'
+                                 % (sha[:12], staged[:12], cand))
+    _replace_dir(out_dir, write_artifacts)
     os.makedirs(os.path.dirname(os.path.abspath(report_path)), exist_ok=True)
-    with open(report_path, 'w', encoding='utf-8') as f:
-        json.dump(report, f, indent=2)
-        f.write('\n')
+    _write_json(report_path, report)
     return result
 
 
@@ -332,9 +392,14 @@ def main(argv=None):
     ap_.add_argument('--out', default=DEFAULT_OUT)
     ap_.add_argument('--report', default=DEFAULT_REPORT)
     ap_.add_argument('--mlflow', default='none', help="'none' or an http(s) MLflow URI")
+    ap_.add_argument('--candidate', default=None, help='where a model that does not reproduce the staged sha256 is kept (default: <data>/candidate/pay-risk-v1)')
+    ap_.add_argument('--replace-staging', action='store_true', help='replace a staged model with another sha256 (explicit; the P4 benchmark and held-out pins then refuse it)')
     a = ap_.parse_args(argv)
     try:
-        r = train(a.data, a.out, a.report, mlflow=None if a.mlflow == 'none' else a.mlflow)
+        r = train(a.data, a.out, a.report, mlflow=None if a.mlflow == 'none' else a.mlflow, candidate_dir=a.candidate, replace_staging=a.replace_staging)
+    except StagingShaMismatch as e:
+        print('staging_sha_mismatch: %s' % str(e)[:400], file=sys.stderr)
+        return 5
     except D.ParityMismatch as e:
         print('parity_mismatch: %s' % str(e)[:200], file=sys.stderr)
         return 2

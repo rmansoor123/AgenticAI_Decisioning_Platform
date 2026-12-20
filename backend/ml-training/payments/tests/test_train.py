@@ -314,3 +314,63 @@ def test_committed_staging_artifacts_are_consistent():
     assert card['bandSeeds'] == '1101-1106' and meta['bandSeeds'] == [1101, 1102, 1103, 1104, 1105, 1106]
     assert card['mlflowRunId'] is None and report['mlflow']['status'] == 'off'
     assert report['onnxParity'] <= 1e-5
+
+
+def _fake_staging(d, sha='ab' * 32):
+    os.makedirs(os.path.join(str(d), '1'), exist_ok=True)
+    (d / '1' / 'model.onnx').write_bytes(b'not the new model')
+    (d / 'meta.json').write_text(json.dumps({'sha256': sha}) + '\n')
+    (d / 'config.pbtxt').write_text('old\n')
+    (d / 'model_card.json').write_text(json.dumps({'sha256': sha}) + '\n')
+    return {p: (d / p).read_bytes() for p in ('1/model.onnx', 'meta.json', 'config.pbtxt', 'model_card.json')}
+
+
+def test_staging_with_another_sha_is_never_overwritten(tmp_path):
+    """Final review M1: a retrain that does not reproduce the staged sha256 leaves staging and the committed report untouched,
+    keeps the new artifacts (and their report) in the candidate folder, and exits 5 (staging_sha_mismatch)."""
+    data = tmp_path / 'data'
+    write_export(str(data))
+    staging, cand, report = tmp_path / 'staging', tmp_path / 'cand', tmp_path / 'r.json'
+    before = _fake_staging(staging)
+    try:
+        T.train(str(data), str(staging), str(report), candidate_dir=str(cand))
+    except T.StagingShaMismatch as e:
+        assert 'abababababab' in str(e)
+    else:
+        raise AssertionError('expected StagingShaMismatch')
+    assert {p: (staging / p).read_bytes() for p in before} == before          # staging byte-identical
+    assert not report.exists()                                                # the committed report is not rewritten
+    meta = json.loads((cand / 'meta.json').read_text())
+    assert hashlib.sha256((cand / '1' / 'model.onnx').read_bytes()).hexdigest() == meta['sha256'] != 'ab' * 32
+    assert json.loads((cand / 'pay-risk-v1-training.json').read_text())['sha256'] == meta['sha256']
+    assert sorted(os.listdir(str(tmp_path))) == ['cand', 'data', 'staging']   # no temporary folder left behind
+    # the CLI exits 5 and still leaves staging alone
+    assert T.main(['--data', str(data), '--out', str(staging), '--report', str(report), '--candidate', str(cand)]) == 5
+    assert {p: (staging / p).read_bytes() for p in before} == before and not report.exists()
+
+
+def test_replace_staging_flag_and_a_reproduced_sha_replace_staging(tmp_path):
+    data = tmp_path / 'data'
+    write_export(str(data))
+    staging, report = tmp_path / 'staging', tmp_path / 'r.json'
+    _fake_staging(staging)
+    # explicit flag: replaces a staging folder with another sha
+    assert T.main(['--data', str(data), '--out', str(staging), '--report', str(report), '--candidate', str(tmp_path / 'cand'), '--replace-staging']) == 0
+    meta = json.loads((staging / 'meta.json').read_text())
+    sha = hashlib.sha256((staging / '1' / 'model.onnx').read_bytes()).hexdigest()
+    assert sha == meta['sha256'] and json.loads(report.read_text())['sha256'] == sha
+    assert not (tmp_path / 'cand').exists()
+    # the 14b path: a retrain that reproduces the staged sha refreshes staging (card / report) without any flag
+    card_path = staging / 'model_card.json'
+    card = json.loads(card_path.read_text())
+    card['trainedAt'] = '2000-01-01T00:00:00.000Z'
+    card_path.write_text(json.dumps(card) + '\n')
+    report.unlink()
+    r = T.train(str(data), str(staging), str(report), candidate_dir=str(tmp_path / 'cand'))
+    assert r['sha256'] == sha and json.loads(card_path.read_text())['trainedAt'] != '2000-01-01T00:00:00.000Z'
+    assert report.exists() and not (tmp_path / 'cand').exists()
+    assert sorted(os.listdir(str(tmp_path))) == ['data', 'r.json', 'staging']   # the swap leaves no temporary or old folder
+
+
+def test_default_candidate_folder_is_inside_the_gitignored_data_folder():
+    assert T.default_candidate_dir('/x/data') == os.path.join('/x/data', 'candidate', 'pay-risk-v1')
