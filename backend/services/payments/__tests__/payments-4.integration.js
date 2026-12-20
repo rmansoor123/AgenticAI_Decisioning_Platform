@@ -75,15 +75,22 @@ import { replayPaymentsPlan } from '../../../evaluation/payments/replay.js';
 import { gatherRunInputs } from '../../../evaluation/payments/replay-run.js';
 import { finalTickIso } from '../../../evaluation/payments/intelligence-eval.js';
 import { runBenchmark } from '../../../evaluation/payments/benchmark.js';
+import { PAY_CALIBRATION_SEEDS, PAY_SPENT_HELD_OUT_RANGES, PAY_INTELLIGENCE_HELD_OUT_SEEDS, PAY_BENCHMARK_SEEDS, PAY_TRAINING_SPLITS, PAY_PARITY_SEED } from '../../../evaluation/payments/seeds.js';
 import { assertGatewayStopped } from './helpers/gateway-guard.js';
 import { snapshotSafety, countTables, stripProductionEvidence } from '../../ato/__tests__/helpers/stack.js';
 
 const tag = randomBytes(3).toString('hex');
 const KEPT_RUNS = Object.freeze(['PSIM-1616_20261216T2231', 'PSIM-2626_20261217T0337', 'PSIM-3636_20261218T0139']);
-const KEPT_SEEDS = Object.freeze([1616, 2626, 3636, 4646]);   // 4646: the P4 kept run 14b makes
+const KEPT_SEEDS = Object.freeze([1616, 2626, 3636, 4646]);   // 4646: the P4 kept run 14b makes (its timestamp is assigned in 14b)
+const KEPT_PREFIXES = Object.freeze(KEPT_SEEDS.map(s => `PSIM-${s}_`));   // fix round 1 M3: kept runs matched by prefix too
+/** Fix round 1 M2: every evaluation seed (calibration, reference and spent held-out sets, the P4 held-out 1701-1706 and benchmark
+ *  1801-1806, the training / validation / test worlds 2001-2060, the parity fixture) is refused: the suite would otherwise
+ *  ingest that world into live tables and read its labels. The plan gives the integration suite none of them (default 1646). */
+const EVAL_SEEDS = new Set([...PAY_CALIBRATION_SEEDS, ...PAY_SPENT_HELD_OUT_RANGES, ...PAY_INTELLIGENCE_HELD_OUT_SEEDS, ...PAY_BENCHMARK_SEEDS, ...Object.values(PAY_TRAINING_SPLITS).flatMap(x => x.seeds), PAY_PARITY_SEED]);
 const SEED = Number(process.env.PAYMENTS_IT_SEED ?? 1646);   // 0-9999 (run ids stay under 13 digits in a row)
 if (!Number.isInteger(SEED) || SEED < 0 || SEED > 9999) throw new Error('PAYMENTS_IT_SEED must be an integer 0-9999');
 if (KEPT_SEEDS.includes(SEED)) throw new Error(`PAYMENTS_IT_SEED ${SEED} is a kept run's seed; pick another (default 1646)`);
+if (EVAL_SEEDS.has(SEED)) throw new Error(`PAYMENTS_IT_SEED ${SEED} is an evaluation seed (calibration, held-out, benchmark, training or parity); pick another (default 1646)`);
 const ANCHOR_MS = Math.floor(Date.now() / 60000) * 60000;
 const RUN_ID = simRunIdFor(SEED, ANCHOR_MS);
 const BUYERS = 60;
@@ -132,7 +139,13 @@ async function nonRunCampaignRows() {
   const rows = await queryAllWhere(getDbOps(), CAMPAIGN_TABLE, '', [], (c) => !runIdsOf(c).includes(RUN_ID));
   return Object.fromEntries(rows.map(c => [c.campaignId, JSON.stringify(c)]).sort(([a], [b]) => a.localeCompare(b)));
 }
-async function keptRunCounts() { return Object.fromEntries(await Promise.all(KEPT_RUNS.map(async r => [r, await countRunRows({ getDb: getDbOps, runId: r })]))); }
+/** The kept runs: the three named ones plus every stored run id carrying a kept seed's prefix (PSIM-4646_<ts> once 14b made it). */
+async function resolveKeptRuns() {
+  const found = await queryAllWhere(getDbOps(), 'pay_checkouts', '', [], (c) => typeof c.runId === 'string' && KEPT_PREFIXES.some(p => c.runId.startsWith(p)));
+  return [...new Set([...KEPT_RUNS, ...found.map(c => c.runId)])].sort();
+}
+let keptRuns = [...KEPT_RUNS];
+async function keptRunCounts() { return Object.fromEntries(await Promise.all(keptRuns.map(async r => [r, await countRunRows({ getDb: getDbOps, runId: r })]))); }
 async function neo4jRun(query, params = {}) {
   const session = getNeo4jDriver().session();
   try { return await session.run(query, params); } finally { await session.close(); }
@@ -232,10 +245,12 @@ beforeAll(async () => {
   safetyBefore = await snapshotSafety(db());
   tablesBefore = await countTables(db(), WHOLE_TABLES);
   liveCampaignsBefore = await nonRunCampaignRows();
+  keptRuns = await resolveKeptRuns();
+  if (keptRuns.includes(RUN_ID)) throw new Error('payments-4.integration: the run id equals a kept run id');
   keptBefore = await keptRunCounts();
   redisSizeBefore = await getRedisClient().dbsize();
   neo4jBefore = await neo4jCounts();
-  console.log(`[payments-4] start: ${RUN_ID}; tables ${JSON.stringify(tablesBefore)}; redis dbsize ${redisSizeBefore}; neo4j ${JSON.stringify(neo4jBefore)}; non-run campaigns ${Object.keys(liveCampaignsBefore).length}; test key id differs from live: ${liveKeyId ? 'yes' : 'no live key configured'}`);
+  console.log(`[payments-4] start: ${RUN_ID}; tables ${JSON.stringify(tablesBefore)}; redis dbsize ${redisSizeBefore}; neo4j ${JSON.stringify(neo4jBefore)}; non-run campaigns ${Object.keys(liveCampaignsBefore).length}; kept runs ${keptRuns.join(',')}; test key id differs from live: ${liveKeyId ? 'yes' : 'no live key configured'}`);
 
   unsubscribe = getEventBus().subscribe('*', (event) => { bus.push(event); });
   getEventBus().publish(PROBE_TYPE, { probe: tag });   // proves the subscription sees events (the leak checks are not vacuous)
@@ -483,8 +498,12 @@ describe('Payments P4 on the production stack (Triton model, Redis counters, Neo
       expect(runBuyers.filter(b => json.includes(b))).toEqual([]);
     }
 
+    // fix round 1 M4: the admin gate runs before the lookup, so the 401 checks never depend on the run having a campaign
+    const NO_SUCH = 'PCX-AAAAAAAAAAAAAAAA';
+    for (const p of [`/risk/intelligence/campaigns/${NO_SUCH}`, `/risk/intelligence/campaigns/${NO_SUCH}/graph`, '/risk/intelligence/campaigns', '/risk/model/drift']) expect((await call(p)).status, p).toBe(401);
+    expect((await call(`/risk/intelligence/campaigns/${NO_SUCH}`, { admin: true })).status).toBe(404);   // positive control: the token passes the gate
     const campaigns = await runCampaigns();
-    if (!campaigns.length) { console.log('[payments-4] admin campaign views not exercised: the run produced no campaign'); return; }
+    if (!campaigns.length) { console.log('[payments-4] admin campaign detail / graph not exercised: the run produced no campaign (401 checks ran)'); return; }
     const id = campaigns[0].campaignId;
     expect((await call(`/risk/intelligence/campaigns/${id}`)).status).toBe(401);
     expect((await call(`/risk/intelligence/campaigns/${id}/graph`)).status).toBe(401);
@@ -545,10 +564,10 @@ describe('Payments P4 on the production stack (Triton model, Redis counters, Neo
     const after = new Set(await scanKeys(redis, '*'));
     const added = [...after].filter(k => !keys.has(k));
     const removed = [...keys].filter(k => !after.has(k));
-    expect(added).toEqual([]);
-    expect(await redis.dbsize()).toBe(size - removed.length);
+    expect(added).toEqual([]);   // fix round 1 M1: the assertion; DBSIZE also counts expired-but-unreclaimed keys, so it is logged only
+    const sizeAfter = await redis.dbsize();
     expect(await neo4jCounts()).toEqual(graphCounts);
-    console.log(`[payments-4] benchmark smoke: ${Object.entries(reports).map(([c, r]) => `${c} blocked $${r.metrics.fraudBlockedUsd.total}`).join(', ')}; redis dbsize ${size} -> ${size - removed.length} (${removed.length} expired by TTL, 0 added); tables and neo4j unchanged`);
+    console.log(`[payments-4] benchmark smoke: ${Object.entries(reports).map(([c, r]) => `${c} blocked $${r.metrics.fraudBlockedUsd.total}`).join(', ')}; redis dbsize ${size} -> ${sizeAfter} (${removed.length} keys vanished by TTL, 0 added; expected ${size - removed.length} if no other key was reclaimed); tables and neo4j unchanged`);
   }, 600000);
 
   it('cleanup by run id: zero run rows (pay_campaigns included), zero run nodes in Neo4j; kept runs and whole-table counts as at start', async () => {
@@ -559,6 +578,10 @@ describe('Payments P4 on the production stack (Triton model, Redis counters, Neo
     await service.stop({ timeoutMs: 5000 });
     await sleep(1000);
     const counterKeys = runCounterKeys(await runCheckouts());   // read before the rows are deleted
+    // fix round 1 M5: the run's own infrastructure keys (graph kinds), read before the rows are deleted
+    const runInfra = [...new Set((await runCheckouts()).flatMap(c => { const k = infraKeysOf(hasher, storedKeySource(c)); return ['card', 'device', 'ip', 'shipping'].map(x => k[x]).filter(Boolean); }))];
+    expect(runInfra.length).toBeGreaterThan(0);
+    expect(num((await neo4jRun('MATCH (i:PayInfra) WHERE i.key IN $keys RETURN count(i) AS n', { keys: runInfra })).records[0].get('n'))).toBeGreaterThan(0);   // non-vacuous: the tick wrote them
     const pre = await countRunRows({ getDb: getDbOps, runId: RUN_ID });
     for (const t of ['pay_cards', 'pay_checkouts', 'pay_scores', 'pay_ground_truth', 'pay_actions']) expect(pre[t], `${t} rows before cleanup`).toBeGreaterThan(0);
     const result = await cleanupRun({ getDb: getDbOps, runId: RUN_ID, graph });
@@ -576,6 +599,8 @@ describe('Payments P4 on the production stack (Triton model, Redis counters, Neo
     expect(await nonRunCampaignRows()).toEqual(liveCampaignsBefore);   // cleanup touched no live or kept-run campaign
     const graphAfter = await neo4jCounts();
     expect(graphAfter.PayAccount).toBe(neo4jBefore.PayAccount);
+    expect(num((await neo4jRun('MATCH (i:PayInfra) WHERE i.key IN $keys RETURN count(i) AS n', { keys: runInfra })).records[0].get('n'))).toBe(0);   // M5: the run's own infrastructure is gone
+    expect(graphAfter.PayInfra).toBeLessThanOrEqual(neo4jBefore.PayInfra);   // global orphan pruning can only lower it
     expect(graphAfter.AtoAccount).toBe(neo4jBefore.AtoAccount);
     expect(graphAfter.AtoInfra).toBe(neo4jBefore.AtoInfra);
     // Redis: no delete by design (ruling 23); the run's keys stay until their TTL (test key only, keyed values only)
