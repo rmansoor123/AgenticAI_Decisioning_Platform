@@ -25,6 +25,8 @@
  * counterPoints, ACTIVE campaign membership lifts to grey, both capped at grey (core applyBoost). The boost parameters ride with
  * the hook result (campaign.boost); this module never imports the campaign config, so a bad campaign file can never break
  * prevention, and without parameters the boost is skipped. record.campaign keeps codes only (version code + hit codes).
+ * Final review M5: the boost and the blend run in their own try; a throw there keeps the deterministic band (reason
+ * intelligence_error, counted intelligenceFailed) and never drops the deterministic action records.
  */
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
@@ -68,7 +70,7 @@ export class PaymentsExecutor {
     Object.assign(this, { getDb, getRegistry, getControls, getAudit, config, clock, log, timeoutMs });
     this.actions = new ActionStore({ getDb });
     this.holds = new HoldStore({ getDb });
-    this.stats = { decided: 0, wouldHave: 0, flagged: 0, reviewQueued: 0, executed: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, holdsPlaced: 0, holdsExisting: 0, holdFailed: 0, heldMatches: 0, liabilitySettled: 0, liabilityConflicts: 0, auditFailed: 0 };
+    this.stats = { decided: 0, wouldHave: 0, flagged: 0, reviewQueued: 0, executed: 0, deduped: 0, policyOff: 0, failed: 0, lastFailureCode: null, holdsPlaced: 0, holdsExisting: 0, holdFailed: 0, heldMatches: 0, liabilitySettled: 0, liabilityConflicts: 0, auditFailed: 0, intelligenceFailed: 0 };
     this.rollup = { counts: {}, total: 0, since: null };
     this._queue = Promise.resolve();
     this._depth = 0;
@@ -161,20 +163,7 @@ export class PaymentsExecutor {
       // Plan P4 ruling 8: the model blends on pass 1 only, raise-only, at most high, and only when TS-PAY-MODEL's resolved
       // mode enforces (flag / escalate / block); shadow, draft, retired, unknown and every forced-shadow fallback record a
       // would-raise code and never change the band.
-      let eff = { band: given, reasons: [] };
-      const camp = basis === 'deterministic' ? sanitizeCampaign(campaign) : null;
-      // Plan P4 ruling 15: the campaign boost first (pass 1 only, capped at grey, raise-only); skipped without parameters (A7).
-      if (camp && campaign?.boost) {
-        const b = applyBoost(eff, { hits: camp.hits, score: Number.isFinite(score?.value) ? score.value : null, bands: score?.bands ?? null, boost: campaign.boost });
-        eff = { band: b.band, reasons: b.reasons };
-      }
-      let modelInfo = null;
-      if (basis === 'deterministic' && model) {
-        const m = modes[PAYMENTS_MODEL_POLICY_ID];
-        const r = applyModel(eff, { model, mode: m.mode });
-        eff = { band: r.band, reasons: r.reasons };
-        modelInfo = { version: codeOrNull(model.version), value: Number.isFinite(model.value) ? model.value : null, band: BANDS.includes(model.band) ? model.band : null, status: MODEL_STATUS.includes(model.status) ? model.status : null, reason: codeOrNull(model.reason), mode: m.mode, fallback: m.fallback ?? null, wouldRaise: r.wouldRaise, raised: r.raised };
-      }
+      const { eff, modelInfo, camp } = this._intelligence({ given, basis, score, model, campaign, modes, checkoutId: ctx.checkoutId });
       const extra = { model: modelInfo, campaign: camp };
       const picked = selectActions({ band: eff.band, amount: checkout.amount, raw }, this.config).map(p => ({ ...p, reasonCodes: [...p.reasonCodes, ...eff.reasons], holds: [...p.holds] }));
       if (basis === 'deterministic') await this._matchHolds(checkout, picked, modes, scope);
@@ -187,6 +176,34 @@ export class PaymentsExecutor {
     } catch (err) {
       if (!ctx.aborted) this._fail(ctx.checkoutId, err);   // a timed-out run was already counted
       return [];
+    }
+  }
+
+  /** The intelligence steps of pass 1 in their OWN try (final review M5): the campaign boost first (ruling 15; pass 1 only,
+   *  capped at grey, raise-only; skipped without parameters, A7), then the model blend (ruling 8). Any throw here falls back to
+   *  the deterministic band with reason intelligence_error and no campaign / model key, counts intelligenceFailed and logs a
+   *  code only; it never reaches the deterministic decision's try, so the action records still land (fail-open). */
+  _intelligence({ given, basis, score, model, campaign, modes, checkoutId }) {
+    try {
+      let eff = { band: given, reasons: [] };
+      const camp = basis === 'deterministic' ? sanitizeCampaign(campaign) : null;
+      if (camp && campaign?.boost) {
+        const b = applyBoost(eff, { hits: camp.hits, score: Number.isFinite(score?.value) ? score.value : null, bands: score?.bands ?? null, boost: campaign.boost });
+        eff = { band: b.band, reasons: b.reasons };
+      }
+      let modelInfo = null;
+      if (basis === 'deterministic' && model) {
+        const m = modes[PAYMENTS_MODEL_POLICY_ID];
+        const r = applyModel(eff, { model, mode: m.mode });
+        eff = { band: r.band, reasons: r.reasons };
+        modelInfo = { version: codeOrNull(model.version), value: Number.isFinite(model.value) ? model.value : null, band: BANDS.includes(model.band) ? model.band : null, status: MODEL_STATUS.includes(model.status) ? model.status : null, reason: codeOrNull(model.reason), mode: m.mode, fallback: m.fallback ?? null, wouldRaise: r.wouldRaise, raised: r.raised };
+      }
+      return { eff, modelInfo, camp };
+    } catch (err) {
+      this.stats.intelligenceFailed++;
+      const id = typeof checkoutId === 'string' && checkoutId ? checkoutId : 'a checkout';
+      this.log(`[payments] intelligence step failed for ${id}: ${errorCode(err)}`);
+      return { eff: { band: given, reasons: ['intelligence_error'] }, modelInfo: null, camp: null };
     }
   }
 

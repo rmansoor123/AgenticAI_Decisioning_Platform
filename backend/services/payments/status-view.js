@@ -53,7 +53,9 @@ export const PREVENTION_STATUS_KEYS = Object.freeze({
   skippedBreaker: 'count', skippedQueueFull: 'count', issuersSkipped: 'count', breakerTrips: 'count', breakerState: 'code', consecutiveFailures: 'count',
   // final fix: the hand-off (I1: step latency, passes in flight, background failures), M3 and the settle sweep (M6)
   stepLatencyMs: 'latency', inFlight: 'count', passFailed: 'count', agentRowMissing: 'count',
-  sweeps: 'count', settleSwept: 'count', sweepSkipped: 'count', sweepFailed: 'count'
+  sweeps: 'count', settleSwept: 'count', sweepSkipped: 'count', sweepFailed: 'count',
+  // P4 final review M5: intelligence steps (boost / model blend) that threw and fell back to the deterministic band
+  intelligenceFailed: 'count'
 });
 /** prevention.status().review is served through its own whitelist (REVIEW_STATUS_KEYS), never nested. */
 export const PREVENTION_STATUS_WITHHELD = Object.freeze(['review']);
