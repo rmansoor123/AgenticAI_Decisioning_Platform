@@ -150,7 +150,9 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Payments Overview', href: '/payments' },
         { name: 'Payment Checkouts', href: '/payments/checkouts' },
         { name: 'Payment Disputes', href: '/payments/disputes' },
-        { name: 'Payment Losses', href: '/payments/losses' }
+        { name: 'Payment Losses', href: '/payments/losses' },
+        { name: 'Payment Campaigns', href: '/payments/campaigns' },
+        { name: 'Payments Benchmark', href: '/payments/benchmark' }
       ]
     },
     {

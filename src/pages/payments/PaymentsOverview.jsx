@@ -6,6 +6,7 @@ import PaymentsScoresCard from '../../components/payments/PaymentsScoresCard'
 import IssuerOutcomesCard from '../../components/payments/IssuerOutcomesCard'
 import PreventionCard from '../../components/payments/PreventionCard'
 import DisputesOverviewCard from '../../components/payments/disputes/DisputesOverviewCard'
+import IntelligenceCard from '../../components/payments/intelligence/IntelligenceCard'
 import { paymentsRequest } from '../../components/payments/paymentsApi'
 import { errorText } from '../../components/payments/paymentsFormat'
 
@@ -44,6 +45,7 @@ export default function PaymentsOverview() {
       <IssuerOutcomesCard data={data} error={error} />
       <PreventionCard data={data} error={error} />
       <DisputesOverviewCard data={data} error={error} />
+      <IntelligenceCard intelligence={data?.intelligence} migrationRequired={data?.intelligenceMigrationRequired === true} />
     </div>
   )
 }

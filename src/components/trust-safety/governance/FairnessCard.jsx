@@ -5,7 +5,9 @@ import { govRequest } from './govApi'
 import { languageDerived, ratioText } from './govFormat'
 import { arr, obj } from '../lab/labUtils'
 
-const DIM_LABEL = { language: 'Language', country: 'Country', account_age: 'Account age at check time' }
+const DIM_LABEL = { language: 'Language', country: 'Country', account_age: 'Account age at check time', card_type: 'Card type' }
+// A29: a payments audit counts buyers (the scope's subjectLabel); older audits and the marketplace count sellers.
+const SUBJECT_BY_SCOPE = { payments: 'buyers' }
 const rate = (x) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(2) : '—')
 
 /** Weekly fairness audits (spec §8). Published values are buckets and 2 dp rates; alerts are shown exactly as the server decided them. */
@@ -20,8 +22,12 @@ export default function FairnessCard() {
     return () => { live = false }
   }, [])
   const latest = data?.latest
-  const d = obj(obj(latest?.dimensions)[dim])
   const cfg = obj(latest?.config)
+  const subjectLabel = typeof latest?.subjectLabel === 'string' ? latest.subjectLabel : SUBJECT_BY_SCOPE[latest?.scope] ?? 'sellers'
+  const subjects = latest?.totals?.[subjectLabel] ?? latest?.totals?.sellers
+  const dims = Object.keys(latest?.dimensions ? obj(latest.dimensions) : DIM_LABEL)
+  const shownDim = dims.includes(dim) || !dims.length ? dim : dims[0]
+  const d = obj(obj(latest?.dimensions)[shownDim])
   return (
     <section id="fairness" className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><Scale className="h-4 w-4" />Fairness audits</h2>
@@ -35,17 +41,17 @@ export default function FairnessCard() {
       {latest && (
         <>
           <p className="text-xs text-gray-400">
-            {String(latest.windowStart).slice(0, 10)} to {String(latest.windowEnd).slice(0, 10)} · checks {String(latest.totals?.checks ?? '—')} from sellers {String(latest.totals?.sellers ?? '—')}
+            {String(latest.windowStart).slice(0, 10)} to {String(latest.windowEnd).slice(0, 10)} · checks {String(latest.totals?.checks ?? '—')} from {subjectLabel} {String(subjects ?? '—')}
             {latest.source?.truncated ? <span className="text-amber-300"> · truncated window</span> : null}
-            {latest.source?.sellersMissing && latest.source.sellersMissing !== '0' ? ` · seller records missing: ${String(latest.source.sellersMissing)}` : ''}
+            {latest.source?.sellersMissing && latest.source.sellersMissing !== '0' ? ` · ${subjectLabel} records missing: ${String(latest.source.sellersMissing)}` : ''}
           </p>
           <div className="my-2 flex flex-wrap gap-2 text-xs">
-            {Object.keys(DIM_LABEL).map(k => <button key={k} type="button" onClick={() => setDim(k)} className={`rounded border px-2 py-0.5 ${dim === k ? 'border-sky-500 text-sky-200' : 'border-gray-700 text-gray-300'}`}>{k}</button>)}
+            {dims.map(k => <button key={k} type="button" onClick={() => setDim(k)} className={`rounded border px-2 py-0.5 ${shownDim === k ? 'border-sky-500 text-sky-200' : 'border-gray-700 text-gray-300'}`}>{k}</button>)}
             <span className="mx-2 text-gray-600">|</span>
             {['wouldBe', 'effective'].map(b => <button key={b} type="button" onClick={() => setBasis(b)} className={`rounded border px-2 py-0.5 ${basis === b ? 'border-sky-500 text-sky-200' : 'border-gray-700 text-gray-300'}`}>{b === 'wouldBe' ? 'would-be (enforcement if promoted)' : 'effective'}</button>)}
           </div>
           <div className="text-[11px] text-gray-500">
-            {DIM_LABEL[dim]}{dim === 'language' && languageDerived(d) ? ' (derived from country)' : ''} · reference: <span className="font-mono text-gray-300">{String(d.reference ?? '—')}</span>{d.referenceSize ? ` (${String(d.referenceSize)})` : ''}
+            {DIM_LABEL[shownDim] ?? shownDim}{shownDim === 'language' && languageDerived(d) ? ' (derived from country)' : ''} · reference: <span className="font-mono text-gray-300">{String(d.reference ?? '—')}</span>{d.referenceSize ? ` (${String(d.referenceSize)})` : ''}
             {d.insufficientGroups ? ` · groups with insufficient data: ${String(d.insufficientGroups)}` : ''}
           </div>
           <div className="mt-2 overflow-x-auto">

@@ -18,6 +18,8 @@ import PaymentsOverview from './pages/payments/PaymentsOverview'
 import Checkouts from './pages/payments/Checkouts'
 import Disputes from './pages/payments/Disputes'
 import Losses from './pages/payments/Losses'
+import PaymentCampaigns from './pages/payments/Campaigns'
+import PaymentsBenchmark from './pages/payments/PaymentsBenchmark'
 import Shipping from './pages/Shipping'
 import AgenticAI from './pages/AgenticAI'
 import Onboarding from './pages/Onboarding'
@@ -238,6 +240,8 @@ function App() {
           <Route path="/payments/checkouts" element={<Checkouts />} />
           <Route path="/payments/disputes" element={<Disputes />} />
           <Route path="/payments/losses" element={<Losses />} />
+          <Route path="/payments/campaigns" element={<PaymentCampaigns />} />
+          <Route path="/payments/benchmark" element={<PaymentsBenchmark />} />
           <Route path="/shipping" element={<Shipping />} />
           <Route path="/shipping/live" element={<ShippingLive />} />
           <Route path="/agents" element={<AgenticAI />} />
