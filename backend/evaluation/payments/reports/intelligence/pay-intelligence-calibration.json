@@ -382,7 +382,7 @@
     "The boost is measured with the P2 rules (pay-actions-v2): a grey checkout below $100 fires nothing, so the boost changes friction only from $100.",
     "The model bands (greyFrom / highFrom) were chosen on the calibration seeds 1101-1106, so model grey / high rates on those seeds are in-sample for the bands; only the held-out run 1701-1706 is out of sample.",
     "TS-PAY-MODEL is in shadow in every replay (as configured): the model is reported beside the rules and never blends here; the blended configuration is the benchmark's rules_model.",
-    "Campaign ticks run every graph.tickMs of simulated time when a checkout passes the boundary (a tick at T sees checkouts before T only), plus one final tick at the window end for the campaign outcome counts; the final tick cannot boost anything.",
+    "Campaign ticks run every graph.tickMs of simulated time when a checkout passes the boundary (a tick at T sees checkouts before T only), plus one final tick just after the run's last checkout (never before the anchor) for the campaign outcome counts; the final tick cannot boost anything.",
     "A campaign member is an attack account when any of its checkouts belongs to a ground-truth label (any pattern, friendly fraud included); minutes to detection use the first campaign holding any of the label's accounts and can be negative when an account was already in a campaign before the label began."
   ]
 }

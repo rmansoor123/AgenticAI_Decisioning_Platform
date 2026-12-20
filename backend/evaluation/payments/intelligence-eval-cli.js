@@ -1,7 +1,8 @@
 // backend/evaluation/payments/intelligence-eval-cli.js
 // npm run payments:evaluate-intelligence -- [--seeds a,b] [--write] | --held-out   (free, offline, $0; plan P4 ruling 16)
 // Default: the calibration seeds 1101-1106, printed (with --write: stored as the calibration report). --held-out (controller
-// only, ONCE): the held-out seeds 1701-1706, written to the write-once held-out report; refused when that report exists. An
+// only, ONCE): the held-out seeds 1701-1706, written (inside the library call) to the write-once held-out report before
+// anything is printed; refused when that report exists. An
 // incomplete run prints only its checks and writes nothing. Unknown flags are rejected. Exit 0 ok, 1 error (with a code).
 import path from 'path';
 import { existsSync } from 'fs';
@@ -46,8 +47,12 @@ export async function main(argv = process.argv.slice(2), { log = console.log, ru
     log(JSON.stringify({ complete: false, checks: report.checks }, null, 2));
     throw Object.assign(new Error('the run was incomplete; nothing was written'), { code: 'intelligence_eval_incomplete' });
   }
+  // Review M1: write first, print only after a successful write (the held-out run is written inside runIntelligenceEvaluation).
+  let wrote = null;
+  if (a.heldOut) { if (!report.writtenTo) throw Object.assign(new Error('the held-out report was not written'), { code: 'intelligence_eval_incomplete' }); wrote = HELD_OUT_REPORT; }
+  else if (a.write) wrote = write(report, { heldOut: false });
   log(JSON.stringify(report, null, 2));
-  if (a.heldOut || a.write) log(`[intelligence] wrote ${write(report, { heldOut: a.heldOut })}`);
+  if (wrote) log(`[intelligence] wrote ${wrote}`);
   return 0;
 }
 

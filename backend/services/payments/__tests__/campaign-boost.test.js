@@ -68,6 +68,10 @@ describe('campaign boost in the executor', () => {
     const p = new PaymentsPrevention({ executor: ex, checkouts: { get: async () => null }, scores: { get: async () => null }, reviewer, log: () => {} });
     await p.admitCheckout({ checkout: checkout('CHK-BOOST-0005'), score: { value: 10, band: 'low', bands }, campaign: { version: 'pay-campaign-v1', hits: ['graph:shipping'], boost } }).done;
     expect(reviewer.enqueue).not.toHaveBeenCalled();
+    // Positive control (review M4): the same setup does enqueue a checkout whose DETERMINISTIC band is grey.
+    await p.admitCheckout({ checkout: checkout('CHK-BOOST-0006'), score: { value: 40, band: 'grey', bands }, campaign: null }).done;
+    expect(reviewer.enqueue).toHaveBeenCalledTimes(1);
+    expect(reviewer.enqueue.mock.calls[0][0]).toMatchObject({ checkoutId: 'CHK-BOOST-0006' });
     const rows = await ex.actions.listByCheckout('CHK-BOOST-0005');
     expect(rows.map(x => [x.policyId, x.band, x.deterministicBand])).toEqual([['TS-PAY-3DS', 'grey', 'low']]);
   });

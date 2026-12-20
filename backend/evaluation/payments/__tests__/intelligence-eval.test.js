@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { runIntelligenceEvaluation, writeIntelligenceReport, intelligenceMetrics, aucOf, averagePrecisionOf, INTELLIGENCE_DISCLOSURES, INTELLIGENCE_LIMITATIONS, INTELLIGENCE_EVAL_VERSION, HELD_OUT_REPORT, CALIBRATION_REPORT } from '../intelligence-eval.js';
+import { runIntelligenceEvaluation, writeIntelligenceReport, intelligenceMetrics, finalTickIso, aucOf, averagePrecisionOf, INTELLIGENCE_DISCLOSURES, INTELLIGENCE_LIMITATIONS, INTELLIGENCE_EVAL_VERSION, HELD_OUT_REPORT, CALIBRATION_REPORT } from '../intelligence-eval.js';
 import { verifyOnnxFile, STAGING_ONNX } from '../onnx-scoring.js';
 import { loadModelMeta, STAGING_DIR } from '../../../services/payments/model/model-meta.js';
 import { main } from '../intelligence-eval-cli.js';
@@ -16,11 +16,13 @@ vi.mock('../../../shared/common/redis-client.js', () => ({ getRedisClient: () =>
 vi.mock('../../../graph/neo4j-client.js', () => ({ getNeo4jDriver: () => { throw new Error('live neo4j touched'); } }));
 
 const SMALL = { buyers: 60, merchants: 5, minutes: 30, historyDays: 3 };
+// Review M4: a smoke-seed size that is known to boost (3 boosted checkouts at seed 9801), so the boost assertions can fire.
+const BOOSTING = { buyers: 100, merchants: 5, minutes: 30, historyDays: 7 };
 
 describe('model + boost evaluation (ruling 16)', () => {
   it('runs offline on a smoke seed with the staging ONNX; reports model, campaigns and boost friction; never live', async () => {
     expect(verifyOnnxFile(loadModelMeta(STAGING_DIR), STAGING_ONNX)).toMatch(/^[0-9a-f]{64}$/);
-    const r = await runIntelligenceEvaluation({ seeds: [9801], heldOut: false, dataset: SMALL });
+    const r = await runIntelligenceEvaluation({ seeds: [9801], heldOut: false, dataset: BOOSTING });
     expect(r.complete).toBe(true);
     expect(r.version).toBe(INTELLIGENCE_EVAL_VERSION);
     expect(r.model).toHaveProperty('perPattern');
@@ -34,6 +36,12 @@ describe('model + boost evaluation (ruling 16)', () => {
     expect(r.boost.bandMismatches).toBe(0);
     // Boost off is exactly the deterministic band (no boost reason anywhere); on can only raise.
     expect(r.boost.asConfigured.off.boostedCheckouts).toBe(0);
+    // Positive control (review M4): the boost fired, so the on/off comparisons below are not vacuous.
+    expect(r.boost.asConfigured.on.boostedCheckouts).toBeGreaterThan(0);
+    expect(r.boost.enforced.on.boostedCheckouts).toBe(r.boost.asConfigured.on.boostedCheckouts);
+    const boostedByPersona = Object.values(r.boost.asConfigured.benignBoostedByPersona).reduce((n, x) => n + x.checkouts, 0);
+    expect(boostedByPersona).toBe(r.boost.asConfigured.on.benignBoosted);
+    if (r.boost.asConfigured.on.benignBoosted > 0) expect(r.boost.asConfigured.on.benignGrey).toBeGreaterThan(r.boost.asConfigured.off.benignGrey);
     expect(r.boost.asConfigured.on.benignGrey + r.boost.asConfigured.on.benignHighPlus).toBeGreaterThanOrEqual(r.boost.asConfigured.off.benignGrey + r.boost.asConfigured.off.benignHighPlus);
     expect(r.boost.asConfigured.on.benignHighPlus).toBe(r.boost.asConfigured.off.benignHighPlus);   // capped at grey: never adds high
     expect(r.disclosures).toEqual(INTELLIGENCE_DISCLOSURES);
@@ -73,6 +81,45 @@ describe('model + boost evaluation (ruling 16)', () => {
     await expect(main(['--held-out', '--seeds', '1101'], { log })).rejects.toMatchObject({ code: 'bad_flag' });
     await expect(main(['--held-out', '--write'], { log })).rejects.toMatchObject({ code: 'bad_flag' });
     await expect(main(['--seeds', '1701'], { log })).rejects.toMatchObject({ code: 'seed_not_allowed' });
+  });
+});
+
+describe('held-out guard in the library (review M1) and the final tick (review M3)', () => {
+  // The injected episode throws, so none of these can ever evaluate a held-out seed: each must refuse before running.
+  const never = async () => { throw Object.assign(new Error('a held-out episode ran'), { code: 'ran' }); };
+  it('runIntelligenceEvaluation({ heldOut: true }) refuses an existing report and any dataset override before running', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pay-int-ho-'));
+    const spent = path.join(dir, 'spent.json');
+    writeFileSync(spent, '{}\n');
+    await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: spent, episode: never })).rejects.toMatchObject({ code: 'held_out_spent' });
+    const fresh = path.join(dir, 'fresh.json');
+    await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: fresh, dataset: SMALL, episode: never })).rejects.toMatchObject({ code: 'held_out_dataset' });
+    await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: fresh, dataset: { buyers: 150 }, episode: never })).rejects.toMatchObject({ code: 'held_out_dataset' });
+    await expect(runIntelligenceEvaluation({ heldOut: true, seeds: [1701, 1702], reportFile: fresh, episode: never })).rejects.toMatchObject({ code: 'seed_not_allowed' });
+    expect(existsSync(fresh)).toBe(false);
+    // Positive control: past every guard the (injected) episode does run, proving the refusals above came from the guards.
+    await expect(runIntelligenceEvaluation({ heldOut: true, reportFile: fresh, episode: never })).rejects.toMatchObject({ code: 'ran' });
+    expect(existsSync(fresh)).toBe(false);
+  });
+  it('the CLI writes before it prints: a failing calibration write prints nothing', async () => {
+    const out = [];
+    const report = { complete: true, seeds: [9801] };
+    await expect(main(['--seeds', '9801', '--write'], { log: (m) => out.push(m), run: async () => report, write: () => { throw Object.assign(new Error('disk'), { code: 'disk' }); } })).rejects.toMatchObject({ code: 'disk' });
+    expect(out).toEqual([]);
+    const ok = [];
+    expect(await main(['--seeds', '9801', '--write'], { log: (m) => ok.push(m), run: async () => report, write: () => '/tmp/x.json' })).toBe(0);
+    expect(ok).toHaveLength(2);
+  });
+  it('the final tick runs after the last checkout, never before the anchor', () => {
+    const anchor = '2026-12-10T12:00:00.000Z';
+    const ev = (ts) => ({ topic: 'payments.checkout', value: { ts } });
+    expect(finalTickIso({ windows: { anchor }, events: [ev('2026-12-10T11:00:00.000Z')] })).toBe(anchor);
+    expect(finalTickIso({ windows: { anchor }, events: [ev('2026-12-10T11:00:00.000Z'), ev('2026-12-10T12:01:54.000Z'), { topic: 'payments.issuer', value: { ts: '2026-12-10T13:00:00.000Z' } }] })).toBe('2026-12-10T12:01:54.001Z');
+    // Seed 1106 (calibration) has a checkout after its anchor: the final tick still sees every checkout.
+    const { plan } = planFor(1106);
+    const last = plan.events.filter(e => e.topic === 'payments.checkout').map(e => e.value.ts).sort().at(-1);
+    expect(last > plan.windows.anchor).toBe(true);
+    expect(finalTickIso(plan) > last).toBe(true);
   });
 });
 

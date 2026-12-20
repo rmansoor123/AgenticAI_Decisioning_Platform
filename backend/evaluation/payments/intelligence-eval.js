@@ -60,7 +60,7 @@ export const INTELLIGENCE_LIMITATIONS = Object.freeze([
   'The boost is measured with the P2 rules (pay-actions-v2): a grey checkout below $100 fires nothing, so the boost changes friction only from $100.',
   'The model bands (greyFrom / highFrom) were chosen on the calibration seeds 1101-1106, so model grey / high rates on those seeds are in-sample for the bands; only the held-out run 1701-1706 is out of sample.',
   'TS-PAY-MODEL is in shadow in every replay (as configured): the model is reported beside the rules and never blends here; the blended configuration is the benchmark\'s rules_model.',
-  'Campaign ticks run every graph.tickMs of simulated time when a checkout passes the boundary (a tick at T sees checkouts before T only), plus one final tick at the window end for the campaign outcome counts; the final tick cannot boost anything.',
+  'Campaign ticks run every graph.tickMs of simulated time when a checkout passes the boundary (a tick at T sees checkouts before T only), plus one final tick just after the run\'s last checkout (never before the anchor) for the campaign outcome counts; the final tick cannot boost anything.',
   'A campaign member is an attack account when any of its checkouts belongs to a ground-truth label (any pattern, friendly fraud included); minutes to detection use the first campaign holding any of the label\'s accounts and can be negative when an account was already in a campaign before the label began.'
 ]);
 const REPORT_DIR = fileURLToPath(new URL('./reports/intelligence/', import.meta.url));
@@ -145,6 +145,14 @@ async function evaluationRegistry(posture) {
   return reg;
 }
 
+/** The final campaign tick's instant (review M3): after the run's last checkout (a tick at T reads checkouts before T), never
+ *  before the anchor; some plans place a checkout a minute or two past the anchor. */
+export function finalTickIso(plan) {
+  let last = Date.parse(plan.windows.anchor);
+  for (const e of plan.events) if (e.topic === CHECKOUT_TOPIC) { const t = Date.parse(e.value?.ts); if (Number.isFinite(t) && t + 1 > last) last = t + 1; }
+  return new Date(last).toISOString();
+}
+
 /** One replay of the plan: posture x intelligence on / off. Rows carry the outcome, the effective band recomputed here, the
  *  persona and the account key (in process only). */
 async function replayOnce({ plan, fixture, seed, posture, on, scorer, personaOf, hasher, patternOf, stats }) {
@@ -164,7 +172,7 @@ async function replayOnce({ plan, fixture, seed, posture, on, scorer, personaOf,
   const db = res.getDb();
   let campaigns = [];
   if (on) {
-    const fin = await res.intelligence.service.tick({ nowIso: plan.windows.anchor });   // the final tick (outcome counts only)
+    const fin = await res.intelligence.service.tick({ nowIso: finalTickIso(plan) });   // the final tick (outcome counts only; review M3)
     stats.ticks++;
     if (fin?.status !== 'ok') throw fail('intelligence_eval_incomplete', `campaign tick failed: ${fin?.code ?? 'unknown'}`);
     const store = res.intelligence.store;
@@ -371,19 +379,27 @@ export function resolveSeeds({ seeds = null, heldOut = false }) {
   return list;
 }
 
-export async function runIntelligenceEvaluation({ seeds = null, heldOut = false, dataset = {}, log = () => {} } = {}) {
+/** heldOut (review M1, mirroring A10): refuses before anything runs when the held-out report exists (held_out_spent) or when a
+ *  dataset override is passed (held_out_dataset: the seeds are spent on the default-size worlds only), and a complete held-out
+ *  run is written (write-once) INSIDE this function before it returns, so no caller can see held-out numbers unspent.
+ *  `reportFile` and `episode` are injectable for tests only. */
+export async function runIntelligenceEvaluation({ seeds = null, heldOut = false, dataset = {}, log = () => {}, reportFile = HELD_OUT_REPORT, episode = runIntelligenceEpisode } = {}) {
   const list = resolveSeeds({ seeds, heldOut });
+  if (heldOut) {
+    if (existsSync(reportFile)) throw fail('held_out_spent', 'held_out_spent: the held-out report already exists');
+    if (dataset && typeof dataset === 'object' && Object.keys(dataset).length) throw fail('held_out_dataset', 'held_out_dataset: the held-out run uses the default dataset only');
+  }
   const meta = loadModelMeta(STAGING_DIR);
   const episodes = [];
   for (const seed of list) {
     const t0 = Date.now();
-    episodes.push(await runIntelligenceEpisode({ seed, dataset }));
+    episodes.push(await episode({ seed, dataset }));
     log(`[intelligence] seed ${seed} done in ${Math.round((Date.now() - t0) / 1000)} s`);
   }
   const body = intelligenceMetrics(episodes);
   const campaignPostureMismatches = episodes.reduce((n, e) => n + e.campaignPostureMismatches, 0);
   const complete = body.model.vectorMismatches === 0 && body.model.modelUnavailable === 0 && body.boost.bandMismatches === 0 && campaignPostureMismatches === 0;
-  return {
+  const report = {
     version: INTELLIGENCE_EVAL_VERSION, seeds: list, heldOut: heldOut === true, complete,
     dataset: { ...PAY_DATASET_DEFAULTS, ...dataset }, modelSha256: meta.sha256, modelBands: { ...meta.bands },
     campaignConfigVersion: CAMPAIGN_CONFIG.version, actionsVersion: ACTIONS_CONFIG.version, weightsVersion: PAYMENTS_WEIGHTS.version,
@@ -391,6 +407,8 @@ export async function runIntelligenceEvaluation({ seeds = null, heldOut = false,
     skipped: episodes.flatMap(e => e.skipped), labels: episodes.reduce((n, e) => n + e.labels, 0),
     ...body, disclosures: [...INTELLIGENCE_DISCLOSURES], limitations: [...INTELLIGENCE_LIMITATIONS]
   };
+  if (heldOut && complete) report.writtenTo = path.basename(writeIntelligenceReport(report, { heldOut: true, file: reportFile }));
+  return report;
 }
 
 /** Writes a complete report (JSON + newline). A held-out report is write-once (held_out_spent); an incomplete one never lands. */
