@@ -16,6 +16,7 @@ export default function PaymentCampaigns() {
   const [detail, setDetail] = useState(null)
   const [graph, setGraph] = useState(null)
   const [error, setError] = useState(null)
+  const [graphError, setGraphError] = useState(null)
   useEffect(() => {
     if (!admin) return
     let live = true
@@ -31,9 +32,14 @@ export default function PaymentCampaigns() {
     setDetail(null)
     setGraph(null)
     setError(null)
-    Promise.all([paymentsRequest(`/intelligence/campaigns/${selected}`, { admin: true }), paymentsRequest(`/intelligence/campaigns/${selected}/graph`, { admin: true })])
-      .then(([d, g]) => { if (live) { setDetail(d); setGraph(g) } })
+    setGraphError(null)
+    // the graph can fail (campaigns off, missing tables) while the detail is readable: show the detail and the graph error
+    paymentsRequest(`/intelligence/campaigns/${selected}`, { admin: true })
+      .then(d => { if (live) setDetail(d) })
       .catch(e => { if (live) setError(errorText(e)) })
+    paymentsRequest(`/intelligence/campaigns/${selected}/graph`, { admin: true })
+      .then(g => { if (live) setGraph(g) })
+      .catch(e => { if (live) setGraphError(errorText(e)) })
     return () => { live = false }
   }, [selected])
   return (
@@ -90,7 +96,7 @@ export default function PaymentCampaigns() {
                   <h3 className="mb-1 text-xs font-semibold uppercase text-gray-500">Checkouts</h3>
                   <ul className="max-h-40 overflow-y-auto font-mono text-xs text-gray-400">{(detail.checkoutIds || []).map(id => <li key={id}>{id}</li>)}</ul>
                 </div>
-                <CampaignGraph graph={graph} />
+                {graphError ? <p className="text-sm text-amber-300">Graph unavailable: {graphError}</p> : <CampaignGraph graph={graph} />}
               </div>
             )}
           </section>

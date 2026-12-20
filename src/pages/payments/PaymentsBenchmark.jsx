@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Gauge } from 'lucide-react'
 import { paymentsRequest } from '../../components/payments/paymentsApi'
 import { errorText, fmtUsd } from '../../components/payments/paymentsFormat'
-import { METRIC_COLUMNS, benchmarkRows, patternRows, thresholdBadge, pct, num } from '../../components/payments/intelligence/intelligenceFormat'
+import { METRIC_COLUMNS, benchmarkRows, patternRows, thresholdBadge, thresholdClass, reportLabel, TONE_CLASS, pct, num } from '../../components/payments/intelligence/intelligenceFormat'
 
 const Section = ({ title, children }) => (
   <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
@@ -19,15 +19,14 @@ const Table = ({ head, rows }) => (
     </table>
   </div>
 )
-const HeldOutBadge = ({ heldOut }) => (
-  <span className={`rounded px-1.5 py-0.5 text-xs ${heldOut ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}`}>{heldOut ? 'held-out' : 'calibration (not held-out)'}</span>
-)
+const ReportBadge = ({ report, kind, k }) => { const l = reportLabel(report, kind, k); return <span className={`rounded px-1.5 py-0.5 text-xs ${TONE_CLASS[l.tone]}`}>{l.text}</span> }
 
+// One failing report never hides the others: each failure is kept as an error row for that report only.
 async function loadAll() {
   const [bench, evals] = await Promise.all([paymentsRequest('/intelligence/benchmark/reports'), paymentsRequest('/intelligence/evaluation/reports')])
-  const benchmark = await Promise.all((bench.reports || []).map(r => paymentsRequest(`/intelligence/benchmark/reports/${r.key}`).then(d => ({ ...d, config: d.config ?? r.key }))))
-  const evaluation = await Promise.all((evals.reports || []).map(r => paymentsRequest(`/intelligence/evaluation/reports/${r.key}`).then(d => ({ ...d, key: r.key }))))
-  return { benchmark, evaluation }
+  const settle = (keys, path, tag) => Promise.all((keys || []).map(r => paymentsRequest(`${path}/${r.key}`).then(d => ({ ok: true, key: r.key, report: { ...d, config: d.config ?? r.key, key: r.key } })).catch(e => ({ ok: false, key: r.key, tag, error: errorText(e) }))))
+  const [b, e] = await Promise.all([settle(bench.reports, '/intelligence/benchmark/reports', 'benchmark'), settle(evals.reports, '/intelligence/evaluation/reports', 'evaluation')])
+  return { benchmark: b.filter(x => x.ok).map(x => x.report), evaluation: e.filter(x => x.ok).map(x => x.report), failures: [...b, ...e].filter(x => !x.ok), listed: (bench.reports || []).length + (evals.reports || []).length }
 }
 
 function BenchmarkDetails({ reports }) {
@@ -38,7 +37,7 @@ function BenchmarkDetails({ reports }) {
   const limitations = [...new Set(reports.flatMap(r => r.limitations || []))]
   return (
     <>
-      <Section title={<>Configurations <HeldOutBadge heldOut={reports.every(r => r.heldOut)} /></>}>
+      <Section title={<>Configurations {reports.map(r => <span key={r.config} className="mr-1">{r.config} <ReportBadge report={r} kind="benchmark" /></span>)}</>}>
         <Table head={['Configuration', ...METRIC_COLUMNS.map(([h]) => h)]} rows={benchmarkRows(reports).map(r => [r.config, ...r.cells])} />
         <p className="mt-2 text-[11px] text-gray-500">Seeds {(first.seeds || []).join(', ')} · {reports.every(r => r.complete) ? 'complete' : 'incomplete'} · report {first.version ?? '—'}</p>
       </Section>
@@ -51,7 +50,7 @@ function BenchmarkDetails({ reports }) {
             {thresholds.map((t, k) => (
               <li key={`${t.program}-${t.metric}-${k}`}>
                 <span className="font-medium text-white">{t.program ?? '—'}</span> · {t.metric ?? '—'} · {Object.entries(t.threshold || {}).map(([a, b]) => `${a} ${b}`).join(', ')}{' '}
-                <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-xs text-red-300">{thresholdBadge(t)}</span>
+                <span className={`rounded px-1.5 py-0.5 text-xs ${thresholdClass(t)}`}>{thresholdBadge(t)}</span>
                 {t.note && <div className="text-xs text-gray-400">{t.note}</div>}
               </li>
             ))}
@@ -78,7 +77,7 @@ function EvaluationDetails({ report }) {
   const personas = Object.entries(report.boost?.asConfigured?.benignBoostedByPersona || {})
   const c = report.campaigns || {}
   return (
-    <Section title={<>Intelligence evaluation ({report.key}) <HeldOutBadge heldOut={report.heldOut} /></>}>
+    <Section title={<>Intelligence evaluation ({report.key}) <ReportBadge report={report} kind="evaluation" k={report.key} /></>}>
       <p className="mb-2 text-[11px] text-gray-500">Seeds {(report.seeds || []).join(', ')} · {report.complete ? 'complete' : 'incomplete'} · labels {report.labels ?? '—'} · model sha {report.modelSha256 ? report.modelSha256.slice(0, 12) : '—'}</p>
       {perPattern.length > 0 && <Table head={['Pattern', 'Model AUC', 'Checkouts', 'Labels']} rows={perPattern.map(([p, v]) => [p, num(v.auc, 4), v.checkouts ?? '—', v.labels ?? '—'])} />}
       <p className="mt-3 text-sm text-gray-300">Campaigns detected {c.detected ?? '—'}: attack {c.attack ?? '—'}, false {c.falseCampaigns ?? '—'}, mixed {c.mixed ?? '—'} (precision {pct(c.precision)}).</p>
@@ -97,7 +96,7 @@ export default function PaymentsBenchmark() {
     loadAll().then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [])
-  const none = data && data.benchmark.length === 0 && data.evaluation.length === 0
+  const none = data && data.listed === 0
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
@@ -109,6 +108,7 @@ export default function PaymentsBenchmark() {
       </div>
       {error && <p className="text-sm text-red-300">{error}</p>}
       {!data && !error && <p className="text-sm text-gray-500">Loading…</p>}
+      {data && data.failures.map(f => <p key={`${f.tag}-${f.key}`} className="text-sm text-red-300">Report {f.key} ({f.tag}) could not be loaded: {f.error}</p>)}
       {none && <p className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 text-sm text-gray-400">Not yet run: no stored benchmark or evaluation reports. Reports appear after the controller's live step writes them.</p>}
       {data && data.benchmark.length > 0 && <BenchmarkDetails reports={data.benchmark} />}
       {data && data.evaluation.map(r => <EvaluationDetails key={r.key} report={r} />)}

@@ -4,10 +4,9 @@ import { Scale } from 'lucide-react'
 import { govRequest } from './govApi'
 import { languageDerived, ratioText } from './govFormat'
 import { arr, obj } from '../lab/labUtils'
+import { fairnessSubject, fairnessDims } from '../../payments/intelligence/intelligenceFormat'
 
 const DIM_LABEL = { language: 'Language', country: 'Country', account_age: 'Account age at check time', card_type: 'Card type' }
-// A29: a payments audit counts buyers (the scope's subjectLabel); older audits and the marketplace count sellers.
-const SUBJECT_BY_SCOPE = { payments: 'buyers' }
 const rate = (x) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(2) : '—')
 
 /** Weekly fairness audits (spec §8). Published values are buckets and 2 dp rates; alerts are shown exactly as the server decided them. */
@@ -23,10 +22,10 @@ export default function FairnessCard() {
   }, [])
   const latest = data?.latest
   const cfg = obj(latest?.config)
-  const subjectLabel = typeof latest?.subjectLabel === 'string' ? latest.subjectLabel : SUBJECT_BY_SCOPE[latest?.scope] ?? 'sellers'
-  const subjects = latest?.totals?.[subjectLabel] ?? latest?.totals?.sellers
-  const dims = Object.keys(latest?.dimensions ? obj(latest.dimensions) : DIM_LABEL)
-  const shownDim = dims.includes(dim) || !dims.length ? dim : dims[0]
+  const subject = fairnessSubject(latest)
+  const subjectLabel = subject.label
+  const subjects = subject.count
+  const { dims, shown: shownDim } = fairnessDims(latest, dim, Object.keys(DIM_LABEL))
   const d = obj(obj(latest?.dimensions)[shownDim])
   return (
     <section id="fairness" className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
@@ -56,7 +55,7 @@ export default function FairnessCard() {
           </div>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[720px] text-left text-xs">
-              <thead className="text-gray-500"><tr><th className="py-1">Group</th><th>Size</th><th>Sellers</th><th>Flag</th><th>Escalate</th><th>Block</th><th>Actioned</th><th>Block ratio</th><th>Actioned ratio</th></tr></thead>
+              <thead className="text-gray-500"><tr><th className="py-1">Group</th><th>Size</th><th>{subject.title}</th><th>Flag</th><th>Escalate</th><th>Block</th><th>Actioned</th><th>Block ratio</th><th>Actioned ratio</th></tr></thead>
               <tbody>
                 {arr(d.groups).map(g => g.status !== 'ok'
                   ? <tr key={String(g.key)} className="border-t border-gray-800 text-gray-500"><td className="py-1 font-mono">{String(g.key)}</td><td colSpan={8}>insufficient data</td></tr>

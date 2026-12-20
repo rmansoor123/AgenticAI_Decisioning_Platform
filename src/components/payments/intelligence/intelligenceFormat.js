@@ -36,3 +36,26 @@ export function patternRows(reports) {
     })
   }))
 }
+
+/** Report provenance label. `kind` is 'benchmark' or 'evaluation'; only heldOut === true is held-out, only the `calibration`
+ *  evaluation key is calibration; anything else is neutral. */
+export function reportLabel(report, kind, key) {
+  if (report?.heldOut === true) return { text: 'held-out', tone: 'good' }
+  if (kind === 'evaluation' && key === 'calibration') return { text: 'calibration (not held-out)', tone: 'warn' }
+  return { text: 'not held-out', tone: 'neutral' }
+}
+export const TONE_CLASS = { good: 'bg-emerald-500/15 text-emerald-300', warn: 'bg-amber-500/15 text-amber-300', neutral: 'bg-gray-700 text-gray-300' }
+export const thresholdClass = (t) => (thresholdBadge(t) === 'verified' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300')
+
+/** A29: the audit's subject noun and count. A payments audit counts buyers; marketplace and older rows count sellers. */
+export function fairnessSubject(latest) {
+  const label = typeof latest?.subjectLabel === 'string' && latest.subjectLabel ? latest.subjectLabel : latest?.scope === 'payments' ? 'buyers' : 'sellers'
+  const count = latest?.totals?.[label] ?? latest?.totals?.sellers
+  return { label, count, title: label.charAt(0).toUpperCase() + label.slice(1) }
+}
+/** Dimension keys to offer (the audit's own, else the default list) and the one to show (falls back to the first present). */
+export function fairnessDims(latest, wanted, defaults) {
+  const d = latest?.dimensions
+  const dims = d && typeof d === 'object' && !Array.isArray(d) ? Object.keys(d) : [...defaults]
+  return { dims, shown: dims.includes(wanted) || !dims.length ? wanted : dims[0] }
+}

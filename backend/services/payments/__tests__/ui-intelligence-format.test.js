@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { escapeHtml, toGraphData, benchmarkRows, METRIC_COLUMNS, campaignClosedText, infraText, pct, usd, INFRA_KIND_LABEL, patternRows, thresholdBadge } from '../../../../src/components/payments/intelligence/intelligenceFormat.js';
+import { escapeHtml, toGraphData, benchmarkRows, METRIC_COLUMNS, campaignClosedText, infraText, pct, usd, INFRA_KIND_LABEL, patternRows, thresholdBadge, thresholdClass, reportLabel, fairnessSubject, fairnessDims } from '../../../../src/components/payments/intelligence/intelligenceFormat.js';
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
 const FILES = ['components/payments/intelligence/CampaignGraph.jsx', 'components/payments/intelligence/IntelligenceCard.jsx', 'pages/payments/Campaigns.jsx', 'pages/payments/PaymentsBenchmark.jsx'];
@@ -33,6 +33,27 @@ describe('payments intelligence UI helpers (R8)', () => {
     expect(rows).toEqual([{ pattern: 'card_testing', cells: ['50.00% (3/6)', '—'] }]);
     expect(patternRows([])).toEqual([]);
   });
+  it('report labels: held-out only when heldOut is true; calibration only for the calibration key', () => {
+    expect(reportLabel({ heldOut: true }, 'benchmark').text).toBe('held-out');
+    expect(reportLabel({ heldOut: true }, 'evaluation', 'held_out').text).toBe('held-out');
+    expect(reportLabel({ heldOut: false }, 'benchmark').text).toBe('not held-out');
+    expect(reportLabel({}, 'evaluation', 'held_out').text).toBe('not held-out');
+    expect(reportLabel({ heldOut: false }, 'evaluation', 'calibration').text).toMatch(/^calibration/);
+    expect(thresholdClass({ verification: 'verified' })).not.toMatch(/red/);
+    expect(thresholdClass({ verification: 'unverified' })).toMatch(/red/);
+  });
+  it('fairness subject and dimensions (A29)', () => {
+    expect(fairnessSubject({ scope: 'payments', totals: { buyers: '10-19', sellers: '10-19' } })).toEqual({ label: 'buyers', count: '10-19', title: 'Buyers' });
+    expect(fairnessSubject({ scope: 'marketplace', totals: { sellers: '5-9' } })).toEqual({ label: 'sellers', count: '5-9', title: 'Sellers' });
+    expect(fairnessSubject({ totals: { sellers: '1' } }).label).toBe('sellers');
+    expect(fairnessSubject({ scope: 'payments', totals: { sellers: '7' } }).count).toBe('7');
+    expect(fairnessSubject({ subjectLabel: 'buyers', totals: { buyers: '3' } }).title).toBe('Buyers');
+    expect(fairnessSubject(null).label).toBe('sellers');
+    const defaults = ['language', 'country', 'account_age'];
+    expect(fairnessDims({ dimensions: { country: {}, card_type: {} } }, 'country', defaults)).toEqual({ dims: ['country', 'card_type'], shown: 'country' });
+    expect(fairnessDims({ dimensions: { card_type: {} } }, 'country', defaults)).toEqual({ dims: ['card_type'], shown: 'card_type' });
+    expect(fairnessDims(null, 'country', defaults)).toEqual({ dims: defaults, shown: 'country' });
+  });
   it('pages: no dangerouslySetInnerHTML, no p-6 wrapper, requests through paymentsRequest, tooltips escaped', () => {
     for (const f of FILES) {
       const t = read(f);
@@ -50,6 +71,5 @@ describe('payments intelligence UI helpers (R8)', () => {
     expect(read('App.jsx')).toMatch(/\/payments\/benchmark/);
     expect(read('components/Layout.jsx')).toMatch(/\/payments\/benchmark/);
     expect(read('components/trust-safety/governance/FairnessCard.jsx')).toMatch(/card_type: 'Card type'/);
-    expect(read('components/trust-safety/governance/FairnessCard.jsx')).toMatch(/subjectLabel/);
   });
 });
