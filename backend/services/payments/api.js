@@ -5,7 +5,8 @@
  * fingerprint, BIN, address hashes, device or IP keys). Strict query validation (fixed 400 messages; raw input never
  * echoed); errors answer with a code only. Read-only: nothing here changes a row, a policy or a control. No WS event.
  * P4: open /status.model (whitelisted counts and codes) and admin GET /model/drift (PSI report; 503 model_off when off);
- * open /status.campaigns (the ingestion intelligence hook, its velocity counters and the campaign graph service: counts and codes only).
+ * open /status.campaigns (the ingestion intelligence hook, its velocity counters and the campaign graph service: counts and codes only);
+ * open /overview.intelligence (model band and campaign COUNTS only; null on error, intelligenceMigrationRequired without 029).
  */
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
@@ -14,7 +15,7 @@ import { BANDS } from '../../agents/core/payment-risk/bands.js';
 import { accountAgeDays } from '../../agents/core/payment-risk/features.js';
 import { LIFECYCLE } from '../../agents/core/safety/constants.js';
 import { errorCode } from './constants.js';
-import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable } from './tables.js';
+import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable, isMissingIntelligenceTable } from './tables.js';
 import { ActionStore, HoldStore } from './action-store.js';
 import { PAYMENTS_POLICY_IDS } from './policies/payments-pack.js';
 import { CheckoutStore, ScoreStore, storedShipKind } from './stores.js';
@@ -23,6 +24,8 @@ import { summarizeScores, summarizeCheckouts, summarizeActions } from './overvie
 import { DisputeStore, LossStore } from './disputes/stores.js';
 import { summarizeDisputesOpen } from './disputes/overview.js';
 import { REASONS } from './disputes/reasons.js';
+import { CampaignStore } from './campaigns/store.js';
+import { summarizeIntelligence } from './intelligence/overview.js';
 import { INGESTION_STATUS_KEYS, PREVENTION_STATUS_KEYS, REVIEW_STATUS_KEYS, DISPUTES_STATUS_KEYS, DRAFTER_STATUS_KEYS, MODEL_STATUS_KEYS, CAMPAIGNS_STATUS_KEYS, componentStatus } from './status-view.js';
 
 /** Plan P4 ruling 13: the open campaigns component is the hook's status merged with the graph service's (both whitelisted). */
@@ -131,10 +134,21 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
         } catch (err) {
           disputesMigrationRequired = isMissingDisputeTable(err);   // any other error: disputes null, never a 500
         }
+        // Plan P4 (R8): model and campaign COUNTS only; any error degrades to null, a missing 029 table is flagged.
+        let intelligence = null;
+        let intelligenceMigrationRequired = false;
+        try {
+          const store = new CampaignStore({ getDb });
+          const [active, closed] = await Promise.all([store.listActive(), store.listClosedSince(new Date(now() - 24 * 3600e3).toISOString())]);
+          intelligence = summarizeIntelligence({ scores: s.scores, active, closed24h: closed, truncated: s.truncated });
+        } catch (err) {
+          intelligenceMigrationRequired = isMissingIntelligenceTable(err);   // any other error: intelligence null, never a 500
+        }
         return {
           hours, since, scores: summarizeScores(s.scores, { truncated: s.truncated }), checkouts: summarizeCheckouts(c.checkouts, { truncated: c.truncated }),
           prevention, ...(preventionMigrationRequired ? { preventionMigrationRequired: true } : {}),
-          disputes, ...(disputesMigrationRequired ? { disputesMigrationRequired: true } : {})
+          disputes, ...(disputesMigrationRequired ? { disputesMigrationRequired: true } : {}),
+          intelligence, ...(intelligenceMigrationRequired ? { intelligenceMigrationRequired: true } : {})
         };
       });
       res.json({ success: true, data });

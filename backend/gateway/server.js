@@ -381,6 +381,7 @@ import { paymentsGovernanceExtension } from '../services/payments/governance/ext
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';
 import { createPaymentsRiskRouter } from '../services/payments/api.js';
+import { createPaymentsIntelligenceRouter } from '../services/payments/intelligence/api.js';
 import { getPaymentsRuntime } from '../services/payments/runtime.js';
 import { createPaymentsDisputesRouter, createPaymentsLossesRouter } from '../services/payments/disputes/api.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
@@ -494,8 +495,9 @@ try {
   registerGovernanceExtension(paymentsGovernanceExtension);   // Payments P4: coverage, controls, fairness scope and the pay-risk-v1 card
   const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });
   if (safetyRuntime) {
-    // Payments P2: PAYMENTS_PACK (4 checkout-friction policies, shadow) through the bootstrap's pack path (mergePacks +
-    // registry.register; never overwrites a mode). A failure leaves payments prevention in its shadow fallback.
+    // Payments P2/P4: PAYMENTS_PACK (5 policies, all shadow: the 4 checkout-friction policies plus P4's scoring-layer
+    // TS-PAY-MODEL; registry 35) through the bootstrap's pack path (mergePacks + registry.register; never overwrites a mode).
+    // A failure leaves payments prevention in its shadow fallback.
     try { await registerPaymentsPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[payments] PAYMENTS_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
     const autoDemoter = new AutoDemoter({
@@ -959,6 +961,7 @@ app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRunti
 // token). Mounted before /api/payments/risk so their own admin gates apply.
 app.use('/api/payments/risk/disputes', createPaymentsDisputesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/payments/risk/losses', createPaymentsLossesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
+app.use('/api/payments/risk/intelligence', createPaymentsIntelligenceRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime }));   // Payments P4: admin campaigns (key prefixes only), open stored reports
 app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));   // Payments P1: open counts, admin masked checkouts
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
