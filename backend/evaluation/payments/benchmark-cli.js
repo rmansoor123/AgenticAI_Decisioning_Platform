@@ -82,7 +82,14 @@ export async function main(argv = process.argv.slice(2), { log = console.log, ru
   return 0;
 }
 
+/** An unfinished run must never look like a success: 'beforeExit' fires only when the event loop drains, which a finished
+ *  command never reaches (it calls process.exit). */
+export function failOnEarlyExit() {
+  process.once('beforeExit', () => { console.error('payments:benchmark: exited_early: the process ran out of work before the run finished; nothing is complete'); process.exit(1); });
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  failOnEarlyExit();
   // The paid path needs the provider configuration from .env; loaded only when run as a command (never by tests).
   import('dotenv/config')
     .then(() => main())

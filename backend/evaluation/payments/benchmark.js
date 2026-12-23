@@ -62,7 +62,9 @@ const r6 = (x) => Math.round((Number(x) || 0) * 1e6) / 1e6;
 const usd2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
 const rate = (a, b) => (b ? r4(a / b) : null);
 const sum = (xs, f) => xs.reduce((n, x) => n + (Number(f(x)) || 0), 0);
-const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); });
+// Never unref'd: once the last provider call settles, this timer is all that keeps the process alive between polls (14b live
+// defect: the paid run exited 0 mid-episode with no report).
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const codeOf = (d) => String(d).split(':')[0];
 
 export const BENCHMARK_DISCLOSURES = Object.freeze([...PREVENTION_DISCLOSURES.map(codeOf), 'simulated_data_only', 'issuer_decisions_simulated', 'agent_escalated_by_platform_calibrator_pol_004']);
