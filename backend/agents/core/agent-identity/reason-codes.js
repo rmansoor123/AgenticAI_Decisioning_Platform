@@ -45,14 +45,14 @@ export const isKnownCode = (code) => CLASS.has(code);
 /** invalid beats unverified beats verified. An empty list is verified (the caller adds codes for everything it checked). */
 export function trustResultOf(codes) {
   if (!Array.isArray(codes)) throw Object.assign(new Error('codes_not_array'), { code: 'codes_not_array' });
-  let result = 'verified';
-  for (const c of codes) {
+  const classes = new Set();
+  for (const c of codes) {   // every code is checked, also after an invalid one
     const k = CLASS.get(c);
     if (!k) throw Object.assign(new Error(`reason_code_unknown:${String(c).slice(0, 48)}`), { code: 'reason_code_unknown' });
-    if (k === 'invalid') return 'invalid';
-    if (k === 'unverified') result = 'unverified';
+    classes.add(k);
   }
-  return result;
+  if (classes.has('invalid')) return 'invalid';
+  return classes.has('unverified') ? 'unverified' : 'verified';
 }
 /** Sorted, de-duplicated codes (one stored form). */
 export const normalizeCodes = (codes) => [...new Set(codes)].sort();

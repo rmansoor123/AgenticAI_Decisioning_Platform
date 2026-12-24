@@ -1,5 +1,6 @@
 // plan K1 Task 2: ids, keyed hashes, JWK + thumbprint, the reason-code catalogue and the trust result.
 import { describe, it, expect } from 'vitest';
+import { createPublicKey, generateKeyPairSync, verify } from 'crypto';
 import { letterIdFor, randomLetterId, letterIdRe, toUpperLetters } from '../ids.js';
 import { createKeyedHasher, KEYED_HASH_RE, HASH_KINDS } from '../hashing.js';
 import { normalizePublicJwk, jwkThumbprint, publicJwkOf, KEY_ID_RE } from '../jwk.js';
@@ -32,6 +33,9 @@ describe('keyed hashes', () => {
     expect(() => createKeyedHasher('ab'.repeat(31))).toThrow(/hash_key_invalid/);
     expect(() => h.hash('email', 'x')).toThrow(/hash_kind_unknown/);
   });
+  it('an inherited property name is not a hash kind', () => {
+    for (const kind of ['constructor', '__proto__', 'toString']) expect(() => h.hash(kind, 'x'), kind).toThrow(/hash_kind_unknown/);
+  });
 });
 
 describe('Ed25519 JWK', () => {
@@ -51,6 +55,44 @@ describe('Ed25519 JWK', () => {
     expect(() => normalizePublicJwk({ ...j, x: j.x.slice(0, 42) })).toThrow(/jwk_invalid/);
     expect(() => normalizePublicJwk(null)).toThrow(/jwk_invalid/);
   });
+  it('publicJwkOf accepts a private and a public KeyObject and gives the same JWK', () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    expect(publicJwkOf(publicKey)).toEqual(publicJwkOf(privateKey));
+    expect(Object.keys(publicJwkOf(publicKey)).sort()).toEqual(['crv', 'kty', 'x']);
+  });
+});
+
+describe('weak Ed25519 keys', () => {
+  const jwkOf = (hex) => ({ kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hex, 'hex').toString('base64url') });
+  const withSignBit = (hex) => { const b = Buffer.from(hex, 'hex'); b[31] |= 0x80; return b.toString('hex'); };
+  const IDENTITY = `01${'00'.repeat(31)}`;
+  const SMALL_ORDER = [
+    '00'.repeat(32), IDENTITY, `ec${'ff'.repeat(30)}7f`,
+    '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+    `ed${'ff'.repeat(30)}7f`, `ee${'ff'.repeat(30)}7f`   // non-canonical 0 (p) and 1 (p + 1)
+  ].flatMap(hex => [hex, withSignBit(hex)]);
+
+  it('refuses all 14 small-order encodings', () => {
+    expect(new Set(SMALL_ORDER).size).toBe(14);
+    for (const hex of SMALL_ORDER) expect(() => normalizePublicJwk(jwkOf(hex)), hex).toThrow(/jwk_invalid/);
+  });
+  it('refuses a non-canonical y that is not small-order (p + 3), with either sign bit', () => {
+    const hex = `f0${'ff'.repeat(30)}7f`;
+    for (const h of [hex, withSignBit(hex)]) expect(() => normalizePublicJwk(jwkOf(h)), h).toThrow(/jwk_invalid/);
+  });
+  it('accepts generated keys', () => {
+    for (let i = 0; i < 64; i++) {
+      const jwk = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' });
+      expect(normalizePublicJwk(jwk)).toEqual({ kty: 'OKP', crv: 'Ed25519', x: jwk.x });
+    }
+  });
+  it('why: Node verifies a signature nobody made under the identity key, so the key itself must be refused', () => {
+    const forged = Buffer.concat([Buffer.from(IDENTITY, 'hex'), Buffer.alloc(32)]);   // R = identity, S = 0
+    const key = createPublicKey({ key: jwkOf(IDENTITY), format: 'jwk' });
+    expect(verify(null, Buffer.from('any message at all'), key, forged)).toBe(true);
+    expect(() => normalizePublicJwk(jwkOf(IDENTITY))).toThrow(/jwk_invalid/);
+  });
 });
 
 describe('trust result', () => {
@@ -63,6 +105,8 @@ describe('trust result', () => {
   });
   it('an unknown code is a programming error, never a silent pass', () => {
     expect(() => trustResultOf(['probably_fine'])).toThrow(/reason_code_unknown/);
+    expect(() => trustResultOf(['signature_invalid', 'probably_fine'])).toThrow(/reason_code_unknown/);
+    expect(() => trustResultOf(new Array(1)), 'array hole').toThrow(/reason_code_unknown/);
     expect(() => trustResultOf('replay')).toThrow(/codes_not_array/);
   });
   it('the three classes are disjoint, code-shaped and complete for the spec cases', () => {

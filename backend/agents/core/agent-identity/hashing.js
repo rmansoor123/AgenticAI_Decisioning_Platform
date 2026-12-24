@@ -20,10 +20,9 @@ export function createKeyedHasher(secretHex) {
   return Object.freeze({
     keyId,
     hash(kind, value) {
-      const prefix = HASH_KINDS[kind];
-      if (!prefix) throw Object.assign(new Error('hash_kind_unknown'), { code: 'hash_kind_unknown' });
+      if (!Object.hasOwn(HASH_KINDS, kind)) throw Object.assign(new Error('hash_kind_unknown'), { code: 'hash_kind_unknown' });
       if (value === null || value === undefined || value === '') return null;
-      return prefix + lower(createHmac('sha256', key).update(`kya:v1:${kind}:${value}`).digest('hex').slice(0, 32));
+      return HASH_KINDS[kind] + lower(createHmac('sha256', key).update(`kya:v1:${kind}:${value}`).digest('hex').slice(0, 32));
     }
   });
 }
