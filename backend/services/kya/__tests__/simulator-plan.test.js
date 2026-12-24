@@ -267,6 +267,16 @@ describe('simulator leaves no trace of the label', () => {
     expect(o).toBeGreaterThan(0.04);
     expect(Math.abs(a - o)).toBeLessThan(0.04);
   });
+  it('the first possible gift is always taken (needGift)', () => {
+    for (const p of wide) {
+      const mandates = new Map(p.world.principals.flatMap(x => x.mandates.map(m => [m.key, m])));
+      const by = labelsOf(p);
+      // the shopping loop's own order (stepId): the first checkout of an ordinary shopper on a mandate that allows a gift
+      const first = [...p.steps].sort((a, b) => a.stepId.localeCompare(b.stepId)).find(s => s.kind === 'checkout' && by.get(s.stepId).class === 'benign' && !p.world.agents[s.agent].highVolume && mandates.get(s.mandate).counterparties);
+      expect([p.seed, by.get(first.stepId).kind]).toEqual([p.seed, 'gift_purchase']);
+      expect(p.world.agents[first.agent].categories).not.toContain(first.category);
+    }
+  });
   it('the time in the window does not mark attacks: those that need no earlier event arrive like benign shopping', () => {
     const late = ['revoked_key', 'expired_key', 'rotated_out_key'];   // only possible after the key's end
     const from = 120 * S;
@@ -298,10 +308,10 @@ describe('seed rules and ground truth', () => {
     const store = new GroundTruthStore({ getDb: () => db });
     const labels = [{ stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay' }, { stepId: 'S-000002', class: 'benign', kind: 'normal' }];
     expect(KYA_TABLES[GROUND_TRUTH_TABLE]).toBe(GROUND_TRUTH_PK);
-    expect(await store.writeLabels(RUN, labels, [{ stepId: 'S-000001', requestId: 'KRQ-A', status: 401 }])).toBe(2);
+    expect(await store.writeLabels(RUN, labels, [{ stepId: 'S-000001', requestId: 'KRQ-A', status: 401, lagMs: 12, lagLimitMs: 1000 }])).toBe(2);
     const rows = (await store.listByRun(RUN)).sort((a, b) => a.stepId.localeCompare(b.stepId));
-    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', requestId: 'KRQ-A', status: 401 });
-    expect(rows[1]).toMatchObject({ expectedCode: null, requestId: null, status: null });
+    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', requestId: 'KRQ-A', status: 401, lagMs: 12, lagLimitMs: 1000, runLabels: 2 });
+    expect(rows[1]).toMatchObject({ expectedCode: null, requestId: null, status: null, lagMs: null, lagLimitMs: null, runLabels: 2 });
     expect(await store.listByRun(runOf(9312))).toEqual([]);
   });
   it('an unknown class or run id writes nothing', async () => {

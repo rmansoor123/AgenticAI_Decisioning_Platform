@@ -40,6 +40,23 @@ export const LOOKALIKES = Object.freeze(['high_volume', 'gift_purchase', 'mandat
 export const PLAN_DEFAULTS = Object.freeze({ minutes: 20, speed: 1, benign: 5, sloppy: 2, maliciousPass: 1, maliciousDeclined: 2, principals: 24, attacksPerKind: 2 });
 export const SPEED_MAX = 30;   // above it the margins around a key's end are shorter than the one-second precision of `created`
 const S = 1000;
+const SHOP_START_MS = 120 * S;      // set-up ends, shopping and attacks begin
+const SHORT_KEY_LIFE_MS = 240 * S;
+const OLD_KEY_GUARD_MS = 20 * S;    // benign requests leave a rotated key this long (simulated) before its overlap ends
+const DEAD_KEY_MARGIN_MS = 30 * S;  // attacks with a dead key start this long (simulated) after its end ...
+const DEAD_KEY_REAL_MS = 3 * S;     // ... and at least this long in real time
+/**
+ * How late (real ms, up to its answer) a step may be before the plan's timing no longer holds and its answer says nothing
+ * about detection. A lookalike may then meet a dead key, and a rotation that ran late (the overlap counts from its arrival)
+ * lets `rotated_out_key` back inside the overlap. Set-up: the short key must still be alive when it is registered, and a key
+ * must be older than the largest skew (65 s planned, 50 s used, whole seconds). Afterwards, the least of: what a skewed request
+ * has left before the overlap ends (6 s, less 4 s of skew), the guard before that end, and the margin after it less the two
+ * roundings (`created` down, the overlap up).
+ */
+export function lagLimitMs(step, speed) {
+  if (step.atMs < SHOP_START_MS) return Math.floor(Math.min(14 * S, SHORT_KEY_LIFE_MS / speed));
+  return Math.floor(Math.min(2 * S, OLD_KEY_GUARD_MS / speed, Math.max(DEAD_KEY_MARGIN_MS / speed, DEAD_KEY_REAL_MS) - 2 * S));
+}
 const isMalicious = (role) => role === 'malicious_pass' || role === 'malicious_declined';
 
 export function buildWorld({ runId, seed, benign, sloppy, maliciousPass, maliciousDeclined, principals }) {
@@ -108,7 +125,7 @@ export function planRun({ runId, seed, ...opts }) {
   world.operators.forEach((op, i) => add(20 * S + i * S + jitter(), 'analyst_review', { operator: op.ordinal }));
   for (const a of world.agents) add(40 * S + a.ordinal * 200 + jitter(), 'register_agent', { agent: a.ordinal }, roleLabel(world.operators[a.operator].role));
   const keyTimes = {};
-  const shortLifeMs = 240 * S;
+  const shortLifeMs = SHORT_KEY_LIFE_MS;
   for (const a of world.agents) for (const k of a.keys) {
     if (k.kind === 'rotation') continue;
     const at = 50 * S + a.ordinal * 200 + jitter();
@@ -118,7 +135,7 @@ export function planRun({ runId, seed, ...opts }) {
   for (const p of world.principals) add(60 * S + p.ordinal * 100 + jitter(), 'enroll', { principal: p.ordinal });
   for (const p of world.principals) for (const m of p.mandates) add(70 * S + p.ordinal * 100 + jitter(), 'submit_mandate', { principal: p.ordinal, mandate: m.key, agent: m.agent, key: `ag:${m.agent}:k1` }, roleLabel(world.operators[world.agents[m.agent].operator].role));
 
-  const shopStart = 120 * S;
+  const shopStart = SHOP_START_MS;
   const roleOf = (a) => world.operators[a.operator].role;
   const active = world.agents.filter(a => roleOf(a) !== 'malicious_declined');
   const editedKeys = new Set();   // a re-issued mandate is used only after the edit (through `replaced`)
@@ -132,11 +149,11 @@ export function planRun({ runId, seed, ...opts }) {
   const spareRevokeAt = Math.round(windowMs * 0.5) + jitter();
   const editAt = Math.round(windowMs * 0.6);
   /** Simulated time from the end of a key to an attack that uses it: at least `simMs`, and at least three real seconds. */
-  const after = (simMs) => Math.max(simMs, 3 * S * o.speed);
+  const after = (simMs) => Math.max(simMs, DEAD_KEY_REAL_MS * o.speed);
   add(rotationAt, 'rotate_key', { agent: rotationAgent.ordinal, from: rotatedKey, to: `ag:${rotationAgent.ordinal}:k2`, overlapMs, validForMs: 2 * windowMs }, benignLabel());
   add(spareRevokeAt, 'revoke_key', { agent: spareAgent.ordinal, key: `ag:${spareAgent.ordinal}:ks` }, benignLabel());
   const keyFor = (a, t) => {
-    if (a === rotationAgent && t >= rotationAt) return t < rotationAt + overlapMs - 20 * S && rng.chance(0.5) ? rotatedKey : `ag:${a.ordinal}:k2`;
+    if (a === rotationAgent && t >= rotationAt) return t < rotationAt + overlapMs - OLD_KEY_GUARD_MS && rng.chance(0.5) ? rotatedKey : `ag:${a.ordinal}:k2`;
     return `ag:${a.ordinal}:k1`;
   };
   // mandate edits: 3 principals re-issue a mandate and revoke the old one (never one held by a malicious operator's agent)
@@ -239,9 +256,9 @@ export function planRun({ runId, seed, ...opts }) {
     signedAttack('impersonation', rng.pick(victims), { signWith: `attacker:${i}` });
     const swapped = rng.pick(victims);
     signedAttack('keyid_swap', swapped, { swapTo: `ag:${rng.pick(victims.filter(a => a !== swapped)).ordinal}:k1` });   // onto the same key it would be a benign request
-    signedAttack('revoked_key', spareAgent, { key: `ag:${spareAgent.ordinal}:ks` }, attackAt(spareRevokeAt + after(30 * S)));
+    signedAttack('revoked_key', spareAgent, { key: `ag:${spareAgent.ordinal}:ks` }, attackAt(spareRevokeAt + after(DEAD_KEY_MARGIN_MS)));
     signedAttack('expired_key', shortAgent, { key: `ag:${shortAgent.ordinal}:kt` }, attackAt(keyTimes[`ag:${shortAgent.ordinal}:kt`] + shortLifeMs + after(60 * S)));
-    signedAttack('rotated_out_key', rotationAgent, { key: rotatedKey }, attackAt(rotationAt + overlapMs + after(30 * S)));
+    signedAttack('rotated_out_key', rotationAgent, { key: rotatedKey }, attackAt(rotationAt + overlapMs + after(DEAD_KEY_MARGIN_MS)));
     attack('replay', captured[i].t + REPLAY_DELAYS[i % 2] + jitter(), { kind: 'replay', of: captured[i].id });
     signedAttack('clock_skew', rng.pick(victims), { skewSec: first ? -120 : 30 });
     attack('unregistered_agent', attackAt(), { kind: 'whoami', agent: rng.pick(strangers).ordinal, key: `stranger:${i}`, unregistered: true });

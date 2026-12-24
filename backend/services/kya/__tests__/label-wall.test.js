@@ -59,8 +59,9 @@ describe('KYA label wall', () => {
     for (const f of all) expect([...closure(f)].filter(x => OTHER_GT.some(g => isTarget(x, g))), path.relative(BACKEND, f)).toEqual([]);
     expect(all.filter(f => /pay_ground_truth|ato_ground_truth/.test(readFileSync(f, 'utf8')))).toEqual([]);
   });
-  it('self-test: the simulator CLI does reach the module (once Task 12 exists, via cli.js; until then via the store itself)', () => {
-    const cli = path.join(SIM, 'cli.js');
-    expect([...closure(existsSync(cli) ? cli : GT)].some(f => isTarget(f, GT))).toBe(true);
+  it('self-test: the simulator CLI reaches the ground truth and the runner, and of the evaluation only the flag parser and the seeded generator', () => {
+    const reached = [...closure(path.join(SIM, 'cli.js'))].map(f => path.relative(BACKEND, f));
+    for (const f of ['ground-truth-store.js', 'runner.js', 'agent-client.js', 'analyst-client.js', 'cleanup.js', 'plan.js']) expect(reached).toContain(`services/kya/simulator/${f}`);
+    expect(reached.filter(f => f.startsWith('evaluation/'))).toEqual(['evaluation/safety/classifier/cli-args.js', 'evaluation/safety/classifier/augment.js']);   // augment.js: the seeded generator, through the ATO simulator's rng.js
   });
 });
