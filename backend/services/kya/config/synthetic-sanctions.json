@@ -1,0 +1,7 @@
+{
+  "version": "synthetic-sanctions-v1",
+  "synthetic": true,
+  "note": "Invented names and domains standing in for a sanctions screening list. Not a real list.",
+  "names": ["darkpool procurement ltd", "ironveil trading bots llc", "nightjar resale agents inc", "vantablack buyers corp"],
+  "domains": ["darkpool-proc.test", "ironveil-bots.test", "nightjar-resale.test", "vantablack-buy.test"]
+}

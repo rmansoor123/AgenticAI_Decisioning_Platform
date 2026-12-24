@@ -1,0 +1,14 @@
+{
+  "version": "synthetic-domain-ages-v1",
+  "synthetic": true,
+  "note": "Invented registration dates standing in for a WHOIS lookup. Not real domains (.test is reserved, RFC 2606).",
+  "registeredOn": {
+    "northwind-agents.test": "2018-06-01", "bluefin-assist.test": "2019-02-14", "kestrel-auto.test": "2017-09-30",
+    "maplecart.test": "2020-11-03", "tulip-orders.test": "2021-05-20", "lumiere-achats.test": "2019-08-08",
+    "shamrock-basket.test": "2022-01-17", "harbor-pricewatch.test": "2018-12-01", "orchard-gifts.test": "2026-11-20",
+    "granite-reorder.test": "2020-03-03", "fjord-buying.test": "2023-07-07", "cedar-checkout.test": "2026-12-10",
+    "quill-commerce.test": "2016-04-04", "vector-deals.test": "2021-10-10", "pebble-shop.test": "2022-06-06",
+    "aurora-basket.test": "2020-02-02", "darkpool-proc.test": "2024-01-01", "ironveil-bots.test": "2025-03-03",
+    "nightjar-resale.test": "2026-12-01", "vantablack-buy.test": "2023-03-03"
+  }
+}
