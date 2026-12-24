@@ -1,16 +1,17 @@
 // backend/services/kya/api.js — /api/kya (plan K1 R12, rulings 18, 22). Open: GET /status (whitelisted components; no key id)
-// and GET /overview?hours= (counts only; hours snap up to 1/6/24/168/720; 20 s single-flight cache). Admin read token
+// and GET /overview?hours= (counts only; hours snap up to 1/6/24/168/720; kept 20 s, one load at a time, 503
+// overview_unavailable for 15 s after a failed one). Admin read token
 // (X-Safety-Admin-Token): operators + KYB queue, operator detail, agents & keys, the key directory, mandates (masked
 // principal), the request log (codes). Strict query validation (a repeated parameter arrives as an array: 400), codes-only
 // errors, KYA OFF -> 503 with its reason (migration missing -> migrationRequired). Read-only: the analyst mutations live in
 // analyst-api.js. No WebSocket event.
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
-import { createSingleFlightCache } from '../ato/api.js';
 import { OPERATOR_STATUSES, OPERATOR_ID_RE, AGENT_ID_RE } from './constants.js';
 import { TRUST_RESULTS } from '../../agents/core/agent-identity/reason-codes.js';
 import { ingressStatus } from './ingress.js';
-import { BadRequest, servicesOf, createFail, undecodablePath } from './api-answers.js';
+import { BadRequest, ApiError, servicesOf, createAnswers, undecodablePath } from './api-answers.js';
+import { createOverviewLoader } from './overview-loader.js';
 import { buildKyaOverview, OVERVIEW_HOURS, REQUEST_SCAN } from './overview.js';
 import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView } from './views.js';
 import { componentStatus, whitelist, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS } from './status-view.js';
@@ -35,10 +36,10 @@ const operatorIdOf = (req) => { const id = req.params.operatorId; if (typeof id 
 /** Newest first by `at`, ties by id. */
 const newestFirst = (at, id) => (a, b) => String(b[at]).localeCompare(String(a[at])) || String(a[id]).localeCompare(String(b[id]));
 
-export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead(), now = Date.now, log = undefined }) {
+export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead(), now = Date.now, log = undefined, overviewWaitMs = undefined }) {
   const router = express.Router();
-  const cache = createSingleFlightCache({ ttlMs: OVERVIEW_TTL_MS, now, maxEntries: OVERVIEW_HOURS.length });
-  const fail = createFail({ log });
+  const { fail, report } = createAnswers({ log });
+  const overview = createOverviewLoader({ load: (hours, stores, reads) => buildKyaOverview({ stores, hours, nowMs: now(), ...reads }), ttlMs: OVERVIEW_TTL_MS, now, report, waitMs: overviewWaitMs });
   const storesOf = () => servicesOf(getRuntime).stores;
   /** GET `path`: what `read` returns is the answer's data. */
   const get = (path, guards, read) => router.get(path, ...guards, async (req, res) => {
@@ -48,20 +49,19 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
 
   get('/status', open, () => {
     const rt = getRuntime?.() ?? null;
-    const part = (live, keys) => (live ? componentStatus({}, live, keys) : null);
+    const part = (live, keys) => (live ? componentStatus({}, live, keys, report) : null);
     return {
       core: whitelist(rt?.coreStatus ?? { enabled: false, reason: 'not_started' }, CORE_STATUS_KEYS),
-      ingress: componentStatus(rt?.ingressStatus, { status: ingressStatus }, INGRESS_STATUS_KEYS),
+      ingress: componentStatus(rt?.ingressStatus, { status: ingressStatus }, INGRESS_STATUS_KEYS, report),
       verifier: part(rt?.verifier, VERIFIER_STATUS_KEYS), replayStore: part(rt?.nonceStore, NONCE_STATUS_KEYS), rateLimits: part(rt?.rateLimiter, RATE_STATUS_KEYS), events: part(rt?.publisher, PUBLISHER_STATUS_KEYS),
-      monitor: componentStatus(rt?.monitorStatus, rt?.monitor ?? null, MONITOR_STATUS_KEYS)
+      monitor: componentStatus(rt?.monitorStatus, rt?.monitor ?? null, MONITOR_STATUS_KEYS, report)
     };
   });
 
   get('/overview', open, (req) => {
     const asked = intQ(req.query, 'hours', 24, 1, OVERVIEW_HOURS.at(-1));
     const hours = OVERVIEW_HOURS.find(h => h >= asked);
-    const stores = storesOf();
-    return cache.get(hours, () => buildKyaOverview({ stores, hours, nowMs: now() }));
+    return overview.get(hours, storesOf());
   });
 
   get('/operators', admin, async (req) => {
@@ -79,19 +79,20 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     return { pending: rows.length, operators: rows.slice(0, PAGE_MAX).map(o => operatorView(o, nowMs)) };
   });
 
-  router.get('/operators/:operatorId', adminRead, async (req, res) => {
-    try {
-      const operatorId = operatorIdOf(req);
-      const stores = storesOf();
-      const [o, agents, keys] = await Promise.all([stores.operators.get(operatorId), stores.agents.listWhere('operatorId', operatorId), stores.keys.listWhere('operatorId', operatorId)]);
-      if (!o) return res.status(404).json({ success: false, error: 'operator_not_found' });
-      return res.json({ success: true, data: { operator: operatorView(o, now()), agents: agents.map(agentView), keys: keys.map(keyView) } });
-    } catch (err) { return fail(res, err); }
+  get('/operators/:operatorId', admin, async (req) => {
+    const operatorId = operatorIdOf(req);
+    const stores = storesOf();
+    const [o, agents, keys] = await Promise.all([stores.operators.get(operatorId), stores.agents.listWhere('operatorId', operatorId), stores.keys.listWhere('operatorId', operatorId)]);
+    if (!o) throw new ApiError('operator_not_found', 404);
+    return { operator: operatorView(o, now()), agents: agents.map(agentView), keys: keys.map(keyView) };
   });
 
   get('/operators/:operatorId/key-directory', admin, async (req) => {
     const operatorId = operatorIdOf(req);
-    return keyDirectoryView(await storesOf().keys.listWhere('operatorId', operatorId), now());
+    const stores = storesOf();
+    const [o, keys] = await Promise.all([stores.operators.get(operatorId), stores.keys.listWhere('operatorId', operatorId)]);
+    if (!o) throw new ApiError('operator_not_found', 404);
+    return { operatorStatus: o.status, ...keyDirectoryView(keys, now()) };
   });
 
   get('/agents', admin, async (req) => {

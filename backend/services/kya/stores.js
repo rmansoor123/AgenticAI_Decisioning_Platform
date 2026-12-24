@@ -54,7 +54,8 @@ export class KyaStore {
     if (!Object.hasOwn(ID_FIELD, table)) refuse('kya_table_unknown');
     Object.assign(this, { getDb, table, pk: KYA_TABLES[table], idField: ID_FIELD[table], readTimeoutMs: assertTimeoutMs(readTimeoutMs) });
   }
-  _read(promise, timeoutMs = this.readTimeoutMs) { return withTimeout(promise, timeoutMs, 'kya_store_timeout'); }
+  /** `watch` gets the read itself: it runs on after the wait for it has timed out. */
+  _read(promise, timeoutMs = this.readTimeoutMs, watch = undefined) { watch?.(promise); return withTimeout(promise, timeoutMs, 'kya_store_timeout'); }
   async get(id) { return rowData(await this._read(this.getDb().getById(this.table, this.pk, id))); }
   /** The row as it is written: whitelisted, with an id and well-typed run tags (absent: not part of a run, not simulated). */
   _writable(row) {
@@ -86,16 +87,16 @@ export class KyaStore {
     assertTimeoutMs(timeoutMs);
     return this._read(queryAllByRun(this.getDb(), this.table, runId), timeoutMs);
   }
-  listWhere(field, value, { timeoutMs = this.readTimeoutMs } = {}) {
+  listWhere(field, value, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
     assertField(field);
     if (!isText(value)) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);
-    return this._read(queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value), timeoutMs);
+    return this._read(queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value), timeoutMs, watch);
   }
-  async listSince(sinceIso, limit = 20000, { timeoutMs = this.readTimeoutMs } = {}) {
+  async listSince(sinceIso, limit = 20000, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
     if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);
-    const rows = await this._read(this.getDb().query(this.table, "data->>'ts' >= ?", [sinceIso], limit + 1), timeoutMs);
+    const rows = await this._read(this.getDb().query(this.table, "data->>'ts' >= ?", [sinceIso], limit + 1), timeoutMs, watch);
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }

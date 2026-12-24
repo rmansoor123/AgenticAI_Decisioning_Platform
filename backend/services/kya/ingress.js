@@ -9,6 +9,7 @@
 // these paths (safety-cors.js).
 import express from 'express';
 import { errorCode } from './constants.js';
+import { publicReason } from './public-codes.js';
 
 export const KYA_INGRESS_LIMIT = '16kb';
 /** Codes that appear only in a response (never in kya_requests): the request never reached the verifier, or was refused by
@@ -37,7 +38,7 @@ export function createKyaIngressRouter({ getRuntime, enabled = () => ingressEnab
     if (!enabled()) return res.status(404).json({ verdict: 'unverified', codes: ['ingress_disabled'] });
     let rt = null;
     try { rt = getRuntime?.() ?? null; } catch (err) { report(err); }
-    if (!rt?.verifier) return res.status(503).json({ verdict: 'unverified', codes: [rt?.coreStatus?.reason || 'kya_unavailable'] });
+    if (!rt?.verifier) return res.status(503).json({ verdict: 'unverified', codes: [publicReason(rt?.coreStatus?.reason || 'kya_unavailable')] });
     return next();
   });
   const handle = (route) => async (req, res) => {

@@ -1,7 +1,7 @@
 // backend/services/kya/views.js — admin views (plan K1 R8, R12, ruling 22). Admin only (the routers gate them); principals
 // appear masked only (BYR-…WXYZ), never hashed values; keys show keyRef, role, status and validity (the public JWK and the key
 // id only on the key-directory route); requests show codes. Every view is an explicit field list (no pass-through). What
-// depends on the time (an expired mandate, a lapsed first approval, a key that may no longer sign) is derived here from `nowMs`.
+// depends on the time (an expired mandate, a lapsed first approval, a key past its validity) is derived here from `nowMs`.
 import { MANDATE_STATUSES, SECOND_REVIEW_TTL_MS } from './constants.js';
 import { keyStatusCodes } from '../../agents/core/agent-identity/key-status.js';
 
@@ -45,7 +45,8 @@ export const requestView = (r) => ({
   operatorId: r.operatorId ?? null, agentId: r.agentId ?? null, mandateId: r.mandateId ?? null, httpStatus: r.httpStatus, verifyMs: r.verifyMs ?? null, simulated: r.simulated === true
 });
 /** Web Bot Auth draft directory shape ({ keys: [JWK] }), `unverified` against the draft: admin read only (public keys are
- *  admin-only, spec §4). The operator's agent keys that may sign now, by the verifier's own rule (validTo, overlapUntil). */
+ *  admin-only, spec §4). The operator's agent keys that are valid now, by the verifier's key rule (status, validTo,
+ *  overlapUntil). Whether their requests are accepted also depends on the operator's status: the route answers it beside them. */
 export const keyDirectoryView = (keys, nowMs) => ({
   keys: keys.filter(k => k.role === 'agent' && k.publicJwk && keyStatusCodes(k, { createdMs: nowMs }).length === 0).map(k => ({ kty: k.publicJwk.kty, crv: k.publicJwk.crv, x: k.publicJwk.x, kid: k.keyId })),
   shape: 'web-bot-auth-draft', verification: 'unverified'

@@ -38,7 +38,7 @@ describe('status whitelist', () => {
     expect(whitelist({ enabled: true, reason: 'x y', keyId: 'abcd1234', secret: 's' }, { enabled: 'bool', reason: 'code' })).toEqual({ enabled: true });
     expect(componentStatus({}, { status: () => ({ handled: 1, codes: { replay: 2, 'BYR-X': 1 }, lastBuyer: 'BYR-A' }) }, VERIFIER_STATUS_KEYS)).toEqual({ handled: 1, codes: { replay: 2 } });
     expect(componentStatus({ enabled: false, reason: 'kafka_unavailable' }, null, MONITOR_STATUS_KEYS)).toEqual({ enabled: false, reason: 'kafka_unavailable' });
-    expect(componentStatus({}, { status: () => { throw Object.assign(new Error('x'), { code: 'boom' }); } }, MONITOR_STATUS_KEYS)).toEqual({ statusError: 'boom' });
+    expect(componentStatus({}, { status: () => { throw Object.assign(new Error('x'), { code: 'boom' }); } }, MONITOR_STATUS_KEYS)).toEqual({ statusError: 'dependency_error' });
   });
 });
 
@@ -158,10 +158,10 @@ describe('the open status', () => {
   it('a component whose status() fails says so, whichever it is; the message or a non-code is not repeated', () => {
     expect(LISTS).toHaveLength(7);
     for (const [name, keys] of LISTS) {
-      expect(componentStatus({ enabled: true, reason: null }, throwing('boom'), keys), name).toMatchObject({ statusError: 'boom' });
-      expect(componentStatus({ enabled: true, reason: null }, throwing('BYR-X secret'), keys), name).toMatchObject({ statusError: 'error' });
+      expect(componentStatus({ enabled: true, reason: null }, throwing('boom'), keys), name).toMatchObject({ statusError: 'dependency_error' });
+      expect(componentStatus({ enabled: true, reason: null }, throwing('BYR-X secret'), keys), name).toMatchObject({ statusError: 'dependency_error' });
     }
-    expect(componentStatus({}, {}, VERIFIER_STATUS_KEYS)).toEqual({ statusError: 'TypeError' });
+    expect(componentStatus({}, {}, VERIFIER_STATUS_KEYS)).toEqual({ statusError: 'dependency_error' });
   });
   it('every key a component really reports is listed', () => {
     const limits = { key: { limit: 1, windowSec: 1 }, ip: { limit: 1, windowSec: 1 } };

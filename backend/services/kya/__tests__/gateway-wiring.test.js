@@ -34,7 +34,8 @@ const STEPS = {
 };
 const KYA_STEPS = ['ingress', 'analystApi', 'api', 'boot', 'stop'];
 /** The steps that are missing, there twice, or not after the step before them. */
-function misplaced(source) {
+function misplaced(raw) {
+  const source = raw.replace(/\/\*[\s\S]*?\*\//g, '');   // a line inside a block comment does not run
   let last = -1; const bad = [];
   for (const [step, re] of Object.entries(STEPS)) {
     const found = [...source.matchAll(new RegExp(re.source, 'gm'))];
@@ -57,6 +58,8 @@ describe('gateway KYA wiring', () => {
     for (const step of KYA_STEPS) {
       expect(misplaced(without(step)), step).toContain(step);
       expect(misplaced(without(step, `// ${line(step)}`)), step).toContain(step);
+      expect(misplaced(without(step, `/*\n${line(step)}\n*/`)), step).toContain(step);
+      expect(misplaced(without(step, `/* off\n${line(step)}\n * for now */`)), step).toContain(step);
       expect(misplaced(`${without(step)}\n${line(step)}`).length, step).toBeGreaterThan(0);
       expect(misplaced(`${server}\n${line(step)}`), step).toContain(step);
     }

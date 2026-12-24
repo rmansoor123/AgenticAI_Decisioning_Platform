@@ -8,8 +8,12 @@ import { createKyaAnalystRouter } from '../analyst-api.js';
 import { startKyaWorld } from './helpers/kya-world.js';
 import { buildKyaOverview } from '../overview.js';
 import { operatorView, keyDirectoryView, mandateView, requestView } from '../views.js';
-import { kyaRawBodyParsers } from '../ingress.js';
+import { kyaRawBodyParsers, createKyaIngressRouter } from '../ingress.js';
 import { KyaError } from '../registry.js';
+import { createKyaStores } from '../stores.js';
+import { RedisNonceStore } from '../nonce-store.js';
+import { publicCode, publicReason } from '../public-codes.js';
+import { readdirSync, readFileSync } from 'fs';
 
 const TOKEN = 'kya-test-admin-token';
 const REVIEWERS = { 'reviewer-token-aaaaaaaaaaaa': { reviewerId: 'kya1-a' }, 'reviewer-token-bbbbbbbbbbbb': { reviewerId: 'kya1-b' } };
@@ -115,12 +119,13 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
 const id = (prefix, c) => `${prefix}-${c.repeat(16)}`;
 const code = (c, message = `detail postgres://user:pw@db ${c}`) => Object.assign(new Error(message), { code: c });
 /** Both routers over a given runtime; the tokens are those of the suite. */
-async function serve(rt, { now = Date.now, log = () => {}, getReviewerStore = () => ({ resolve: async (t) => REVIEWERS[t] ?? null }), before = null } = {}) {
+async function serve(rt, { now = Date.now, log = () => {}, getReviewerStore = () => ({ resolve: async (t) => REVIEWERS[t] ?? null }), before = null, ingress = false, overviewWaitMs = undefined } = {}) {
   const app = express();
   if (before) app.use('/api/kya/agent', ...before());
   app.use(express.json());
+  if (ingress) app.use('/api/kya/agent', createKyaIngressRouter({ getRuntime: () => rt, enabled: () => true }));
   app.use('/api/kya', createKyaAnalystRouter({ getRuntime: () => rt, getReviewerStore, adminWrite: requireSafetyAdmin({ getToken: () => TOKEN }), log }));
-  app.use('/api/kya', createKyaRouter({ getRuntime: () => rt, adminRead: requireSafetyAdminRead({ getToken: () => TOKEN }), now, log }));
+  app.use('/api/kya', createKyaRouter({ getRuntime: () => rt, adminRead: requireSafetyAdminRead({ getToken: () => TOKEN }), now, log, overviewWaitMs }));
   const s = app.listen(0, '127.0.0.1');
   await new Promise(r => s.once('listening', r));
   const url = `http://127.0.0.1:${s.address().port}/api/kya`;
@@ -183,7 +188,7 @@ describe('failures', () => {
     const lines = []; let err;
     const throwing = () => { throw err; };
     const s = await serve(on(storesOf(throwing), { restrictOperator: async () => throwing(), revokeKeyByPlatform: async () => throwing() }), { log: (m) => lines.push(m) });
-    const routes = [['/overview'], ['/operators'], ['/kyb-queue'], [`/operators/${id('KOP', 'A')}`], [`/operators/${id('KOP', 'A')}/key-directory`], ['/agents'], ['/mandates'], ['/requests'],
+    const routes = [['/operators'], ['/kyb-queue'], [`/operators/${id('KOP', 'A')}`], [`/operators/${id('KOP', 'A')}/key-directory`], ['/agents'], ['/mandates'], ['/requests'],
       [`/operators/${id('KOP', 'A')}/restrict`, { method: 'POST', body: { reasonCode: 'abuse_reports' } }], [`/keys/${id('KKY', 'A')}/revoke`, { method: 'POST', body: { reasonCode: 'abuse_reports' } }]];
     for (const [e, answer] of [
       [code('ECONNREFUSED'), [500, { success: false, error: 'kya_error' }]], [code('password=hunter2 x'), [500, { success: false, error: 'kya_error' }]], [new TypeError('x of undefined'), [500, { success: false, error: 'kya_error' }]],
@@ -206,8 +211,8 @@ describe('failures', () => {
   it('one overview load per window for everybody; a failed one is not kept', async () => {
     let reads = 0; let broken = true; let t = NOW;
     const s = await serve(on(storesOf(() => { reads++; if (broken) throw code('X'); return []; })), { now: () => t });
-    expect((await s.call('/overview')).status).toBe(500);
-    broken = false; reads = 0;
+    expect((await s.call('/overview')).status).toBe(503);
+    broken = false; reads = 0; t += 15000;
     const all = await Promise.all([s.call('/overview'), s.call('/overview?hours=20'), s.call('/overview?hours=24')]);
     expect(all.map(r => [r.status, r.body.data.hours])).toEqual(Array(3).fill([200, 24]));
     const once = reads;
@@ -229,8 +234,15 @@ describe('the overview', () => {
     const rows = [approval(iso(NOW - 1000)), approval(iso(NOW - 24 * 3600e3)), { status: 'pending', kyb: { recommendation: 'constructor' }, pendingApproval: null }];
     const o = await buildKyaOverview({ stores: storesOf((k, f, v) => (k === 'operators' && v === 'pending' ? rows : [])), hours: 1, nowMs: NOW });
     expect(o.kybQueue).toEqual({ pending: 3, approve: 0, review: 2, decline: 0, awaitingSecondReviewer: 1 });
+    expect(o.reinstatementsAwaitingSecondReviewer).toBe(0);
     expect(operatorView({ ...rows[0] }, NOW).pendingApproval).toEqual({ action: 'activate', reviewerId: 'kya1-a', at: iso(NOW - 1000) });
     expect(operatorView({ ...rows[1] }, NOW).pendingApproval).toBeNull();
+  });
+  it('suspended operators waiting for their second reinstatement approval have their own count, with the same age rule', async () => {
+    const S = (action, at) => ({ status: 'suspended', pendingApproval: at && { action, reviewerId: 'kya1-a', at } });
+    const rows = [S('reinstate', iso(NOW - 1000)), S('reinstate', iso(NOW - 24 * 3600e3)), S('reinstate', iso(NOW + 1000)), S('activate', iso(NOW - 1000)), S()];
+    const o = await buildKyaOverview({ stores: storesOf((k, f, v) => (k === 'operators' && v === 'suspended' ? rows : [])), hours: 1, nowMs: NOW });
+    expect([o.reinstatementsAwaitingSecondReviewer, o.kybQueue.awaitingSecondReviewer]).toEqual([1, 0]);
   });
   it('a stored value that is not a known code or a route name never reaches the open route', async () => {
     const rows = [{ verdict: 'verified', route: 'whoami', codes: ['replay'], verifyMs: 2 }, { verdict: 'constructor', route: 'BYR-ABCDEFGHIJ', codes: ['BYR-X', 'constructor', 'toString', null], verifyMs: 'x' }, { verdict: 'invalid', route: null, codes: 'replay' }];
@@ -242,7 +254,7 @@ describe('the overview', () => {
 describe('views', () => {
   const jwk = { kty: 'OKP', crv: 'Ed25519', x: 'x'.repeat(43) };
   const K = (over = {}) => ({ role: 'agent', status: 'active', keyId: 'kid', publicJwk: { ...jwk, d: 'private' }, validFrom: iso(NOW - 1000), validTo: iso(NOW + 1000), ...over });
-  it('the key directory lists only keys that may sign now', () => {
+  it('the key directory lists only keys that are valid now', () => {
     const shown = [K({ keyId: 'active' }), K({ keyId: 'overlap', status: 'rotated', overlapUntil: iso(NOW + 1) })];
     const hidden = [
       K({ status: 'rotated', overlapUntil: iso(NOW) }), K({ status: 'rotated' }), K({ validTo: iso(NOW) }), K({ status: 'rotated', overlapUntil: iso(NOW + 5000), validTo: iso(NOW - 1) }),
@@ -252,8 +264,12 @@ describe('views', () => {
   });
   it('the key directory route drops a key past its overlap', async () => {
     const keys = [K(), K({ keyId: 'old', status: 'rotated', overlapUntil: iso(NOW - 1) })];
-    const s = await serve(on(storesOf(() => keys)), { now: () => NOW });
-    expect((await s.call(`/operators/${id('KOP', 'A')}/key-directory`)).body.data.keys.map(k => k.kid)).toEqual(['kid']);
+    let operator = { status: 'suspended' };
+    const s = await serve(on({ ...storesOf(() => keys), operators: { get: async () => operator } }), { now: () => NOW });
+    const { data } = (await s.call(`/operators/${id('KOP', 'A')}/key-directory`)).body;
+    expect([data.keys.map(k => k.kid), data.operatorStatus]).toEqual([['kid'], 'suspended']);
+    operator = null;
+    expect((await s.call(`/operators/${id('KOP', 'A')}/key-directory`)).body.error).toBe('operator_not_found');
     await s.close();
   });
   it('a mandate past its expiry reads expired, on the list and by filter', async () => {
@@ -315,5 +331,126 @@ describe('the acting reviewer', () => {
     expect((await get(`/api/kya/operators/${a.opId}`, true)).body.data.operator.pendingApproval).toMatchObject({ action: 'reinstate', reviewerId: 'kya1-a' });
     expect((await act('reinstate', two)).body.data).toEqual({ status: 'active', pendingSecondReview: false });
     expect(w.audits.slice(-3).map(e => [e.type, e.actor])).toEqual([['kya.operator_suspended', 'kya1-a'], ['kya.operator_approval_recorded', 'kya1-a'], ['kya.operator_reinstated', 'kya1-b']]);
+  });
+});
+
+describe('open routes show KYA codes only', () => {
+  const FOREIGN = ['23505', '42P01', 'ECONNREFUSED', 'ERR_MODULE_NOT_FOUND', 'TypeError', 'error', 'BYR-X', 'constructor'];
+  it('every failure code of every component, and every reason', async () => {
+    const seen = async (rt) => { const s = await serve(rt); const r = (await s.call('/status', { headers: {} })).body.data; await s.close(); return r; };
+    const failing = (c) => ({ status: () => ({ lastFailureCode: c }) });
+    const throwing = (c) => ({ status: () => { throw code(c); } });
+    const PARTS = { verifier: 'verifier', nonceStore: 'replayStore', publisher: 'events', monitor: 'monitor', rateLimiter: 'rateLimits' };
+    const all = (make, c) => Object.fromEntries(Object.keys(PARTS).map(k => [k, make(c)]));
+    for (const [c, shown] of [...FOREIGN.map(f => [f, 'dependency_error']), ['kya_store_timeout', 'kya_store_timeout'], ['redis_unavailable', 'redis_unavailable']]) {
+      const last = await seen(all(failing, c)); const thrown = await seen(all(throwing, c));
+      for (const part of Object.values(PARTS)) {
+        if (part !== 'rateLimits') expect(last[part].lastFailureCode, `${part} ${c}`).toBe(shown);   // the rate limiter only counts
+        expect(thrown[part].statusError, `${part} ${c}`).toBe(shown);
+      }
+      for (const kind of ['db_probe_failed', 'start_failed', 'config_invalid']) {
+        const off = { enabled: false, reason: `${kind}:${c}` };
+        const r = await seen({ coreStatus: off, ingressStatus: off, monitorStatus: off });
+        for (const part of ['core', 'ingress', 'monitor']) expect(r[part].reason, `${part} ${c}`).toBe(shown === c ? `${kind}:${c}` : kind);
+      }
+    }
+    expect((await seen({ coreStatus: { enabled: false, reason: 'config_invalid:origin' } })).core.reason).toBe('config_invalid:origin');
+    expect((await seen({ coreStatus: { enabled: false, reason: 'ECONNREFUSED' } })).core.reason).toBe('dependency_error');
+  });
+  it('/overview and the signed ingress name the same reason while KYA is off', async () => {
+    for (const [reason, shown] of [['db_probe_failed:ECONNREFUSED', 'db_probe_failed'], ['db_probe_failed:kya_boot_timeout', 'db_probe_failed:kya_boot_timeout'], ['hash_key_missing', 'hash_key_missing']]) {
+      const rt = { coreStatus: { enabled: false, reason } };
+      const s = await serve(rt, { ingress: true });
+      expect(await s.call('/overview', { headers: {} })).toEqual({ status: 503, body: { success: false, error: shown } });
+      expect(await s.call('/agent/whoami', { headers: {} })).toEqual({ status: 503, body: { verdict: 'unverified', codes: [shown] } });
+      await s.close();
+    }
+  });
+  it('what is cut from an answer is in the log', async () => {
+    const lines = []; const log = (m) => lines.push(m);
+    const s = await serve({ verifier: { status: () => { throw code('23505'); } } }, { log });
+    await s.call('/status'); await s.call('/status');
+    expect(lines).toEqual(['[kya] api request failed: code=23505']);
+    await s.close();
+    const nonces = new RedisNonceStore({ getRedis: () => ({ set: async () => { throw code('ECONNRESET'); } }), isAvailable: () => true, log });
+    for (const h of ['knc_a', 'knc_b']) expect(await nonces.claim(h, 1000)).toBe('unavailable');
+    expect(lines.slice(1)).toEqual(['[kya] replay store failed: code=ECONNRESET']);
+  });
+  it('the list holds every code the KYA modules raise', () => {
+    const dir = new URL('../', import.meta.url);
+    const source = readdirSync(dir).filter(f => f.endsWith('.js')).map(f => readFileSync(new URL(f, dir), 'utf8')).join('\n');
+    const raised = [...source.matchAll(/(?:\b(?:fault|refuse|_unavailable)\(|\bcode: |, )'([a-z]+(?:_[a-z0-9]+)*_(?:invalid|unknown|missing|incomplete|timeout|unavailable|reply|error|synthetic))'/g)].map(m => m[1]);
+    expect(new Set(raised).size).toBeGreaterThan(20);
+    expect([...new Set(raised)].filter(c => publicCode(c) !== c)).toEqual([]);
+    expect([publicCode(['kya_store_timeout']), publicReason(undefined), publicReason(['origin'])]).toEqual(Array(3).fill('dependency_error'));
+  });
+});
+
+describe('the overview under a slow or failing store', () => {
+  const HOURS = [1, 6, 24, 168, 720];
+  /** A database whose reads run until `answer` settles them; `most` is the highest number at once. */
+  function database(answer) {
+    const d = { started: 0, running: 0, most: 0 };
+    d.query = () => { d.started++; d.running++; d.most = Math.max(d.most, d.running); return Promise.resolve().then(answer).finally(() => { d.running--; }); };
+    return d;
+  }
+  const pause = (ms) => new Promise(r => setTimeout(r, ms));
+  const over = (db, opts = {}) => serve(on(createKyaStores({ getDb: () => db, readTimeoutMs: 20 })), opts);
+  const DOWN = { status: 503, body: { success: false, error: 'overview_unavailable' } };
+
+  it('after a failure no window reads anything for 15 s, then it loads again', async () => {
+    let t = NOW; let broken = true; const lines = [];
+    const db = database(async () => { if (broken) throw code('ECONNREFUSED'); return []; });
+    const s = await over(db, { now: () => t, log: (m) => lines.push(m) });
+    expect(await s.call('/overview')).toEqual(DOWN);
+    await pause(5);
+    const { started } = db;
+    expect(started).toBeLessThanOrEqual(4);   // the first failure stops the rest
+    t += 14999;
+    for (const h of HOURS) expect(await s.call(`/overview?hours=${h}`)).toEqual(DOWN);
+    expect(db.started).toBe(started);
+    expect(lines).toEqual(['[kya] api request failed: code=ECONNREFUSED']);
+    t += 1; broken = false;
+    expect((await s.call('/overview')).status).toBe(200);
+    await s.close();
+  });
+  it('a window that is still fresh is served during the back-off', async () => {
+    let broken = false; const db = database(async () => { if (broken) throw code('X'); return []; });
+    const s = await over(db, { now: () => NOW });
+    expect((await s.call('/overview?hours=1')).status).toBe(200);
+    broken = true;
+    expect(await s.call('/overview?hours=6')).toEqual(DOWN);
+    expect((await s.call('/overview?hours=1')).status).toBe(200);
+    await s.close();
+  });
+  it('five windows at once: one load after the other, at most 4 reads at a time', async () => {
+    const db = database(async () => { await pause(1); return []; });
+    const s = await over(db);
+    const all = await Promise.all([...HOURS, ...HOURS].map(h => s.call(`/overview?hours=${h}`)));
+    expect(all.map(r => [r.status, r.body.data?.hours])).toEqual([...HOURS, ...HOURS].map(h => [200, h]));
+    expect([db.started, db.most]).toEqual([15 * 5, 4]);
+    await s.close();
+  });
+  it('a store that never answers: the abandoned reads are never added to, however often it is asked', async () => {
+    let t = NOW; const waiting = [];
+    const db = database(() => new Promise(r => { waiting.push(r); }));
+    const s = await over(db, { now: () => t });
+    for (let i = 0; i < 6; i++) { for (const r of await Promise.all(HOURS.map(h => s.call(`/overview?hours=${h}`)))) expect(r).toEqual(DOWN); t += 15000; }
+    expect(db.started).toBe(4);
+    for (const r of waiting) r([]);   // the database answers at last: the next load may start
+    db.query = async () => [];
+    await pause(5);
+    expect((await s.call('/overview')).status).toBe(200);
+    await s.close();
+  });
+  it('a load that takes too long is given up: callers get the 503, and it starts nothing more', async () => {
+    const db = database(async () => { await pause(15); return []; });   // each read is in time, all of them are not
+    const s = await over(db, { overviewWaitMs: 25 });
+    expect(await Promise.all([s.call('/overview'), s.call('/overview?hours=1')])).toEqual([DOWN, DOWN]);
+    const { started } = db;
+    expect(started).toBeLessThan(15);
+    await pause(40);
+    expect(db.started).toBe(started);
+    await s.close();
   });
 });

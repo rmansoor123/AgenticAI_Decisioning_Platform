@@ -1,5 +1,5 @@
 // backend/services/kya/overview.js — the open Overview (plan K1 R12, ruling 22): counts and codes only. Registry tables are
-// small and read exhaustively by status (indexed); the request log is ts-bounded (at most 20,000 rows, `truncated`). Names
+// small and read exhaustively by status (indexed), READS_AT_ONCE at a time; the request log is ts-bounded (at most 20,000 rows, `truncated`). Names
 // that come from rows (codes, routes) are shown only when they are known codes or shaped like a route name.
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { OPERATOR_STATUSES, AGENT_STATUSES, CREDENTIAL_STATUSES, MANDATE_STATUSES } from './constants.js';
@@ -9,11 +9,25 @@ import { MANDATE_VIEW_STATUSES, mandateStatus, openApproval } from './views.js';
 
 export const OVERVIEW_HOURS = Object.freeze([1, 6, 24, 168, 720]);
 export const REQUEST_SCAN = 20000;
+export const READS_AT_ONCE = 4;
 const TOP_CODES = 12;
 const RECOMMENDATIONS = ['approve', 'review', 'decline'];
 const isRouteName = (v) => typeof v === 'string' && REASON_CODE_RE.test(v);
 
-const readBy = async (store, statuses) => (await Promise.all(statuses.map(s => store.listWhere('status', s)))).flat();
+/** Runs `jobs` (functions that start one read each), at most `limit` at a time. After the first failure, or once `signal` is
+ *  aborted, no further one starts. */
+async function runLimited(jobs, limit, signal) {
+  const results = []; let next = 0; let failed = false;
+  const worker = async () => {
+    while (next < jobs.length && !failed) {
+      signal?.throwIfAborted();
+      const i = next++;
+      try { results[i] = await jobs[i](); } catch (err) { failed = true; throw err; }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  return results;
+}
 /** How often each of `names` occurs; anything else is left out. */
 const countOf = (values, names) => Object.fromEntries(names.map(n => [n, values.filter(v => v === n).length]));
 /** [name, count] of the values that pass `keep`, most frequent first. */
@@ -23,20 +37,23 @@ function tally(values, keep) {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
-export async function buildKyaOverview({ stores, hours, nowMs }) {
+/** `watch` is told of every database read (it may outlive the wait for it); `signal` stops new ones. */
+export async function buildKyaOverview({ stores, hours, nowMs, signal = undefined, watch = undefined }) {
   const sinceIso = new Date(nowMs - hours * 3600e3).toISOString();
-  const [operators, agents, keys, credentials, mandates, window] = await Promise.all([
-    readBy(stores.operators, OPERATOR_STATUSES), readBy(stores.agents, AGENT_STATUSES), readBy(stores.keys, KEY_STATUSES),
-    readBy(stores.credentials, CREDENTIAL_STATUSES), readBy(stores.mandates, MANDATE_STATUSES), stores.requests.listSince(sinceIso, REQUEST_SCAN)
-  ]);
+  const tables = [[stores.operators, OPERATOR_STATUSES], [stores.agents, AGENT_STATUSES], [stores.keys, KEY_STATUSES], [stores.credentials, CREDENTIAL_STATUSES], [stores.mandates, MANDATE_STATUSES]];
+  const jobs = tables.flatMap(([store, statuses], table) => statuses.map(s => async () => ({ table, rows: await store.listWhere('status', s, { watch }) })));
+  const [window, ...lists] = await runLimited([() => stores.requests.listSince(sinceIso, REQUEST_SCAN, { watch }), ...jobs], READS_AT_ONCE, signal);
+  const [operators, agents, keys, credentials, mandates] = tables.map((_t, table) => lists.filter(l => l.table === table).flatMap(l => l.rows));
   const byStatus = (rows, statuses) => countOf(rows.map(r => r.status), statuses);
   const pending = operators.filter(o => o.status === 'pending');
+  const awaitingSecond = (rows, action) => rows.filter(o => openApproval(o, nowMs)?.action === action).length;
   const { rows } = window;
   return {
     hours, since: sinceIso,
     operators: byStatus(operators, OPERATOR_STATUSES), agents: byStatus(agents, AGENT_STATUSES), keys: byStatus(keys, KEY_STATUSES), credentials: byStatus(credentials, CREDENTIAL_STATUSES),
     mandates: countOf(mandates.map(m => mandateStatus(m, nowMs)), MANDATE_VIEW_STATUSES),
-    kybQueue: { pending: pending.length, ...countOf(pending.map(o => o.kyb?.recommendation), RECOMMENDATIONS), awaitingSecondReviewer: pending.filter(o => openApproval(o, nowMs)).length },
+    kybQueue: { pending: pending.length, ...countOf(pending.map(o => o.kyb?.recommendation), RECOMMENDATIONS), awaitingSecondReviewer: awaitingSecond(pending, 'activate') },
+    reinstatementsAwaitingSecondReviewer: awaitingSecond(operators.filter(o => o.status === 'suspended'), 'reinstate'),
     requests: {
       total: rows.length, truncated: window.truncated, verdicts: countOf(rows.map(r => r.verdict), TRUST_RESULTS),
       routes: Object.fromEntries(tally(rows.map(r => r.route), isRouteName)),

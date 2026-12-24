@@ -1,0 +1,39 @@
+// backend/services/kya/public-codes.js — the codes an open route may show, defined once: KYA's own. A database, driver or Node
+// code (23505, ECONNREFUSED, TypeError) describes the infrastructure, so it is `dependency_error` there and only in the log.
+// A new code that is raised but not listed here fails a test (api.test.js).
+import { isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
+
+/** Why a component is off: a plain reason, or one that carries a cause as `<reason>:<code>`. */
+const REASONS = Object.freeze([
+  'hash_key_missing', 'hash_key_invalid', 'migration_030_missing', 'core_off', 'disabled_by_env', 'kafka_unavailable', 'stopped', 'not_started', 'kya_unavailable',
+  'db_probe_failed', 'start_failed', 'config_invalid'
+]);
+export const KYA_CODES = Object.freeze([
+  ...REASONS, 'origin', 'dependency_error',
+  // boot and composition
+  'ingress_config_invalid', 'services_module_invalid', 'kyb_data_not_synthetic', 'rate_limits_invalid', 'kya_boot_timeout', 'stop_timeout',
+  // stores and waits
+  'kya_store_timeout', 'kya_log_timeout', 'kya_timeout_invalid', 'kya_table_unknown', 'kya_query_invalid', 'kya_row_value_invalid', 'kya_row_id_missing', 'kya_row_missing', 'kya_row_run_tags_missing',
+  // Redis
+  'claim_invalid', 'redis_unavailable', 'redis_timeout', 'redis_unexpected_reply', 'redis_error', 'rate_hit_invalid',
+  // verifier and mandates
+  'route_unknown', 'clock_invalid', 'verdict_incomplete', 'action_result_invalid', 'recheck_invalid', 'request_id_invalid', 'id_seed_invalid', 'id_prefix_invalid',
+  'reason_code_unknown', 'codes_not_array', 'component_value_invalid', 'hash_kind_unknown', 'hash_value_invalid', 'principal_invalid', 'reason_invalid',
+  // events
+  'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',
+  // API
+  'kya_error', 'overview_unavailable', 'overview_timeout'
+]);
+const KNOWN = new Set(KYA_CODES);
+
+/** A failure code: ours (also a reason code of the verdict catalogue), or `dependency_error`. */
+export const publicCode = (code) => (typeof code === 'string' && (KNOWN.has(code) || isKnownCode(code)) ? code : 'dependency_error');
+
+/** An off reason: KYA's part of it, with the cause only when that is KYA's own too (`config_invalid:origin`). */
+export function publicReason(reason) {
+  if (typeof reason !== 'string') return 'dependency_error';
+  const at = reason.indexOf(':');
+  const head = publicCode(at < 0 ? reason : reason.slice(0, at));
+  const cause = at < 0 ? '' : reason.slice(at + 1);
+  return head !== 'dependency_error' && KNOWN.has(cause) ? `${head}:${cause}` : head;
+}
