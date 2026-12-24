@@ -5,7 +5,7 @@
 // run id stops it (not_simulated), and so does a row whose id does not lead back to a row of this run (row_id_mismatch). A
 // row that survives its delete stops it loudly (cleanup_stuck). Only kya_* rows of this run are touched: kept Payments / ATO
 // runs, other KYA runs and rows without a run survive by construction. Not deleted (documented): audit entries (append-only
-// by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, keyed hashes only), Kafka events (retention).
+// by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, the application counter 2 h, keyed hashes only), Kafka events (retention).
 import { queryAllWhere, rowData } from '../../../agents/core/account-security/fields.js';
 import { KYA_TABLES } from '../tables.js';
 import { SIM_RUN_ID_RE, SIM_RUN_PREFIX } from '../constants.js';

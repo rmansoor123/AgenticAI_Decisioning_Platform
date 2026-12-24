@@ -1,5 +1,5 @@
 // backend/evaluation/kya/replay.js — offline replay of a KYA plan through the REAL ingress, admin and analyst routers over
-// loopback HTTP (plan K1 R10, ruling 20): a fresh in-memory db, the memory nonce store, the memory rate limiter, one virtual
+// loopback HTTP (plan K1 R10, ruling 20): a fresh in-memory db, the memory nonce store, rate limits on an in-memory Redis, one virtual
 // clock shared by the verifier, the services and the runner, a test-only hash key, a stub reviewer store (two evaluation
 // reviewers) and a captured audit. Touches no Postgres, Redis, Kafka or network beyond 127.0.0.1. Evaluation only.
 import express from 'express';
@@ -14,6 +14,7 @@ import { httpTransport } from '../../services/kya/simulator/agent-client.js';
 import { createHttpAnalyst } from '../../services/kya/simulator/analyst-client.js';
 import { requireSafetyAdmin, requireSafetyAdminRead } from '../../services/trust-safety/api/admin-auth.js';
 import { MemoryNonceStore } from './memory-nonce-store.js';
+import { MemoryRedis } from './memory-redis.js';
 
 export const EVAL_SECRET = 'e7'.repeat(32);
 /** Tokens of the in-process stack only: no gateway knows them. */
@@ -25,7 +26,8 @@ const REVIEWERS = new Map(EVAL_REVIEWER_TOKENS.map((t, i) => [t, { reviewerId: `
 export async function startOfflineGateway({ clock, secret = EVAL_SECRET, before = (_req, _res, next) => next() }) {
   const db = fakeQueryDb({ recordCalls: false });
   const audits = [];
-  const built = buildKyaServices({ getDb: () => db, secret, origin: 'http://127.0.0.1:0', config: loadIngressConfig(), getStreaming: () => null, getRedis: () => null, isRedisAvailable: () => false, getAudit: () => ({ record: async (e) => { audits.push(e); } }), simRunTags: true, clock, nonceStore: new MemoryNonceStore({ clock }) });
+  const redis = new MemoryRedis({ clock });   // rate limits only: the nonce store is its own
+  const built = buildKyaServices({ getDb: () => db, secret, origin: 'http://127.0.0.1:0', config: loadIngressConfig(), getStreaming: () => null, getRedis: () => redis, isRedisAvailable: () => true, getAudit: () => ({ record: async (e) => { audits.push(e); } }), simRunTags: true, clock, nonceStore: new MemoryNonceStore({ clock }) });
   const runtime = { ...built, coreStatus: { enabled: true, reason: null }, ingressStatus: { enabled: true, reason: null } };
   const getRuntime = () => runtime;
   const app = express();

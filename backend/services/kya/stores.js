@@ -93,6 +93,13 @@ export class KyaStore {
     assertTimeoutMs(timeoutMs);
     return this._read(queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value), timeoutMs, watch);
   }
+  /** How many rows have this value, counted up to `max` (one query with that limit, unlike the exhaustive lists). */
+  async countUpTo(field, value, max, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
+    assertField(field);
+    if (!isText(value) || !Number.isSafeInteger(max) || max < 1) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    return (await this._read(this.getDb().query(this.table, `data->>'${field}' = ?`, [value], max), timeoutMs, watch)).length;
+  }
   async listSince(sinceIso, limit = 20000, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
     if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);

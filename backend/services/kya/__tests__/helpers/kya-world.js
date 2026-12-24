@@ -1,5 +1,5 @@
 // backend/services/kya/__tests__/helpers/kya-world.js — an in-process KYA stack for unit tests: memory db, memory nonce
-// store, memory rate limiter, captured audit and Kafka, the real ingress router over loopback HTTP (node:http, so duplicate
+// store, rate limits on an in-memory Redis, captured audit and Kafka, the real ingress router over loopback HTTP (node:http, so duplicate
 // headers are real). Test-only keys; nothing here touches Redis, Kafka, Postgres or the network.
 import http from 'http';
 import express from 'express';
@@ -19,13 +19,17 @@ import { KyaPublisher } from '../../events.js';
 import { loadKybData } from '../../kyb.js';
 import { createKyaIngressRouter, kyaRawBodyParsers } from '../../ingress.js';
 import { signatureAgentFor, operatorIdFor } from '../../ids.js';
+import { PendingCap } from '../../pending-cap.js';
 import { MemoryNonceStore } from '../../../../evaluation/kya/memory-nonce-store.js';
+import { MemoryRedis } from '../../../../evaluation/kya/memory-redis.js';
 
 export const TEST_KEY = 'ab'.repeat(32);
 export const RUN = 'KSIM-3047_20261221T1200';
 export const APPLICATION = { legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'northwind-agents.test' };
 
-export async function startKyaWorld({ clock = Date.now, limits = { key: { limit: 1000, windowSec: 10 }, ip: { limit: 5000, windowSec: 10 } }, slow = true, nonceStore = null, lock = undefined, bodyParsers = kyaRawBodyParsers, readTimeoutMs = undefined, logTimeoutMs = undefined, simRunTags = true } = {}) {
+const LIMITS = { key: { limit: 1000, windowSec: 10 }, ip: { limit: 5000, windowSec: 10 }, apply: { limit: 1000, windowSec: 3600 } };
+/** `limits`: per kind, over LIMITS. */
+export async function startKyaWorld({ clock = Date.now, limits = {}, maxPendingOperators = 2000, capNow = undefined, slow = true, nonceStore = null, lock = undefined, bodyParsers = kyaRawBodyParsers, readTimeoutMs = undefined, logTimeoutMs = undefined, simRunTags = true } = {}) {
   const db = fakeQueryDb({ slow });
   const getDb = () => db;
   const hasher = createKeyedHasher(TEST_KEY);
@@ -35,7 +39,8 @@ export async function startKyaWorld({ clock = Date.now, limits = { key: { limit:
   const logs = [];
   const publisher = new KyaPublisher({ getStreaming: () => ({ produce: async (topic, key, value) => { produced.push({ topic, key, value }); } }) });
   const nonces = nonceStore ?? new MemoryNonceStore({ clock });
-  const registry = new RegistryService({ stores, hasher, publisher, getAudit: () => ({ record: async (e) => { audits.push(e); } }), kybData: loadKybData(), clock });
+  const registry = new RegistryService({ stores, hasher, publisher, getAudit: () => ({ record: async (e) => { audits.push(e); } }), kybData: loadKybData(), pendingCap: new PendingCap({ stores, max: maxPendingOperators, now: capNow }), clock });
+  const redis = new MemoryRedis({ clock });
   const principals = new PrincipalService({ stores, hasher, publisher, clock });
   const mandates = new MandateService({ stores, hasher, publisher, nonceStore: nonces, clock, ...(lock ? { lock } : {}) });
   const app = express();
@@ -46,7 +51,7 @@ export async function startKyaWorld({ clock = Date.now, limits = { key: { limit:
   const server = app.listen(0, '127.0.0.1');
   await new Promise(r => server.once('listening', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  runtime.verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter: new RateLimiter({ limits, clock }), registry, mandates, publisher, origin, clock, logTimeoutMs, ...(simRunTags === null ? {} : { simRunTags }), log: (m) => { logs.push(m); } });
+  runtime.verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter: new RateLimiter({ getRedis: () => redis, isAvailable: () => redis.available, limits: { ...LIMITS, ...limits }, clock }), registry, mandates, publisher, origin, clock, logTimeoutMs, ...(simRunTags === null ? {} : { simRunTags }), log: (m) => { logs.push(m); } });
 
   const rawSend = (method, path, headers, bytes) => new Promise((resolve, reject) => {
     const req = http.request(origin + path, { method, headers: { ...(bytes ? { 'content-type': 'application/json' } : {}), ...(bytes && !headers['transfer-encoding'] ? { 'content-length': bytes.length } : {}), ...headers } }, (res) => {
@@ -91,5 +96,5 @@ export async function startKyaWorld({ clock = Date.now, limits = { key: { limit:
     return rawSend('POST', `/api/kya/agent/mandates/${mandateId}/revoke`, { 'x-kya-sim-run': RUN }, bytes);
   };
   const close = () => new Promise(r => server.close(r));
-  return { db, getDb, stores, hasher, registry, principals, mandates, runtime, origin, produced, audits, logs, nonces, sign, send, resend, rawSend, onboard, mandateFor, revokeMandate, close };
+  return { db, getDb, stores, hasher, registry, principals, mandates, runtime, origin, produced, audits, logs, nonces, redis, sign, send, resend, rawSend, onboard, mandateFor, revokeMandate, close };
 }

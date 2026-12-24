@@ -160,7 +160,7 @@ describe('a KYA fault never stops the gateway', () => {
   });
   it('a bad ingress config is config_invalid:ingress_config_invalid', async () => {
     const good = loadIngressConfig();
-    expect(good.rateLimits).toEqual({ key: { limit: 120, windowSec: 10 }, ip: { limit: 1200, windowSec: 10 } });
+    expect(good.rateLimits).toEqual({ key: { limit: 120, windowSec: 10 }, ip: { limit: 1200, windowSec: 10 }, apply: { limit: 100, windowSec: 3600 } });
     const bad = [
       null, [], {}, { ...good, version: 'v2' }, { ...good, rateLimits: { key: good.rateLimits.key } }, { ...good, rateLimits: { ...good.rateLimits, ip: { limit: 0, windowSec: 10 } } },
       ...[0, -1, 1.5, '50', 5001, undefined].map(redisTimeoutMs => ({ ...good, redisTimeoutMs }))   // 0 or less: every claim would time out

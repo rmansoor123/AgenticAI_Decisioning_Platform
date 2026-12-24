@@ -1,5 +1,5 @@
 // backend/services/kya/overview.js — the open Overview (plan K1 R12, ruling 22): counts and codes only. Registry tables are
-// small and read exhaustively by status (indexed), READS_AT_ONCE at a time; the request log is ts-bounded (at most 20,000 rows, `truncated`). Names
+// small (anonymous callers create pending operators only, up to a cap: pending-cap.js) and read exhaustively by status (indexed), READS_AT_ONCE at a time; the request log is ts-bounded (at most 20,000 rows, `truncated`). Names
 // that come from rows (codes, routes) are shown only when they are known codes or shaped like a route name.
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { OPERATOR_STATUSES, AGENT_STATUSES, CREDENTIAL_STATUSES, MANDATE_STATUSES } from './constants.js';

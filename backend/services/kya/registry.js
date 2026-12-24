@@ -30,12 +30,13 @@ export const exactKeys = (o, keys) => isPlain(o) && Object.keys(o).length === ke
 const isId = (v, re) => typeof v === 'string' && re.test(v);
 const DOMAIN_RE = /^(?=.{4,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
 const iso = (ms) => new Date(ms).toISOString();
+const ownPendingRoot = (key, operatorId) => key.role === 'operator_root' && key.operatorId === operatorId && key.status === 'pending';
 const COMPANY_HASHES = ['registryHash', 'legalNameHash', 'domainHash'];
 const reviewerIdOf = (r) => (r && typeof r.reviewerId === 'string' && REVIEWER_ID_RE.test(r.reviewerId) ? r.reviewerId : null);
 
 export class RegistryService {
-  constructor({ stores, hasher, publisher, getAudit = () => null, kybData, clock = Date.now }) {
-    Object.assign(this, { stores, hasher, publisher, getAudit, kybData, clock });
+  constructor({ stores, hasher, publisher, getAudit = () => null, kybData, pendingCap = null, clock = Date.now }) {
+    Object.assign(this, { stores, hasher, publisher, getAudit, kybData, pendingCap, clock });
     this.withLock = createKeyedLock();
   }
 
@@ -43,8 +44,10 @@ export class RegistryService {
 
   // ---- ingress (after verification) -------------------------------------------------------------------------------------
 
-  /** Proof of possession: the request was signed by `rootKey` itself (the verifier checked keyid = its thumbprint). */
-  async applyOperator({ body, runId = null, simulated = false }) {
+  /** Proof of possession: the request was signed by `rootKey` itself (the verifier checked keyid = its thumbprint). Anyone can
+   *  apply, so a new application needs `admit()` (the caller's limit per address) and a place under `pendingCap`, both before
+   *  any KYB work or row. One that exists, or that stopped half way, was counted when it was new and is never refused here. */
+  async applyOperator({ body, runId = null, simulated = false, admit = null }) {
     if (!exactKeys(body, APPLY_KEYS) || typeof body.legalName !== 'string' || body.legalName.length > 200 || (typeof body.country !== 'string' || !/^[A-Z]{2}$/.test(body.country))
       || (typeof body.registryNumber !== 'string' || !/^[A-Za-z0-9-]{3,32}$/.test(body.registryNumber)) || (typeof body.contactDomain !== 'string' || !DOMAIN_RE.test(body.contactDomain))) return { codes: ['body_invalid'] };
     let jwk;
@@ -53,27 +56,37 @@ export class RegistryService {
     const operatorId = operatorIdFor(thumb);
     return this.withLock(operatorId, async () => {
       if (await this.stores.operators.get(operatorId)) return { codes: ['operator_exists'], ref: operatorId };
-      const nowMs = this.clock();
-      const at = iso(nowMs);
-      const { version, recommendation, codes, checkedAt } = runKyb(body, { data: this.kybData, nowMs });
-      const keyRef = keyRefFor(thumb);
-      const fields = {   // built before the first write; nested values field by field (the store only filters top-level fields)
-        operatorId, status: 'pending', legalNameHash: this.hasher.hash('legal_name', normalizeLegalName(body.legalName)),
-        country: body.country, registryHash: this.hasher.hash('registry', normalizeRegistryNumber(body.registryNumber)), domainHash: this.hasher.hash('domain', normalizeDomain(body.contactDomain)),
-        kyb: { version, recommendation, codes, checkedAt }, rootKeyRef: keyRef, pendingApproval: null, history: [], createdAt: at, updatedAt: at
-      };
-      const root = await this.withLock(`key:${thumb}`, async () => {
-        const existing = await this.stores.keys.get(thumb);
-        // Its own pending root key without an operator row: an earlier attempt stopped half way. The row is kept as it is
-        // (rewriting it could undo a revocation).
-        if (existing) return existing.role === 'operator_root' && existing.operatorId === operatorId && existing.status === 'pending' ? existing : null;
-        return this.stores.keys.put({ keyId: thumb, keyRef, role: 'operator_root', operatorId, agentId: null, publicJwk: jwk, status: 'pending', validFrom: null, validTo: null, createdAt: at, updatedAt: at, runId, simulated });
-      });
-      if (!root) return { codes: ['key_in_use'] };
-      const row = await this.stores.operators.put({ ...fields, runId: root.runId, simulated: root.simulated });   // both rows carry one run's tags
-      this._event({ type: 'operator.applied', operatorId, status: 'pending', codes }, row);
-      return { codes: ['operator_pending'], ref: operatorId };
+      const started = await this.stores.keys.get(thumb);
+      if (started && !ownPendingRoot(started, operatorId)) return { codes: ['key_in_use'] };
+      if (started) return this._storeApplication({ body, jwk, thumb, operatorId, runId, simulated });
+      if (admit && !(await admit())) return { codes: ['application_rate_limited'] };
+      const release = this.pendingCap ? await this.pendingCap.reserve() : () => {};
+      if (!release) return { codes: ['applications_full'] };
+      try { return await this._storeApplication({ body, jwk, thumb, operatorId, runId, simulated }); } finally { release(); }
     });
+  }
+
+  async _storeApplication({ body, jwk, thumb, operatorId, runId, simulated }) {
+    const nowMs = this.clock();
+    const at = iso(nowMs);
+    const { version, recommendation, codes, checkedAt } = runKyb(body, { data: this.kybData, nowMs });
+    const keyRef = keyRefFor(thumb);
+    const fields = {   // built before the first write; nested values field by field (the store only filters top-level fields)
+      operatorId, status: 'pending', legalNameHash: this.hasher.hash('legal_name', normalizeLegalName(body.legalName)),
+      country: body.country, registryHash: this.hasher.hash('registry', normalizeRegistryNumber(body.registryNumber)), domainHash: this.hasher.hash('domain', normalizeDomain(body.contactDomain)),
+      kyb: { version, recommendation, codes, checkedAt }, rootKeyRef: keyRef, pendingApproval: null, history: [], createdAt: at, updatedAt: at
+    };
+    const root = await this.withLock(`key:${thumb}`, async () => {
+      const existing = await this.stores.keys.get(thumb);
+      // Its own pending root key without an operator row: an earlier attempt stopped half way. The row is kept as it is
+      // (rewriting it could undo a revocation).
+      if (existing) return ownPendingRoot(existing, operatorId) ? existing : null;
+      return this.stores.keys.put({ keyId: thumb, keyRef, role: 'operator_root', operatorId, agentId: null, publicJwk: jwk, status: 'pending', validFrom: null, validTo: null, createdAt: at, updatedAt: at, runId, simulated });
+    });
+    if (!root) return { codes: ['key_in_use'] };
+    const row = await this.stores.operators.put({ ...fields, runId: root.runId, simulated: root.simulated });   // both rows carry one run's tags
+    this._event({ type: 'operator.applied', operatorId, status: 'pending', codes }, row);
+    return { codes: ['operator_pending'], ref: operatorId };
   }
 
   async registerAgent({ operator, body }) {

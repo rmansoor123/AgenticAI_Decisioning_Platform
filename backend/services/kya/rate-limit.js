@@ -1,12 +1,15 @@
 // backend/services/kya/rate-limit.js — fixed-window rate limits per key id hash and per IP hash (spec §5, plan K1 R4,
 // ruling 9). Redis INCR + PEXPIRE when Redis is ready; otherwise (or on any Redis error, timeout or reply without a count) an
 // in-memory fallback of at most maxMemoryKeys buckets per kind (per process, reset on restart: documented). Each kind has its
-// own map, so a flood of one kind never evicts the other's buckets. Keys carry keyed hashes only.
+// own map, so a flood of one kind never evicts the other's buckets. Keys carry keyed hashes only. `apply` counts new
+// applications per IP over an hour and has no fallback: without Redis it is refused, like a signed request without a replay check.
 import { isIPv4, isIPv6 } from 'net';
 import { withTimeout } from './nonce-store.js';
 
 export const RATE_PREFIX = 'kya:rl:v1';
-const KINDS = Object.freeze(['key', 'ip']);
+const KINDS = Object.freeze(['key', 'ip', 'apply']);
+/** Kinds that need Redis: a restart or an outage must not hand out a new allowance. hit() throws for them instead. */
+const REDIS_ONLY = Object.freeze(['apply']);
 const isCount = (n) => Number.isSafeInteger(n) && n > 0;
 const fault = (code) => Object.assign(new Error(code), { code });
 
@@ -54,6 +57,7 @@ export class RateLimiter {
     if (!Number.isFinite(bucket) || typeof hash !== 'string' || hash === '') throw fault('rate_hit_invalid');
     let n = null;
     try { n = await this._redisHit(kind, hash, bucket); } catch { this.stats.redisFailures++; }
+    if (n === null && REDIS_ONLY.includes(kind)) throw fault('redis_unavailable');
     const backend = n === null ? 'memory' : 'redis';
     if (n === null) n = this._memoryHit(kind, hash);
     this.stats[backend]++;

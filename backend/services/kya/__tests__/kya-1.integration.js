@@ -14,7 +14,8 @@
  * Next to data that must survive: every precondition is proven, and the start state recorded, before the first row is written.
  * Every row carries the run id (the header SIM_RUN_HEADER, or the entity it belongs to), so cleanupRun() removes exactly this run;
  * afterAll does it when the cleanup case did not, also after a beforeAll that failed half-way, and then proves the rest
- * unchanged. Redis: only kya:* keys, written by the services, left to their TTL (<= 70 s); no FLUSH, no KEYS. Kafka: two
+ * unchanged. Redis: only kya:* keys, written by the services, left to their TTL (<= 70 s, the
+ * application counter <= 2 h); no FLUSH, no KEYS. Kafka: two
  * consumer groups of its own, deleted at the end; its events stay in the shared kya.* topics until retention. The monitor of a
  * restarted gateway (it writes nothing) resumes only on partitions where its group has a committed offset, that is where it
  * consumed KYA events before; elsewhere it starts at the end of the topic. There it counts the request events as `unmatched`
@@ -569,8 +570,9 @@ describe('KYA K1 on the production stack', () => {
     expect(await changedSinceStart()).toEqual([]);
     cleaned = true;
     const redis = getRedisClient();
-    const ttls = await Promise.all((await scanKya()).map(k => redis.pttl(k)));
-    expect(ttls.filter(t => t === -1 || t > NONCE_TTL_MS)).toEqual([]);   // -1: a key without an end
-    say(`cleanup ${JSON.stringify(deleted)}; everything else as at the start; ${ttls.length} kya:* keys left to expire (<= ${NONCE_TTL_MS} ms); redis dbsize ${await redis.dbsize()}`);
+    // the counter of applications per address lives for two of its windows, like every rate key; everything else is short
+    const lifetimes = await Promise.all((await scanKya()).map(async k => [await redis.pttl(k), k.startsWith(`${RATE_PREFIX}:apply:`) ? config.rateLimits.apply.windowSec * 2000 : NONCE_TTL_MS]));
+    expect(lifetimes.filter(([t, max]) => t === -1 || t > max)).toEqual([]);   // -1: a key without an end
+    say(`cleanup ${JSON.stringify(deleted)}; everything else as at the start; ${lifetimes.length} kya:* keys left to expire (<= ${NONCE_TTL_MS} ms, the application counter <= ${config.rateLimits.apply.windowSec * 2000} ms); redis dbsize ${await redis.dbsize()}`);
   }, 240000);
 });

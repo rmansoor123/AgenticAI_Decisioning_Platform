@@ -164,7 +164,7 @@ describe('the open status', () => {
     expect(componentStatus({}, {}, VERIFIER_STATUS_KEYS)).toEqual({ statusError: 'dependency_error' });
   });
   it('every key a component really reports is listed', () => {
-    const limits = { key: { limit: 1, windowSec: 1 }, ip: { limit: 1, windowSec: 1 } };
+    const limits = { key: { limit: 1, windowSec: 1 }, ip: { limit: 1, windowSec: 1 }, apply: { limit: 1, windowSec: 1 } };
     const real = [
       [new KyaVerifier({}).status(), view.VERIFIER_STATUS_KEYS], [new RedisNonceStore({}).status(), view.NONCE_STATUS_KEYS], [new RateLimiter({ limits }).status(), view.RATE_STATUS_KEYS],
       [new KyaPublisher().status(), view.PUBLISHER_STATUS_KEYS], [new KyaStreamMonitor({}).status(), view.MONITOR_STATUS_KEYS], [{ enabled: true, reason: null, ...ingressStatus() }, view.INGRESS_STATUS_KEYS]

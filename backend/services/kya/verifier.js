@@ -11,7 +11,8 @@
 // The verdict is the core trustResultOf(codes); the request is logged in kya_requests (codes, ids, claimed key id, nonce hash;
 // never a body, principal or IP) and announced on the private kya.requests topic (ids and codes only); the wait for the log write is bounded. verifyMs covers
 // everything up to the verdict; the log write and the publish are outside it. Rate-limited requests are answered 429 and
-// counted, never logged (flood bound).
+// counted, never logged (flood bound); so are applications over their own limit per IP (429) or the cap on pending operators
+// (503), which the registry asks for once the application is signed, new and well formed.
 // The run header (constants.js) is unsigned: it counts only with `simRunTags`, else every row that inherits no run is real.
 import { performance } from 'perf_hooks';
 import { parseSignedRequest, windowCodes, verifyEd25519 } from '../../agents/core/agent-identity/verify-request.js';
@@ -41,6 +42,8 @@ export const ROUTES = Object.freeze({
 });
 const PARAM_RE = { operatorId: OPERATOR_ID_RE, agentId: AGENT_ID_RE, keyRef: KEY_REF_RE, mandateId: MANDATE_ID_RE };
 const HTTP = { verified: 200, unverified: 403, invalid: 401 };
+/** Refused for the load they would cause, so not logged either (flood bound): answered, and counted by code. */
+const UNLOGGED = { application_rate_limited: 429, applications_full: 503 };
 const LATENCY_WINDOW = 2000;
 const fault = (code) => Object.assign(new Error(code), { code });
 
@@ -81,12 +84,13 @@ export class KyaVerifier {
     const t0 = performance.now();
     const nowMs = this.clock();
     if (!Number.isFinite(nowMs)) throw fault('clock_invalid');
-    if (!(await this._within('ip', rateAddress(request.remoteAddress)))) return this._limited();
+    const address = rateAddress(request.remoteAddress);
+    if (!(await this._within('ip', 'ip', address))) return this._unlogged(429, 'rate_limited');
     const requestId = newRequestId();
     const runHeader = request.headers?.[SIM_RUN_HEADER];
     const headerRun = this.simRunTags && typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
     const ctx = {
-      route, requestId, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null,
+      route, requestId, address, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null,
       ref: null, mandateId: null, reservationId: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
     };
     try {
@@ -95,7 +99,9 @@ export class KyaVerifier {
       else if (Object.entries(params).some(([k, v]) => Object.hasOwn(PARAM_RE, k) && !(typeof v === 'string' && PARAM_RE[k].test(v)))) ctx.codes.push('target_uri_invalid');
       else if (spec.signer === 'principal') await this._principal(ctx, spec, params, body);
       else await this._signed(ctx, spec, params, request, body, nowMs);
-      if (ctx.limited) return this._limited();
+      if (ctx.limited) return this._unlogged(429, 'rate_limited');
+      const refused = Object.keys(UNLOGGED).find(c => ctx.codes.includes(c));
+      if (refused) { this.stats.codes[refused] = (this.stats.codes[refused] || 0) + 1; return this._unlogged(UNLOGGED[refused], refused); }
       if (trustResultOf(ctx.codes) === 'verified' && !ctx.acted) throw fault('verdict_incomplete');
     } catch (err) {
       ctx.codes = [...ctx.codes.filter(isKnownCode), 'dependency_unavailable'];
@@ -117,10 +123,10 @@ export class KyaVerifier {
     return { http: HTTP[verdict], verdict, codes, requestId, ref: ctx.ref };
   }
 
-  async _within(kind, value) { return (await this.rateLimiter.hit(kind, this.hasher.hash(kind, value)))?.allowed === true; }
-  _limited() {
-    this.stats.rateLimited++;
-    return { http: 429, verdict: 'unverified', codes: ['rate_limited'], requestId: null, ref: null };
+  async _within(limit, kind, value) { return (await this.rateLimiter.hit(limit, this.hasher.hash(kind, value)))?.allowed === true; }
+  _unlogged(http, code) {
+    if (http === 429) this.stats.rateLimited++;
+    return { http, verdict: 'unverified', codes: [code], requestId: null, ref: null };
   }
   _nonceHash(parsed) { return this.hasher.hash('nonce', `${parsed.keyid}:${parsed.nonce}`); }
   /** From here on the request belongs to this entity's run, whatever the run header says. */
@@ -161,7 +167,7 @@ export class KyaVerifier {
     if (claim === 'seen') return no('replay');
     if (claim !== 'claimed') return no('replay_check_unavailable');
     own();
-    if (!(await this._within('key', parsed.keyid))) { ctx.limited = true; return undefined; }
+    if (!(await this._within('key', 'key', parsed.keyid))) { ctx.limited = true; return undefined; }
     // Again after the claim: a copy that waited longer than the nonce is remembered would otherwise be a second first sight.
     const late = windowCodes(parsed, Math.floor(this.clock() / 1000));
     if (late.length) return no(...late);
@@ -233,7 +239,7 @@ export class KyaVerifier {
   async _dispatch(ctx, spec, params, json) {
     switch (ctx.route) {
       case 'apply': {
-        const r = await this.registry.applyOperator({ body: json, runId: ctx.headerRun, simulated: ctx.headerRun !== null });
+        const r = await this.registry.applyOperator({ body: json, runId: ctx.headerRun, simulated: ctx.headerRun !== null, admit: () => this._within('apply', 'ip', ctx.address) });
         const op = r?.ref ? await this.stores.operators.get(r.ref) : null;
         if (op) { ctx.operator = op; this._tag(ctx, op); }
         return r;

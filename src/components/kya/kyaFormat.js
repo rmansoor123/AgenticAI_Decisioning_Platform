@@ -55,6 +55,8 @@ export const CODE_TEXT = Object.freeze({
   db_probe_failed: 'KYA is off: the database check at start failed.',
   start_failed: 'KYA is off: it failed to start.',
   config_invalid: 'KYA is off: its configuration is not valid.',
+  application_rate_limited: 'Too many applications from this address: try again in an hour.',
+  applications_full: 'New applications are paused: too many operators wait for a review.',
   kya_store_timeout: 'The database did not answer in time.',
   kya_error: 'The server could not complete the request.',
   dependency_error: 'A service that KYA depends on failed.',

@@ -28,7 +28,7 @@ export const INVALID_CODES = Object.freeze([
 ]);
 export const UNVERIFIED_CODES = Object.freeze([
   'signature_missing', 'unknown_key', 'key_not_active', 'agent_not_active', 'operator_not_active', 'operator_suspended',
-  'operator_restricted_route', 'replay_check_unavailable', 'dependency_unavailable'
+  'operator_restricted_route', 'replay_check_unavailable', 'dependency_unavailable', 'application_rate_limited', 'applications_full'
 ]);
 export const INFO_CODES = Object.freeze([
   'operator_pending', 'operator_exists', 'agent_exists', 'key_exists', 'key_registered', 'key_rotated', 'key_revoked_now',

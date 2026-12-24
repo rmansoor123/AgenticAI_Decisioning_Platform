@@ -59,7 +59,7 @@ describe('RedisNonceStore fails closed', () => {
 });
 
 describe('RateLimiter', () => {
-  const limits = { key: { limit: 3, windowSec: 10 }, ip: { limit: 2, windowSec: 10 } };
+  const limits = { key: { limit: 3, windowSec: 10 }, ip: { limit: 2, windowSec: 10 }, apply: { limit: 2, windowSec: 3600 } };
   it('Redis fixed window per kind and hash', async () => {
     const r = fakeRedis();
     const t = { now: Date.parse('2026-12-21T12:00:00.000Z') };
@@ -85,7 +85,7 @@ describe('RateLimiter', () => {
     expect(() => new RateLimiter({ limits: { key: { limit: 0, windowSec: 10 } } })).toThrow(/rate_limits_invalid/);
   });
   it('refuses limits that would never limit', () => {
-    for (const over of [{ limits: undefined }, { limits: { key: limits.key } }, { limits: { ...limits, ip: { limit: '5', windowSec: 10 } } }, { limits: { ...limits, ip: { limit: 5, windowSec: NaN } } }, { limits, maxMemoryKeys: 0 }, { limits, maxMemoryKeys: NaN }]) {
+    for (const over of [{ limits: undefined }, { limits: { key: limits.key } }, { limits: { key: limits.key, ip: limits.ip } }, { limits: { ...limits, ip: { limit: '5', windowSec: 10 } } }, { limits: { ...limits, ip: { limit: 5, windowSec: NaN } } }, { limits, maxMemoryKeys: 0 }, { limits, maxMemoryKeys: NaN }]) {
       expect(() => new RateLimiter(over)).toThrow(/rate_limits_invalid/);
     }
   });
@@ -100,6 +100,16 @@ describe('RateLimiter', () => {
     }
     const down = new RateLimiter({ getRedis: () => { throw new Error('x'); }, isAvailable: () => true, limits });
     expect(await down.hit('ip', 'a')).toEqual({ allowed: true, backend: 'memory' });
+  });
+  it('applications are counted in Redis or not at all: no memory allowance, also after an error or a reply without a count', async () => {
+    const m = { incr: () => m, pexpire: () => m, exec: async () => [[null, 'x']] };
+    for (const [client, available] of [[null, true], [fakeRedis(), false], [fakeRedis({ fail: true }), true], [{ multi: () => m }, true]]) {
+      const l = new RateLimiter({ getRedis: () => client, isAvailable: () => available, limits });
+      await expect(l.hit('apply', 'kip_x')).rejects.toMatchObject({ code: 'redis_unavailable' });
+      expect(l.status()).toMatchObject({ memory: 0, memoryKeys: 0 });
+    }
+    const l = new RateLimiter({ getRedis: ((r) => () => r)(fakeRedis()), isAvailable: () => true, limits });
+    expect([await l.hit('apply', 'a'), await l.hit('apply', 'a'), await l.hit('apply', 'a')].map(r => r.allowed)).toEqual([true, true, false]);
   });
   it('memory keeps one map per kind: many key hashes never push out an IP bucket', async () => {
     const l = new RateLimiter({ limits, maxMemoryKeys: 2 });

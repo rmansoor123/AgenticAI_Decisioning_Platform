@@ -16,6 +16,8 @@ export const KYA_CODES = Object.freeze([
   'kya_store_timeout', 'kya_log_timeout', 'kya_timeout_invalid', 'kya_table_unknown', 'kya_query_invalid', 'kya_row_value_invalid', 'kya_row_id_missing', 'kya_row_missing', 'kya_row_run_tags_missing',
   // Redis
   'claim_invalid', 'redis_unavailable', 'redis_timeout', 'redis_unexpected_reply', 'redis_error', 'rate_hit_invalid',
+  // applications
+  'application_rate_limited', 'applications_full', 'pending_cap_invalid', 'pending_count_unavailable',
   // verifier and mandates
   'route_unknown', 'clock_invalid', 'verdict_incomplete', 'action_result_invalid', 'recheck_invalid', 'request_id_invalid', 'id_seed_invalid', 'id_prefix_invalid',
   'reason_code_unknown', 'codes_not_array', 'component_value_invalid', 'hash_kind_unknown', 'hash_value_invalid', 'principal_invalid', 'reason_invalid',

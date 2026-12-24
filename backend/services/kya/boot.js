@@ -26,7 +26,7 @@ const quiet = (log) => (m) => { try { log(m); } catch { /* nowhere to report it 
 export function checkIngressConfig(c) {
   const count = (n) => Number.isSafeInteger(n) && n > 0;
   const ok = (l) => count(l?.limit) && count(l.windowSec);
-  if (c?.version !== 'kya-ingress-v1' || !ok(c.rateLimits?.key) || !ok(c.rateLimits.ip) || !count(c.redisTimeoutMs) || c.redisTimeoutMs > REDIS_TIMEOUT_MAX_MS) throw fault('ingress_config_invalid');
+  if (c?.version !== 'kya-ingress-v1' || !ok(c.rateLimits?.key) || !ok(c.rateLimits.ip) || !ok(c.rateLimits.apply) || !count(c.maxPendingOperators) || !count(c.redisTimeoutMs) || c.redisTimeoutMs > REDIS_TIMEOUT_MAX_MS) throw fault('ingress_config_invalid');
   return c;
 }
 export const loadIngressConfig = () => checkIngressConfig(JSON.parse(readFileSync(new URL('./config/kya-ingress-v1.json', import.meta.url), 'utf8')));

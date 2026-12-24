@@ -13,8 +13,8 @@ import { publicReason } from './public-codes.js';
 
 export const KYA_INGRESS_LIMIT = '16kb';
 /** Codes that appear only in a response (never in kya_requests): the request never reached the verifier, or was refused by
- *  a rate limit. */
-export const RESPONSE_ONLY_CODES = Object.freeze(['ingress_disabled', 'kya_unavailable', 'route_unknown', 'body_too_large', 'body_unreadable', 'rate_limited']);
+ *  a rate limit or the cap on pending operators. */
+export const RESPONSE_ONLY_CODES = Object.freeze(['ingress_disabled', 'kya_unavailable', 'route_unknown', 'body_too_large', 'body_unreadable', 'rate_limited', 'application_rate_limited', 'applications_full']);
 export const ingressEnabled = (env = process.env) => env.KYA_INGRESS_ENABLED === 'true';
 /** Whether the unsigned run header (SIM_RUN_HEADER) counts. Anyone can send it, so only a gateway that serves the simulator
  *  turns it on; otherwise every row is real. */
