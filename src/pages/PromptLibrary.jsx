@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useResetOnChange } from '../hooks/useResetOnChange';
 import { BookOpen, Search, Plus, Edit3, Trash2, ChevronDown, ChevronRight, FileText, CheckCircle, RefreshCw, Cloud, Layers, TestTube, Clock } from 'lucide-react';
 import { safeJson } from '../utils/api'
 
@@ -92,12 +93,10 @@ export default function PromptLibrary() {
   const [expandedGroups, setExpandedGroups] = useState(new Set(Object.keys(AGENT_LABELS)));
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState(null);
-  const [showTestPanel, setShowTestPanel] = useState(false);
   const [testVariables, setTestVariables] = useState('');
   const [testResult, setTestResult] = useState(null);
   const [testLoading, setTestLoading] = useState(false);
   const [versions, setVersions] = useState(null);
-  const [showVersions, setShowVersions] = useState(false);
   const [activeTab, setActiveTab] = useState('content'); // content | test | versions
 
   const fetchPrompts = async () => {
@@ -132,14 +131,16 @@ export default function PromptLibrary() {
     init();
   }, []);
 
+  useResetOnChange(selectedId, () => {
+    if (selectedId) return;
+    setSelectedPrompt(null);
+    setVersions(null);
+    setTestResult(null);
+    setActiveTab('content');
+  });
+
   useEffect(() => {
-    if (!selectedId) {
-      setSelectedPrompt(null);
-      setVersions(null);
-      setTestResult(null);
-      setActiveTab('content');
-      return;
-    }
+    if (!selectedId) return;
     let cancelled = false;
     const fetchPrompt = async () => {
       try {
@@ -218,9 +219,8 @@ export default function PromptLibrary() {
   };
 
   useEffect(() => {
-    if (activeTab === 'versions' && selectedId) {
-      handleFetchVersions();
-    }
+    const load = async () => { await handleFetchVersions(); };
+    if (activeTab === 'versions' && selectedId) load();
   }, [activeTab, selectedId]);
 
   const filteredPrompts = prompts.filter(p => {

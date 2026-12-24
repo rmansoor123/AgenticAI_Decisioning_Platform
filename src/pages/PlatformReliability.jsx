@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { useResetOnChange } from '../hooks/useResetOnChange'
 import MemoryPanel from '../components/trust-safety/MemoryPanel'
 import { Shield, Activity, AlertTriangle, CheckCircle, XCircle, Clock, Zap, Server, ChevronDown, Plus } from 'lucide-react'
 
@@ -7,15 +8,22 @@ const API_BASE = '/api/platform/reliability'
 function useFetch(endpoint) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
-  const refetch = useCallback(() => {
-    setLoading(true)
-    fetch(`${API_BASE}${endpoint}`)
+  const load = useCallback(async () => {
+    await fetch(`${API_BASE}${endpoint}`)
       .then(r => r.json())
       .then(d => { if (d.success) setData(d.data) })
       .catch(() => {})
       .finally(() => setLoading(false))
   }, [endpoint])
-  useEffect(() => { refetch() }, [refetch])
+  const refetch = useCallback(() => {
+    setLoading(true)
+    load()
+  }, [load])
+  useResetOnChange(endpoint, () => setLoading(true))
+  useEffect(() => {
+    const start = async () => { await load() }
+    start()
+  }, [load])
   return { data, loading, refetch }
 }
 

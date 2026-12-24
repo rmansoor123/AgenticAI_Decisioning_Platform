@@ -43,7 +43,7 @@ const sections = [
   }
 ]
 
-function SectionCard({ index, title, defaultOpen }) {
+function SectionCard({ index, title, ContentComponent, defaultOpen }) {
   const [open, setOpen] = useState(defaultOpen || false)
   const Icon = sectionIcons[index]
 

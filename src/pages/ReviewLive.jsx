@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   MessageSquare, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Plus, RotateCcw
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
@@ -37,31 +37,29 @@ function generateRandom() {
 const getDecisionColor = (d) => d === 'APPROVE' ? 'emerald' : d === 'FLAG' ? 'amber' : d === 'REMOVE' ? 'red' : 'gray'
 const getDecisionIcon = (d) => d === 'APPROVE' ? CheckCircle : d === 'FLAG' ? Clock : d === 'REMOVE' ? XCircle : AlertTriangle
 
+function InputField({ label, field, placeholder, required, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
+        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-teal-500 focus:outline-none`}
+        placeholder={placeholder} />
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
 export default function ReviewLive() {
-  const [formData, setFormData] = useState(generateRandom)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-
-  useEffect(() => { if (showDecision) setSubmitting(false) }, [showDecision])
-
-  const handleChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }))
-  }
-
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandom)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
 
   const validateForm = () => {
     const e = {}
@@ -112,16 +110,6 @@ export default function ReviewLive() {
     }
   }
 
-  const InputField = ({ label, field, placeholder, required }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
-        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-teal-500 focus:outline-none`}
-        placeholder={placeholder} />
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -161,9 +149,9 @@ export default function ReviewLive() {
                   </select>
                   {errors.sellerId && <p className="text-xs text-red-400 mt-1">{errors.sellerId}</p>}
                 </div>
-                <InputField label="Reviewer Account" field="reviewerAccount" placeholder="BUYER-XXXXX" />
-                <InputField label="Rating (1-5)" field="rating" placeholder="1-5" />
-                <InputField label="Purchase Date" field="purchaseDate" placeholder="YYYY-MM-DD" />
+                <InputField form={form} label="Reviewer Account" field="reviewerAccount" placeholder="BUYER-XXXXX" />
+                <InputField form={form} label="Rating (1-5)" field="rating" placeholder="1-5" />
+                <InputField form={form} label="Purchase Date" field="purchaseDate" placeholder="YYYY-MM-DD" />
               </div>
               <div className="mt-3">
                 <label className="block text-sm text-gray-400 mb-1.5">Review Text *</label>

@@ -1,5 +1,6 @@
 // src/pages/ato/AtoBenchmark.jsx — ATO Benchmark (spec §11, ATO-4): configuration comparison from stored reports (open; counts and rates only).
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { Gauge, AlertTriangle } from 'lucide-react'
 import { atoRequest } from '../../components/ato/atoApi'
 import { benchmarkRows, BENCHMARK_CONFIG_LABELS, fmtTime, limitationsNote } from '../../components/ato/atoFormat'
@@ -17,12 +18,11 @@ export default function AtoBenchmark() {
     atoRequest('/benchmark/reports').then(d => { if (live) { setReports(d.reports); setId(d.reports[0]?.reportId ?? null) } }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [])
+  // a new selection never shows the previous report or its error while loading
+  useResetOnChange(id, () => { setReport(null); setError(null) })
   useEffect(() => {
     if (!id) return
     let live = true
-    // a new selection never shows the previous report or its error while loading
-    setReport(null)
-    setError(null)
     atoRequest(`/benchmark/reports/${id}`).then(d => { if (live) setReport(d) }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [id])

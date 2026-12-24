@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Truck, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Plus, RotateCcw
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
@@ -27,24 +27,31 @@ function generateRandomShipment() {
 const getDecisionColor = (d) => d === 'APPROVE' ? 'emerald' : d === 'HOLD' ? 'red' : d === 'FLAG' ? 'amber' : 'gray'
 const getDecisionIcon = (d) => d === 'APPROVE' ? CheckCircle : d === 'HOLD' ? XCircle : d === 'FLAG' ? Clock : AlertTriangle
 
+function InputField({ label, field, type = 'text', placeholder, required, prefix, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <div className="relative">
+        {prefix && <span className="absolute left-3 top-2 text-gray-500 text-sm">{prefix}</span>}
+        <input type={type} value={formData[field]} onChange={(e) => handleChange(field, type === 'number' ? parseFloat(e.target.value) || '' : e.target.value)}
+          className={`w-full ${prefix ? 'pl-7' : 'px-3'} py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-blue-500 focus:outline-none`}
+          placeholder={placeholder} step={type === 'number' ? '0.01' : undefined} />
+      </div>
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
 export default function ShippingLive() {
-  const [formData, setFormData] = useState(generateRandomShipment)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-  useEffect(() => { if (showDecision) setSubmitting(false) }, [showDecision])
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
-  const handleChange = (f, v) => { setFormData(p => ({ ...p, [f]: v })); if (errors[f]) setErrors(p => ({ ...p, [f]: null })) }
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandomShipment)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
   const validateForm = () => { const e = {}; if (!formData.sellerId) e.sellerId = 'Required'; setErrors(e); return Object.keys(e).length === 0 }
   const handleNewSubmission = () => { const d = generateRandomShipment(); if (sellers.length) d.sellerId = sellers[Math.floor(Math.random() * sellers.length)].sellerId; setFormData(d); clearEvents(); setCorrelationId(null); setSubmitting(false); setResult(null); setErrors({}) }
 
@@ -63,19 +70,6 @@ export default function ShippingLive() {
       } else { setResult({ success: false, error: data.error }); setSubmitting(false) }
     } catch (err) { setResult({ success: false, error: err.message }); setSubmitting(false) }
   }
-
-  const InputField = ({ label, field, type = 'text', placeholder, required, prefix }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <div className="relative">
-        {prefix && <span className="absolute left-3 top-2 text-gray-500 text-sm">{prefix}</span>}
-        <input type={type} value={formData[field]} onChange={(e) => handleChange(field, type === 'number' ? parseFloat(e.target.value) || '' : e.target.value)}
-          className={`w-full ${prefix ? 'pl-7' : 'px-3'} py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-blue-500 focus:outline-none`}
-          placeholder={placeholder} step={type === 'number' ? '0.01' : undefined} />
-      </div>
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
 
   return (
     <div className="space-y-4">
@@ -114,9 +108,9 @@ export default function ShippingLive() {
                     {carriers.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </div>
-                <div className="col-span-2"><InputField label="Destination Address" field="address" placeholder="123 Main St, City, Country" /></div>
-                <InputField label="Weight (lbs)" field="weight" type="number" placeholder="1.5" />
-                <InputField label="Value" field="value" type="number" placeholder="50.00" prefix="$" />
+                <div className="col-span-2"><InputField form={form} label="Destination Address" field="address" placeholder="123 Main St, City, Country" /></div>
+                <InputField form={form} label="Weight (lbs)" field="weight" type="number" placeholder="1.5" />
+                <InputField form={form} label="Value" field="value" type="number" placeholder="50.00" prefix="$" />
               </div>
             </div>
             <button type="button" onClick={() => { const d = generateRandomShipment(); if (sellers.length) d.sellerId = sellers[Math.floor(Math.random() * sellers.length)].sellerId; setFormData(d) }} className="w-full py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg border border-gray-700 flex items-center justify-center gap-2 transition-colors"><RotateCcw className="w-4 h-4" /> Generate Random Shipment</button>

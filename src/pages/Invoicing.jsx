@@ -1,7 +1,20 @@
 import { useState, useEffect, useCallback } from 'react'
+import { useResetOnChange } from '../hooks/useResetOnChange'
 import { FileText, DollarSign, AlertTriangle, Clock, CheckCircle, Send, Edit3, ChevronDown, ChevronRight, Search, Filter, RefreshCw } from 'lucide-react'
 
 const API_BASE = '/api'
+
+function SortHeader({ field, children, sort }) {
+  const { sortField, sortDir, handleSort } = sort
+  return (
+    <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200 select-none" onClick={() => handleSort(field)}>
+      <div className="flex items-center gap-1">
+        {children}
+        {sortField === field && <span className="text-emerald-400">{sortDir === 'asc' ? '\u2191' : '\u2193'}</span>}
+      </div>
+    </th>
+  )
+}
 
 export default function Invoicing() {
   const [stats, setStats] = useState(null)
@@ -16,12 +29,11 @@ export default function Invoicing() {
   const [sortField, setSortField] = useState('createdAt')
   const [sortDir, setSortDir] = useState('desc')
 
-  const fetchData = useCallback(() => {
-    setLoading(true)
+  const fetchData = useCallback(async () => {
     const params = new URLSearchParams()
     if (statusFilter) params.set('status', statusFilter)
 
-    Promise.all([
+    await Promise.all([
       fetch(`${API_BASE}/financial/invoices/stats`).then(r => r.json()),
       fetch(`${API_BASE}/financial/invoices?${params}`).then(r => r.json())
     ]).then(([statsRes, invoicesRes]) => {
@@ -30,7 +42,11 @@ export default function Invoicing() {
     }).catch(() => {}).finally(() => setLoading(false))
   }, [statusFilter])
 
-  useEffect(() => { fetchData() }, [fetchData])
+  useResetOnChange(statusFilter, () => setLoading(true))
+  useEffect(() => {
+    const load = async () => { await fetchData() }
+    load()
+  }, [fetchData])
 
   const handleGenerate = async () => {
     setGenerating(true)
@@ -40,6 +56,7 @@ export default function Invoicing() {
       const data = await res.json()
       if (data.success) {
         setGenerateResult({ count: data.data.generated, message: data.data.message })
+        setLoading(true)
         fetchData()
       }
     } catch { /* ignore */ }
@@ -105,18 +122,8 @@ export default function Invoicing() {
   const formatPeriod = (s, e) => {
     if (!s || !e) return '-'
     const start = new Date(s)
-    const end = new Date(e)
     return `${start.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}`
   }
-
-  const SortHeader = ({ field, children }) => (
-    <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200 select-none" onClick={() => handleSort(field)}>
-      <div className="flex items-center gap-1">
-        {children}
-        {sortField === field && <span className="text-emerald-400">{sortDir === 'asc' ? '\u2191' : '\u2193'}</span>}
-      </div>
-    </th>
-  )
 
   return (
     <div className="space-y-6">
@@ -206,7 +213,7 @@ export default function Invoicing() {
             { status: 'SENT', color: 'blue', icon: Send },
             { status: 'PAID', color: 'emerald', icon: CheckCircle },
             { status: 'OVERDUE', color: 'red', icon: AlertTriangle }
-          ].map(({ status, color }) => (
+          ].map(({ status, color, icon: Icon }) => (
             <div key={status} className={`bg-[#1a1f2e] rounded-xl border border-${color}-500/20 p-3 flex items-center gap-3`}>
               <div className={`p-2 bg-${color}-400/10 rounded-lg`}>
                 <Icon className={`w-4 h-4 text-${color}-400`} />
@@ -259,15 +266,15 @@ export default function Invoicing() {
             <thead>
               <tr className="border-b border-gray-800">
                 <th className="px-4 py-3 w-8"></th>
-                <SortHeader field="invoiceId">Invoice ID</SortHeader>
-                <SortHeader field="sellerName">Seller</SortHeader>
-                <SortHeader field="periodStart">Period</SortHeader>
-                <SortHeader field="subtotal">Subtotal</SortHeader>
-                <SortHeader field="tax">Tax</SortHeader>
-                <SortHeader field="total">Total</SortHeader>
-                <SortHeader field="status">Status</SortHeader>
-                <SortHeader field="dueDate">Due Date</SortHeader>
-                <SortHeader field="paidAt">Paid Date</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="invoiceId">Invoice ID</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="sellerName">Seller</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="periodStart">Period</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="subtotal">Subtotal</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="tax">Tax</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="total">Total</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="status">Status</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="dueDate">Due Date</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="paidAt">Paid Date</SortHeader>
               </tr>
             </thead>
             <tbody>

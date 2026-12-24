@@ -341,6 +341,14 @@ function ToolCard({ startEvt, completeEvt }) {
 }
 
 // ── Platform Integration Card ──
+function ScoreBar({ value, max = 1, color = 'indigo' }) {
+  return (
+    <div className="w-full bg-gray-800 rounded-full h-1.5 mt-0.5">
+      <div className={`h-1.5 rounded-full bg-${color}-500`} style={{ width: `${Math.min(100, (value / max) * 100)}%` }} />
+    </div>
+  )
+}
+
 function PlatformIntegrationCard({ toolPairs }) {
   const [expanded, setExpanded] = useState(true)
 
@@ -354,12 +362,6 @@ function PlatformIntegrationCard({ toolPairs }) {
   const featureData = platformEvents.find(e => e.platform?.type === 'feature_store')?.platform
 
   if (!mlData && !pipelineData && !featureData) return null
-
-  const ScoreBar = ({ value, max = 1, color = 'indigo' }) => (
-    <div className="w-full bg-gray-800 rounded-full h-1.5 mt-0.5">
-      <div className={`h-1.5 rounded-full bg-${color}-500`} style={{ width: `${Math.min(100, (value / max) * 100)}%` }} />
-    </div>
-  )
 
   return (
     <div className="ml-0 rounded-xl border bg-gradient-to-br from-[#0f0f1a] to-[#12121f] border-indigo-500/20 overflow-hidden">

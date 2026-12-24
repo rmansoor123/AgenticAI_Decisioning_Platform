@@ -19,7 +19,6 @@ export default function PaymentProcessing() {
   const [sortDir, setSortDir] = useState('desc')
 
   const fetchData = async () => {
-    setLoading(true)
     try {
       const [statsRes, paymentsRes, methodsRes] = await Promise.all([
         fetch(`${API_BASE}/stats`).then(r => safeJson(r)),
@@ -35,7 +34,15 @@ export default function PaymentProcessing() {
     setLoading(false)
   }
 
-  useEffect(() => { fetchData() }, [])
+  useEffect(() => {
+    const load = async () => { await fetchData() }
+    load()
+  }, [])
+
+  const handleRefresh = () => {
+    setLoading(true)
+    fetchData()
+  }
 
   // ── Status colors ──────────────────────────────────────────────────────
   const statusColor = (s) => ({
@@ -100,7 +107,7 @@ export default function PaymentProcessing() {
           </h1>
           <p className="text-gray-400 mt-1">End-to-end payment lifecycle management</p>
         </div>
-        <button onClick={fetchData} className="flex items-center gap-2 px-3 py-2 bg-[#1a1f2e] border border-gray-700 rounded-lg text-gray-300 hover:text-white hover:border-gray-500 transition-colors text-sm">
+        <button onClick={handleRefresh} className="flex items-center gap-2 px-3 py-2 bg-[#1a1f2e] border border-gray-700 rounded-lg text-gray-300 hover:text-white hover:border-gray-500 transition-colors text-sm">
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </button>

@@ -1,5 +1,6 @@
 // src/components/payments/CheckoutsTable.jsx — admin-only, masked checkout list (R8). No request without a saved token.
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { ListChecks, Lock } from 'lucide-react'
 import { paymentsRequest, hasAdminToken } from './paymentsApi'
 import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, errorText, THREE_DS_LABELS } from './paymentsFormat'
@@ -14,10 +15,10 @@ export default function CheckoutsTable() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const allowed = hasAdminToken()
+  useResetOnChange([allowed, hours, band, offset].join('|'), () => setData(null))
   useEffect(() => {
     if (!allowed) return
     let live = true
-    setData(null)
     paymentsRequest(`/checkouts${checkoutsQuery({ hours, band, limit: PAGE, offset })}`, { admin: true }).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [allowed, hours, band, offset])

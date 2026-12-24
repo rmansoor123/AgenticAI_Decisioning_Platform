@@ -64,13 +64,6 @@ function formatCurrency(val) {
   return `$${val.toFixed(0)}`
 }
 
-function riskLabel(riskScore) {
-  if (riskScore == null) return { label: 'Low', color: 'text-emerald-400', bg: 'bg-emerald-500/20' }
-  if (riskScore >= 70) return { label: 'High', color: 'text-red-400', bg: 'bg-red-500/20' }
-  if (riskScore >= 40) return { label: 'Med', color: 'text-amber-400', bg: 'bg-amber-500/20' }
-  return { label: 'Low', color: 'text-emerald-400', bg: 'bg-emerald-500/20' }
-}
-
 function scoreBarColor(score) {
   if (score > 70) return 'bg-emerald-500'
   if (score >= 40) return 'bg-amber-500'
@@ -166,7 +159,6 @@ export default function SellerSegmentation() {
   const [sellerHistory, setSellerHistory] = useState({})
   const [alertsData, setAlertsData] = useState(null)
   const [actionsData, setActionsData] = useState(null)
-  const [configData, setConfigData] = useState(null)
   const [configOpen, setConfigOpen] = useState(false)
   const [configWeights, setConfigWeights] = useState(null)
   const [configSaving, setConfigSaving] = useState(false)
@@ -232,7 +224,6 @@ export default function SellerSegmentation() {
     try {
       const res = await fetch('/api/seller-tools/segmentation/config')
       const data = await safeJson(res)
-      setConfigData(data.config || null)
       if (data.config?.weights) {
         setConfigWeights({ ...data.config.weights })
       }
@@ -280,7 +271,6 @@ export default function SellerSegmentation() {
       if (data.success === false) {
         setConfigError(data.error || 'Failed to save config')
       } else {
-        setConfigData(data.config || null)
         setConfigError(null)
       }
     } catch (err) {

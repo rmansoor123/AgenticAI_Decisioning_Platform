@@ -1,16 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Users, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Plus, RotateCcw
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
 
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)]
 
 function generateRandom() {
   return {
@@ -27,32 +26,29 @@ function generateRandom() {
 const getDecisionColor = (d) => d === 'APPROVE' ? 'emerald' : d === 'FLAG' ? 'amber' : d === 'RESTRICT' ? 'red' : 'gray'
 const getDecisionIcon = (d) => d === 'APPROVE' ? CheckCircle : d === 'FLAG' ? Clock : d === 'RESTRICT' ? XCircle : AlertTriangle
 
+function InputField({ label, field, placeholder, required, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
+        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-sky-500 focus:outline-none`}
+        placeholder={placeholder} />
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
 export default function BuyerTrustLive() {
-  const [formData, setFormData] = useState(generateRandom)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-
-  useEffect(() => { if (showDecision) setSubmitting(false) }, [showDecision])
-
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
-
-  const handleChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }))
-  }
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandom)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
 
   const validateForm = () => {
     const e = {}
@@ -104,16 +100,6 @@ export default function BuyerTrustLive() {
     }
   }
 
-  const InputField = ({ label, field, placeholder, required }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
-        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-sky-500 focus:outline-none`}
-        placeholder={placeholder} />
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -153,8 +139,8 @@ export default function BuyerTrustLive() {
                   </select>
                   {errors.sellerId && <p className="text-xs text-red-400 mt-1">{errors.sellerId}</p>}
                 </div>
-                <InputField label="Buyer ID" field="buyerId" placeholder="BUY-XXXXX" required />
-                <InputField label="Purchase Amount ($)" field="purchaseAmount" placeholder="10-3000" />
+                <InputField form={form} label="Buyer ID" field="buyerId" placeholder="BUY-XXXXX" required />
+                <InputField form={form} label="Purchase Amount ($)" field="purchaseAmount" placeholder="10-3000" />
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">First Purchase</label>
                   <select value={formData.isFirstPurchase.toString()} onChange={(e) => handleChange('isFirstPurchase', e.target.value === 'true')}
@@ -163,9 +149,9 @@ export default function BuyerTrustLive() {
                     <option value="false">No</option>
                   </select>
                 </div>
-                <InputField label="Chargeback History (0-5)" field="chargebackHistory" placeholder="0-5" />
-                <InputField label="Dispute Count (0-10)" field="disputeCount" placeholder="0-10" />
-                <InputField label="Device Fingerprint" field="deviceFingerprint" placeholder="FP-XXXXX" />
+                <InputField form={form} label="Chargeback History (0-5)" field="chargebackHistory" placeholder="0-5" />
+                <InputField form={form} label="Dispute Count (0-10)" field="disputeCount" placeholder="0-10" />
+                <InputField form={form} label="Device Fingerprint" field="deviceFingerprint" placeholder="FP-XXXXX" />
               </div>
             </div>
 

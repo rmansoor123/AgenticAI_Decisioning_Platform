@@ -1,5 +1,6 @@
 // src/pages/ato/Campaigns.jsx — Campaigns (spec §11, ATO-4): accounts sharing infrastructure, admin-only.
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { Network } from 'lucide-react'
 import { atoRequest, hasAdminToken } from '../../components/ato/atoApi'
 import { CAMPAIGN_STATUS_CLASS, infraLabel, fmtTime, campaignClosedText } from '../../components/ato/atoFormat'
@@ -23,13 +24,11 @@ export default function Campaigns() {
       .catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [admin, status])
+  // a new selection never shows the previous campaign, graph or error while loading
+  useResetOnChange(selected, () => { if (selected) { setDetail(null); setGraph(null); setError(null) } })
   useEffect(() => {
     if (!selected) return
     let live = true
-    // a new selection never shows the previous campaign, graph or error while loading
-    setDetail(null)
-    setGraph(null)
-    setError(null)
     Promise.all([atoRequest(`/campaigns/${selected}`, { admin: true }), atoRequest(`/campaigns/${selected}/graph`, { admin: true })])
       .then(([d, g]) => { if (live) { setDetail(d); setGraph(g) } })
       .catch(e => { if (live) setError(errorText(e)) })

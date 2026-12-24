@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useResetOnChange } from '../hooks/useResetOnChange'
 import { useNavigate } from 'react-router-dom'
 import { ShieldCheck, Plus, Save, History, Play, BookOpen, BarChart3, RotateCcw, ExternalLink } from 'lucide-react'
 import { safeJson } from '../utils/api'
@@ -33,7 +34,7 @@ const inputCls = 'w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-1
 function Overview({ policy, onSave, busy }) {
   const [draft, setDraft] = useState(policy)
   const [reason, setReason] = useState('')
-  useEffect(() => { setDraft(policy); setReason('') }, [policy])
+  useResetOnChange(policy, () => { setDraft(policy); setReason('') })
   const set = (k, v) => setDraft(d => ({ ...d, [k]: v }))
   // Thresholds are kept as the raw input text so an empty field is rejected, never saved as 0.
   const setT = (k, v) => setDraft(d => ({ ...d, thresholds: { ...d.thresholds, [k]: v } }))
@@ -84,7 +85,7 @@ function Overview({ policy, onSave, busy }) {
 
 function Constitution({ policy, onSave, busy }) {
   const [text, setText] = useState(policy.constitution || '')
-  useEffect(() => setText(policy.constitution || ''), [policy])
+  useResetOnChange(policy, () => setText(policy.constitution || ''))
   return (
     <div className="space-y-3">
       <p className="text-xs text-gray-400">The constitution defines what is and is not a violation. The LLM judge scores content against it, and the synthetic golden-set generator writes cases from it.</p>
@@ -102,8 +103,8 @@ function Versions({ policy, onRollback, busy }) {
   const [pair, setPair] = useState([])
   const [diff, setDiff] = useState(null)
   const [error, setError] = useState(null)
+  useResetOnChange(policy, () => { setDiff(null); setPair([]) })
   useEffect(() => {
-    setDiff(null); setPair([])
     fetch(`${API}/policies/${policy.policyId}/versions`).then(safeJson).then(r => setVersions(r?.data?.versions || [])).catch(e => setError(e.message))
   }, [policy])
   const pick = (v) => setPair(p => (p.includes(v) ? p.filter(x => x !== v) : [...p, v].slice(-2)))
@@ -155,7 +156,7 @@ function Evidence({ policy, onMode, busy }) {
   const [gates, setGates] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const isPromotion = ['flag', 'escalate', 'block'].includes(mode)
-  useEffect(() => { setMode(policy.mode); setConfirming(false); setGates(null); setOverride(false); setReason('') }, [policy])
+  useResetOnChange(policy, () => { setMode(policy.mode); setConfirming(false); setGates(null); setOverride(false); setReason('') })
   useEffect(() => { fetch(`${API}/eval/runs?limit=5`).then(safeJson).then(r => setRuns(r?.data || [])).catch(() => setRuns([])) }, [])
   const m = policy.metrics || {}
   const g = policy.promotionGates || {}
@@ -359,7 +360,7 @@ export default function PolicyManager() {
               <span className="text-xs text-gray-500">v{policy.version} · {policy.severity} · fail-{policy.failMode}</span>
             </div>
             <nav className="mb-5 flex flex-wrap gap-1 border-b border-gray-800">
-              {TABS.map(([key, label, _Icon]) => (
+              {TABS.map(([key, label, Icon]) => (
                 <button key={key} onClick={() => setTab(key)} className={`flex items-center gap-1 border-b-2 px-3 py-2 text-sm ${tab === key ? 'border-sky-500 text-sky-200' : 'border-transparent text-gray-400 hover:text-gray-200'}`}><Icon className="h-4 w-4" />{label}</button>
               ))}
             </nav>

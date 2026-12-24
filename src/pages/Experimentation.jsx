@@ -13,14 +13,9 @@ const API_BASE = '/api'
 
 export default function Experimentation() {
   const location = useLocation()
-  const [activeTab, setActiveTab] = useState('ab')
+  // the URL decides the tab
+  const activeTab = ['ab', 'simulation'].find(t => location.pathname.includes(`/${t}`)) ?? 'ab'
   const [experiments, setExperiments] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    if (location.pathname.includes('/ab')) setActiveTab('ab')
-    else if (location.pathname.includes('/simulation')) setActiveTab('simulation')
-  }, [location])
 
   useEffect(() => {
     const fetchData = async () => {
@@ -30,8 +25,6 @@ export default function Experimentation() {
         if (data.success) setExperiments(data.data || [])
       } catch (error) {
         console.error('Error:', error)
-      } finally {
-        setLoading(false)
       }
     }
     fetchData()
@@ -83,11 +76,11 @@ export default function Experimentation() {
 function ABTesting({ experiments }) {
   const [selectedExperiment, setSelectedExperiment] = useState(null)
 
-  const experimentData = Array.from({ length: 14 }, (_, i) => ({
+  const [experimentData] = useState(() => Array.from({ length: 14 }, (_, i) => ({
     day: `Day ${i + 1}`,
     control: 97 + Math.random() * 2,
     treatment: 97.5 + Math.random() * 2.5
-  }))
+  })))
 
   const defaultExperiments = [
     {

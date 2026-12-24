@@ -4,7 +4,7 @@ import { Brain, Activity, Target, Shield, RefreshCw, TrendingUp, AlertTriangle, 
 
 const EVAL_API = 'http://localhost:8000'
 
-function ScoreCard({ title, score, color, inverted = false }) {
+function ScoreCard({ title, score, icon: Icon, color, inverted = false }) {
   const displayScore = inverted ? 1 - score : score
   const pct = (displayScore * 100).toFixed(1)
   const bgColor = displayScore >= 0.8 ? 'bg-green-900/30 border-green-700' : displayScore >= 0.6 ? 'bg-yellow-900/30 border-yellow-700' : 'bg-red-900/30 border-red-700'
@@ -35,7 +35,6 @@ export default function RAGEvaluation() {
   const [expanded, setExpanded] = useState(null)
 
   const fetchData = async () => {
-    setLoading(true)
     try {
       const [metricsRes, historyRes, evalsRes, experimentsRes] = await Promise.all([
         fetch(`${EVAL_API}/metrics`).then(r => r.json()).catch(() => null),
@@ -53,7 +52,15 @@ export default function RAGEvaluation() {
     setLoading(false)
   }
 
-  useEffect(() => { fetchData() }, [])
+  useEffect(() => {
+    const load = async () => { await fetchData() }
+    load()
+  }, [])
+
+  const handleRefresh = async () => {
+    setLoading(true)
+    await fetchData()
+  }
 
   const runManualEval = async () => {
     setEvalRunning(true)
@@ -72,7 +79,7 @@ export default function RAGEvaluation() {
           agent_id: 'seller-onboarding-agent',
         }),
       })
-      await fetchData()
+      await handleRefresh()
     } catch (e) {
       console.error('Manual eval failed:', e)
     }
@@ -103,7 +110,7 @@ export default function RAGEvaluation() {
           <p className="text-gray-400 mt-1">TruLens + RAGAS + DeepEval metrics for retrieval-augmented generation quality</p>
         </div>
         <div className="flex gap-2">
-          <button onClick={fetchData} className="flex items-center gap-2 px-4 py-2 bg-gray-700 text-gray-200 rounded-lg hover:bg-gray-600 transition">
+          <button onClick={handleRefresh} className="flex items-center gap-2 px-4 py-2 bg-gray-700 text-gray-200 rounded-lg hover:bg-gray-600 transition">
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
           <button onClick={runManualEval} disabled={evalRunning} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-500 transition disabled:opacity-50">

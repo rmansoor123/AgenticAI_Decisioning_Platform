@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   UserCog, Shield, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Zap, Plus, RotateCcw, Lock
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
@@ -58,33 +58,31 @@ const getDecisionIcon = (decision) => {
   }
 }
 
+function CheckboxField({ label, field, form }) {
+  const { formData, handleChange } = form
+  return (
+    <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">
+      <input
+        type="checkbox"
+        checked={formData[field] || false}
+        onChange={(e) => handleChange(field, e.target.checked)}
+        className="w-4 h-4 rounded bg-gray-800 border-gray-600 text-orange-500 focus:ring-orange-500"
+      />
+      {label}
+    </label>
+  )
+}
+
 export default function ProfileUpdatesLive() {
-  const [formData, setFormData] = useState(generateRandomProfileUpdate)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-
-  useEffect(() => {
-    if (showDecision) setSubmitting(false)
-  }, [showDecision])
-
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
-
-  const handleChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }))
-  }
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandomProfileUpdate)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
 
   const validateForm = () => {
     const newErrors = {}
@@ -147,34 +145,6 @@ export default function ProfileUpdatesLive() {
       setSubmitting(false)
     }
   }
-
-  const InputField = ({ label, field, type = 'text', placeholder, required }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <input
-        type={type}
-        value={formData[field]}
-        onChange={(e) => handleChange(field, e.target.value)}
-        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${
-          errors[field] ? 'border-red-500' : 'border-gray-700'
-        } focus:border-blue-500 focus:outline-none`}
-        placeholder={placeholder}
-      />
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
-
-  const CheckboxField = ({ label, field }) => (
-    <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">
-      <input
-        type="checkbox"
-        checked={formData[field] || false}
-        onChange={(e) => handleChange(field, e.target.checked)}
-        className="w-4 h-4 rounded bg-gray-800 border-gray-600 text-orange-500 focus:ring-orange-500"
-      />
-      {label}
-    </label>
-  )
 
   return (
     <div className="space-y-4">
@@ -266,9 +236,9 @@ export default function ProfileUpdatesLive() {
                 Risk Signals
               </h3>
               <div className="space-y-2.5">
-                <CheckboxField label="Open Dispute (active dispute on account)" field="openDispute" />
-                <CheckboxField label="New Device (unrecognized device fingerprint)" field="newDevice" />
-                <CheckboxField label="Email Domain Downgrade (business → free email)" field="emailDomainDowngrade" />
+                <CheckboxField form={form} label="Open Dispute (active dispute on account)" field="openDispute" />
+                <CheckboxField form={form} label="New Device (unrecognized device fingerprint)" field="newDevice" />
+                <CheckboxField form={form} label="Email Domain Downgrade (business → free email)" field="emailDomainDowngrade" />
               </div>
             </div>
 
