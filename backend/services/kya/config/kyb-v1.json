@@ -5,5 +5,5 @@
   "allowedCountries": ["CA", "DE", "FR", "GB", "IE", "NL", "US"],
   "minDomainAgeDays": 90,
   "declineCodes": ["country_not_allowed", "registry_dissolved", "sanctions_hit"],
-  "reviewCodes": ["domain_age_unknown", "domain_too_young", "legal_name_missing", "registry_country_mismatch", "registry_name_mismatch", "registry_not_found"]
+  "reviewCodes": ["domain_age_unknown", "domain_too_young", "legal_name_missing", "registry_country_mismatch", "registry_domain_mismatch", "registry_name_mismatch", "registry_not_found"]
 }

@@ -1,5 +1,5 @@
 // backend/services/kya/kyb.js — deterministic, simulated KYB (plan K1 R6, ruling 12): $0, no LLM, no network. Checks: legal
-// name present, country allowed, synthetic registry lookup (found, active, same country, same normalised name), synthetic
+// name present, country allowed, synthetic registry lookup (found, active, same country, same normalised name, same contact domain), synthetic
 // sanctions list (name or contact domain), contact-domain age from a synthetic WHOIS table. Codes only; the recommendation
 // (approve | review | decline) only recommends — an analyst decides (registry.js). The raw legal name is compared in memory
 // and never returned or stored (the operator row keeps a keyed hash).
@@ -8,6 +8,10 @@ import { readFileSync } from 'fs';
 const read = (f) => JSON.parse(readFileSync(new URL(`./config/${f}`, import.meta.url), 'utf8'));
 export const KYB_RECOMMENDATIONS = Object.freeze(['approve', 'review', 'decline']);
 export const normalizeLegalName = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** The forms that are hashed for matching: one company gives one hash, however it wrote its number or domain. */
+export const normalizeRegistryNumber = (s) => String(s ?? '').trim().toUpperCase();
+export const normalizeDomain = (s) => String(s ?? '').trim().toLowerCase();
 
 export function loadKybData() {
   const config = read('kyb-v1.json');
@@ -30,6 +34,7 @@ export function runKyb({ legalName, country, registryNumber, contactDomain }, { 
     if (entry.status !== 'active') codes.add('registry_dissolved');
     if (entry.country !== country) codes.add('registry_country_mismatch');
     if (normalizeLegalName(entry.legalName) !== name) codes.add('registry_name_mismatch');
+    if (entry.contactDomain && entry.contactDomain !== contactDomain) codes.add('registry_domain_mismatch');
   }
   const known = typeof contactDomain === 'string' && Object.hasOwn(data.registeredOn, contactDomain);
   const ageDays = known ? (nowMs - Date.parse(`${data.registeredOn[contactDomain]}T00:00:00.000Z`)) / 86400000 : NaN;

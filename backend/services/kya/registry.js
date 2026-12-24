@@ -4,8 +4,9 @@
 //    These return { codes, ref } (codes from the core catalogue) and never throw for a refusal;
 //  * the analyst API: activate, restrict, suspend, reinstate an operator, revoke any key on the platform's initiative. Each
 //    needs a token-resolved reviewer, runs under a per-operator (per-key) lock, writes exactly one audit entry (codes only)
-//    and throws KyaError(code, status) for a refusal. Activation without a KYB `approve` and reinstatement from `suspended`
-//    need a second, different reviewer. Nothing here runs automatically.
+//    and throws KyaError(code, status) for a refusal. Activation without a KYB `approve` or of a company that shares its
+//    registry number, legal name or domain with a suspended operator, and reinstatement from `suspended`, need a second,
+//    different reviewer. Nothing here runs automatically.
 // Locks are taken in one order: operator, then `ref:<keyRef>` (every change of an existing key row), then `key:<thumbprint>`
 // (every new key row: existence check and put together, so a key has one owner). A multi-row operation writes the row that
 // completes it last, so the same call can be repeated after a failed write.
@@ -13,7 +14,7 @@ import { jwkThumbprint, normalizePublicJwk } from '../../agents/core/agent-ident
 import { isIsoTs } from '../../agents/core/account-security/fields.js';
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { REVIEWER_ID_RE } from '../../agents/core/safety/governance/reviewer-store.js';
-import { runKyb, normalizeLegalName } from './kyb.js';
+import { runKyb, normalizeLegalName, normalizeRegistryNumber, normalizeDomain } from './kyb.js';
 import { operatorIdFor, agentIdFor, keyRefFor, CLIENT_REF_RE } from './ids.js';
 import { registryEvent } from './events.js';
 import { createKeyedLock } from './keyed-lock.js';
@@ -29,6 +30,7 @@ const exactKeys = (o, keys) => isPlain(o) && Object.keys(o).length === keys.leng
 const isId = (v, re) => typeof v === 'string' && re.test(v);
 const DOMAIN_RE = /^(?=.{4,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
 const iso = (ms) => new Date(ms).toISOString();
+const COMPANY_HASHES = ['registryHash', 'legalNameHash', 'domainHash'];
 const reviewerIdOf = (r) => (r && typeof r.reviewerId === 'string' && REVIEWER_ID_RE.test(r.reviewerId) ? r.reviewerId : null);
 
 export class RegistryService {
@@ -57,7 +59,7 @@ export class RegistryService {
       const keyRef = keyRefFor(thumb);
       const fields = {   // built before the first write; nested values field by field (the store only filters top-level fields)
         operatorId, status: 'pending', legalNameHash: this.hasher.hash('legal_name', normalizeLegalName(body.legalName)),
-        country: body.country, registryHash: this.hasher.hash('registry', body.registryNumber), domainHash: this.hasher.hash('domain', body.contactDomain),
+        country: body.country, registryHash: this.hasher.hash('registry', normalizeRegistryNumber(body.registryNumber)), domainHash: this.hasher.hash('domain', normalizeDomain(body.contactDomain)),
         kyb: { version, recommendation, codes, checkedAt }, rootKeyRef: keyRef, pendingApproval: null, history: [], createdAt: at, updatedAt: at
       };
       const root = await this.withLock(`key:${thumb}`, async () => {
@@ -111,6 +113,8 @@ export class RegistryService {
 
   async _keyByRef(keyRef) { return isId(keyRef, KEY_REF_RE) ? (await this.stores.keys.listWhere('keyRef', keyRef))[0] ?? null : null; }
 
+  /** After a failed write the same request finishes the rotation: a retry must repeat the same new key and the same `validTo`
+   *  (the new row may already hold it; any other value is answered `key_in_use`). */
   async rotateKey({ operator, keyRef, body }) {
     if (!exactKeys(body, ['newPublicKey', 'overlapSec', 'validTo']) || !Number.isInteger(body.overlapSec) || body.overlapSec < 0 || body.overlapSec > KEY_LIMITS.maxOverlapSec) return { codes: ['body_invalid'] };
     const nowMs = this.clock();
@@ -170,8 +174,9 @@ export class RegistryService {
     notifyAudit(this.getAudit(), { type, actor: reviewerId, subject: { kind: 'kya_operator', id: op.operatorId }, summary, refs: [op.operatorId] });
   }
 
-  /** One transition under the operator's lock. `needsSecond(op)` decides the two-person rule for this call. */
-  async _transition({ operatorId, reasonCode, reviewer, action, from, to, needsSecond, auditType, eventType, onApply = null }) {
+  /** One transition under the operator's lock. `check(op)` may refuse the call and returns facts for the audit
+   *  summary; `needsSecond(op, facts)` decides the two-person rule for this call. */
+  async _transition({ operatorId, reasonCode, reviewer, action, from, to, needsSecond, auditType, eventType, check = null, onApply = null }) {
     const reviewerId = this._reviewer(reviewer, reasonCode);
     return this.withLock(operatorId, async () => {
       const op = isId(operatorId, OPERATOR_ID_RE) ? await this.stores.operators.get(operatorId) : null;
@@ -179,12 +184,15 @@ export class RegistryService {
       if (!from.includes(op.status)) throw new KyaError('transition_not_allowed', 409);
       const nowMs = this.clock();
       const at = iso(nowMs);
-      const pending = reviewerIdOf(op.pendingApproval) && op.pendingApproval.action === action && nowMs - Date.parse(op.pendingApproval.at) < SECOND_REVIEW_TTL_MS ? op.pendingApproval : null;
+      const facts = check ? await check(op) : {};
+      const second = needsSecond(op, facts);
+      const ageMs = nowMs - Date.parse(op.pendingApproval?.at);   // NaN without a readable time, negative when dated in the future: neither counts
+      const pending = second && reviewerIdOf(op.pendingApproval) && op.pendingApproval.action === action && ageMs >= 0 && ageMs < SECOND_REVIEW_TTL_MS ? op.pendingApproval : null;
       const history = (op.history || []).slice(-(KEY_LIMITS.historyMax - 1));
-      if (needsSecond(op)) {
+      if (second) {
         if (!pending) {
           await this.stores.operators.update({ ...op, pendingApproval: { action, reviewerId, reasonCode, at }, history: [...history, { action: `${action}_approval`, reviewerId, reasonCode, at }], updatedAt: at });
-          this._audit(KYA_AUDIT_TYPES.approvalRecorded, reviewerId, op, { action, reasonCode, from: op.status, kybRecommendation: op.kyb?.recommendation ?? null });
+          this._audit(KYA_AUDIT_TYPES.approvalRecorded, reviewerId, op, { action, reasonCode, from: op.status, kybRecommendation: op.kyb?.recommendation ?? null, ...facts });
           return { status: op.status, pendingSecondReview: true };
         }
         if (pending.reviewerId === reviewerId) throw new KyaError('second_reviewer_required', 409);
@@ -192,22 +200,38 @@ export class RegistryService {
       const next = { ...op, status: to, pendingApproval: null, history: [...history, { action, reviewerId, reasonCode, at, ...(pending ? { firstReviewerId: pending.reviewerId } : {}) }], updatedAt: at };
       if (onApply) await onApply(op, nowMs);   // before the operator row: if either write fails, the same call can be repeated
       const row = await this.stores.operators.update(next);
-      this._audit(auditType, reviewerId, op, { action, reasonCode, from: op.status, to, secondReviewer: Boolean(pending), kybRecommendation: op.kyb?.recommendation ?? null });
+      this._audit(auditType, reviewerId, op, { action, reasonCode, from: op.status, to, secondReviewer: Boolean(pending), kybRecommendation: op.kyb?.recommendation ?? null, ...facts });
       this._event({ type: eventType, operatorId, status: to, codes: [reasonCode] }, row);
       return { status: to, pendingSecondReview: false };
     });
   }
 
+  /** Another operator that is suspended now and shares a company hash. A simulated suspension counts only within its own run. */
+  async _priorSuspension(op) {
+    const suspended = await this.stores.operators.listWhere('status', 'suspended');
+    return suspended.some(o => o.operatorId !== op.operatorId && (o.simulated !== true || o.runId === op.runId)
+      && COMPANY_HASHES.some(h => typeof op[h] === 'string' && o[h] === op[h]));
+  }
+
+  _assertRootUsable(root) {
+    if (!root || root.status === 'revoked') throw new KyaError('root_key_revoked', 409);   // the operator could never sign
+  }
+
   /** Under the key's own lock: a platform revocation at the same time is never overwritten. */
-  _activateRootKey(op, nowMs) {
+  _activateRootKey(op, nowMs, { required = false } = {}) {
     return this.withLock(`ref:${op.rootKeyRef}`, async () => {
       const root = await this._keyByRef(op.rootKeyRef);
+      if (required) this._assertRootUsable(root);   // again under the lock: it may have been revoked since the check
       if (root && root.status === 'pending') await this.stores.keys.update({ ...root, status: 'active', validFrom: iso(nowMs), validTo: iso(nowMs + KEY_LIMITS.rootValidityMs), updatedAt: iso(nowMs) });
     });
   }
 
   activateOperator({ operatorId, reasonCode, reviewer }) {
-    return this._transition({ operatorId, reasonCode, reviewer, action: 'activate', from: ['pending'], to: 'active', needsSecond: (op) => op.kyb?.recommendation !== 'approve', auditType: KYA_AUDIT_TYPES.activated, eventType: 'operator.activated', onApply: (op, nowMs) => this._activateRootKey(op, nowMs) });
+    const check = async (op) => {
+      this._assertRootUsable(await this._keyByRef(op.rootKeyRef));
+      return { priorSuspension: await this._priorSuspension(op) };   // on every call: the suspension may be newer than the application
+    };
+    return this._transition({ operatorId, reasonCode, reviewer, action: 'activate', from: ['pending'], to: 'active', needsSecond: (op, facts) => op.kyb?.recommendation !== 'approve' || facts.priorSuspension, auditType: KYA_AUDIT_TYPES.activated, eventType: 'operator.activated', check, onApply: (op, nowMs) => this._activateRootKey(op, nowMs, { required: true }) });
   }
   restrictOperator({ operatorId, reasonCode, reviewer }) {
     return this._transition({ operatorId, reasonCode, reviewer, action: 'restrict', from: ['active'], to: 'restricted', needsSecond: () => false, auditType: KYA_AUDIT_TYPES.restricted, eventType: 'operator.restricted' });

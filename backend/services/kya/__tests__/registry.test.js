@@ -8,7 +8,7 @@ import { testKey } from '../../../agents/core/agent-identity/__tests__/helpers.j
 import { createKyaStores } from '../stores.js';
 import { RegistryService, KyaError, KEY_LIMITS } from '../registry.js';
 import { KyaPublisher } from '../events.js';
-import { runKyb, loadKybData, normalizeLegalName } from '../kyb.js';
+import { runKyb, loadKybData, normalizeLegalName, normalizeRegistryNumber, normalizeDomain } from '../kyb.js';
 import { KYA_AUDIT_TYPES } from '../constants.js';
 import { operatorIdFor, keyRefFor } from '../ids.js';
 
@@ -22,7 +22,8 @@ describe('KYB (synthetic, deterministic, $0)', () => {
     expect(kyb({ legalName: 'Northwind Agentworks' })).toMatchObject({ recommendation: 'review', codes: ['registry_name_mismatch'] });
     expect(kyb({ country: 'US' }).codes).toEqual(['registry_country_mismatch']);
     expect(kyb({ legalName: 'Orchard Gift Agents Ltd', registryNumber: 'SR-100109', contactDomain: 'orchard-gifts.test' })).toMatchObject({ recommendation: 'review', codes: ['domain_too_young'] });
-    expect(kyb({ contactDomain: 'unknown.test' }).codes).toEqual(['domain_age_unknown']);
+    expect(kyb({ contactDomain: 'unknown.test' }).codes).toEqual(['domain_age_unknown', 'registry_domain_mismatch']);
+    expect(kyb({ contactDomain: 'maplecart.test' })).toMatchObject({ recommendation: 'review', codes: ['registry_domain_mismatch'] });
     expect(kyb({ registryNumber: 'SR-999999' }).codes).toEqual(['registry_not_found']);
   });
   it('decline codes beat review codes', () => {
@@ -113,8 +114,14 @@ describe('analyst transitions', () => {
 
 describe('KYB fails safe', () => {
   it('a wrongly typed domain is never looked up by its string form', () => {
-    expect(kyb({ contactDomain: ['northwind-agents.test'] }).codes).toEqual(['domain_age_unknown']);
+    expect(kyb({ contactDomain: ['northwind-agents.test'] }).codes).toEqual(['domain_age_unknown', 'registry_domain_mismatch']);
   });
+  it('a registry entry without a domain is not compared', () => {
+    const entry = { ...data.registry.get('SR-100101'), contactDomain: undefined };
+    const noDomain = { ...data, registry: new Map([['SR-100101', entry]]) };
+    expect(runKyb({ legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'maplecart.test' }, { data: noDomain, nowMs: NOW }).codes).toEqual([]);
+  });
+  it('the domain mismatch is a listed review code', () => expect(data.config.reviewCodes).toContain('registry_domain_mismatch'));
   it('an unreadable registration date is an unknown age, not an old one', () => {
     const broken = { ...data, registeredOn: { 'northwind-agents.test': 'soon' } };
     expect(runKyb({ legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'northwind-agents.test' }, { data: broken, nowMs: NOW })).toMatchObject({ recommendation: 'review', codes: ['domain_age_unknown'] });
@@ -330,7 +337,12 @@ describe('one key row, one owner', () => {
         const revoke = () => w.reg.revokeKeyByPlatform({ keyRef: rootKeyRef, reasonCode: 'key_compromise_suspected', reviewer: ALICE });
         const first = (activationFirst ? activate : revoke)();
         await ticks(lead);
-        await Promise.all([first, (activationFirst ? revoke : activate)()]);
+        const settled = await Promise.allSettled([first, (activationFirst ? revoke : activate)()]);
+        const [activated, revoked] = activationFirst ? settled : [...settled].reverse();
+        expect(revoked.status).toBe('fulfilled');
+        if (activated.status === 'rejected') expect(activated.reason).toMatchObject({ code: 'root_key_revoked', status: 409 });
+        expect((await w.stores.operators.get(ref)).status).toBe(activated.status === 'rejected' ? 'pending' : 'active');
+        expect(w.audits.filter(e => e.type === KYA_AUDIT_TYPES.activated).length).toBe(activated.status === 'rejected' ? 0 : 1);
         expect([lead, activationFirst, (await w.stores.keys.get(testKey('a-root').keyid)).status]).toEqual([lead, activationFirst, 'revoked']);
       }
     }
@@ -436,5 +448,156 @@ describe('analyst calls: identities, key revocation, malformed ids', () => {
   it('a malformed operator id is not found', async () => {
     const w = world();
     for (const bad of [undefined, null, '', 'x', ['KOP-ABCDEFGHIJKLMNOP']]) await expect(w.reg.suspendOperator({ operatorId: bad, reasonCode: 'abuse_reports', reviewer: ALICE })).rejects.toMatchObject({ code: 'operator_not_found', status: 404 });
+  });
+});
+
+describe('a suspended company needs two reviewers to return', () => {
+  const BOB = { reviewerId: 'kya1-b' };
+  const REVIEW = { ...NORTHWIND, legalName: 'Northwind Agentworks' };
+  const HASHES = ['registryHash', 'legalNameHash', 'domainHash'];
+  const apply = async (w, label, application = NORTHWIND, tags = { runId: RUN, simulated: true }) => (await w.reg.applyOperator({ body: w.applyBody(label, application), ...tags })).ref;
+  const activate = (w, operatorId, reviewer = ALICE) => w.reg.activateOperator({ operatorId, reasonCode: 'kyb_verified', reviewer });
+  const suspend = (w, operatorId) => w.reg.suspendOperator({ operatorId, reasonCode: 'abuse_reports', reviewer: ALICE });
+  /** An operator suspended earlier that shares only `shared` hashes with a Northwind application. */
+  const suspendedSharing = async (w, shared, tags) => {
+    const id = await apply(w, 'old-root', NORTHWIND, tags);
+    await suspend(w, id);
+    const row = await w.stores.operators.get(id);
+    for (const h of HASHES) if (!shared.includes(h)) row[h] = `${row[h].slice(0, 4)}${'p'.repeat(32)}`;
+    await w.stores.operators.update(row);
+    w.audits.length = 0;
+  };
+
+  it.each(HASHES)('%s matching on its own: the second reviewer is required and the audit says why', async (hash) => {
+    const w = world();
+    await suspendedSharing(w, [hash]);
+    const id = await apply(w, 'new-root');
+    expect((await w.stores.operators.get(id)).kyb.recommendation).toBe('approve');
+    expect(await activate(w, id)).toEqual({ status: 'pending', pendingSecondReview: true });
+    await expect(activate(w, id)).rejects.toMatchObject({ code: 'second_reviewer_required' });
+    expect(await activate(w, id, BOB)).toEqual({ status: 'active', pendingSecondReview: false });
+    expect(w.audits.map(e => e.type)).toEqual([KYA_AUDIT_TYPES.approvalRecorded, KYA_AUDIT_TYPES.activated]);
+    for (const e of w.audits) expect(sanitizeAuditEvent(e).summary.priorSuspension).toBe(true);
+  });
+  it('no match, or a match that is not suspended: one reviewer is enough', async () => {
+    const w = world();
+    await suspendedSharing(w, []);
+    const first = await apply(w, 'new-root');
+    expect((await activate(w, first)).status).toBe('active');
+    expect((await activate(w, await apply(w, 'new-root-2'))).status).toBe('active');
+    expect(w.audits.map(e => e.summary.priorSuspension)).toEqual([false, false]);
+  });
+  it('two operators without a legal name do not match on the missing hash', async () => {
+    const w = world();
+    const other = await apply(w, 'old-root', { ...BLUEFIN, legalName: '' });
+    await suspend(w, other);
+    const id = await apply(w, 'new-root', { ...NORTHWIND, legalName: '' });
+    w.audits.length = 0;
+    await activate(w, id);
+    expect(w.audits[0].summary.priorSuspension).toBe(false);
+  });
+  it('a suspension after the application counts', async () => {
+    const w = world();
+    const old = await apply(w, 'old-root');
+    await activate(w, old);
+    const id = await apply(w, 'new-root');
+    await suspend(w, old);
+    expect((await activate(w, id)).pendingSecondReview).toBe(true);
+  });
+  it('a first approval recorded before the suspension does not let the same reviewer finish', async () => {
+    const w = world();
+    const old = await apply(w, 'old-root');
+    const id = await apply(w, 'new-root', REVIEW);
+    expect((await activate(w, id)).pendingSecondReview).toBe(true);
+    await suspend(w, old);
+    await expect(activate(w, id)).rejects.toMatchObject({ code: 'second_reviewer_required' });
+    expect((await activate(w, id, BOB)).status).toBe('active');
+    expect(w.audits.at(-1).summary).toMatchObject({ secondReviewer: true, priorSuspension: true });
+  });
+  it.each([
+    ['simulated, another run', { runId: 'KSIM-2_20261221T1200', simulated: true }, { runId: RUN, simulated: true }, false],
+    ['simulated, the same run', { runId: RUN, simulated: true }, { runId: RUN, simulated: true }, true],
+    ['simulated, a real applicant', { runId: RUN, simulated: true }, { runId: null, simulated: false }, false],
+    ['real, a simulated applicant', { runId: null, simulated: false }, { runId: RUN, simulated: true }, true],
+    ['real, a real applicant', { runId: null, simulated: false }, { runId: null, simulated: false }, true]
+  ])('suspension: %s', async (_name, suspended, applicant, counts) => {
+    const w = world();
+    await suspendedSharing(w, HASHES, suspended);
+    expect((await activate(w, await apply(w, 'new-root', NORTHWIND, applicant))).pendingSecondReview).toBe(counts);
+  });
+  it('a first approval that is no longer needed is not reported as a second review', async () => {
+    const w = world();
+    const old = await apply(w, 'old-root');
+    await suspend(w, old);
+    const id = await apply(w, 'new-root');
+    await activate(w, id);
+    for (const reviewer of [ALICE, BOB]) await w.reg.reinstateOperator({ operatorId: old, reasonCode: 'appeal_upheld', reviewer });
+    expect((await activate(w, id)).status).toBe('active');
+    expect(w.audits.at(-1).summary).toMatchObject({ secondReviewer: false, priorSuspension: false });
+    expect((await w.stores.operators.get(id)).history.at(-1)).not.toHaveProperty('firstReviewerId');
+  });
+  it('the hashes are of normalised values', async () => {
+    const w = world();
+    const a = await w.stores.operators.get(await apply(w, 'r1'));
+    const b = await w.stores.operators.get(await apply(w, 'r2', { ...NORTHWIND, registryNumber: 'sr-100101', legalName: ' NORTHWIND  agent works ltd ' }));
+    for (const h of HASHES) expect(b[h]).toBe(a[h]);
+    expect([normalizeRegistryNumber(' sr-100101 '), normalizeDomain(' Northwind-Agents.TEST ')]).toEqual(['SR-100101', 'northwind-agents.test']);
+  });
+});
+
+describe('activation needs a usable root key and a current first approval', () => {
+  const REVIEW = { ...NORTHWIND, legalName: 'Northwind Agentworks' };
+  const setup = async (application) => {
+    const w = world();
+    const { ref } = await w.reg.applyOperator({ body: w.applyBody('a-root', application), runId: RUN, simulated: true });
+    const call = (reviewerId) => w.reg.activateOperator({ operatorId: ref, reasonCode: 'kyb_override_documented', reviewer: { reviewerId } });
+    return { w, ref, call };
+  };
+  const refused = async (w, call) => {
+    const before = await w.written();
+    await expect(call()).rejects.toMatchObject({ name: 'KyaError', code: 'root_key_revoked', status: 409 });
+    expect(await w.written()).toBe(before);
+  };
+  const revokeRoot = (w) => w.reg.revokeKeyByPlatform({ keyRef: keyRefFor(testKey('a-root').keyid), reasonCode: 'key_compromise_suspected', reviewer: ALICE });
+  it.each([['one reviewer', NORTHWIND], ['a first approval', REVIEW]])('%s: a revoked or missing root key is refused, nothing written', async (_name, application) => {
+    const revoked = await setup(application);
+    await revokeRoot(revoked.w);
+    await refused(revoked.w, () => revoked.call('kya1-a'));
+    const missing = await setup(application);
+    await missing.w.stores.keys.delete(testKey('a-root').keyid);
+    await refused(missing.w, () => missing.call('kya1-a'));
+  });
+  it('a root key revoked between the two approvals is refused', async () => {
+    const { w, call } = await setup(REVIEW);
+    await call('kya1-a');
+    await revokeRoot(w);
+    await refused(w, () => call('kya1-b'));
+  });
+  it('a root key revoked after the first check, before the activation writes, is refused', async () => {
+    const { w, ref, call } = await setup(NORTHWIND);
+    const real = w.db.query;
+    w.db.query = async (n, ...rest) => {   // the suspended-operator read runs between the two checks
+      if (n === 'kya_operators') { w.db.query = real; await revokeRoot(w); }
+      return real(n, ...rest);
+    };
+    await expect(call('kya1-a')).rejects.toMatchObject({ code: 'root_key_revoked' });
+    expect((await w.stores.operators.get(ref)).status).toBe('pending');
+    expect(w.audits.map(e => e.type)).toEqual([KYA_AUDIT_TYPES.keyRevoked]);
+  });
+  it('a first approval dated in the future does not count', async () => {
+    const { w, call } = await setup(REVIEW);
+    w.at.now = NOW + 3600e3;
+    await call('kya1-a');
+    w.at.now = NOW;
+    expect((await call('kya1-b')).pendingSecondReview).toBe(true);
+    expect((await call('kya1-a')).status).toBe('active');   // an approval at exactly this instant counts
+  });
+  it('an intervening transition clears a first approval', async () => {
+    const { w, ref, call } = await setup(REVIEW);
+    await call('kya1-a');
+    expect((await w.stores.operators.get(ref)).pendingApproval).toMatchObject({ reviewerId: 'kya1-a' });
+    await w.reg.suspendOperator({ operatorId: ref, reasonCode: 'abuse_reports', reviewer: ALICE });
+    expect((await w.stores.operators.get(ref)).pendingApproval).toBeNull();
+    expect((await w.reg.reinstateOperator({ operatorId: ref, reasonCode: 'appeal_upheld', reviewer: { reviewerId: 'kya1-b' } })).pendingSecondReview).toBe(true);
   });
 });
