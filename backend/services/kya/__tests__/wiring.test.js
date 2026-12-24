@@ -50,6 +50,7 @@ describe('KYA wiring', () => {
     expect(order).toEqual(['b1', 'a1', 'a2']);
     expect(lock.size()).toBe(0);
     await expect(lock('c', async () => { throw new Error('x'); })).rejects.toThrow('x');
+    expect(lock.size()).toBe(0);
     expect(await lock('c', async () => 'next')).toBe('next');   // a failure releases the key
   });
   it('events: whitelisted keys only; publishing never throws and is counted', async () => {
@@ -109,5 +110,59 @@ describe('KYA wiring', () => {
     const p = new KyaPublisher({ getStreaming: () => { throw Object.assign(new Error('no backend'), { code: 'NO_BACKEND' }); } });
     expect(() => p.publishRegistry(registryEvent({ type: 'operator.applied' }))).not.toThrow();
     expect(p.status()).toMatchObject({ failed: 1, lastFailureCode: 'NO_BACKEND' });
+  });
+  it('the publisher enforces the whitelist itself: a raw row never reaches produce, on either topic', async () => {
+    const sent = []; const logs = [];
+    const p = new KyaPublisher({ getStreaming: () => ({ produce: async (t, k, v) => { sent.push([t, k, v]); } }), log: (m) => logs.push(m) });
+    const type = 'operator.applied', requestId = 'KRQ-AAAAAAAAAAAAAAAA';
+    p.publishRegistry({ principalId: 'BYR-X', operatorId: 'KOP-raw' });
+    p.publishRegistry({ type, principalId: 'BYR-X' });                               // valid type, unlisted key
+    p.publishRegistry({ type: 'operator.renamed' });
+    p.publishRegistry(undefined);
+    p.publishRequest({ requestId, verdict: 'verified', keyId: 'kid', nonceHash: 'knc_x' });   // a raw kya_requests row
+    p.publishRequest({ requestId: 'raw', verdict: 'verified' });
+    p.publishRequest({ requestId, verdict: 'BYR-X' });
+    p.publishRequest({ requestId });
+    await new Promise(res => setTimeout(res, 5));
+    expect(sent).toEqual([]);
+    expect(p.status()).toMatchObject({ published: 0, failed: 8, lastFailureCode: 'event_identity_invalid' });
+    expect(logs.join(' ')).not.toMatch(/BYR|KOP|kid|knc_|raw/);
+  });
+  it('the publisher re-applies the value rules to listed keys and keeps the eventId', async () => {
+    const sent = [];
+    const p = new KyaPublisher({ getStreaming: () => ({ produce: async (t, k, v) => { sent.push([t, k, v]); } }) });
+    p.publishRegistry({ v: 9, eventId: 'KEV-AAAAAAAAAAAAAAAA', type: 'operator.applied', operatorId: 'KOP-raw', status: 'pending' });
+    p.publishRequest({ requestId: 'KRQ-AAAAAAAAAAAAAAAA', verdict: 'verified', agentId: 'BYR-X', codes: ['replay', 'BYR-X'] });
+    await new Promise(res => setTimeout(res, 5));
+    expect(sent).toEqual([
+      ['kya.registry', 'kya', { v: 1, eventId: 'KEV-AAAAAAAAAAAAAAAA', type: 'operator.applied', status: 'pending' }],
+      ['kya.requests', 'kya', { v: 1, requestId: 'KRQ-AAAAAAAAAAAAAAAA', verdict: 'verified', codes: ['replay'] }]
+    ]);
+    expect(p.status()).toMatchObject({ published: 2, dropped: 3 });
+  });
+  it('values the builders drop are counted by the publisher, as a count only', async () => {
+    const p = new KyaPublisher({ getStreaming: () => ({ produce: async () => {} }) });
+    p.publishRegistry(registryEvent({ type: 'operator.applied', operatorId: 'KOP-raw', codes: ['BYR-X', 'replay'], principalHash: 'kpr_x' }));
+    p.publishRequest(requestEvent({ requestId: 'KRQ-AAAAAAAAAAAAAAAA', verdict: 'verified', codes: 'replay' }, { amountCents: undefined, currency: 'CHF' }));
+    p.publishRegistry(registryEvent({ type: 'operator.applied', operatorId: null, codes: [] }));
+    await new Promise(res => setTimeout(res, 5));
+    expect(p.status()).toEqual({ published: 3, failed: 0, skipped: 0, dropped: 4, lastFailureCode: null });
+  });
+  it('logs the first failure per topic and code only', async () => {
+    const logs = [];
+    let code = 'KAFKA_DOWN';
+    const p = new KyaPublisher({ getStreaming: () => ({ produce: async () => { throw Object.assign(new Error('secret detail'), { code }); } }), log: (m) => logs.push(m) });
+    const registry = registryEvent({ type: 'operator.applied' }), request = requestEvent({ requestId: 'KRQ-AAAAAAAAAAAAAAAA', verdict: 'verified' });
+    const send = async (fn) => { fn(); await new Promise(res => setTimeout(res, 2)); };
+    await send(() => p.publishRegistry(registry)); await send(() => p.publishRegistry(registry));
+    await send(() => p.publishRequest(request));
+    code = 'KAFKA_TIMEOUT';
+    await send(() => p.publishRequest(request));
+    expect(logs).toEqual([
+      '[kya] publish failed: topic=kya.registry code=KAFKA_DOWN',
+      '[kya] publish failed: topic=kya.requests code=KAFKA_DOWN',
+      '[kya] publish failed: topic=kya.requests code=KAFKA_TIMEOUT'
+    ]);
+    expect(p.status().failed).toBe(4);
   });
 });

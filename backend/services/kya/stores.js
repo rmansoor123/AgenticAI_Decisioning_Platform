@@ -1,7 +1,9 @@
-// backend/services/kya/stores.js — the seven K1 tables behind one whitelisting store (plan K1 R8, ruling 15). A row is
+// backend/services/kya/stores.js — six of the K1 tables (ground truth has its own module, simulator only) behind one whitelisting store (plan K1 R8, ruling 15). A row is
 // written with exactly its table's fields (anything else — a raw principal id, a legal name, a private key member — is
 // dropped before db_ops sees it), a value that cannot be stored as given is refused (never silently turned into null), and
 // every written row carries runId + simulated; reads are exhaustive (queryAllWhere) or ts-bounded. Every db_ops call is awaited.
+// Only TOP-LEVEL fields are whitelisted: a nested value (kyb, history, pendingApproval, scope, reservations) is stored as
+// given, so callers build it field by field. update() replaces the stored row, so it takes the FULL row.
 import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { KYA_TABLES } from './tables.js';
@@ -20,6 +22,12 @@ const ID_FIELD = Object.freeze({
 const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value
 const isText = (v) => typeof v === 'string' && v !== '';
 const X_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const MASK_RE = /^[A-Za-z0-9_-]{4}…[A-Za-z0-9_-]{4}$/;   // first 4 and last 4 characters of a principal id (BYR-…GHIJ)
+
+function maskOnly(v) {
+  if (v !== null && (typeof v !== 'string' || !MASK_RE.test(v))) refuse('kya_row_value_invalid');
+  return v;
+}
 
 /** A public JWK is stored as exactly { kty, crv, x } (never `d`), whatever the caller passed; anything that is not an
  *  Ed25519 public value is refused. */
@@ -28,13 +36,14 @@ function jwkOnly(j) {
   if (j?.kty !== 'OKP' || j.crv !== 'Ed25519' || typeof j.x !== 'string' || !X_RE.test(j.x)) refuse('kya_row_value_invalid');
   return { kty: j.kty, crv: j.crv, x: j.x };
 }
+const FIELD_CHECKS = Object.freeze({ publicJwk: jwkOnly, principalMask: maskOnly });
 /** JSON would write NaN / Infinity as null. */
 const finiteOnly = (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? refuse('kya_row_value_invalid') : v);
 
 export function whitelistRow(table, row) {
   if (!Object.hasOwn(STORE_FIELDS, table)) refuse('kya_table_unknown');
   const out = {};
-  for (const f of STORE_FIELDS[table]) if (row[f] !== undefined) out[f] = f === 'publicJwk' ? jwkOnly(row[f]) : row[f];
+  for (const f of STORE_FIELDS[table]) if (row[f] !== undefined) out[f] = Object.hasOwn(FIELD_CHECKS, f) ? FIELD_CHECKS[f](row[f]) : row[f];
   return JSON.parse(JSON.stringify(out, finiteOnly));
 }
 
@@ -58,8 +67,10 @@ export class KyaStore {
     await this.getDb().insert(this.table, this.pk, clean[this.idField], clean);
     return clean;
   }
-  /** Update of an existing row only (no upsert). */
+  /** Update of an existing row only (no upsert). It replaces the row, so the caller passes all of it: a row without its own
+   *  runId and simulated is refused (defaulting them would hide a simulated row from cleanup). */
   async update(row) {
+    if (!['runId', 'simulated'].every(k => Object.hasOwn(row, k) && row[k] !== undefined)) refuse('kya_row_run_tags_missing');
     const clean = this._writable(row);
     await this.getDb().update(this.table, this.pk, clean[this.idField], clean);
     return clean;

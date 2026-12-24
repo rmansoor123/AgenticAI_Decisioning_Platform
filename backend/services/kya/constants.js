@@ -15,6 +15,8 @@ export const KEY_REF_RE = letterIdRe(ID_PREFIXES.key);
 export const CREDENTIAL_ID_RE = letterIdRe(ID_PREFIXES.credential);
 export const MANDATE_ID_RE = letterIdRe(ID_PREFIXES.mandate);
 export const REQUEST_ID_RE = letterIdRe(ID_PREFIXES.request);
+export const RESERVATION_ID_RE = letterIdRe(ID_PREFIXES.reservation);
+export const EVENT_ID_RE = letterIdRe(ID_PREFIXES.event);
 
 export const INGRESS_BASE = '/api/kya/agent';
 export const KYA_API_BASE = '/api/kya';

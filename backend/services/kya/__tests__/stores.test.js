@@ -22,7 +22,7 @@ describe('KYA stores', () => {
   });
   it('update never inserts; listWhere and listByRun are exhaustive; listSince is ts-bounded and flags truncation', async () => {
     const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
-    await s.agents.update({ agentId: 'KAG-NONE', status: 'active' });
+    await s.agents.update({ agentId: 'KAG-NONE', status: 'active', runId: null, simulated: false });
     expect(await s.agents.get('KAG-NONE')).toBeNull();
     for (let i = 0; i < 1500; i++) await s.agents.put({ agentId: `KAG-${i}`, operatorId: 'KOP-A', status: 'active', runId: 'R1', simulated: true });
     expect((await s.agents.listWhere('operatorId', 'KOP-A')).length).toBe(1500);
@@ -48,7 +48,7 @@ describe('KYA stores', () => {
     expect(await s.requests.get('KRQ-A')).toEqual({ requestId: 'KRQ-A', runId: null, simulated: false });
     for (const bad of [{ simulated: 'true' }, { simulated: null }, { runId: 7 }, { runId: '' }, { runId: 'a b' }]) {
       await expect(s.agents.put({ agentId: 'KAG-A', ...bad })).rejects.toThrow(/kya_row_value_invalid/);
-      await expect(s.agents.update({ agentId: 'KAG-A', ...bad })).rejects.toThrow(/kya_row_value_invalid/);
+      await expect(s.agents.update({ agentId: 'KAG-A', runId: null, simulated: false, ...bad })).rejects.toThrow(/kya_row_value_invalid/);
     }
     expect(await s.agents.get('KAG-A')).toBeNull();
   });
@@ -71,7 +71,7 @@ describe('KYA stores', () => {
     const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
     for (const row of [{ status: 'active' }, { agentId: '' }, { agentId: 5 }]) {
       await expect(s.agents.put(row)).rejects.toThrow(/kya_row_id_missing/);
-      await expect(s.agents.update(row)).rejects.toThrow(/kya_row_id_missing/);
+      await expect(s.agents.update({ ...row, runId: null, simulated: false })).rejects.toThrow(/kya_row_id_missing/);
     }
     for (const v of [undefined, null, '', 5]) {
       expect(() => s.agents.listWhere('operatorId', v)).toThrow(/kya_query_invalid/);
@@ -83,5 +83,26 @@ describe('KYA stores', () => {
     expect(() => whitelistRow('toString', {})).toThrow(/kya_table_unknown/);
     expect(() => new KyaStore({ getDb: () => db, table: 'toString' })).toThrow(/kya_table_unknown/);
     expect(db.calls).toEqual([]);
+  });
+  it('update takes the full row: without its own runId and simulated it is refused and nothing changes', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    const row = { agentId: 'KAG-A', status: 'active', runId: 'R1', simulated: true };
+    await s.agents.put(row);
+    const partials = [{}, { runId: 'R1' }, { simulated: true }, { runId: undefined, simulated: true }, { runId: 'R1', simulated: undefined }];
+    for (const tags of partials) await expect(s.agents.update({ agentId: 'KAG-A', status: 'retired', ...tags })).rejects.toThrow(/kya_row_run_tags_missing/);
+    await expect(s.agents.update(Object.assign(Object.create({ runId: null, simulated: false }), { agentId: 'KAG-A' }))).rejects.toThrow(/kya_row_run_tags_missing/);
+    expect(await s.agents.get('KAG-A')).toEqual(row);
+    await s.agents.update({ ...row, status: 'retired' });
+    expect(await s.agents.get('KAG-A')).toEqual({ ...row, status: 'retired' });
+  });
+  it('a principal mask is stored only in its masked form', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    for (const principalMask of ['BYR-ABCDEFGHIJ', 'BYR-…ABCDEFGHIJ', 'BYR-ABCDEF…GHIJ', '…GHIJ', '', 7, { id: 'x' }]) {
+      await expect(s.credentials.put({ credentialId: 'KPC-A', principalMask })).rejects.toThrow(/kya_row_value_invalid/);
+      expect(() => whitelistRow('kya_mandates', { mandateId: 'KMD-A', principalMask })).toThrow(/kya_row_value_invalid/);
+    }
+    expect(await s.credentials.get('KPC-A')).toBeNull();
+    expect(whitelistRow('kya_mandates', { principalMask: 'BYR-…GHIJ' })).toEqual({ principalMask: 'BYR-…GHIJ' });
+    expect(whitelistRow('kya_mandates', { principalMask: null })).toEqual({ principalMask: null });
   });
 });
