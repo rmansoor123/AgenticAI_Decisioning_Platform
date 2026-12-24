@@ -150,7 +150,7 @@ export function planRun({ runId, seed, ...opts }) {
   const editAt = Math.round(windowMs * 0.6);
   /** Simulated time from the end of a key to an attack that uses it: at least `simMs`, and at least three real seconds. */
   const after = (simMs) => Math.max(simMs, DEAD_KEY_REAL_MS * o.speed);
-  add(rotationAt, 'rotate_key', { agent: rotationAgent.ordinal, from: rotatedKey, to: `ag:${rotationAgent.ordinal}:k2`, overlapMs, validForMs: 2 * windowMs }, benignLabel());
+  const rotationStep = add(rotationAt, 'rotate_key', { agent: rotationAgent.ordinal, from: rotatedKey, to: `ag:${rotationAgent.ordinal}:k2`, overlapMs, validForMs: 2 * windowMs }, benignLabel());
   add(spareRevokeAt, 'revoke_key', { agent: spareAgent.ordinal, key: `ag:${spareAgent.ordinal}:ks` }, benignLabel());
   const keyFor = (a, t) => {
     if (a === rotationAgent && t >= rotationAt) return t < rotationAt + overlapMs - OLD_KEY_GUARD_MS && rng.chance(0.5) ? rotatedKey : `ag:${a.ordinal}:k2`;
@@ -235,7 +235,8 @@ export function planRun({ runId, seed, ...opts }) {
   const strangers = world.agents.filter(a => roleOf(a) === 'malicious_declined');
   const capturable = sources.filter(c => c.t + REPLAY_DELAYS[1] + S <= windowMs);   // its replay still falls inside the window
   if (!holders.length || capturable.length < o.attacksPerKind) throw fault('world_too_small');
-  const attack = (kind, at, step) => add(at, step.kind, { ...step, variant: kind }, { class: 'attack', kind, expectedCode: expectedCodeOf({ ...step, variant: kind }) });
+  // afterStep: the overlap counts from the rotation's arrival, so the scorer must know how late that step was
+  const attack = (kind, at, step) => add(at, step.kind, { ...step, variant: kind }, { class: 'attack', kind, expectedCode: expectedCodeOf({ ...step, variant: kind }), ...(kind === 'rotated_out_key' ? { afterStep: rotationStep } : {}) });
   /** An attack on agent `a`: a purchase or a status call, in about the shares benign traffic has. */
   const signedAttack = (kind, a, fields = {}, at = attackAt()) => {
     const purchase = rng.chance(0.2) ? null : purchaseFor(a, at);

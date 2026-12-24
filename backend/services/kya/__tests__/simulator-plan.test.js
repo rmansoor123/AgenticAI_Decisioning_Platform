@@ -139,7 +139,7 @@ describe('simulator attacks are what their label says', () => {
       const directions = [];
       for (const s of attacks) {
         const v = s.variant; const l = by.get(s.stepId); const own = `ag:${s.agent}:k1`; const at = `${p.seed} ${s.stepId} ${v}`;
-        expect(l, at).toEqual({ stepId: s.stepId, class: 'attack', kind: v, expectedCode: expectedCodeOf(s) });
+        expect(l, at).toEqual({ stepId: s.stepId, class: 'attack', kind: v, expectedCode: expectedCodeOf(s), ...(v === 'rotated_out_key' ? { afterStep: rotate.stepId } : {}) });
         if (v === 'replay') { expect(Object.keys(s).sort(), at).toEqual(['atMs', 'kind', 'of', 'stepId', 'variant']); expect(s.kind).toBe('replay'); continue; }
         expect(v === 'unregistered_agent' ? ['whoami'] : RAW.includes(v) ? ['checkout_raw'] : ['checkout', 'whoami'], at).toContain(s.kind);
         const keys = ['stepId', 'atMs', 'kind', 'variant', 'agent', 'key', ...(s.kind === 'whoami' ? [] : PURCHASE), ...(EXTRA[v] ?? [])];
@@ -306,12 +306,12 @@ describe('seed rules and ground truth', () => {
   it('writes one labelled row per step with the outcome of that step, and reads a run back', async () => {
     const db = fakeQueryDb();
     const store = new GroundTruthStore({ getDb: () => db });
-    const labels = [{ stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay' }, { stepId: 'S-000002', class: 'benign', kind: 'normal' }];
+    const labels = [{ stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', afterStep: 'S-000002' }, { stepId: 'S-000002', class: 'benign', kind: 'normal' }];
     expect(KYA_TABLES[GROUND_TRUTH_TABLE]).toBe(GROUND_TRUTH_PK);
     expect(await store.writeLabels(RUN, labels, [{ stepId: 'S-000001', requestId: 'KRQ-A', status: 401, verdict: 'invalid', codes: ['replay'], lagMs: 12, lagLimitMs: 1000 }], { problems: { missing: 1 } })).toBe(2);
     const rows = (await store.listByRun(RUN)).sort((a, b) => a.stepId.localeCompare(b.stepId));
-    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', requestId: 'KRQ-A', status: 401, codes: ['replay'], problem: null, lagMs: 12, lagLimitMs: 1000, runLabels: 2, runProblems: { missing: 1 } });
-    expect(rows[1]).toMatchObject({ expectedCode: null, requestId: null, status: null, codes: null, problem: 'missing', lagMs: null, lagLimitMs: null, runLabels: 2, runProblems: { missing: 1 } });
+    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', afterStep: 'S-000002', requestId: 'KRQ-A', status: 401, verdict: 'invalid', codes: ['replay'], problem: null, lagMs: 12, lagLimitMs: 1000, runLabels: 2, runProblems: { missing: 1 } });
+    expect(rows[1]).toMatchObject({ expectedCode: null, afterStep: null, requestId: null, status: null, verdict: null, codes: null, problem: 'missing', lagMs: null, lagLimitMs: null, runLabels: 2, runProblems: { missing: 1 } });
     expect(await store.listByRun(runOf(9312))).toEqual([]);
     // the run id is checked on the rows too, not only in the query
     const loose = new GroundTruthStore({ getDb: () => ({ query: async () => [{ data: { labelId: 'a', runId: RUN } }, { data: { labelId: 'b', runId: runOf(9312) } }, { data: { labelId: 'c' } }] }) });

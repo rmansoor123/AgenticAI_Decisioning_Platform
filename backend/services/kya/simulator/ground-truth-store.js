@@ -1,9 +1,9 @@
 // backend/services/kya/simulator/ground-truth-store.js — THE KYA ground-truth module (plan K1 R10, ruling 19; label wall).
 // Only the simulator, evaluation/kya and their tests import it; the label-wall test proves no detection entry point reaches
 // it. One row per labelled plan step: { labelId, runId, simulated, stepId, class, kind,
-// expectedCode, requestId, status, codes, problem, lagMs, lagLimitMs, runLabels, runProblems } (expectedCode: attacks only,
-// else null; the outcome's request id, HTTP status, codes, lag and lag limit, null without one; problem: why the outcome cannot
-// be scored, or null; runLabels and runProblems, the same on every row: how many labels the whole run has, and its problems
+// expectedCode, afterStep, requestId, status, verdict, codes, problem, lagMs, lagLimitMs, runLabels, runProblems }
+// (expectedCode: attacks only, else null; afterStep: the rotation a rotated_out_key attack depends on, else null; the outcome's
+// request id, HTTP status, verdict, codes, lag and lag limit, null without one; problem: why the outcome cannot be scored, or null; runLabels and runProblems, the same on every row: how many labels the whole run has, and its problems
 // by name and count (null: not given), so a reader can tell that something is missing).
 import { createHash } from 'crypto';
 import { toUpperLetters } from '../../../agents/core/agent-identity/ids.js';
@@ -30,7 +30,7 @@ export class GroundTruthStore {
     for (const l of labels) {
       const o = byStep.get(l.stepId);
       const labelId = labelIdFor(runId, l.stepId);
-      await this.getDb().insert(GROUND_TRUTH_TABLE, GROUND_TRUTH_PK, labelId, { labelId, runId, simulated: true, stepId: l.stepId, class: l.class, kind: l.kind, expectedCode: l.expectedCode ?? null, requestId: o?.requestId ?? null, status: o?.status ?? null, codes: o?.codes ?? null, problem: outcomeProblem(o), lagMs: o?.lagMs ?? null, lagLimitMs: o?.lagLimitMs ?? null, runLabels: labels.length, runProblems: problems });
+      await this.getDb().insert(GROUND_TRUTH_TABLE, GROUND_TRUTH_PK, labelId, { labelId, runId, simulated: true, stepId: l.stepId, class: l.class, kind: l.kind, expectedCode: l.expectedCode ?? null, afterStep: l.afterStep ?? null, requestId: o?.requestId ?? null, status: o?.status ?? null, verdict: o?.verdict ?? null, codes: o?.codes ?? null, problem: outcomeProblem(o), lagMs: o?.lagMs ?? null, lagLimitMs: o?.lagLimitMs ?? null, runLabels: labels.length, runProblems: problems });
       n++;
     }
     return n;

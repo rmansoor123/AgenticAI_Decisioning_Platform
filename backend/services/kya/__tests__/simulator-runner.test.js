@@ -116,7 +116,7 @@ describe('lag', () => {
       const s = scoreOutcomes(plan, outcomes);
       const rotation = plan.steps.find(x => x.kind === 'rotate_key').stepId;
       expect(s.problems).toContain(`${rotation}:lag_exceeded`);
-      expect([s.floorHeld, s.allExpected]).toEqual([false, false]);
+      expect([s.floorHeld, s.allExpected, s.acceptedAttacks]).toEqual([false, false, 0]);
     }
     expect(wouldAccept).toBeGreaterThan(0);   // the guard is needed: without it these read as detection failures
   }, 60000);

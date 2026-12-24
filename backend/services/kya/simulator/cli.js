@@ -23,7 +23,7 @@ import { PrincipalService } from '../principals.js';
 import { planRun, PLAN_DEFAULTS, SPEED_MAX } from './plan.js';
 import { simRunIdFor, MAX_SEED } from './ids.js';
 import { runPlan, answerClass } from './runner.js';
-import { scoreOutcomes, scoreStoredRun, problemCounts, summaryOf, failureOf, exitCodeOf } from './score.js';
+import { scoreOutcomes, scoreStoredRun, LOG_SETTLE_MS, problemCounts, summaryOf, failureOf, exitCodeOf } from './score.js';
 import { httpTransport } from './agent-client.js';
 import { createHttpAnalyst } from './analyst-client.js';
 import { GroundTruthStore } from './ground-truth-store.js';
@@ -141,7 +141,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     // the stored labels say what only this process knows (the run's problems); then the run is read back and scored
     const seen = scoreOutcomes(plan, outcomes, { found: Array(analyst.stats.failed).fill('run:analyst_review_failed') });
     const labels = await new GroundTruthStore({ getDb }).writeLabels(plan.runId, plan.labels, outcomes, { problems: problemCounts(seen.problems) });
-    const score = await scoreStoredRun({ getDb, runId: plan.runId });
+    const score = await scoreStoredRun({ getDb, runId: plan.runId, settle: () => d.sleep(LOG_SETTLE_MS) });
     out(JSON.stringify({
       runId: plan.runId, requests: outcomes.length, verdicts: tally(outcomes.map(o => (o.skipped ? `skipped:${o.skipped}` : answerClass(o) ?? `http_${o.status}`))),
       labels, analyst: analyst.stats, maxLagMs: outcomes.reduce((m, o) => Math.max(m, o.lagMs ?? 0), 0), ...summaryOf(score)

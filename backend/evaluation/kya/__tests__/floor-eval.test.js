@@ -58,18 +58,45 @@ describe('KYA floor evaluation', () => {
     expect(scoreOutcomes(plan, [...perfect(), answer(id, 'invalid', ['replay'])]).problems).toEqual([`${id}:outcome_duplicate`]);
     expect(scoreOutcomes(plan, [...perfect(), answer('S-999999', 'verified', [])]).problems).toEqual(['S-999999:label_missing']);
   });
-  it('a late attack that verified is named; it is an accepted attack unless its refusal depends on the clock', () => {
-    const late = { status: 200, verdict: 'verified', codes: [], lagMs: 100 };
+  const LATE = { status: 200, verdict: 'verified', codes: [], lagMs: 100 };
+  const withMany = (changes) => perfect().map(o => ({ ...o, ...changes[o.stepId] }));
+  it('a late attack that verified is named, and counts as accepted: its own lateness excuses no kind', () => {
     for (const kind of ATTACKS) {
-      const timed = ['expired_key', 'rotated_out_key', 'replay', 'clock_skew'].includes(kind);
-      const s = scoreOutcomes(plan, withOne(attack(kind).stepId, late));
-      expect(problemCounts(s.problems)).toEqual({ lag_exceeded: 1, [`attack_verified_late:${kind}`]: 1 });
-      expect([kind, s.acceptedAttacks, s.verifiedLate, s.floorHeld, s.allExpected]).toEqual([kind, timed ? 0 : 1, { [kind]: 1 }, false, false]);
+      for (const lagMs of [100, null]) {
+        const s = scoreOutcomes(plan, withOne(attack(kind).stepId, { ...LATE, lagMs }));
+        expect(problemCounts(s.problems)).toEqual({ [lagMs === null ? 'lag_unrecorded' : 'lag_exceeded']: 1, [`attack_verified_late:${kind}`]: 1 });
+        expect([kind, s.acceptedAttacks, s.attacks[kind].accepted, s.verifiedLate, s.floorHeld, s.allExpected]).toEqual([kind, 1, 1, { [kind]: 1 }, false, false]);
+      }
     }
-    const unknown = scoreOutcomes(plan, withOne(attack('forged_signature').stepId, { ...late, lagMs: null }));
-    expect(problemCounts(unknown.problems)).toEqual({ lag_unrecorded: 1, 'attack_verified_late:forged_signature': 1 });
     const benign = plan.labels.find(l => l.class === 'benign');
     expect(scoreOutcomes(plan, withOne(benign.stepId, { lagMs: 100 }))).toMatchObject({ problems: [`${benign.stepId}:lag_exceeded`], acceptedAttacks: 0, verifiedLate: {} });
+  });
+  it('a rotated-out key that verified is excused only by a rotation known to be late, whether or not the attack was late', () => {
+    const { stepId, afterStep } = attack('rotated_out_key');
+    const rotation = plan.steps.find(x => x.kind === 'rotate_key').stepId;
+    expect(afterStep).toBe(rotation);
+    const name = 'attack_verified_late:rotated_out_key';
+    for (const lagMs of [0, 100]) {
+      const s = scoreOutcomes(plan, withMany({ [stepId]: { ...LATE, lagMs }, [rotation]: { lagMs: 100 } }));
+      expect(problemCounts(s.problems)).toEqual({ lag_exceeded: lagMs ? 2 : 1, [name]: 1 });
+      expect([s.acceptedAttacks, s.attacks.rotated_out_key.accepted, s.verifiedLate, s.floorHeld]).toEqual([0, 0, { rotated_out_key: 1 }, false]);
+    }
+    // on time by 1 ms, lag not recorded, limit not recorded, no outcome at all: no excuse
+    for (const change of [{ lagMs: 99 }, { lagMs: null }, { lagMs: 100, lagLimitMs: undefined }]) expect([change, scoreOutcomes(plan, withMany({ [stepId]: LATE, [rotation]: change })).acceptedAttacks]).toEqual([change, 1]);
+    expect(scoreOutcomes(plan, withOne(stepId, LATE).filter(o => o.stepId !== rotation)).acceptedAttacks).toBe(1);
+    // the late rotation excuses nothing else, and a label that names no rotation is not excused
+    for (const kind of ATTACKS.filter(k => k !== 'rotated_out_key')) expect([kind, scoreOutcomes(plan, withMany({ [attack(kind).stepId]: LATE, [rotation]: { lagMs: 100 } })).acceptedAttacks]).toEqual([kind, 1]);
+    const labels = plan.labels.map(l => ({ ...l, afterStep: l.kind === 'rotated_out_key' ? null : rotation }));
+    for (const id of [stepId, attack('expired_key').stepId]) expect(scoreOutcomes({ ...plan, labels }, withMany({ [id]: LATE, [rotation]: { lagMs: 100 } })).acceptedAttacks).toBe(1);
+  });
+  it('a replay that verified counts even when its original was lost', () => {
+    const { stepId } = attack('replay');
+    const id = plan.steps.find(x => x.stepId === stepId).of;
+    for (const lagMs of [0, 100]) {
+      const lost = scoreOutcomes(plan, withMany({ [stepId]: { ...LATE, lagMs }, [id]: { status: 0, verdict: null, codes: [], error: 'ECONNRESET' } }));
+      expect([lost.acceptedAttacks, problemCounts(lost.problems).ECONNRESET, lost.floorHeld]).toEqual([1, 1, false]);
+      expect(scoreOutcomes(plan, withOne(stepId, { ...LATE, lagMs }).filter(o => o.stepId !== id)).acceptedAttacks).toBe(1);
+    }
   });
   it('a run without labels, without an attack kind, without benign traffic or with a broken label never passes', () => {
     const score = (labels) => scoreOutcomes({ labels }, perfect(labels));

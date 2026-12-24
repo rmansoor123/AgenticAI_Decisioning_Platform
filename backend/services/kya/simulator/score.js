@@ -12,9 +12,9 @@ import { percentiles } from '../../../agents/core/account-security/stats.js';
 
 const IN_PROCESS_STEPS = ['enroll', 'analyst_review'];   // no request, so no label
 const LAG_PROBLEMS = ['lag_exceeded', 'lag_unrecorded'];
-/** Refused by comparing times (a validity, an overlap, the signature window): on a late step their answer may come from the
- *  lag. A revocation is not one of them: it holds from the moment it is stored, whatever `created` says. */
-export const CLOCK_ATTACKS = Object.freeze(['expired_key', 'rotated_out_key', 'replay', 'clock_skew']);
+/** The verifier bounds its wait for the log write, not the write: a row may land just after the last answer. The CLI, which
+ *  scores right after the run, waits this long once before it calls a row missing. */
+export const LOG_SETTLE_MS = 2000;
 /** 4 decimals; below 1 it never rounds up to 1. */
 export const rateOf = (part, whole) => (whole === 0 ? null : part === whole ? 1 : Math.min(0.9999, Math.round((part / whole) * 10000) / 10000));
 export const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
@@ -38,31 +38,45 @@ function attackLabelProblem(l) {
   return [EXPECTED_CODE[l.kind]].flatMap(c => (typeof c === 'string' ? c : Object.values(c))).includes(l.expectedCode) ? null : 'expected_code_missing';
 }
 
-/** `verifiedLate`: attacks that verified on a step whose lag was too large or not recorded, per kind. Each is a problem of its
- *  own (attack_verified_late:<kind>), and an accepted attack unless its refusal depends on the clock (CLOCK_ATTACKS).
+/** An attack is accepted if the simulator was answered `verified` or the stored request row says so (`o.rowVerified`), whatever
+ *  else is wrong with its step. One exception: `rotated_out_key` when the rotation itself was late. The overlap counts from the
+ *  rotation's arrival, so the old key may still be good when the attack comes. An attack's own lateness excuses nothing: an
+ *  expired key stays expired, a used nonce used and an old signature old; one created 30 s ahead becomes acceptable only after
+ *  25 s on its way, longer than the transport waits.
+ *  `verifiedLate`: per kind, the attacks that verified on a late step (or one without a recorded lag) or after a late rotation;
+ *  each is a problem of its own (attack_verified_late:<kind>).
+ *  `o.rowProblem`: the stored row is missing or contradicts the answer. A benign request then counts as sent, not as verified.
  *  `plan` needs its labels (the live floor has nothing else). `found`: problems the caller already knows of. */
 export function scoreOutcomes(plan, outcomes, { found = [] } = {}) {
   const problems = [...found, ...labelProblems(plan, outcomes)];
   const byStep = new Map();
   for (const o of outcomes) { if (byStep.has(o.stepId)) problems.push(`${o.stepId}:outcome_duplicate`); byStep.set(o.stepId, o); }
   const counts = () => ({ sent: 0, verified: 0, unverified: 0, invalid: 0, refused: 0 });
-  const attacks = Object.fromEntries(ATTACKS.map(a => [a, { ...counts(), expected: expectedOf(a), expectedMet: 0, codes: {} }]));
+  const attacks = Object.fromEntries(ATTACKS.map(a => [a, { ...counts(), accepted: 0, expected: expectedOf(a), expectedMet: 0, codes: {} }]));
   const benign = { ...counts(), byLookalike: Object.fromEntries(['normal', 'apply', ...LOOKALIKES].map(k => [k, { sent: 0, verified: 0 }])), refusedCodes: {} };
   const malicious = { ...counts(), byKind: {} };
   const verifiedLate = {};
+  let acceptedAttacks = 0;
   const tally = (into, codes) => { for (const code of codes) into[code] = (into[code] || 0) + 1; };
   const group = (into, kind, c) => { const g = into[kind] ?? (into[kind] = { sent: 0, verified: 0 }); g.sent++; if (c === 'verified') g.verified++; };
+  const wasLate = (o) => Number.isFinite(o?.lagMs) && Number.isFinite(o.lagLimitMs) && o.lagMs >= o.lagLimitMs;
   for (const l of plan.labels) {
     const o = byStep.get(l.stepId);
     const problem = outcomeProblem(o) ?? (l.class === 'attack' ? attackLabelProblem(l) : ['benign', 'malicious_operator'].includes(l.class) ? null : 'label_class_unknown');
-    if (problem) {
-      problems.push(`${l.stepId}:${problem}`);
-      if (LAG_PROBLEMS.includes(problem) && l.class === 'attack' && answerClass(o) === 'verified') {
+    for (const p of [problem, o?.rowProblem]) if (p) problems.push(`${l.stepId}:${p}`);
+    if (l.class === 'attack' && (o?.verdict === 'verified' || o?.rowVerified)) {
+      const excused = l.kind === 'rotated_out_key' && wasLate(byStep.get(l.afterStep));
+      if (excused || LAG_PROBLEMS.includes(problem)) {
         problems.push(`${l.stepId}:attack_verified_late:${l.kind}`);
         tally(verifiedLate, [l.kind]);
       }
-      continue;
+      if (!excused) {
+        acceptedAttacks++;
+        if (Object.hasOwn(attacks, l.kind)) attacks[l.kind].accepted++;
+      }
     }
+    if (!problem && o.rowProblem && l.class === 'benign') { benign.sent++; group(benign.byLookalike, l.kind, null); }
+    if (problem || o.rowProblem) continue;
     const c = answerClass(o);
     if (l.class === 'attack') {
       const a = attacks[l.kind];
@@ -80,7 +94,6 @@ export function scoreOutcomes(plan, outcomes, { found = [] } = {}) {
   }
   const all = Object.values(attacks);
   const complete = problems.length === 0;
-  const acceptedAttacks = sum(all, a => a.verified) + sum(Object.entries(verifiedLate), ([kind, n]) => (CLOCK_ATTACKS.includes(kind) ? 0 : n));
   return {
     problems, attacks, benign, malicious, acceptedAttacks, verifiedLate,
     floorHeld: complete && acceptedAttacks === 0,
@@ -100,39 +113,43 @@ export function summaryOf(s) {
   return {
     problems: problemCounts(s.problems), floorHeld: s.floorHeld, allExpected: s.allExpected, acceptedAttacks: s.acceptedAttacks, verifiedLate: s.verifiedLate,
     benign: { sent: s.benign.sent, verified: s.benign.verified, verifiedRate: s.benignVerifiedRate, refusedCodes: s.benign.refusedCodes }, malicious: s.malicious,
-    attacks: Object.fromEntries(Object.entries(s.attacks).map(([k, a]) => [k, { sent: a.sent, verified: a.verified, expectedMet: a.expectedMet, codes: a.codes }]))
+    attacks: Object.fromEntries(Object.entries(s.attacks).map(([k, a]) => [k, { sent: a.sent, verified: a.verified, accepted: a.accepted, expectedMet: a.expectedMet, codes: a.codes }]))
   };
 }
 /** The line for a run that does not exit 0 (null for one that does). */
 export function failureOf(s, incomplete) {
   const code = exitCodeOf(s);
   if (code === 0) return null;
-  if (code === 1) return `${incomplete}: ${Object.entries(problemCounts(s.problems)).map(([k, n]) => `${k}=${n}`).join(', ')}`;
+  // an accepted attack comes first: it must not hide behind the reason the run is incomplete
+  if (code === 1) return `${incomplete}: ${s.acceptedAttacks ? `acceptedAttacks=${s.acceptedAttacks}, ` : ''}${Object.entries(problemCounts(s.problems)).map(([k, n]) => `${k}=${n}`).join(', ')}`;
   return `floor_not_met: acceptedAttacks=${s.acceptedAttacks}, allExpected=${s.allExpected}, benignVerifiedRate=${s.benignVerifiedRate}`;
 }
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** Whether a label row says what the simulator knew: the answer's problem and codes, and the whole run's problems. */
-const isComplete = (l) => isPlain(l.runProblems) && (typeof l.problem === 'string' || (l.problem === null && Array.isArray(l.codes)));
+/** Whether a label row says what the simulator knew: the answer's verdict (null: none), problem and codes, and the whole run's problems. */
+const isComplete = (l) => isPlain(l.runProblems) && l.verdict !== undefined && (typeof l.problem === 'string' || (l.problem === null && Array.isArray(l.codes)));
 
-/** A stored run: its kya_ground_truth labels (with what the simulator saw) joined to kya_requests by request id. */
-export async function scoreStoredRun({ getDb, runId }) {
+/** A stored run: its kya_ground_truth labels (with what the simulator saw) joined to kya_requests by request id.
+ *  `settle`: if a row is missing, awaited once before the rows are read again. */
+export async function scoreStoredRun({ getDb, runId, settle = null }) {
   const labels = await withTimeout(new GroundTruthStore({ getDb }).listByRun(runId), RUN_READ_TIMEOUT_MS, 'kya_store_timeout');
-  const rows = await createKyaStores({ getDb }).requests.listByRun(runId, { timeoutMs: RUN_READ_TIMEOUT_MS });
+  const readRows = () => createKyaStores({ getDb }).requests.listByRun(runId, { timeoutMs: RUN_READ_TIMEOUT_MS });
+  let rows = await readRows();
+  const logged = new Set(rows.map(r => r.requestId));
+  if (settle && labels.some(l => l.requestId && !logged.has(l.requestId))) { await settle(); rows = await readRows(); }
   const unread = new Map(rows.map(r => [r.requestId, r]));   // each row answers one label
   const found = [];
   if (!labels.length) found.push('run:labels_missing');
   else if (labels.some(l => l.runLabels !== labels.length)) found.push('run:labels_incomplete');
   if (!labels.every(isComplete)) found.push('run:run_fields_missing');
   const outcomes = labels.map((l) => {
-    const seen = { stepId: l.stepId, lagMs: l.lagMs, lagLimitMs: l.lagLimitMs };
     const r = l.requestId ? unread.get(l.requestId) : null;
     unread.delete(l.requestId);
+    const seen = { stepId: l.stepId, lagMs: l.lagMs, lagLimitMs: l.lagLimitMs, status: l.status, verdict: l.verdict, codes: l.codes ?? [], rowVerified: r?.verdict === 'verified' };
     if (l.problem && !LAG_PROBLEMS.includes(l.problem)) return { ...seen, skipped: l.problem };   // the simulator got no usable answer
-    if (l.status === 413 && !l.requestId) return { ...seen, status: 413, verdict: null, codes: l.codes ?? [] };   // answered before the verifier: never logged
-    if (!r) return { ...seen, skipped: 'request_row_missing' };
-    if (r.httpStatus !== l.status || String(r.codes) !== String(l.codes)) return { ...seen, skipped: 'request_row_differs' };
-    return { ...seen, status: r.httpStatus, verdict: r.verdict, codes: r.codes };
+    if (l.status === 413 && !l.requestId) return seen;   // answered before the verifier: never logged
+    if (!r) return { ...seen, rowProblem: 'request_row_missing' };
+    return r.httpStatus === l.status && r.verdict === l.verdict && String(r.codes) === String(l.codes) ? seen : { ...seen, rowProblem: 'request_row_differs' };
   });
   for (const id of unread.keys()) found.push(`${id}:request_unlabelled`);
   // what the simulator reported and the rows alone do not show (a failed analyst review)
