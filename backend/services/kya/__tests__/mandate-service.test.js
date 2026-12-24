@@ -163,7 +163,7 @@ const UNSPENT = { spentCents: 0, reservations: {}, status: 'active' };
 describe('principal credentials: races, short ids, failures', () => {
   it('an id so short that its mask would show (nearly) all of it is refused', async () => {
     const w = await world();
-    for (const principalId of ['ABCDEFGH', 'ABCDEFGHIJK', '', null, undefined, 1234567890123, ['BYR-ABCDEFGHIJ']]) {
+    for (const principalId of ['ABCDEFGH', 'ABCDEFGHIJK', '', null, undefined, 42, ['BYR-ABCDEFGHIJ']]) {
       await expect(w.principals.enroll({ principalId, publicJwk: testKey('short').publicJwk })).rejects.toMatchObject({ code: 'principal_invalid', status: 400 });
     }
     expect(PRINCIPAL_ID_RE.test('ABCDEFGHIJKL')).toBe(true);
@@ -199,6 +199,20 @@ describe('principal credentials: races, short ids, failures', () => {
     await w.principals.revoke({ credentialId: w.credentialId });
     expect(await w.principals.enroll({ principalId: 'BYR-ABCDEFGHIJ', publicJwk: w.pk.publicJwk })).toMatchObject({ created: false });
     expect(await w.stores.credentials.get(w.credentialId)).toEqual(row);
+  });
+});
+
+describe('credential revocation under its lock', () => {
+  it('two revocations in parallel write once, so the first revocation time stands', async () => {
+    let ms = NOW;
+    const w = await world({ clock: () => ms++ });
+    const updates = () => w.raw.calls.filter(c => c.op === 'update' && c.table === 'kya_principal_credentials').length;
+    const revoke = () => w.principals.revoke({ credentialId: w.credentialId });
+    const first = revoke().then(async (res) => [res, (await w.stores.credentials.get(w.credentialId)).revokedAt]);
+    const [[res, revokedAt], second] = await Promise.all([first, revoke()]);
+    expect([res, second]).toEqual([{ status: 'revoked' }, { status: 'revoked' }]);
+    expect(updates()).toBe(1);
+    expect((await w.stores.credentials.get(w.credentialId)).revokedAt).toBe(revokedAt);
   });
 });
 
@@ -273,6 +287,21 @@ describe('reservation: amendments', () => {
     await w.principals.revoke({ credentialId: w.credentialId });
     const r = await w.reserve(w.ref, { amountCents: 501 }, { agent: { ...AGENT, agentId: 'KAG-BBBBBBBBBBBBBBBB' }, recheck: async () => ['key_revoked'] });
     expect(r.codes).toEqual(['mandate_agent_mismatch']);
+  });
+  it('N10 + N13: a credential revoked while recheck runs refuses the checkout', async () => {
+    const w = await world();
+    const recheck = async () => { await w.principals.revoke({ credentialId: w.credentialId }); return []; };
+    const r = await w.reserve(w.ref, {}, { recheck });
+    expect(r).toEqual({ codes: ['credential_revoked'], mandateId: w.ref, amountCents: 100, currency: 'USD' });
+    expect(await w.row()).toMatchObject(UNSPENT);
+  });
+  it('the mandate is bound to its operator: the same agent id under another (or no) operator is a mismatch', async () => {
+    const w = await world();
+    for (const operatorId of ['KOP-BBBBBBBBBBBBBBBB', undefined, null]) expect((await w.reserve(w.ref, {}, { agent: { ...AGENT, operatorId } })).codes).toEqual(['mandate_agent_mismatch']);
+    const { operatorId: _gone, ...unowned } = await w.row();
+    await w.stores.mandates.update(unowned);
+    expect((await w.reserve(w.ref, {}, { agent: { ...AGENT, operatorId: undefined } })).codes).toEqual(['mandate_agent_mismatch']);
+    expect(await w.row()).toMatchObject(UNSPENT);
   });
   it('N13: recheck runs inside the mandate lock, before the reservation; any code refuses and nothing is reserved', async () => {
     const w = await world();
@@ -399,6 +428,18 @@ describe('principal revocation: failures', () => {
     expect((await w.svc.revokeByPrincipal(statement)).codes).toEqual(['statement_replay']);
     expect(w.events.filter(e => e.type === 'mandate.revoked')).toHaveLength(1);
   });
+  it('a revocation that was stored but reported as failed: no event, and the retry answers from the stored state', async () => {
+    const w = await world();
+    let lost = true;
+    const db = { ...w.raw, update: async (...a) => { await w.raw.update(...a); if (lost) { lost = false; throw Object.assign(new Error('reply lost'), { code: 'ECONNRESET' }); } } };
+    const events = [];
+    const svc = new MandateService({ stores: createKyaStores({ getDb: () => db }), hasher, nonceStore: nonceStore(), publisher: { publishRegistry: (e) => { events.push(e); } }, clock: () => NOW });
+    const statement = w.revocation(w.ref);
+    await expect(svc.revokeByPrincipal(statement)).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect((await svc.revokeByPrincipal(statement)).codes).toEqual(['statement_replay']);
+    expect((await svc.revokeByPrincipal(w.revocation(w.ref))).codes).toEqual(['mandate_already_revoked']);
+    expect([(await w.row()).status, events]).toEqual(['revoked', []]);
+  });
   it('one statement sent 5 times in parallel revokes once', async () => {
     const w = await world();
     const s = w.revocation(w.ref);
@@ -416,13 +457,16 @@ describe('principal revocation: failures', () => {
     const w = await world();
     const other = testKey('principal-2');
     const { credentialId } = await w.principals.enroll({ principalId: 'BYR-OTHERONEXX', publicJwk: other.publicJwk });
-    const run = (over, key, mandateId = w.ref) => w.svc.revokeByPrincipal({ ...w.revocation(w.ref, over, key), mandateId }).then(r => r.codes);
-    expect(await run({ credentialId }, other)).toEqual(['statement_invalid']);
-    expect(await run({ credentialId: 'KPC-AAAAAAAAAAAAAAAA' })).toEqual(['credential_not_found']);
-    expect(await run({ mandateId: 'KMD-AAAAAAAAAAAAAAAA' }, w.pk, 'KMD-AAAAAAAAAAAAAAAA')).toEqual(['mandate_not_found']);
-    expect(await run({}, w.pk, 'KMD-AAAAAAAAAAAAAAAA')).toEqual(['statement_invalid']);
-    for (const id of [undefined, 5, [w.ref], 'x']) expect((await w.svc.revokeByPrincipal({ ...w.revocation(w.ref), mandateId: id })).codes).toEqual(['statement_invalid']);
-    for (const body of [null, [], {}, { ...w.revocation(w.ref).body, extra: 1 }]) expect((await w.svc.revokeByPrincipal({ mandateId: w.ref, body })).codes).toEqual(['body_invalid']);
+    const run = (over, key, mandateId = w.ref) => w.svc.revokeByPrincipal({ ...w.revocation(w.ref, over, key), mandateId });
+    // Codes only, exactly: `m` or `ref` would put the request on the mandate's agent, operator and run in the log.
+    expect(await run({ credentialId }, other)).toEqual({ codes: ['statement_invalid'] });
+    expect(await run({}, other)).toEqual({ codes: ['principal_signature_invalid'] });
+    expect(await run({ revokedAt: isoAt(NOW - 61e3) })).toEqual({ codes: ['statement_window'] });
+    expect(await run({ credentialId: 'KPC-AAAAAAAAAAAAAAAA' })).toEqual({ codes: ['credential_not_found'] });
+    expect(await run({ mandateId: 'KMD-AAAAAAAAAAAAAAAA' }, w.pk, 'KMD-AAAAAAAAAAAAAAAA')).toEqual({ codes: ['mandate_not_found'] });
+    expect(await run({}, w.pk, 'KMD-AAAAAAAAAAAAAAAA')).toEqual({ codes: ['statement_invalid'] });
+    for (const id of [undefined, 5, [w.ref], 'x']) expect(await w.svc.revokeByPrincipal({ ...w.revocation(w.ref), mandateId: id })).toEqual({ codes: ['statement_invalid'] });
+    for (const body of [null, [], {}, { ...w.revocation(w.ref).body, extra: 1 }]) expect(await w.svc.revokeByPrincipal({ mandateId: w.ref, body })).toEqual({ codes: ['body_invalid'] });
     expect((await w.row()).status).toBe('active');
     expect(w.svc.withLock.size()).toBe(0);
   });

@@ -3,7 +3,9 @@
 // needed), immediate; reserve(): one agent checkout reserves against the mandate. Revocation and reservation of one mandate
 // run strictly one after another under the per-mandate lock (single gateway, documented), so concurrent checkouts can never
 // exceed the cumulative cap and a reservation queued behind a revocation sees `mandate_revoked`. Reservations are idempotent
-// per (mandate, checkoutRef). K1 never releases a reservation (no checkout outcome feed until K2/K4: documented).
+// per (mandate, checkoutRef). A write that commits but reports an error publishes no event; the caller gets the error, and a
+// retried revocation then answers from the stored state: `statement_replay` (same statement) or `mandate_already_revoked`
+// (a new one). K1 never releases a reservation (no checkout outcome feed until K2/K4: documented).
 import { verify } from 'crypto';
 import { publicKeyObjectOf } from '../../agents/core/agent-identity/jwk.js';
 import { WINDOW, NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js';
@@ -75,7 +77,7 @@ export class MandateService {
       if (!principalSigOk(canonicalRevocationBytes(st), body.principalSignature, cred.publicJwk)) return { codes: ['principal_signature_invalid'] };
       const m = await this.stores.mandates.get(mandateId);
       if (!m) return { codes: ['mandate_not_found'] };
-      if (m.credentialId !== cred.credentialId) return { codes: ['statement_invalid'], m };
+      if (m.credentialId !== cred.credentialId) return { codes: ['statement_invalid'] };   // no `m`: a stranger's request is not logged under this mandate's agent
       const claim = this.nonceStore ? await this.nonceStore.claim(this.hasher.hash('nonce', `principal:${cred.credentialId}:${st.nonce}`), NONCE_TTL_MS) : 'unavailable';
       if (claim !== 'claimed' && claim !== 'seen') return { codes: ['replay_check_unavailable'], m };
       if (m.status === 'revoked') return { codes: [claim === 'seen' ? 'statement_replay' : 'mandate_already_revoked'], ...(claim === 'seen' ? {} : { ref: mandateId }), m };
@@ -90,7 +92,8 @@ export class MandateService {
 
   /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category } (strict).
    *  `recheck` (optional, async) returns the caller's current refusal codes (key, agent and operator standing). It runs inside
-   *  the mandate lock, last before the reservation, and any code refuses. Info codes are not refusals and would read as
+   *  the mandate lock, followed only by the credential's status and the reservation, and any code refuses. It must not call
+   *  this service for the same mandate: the lock is not re-entrant, so that would wait forever. Info codes are not refusals and would read as
    *  `verified` with nothing reserved, so a recheck that returns only those (or no list) is an error. */
   async reserve({ agent, body, requestId, recheck = null }) {
     if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) throw fault('request_id_invalid');
@@ -103,14 +106,15 @@ export class MandateService {
       if (!m) return { codes: ['mandate_not_found'], mandateId: body.mandateId };
       const nowMs = this.clock();
       const out = { mandateId: m.mandateId, amountCents: body.amountCents, currency: body.currency };
+      if (typeof m.operatorId !== 'string' || m.operatorId !== agent.operatorId) return { codes: ['mandate_agent_mismatch'], ...out };
       const codes = scopeCodes(m, { agentId: agent.agentId, amountCents: body.amountCents, currency: body.currency, counterparty: body.counterparty, category: body.category, atMs: nowMs });
       if (codes.length) return { codes, ...out };
-      // Before the idempotency answer too: a repeated checkout is not confirmed on a revoked credential or key.
-      const cred = await this.stores.credentials.get(m.credentialId);
-      if (cred?.status !== 'active') return { codes: ['credential_revoked'], ...out };
+      // Both checks come before the idempotency answer: a repeated checkout is not confirmed on a revoked key or credential.
       const refusals = recheck === null ? [] : await recheck();
       if (!Array.isArray(refusals) || (refusals.length && trustResultOf(refusals) === 'verified')) throw fault('recheck_invalid');
       if (refusals.length) return { codes: refusals, ...out };
+      const cred = await this.stores.credentials.get(m.credentialId);   // the last read: a revocation during recheck counts
+      if (cred?.status !== 'active') return { codes: ['credential_revoked'], ...out };
       const at = new Date(nowMs).toISOString();
       const r = reserveSpend({ spentCents: m.spentCents, reservations: m.reservations, cumulativeCapCents: m.scope.cumulativeCapCents }, { reservationId, amountCents: body.amountCents, counterparty: body.counterparty, category: body.category, checkoutRef: body.checkoutRef, requestId, at });
       if (r.next) await this.stores.mandates.update({ ...m, ...r.next, updatedAt: at });
