@@ -1,0 +1,73 @@
+// plan K1 Task 13 (R12, ruling 23): pure UI helpers; static checks on the KYA pages (React children only, requests through
+// kyaApi, no page padding, the reviewer token only as a header, reasons pinned to the backend list).
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'fs';
+import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText } from '../../../../src/components/kya/kyaFormat.js';
+import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
+import { KYA_CODES } from '../public-codes.js';
+import { MANDATE_VIEW_STATUSES } from '../views.js';
+import { KEY_STATUSES } from '../../../agents/core/agent-identity/key-status.js';
+
+const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
+const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx'];
+
+describe('KYA UI helpers', () => {
+  it('colour every operator, key and mandate status and every verdict', () => {
+    for (const s of [...OPERATOR_STATUSES, ...KEY_STATUSES, ...MANDATE_VIEW_STATUSES]) expect(STATUS_CLASS[s], s).toBeTruthy();
+    expect(STATUS_CLASS.expired).not.toBe(STATUS_CLASS.revoked);
+    expect(Object.keys(VERDICT_CLASS)).toEqual(['verified', 'unverified', 'invalid']);
+  });
+  it('the reasons are the backend list; actions follow the allowed transitions', () => {
+    expect(UI_REASONS).toEqual(ANALYST_REASONS);
+    expect(ACTIONS_FOR).toEqual({ pending: ['activate', 'suspend'], active: ['restrict', 'suspend'], restricted: ['reinstate', 'suspend'], suspended: ['reinstate'] });
+  });
+  it('formats cents, spend and codes; maps API error codes to sentences', () => {
+    expect(fmtCents(123456, 'USD')).toBe('1,234.56 USD');
+    expect(fmtCents(null, 'USD')).toBe('—');
+    expect(spentRatio(990, 1000)).toBe(0.99);
+    expect(spentRatio(5, 0)).toBe(0);
+    expect(codesText(['replay', 'key_revoked'])).toBe('replay, key_revoked');
+    expect(codesText([])).toBe('—');
+    expect(errorText({ message: 'second_reviewer_required' })).toMatch(/different reviewer/);
+    expect(errorText({ reviewerRequired: true })).toMatch(/reviewer token/);
+    expect(errorText({ migrationRequired: true })).toMatch(/migration 030/);
+  });
+  it('says each failure in a sentence; an unknown code is shown as it is', () => {
+    expect(CODE_TEXT.overview_unavailable).toBe('temporarily unavailable, try again in 15 seconds');
+    expect(errorText({ message: 'root_key_revoked', status: 409 })).toMatch(/root key.*revoked/i);
+    expect(errorText({ message: 'admin token required: this view exposes private messages', status: 401, adminRequired: true })).toMatch(/admin token is missing or was rejected/);
+    expect(errorText({ message: 'SAFETY_ADMIN_TOKEN is not configured; this view needs the admin token', status: 503, adminRequired: true })).toMatch(/not configured/);
+    expect(errorText({ message: 'config_invalid:origin', status: 503 })).toMatch(/KYA is off.*\(config_invalid:origin\)/);
+    expect(errorText({ message: 'Could not reach the server' })).toBe('Could not reach the server');
+    expect(errorText({ message: 'brand_new_code' })).toBe('brand_new_code');
+    expect(errorText({ message: 'constructor' })).toBe('constructor');
+    for (const off of ['hash_key_missing', 'hash_key_invalid', 'core_off', 'disabled_by_env', 'not_started', 'stopped', 'kya_unavailable', 'db_probe_failed', 'start_failed', 'config_invalid']) {
+      expect(KYA_CODES).toContain(off);
+      expect(errorText({ message: off, status: 503 }), off).toMatch(/^KYA is off/);
+    }
+  });
+  it('confirms only suspend and revoke; reports the server result; names both mandate scope lists', () => {
+    expect(['activate', 'restrict', 'suspend', 'reinstate', 'revoke'].filter(needsConfirm)).toEqual(['suspend', 'revoke']);
+    expect(actionResultText('activate', { status: 'pending', pendingSecondReview: true })).toMatch(/second, different reviewer/);
+    expect(actionResultText('restrict', { status: 'restricted', pendingSecondReview: false })).toBe('Done: status is now restricted.');
+    expect(scopeText({ categories: ['books', 'toys'], counterpartyCount: 2 })).toBe('categories: books, toys · 2 counterparties');
+    expect(scopeText({ categories: [], counterpartyCount: 1 })).toBe('1 counterparty');
+    expect(scopeText({ categories: [], counterpartyCount: 0 })).toBe('not limited by a list');
+  });
+  it('a refused action failed; one without an answer is only unconfirmed', () => {
+    expect(actionErrorNote('Suspend', { message: 'transition_not_allowed', status: 409 })).toBe('Suspend failed. Not allowed from the operator\'s current status.');
+    expect(actionErrorNote('Revoke key', { message: 'Could not reach the server', status: 0 })).toBe('Revoke key was not confirmed: check the current status. Could not reach the server');
+  });
+  it('pages: React children only, requests through kyaApi, no page padding, tokens only via the helpers', () => {
+    for (const f of FILES) {
+      const s = read(f);
+      expect(s, f).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);
+      if (f.startsWith('pages/')) { expect(s, f).not.toMatch(/fetch\(/); expect(s, f).not.toMatch(/className="[^"]*\bp-6\b/); }
+      expect(s, f).not.toMatch(/localStorage|window\.confirm|console\./);
+    }
+    expect(read('components/kya/kyaApi.js')).toMatch(/reviewerHeaders\(\)/);
+    expect(read('App.jsx')).toMatch(/path="\/kya\/mandates"/);
+    for (const href of ['/kya/operators', '/kya/agents', '/kya/mandates']) expect(read('components/Layout.jsx')).toContain(`href: '${href}' }`);
+    expect(read('components/Layout.jsx')).toMatch(/\{ name: 'KYA Overview', href: '\/kya' \}/);
+  });
+});

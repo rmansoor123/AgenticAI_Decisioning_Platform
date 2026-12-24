@@ -152,7 +152,11 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Payment Disputes', href: '/payments/disputes' },
         { name: 'Payment Losses', href: '/payments/losses' },
         { name: 'Payment Campaigns', href: '/payments/campaigns' },
-        { name: 'Payments Benchmark', href: '/payments/benchmark' }
+        { name: 'Payments Benchmark', href: '/payments/benchmark' },
+        { name: 'KYA Overview', href: '/kya' },
+        { name: 'KYA Operators', href: '/kya/operators' },
+        { name: 'KYA Agents & Keys', href: '/kya/agents' },
+        { name: 'KYA Mandates', href: '/kya/mandates' }
       ]
     },
     {

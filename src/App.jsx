@@ -20,6 +20,10 @@ import Disputes from './pages/payments/Disputes'
 import Losses from './pages/payments/Losses'
 import PaymentCampaigns from './pages/payments/Campaigns'
 import PaymentsBenchmark from './pages/payments/PaymentsBenchmark'
+import KyaOverview from './pages/kya/KyaOverview'
+import KyaOperators from './pages/kya/KyaOperators'
+import KyaAgents from './pages/kya/KyaAgents'
+import KyaMandates from './pages/kya/KyaMandates'
 import Shipping from './pages/Shipping'
 import AgenticAI from './pages/AgenticAI'
 import Onboarding from './pages/Onboarding'
@@ -228,6 +232,10 @@ function App() {
           <Route path="/payments/losses" element={<Losses />} />
           <Route path="/payments/campaigns" element={<PaymentCampaigns />} />
           <Route path="/payments/benchmark" element={<PaymentsBenchmark />} />
+          <Route path="/kya" element={<KyaOverview />} />
+          <Route path="/kya/operators" element={<KyaOperators />} />
+          <Route path="/kya/agents" element={<KyaAgents />} />
+          <Route path="/kya/mandates" element={<KyaMandates />} />
           <Route path="/shipping" element={<Shipping />} />
           <Route path="/shipping/live" element={<ShippingLive />} />
           <Route path="/agents" element={<AgenticAI />} />

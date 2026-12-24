@@ -1,0 +1,168 @@
+// plan K1 Task 13: behaviour of the KYA pages' requests, loading and markup. No DOM in this repo's tests: requests run against
+// a stubbed fetch, loading through the pure helpers, markup through react-dom/server (effects do not run there). The JSX is
+// compiled to React.createElement here, so React is put on the global before the components are imported.
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+globalThis.React = React;
+const { kyaRequest, kyaAdmin, kyaAnalystAction } = await import('../../../../src/components/kya/kyaApi.js');
+const { startLoad, loadedState, failedState, createFlight } = await import('../../../../src/components/kya/useKyaLoad.js');
+const { errorText } = await import('../../../../src/components/kya/kyaFormat.js');
+const { default: KyaLoadError } = await import('../../../../src/components/kya/KyaLoadError.jsx');
+const { default: KyaReviewerBar } = await import('../../../../src/components/kya/KyaReviewerBar.jsx');
+const { default: AnalystActionForm } = await import('../../../../src/components/kya/AnalystActionForm.jsx');
+const { StatusGrid } = await import('../../../../src/components/kya/KyaStatusCard.jsx');
+const { RequestsTable } = await import('../../../../src/components/kya/KyaRequestsCard.jsx');
+const { OverviewBody } = await import('../../../../src/pages/kya/KyaOverview.jsx');
+const { default: KyaOperators, OperatorFacts } = await import('../../../../src/pages/kya/KyaOperators.jsx');
+const { default: KyaAgents, AgentsTable } = await import('../../../../src/pages/kya/KyaAgents.jsx');
+const { default: KyaMandates, MandatesTable } = await import('../../../../src/pages/kya/KyaMandates.jsx');
+
+const html = (component, props) => renderToStaticMarkup(React.createElement(component, props));
+/** The text a reader gets: tags removed. */
+const text = (component, props) => html(component, props).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const ADMIN = 'admin-secret-token-value';
+const REVIEWER = 'reviewer-secret-token-value';
+const stubTokens = () => vi.stubGlobal('localStorage', { getItem: (k) => ({ 'ts-admin-token': ADMIN, 'ts-reviewer-token': REVIEWER })[k] ?? null, setItem: () => {} });
+const answer = (status, body) => vi.fn(async () => ({ ok: status < 300, status, text: async () => JSON.stringify(body) }));
+afterEach(() => vi.unstubAllGlobals());
+
+describe('KYA requests', () => {
+  it('open reads carry no token; admin reads carry only the admin token', async () => {
+    stubTokens();
+    const fetch = answer(200, { success: true, data: { a: 1 } });
+    vi.stubGlobal('fetch', fetch);
+    expect(await kyaRequest('/status')).toEqual({ a: 1 });
+    await kyaAdmin('/agents?limit=200');
+    const [[openUrl, open], [adminUrl, admin]] = fetch.mock.calls;
+    expect([openUrl, adminUrl]).toEqual(['/api/kya/status', '/api/kya/agents?limit=200']);
+    expect(JSON.stringify(open.headers)).not.toContain('secret');
+    expect(admin.headers['X-Safety-Admin-Token']).toBe(ADMIN);
+    expect(admin.headers['X-Safety-Reviewer-Token']).toBeUndefined();
+  });
+  it('an analyst action sends both tokens as headers, only the reason code in the body, nothing in the URL', async () => {
+    stubTokens();
+    const fetch = answer(200, { success: true, data: { status: 'revoked' } });
+    vi.stubGlobal('fetch', fetch);
+    await kyaAnalystAction('/keys/KKY-A/revoke', 'abuse_reports');
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toBe('/api/kya/keys/KKY-A/revoke');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe('{"reasonCode":"abuse_reports"}');
+    expect(init.headers).toMatchObject({ 'X-Safety-Admin-Token': ADMIN, 'X-Safety-Reviewer-Token': REVIEWER });
+  });
+  it('each API failure becomes a sentence', async () => {
+    const said = async (fetch) => { vi.stubGlobal('fetch', fetch); try { await kyaAdmin('/operators/x'); } catch (e) { return errorText(e); } return null; };
+    expect(await said(answer(503, { success: false, error: 'hash_key_missing' }))).toMatch(/^KYA is off/);
+    expect(await said(answer(503, { success: false, error: 'overview_unavailable' }))).toBe('temporarily unavailable, try again in 15 seconds');
+    expect(await said(answer(401, { success: false, error: 'admin token required', adminRequired: true }))).toMatch(/admin token/);
+    expect(await said(answer(401, { success: false, error: 'x', reviewerRequired: true }))).toMatch(/reviewer token/);
+    expect(await said(answer(404, { success: false, error: 'operator_not_found' }))).toBe('Operator not found.');
+    expect(await said(vi.fn(async () => { throw new Error('offline'); }))).toBe('Could not reach the server');
+  });
+});
+
+describe('KYA loading', () => {
+  const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+  it('a superseded or unmounted load applies nothing, whether it succeeds or fails', async () => {
+    const seen = [];
+    const slow = deferred(); const slowFail = deferred(); const fast = deferred();
+    const apply = [(d) => seen.push(['data', d]), (e) => seen.push(['error', e.message])];
+    const cancelSlow = startLoad(() => slow.promise, ...apply);
+    const cancelFail = startLoad(() => slowFail.promise, ...apply);
+    startLoad(() => fast.promise, ...apply);
+    cancelSlow(); cancelFail();
+    fast.resolve('new'); slow.resolve('old'); slowFail.reject(new Error('old'));
+    await new Promise(r => setTimeout(r, 0));
+    expect(seen).toEqual([['data', 'new']]);
+  });
+  it('a failed refresh keeps the data; the next success clears the error', () => {
+    const first = loadedState({ n: 1 });
+    const failed = failedState(first, 'boom');
+    expect(failed).toEqual({ data: { n: 1 }, error: 'boom', loading: false });
+    expect(loadedState({ n: 2 })).toEqual({ data: { n: 2 }, error: null, loading: false });
+  });
+  it('a flight refuses a second submit until the first settled', async () => {
+    const flight = createFlight();
+    const gate = deferred();
+    const task = vi.fn(() => gate.promise);
+    const a = flight(task); const b = flight(task);
+    expect(task).toHaveBeenCalledTimes(1);
+    gate.reject(new Error('x'));
+    await expect(a).rejects.toThrow('x'); await b;
+    await flight(async () => 'again').then(v => expect(v).toBe('again'));
+  });
+  it('the error note has a retry button and says when the data is stale', () => {
+    expect(html(KyaLoadError, { error: null, onRetry: () => {} })).toBe('');
+    expect(text(KyaLoadError, { error: 'boom', onRetry: () => {} })).toMatch(/boom.*Retry/);
+    expect(text(KyaLoadError, { error: 'boom', onRetry: () => {} })).not.toMatch(/stale/);
+    expect(text(KyaLoadError, { error: 'boom', stale: true, onRetry: () => {} })).toMatch(/stale/);
+  });
+});
+
+describe('KYA markup', () => {
+  it('shows the reviewer token masked only', () => {
+    stubTokens();
+    const out = html(KyaReviewerBar, {});
+    expect(out).not.toContain(REVIEWER);
+    expect(out).toContain('revi…ue');
+  });
+  it('action forms have labelled controls and real buttons; no confirmation before it is asked for', () => {
+    const out = html(AnalystActionForm, { actions: ['suspend'], subject: 'operator KOP-A', pathFor: () => '/x', onResult: () => {} });
+    expect(out).toContain('aria-label="Reason for operator KOP-A"');
+    expect(out).toContain('type="button"');
+    expect(out).toContain('aria-label="Suspend: operator KOP-A"');
+    expect(out).not.toMatch(/Confirm/);
+  });
+  it('status: an absent component shows a dash, not zeros', () => {
+    const out = text(StatusGrid, { s: { core: { enabled: false, reason: 'hash_key_missing' }, ingress: { enabled: false, reason: 'not_started' }, verifier: null, replayStore: null, rateLimits: null, events: null, monitor: { enabled: false, reason: 'core_off' } } });
+    expect(out).toContain('hash_key_missing');
+    expect(out).not.toMatch(/0 \/ 0/);
+    expect(out).toContain('— / — / —');
+  });
+  it('overview names both counts of operators waiting for a second reviewer and the derived expired mandates', () => {
+    const out = text(OverviewBody, { data: {
+      hours: 24, operators: { pending: 2 }, agents: {}, keys: {}, credentials: {}, mandates: { active: 1, revoked: 0, expired: 5 },
+      kybQueue: { pending: 2, approve: 1, review: 1, decline: 0, awaitingSecondReviewer: 3 }, reinstatementsAwaitingSecondReviewer: 4,
+      requests: { total: 9, truncated: true, verdicts: { verified: 9 }, routes: {}, topCodes: { replay: 2 }, verifyMs: { p50: 1, p95: 2, samples: 9 } }
+    } });
+    expect(out).toMatch(/activation:? 3/i);
+    expect(out).toMatch(/reinstatement:? 4/i);
+    expect(out).toMatch(/expired 5/);
+    expect(out).toMatch(/truncated/);
+  });
+  it('operator facts: pending approval and history as the server sent them', () => {
+    const out = text(OperatorFacts, { d: { operator: { operatorId: 'KOP-A', status: 'pending', kyb: { version: 'v', recommendation: 'approve', codes: [], checkedAt: null }, pendingApproval: { action: 'activate', reviewerId: 'r1', at: '2026-12-23T10:00:00.000Z' }, history: [] }, agents: [], keys: [] } });
+    expect(out).toMatch(/Waiting for a second reviewer: activate approved by r1/);
+  });
+  it('agents: a key can be revoked unless it is revoked already', () => {
+    const key = (keyRef, status, more = {}) => ({ keyRef, status, role: 'agent', validFrom: null, validTo: null, overlapUntil: null, revokedAt: null, revokedBy: null, revocationReason: null, ...more });
+    const out = html(AgentsTable, { agents: [{ agentId: 'KAG-A', operatorId: 'KOP-A', purpose: 'shopping', categories: ['books'], keys: [key('KKY-LIVE', 'rotated'), key('KKY-DEAD', 'revoked', { revokedBy: 'platform', revocationReason: 'abuse_reports' })] }], onResult: () => {} });
+    expect(out).toContain('aria-label="Reason for key KKY-LIVE"');
+    expect(out).not.toContain('aria-label="Reason for key KKY-DEAD"');
+    expect(out).toContain('abuse_reports');
+  });
+  it('mandates: the mask as sent, the derived expired status, both scope lists', () => {
+    const out = text(MandatesTable, { status: 'expired', rows: [{ mandateId: 'KMD-A', principal: 'BYR-…WXYZ', agentId: 'KAG-A', operatorId: 'KOP-A', status: 'expired', scope: { currency: 'USD', perPurchaseCapCents: 100, cumulativeCapCents: 1000, counterpartyCount: 2, categories: ['books'] }, spentCents: 500, reservationCount: 1, expiresAt: '2026-12-01T00:00:00.000Z', revokedAt: null }] });
+    expect(out).toContain('BYR-…WXYZ');
+    expect(out).toContain('expired');
+    expect(out).toContain('categories: books · 2 counterparties');
+    expect(out).toContain('5.00 USD / 10.00 USD');
+  });
+  it('requests: a claimed key id is labelled as claimed, a verified one is not', () => {
+    const row = (requestId, more) => ({ requestId, ts: '2026-12-23T10:00:00.000Z', route: 'checkout', verdict: 'invalid', codes: ['signature_invalid'], keyRef: null, claimedKeyId: null, httpStatus: 401, verifyMs: 1, ...more });
+    const claimed = text(RequestsTable, { rows: [row('KRQ-A', { claimedKeyId: 'some-thumbprint' })] });
+    expect(claimed).toMatch(/some-thumbprint claimed, not verified/);
+    const known = text(RequestsTable, { rows: [row('KRQ-B', { keyRef: 'KKY-A' })] });
+    expect(known).toContain('KKY-A');
+    expect(known).not.toContain('claimed');
+  });
+  it('admin pages without a saved token ask for it and offer no action', () => {
+    for (const Page of [KyaOperators, KyaAgents, KyaMandates]) {
+      const out = html(Page, {});
+      expect(out).toMatch(/need the admin token/);
+      expect(out).not.toContain('Reviewer token');
+    }
+  });
+});

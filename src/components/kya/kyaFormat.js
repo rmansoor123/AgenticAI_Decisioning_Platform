@@ -1,0 +1,79 @@
+// src/components/kya/kyaFormat.js — pure helpers for the KYA pages (tested from backend/services/kya/__tests__).
+export const STATUS_CLASS = Object.freeze({
+  pending: 'bg-amber-500/15 text-amber-300', active: 'bg-emerald-500/15 text-emerald-300', restricted: 'bg-orange-500/15 text-orange-300',
+  suspended: 'bg-red-500/15 text-red-300', rotated: 'bg-sky-500/15 text-sky-300', revoked: 'bg-red-500/15 text-red-300', retired: 'bg-gray-700/60 text-gray-300',
+  expired: 'bg-gray-700/60 text-gray-300'
+})
+export const VERDICT_CLASS = Object.freeze({ verified: 'text-emerald-300', unverified: 'text-amber-300', invalid: 'text-red-300' })
+/** Mirrors services/kya/constants.js ANALYST_REASONS (pinned equal by ui-kya-format.test.js). */
+export const ANALYST_REASONS = Object.freeze(['kyb_verified', 'kyb_override_documented', 'abuse_reports', 'verification_failures', 'key_compromise_suspected', 'sanctions_review', 'business_closed', 'appeal_upheld', 'other_documented'])
+/** The analyst transitions of plan K1 ruling 11, by current status. */
+export const ACTIONS_FOR = Object.freeze({ pending: ['activate', 'suspend'], active: ['restrict', 'suspend'], restricted: ['reinstate', 'suspend'], suspended: ['reinstate'] })
+export const ACTION_LABELS = Object.freeze({ activate: 'Activate', restrict: 'Restrict', suspend: 'Suspend', reinstate: 'Reinstate', revoke: 'Revoke key' })
+/** Destructive actions ask for an in-page confirmation first. */
+export const needsConfirm = (action) => action === 'suspend' || action === 'revoke'
+export const CONFIRM_TEXT = Object.freeze({
+  suspend: 'Its signed requests will no longer be accepted.',
+  revoke: 'The key stops working at once and cannot be restored.'
+})
+export const CODE_TEXT = Object.freeze({
+  second_reviewer_required: 'This step needs a different reviewer: save the second reviewer\'s token and try again.',
+  transition_not_allowed: 'Not allowed from the operator\'s current status.',
+  root_key_revoked: 'The operator\'s root key has been revoked, so it could never sign a request: it cannot be activated.',
+  reason_invalid: 'Pick a reason.',
+  key_already_revoked: 'The key is already revoked.',
+  operator_not_found: 'Operator not found.',
+  key_not_found: 'Key not found.',
+  overview_unavailable: 'temporarily unavailable, try again in 15 seconds',
+  hash_key_missing: 'KYA is off: KYA_HASH_KEY is not set.',
+  hash_key_invalid: 'KYA is off: KYA_HASH_KEY is not valid.',
+  migration_030_missing: 'KYA is off: apply migration 030.',
+  core_off: 'KYA is off: its core did not start.',
+  disabled_by_env: 'KYA is off: disabled by configuration.',
+  not_started: 'KYA is off: it has not started yet.',
+  stopped: 'KYA is off: it has been stopped.',
+  kya_unavailable: 'KYA is off: it is not available on this server.',
+  db_probe_failed: 'KYA is off: the database check at start failed.',
+  start_failed: 'KYA is off: it failed to start.',
+  config_invalid: 'KYA is off: its configuration is not valid.',
+  kya_store_timeout: 'The database did not answer in time.',
+  kya_error: 'The server could not complete the request.',
+  dependency_error: 'A service that KYA depends on failed.',
+  invalid_request: 'The server refused the request as not valid.',
+  invalid_id: 'The server refused the id as not valid.',
+  invalid_path: 'The server refused the address as not valid.'
+})
+export function fmtCents(cents, currency) {
+  if (!Number.isFinite(cents)) return '—'
+  return `${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency ?? ''}`.trim()
+}
+export const spentRatio = (spent, cap) => (cap > 0 && Number.isFinite(spent) ? Math.min(1, Math.max(0, spent / cap)) : 0)
+export const codesText = (codes) => (Array.isArray(codes) && codes.length ? codes.join(', ') : '—')
+/** A mandate's lists as the server summarises them: every list it has must match; an empty one does not limit. */
+export function scopeText(scope) {
+  const n = scope?.counterpartyCount
+  const parts = []
+  if (scope?.categories?.length) parts.push(`categories: ${scope.categories.join(', ')}`)
+  if (n > 0) parts.push(`${n} ${n === 1 ? 'counterparty' : 'counterparties'}`)
+  return parts.length ? parts.join(' · ') : 'not limited by a list'
+}
+/** What the server answered to an analyst action. */
+export function actionResultText(action, result) {
+  if (result?.pendingSecondReview) return `First approval recorded (${ACTION_LABELS[action] ?? action}): a second, different reviewer must confirm before anything changes. A second reviewer is needed to activate an operator without a KYB approve or related to a suspended one, and to reinstate from suspended.`
+  return `Done: status is now ${result?.status}.`
+}
+/** A refusal has an HTTP status; without one the request may still have been applied. */
+export const actionErrorNote = (label, e) => `${label} ${e?.status ? 'failed.' : 'was not confirmed: check the current status.'} ${errorText(e)}`
+/** One sentence for a failed request; a code without a sentence here is shown as it is. */
+export function errorText(e) {
+  if (e?.reviewerRequired) return 'A valid reviewer token is required for this action (npm run safety:reviewers).'
+  // 503 with adminRequired: no admin token is configured on the server, and its own message says so
+  if (e?.adminRequired && e.status !== 503) return 'The admin token is missing or was rejected: save it on the Review Queue page, then retry.'
+  if (e?.migrationRequired) return CODE_TEXT.migration_030_missing
+  const code = e?.message
+  if (!code) return 'Request failed.'
+  if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code]
+  const at = code.indexOf(':')   // an off reason with its cause, `<reason>:<cause>`
+  const head = at > 0 ? code.slice(0, at) : ''
+  return Object.hasOwn(CODE_TEXT, head) ? `${CODE_TEXT[head]} (${code})` : code
+}
