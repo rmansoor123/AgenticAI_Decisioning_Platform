@@ -12,7 +12,7 @@ const LEGACY = path.join(BACKEND, 'agents/core/safety/__tests__/helpers/fake-que
 const FORBIDDEN = [TARGET, LEGACY];
 const isTarget = (to) => FORBIDDEN.some(t => to === t || to === t.replace(/\.js$/, ''));
 // Production must not import test code, nor the evaluation-only trees that wrap the in-memory db (replay, datasets).
-const EVAL_ONLY = ['evaluation/shared', 'evaluation/ato', 'evaluation/payments'].map(d => path.join(BACKEND, d));
+const EVAL_ONLY = ['evaluation/shared', 'evaluation/ato', 'evaluation/payments', 'evaluation/kya'].map(d => path.join(BACKEND, d));
 const isTestOrEvalOnly = (to) => to.split(path.sep).includes('__tests__') || EVAL_ONLY.some(d => to === d || to.startsWith(d + path.sep));
 const PRODUCTION_DIRS = ['agents', 'services', 'gateway'];
 const asFile = (to) => (/\.(m?js|json)$/.test(to) ? to : `${to}.js`);
@@ -68,6 +68,7 @@ describe('memory-query-db', () => {
     expect(resolved("import { fakeQueryDb } from '../../agents/core/safety/__tests__/helpers/fake-query-db.js';").some(isTarget)).toBe(true);
     expect(resolved("import { x } from '../../agents/core/account-security/__tests__/helpers/import-scan.js';").some(isTestOrEvalOnly)).toBe(true);
     expect(resolved("import { replayPlan } from '../../evaluation/ato/replay.js';").some(isTestOrEvalOnly)).toBe(true);
+    expect(resolved("import { MemoryNonceStore } from '../../evaluation/kya/memory-nonce-store.js';").some(isTestOrEvalOnly)).toBe(true);
     expect(resolved("import { a } from '../../evaluation/safety/lab-reports.js';").some(isTestOrEvalOnly)).toBe(false);
     // the closure walk reaches the db through a chain (replay.js imports it; a module importing replay.js is caught)
     expect(transitiveHits([path.join(BACKEND, 'evaluation/ato/replay.js'), path.join(BACKEND, 'evaluation/ato/datasets.js')])).toHaveLength(2);

@@ -2,7 +2,7 @@
 /** Signed-request checks that need no key (plan K1 R3, rulings 3, 5): header smuggling, the one canonical Signature-Input,
  *  the exact component set, alg / nonce / keyid shapes, Content-Digest against the received bytes, then the signature base.
  *  windowCodes() applies spec §5's clock window; verifyEd25519() is the only crypto check and never throws. Order matters
- *  for the caller: structure -> window -> key lookup -> key status -> signature -> nonce (ruling 8). */
+ *  for the caller: structure -> window -> key lookup -> signature -> key status -> nonce (ruling 8). */
 import { verify, timingSafeEqual, createHash } from 'crypto';
 import { componentsFor, buildSignatureBase, SIGNATURE_ALG, WINDOW, NONCE_RE } from './signature-base.js';
 import { parseSignatureInput, parseSignatureHeader, parseContentDigest } from './structured-fields.js';

@@ -1,0 +1,51 @@
+// backend/services/kya/rate-limit.js — fixed-window rate limits per key id hash and per IP hash (spec §5, plan K1 R4,
+// ruling 9). Redis INCR + PEXPIRE when Redis is ready; otherwise (or on any Redis error, timeout or reply without a count) an
+// in-memory fallback of at most maxMemoryKeys buckets per kind (per process, reset on restart: documented). Each kind has its
+// own map, so a flood of one kind never evicts the other's buckets. Keys carry keyed hashes only.
+import { withTimeout } from './nonce-store.js';
+
+export const RATE_PREFIX = 'kya:rl:v1';
+const KINDS = Object.freeze(['key', 'ip']);
+const isCount = (n) => Number.isSafeInteger(n) && n > 0;
+const fault = (code) => Object.assign(new Error(code), { code });
+
+export class RateLimiter {
+  constructor({ getRedis = null, isAvailable = () => false, limits, prefix = RATE_PREFIX, clock = Date.now, timeoutMs = 50, maxMemoryKeys = 10000 }) {
+    if (!isCount(maxMemoryKeys) || !KINDS.every(k => isCount(limits?.[k]?.limit) && isCount(limits[k].windowSec))) throw fault('rate_limits_invalid');
+    Object.assign(this, { getRedis, isAvailable, limits, prefix, clock, timeoutMs, maxMemoryKeys });
+    this.memory = Object.fromEntries(KINDS.map(k => [k, { bucket: null, counts: new Map() }]));
+    this.stats = { redis: 0, memory: 0, limited: 0, redisFailures: 0 };
+  }
+  _bucket(kind) { return Math.floor(this.clock() / (this.limits[kind].windowSec * 1000)); }
+
+  _memoryHit(kind, hash) {
+    const m = this.memory[kind];
+    const bucket = this._bucket(kind);   // read now, not before the Redis attempt: a late hit must not bring an old window back
+    if (m.bucket !== bucket) { m.counts.clear(); m.bucket = bucket; }
+    const n = (m.counts.get(hash) ?? 0) + 1;
+    if (n === 1 && m.counts.size >= this.maxMemoryKeys) m.counts.delete(m.counts.keys().next().value);
+    m.counts.set(hash, n);
+    return n;
+  }
+  async _redisHit(kind, hash, bucket) {
+    const client = this.isAvailable?.() ? this.getRedis?.() : null;
+    if (!client) return null;
+    const key = `${this.prefix}:${kind}:${hash}:${bucket}`;
+    const res = await withTimeout(client.multi().incr(key).pexpire(key, this.limits[kind].windowSec * 2000).exec(), this.timeoutMs);
+    if (!Array.isArray(res) || res.some(r => !Array.isArray(r) || r[0]) || !isCount(res[0]?.[1])) throw fault('redis_error');
+    return res[0][1];
+  }
+  async hit(kind, hash) {
+    const bucket = KINDS.includes(kind) ? this._bucket(kind) : NaN;
+    if (!Number.isFinite(bucket) || typeof hash !== 'string' || hash === '') throw fault('rate_hit_invalid');
+    let n = null;
+    try { n = await this._redisHit(kind, hash, bucket); } catch { this.stats.redisFailures++; }
+    const backend = n === null ? 'memory' : 'redis';
+    if (n === null) n = this._memoryHit(kind, hash);
+    this.stats[backend]++;
+    const allowed = n <= this.limits[kind].limit;
+    if (!allowed) this.stats.limited++;
+    return { allowed, backend };
+  }
+  status() { return { ...this.stats, memoryKeys: KINDS.reduce((sum, k) => sum + this.memory[k].counts.size, 0) }; }
+}
