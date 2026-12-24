@@ -1,0 +1,89 @@
+// backend/services/kya/monitor.js — the K1 KYA ingestion (spec §2 K1 "Kafka ingestion", plan K1 ruling 16): one serial poll
+// loop over the two private topics (group kya-ingestion). It writes nothing: a kya.requests event is checked against its
+// kya_requests row (matched / unmatched), and both topics' payloads against their whitelists and value rules (rejectedBy
+// unknown_field / unknown_type / value_invalid). K2 extends this consumer to forward verified checkouts to Payments; K1 never
+// does (R2). poll() empties the engine's buffer, so an event that cannot be checked (the store fails) is counted as failed and
+// the batch goes on; a poll that fails backs the loop off (doubling, capped at 10 s). Nothing here stops the gateway.
+import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, MONITOR_GROUP, safeErrorCode } from './constants.js';
+import { REQUEST_EVENT_KEYS, REGISTRY_EVENT_KEYS, REGISTRY_EVENT_TYPES, isRequestEvent, isRegistryEvent } from './events.js';
+
+export const MONITOR_MAX_BACKOFF_MS = 10000;
+const CONSUMER = 'kya-monitor';
+const hasOnly = (e, keys) => e !== null && typeof e === 'object' && !Array.isArray(e) && Object.keys(e).every(k => keys.includes(k));
+
+export class KyaStreamMonitor {
+  constructor({ stores, streaming, groupId = MONITOR_GROUP, batch = 50, intervalMs = 500, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, streaming, groupId, batch, intervalMs, clock, log });
+    this.stats = { received: 0, requestEvents: 0, registryEvents: 0, matched: 0, unmatched: 0, rejected: 0, failed: 0, rejectedBy: {}, byType: {}, lastEventAt: null, lastFailureCode: null };
+    this.timer = null; this.running = false; this.stopping = false; this.inflight = null; this.backoffMs = 0; this.groups = null;
+    this.logged = new Set();
+  }
+  start() {
+    if (this.running) return;
+    this.groups = { requests: this.streaming.createConsumerGroup(this.groupId, KYA_REQUESTS_TOPIC), registry: this.streaming.createConsumerGroup(this.groupId, KYA_REGISTRY_TOPIC) };
+    this.running = true; this.stopping = false;
+    this._schedule(this.intervalMs);
+  }
+  _schedule(ms) {
+    if (!this.running || this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      let next = this.intervalMs;
+      this.inflight = this.tick().then((more) => { this.backoffMs = 0; if (more) next = 0; }, (err) => {
+        this._failure(err);
+        this.backoffMs = Math.min(this.backoffMs ? this.backoffMs * 2 : this.intervalMs, MONITOR_MAX_BACKOFF_MS);
+        next = this.backoffMs;
+      }).finally(() => { this.inflight = null; this._schedule(next); });
+    }, ms);
+    this.timer.unref?.();
+  }
+  /** Codes only, each logged once. */
+  _failure(err) {
+    const code = safeErrorCode(err);
+    this.stats.lastFailureCode = code;
+    if (this.logged.has(code)) return;
+    this.logged.add(code);
+    try { this.log(`[kya] monitor failed: code=${code}`); } catch { /* logging never stops the loop */ }
+  }
+  _reject(code) { this.stats.rejected++; this.stats.rejectedBy[code] = (this.stats.rejectedBy[code] || 0) + 1; }
+
+  /** One batch of each topic. Resolves true when a batch was full (more is probably waiting). A failed poll of one topic does
+   *  not keep the other from being read; it is thrown at the end. */
+  async tick() {
+    let more = false; let failure = null;
+    for (const [group, check] of [[this.groups.requests, (e) => this.onRequest(e)], [this.groups.registry, (e) => this.onRegistry(e)]]) {
+      let messages;
+      try { messages = (await group.poll(CONSUMER, this.batch)) ?? []; } catch (err) { failure ??= { err }; continue; }
+      if (messages.length >= this.batch) more = true;
+      for (const m of messages) {
+        if (this.stopping) return false;
+        try { await check(m?.value); } catch (err) { this.stats.failed++; this._failure(err); }
+      }
+    }
+    if (failure) throw failure.err;
+    return more;
+  }
+  _seen(kind) { this.stats.received++; this.stats[kind]++; this.stats.lastEventAt = new Date(this.clock()).toISOString(); }
+  async onRequest(e) {
+    this._seen('requestEvents');
+    if (!hasOnly(e, REQUEST_EVENT_KEYS)) return this._reject('unknown_field');
+    if (!isRequestEvent(e)) return this._reject('value_invalid');
+    const row = await this.stores.requests.get(e.requestId);
+    if (row?.verdict === e.verdict) this.stats.matched++; else this.stats.unmatched++;
+  }
+  onRegistry(e) {
+    this._seen('registryEvents');
+    if (!hasOnly(e, REGISTRY_EVENT_KEYS)) return this._reject('unknown_field');
+    if (!REGISTRY_EVENT_TYPES.includes(e.type)) return this._reject('unknown_type');
+    if (!isRegistryEvent(e)) return this._reject('value_invalid');
+    const type = e.type.replace('.', '_');
+    this.stats.byType[type] = (this.stats.byType[type] || 0) + 1;
+  }
+  /** Waits for the event being checked (a store read is bounded), not for the rest of its batch. The engine keeps the groups. */
+  async stop() {
+    this.running = false; this.stopping = true;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    await this.inflight;
+  }
+  status() { return { enabled: this.running, reason: this.running ? null : 'stopped', consumerReady: Boolean(this.groups?.requests?._kafkaConsumer && this.groups?.registry?._kafkaConsumer), ...this.stats, rejectedBy: { ...this.stats.rejectedBy }, byType: { ...this.stats.byType } }; }
+}

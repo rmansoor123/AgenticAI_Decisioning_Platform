@@ -3,8 +3,11 @@
 import { letterIdRe } from '../../agents/core/agent-identity/ids.js';
 export { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC } from '../../streaming/private-topics.js';
 export { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
-export { errorCode } from '../../agents/core/account-security/fields.js';
-export { CODE_RE, TS_RE } from '../ato/constants.js';
+import { errorCode } from '../../agents/core/account-security/fields.js';
+import { CODE_RE, TS_RE } from '../ato/constants.js';
+export { errorCode, CODE_RE, TS_RE };
+/** errorCode for a status or a log line: a `code` that is not shaped like one may hold a value, so it becomes 'error'. */
+export const safeErrorCode = (err) => { const code = errorCode(err); return CODE_RE.test(code) ? code : 'error'; };
 
 export const ID_PREFIXES = Object.freeze({
   operator: 'KOP-', agent: 'KAG-', key: 'KKY-', credential: 'KPC-', mandate: 'KMD-', request: 'KRQ-', reservation: 'KRS-', event: 'KEV-'

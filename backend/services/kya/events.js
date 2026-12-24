@@ -57,6 +57,11 @@ export function registryEvent(fields) {
 }
 export const requestEvent = (row, extra = {}) => built(pick(REQUEST_EVENT_KEYS, { ...row, ...extra }, { v: 1 }));
 
+/** For a consumer: does every value of `e` keep its key's rule? True for everything the publisher sends. */
+const wellFormed = (keys, e, fixed) => e.v === 1 && pick(keys, e, fixed).dropped === 0;
+export const isRequestEvent = (e) => VALUE_OK.requestId(e.requestId) && VALUE_OK.verdict(e.verdict) && wellFormed(REQUEST_EVENT_KEYS, e, { v: 1 });
+export const isRegistryEvent = (e) => REGISTRY_EVENT_TYPES.includes(e.type) && wellFormed(REGISTRY_EVENT_KEYS, e, { v: 1, type: e.type });
+
 export class KyaPublisher {
   constructor({ getStreaming = null, log = (m) => console.warn(m) } = {}) {
     Object.assign(this, { getStreaming, log });

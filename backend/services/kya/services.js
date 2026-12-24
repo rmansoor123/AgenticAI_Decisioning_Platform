@@ -1,0 +1,28 @@
+// backend/services/kya/services.js — the one composition of the KYA K1 services (plan K1 ruling 17), used by boot (live
+// stack) and by the integration test (production stack, in process). Reached by boot only through a dynamic import, so a
+// bad module or data file is config_invalid:<code>, never a gateway crash.
+import { createKeyedHasher } from '../../agents/core/agent-identity/hashing.js';
+import { createKyaStores } from './stores.js';
+import { KyaPublisher } from './events.js';
+import { RegistryService } from './registry.js';
+import { PrincipalService } from './principals.js';
+import { MandateService } from './mandates.js';
+import { RedisNonceStore } from './nonce-store.js';
+import { RateLimiter } from './rate-limit.js';
+import { KyaVerifier } from './verifier.js';
+import { KyaStreamMonitor } from './monitor.js';
+import { loadKybData } from './kyb.js';
+
+export function buildKyaServices({ getDb, secret, origin, config, getStreaming, getRedis, isRedisAvailable, getAudit, clock = Date.now, nonceStore = null }) {
+  const hasher = createKeyedHasher(secret);
+  const stores = createKyaStores({ getDb });
+  const publisher = new KyaPublisher({ getStreaming });
+  const nonces = nonceStore ?? new RedisNonceStore({ getRedis, isAvailable: isRedisAvailable, timeoutMs: config.redisTimeoutMs });
+  const rateLimiter = new RateLimiter({ getRedis, isAvailable: isRedisAvailable, limits: config.rateLimits, timeoutMs: config.redisTimeoutMs, clock });
+  const registry = new RegistryService({ stores, hasher, publisher, getAudit, kybData: loadKybData(), clock });
+  const principals = new PrincipalService({ stores, hasher, publisher, clock });
+  const mandates = new MandateService({ stores, hasher, publisher, nonceStore: nonces, clock });
+  const verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter, registry, mandates, publisher, origin, clock });
+  return { verifier, publisher, nonceStore: nonces, rateLimiter, services: { stores, hasher, registry, principals, mandates } };
+}
+export const createKyaMonitor = ({ stores, streaming }) => new KyaStreamMonitor({ stores, streaming });

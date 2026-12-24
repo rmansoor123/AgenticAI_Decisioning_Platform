@@ -13,6 +13,8 @@ beforeAll(async () => {
   app.post('/api/listing/listings/:listingId/images', echo);
   app.post('/api/onboarding/id-verification', echo);
   app.post('/api/other', echo);
+  for (const p of ['/api/kya/agentx', '/api/kya/operators']) app.post(p, echo);
+  app.post('/api/kya/agent/checkout', (req, res) => res.json({ raw: Buffer.isBuffer(req.body), bytes: Buffer.isBuffer(req.body) ? req.body.length : -1 }));
   server = app.listen(0);
   await new Promise(r => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -44,5 +46,23 @@ describe('route-scoped JSON body limits', () => {
   });
   it('the global 10 MB limit still applies to other routes', async () => {
     expect((await post('/api/other', 10 * MB + 1024)).status).toBe(413);
+  });
+});
+
+describe('KYA ingress body (plan K1 ruling 18)', () => {
+  it('reaches the handler as raw bytes (Content-Digest needs them) and is limited to 16 KiB with a codes-only 413', async () => {
+    const ok = await post('/api/kya/agent/checkout', 2000);
+    expect(await ok.json()).toEqual({ raw: true, bytes: 2000 });
+    const big = await post('/api/kya/agent/checkout', 17 * 1024);
+    expect(big.status).toBe(413);
+    expect(await big.json()).toEqual({ verdict: 'invalid', codes: ['body_too_large'] });
+    expect((await post('/api/other', 2000)).status).toBe(200);   // JSON elsewhere unchanged
+  });
+  it('is limited to its own path, in any casing; malformed JSON reaches the verifier as it was sent', async () => {
+    for (const p of ['/api/kya/agentx', '/api/kya/operators']) expect(await (await post(p, 20 * 1024)).json(), p).toEqual({ chars: 20 * 1024 - 11 });
+    expect(await (await post('/API/KYA/Agent/checkout', 100)).json()).toEqual({ raw: true, bytes: 100 });
+    const broken = await fetch(`${base}/api/kya/agent/checkout`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":' });
+    expect(await broken.json()).toEqual({ raw: true, bytes: 5 });
+    expect((await fetch(`${base}/api/other`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":' })).status).toBe(400);
   });
 });

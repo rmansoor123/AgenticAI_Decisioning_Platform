@@ -1,0 +1,168 @@
+// plan K1 Task 9 (ruling 16): the KYA ingestion consumes both private topics, writes nothing, checks request events against
+// the log and rejects payloads outside the whitelists; the open status whitelist drops anything unknown.
+import { describe, it, expect, vi } from 'vitest';
+import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
+import { createKyaStores } from '../stores.js';
+import { KyaStreamMonitor } from '../monitor.js';
+import { registryEvent, KyaPublisher } from '../events.js';
+import { ingressStatus } from '../ingress.js';
+import { RedisNonceStore } from '../nonce-store.js';
+import { RateLimiter } from '../rate-limit.js';
+import { KyaVerifier } from '../verifier.js';
+import * as view from '../status-view.js';
+import { whitelist, componentStatus, MONITOR_STATUS_KEYS, VERIFIER_STATUS_KEYS } from '../status-view.js';
+
+function streamingWith(messages) {
+  const groups = {};
+  return { groups, createConsumerGroup: (g, t) => (groups[t] = { poll: () => (messages[t] || []).splice(0).map(value => ({ value })) }) };
+}
+describe('KyaStreamMonitor', () => {
+  it('matches request events to their rows, counts registry types, rejects unknown fields, writes nothing', async () => {
+    const db = fakeQueryDb(); const stores = createKyaStores({ getDb: () => db });
+    await stores.requests.put({ requestId: 'KRQ-AAAAAAAAAAAAAAAA', ts: '2026-12-21T12:00:00.000Z', route: 'whoami', verdict: 'verified', codes: [] });
+    const streaming = streamingWith({
+      'kya.requests': [{ v: 1, requestId: 'KRQ-AAAAAAAAAAAAAAAA', verdict: 'verified', codes: [] }, { v: 1, requestId: 'KRQ-BBBBBBBBBBBBBBBB', verdict: 'invalid', codes: ['replay'] }, { v: 1, requestId: 'KRQ-AAAAAAAAAAAAAAAA', principalId: 'BYR-X' }],
+      'kya.registry': [registryEvent({ type: 'operator.applied', ts: '2026-12-21T12:00:00.000Z', operatorId: 'KOP-AAAAAAAAAAAAAAAA', status: 'pending', codes: [] }), { v: 1, type: 'operator.renamed' }]
+    });
+    const mon = new KyaStreamMonitor({ stores, streaming, log: () => {} });
+    mon.groups = { requests: streaming.createConsumerGroup('g', 'kya.requests'), registry: streaming.createConsumerGroup('g', 'kya.registry') };
+    const before = db.calls.filter(c => c.op === 'insert').length;
+    await mon.tick();
+    const s = mon.status();
+    expect(s).toMatchObject({ requestEvents: 3, registryEvents: 2, matched: 1, unmatched: 1, rejected: 2, rejectedBy: { unknown_field: 1, unknown_type: 1 }, byType: { operator_applied: 1 } });
+    expect(db.calls.filter(c => c.op === 'insert').length).toBe(before);
+  });
+});
+describe('status whitelist', () => {
+  it('drops unknown keys and non-code values; counts keep code-shaped keys only', () => {
+    expect(whitelist({ enabled: true, reason: 'x y', keyId: 'abcd1234', secret: 's' }, { enabled: 'bool', reason: 'code' })).toEqual({ enabled: true });
+    expect(componentStatus({}, { status: () => ({ handled: 1, codes: { replay: 2, 'BYR-X': 1 }, lastBuyer: 'BYR-A' }) }, VERIFIER_STATUS_KEYS)).toEqual({ handled: 1, codes: { replay: 2 } });
+    expect(componentStatus({ enabled: false, reason: 'kafka_unavailable' }, null, MONITOR_STATUS_KEYS)).toEqual({ enabled: false, reason: 'kafka_unavailable' });
+    expect(componentStatus({}, { status: () => { throw Object.assign(new Error('x'), { code: 'boom' }); } }, MONITOR_STATUS_KEYS)).toEqual({ statusError: 'boom' });
+  });
+});
+
+const ROW = { requestId: 'KRQ-AAAAAAAAAAAAAAAA', ts: '2026-12-21T12:00:00.000Z', route: 'whoami', verdict: 'verified', codes: [] };
+const event = (over = {}) => ({ v: 1, requestId: ROW.requestId, verdict: 'verified', codes: [], ...over });
+const applied = () => registryEvent({ type: 'operator.applied', ts: ROW.ts, operatorId: 'KOP-AAAAAAAAAAAAAAAA', status: 'pending', codes: [] });
+/** A monitor whose groups are set by hand (no timer). `get` replaces the row lookup. */
+function monitorOf({ requests = [], registry = [], get = async () => ROW, logs = [], groups = null, ...over } = {}) {
+  const mon = new KyaStreamMonitor({ stores: { requests: { get } }, streaming: null, log: (m) => logs.push(m), ...over });
+  const once = (values) => ({ poll: (_id, max) => values.splice(0, max).map(value => ({ value })) });
+  mon.groups = groups ?? { requests: once(requests), registry: once(registry) };
+  return mon;
+}
+const down = (code = 'kya_store_timeout') => { throw Object.assign(new Error('BYR-X detail'), { code }); };
+
+describe('KyaStreamMonitor: failures and odd values', () => {
+  it('one failing lookup is counted and the rest of the batch is still read', async () => {
+    let n = 0; const logs = [];
+    const mon = monitorOf({ requests: [event(), event(), event()], registry: [applied()], get: async () => (n++ < 2 ? down() : ROW), logs });
+    await mon.tick();
+    expect(mon.status()).toMatchObject({ received: 4, matched: 1, unmatched: 0, failed: 2, lastFailureCode: 'kya_store_timeout', byType: { operator_applied: 1 } });
+    expect(logs).toEqual(['[kya] monitor failed: code=kya_store_timeout']);
+  });
+  it('a failing topic does not keep the other one from being read; the poll failure still backs off', async () => {
+    const mon = monitorOf({ groups: { requests: { poll: () => down('POLL_DOWN') }, registry: { poll: () => [{ value: applied() }] } } });
+    await expect(mon.tick()).rejects.toThrow();
+    expect(mon.status()).toMatchObject({ registryEvents: 1 });
+  });
+  it('an async poll, a poll without an answer and an empty message are all read', async () => {
+    const mon = monitorOf({ groups: { requests: { poll: async () => [{ value: event() }, null] }, registry: { poll: () => null } } });
+    await mon.tick();
+    expect(mon.status()).toMatchObject({ matched: 1, rejected: 1, rejectedBy: { unknown_field: 1 } });
+  });
+  it('only a well-formed event is looked up: a listed key with a foreign value is rejected, and nothing of it is kept', async () => {
+    const get = vi.fn(async () => ROW);
+    const mon = monitorOf({
+      get, requests: [event({ requestId: [ROW.requestId] }), event({ verdict: undefined }), event({ operatorId: 'BYR-X' }), event({ codes: ['BYR-X'] }), event({ codes: 'replay' }), event({ v: 2 }), 'text', [], null],
+      registry: [{ ...applied(), operatorId: 'BYR-X' }, null, { v: 1, type: ['operator.applied'] }]
+    });
+    await mon.tick();
+    expect(get).not.toHaveBeenCalled();
+    const s = mon.status();
+    expect(s).toMatchObject({ received: 12, matched: 0, unmatched: 0, rejected: 12, byType: {}, failed: 0 });
+    expect(JSON.stringify(s)).not.toContain('BYR');
+  });
+  it('everything the publisher sends is accepted', async () => {
+    const sent = { 'kya.requests': [], 'kya.registry': [] };
+    const p = new KyaPublisher({ getStreaming: () => ({ produce: async (t, _k, v) => { sent[t].push(JSON.parse(JSON.stringify(v))); } }) });
+    p.publishRequest(event({ operatorId: null, agentId: 'KAG-AAAAAAAAAAAAAAAA', ts: ROW.ts, route: 'checkout', amountCents: 5, currency: 'EUR', runId: null, simulated: false }));
+    p.publishRegistry(applied());
+    await vi.waitFor(() => expect(p.status().published).toBe(2));
+    const mon = monitorOf({ requests: sent['kya.requests'], registry: sent['kya.registry'] });
+    await mon.tick();
+    expect(mon.status()).toMatchObject({ matched: 1, rejected: 0, byType: { operator_applied: 1 } });
+  });
+  it('a stored verdict that differs is unmatched', async () => {
+    const mon = monitorOf({ requests: [event({ verdict: 'invalid' })] });
+    await mon.tick();
+    expect(mon.status()).toMatchObject({ matched: 0, unmatched: 1 });
+  });
+});
+
+describe('KyaStreamMonitor: the loop', () => {
+  const streaming = (poll) => ({ createConsumerGroup: () => ({ poll }) });
+  it('goes on after failures (backing off), also when the log sink throws, and stops for good', async () => {
+    let polls = 0;
+    const mon = new KyaStreamMonitor({ stores: {}, streaming: streaming(() => { polls++; return down('POLL_DOWN'); }), intervalMs: 1, log: () => { throw new Error('log down'); } });
+    mon.start(); mon.start();
+    await vi.waitFor(() => expect(polls).toBeGreaterThan(4));
+    expect(mon.backoffMs).toBeGreaterThan(1);
+    expect(mon.status()).toMatchObject({ enabled: true, reason: null, consumerReady: false, lastFailureCode: 'POLL_DOWN' });
+    await mon.stop(); await mon.stop();
+    const after = polls;
+    await new Promise(r => setTimeout(r, 30));
+    expect(polls).toBe(after);
+    expect(mon.status()).toMatchObject({ enabled: false, reason: 'stopped' });
+  });
+  it('a full batch is followed at once, so a burst does not pile up', async () => {
+    const waiting = Array.from({ length: 10 }, () => event());
+    const mon = new KyaStreamMonitor({ stores: { requests: { get: async () => ROW } }, streaming: { createConsumerGroup: (_g, t) => ({ poll: (_id, max) => (t === 'kya.requests' ? waiting.splice(0, max) : []).map(value => ({ value })) }) }, batch: 2, intervalMs: 100, log: () => {} });
+    const t0 = Date.now();
+    mon.start();
+    await vi.waitFor(() => expect(mon.status().matched).toBe(10));
+    expect(Date.now() - t0).toBeLessThan(450);   // 5 batches, one interval
+    await mon.stop();
+  });
+  it('stop waits for the lookup in progress, not for the rest of the batch', async () => {
+    let release; const get = vi.fn(() => new Promise(r => { release = () => r(ROW); }));
+    const values = [event(), event(), event()];
+    const mon = new KyaStreamMonitor({ stores: { requests: { get } }, streaming: streaming(() => values.splice(0).map(value => ({ value }))), intervalMs: 1, log: () => {} });
+    mon.start();
+    await vi.waitFor(() => expect(get).toHaveBeenCalled());
+    const stopped = mon.stop();
+    release();
+    await stopped;
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the open status', () => {
+  const LISTS = Object.entries(view).filter(([k]) => k.endsWith('_STATUS_KEYS'));
+  const throwing = (code) => ({ status: () => { throw Object.assign(new Error('x'), { code }); } });
+  it('a component whose status() fails says so, whichever it is; the message or a non-code is not repeated', () => {
+    expect(LISTS).toHaveLength(7);
+    for (const [name, keys] of LISTS) {
+      expect(componentStatus({ enabled: true, reason: null }, throwing('boom'), keys), name).toMatchObject({ statusError: 'boom' });
+      expect(componentStatus({ enabled: true, reason: null }, throwing('BYR-X secret'), keys), name).toMatchObject({ statusError: 'error' });
+    }
+    expect(componentStatus({}, {}, VERIFIER_STATUS_KEYS)).toEqual({ statusError: 'TypeError' });
+  });
+  it('every key a component really reports is listed', () => {
+    const limits = { key: { limit: 1, windowSec: 1 }, ip: { limit: 1, windowSec: 1 } };
+    const real = [
+      [new KyaVerifier({}).status(), view.VERIFIER_STATUS_KEYS], [new RedisNonceStore({}).status(), view.NONCE_STATUS_KEYS], [new RateLimiter({ limits }).status(), view.RATE_STATUS_KEYS],
+      [new KyaPublisher().status(), view.PUBLISHER_STATUS_KEYS], [new KyaStreamMonitor({}).status(), view.MONITOR_STATUS_KEYS], [{ enabled: true, reason: null, ...ingressStatus() }, view.INGRESS_STATUS_KEYS]
+    ];
+    for (const [status, keys] of real) expect(Object.keys(whitelist(status, keys)).sort()).toEqual(Object.keys(status).sort());
+    expect(whitelist({ dropped: 3 }, view.PUBLISHER_STATUS_KEYS)).toEqual({ dropped: 3 });
+    expect(componentStatus({ enabled: false, reason: 'disabled_by_env' }, { status: ingressStatus }, view.INGRESS_STATUS_KEYS)).toEqual({ enabled: false, reason: 'disabled_by_env', bodyRefused: expect.any(Number) });
+  });
+  it('inherited keys, wrong kinds and a missing component show nothing of theirs', () => {
+    expect(whitelist(Object.create({ enabled: true }), view.CORE_STATUS_KEYS)).toEqual({});
+    expect(whitelist('text', view.CORE_STATUS_KEYS)).toEqual({});
+    expect(whitelist({ handled: '5', verified: NaN, codes: ['BYR-X'], verifyMs: { p50: 'BYR-X', other: 1 } }, VERIFIER_STATUS_KEYS)).toEqual({ verifyMs: { p50: null } });
+    expect(componentStatus(null, null, MONITOR_STATUS_KEYS)).toEqual({ enabled: false, reason: 'not_started' });
+  });
+});

@@ -383,6 +383,9 @@ import { startPaymentsServices, stopPaymentsServices } from '../services/payment
 import { createPaymentsRiskRouter } from '../services/payments/api.js';
 import { createPaymentsIntelligenceRouter } from '../services/payments/intelligence/api.js';
 import { getPaymentsRuntime } from '../services/payments/runtime.js';
+import { startKyaServices, stopKyaServices } from '../services/kya/boot.js';
+import { getKyaRuntime } from '../services/kya/runtime.js';
+import { createKyaIngressRouter } from '../services/kya/ingress.js';
 import { createPaymentsDisputesRouter, createPaymentsLossesRouter } from '../services/payments/disputes/api.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
@@ -963,6 +966,7 @@ app.use('/api/payments/risk/disputes', createPaymentsDisputesRouter({ getRuntime
 app.use('/api/payments/risk/losses', createPaymentsLossesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/payments/risk/intelligence', createPaymentsIntelligenceRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime }));   // Payments P4: admin campaigns (key prefixes only), open stored reports
 app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));   // Payments P1: open counts, admin masked checkouts
+app.use('/api/kya/agent', createKyaIngressRouter({ getRuntime: getKyaRuntime }));   // KYA K1: signed agent ingress (404 ingress_disabled unless KYA_INGRESS_ENABLED=true; 503 while KYA is OFF)
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);
@@ -1239,6 +1243,11 @@ await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, get
 // PAYMENTS_PREVENTION=false or migration 027 missing -> OFF). The grey-zone agent runs only with PAYMENTS_AGENT_REVIEW=true.
 // P3: disputes (Kafka payments.disputes, deadline sweep, ledger postings, ATO funds_lost mirror; PAYMENTS_DISPUTES=false or migration 028 missing -> OFF). The representment drafter runs only with PAYMENTS_DISPUTE_DRAFTER=true.
 await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, createIssuerDecider: createSimulatedIssuerDecider });
+// Know Your Agent K1 (docs/superpowers/specs/2026-12-19-know-your-agent-design.md): operator registry, agent keys, signed
+// agent ingress (RFC 9421-shaped Ed25519, Redis replay store), principal-signed mandates, private kya.* topics and the KYA
+// ingestion monitor. Never blocks boot: KYA_HASH_KEY missing / malformed or migration 030 missing -> KYA OFF with a code on
+// GET /api/kya/status. Registers no policy (K2); does not feed Payments (K2). The ingress is OFF unless KYA_INGRESS_ENABLED=true.
+await startKyaServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime });
 
 // Observability
 app.use('/api/observability', observabilityRouter);
@@ -1531,6 +1540,7 @@ process.on('SIGTERM', async () => {
   scanWorker?.stop();
   await stopAtoServices();   // bounded (5 s): stops the simulator schedule, waits for an in-flight auth.events batch, then releases the consumer
   await stopPaymentsServices();   // bounded (5 s): waits for an in-flight batch, then releases both consumers
+  await stopKyaServices();   // bounded (5 s): stops the KYA monitor
   server.close(() => process.exit(0));
 });
 

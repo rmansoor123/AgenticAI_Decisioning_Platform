@@ -1,0 +1,147 @@
+// backend/services/kya/boot.js — starts KYA K1 inside the gateway (plan K1 R4, R8, R9, ruling 17). Never throws and never holds
+// up the boot: every wait is bounded. In order: KYA_HASH_KEY missing / malformed -> KYA OFF hash_key_missing /
+// hash_key_invalid (checked BEFORE any I/O, no fallback); a missing 030 table -> migration_030_missing (other DB errors, or no
+// answer, db_probe_failed:<code>); a bad origin, ingress config, KYB file or services module -> config_invalid:<code>. With the
+// core on: the verifier is built (Redis nonce store + rate limiter; Redis not configured or not ready -> every signed request
+// is unverified replay_check_unavailable), the ingress is served only when KYA_INGRESS_ENABLED=true (else disabled_by_env), the
+// publisher sends to the private topics only when the streaming factory is Kafka (else kafka_unavailable: events skipped and
+// counted), and the monitor runs unless KYA_STREAM_MONITOR=false. Reasons are codes; the hash key, its id, messages and
+// payloads are never logged. Payments, ATO and the safety runtime are untouched.
+import { readFileSync } from 'fs';
+import { resolveKyaHashKey } from './hash-key.js';
+import { KYA_TABLES, isMissingKyaTable } from './tables.js';
+import { safeErrorCode } from './constants.js';
+import { ingressEnabled } from './ingress.js';
+import { withTimeout } from './timeouts.js';
+import { getKyaRuntime, setKyaRuntime } from './runtime.js';
+
+export const STOP_TIMEOUT_MS = 5000;
+export const BOOT_STEP_TIMEOUT_MS = 10000;
+const REDIS_TIMEOUT_MAX_MS = 5000;
+const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/;
+const fault = (code) => Object.assign(new Error(code), { code });
+/** Boot and shutdown never fail because of their log sink. */
+const quiet = (log) => (m) => { try { log(m); } catch { /* nowhere to report it */ } };
+
+export function checkIngressConfig(c) {
+  const count = (n) => Number.isSafeInteger(n) && n > 0;
+  const ok = (l) => count(l?.limit) && count(l.windowSec);
+  if (c?.version !== 'kya-ingress-v1' || !ok(c.rateLimits?.key) || !ok(c.rateLimits.ip) || !count(c.redisTimeoutMs) || c.redisTimeoutMs > REDIS_TIMEOUT_MAX_MS) throw fault('ingress_config_invalid');
+  return c;
+}
+export const loadIngressConfig = () => checkIngressConfig(JSON.parse(readFileSync(new URL('./config/kya-ingress-v1.json', import.meta.url), 'utf8')));
+
+/** The origin agents sign, in the form a URL parser gives it (lower case, no default port), or null. */
+function ingressOrigin(env) {
+  const origin = String(env.KYA_INGRESS_ORIGIN ?? '').trim() || `http://localhost:${env.PORT || 3001}`;
+  try { return ORIGIN_RE.test(origin) ? new URL(origin).origin : null; } catch { return null; }
+}
+
+function offRuntime(reason) {
+  const coreOff = () => ({ enabled: false, reason: 'core_off' });
+  return { coreStatus: { enabled: false, reason }, ingressStatus: coreOff(), monitorStatus: coreOff(), verifier: null, services: null, monitor: null, publisher: null, nonceStore: null, rateLimiter: null };
+}
+
+/** The start in flight: { promise, cancelled }. A stop cancels it, so that it no longer starts the monitor. */
+let job = null;
+let stopping = null;
+
+/** Single flight. With the core on already, the running runtime (its monitor is not started again after a stop). */
+export function startKyaServices(opts = {}) {
+  const running = getKyaRuntime();
+  if (running?.verifier) return Promise.resolve(running);
+  if (!job) {
+    const mine = { cancelled: false };
+    job = mine;
+    mine.promise = start(mine, opts).catch((err) => offRuntime(`start_failed:${safeErrorCode(err)}`))
+      .then((runtime) => { setKyaRuntime(runtime); return runtime; }).finally(() => { job = null; });
+  }
+  return job.promise;
+}
+
+const redisReady = (runtime) => { try { return runtime.nonceStore.status().available === true; } catch { return false; } };
+
+async function start(mine, { env = process.env, log = console.log, ...deps }) {
+  const say = quiet(log);
+  const runtime = await compose(mine, { env, ...deps }).catch((err) => offRuntime(`start_failed:${safeErrorCode(err)}`));
+  const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor } = runtime;
+  if (!core.enabled) say(`[kya] OFF: ${core.reason}`);
+  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`})`);
+  return runtime;
+}
+
+async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
+  const step = (work) => withTimeout(Promise.resolve().then(work), stepTimeoutMs, 'kya_boot_timeout');
+  const key = resolveKyaHashKey(env);
+  if (!key.ok) return offRuntime(key.reason);
+  try { await step(async () => { for (const t of Object.keys(KYA_TABLES)) await getDb().count(t); }); } catch (err) { return offRuntime(isMissingKyaTable(err) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(err)}`); }
+  const origin = ingressOrigin(env);
+  if (!origin) return offRuntime('config_invalid:origin');
+
+  // the backend type is known only once the factory has resolved
+  const streaming = await step(async () => { const s = await getStreaming(); return getStreamingBackendType() === 'kafka' ? s ?? null : null; }).catch(() => null);
+  const redis = await redisAccess({ getRedis, isRedisAvailable, loadRedis, step });
+  const getAudit = () => { try { return getSafetyRuntime?.()?.audit ?? null; } catch { return null; } };
+  let mod; let built;
+  try {
+    const config = await step(loadConfig);
+    mod = await step(loadServices);
+    if (typeof mod?.buildKyaServices !== 'function') throw fault('services_module_invalid');
+    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit, clock });
+    if (!built?.verifier || !built.services?.stores || !built.nonceStore) throw fault('services_module_invalid');
+  } catch (err) { return offRuntime(`config_invalid:${safeErrorCode(err)}`); }
+
+  const runtime = {
+    ...built, monitor: null, coreStatus: { enabled: true, reason: null, keyId: key.keyId },   // keyId: withheld from the open status
+    ingressStatus: ingressEnabled(env) ? { enabled: true, reason: null } : { enabled: false, reason: 'disabled_by_env' }
+  };
+  return Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores }));
+}
+
+/** Redis as the services use it. Any failure reads as "not available", which they answer per request. */
+async function redisAccess({ getRedis, isRedisAvailable, loadRedis, step }) {
+  if (!getRedis || !isRedisAvailable) {
+    const r = await step(loadRedis).catch(() => null);
+    getRedis ??= r?.getRedisClient;
+    isRedisAvailable ??= r?.isRedisAvailable;
+  }
+  if (typeof getRedis !== 'function' || typeof isRedisAvailable !== 'function') return { getRedis: () => null, isRedisAvailable: () => false };
+  try { getRedis(); } catch { /* tried again per request */ }   // creates the client (and connects) only when CACHE_BACKEND=redis
+  return { getRedis, isRedisAvailable };
+}
+
+function startMonitor(mine, { env, streaming, mod, stores }) {
+  const off = (reason) => ({ monitor: null, monitorStatus: { enabled: false, reason } });
+  if (!streaming) return off('kafka_unavailable');
+  if (String(env.KYA_STREAM_MONITOR ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
+  if (mine.cancelled) return off('stopped');
+  try {
+    const monitor = mod.createKyaMonitor({ stores, streaming });
+    monitor.start();
+    return { monitor, monitorStatus: { enabled: true, reason: null } };
+  } catch (err) { return off(`start_failed:${safeErrorCode(err)}`); }
+}
+
+/** Never rejects and waits at most timeoutMs, also for a start in flight. Calls that overlap share one stop. */
+export function stopKyaServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log } = {}) {
+  stopping ??= stop(timeoutMs, quiet(log)).finally(() => { stopping = null; });
+  return stopping;
+}
+
+async function stop(timeoutMs, say) {
+  const work = async () => {
+    if (job) { job.cancelled = true; await job.promise; }
+    const runtime = getKyaRuntime();
+    const monitor = runtime?.monitor;
+    if (!monitor) return 'idle';
+    runtime.monitor = null;
+    runtime.monitorStatus = { enabled: false, reason: 'stopped' };
+    await monitor.stop();
+    return 'stopped';
+  };
+  try { return await withTimeout(work(), timeoutMs, 'stop_timeout'); } catch (err) {
+    const code = safeErrorCode(err);
+    say(`[kya] monitor stop failed: ${code}`);
+    return code === 'stop_timeout' ? 'timeout' : 'failed';
+  }
+}
