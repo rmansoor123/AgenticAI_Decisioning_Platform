@@ -554,8 +554,6 @@ class AgentOrchestrator {
    * @returns {Object} The spawned agent
    */
   async spawnAgent(agentType, config = {}) {
-    const agentId = config.agentId || `${agentType.toUpperCase()}-SPAWN-${Date.now().toString(36)}`;
-
     // Agent type registry
     const AGENT_TYPES = {
       'seller_onboarding': '../specialized/seller-onboarding-agent.js',

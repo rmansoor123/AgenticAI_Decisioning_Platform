@@ -19,17 +19,6 @@ function runTests() {
     }
   }
 
-  function assertApprox(actual, expected, tolerance, message) {
-    const diff = Math.abs(actual - expected);
-    if (diff <= tolerance) {
-      console.log(`  PASS: ${message} (got ${actual}, expected ${expected})`);
-      passed++;
-    } else {
-      console.error(`  FAIL: ${message} (got ${actual}, expected ${expected}, diff ${diff})`);
-      failed++;
-    }
-  }
-
   // ── Test 1: Singleton pattern ──
   console.log('\nTest 1: Singleton pattern');
   const ranker1 = getContextRanker();

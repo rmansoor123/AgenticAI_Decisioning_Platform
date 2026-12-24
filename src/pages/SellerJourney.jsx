@@ -426,23 +426,18 @@ function LifecycleFlow({ domainScores }) {
 
 function CheckpointCard({ checkpoint, sellerId, isExpanded, onToggleExpand, isOnboardingSeller }) {
   const [correlationId, setCorrelationId] = useState(null)
-  const [submitting, setSubmitting] = useState(false)
-  const [decision, setDecision] = useState(null)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const { events, isConnected, isAgentRunning, agentDecision, clearEvents } = useAgentFlow(correlationId)
 
-  useEffect(() => {
-    if (agentDecision) {
-      setSubmitting(false)
-      setDecision(agentDecision.decision || agentDecision)
-    }
-  }, [agentDecision])
+  // an arrived decision ends the submission; clearEvents() resets both for the next run
+  const submitting = isSubmitting && !agentDecision
+  const decision = agentDecision ? (agentDecision.decision || agentDecision) : null
 
   const runEvaluation = useCallback(async () => {
     if (submitting) return
     clearEvents()
     setCorrelationId(null)
-    setDecision(null)
     setError(null)
     setSubmitting(true)
 

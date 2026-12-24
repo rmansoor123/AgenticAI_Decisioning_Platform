@@ -41,7 +41,7 @@ router.get('/stats', async (req, res) => {
           freshness:     raw.freshness     ?? null
         };
       }
-    } catch (e) {
+    } catch {
       // store not fully initialised yet — return zero stats
     }
 

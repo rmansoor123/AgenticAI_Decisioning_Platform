@@ -383,7 +383,7 @@ export class ReviewIntegrityAgent extends BaseAgent {
   }
 
   async think(input, context) {
-    const { sellerId, reviewData } = input;
+    const { sellerId } = input;
     this.addObservation(`Starting review integrity evaluation for seller: ${sellerId}`);
 
     const llmThink = await super.think(input, context);
@@ -561,7 +561,7 @@ export class ReviewIntegrityAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

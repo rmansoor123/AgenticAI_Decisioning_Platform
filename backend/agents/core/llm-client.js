@@ -26,14 +26,14 @@ let OpenAI = null;
 try {
   const mod = await import('@anthropic-ai/sdk');
   Anthropic = mod.default || mod.Anthropic;
-} catch (e) {
+} catch {
   // Anthropic SDK not installed
 }
 
 try {
   const mod = await import('openai');
   OpenAI = mod.default || mod.OpenAI;
-} catch (e) {
+} catch {
   // OpenAI SDK not installed
 }
 
@@ -374,21 +374,21 @@ export class LLMClient {
     if (codeBlockMatch) {
       try {
         return JSON.parse(codeBlockMatch[1].trim());
-      } catch (e) { /* fall through */ }
+      } catch { /* fall through */ }
     }
 
     const objMatch = text.match(/\{[\s\S]*\}/);
     if (objMatch) {
       try {
         return JSON.parse(objMatch[0]);
-      } catch (e) { /* fall through */ }
+      } catch { /* fall through */ }
     }
 
     const arrMatch = text.match(/\[[\s\S]*\]/);
     if (arrMatch) {
       try {
         return JSON.parse(arrMatch[0]);
-      } catch (e) { /* fall through */ }
+      } catch { /* fall through */ }
     }
 
     return null;

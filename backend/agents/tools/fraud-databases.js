@@ -127,7 +127,7 @@ export async function checkFraudList(identifiers) {
 export async function checkConsortiumData(identifiers) {
   await delay(50 + Math.random() * 100);
 
-  const { email, deviceId, ipAddress, phone, cardHash, accountId } = identifiers;
+  const { email, deviceId, cardHash, accountId } = identifiers;
   const reports = [];
 
   // Email consortium check
@@ -221,7 +221,7 @@ export async function checkConsortiumData(identifiers) {
 export async function checkConsortiumVelocity(identifiers, timeWindowHours = 24) {
   await delay(40 + Math.random() * 60);
 
-  const { email, deviceId, ipAddress, cardHash } = identifiers;
+  
   const combinedHash = hashString(JSON.stringify(identifiers));
 
   // Simulated velocity across the consortium
@@ -266,7 +266,7 @@ export async function checkConsortiumVelocity(identifiers, timeWindowHours = 24)
 export async function submitFraudReport(reportData) {
   await delay(100 + Math.random() * 100);
 
-  const { transactionId, fraudType, identifiers, description } = reportData;
+  const { transactionId, fraudType, identifiers } = reportData;
 
   if (!transactionId || !fraudType) {
     return {

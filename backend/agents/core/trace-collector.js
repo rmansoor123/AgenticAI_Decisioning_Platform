@@ -94,7 +94,7 @@ class TraceCollector {
     try {
       const { getOTelExporter } = await import('./otel-exporter.js');
       getOTelExporter().queueTrace(trace);
-    } catch (e) {
+    } catch {
       // OTel export is optional
     }
 

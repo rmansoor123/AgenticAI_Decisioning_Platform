@@ -64,6 +64,25 @@ const SERVICE_ICONS = {
   'behavioral-analytics': Cpu,
 };
 
+function SortHeader({ field, children, className = '', sort }) {
+  const { sortBy, sortDir, handleSort } = sort
+  return (
+    <th
+      className={`text-left text-xs font-medium px-4 py-3 cursor-pointer hover:text-cyan-400 transition-colors select-none ${
+        sortBy === field ? 'text-cyan-400' : 'text-gray-500'
+      } ${className}`}
+      onClick={() => handleSort(field)}
+    >
+      <span className="flex items-center gap-1">
+        {children}
+        {sortBy === field && (
+          <span className="text-[10px]">{sortDir === 'desc' ? '▼' : '▲'}</span>
+        )}
+      </span>
+    </th>
+  )
+}
+
 export default function RulesRepository() {
   const [viewMode, setViewMode] = useState('service'); // 'category' | 'service'
   const [activeCategory, setActiveCategory] = useState('all');
@@ -130,22 +149,6 @@ export default function RulesRepository() {
       setSortDir('desc');
     }
   };
-
-  const SortHeader = ({ field, children, className = '' }) => (
-    <th
-      className={`text-left text-xs font-medium px-4 py-3 cursor-pointer hover:text-cyan-400 transition-colors select-none ${
-        sortBy === field ? 'text-cyan-400' : 'text-gray-500'
-      } ${className}`}
-      onClick={() => handleSort(field)}
-    >
-      <span className="flex items-center gap-1">
-        {children}
-        {sortBy === field && (
-          <span className="text-[10px]">{sortDir === 'desc' ? '▼' : '▲'}</span>
-        )}
-      </span>
-    </th>
-  );
 
   const getServiceInfo = (serviceId) => SERVICES.find(s => s.id === serviceId);
 
@@ -382,15 +385,15 @@ export default function RulesRepository() {
           <thead>
             <tr className="border-b border-gray-700">
               <th className="w-8 px-3 py-3"></th>
-              <SortHeader field="id" className="w-20">ID</SortHeader>
+              <SortHeader sort={{ sortBy, sortDir, handleSort }} field="id" className="w-20">ID</SortHeader>
               <th className="text-left text-xs text-gray-500 font-medium px-4 py-3">Rule Name</th>
               <th className="text-left text-xs text-gray-500 font-medium px-4 py-3 w-28">Service</th>
               <th className="text-left text-xs text-gray-500 font-medium px-4 py-3 w-24">Severity</th>
-              <SortHeader field="score" className="w-16">Score</SortHeader>
+              <SortHeader sort={{ sortBy, sortDir, handleSort }} field="score" className="w-16">Score</SortHeader>
               <th className="text-left text-xs text-gray-500 font-medium px-4 py-3 w-20">Action</th>
-              <SortHeader field="catchRate" className="w-16">Catch%</SortHeader>
-              <SortHeader field="fpRate" className="w-14">FP%</SortHeader>
-              <SortHeader field="triggered" className="w-16">Fired</SortHeader>
+              <SortHeader sort={{ sortBy, sortDir, handleSort }} field="catchRate" className="w-16">Catch%</SortHeader>
+              <SortHeader sort={{ sortBy, sortDir, handleSort }} field="fpRate" className="w-14">FP%</SortHeader>
+              <SortHeader sort={{ sortBy, sortDir, handleSort }} field="triggered" className="w-16">Fired</SortHeader>
               <th className="text-left text-xs text-gray-500 font-medium px-4 py-3 w-20">Status</th>
             </tr>
           </thead>

@@ -101,8 +101,8 @@ db.close();
 
 // Now import the modules
 const { getPlatformIntegrator } = await import('../platform-integrator.js');
-const { evaluateRule, calculateRiskScore, getNestedValue } = await import('../../../services/decision-engine/execution/rule-evaluator.js');
-const { simpleHash, assignVariant } = await import('../../../services/experimentation/ab-testing/variant-assigner.js');
+const { evaluateRule, calculateRiskScore } = await import('../../../services/decision-engine/execution/rule-evaluator.js');
+const { assignVariant } = await import('../../../services/experimentation/ab-testing/variant-assigner.js');
 const { generateDecision } = await import('../../../services/ml-platform/inference/decision-generator.js');
 
 // ============================================================================
@@ -147,7 +147,7 @@ try {
   process.env.PLATFORM_EXPERIMENTS = 'false';
 
   // Create a fresh integrator to pick up new env vars
-  const { PlatformIntegrator } = await import('../platform-integrator.js').then(m => {
+  const { PlatformIntegrator } = await import('../platform-integrator.js').then(_m => {
     // Need to test with disabled layers - use a manual instance
     return { PlatformIntegrator: null };
   }).catch(() => ({ PlatformIntegrator: null }));

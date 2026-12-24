@@ -32,7 +32,7 @@ class TestAgent extends AutonomousAgent {
   }
 
   // Override reason() to return a mock result without hitting the full TPAOR loop
-  async reason(input, context) {
+  async reason(_input, _context) {
     return this.reasonResult;
   }
 }
@@ -49,11 +49,11 @@ class FailingTestAgent extends AutonomousAgent {
     return { type: 'autonomous_scan', events: [...this.eventBuffer] };
   }
 
-  async _postCycle(result) {
+  async _postCycle(_result) {
     // no-op
   }
 
-  async reason(input, context) {
+  async reason(_input, _context) {
     throw new Error('Simulated reasoning failure');
   }
 }
@@ -274,8 +274,6 @@ async function runTests() {
     agent.start();
     assert(agent.isRunning === true, 'Agent is running after start()');
     assert(agent._intervalHandle !== null, 'Interval handle created after start()');
-
-    const handle = agent._intervalHandle;
 
     agent.stop();
     assert(agent.isRunning === false, 'Agent not running after stop()');

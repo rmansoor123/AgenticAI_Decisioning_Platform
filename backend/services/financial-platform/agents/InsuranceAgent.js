@@ -67,7 +67,7 @@ export class InsuranceAgent {
           type: 'INSURANCE_POLICY', sellerId, policyId, product, sellerTier,
           status: 'ACTIVE', createdAt: new Date().toISOString()
         });
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
       return { sellerId, action: 'ENROLL', policyId, product, status: 'ACTIVE', latencyMs: Date.now() - startTime };
     }
 

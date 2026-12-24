@@ -57,9 +57,7 @@ export function extractFeatures(rawData) {
     device = {},
     geo = {},
     account = {},
-    riskScore = 50,
-    isNewDevice = false,
-    velocitySpike = false
+    isNewDevice = false
   } = rawData;
 
   // Calculate derived features
@@ -169,15 +167,13 @@ export function getFeatureImportance() {
 /**
  * Calculate SHAP-like feature contributions for a prediction
  * @param {Object} features - Extracted features
- * @param {number} prediction - Model prediction score
+ * @param {number} _prediction - Model prediction score
  * @returns {Array} - Feature contributions
  */
-export function calculateFeatureContributions(features, prediction) {
+export function calculateFeatureContributions(features, _prediction) {
   const importance = getFeatureImportance();
-  const baseValue = 0.5;
-  const outputDiff = prediction - baseValue;
 
-  return importance.map((feat, index) => {
+  return importance.map((feat, _index) => {
     const featureValue = features.normalized[feat.name] || 0;
     const deviation = featureValue - 0.5;
     const contribution = deviation * feat.importance * 2;

@@ -135,7 +135,7 @@ class OTelExporter {
         } else {
           this.stats.failed++;
         }
-      } catch (e) {
+      } catch {
         this.stats.failed++;
       }
     }

@@ -195,7 +195,7 @@ router.post('/', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[PolicyEnforcement] Completed: ${checkId} → ${decision} (risk: ${riskScore})`);
       })
@@ -225,7 +225,7 @@ router.post('/', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

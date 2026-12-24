@@ -110,7 +110,7 @@ class ContextEngine {
           totalTokens += this.promptBuilder.estimateTokens(sections.shortTermMemory);
           sourceMeta.shortTermMemory = { included: true, entries: recentMemory.length, tokens: this.promptBuilder.estimateTokens(sections.shortTermMemory) };
         }
-      } catch (e) {
+      } catch {
         // Short-term memory retrieval failed; skip gracefully
       }
     }
@@ -132,7 +132,7 @@ class ContextEngine {
         if (searchParams.filter) {
           selfQueryFilters = { ...selfQueryFilters, ...searchParams.filter };
         }
-      } catch (e) {
+      } catch {
         // Self-query failed; use original query and basic filters
       }
 
@@ -141,7 +141,7 @@ class ContextEngine {
       let subQueries;
       try {
         subQueries = await queryDecomposer.decompose(searchQuery);
-      } catch (e) {
+      } catch {
         subQueries = [searchQuery];
       }
 
@@ -168,7 +168,7 @@ class ContextEngine {
                 _rank: i + 1,
                 _source: 'dense',
               }));
-            } catch (e) { /* vector search unavailable */ }
+            } catch { /* vector search unavailable */ }
             return [];
           })(),
           // Sparse: local TF-IDF search
@@ -180,7 +180,7 @@ class ContextEngine {
                 _rank: i + 1,
                 _source: 'sparse',
               }));
-            } catch (e) { /* TF-IDF failed */ }
+            } catch { /* TF-IDF failed */ }
             return [];
           })(),
         ]);
@@ -237,7 +237,7 @@ class ContextEngine {
         try {
           const reranker = getNeuralReranker();
           ragResults = await reranker.rerank(queryText, ragResults, 5);
-        } catch (e) {
+        } catch {
           // Reranking failed; continue with existing order
         }
       }
@@ -246,11 +246,11 @@ class ContextEngine {
       for (const result of ragResults) {
         if (result.parentDocumentId) {
           try {
-            const parent = this.knowledgeBase.getParentDocument(result.parentDocumentId);
+            const parent = await this.knowledgeBase.getParentDocument(result.parentDocumentId);
             if (parent) {
               result._parentContext = (parent.text || '').slice(0, 1000);
             }
-          } catch (e) {
+          } catch {
             // Parent document retrieval failed; skip
           }
         }
@@ -282,7 +282,7 @@ class ContextEngine {
         totalTokens += this.promptBuilder.estimateTokens(sections.longTermMemory);
         sourceMeta.longTermMemory = { included: true, entries: longTermResults.length, tokens: this.promptBuilder.estimateTokens(sections.longTermMemory) };
       }
-    } catch (e) {
+    } catch {
       // Long-term memory retrieval failed; skip gracefully
     }
 
@@ -298,7 +298,7 @@ class ContextEngine {
           totalTokens += this.promptBuilder.estimateTokens(sections.domainContext);
           sourceMeta.domainContext = { included: true, entries: sellerKnowledge.length, tokens: this.promptBuilder.estimateTokens(sections.domainContext) };
         }
-      } catch (e) {
+      } catch {
         // Domain context retrieval failed; skip gracefully
       }
     }
@@ -346,7 +346,7 @@ class ContextEngine {
               });
               recentDecisions = `\nRecent agent decisions:\n${lines.join('\n')}`;
             }
-          } catch (e) {
+          } catch {
             // Risk events query failed; skip
           }
 
@@ -356,7 +356,7 @@ class ContextEngine {
           totalTokens += this.promptBuilder.estimateTokens(sections.crossAgentContext);
           sourceMeta.crossAgentContext = { included: true, tokens: this.promptBuilder.estimateTokens(sections.crossAgentContext) };
         }
-      } catch (e) {
+      } catch {
         // Cross-agent context retrieval failed; skip gracefully
       }
     }

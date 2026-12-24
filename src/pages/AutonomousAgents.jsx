@@ -158,7 +158,6 @@ export default function AutonomousAgents() {
   const [cdPatterns, setCdPatterns] = useState([])
   const [cdHistory, setCdHistory] = useState([])
   const [peStatus, setPeStatus] = useState(null)
-  const [peProposals, setPeProposals] = useState([])
   const [pePipeline, setPePipeline] = useState([])
   const [peHistory, setPeHistory] = useState([])
   // Checkpoint agent state
@@ -189,14 +188,12 @@ export default function AutonomousAgents() {
 
   const fetchPolicyEvolutionData = useCallback(async () => {
     try {
-      const [statusRes, proposalsRes, pipelineRes, historyRes] = await Promise.all([
+      const [statusRes, pipelineRes, historyRes] = await Promise.all([
         fetch(`${API_BASE}/agents/policy-evolution/status`).then(r => r.json()),
-        fetch(`${API_BASE}/agents/policy-evolution/proposals?limit=50`).then(r => r.json()),
         fetch(`${API_BASE}/agents/policy-evolution/pipeline`).then(r => r.json()),
         fetch(`${API_BASE}/agents/policy-evolution/history?limit=20`).then(r => r.json())
       ])
       if (statusRes.success) setPeStatus(statusRes.data)
-      if (proposalsRes.success) setPeProposals(proposalsRes.data || [])
       if (pipelineRes.success) setPePipeline(pipelineRes.data || [])
       if (historyRes.success) setPeHistory(historyRes.data || [])
     } catch (err) {

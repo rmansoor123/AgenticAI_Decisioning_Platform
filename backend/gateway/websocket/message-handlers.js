@@ -33,7 +33,7 @@ export async function handleMessage(ws, message, clientId) {
   let parsedMessage;
   try {
     parsedMessage = typeof message === 'string' ? JSON.parse(message) : message;
-  } catch (error) {
+  } catch {
     return sendError(client, 'Invalid JSON message');
   }
 

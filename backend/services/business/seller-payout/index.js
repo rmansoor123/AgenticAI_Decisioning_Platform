@@ -1,7 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
-import { generatePayout } from '../../../shared/synthetic-data/generators.js';
+
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { getPayoutRiskAgent } from '../../../agents/specialized/payout-risk-agent.js';
 
@@ -161,7 +161,7 @@ router.post('/payouts', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[PayoutService] Completed: ${payoutId} → ${decision} (risk: ${riskScore})`);
       })
@@ -182,7 +182,7 @@ router.post('/payouts', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

@@ -21,7 +21,7 @@ export class SellerWalletAgent {
     try {
       const record = await db_ops.getById('seller_wallets', 'seller_id', sellerId);
       wallet = record?.data || null;
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     if (!wallet) {
       wallet = {
@@ -29,7 +29,7 @@ export class SellerWalletAgent {
         currency, totalDeposits: 0, totalWithdrawals: 0,
         createdAt: new Date().toISOString(), transactions: []
       };
-      try { await db_ops.insert('seller_wallets', 'seller_id', sellerId, wallet); } catch (_) {}
+      try { await db_ops.insert('seller_wallets', 'seller_id', sellerId, wallet); } catch (_) { /* ignored: best effort */ }
     }
 
     this.stats.operations++;
@@ -45,7 +45,7 @@ export class SellerWalletAgent {
         wallet.availableBalance += amount;
         wallet.totalDeposits += amount;
         this.stats.deposits++;
-        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) {}
+        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'DEPOSIT', amount, newBalance: wallet.balance, description, reference, transactionId: `WTX-${Date.now().toString(36).toUpperCase()}` };
         break;
 
@@ -58,7 +58,7 @@ export class SellerWalletAgent {
         wallet.availableBalance -= amount;
         wallet.totalWithdrawals += amount;
         this.stats.withdrawals++;
-        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) {}
+        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'WITHDRAW', approved: true, amount, newBalance: wallet.balance, transactionId: `WTX-${Date.now().toString(36).toUpperCase()}` };
         break;
 
@@ -69,17 +69,18 @@ export class SellerWalletAgent {
         }
         wallet.availableBalance -= amount;
         wallet.holdBalance += amount;
-        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) {}
+        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'HOLD', amount, holdBalance: wallet.holdBalance, availableBalance: wallet.availableBalance, reason: description };
         break;
 
-      case 'RELEASE_HOLD':
+      case 'RELEASE_HOLD': {
         const releaseAmount = Math.min(amount, wallet.holdBalance);
         wallet.holdBalance -= releaseAmount;
         wallet.availableBalance += releaseAmount;
-        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) {}
+        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'RELEASE_HOLD', amount: releaseAmount, holdBalance: wallet.holdBalance, availableBalance: wallet.availableBalance };
         break;
+      }
 
       case 'TRANSFER':
         if (amount > wallet.availableBalance) {
@@ -89,7 +90,7 @@ export class SellerWalletAgent {
         wallet.balance -= amount;
         wallet.availableBalance -= amount;
         this.stats.transfers++;
-        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) {}
+        try { await db_ops.update('seller_wallets', sellerId, wallet); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'TRANSFER', amount, toSellerId, newBalance: wallet.balance, transferId: `TRF-${Date.now().toString(36).toUpperCase()}` };
         break;
 

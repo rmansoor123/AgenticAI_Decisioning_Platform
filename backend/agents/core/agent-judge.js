@@ -113,7 +113,7 @@ class AgentJudge {
           this._updateStats(review.recommendation);
           return review;
         }
-      } catch (e) {
+      } catch {
         // Fall through to rule-based evaluation
       }
     }

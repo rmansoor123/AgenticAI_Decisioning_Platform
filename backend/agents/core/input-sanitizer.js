@@ -49,7 +49,7 @@ class InputSanitizer {
       if (pattern.test(text)) threats.push({ type: 'suspicious_chars', pattern: pattern.source });
     }
     // Excessive special characters
-    const specialRatio = (text.match(/[{}\[\]<>|\\`~]/g) || []).length / Math.max(text.length, 1);
+    const specialRatio = (text.match(/[{}[\]<>|\\`~]/g) || []).length / Math.max(text.length, 1);
     if (specialRatio > 0.15) threats.push({ type: 'excessive_special_chars', ratio: specialRatio });
     if (threats.length > 0) this.stats.flagged++;
     return { safe: threats.length === 0, threats, riskLevel: threats.length >= 3 ? 'HIGH' : threats.length > 0 ? 'MEDIUM' : 'LOW', sanitized: text };

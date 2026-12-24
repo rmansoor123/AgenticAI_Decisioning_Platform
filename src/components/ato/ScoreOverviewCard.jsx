@@ -1,5 +1,6 @@
 // src/components/ato/ScoreOverviewCard.jsx — score distribution of scored auth events in a window (open aggregates).
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { BarChart3 } from 'lucide-react'
 import { atoRequest, BAND_CLASS } from './atoApi'
 import { histogramBinBand } from './atoFormat'
@@ -11,9 +12,9 @@ export default function ScoreOverviewCard() {
   const [hours, setHours] = useState(24)
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
+  useResetOnChange(hours, () => setData(null))
   useEffect(() => {
     let live = true
-    setData(null)
     atoRequest(`/overview?hours=${hours}`).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [hours])

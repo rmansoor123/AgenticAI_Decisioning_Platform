@@ -8,7 +8,7 @@ import { db_ops } from '../../../shared/common/database.js';
 import { v4 as uuidv4 } from 'uuid';
 import { getModelLoader } from '../models/model-loader.js';
 import { extractFeatures, calculateFeatureContributions, getFeatureImportance } from '../models/feature-extractor.js';
-import { extractOnboardingFeatures, calculateOnboardingContributions, getOnboardingFeatureImportance } from '../models/onboarding-feature-extractor.js';
+import { extractOnboardingFeatures } from '../models/onboarding-feature-extractor.js';
 
 const router = express.Router();
 
@@ -23,7 +23,7 @@ const modelLoader = getModelLoader();
  */
 router.post('/predict', async (req, res) => {
   try {
-    const { modelId, features, context } = req.body;
+    const { modelId, features } = req.body;
     const startTime = Date.now();
 
     // Get model info from database (for metadata)

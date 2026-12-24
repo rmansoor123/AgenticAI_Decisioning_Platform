@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Scale, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Plus, RotateCcw
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
@@ -27,32 +27,29 @@ function generateRandom() {
 const getDecisionColor = (d) => d === 'CLEAR' ? 'emerald' : d === 'WARN' ? 'amber' : d === 'RESTRICT' ? 'red' : 'gray'
 const getDecisionIcon = (d) => d === 'CLEAR' ? CheckCircle : d === 'WARN' ? Clock : d === 'RESTRICT' ? XCircle : AlertTriangle
 
+function InputField({ label, field, placeholder, required, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
+        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-amber-500 focus:outline-none`}
+        placeholder={placeholder} />
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
 export default function PolicyLive() {
-  const [formData, setFormData] = useState(generateRandom)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-
-  useEffect(() => { if (showDecision) setSubmitting(false) }, [showDecision])
-
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
-
-  const handleChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }))
-  }
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandom)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
 
   const validateForm = () => {
     const e = {}
@@ -102,16 +99,6 @@ export default function PolicyLive() {
     }
   }
 
-  const InputField = ({ label, field, placeholder, required }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
-        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-amber-500 focus:outline-none`}
-        placeholder={placeholder} />
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -160,9 +147,9 @@ export default function PolicyLive() {
                   </select>
                   {errors.violationType && <p className="text-xs text-red-400 mt-1">{errors.violationType}</p>}
                 </div>
-                <InputField label="Compliance Score (20-100)" field="complianceScore" placeholder="20-100" />
-                <InputField label="Prior Violations (0-5)" field="priorViolations" placeholder="0-5" />
-                <InputField label="Linked Accounts (0-3)" field="linkedAccounts" placeholder="0-3" />
+                <InputField form={form} label="Compliance Score (20-100)" field="complianceScore" placeholder="20-100" />
+                <InputField form={form} label="Prior Violations (0-5)" field="priorViolations" placeholder="0-5" />
+                <InputField form={form} label="Linked Accounts (0-3)" field="linkedAccounts" placeholder="0-3" />
               </div>
             </div>
 

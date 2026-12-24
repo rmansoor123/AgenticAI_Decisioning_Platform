@@ -2,7 +2,7 @@
 /** Ruling FI2: per-label, per-direction early-exit allowlist from the gate slice's golden scores, its storage in the
  *  model card, and the backfill for the active model (stub lab client, temp dirs; no network, no weights). */
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { EARLY_EXIT_CRITERIA, earlyExitAllowlist, writeCardEarlyExit, readCard } from '../early-exit.js';

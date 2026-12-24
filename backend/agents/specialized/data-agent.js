@@ -12,7 +12,7 @@
 
 import { BaseAgent } from '../core/base-agent.js';
 import { db_ops } from '../../shared/common/database.js';
-import { getTableSchemas, executeSafeSQL } from '../tools/data-tools.js';
+import { getTableSchemas } from '../tools/data-tools.js';
 import { getDataPlaygroundAgent } from './data-playground-agent.js';
 import { getQueryFederationAgent } from './query-federation-agent.js';
 import { getFeatureEngineeringAgent } from './feature-engineering-agent.js';
@@ -21,13 +21,7 @@ let getKnowledgeBase = null;
 try {
   const mod = await import('../core/knowledge-base.js');
   getKnowledgeBase = mod.getKnowledgeBase;
-} catch (_) {}
-
-let eventBus = null;
-try {
-  const mod = await import('../../gateway/websocket/event-bus.js');
-  eventBus = mod.getEventBus();
-} catch (_) {}
+} catch (_) { /* ignored: best effort */ }
 
 export class DataAgent extends BaseAgent {
   constructor() {
@@ -347,7 +341,7 @@ export class DataAgent extends BaseAgent {
 
   // ─── TPAOR Overrides ────────────────────────────────────────────────────────
 
-  async think(input, context) {
+  async think(input, _context) {
     const analysis = {
       understanding: '',
       operationType: 'QUALITY_CHECK',
@@ -369,7 +363,7 @@ export class DataAgent extends BaseAgent {
           analysis.llmEnhanced = true;
           return analysis;
         }
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
     }
 
     // Fallback: keyword classification
@@ -445,7 +439,7 @@ export class DataAgent extends BaseAgent {
     return plan;
   }
 
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const toolResults = actions.filter(a => a.result);
     const successCount = toolResults.filter(a => a.result?.success !== false).length;
 

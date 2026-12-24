@@ -861,13 +861,11 @@ export function getOnboardingFeatureImportance() {
 /**
  * Calculate SHAP-like feature contributions for a prediction
  * @param {Object} features - Extracted onboarding features
- * @param {number} prediction - Model prediction score
+ * @param {number} _prediction - Model prediction score
  * @returns {Array} - Feature contributions sorted by absolute contribution
  */
-export function calculateOnboardingContributions(features, prediction) {
+export function calculateOnboardingContributions(features, _prediction) {
   const importance = getOnboardingFeatureImportance();
-  const baseValue = 0.5;
-  const outputDiff = prediction - baseValue;
 
   return importance.map((feat) => {
     const featureValue = features.normalized[feat.name] || 0;

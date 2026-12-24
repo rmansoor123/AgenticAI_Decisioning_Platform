@@ -276,7 +276,7 @@ export class ShippingRiskAgent extends BaseAgent {
           const m = result.content.match(/\{[\s\S]*?\}/);
           if (m) { const p = JSON.parse(m[0]); if (['APPROVE', 'FLAG', 'HOLD'].includes(p.action)) return { ...p, llmEnhanced: true }; }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     if (risk.score >= 61 || risk.criticalFactors > 0) return { action: 'HOLD', confidence: 0.90, reason: 'High shipping risk — holding for review' };

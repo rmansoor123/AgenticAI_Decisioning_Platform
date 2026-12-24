@@ -12,21 +12,15 @@ const API_BASE = '/api'
 
 export default function DataPlatform() {
   const location = useLocation()
-  const [activeTab, setActiveTab] = useState('ingestion')
+  // the URL decides the tab
+  const activeTab = ['ingestion', 'catalog', 'query'].find(t => location.pathname.includes(`/${t}`)) ?? 'ingestion'
   const [pipelines, setPipelines] = useState([])
   const [datasets, setDatasets] = useState([])
-  const [loading, setLoading] = useState(true)
 
   // New streaming/feature state
   const [streamingBackend, setStreamingBackend] = useState(null)
   const [pipelineStats, setPipelineStats] = useState(null)
   const [featureStats, setFeatureStats] = useState(null)
-
-  useEffect(() => {
-    if (location.pathname.includes('/ingestion')) setActiveTab('ingestion')
-    else if (location.pathname.includes('/catalog')) setActiveTab('catalog')
-    else if (location.pathname.includes('/query')) setActiveTab('query')
-  }, [location])
 
   useEffect(() => {
     const fetchData = async () => {
@@ -41,8 +35,6 @@ export default function DataPlatform() {
         if (datasetsData.success) setDatasets(datasetsData.data || [])
       } catch (error) {
         console.error('Error fetching data:', error)
-      } finally {
-        setLoading(false)
       }
     }
     fetchData()
@@ -83,11 +75,11 @@ export default function DataPlatform() {
     { label: 'Data Sources', value: '47', trend: '+2' }
   ]
 
-  const throughputData = Array.from({ length: 24 }, (_, i) => ({
+  const [throughputData] = useState(() => Array.from({ length: 24 }, (_, i) => ({
     time: `${i}:00`,
     realtime: Math.floor(Math.random() * 15000) + 10000,
     batch: Math.floor(Math.random() * 5000) + 2000
-  }))
+  })))
 
   const pipelineStages = pipelineStats?.stages || [
     { name: 'Ingest', messageCount: 0 },

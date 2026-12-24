@@ -306,7 +306,7 @@ router.get('/revenue', async (req, res) => {
 // POST /calculate — Calculate fees for a hypothetical transaction
 router.post('/calculate', async (req, res) => {
   try {
-    const { sellerId, amount, tier, feeType } = req.body;
+    const { sellerId, amount, tier } = req.body;
 
     if (!amount || amount <= 0) {
       return res.status(400).json({ success: false, error: 'Amount must be positive' });

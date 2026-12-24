@@ -6,7 +6,7 @@
 
 import { getKnowledgeBase } from '../knowledge-base.js';
 
-function runTests() {
+async function runTests() {
   let passed = 0;
   let failed = 0;
 
@@ -30,14 +30,14 @@ function runTests() {
     sellerId: 'S-100',
     domain: 'payments'
   };
-  const shortResult = kb.addDocumentWithChunks('transactions', shortRecord);
+  const shortResult = await kb.addDocumentWithChunks('transactions', shortRecord);
   assert(shortResult.documentId && shortResult.documentId.startsWith('DOC-'), `documentId starts with DOC- (got ${shortResult.documentId})`);
   assert(Array.isArray(shortResult.chunkIds), 'chunkIds is an array');
   assert(shortResult.chunkIds.length >= 1, `At least 1 chunkId (got ${shortResult.chunkIds.length})`);
 
   // ── Test 2: getParentDocument retrieves stored document ──
   console.log('\nTest 2: getParentDocument retrieves stored document');
-  const doc = kb.getParentDocument(shortResult.documentId);
+  const doc = await kb.getParentDocument(shortResult.documentId);
   assert(doc !== null, 'Document retrieved (not null)');
   assert(doc.documentId === shortResult.documentId, 'documentId matches');
   assert(doc.text === shortRecord.text, 'Full text preserved');
@@ -62,33 +62,33 @@ function runTests() {
     sellerId: 'S-200',
     domain: 'risk'
   };
-  const longResult = kb.addDocumentWithChunks('decisions', longRecord);
+  const longResult = await kb.addDocumentWithChunks('decisions', longRecord);
   assert(longResult.documentId.startsWith('DOC-'), 'Long document gets DOC- prefixed ID');
   assert(longResult.chunkIds.length > 1, `Multiple chunks for long text (got ${longResult.chunkIds.length})`);
 
   // Verify the full document is still retrievable
-  const longDoc = kb.getParentDocument(longResult.documentId);
+  const longDoc = await kb.getParentDocument(longResult.documentId);
   assert(longDoc !== null, 'Long document retrieved');
   assert(longDoc.text === longRecord.text, 'Full long text preserved without chunking');
 
   // ── Test 5: Chunks carry parentDocumentId field ──
   console.log('\nTest 5: Chunks carry parentDocumentId field');
   // Search for chunks by the sellerId used in the long record
-  const searchResults = kb.searchKnowledge('decisions', 'fraud pattern risk', { sellerId: 'S-200' });
+  const searchResults = await kb.searchKnowledge('decisions', 'fraud pattern risk', { sellerId: 'S-200' });
   const chunksWithParent = searchResults.filter(r => r.parentDocumentId === longResult.documentId);
   assert(chunksWithParent.length > 0, `Found chunks with parentDocumentId (got ${chunksWithParent.length})`);
 
   // ── Test 6: getParentDocument returns null for unknown document ──
   console.log('\nTest 6: getParentDocument returns null for unknown documentId');
-  const notFound = kb.getParentDocument('DOC-nonexistent-id');
+  const notFound = await kb.getParentDocument('DOC-nonexistent-id');
   assert(notFound === null, 'Returns null for unknown documentId');
 
   // ── Test 7: Invalid namespace throws error ──
   console.log('\nTest 7: Invalid namespace throws error');
   let threw = false;
   try {
-    kb.addDocumentWithChunks('invalid-namespace', { text: 'test' });
-  } catch (e) {
+    await kb.addDocumentWithChunks('invalid-namespace', { text: 'test' });
+  } catch {
     threw = true;
   }
   assert(threw, 'Throws for invalid namespace');
@@ -101,17 +101,17 @@ function runTests() {
 
   // ── Test 9: Document with empty text ──
   console.log('\nTest 9: Empty text record');
-  const emptyResult = kb.addDocumentWithChunks('transactions', { text: '' });
+  const emptyResult = await kb.addDocumentWithChunks('transactions', { text: '' });
   assert(emptyResult.documentId.startsWith('DOC-'), 'Empty text still gets a documentId');
   assert(emptyResult.chunkIds.length === 0, 'Empty text produces 0 chunks');
 
   // ── Test 10: Multiple documents are independent ──
   console.log('\nTest 10: Multiple documents are independent');
-  const doc1 = kb.addDocumentWithChunks('rules', { text: 'Document one content.', category: 'rule-update' });
-  const doc2 = kb.addDocumentWithChunks('rules', { text: 'Document two content.', category: 'rule-update' });
+  const doc1 = await kb.addDocumentWithChunks('rules', { text: 'Document one content.', category: 'rule-update' });
+  const doc2 = await kb.addDocumentWithChunks('rules', { text: 'Document two content.', category: 'rule-update' });
   assert(doc1.documentId !== doc2.documentId, 'Different documents get different IDs');
-  const retrieved1 = kb.getParentDocument(doc1.documentId);
-  const retrieved2 = kb.getParentDocument(doc2.documentId);
+  const retrieved1 = await kb.getParentDocument(doc1.documentId);
+  const retrieved2 = await kb.getParentDocument(doc2.documentId);
   assert(retrieved1.text === 'Document one content.', 'Document 1 text correct');
   assert(retrieved2.text === 'Document two content.', 'Document 2 text correct');
 
@@ -121,4 +121,7 @@ function runTests() {
   process.exit(failed > 0 ? 1 : 0);
 }
 
-runTests();
+runTests().catch(err => {
+  console.error('Test suite failed:', err);
+  process.exit(1);
+});

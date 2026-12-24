@@ -54,7 +54,7 @@ class ConfidenceCalibrator {
           }
         }
       }
-    } catch (err) {
+    } catch {
       // Graceful fallback — start with empty buckets
     }
   }
@@ -72,7 +72,7 @@ class ConfidenceCalibrator {
         })),
         updatedAt: new Date().toISOString()
       });
-    } catch (err) {
+    } catch {
       // Persist failure is non-fatal; in-memory state is still valid
     }
   }

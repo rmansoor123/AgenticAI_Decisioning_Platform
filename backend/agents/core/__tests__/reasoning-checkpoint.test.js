@@ -12,87 +12,87 @@ const checkpoint = getReasoningCheckpoint();
 
 // ── Test: Save and load checkpoint ──
 
-function testSaveAndLoad() {
+async function testSaveAndLoad() {
   const sessionId = 'TEST-SESSION-001';
-  checkpoint.save(sessionId, 'TEST_AGENT', 'think', { hypothesis: 'suspicious activity' });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'think', { hypothesis: 'suspicious activity' });
 
-  const loaded = checkpoint.load(sessionId);
+  const loaded = await checkpoint.load(sessionId);
   assert.ok(loaded, 'Should load saved checkpoint');
   assert.strictEqual(loaded.phase, 'think', 'Phase should match');
   assert.strictEqual(loaded.state.hypothesis, 'suspicious activity', 'State should match');
   assert.strictEqual(loaded.agentId, 'TEST_AGENT', 'Agent ID should match');
 
-  checkpoint.clear(sessionId);
+  await checkpoint.clear(sessionId);
   console.log('  [PASS] Save and load checkpoint');
 }
 
 // ── Test: Load returns latest phase ──
 
-function testLatestPhase() {
+async function testLatestPhase() {
   const sessionId = 'TEST-SESSION-002';
-  checkpoint.save(sessionId, 'TEST_AGENT', 'think', { step: 1 });
-  checkpoint.save(sessionId, 'TEST_AGENT', 'plan', { step: 2 });
-  checkpoint.save(sessionId, 'TEST_AGENT', 'act', { step: 3 });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'think', { step: 1 });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'plan', { step: 2 });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'act', { step: 3 });
 
-  const loaded = checkpoint.load(sessionId);
+  const loaded = await checkpoint.load(sessionId);
   assert.strictEqual(loaded.phase, 'act', 'Should return latest saved phase');
 
-  checkpoint.clear(sessionId);
+  await checkpoint.clear(sessionId);
   console.log('  [PASS] Load returns latest phase');
 }
 
 // ── Test: Load all returns ordered phases ──
 
-function testLoadAll() {
+async function testLoadAll() {
   const sessionId = 'TEST-SESSION-003';
-  checkpoint.save(sessionId, 'TEST_AGENT', 'think', { s: 1 });
-  checkpoint.save(sessionId, 'TEST_AGENT', 'plan', { s: 2 });
-  checkpoint.save(sessionId, 'TEST_AGENT', 'observe', { s: 3 });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'think', { s: 1 });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'plan', { s: 2 });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'observe', { s: 3 });
 
-  const all = checkpoint.loadAll(sessionId);
+  const all = await checkpoint.loadAll(sessionId);
   assert.strictEqual(all.length, 3, 'Should have 3 checkpoints');
   assert.strictEqual(all[0].phase, 'think', 'First should be think');
   assert.strictEqual(all[1].phase, 'plan', 'Second should be plan');
   assert.strictEqual(all[2].phase, 'observe', 'Third should be observe');
 
-  checkpoint.clear(sessionId);
+  await checkpoint.clear(sessionId);
   console.log('  [PASS] Load all returns ordered phases');
 }
 
 // ── Test: Clear removes all checkpoints ──
 
-function testClear() {
+async function testClear() {
   const sessionId = 'TEST-SESSION-004';
-  checkpoint.save(sessionId, 'TEST_AGENT', 'think', { data: 'test' });
-  checkpoint.save(sessionId, 'TEST_AGENT', 'plan', { data: 'test' });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'think', { data: 'test' });
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'plan', { data: 'test' });
 
-  checkpoint.clear(sessionId);
-  const loaded = checkpoint.load(sessionId);
+  await checkpoint.clear(sessionId);
+  const loaded = await checkpoint.load(sessionId);
   assert.strictEqual(loaded, null, 'Should return null after clear');
   console.log('  [PASS] Clear removes all checkpoints');
 }
 
 // ── Test: Can resume check ──
 
-function testCanResume() {
+async function testCanResume() {
   const sessionId = 'TEST-SESSION-005';
 
-  const noResume = checkpoint.canResume(sessionId);
+  const noResume = await checkpoint.canResume(sessionId);
   assert.strictEqual(noResume.resumable, false, 'Should not be resumable without checkpoint');
 
-  checkpoint.save(sessionId, 'TEST_AGENT', 'observe', { risk: 'high' });
-  const canResume = checkpoint.canResume(sessionId);
+  await checkpoint.save(sessionId, 'TEST_AGENT', 'observe', { risk: 'high' });
+  const canResume = await checkpoint.canResume(sessionId);
   assert.strictEqual(canResume.resumable, true, 'Should be resumable with checkpoint');
   assert.strictEqual(canResume.phase, 'observe', 'Should report current phase');
 
-  checkpoint.clear(sessionId);
+  await checkpoint.clear(sessionId);
   console.log('  [PASS] Can resume check');
 }
 
 // ── Test: Non-existent session returns null ──
 
-function testNonExistent() {
-  const loaded = checkpoint.load('NONEXISTENT-SESSION');
+async function testNonExistent() {
+  const loaded = await checkpoint.load('NONEXISTENT-SESSION');
   assert.strictEqual(loaded, null, 'Should return null for non-existent session');
   console.log('  [PASS] Non-existent session returns null');
 }
@@ -117,7 +117,7 @@ async function testInterrupt() {
   });
 
   const traceId = 'TRACE-HITL-TEST-001';
-  checkpoint.save(traceId, 'HITL_TEST', 'observe', {
+  await checkpoint.save(traceId, 'HITL_TEST', 'observe', {
     input: { type: 'test' },
     decision: 'REVIEW',
     riskScore: 75,
@@ -128,8 +128,30 @@ async function testInterrupt() {
   assert.strictEqual(result.interruptedPhase, 'observe', 'Should report interrupted phase');
   assert.strictEqual(result.resumeToken, traceId, 'Should return resume token');
 
-  checkpoint.clear(traceId);
+  await checkpoint.clear(traceId);
   console.log('  [PASS] Human-in-the-loop interrupt');
+}
+
+// ── Test: resume continues from the saved input ──
+
+async function testResume() {
+  const { default: BaseAgent } = await import('../base-agent.js');
+  const agent = new BaseAgent({ agentId: 'HITL_TEST', name: 'HITL Test Agent', role: 'Test agent' });
+  const token = 'TRACE-HITL-TEST-002';
+  await checkpoint.save(token, 'HITL_TEST', 'observe', { input: { type: 'resume-me' } });
+
+  let call = null;
+  agent.reason = async (input, context) => { call = { input, context }; return { success: true }; };
+  const result = await agent.resumeReasoning(token, 'looks fine');
+  assert.ok(result.success, 'Resume should succeed');
+  assert.deepStrictEqual(call.input, { type: 'resume-me' }, 'Should resume with the saved input');
+  assert.strictEqual(call.context.previousPhase, 'observe', 'Should report the saved phase');
+  assert.strictEqual(call.context.humanFeedback, 'looks fine', 'Should pass the feedback');
+  assert.strictEqual(await checkpoint.load(token), null, 'Should consume the checkpoint');
+
+  const missing = await agent.resumeReasoning('TRACE-DOES-NOT-EXIST');
+  assert.strictEqual(missing.success, false, 'Unknown token should not resume');
+  console.log('  [PASS] Resume from checkpoint');
 }
 
 // ── Run All ──
@@ -150,6 +172,7 @@ async function run() {
     testNonExistent,
     testStats,
     testInterrupt,
+    testResume,
   ];
 
   for (const test of tests) {

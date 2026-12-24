@@ -56,7 +56,7 @@ export class FXAgent {
           fromCurrency, toCurrency, fromAmount: amount, toAmount: convertedAmount,
           rate: ourRate, createdAt: new Date().toISOString()
         });
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
 
       return {
         sellerId, action: 'CONVERT', conversionId,

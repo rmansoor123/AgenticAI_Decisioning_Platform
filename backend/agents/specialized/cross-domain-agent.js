@@ -26,14 +26,12 @@ import { getKnowledgeBase } from '../core/knowledge-base.js';
 // Try to import graph queries for network peer lookup
 let graphNeighbors = null;
 try {
-  const graphTools = await import('../tools/graph-tools.js');
-  // Use the getNeighbors helper exposed by graph-tools
   const graphEngine = await import('../../graph/graph-engine.js');
   graphNeighbors = (sellerId, depth) => {
     const engine = graphEngine.getGraphEngine();
     return engine.getNeighbors(sellerId, depth);
   };
-} catch (e) {
+} catch {
   // Graph engine not available, that's okay
 }
 
@@ -196,7 +194,7 @@ export class CrossDomainCorrelationAgent extends AutonomousAgent {
                   }
                 }
               }
-            } catch (e) {
+            } catch {
               // Knowledge base search may fail, continue
             }
           }
@@ -283,7 +281,7 @@ export class CrossDomainCorrelationAgent extends AutonomousAgent {
             };
           }
 
-          const { nodes, edges } = graphNeighbors(sellerId, 2);
+          const { nodes } = graphNeighbors(sellerId, 2);
           const peers = nodes
             .filter(n => n.id !== sellerId)
             .map(n => ({
@@ -360,7 +358,7 @@ export class CrossDomainCorrelationAgent extends AutonomousAgent {
                   };
                 }
               }
-            } catch (e) {
+            } catch {
               // Fall through to rule-based prediction
             }
           }
@@ -457,7 +455,7 @@ export class CrossDomainCorrelationAgent extends AutonomousAgent {
             riskScore: Math.round(matchScore * 100),
             source: this.agentId
           }]);
-        } catch (e) {
+        } catch {
           // Knowledge base write failure is non-fatal
         }
 
@@ -493,7 +491,7 @@ export class CrossDomainCorrelationAgent extends AutonomousAgent {
             },
             priority: matchScore > 0.8 ? 3 : 2 // HIGH or NORMAL
           });
-        } catch (e) {
+        } catch {
           // Broadcast failure is non-fatal
         }
       }

@@ -28,7 +28,7 @@ export class SavingsAgent {
     try {
       const record = await db_ops.getById('seller_savings', 'seller_id', sellerId);
       account = record?.data || null;
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     const tierConfig = SAVINGS_TIERS[sellerTier] || SAVINGS_TIERS.New;
 
@@ -38,14 +38,14 @@ export class SavingsAgent {
         tier: sellerTier, createdAt: new Date().toISOString(),
         lastInterestDate: new Date().toISOString()
       };
-      try { await db_ops.insert('seller_savings', 'seller_id', sellerId, account); } catch (_) {}
+      try { await db_ops.insert('seller_savings', 'seller_id', sellerId, account); } catch (_) { /* ignored: best effort */ }
       this.stats.accounts++;
     }
 
     let result;
 
     switch (action) {
-      case 'STATUS':
+      case 'STATUS': {
         // Calculate accrued interest since last payment
         const daysSinceInterest = (Date.now() - new Date(account.lastInterestDate).getTime()) / 86400000;
         const accruedInterest = Math.round(account.balance * (tierConfig.apy / 365) * daysSinceInterest * 100) / 100;
@@ -56,13 +56,14 @@ export class SavingsAgent {
           minBalance: tierConfig.minBalance
         };
         break;
+      }
 
       case 'DEPOSIT':
         account.balance += amount;
         account.apy = tierConfig.apy;
         account.tier = sellerTier;
         this.stats.deposits++;
-        try { await db_ops.update('seller_savings', sellerId, account); } catch (_) {}
+        try { await db_ops.update('seller_savings', sellerId, account); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'DEPOSIT', amount, newBalance: account.balance, apy: tierConfig.apy };
         break;
 
@@ -73,20 +74,21 @@ export class SavingsAgent {
         }
         account.balance -= amount;
         this.stats.withdrawals++;
-        try { await db_ops.update('seller_savings', sellerId, account); } catch (_) {}
+        try { await db_ops.update('seller_savings', sellerId, account); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'WITHDRAW', approved: true, amount, newBalance: account.balance };
         break;
 
-      case 'PAY_INTEREST':
+      case 'PAY_INTEREST': {
         const days = (Date.now() - new Date(account.lastInterestDate).getTime()) / 86400000;
         const interest = Math.round(account.balance * (tierConfig.apy / 365) * days * 100) / 100;
         account.balance += interest;
         account.interestEarned += interest;
         account.lastInterestDate = new Date().toISOString();
         this.stats.interestPaid += interest;
-        try { await db_ops.update('seller_savings', sellerId, account); } catch (_) {}
+        try { await db_ops.update('seller_savings', sellerId, account); } catch (_) { /* ignored: best effort */ }
         result = { sellerId, action: 'PAY_INTEREST', interestAmount: interest, daysAccrued: Math.round(days), newBalance: account.balance, totalInterestEarned: account.interestEarned };
         break;
+      }
 
       default:
         result = { error: `Unknown action: ${action}` };

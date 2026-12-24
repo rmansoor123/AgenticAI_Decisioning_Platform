@@ -9,7 +9,6 @@ import { notifyAudit } from '../governance/notify.js';
 import { fakeQueryDb } from './helpers/fake-query-db.js';
 
 const auditDb = (opts = {}) => fakeQueryDb({ unique: { [AUDIT_TABLE]: ['seq', 'prevHash'] }, appendOnly: [AUDIT_TABLE], ...opts });
-const at = (ms) => () => Date.parse('2026-12-12T10:00:00.000Z') + ms;
 const EVENT = { type: 'control.kill_switch', actor: 'alice', subject: { kind: 'control', id: 'kill_switch' }, summary: { on: true, reason: 'storm' } };
 
 describe('canonical JSON (plan e ruling 3)', () => {

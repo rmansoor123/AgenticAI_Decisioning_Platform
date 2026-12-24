@@ -4,7 +4,7 @@ import cors from 'cors';
 import { safetyCorsDelegate } from './safety-cors.js';
 
 // Prevent crashes from unhandled promise rejections in background agents
-process.on('unhandledRejection', (reason, promise) => {
+process.on('unhandledRejection', (reason, _promise) => {
   console.error('[UNHANDLED REJECTION]', reason?.message || reason);
 });
 process.on('uncaughtException', (error) => {
@@ -470,7 +470,7 @@ app.use((req, res, next) => {
         endpoint: req.path, method: req.method,
         statusCode: res.statusCode, latencyMs: duration
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
   });
   next();
 });
@@ -525,7 +525,7 @@ initOFACScreening().catch(async err => {
 
 // Initialize Streaming Engine + Feature Store + Processors
 import { getStreamingBackend, getStreamingBackendType } from '../streaming/streaming-factory.js';
-import { getFeatureStoreBackend, getFeatureStoreBackendType } from '../streaming/feature-store-factory.js';
+import { getFeatureStoreBackend } from '../streaming/feature-store-factory.js';
 import { initStreamProcessors } from '../streaming/stream-processors.js';
 import { setStreamEngine } from './websocket/transaction-pipeline.js';
 
@@ -606,7 +606,7 @@ try {
         });
         console.log('Seeded onboarding threshold experiment');
       }
-    } catch (e) { /* best-effort */ }
+    } catch { /* best-effort */ }
 
   // Seed onboarding ML dataset in data catalog
   const existingDatasets = (await db_ops.getAll('datasets', 100, 0)).map(d => d.data);
@@ -1488,7 +1488,7 @@ app.use((req, res) => {
 });
 
 // Global error handler
-app.use((err, req, res, next) => {
+app.use((err, req, res, _next) => {
   console.error('Error:', err);
   res.status(500).json({
     success: false,

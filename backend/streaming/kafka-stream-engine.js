@@ -23,7 +23,7 @@ let eventBus = null;
 try {
   const mod = await import('../gateway/websocket/event-bus.js');
   eventBus = mod.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available; bridge disabled
 }
 
@@ -194,7 +194,7 @@ export class KafkaStreamEngine {
           partition: result.partition,
           offset: result.offset
         });
-      } catch (err) {
+      } catch {
         // Swallow bridge errors so they never disrupt the streaming pipeline
       }
     }
@@ -288,7 +288,7 @@ export class KafkaStreamEngine {
                   topic, partition, offset: message.offset
                 });
               }
-            } catch (e) { /* skip unparseable messages */ }
+            } catch { /* skip unparseable messages */ }
           }
         });
       } catch (err) {

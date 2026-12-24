@@ -145,7 +145,7 @@ router.post('/listings', async (req, res) => {
               decision, riskScore, reasoning, timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[ListingService] Completed: ${listingId} → ${decision} (risk: ${riskScore})`);
       })
@@ -165,7 +165,7 @@ router.post('/listings', async (req, res) => {
               error: error.message, timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -341,7 +341,7 @@ router.get('/stats', async (req, res) => {
 
       if (l.riskFlags) {
         Object.entries(l.riskFlags).forEach(([flag, value]) => {
-          if (value && stats.riskFlags.hasOwnProperty(flag)) {
+          if (value && Object.hasOwn(stats.riskFlags, flag)) {
             stats.riskFlags[flag]++;
           }
         });

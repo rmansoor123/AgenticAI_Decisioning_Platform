@@ -73,6 +73,23 @@ function StatCard({ icon: Icon, label, value, sub, color = 'blue' }) {
   )
 }
 
+function SortHeader({ field, children, sort }) {
+  const { sortField, handleSort } = sort
+  return (
+    <th
+      className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200 select-none"
+      onClick={() => handleSort(field)}
+    >
+      <span className="flex items-center gap-1">
+        {children}
+        {sortField === field && (
+          <ArrowUpDown className="w-3 h-3" />
+        )}
+      </span>
+    </th>
+  )
+}
+
 export default function BillingFees() {
   const [stats, setStats] = useState(null)
   const [fees, setFees] = useState([])
@@ -87,8 +104,7 @@ export default function BillingFees() {
   const [calcResult, setCalcResult] = useState(null)
   const [loading, setLoading] = useState(true)
 
-  const fetchAll = useCallback(async () => {
-    setLoading(true)
+  const fetchData = useCallback(async () => {
     try {
       const [statsRes, feesRes, revenueRes, accountsRes] = await Promise.all([
         fetch(`${API}/stats`).then(safeJson),
@@ -106,7 +122,10 @@ export default function BillingFees() {
     setLoading(false)
   }, [])
 
-  useEffect(() => { fetchAll() }, [fetchAll])
+  useEffect(() => {
+    const load = async () => { await fetchData() }
+    load()
+  }, [fetchData])
 
   const toggleExpand = async (sellerId) => {
     if (expandedSeller === sellerId) {
@@ -162,20 +181,6 @@ export default function BillingFees() {
   // Revenue bar chart data
   const maxTierRevenue = revenue ? Math.max(...Object.values(revenue.byTier || {}), 1) : 1
 
-  const SortHeader = ({ field, children }) => (
-    <th
-      className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200 select-none"
-      onClick={() => handleSort(field)}
-    >
-      <span className="flex items-center gap-1">
-        {children}
-        {sortField === field && (
-          <ArrowUpDown className="w-3 h-3" />
-        )}
-      </span>
-    </th>
-  )
-
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center">
@@ -224,7 +229,6 @@ export default function BillingFees() {
             </thead>
             <tbody className="divide-y divide-gray-800">
               {fees.map(f => {
-                const c = TIER_COLORS[f.tier] || TIER_COLORS.New
                 return (
                   <tr key={f.tier} className="hover:bg-gray-800/30 transition-colors">
                     <td className="px-6 py-3"><TierBadge tier={f.tier} /></td>
@@ -289,13 +293,13 @@ export default function BillingFees() {
             <thead className="bg-gray-800/50">
               <tr>
                 <th className="px-4 py-3 w-8"></th>
-                <SortHeader field="sellerId">Seller ID</SortHeader>
-                <SortHeader field="businessName">Business Name</SortHeader>
-                <SortHeader field="tier">Tier</SortHeader>
-                <SortHeader field="plan">Plan</SortHeader>
-                <SortHeader field="balance">Balance</SortHeader>
-                <SortHeader field="nextBillingDate">Next Billing</SortHeader>
-                <SortHeader field="totalCharged">Total Charged</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="sellerId">Seller ID</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="businessName">Business Name</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="tier">Tier</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="plan">Plan</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="balance">Balance</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="nextBillingDate">Next Billing</SortHeader>
+                <SortHeader sort={{ sortField, handleSort }} field="totalCharged">Total Charged</SortHeader>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-800">

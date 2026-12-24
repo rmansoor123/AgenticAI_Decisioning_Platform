@@ -36,7 +36,7 @@ class FeatureStoreRedis {
     if (redis && isRedisAvailable()) {
       redis.get(key).then(val => {
         if (val) {
-          try { this._syncCache.set(key, { features: JSON.parse(val), ts: Date.now() }); } catch (e) {}
+          try { this._syncCache.set(key, { features: JSON.parse(val), ts: Date.now() }); } catch { /* ignored: best effort */ }
         }
       }).catch(() => {});
     }
@@ -55,14 +55,14 @@ class FeatureStoreRedis {
     }
   }
 
-  async getFeaturesAsOf(entityId, group, timestamp) {
+  async getFeaturesAsOf(entityId, group, _timestamp) {
     this.stats.reads++;
     const redis = getRedisClient();
     if (!redis || !isRedisAvailable()) { this.stats.misses++; return null; }
     try {
       const val = await redis.get(this._key(entityId, group));
       if (val) { this.stats.hits++; return JSON.parse(val); }
-    } catch (e) {}
+    } catch { /* ignored: best effort */ }
     this.stats.misses++;
     return null;
   }

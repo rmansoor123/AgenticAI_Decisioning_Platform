@@ -1,6 +1,7 @@
 // src/pages/ato/SellerSecurityTimeline.jsx — Seller Security Timeline (spec §11, ATO-1). Admin token only; contact and bank
 // values arrive masked; user agents and cities are untrusted text and are rendered as React children only.
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Fingerprint, MonitorSmartphone, KeyRound, ListOrdered, Activity, ShieldCheck, Workflow, Lock } from 'lucide-react'
 import { atoRequest, hasAdminToken, BAND_CLASS } from '../../components/ato/atoApi'
@@ -23,10 +24,10 @@ export default function SellerSecurityTimeline() {
   const [error, setError] = useState(null)
   const admin = hasAdminToken()
   const validId = SELLER_ID_RE.test(sellerId || '')
+  useResetOnChange([sellerId, admin, validId].join('|'), () => setData(null))
   useEffect(() => {
     if (!admin || !validId) return
     let live = true
-    setData(null)
     atoRequest(`/sellers/${encodeURIComponent(sellerId)}/timeline`, { admin: true })
       .then(d => { if (live) { setData(d); setError(null) } })
       .catch(e => { if (live) setError(e.status === 404 ? 'This seller is not part of any simulator run.' : e.adminRequired ? 'The admin token was rejected (set it on the Review Queue page).' : e.message) })

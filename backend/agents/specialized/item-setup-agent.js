@@ -74,7 +74,7 @@ export class ItemSetupAgent extends BaseAgent {
     });
 
     this.registerTool('check_duplicate_product', 'Check title similarity against removed items using Jaccard', async (params) => {
-      const { title, sellerId } = params;
+      const { title } = params;
       if (!title) return { success: true, data: { duplicateFound: false, riskScore: 0, riskLevel: 'LOW' } };
 
       const removedItems = (await db_ops.getAll('item_setups', 10000, 0) || [])
@@ -244,7 +244,7 @@ export class ItemSetupAgent extends BaseAgent {
       try {
         const result = await this.llmClient.complete('You are the item setup authority. Return ONLY JSON: {"action":"APPROVE|FLAG|REJECT","confidence":0.0-1.0,"reason":"..."}', `Risk: ${risk.score}/100, Critical: ${risk.criticalFactors}\nFactors: ${factors.map(f => f.factor).join(', ')}`);
         if (result?.content) { const m = result.content.match(/\{[\s\S]*?\}/); if (m) { const p = JSON.parse(m[0]); if (['APPROVE', 'FLAG', 'REJECT'].includes(p.action)) return { ...p, llmEnhanced: true }; } }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
     if (risk.score >= 61 || risk.criticalFactors > 0) return { action: 'REJECT', confidence: 0.90, reason: 'High risk item — rejecting' };
     if (risk.score >= 31) return { action: 'FLAG', confidence: 0.75, reason: 'Moderate risk — flagged for review' };

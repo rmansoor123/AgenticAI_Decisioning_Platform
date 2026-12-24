@@ -13,16 +13,10 @@ const API_BASE = '/api'
 
 export default function DecisionEngine() {
   const location = useLocation()
-  const [activeTab, setActiveTab] = useState('rules')
+  // the URL decides the tab
+  const activeTab = ['rules', 'builder', 'execution'].find(t => location.pathname.includes(`/${t}`)) ?? 'rules'
   const [rules, setRules] = useState([])
-  const [loading, setLoading] = useState(true)
   const [expandedRule, setExpandedRule] = useState(null)
-
-  useEffect(() => {
-    if (location.pathname.includes('/rules')) setActiveTab('rules')
-    else if (location.pathname.includes('/builder')) setActiveTab('builder')
-    else if (location.pathname.includes('/execution')) setActiveTab('execution')
-  }, [location])
 
   useEffect(() => {
     const fetchRules = async () => {
@@ -32,8 +26,6 @@ export default function DecisionEngine() {
         if (data.success) setRules(data.data || [])
       } catch (error) {
         console.error('Error:', error)
-      } finally {
-        setLoading(false)
       }
     }
     fetchRules()

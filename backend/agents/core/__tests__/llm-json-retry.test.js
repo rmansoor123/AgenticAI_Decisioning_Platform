@@ -109,7 +109,7 @@ async function runTests() {
   // ── Test 10: completeWithJsonRetry triggers repair on bad first response ──
   console.log('\nTest 10: completeWithJsonRetry repair attempt on parse failure');
   let callCount = 0;
-  client.complete = async (sys, usr) => {
+  client.complete = async (_sys, _usr) => {
     callCount++;
     if (callCount === 1) {
       // First call: return non-JSON

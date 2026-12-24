@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   CreditCard, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Plus, RotateCcw
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
@@ -31,31 +31,29 @@ function generateRandom() {
 const getDecisionColor = (d) => d === 'APPROVE' ? 'emerald' : d === 'BLOCK' ? 'red' : d === 'CHALLENGE' ? 'amber' : 'gray'
 const getDecisionIcon = (d) => d === 'APPROVE' ? CheckCircle : d === 'BLOCK' ? XCircle : d === 'CHALLENGE' ? Clock : AlertTriangle
 
+function InputField({ label, field, placeholder, required, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
+        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-green-500 focus:outline-none`}
+        placeholder={placeholder} />
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
 export default function PaymentLive() {
-  const [formData, setFormData] = useState(generateRandom)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-
-  useEffect(() => { if (showDecision) setSubmitting(false) }, [showDecision])
-
-  const handleChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }))
-  }
-
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandom)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
 
   const validateForm = () => {
     const e = {}
@@ -96,16 +94,6 @@ export default function PaymentLive() {
     } catch (error) { setResult({ success: false, error: error.message }); setSubmitting(false) }
   }
 
-  const InputField = ({ label, field, placeholder, required }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <input type="text" value={formData[field]} onChange={(e) => handleChange(field, e.target.value)}
-        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${errors[field] ? 'border-red-500' : 'border-gray-700'} focus:border-green-500 focus:outline-none`}
-        placeholder={placeholder} />
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -145,9 +133,9 @@ export default function PaymentLive() {
                   </select>
                   {errors.sellerId && <p className="text-xs text-red-400 mt-1">{errors.sellerId}</p>}
                 </div>
-                <InputField label="Amount ($)" field="amount" placeholder="0.00" required />
-                <InputField label="Card BIN (6 digits)" field="cardBin" placeholder="411111" required />
-                <InputField label="Card Last 4" field="cardLast4" placeholder="1234" required />
+                <InputField form={form} label="Amount ($)" field="amount" placeholder="0.00" required />
+                <InputField form={form} label="Card BIN (6 digits)" field="cardBin" placeholder="411111" required />
+                <InputField form={form} label="Card Last 4" field="cardLast4" placeholder="1234" required />
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">Payment Type *</label>
                   <select value={formData.paymentType} onChange={(e) => handleChange('paymentType', e.target.value)}
@@ -170,7 +158,7 @@ export default function PaymentLive() {
                     {countries.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </div>
-                <InputField label="Device Fingerprint" field="deviceFingerprint" placeholder="FP-XXXXX" />
+                <InputField form={form} label="Device Fingerprint" field="deviceFingerprint" placeholder="FP-XXXXX" />
               </div>
             </div>
 

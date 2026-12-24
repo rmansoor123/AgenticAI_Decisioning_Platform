@@ -9,7 +9,7 @@ class EvalFramework {
     this.stats = { evals: 0, agentsEvaluated: 0 };
   }
 
-  async evaluateAgent(agentFn, tasks, envConfig) {
+  async evaluateAgent(agentFn, tasks, _envConfig) {
     const evalId = `EVAL-${Date.now().toString(36).toUpperCase()}`;
     const startTime = Date.now();
     const results = [];
@@ -54,7 +54,7 @@ class EvalFramework {
     const db_ops = getDbOps();
     try {
       await db_ops.insert('eval_results', 'eval_id', evalId, evalResult);
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return evalResult;
   }

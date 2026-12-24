@@ -115,7 +115,7 @@ router.post('/evaluate', async (req, res) => {
 // Batch evaluation
 router.post('/evaluate/batch', async (req, res) => {
   try {
-    const { transactions, dryRun = false } = req.body;
+    const { transactions } = req.body;
     const startTime = Date.now();
 
     const rules = (await db_ops.getAll('rules', 1000, 0)).map(r => r.data)
@@ -301,7 +301,7 @@ router.get('/health', async (req, res) => {
 });
 
 // Shared rule evaluation functions (extracted for reuse by platform-integrator)
-import { evaluateRule, calculateRiskScore, getNestedValue, mapActionToDecision } from './rule-evaluator.js';
+import { evaluateRule, calculateRiskScore, mapActionToDecision } from './rule-evaluator.js';
 
 async function createCaseFromDecision(decision, triggeredRules, transaction) {
   const caseId = `CASE-${uuidv4().substring(0, 10).toUpperCase()}`;

@@ -38,7 +38,7 @@ class DataProcessingPipeline {
             failed++;
           }
           processed++;
-        } catch (err) {
+        } catch {
           failed++;
           processed++;
         }
@@ -69,7 +69,7 @@ class DataProcessingPipeline {
         latencyMs: Date.now() - startTime,
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       runId, stages: stageResults,
@@ -90,7 +90,7 @@ class DataProcessingPipeline {
           data: { crawledAt: new Date().toISOString(), sourceVerified: true }
         };
 
-      case 'EXTRACT':
+      case 'EXTRACT': {
         // Extract structured fields from raw content
         const content = doc.content || '';
         const wordCount = content.split(/\s+/).length;
@@ -103,8 +103,9 @@ class DataProcessingPipeline {
             extractedAt: new Date().toISOString()
           }
         };
+      }
 
-      case 'CLEAN':
+      case 'CLEAN': {
         // Remove PII, toxic content, duplicates, low-quality
         let cleanContent = doc.content || '';
         const cleaningActions = [];
@@ -135,8 +136,9 @@ class DataProcessingPipeline {
             cleanedAt: new Date().toISOString()
           }
         };
+      }
 
-      case 'LABEL':
+      case 'LABEL': {
         // Auto-label with categories, quality tiers, and difficulty
         const text = doc.cleanedContent || doc.content || '';
         const autoLabels = [];
@@ -166,8 +168,9 @@ class DataProcessingPipeline {
             labeledAt: new Date().toISOString()
           }
         };
+      }
 
-      case 'VALIDATE':
+      case 'VALIDATE': {
         // Final validation -- check all required fields present and quality meets threshold
         const hasContent = (doc.cleanedContent || doc.content || '').length > 0;
         const hasLabels = (doc.autoLabels || doc.labels || []).length > 0;
@@ -187,6 +190,7 @@ class DataProcessingPipeline {
             readyForTraining: validationErrors.length === 0
           }
         };
+      }
 
       default:
         return { passed: true, data: {} };

@@ -94,7 +94,7 @@ class PlatformIntegrator {
   /**
    * ML Inference enrichment
    */
-  async _enrichML(agentId, domain, input, observeResult) {
+  async _enrichML(agentId, domain, input, _observeResult) {
     try {
       let extracted, mlResult, decisionResult, modelId;
 
@@ -192,7 +192,7 @@ class PlatformIntegrator {
         latencyMs: mlResult.latencyMs || 0,
         enrichedRiskFactors
       };
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -263,7 +263,7 @@ class PlatformIntegrator {
       });
 
       return { triggeredRules, ruleRiskScore, enrichedRiskFactors };
-    } catch (e) {
+    } catch {
       return { triggeredRules: [], ruleRiskScore: 0, enrichedRiskFactors: [] };
     }
   }
@@ -299,7 +299,7 @@ class PlatformIntegrator {
         variantName: assignment.variantName,
         config: assignment.config
       };
-    } catch (e) {
+    } catch {
       return null;
     }
   }

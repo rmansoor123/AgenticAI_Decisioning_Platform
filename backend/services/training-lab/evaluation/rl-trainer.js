@@ -78,7 +78,7 @@ class RLTrainer {
         policy: normalizedPolicy,
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       runId, domain,

@@ -62,10 +62,8 @@ export default function Onboarding() {
   const generateMockSeller = () => {
     const countries = ['US', 'UK', 'CA', 'DE', 'FR', 'NG', 'RO', 'PK']
     const categories = ['Electronics', 'Fashion', 'Home & Garden', 'Sports', 'Automotive', 'Health & Beauty']
-    const riskLevels = ['LOW', 'MEDIUM', 'HIGH']
     
     const country = countries[Math.floor(Math.random() * countries.length)]
-    const isHighRiskCountry = ['NG', 'RO', 'PK'].includes(country)
     const kycVerified = Math.random() > 0.2
     const bankVerified = Math.random() > 0.15
     const emailDomain = Math.random() > 0.9 ? 'tempmail.com' : 'example.com'

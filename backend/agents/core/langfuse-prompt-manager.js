@@ -87,7 +87,7 @@ class LangfusePromptManager {
           }
           return { content, source: 'langfuse', version: prompt.version, name };
         }
-      } catch (err) {
+      } catch {
         // Langfuse unavailable — fall through to local
       }
     }
