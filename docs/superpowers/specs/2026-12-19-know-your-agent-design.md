@@ -120,7 +120,7 @@ Every table carries `runId` and `simulated`; migrations idempotent with an `init
 - **Replay:** nonce hash stored in Redis with TTL = window; a seen nonce is `invalid`. Redis unavailable → `unverified` with code `replay_check_unavailable` (never `verified`).
 - **Key lifecycle:** register (operator-authenticated), rotate (overlap window), revoke (operator or analyst); verification uses the key status at the request's `created` time and rejects keys outside validity.
 - **Mandate:** canonical JSON (sorted keys, fixed number format) signed by the principal credential; scope = per-purchase cap, cumulative cap, currency, counterparty list and/or categories (every list present must match), expiry. Each agent checkout reserves against the mandate under a lock; concurrent checkouts cannot exceed the cumulative cap. Revocation is immediate.
-- **Trust result:** `invalid` (any cryptographic or mandate failure), `unverified` (no signature, unknown agent, operator not active, dependency unavailable), `verified` (all checks pass). Reason codes only; deterministic; no LLM.
+- **Trust result:** `invalid` (any cryptographic or mandate failure), `unverified` (no signature, unknown agent, operator not active, dependency unavailable), `verified` (all checks pass). Reason codes only; deterministic; no LLM. A `restricted` operator's agents still verify; the restriction is in the verdict's codes for later policies to use, and `pending` or `suspended` operators count as not active.
 - **Ingress route:** off unless `KYA_INGRESS_ENABLED=true`; signature is the only authentication; rate-limited per key id and per IP hash; body size bounded; responds with codes only.
 
 ## 6. Detection and policies (K2, K3)
