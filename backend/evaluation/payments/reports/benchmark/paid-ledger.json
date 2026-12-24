@@ -1,0 +1,21 @@
+{
+  "version": "pay-paid-ledger-v1",
+  "totalUsd": 0.14530275,
+  "runs": {
+    "PBR-ad8df054-rules_agent": {
+      "spentUsd": 0.0208371,
+      "startedAt": "2026-12-23T23:50:14.296Z",
+      "status": "running",
+      "config": "rules_agent",
+      "updatedAt": "2026-12-23T23:53:34.459Z"
+    },
+    "PBR-ea140480-rules_agent": {
+      "spentUsd": 0.12446565,
+      "startedAt": "2026-12-23T23:54:50.746Z",
+      "status": "complete",
+      "config": "rules_agent",
+      "updatedAt": "2026-12-24T00:14:59.117Z",
+      "finishedAt": "2026-12-24T00:14:59.449Z"
+    }
+  }
+}

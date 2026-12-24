@@ -1,0 +1,278 @@
+{
+  "version": "pay-benchmark-v1",
+  "config": "rules_agent",
+  "seeds": [
+    1801,
+    1802,
+    1803,
+    1804,
+    1805,
+    1806
+  ],
+  "dataset": {
+    "buyers": 150,
+    "merchants": 20,
+    "minutes": 60,
+    "historyDays": 14
+  },
+  "complete": true,
+  "frozen": {
+    "weightsVersion": "pay-weights-v0",
+    "actionsVersion": "pay-actions-v2",
+    "campaignVersion": "pay-campaign-v1",
+    "featuresVersion": "pay-features-v1",
+    "model": "pay-risk-v1 (staging ONNX)",
+    "modelSha256": "4d6eaa17c20f1fdae3581dae5b63122dbef6cffe30f9db0fcff22afe8bd617c1",
+    "bandsModel": {
+      "greyFrom": 10,
+      "highFrom": 71
+    }
+  },
+  "posture": "enforced: the four TS-PAY action policies at block in a private registry; TS-PAY-MODEL at block only in rules_model and all",
+  "setup": {
+    "model": "shadow",
+    "campaigns": true,
+    "agent": true
+  },
+  "analystPolicy": "submit_manual",
+  "checks": {
+    "vectorMismatches": 0,
+    "modelUnavailable": 0,
+    "bandMismatches": 0,
+    "disputeEpisodesIncomplete": 0
+  },
+  "metrics": {
+    "checkouts": 4123,
+    "legitimate": 3589,
+    "fraudCheckouts": 534,
+    "detectionByPattern": {
+      "card_testing": {
+        "labels": 6,
+        "detected": 6,
+        "rate": 1
+      },
+      "bin_attack": {
+        "labels": 6,
+        "detected": 6,
+        "rate": 1
+      },
+      "stolen_card": {
+        "labels": 22,
+        "detected": 18,
+        "rate": 0.8182
+      },
+      "reshipping_ring": {
+        "labels": 6,
+        "detected": 6,
+        "rate": 1
+      },
+      "friendly_fraud": {
+        "labels": 18,
+        "detected": 1,
+        "rate": 0.0556
+      },
+      "ato_linked_spend": {
+        "labels": 15,
+        "detected": 15,
+        "rate": 1
+      }
+    },
+    "fraudBlockedUsd": {
+      "total": 6664.61,
+      "observed": 327.91,
+      "simulated": 6336.7,
+      "count": 83,
+      "fraudUsd": 81197.19
+    },
+    "threeDsPer1000Legit": {
+      "all": 45.6952,
+      "netNew": 22.0117,
+      "challenges": 164,
+      "netNewChallenges": 79,
+      "challengeFailures": 4
+    },
+    "falseDeclines": {
+      "count": 16,
+      "per1000": 4.4581,
+      "usd": 4938.89
+    },
+    "chargebackRate": {
+      "chargebacks": 65,
+      "coverageForced": 13,
+      "authorizedApproved": 3182,
+      "rate": 0.0204,
+      "rateNatural": 0.0163,
+      "byPattern": {
+        "benign": {
+          "chargebacks": 30,
+          "authorized": 3121,
+          "rate": 0.0096
+        },
+        "card_testing": {
+          "chargebacks": 1,
+          "authorized": 9,
+          "rate": 0.1111
+        },
+        "bin_attack": {
+          "chargebacks": 0,
+          "authorized": 3,
+          "rate": 0
+        },
+        "stolen_card": {
+          "chargebacks": 2,
+          "authorized": 8,
+          "rate": 0.25
+        },
+        "reshipping_ring": {
+          "chargebacks": 9,
+          "authorized": 16,
+          "rate": 0.5625
+        },
+        "friendly_fraud": {
+          "chargebacks": 16,
+          "authorized": 16,
+          "rate": 1
+        },
+        "ato_linked_spend": {
+          "chargebacks": 7,
+          "authorized": 9,
+          "rate": 0.7778
+        }
+      }
+    },
+    "disputeWinRate": {
+      "disputes": 65,
+      "decided": 65,
+      "won": 27,
+      "rate": 0.4154,
+      "decidedBy": "simulated_issuer"
+    },
+    "reviewLoadPer1000": 24.9818,
+    "model": {
+      "mode": "shadow",
+      "vectorsChecked": 4123,
+      "vectorMismatches": 0,
+      "modelUnavailable": 0,
+      "scoredCheckouts": 4123,
+      "raisedCheckouts": 0,
+      "wouldRaiseCheckouts": 157
+    },
+    "campaigns": {
+      "enabled": true,
+      "detected": 16,
+      "attack": 6,
+      "falseCampaigns": 10,
+      "mixed": 0,
+      "precision": 0.375,
+      "ticks": 2485,
+      "boostedCheckouts": 11,
+      "benignBoosted": 11
+    },
+    "reviewer": {
+      "queued": 436,
+      "done": 48,
+      "escalated": 0,
+      "skipped": 388,
+      "skippedBy": {
+        "run_cap": 388
+      },
+      "stored": 436,
+      "raised": 0,
+      "capRefused": 0,
+      "maxPerRun": 8
+    }
+  },
+  "model": {
+    "mode": "shadow",
+    "vectorsChecked": 4123,
+    "vectorMismatches": 0,
+    "modelUnavailable": 0,
+    "scoredCheckouts": 4123,
+    "raisedCheckouts": 0,
+    "wouldRaiseCheckouts": 157
+  },
+  "campaigns": {
+    "enabled": true,
+    "detected": 16,
+    "attack": 6,
+    "falseCampaigns": 10,
+    "mixed": 0,
+    "precision": 0.375,
+    "ticks": 2485,
+    "boostedCheckouts": 11,
+    "benignBoosted": 11
+  },
+  "reviewer": {
+    "queued": 436,
+    "done": 48,
+    "escalated": 0,
+    "skipped": 388,
+    "skippedBy": {
+      "run_cap": 388
+    },
+    "stored": 436,
+    "raised": 0,
+    "capRefused": 0,
+    "maxPerRun": 8
+  },
+  "paid": {
+    "maxUsd": 1,
+    "spentUsd": 0.124466,
+    "capRefused": 0,
+    "ledgerTotalUsd": 0.145303
+  },
+  "tritonParity": null,
+  "skipped": [],
+  "networkThresholds": [
+    {
+      "program": "Visa Acquirer Monitoring Program (VAMP, 2025)",
+      "metric": "dispute and fraud ratio",
+      "threshold": null,
+      "verification": "unverified",
+      "note": "From general knowledge, not a repository source; the 2025 program replaced VDMP/VFMP. Verify against the current Visa rules before use."
+    },
+    {
+      "program": "Visa Dispute Monitoring Program (VDMP, legacy) standard threshold",
+      "metric": "chargeback rate and count per month",
+      "threshold": {
+        "rate": 0.009,
+        "count": 100
+      },
+      "verification": "unverified",
+      "note": "From general knowledge, not a repository source. Verify before use."
+    },
+    {
+      "program": "Mastercard Excessive Chargeback Program (ECP) excessive threshold",
+      "metric": "chargeback rate and count per month",
+      "threshold": {
+        "rate": 0.015,
+        "count": 100
+      },
+      "verification": "unverified",
+      "note": "From general knowledge, not a repository source. Verify before use."
+    }
+  ],
+  "disclosures": [
+    "3ds_counterfactual_label_derived",
+    "as_configured_would_have",
+    "ato_linked_spend_own_card_impostor_table",
+    "simulated_data_only",
+    "issuer_decisions_simulated",
+    "agent_escalated_by_platform_calibrator_pol_004"
+  ],
+  "limitations": [
+    "Trained and tested on simulated checkouts only (seeded simulator worlds); no real card or buyer data.",
+    "Held-out test campaigns are new instances of the six simulator attack templates that also appear in training: the test measures recall on known attack shapes, not on new ones (see leaveOnePatternOut).",
+    "Friendly fraud is a genuine purchase by the card holder and looks like the holder's own purchase at checkout by construction; it is labelled only through a lost dispute (see the friendly_fraud numbers below).",
+    "Dispute labels come from the SIMULATED issuer (a model of evidence strength, not a card network): a benign checkout can carry a dispute label (label noise, counted in labels.benignWithDisputeLabel).",
+    "Features are the deterministic scorer signals (features.json pay-features-v1); campaign membership and Redis counters are not model features.",
+    "Shadow by default: the score is recorded beside the deterministic score and changes no decision until a human promotes TS-PAY-MODEL; even then it can raise a band at most to high and never lowers one.",
+    "Per-pattern numbers rest on ten test worlds (a handful of labels per pattern): coarse estimates.",
+    "Friendly fraud on the test split: full-model AUC vs benign 0.6703 over 32 checkouts, of which only 3 carry a positive (dispute) label; without friendly-fraud training rows (leave-one-pattern-out) it is 0.5009. The model has no reliable friendly-fraud signal at checkout: treat the difference as noise.",
+    "Label noise: 4 benign checkouts (no ground-truth label) carry a positive dispute label from the simulated issuer (train 2, validation 2, test 0, calibration 0); dispute-only positives per split: train 17, validation 4, test 3, calibration 3 (see labelNoise).",
+    "Calibration benign grey/high rates are in-sample for the band choice (the bands were picked on these benign rows); validation and test are the out-of-sample estimates.",
+    "Six seeds; per-pattern detection counts are small.",
+    "The grey-zone agent reviews at most 8 grey checkouts per seed (cost cap): agent rows measure a sample, not every grey checkout.",
+    "The chargeback rate counts the simulator's coverage-floor chargebacks (one forced legitimate chargeback per missing reason category); rateNatural excludes them."
+  ]
+}
