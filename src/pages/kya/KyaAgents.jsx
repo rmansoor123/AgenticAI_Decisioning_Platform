@@ -29,7 +29,7 @@ export function AgentsTable({ agents, records, disabled = false, onRevoke }) {
         {agents.flatMap(a => (a.keys.length ? a.keys : [null]).map((k, i) => (
           <tr key={`${a.agentId}-${k?.keyRef ?? 'none'}`} className="border-t border-gray-800">
             <td className="px-3 py-2 font-mono">{i === 0 ? a.agentId : <span className="sr-only">{a.agentId}</span>}</td><td className="font-mono">{i === 0 ? a.operatorId : ''}</td>
-            <td>{i === 0 ? a.purpose : ''}</td><td>{i === 0 ? a.categories.join(', ') : ''}</td>
+            <td className="pr-3">{i === 0 ? a.purpose : ''}</td><td className="pr-3">{i === 0 ? a.categories.join(', ') : ''}</td>
             <td className="font-mono">{k?.keyRef ?? '—'}</td>
             <td>{k ? <KeyStatus k={k} /> : '—'}</td>
             <td>{k ? validity(k) : '—'}</td>
