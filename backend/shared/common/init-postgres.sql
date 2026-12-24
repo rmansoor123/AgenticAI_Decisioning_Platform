@@ -834,3 +834,69 @@ CREATE INDEX IF NOT EXISTS idx_pay_campaigns_status_last ON pay_campaigns ((data
 CREATE INDEX IF NOT EXISTS idx_pay_campaigns_last ON pay_campaigns ((data->>'lastSeenAt'));
 CREATE INDEX IF NOT EXISTS idx_pay_campaigns_run ON pay_campaigns ((data->>'runId'));
 CREATE INDEX IF NOT EXISTS idx_pay_campaigns_runids ON pay_campaigns USING GIN ((data->'runIds') jsonb_path_ops);
+
+-- Know Your Agent K1 (migration 030): operators, agents, keys, principal credentials, mandates, the signed-request log, ground truth
+CREATE TABLE IF NOT EXISTS kya_operators (
+    operator_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_operators_status ON kya_operators ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_operators_run ON kya_operators ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_agents (
+    agent_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_agents_operator ON kya_agents ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_agents_status ON kya_agents ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_agents_run ON kya_agents ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_keys (
+    key_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_keys_ref ON kya_keys ((data->>'keyRef'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_operator ON kya_keys ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_agent ON kya_keys ((data->>'agentId'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_status ON kya_keys ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_run ON kya_keys ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_principal_credentials (
+    credential_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_principal_credentials_principal ON kya_principal_credentials ((data->>'principalHash'));
+CREATE INDEX IF NOT EXISTS idx_kya_principal_credentials_status ON kya_principal_credentials ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_principal_credentials_run ON kya_principal_credentials ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_mandates (
+    mandate_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_agent ON kya_mandates ((data->>'agentId'));
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_credential ON kya_mandates ((data->>'credentialId'));
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_status ON kya_mandates ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_run ON kya_mandates ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_requests (
+    request_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_requests_ts ON kya_requests ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_verdict_ts ON kya_requests ((data->>'verdict'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_agent_ts ON kya_requests ((data->>'agentId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_run ON kya_requests ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_ground_truth (
+    label_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_ground_truth_run ON kya_ground_truth ((data->>'runId'));

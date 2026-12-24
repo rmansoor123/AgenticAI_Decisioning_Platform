@@ -258,7 +258,14 @@ function getIdField(table) {
     pay_dispute_evidence: 'evidence_id',
     pay_losses: 'loss_id',
     financial_ledger: 'entry_id',
-    pay_campaigns: 'campaign_id'
+    pay_campaigns: 'campaign_id',
+    kya_operators: 'operator_id',
+    kya_agents: 'agent_id',
+    kya_keys: 'key_id',
+    kya_principal_credentials: 'credential_id',
+    kya_mandates: 'mandate_id',
+    kya_requests: 'request_id',
+    kya_ground_truth: 'label_id'
   };
   return idFields[table] || 'id';
 }
