@@ -95,7 +95,7 @@ Each: **decision** — why — cost if wrong.
 
 13. **Principal channel.** Principal credentials are enrolled by the platform's own account system — in K1 only in process (simulator CLI, tests, the integration suite), **no route**: the raw principal id becomes `principalHash` (`kpr_`, `KYA_HASH_KEY`) and `principalMask` (`BYR-…WXYZ`) and is never stored. A mandate is a principal-signed document `{ v: 1, credentialId, agentId, currency, perPurchaseCapCents, cumulativeCapCents, counterparties?, categories?, issuedAt, expiresAt, nonce }` (integers in cents ≤ 10,000,000, per-purchase ≤ cumulative, sorted unique scope lists ≤ 50, ISO-8601 UTC milliseconds, lifetime ≤ 90 d, at least one of counterparties / categories, currency in EUR/GBP/USD, categories from the KYA vocabulary), signed over `"kya-mandate-v1\n" + canonicalJson(doc)`; the agent presents it (`POST /api/kya/agent/mandates`, agent-signed); `mandateId = KMD-` + letters of `sha256(canonicalJson(doc))` (idempotent). Revocation is a principal-signed statement `{ v, mandateId, credentialId, revokedAt, nonce }` over `"kya-mandate-revocation-v1\n" + …` posted to `POST /api/kya/agent/mandates/:mandateId/revoke` (no agent signature: the principal's signature is the authentication; window 60 s / 5 s on `revokedAt`; nonce replay). Mandate edits = a new mandate plus a revocation. — Spec §4/§5/R7. — Cost if wrong: an enrolment route (with the account system's authentication) is a K2+ addition.
 
-14. **Reservation semantics.** `checkout` body exactly `{ mandateId, checkoutRef, amountCents, currency, counterparty, category }`; reservation id `KRS-` + letters of `sha256(mandateId:checkoutRef)`: the same `checkoutRef` with the same amount, counterparty and category is `reservation_existing` (no second spend), with any of the three different `idempotency_conflict` (amended 2026-12-23: comparing the amount alone let one reservation cover purchases from several counterparties). Scope checks (status, expiry at verification time, agent, currency, per-purchase cap, counterparty-or-category) and the cumulative cap run under the per-mandate lock (`keyed-lock.js`, in process, single gateway) together with revocation; ≤ 500 reservations per mandate (`reservations_full`). **K1 never releases a reservation** (no checkout outcome until K2/K4). The concurrency proof is at the service level on a slow memory db (guaranteed interleaving) with a lock-free control that overspends (the test can fail), plus 50 parallel HTTP checkouts end to end. — R7. — Cost if wrong: a second gateway instance would need a database-level reservation (documented known limit).
+14. **Reservation semantics.** `checkout` body exactly `{ mandateId, checkoutRef, amountCents, currency, counterparty, category }`; reservation id `KRS-` + letters of `sha256(mandateId:checkoutRef)`: the same `checkoutRef` with the same amount, counterparty and category is `reservation_existing` (no second spend), with any of the three different `idempotency_conflict` (amended 2026-12-23: comparing the amount alone let one reservation cover purchases from several counterparties). Scope checks (status, expiry at verification time, agent, currency, per-purchase cap, and every scope list the mandate carries: with both a counterparty and a category list a purchase must match both, amended 2026-12-23) and the cumulative cap run under the per-mandate lock (`keyed-lock.js`, in process, single gateway) together with revocation; ≤ 500 reservations per mandate (`reservations_full`). **K1 never releases a reservation** (no checkout outcome until K2/K4). The concurrency proof is at the service level on a slow memory db (guaranteed interleaving) with a lock-free control that overspends (the test can fail), plus 50 parallel HTTP checkouts end to end. — R7. — Cost if wrong: a second gateway instance would need a database-level reservation (documented known limit).
 
 15. **What is stored where.** `kya_requests` row: `requestId, ts, route, verdict, codes, keyId, keyRef, nonceHash, created, expires, components, operatorId, agentId, mandateId, reservationId, ref, httpStatus, verifyMs, totalMs, runId, simulated` — no body, no principal, no IP, no nonce. Operators: hashes + country + KYB codes. Keys: public JWK `{kty,crv,x}` only (any `d` refused at the JWK parser and stripped by the store). Mandates: masked principal, principal hash, scope, canonical document and signature (K4 evidence; admin only). Every store writes a fixed field list (`stores.js` `STORE_FIELDS`). Kafka and logs: ids and codes only (ruling 16). Admin views: masked principal, `keyRef`, counts of counterparties; the public JWKs only on the admin key directory. Ids: `KOP-`, `KAG-`, `KKY-`, `KPC-`, `KMD-`, `KRQ-`, `KRS-`, `KEV-`, `KGT-` + 16 letters A–P (hash-derived or random; never a digit run, never a label). — R8. — Cost if wrong: a field added later must be added to the whitelist and its test on purpose.
 
@@ -1480,7 +1480,9 @@ describe('scope', () => {
     expect(scopeCodes(m(), q({ amountCents: 15001 }))).toEqual(['over_per_purchase_cap']);
     expect(scopeCodes(m(), q({ category: 'toys' }))).toEqual(['category_out_of_scope']);
     const both = m({ scope: { currency: 'USD', perPurchaseCapCents: 15000, cumulativeCapCents: 50000, categories: ['electronics'], counterparties: ['SLR-B'] } });
-    expect(scopeCodes(both, q({ category: 'toys', counterparty: 'SLR-B' }))).toEqual([]);
+    expect(scopeCodes(both, q({ counterparty: 'SLR-B' }))).toEqual([]);
+    expect(scopeCodes(both, q({ category: 'toys', counterparty: 'SLR-B' }))).toEqual(['category_out_of_scope']);
+    expect(scopeCodes(both, q())).toEqual(['counterparty_out_of_scope']);
     expect(scopeCodes(both, q({ category: 'toys' }))).toEqual(['counterparty_out_of_scope', 'category_out_of_scope']);
   });
 });
@@ -1586,12 +1588,9 @@ export function scopeCodes(m, { agentId, amountCents, currency, counterparty, ca
   if (currency !== m.scope.currency) codes.push('currency_mismatch');
   if (amountCents > m.scope.perPurchaseCapCents) codes.push('over_per_purchase_cap');
   const cps = m.scope.counterparties; const cats = m.scope.categories;
-  const cpHit = Array.isArray(cps) && cps.includes(counterparty);
-  const catHit = Array.isArray(cats) && cats.includes(category);
-  if (!cpHit && !catHit) {
-    if (Array.isArray(cps)) codes.push('counterparty_out_of_scope');
-    if (Array.isArray(cats)) codes.push('category_out_of_scope');
-  }
+  // Every list the principal signed narrows the mandate; a second list never widens it.
+  if (Array.isArray(cps) && !cps.includes(counterparty)) codes.push('counterparty_out_of_scope');
+  if (Array.isArray(cats) && !cats.includes(category)) codes.push('category_out_of_scope');
   return codes;
 }
 
@@ -2559,6 +2558,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
 - N10: `reserve` loads the mandate's credential inside the lock and returns `credential_revoked` unless it is `active`. Test: enrol, submit, revoke the credential, check out.
 - N13: `reserve` accepts an optional async `recheck()` returning codes, called inside the mandate lock before the reservation; any code refuses and nothing is reserved. Task 8 passes the key / agent / operator status check. Test with a stub.
+- Scope: a mandate with both lists needs both to match; test it through `MandateService`.
 - N3: through `MandateService`, the same `checkoutRef` with another amount, another counterparty and another category each give `idempotency_conflict` and spend nothing.
 - N11: start the revocation first, queue reservations before awaiting it, and assert `mandate_revoked` for those. Keep the lost-update test.
 - String-typed fields: arrays and numbers for `mandateId`, `checkoutRef`, `counterparty` give `body_invalid`.
@@ -5837,6 +5837,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 - N26: no `setData(null)` / `setRows(null)` in effects: use `useResetOnChange` (`src/hooks/useResetOnChange.js`) keyed on `hours` / `filter` / `status`. `npx eslint .` is part of Step 6.
 - N27: the action form gets `key={o.status}`; the result note lives in `Detail` and survives a refresh; `error` is cleared on the next successful load.
 - N19: show the derived `expired` state of a mandate.
+- A mandate with both scope lists shows both (every list must match), not only the categories.
 - N28: the sidebar keeps the "KYA …" entries under Trust & Safety (the Payments pattern); page titles say "Agents (KYA)".
 
 **Implementer:** sonnet.
