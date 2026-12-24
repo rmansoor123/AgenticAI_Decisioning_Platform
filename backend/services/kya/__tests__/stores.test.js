@@ -1,0 +1,87 @@
+// plan K1 Task 5 (R8, ruling 15): every table is written with its fixed field list — a raw principal id, a legal name or a
+// private-key member never reaches db_ops; JWKs are stored as { kty, crv, x }; reads are exhaustive or ts-bounded.
+import { describe, it, expect } from 'vitest';
+import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
+import { createKyaStores, whitelistRow, STORE_FIELDS, KyaStore } from '../stores.js';
+import { KYA_TABLES } from '../tables.js';
+
+describe('KYA stores', () => {
+  it('cover the six registry/log tables (ground truth has its own module, simulator only)', () => {
+    expect(Object.keys(STORE_FIELDS).sort()).toEqual(Object.keys(KYA_TABLES).filter(t => t !== 'kya_ground_truth').sort());
+    for (const fields of Object.values(STORE_FIELDS)) { expect(fields).toContain('runId'); expect(fields).toContain('simulated'); }
+  });
+  it('drop anything outside the field list, and the private member of a JWK', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    await s.keys.put({ keyId: 'kid', keyRef: 'KKY-A', publicJwk: { kty: 'OKP', crv: 'Ed25519', x: 'X', d: 'SECRET' }, privateKey: 'pem', status: 'active', runId: 'R', simulated: true });
+    expect(await s.keys.get('kid')).toEqual({ keyId: 'kid', keyRef: 'KKY-A', publicJwk: { kty: 'OKP', crv: 'Ed25519', x: 'X' }, status: 'active', runId: 'R', simulated: true });
+    await s.operators.put({ operatorId: 'KOP-A', status: 'pending', legalName: 'Northwind', legalNameHash: 'kln_x', registryNumber: 'SR-1', runId: null, simulated: false });
+    expect(JSON.stringify(await s.operators.get('KOP-A'))).not.toMatch(/Northwind|SR-1/);
+    expect(whitelistRow('kya_principal_credentials', { credentialId: 'KPC-A', principalId: 'BYR-ABCDEFGHIJ', principalHash: 'kpr_x' })).toEqual({ credentialId: 'KPC-A', principalHash: 'kpr_x' });
+    expect(whitelistRow('kya_requests', { requestId: 'KRQ-A', body: '{}', ip: '1.2.3.4', nonce: 'n', codes: [] })).toEqual({ requestId: 'KRQ-A', codes: [] });
+    expect(() => whitelistRow('pay_checkouts', {})).toThrow(/kya_table_unknown/);
+  });
+  it('update never inserts; listWhere and listByRun are exhaustive; listSince is ts-bounded and flags truncation', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    await s.agents.update({ agentId: 'KAG-NONE', status: 'active' });
+    expect(await s.agents.get('KAG-NONE')).toBeNull();
+    for (let i = 0; i < 1500; i++) await s.agents.put({ agentId: `KAG-${i}`, operatorId: 'KOP-A', status: 'active', runId: 'R1', simulated: true });
+    expect((await s.agents.listWhere('operatorId', 'KOP-A')).length).toBe(1500);
+    expect((await s.agents.listByRun('R1')).length).toBe(1500);
+    for (let i = 0; i < 5; i++) await s.requests.put({ requestId: `KRQ-${i}`, ts: `2026-12-21T12:0${i}:00.000Z`, verdict: 'verified', codes: [] });
+    expect(await s.requests.listSince('2026-12-21T12:02:00.000Z', 2)).toMatchObject({ truncated: true });
+    expect((await s.requests.listSince('2026-12-21T12:02:00.000Z', 10)).rows.length).toBe(3);
+    expect(() => s.agents.listWhere("x' OR 1=1 --", 'a')).toThrow(/invalid field name/);
+  });
+  it('every store keeps runId and simulated through put, get and update', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    for (const [name, store] of Object.entries(s)) {
+      const row = { [store.idField]: `id-${name}`, runId: 'R9', simulated: true };
+      await store.put(row);
+      expect(await store.get(`id-${name}`)).toEqual(row);
+      await store.update(row);
+      expect(await store.get(`id-${name}`)).toEqual(row);
+    }
+  });
+  it('a written row always carries the run tags; a wrongly typed tag is refused', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    await s.requests.put({ requestId: 'KRQ-A', runId: undefined });
+    expect(await s.requests.get('KRQ-A')).toEqual({ requestId: 'KRQ-A', runId: null, simulated: false });
+    for (const bad of [{ simulated: 'true' }, { simulated: null }, { runId: 7 }, { runId: '' }, { runId: 'a b' }]) {
+      await expect(s.agents.put({ agentId: 'KAG-A', ...bad })).rejects.toThrow(/kya_row_value_invalid/);
+      await expect(s.agents.update({ agentId: 'KAG-A', ...bad })).rejects.toThrow(/kya_row_value_invalid/);
+    }
+    expect(await s.agents.get('KAG-A')).toBeNull();
+  });
+  it('refuse a non-finite number at any depth instead of storing null', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    await expect(s.mandates.put({ mandateId: 'KMD-A', spentCents: NaN })).rejects.toThrow(/kya_row_value_invalid/);
+    await expect(s.mandates.put({ mandateId: 'KMD-A', reservations: { 'KRS-A': { amountCents: Infinity } } })).rejects.toThrow(/kya_row_value_invalid/);
+    expect(await s.mandates.get('KMD-A')).toBeNull();
+  });
+  it('a JWK member that is not a plain public value is refused, never stored', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    const ok = { kty: 'OKP', crv: 'Ed25519', x: 'X' };
+    for (const publicJwk of ['-----BEGIN PRIVATE KEY-----', {}, { ...ok, x: { d: 'SECRET' } }, { ...ok, x: undefined }, { ...ok, x: '-----BEGIN PRIVATE KEY-----' }, { ...ok, kty: 'RSA' }, { ...ok, crv: ['Ed25519'] }]) {
+      await expect(s.keys.put({ keyId: 'kid', publicJwk })).rejects.toThrow(/kya_row_value_invalid/);
+    }
+    expect(await s.keys.get('kid')).toBeNull();
+    expect(whitelistRow('kya_keys', { keyId: 'kid', publicJwk: null })).toEqual({ keyId: 'kid', publicJwk: null });
+  });
+  it('refuse a missing row id, a non-string query value, a bad time bound or limit, and inherited table names', async () => {
+    const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
+    for (const row of [{ status: 'active' }, { agentId: '' }, { agentId: 5 }]) {
+      await expect(s.agents.put(row)).rejects.toThrow(/kya_row_id_missing/);
+      await expect(s.agents.update(row)).rejects.toThrow(/kya_row_id_missing/);
+    }
+    for (const v of [undefined, null, '', 5]) {
+      expect(() => s.agents.listWhere('operatorId', v)).toThrow(/kya_query_invalid/);
+      expect(() => s.agents.listByRun(v)).toThrow(/kya_query_invalid/);
+    }
+    for (const [since, limit] of [[undefined, 10], ['yesterday', 10], ['2026-12-21T12:00:00.000Z', NaN], ['2026-12-21T12:00:00.000Z', 0]]) {
+      await expect(s.requests.listSince(since, limit)).rejects.toThrow(/kya_query_invalid/);
+    }
+    expect(() => whitelistRow('toString', {})).toThrow(/kya_table_unknown/);
+    expect(() => new KyaStore({ getDb: () => db, table: 'toString' })).toThrow(/kya_table_unknown/);
+    expect(db.calls).toEqual([]);
+  });
+});

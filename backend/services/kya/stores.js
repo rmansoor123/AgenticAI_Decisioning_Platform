@@ -1,0 +1,91 @@
+// backend/services/kya/stores.js — the seven K1 tables behind one whitelisting store (plan K1 R8, ruling 15). A row is
+// written with exactly its table's fields (anything else — a raw principal id, a legal name, a private key member — is
+// dropped before db_ops sees it), a value that cannot be stored as given is refused (never silently turned into null), and
+// every written row carries runId + simulated; reads are exhaustive (queryAllWhere) or ts-bounded. Every db_ops call is awaited.
+import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
+import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
+import { KYA_TABLES } from './tables.js';
+
+export const STORE_FIELDS = Object.freeze({
+  kya_operators: ['operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval', 'history', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_agents: ['agentId', 'operatorId', 'agentRef', 'purpose', 'categories', 'status', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_keys: ['keyId', 'keyRef', 'role', 'operatorId', 'agentId', 'publicJwk', 'status', 'validFrom', 'validTo', 'overlapUntil', 'rotatedAt', 'replacedBy', 'revokedAt', 'revokedBy', 'revocationReason', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_principal_credentials: ['credentialId', 'thumbprint', 'principalHash', 'principalMask', 'publicJwk', 'status', 'enrolledAt', 'revokedAt', 'updatedAt', 'runId', 'simulated'],
+  kya_mandates: ['mandateId', 'credentialId', 'principalHash', 'principalMask', 'agentId', 'operatorId', 'scope', 'issuedAt', 'expiresAt', 'canonical', 'principalSignature', 'status', 'spentCents', 'reservations', 'revokedAt', 'revokedBy', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated']
+});
+const ID_FIELD = Object.freeze({
+  kya_operators: 'operatorId', kya_agents: 'agentId', kya_keys: 'keyId', kya_principal_credentials: 'credentialId', kya_mandates: 'mandateId', kya_requests: 'requestId'
+});
+const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value
+const isText = (v) => typeof v === 'string' && v !== '';
+const X_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A public JWK is stored as exactly { kty, crv, x } (never `d`), whatever the caller passed; anything that is not an
+ *  Ed25519 public value is refused. */
+function jwkOnly(j) {
+  if (j === null) return null;
+  if (j?.kty !== 'OKP' || j.crv !== 'Ed25519' || typeof j.x !== 'string' || !X_RE.test(j.x)) refuse('kya_row_value_invalid');
+  return { kty: j.kty, crv: j.crv, x: j.x };
+}
+/** JSON would write NaN / Infinity as null. */
+const finiteOnly = (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? refuse('kya_row_value_invalid') : v);
+
+export function whitelistRow(table, row) {
+  if (!Object.hasOwn(STORE_FIELDS, table)) refuse('kya_table_unknown');
+  const out = {};
+  for (const f of STORE_FIELDS[table]) if (row[f] !== undefined) out[f] = f === 'publicJwk' ? jwkOnly(row[f]) : row[f];
+  return JSON.parse(JSON.stringify(out, finiteOnly));
+}
+
+export class KyaStore {
+  constructor({ getDb, table }) {
+    if (!Object.hasOwn(ID_FIELD, table)) refuse('kya_table_unknown');
+    Object.assign(this, { getDb, table, pk: KYA_TABLES[table], idField: ID_FIELD[table] });
+  }
+  async get(id) { return rowData(await this.getDb().getById(this.table, this.pk, id)); }
+  /** The row as it is written: whitelisted, with an id and well-typed run tags (absent: not part of a run, not simulated). */
+  _writable(row) {
+    const { runId = null, simulated = false } = row;
+    if (typeof simulated !== 'boolean' || (runId !== null && (typeof runId !== 'string' || !RUN_ID_RE.test(runId)))) refuse('kya_row_value_invalid');
+    const clean = { ...whitelistRow(this.table, row), runId, simulated };
+    if (!isText(clean[this.idField])) refuse('kya_row_id_missing');
+    return clean;
+  }
+  /** Upsert (db_ops.insert replaces data on conflict). */
+  async put(row) {
+    const clean = this._writable(row);
+    await this.getDb().insert(this.table, this.pk, clean[this.idField], clean);
+    return clean;
+  }
+  /** Update of an existing row only (no upsert). */
+  async update(row) {
+    const clean = this._writable(row);
+    await this.getDb().update(this.table, this.pk, clean[this.idField], clean);
+    return clean;
+  }
+  listByRun(runId) {
+    if (!isText(runId)) refuse('kya_query_invalid');
+    return queryAllByRun(this.getDb(), this.table, runId);
+  }
+  listWhere(field, value) {
+    assertField(field);
+    if (!isText(value)) refuse('kya_query_invalid');
+    return queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value);
+  }
+  async listSince(sinceIso, limit = 20000) {
+    if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
+    const rows = await this.getDb().query(this.table, "data->>'ts' >= ?", [sinceIso], limit + 1);
+    const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
+    return { rows: data.slice(0, limit), truncated: data.length > limit };
+  }
+  delete(id) { return this.getDb().delete(this.table, this.pk, id); }
+}
+
+export function createKyaStores({ getDb }) {
+  const s = (table) => new KyaStore({ getDb, table });
+  return Object.freeze({
+    operators: s('kya_operators'), agents: s('kya_agents'), keys: s('kya_keys'), credentials: s('kya_principal_credentials'),
+    mandates: s('kya_mandates'), requests: s('kya_requests')
+  });
+}

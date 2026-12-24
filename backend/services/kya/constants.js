@@ -1,0 +1,43 @@
+// backend/services/kya/constants.js — KYA wiring constants, defined once (plan K1 Global Constraints F5). Topics derive from
+// the streaming privacy guard; id grammars and codes come from the cores; nothing here is imported from Payments (ruling 2).
+import { letterIdRe } from '../../agents/core/agent-identity/ids.js';
+export { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC } from '../../streaming/private-topics.js';
+export { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
+export { errorCode } from '../../agents/core/account-security/fields.js';
+export { CODE_RE, TS_RE } from '../ato/constants.js';
+
+export const ID_PREFIXES = Object.freeze({
+  operator: 'KOP-', agent: 'KAG-', key: 'KKY-', credential: 'KPC-', mandate: 'KMD-', request: 'KRQ-', reservation: 'KRS-', event: 'KEV-'
+});
+export const OPERATOR_ID_RE = letterIdRe(ID_PREFIXES.operator);
+export const AGENT_ID_RE = letterIdRe(ID_PREFIXES.agent);
+export const KEY_REF_RE = letterIdRe(ID_PREFIXES.key);
+export const CREDENTIAL_ID_RE = letterIdRe(ID_PREFIXES.credential);
+export const MANDATE_ID_RE = letterIdRe(ID_PREFIXES.mandate);
+export const REQUEST_ID_RE = letterIdRe(ID_PREFIXES.request);
+
+export const INGRESS_BASE = '/api/kya/agent';
+export const KYA_API_BASE = '/api/kya';
+export const MONITOR_GROUP = 'kya-ingestion';       // KafkaJS groups kya-ingestion-kya-requests / kya-ingestion-kya-registry
+export const SIM_RUN_PREFIX = 'KSIM-';
+export const SIM_RUN_ID_RE = /^KSIM-\d{1,4}_\d{8}T\d{4}$/;
+/** The simulator's run tag (plan K1 ruling 21): read only for rows that have no registry entity to inherit a run from. */
+export const SIM_RUN_HEADER = 'x-kya-sim-run';
+
+export const OPERATOR_STATUSES = Object.freeze(['pending', 'active', 'restricted', 'suspended']);
+export const AGENT_STATUSES = Object.freeze(['active', 'retired']);
+export const CREDENTIAL_STATUSES = Object.freeze(['active', 'revoked']);
+export const MANDATE_STATUSES = Object.freeze(['active', 'revoked']);
+export const CURRENCIES = Object.freeze(['EUR', 'GBP', 'USD']);
+export const CATEGORIES = Object.freeze(['books', 'digital_goods', 'electronics', 'fashion', 'gift_cards', 'grocery', 'home', 'tickets', 'toys']);
+export const AGENT_PURPOSES = Object.freeze(['gift_shopping', 'price_tracking', 'reordering', 'shopping']);
+export const COUNTRIES = Object.freeze(['CA', 'DE', 'FR', 'GB', 'IE', 'IR', 'KP', 'NL', 'RU', 'US']);
+/** Analyst reasons (codes only, stored on the row and the audit entry). */
+export const ANALYST_REASONS = Object.freeze(['kyb_verified', 'kyb_override_documented', 'abuse_reports', 'verification_failures', 'key_compromise_suspected', 'sanctions_review', 'business_closed', 'appeal_upheld', 'other_documented']);
+export const OPERATOR_REVOKE_REASONS = Object.freeze(['key_compromised', 'key_retired', 'agent_retired', 'other']);
+/** Plan K1 ruling 11: a first approval waits this long for its second reviewer. */
+export const SECOND_REVIEW_TTL_MS = 24 * 3600 * 1000;
+export const KYA_AUDIT_TYPES = Object.freeze({
+  approvalRecorded: 'kya.operator_approval_recorded', activated: 'kya.operator_activated', restricted: 'kya.operator_restricted',
+  suspended: 'kya.operator_suspended', reinstated: 'kya.operator_reinstated', keyRevoked: 'kya.key_revoked'
+});
