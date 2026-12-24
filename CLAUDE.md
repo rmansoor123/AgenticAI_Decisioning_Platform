@@ -1869,7 +1869,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Payments governance: fairness (decline / 3-D Secure by country, card type, account age), PCI DSS and card-network coverage catalogues, and the model card.
   - Two pages (Payment Campaigns, Payments Benchmark) and an Overview card.
   - **The only new policy row is `TS-PAY-MODEL`**, created in **shadow** by the existing `PAYMENTS_PACK` bootstrap (registry 34 → 35). No mode, containment or control was changed.
-  - Spend: $0 through Task 14a; the controller's 14b spend is recorded under Real results (pending).
+  - Spend: $0 through Task 14a; the controller's 14b spend was $0.27 (Real results).
 - **Migration 029** (`backend/shared/common/migrations/029-payments-intelligence.pg.sql`, also in `init-postgres.sql`): `pay_campaigns` plus 4 indexes (status + lastSeenAt, lastSeenAt, runId, a GIN index on `runIds`). The model score needs no DDL: it is one JSONB key on `pay_scores`. Without 029, campaign detection's graph is OFF `migration_029_missing` (counters and boost still run), and the admin campaign routes answer 503 `migrationRequired`. `/overview.intelligence` is `null` with `intelligenceMigrationRequired: true`. Ingestion, scoring and prevention are unaffected.
 - **Model `pay-risk-v1`:**
   - Input: every `pay-features-v1` signal in `features.json` order → a 19-column vector, defined once in core `payment-risk/model-vector.js` (`MODEL_FEATURE_IDS`, `toModelVector`, missing = `MODEL_MISSING` = −1; every signal is in [0, 1]). The same vector in Node and Python (`backend/ml-training/payments/pay_features.py`).
@@ -1996,7 +1996,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
     - All 13 false campaigns are 3-member households (39 of 90 household accounts). All 6 reshipping rings were found exactly (Jaccard 1.0, 7.7–16.7 min to detection). 2-account card_testing / bin_attack labels cannot form a campaign (≥ 3 members).
     - **On calibration the boost raised no fraud checkout:** 18 benign household checkouts on 15 accounts were boosted (+1.70 would-be 3-D Secure per 1,000 benign checkouts), with fraud blocked unchanged at $7,969.54.
     - **Re-run after the I1 fix (account membership boosts; final fix wave, two runs byte-identical, report unchanged byte for byte):** boosted checkouts 18 → 18 (all benign household), benign grey 94.44 (off) / 99.55 (on) per 1,000 before and after, would-be 3-D Secure 50.77 / 52.47 per 1,000 before and after, fraud boosted 0 → 0, fraud blocked (enforced) $7,969.54 off and on. Why nothing moved: `graph:account` occurs on 29 calibration checkouts (23 benign, 6 reshipping_ring), but 27 of them also carry an infrastructure graph hit (already boosted before the fix) and the 2 account-only ones were already grey or above. Held-out 1701–1706 measures the boost with account membership included.
-    - Raising `minAccounts` to 4 would lose 4 of the 6 rings, so no adjustment was spent. Held-out numbers: see Real results (pending).
+    - Raising `minAccounts` to 4 would lose 4 of the 6 rings, so no adjustment was spent. Held-out numbers: see Real results.
   - Benchmark: `rules_model` can show less fraud blocked than `rules` (A27, see Benchmark). The agent configurations measure a capped sample (`maxPerRun` 8 per seed) and the POL-004 escalation more than agent judgement. Agent errors and timeouts count in `reviewer.skippedBy` and do not void a run: check them before accepting a paid report (A28).
   - **Paid benchmark runs:**
     - The paid ledger has **no inter-process lock**: run one benchmark process at a time.
@@ -2026,16 +2026,42 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
       - the free benchmark (seed 9801, `write: false`) leaves the 14 whole-table counts, the Redis key set (no key added) and the four Neo4j label counts unchanged;
       - cleanup to zero run rows (`pay_campaigns` included) and zero run nodes, whole-table counts back to the start snapshot, the run's own `PayInfra` nodes gone, the kept runs' counts unchanged (`PSIM-4646_…` matched by prefix), and the run's Redis keys left to expire by TTL (test key only).
     - Summary lines are prefixed `[payments-4]`. As in P1–P3: the suite publishes to the shared `payments.*` topics while the gateway is stopped. After a run, restart the gateway, let `/status` settle, then `payments:simulate -- --cleanup <the test's PSIM run id>`.
-- **Real results (14b):** pending. The controller records one bullet per measurement:
-  - Retrain with MLflow (run id): reproduced sha256 `4d6eaa17…` (yes / no); staging and served files byte-identical; Triton `pay-risk-v1` ready; Triton vs local onnxruntime parity (`--triton-parity`).
-  - Migration 029 applied twice (idempotent; indexes).
-  - Boot lines (`PAYMENTS_PACK: 5 policies (1 new, shadow), registry now 35`, model on, campaigns on with key id); snapshot rule (34 rows byte-identical, `TS-PAY-MODEL` shadow v1, containment and controls identical).
-  - Held-out evaluation 1701–1706: model AUC / AP per pattern, benign model grey / high and by persona, campaigns attack / false / mixed and precision on benign lookalikes, boost off / on benign grey and would-be 3-D Secure per 1,000, fraud checkouts boosted.
-  - Benchmark 1801–1806, one row per configuration (`rules`, `rules_no_campaign`, `rules_model`, `rules_agent`, `all`): detection by pattern, fraud USD blocked, 3-D Secure per 1,000, false declines, chargeback rate, dispute win rate, `reviewer.skippedBy`; paid spend and the ledger total.
-  - Kept live run `PSIM-4646_…`: checkouts, model ok / unavailable and latency, Redis keys, Neo4j nodes, campaigns (by id and status, A26), would-have records with campaign evidence, drift.
-  - Governance: the payments fairness audit and its alerts, coverage errors, cards.
-  - Integration: `npm run test:integration:payments` result, and the re-ingested integration runs cleaned.
-  - End snapshots and total P4 spend.
+- **Real results (14b, 2026-12-20 and 2026-12-23, branch `feature/payments-4`, $0.27 spent):**
+  - **Training of record:** MLflow run `50b8eed5610f42b6bf9efd7401525c89` reproduced sha256 `4d6eaa17…` (test AUC 0.9992, AP 0.9975). Staging and served files are byte-identical; Triton `pay-risk-v1` ready.
+    - Triton vs local onnxruntime parity: max |Δp| 1.19e-7 over 687 vectors (seed 9801). It was run with `PAYMENTS_MODEL_TIMEOUT_MS=200`, because the first Triton call in a process takes about 25 ms (connection setup) and the CLI makes one un-retried call per chunk.
+  - **Migration 029:** applied twice (second run: notices only); `pay_campaigns`, its primary key and 4 indexes present.
+  - **Boot:** `PAYMENTS_PACK: 5 policies (1 new, shadow), registry now 35`; model on (ready: yes); campaigns on. The 34 earlier policy rows were byte-identical, `TS-PAY-MODEL` shadow v1, containment and controls identical, audit +1 `policy.registered`.
+  - **Held-out evaluation 1701–1706 (run once):** 4,139 checkouts.
+    - Model: AUC 0.9999, AP 0.9995; every trained pattern ≥ 0.9995 AUC; friendly fraud 0.6506 (not a training target). These are simulator numbers, not evidence of real-world accuracy.
+    - Benign model grey 1.25 %, high 0.36 %. All high ones are `new_legit` (7.45 % grey, 3.72 % high).
+    - Campaigns: 13 = 5 attack + 8 false, **precision 0.38**. All false ones are households (24 accounts). 5 of 6 reshipping rings found exactly (10.8–18 min).
+    - **The boost raised 17 checkouts, all benign households, and no fraud:** benign grey 86.39 → 91.11 and would-be 3-D Secure 47.50 → 48.89 per 1,000.
+  - **Benchmark 1801–1806 (write-once, one run per configuration):**
+
+    | Configuration | Labels detected | Stolen card | Fraud blocked | 3DS / 1k legit | False declines | Chargeback rate | Dispute win rate |
+    |---|---|---|---|---|---|---|---|
+    | `rules` | 52/73 | 18/22 | $6,664.61 | 45.70 | 16 | 2.0 % | 41.5 % |
+    | `rules_no_campaign` | 52/73 | 18/22 | $6,664.61 | 43.74 | 16 | 2.0 % | 41.5 % |
+    | `rules_model` | 56/73 | 22/22 | $971.18 | 49.60 | 16 | 2.4 % | 39.0 % |
+    | `rules_agent` | 52/73 | 18/22 | $6,664.61 | 45.70 | 16 | 2.0 % | 41.5 % |
+    | `all` | 56/73 | 22/22 | $971.18 | 49.60 | 16 | 2.4 % | 39.0 % |
+
+    - Every configuration: card testing 6/6, BIN attack 6/6, reshipping 6/6, ATO-linked 15/15, friendly fraud 1/18; 16 campaigns (6 attack, 10 false), 11 checkouts boosted (campaigns off in `rules_no_campaign`).
+    - **The model detects more but blocks less** (A27): it raises grey checkouts to high, and high goes to manual review instead of the 3-D Secure challenge. Do not promote `TS-PAY-MODEL` before that routing is revisited.
+    - **The agent changed nothing:** 48 reviews done, 0 raised, in each agent configuration; `skippedBy` was `run_cap` 388 only (8 reviews per seed, 436 queued). This is a capped sample.
+    - **Paid spend:** `rules_agent` $0.1245, `all` $0.1248, plus $0.0208 for an aborted first attempt; ledger total **$0.2701** of $2.00.
+    - The aborted attempt exited 0 inside seed 1801 with no report and no metrics printed: the benchmark's polling sleep was unref'd, so Node ended once the last provider call settled. Fixed (`2e4459a`) with a child-process test; an early drain now exits 1 (`exited_early`). Its ledger entry stays `running`.
+  - **Kept live run `PSIM-4646_20261220T2052`:** 705 checkouts, all model-scored, 0 unavailable.
+    - Model latency p50 1.33 / p95 3.69 ms; rules scoring p50 0.75 / p95 1.47 ms. Model bands: low 592, grey 13, high 100. Drift ok (score PSI 0.0191).
+    - 180 actions, all `would_have` (velocity hold 62, decline 55, 3DS 40, review 23); 0 raised by the model, 0 campaign boosts (the ring was ingested before its campaign became active at a tick).
+    - Campaigns: 1 of the run (reshipping ring, 5 members, 7 checkouts) plus 9 CLOSED ones built from the earlier kept runs (A31: 1616 3, 2626 4, 3636 2). Neo4j: 618 `PayAccount`, 3,034 `PayInfra`.
+    - Open routes and a `*` WebSocket subscriber (run 4647, 2,026 messages): 0 identifier matches. Admin routes 401 without the token.
+  - **Governance:** fairness audit `FA-20261220-16bd` stored with 37 alerts (simulator personas). The scheduler added two more audits since Task 0 (payments and ATO, 2026-12-20). Coverage 0 errors. 5 TS-PAY policy cards and the `pay-risk-v1` model card (SHADOW); that card has no `name` field.
+  - **Integration (2026-12-23):** 33 passed, 2 skipped (the opt-in paid cases of payments-2 and payments-3); tables, policies, controls and Neo4j unchanged by the suites. The re-ingested runs were cleaned to zero.
+  - **The 25 ms model timeout is sensitive to host load:** while the full unit suites ran beside the gateway, a few calls timed out, the breaker opened and 516 of 1,460 checkouts were scored by rules only (fail-open, as designed). On the quiet host the breaker closed on the next run: 293 of 293 scored.
+  - **End snapshots:** policies, modes, containment, controls, Neo4j and all counted tables identical before and after the 2026-12-23 steps; audit log + 6 `payments.would_have_rollup`. Against Task 0 the payments tables grew by the kept run 4646 only.
+    - The Task 0 files were lost in a reboot; counts and modes were recovered from the session log. The byte comparison of the 34 policy rows with Task 0 was made at the P4 boot (2026-12-20) and is not repeated here; no policy row was updated after that boot.
+    - Unit: 3,818 passed, with the baseline's failures unchanged (25 files, 6 tests, 8 errors). Python: payments 42, ATO 24 passed.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
