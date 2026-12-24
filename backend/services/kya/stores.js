@@ -3,10 +3,12 @@
 // dropped before db_ops sees it), a value that cannot be stored as given is refused (never silently turned into null), and
 // every written row carries runId + simulated; reads are exhaustive (queryAllWhere) or ts-bounded. Every db_ops call is awaited.
 // Only TOP-LEVEL fields are whitelisted: a nested value (kyb, history, pendingApproval, scope, reservations) is stored as
-// given, so callers build it field by field. update() replaces the stored row, so it takes the FULL row.
+// given, so callers build it field by field. A read that does not settle in time is rejected (kya_store_timeout), so it cannot
+// hold a request or a lock forever; a write is never timed out (nobody could tell whether it was stored). update() replaces the stored row, so it takes the FULL row.
 import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { KYA_TABLES } from './tables.js';
+import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 
 export const STORE_FIELDS = Object.freeze({
   kya_operators: ['operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval', 'history', 'createdAt', 'updatedAt', 'runId', 'simulated'],
@@ -48,11 +50,12 @@ export function whitelistRow(table, row) {
 }
 
 export class KyaStore {
-  constructor({ getDb, table }) {
+  constructor({ getDb, table, readTimeoutMs = STORE_TIMEOUT_MS }) {
     if (!Object.hasOwn(ID_FIELD, table)) refuse('kya_table_unknown');
-    Object.assign(this, { getDb, table, pk: KYA_TABLES[table], idField: ID_FIELD[table] });
+    Object.assign(this, { getDb, table, pk: KYA_TABLES[table], idField: ID_FIELD[table], readTimeoutMs: assertTimeoutMs(readTimeoutMs) });
   }
-  async get(id) { return rowData(await this.getDb().getById(this.table, this.pk, id)); }
+  _read(promise, timeoutMs = this.readTimeoutMs) { return withTimeout(promise, timeoutMs, 'kya_store_timeout'); }
+  async get(id) { return rowData(await this._read(this.getDb().getById(this.table, this.pk, id))); }
   /** The row as it is written: whitelisted, with an id and well-typed run tags (absent: not part of a run, not simulated). */
   _writable(row) {
     const { runId = null, simulated = false } = row;
@@ -77,26 +80,30 @@ export class KyaStore {
     if (result?.changes === 0) refuse('kya_row_missing');
     return clean;
   }
-  listByRun(runId) {
+  /** The list reads take their own `timeoutMs`: cleanup reads a whole run and may need longer than a request may wait. */
+  listByRun(runId, { timeoutMs = this.readTimeoutMs } = {}) {
     if (!isText(runId)) refuse('kya_query_invalid');
-    return queryAllByRun(this.getDb(), this.table, runId);
+    assertTimeoutMs(timeoutMs);
+    return this._read(queryAllByRun(this.getDb(), this.table, runId), timeoutMs);
   }
-  listWhere(field, value) {
+  listWhere(field, value, { timeoutMs = this.readTimeoutMs } = {}) {
     assertField(field);
     if (!isText(value)) refuse('kya_query_invalid');
-    return queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value);
+    assertTimeoutMs(timeoutMs);
+    return this._read(queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value), timeoutMs);
   }
-  async listSince(sinceIso, limit = 20000) {
+  async listSince(sinceIso, limit = 20000, { timeoutMs = this.readTimeoutMs } = {}) {
     if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
-    const rows = await this.getDb().query(this.table, "data->>'ts' >= ?", [sinceIso], limit + 1);
+    assertTimeoutMs(timeoutMs);
+    const rows = await this._read(this.getDb().query(this.table, "data->>'ts' >= ?", [sinceIso], limit + 1), timeoutMs);
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }
   delete(id) { return this.getDb().delete(this.table, this.pk, id); }
 }
 
-export function createKyaStores({ getDb }) {
-  const s = (table) => new KyaStore({ getDb, table });
+export function createKyaStores({ getDb, readTimeoutMs = STORE_TIMEOUT_MS }) {
+  const s = (table) => new KyaStore({ getDb, table, readTimeoutMs });
   return Object.freeze({
     operators: s('kya_operators'), agents: s('kya_agents'), keys: s('kya_keys'), credentials: s('kya_principal_credentials'),
     mandates: s('kya_mandates'), requests: s('kya_requests')

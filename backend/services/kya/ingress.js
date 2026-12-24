@@ -3,6 +3,8 @@
 // signature is the only authentication; responses carry { verdict, codes, requestId?, ref? } only. The raw body (needed for
 // Content-Digest) comes from kyaRawBodyParsers(), mounted by the gateway BEFORE the global JSON parser (body-limits.js) and
 // by the offline replay: route-scoped 16 KiB, codes-only errors, compressed bodies refused (content-encoding is not signed).
+// A body the parser refuses (too large, compressed, cut off) is answered before the verifier runs, so it is not charged to the
+// IP limit and not logged: ingressStatus().bodyRefused counts these (per process, whether or not the ingress is enabled).
 // The router hands req.body to the verifier as it is: only the verifier decides what counts as "no body". No CORS headers on
 // these paths (safety-cors.js).
 import express from 'express';
@@ -14,10 +16,14 @@ export const KYA_INGRESS_LIMIT = '16kb';
 export const RESPONSE_ONLY_CODES = Object.freeze(['ingress_disabled', 'kya_unavailable', 'route_unknown', 'body_too_large', 'body_unreadable', 'rate_limited']);
 export const ingressEnabled = (env = process.env) => env.KYA_INGRESS_ENABLED === 'true';
 
+const transport = { bodyRefused: 0 };
+export const ingressStatus = () => ({ ...transport });
+
 export function kyaRawBodyParsers() {
   return [
     express.raw({ type: () => true, limit: KYA_INGRESS_LIMIT, inflate: false }),
     (err, _req, res, _next) => {
+      transport.bodyRefused++;
       const tooLarge = err?.status === 413;
       res.status(tooLarge ? 413 : 400).json({ verdict: 'invalid', codes: [tooLarge ? 'body_too_large' : 'body_unreadable'] });
     }

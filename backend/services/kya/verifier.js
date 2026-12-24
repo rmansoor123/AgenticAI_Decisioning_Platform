@@ -1,13 +1,15 @@
 // backend/services/kya/verifier.js — the ingress verifier (spec §5, plan K1 R2-R5, rulings 3-10, 15-16). One handle() per
 // HTTP request, in this order (amended 2026-12-23): IP rate limit -> raw body rules -> structure (core parseSignedRequest)
-// and window -> key lookup (proof of possession for `apply`) -> Ed25519 -> key role and status at `created` -> key rate limit
-// -> nonce (Redis SET NX) and window again -> key, agent and operator read again (standing, Signature-Agent) -> the route's
+// and window -> key lookup (proof of possession for `apply`) -> Ed25519 -> key role and status at `created` -> nonce (Redis
+// SET NX) -> key rate limit -> window again -> key, agent and operator read again (standing, Signature-Agent) -> the route's
 // action (registry / mandates; a checkout reads the standing once more inside the mandate lock).
-//  * Nothing about a key is answered, charged or logged under its run before its signature verified.
+//  * Nothing about a key is answered before its signature verified. A signature proves who signed, not who sends: anyone can
+//    resend a captured request. So the key's limit is charged only once the nonce was claimed as new, and a request whose
+//    nonce was not is logged with the key as a claim only (keyId; no keyRef, agent, operator or run of the key).
 //  * `verified` needs a known success code of the route's action (whoami: its standing); an exception, an unexpected answer
 //    or a missing one is dependency_unavailable.
 // The verdict is the core trustResultOf(codes); the request is logged in kya_requests (codes, ids, claimed key id, nonce hash;
-// never a body, principal or IP) and announced on the private kya.requests topic (ids and codes only). verifyMs covers
+// never a body, principal or IP) and announced on the private kya.requests topic (ids and codes only); the wait for the log write is bounded. verifyMs covers
 // everything up to the verdict; the log write and the publish are outside it. Rate-limited requests are answered 429 and
 // counted, never logged (flood bound).
 import { performance } from 'perf_hooks';
@@ -19,6 +21,8 @@ import { NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { operatorIdFor, keyRefFor, newRequestId, signatureAgentFor } from './ids.js';
 import { requestEvent } from './events.js';
+import { rateAddress } from './rate-limit.js';
+import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 import { INGRESS_BASE, SIM_RUN_HEADER, SIM_RUN_ID_RE, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE, MANDATE_ID_RE, CODE_RE, errorCode } from './constants.js';
 
 /** signer: who signs; standing: what the operator's status must allow; done: the action's success codes (one is needed for
@@ -63,8 +67,8 @@ function parseJson(body) {
 }
 
 export class KyaVerifier {
-  constructor({ stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher = null, origin, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher, origin, clock, log });
+  constructor({ stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher = null, origin, clock = Date.now, logTimeoutMs = STORE_TIMEOUT_MS, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher, origin, clock, log, logTimeoutMs: assertTimeoutMs(logTimeoutMs) });
     this.stats = { handled: 0, verified: 0, unverified: 0, invalid: 0, rateLimited: 0, logFailed: 0, lastFailureCode: null, codes: {} };
     this.latency = [];
     this.logged = new Set();
@@ -76,7 +80,7 @@ export class KyaVerifier {
     const t0 = performance.now();
     const nowMs = this.clock();
     if (!Number.isFinite(nowMs)) throw fault('clock_invalid');
-    if (!(await this._within('ip', String(request.remoteAddress || 'unknown')))) return this._limited();
+    if (!(await this._within('ip', rateAddress(request.remoteAddress)))) return this._limited();
     const requestId = newRequestId();
     const runHeader = request.headers?.[SIM_RUN_HEADER];
     const headerRun = typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
@@ -106,7 +110,8 @@ export class KyaVerifier {
       ref: ctx.ref, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
     };
     this._count(verdict, codes, verifyMs);
-    try { await this.stores.requests.put({ ...row, totalMs: Math.round((performance.now() - t0) * 1000) / 1000 }); } catch (err) { this.stats.logFailed++; this._failed(err); }
+    // Only the wait is bounded: a write that is still running may be stored after it was counted as failed.
+    try { await withTimeout(this.stores.requests.put({ ...row, totalMs: Math.round((performance.now() - t0) * 1000) / 1000 }), this.logTimeoutMs, 'kya_log_timeout'); } catch (err) { this.stats.logFailed++; this._failed(err); }
     try { this.publisher?.publishRequest(requestEvent(row, { amountCents: ctx.amountCents ?? undefined, currency: ctx.currency ?? undefined })); } catch (err) { this._failed(err); }
     return { http: HTTP[verdict], verdict, codes, requestId, ref: ctx.ref };
   }
@@ -144,18 +149,18 @@ export class KyaVerifier {
     }
     if (!verifyEd25519({ base: parsed.base, signature: parsed.signature, publicJwk: key.publicJwk })) return no('signature_invalid');
 
-    // the caller holds the key: only now is it answered, charged and logged as its own
-    ctx.keyRef = key.keyRef ?? null;
+    // The key's holder signed this, so its role and status may be answered; whether the holder also sent it, only the nonce tells.
+    const own = () => { ctx.keyRef = key.keyRef ?? null; if (spec.signer !== 'proof') this._tag(ctx, key); };
     if (spec.signer !== 'proof') {
       ctx.key = key;
-      this._tag(ctx, key);
       const ks = this._keyCodes(key, spec, parsed);
-      if (ks.length) return no(...ks);
+      if (ks.length) { own(); return no(...ks); }
     }
-    if (!(await this._within('key', parsed.keyid))) { ctx.limited = true; return undefined; }
     const claim = await this.nonceStore.claim(this._nonceHash(parsed), NONCE_TTL_MS);
     if (claim === 'seen') return no('replay');
     if (claim !== 'claimed') return no('replay_check_unavailable');
+    own();
+    if (!(await this._within('key', parsed.keyid))) { ctx.limited = true; return undefined; }
     // Again after the claim: a copy that waited longer than the nonce is remembered would otherwise be a second first sight.
     const late = windowCodes(parsed, Math.floor(this.clock() / 1000));
     if (late.length) return no(...late);

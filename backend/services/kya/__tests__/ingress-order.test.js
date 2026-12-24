@@ -7,7 +7,7 @@ import { gzipSync } from 'zlib';
 import express from 'express';
 import { testKey } from '../../../agents/core/agent-identity/__tests__/helpers.js';
 import { createKeyedLock } from '../keyed-lock.js';
-import { createKyaIngressRouter, ingressEnabled } from '../ingress.js';
+import { createKyaIngressRouter, ingressEnabled, ingressStatus } from '../ingress.js';
 import { MemoryNonceStore } from '../../../evaluation/kya/memory-nonce-store.js';
 import { startKyaWorld, RUN } from './helpers/kya-world.js';
 
@@ -139,6 +139,28 @@ describe('a caller who does not hold the key', () => {
 });
 
 describe('replay', () => {
+  it('copies of one captured request never charge the key\'s limit and name the key only as a claim', async () => {
+    const now = Date.now();
+    const w = await startKyaWorld({ clock: () => now, limits: { key: { limit: 120, windowSec: 10 }, ip: { limit: 5000, windowSec: 10 } } });
+    try {
+      const a = await w.onboard();
+      const captured = w.sign('GET', WHOAMI, { key: a.agentKey, opId: a.opId });
+      expect((await w.resend(captured)).verdict).toBe('verified');
+      const copy = { ...captured, headers: { ...captured.headers, 'x-kya-sim-run': OTHER_RUN } };
+      let last;
+      for (let i = 0; i < 125; i++) { last = await w.resend(copy); expect(outcome(last)).toEqual(['invalid', ['replay']]); }
+      const claimOnly = { keyRef: null, operatorId: null, agentId: null, runId: OTHER_RUN, simulated: true };
+      expect(await rowOf(w, last)).toMatchObject({ keyId: a.agentKey.keyid, ...claimOnly });
+      const event = w.produced.find(e => e.value.requestId === last.requestId).value;
+      expect(event).toMatchObject({ operatorId: null, agentId: null, runId: OTHER_RUN });
+      const { 'x-kya-sim-run': _run, ...untagged } = captured.headers;
+      expect(await rowOf(w, await w.resend({ ...captured, headers: untagged }))).toMatchObject({ keyRef: null, runId: null, simulated: false });
+      // the owner has used 1 of 120: the rest of its limit is still its own, and then it ends
+      const own = [];
+      for (let i = 0; i < 120; i++) own.push((await w.send('GET', WHOAMI, { key: a.agentKey, opId: a.opId })).status);
+      expect(own).toEqual([...Array(119).fill(200), 429]);
+    } finally { await w.close(); }
+  });
   it('ten identical requests in parallel: exactly one verifies', async () => {
     const w = await startKyaWorld();
     try {
@@ -239,6 +261,13 @@ describe('standing that changes during a request', () => {
     await w.stores.operators.update({ ...op, status: null });
     expect(outcome(await whoami())).toEqual(['unverified', ['operator_not_active']]);
   });
+  it('an agent that belongs to another operator than its key is refused', async () => {
+    await fresh();
+    await w.stores.agents.update({ ...(await w.stores.agents.get(a.agentId)), operatorId: 'KOP-AAAAAAAAAAAAAAAA' });
+    expect(outcome(await whoami())).toEqual(['invalid', ['agent_mismatch']]);
+    expect(outcome(await checkout())).toEqual(['invalid', ['agent_mismatch']]);
+    expect(await spent()).toBe(0);
+  });
   it('applying again with a revoked root key or as a suspended operator does not verify', async () => {
     await fresh();
     const again = () => w.resend(w.sign('POST', '/api/kya/agent/operators/apply', { key: a.root, opId: a.opId, body: JSON.parse(a.applied.sent.bytes) }));
@@ -247,6 +276,86 @@ describe('standing that changes during a request', () => {
     expect(outcome(await again())).toEqual(['unverified', ['operator_suspended']]);
     await w.registry.revokeKeyByPlatform({ keyRef: (await w.stores.operators.get(a.opId)).rootKeyRef, reasonCode: 'key_compromise_suspected', reviewer: REVIEWER });
     expect(outcome(await again())).toEqual(['invalid', ['key_revoked']]);
+  });
+});
+
+describe('a store that never answers', () => {
+  const hang = () => new Promise(() => {});
+  /** db member `op` hangs from now on for `table`; returns the undo. */
+  const hangOn = (w, op, table) => { const real = w.db[op]; w.db[op] = (t, ...rest) => (t === table ? hang() : real(t, ...rest)); return () => { w.db[op] = real; }; };
+
+  it('a hanging read inside recheck frees the mandate lock: the next checkout and the revocation succeed', async () => {
+    let atLock = null;
+    const inner = createKeyedLock();
+    const w = await startKyaWorld({ readTimeoutMs: 40, lock: (key, fn) => inner(key, () => { atLock?.(); atLock = null; return fn(); }) });
+    try {
+      const a = await w.onboard();
+      const m = await w.mandateFor(a);
+      const checkout = (ref) => w.send('POST', CHECKOUT, { key: a.agentKey, opId: a.opId, body: purchase(m.mandateId, ref) });
+      let undo;
+      atLock = () => { undo = hangOn(w, 'getById', 'kya_operators'); };
+      const stuck = checkout('chk_ref_0001');
+      expect(outcome(await stuck)).toEqual(['unverified', ['dependency_unavailable']]);
+      undo();
+      expect(w.runtime.verifier.status().lastFailureCode).toBe('kya_store_timeout');
+      expect(inner.size()).toBe(0);
+      expect((await checkout('chk_ref_0002')).codes).toEqual(['reservation_ok']);
+      expect((await w.stores.mandates.get(m.mandateId)).spentCents).toBe(100);
+      expect((await w.revokeMandate(m)).codes).toEqual(['mandate_revoked_now']);
+    } finally { await w.close(); }
+  });
+  it('a request log that never answers, or fails late, does not withhold the answer', async () => {
+    const w = await startKyaWorld({ logTimeoutMs: 30 });
+    const unhandled = [];
+    const seen = (e) => unhandled.push(e);
+    process.on('unhandledRejection', seen);
+    try {
+      const a = await w.onboard();
+      const whoami = () => w.send('GET', WHOAMI, { key: a.agentKey, opId: a.opId });
+      const undo = hangOn(w, 'insert', 'kya_requests');
+      expect((await whoami()).verdict).toBe('verified');
+      undo();
+      const real = w.db.insert;
+      w.db.insert = (t, ...rest) => (t === 'kya_requests' ? new Promise((_, rej) => { setTimeout(() => rej(new Error('late')), 60); }) : real(t, ...rest));
+      expect((await whoami()).verdict).toBe('verified');
+      await new Promise(r => setTimeout(r, 80));
+      expect(w.runtime.verifier.status()).toMatchObject({ logFailed: 2, lastFailureCode: 'kya_log_timeout' });
+      expect(unhandled).toEqual([]);
+    } finally { process.off('unhandledRejection', seen); await w.close(); }
+  });
+});
+
+describe('the IP limit', () => {
+  it('counts one IPv6 /64 as one caller, whatever the spelling, and an IPv4-mapped address as its IPv4', async () => {
+    const w = await startKyaWorld();
+    const hits = [];
+    w.runtime.verifier.rateLimiter = { hit: async (kind, hash) => { hits.push(hash); return { allowed: false }; } };
+    try {
+      const bucketOf = async (remoteAddress) => { await w.runtime.verifier.handle({ route: 'whoami', request: { remoteAddress } }); return hits.pop(); };
+      const net = await bucketOf('2001:db8:0:1::1');
+      for (const same of ['2001:db8:0:1:ffff:ffff:ffff:ffff', '2001:0db8:0000:0001:0000:0000:0000:0001', '2001:DB8:0:1::2', '2001:db8:0:1::1%en0', '2001:db8:0:1::1.2.3.4']) expect(await bucketOf(same), same).toBe(net);
+      for (const other of ['2001:db8:0:2::1', '2001:db8::1', '::1', '1.2.3.4']) expect(await bucketOf(other), other).not.toBe(net);
+      const v4 = await bucketOf('1.2.3.4');
+      for (const same of ['::ffff:1.2.3.4', '::FFFF:102:304', '0:0:0:0:0:ffff:0102:0304']) expect(await bucketOf(same), same).toBe(v4);
+      expect(await bucketOf('::ffff:1.2.3.5')).not.toBe(v4);
+      expect(await bucketOf('::1.2.3.4')).not.toBe(v4);
+      const none = await bucketOf(undefined);
+      for (const same of [null, '', 'not-an-ip', 7]) expect(await bucketOf(same), String(same)).toBe(none);
+    } finally { await w.close(); }
+  });
+  it('a body the parser refuses never reaches the verifier: it is counted as bodyRefused', async () => {
+    const w = await startKyaWorld();
+    try {
+      const a = await w.onboard();
+      const before = ingressStatus().bodyRefused;
+      const handled = w.runtime.verifier.status().handled;
+      const big = w.sign('POST', CHECKOUT, { key: a.agentKey, opId: a.opId, body: 'x'.repeat(20000) });
+      expect((await w.resend(big)).status).toBe(413);
+      const s = w.sign('POST', CHECKOUT, { key: a.agentKey, opId: a.opId, body: '{}' });
+      expect((await w.resend({ ...s, headers: { ...s.headers, 'content-encoding': 'gzip' }, bytes: gzipSync('{}') })).status).toBe(400);
+      expect(ingressStatus()).toEqual({ bodyRefused: before + 2 });
+      expect(w.runtime.verifier.status().handled).toBe(handled);
+    } finally { await w.close(); }
   });
 });
 
@@ -269,6 +378,9 @@ describe('a store or service that fails or answers nonsense never ends in verifi
     for (const answer of [undefined, null, true, 'OK', 'CLAIMED', 'unavailable']) {
       expect(outcome(await swapped({ nonceStore: { claim: async () => answer } }, whoami)), String(answer)).toEqual(['unverified', ['replay_check_unavailable']]);
     }
+    // without an answer nobody knows whether this is a copy: the key stays a claim
+    const unknown = await swapped({ nonceStore: { claim: async () => 'unavailable' } }, whoami);
+    expect(await rowOf(w, unknown)).toMatchObject({ keyId: a.agentKey.keyid, keyRef: null });
     expect((await swapped({ nonceStore: { claim: boom } }, whoami)).verdict).toBe('unverified');
     expect((await swapped({ nonceStore: null }, whoami)).verdict).toBe('unverified');
   });

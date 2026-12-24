@@ -5,14 +5,12 @@
 // verified. A claim that timed out may still have been stored: the caller signs again with a new nonce. Keys hold keyed
 // hashes only. Never logs a value.
 import { errorCode } from './constants.js';
+import { withTimeout as bounded } from './timeouts.js';
 
 export const NONCE_PREFIX = 'kya:nonce:v1';
 
-export const withTimeout = (p, ms) => {
-  let timer;
-  const t = new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('redis_timeout'), { code: 'redis_timeout' })), ms); timer.unref?.(); });
-  return Promise.race([p, t]).finally(() => clearTimeout(timer));
-};
+/** A wait for Redis; the longer waits for the database are in timeouts.js. */
+export const withTimeout = (p, ms) => bounded(p, ms, 'redis_timeout');
 
 export class RedisNonceStore {
   constructor({ getRedis, isAvailable, prefix = NONCE_PREFIX, timeoutMs = 50 }) {

@@ -1,6 +1,6 @@
 // plan K1 Task 5 (R8, ruling 15): every table is written with its fixed field list — a raw principal id, a legal name or a
 // private-key member never reaches db_ops; JWKs are stored as { kty, crv, x }; reads are exhaustive or ts-bounded.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { createKyaStores, whitelistRow, STORE_FIELDS, KyaStore } from '../stores.js';
 import { KYA_TABLES } from '../tables.js';
@@ -112,5 +112,43 @@ describe('KYA stores', () => {
     expect(await s.credentials.get('KPC-A')).toBeNull();
     expect(whitelistRow('kya_mandates', { principalMask: 'BYR-…GHIJ' })).toEqual({ principalMask: 'BYR-…GHIJ' });
     expect(whitelistRow('kya_mandates', { principalMask: null })).toEqual({ principalMask: null });
+  });
+  it('a read that does not settle is rejected with a code, its timer cleared and its late result swallowed; writes are never timed out', async () => {
+    const db = fakeQueryDb();
+    const unhandled = []; const seen = (e) => unhandled.push(e);
+    process.on('unhandledRejection', seen);
+    try {
+      const late = () => new Promise((_, rej) => { setTimeout(() => rej(new Error('late')), 40); });
+      const s = createKyaStores({ getDb: () => ({ ...db, getById: late, query: late }), readTimeoutMs: 10 });
+      const reads = [() => s.agents.get('KAG-A'), () => s.agents.listByRun('R1'), () => s.agents.listWhere('operatorId', 'KOP-A'), () => s.requests.listSince('2026-12-21T12:00:00.000Z')];
+      for (const read of reads) await expect(read()).rejects.toMatchObject({ code: 'kya_store_timeout' });
+      // a caller that reads a whole run may allow more
+      const slowDb = { ...db, query: () => new Promise((r) => { setTimeout(() => r([]), 30); }) };
+      const slow = createKyaStores({ getDb: () => slowDb, readTimeoutMs: 10 });
+      expect(await slow.agents.listByRun('R1', { timeoutMs: 1000 })).toEqual([]);
+      expect(await slow.agents.listWhere('operatorId', 'KOP-A', { timeoutMs: 1000 })).toEqual([]);
+      expect(await slow.requests.listSince('2026-12-21T12:00:00.000Z', 10, { timeoutMs: 1000 })).toEqual({ rows: [], truncated: false });
+      const slowWrite = createKyaStores({ getDb: () => ({ ...db, insert: () => new Promise((r) => { setTimeout(r, 30); }) }), readTimeoutMs: 10 });
+      expect(await slowWrite.agents.put({ agentId: 'KAG-A' })).toMatchObject({ agentId: 'KAG-A' });
+      await new Promise(r => setTimeout(r, 60));
+      expect(unhandled).toEqual([]);
+    } finally { process.off('unhandledRejection', seen); }
+  });
+  it('refuses a read timeout that a timer cannot hold (it would fire at once), and leaves no timer after a normal read', async () => {
+    const db = fakeQueryDb();
+    for (const readTimeoutMs of [0, -1, NaN, Infinity, 2 ** 31, '3000', null]) expect(() => createKyaStores({ getDb: () => db, readTimeoutMs }), String(readTimeoutMs)).toThrow(/kya_timeout_invalid/);
+    vi.useFakeTimers();
+    try {
+      const s = createKyaStores({ getDb: () => db });
+      expect(await s.agents.get('KAG-A')).toBeNull();
+      expect(await s.agents.listByRun('R1')).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      const stuck = createKyaStores({ getDb: () => ({ getById: () => new Promise(() => {}) }) }).agents.get('KAG-A');
+      const settled = expect(stuck).rejects.toThrow(/kya_store_timeout/);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settled;
+    } finally { vi.useRealTimers(); }
   });
 });

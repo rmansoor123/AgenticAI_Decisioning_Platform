@@ -2,12 +2,26 @@
 // ruling 9). Redis INCR + PEXPIRE when Redis is ready; otherwise (or on any Redis error, timeout or reply without a count) an
 // in-memory fallback of at most maxMemoryKeys buckets per kind (per process, reset on restart: documented). Each kind has its
 // own map, so a flood of one kind never evicts the other's buckets. Keys carry keyed hashes only.
+import { isIPv4, isIPv6 } from 'net';
 import { withTimeout } from './nonce-store.js';
 
 export const RATE_PREFIX = 'kya:rl:v1';
 const KINDS = Object.freeze(['key', 'ip']);
 const isCount = (n) => Number.isSafeInteger(n) && n > 0;
 const fault = (code) => Object.assign(new Error(code), { code });
+
+/** What the IP limit counts: an IPv4 address, or the /64 of an IPv6 address (one network is one caller: it can pick any of its
+ *  2^64 addresses for each request). An IPv4-mapped address counts as its IPv4 address, every spelling of one address alike;
+ *  anything that is not an address shares one bucket. */
+export function rateAddress(address) {
+  const ip = typeof address === 'string' ? address.split('%')[0] : '';   // without a zone id
+  if (isIPv4(ip)) return ip;
+  if (!isIPv6(ip)) return 'unknown';
+  const [head, tail] = new URL(`http://[${ip}]`).hostname.slice(1, -1).split('::').map(part => (part ? part.split(':') : []));   // URL gives the one canonical spelling, in hex
+  const groups = tail ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') return groups.slice(6).flatMap(g => { const n = parseInt(g, 16); return [n >> 8, n & 255]; }).join('.');
+  return `${groups.slice(0, 4).join(':')}::/64`;
+}
 
 export class RateLimiter {
   constructor({ getRedis = null, isAvailable = () => false, limits, prefix = RATE_PREFIX, clock = Date.now, timeoutMs = 50, maxMemoryKeys = 10000 }) {
