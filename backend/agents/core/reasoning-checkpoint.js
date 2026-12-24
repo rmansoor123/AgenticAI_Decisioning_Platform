@@ -113,8 +113,8 @@ class ReasoningCheckpoint {
   /**
    * Check if a session can be resumed from checkpoint.
    */
-  canResume(sessionId) {
-    const checkpoint = this.load(sessionId);
+  async canResume(sessionId) {
+    const checkpoint = await this.load(sessionId);
     if (!checkpoint) return { resumable: false };
     return {
       resumable: true,

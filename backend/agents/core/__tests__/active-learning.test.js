@@ -79,7 +79,7 @@ assert(alm._checkRateLimit('TEST_AGENT') === false, 'sixth call blocked by rate 
 assert(alm._checkRateLimit('OTHER_AGENT') === true, 'different agent not rate limited');
 
 // Test case creation (direct)
-const testCase = alm._createLearningCase({
+const testCase = await alm._createLearningCase({
   trigger: 'lowConfidence',
   agentId: 'TEST_AGENT_2',
   sellerId: 'SLR-TEST',

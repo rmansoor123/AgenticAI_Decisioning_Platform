@@ -246,7 +246,7 @@ class ContextEngine {
       for (const result of ragResults) {
         if (result.parentDocumentId) {
           try {
-            const parent = this.knowledgeBase.getParentDocument(result.parentDocumentId);
+            const parent = await this.knowledgeBase.getParentDocument(result.parentDocumentId);
             if (parent) {
               result._parentContext = (parent.text || '').slice(0, 1000);
             }

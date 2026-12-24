@@ -313,7 +313,7 @@ class KnowledgeBase {
         chunkIndex: chunk.chunkIndex,
         totalChunks: chunk.totalChunks
       }];
-      const ids = this.addKnowledge(namespace, chunkRecords);
+      const ids = await this.addKnowledge(namespace, chunkRecords);
       chunkIds.push(...ids);
     }
 

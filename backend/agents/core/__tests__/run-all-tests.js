@@ -16,6 +16,7 @@ import { fileURLToPath } from 'url';
 import { fork } from 'child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const SUITE_TIMEOUT_MS = 120_000;
 const isQuick = process.argv.includes('--quick');
 
 // Discover test files
@@ -39,9 +40,11 @@ async function runTest(file) {
     const suiteStart = Date.now();
     const child = fork(filePath, [], {
       env: { ...process.env, USE_LLM: 'false' },
-      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-      timeout: 120_000 // 2 minute timeout per suite
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc']
     });
+    // Own timer, not fork's `timeout`: database.js exits 0 on SIGTERM, so a killed suite would be reported as passed.
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, SUITE_TIMEOUT_MS);
 
     let stdout = '';
     let stderr = '';
@@ -50,14 +53,15 @@ async function runTest(file) {
     child.stderr.on('data', (data) => { stderr += data; });
 
     child.on('exit', (code) => {
+      clearTimeout(timer);
       const durationMs = Date.now() - suiteStart;
       const durationStr = `${(durationMs / 1000).toFixed(1)}s`;
-      if (code === 0) {
+      if (code === 0 && !timedOut) {
         passed++;
         console.log(`  ✓ ${file} (${durationStr})`);
       } else {
         failed++;
-        console.log(`  ✗ ${file} (${durationStr}) — exit code ${code}`);
+        console.log(`  ✗ ${file} (${durationStr}) — ${timedOut ? `timed out after ${SUITE_TIMEOUT_MS / 1000}s` : `exit code ${code}`}`);
         failures.push({ file, code, stderr: stderr.trim().split('\n').slice(-5).join('\n') });
       }
       resolve(code);

@@ -1688,7 +1688,7 @@ Select follow-up tools to investigate the concerns.`;
     // 2. TF-IDF knowledge base search
     try {
       const knowledgeBase = getKnowledgeBase();
-      const tfidfResults = knowledgeBase.searchKnowledge(tfidfNamespace, query, {}, 5);
+      const tfidfResults = await knowledgeBase.searchKnowledge(tfidfNamespace, query, {}, 5);
       for (const r of tfidfResults) {
         // Deduplicate: skip if similar text already in results
         const isDuplicate = results.some(existing =>
@@ -2280,10 +2280,10 @@ Select follow-up tools to investigate the concerns.`;
    */
   async interruptReasoning(traceId, reason = 'human_review') {
     const checkpoint = getReasoningCheckpoint();
-    const current = checkpoint.load(traceId);
+    const current = await checkpoint.load(traceId);
     if (!current) return { success: false, error: 'No active reasoning session found' };
 
-    checkpoint.save(traceId, this.agentId, `interrupted_at_${current.phase}`, {
+    await checkpoint.save(traceId, this.agentId, `interrupted_at_${current.phase}`, {
       ...current.state,
       interruptedAt: new Date().toISOString(),
       interruptReason: reason,
@@ -2303,10 +2303,10 @@ Select follow-up tools to investigate the concerns.`;
    */
   async resumeReasoning(resumeToken, humanFeedback = null) {
     const checkpoint = getReasoningCheckpoint();
-    const saved = checkpoint.load(resumeToken);
+    const saved = await checkpoint.load(resumeToken);
     if (!saved) return { success: false, error: 'No checkpoint found for resume token' };
 
-    checkpoint.clear(resumeToken);
+    await checkpoint.clear(resumeToken);
 
     return this.reason(saved.state.input || {}, {
       resumed: true,

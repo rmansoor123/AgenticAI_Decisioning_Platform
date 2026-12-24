@@ -70,8 +70,8 @@ async function runTests() {
   console.log('═══════════════════════════════════════════════════════\n');
 
   // Initialize DB + seed
-  initializeDatabase();
-  seedTestData();
+  await initializeDatabase();
+  await seedTestData();
 
   // ── Test 1: Factory returns SQLite backend by default ──────────────────
   console.log('Factory routing:');
@@ -89,14 +89,14 @@ async function runTests() {
 
   // ── Test 2: SQLite health check ────────────────────────────────────────
   console.log('\nSQLite health:');
-  const health = backend.health();
+  const health = await backend.health();
   assert(health.status === 'ok', `health() returns ok (got: ${health.status})`);
   assert(health.backend === 'sqlite', `health() reports sqlite backend`);
   assertShape(health, ['status', 'backend', 'details'], 'health() has expected shape');
 
   // ── Test 3: queryRiskTrends returns array ──────────────────────────────
   console.log('\nqueryRiskTrends:');
-  const trends = backend.queryRiskTrends({ timeWindow: '1h' });
+  const trends = await backend.queryRiskTrends({ timeWindow: '1h' });
   assert(Array.isArray(trends), `Returns array (got ${typeof trends})`);
   if (trends.length > 0) {
     assertShape(trends[0], ['timestamp', 'domain', 'avgScore', 'eventCount'],
@@ -109,7 +109,7 @@ async function runTests() {
 
   // ── Test 4: queryAgentPerformance returns expected shape ───────────────
   console.log('\nqueryAgentPerformance:');
-  const perf = backend.queryAgentPerformance({ timeWindow: '1h' });
+  const perf = await backend.queryAgentPerformance({ timeWindow: '1h' });
   const perfArr = Array.isArray(perf) ? perf : [perf];
   assert(perfArr.length > 0, `Returns performance data (got ${perfArr.length} entries)`);
   if (perfArr.length > 0 && perfArr[0].agentId) {
@@ -118,7 +118,7 @@ async function runTests() {
   }
 
   // Single agent query
-  const singlePerf = backend.queryAgentPerformance({ agentId: 'SELLER_ONBOARDING', timeWindow: '1h' });
+  const singlePerf = await backend.queryAgentPerformance({ agentId: 'SELLER_ONBOARDING', timeWindow: '1h' });
   if (singlePerf && !Array.isArray(singlePerf)) {
     assert(singlePerf.agentId === 'SELLER_ONBOARDING', 'Single agent filter works');
   } else {
@@ -127,7 +127,7 @@ async function runTests() {
 
   // ── Test 5: queryDecisionDistribution returns expected shape ───────────
   console.log('\nqueryDecisionDistribution:');
-  const dist = backend.queryDecisionDistribution({ timeWindow: '1h' });
+  const dist = await backend.queryDecisionDistribution({ timeWindow: '1h' });
   assert(Array.isArray(dist), `Returns array (got ${typeof dist})`);
   if (dist.length > 0) {
     assertShape(dist[0], ['agentId', 'action', 'count', 'avgRiskScore'],
@@ -136,7 +136,7 @@ async function runTests() {
 
   // ── Test 6: queryVelocity returns expected shape ───────────────────────
   console.log('\nqueryVelocity:');
-  const velocity = backend.queryVelocity({ timeWindow: '1h' });
+  const velocity = await backend.queryVelocity({ timeWindow: '1h' });
   assert(Array.isArray(velocity), `Returns array (got ${typeof velocity})`);
   if (velocity.length > 0) {
     assertShape(velocity[0], ['timestamp', 'eventCount', 'uniqueSellers'],
