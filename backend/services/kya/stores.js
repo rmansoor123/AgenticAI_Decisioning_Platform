@@ -68,11 +68,13 @@ export class KyaStore {
     return clean;
   }
   /** Update of an existing row only (no upsert). It replaces the row, so the caller passes all of it: a row without its own
-   *  runId and simulated is refused (defaulting them would hide a simulated row from cleanup). */
+   *  runId and simulated is refused (defaulting them would hide a simulated row from cleanup). A db that reports that no row
+   *  matched (deleted meanwhile) is an error: the caller must not report a change that was not stored. */
   async update(row) {
     if (!['runId', 'simulated'].every(k => Object.hasOwn(row, k) && row[k] !== undefined)) refuse('kya_row_run_tags_missing');
     const clean = this._writable(row);
-    await this.getDb().update(this.table, this.pk, clean[this.idField], clean);
+    const result = await this.getDb().update(this.table, this.pk, clean[this.idField], clean);
+    if (result?.changes === 0) refuse('kya_row_missing');
     return clean;
   }
   listByRun(runId) {

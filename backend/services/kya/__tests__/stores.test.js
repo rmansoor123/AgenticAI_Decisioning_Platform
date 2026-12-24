@@ -32,6 +32,14 @@ describe('KYA stores', () => {
     expect((await s.requests.listSince('2026-12-21T12:02:00.000Z', 10)).rows.length).toBe(3);
     expect(() => s.agents.listWhere("x' OR 1=1 --", 'a')).toThrow(/invalid field name/);
   });
+  it('an update the db reports as matching no row is an error', async () => {
+    const reply = { changes: 0 };
+    const s = createKyaStores({ getDb: () => ({ ...fakeQueryDb(), update: async () => reply }) });
+    const row = { agentId: 'KAG-A', status: 'active', runId: null, simulated: false };
+    await expect(s.agents.update(row)).rejects.toMatchObject({ code: 'kya_row_missing' });
+    reply.changes = 1;
+    expect(await s.agents.update(row)).toEqual(row);
+  });
   it('every store keeps runId and simulated through put, get and update', async () => {
     const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });
     for (const [name, store] of Object.entries(s)) {

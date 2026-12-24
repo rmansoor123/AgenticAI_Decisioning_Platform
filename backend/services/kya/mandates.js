@@ -1,0 +1,120 @@
+// backend/services/kya/mandates.js — principal-signed mandates (spec §5, plan K1 R7, rulings 13-14). submit(): an agent
+// presents a mandate its principal signed; revokeByPrincipal(): a principal-signed revocation statement (no agent signature
+// needed), immediate; reserve(): one agent checkout reserves against the mandate. Revocation and reservation of one mandate
+// run strictly one after another under the per-mandate lock (single gateway, documented), so concurrent checkouts can never
+// exceed the cumulative cap and a reservation queued behind a revocation sees `mandate_revoked`. Reservations are idempotent
+// per (mandate, checkoutRef). K1 never releases a reservation (no checkout outcome feed until K2/K4: documented).
+import { verify } from 'crypto';
+import { publicKeyObjectOf } from '../../agents/core/agent-identity/jwk.js';
+import { WINDOW, NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js';
+import {
+  validateMandateDocument, canonicalMandateBytes, mandateDigest, mandateCanonical, validateRevocation, canonicalRevocationBytes,
+  scopeCodes, reserveSpend, MANDATE_LIMITS
+} from '../../agents/core/agent-identity/mandate.js';
+import { trustResultOf } from '../../agents/core/agent-identity/reason-codes.js';
+import { mandateIdFor, reservationIdFor, CLIENT_REF_RE } from './ids.js';
+import { registryEvent } from './events.js';
+import { createKeyedLock } from './keyed-lock.js';
+import { exactKeys } from './registry.js';
+import { CURRENCIES, CATEGORIES, MANDATE_ID_RE, REQUEST_ID_RE } from './constants.js';
+
+const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
+const SCOPE_ENTRY_RE = /^[A-Za-z0-9_:.-]{1,64}$/;
+const CURRENCY_RE = /^[A-Z]{3}$/;
+const fault = (code) => Object.assign(new Error(code), { code });   // a caller's mistake, not the agent's: thrown, so never an approval
+const principalSigOk = (bytes, sig, jwk) => { try { return verify(null, bytes, publicKeyObjectOf(jwk), Buffer.from(sig, 'base64url')); } catch { return false; } };
+
+export class MandateService {
+  constructor({ stores, hasher, publisher = null, nonceStore = null, clock = Date.now, lock = createKeyedLock() }) {
+    Object.assign(this, { stores, hasher, publisher, nonceStore, clock, withLock: lock });
+  }
+
+  _event(type, m, codes = []) {
+    this.publisher?.publishRegistry(registryEvent({ type, ts: new Date(this.clock()).toISOString(), operatorId: m.operatorId, agentId: m.agentId, mandateId: m.mandateId, status: m.status, codes, runId: m.runId ?? null, simulated: m.simulated === true }));
+  }
+
+  async submit({ agent, body }) {
+    if (!exactKeys(body, ['mandate', 'principalSignature']) || typeof body.principalSignature !== 'string' || !SIG_RE.test(body.principalSignature)) return { codes: ['body_invalid'] };
+    const nowMs = this.clock();
+    const doc = body.mandate;
+    const codes = validateMandateDocument(doc, { currencies: CURRENCIES, categories: CATEGORIES, nowMs });
+    if (codes.length) return { codes };
+    if (doc.agentId !== agent.agentId) return { codes: ['mandate_agent_mismatch'] };
+    const cred = await this.stores.credentials.get(doc.credentialId);
+    if (!cred) return { codes: ['credential_not_found'] };
+    if (cred.status !== 'active') return { codes: ['credential_revoked'] };
+    if (!principalSigOk(canonicalMandateBytes(doc), body.principalSignature, cred.publicJwk)) return { codes: ['principal_signature_invalid'] };
+    const mandateId = mandateIdFor(mandateDigest(doc));
+    return this.withLock(mandateId, async () => {
+      if (await this.stores.mandates.get(mandateId)) return { codes: ['mandate_exists'], ref: mandateId };
+      const at = new Date(this.clock()).toISOString();
+      const scope = { currency: doc.currency, perPurchaseCapCents: doc.perPurchaseCapCents, cumulativeCapCents: doc.cumulativeCapCents, ...(doc.counterparties ? { counterparties: doc.counterparties } : {}), ...(doc.categories ? { categories: doc.categories } : {}) };
+      const row = await this.stores.mandates.put({
+        mandateId, credentialId: cred.credentialId, principalHash: cred.principalHash, principalMask: cred.principalMask, agentId: agent.agentId, operatorId: agent.operatorId,
+        scope, issuedAt: doc.issuedAt, expiresAt: doc.expiresAt, canonical: mandateCanonical(doc), principalSignature: body.principalSignature,
+        status: 'active', spentCents: 0, reservations: {}, createdAt: at, updatedAt: at, runId: agent.runId ?? null, simulated: agent.simulated === true
+      });
+      this._event('mandate.created', row);
+      return { codes: ['mandate_created'], ref: mandateId };
+    });
+  }
+
+  /** Principal-signed revocation: window (60 s past / 5 s future on revokedAt), replay (nonce store, scoped to the credential),
+   *  credential, signature, ownership, then the revocation itself; everything that reads runs under the mandate lock. */
+  async revokeByPrincipal({ mandateId, body }) {
+    if (typeof mandateId !== 'string' || !MANDATE_ID_RE.test(mandateId)) return { codes: ['statement_invalid'] };
+    if (!exactKeys(body, ['principalSignature', 'revocation']) || typeof body.principalSignature !== 'string' || !SIG_RE.test(body.principalSignature)) return { codes: ['body_invalid'] };
+    const st = body.revocation;
+    if (validateRevocation(st).length || st.mandateId !== mandateId) return { codes: ['statement_invalid'] };
+    const nowMs = this.clock();
+    const t = Date.parse(st.revokedAt);
+    if (!(t <= nowMs + WINDOW.futureSec * 1000 && t >= nowMs - WINDOW.pastSec * 1000)) return { codes: ['statement_window'] };
+    return this.withLock(mandateId, async () => {   // taken before the first read: a checkout arriving later waits behind the revocation
+      const cred = await this.stores.credentials.get(st.credentialId);   // a revoked credential may still revoke its mandates
+      if (!cred) return { codes: ['credential_not_found'] };
+      if (!principalSigOk(canonicalRevocationBytes(st), body.principalSignature, cred.publicJwk)) return { codes: ['principal_signature_invalid'] };
+      const m = await this.stores.mandates.get(mandateId);
+      if (!m) return { codes: ['mandate_not_found'] };
+      if (m.credentialId !== cred.credentialId) return { codes: ['statement_invalid'], m };
+      const claim = this.nonceStore ? await this.nonceStore.claim(this.hasher.hash('nonce', `principal:${cred.credentialId}:${st.nonce}`), NONCE_TTL_MS) : 'unavailable';
+      if (claim !== 'claimed' && claim !== 'seen') return { codes: ['replay_check_unavailable'], m };
+      if (m.status === 'revoked') return { codes: [claim === 'seen' ? 'statement_replay' : 'mandate_already_revoked'], ...(claim === 'seen' ? {} : { ref: mandateId }), m };
+      // Seen but still active: an earlier attempt claimed the nonce and its write failed (nothing reactivates a mandate, and
+      // the lock excludes a parallel attempt). The principal did sign this, so it is completed, not refused as a replay.
+      const at = new Date(this.clock()).toISOString();
+      const row = await this.stores.mandates.update({ ...m, status: 'revoked', revokedAt: at, revokedBy: 'principal', updatedAt: at });
+      this._event('mandate.revoked', row);
+      return { codes: ['mandate_revoked_now'], ref: mandateId, m: row };
+    });
+  }
+
+  /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category } (strict).
+   *  `recheck` (optional, async) returns the caller's current refusal codes (key, agent and operator standing). It runs inside
+   *  the mandate lock, last before the reservation, and any code refuses. Info codes are not refusals and would read as
+   *  `verified` with nothing reserved, so a recheck that returns only those (or no list) is an error. */
+  async reserve({ agent, body, requestId, recheck = null }) {
+    if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) throw fault('request_id_invalid');
+    if (!exactKeys(body, ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId']) || (typeof body.mandateId !== 'string' || !MANDATE_ID_RE.test(body.mandateId))
+      || (typeof body.checkoutRef !== 'string' || !CLIENT_REF_RE.test(body.checkoutRef)) || !Number.isSafeInteger(body.amountCents) || body.amountCents < 1 || body.amountCents > MANDATE_LIMITS.maxCapCents
+      || (typeof body.currency !== 'string' || !CURRENCY_RE.test(body.currency)) || (typeof body.counterparty !== 'string' || !SCOPE_ENTRY_RE.test(body.counterparty)) || !CATEGORIES.includes(body.category)) return { codes: ['body_invalid'] };
+    const reservationId = reservationIdFor(body.mandateId, body.checkoutRef);
+    return this.withLock(body.mandateId, async () => {
+      const m = await this.stores.mandates.get(body.mandateId);
+      if (!m) return { codes: ['mandate_not_found'], mandateId: body.mandateId };
+      const nowMs = this.clock();
+      const out = { mandateId: m.mandateId, amountCents: body.amountCents, currency: body.currency };
+      const codes = scopeCodes(m, { agentId: agent.agentId, amountCents: body.amountCents, currency: body.currency, counterparty: body.counterparty, category: body.category, atMs: nowMs });
+      if (codes.length) return { codes, ...out };
+      // Before the idempotency answer too: a repeated checkout is not confirmed on a revoked credential or key.
+      const cred = await this.stores.credentials.get(m.credentialId);
+      if (cred?.status !== 'active') return { codes: ['credential_revoked'], ...out };
+      const refusals = recheck === null ? [] : await recheck();
+      if (!Array.isArray(refusals) || (refusals.length && trustResultOf(refusals) === 'verified')) throw fault('recheck_invalid');
+      if (refusals.length) return { codes: refusals, ...out };
+      const at = new Date(nowMs).toISOString();
+      const r = reserveSpend({ spentCents: m.spentCents, reservations: m.reservations, cumulativeCapCents: m.scope.cumulativeCapCents }, { reservationId, amountCents: body.amountCents, counterparty: body.counterparty, category: body.category, checkoutRef: body.checkoutRef, requestId, at });
+      if (r.next) await this.stores.mandates.update({ ...m, ...r.next, updatedAt: at });
+      return { codes: r.codes, ref: m.mandateId, ...(r.reservation ? { reservationId } : {}), ...out };
+    });
+  }
+}

@@ -26,7 +26,7 @@ export class KyaError extends Error {
 export const KEY_LIMITS = Object.freeze({ maxValidityMs: 365 * 86400000, rootValidityMs: 2 * 365 * 86400000, maxOverlapSec: 86400, historyMax: 50 });
 const APPLY_KEYS = ['contactDomain', 'country', 'legalName', 'registryNumber', 'rootKey'];
 const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
-const exactKeys = (o, keys) => isPlain(o) && Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
+export const exactKeys = (o, keys) => isPlain(o) && Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
 const isId = (v, re) => typeof v === 'string' && re.test(v);
 const DOMAIN_RE = /^(?=.{4,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
 const iso = (ms) => new Date(ms).toISOString();
