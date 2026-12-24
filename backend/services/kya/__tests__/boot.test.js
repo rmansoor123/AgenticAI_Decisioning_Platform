@@ -6,6 +6,8 @@ import { startKyaServices, stopKyaServices, loadIngressConfig, checkIngressConfi
 import * as services from '../services.js';
 import { CODE_RE } from '../constants.js';
 import { getKyaRuntime, setKyaRuntime } from '../runtime.js';
+import { resolveIngressOrigin } from '../origin.js';
+import { KYA_TABLES } from '../tables.js';
 import { createKeyedHasher } from '../../../agents/core/agent-identity/hashing.js';
 import { ingressStatus } from '../ingress.js';
 import { whitelist, componentStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, MONITOR_STATUS_KEYS, CORE_STATUS_WITHHELD } from '../status-view.js';
@@ -16,10 +18,10 @@ beforeEach(() => setKyaRuntime(null));
 
 describe('startKyaServices', () => {
   it('no hash key -> OFF hash_key_missing before any database call', async () => {
-    const db = { count: vi.fn() };
+    const db = { getById: vi.fn(), count: vi.fn(), query: vi.fn() };
     const rt = await startKyaServices({ ...base({ getDb: () => db }), env: {} });
     expect(rt.coreStatus).toEqual({ enabled: false, reason: 'hash_key_missing' });
-    expect(db.count).not.toHaveBeenCalled();
+    for (const call of Object.values(db)) expect(call).not.toHaveBeenCalled();
     expect(rt.verifier).toBeNull();
   });
   it('a malformed key is hash_key_invalid; the key never reaches a log line', async () => {
@@ -31,13 +33,13 @@ describe('startKyaServices', () => {
     expect(lines.join('\n')).not.toContain(KEY);
   });
   it('migration 030 missing -> OFF migration_030_missing (the gateway keeps booting)', async () => {
-    const db = { count: async (t) => { throw Object.assign(new Error(`relation "${t}" does not exist`), { code: '42P01' }); } };
+    const db = { getById: async (t) => { throw Object.assign(new Error(`relation "${t}" does not exist`), { code: '42P01' }); } };
     const rt = await startKyaServices(base({ getDb: () => db }));
     expect(rt.coreStatus).toEqual({ enabled: false, reason: 'migration_030_missing' });
     expect(rt.ingressStatus.reason).toBe('core_off');
   });
   it('another DB error is db_probe_failed:<code>', async () => {
-    const rt = await startKyaServices(base({ getDb: () => ({ count: async () => { throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); } }) }));
+    const rt = await startKyaServices(base({ getDb: () => ({ getById: async () => { throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); } }) }));
     expect(rt.coreStatus.reason).toBe('db_probe_failed:ECONNREFUSED');
   });
   it('core on; ingress OFF unless KYA_INGRESS_ENABLED is exactly "true"; no Kafka -> monitor kafka_unavailable', async () => {
@@ -102,16 +104,22 @@ describe('a KYA fault never stops the gateway', () => {
     try { expectOff(await startKyaServices(), 'db_probe_failed:TypeError'); } finally { vi.unstubAllEnvs(); }
   });
   it('a database that does not answer is given up on', async () => {
-    expectOff(await startKyaServices({ ...base({ getDb: () => ({ count: never }) }), stepTimeoutMs: 20 }), 'db_probe_failed:kya_boot_timeout');
+    expectOff(await startKyaServices({ ...base({ getDb: () => ({ getById: never }) }), stepTimeoutMs: 20 }), 'db_probe_failed:kya_boot_timeout');
   });
   it('one missing 030 table among present ones is migration_030_missing; another missing table is not', async () => {
-    const missing = (name, only) => () => ({ count: async (t) => { if (t === only) throw Object.assign(new Error(`relation "${name}" does not exist`), { code: '42P01' }); return 0; } });
+    const missing = (name, only) => () => ({ getById: async (t) => { if (t === only) throw Object.assign(new Error(`relation "${name}" does not exist`), { code: '42P01' }); return null; } });
     expectOff(await startKyaServices(base({ getDb: missing('kya_ground_truth', 'kya_ground_truth') })), 'migration_030_missing');
     setKyaRuntime(null);
     expectOff(await startKyaServices(base({ getDb: missing('sellers', 'kya_keys') })), 'db_probe_failed:42P01');
   });
+  it('the probe reads at most one row of each table, by its primary key: no count and no scan', async () => {
+    const db = fakeQueryDb(); const getById = vi.spyOn(db, 'getById');
+    expect((await startKyaServices(base({ getDb: () => db }))).coreStatus.enabled).toBe(true);
+    expect(getById.mock.calls.map(([table, pk]) => [table, pk])).toEqual(Object.entries(KYA_TABLES));
+    expect(db.calls.map(c => c.op)).toEqual(Object.keys(KYA_TABLES).map(() => 'getById'));
+  });
   it('an error code that is not a code is not repeated', async () => {
-    expectOff(await startKyaServices(base({ getDb: () => ({ count: async () => fail('password=hunter2 x') }) })), 'db_probe_failed:error');
+    expectOff(await startKyaServices(base({ getDb: () => ({ getById: async () => fail('password=hunter2 x') }) })), 'db_probe_failed:error');
   });
   it('Kafka: a streaming factory that throws or hangs leaves the core on and the monitor off', async () => {
     for (const getStreaming of [async () => fail('KAFKA_DOWN'), () => fail('KAFKA_DOWN'), never]) {
@@ -194,6 +202,13 @@ describe('the ingress origin', () => {
     expect(await originOf({ KYA_INGRESS_ORIGIN: '  ', PORT: '80' })).toBe('http://localhost');
     expect(await originOf({ KYA_INGRESS_ORIGIN: 'https://Agents.Example.test:443' })).toBe('https://agents.example.test');
   });
+  it('one rule for boot and for the clients that sign: resolveIngressOrigin', async () => {
+    for (const [env, origin] of [[{}, 'http://localhost:3001'], [{ PORT: '4000' }, 'http://localhost:4000'], [{ KYA_INGRESS_ORIGIN: 'http://LOCALHOST:3001' }, 'http://localhost:3001'], [{ KYA_INGRESS_ORIGIN: ' http://A.test:80 ' }, 'http://a.test']]) {
+      expect(resolveIngressOrigin(env)).toBe(origin);
+      expect(await originOf(env)).toBe(origin);
+    }
+    for (const KYA_INGRESS_ORIGIN of ['https://a.test/', 'a.test', 'http://a.test:99999']) expect(resolveIngressOrigin({ KYA_INGRESS_ORIGIN })).toBeNull();
+  });
   it('anything else is config_invalid:origin', async () => {
     for (const KYA_INGRESS_ORIGIN of ['https://a.test/', 'https://a.test/x', 'https://u:p@a.test', 'ftp://a.test', 'a.test', 'http://a.test:99999', 'http://a.test\nx']) expect(await originOf({ KYA_INGRESS_ORIGIN }), KYA_INGRESS_ORIGIN).toBe('config_invalid:origin');
     expect(await originOf({ PORT: 'x' })).toBe('config_invalid:origin');
@@ -203,7 +218,7 @@ describe('the ingress origin', () => {
 describe('the hash key and its id stay inside', () => {
   it('neither is in a log line or an open status, whatever fails', async () => {
     const lines = []; const log = (m) => lines.push(m); const views = [];
-    const runs = [kafkaBase(kafka(), { log }), base({ log }), base({ log, getDb: () => ({ count: async () => fail('X') }) }), { ...base({ log }), loadServices: async () => fail('Y') }, { ...base({ log }), env: { KYA_HASH_KEY: `${KEY}0` } }];
+    const runs = [kafkaBase(kafka(), { log }), base({ log }), base({ log, getDb: () => ({ getById: async () => fail('X') }) }), { ...base({ log }), loadServices: async () => fail('Y') }, { ...base({ log }), env: { KYA_HASH_KEY: `${KEY}0` } }];
     for (const opts of runs) {
       setKyaRuntime(null);
       const rt = await startKyaServices(opts);

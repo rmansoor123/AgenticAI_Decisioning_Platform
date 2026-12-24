@@ -62,6 +62,16 @@ describe('KyaStreamMonitor: failures and odd values', () => {
     expect(mon.status()).toMatchObject({ received: 4, matched: 1, unmatched: 0, failed: 2, lastFailureCode: 'kya_store_timeout', byType: { operator_applied: 1 } });
     expect(logs).toEqual(['[kya] monitor failed: code=kya_store_timeout']);
   });
+  it('a failure is logged once while it lasts, and again when it comes back after a clean tick', async () => {
+    let broken = true; const logs = []; const waiting = [];
+    const mon = monitorOf({ requests: waiting, get: async () => (broken ? down() : ROW), logs });
+    const tick = async () => { waiting.push(event()); await mon.tick(); };
+    await tick(); await tick();                       // still the same failure
+    expect(logs).toHaveLength(1);
+    broken = false; await tick();
+    broken = true; await tick(); await tick();
+    expect(logs).toEqual(Array(2).fill('[kya] monitor failed: code=kya_store_timeout'));
+  });
   it('a failing topic does not keep the other one from being read; the poll failure still backs off', async () => {
     const mon = monitorOf({ groups: { requests: { poll: () => down('POLL_DOWN') }, registry: { poll: () => [{ value: applied() }] } } });
     await expect(mon.tick()).rejects.toThrow();
@@ -119,11 +129,15 @@ describe('KyaStreamMonitor: the loop', () => {
   it('a full batch is followed at once, so a burst does not pile up', async () => {
     const waiting = Array.from({ length: 10 }, () => event());
     const mon = new KyaStreamMonitor({ stores: { requests: { get: async () => ROW } }, streaming: { createConsumerGroup: (_g, t) => ({ poll: (_id, max) => (t === 'kya.requests' ? waiting.splice(0, max) : []).map(value => ({ value })) }) }, batch: 2, intervalMs: 100, log: () => {} });
-    const t0 = Date.now();
-    mon.start();
-    await vi.waitFor(() => expect(mon.status().matched).toBe(10));
-    expect(Date.now() - t0).toBeLessThan(450);   // 5 batches, one interval
-    await mon.stop();
+    vi.useFakeTimers();
+    try {
+      mon.start();
+      await vi.advanceTimersByTimeAsync(99);
+      expect(mon.status().matched).toBe(0);
+      await vi.advanceTimersByTimeAsync(50);   // 5 batches in less than a second interval
+      expect(mon.status().matched).toBe(10);
+      await mon.stop();
+    } finally { vi.useRealTimers(); }
   });
   it('stop waits for the lookup in progress, not for the rest of the batch', async () => {
     let release; const get = vi.fn(() => new Promise(r => { release = () => r(ROW); }));

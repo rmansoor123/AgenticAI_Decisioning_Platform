@@ -18,6 +18,28 @@ import { APPLICATION, TEST_KEY } from './helpers/kya-world.js';
 
 const server = readFileSync(new URL('../../../gateway/server.js', import.meta.url), 'utf8');
 const limits = readFileSync(new URL('../../../gateway/body-limits.js', import.meta.url), 'utf8');
+/** The lines of server.js that KYA depends on, each a whole statement at the start of its line, in the order they must run. */
+const STEPS = {
+  parsers: /^mountJsonParsers\(app\);/m,
+  ingress: /^app\.use\('\/api\/kya\/agent', createKyaIngressRouter\(\{ getRuntime: getKyaRuntime \}\)\);/m,
+  paymentsBoot: /^await startPaymentsServices\(\{/m,
+  boot: /^await startKyaServices\(\{ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime \}\);/m,
+  notFound: /^app\.use\(\(req, res\) => \{\n {2}res\.status\(404\)/m,
+  sigterm: /^process\.on\('SIGTERM', async \(\) => \{/m,
+  stop: /^ {2}await stopKyaServices\(\);/m,
+  close: /^ {2}server\.close\(/m,
+  listen: /^server\.listen\(/m
+};
+const KYA_STEPS = ['ingress', 'boot', 'stop'];
+/** The steps that are missing, there twice, or not after the step before them. */
+function misplaced(source) {
+  let last = -1; const bad = [];
+  for (const [step, re] of Object.entries(STEPS)) {
+    const found = [...source.matchAll(new RegExp(re.source, 'gm'))];
+    if (found.length !== 1 || found[0].index <= last) bad.push(step); else last = found[0].index;
+  }
+  return bad;
+}
 describe('gateway KYA wiring', () => {
   it('the raw 16 KiB parser is the first parser mounted', () => {
     const raw = limits.indexOf('app.use(INGRESS_BASE, ...kyaRawBodyParsers())');
@@ -25,10 +47,18 @@ describe('gateway KYA wiring', () => {
     expect(raw).toBeLessThan(limits.indexOf('express.json('));
   });
   it('the ingress is mounted, KYA boots after Payments and stops on SIGTERM', () => {
-    expect(server).toMatch(/app\.use\('\/api\/kya\/agent', createKyaIngressRouter\(\{ getRuntime: getKyaRuntime \}\)\)/);
-    expect(server.indexOf('await startKyaServices(')).toBeGreaterThan(server.indexOf('await startPaymentsServices('));
-    expect(server.indexOf('await stopKyaServices()')).toBeGreaterThan(server.indexOf("process.on('SIGTERM'"));
-    expect(server.indexOf('await stopKyaServices()')).toBeLessThan(server.indexOf('server.close('));
+    expect(misplaced(server)).toEqual([]);
+  });
+  it('a commented-out, argument-less, repeated or late line is found', () => {
+    const line = (step) => STEPS[step].exec(server)[0];
+    const without = (step, by = '') => server.replace(line(step), () => by);
+    for (const step of KYA_STEPS) {
+      expect(misplaced(without(step)), step).toContain(step);
+      expect(misplaced(without(step, `// ${line(step)}`)), step).toContain(step);
+      expect(misplaced(`${without(step)}\n${line(step)}`).length, step).toBeGreaterThan(0);
+      expect(misplaced(`${server}\n${line(step)}`), step).toContain(step);
+    }
+    for (const arg of ['getStreaming: getStreamingBackend, ', 'getStreamingBackendType, ', ', getSafetyRuntime']) expect(misplaced(without('boot', line('boot').replace(arg, ''))), arg).toContain('boot');
   });
   it('no parser or router comes between the CORS policy and the parsers', () => {
     const mounts = [...server.matchAll(/^(?:app\.(?:use|get|post|put|patch|delete|all)|mountJsonParsers)\(.*$/gm)].map(m => m[0]);

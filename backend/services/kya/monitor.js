@@ -37,7 +37,7 @@ export class KyaStreamMonitor {
     }, ms);
     this.timer.unref?.();
   }
-  /** Codes only, each logged once. */
+  /** Codes only, each logged once until a tick without a failure (tick() forgets them): a failure that returns is logged again. */
   _failure(err) {
     const code = safeErrorCode(err);
     this.stats.lastFailureCode = code;
@@ -51,6 +51,7 @@ export class KyaStreamMonitor {
    *  not keep the other from being read; it is thrown at the end. */
   async tick() {
     let more = false; let failure = null;
+    const failedBefore = this.stats.failed;
     for (const [group, check] of [[this.groups.requests, (e) => this.onRequest(e)], [this.groups.registry, (e) => this.onRegistry(e)]]) {
       let messages;
       try { messages = (await group.poll(CONSUMER, this.batch)) ?? []; } catch (err) { failure ??= { err }; continue; }
@@ -61,6 +62,7 @@ export class KyaStreamMonitor {
       }
     }
     if (failure) throw failure.err;
+    if (this.stats.failed === failedBefore) this.logged.clear();
     return more;
   }
   _seen(kind) { this.stats.received++; this.stats[kind]++; this.stats.lastEventAt = new Date(this.clock()).toISOString(); }

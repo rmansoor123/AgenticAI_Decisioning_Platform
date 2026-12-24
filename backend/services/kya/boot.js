@@ -13,12 +13,12 @@ import { KYA_TABLES, isMissingKyaTable } from './tables.js';
 import { safeErrorCode } from './constants.js';
 import { ingressEnabled } from './ingress.js';
 import { withTimeout } from './timeouts.js';
+import { resolveIngressOrigin } from './origin.js';
 import { getKyaRuntime, setKyaRuntime } from './runtime.js';
 
 export const STOP_TIMEOUT_MS = 5000;
 export const BOOT_STEP_TIMEOUT_MS = 10000;
 const REDIS_TIMEOUT_MAX_MS = 5000;
-const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/;
 const fault = (code) => Object.assign(new Error(code), { code });
 /** Boot and shutdown never fail because of their log sink. */
 const quiet = (log) => (m) => { try { log(m); } catch { /* nowhere to report it */ } };
@@ -31,11 +31,9 @@ export function checkIngressConfig(c) {
 }
 export const loadIngressConfig = () => checkIngressConfig(JSON.parse(readFileSync(new URL('./config/kya-ingress-v1.json', import.meta.url), 'utf8')));
 
-/** The origin agents sign, in the form a URL parser gives it (lower case, no default port), or null. */
-function ingressOrigin(env) {
-  const origin = String(env.KYA_INGRESS_ORIGIN ?? '').trim() || `http://localhost:${env.PORT || 3001}`;
-  try { return ORIGIN_RE.test(origin) ? new URL(origin).origin : null; } catch { return null; }
-}
+/** Every 030 table exists and has its primary key: one lookup by key each, however large the table is (query() and getAll()
+ *  sort the whole table by created_at, which has no index). */
+async function probeTables(db) { for (const [table, pk] of Object.entries(KYA_TABLES)) await db.getById(table, pk, 'boot-probe'); }
 
 function offRuntime(reason) {
   const coreOff = () => ({ enabled: false, reason: 'core_off' });
@@ -74,8 +72,8 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   const step = (work) => withTimeout(Promise.resolve().then(work), stepTimeoutMs, 'kya_boot_timeout');
   const key = resolveKyaHashKey(env);
   if (!key.ok) return offRuntime(key.reason);
-  try { await step(async () => { for (const t of Object.keys(KYA_TABLES)) await getDb().count(t); }); } catch (err) { return offRuntime(isMissingKyaTable(err) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(err)}`); }
-  const origin = ingressOrigin(env);
+  try { await step(() => probeTables(getDb())); } catch (err) { return offRuntime(isMissingKyaTable(err) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(err)}`); }
+  const origin = resolveIngressOrigin(env);
   if (!origin) return offRuntime('config_invalid:origin');
 
   // the backend type is known only once the factory has resolved
