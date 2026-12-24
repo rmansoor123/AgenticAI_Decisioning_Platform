@@ -1,0 +1,63 @@
+// plan K1 R10 / ruling 19: KYA ground truth is never visible to detection code; no KYA file reaches Payments or ATO ground truth.
+import { describe, it, expect } from 'vitest';
+import path from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { BACKEND, listSourceFiles, findImports, resolveImport } from '../../../agents/core/account-security/__tests__/helpers/import-scan.js';
+
+const GT = path.join(BACKEND, 'services/kya/simulator/ground-truth-store.js');
+const SIM = path.join(BACKEND, 'services/kya/simulator');
+const TABLE = 'kya_ground_truth';
+const TABLE_NAME_ALLOWED = new Set([path.join(BACKEND, 'services/kya/tables.js')]);
+const OTHER_GT = ['services/payments/simulator/ground-truth-store.js', 'services/ato/simulator/ground-truth-store.js'].map(f => path.join(BACKEND, f));
+const scanned = () => [...listSourceFiles(path.join(BACKEND, 'agents')), ...listSourceFiles(path.join(BACKEND, 'services/kya'), { exclude: [SIM] })];
+/** Every production KYA module outside the simulator, plus the core: the detection side. */
+const DETECTION_ENTRIES = () => [...listSourceFiles(path.join(BACKEND, 'services/kya'), { exclude: [SIM] }), ...listSourceFiles(path.join(BACKEND, 'agents/core/agent-identity'))].filter(f => f.endsWith('.js'));
+const isTarget = (to, target) => to === target || to === target.replace(/\.js$/, '');
+function closure(entry) {
+  const seen = new Set();
+  const visit = (f) => {
+    if (seen.has(f) || !existsSync(f)) return;
+    seen.add(f);
+    for (const spec of findImports(readFileSync(f, 'utf8'))) { const to = resolveImport(f, spec); if (to) visit(/\.(js|json)$/.test(to) ? to : `${to}.js`); }
+  };
+  visit(entry);
+  return seen;
+}
+
+describe('KYA label wall', () => {
+  it('the ground-truth module is where the wall expects it', () => expect(readFileSync(GT, 'utf8')).toContain(`export const GROUND_TRUTH_TABLE = '${TABLE}'`));
+  it('scans the detection side (not vacuous) and leaves the simulator out', () => {
+    const e = DETECTION_ENTRIES();
+    expect(e).toContain(path.join(BACKEND, 'services/kya/verifier.js'));
+    expect(e).toContain(path.join(BACKEND, 'agents/core/agent-identity/verify-request.js'));
+    expect(e.some(f => f.startsWith(SIM + path.sep))).toBe(false);
+  });
+  it('no scanned module imports the ground-truth module or names its table (tables.js excepted)', () => {
+    expect(scanned().flatMap(f => findImports(readFileSync(f, 'utf8')).filter(s => isTarget(resolveImport(f, s) || '', GT)).map(s => `${path.relative(BACKEND, f)} -> ${s}`))).toEqual([]);
+    expect(scanned().filter(f => !TABLE_NAME_ALLOWED.has(f) && readFileSync(f, 'utf8').includes(TABLE)).map(f => path.relative(BACKEND, f))).toEqual([]);
+  });
+  it('no detection entry reaches the simulator or the ground truth, even transitively', () => {
+    for (const e of DETECTION_ENTRIES()) expect([...closure(e)].filter(f => isTarget(f, GT) || f.startsWith(SIM + path.sep)), path.relative(BACKEND, e)).toEqual([]);
+    expect(closure(path.join(BACKEND, 'services/kya/verifier.js')).size).toBeGreaterThan(10);
+  });
+  it('no production module anywhere imports the KYA simulator or evaluation/kya', () => {
+    const EVAL = path.join(BACKEND, 'evaluation/kya');
+    const files = ['agents', 'services', 'gateway', 'streaming', 'shared'].flatMap(d => listSourceFiles(path.join(BACKEND, d), { exclude: [SIM] }));
+    expect(files.length).toBeGreaterThan(300);
+    const walled = (to) => [SIM, EVAL].some(d => to === d || to.startsWith(d + path.sep));
+    expect(files.flatMap(f => findImports(readFileSync(f, 'utf8')).filter(s => walled(resolveImport(f, s) || '')).map(s => `${path.relative(BACKEND, f)} -> ${s}`))).toEqual([]);
+  });
+  it('no detection entry reaches any evaluation code, even transitively', () => {
+    const EVALUATION = path.join(BACKEND, 'evaluation') + path.sep;
+    for (const e of DETECTION_ENTRIES()) expect([...closure(e)].filter(f => f.startsWith(EVALUATION)), path.relative(BACKEND, e)).toEqual([]);
+  });
+  it('no KYA file (simulator and evaluation included) reaches Payments or ATO ground truth or names their tables', () => {
+    const all = [...listSourceFiles(path.join(BACKEND, 'services/kya')), ...listSourceFiles(path.join(BACKEND, 'evaluation/kya'))];
+    for (const f of all) expect([...closure(f)].filter(x => OTHER_GT.some(g => isTarget(x, g))), path.relative(BACKEND, f)).toEqual([]);
+    expect(all.filter(f => /pay_ground_truth|ato_ground_truth/.test(readFileSync(f, 'utf8')))).toEqual([]);
+  });
+  it('self-test: the simulator CLI does reach the module (once Task 12 exists, via cli.js; until then via the store itself)', () => {
+    const cli = path.join(SIM, 'cli.js');
+    expect([...closure(existsSync(cli) ? cli : GT)].some(f => isTarget(f, GT))).toBe(true);
+  });
+});
