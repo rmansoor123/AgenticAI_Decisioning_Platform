@@ -57,6 +57,9 @@ describe('Ed25519 JWK', () => {
     expect(KEY_ID_RE.test(k.keyid)).toBe(true);
     expect(publicJwkOf(k.privateKey)).toEqual(k.publicJwk);   // a private KeyObject never leaks `d`
   });
+  it('thumbprint of the published RFC 8037 A.3 key', () => {
+    expect(jwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo' })).toBe('kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k');
+  });
   it('refuses private material, other key types, extra members and bad lengths', () => {
     const j = testKey('agent-key-1').publicJwk;
     expect(() => normalizePublicJwk({ ...j, d: 'AAAA' })).toThrow(/jwk_private_material/);

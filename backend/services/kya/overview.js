@@ -5,7 +5,8 @@ import { percentiles } from '../../agents/core/account-security/stats.js';
 import { OPERATOR_STATUSES, AGENT_STATUSES, CREDENTIAL_STATUSES, MANDATE_STATUSES } from './constants.js';
 import { KEY_STATUSES } from '../../agents/core/agent-identity/key-status.js';
 import { TRUST_RESULTS, REASON_CODE_RE, isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
-import { MANDATE_VIEW_STATUSES, mandateStatus, openApproval } from './views.js';
+import { MANDATE_VIEW_STATUSES, mandateStatus } from './views.js';
+import { openApproval } from './approvals.js';
 
 export const OVERVIEW_HOURS = Object.freeze([1, 6, 24, 168, 720]);
 export const REQUEST_SCAN = 20000;

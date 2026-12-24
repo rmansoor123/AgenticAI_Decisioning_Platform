@@ -13,12 +13,13 @@ import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 export const STORE_FIELDS = Object.freeze({
   kya_operators: ['operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval', 'history', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_agents: ['agentId', 'operatorId', 'agentRef', 'purpose', 'categories', 'status', 'createdAt', 'updatedAt', 'runId', 'simulated'],
-  kya_keys: ['keyId', 'keyRef', 'role', 'operatorId', 'agentId', 'publicJwk', 'status', 'validFrom', 'validTo', 'overlapUntil', 'rotatedAt', 'replacedBy', 'revokedAt', 'revokedBy', 'revocationReason', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_keys: ['keyId', 'keyRef', 'role', 'operatorId', 'agentId', 'publicJwk', 'status', 'validFrom', 'validTo', 'overlapUntil', 'rotatedAt', 'replacedBy', 'revokedAt', 'revokedBy', 'revokedByReviewer', 'revocationReason', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_principal_credentials: ['credentialId', 'thumbprint', 'principalHash', 'principalMask', 'publicJwk', 'status', 'enrolledAt', 'revokedAt', 'updatedAt', 'runId', 'simulated'],
   kya_mandates: ['mandateId', 'credentialId', 'principalHash', 'principalMask', 'agentId', 'operatorId', 'scope', 'issuedAt', 'expiresAt', 'canonical', 'principalSignature', 'status', 'spentCents', 'reservations', 'revokedAt', 'revokedBy', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated']
 });
-const ID_FIELD = Object.freeze({
+/** The field of a row that holds its primary key. */
+export const ID_FIELD = Object.freeze({
   kya_operators: 'operatorId', kya_agents: 'agentId', kya_keys: 'keyId', kya_principal_credentials: 'credentialId', kya_mandates: 'mandateId', kya_requests: 'requestId'
 });
 const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value

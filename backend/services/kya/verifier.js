@@ -5,7 +5,8 @@
 // action (registry / mandates; a checkout reads the standing once more inside the mandate lock).
 //  * Nothing about a key is answered before its signature verified. A signature proves who signed, not who sends: anyone can
 //    resend a captured request. So the key's limit is charged only once the nonce was claimed as new, and a request whose
-//    nonce was not is logged with the key as a claim only (keyId; no keyRef, agent, operator or run of the key).
+//    nonce was not is logged with the key as a claim only (keyId; no keyRef, agent, operator or run of the key). A refusal
+//    for the key's role or status comes before the nonce claim and does log keyRef and run: the holder signed it, whoever sent it.
 //  * `verified` needs a known success code of the route's action (whoami: its standing); an exception, an unexpected answer
 //    or a missing one is dependency_unavailable.
 // The verdict is the core trustResultOf(codes); the request is logged in kya_requests (codes, ids, claimed key id, nonce hash;

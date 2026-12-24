@@ -163,6 +163,9 @@ describe('KYA wiring', () => {
       '[kya] publish failed: topic=kya.requests code=KAFKA_DOWN',
       '[kya] publish failed: topic=kya.requests code=KAFKA_TIMEOUT'
     ]);
-    expect(p.status().failed).toBe(4);
+    code = 'refused for BYR-ABCDEFGHIJ';   // not shaped like a code: it may hold a value
+    await send(() => p.publishRequest(request));
+    expect(logs[3]).toBe('[kya] publish failed: topic=kya.requests code=error');
+    expect(p.status()).toMatchObject({ failed: 5, lastFailureCode: 'error' });
   });
 });

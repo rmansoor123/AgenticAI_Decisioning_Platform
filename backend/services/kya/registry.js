@@ -13,12 +13,12 @@
 import { jwkThumbprint, normalizePublicJwk } from '../../agents/core/agent-identity/jwk.js';
 import { isIsoTs } from '../../agents/core/account-security/fields.js';
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
-import { REVIEWER_ID_RE } from '../../agents/core/safety/governance/reviewer-store.js';
+import { openApproval, reviewerIdOf } from './approvals.js';
 import { runKyb, normalizeLegalName, normalizeRegistryNumber, normalizeDomain } from './kyb.js';
 import { operatorIdFor, agentIdFor, keyRefFor, CLIENT_REF_RE } from './ids.js';
 import { registryEvent } from './events.js';
 import { createKeyedLock } from './keyed-lock.js';
-import { ANALYST_REASONS, OPERATOR_REVOKE_REASONS, AGENT_PURPOSES, CATEGORIES, SECOND_REVIEW_TTL_MS, KYA_AUDIT_TYPES, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE } from './constants.js';
+import { ANALYST_REASONS, OPERATOR_REVOKE_REASONS, AGENT_PURPOSES, CATEGORIES, KYA_AUDIT_TYPES, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE } from './constants.js';
 
 export class KyaError extends Error {
   constructor(code, status = 409) { super(code); this.name = 'KyaError'; this.code = code; this.status = status; }
@@ -32,7 +32,6 @@ const DOMAIN_RE = /^(?=.{4,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
 const iso = (ms) => new Date(ms).toISOString();
 const ownPendingRoot = (key, operatorId) => key.role === 'operator_root' && key.operatorId === operatorId && key.status === 'pending';
 const COMPANY_HASHES = ['registryHash', 'legalNameHash', 'domainHash'];
-const reviewerIdOf = (r) => (r && typeof r.reviewerId === 'string' && REVIEWER_ID_RE.test(r.reviewerId) ? r.reviewerId : null);
 
 export class RegistryService {
   constructor({ stores, hasher, publisher, getAudit = () => null, kybData, pendingCap = null, clock = Date.now }) {
@@ -199,8 +198,7 @@ export class RegistryService {
       const at = iso(nowMs);
       const facts = check ? await check(op) : {};
       const second = needsSecond(op, facts);
-      const ageMs = nowMs - Date.parse(op.pendingApproval?.at);   // NaN without a readable time, negative when dated in the future: neither counts
-      const pending = second && reviewerIdOf(op.pendingApproval) && op.pendingApproval.action === action && ageMs >= 0 && ageMs < SECOND_REVIEW_TTL_MS ? op.pendingApproval : null;
+      const pending = second ? openApproval(op, nowMs) : null;
       const history = (op.history || []).slice(-(KEY_LIMITS.historyMax - 1));
       if (second) {
         if (!pending) {
@@ -263,7 +261,7 @@ export class RegistryService {
       if (!key) throw new KyaError('key_not_found', 404);
       if (key.status === 'revoked') throw new KyaError('key_already_revoked', 409);
       const at = iso(this.clock());
-      const row = await this.stores.keys.update({ ...key, status: 'revoked', revokedAt: at, revokedBy: 'platform', revocationReason: reasonCode, updatedAt: at });
+      const row = await this.stores.keys.update({ ...key, status: 'revoked', revokedAt: at, revokedBy: 'platform', revokedByReviewer: reviewerId, revocationReason: reasonCode, updatedAt: at });
       notifyAudit(this.getAudit(), { type: KYA_AUDIT_TYPES.keyRevoked, actor: reviewerId, subject: { kind: 'kya_key', id: keyRef }, summary: { reasonCode, role: key.role, from: key.status }, refs: [keyRef, key.operatorId, ...(key.agentId ? [key.agentId] : [])] });
       this._event({ type: 'key.revoked', operatorId: key.operatorId, agentId: key.agentId, keyRef, status: 'revoked', codes: [reasonCode] }, row);
       return { status: 'revoked' };

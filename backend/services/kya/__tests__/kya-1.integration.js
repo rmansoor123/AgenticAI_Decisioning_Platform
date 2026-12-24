@@ -18,7 +18,7 @@
  * application counter <= 2 h); no FLUSH, no KEYS. Kafka: two
  * consumer groups of its own, deleted at the end; its events stay in the shared kya.* topics until retention. The monitor of a
  * restarted gateway (it writes nothing) resumes only on partitions where its group has a committed offset, that is where it
- * consumed KYA events before; elsewhere it starts at the end of the topic. There it counts the request events as `unmatched`
+ * consumed KYA events before; elsewhere it starts at the end of the topic. On the resumed partitions it counts the request events as `unmatched`
  * and the registry events under `registryEvents` / `byType`. Without earlier KYA traffic all of these correctly stay 0.
  *
  * The run is scored right after its last step (scoreStoredRun, as the CLI and kya:floor-live do): a later request that carries

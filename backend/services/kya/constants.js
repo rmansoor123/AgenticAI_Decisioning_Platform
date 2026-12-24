@@ -22,7 +22,6 @@ export const RESERVATION_ID_RE = letterIdRe(ID_PREFIXES.reservation);
 export const EVENT_ID_RE = letterIdRe(ID_PREFIXES.event);
 
 export const INGRESS_BASE = '/api/kya/agent';
-export const KYA_API_BASE = '/api/kya';
 export const MONITOR_GROUP = 'kya-ingestion';       // KafkaJS groups kya-ingestion-kya-requests / kya-ingestion-kya-registry
 export const SIM_RUN_PREFIX = 'KSIM-';
 export const SIM_RUN_ID_RE = /^KSIM-\d{1,4}_\d{8}T\d{4}$/;
@@ -37,7 +36,6 @@ export const MANDATE_STATUSES = Object.freeze(['active', 'revoked']);
 export const CURRENCIES = Object.freeze(['EUR', 'GBP', 'USD']);
 export const CATEGORIES = Object.freeze(['books', 'digital_goods', 'electronics', 'fashion', 'gift_cards', 'grocery', 'home', 'tickets', 'toys']);
 export const AGENT_PURPOSES = Object.freeze(['gift_shopping', 'price_tracking', 'reordering', 'shopping']);
-export const COUNTRIES = Object.freeze(['CA', 'DE', 'FR', 'GB', 'IE', 'IR', 'KP', 'NL', 'RU', 'US']);
 /** Analyst reasons (codes only, stored on the row and the audit entry). */
 export const ANALYST_REASONS = Object.freeze(['kyb_verified', 'kyb_override_documented', 'abuse_reports', 'verification_failures', 'key_compromise_suspected', 'sanctions_review', 'business_closed', 'appeal_upheld', 'other_documented']);
 export const OPERATOR_REVOKE_REASONS = Object.freeze(['key_compromised', 'key_retired', 'agent_retired', 'other']);

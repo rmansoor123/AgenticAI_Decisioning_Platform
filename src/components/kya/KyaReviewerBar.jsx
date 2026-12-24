@@ -13,7 +13,7 @@ export default function KyaReviewerBar() {
   return (
     <section className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-800 bg-gray-900/60 p-3 text-xs text-gray-300">
       <KeyRound aria-hidden="true" className="h-4 w-4 text-amber-300" />
-      {token ? <span>Your reviewer token <span className="font-mono text-gray-100">{maskToken(token)}</span></span> : <span className="text-gray-500">No reviewer token saved: activating, restricting, suspending, reinstating an operator and revoking a key each need one (issued by <span className="font-mono">npm run safety:reviewers</span>). Activation without a KYB approve and reinstatement from suspended need a second, different reviewer.</span>}
+      {token ? <span>Your reviewer token <span className="font-mono text-gray-100">{maskToken(token)}</span></span> : <span className="text-gray-500">No reviewer token saved: activating, restricting, suspending, reinstating an operator and revoking a key each need one (issued by <span className="font-mono">npm run safety:reviewers</span>). Activation without a KYB approve or of a company related to a suspended one, and reinstatement from suspended, need a second, different reviewer.</span>}
       <input aria-label="Reviewer token" type="password" autoComplete="off" value={draft} onChange={e => setDraft(e.target.value)} placeholder="Reviewer token" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-1 text-gray-100" />
       <button type="button" onClick={save} className="rounded-lg bg-indigo-600 px-3 py-1 font-medium text-white hover:bg-indigo-500">Save</button>
       {token && <button type="button" onClick={clear} className="rounded-lg border border-gray-700 px-3 py-1 hover:bg-gray-800">Clear</button>}

@@ -10,12 +10,13 @@ import { queryAllWhere, rowData } from '../../../agents/core/account-security/fi
 import { KYA_TABLES } from '../tables.js';
 import { SIM_RUN_ID_RE, SIM_RUN_PREFIX } from '../constants.js';
 import { withTimeout } from '../timeouts.js';
+import { ID_FIELD as STORE_ID_FIELD } from '../stores.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 import { KEPT_SEEDS } from './seed-rules.js';
 
 /** A whole run is read at once: longer than a request may wait. */
 export const RUN_READ_TIMEOUT_MS = 60000;
-const ID_FIELD = { kya_operators: 'operatorId', kya_agents: 'agentId', kya_keys: 'keyId', kya_principal_credentials: 'credentialId', kya_mandates: 'mandateId', kya_requests: 'requestId', [GROUND_TRUTH_TABLE]: 'labelId' };
+const ID_FIELD = { ...STORE_ID_FIELD, [GROUND_TRUTH_TABLE]: 'labelId' };
 export const RUN_TABLES = Object.freeze(Object.keys(KYA_TABLES).map(t => Object.freeze([t, KYA_TABLES[t], ID_FIELD[t]])));
 const fault = (code, message = code) => Object.assign(new Error(message), { code });
 const assertRun = (runId) => { if (typeof runId !== 'string' || !SIM_RUN_ID_RE.test(runId)) throw fault('run_id_invalid'); };

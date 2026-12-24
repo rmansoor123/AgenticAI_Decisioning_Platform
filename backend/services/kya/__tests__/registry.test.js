@@ -11,6 +11,7 @@ import { KyaPublisher } from '../events.js';
 import { runKyb, loadKybData, normalizeLegalName, normalizeRegistryNumber, normalizeDomain } from '../kyb.js';
 import { KYA_AUDIT_TYPES } from '../constants.js';
 import { operatorIdFor, keyRefFor } from '../ids.js';
+import { keyView } from '../views.js';
 
 const NOW = Date.parse('2026-12-21T12:00:00.000Z');
 const data = loadKybData();
@@ -121,14 +122,13 @@ describe('KYB fails safe', () => {
     const noDomain = { ...data, registry: new Map([['SR-100101', entry]]) };
     expect(runKyb({ legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'maplecart.test' }, { data: noDomain, nowMs: NOW }).codes).toEqual([]);
   });
-  it('the domain mismatch is a listed review code', () => expect(data.config.reviewCodes).toContain('registry_domain_mismatch'));
   it('an unreadable registration date is an unknown age, not an old one', () => {
     const broken = { ...data, registeredOn: { 'northwind-agents.test': 'soon' } };
     expect(runKyb({ legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'northwind-agents.test' }, { data: broken, nowMs: NOW })).toMatchObject({ recommendation: 'review', codes: ['domain_age_unknown'] });
   });
-  it('a code missing from both config lists still needs a review', () => {
-    const gap = { ...data, config: { ...data.config, reviewCodes: [] } };
-    expect(runKyb({ legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-999999', contactDomain: 'northwind-agents.test' }, { data: gap, nowMs: NOW }).recommendation).toBe('review');
+  it('a code that is not a decline code needs a review: no list has to name it', () => {
+    expect(data.config).not.toHaveProperty('reviewCodes');
+    expect(runKyb({ legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-999999', contactDomain: 'northwind-agents.test' }, { data, nowMs: NOW }).recommendation).toBe('review');
   });
 });
 
@@ -443,7 +443,8 @@ describe('analyst calls: identities, key revocation, malformed ids', () => {
     await expect(call()).rejects.toMatchObject({ code: 'key_already_revoked', status: 409 });
     expect(w.audits).toEqual([{ type: KYA_AUDIT_TYPES.keyRevoked, actor: 'kya1-a', subject: { kind: 'kya_key', id: keyRef }, summary: { reasonCode: 'key_compromise_suspected', role: 'agent', from: 'active' }, refs: [keyRef, op.operatorId, agentId] }]);
     expect(sanitizeAuditEvent(w.audits[0])).toEqual(w.audits[0]);
-    expect(await w.stores.keys.get(testKey('a-key-1').keyid)).toMatchObject({ status: 'revoked', revokedBy: 'platform', revocationReason: 'key_compromise_suspected' });
+    expect(await w.stores.keys.get(testKey('a-key-1').keyid)).toMatchObject({ status: 'revoked', revokedBy: 'platform', revokedByReviewer: ALICE.reviewerId, revocationReason: 'key_compromise_suspected' });
+    expect(keyView(await w.stores.keys.get(testKey('a-key-1').keyid), NOW)).toMatchObject({ revokedBy: 'platform', revokedByReviewer: ALICE.reviewerId });
   });
   it('a malformed operator id is not found', async () => {
     const w = world();

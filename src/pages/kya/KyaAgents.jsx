@@ -14,7 +14,7 @@ import { useKyaActions } from '../../components/kya/kyaActions'
 import { ACTION_LABELS, PAGE_SIZE, actionResultText, keyBadge } from '../../components/kya/kyaFormat'
 import { fmtTime } from '../../components/ato/atoFormat'
 
-const validity = (k) => `${fmtTime(k.validFrom)} → ${fmtTime(k.validTo)}${k.overlapUntil ? ` (overlap until ${fmtTime(k.overlapUntil)})` : ''}${k.revokedAt ? ` · revoked ${fmtTime(k.revokedAt)} by ${k.revokedBy} (${k.revocationReason})` : ''}`
+const validity = (k) => `${fmtTime(k.validFrom)} → ${fmtTime(k.validTo)}${k.overlapUntil ? ` (overlap until ${fmtTime(k.overlapUntil)})` : ''}${k.revokedAt ? ` · revoked ${fmtTime(k.revokedAt)} by ${k.revokedBy}${k.revokedByReviewer ? `, reviewer ${k.revokedByReviewer}` : ''} (${k.revocationReason})` : ''}`
 
 const KeyStatus = ({ k }) => {
   const badge = keyBadge(k)

@@ -6,7 +6,7 @@
 // fails the request (counted; the first failure per topic and code is logged, code only).
 import { REASON_CODE_RE, TRUST_RESULTS } from '../../agents/core/agent-identity/reason-codes.js';
 import {
-  KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, errorCode, RUN_ID_RE, TS_RE, CURRENCIES, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE,
+  KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, safeErrorCode, RUN_ID_RE, TS_RE, CURRENCIES, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE,
   CREDENTIAL_ID_RE, MANDATE_ID_RE, REQUEST_ID_RE, RESERVATION_ID_RE, EVENT_ID_RE
 } from './constants.js';
 import { newEventId } from './ids.js';
@@ -85,7 +85,7 @@ export class KyaPublisher {
     return out;
   }
   _send(topic, key, value) {
-    const failed = (err) => this._fail(topic, errorCode(err));
+    const failed = (err) => this._fail(topic, safeErrorCode(err));
     let s;
     try { s = this.getStreaming?.() ?? null; } catch (err) { failed(err); return; }
     if (!s || typeof s.produce !== 'function') { this.stats.skipped++; return; }

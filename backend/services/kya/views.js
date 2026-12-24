@@ -2,7 +2,8 @@
 // appear masked only (BYR-…WXYZ), never hashed values; keys show keyRef, role, status and validity (the public JWK and the key
 // id only on the key-directory route); requests show codes. Every view is an explicit field list (no pass-through). What
 // depends on the time (an expired mandate, a lapsed first approval, a key past its validity) is derived here from `nowMs`.
-import { MANDATE_STATUSES, SECOND_REVIEW_TTL_MS } from './constants.js';
+import { MANDATE_STATUSES } from './constants.js';
+import { openApproval } from './approvals.js';
 import { keyStatusCodes } from '../../agents/core/agent-identity/key-status.js';
 
 const list = (v) => (Array.isArray(v) ? [...v] : []);
@@ -11,12 +12,6 @@ const list = (v) => (Array.isArray(v) ? [...v] : []);
 export const MANDATE_VIEW_STATUSES = Object.freeze([...MANDATE_STATUSES, 'expired']);
 /** An active mandate is expired from `expiresAt` on (also when that cannot be read: nothing can be bought with it). */
 export const mandateStatus = (m, nowMs) => (m.status === 'active' && !(Date.parse(m.expiresAt) > nowMs) ? 'expired' : m.status);
-
-/** The first approval while it still counts (the registry's rule: it lapses after SECOND_REVIEW_TTL_MS), else null. */
-export function openApproval(o, nowMs) {
-  const ageMs = nowMs - Date.parse(o.pendingApproval?.at);
-  return ageMs >= 0 && ageMs < SECOND_REVIEW_TTL_MS ? o.pendingApproval : null;
-}
 
 export function operatorView(o, nowMs) {
   const approval = openApproval(o, nowMs);
@@ -31,7 +26,7 @@ export const agentView = (a) => ({ agentId: a.agentId, operatorId: a.operatorId,
 /** `expired` is the key-status rule at `nowMs`: an active or rotated key past `validTo` (its stored status does not change). */
 export const keyView = (k, nowMs) => ({
   keyRef: k.keyRef, role: k.role, operatorId: k.operatorId, agentId: k.agentId ?? null, status: k.status, validFrom: k.validFrom ?? null, validTo: k.validTo ?? null,
-  overlapUntil: k.overlapUntil ?? null, rotatedAt: k.rotatedAt ?? null, replacedBy: k.replacedBy ?? null, revokedAt: k.revokedAt ?? null, revokedBy: k.revokedBy ?? null, revocationReason: k.revocationReason ?? null, simulated: k.simulated === true,
+  overlapUntil: k.overlapUntil ?? null, rotatedAt: k.rotatedAt ?? null, replacedBy: k.replacedBy ?? null, revokedAt: k.revokedAt ?? null, revokedBy: k.revokedBy ?? null, revokedByReviewer: k.revokedByReviewer ?? null, revocationReason: k.revocationReason ?? null, simulated: k.simulated === true,
   expired: keyStatusCodes(k, { createdMs: nowMs }).includes('key_expired')
 });
 /** Counterparties are counted, never listed. A count of 0 or an empty category list: the mandate does not limit it. */

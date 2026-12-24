@@ -3,7 +3,6 @@
  *  revocation is immediate (judged at verification time, whatever `created` says: a stolen key can backdate `created`
  *  inside the 60 s window). Returns [] when the key may sign, else exactly one code. */
 export const KEY_STATUSES = Object.freeze(['pending', 'active', 'rotated', 'revoked']);
-export const KEY_ROLES = Object.freeze(['agent', 'operator_root']);
 
 export function keyStatusCodes(key, at) {
   const createdMs = at?.createdMs;

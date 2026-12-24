@@ -153,6 +153,10 @@ describe('KYA markup', () => {
     expect(out).not.toContain(REVIEWER);
     expect(out).toContain('revi…ue');
   });
+  it('without a token it names every step that needs two reviewers', () => {
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
+    expect(text(KyaReviewerBar, {})).toMatch(/Activation without a KYB approve or of a company related to a suspended one, and reinstatement from suspended, need a second, different reviewer/);
+  });
   it('action forms have labelled controls and real buttons; no confirmation before it is asked for', () => {
     const out = html(AnalystActionForm, { actions: ['suspend'], subject: 'operator KOP-A', onSubmit: () => {} });
     expect(out).toContain('aria-label="Reason for operator KOP-A"');
@@ -193,10 +197,11 @@ describe('KYA markup', () => {
   });
   it('agents: a key can be revoked unless it is revoked already', () => {
     const key = (keyRef, status, more = {}) => ({ keyRef, status, expired: false, role: 'agent', validFrom: null, validTo: null, overlapUntil: null, revokedAt: null, revokedBy: null, revocationReason: null, ...more });
-    const out = html(AgentsTable, { agents: [{ agentId: 'KAG-A', operatorId: 'KOP-A', purpose: 'shopping', categories: ['books'], keys: [key('KKY-LIVE', 'rotated'), key('KKY-DEAD', 'revoked', { revokedBy: 'platform', revocationReason: 'abuse_reports' }), key('KKY-OLD', 'active', { expired: true })] }], records: {}, onRevoke: () => {} });
+    const out = html(AgentsTable, { agents: [{ agentId: 'KAG-A', operatorId: 'KOP-A', purpose: 'shopping', categories: ['books'], keys: [key('KKY-LIVE', 'rotated'), key('KKY-DEAD', 'revoked', { revokedAt: '2026-12-23T10:00:00.000Z', revokedBy: 'platform', revokedByReviewer: 'rev-a', revocationReason: 'abuse_reports' }), key('KKY-GONE', 'revoked', { revokedAt: '2026-12-23T10:00:00.000Z', revokedBy: 'operator', revocationReason: 'key_retired' }), key('KKY-OLD', 'active', { expired: true })] }], records: {}, onRevoke: () => {} });
     expect(out).toContain('aria-label="Reason for key KKY-LIVE"');
     expect(out).not.toContain('aria-label="Reason for key KKY-DEAD"');
-    expect(out).toContain('abuse_reports');
+    expect(out).toContain('by platform, reviewer rev-a (abuse_reports)');
+    expect(out).toContain('by operator (key_retired)');
     expect(out).toMatch(/active<\/span> <span[^>]*>expired/);
   });
   it('mandates: the mask as sent, the derived expired status, both scope lists', () => {

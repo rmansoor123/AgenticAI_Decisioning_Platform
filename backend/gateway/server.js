@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import { safetyCorsDelegate } from './safety-cors.js';
+import { logPathOf } from './request-log.js';
 
 // Prevent crashes from unhandled promise rejections in background agents
 process.on('unhandledRejection', (reason, _promise) => {
@@ -473,7 +474,7 @@ app.use((req, res, next) => {
   res.on('finish', () => {
     const duration = Date.now() - start;
     if (process.env.NODE_ENV !== 'production') {
-      console.log(`${req.method} ${req.path} ${res.statusCode} ${duration}ms`);
+      console.log(`${req.method} ${logPathOf(req)} ${res.statusCode} ${duration}ms`);
     }
     try {
       getPlatformReliability().recordRequest({

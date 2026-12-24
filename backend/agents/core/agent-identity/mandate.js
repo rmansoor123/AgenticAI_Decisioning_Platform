@@ -18,8 +18,8 @@ export const MANDATE_KEYS = Object.freeze(['v', 'credentialId', 'agentId', 'curr
 const OPTIONAL = new Set(['counterparties', 'categories']);
 export const REVOCATION_KEYS = Object.freeze(['v', 'mandateId', 'credentialId', 'revokedAt', 'nonce']);
 const REF_RE = /^[A-Z]{2,4}-[A-P]{16}$/;
-const CURRENCY_RE = /^[A-Z]{3}$/;
-const SCOPE_ENTRY_RE = /^[A-Za-z0-9_:.-]{1,64}$/;
+export const CURRENCY_RE = /^[A-Z]{3}$/;
+export const SCOPE_ENTRY_RE = /^[A-Za-z0-9_:.-]{1,64}$/;
 /** Never `__proto__` (it starts with a letter or digit); inherited names are handled by Object.hasOwn. */
 const RESERVATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,63}$/;
 const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o) && Object.getPrototypeOf(o) === Object.prototype;

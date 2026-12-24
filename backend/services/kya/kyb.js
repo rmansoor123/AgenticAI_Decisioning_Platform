@@ -6,7 +6,6 @@
 import { readFileSync } from 'fs';
 
 const read = (f) => JSON.parse(readFileSync(new URL(`./config/${f}`, import.meta.url), 'utf8'));
-export const KYB_RECOMMENDATIONS = Object.freeze(['approve', 'review', 'decline']);
 export const normalizeLegalName = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /** The forms that are hashed for matching: one company gives one hash, however it wrote its number or domain. */

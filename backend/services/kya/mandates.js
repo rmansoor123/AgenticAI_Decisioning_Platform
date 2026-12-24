@@ -11,7 +11,7 @@ import { publicKeyObjectOf } from '../../agents/core/agent-identity/jwk.js';
 import { WINDOW, NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js';
 import {
   validateMandateDocument, canonicalMandateBytes, mandateDigest, mandateCanonical, validateRevocation, canonicalRevocationBytes,
-  scopeCodes, reserveSpend, MANDATE_LIMITS
+  scopeCodes, reserveSpend, MANDATE_LIMITS, SCOPE_ENTRY_RE, CURRENCY_RE
 } from '../../agents/core/agent-identity/mandate.js';
 import { trustResultOf } from '../../agents/core/agent-identity/reason-codes.js';
 import { mandateIdFor, reservationIdFor, CLIENT_REF_RE } from './ids.js';
@@ -21,8 +21,6 @@ import { exactKeys } from './registry.js';
 import { CURRENCIES, CATEGORIES, MANDATE_ID_RE, REQUEST_ID_RE } from './constants.js';
 
 const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
-const SCOPE_ENTRY_RE = /^[A-Za-z0-9_:.-]{1,64}$/;
-const CURRENCY_RE = /^[A-Z]{3}$/;
 const fault = (code) => Object.assign(new Error(code), { code });   // a caller's mistake, not the agent's: thrown, so never an approval
 const principalSigOk = (bytes, sig, jwk) => { try { return verify(null, bytes, publicKeyObjectOf(jwk), Buffer.from(sig, 'base64url')); } catch { return false; } };
 
