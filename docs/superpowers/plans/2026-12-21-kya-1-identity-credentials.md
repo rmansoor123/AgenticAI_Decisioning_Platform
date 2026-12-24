@@ -2059,6 +2059,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
 - N6, one key row, one owner: `applyOperator`, `registerKey` and `rotateKey` do the existence check and the `put` of a new key inside `withLock('key:' + thumb)`; `_activateRootKey` runs under `ref:<rootKeyRef>`. Lock order is always operator, then ref, then key. Tests on the slow memory db: two parallel rotations to one new key (exactly one wins, the other `key_in_use`); operator B registering a key while operator A rotates to it (one owner); an activation racing a platform revocation (the key ends revoked).
+- The stores whitelist top-level fields only: build `kyb`, `history` and `pendingApproval` field by field (codes, times, reviewer ids) and test that no legal name, registry number or domain from the application appears anywhere in the stored rows, events or audit entries. Check `typeof` before `CLIENT_REF_RE` (it accepts undefined).
 - N7, a failed write is retryable: `onApply` (root key activation) runs before `operators.update(next)`. Test: `keys.update` failing once, then the retry completes with exactly one audit entry.
 - N8, refusal table test with a second operator: register a key on the other's agent, rotate and revoke the other's key, register an existing key, `validTo` in the past and beyond 365 days, `overlapSec` over 86400, an extra body field; each asserts its exact code and that nothing was written.
 - N9: `applyOperator` continues when it finds its own `pending` `operator_root` row with the same operatorId (a retry after a half-finished first attempt). Test it.
@@ -4171,6 +4172,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ### Task 10: The API — open status and overview (counts and codes, TTL cache), admin reads (operators + KYB queue, agents & keys, the key directory, mandates with the masked principal, the request log) and the analyst actions (admin token + reviewer token)
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- Every query parameter is checked with `typeof === 'string'` before its pattern (a repeated parameter arrives as an array and would pass a bare `RE.test`): test a repeated `agentId` / `operatorId` / `status` gives 400, not 500.
 - N18: the key directory filters on both times (`overlapUntil`, `validTo`) with `nowMs`; test a key past its overlap.
 - N19: mandate views and overview counts derive `expired` (`expiresAt` <= now), and expired mandates are not counted as active.
 
