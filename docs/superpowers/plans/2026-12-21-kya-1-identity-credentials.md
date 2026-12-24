@@ -85,7 +85,7 @@ Each: **decision** — why — cost if wrong.
 
 8. **Replay.** The nonce is claimed only after the signature verified (a forged request cannot burn another key's nonce), under `kya:nonce:v1:<knc_ keyed hash of "<keyid>:<nonce>">` with `SET NX PX 70000` (60 s past + 5 s future + 1 s because the window is judged in whole seconds + 4 s margin for the store's latency and clock: always longer than a request carrying it can be accepted), 50 ms timeout. `seen` → `invalid replay`; Redis not configured / not ready / error / timeout → `unverified replay_check_unavailable`. Principal revocation statements use the same store with `principal:<credentialId>:<nonce>` (`statement_replay`). — Spec §5 / R4. — Cost if wrong: with Redis down every signed request is `unverified` (fail-closed by design; logged once at boot and counted on `/status`).
 
-9. **Rate limits** (`config/kya-ingress-v1.json`): fixed 10 s windows, 120 requests per key id hash (`kkh_`), 1,200 per IP hash (`kip_`), Redis `INCR` + `PEXPIRE` (keys `kya:rl:v1:<kind>:<hash>:<bucket>`), in-memory fallback of ≤ 10,000 buckets per process when Redis is absent or failing. The IP limit applies before any parsing, the key limit right after the structural parse. A rate-limited request is answered `429 { verdict: 'unverified', codes: ['rate_limited'] }`, counted, **not logged** (flood bound). The simulator's busiest agent sends ≤ ~40 requests per 10 s at the default speed, and every simulated request shares the loopback IP — hence the IP limit. — R4. — Cost if wrong: thresholds are a priori; the live run reports `rateLimited` (expected 0).
+9. **Rate limits** (`config/kya-ingress-v1.json`): fixed 10 s windows, 120 requests per key id hash (`kkh_`), 1,200 per IP hash (`kip_`), Redis `INCR` + `PEXPIRE` (keys `kya:rl:v1:<kind>:<hash>:<bucket>`), in-memory fallback of ≤ 10,000 buckets per process when Redis is absent or failing. The IP limit applies before any parsing, the key limit after the signature verified and before the nonce claim (amended 2026-12-23: charged earlier, anyone knowing a key id could lock its owner out). A rate-limited request is answered `429 { verdict: 'unverified', codes: ['rate_limited'] }`, counted, **not logged** (flood bound). The simulator's busiest agent sends ≤ ~40 requests per 10 s at the default speed, and every simulated request shares the loopback IP — hence the IP limit. — R4. — Cost if wrong: thresholds are a priori; the live run reports `rateLimited` (expected 0).
 
 10. **Operator authentication (R5).** `POST /api/kya/agent/operators/apply` is **proof of possession**: the body carries the operator's root public JWK, the request is signed by that key and `keyid` must equal its thumbprint (`keyid_mismatch` otherwise). The operator is created `pending` with KYB stored and its root key `pending`; registry calls signed by a pending root key are `unverified key_not_active`. After analyst activation the root key is `active` (2 years) and the operator signs its own registry requests with it through the same verifier: register an agent (`POST /operators/:operatorId/agents`, idempotent per `agentRef`), register an agent key (`POST /operators/:operatorId/agents/:agentId/keys`, ≤ 365 d validity), rotate (`POST /operators/:operatorId/keys/:keyRef/rotate`, new key active, old key `rotated` with `overlapUntil = now + overlapSec`, 0–86,400 s), revoke (`POST /operators/:operatorId/keys/:keyRef/revoke`, immediate). Role separation: a root key never signs agent requests and an agent key never signs registry requests (`key_role_mismatch`). A `restricted` operator keeps its agents working (info code `operator_restricted`) but cannot register agents or keys (`operator_restricted_route`); `suspended` stops everything (`operator_suspended`). Paths carry `keyRef` (`KKY-…`, hash of the thumbprint), never the key id (key ids are admin-only and paths reach request logs). Root-key rotation is out of K1 scope (documented). — R5 controller preference. — Cost if wrong: root-key rotation needs an analyst re-onboarding in K1.
 
@@ -1399,6 +1399,9 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 ### Task 4: Core mandates — canonical principal-signed mandates and revocation statements, scope, the pure cumulative-spend reservation
 
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- Fields must be real strings: test that a one-item array and a number are refused for `credentialId`, `agentId` and `mandateId`.
+
 **Implementer:** opus.
 
 **Files:**
@@ -1621,6 +1624,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ---
 
 ### Task 5: Private topics, the KYA wiring constants, `KYA_HASH_KEY` resolution, ids, the keyed lock, the whitelisting stores, the event payloads and publisher, the Payments ↔ KYA separation test
+
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- `ids.js` builders refuse a missing or non-string part (`id_seed_invalid`): test `operatorIdFor(undefined)` and `agentIdFor('KOP-…', '')`.
+- The registry store covers six tables (ground truth is separate): correct the "seven" comment. Test that every store's rows keep `runId` and `simulated`.
 
 **Implementer:** sonnet.
 
@@ -2050,6 +2057,13 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ---
 
 ### Task 6: Deterministic simulated KYB, the registry service (apply, agents, keys, rotation, revocation) and the analyst-only transitions with the two-person rule and one audit entry per call
+
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N6, one key row, one owner: `applyOperator`, `registerKey` and `rotateKey` do the existence check and the `put` of a new key inside `withLock('key:' + thumb)`; `_activateRootKey` runs under `ref:<rootKeyRef>`. Lock order is always operator, then ref, then key. Tests on the slow memory db: two parallel rotations to one new key (exactly one wins, the other `key_in_use`); operator B registering a key while operator A rotates to it (one owner); an activation racing a platform revocation (the key ends revoked).
+- N7, a failed write is retryable: `onApply` (root key activation) runs before `operators.update(next)`. Test: `keys.update` failing once, then the retry completes with exactly one audit entry.
+- N8, refusal table test with a second operator: register a key on the other's agent, rotate and revoke the other's key, register an existing key, `validTo` in the past and beyond 365 days, `overlapSec` over 86400, an extra body field; each asserts its exact code and that nothing was written.
+- N9: `applyOperator` continues when it finds its own `pending` `operator_root` row with the same operatorId (a retry after a half-finished first attempt). Test it.
+- String-typed fields: test that `contactDomain: ['darkpool-proc.test']` and a numeric `registryNumber` give `body_invalid` and write nothing.
 
 **Implementer:** opus.
 
@@ -2542,6 +2556,13 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 ### Task 7: Principal credentials (hashed + masked) and the mandate service (submission, principal revocation, reservation under the per-mandate lock) with the guaranteed-interleaving concurrency proof
 
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N10: `reserve` loads the mandate's credential inside the lock and returns `credential_revoked` unless it is `active`. Test: enrol, submit, revoke the credential, check out.
+- N13: `reserve` accepts an optional async `recheck()` returning codes, called inside the mandate lock before the reservation; any code refuses and nothing is reserved. Task 8 passes the key / agent / operator status check. Test with a stub.
+- N3: through `MandateService`, the same `checkoutRef` with another amount, another counterparty and another category each give `idempotency_conflict` and spend nothing.
+- N11: start the revocation first, queue reservations before awaiting it, and assert `mandate_revoked` for those. Keep the lost-update test.
+- String-typed fields: arrays and numbers for `mandateId`, `checkoutRef`, `counterparty` give `body_invalid`.
+
 **Implementer:** opus.
 
 **Files:**
@@ -2855,6 +2876,14 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ---
 
 ### Task 8: The Redis replay store, the rate limiter, the ingress verifier and the signed ingress router — the K1 floor end to end over loopback HTTP
+
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N12 (changes ruling 9): the per-key rate bucket is charged after `verifyEd25519` succeeds and before the nonce claim, so only the key's holder can use it up; the IP bucket still bounds forged traffic. Test: 120 forged requests naming a victim's key, then the victim's genuine request verifies.
+- N15: verify the signature before answering any key role or status, so a caller who does not hold the key learns only `signature_invalid`, and a forged request is not logged under the victim's run. Test it with a revoked and a rotated key.
+- N13: after the nonce claim, re-read the key and apply `keyStatusCodes` again together with operator and agent standing; for `checkout` do it through `reserve`'s `recheck` inside the mandate lock. Test: a revocation completing between the first key read and the nonce claim is refused, for whoami and for checkout.
+- N1 test: accept at `created` - 5 s, resend the same bytes at `created` + 60.5 s: `replay`.
+- N14: move the stored key's `validFrom` back 120 s and assert the -50 s skew case without the `if`.
+- N15: send one signed request 10 times in parallel: exactly one `verified`, the rest `replay`. `express.raw` gets `inflate: false` (`content-encoding` is not signed): a compressed body is refused with a fixed error. The memory rate limiter keeps one map per kind and purges only when the bucket number changes. Delete the unused eslint-disable directive.
 
 **Implementer:** opus.
 
@@ -3629,6 +3658,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 ### Task 9: The composition, failure-isolated boot, the KYA ingestion monitor, the open-status whitelist, and the gateway wiring (raw body parser, CORS, boot, ingress mount, shutdown)
 
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N16: the new safety-cors `describe` gets its own app, `base`, `acao(path, origin, method = 'GET')`, `beforeAll` and `afterAll`, like the ATO block.
+- N17: `buildKyaServices` runs inside the config `try`, so a bad KYB file is `config_invalid:<code>`; the monitor's `poll` catches per event and counts the failure; `statusError` is whitelisted for every component. `gateway-wiring.test.js` belongs to this task's file list.
+- Test that boot without migration 030 leaves the gateway up with KYA off (`migration_030_missing`).
+
 **Implementer:** opus.
 
 **Files:**
@@ -4135,6 +4169,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 ### Task 10: The API — open status and overview (counts and codes, TTL cache), admin reads (operators + KYB queue, agents & keys, the key directory, mandates with the masked principal, the request log) and the analyst actions (admin token + reviewer token)
 
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N18: the key directory filters on both times (`overlapUntil`, `validTo`) with `nowMs`; test a key past its overlap.
+- N19: mandate views and overview counts derive `expired` (`expiresAt` <= now), and expired mandates are not counted as active.
+
 **Implementer:** opus.
 
 **Files:**
@@ -4536,6 +4574,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ---
 
 ### Task 11: The simulator plan — run ids, in-memory derived keys, the synthetic application catalogue, the seeded world and step list (benign lookalikes, K1 attacks), the seed rules, the ground-truth module and the label wall
+
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N20: benign steps get seeded sub-second jitter (keep each replay after its source, and window rules intact). Test: over the smoke seeds the share of whole-second offsets is similar for attack and non-attack steps.
+- N21: forged_signature, impersonation and keyid_swap victims never use a rotated-out key; replay sources have `skewSec >= 0`. Add `EXPECTED_CODE` per attack (`clock_skew`: `created_too_old` or `created_in_future`); Task 12 requires both class and code. With Task 8's order a forged signature is always `signature_invalid`.
+- N23: `planRun` accepts speeds 1-30 only.
 
 **Implementer:** opus.
 
@@ -4979,6 +5022,13 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ---
 
 ### Task 12: The runner (live and offline through the real ingress), the simulated analyst, cleanup by run, the controller CLI, the offline replay, the write-once floor evaluation and the live floor report
+
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N22: `floor-live` with 0 labels or any problem prints `floor_eval_incomplete` and exits 1; otherwise exits 0 only if `floorHeld && allExpected`, else 2. Unit tests for the empty and the incomplete run.
+- N21: `expectedMet` requires `EXPECTED_CODE` as well as the class.
+- N23: `--speed` is limited to 1-30; correct USAGE.
+- N24: raw-checkout attacks use the same `checkoutRef` format as benign ones and a real mandate and counterparty; the leakage test asserts one pattern for every `checkoutRef`.
+- N25: `write` is refused unless minutes is 20; the floor test asserts that latency samples exist, not `p95 < 10` (14b records the number); the evaluation exits 2 when `benignVerifiedRate` < 1; `--cleanup` refuses the live kept seed 3030 without `--include-kept`.
 
 **Implementer:** opus.
 
@@ -5782,6 +5832,12 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 ### Task 13: UI — KYA Overview (open counts), Operators + KYB queue (admin, analyst actions), Agents & Keys (admin, platform revocation), Mandates (admin, masked principal), sidebar and routes
 
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N26: no `setData(null)` / `setRows(null)` in effects: use `useResetOnChange` (`src/hooks/useResetOnChange.js`) keyed on `hours` / `filter` / `status`. `npx eslint .` is part of Step 6.
+- N27: the action form gets `key={o.status}`; the result note lives in `Detail` and survives a refresh; `error` is cleared on the next successful load.
+- N19: show the derived `expired` state of a mandate.
+- N28: the sidebar keeps the "KYA …" entries under Trust & Safety (the Payments pattern); page titles say "Agents (KYA)".
+
 **Implementer:** sonnet.
 
 **Files:**
@@ -6297,6 +6353,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 ### Task 14a: Integration test on the production stack, the CLAUDE.md "Know Your Agent — identity & credentials (K1)" section, full unit verification
 
+**Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- N29: (a) every row the suite creates, inside or outside the plan, carries its run id; (b) `afterAll` cleans up even when `beforeAll` failed half-way; (c) kept KYA runs are the distinct run ids in `kya_operators` other than the suite's own, compared before and after; (d) two more cases: the same `checkoutRef` with another counterparty is `idempotency_conflict`, and forged requests naming a victim's key do not lock the victim out on real Redis.
+- N2, CLAUDE.md known limits: expiry and rotation are judged at `created`, so an old key can sign for up to 60 s longer; revoke a compromised key, do not rotate it.
+
 **Implementer:** opus. Writes the integration test but never runs it (controller only, 14b). Runs the full unit commands and `npx vite build`.
 
 **Files:**
@@ -6409,5 +6469,4 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 - Ruling 3 covers `signature-agent` and accepts only the canonical serialisation. Accept, or relax to "any parameter order" (the base would then use the received serialisation; no K1 client needs it).
 - Ruling 16 makes the K1 "Kafka ingestion" a write-nothing consistency monitor. Accept, or drop the consumer until K2 (`KYA_STREAM_MONITOR=false` already allows that at run time).
-- Ruling 20 discloses that the plan-writer ran the floor code once on 3001–3006 in a scratch copy (finding the degenerate `keyid_swap`). Accept 3001–3006 as the floor seeds (K1 tunes nothing), or name fresh floor seeds (e.g. 3011–3016) in `evaluation/kya/seeds.js` and `simulator/seed-rules.js`.
 - Ruling 2 copies four small Payments helpers into KYA. Accept, or schedule (with the user) a later move of the keyed lock, status whitelist and poll loop into `shared/`.
