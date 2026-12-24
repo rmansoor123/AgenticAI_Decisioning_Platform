@@ -91,7 +91,7 @@ export class CreditLineAgent {
         adjustmentType, riskDelta, reasons,
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       sellerId, previousLimit: currentCreditLimit, adjustedCreditLimit: adjustedLimit,

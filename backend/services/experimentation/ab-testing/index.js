@@ -1,6 +1,6 @@
 import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
-import { generateExperiment } from '../../../shared/synthetic-data/generators.js';
+
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
@@ -473,6 +473,6 @@ function chiSquareTest(control, treatment) {
 }
 
 // Shared hashing/assignment functions (extracted for reuse by platform-integrator)
-import { simpleHash, assignVariant } from './variant-assigner.js';
+import { simpleHash } from './variant-assigner.js';
 
 export default router;

@@ -3,8 +3,6 @@ import { db_ops } from '../../../shared/common/database.js';
 
 const router = express.Router();
 
-// Model metrics history (in-memory for demo)
-const metricsHistory = new Map();
 
 // Get model performance metrics
 router.get('/models/:modelId/metrics', async (req, res) => {
@@ -413,12 +411,6 @@ function generateTimeSeriesMetrics(modelId, hours) {
       };
     });
   }
-
-  // Fallback: query prediction_history for basic counts
-  const predCounts = db_ops.raw(
-    `SELECT COUNT(*) as cnt FROM prediction_history WHERE model_id = ? AND created_at > datetime('now', ?)`,
-    [modelId, `-${hours} hours`]
-  );
 
   // Return sensible defaults (zeros, not random)
   const metrics = [];

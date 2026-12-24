@@ -566,8 +566,8 @@ class MemoryStore {
     const ltmCount = await db_ops.count('agent_long_term_memory');
     let sharedCount = 0;
     let episodeCount = 0;
-    try { sharedCount = await db_ops.count('agent_shared_memory'); } catch (e) { /* table may not exist */ }
-    try { episodeCount = await db_ops.count('agent_episodes'); } catch (e) { /* table may not exist */ }
+    try { sharedCount = await db_ops.count('agent_shared_memory'); } catch { /* table may not exist */ }
+    try { episodeCount = await db_ops.count('agent_episodes'); } catch { /* table may not exist */ }
 
     return {
       shortTermEntries: stmCount,

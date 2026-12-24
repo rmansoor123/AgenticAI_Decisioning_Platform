@@ -24,7 +24,7 @@ let getKnowledgeBase = null;
 try {
   const mod = await import('../core/knowledge-base.js');
   getKnowledgeBase = mod.getKnowledgeBase;
-} catch (e) {
+} catch {
   // Knowledge base not available
 }
 
@@ -32,7 +32,7 @@ let getConfidenceCalibrator = null;
 try {
   const mod = await import('../core/confidence-calibrator.js');
   getConfidenceCalibrator = mod.getConfidenceCalibrator;
-} catch (e) {
+} catch {
   // Confidence calibrator not available
 }
 
@@ -40,7 +40,7 @@ let getSelfCorrection = null;
 try {
   const mod = await import('../core/self-correction.js');
   getSelfCorrection = mod.createSelfCorrection;
-} catch (e) {
+} catch {
   // Self-correction not available
 }
 
@@ -48,7 +48,7 @@ let getAgentMessenger = null;
 try {
   const mod = await import('../core/agent-messenger.js');
   getAgentMessenger = mod.getAgentMessenger;
-} catch (e) {
+} catch {
   // Agent messenger not available
 }
 
@@ -56,7 +56,7 @@ let getPatternMemory = null;
 try {
   const mod = await import('../core/pattern-memory.js');
   getPatternMemory = mod.getPatternMemory;
-} catch (e) {
+} catch {
   // Pattern memory not available
 }
 
@@ -65,7 +65,7 @@ let eventBus = null;
 try {
   const mod = await import('../../gateway/websocket/event-bus.js');
   eventBus = mod.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available
 }
 
@@ -160,7 +160,7 @@ export class PayoutRiskAgent extends AutonomousAgent {
 
           for (const payout of sellerPayouts) {
             const payoutTime = new Date(payout.createdAt).getTime();
-            for (const [key, window] of Object.entries(windows)) {
+            for (const window of Object.values(windows)) {
               if (payoutTime >= window.cutoff) {
                 window.count++;
                 window.totalAmount += payout.amount || 0;
@@ -404,7 +404,7 @@ export class PayoutRiskAgent extends AutonomousAgent {
             details: detection
           });
         }
-      } catch (e) {
+      } catch {
         // Event bus emission failure is non-fatal
       }
 
@@ -423,7 +423,7 @@ export class PayoutRiskAgent extends AutonomousAgent {
             priority: detection.severity === 'CRITICAL' ? 3 : 2
           });
         }
-      } catch (e) {
+      } catch {
         // Broadcast failure is non-fatal
       }
 
@@ -441,7 +441,7 @@ export class PayoutRiskAgent extends AutonomousAgent {
             source: this.agentId
           }]);
         }
-      } catch (e) {
+      } catch {
         // Knowledge base write failure is non-fatal
       }
     }

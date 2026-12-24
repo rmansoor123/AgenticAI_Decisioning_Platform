@@ -76,14 +76,14 @@ export class NetworkIntelligenceAgent extends BaseAgent {
 
       // Find IPs/devices shared by multiple buyers of this seller
       const sharedIPBuyers = Object.entries(ipMap)
-        .filter(([ip, buyerSet]) => {
+        .filter(([_ip, buyerSet]) => {
           const relevantBuyers = [...buyerSet].filter(b => buyers.includes(b));
           return relevantBuyers.length >= 2;
         })
         .map(([ip, buyerSet]) => ({ ip, buyers: [...buyerSet].filter(b => buyers.includes(b)) }));
 
       const sharedDeviceBuyers = Object.entries(deviceMap)
-        .filter(([device, buyerSet]) => {
+        .filter(([_device, buyerSet]) => {
           const relevantBuyers = [...buyerSet].filter(b => buyers.includes(b));
           return relevantBuyers.length >= 2;
         })
@@ -611,7 +611,7 @@ export class NetworkIntelligenceAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

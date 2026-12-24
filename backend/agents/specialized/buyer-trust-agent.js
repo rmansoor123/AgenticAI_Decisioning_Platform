@@ -50,7 +50,7 @@ export class BuyerTrustAgent extends BaseAgent {
   async registerTools() {
     // Tool 1: Check first purchase risk — new buyer with high value first purchase
     this.registerTool('check_first_purchase_risk', 'Analyze new buyer + high value first purchase risk', async (params) => {
-      const { sellerId, buyerData } = params;
+      const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
       const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
@@ -104,7 +104,7 @@ export class BuyerTrustAgent extends BaseAgent {
 
     // Tool 2: Check chargeback history — buyer chargeback/dispute rate
     this.registerTool('check_chargeback_history', 'Analyze buyer chargeback and dispute rate', async (params) => {
-      const { sellerId, buyerData } = params;
+      const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
       const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
@@ -162,7 +162,7 @@ export class BuyerTrustAgent extends BaseAgent {
 
     // Tool 3: Detect multi-account buyer — shared device/IP/address across buyer accounts
     this.registerTool('detect_multi_account_buyer', 'Detect shared device/IP/address across buyer accounts', async (params) => {
-      const { sellerId, buyerData } = params;
+      const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
       const buyerIP = buyerData?.ipAddress;
@@ -227,7 +227,7 @@ export class BuyerTrustAgent extends BaseAgent {
 
     // Tool 4: Check dispute ratio — dispute-to-purchase ratio above threshold
     this.registerTool('check_dispute_ratio', 'Analyze dispute-to-purchase ratio above threshold', async (params) => {
-      const { sellerId, buyerData } = params;
+      const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
       const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
@@ -291,7 +291,7 @@ export class BuyerTrustAgent extends BaseAgent {
 
     // Tool 5: Check buyer velocity — purchase velocity anomaly, too many orders in short time
     this.registerTool('check_buyer_velocity', 'Detect purchase velocity anomaly — too many orders in short time', async (params) => {
-      const { sellerId, buyerData } = params;
+      const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
       const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
@@ -552,7 +552,7 @@ export class BuyerTrustAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

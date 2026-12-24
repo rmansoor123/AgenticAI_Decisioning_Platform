@@ -80,7 +80,7 @@ class ToolDiscovery {
           this.discoveredTools.set(tool.name, discovered);
           matches.push(discovered);
         }
-      } catch (e) {
+      } catch {
         this.stats.failures++;
         // Endpoint failed; try next
       }
@@ -105,7 +105,7 @@ class ToolDiscovery {
         for (const t of tools) {
           allTools.push({ name: t.name, description: t.description, endpoint });
         }
-      } catch (e) {
+      } catch {
         // Skip failed endpoints
       }
     }
@@ -157,7 +157,7 @@ class ToolDiscovery {
           this.toolListCache.set(cacheKey, { tools, _cachedAt: Date.now() });
           return tools;
         }
-      } catch (e) {
+      } catch {
         // Try next URL pattern
       }
     }
@@ -172,7 +172,7 @@ class ToolDiscovery {
    * @param {string} toolName - The tool name to invoke
    * @returns {Function} Async handler accepting params and returning result
    */
-  async _createHandler(endpoint, toolName) {
+  _createHandler(endpoint, toolName) {
     return async (params) => {
       const urls = [
         `${endpoint}/api/onboarding/tools/execute`,
@@ -192,7 +192,7 @@ class ToolDiscovery {
             const data = await response.json();
             return { success: true, data: data.result || data };
           }
-        } catch (e) {
+        } catch {
           // Try next URL
         }
       }

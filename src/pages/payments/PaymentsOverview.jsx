@@ -1,5 +1,6 @@
 // src/pages/payments/PaymentsOverview.jsx — Payments Overview (spec §10, P1): open counts only.
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { CreditCard } from 'lucide-react'
 import PaymentsStatusCard from '../../components/payments/PaymentsStatusCard'
 import PaymentsScoresCard from '../../components/payments/PaymentsScoresCard'
@@ -17,9 +18,9 @@ export default function PaymentsOverview() {
   const [hours, setHours] = useState(24)
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
+  useResetOnChange(hours, () => setData(null))
   useEffect(() => {
     let live = true
-    setData(null)
     paymentsRequest(`/overview?hours=${hours}`).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [hours])

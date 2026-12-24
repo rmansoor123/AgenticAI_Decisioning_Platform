@@ -799,7 +799,7 @@ class OnboardingEmitProcessor {
     try {
       const mod = await import('../gateway/websocket/event-bus.js');
       this._eventBus = mod.getEventBus();
-    } catch (err) {
+    } catch {
       // Event bus not available; emit disabled
       this._eventBus = null;
     }
@@ -865,7 +865,7 @@ class OnboardingEmitProcessor {
             source: 'onboarding-pipeline',
             stage: 'emit',
           });
-        } catch (err) {
+        } catch {
           // Swallow event bus errors
         }
 
@@ -882,7 +882,7 @@ class OnboardingEmitProcessor {
             source: 'onboarding-pipeline',
             stage: 'emit',
           });
-        } catch (err) {
+        } catch {
           // Swallow event bus errors
         }
       }

@@ -276,7 +276,7 @@ export function analyzeUrl(url, { blocklist = [], brands = PROTECTED_BRANDS } = 
     if (brandInUserinfo) signals.push(`userinfo_brand:${brandInUserinfo}`);
   }
 
-  const { registrable, label, subdomainLabels } = getRegistrableAndLabels(host);
+  const { label } = getRegistrableAndLabels(host);
   const glyphed = normalizeGlyphs(label);
 
   // Check brand signals

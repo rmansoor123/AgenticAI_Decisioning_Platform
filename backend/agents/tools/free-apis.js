@@ -265,7 +265,7 @@ export async function verifyEmailFree(email) {
 // ============================================================================
 
 export async function screenWatchlistFree(params) {
-  const { name, dateOfBirth, country, businessName } = params;
+  const { name, country, businessName } = params;
   const screenTarget = name || businessName || '';
 
   // OFAC local screening
@@ -307,7 +307,7 @@ export async function screenWatchlistFree(params) {
 // ============================================================================
 
 export async function checkFraudDatabasesFree(params) {
-  const { email, businessName, phone, taxId } = params;
+  const { email, businessName, phone } = params;
 
   // stopforumspam.com — check email
   if (email) {
@@ -327,7 +327,7 @@ export async function checkFraudDatabasesFree(params) {
         let fraudCheck = { data: {} };
         try {
           fraudCheck = await checkFraudList({ email, businessName, phone });
-        } catch (e) { /* skip */ }
+        } catch { /* skip */ }
 
         return {
           success: true,

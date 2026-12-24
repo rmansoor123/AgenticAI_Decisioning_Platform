@@ -443,7 +443,7 @@ export default function SellerRiskProfile() {
                       borderRadius: '8px',
                       color: '#e5e7eb'
                     }}
-                    formatter={(value, name) => [Math.round(value), 'Composite Score']}
+                    formatter={(value, _name) => [Math.round(value), 'Composite Score']}
                     labelFormatter={(label, payload) => {
                       const item = payload?.[0]?.payload
                       const trigger = item?.trigger || item?.eventType || ''

@@ -47,6 +47,23 @@ function sanitizeConfig(config) {
   return sanitized
 }
 
+function SortHeader({ field, children, sort }) {
+  const { sortField, sortDir, handleSort } = sort
+  return (
+    <th
+      className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200"
+      onClick={() => handleSort(field)}
+    >
+      <span className="flex items-center gap-1">
+        {children}
+        {sortField === field && (
+          <span className="text-indigo-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
+        )}
+      </span>
+    </th>
+  )
+}
+
 export default function DataConnectors() {
   const [stats, setStats] = useState(null)
   const [connectorTypes, setConnectorTypes] = useState([])
@@ -93,7 +110,8 @@ export default function DataConnectors() {
   }, [])
 
   useEffect(() => {
-    fetchData()
+    const load = async () => { await fetchData() }
+    load()
   }, [fetchData])
 
   const handleSync = async (sourceId) => {
@@ -203,20 +221,6 @@ export default function DataConnectors() {
     }
   }
 
-  const SortHeader = ({ field, children }) => (
-    <th
-      className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200"
-      onClick={() => handleSort(field)}
-    >
-      <span className="flex items-center gap-1">
-        {children}
-        {sortField === field && (
-          <span className="text-indigo-400">{sortDir === 'asc' ? '↑' : '↓'}</span>
-        )}
-      </span>
-    </th>
-  )
-
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0a0a12] flex items-center justify-center">
@@ -303,13 +307,13 @@ export default function DataConnectors() {
           <table className="w-full">
             <thead className="bg-[#0a0a12]">
               <tr>
-                <SortHeader field="sourceId">Source ID</SortHeader>
-                <SortHeader field="name">Name</SortHeader>
-                <SortHeader field="type">Type</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="sourceId">Source ID</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="name">Name</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="type">Type</SortHeader>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">Description</th>
-                <SortHeader field="status">Status</SortHeader>
-                <SortHeader field="records">Records</SortHeader>
-                <SortHeader field="lastSync">Last Sync</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="status">Status</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="records">Records</SortHeader>
+                <SortHeader sort={{ sortField, sortDir, handleSort }} field="lastSync">Last Sync</SortHeader>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>

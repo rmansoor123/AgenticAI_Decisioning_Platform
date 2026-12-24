@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useCallback } from 'react'
 import {
   User, Building, Mail, Phone, MapPin, CreditCard, FileText,
   Shield, CheckCircle, XCircle, Clock, AlertTriangle, Loader,
@@ -155,25 +155,37 @@ const getDecisionIcon = (decision) => {
   }
 }
 
+function InputField({ label, field, type = 'text', placeholder, required, colSpan, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div className={colSpan ? `col-span-${colSpan}` : ''}>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <input
+        type={type}
+        value={formData[field]}
+        onChange={(e) => handleChange(field, e.target.value)}
+        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${
+          errors[field] ? 'border-red-500' : 'border-gray-700'
+        } focus:border-blue-500 focus:outline-none`}
+        placeholder={placeholder}
+      />
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
 export default function SellerOnboardingLive() {
   const [formData, setFormData] = useState(generateRandomSeller)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
   const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
-  const [autoSubmitPending, setAutoSubmitPending] = useState(false)
-  const formRef = useRef(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
 
   // Show decision only after polling has collected all events
   const showDecision = !!(agentDecision && pollingDone)
-
-  useEffect(() => {
-    if (showDecision) {
-      setSubmitting(false)
-    }
-  }, [showDecision])
+  const submitting = isSubmitting && !showDecision
 
   const handleChange = (field, value) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -269,36 +281,8 @@ export default function SellerOnboardingLive() {
   const handleGenerateApproved = () => {
     const approvedData = generateApprovedSeller()
     setFormData(approvedData)
-    clearEvents()
-    setCorrelationId(null)
-    setResult(null)
-    setErrors({})
-    setAutoSubmitPending(true)
+    submitSeller(approvedData)
   }
-
-  // Auto-submit after form is populated with approved profile
-  useEffect(() => {
-    if (autoSubmitPending && formData._preQualified) {
-      setAutoSubmitPending(false)
-      submitSeller(formData)
-    }
-  }, [autoSubmitPending, formData, submitSeller])
-
-  const InputField = ({ label, field, type = 'text', placeholder, required, colSpan }) => (
-    <div className={colSpan ? `col-span-${colSpan}` : ''}>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <input
-        type={type}
-        value={formData[field]}
-        onChange={(e) => handleChange(field, e.target.value)}
-        className={`w-full px-3 py-2 bg-gray-800 border rounded-lg text-white text-sm ${
-          errors[field] ? 'border-red-500' : 'border-gray-700'
-        } focus:border-blue-500 focus:outline-none`}
-        placeholder={placeholder}
-      />
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
 
   return (
     <div className="space-y-4">
@@ -352,7 +336,7 @@ export default function SellerOnboardingLive() {
                 Business Information
               </h3>
               <div className="grid grid-cols-2 gap-3">
-                <InputField label="Business Name" field="businessName" placeholder="Acme Corporation" required />
+                <InputField form={{ formData, errors, handleChange }} label="Business Name" field="businessName" placeholder="Acme Corporation" required />
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">Business Category *</label>
                   <select
@@ -367,10 +351,10 @@ export default function SellerOnboardingLive() {
                   </select>
                   {errors.businessCategory && <p className="text-xs text-red-400 mt-1">{errors.businessCategory}</p>}
                 </div>
-                <InputField label="Registration #" field="businessRegistrationNumber" placeholder="REG-123456" />
-                <InputField label="Tax ID" field="taxId" placeholder="TAX-123456" />
-                <InputField label="Business Age (yrs)" field="businessAge" type="number" placeholder="5" />
-                <InputField label="Website" field="website" placeholder="https://example.com" />
+                <InputField form={{ formData, errors, handleChange }} label="Registration #" field="businessRegistrationNumber" placeholder="REG-123456" />
+                <InputField form={{ formData, errors, handleChange }} label="Tax ID" field="taxId" placeholder="TAX-123456" />
+                <InputField form={{ formData, errors, handleChange }} label="Business Age (yrs)" field="businessAge" type="number" placeholder="5" />
+                <InputField form={{ formData, errors, handleChange }} label="Website" field="website" placeholder="https://example.com" />
               </div>
             </div>
 
@@ -381,8 +365,8 @@ export default function SellerOnboardingLive() {
                 Contact Information
               </h3>
               <div className="grid grid-cols-2 gap-3">
-                <InputField label="Email" field="email" type="email" placeholder="seller@example.com" required />
-                <InputField label="Phone" field="phone" type="tel" placeholder="+1-555-123-4567" required />
+                <InputField form={{ formData, errors, handleChange }} label="Email" field="email" type="email" placeholder="seller@example.com" required />
+                <InputField form={{ formData, errors, handleChange }} label="Phone" field="phone" type="tel" placeholder="+1-555-123-4567" required />
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">Country *</label>
                   <select
@@ -397,9 +381,9 @@ export default function SellerOnboardingLive() {
                   </select>
                   {errors.country && <p className="text-xs text-red-400 mt-1">{errors.country}</p>}
                 </div>
-                <InputField label="IP Address" field="ipAddress" placeholder="8.8.8.8" />
+                <InputField form={{ formData, errors, handleChange }} label="IP Address" field="ipAddress" placeholder="8.8.8.8" />
                 <div className="col-span-2">
-                  <InputField label="Address" field="address" placeholder="123 Main St, City, State" required />
+                  <InputField form={{ formData, errors, handleChange }} label="Address" field="address" placeholder="123 Main St, City, State" required />
                 </div>
               </div>
             </div>
@@ -424,7 +408,7 @@ export default function SellerOnboardingLive() {
                     <option value="NATIONAL_ID">National ID</option>
                   </select>
                 </div>
-                <InputField label="Document Number" field="documentNumber" placeholder="A12345678" />
+                <InputField form={{ formData, errors, handleChange }} label="Document Number" field="documentNumber" placeholder="A12345678" />
               </div>
             </div>
 
@@ -435,10 +419,10 @@ export default function SellerOnboardingLive() {
                 Bank Information
               </h3>
               <div className="grid grid-cols-2 gap-3">
-                <InputField label="Bank Name" field="bankName" placeholder="Chase Bank" />
-                <InputField label="Account Number" field="accountNumber" placeholder="1234567890" />
-                <InputField label="Routing Number" field="routingNumber" placeholder="021000021" />
-                <InputField label="Account Holder" field="accountHolderName" placeholder="John Doe" />
+                <InputField form={{ formData, errors, handleChange }} label="Bank Name" field="bankName" placeholder="Chase Bank" />
+                <InputField form={{ formData, errors, handleChange }} label="Account Number" field="accountNumber" placeholder="1234567890" />
+                <InputField form={{ formData, errors, handleChange }} label="Routing Number" field="routingNumber" placeholder="021000021" />
+                <InputField form={{ formData, errors, handleChange }} label="Account Holder" field="accountHolderName" placeholder="John Doe" />
               </div>
             </div>
 

@@ -31,7 +31,8 @@ export default function StreamingPipeline() {
   }
 
   useEffect(() => {
-    fetchData()
+    const load = async () => { await fetchData() }
+    load()
     const interval = setInterval(fetchData, 5000)
     return () => clearInterval(interval)
   }, [])

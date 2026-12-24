@@ -52,10 +52,6 @@ export class BehavioralAnalyticsAgent extends BaseAgent {
     this.registerTool('detect_bot_behavior', 'Analyze behavioral biometrics — click patterns, typing speed, mouse movements', async (params) => {
       const { sellerId, behaviorData } = params;
 
-      const events = (await db_ops.getAll('ato_events', 10000, 0) || [])
-        .map(e => e.data)
-        .filter(e => e.sellerId === sellerId);
-
       const sessions = (await db_ops.getAll('transactions', 10000, 0) || [])
         .map(e => e.data)
         .filter(e => e.sellerId === sellerId);
@@ -239,10 +235,6 @@ export class BehavioralAnalyticsAgent extends BaseAgent {
       const { sellerId, behaviorData } = params;
 
       const sessions = behaviorData?.sessions || [];
-      const transactions = (await db_ops.getAll('transactions', 10000, 0) || [])
-        .map(e => e.data)
-        .filter(e => e.sellerId === sellerId);
-
       // Session duration analysis
       const durations = sessions.map(s => s.duration || 0).filter(d => d > 0);
       const avgDuration = durations.length > 0 ? durations.reduce((s, v) => s + v, 0) / durations.length : 0;
@@ -294,7 +286,7 @@ export class BehavioralAnalyticsAgent extends BaseAgent {
 
     // Tool 5: Check device reputation — device fingerprint reputation from past events
     this.registerTool('check_device_reputation', 'Check device fingerprint reputation from past events', async (params) => {
-      const { sellerId, deviceFingerprint } = params;
+      const {  deviceFingerprint } = params;
 
       const allEvents = (await db_ops.getAll('ato_events', 10000, 0) || [])
         .map(e => e.data)
@@ -374,7 +366,7 @@ export class BehavioralAnalyticsAgent extends BaseAgent {
   }
 
   async think(input, context) {
-    const { sellerId, behaviorData } = input;
+    const { sellerId } = input;
     this.addObservation(`Starting behavioral analytics for seller: ${sellerId}`);
 
     const llmThink = await super.think(input, context);
@@ -553,7 +545,7 @@ export class BehavioralAnalyticsAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

@@ -13,9 +13,9 @@ const API_BASE = '/api'
 
 export default function MLPlatform() {
   const location = useLocation()
-  const [activeTab, setActiveTab] = useState('models')
+  // the URL decides the tab
+  const activeTab = ['models', 'inference', 'monitoring'].find(t => location.pathname.includes(`/${t}`)) ?? 'models'
   const [models, setModels] = useState([])
-  const [loading, setLoading] = useState(true)
 
   // Onboarding Risk Model state
   const [onboardingModel, setOnboardingModel] = useState(null)
@@ -34,12 +34,6 @@ export default function MLPlatform() {
   const [testRunning, setTestRunning] = useState(false)
 
   useEffect(() => {
-    if (location.pathname.includes('/models')) setActiveTab('models')
-    else if (location.pathname.includes('/inference')) setActiveTab('inference')
-    else if (location.pathname.includes('/monitoring')) setActiveTab('monitoring')
-  }, [location])
-
-  useEffect(() => {
     const fetchData = async () => {
       try {
         const res = await fetch(`${API_BASE}/ml/governance/models`)
@@ -47,8 +41,6 @@ export default function MLPlatform() {
         if (data.success) setModels(data.data || [])
       } catch (error) {
         console.error('Error:', error)
-      } finally {
-        setLoading(false)
       }
     }
     fetchData()

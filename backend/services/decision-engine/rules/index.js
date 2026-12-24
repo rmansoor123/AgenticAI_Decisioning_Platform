@@ -1,6 +1,6 @@
 import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
-import { generateRule, generateCheckpointRules } from '../../../shared/synthetic-data/generators.js';
+import {  generateCheckpointRules } from '../../../shared/synthetic-data/generators.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
@@ -332,7 +332,7 @@ router.post('/:ruleId/clone', async (req, res) => {
 // Bulk update rules status
 router.post('/bulk/status', async (req, res) => {
   try {
-    const { ruleIds, status, reason } = req.body;
+    const { ruleIds, status } = req.body;
 
     const updated = [];
     for (const ruleId of ruleIds) {

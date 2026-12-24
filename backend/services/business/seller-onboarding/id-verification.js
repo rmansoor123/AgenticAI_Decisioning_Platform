@@ -8,7 +8,7 @@ import { v4 as uuidv4 } from 'uuid';
 /**
  * Simulate OCR extraction from ID image
  */
-async function extractIdInformation(idImageData) {
+async function extractIdInformation(_idImageData) {
   // Simulate processing delay
   await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 2000));
 
@@ -54,7 +54,7 @@ async function extractIdInformation(idImageData) {
 /**
  * Simulate face matching between selfie and ID photo
  */
-async function matchFaceToId(selfieImageData, idImageData) {
+async function matchFaceToId(_selfieImageData, _idImageData) {
   // Simulate face detection and matching delay
   await new Promise(resolve => setTimeout(resolve, 800 + Math.random() * 1200));
 

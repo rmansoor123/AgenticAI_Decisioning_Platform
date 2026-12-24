@@ -353,7 +353,7 @@ describe('final fix wave — restriction attribution (A1)', () => {
 
 describe('final fix wave — reversible restriction (A2)', () => {
   it('expires on send and on API reads once the trailing 24 h drops below the threshold', async () => {
-    const { svc, conv, store, eventBus, tick } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
+    const { svc, conv, eventBus, tick } = await setup({ verdict: verdictOf('flag', { mode: 'flag' }) });
     for (const b of ['a', 'b', 'c']) await svc.send({ conversationId: conv.conversationId, senderId: 'SEL-1', body: b });
     expect((await svc.getConversation(conv.conversationId)).status).toBe('restricted');
     tick(25 * 3600_000);

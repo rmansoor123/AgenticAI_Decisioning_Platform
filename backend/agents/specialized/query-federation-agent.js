@@ -13,13 +13,7 @@ let getKnowledgeBase = null;
 try {
   const mod = await import('../core/knowledge-base.js');
   getKnowledgeBase = mod.getKnowledgeBase;
-} catch (_) {}
-
-let eventBus = null;
-try {
-  const mod = await import('../../gateway/websocket/event-bus.js');
-  eventBus = mod.getEventBus();
-} catch (_) {}
+} catch (_) { /* ignored: best effort */ }
 
 export class QueryFederationAgent extends BaseAgent {
   constructor() {
@@ -82,7 +76,7 @@ export class QueryFederationAgent extends BaseAgent {
               const result = await this.llmClient.complete(prompt, { temperature: 0.1 });
               const parsed = JSON.parse(result.content.match(/\{[\s\S]*\}/)?.[0] || '{}');
               if (parsed.subQueries?.length) return { success: true, data: parsed, source: 'llm' };
-            } catch (_) {}
+            } catch (_) { /* ignored: best effort */ }
           }
 
           // Fallback: regex SQL parsing
@@ -277,7 +271,7 @@ export class QueryFederationAgent extends BaseAgent {
               if (optimized) {
                 return { success: true, data: { suggestions, optimizedSql: optimized, source: 'llm' } };
               }
-            } catch (_) {}
+            } catch (_) { /* ignored: best effort */ }
           }
 
           return { success: true, data: { suggestions, optimizedSql: null, source: 'heuristics' } };
@@ -362,7 +356,7 @@ export class QueryFederationAgent extends BaseAgent {
 
   // ─── TPAOR Overrides ────────────────────────────────────────────────────────
 
-  async think(input, context) {
+  async think(input, _context) {
     const analysis = {
       understanding: '',
       queryType: 'single_source',
@@ -428,7 +422,7 @@ export class QueryFederationAgent extends BaseAgent {
     return plan;
   }
 
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const toolResults = actions.filter(a => a.result);
     const successCount = toolResults.filter(a => a.result?.success !== false).length;
 

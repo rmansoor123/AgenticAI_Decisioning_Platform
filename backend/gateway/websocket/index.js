@@ -3,10 +3,15 @@
  * Exports all WebSocket-related components
  */
 
-export { getEventBus, EVENT_TYPES, WILDCARDS } from './event-bus.js';
-export { getWebSocketManager, WebSocketClient } from './ws-manager.js';
-export { getTransactionPipeline, PIPELINE_STAGES } from './transaction-pipeline.js';
-export { handleMessage, registerCommand } from './message-handlers.js';
+import { getEventBus, EVENT_TYPES, WILDCARDS } from './event-bus.js';
+import { getWebSocketManager, WebSocketClient } from './ws-manager.js';
+import { getTransactionPipeline, PIPELINE_STAGES } from './transaction-pipeline.js';
+import { handleMessage, registerCommand } from './message-handlers.js';
+
+export {
+  getEventBus, EVENT_TYPES, WILDCARDS, getWebSocketManager, WebSocketClient,
+  getTransactionPipeline, PIPELINE_STAGES, handleMessage, registerCommand
+};
 
 export default {
   getEventBus,

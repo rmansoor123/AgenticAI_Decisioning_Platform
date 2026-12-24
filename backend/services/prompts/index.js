@@ -15,7 +15,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { getPromptRegistry } from '../../agents/core/prompt-registry.js';
 import { getLangfusePromptManager } from '../../agents/core/langfuse-prompt-manager.js';
-import { isPromptLayerAvailable, getPromptLayerStatus } from '../../agents/core/promptlayer-client.js';
+import {  getPromptLayerStatus } from '../../agents/core/promptlayer-client.js';
 import { isLangfuseAvailable } from '../../shared/common/langfuse-client.js';
 
 const __filename = fileURLToPath(import.meta.url);

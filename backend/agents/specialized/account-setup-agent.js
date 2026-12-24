@@ -104,7 +104,7 @@ export class AccountSetupAgent extends BaseAgent {
       const { businessName, registrationNumber, country } = params;
       // Simulation: basic checks
       const hasRegistration = !!registrationNumber;
-      const validFormat = registrationNumber ? /^[A-Z0-9\-]{5,20}$/i.test(registrationNumber) : false;
+      const validFormat = registrationNumber ? /^[A-Z0-9-]{5,20}$/i.test(registrationNumber) : false;
 
       return {
         success: true,
@@ -243,7 +243,7 @@ export class AccountSetupAgent extends BaseAgent {
       try {
         const result = await this.llmClient.complete('You are the account setup authority. Return ONLY JSON: {"action":"APPROVE|REVIEW|REJECT","confidence":0.0-1.0,"reason":"..."}', `Risk: ${risk.score}/100, Critical: ${risk.criticalFactors}\nFactors: ${factors.map(f => f.factor).join(', ')}`);
         if (result?.content) { const m = result.content.match(/\{[\s\S]*?\}/); if (m) { const p = JSON.parse(m[0]); if (['APPROVE', 'REVIEW', 'REJECT'].includes(p.action)) return { ...p, llmEnhanced: true }; } }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
     if (risk.score >= 61 || risk.criticalFactors > 0) return { action: 'REJECT', confidence: 0.90, reason: 'High risk account setup — rejecting' };
     if (risk.score >= 31) return { action: 'REVIEW', confidence: 0.75, reason: 'Moderate risk — manual review needed' };

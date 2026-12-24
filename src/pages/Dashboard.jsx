@@ -15,30 +15,32 @@ import {
 const API_BASE = '/api'
 
 export default function Dashboard({ transactions, metrics, wsConnected }) {
-  const [models, setModels] = useState([])
   const [rules, setRules] = useState([])
   const [experiments, setExperiments] = useState([])
   const [metricsHistory, setMetricsHistory] = useState([])
-  const [activeLayer, setActiveLayer] = useState(null)
+  // shown until the API has history; fixed per visit so the charts do not jump on every render
+  const [placeholderHistory] = useState(() => Array.from({ length: 24 }, (_, i) => ({
+    time: `${i}:00`,
+    transactions: Math.floor(Math.random() * 5000) + 3000,
+    fraudBlocked: Math.floor(Math.random() * 50) + 20,
+    falsePositives: Math.floor(Math.random() * 10) + 2
+  })))
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [modelsRes, rulesRes, expRes, historyRes] = await Promise.all([
-          fetch(`${API_BASE}/ml/governance/models?status=PRODUCTION`),
+        const [rulesRes, expRes, historyRes] = await Promise.all([
           fetch(`${API_BASE}/rules?status=ACTIVE&limit=10`),
           fetch(`${API_BASE}/experiments/experiments?status=RUNNING`),
           fetch(`${API_BASE}/metrics/history?hours=24`)
         ])
 
-        const [modelsData, rulesData, expData, historyData] = await Promise.all([
-          modelsRes.json(),
+        const [rulesData, expData, historyData] = await Promise.all([
           rulesRes.json(),
           expRes.json(),
           historyRes.json()
         ])
 
-        if (modelsData.success) setModels(modelsData.data)
         if (rulesData.success) setRules(rulesData.data)
         if (expData.success) setExperiments(expData.data)
         if (historyData.success) {
@@ -222,8 +224,6 @@ export default function Dashboard({ transactions, metrics, wsConnected }) {
                 key={layer.id}
                 to={layer.href}
                 className={`relative p-4 rounded-xl border ${layer.borderColor} ${layer.bgColor} backdrop-blur-sm cursor-pointer transition-all duration-300 hover:scale-[1.02] hover:ring-2 hover:ring-white/20`}
-                onMouseEnter={() => setActiveLayer(layer.id)}
-                onMouseLeave={() => setActiveLayer(null)}
               >
                 <div className="flex items-start justify-between mb-3">
                   <div className={`p-2 rounded-lg bg-gradient-to-br ${layer.color}`}>
@@ -437,10 +437,7 @@ export default function Dashboard({ transactions, metrics, wsConnected }) {
           </h3>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={metricsHistory.length > 0 ? metricsHistory : Array.from({ length: 24 }, (_, i) => ({
-                time: `${i}:00`,
-                transactions: Math.floor(Math.random() * 5000) + 3000
-              }))}>
+              <AreaChart data={metricsHistory.length > 0 ? metricsHistory : placeholderHistory}>
                 <defs>
                   <linearGradient id="colorTx" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#6366f1" stopOpacity={0.3}/>
@@ -477,11 +474,7 @@ export default function Dashboard({ transactions, metrics, wsConnected }) {
           </h3>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={metricsHistory.length > 0 ? metricsHistory : Array.from({ length: 24 }, (_, i) => ({
-                time: `${i}:00`,
-                fraudBlocked: Math.floor(Math.random() * 50) + 20,
-                falsePositives: Math.floor(Math.random() * 10) + 2
-              }))}>
+              <BarChart data={metricsHistory.length > 0 ? metricsHistory : placeholderHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
                 <XAxis dataKey="time" stroke="#6b7280" tick={{ fill: '#6b7280', fontSize: 10 }} />
                 <YAxis stroke="#6b7280" tick={{ fill: '#6b7280', fontSize: 10 }} />

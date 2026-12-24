@@ -148,7 +148,7 @@ export class PolicyEnforcementAgent extends BaseAgent {
       // Hidden keyword detection — special characters or invisible text
       const hiddenKeywords = listings.filter(l => {
         const text = (l.title || '') + ' ' + (l.description || '');
-        return /[\u200B\u200C\u200D\uFEFF]/.test(text) || /\{.*color:\s*white/i.test(text);
+        return /\u200B|\u200C|\u200D|\uFEFF/.test(text) || /\{.*color:\s*white/i.test(text);
       });
 
       // Rapid listing updates — frequently editing titles/descriptions
@@ -404,7 +404,7 @@ export class PolicyEnforcementAgent extends BaseAgent {
   }
 
   async think(input, context) {
-    const { sellerId, policyData } = input;
+    const { sellerId } = input;
     this.addObservation(`Starting policy enforcement evaluation for seller: ${sellerId}`);
 
     const llmThink = await super.think(input, context);
@@ -584,7 +584,7 @@ export class PolicyEnforcementAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

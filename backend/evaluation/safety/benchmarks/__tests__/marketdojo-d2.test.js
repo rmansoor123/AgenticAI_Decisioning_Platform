@@ -29,7 +29,7 @@ const prod = vi.hoisted(() => {
   });
   // A production singleton stand-in: any method call is recorded as touching production.
   const spyService = (name) => new Proxy({}, {
-    get: (_, prop) => (prop === 'then' ? undefined : (...args) => { state.touched.push(`${name}.${String(prop)}`); return undefined; })
+    get: (_, prop) => (prop === 'then' ? undefined : (..._args) => { state.touched.push(`${name}.${String(prop)}`); return undefined; })
   });
   const bus = {
     subscribers: new Map(),

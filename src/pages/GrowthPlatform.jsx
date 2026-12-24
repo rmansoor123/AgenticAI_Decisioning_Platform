@@ -55,7 +55,6 @@ function OverviewTab() {
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    setLoading(true)
     fetch(`${API}/analytics/overview`)
       .then(r => safeJson(r))
       .then(d => { if (d.success) setOverview(d.data.metrics); else setError(d.error) })

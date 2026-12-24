@@ -9,10 +9,8 @@ import { BaseAgent } from '../core/base-agent.js';
 import { db_ops } from '../../shared/common/database.js';
 import {
   getTableSchemas,
-  executeSafeSQL,
   computeDistribution,
-  computePSI,
-  computeZScores
+  computePSI
 } from '../tools/data-tools.js';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -20,13 +18,7 @@ let getKnowledgeBase = null;
 try {
   const mod = await import('../core/knowledge-base.js');
   getKnowledgeBase = mod.getKnowledgeBase;
-} catch (_) {}
-
-let eventBus = null;
-try {
-  const mod = await import('../../gateway/websocket/event-bus.js');
-  eventBus = mod.getEventBus();
-} catch (_) {}
+} catch (_) { /* ignored: best effort */ }
 
 export class FeatureEngineeringAgent extends BaseAgent {
   constructor() {
@@ -128,7 +120,7 @@ export class FeatureEngineeringAgent extends BaseAgent {
               const result = await this.llmClient.complete(prompt, { temperature: 0.4 });
               const parsed = JSON.parse(result.content.match(/\{[\s\S]*\}/)?.[0] || '{}');
               if (parsed.features) suggestions.push(...parsed.features.map(f => ({ ...f, source: 'llm' })));
-            } catch (_) {}
+            } catch (_) { /* ignored: best effort */ }
           }
 
           return { success: true, data: { entity: entity || table, suggestions, totalSuggested: suggestions.length } };
@@ -493,7 +485,7 @@ export class FeatureEngineeringAgent extends BaseAgent {
 
   // ─── TPAOR Overrides ────────────────────────────────────────────────────────
 
-  async think(input, context) {
+  async think(input, _context) {
     const analysis = {
       understanding: '',
       operationType: 'full_pipeline',
@@ -573,7 +565,7 @@ export class FeatureEngineeringAgent extends BaseAgent {
     return plan;
   }
 
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const toolResults = actions.filter(a => a.result);
     const successCount = toolResults.filter(a => a.result?.success !== false).length;
 

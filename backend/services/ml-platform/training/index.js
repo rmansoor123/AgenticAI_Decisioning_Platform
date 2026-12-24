@@ -121,7 +121,7 @@ router.get('/serving/status', async (req, res) => {
       const { getModelServingBackend } = await import('../models/model-serving-factory.js');
       const backend = await getModelServingBackend();
       servingStats = backend.getStats?.() || {};
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     res.json({
       success: true,

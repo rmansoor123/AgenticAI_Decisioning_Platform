@@ -89,7 +89,7 @@ class EnvironmentBuilder {
         trajectory: trajectory.slice(0, 100), // cap storage
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       episodeId, envId, totalReward: Math.round(totalReward * 100) / 100,
@@ -145,7 +145,7 @@ class EnvironmentBuilder {
     return actions[domain] || actions['fraud_investigation'];
   }
 
-  _getDefaultRewardFunction(domain) {
+  _getDefaultRewardFunction(_domain) {
     return {
       correctDecision: 10,
       wrongDecision: -20,

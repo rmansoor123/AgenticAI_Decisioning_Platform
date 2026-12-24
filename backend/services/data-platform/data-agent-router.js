@@ -21,7 +21,7 @@ router.post('/reason', (req, res) => {
 
   // Fire and forget
   agent.reason(req.body, { correlationId })
-    .then(async result => {
+    .then(async _result => {
       console.log(`[DataAgent] Completed ${correlationId}`);
     })
     .catch(async err => {

@@ -114,7 +114,7 @@ async function run() {
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed out of ${tests.length}`);
-  if (failed > 0) process.exit(1);
+  process.exit(failed > 0 ? 1 : 0);   // agents leave timers and sockets open: exit explicitly
 }
 
 run().catch(err => {

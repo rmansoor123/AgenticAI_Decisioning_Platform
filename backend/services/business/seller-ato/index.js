@@ -1,7 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
-import { generateATOEvent } from '../../../shared/synthetic-data/generators.js';
+
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { getEvaluateRecorder } from '../../ato/evaluate.js';
 import { getATODetectionAgent } from '../../../agents/specialized/ato-detection-agent.js';
@@ -180,7 +180,7 @@ router.post('/evaluate', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[ATOService] Completed: ${eventId} → ${decision} (risk: ${riskScore})`);
       })
@@ -204,7 +204,7 @@ router.post('/evaluate', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

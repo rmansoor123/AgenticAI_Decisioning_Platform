@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { getUnderwritingAgent } from '../../services/financial-platform/agents/UnderwritingAgent.js';
-import { getCreditLineAgent } from '../../services/financial-platform/agents/CreditLineAgent.js';
+
 import { getPayoutReleaseAgent } from '../../services/financial-platform/agents/PayoutReleaseAgent.js';
 import { getPaymentProcessingAgent } from '../../services/financial-platform/agents/PaymentProcessingAgent.js';
 

@@ -10,23 +10,34 @@ import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
 
+// Turns a catalog dataset into table text. `schema` is a list of fields or a
+// summary ({ fields: 44, … }); storage and quality are missing on some datasets.
+function toCatalogRow(ds) {
+  const fields = Array.isArray(ds.schema) ? ds.schema.length : ds.schema?.fields
+  const updated = ds.lastUpdated || ds.createdAt
+  const scores = [ds.quality?.accuracy, ds.quality?.completeness].filter(Number.isFinite)
+  return {
+    name: ds.name,
+    type: ds.type,
+    schema: Number.isFinite(fields) ? `${fields} fields` : '—',
+    records: Number.isFinite(ds.storage?.rowCount) ? ds.storage.rowCount.toLocaleString() : '—',
+    updated: updated ? new Date(updated).toLocaleDateString() : '—',
+    // mean of accuracy and completeness
+    quality: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length * 100) : null
+  }
+}
+
 export default function DataPlatform() {
   const location = useLocation()
-  const [activeTab, setActiveTab] = useState('ingestion')
+  // the URL decides the tab
+  const activeTab = ['ingestion', 'catalog', 'query'].find(t => location.pathname.includes(`/${t}`)) ?? 'ingestion'
   const [pipelines, setPipelines] = useState([])
   const [datasets, setDatasets] = useState([])
-  const [loading, setLoading] = useState(true)
 
   // New streaming/feature state
   const [streamingBackend, setStreamingBackend] = useState(null)
   const [pipelineStats, setPipelineStats] = useState(null)
   const [featureStats, setFeatureStats] = useState(null)
-
-  useEffect(() => {
-    if (location.pathname.includes('/ingestion')) setActiveTab('ingestion')
-    else if (location.pathname.includes('/catalog')) setActiveTab('catalog')
-    else if (location.pathname.includes('/query')) setActiveTab('query')
-  }, [location])
 
   useEffect(() => {
     const fetchData = async () => {
@@ -41,8 +52,6 @@ export default function DataPlatform() {
         if (datasetsData.success) setDatasets(datasetsData.data || [])
       } catch (error) {
         console.error('Error fetching data:', error)
-      } finally {
-        setLoading(false)
       }
     }
     fetchData()
@@ -83,11 +92,11 @@ export default function DataPlatform() {
     { label: 'Data Sources', value: '47', trend: '+2' }
   ]
 
-  const throughputData = Array.from({ length: 24 }, (_, i) => ({
+  const [throughputData] = useState(() => Array.from({ length: 24 }, (_, i) => ({
     time: `${i}:00`,
     realtime: Math.floor(Math.random() * 15000) + 10000,
     batch: Math.floor(Math.random() * 5000) + 2000
-  }))
+  })))
 
   const pipelineStages = pipelineStats?.stages || [
     { name: 'Ingest', messageCount: 0 },
@@ -437,7 +446,7 @@ export default function DataPlatform() {
                 </tr>
               </thead>
               <tbody>
-                {(datasets.length > 0 ? datasets : [
+                {(datasets.length > 0 ? datasets.map(toCatalogRow) : [
                   { name: 'transactions_raw', type: 'TABLE', schema: 'fraud_detection', records: '1.2B', updated: '2 min ago', quality: 98 },
                   { name: 'user_features', type: 'FEATURE_GROUP', schema: 'feature_store', records: '25M', updated: '5 min ago', quality: 99 },
                   { name: 'device_fingerprints', type: 'TABLE', schema: 'fraud_detection', records: '45M', updated: '1 min ago', quality: 97 },
@@ -460,9 +469,9 @@ export default function DataPlatform() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <div className="w-16 h-2 bg-gray-800 rounded-full overflow-hidden">
-                          <div className="h-full bg-emerald-500" style={{ width: `${ds.quality}%` }} />
+                          <div className="h-full bg-emerald-500" style={{ width: `${ds.quality ?? 0}%` }} />
                         </div>
-                        <span className="text-xs text-gray-400">{ds.quality}%</span>
+                        <span className="text-xs text-gray-400">{ds.quality == null ? '—' : `${ds.quality}%`}</span>
                       </div>
                     </td>
                   </tr>

@@ -34,6 +34,11 @@ jobs:
         working-directory: backend
         run: npm install --ignore-scripts
 
+      # --ignore-scripts skips the native SQLite build the tests need; build only that package
+      - name: Build SQLite module
+        working-directory: backend
+        run: npm rebuild better-sqlite3 --ignore-scripts=false
+
       - name: Run tests with coverage
         working-directory: backend
         run: npm run test:coverage:full

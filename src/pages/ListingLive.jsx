@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Package, Tag, FileText, CheckCircle, XCircle, Clock,
   AlertTriangle, Loader, ArrowRight, Brain, Zap, Plus, RotateCcw, Flag
 } from 'lucide-react'
 import AgentFlowViewer from '../components/AgentFlowViewer'
 import { useAgentFlow } from '../hooks/useAgentFlow'
-import { useSellers } from '../hooks/useSellers'
+import { useSellerForm } from '../hooks/useSellerForm'
 import { safeJson } from '../utils/api'
 
 const API_BASE = '/api'
@@ -91,33 +91,54 @@ const getDecisionIcon = (decision) => {
   }
 }
 
+function InputField({ label, field, type = 'text', placeholder, required, prefix, form }) {
+  const { formData, errors, handleChange } = form
+  return (
+    <div>
+      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
+      <div className="relative">
+        {prefix && <span className="absolute left-3 top-2 text-gray-500 text-sm">{prefix}</span>}
+        <input
+          type={type}
+          value={formData[field]}
+          onChange={(e) => handleChange(field, type === 'number' ? parseFloat(e.target.value) || '' : e.target.value)}
+          className={`w-full ${prefix ? 'pl-7' : 'px-3'} py-2 bg-gray-800 border rounded-lg text-white text-sm ${
+            errors[field] ? 'border-red-500' : 'border-gray-700'
+          } focus:border-purple-500 focus:outline-none`}
+          placeholder={placeholder}
+          step={type === 'number' ? '0.01' : undefined}
+        />
+      </div>
+      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
+    </div>
+  )
+}
+
+function CheckboxField({ label, field, form }) {
+  const { formData, handleChange } = form
+  return (
+    <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">
+      <input
+        type="checkbox"
+        checked={formData[field] || false}
+        onChange={(e) => handleChange(field, e.target.checked)}
+        className="w-4 h-4 rounded bg-gray-800 border-gray-600 text-purple-500 focus:ring-purple-500"
+      />
+      {label}
+    </label>
+  )
+}
+
 export default function ListingLive() {
-  const [formData, setFormData] = useState(generateRandomListing)
-  const [submitting, setSubmitting] = useState(false)
+  const [isSubmitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
-  const [errors, setErrors] = useState({})
   const [correlationId, setCorrelationId] = useState(null)
 
   const { events, isConnected, isAgentRunning, agentDecision, pollingDone, clearEvents } = useAgentFlow(correlationId)
   const showDecision = !!(agentDecision && pollingDone)
-  const { sellers, loading: sellersLoading, urlSellerId } = useSellers()
-
-  useEffect(() => {
-    if (showDecision) setSubmitting(false)
-  }, [showDecision])
-
-  useEffect(() => { if (urlSellerId) handleChange('sellerId', urlSellerId) }, [urlSellerId])
-  useEffect(() => {
-    if (sellers.length && !urlSellerId && !formData.sellerId) {
-      const s = sellers[Math.floor(Math.random() * sellers.length)]
-      handleChange('sellerId', s.sellerId)
-    }
-  }, [sellers])
-
-  const handleChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    if (errors[field]) setErrors(prev => ({ ...prev, [field]: null }))
-  }
+  const submitting = isSubmitting && !showDecision
+  const form = useSellerForm(generateRandomListing)
+  const { formData, setFormData, errors, setErrors, handleChange, sellers } = form
 
   const validateForm = () => {
     const newErrors = {}
@@ -192,38 +213,6 @@ export default function ListingLive() {
     }
   }
 
-  const InputField = ({ label, field, type = 'text', placeholder, required, prefix }) => (
-    <div>
-      <label className="block text-sm text-gray-400 mb-1.5">{label}{required && ' *'}</label>
-      <div className="relative">
-        {prefix && <span className="absolute left-3 top-2 text-gray-500 text-sm">{prefix}</span>}
-        <input
-          type={type}
-          value={formData[field]}
-          onChange={(e) => handleChange(field, type === 'number' ? parseFloat(e.target.value) || '' : e.target.value)}
-          className={`w-full ${prefix ? 'pl-7' : 'px-3'} py-2 bg-gray-800 border rounded-lg text-white text-sm ${
-            errors[field] ? 'border-red-500' : 'border-gray-700'
-          } focus:border-purple-500 focus:outline-none`}
-          placeholder={placeholder}
-          step={type === 'number' ? '0.01' : undefined}
-        />
-      </div>
-      {errors[field] && <p className="text-xs text-red-400 mt-1">{errors[field]}</p>}
-    </div>
-  )
-
-  const CheckboxField = ({ label, field }) => (
-    <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer">
-      <input
-        type="checkbox"
-        checked={formData[field] || false}
-        onChange={(e) => handleChange(field, e.target.checked)}
-        className="w-4 h-4 rounded bg-gray-800 border-gray-600 text-purple-500 focus:ring-purple-500"
-      />
-      {label}
-    </label>
-  )
-
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -292,7 +281,7 @@ export default function ListingLive() {
                   {errors.category && <p className="text-xs text-red-400 mt-1">{errors.category}</p>}
                 </div>
                 <div className="col-span-2">
-                  <InputField label="Title" field="title" placeholder="Product title" required />
+                  <InputField form={form} label="Title" field="title" placeholder="Product title" required />
                 </div>
                 <div className="col-span-2">
                   <label className="block text-sm text-gray-400 mb-1.5">Description</label>
@@ -304,8 +293,8 @@ export default function ListingLive() {
                     placeholder="Describe the product..."
                   />
                 </div>
-                <InputField label="Price" field="price" type="number" placeholder="99.99" required prefix="$" />
-                <InputField label="Quantity" field="quantity" type="number" placeholder="10" required />
+                <InputField form={form} label="Price" field="price" type="number" placeholder="99.99" required prefix="$" />
+                <InputField form={form} label="Quantity" field="quantity" type="number" placeholder="10" required />
                 <div className="col-span-2">
                   <label className="block text-sm text-gray-400 mb-1.5">Condition</label>
                   <select
@@ -326,10 +315,10 @@ export default function ListingLive() {
                 Risk Flags
               </h3>
               <div className="space-y-2.5">
-                <CheckboxField label="Price Anomaly (significantly below market)" field="priceAnomaly" />
-                <CheckboxField label="Prohibited Content (restricted items)" field="prohibitedContent" />
-                <CheckboxField label="Counterfeit Risk (brand/authenticity concern)" field="counterfeitRisk" />
-                <CheckboxField label="Duplicate Listing (same product listed multiple times)" field="duplicateListing" />
+                <CheckboxField form={form} label="Price Anomaly (significantly below market)" field="priceAnomaly" />
+                <CheckboxField form={form} label="Prohibited Content (restricted items)" field="prohibitedContent" />
+                <CheckboxField form={form} label="Counterfeit Risk (brand/authenticity concern)" field="counterfeitRisk" />
+                <CheckboxField form={form} label="Duplicate Listing (same product listed multiple times)" field="duplicateListing" />
               </div>
             </div>
 

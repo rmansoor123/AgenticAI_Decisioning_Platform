@@ -39,7 +39,7 @@ export class RuleOptimizationAgent extends BaseAgent {
 
   registerTools() {
     // Tool: Get all rules with performance metrics
-    this.registerTool('get_rules_performance', 'Retrieve rules with their performance metrics', async (params) => {
+    this.registerTool('get_rules_performance', 'Retrieve rules with their performance metrics', async (_params) => {
       const rules = await db_ops.getAll('rules', 100, 0);
       return {
         success: true,
@@ -57,7 +57,7 @@ export class RuleOptimizationAgent extends BaseAgent {
     });
 
     // Tool: Analyze rule overlap
-    this.registerTool('analyze_rule_overlap', 'Find redundant or overlapping rules', async (params) => {
+    this.registerTool('analyze_rule_overlap', 'Find redundant or overlapping rules', async (_params) => {
       // Simulated overlap analysis
       return {
         success: true,
@@ -93,7 +93,7 @@ export class RuleOptimizationAgent extends BaseAgent {
     });
 
     // Tool: Analyze fraud patterns
-    this.registerTool('analyze_fraud_patterns', 'Discover patterns in recent fraud cases', async (params) => {
+    this.registerTool('analyze_fraud_patterns', 'Discover patterns in recent fraud cases', async (_params) => {
       return {
         success: true,
         data: {
@@ -162,7 +162,7 @@ export class RuleOptimizationAgent extends BaseAgent {
     });
   }
 
-  async think(input, context) {
+  async think(input, _context) {
     const { optimizationType } = input;
 
     let focus = [];
@@ -197,7 +197,7 @@ export class RuleOptimizationAgent extends BaseAgent {
     };
   }
 
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const insights = [];
     const recommendations = [];
 
@@ -228,7 +228,7 @@ export class RuleOptimizationAgent extends BaseAgent {
             if (parsed.recommendations) parsed.recommendations.forEach(r => recommendations.push({ ...r, llmEnhanced: true }));
           }
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded analysis below which will add to insights/recommendations
       }
     }

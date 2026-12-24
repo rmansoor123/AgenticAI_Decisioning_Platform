@@ -65,7 +65,6 @@ export function luhnValid(digits) {
 function hasCardNetworkPrefix(digits) {
   const clean = String(digits).replace(/\D/g, '');
   if (!clean) return false;
-  const first = clean.substring(0, 4);
   const firstTwo = clean.substring(0, 2);
   const firstFour = clean.substring(0, 4);
   // Visa: 4, Mastercard: 51-55, Diners: 34/37, Amex: 34, Discover: 6011/65

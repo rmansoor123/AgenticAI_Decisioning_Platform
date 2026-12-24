@@ -44,7 +44,7 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwA
 const GIF = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const SAFETY = { blocked: true, scanId: 'SCN-1', verdictId: 'V-1', policyId: 'P-1', at: '2026-12-07T00:00:00Z' };
 
-let server, base, requestScan, warn;
+let server, base, requestScan;
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
 const send = (method, path, body) => fetch(base + path, {
   method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body)
@@ -67,7 +67,7 @@ beforeEach(() => {
   agentGate.seller = deferred();
   requestScan = vi.fn(async () => ({ scan: { scanId: 'SCN-X' } }));
   setScanRequester({ requestScan });
-  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
 afterEach(() => { setScanRequester(null); vi.restoreAllMocks(); });

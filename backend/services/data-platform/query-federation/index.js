@@ -234,7 +234,7 @@ router.post('/playground', async (req, res) => {
 router.get('/metrics/:entity', async (req, res) => {
   try {
     const { entity } = req.params;
-    const { groupBy, timeRange = '24h' } = req.query;
+    
 
     let metrics = {};
 

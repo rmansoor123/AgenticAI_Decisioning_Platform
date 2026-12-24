@@ -216,7 +216,7 @@ class PatternMemoryRedis {
 
       await redis.set(`pattern:${patternId}`, JSON.stringify(pattern));
       return true;
-    } catch (err) {
+    } catch {
       this.stats.errors++;
       return this.fallback.provideFeedback(patternId, actualOutcome, wasCorrect);
     }

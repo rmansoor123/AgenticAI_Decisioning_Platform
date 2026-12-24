@@ -151,7 +151,7 @@ router.post('/', async (req, res) => {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
             getEventBus().publish('agent:decision:complete', { correlationId, sellerId, entityId: id, decision, riskScore, reasoning, timestamp: new Date().toISOString() });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[AccountSetupService] Completed: ${id} → ${decision} (risk: ${riskScore})`);
       })
@@ -166,7 +166,7 @@ router.post('/', async (req, res) => {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
             getEventBus().publish('agent:decision:error', { correlationId, sellerId, entityId: id, error: error.message, timestamp: new Date().toISOString() });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

@@ -133,7 +133,7 @@ router.post('/shipments', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[ShippingService] Completed: ${shipmentId} → ${decision} (risk: ${riskScore})`);
       })
@@ -148,7 +148,7 @@ router.post('/shipments', async (req, res) => {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
             getEventBus().publish('agent:decision:error', { correlationId, sellerId: sellerId || req.body.sellerId, entityId: shipmentId, error: error.message, timestamp: new Date().toISOString() });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -308,7 +308,7 @@ router.get('/stats', async (req, res) => {
 
       if (s.riskFlags) {
         Object.entries(s.riskFlags).forEach(([flag, value]) => {
-          if (value && stats.riskFlags.hasOwnProperty(flag)) {
+          if (value && Object.hasOwn(stats.riskFlags, flag)) {
             stats.riskFlags[flag]++;
           }
         });
@@ -343,58 +343,5 @@ router.get('/stats', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
-
-// Helper function for shipping risk assessment
-function performShippingRiskAssessment(shipment) {
-  const signals = [];
-  let riskScore = 0;
-
-  // Check risk flags
-  if (shipment.riskFlags) {
-    if (shipment.riskFlags.addressMismatch) {
-      signals.push({ signal: 'ADDRESS_MISMATCH', weight: 30 });
-      riskScore += 30;
-    }
-    if (shipment.riskFlags.reshippingService) {
-      signals.push({ signal: 'RESHIPPING_SERVICE', weight: 40 });
-      riskScore += 40;
-    }
-    if (shipment.riskFlags.highRiskZip) {
-      signals.push({ signal: 'HIGH_RISK_ZIP', weight: 25 });
-      riskScore += 25;
-    }
-    if (shipment.riskFlags.poBoxDestination) {
-      signals.push({ signal: 'PO_BOX_DESTINATION', weight: 15 });
-      riskScore += 15;
-    }
-  }
-
-  // International shipping check
-  if (shipment.destination?.country && shipment.destination.country !== 'US') {
-    signals.push({ signal: 'INTERNATIONAL_SHIPPING', weight: 10 });
-    riskScore += 10;
-
-    // High risk countries
-    if (['NG', 'RO', 'ID', 'VN'].includes(shipment.destination.country)) {
-      signals.push({ signal: 'HIGH_RISK_COUNTRY', weight: 30 });
-      riskScore += 30;
-    }
-  }
-
-  // Decision
-  let riskLevel = 'LOW';
-  if (riskScore >= 50) {
-    riskLevel = 'HIGH';
-  } else if (riskScore >= 25) {
-    riskLevel = 'MEDIUM';
-  }
-
-  return {
-    riskScore,
-    riskLevel,
-    signals,
-    evaluatedAt: new Date().toISOString()
-  };
-}
 
 export default router;

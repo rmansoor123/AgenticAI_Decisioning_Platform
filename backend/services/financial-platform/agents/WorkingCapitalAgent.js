@@ -112,7 +112,7 @@ export class WorkingCapitalAgent {
         factorRate, totalRepayment, tier, remainingRepayment: totalRepayment,
         status: 'ACTIVE', createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       sellerId, action: 'ADVANCE', approved: true, advanceId,

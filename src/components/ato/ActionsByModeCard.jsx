@@ -1,5 +1,6 @@
 // src/components/ato/ActionsByModeCard.jsx — ATO-2 actions by policy and outcome (open aggregates from the cached /overview).
 import { useEffect, useState } from 'react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { ShieldCheck } from 'lucide-react'
 import { atoRequest } from './atoApi'
 import { actionRows, allShadow } from './atoFormat'
@@ -11,9 +12,9 @@ export default function ActionsByModeCard() {
   const [hours, setHours] = useState(24)
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
+  useResetOnChange(hours, () => setData(null))
   useEffect(() => {
     let live = true
-    setData(null)
     atoRequest(`/overview?hours=${hours}`).then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [hours])

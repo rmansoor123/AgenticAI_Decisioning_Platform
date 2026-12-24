@@ -105,7 +105,7 @@ export async function trackPromptCall(params) {
         }
       });
     }
-  } catch (err) {
+  } catch {
     // Non-critical — don't break agent flow
   }
 }

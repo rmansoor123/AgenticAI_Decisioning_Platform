@@ -58,7 +58,7 @@ let eventBus = null;
 try {
   const module = await import('../../gateway/websocket/event-bus.js');
   eventBus = module.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available, that's okay
 }
 
@@ -386,7 +386,7 @@ export class BaseAgent {
       });
 
       // Checkpoint after think
-      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'think', { input, thinkResult: thought.reasoning }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'think', { input, thinkResult: thought.reasoning }); } catch { /* non-critical */ }
 
       // Step 3: PLAN - Determine actions needed
       this.emitEvent('agent:step:start', {
@@ -405,7 +405,7 @@ export class BaseAgent {
       });
 
       // Checkpoint after plan
-      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'plan', { plan: { actions: plan.actions?.map(a => a.type) } }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'plan', { plan: { actions: plan.actions?.map(a => a.type) } }); } catch { /* non-critical */ }
 
       // Step 4: ACT - Execute the plan
       this.emitEvent('agent:step:start', {
@@ -494,7 +494,7 @@ export class BaseAgent {
       }
 
       // Checkpoint after act
-      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'act', { actionsCompleted: thought.actions.length }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'act', { actionsCompleted: thought.actions.length }); } catch { /* non-critical */ }
 
       // Step 4.5: RE-PLAN — if majority of actions failed, attempt a revised plan
       if (this.shouldRePlan(thought.actions)) {
@@ -531,7 +531,7 @@ export class BaseAgent {
                 .slice(0, 5)
                 .map(a => ({ type: a.tool, params: a.params || {}, rationale: a.rationale }));
             }
-          } catch (e) {
+          } catch {
             // LLM re-plan failed, skip
           }
         }
@@ -622,7 +622,7 @@ export class BaseAgent {
       }
 
       // Checkpoint after observe
-      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'observe', { decision: thought.result?.decision || thought.result?.recommendation?.action, riskScore: thought.result?.riskScore, confidence: thought.result?.confidence }); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).save(traceId, this.agentId, 'observe', { decision: thought.result?.decision || thought.result?.recommendation?.action, riskScore: thought.result?.riskScore, confidence: thought.result?.confidence }); } catch { /* non-critical */ }
 
       this.emitEvent('agent:step:complete', {
         agentId: this.agentId, step: 'OBSERVE',
@@ -953,7 +953,7 @@ export class BaseAgent {
           reflection: thought.reflection || null,
           chainOfThought: thought.chainOfThought,
         })).catch(() => {});
-      } catch (e) {
+      } catch {
         // Episodic memory save is non-fatal
       }
 
@@ -973,7 +973,7 @@ export class BaseAgent {
             try {
               const calibrator = getConfidenceCalibrator();
               calibrator.recordPrediction(decisionId, decisionConfidence, outcome.wasCorrect);
-            } catch (e) {
+            } catch {
               // Non-fatal: calibration recording failed
             }
           }
@@ -1002,7 +1002,7 @@ export class BaseAgent {
       await this.traceCollector.endTrace(traceId, { success: thought.result?.success !== false, summary: thought.result?.summary });
 
       // Clear checkpoints on successful completion
-      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).clear(traceId); } catch (e) { /* non-critical */ }
+      try { (this.reasoningCheckpoint ?? getReasoningCheckpoint()).clear(traceId); } catch { /* non-critical */ }
 
       // Log decision
       if (thought.result?.recommendation || thought.result?.decision) {
@@ -1133,7 +1133,7 @@ export class BaseAgent {
     let knowledgeResults = [];
     try {
       knowledgeResults = await this.dualRetrieve(queryText, domain);
-    } catch (e) {
+    } catch {
       // Knowledge retrieval failed, proceed without it
     }
 
@@ -1164,7 +1164,7 @@ export class BaseAgent {
             llmEnhanced: true
           };
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded logic
       }
     }
@@ -1218,7 +1218,7 @@ export class BaseAgent {
                 if (discovered.length > 0) {
                   this.registerTool(discovered[0].name, discovered[0].description, discovered[0].handler, { discovered: true });
                 }
-              } catch (e) {
+              } catch {
                 // Discovery failed; tool will be filtered out below
               }
             }
@@ -1239,7 +1239,7 @@ export class BaseAgent {
             };
           }
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded logic
       }
     }
@@ -1335,7 +1335,7 @@ export class BaseAgent {
             llmEnhanced: true
           };
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded logic
       }
     }
@@ -1352,7 +1352,7 @@ export class BaseAgent {
    * Reflect on proposed decision — LLM-enhanced with rule-based fallback.
    * Catches contradictions, overconfidence, and reasoning errors before policy check.
    */
-  async reflect(observation, actions, input, context) {
+  async reflect(observation, actions, input, _context) {
     // LLM-enhanced reflection
     if (this.llmClient?.enabled) {
       try {
@@ -1383,7 +1383,7 @@ export class BaseAgent {
             llmEnhanced: true
           };
         }
-      } catch (e) {
+      } catch {
         // Fall through to rule-based reflection
       }
     }
@@ -1493,7 +1493,7 @@ export class BaseAgent {
    * Generate a follow-up plan based on round 1 findings and reflection concerns.
    * Uses LLM if available, otherwise picks tools not yet used.
    */
-  async _planFollowUp(thought, reflection, context) {
+  async _planFollowUp(thought, reflection, _context) {
     // Identify tools already used
     const usedTools = new Set(thought.actions.map(a => a.action?.type).filter(Boolean));
     const availableTools = Array.from(this.tools.keys()).filter(t => !usedTools.has(t));
@@ -1531,7 +1531,7 @@ Select follow-up tools to investigate the concerns.`;
             return { actions: validActions };
           }
         }
-      } catch (e) {
+      } catch {
         // Fall through to heuristic
       }
     }
@@ -1683,14 +1683,14 @@ Select follow-up tools to investigate the concerns.`;
           ...r.metadata
         });
       }
-    } catch (e) {
+    } catch {
       // Vector search unavailable
     }
 
     // 2. TF-IDF knowledge base search
     try {
       const knowledgeBase = getKnowledgeBase();
-      const tfidfResults = knowledgeBase.searchKnowledge(tfidfNamespace, query, {}, 5);
+      const tfidfResults = await knowledgeBase.searchKnowledge(tfidfNamespace, query, {}, 5);
       for (const r of tfidfResults) {
         // Deduplicate: skip if similar text already in results
         const isDuplicate = results.some(existing =>
@@ -1700,7 +1700,7 @@ Select follow-up tools to investigate the concerns.`;
           results.push({ ...r, _source: 'tfidf' });
         }
       }
-    } catch (e) {
+    } catch {
       // TF-IDF search failed
     }
 
@@ -1751,7 +1751,7 @@ Select follow-up tools to investigate the concerns.`;
     try {
       const knowledgeBase = getKnowledgeBase();
       knowledgeBase.addKnowledge(namespace, [knowledgeEntry]);
-    } catch (e) {
+    } catch {
       // Local KB write failed — not critical
     }
 
@@ -1779,7 +1779,7 @@ Select follow-up tools to investigate the concerns.`;
         text,
         metadata
       }]);
-    } catch (e) {
+    } catch {
       // Vector ingest failed — not critical
     }
   }
@@ -1843,7 +1843,7 @@ Select follow-up tools to investigate the concerns.`;
         originalDecision?.confidence || 0.5,
         wasCorrect
       );
-    } catch (e) {
+    } catch {
       // Calibrator not available
     }
   }
@@ -2282,10 +2282,10 @@ Select follow-up tools to investigate the concerns.`;
    */
   async interruptReasoning(traceId, reason = 'human_review') {
     const checkpoint = getReasoningCheckpoint();
-    const current = checkpoint.load(traceId);
+    const current = await checkpoint.load(traceId);
     if (!current) return { success: false, error: 'No active reasoning session found' };
 
-    checkpoint.save(traceId, this.agentId, `interrupted_at_${current.phase}`, {
+    await checkpoint.save(traceId, this.agentId, `interrupted_at_${current.phase}`, {
       ...current.state,
       interruptedAt: new Date().toISOString(),
       interruptReason: reason,
@@ -2305,10 +2305,10 @@ Select follow-up tools to investigate the concerns.`;
    */
   async resumeReasoning(resumeToken, humanFeedback = null) {
     const checkpoint = getReasoningCheckpoint();
-    const saved = checkpoint.load(resumeToken);
+    const saved = await checkpoint.load(resumeToken);
     if (!saved) return { success: false, error: 'No checkpoint found for resume token' };
 
-    checkpoint.clear(resumeToken);
+    await checkpoint.clear(resumeToken);
 
     return this.reason(saved.state.input || {}, {
       resumed: true,

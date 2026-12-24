@@ -97,7 +97,7 @@ class QueryDecomposer {
           .filter(q => typeof q === 'string' && q.trim().length > 0)
           .slice(0, maxSubQueries);
       }
-    } catch (e) {
+    } catch {
       // LLM failed; fall through
     }
 

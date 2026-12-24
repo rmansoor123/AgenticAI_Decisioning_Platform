@@ -19,7 +19,7 @@ export async function getCachedPrediction(featureVector) {
   try {
     const cached = await redis.get(KEY_PREFIX + hashFeatureVector(featureVector));
     if (cached) { stats.hits++; return JSON.parse(cached); }
-  } catch (e) {}
+  } catch { /* ignored: best effort */ }
   stats.misses++;
   return null;
 }
@@ -31,7 +31,7 @@ export async function setCachedPrediction(featureVector, result) {
     await redis.set(KEY_PREFIX + hashFeatureVector(featureVector),
       JSON.stringify({ ...result, cachedAt: new Date().toISOString() }), 'EX', CACHE_TTL);
     stats.sets++;
-  } catch (e) {}
+  } catch { /* ignored: best effort */ }
 }
 
 export function getPredictionCacheStats() {

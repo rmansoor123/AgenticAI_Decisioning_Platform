@@ -92,8 +92,19 @@ const API_BASE = '/api'
 // Connect directly to backend WebSocket to avoid Vite HMR proxy conflict
 const WS_URL = 'ws://localhost:3001/ws'
 
+// Sample rows shown until live transactions push them out
+const generateTransaction = () => ({
+  id: `TXN-${Math.random().toString(36).substr(2, 9).toUpperCase()}`,
+  amount: Math.floor(Math.random() * 10000) + 10,
+  merchant: ['Amazon', 'Walmart', 'Target', 'Best Buy', 'Apple', 'Gas Station'][Math.floor(Math.random() * 6)],
+  riskScore: Math.floor(Math.random() * 100),
+  status: ['approved', 'blocked', 'review'][Math.floor(Math.random() * 3)],
+  country: ['US', 'UK', 'CA', 'DE', 'FR', 'JP'][Math.floor(Math.random() * 6)],
+  timestamp: new Date().toISOString()
+})
+
 function App() {
-  const [transactions, setTransactions] = useState([])
+  const [transactions, setTransactions] = useState(() => Array.from({ length: 20 }, generateTransaction))
   const [metrics, setMetrics] = useState(null)
   const [wsConnected, setWsConnected] = useState(false)
 
@@ -156,7 +167,7 @@ function App() {
           if (data.type === 'metrics') {
             setMetrics(data.data)
           }
-        } catch (e) {
+        } catch {
           // Ignore malformed WebSocket messages
         }
       }
@@ -179,31 +190,6 @@ function App() {
       if (reconnectTimeout) clearTimeout(reconnectTimeout)
     }
   }, [])
-
-  // Fallback transaction generator if WS not connected
-  useEffect(() => {
-    if (wsConnected || transactions.length > 0) return
-
-    const generateTransaction = () => ({
-      id: `TXN-${Math.random().toString(36).substr(2, 9).toUpperCase()}`,
-      amount: Math.floor(Math.random() * 10000) + 10,
-      merchant: ['Amazon', 'Walmart', 'Target', 'Best Buy', 'Apple', 'Gas Station'][Math.floor(Math.random() * 6)],
-      riskScore: Math.floor(Math.random() * 100),
-      status: ['approved', 'blocked', 'review'][Math.floor(Math.random() * 3)],
-      country: ['US', 'UK', 'CA', 'DE', 'FR', 'JP'][Math.floor(Math.random() * 6)],
-      timestamp: new Date().toISOString()
-    })
-
-    setTransactions(Array.from({ length: 20 }, generateTransaction))
-
-    const interval = setInterval(() => {
-      if (!wsConnected) {
-        setTransactions(prev => [generateTransaction(), ...prev.slice(0, 19)])
-      }
-    }, 1500)
-
-    return () => clearInterval(interval)
-  }, [wsConnected, transactions.length])
 
   return (
     <BrowserRouter>

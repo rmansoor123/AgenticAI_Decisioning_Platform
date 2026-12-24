@@ -119,7 +119,7 @@ export class PayoutReleaseAgent {
         estimatedReleaseDate, checks, sellerTier, riskScore,
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       sellerId, payoutId, payoutAmount, releaseApproved,

@@ -47,7 +47,7 @@ export class AlertTriageAgent extends BaseAgent {
 
   registerTools() {
     // Tool: Get pending alerts
-    this.registerTool('get_pending_alerts', 'Retrieve all pending alerts', async (params) => {
+    this.registerTool('get_pending_alerts', 'Retrieve all pending alerts', async (_params) => {
       const alerts = Array.from({ length: 15 }, (_, i) => ({
         alertId: `ALERT-${(1000 + i).toString()}`,
         transactionId: `TXN-${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
@@ -62,7 +62,7 @@ export class AlertTriageAgent extends BaseAgent {
     });
 
     // Tool: Get analyst availability
-    this.registerTool('get_analyst_availability', 'Check analyst workload and availability', async (params) => {
+    this.registerTool('get_analyst_availability', 'Check analyst workload and availability', async (_params) => {
       const analysts = [
         { id: 'analyst_1', name: 'Alice', team: 'senior_analyst', currentLoad: 5, maxLoad: 10, skills: ['high_value', 'ato'] },
         { id: 'analyst_2', name: 'Bob', team: 'general_queue', currentLoad: 8, maxLoad: 10, skills: ['general'] },
@@ -73,8 +73,8 @@ export class AlertTriageAgent extends BaseAgent {
     });
 
     // Tool: Check related alerts
-    this.registerTool('find_related_alerts', 'Find alerts that may be related', async (params) => {
-      const { alertId } = params;
+    this.registerTool('find_related_alerts', 'Find alerts that may be related', async (_params) => {
+      
       const related = Math.random() > 0.5 ? [
         { alertId: `ALERT-${Math.floor(Math.random() * 1000)}`, relationship: 'same_user', confidence: 0.92 },
         { alertId: `ALERT-${Math.floor(Math.random() * 1000)}`, relationship: 'same_device', confidence: 0.85 }
@@ -113,7 +113,7 @@ export class AlertTriageAgent extends BaseAgent {
     });
   }
 
-  async think(input, context) {
+  async think(input, _context) {
     const { action } = input;
 
     if (action === 'triage_queue') {
@@ -146,7 +146,7 @@ export class AlertTriageAgent extends BaseAgent {
     return { goal: 'Triage and route alerts', actions };
   }
 
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const alertsAction = actions.find(a => a.action.type === 'get_pending_alerts');
     const analystsAction = actions.find(a => a.action.type === 'get_analyst_availability');
 
@@ -268,7 +268,7 @@ export class AlertTriageAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded logic
       }
     }

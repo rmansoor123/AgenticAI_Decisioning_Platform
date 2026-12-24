@@ -129,7 +129,7 @@ export function useAgentFlow(correlationId) {
             }
 
             mergeEvents([agentEvent])
-          } catch (e) {
+          } catch {
             // Ignore non-JSON
           }
         }
@@ -141,7 +141,7 @@ export function useAgentFlow(correlationId) {
         }
 
         ws.onerror = () => { /* triggers onclose */ }
-      } catch (e) {
+      } catch {
         reconnectRef.current = setTimeout(connect, 5000)
       }
     }
@@ -226,7 +226,7 @@ export function useAgentFlow(correlationId) {
             return
           }
         }
-      } catch (e) {
+      } catch {
         // Network error — keep polling
       }
 

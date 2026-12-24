@@ -1,46 +1,22 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   UserPlus, ShoppingCart, CreditCard, Package, Truck, AlertTriangle,
   Shield, TrendingUp, TrendingDown, Activity, Clock, CheckCircle,
   XCircle, Eye, Filter, Search, Calendar
 } from 'lucide-react'
 import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } from 'recharts'
-import { safeJson } from '../utils/api'
 
-const API_BASE = '/api'
+// Simulated risk metrics across the lifecycle
+const riskMetrics = {
+  onboarding: { total: 1250, highRisk: 45, mediumRisk: 180, lowRisk: 1025 },
+  active: { total: 8500, highRisk: 120, mediumRisk: 450, lowRisk: 7930 },
+  transactions: { total: 125000, flagged: 1250, blocked: 320, approved: 123430 },
+  payouts: { total: 8500, held: 125, released: 8375 },
+  listings: { total: 45000, flagged: 890, removed: 45, active: 44065 }
+}
 
 export default function SellerRiskLifecycle() {
   const [selectedStage, setSelectedStage] = useState('onboarding')
-  const [sellers, setSellers] = useState([])
-  const [riskMetrics, setRiskMetrics] = useState(null)
-
-  useEffect(() => {
-    fetchSellers()
-    fetchRiskMetrics()
-  }, [])
-
-  const fetchSellers = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/onboarding/sellers?limit=100`)
-      const data = await safeJson(res)
-      if (data.success) {
-        setSellers(data.data || [])
-      }
-    } catch (error) {
-      console.error('Error:', error)
-    }
-  }
-
-  const fetchRiskMetrics = async () => {
-    // Simulated risk metrics across lifecycle
-    setRiskMetrics({
-      onboarding: { total: 1250, highRisk: 45, mediumRisk: 180, lowRisk: 1025 },
-      active: { total: 8500, highRisk: 120, mediumRisk: 450, lowRisk: 7930 },
-      transactions: { total: 125000, flagged: 1250, blocked: 320, approved: 123430 },
-      payouts: { total: 8500, held: 125, released: 8375 },
-      listings: { total: 45000, flagged: 890, removed: 45, active: 44065 }
-    })
-  }
 
   const lifecycleStages = [
     {
@@ -56,7 +32,7 @@ export default function SellerRiskLifecycle() {
         { name: 'Duplicate Accounts', severity: 'HIGH', description: 'Multiple accounts by same entity', impact: 'Policy violations, fraud' },
         { name: 'Disposable Email', severity: 'MEDIUM', description: 'Temporary email addresses', impact: 'Account abandonment, fraud' }
       ],
-      metrics: riskMetrics?.onboarding
+      metrics: riskMetrics.onboarding
     },
     {
       id: 'active',
@@ -71,7 +47,7 @@ export default function SellerRiskLifecycle() {
         { name: 'Device Changes', severity: 'MEDIUM', description: 'Frequent device/IP changes', impact: 'Account compromise' },
         { name: 'Behavioral Anomalies', severity: 'MEDIUM', description: 'Unusual seller behavior', impact: 'Fraud indicators' }
       ],
-      metrics: riskMetrics?.active
+      metrics: riskMetrics.active
     },
     {
       id: 'transactions',
@@ -86,7 +62,7 @@ export default function SellerRiskLifecycle() {
         { name: 'Payment Method Changes', severity: 'MEDIUM', description: 'Frequent payment method updates', impact: 'Account compromise' },
         { name: 'Cross-Border Fraud', severity: 'MEDIUM', description: 'International fraud patterns', impact: 'Regulatory issues' }
       ],
-      metrics: riskMetrics?.transactions
+      metrics: riskMetrics.transactions
     },
     {
       id: 'payouts',
@@ -101,7 +77,7 @@ export default function SellerRiskLifecycle() {
         { name: 'Reserve Requirements', severity: 'MEDIUM', description: 'Insufficient reserves', impact: 'Chargeback exposure' },
         { name: 'Tax Compliance', severity: 'LOW', description: 'Tax reporting issues', impact: 'Regulatory compliance' }
       ],
-      metrics: riskMetrics?.payouts
+      metrics: riskMetrics.payouts
     },
     {
       id: 'listings',
@@ -116,7 +92,7 @@ export default function SellerRiskLifecycle() {
         { name: 'Price Manipulation', severity: 'MEDIUM', description: 'Suspicious pricing strategies', impact: 'Market manipulation' },
         { name: 'Listing Velocity', severity: 'LOW', description: 'Unusual listing patterns', impact: 'Policy violations' }
       ],
-      metrics: riskMetrics?.listings
+      metrics: riskMetrics.listings
     },
     {
       id: 'shipping',

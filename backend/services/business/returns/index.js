@@ -172,7 +172,7 @@ router.post('/', async (req, res) => {
               decision, riskScore, reasoning, timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         console.log(`[ReturnsService] Completed: ${id} → ${decision} (risk: ${riskScore})`);
       })
@@ -192,7 +192,7 @@ router.post('/', async (req, res) => {
               error: error.message, timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
