@@ -1534,7 +1534,7 @@ export function validateMandateDocument(doc, { currencies, categories, nowMs = n
   if (!isPlain(doc)) return ['mandate_invalid'];
   const keys = Object.keys(doc);
   if (keys.some(k => !MANDATE_KEYS.includes(k)) || MANDATE_KEYS.some(k => !OPTIONAL.has(k) && !Object.hasOwn(doc, k))) return ['mandate_invalid'];
-  const ok = doc.v === MANDATE_VERSION && REF_RE.test(String(doc.credentialId)) && REF_RE.test(String(doc.agentId))
+  const ok = doc.v === MANDATE_VERSION && typeof doc.credentialId === 'string' && REF_RE.test(doc.credentialId) && typeof doc.agentId === 'string' && REF_RE.test(doc.agentId)
     && typeof doc.currency === 'string' && CURRENCY_RE.test(doc.currency) && (!currencies || currencies.includes(doc.currency))
     && isCents(doc.perPurchaseCapCents) && isCents(doc.cumulativeCapCents) && doc.perPurchaseCapCents <= doc.cumulativeCapCents
     && (doc.counterparties !== undefined || doc.categories !== undefined)
@@ -1558,7 +1558,7 @@ export function validateRevocation(doc) {
   if (!isPlain(doc)) return ['statement_invalid'];
   const keys = Object.keys(doc).sort().join(',');
   if (keys !== [...REVOCATION_KEYS].sort().join(',')) return ['statement_invalid'];
-  const ok = doc.v === MANDATE_VERSION && REF_RE.test(String(doc.mandateId)) && REF_RE.test(String(doc.credentialId))
+  const ok = doc.v === MANDATE_VERSION && typeof doc.mandateId === 'string' && REF_RE.test(doc.mandateId) && typeof doc.credentialId === 'string' && REF_RE.test(doc.credentialId)
     && isIsoTs(doc.revokedAt) && typeof doc.nonce === 'string' && NONCE_RE.test(doc.nonce);
   return ok ? [] : ['statement_invalid'];
 }
@@ -1873,12 +1873,17 @@ export function resolveKyaHashKey(env = process.env) {
 import { letterIdFor, randomLetterId } from '../../agents/core/agent-identity/ids.js';
 import { ID_PREFIXES } from './constants.js';
 
-export const operatorIdFor = (rootThumbprint) => letterIdFor(ID_PREFIXES.operator, `operator:${rootThumbprint}`);
-export const agentIdFor = (operatorId, agentRef) => letterIdFor(ID_PREFIXES.agent, `agent:${operatorId}:${agentRef}`);
-export const keyRefFor = (thumbprint) => letterIdFor(ID_PREFIXES.key, `key:${thumbprint}`);
-export const credentialIdFor = (thumbprint) => letterIdFor(ID_PREFIXES.credential, `credential:${thumbprint}`);
-export const mandateIdFor = (digestHex) => letterIdFor(ID_PREFIXES.mandate, `mandate:${digestHex}`);
-export const reservationIdFor = (mandateId, checkoutRef) => letterIdFor(ID_PREFIXES.reservation, `reservation:${mandateId}:${checkoutRef}`);
+/** Every part must be a non-empty string: a missing part would otherwise give a valid id shared by unrelated rows. */
+function refId(prefix, kind, ...parts) {
+  if (parts.some(p => typeof p !== 'string' || p === '')) throw Object.assign(new Error('id_seed_invalid'), { code: 'id_seed_invalid' });
+  return letterIdFor(prefix, [kind, ...parts].join(':'));
+}
+export const operatorIdFor = (rootThumbprint) => refId(ID_PREFIXES.operator, 'operator', rootThumbprint);
+export const agentIdFor = (operatorId, agentRef) => refId(ID_PREFIXES.agent, 'agent', operatorId, agentRef);
+export const keyRefFor = (thumbprint) => refId(ID_PREFIXES.key, 'key', thumbprint);
+export const credentialIdFor = (thumbprint) => refId(ID_PREFIXES.credential, 'credential', thumbprint);
+export const mandateIdFor = (digestHex) => refId(ID_PREFIXES.mandate, 'mandate', digestHex);
+export const reservationIdFor = (mandateId, checkoutRef) => refId(ID_PREFIXES.reservation, 'reservation', mandateId, checkoutRef);
 export const newRequestId = () => randomLetterId(ID_PREFIXES.request);
 export const newEventId = () => randomLetterId(ID_PREFIXES.event);
 /** The Signature-Agent value an operator's agents must send (plan K1 ruling 18): a quoted URL naming the operator's key
@@ -2331,8 +2336,8 @@ export class RegistryService {
 
   /** Proof of possession: the request was signed by `rootKey` itself (the verifier checked keyid = its thumbprint). */
   async applyOperator({ body, runId = null, simulated = false }) {
-    if (!exactKeys(body, APPLY_KEYS) || typeof body.legalName !== 'string' || body.legalName.length > 200 || !/^[A-Z]{2}$/.test(String(body.country))
-      || !/^[A-Za-z0-9-]{3,32}$/.test(String(body.registryNumber)) || !DOMAIN_RE.test(String(body.contactDomain))) return { codes: ['body_invalid'] };
+    if (!exactKeys(body, APPLY_KEYS) || typeof body.legalName !== 'string' || body.legalName.length > 200 || (typeof body.country !== 'string' || !/^[A-Z]{2}$/.test(body.country))
+      || (typeof body.registryNumber !== 'string' || !/^[A-Za-z0-9-]{3,32}$/.test(body.registryNumber)) || (typeof body.contactDomain !== 'string' || !DOMAIN_RE.test(body.contactDomain))) return { codes: ['body_invalid'] };
     let jwk;
     try { jwk = normalizePublicJwk(body.rootKey); } catch { return { codes: ['body_invalid'] }; }
     const thumb = jwkThumbprint(jwk);
@@ -2356,7 +2361,7 @@ export class RegistryService {
   }
 
   async registerAgent({ operator, body }) {
-    if (!exactKeys(body, ['agentRef', 'categories', 'purpose']) || !CLIENT_REF_RE.test(String(body.agentRef)) || !AGENT_PURPOSES.includes(body.purpose)
+    if (!exactKeys(body, ['agentRef', 'categories', 'purpose']) || (typeof body.agentRef !== 'string' || !CLIENT_REF_RE.test(body.agentRef)) || !AGENT_PURPOSES.includes(body.purpose)
       || !Array.isArray(body.categories) || body.categories.length < 1 || body.categories.length > CATEGORIES.length || !body.categories.every(c => CATEGORIES.includes(c))) return { codes: ['body_invalid'] };
     const agentId = agentIdFor(operator.operatorId, body.agentRef);
     return this.withLock(agentId, async () => {
@@ -2779,7 +2784,7 @@ export class MandateService {
   /** Principal-signed revocation: window (60 s past / 5 s future on revokedAt), replay (nonce store, scoped to the credential),
    *  credential, signature, ownership — then the revocation itself under the mandate lock. */
   async revokeByPrincipal({ mandateId, body }) {
-    if (!MANDATE_ID_RE.test(String(mandateId))) return { codes: ['statement_invalid'] };
+    if (typeof mandateId !== 'string' || !MANDATE_ID_RE.test(mandateId)) return { codes: ['statement_invalid'] };
     if (!exactKeys(body, ['principalSignature', 'revocation']) || typeof body.principalSignature !== 'string' || !SIG_RE.test(body.principalSignature)) return { codes: ['body_invalid'] };
     const st = body.revocation;
     if (validateRevocation(st).length || st.mandateId !== mandateId) return { codes: ['statement_invalid'] };
@@ -2807,9 +2812,9 @@ export class MandateService {
 
   /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category } (strict). */
   async reserve({ agent, body, requestId }) {
-    if (!exactKeys(body, ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId']) || !MANDATE_ID_RE.test(String(body.mandateId))
-      || !CLIENT_REF_RE.test(String(body.checkoutRef)) || !Number.isSafeInteger(body.amountCents) || body.amountCents < 1 || body.amountCents > MANDATE_LIMITS.maxCapCents
-      || typeof body.currency !== 'string' || !SCOPE_ENTRY_RE.test(String(body.counterparty)) || !CATEGORIES.includes(body.category)) return { codes: ['body_invalid'] };
+    if (!exactKeys(body, ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId']) || (typeof body.mandateId !== 'string' || !MANDATE_ID_RE.test(body.mandateId))
+      || (typeof body.checkoutRef !== 'string' || !CLIENT_REF_RE.test(body.checkoutRef)) || !Number.isSafeInteger(body.amountCents) || body.amountCents < 1 || body.amountCents > MANDATE_LIMITS.maxCapCents
+      || typeof body.currency !== 'string' || (typeof body.counterparty !== 'string' || !SCOPE_ENTRY_RE.test(body.counterparty)) || !CATEGORIES.includes(body.category)) return { codes: ['body_invalid'] };
     const reservationId = reservationIdFor(body.mandateId, body.checkoutRef);
     return this.withLock(body.mandateId, async () => {
       const m = await this.stores.mandates.get(body.mandateId);
