@@ -39,7 +39,7 @@ export const CORE_STATUS_KEYS = Object.freeze({ enabled: 'bool', reason: 'reason
 /** componentStatus(runtime.ingressStatus, { status: ingressStatus }, INGRESS_STATUS_KEYS): bodyRefused comes from ingress.js. */
 export const INGRESS_STATUS_KEYS = Object.freeze({ enabled: 'bool', reason: 'reason', statusError: 'failure', bodyRefused: 'count' });
 export const VERIFIER_STATUS_KEYS = Object.freeze({
-  handled: 'count', verified: 'count', unverified: 'count', invalid: 'count', rateLimited: 'count', logFailed: 'count', lastFailureCode: 'failure', codes: 'counts', verifyMs: 'latency', statusError: 'failure'
+  handled: 'count', verified: 'count', unverified: 'count', invalid: 'count', rateLimited: 'count', logFailed: 'count', lastFailureCode: 'failure', codes: 'counts', verifyMs: 'latency', simRunTags: 'bool', statusError: 'failure'
 });
 export const NONCE_STATUS_KEYS = Object.freeze({ backend: 'code', available: 'bool', claimed: 'count', seen: 'count', unavailable: 'count', lastFailureCode: 'failure', statusError: 'failure' });
 export const RATE_STATUS_KEYS = Object.freeze({ redis: 'count', memory: 'count', limited: 'count', redisFailures: 'count', memoryKeys: 'count', statusError: 'failure' });

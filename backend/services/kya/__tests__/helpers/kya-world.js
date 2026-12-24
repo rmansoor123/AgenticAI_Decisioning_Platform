@@ -25,7 +25,7 @@ export const TEST_KEY = 'ab'.repeat(32);
 export const RUN = 'KSIM-3047_20261221T1200';
 export const APPLICATION = { legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'northwind-agents.test' };
 
-export async function startKyaWorld({ clock = Date.now, limits = { key: { limit: 1000, windowSec: 10 }, ip: { limit: 5000, windowSec: 10 } }, slow = true, nonceStore = null, lock = undefined, bodyParsers = kyaRawBodyParsers, readTimeoutMs = undefined, logTimeoutMs = undefined } = {}) {
+export async function startKyaWorld({ clock = Date.now, limits = { key: { limit: 1000, windowSec: 10 }, ip: { limit: 5000, windowSec: 10 } }, slow = true, nonceStore = null, lock = undefined, bodyParsers = kyaRawBodyParsers, readTimeoutMs = undefined, logTimeoutMs = undefined, simRunTags = true } = {}) {
   const db = fakeQueryDb({ slow });
   const getDb = () => db;
   const hasher = createKeyedHasher(TEST_KEY);
@@ -46,7 +46,7 @@ export async function startKyaWorld({ clock = Date.now, limits = { key: { limit:
   const server = app.listen(0, '127.0.0.1');
   await new Promise(r => server.once('listening', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  runtime.verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter: new RateLimiter({ limits, clock }), registry, mandates, publisher, origin, clock, logTimeoutMs, log: (m) => { logs.push(m); } });
+  runtime.verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter: new RateLimiter({ limits, clock }), registry, mandates, publisher, origin, clock, logTimeoutMs, ...(simRunTags === null ? {} : { simRunTags }), log: (m) => { logs.push(m); } });
 
   const rawSend = (method, path, headers, bytes) => new Promise((resolve, reject) => {
     const req = http.request(origin + path, { method, headers: { ...(bytes ? { 'content-type': 'application/json' } : {}), ...(bytes && !headers['transfer-encoding'] ? { 'content-length': bytes.length } : {}), ...headers } }, (res) => {

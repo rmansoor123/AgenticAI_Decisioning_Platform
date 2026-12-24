@@ -92,6 +92,18 @@ describe('kya:simulate CLI', () => {
     expect(await go(`${file('c1', EVAL_REVIEWER_TOKENS[0])},${file('c2', EVAL_REVIEWER_TOKENS[0])}`)).toBe('refused: reviewer_tokens_identical');
     expect(asked).toBe(1);   // the tokens are checked before the gateway is asked
   });
+  it('refuses a gateway that ignores the run header: its rows would be real and could never be cleaned up', async () => {
+    for (const verifier of [{ simRunTags: false }, {}, undefined]) {
+      const asked = [];
+      const db = { count: async () => 0, query: async () => { throw new Error('nothing may be read or written'); } };
+      const d = deps({ getDbOps: () => db, fetchImpl: async (url) => { asked.push(url); return { json: async () => ({ data: { ingress: { enabled: true }, replayStore: { available: true }, verifier } }) }; } });
+      const r = await run(['--seed', '9311', '--reviewer-tokens', TOKENS], { deps: d });
+      expect([r.code, r.out]).toEqual([1, '']);
+      expect(r.err).toMatch(/^refused: run_tags_off \(/);
+      expect(asked).toEqual(['http://localhost:3001/api/kya/status']);
+    }
+    expect(USAGE).toContain('KYA_SIM_RUN_TAGS=true');
+  });
   it.each(['KSIM-3030_20261221T1200', 'KSIM-3031_20261221T1200'])('--cleanup counts, then deletes; the kept run %s needs --include-kept; --status only counts', async (kept) => {
     const db = fakeQueryDb();
     await db.insert('kya_operators', 'operator_id', 'o', { operatorId: 'o', runId: kept, simulated: true });

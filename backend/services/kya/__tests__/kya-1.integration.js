@@ -114,7 +114,7 @@ let plan; let built; let origin; let send; let analyst; let score; let maxLagMs 
 
 const buildServices = ({ redis = true } = {}) => buildKyaServices({
   getDb: getDbOps, secret: TEST_KEY, origin: 'http://127.0.0.1:0', config, getStreaming: () => streaming, getRedis: getRedisClient,
-  isRedisAvailable: redis ? isRedisAvailable : () => false, getAudit: () => ({ record: async (e) => { audits.push(e); } })
+  isRedisAvailable: redis ? isRedisAvailable : () => false, getAudit: () => ({ record: async (e) => { audits.push(e); } }), simRunTags: true   // a gateway needs KYA_SIM_RUN_TAGS=true for it
 });
 
 /** The KYA routes as the gateway mounts them, on a free loopback port. */

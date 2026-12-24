@@ -6,7 +6,7 @@
  * ingress enabled), enrols principals in process (the simulated account system) on Postgres, acts as the analyst through the
  * analyst API (SAFETY_ADMIN_TOKEN + two reviewer token files: never printed), and writes the run's labels to kya_ground_truth
  * only after the last request. Refuses: K2-K4 seeds, the offline floor seeds, missing KYA_HASH_KEY, a non-Postgres db, a
- * missing migration 030, a gateway whose ingress is off. At the end the stored run is scored exactly as kya:floor-live
+ * missing migration 030, a gateway whose ingress is off or that ignores the run header (run_tags_off: the rows would be real). At the end the stored run is scored exactly as kya:floor-live
  * does it (score.js): a step that cannot be scored (skipped, no answer, too late) or a failed review is run_incomplete, exit 1. Output: counts and codes only.
  */
 import 'dotenv/config';
@@ -43,7 +43,8 @@ export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens 
   --status RUN        print the run's row counts per table
 Exit code: 0 done, and for a run: no attack accepted, each refused for its own reason, every benign request verified; 2 the
 run is complete but not that; 1 refused, failed or run_incomplete (its labels are written, but the run cannot be scored).
-Free: no LLM. Needs KYA_HASH_KEY, DB_BACKEND=postgres, migration 030; a run also needs SAFETY_ADMIN_TOKEN and the gateway running with KYA_INGRESS_ENABLED=true.`;
+Free: no LLM. Needs KYA_HASH_KEY, DB_BACKEND=postgres, migration 030; a run also needs SAFETY_ADMIN_TOKEN and the gateway running with KYA_INGRESS_ENABLED=true and
+KYA_SIM_RUN_TAGS=true (run_tags_off otherwise).`;
 const FLAGS = Object.freeze({ seed: 'value', minutes: 'value', speed: 'value', 'reviewer-tokens': 'value', 'dry-run': 'boolean', cleanup: 'value', 'include-kept': 'boolean', status: 'value' });
 /** What a reviewer token looks like (reviewer-store.js resolves 20-200 characters), and what a header can carry. */
 const TOKEN_RE = /^[\x21-\x7e]{20,200}$/;
@@ -129,6 +130,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     const st = await d.fetchImpl(`${origin}/api/kya/status`, { redirect: 'error', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }).then(r => r.json()).catch(() => null);
     if (st?.data?.ingress?.enabled !== true) return refuse('ingress_disabled (start the gateway with KYA_INGRESS_ENABLED=true)');
     if (st.data.replayStore?.available === false) return refuse('replay_store_unavailable (no signed request can verify without Redis)');
+    if (st.data.verifier?.simRunTags !== true) return refuse('run_tags_off (start the gateway with KYA_SIM_RUN_TAGS=true)');
     const plan = planOf(minute());
     if (Object.values(await countRunRows({ getDb, runId: plan.runId })).some(n => n > 0)) return refuse('run_exists (a run id is one seed and one minute: wait a minute, or clean it up)');
     const startMs = now() + 1000;

@@ -16,6 +16,9 @@ export const KYA_INGRESS_LIMIT = '16kb';
  *  a rate limit. */
 export const RESPONSE_ONLY_CODES = Object.freeze(['ingress_disabled', 'kya_unavailable', 'route_unknown', 'body_too_large', 'body_unreadable', 'rate_limited']);
 export const ingressEnabled = (env = process.env) => env.KYA_INGRESS_ENABLED === 'true';
+/** Whether the unsigned run header (SIM_RUN_HEADER) counts. Anyone can send it, so only a gateway that serves the simulator
+ *  turns it on; otherwise every row is real. */
+export const runTagsEnabled = (env = process.env) => env.KYA_SIM_RUN_TAGS === 'true';
 
 const transport = { bodyRefused: 0 };
 export const ingressStatus = () => ({ ...transport });

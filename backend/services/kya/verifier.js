@@ -12,6 +12,7 @@
 // never a body, principal or IP) and announced on the private kya.requests topic (ids and codes only); the wait for the log write is bounded. verifyMs covers
 // everything up to the verdict; the log write and the publish are outside it. Rate-limited requests are answered 429 and
 // counted, never logged (flood bound).
+// The run header (constants.js) is unsigned: it counts only with `simRunTags`, else every row that inherits no run is real.
 import { performance } from 'perf_hooks';
 import { parseSignedRequest, windowCodes, verifyEd25519 } from '../../agents/core/agent-identity/verify-request.js';
 import { jwkThumbprint, normalizePublicJwk } from '../../agents/core/agent-identity/jwk.js';
@@ -67,8 +68,8 @@ function parseJson(body) {
 }
 
 export class KyaVerifier {
-  constructor({ stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher = null, origin, clock = Date.now, logTimeoutMs = STORE_TIMEOUT_MS, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher, origin, clock, log, logTimeoutMs: assertTimeoutMs(logTimeoutMs) });
+  constructor({ stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher = null, origin, simRunTags = false, clock = Date.now, logTimeoutMs = STORE_TIMEOUT_MS, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher, origin, simRunTags: simRunTags === true, clock, log, logTimeoutMs: assertTimeoutMs(logTimeoutMs) });
     this.stats = { handled: 0, verified: 0, unverified: 0, invalid: 0, rateLimited: 0, logFailed: 0, lastFailureCode: null, codes: {} };
     this.latency = [];
     this.logged = new Set();
@@ -83,7 +84,7 @@ export class KyaVerifier {
     if (!(await this._within('ip', rateAddress(request.remoteAddress)))) return this._limited();
     const requestId = newRequestId();
     const runHeader = request.headers?.[SIM_RUN_HEADER];
-    const headerRun = typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
+    const headerRun = this.simRunTags && typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
     const ctx = {
       route, requestId, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null,
       ref: null, mandateId: null, reservationId: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
@@ -282,5 +283,5 @@ export class KyaVerifier {
     this.latency.push(ms);
     if (this.latency.length > LATENCY_WINDOW) this.latency.splice(0, this.latency.length - LATENCY_WINDOW);
   }
-  status() { return { ...this.stats, codes: { ...this.stats.codes }, verifyMs: percentiles(this.latency) }; }
+  status() { return { ...this.stats, simRunTags: this.simRunTags, codes: { ...this.stats.codes }, verifyMs: percentiles(this.latency) }; }
 }

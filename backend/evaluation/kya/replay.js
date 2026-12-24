@@ -25,7 +25,7 @@ const REVIEWERS = new Map(EVAL_REVIEWER_TOKENS.map((t, i) => [t, { reviewerId: `
 export async function startOfflineGateway({ clock, secret = EVAL_SECRET, before = (_req, _res, next) => next() }) {
   const db = fakeQueryDb({ recordCalls: false });
   const audits = [];
-  const built = buildKyaServices({ getDb: () => db, secret, origin: 'http://127.0.0.1:0', config: loadIngressConfig(), getStreaming: () => null, getRedis: () => null, isRedisAvailable: () => false, getAudit: () => ({ record: async (e) => { audits.push(e); } }), clock, nonceStore: new MemoryNonceStore({ clock }) });
+  const built = buildKyaServices({ getDb: () => db, secret, origin: 'http://127.0.0.1:0', config: loadIngressConfig(), getStreaming: () => null, getRedis: () => null, isRedisAvailable: () => false, getAudit: () => ({ record: async (e) => { audits.push(e); } }), simRunTags: true, clock, nonceStore: new MemoryNonceStore({ clock }) });
   const runtime = { ...built, coreStatus: { enabled: true, reason: null }, ingressStatus: { enabled: true, reason: null } };
   const getRuntime = () => runtime;
   const app = express();

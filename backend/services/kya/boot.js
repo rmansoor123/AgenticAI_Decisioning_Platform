@@ -11,7 +11,7 @@ import { readFileSync } from 'fs';
 import { resolveKyaHashKey } from './hash-key.js';
 import { KYA_TABLES, isMissingKyaTable } from './tables.js';
 import { safeErrorCode } from './constants.js';
-import { ingressEnabled } from './ingress.js';
+import { ingressEnabled, runTagsEnabled } from './ingress.js';
 import { withTimeout } from './timeouts.js';
 import { resolveIngressOrigin } from './origin.js';
 import { getKyaRuntime, setKyaRuntime } from './runtime.js';
@@ -64,7 +64,7 @@ async function start(mine, { env = process.env, log = console.log, ...deps }) {
   const runtime = await compose(mine, { env, ...deps }).catch((err) => offRuntime(`start_failed:${safeErrorCode(err)}`));
   const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor } = runtime;
   if (!core.enabled) say(`[kya] OFF: ${core.reason}`);
-  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`})`);
+  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`})`);
   return runtime;
 }
 
@@ -85,7 +85,7 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
     const config = await step(loadConfig);
     mod = await step(loadServices);
     if (typeof mod?.buildKyaServices !== 'function') throw fault('services_module_invalid');
-    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit, clock });
+    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit, simRunTags: runTagsEnabled(env), clock });
     if (!built?.verifier || !built.services?.stores || !built.nonceStore) throw fault('services_module_invalid');
   } catch (err) { return offRuntime(`config_invalid:${safeErrorCode(err)}`); }
 

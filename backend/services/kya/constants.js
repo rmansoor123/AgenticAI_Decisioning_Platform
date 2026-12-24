@@ -26,7 +26,8 @@ export const KYA_API_BASE = '/api/kya';
 export const MONITOR_GROUP = 'kya-ingestion';       // KafkaJS groups kya-ingestion-kya-requests / kya-ingestion-kya-registry
 export const SIM_RUN_PREFIX = 'KSIM-';
 export const SIM_RUN_ID_RE = /^KSIM-\d{1,4}_\d{8}T\d{4}$/;
-/** The simulator's run tag (plan K1 ruling 21): read only for rows that have no registry entity to inherit a run from. */
+/** The simulator's run tag: read only where KYA_SIM_RUN_TAGS is `true` (ingress.js: it is unsigned, so any caller can send it),
+ *  and only for rows that have no registry entity to inherit a run from. */
 export const SIM_RUN_HEADER = 'x-kya-sim-run';
 
 export const OPERATOR_STATUSES = Object.freeze(['pending', 'active', 'restricted', 'suspended']);
