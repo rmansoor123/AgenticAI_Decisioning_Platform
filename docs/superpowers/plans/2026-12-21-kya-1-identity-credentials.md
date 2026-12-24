@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** AI shopping agents of registered operators sign every request to a new gateway ingress `/api/kya/agent/*` with Ed25519 (Node `crypto`, RFC 9421-shaped `Signature-Input` / `Signature`, RFC 9530 `content-digest`); the platform verifies signature, key status at `created`, replay (Redis `SET NX PX`), operator standing and — for checkouts — the principal-signed mandate's scope with a concurrency-safe cumulative-spend reservation, and logs a deterministic trust result (`verified` / `unverified` / `invalid`) with reason codes in `kya_requests`. Operators apply with a root key, are checked by deterministic simulated KYB and stay `pending` until an analyst (admin token **and** per-reviewer token; two reviewers when KYB did not say `approve`) activates them. A seeded simulator plays operators (benign, sloppy, malicious), agents, keys (with rotation), principals and mandates through the real ingress, with the K1 attacks and the benign lookalikes; ground truth stays behind a label wall. The cryptographic floor is measured once on seeds 3001–3006 (write-once) and live. **K1 changes no policy, mode, containment or control, does not feed Payments, and spends $0.**
+**Goal:** AI shopping agents of registered operators sign every request to a new gateway ingress `/api/kya/agent/*` with Ed25519 (Node `crypto`, RFC 9421-shaped `Signature-Input` / `Signature`, RFC 9530 `content-digest`); the platform verifies signature, key status at `created`, replay (Redis `SET NX PX`), operator standing and — for checkouts — the principal-signed mandate's scope with a concurrency-safe cumulative-spend reservation, and logs a deterministic trust result (`verified` / `unverified` / `invalid`) with reason codes in `kya_requests`. Operators apply with a root key, are checked by deterministic simulated KYB and stay `pending` until an analyst (admin token **and** per-reviewer token; two reviewers when KYB did not say `approve`) activates them. A seeded simulator plays operators (benign, sloppy, malicious), agents, keys (with rotation), principals and mandates through the real ingress, with the K1 attacks and the benign lookalikes; ground truth stays behind a label wall. The cryptographic floor is measured once on seeds 3011–3016 (write-once) and live. **K1 changes no policy, mode, containment or control, does not feed Payments, and spends $0.**
 
 **Architecture:**
 - `backend/agents/core/agent-identity/` (domain-neutral, pure; imports only Node built-ins, its own files, `account-security/{fields,stats,event-schema}.js` and `safety/governance/canonical-json.js`; never names buyers, sellers, merchants or the marketplace):
@@ -41,7 +41,7 @@ Prior plans whose structure is mirrored: `docs/superpowers/plans/2026-12-19-paym
 | §1 verification p95 < 10 ms | 3 (unit), 12 (offline), 14b (live) |
 | Operators + KYB + analyst activation (R5, R6); analyst-only suspension and platform revocation | 6, 10 |
 | §8 simulator (K1 actors, lookalikes, K1 attacks, label wall) | 11, 12 |
-| §11 seeds; the floor measured on 3001–3006 (write-once); reserved seeds refused | 12, 14b |
+| §11 seeds; the floor measured on 3011–3016 (write-once); reserved seeds refused | 12, 14b |
 | §10 Overview, Operators + KYB queue, Agents & Keys, Mandates | 10, 13 |
 | §11 unit, adversarial, integration, rollout | every task, 14a, 14b |
 | §12 global constraints | Global Constraints |
@@ -58,7 +58,7 @@ Prior plans whose structure is mirrored: `docs/superpowers/plans/2026-12-19-paym
 - **R8 Identity data (spec §4):** private keys never stored, logged or sent (simulated private keys exist only in simulator memory, derived from the seed); public keys and key ids admin-only; principal ids, mandate scopes, counterparty lists and request logs never on open routes, Kafka, the WebSocket or application logs. Hashes use `KYA_HASH_KEY` (64 hex, required, no fallback; missing → KYA OFF `hash_key_missing`; never printed). Kafka topics `kya.requests`, `kya.registry` are private.
 - **R9 Migration 030** (one file for the seven K1 tables), idempotent, `init-postgres.sql` block, every table carries `runId` + `simulated`, the gateway boots without it (KYA OFF `migration_030_missing`, routes 503), cleanup by `runId` (kept runs survive). 031+ belong to K2–K4.
 - **R10 Simulator** (`backend/services/kya/simulator/`): seeded, compressed clock, off by default, per `runId` (`KSIM-<seed>_<yyyymmddThhmm>`, digit-safe like PSIM). Actors: operators (benign, sloppy, malicious), agents, keys (incl. rotations), principals with credentials, mandates; benign shopping with lookalikes. K1 attacks only (+ spec §11 adversarial crypto cases). Label wall: ground truth only in `kya_ground_truth`; ids and vocabulary never encode labels. Live: REAL signed HTTP to the gateway ingress; replay: drives the real verifier offline.
-- **R11 Seeds (K1):** the floor on 3001–3006 (write-once; an incomplete run writes nothing). Calibration 3101–3106 and held-out 3201+ are reserved for K2–K4 and refused by K1 tools. Kept live run seed 3030, WS-check seed 3031, integration default seed 3047; the integration suite refuses kept-run seeds.
+- **R11 Seeds (K1):** the floor on 3011–3016 (write-once; an incomplete run writes nothing). Calibration 3101–3106 and held-out 3201+ are reserved for K2–K4 and refused by K1 tools. Kept live run seed 3030, WS-check seed 3031, integration default seed 3047; the integration suite refuses kept-run seeds.
 - **R12 API & UI:** open `GET /api/kya/status` (whitelisted counts and codes) and `/api/kya/overview` (counts only, TTL cache); admin read token for operators / KYB queue, agents & keys, mandates (masked principal), request log (codes); analyst mutations as R5. UI per spec §10 (K1 pages only), dark Tailwind, lucide-react, React children only, existing token helpers, no new WebSocket event.
 - **R13 Subagents** never run paid, Docker, migration, gateway, real-Kafka / Redis / Neo4j, integration or simulator-live commands; unit tests offline with stubs. Implementers strictly one at a time. ≤ 16 tasks. Kept runs `PSIM-1616_20261216T2231`, `PSIM-2626_20261217T0337`, `PSIM-3636_20261218T0139`, `PSIM-4646_20261220T2052` (Payments) and every ATO kept run (`SIM-1213-20261213T0522`, `SIM-1313-20261213T1937`, `SIM-1414-20261214T2247`, recovery case `CASE-ATO-5FA013BBE133`) survive every cleanup (KYA cleanup touches only `kya_*` rows of its own run).
 - **R14 `KYA_HASH_KEY`:** Task 0 adds it only after the user approves (`openssl rand -hex 32`, appended without printing); every subagent task uses test-only keys; the plan works if 14b is reached before approval (14b then stops at that step and asks). *Status when this plan was written:* the P4 ledger's last line records "KYA_HASH_KEY added to .env (user approved 2026-12-21; openssl rand -hex 32, never printed; 1 line, 64 hex)"; Task 0 therefore only verifies it with `grep -qE`.
@@ -107,7 +107,7 @@ Each: **decision** — why — cost if wrong.
 
 19. **Simulator.** World per seed (`createRng`): 13 clean, 4 review and 4 decline applications in `catalog.js` match the synthetic KYB files; per seed 5 benign + 1 malicious-but-clean (passes KYB, activated, shops in scope: K1 cannot tell) + 2 sloppy (KYB `review`, activated by two reviewers) + 2 malicious-declined (KYB `decline`, never activated: their registrations answer `unverified`, their later requests use unregistered keys); ordinals after a seeded shuffle across roles; 2 agents per operator; 24 principals with 1–2 mandates each (60 % by categories, 40 % by counterparty list; USD or EUR). Lookalikes on every seed: a high-volume agent (every 8 simulated s), gift purchases, mandate edits (new mandate + principal revocation), clock skew inside the window (+3/+4 s always; −30/−50 s only when the key is ≥ 65 real seconds old, ruling 6), the old key inside the rotation overlap, a spare key used before its operator revokes it, a short-lived key used before it expires. K1 attacks, two each: `forged_signature`, `wrong_key`, `impersonation` (attacker key with a known key id), `keyid_swap` (always onto a different key: a swap onto the same key would be benign — found as a degenerate case while writing), `revoked_key`, `expired_key`, `rotated_out_key`, `replay` (+2 s and +30 s), `clock_skew` (−120 s, +30 s), `unregistered_agent`, `alg_confusion` (HMAC-SHA512 keyed with the public key, announced as `hmac-sha512`), `component_mismatch` (body signed without `content-digest`), `header_smuggling` (two `Signature-Input` lines, sent with `node:http`), `oversize_body` (20 KB → 413). Benign shopping stays inside every cumulative cap (mandate abuse is K2). Compressed clock: `step.atMs` is simulated time; live `real = start + atMs / speed` (default speed 10: 20 simulated minutes in 2 real minutes) and every signature's `created` is real time; offline replay uses a virtual clock shared with the verifier. Keys are derived in memory from `sha256("kya-sim:v1:<runId>:<label>")` and never leave the simulator. The simulated analyst reads KYB through the admin API and activates through the analyst API with two reviewer tokens (never `decline`). Labels (`class` attack | benign | malicious_operator, `kind`) are written to `kya_ground_truth` only after the last request, with the request ids the gateway returned. — R10. — Cost if wrong: attack templates are the simulator's own (disclosed in the report).
 
-20. **Evaluation.** `npm run kya:evaluate-floor` (free, offline): seeds 3001–3006 at the fixed anchor, 20 simulated minutes, through `evaluation/kya/replay.js` (the real ingress, admin and analyst routers on loopback HTTP; memory db, memory nonce store, memory rate limiter, test-only key, stub reviewer store). Metrics: per attack sent / verified / unverified / invalid / refused / expected-class met / codes; benign sent / verified by lookalike and refusal codes; malicious-operator requests apart; `floorHeld` (0 accepted attacks), `allExpected`, `benignVerifiedRate`, verify latency p50/p95. Write-once `reports/kya-floor-3001-3006.json` (`flag: 'wx'`, refused if it exists, before any work); any other allowed seed runs without writing; `write: true` with other seeds is refused; an incomplete run (missing / skipped outcome, transport error) throws `floor_eval_incomplete` and writes nothing; seeds 3101–3106 and 3201–3999 are refused (`seed_reserved_for_k2_k4`) by the evaluation, the simulator CLI (`seed-rules.js`, pinned equal) and the integration suite. Live: `npm run kya:floor-live -- --run-id KSIM-…` scores a live run from its labels and request rows (prints only). **Disclosure:** while writing, the plan-writer ran this plan's code in a scratch copy outside the repository on smoke seeds 9311–9313 and once on 3001–3006 (nothing committed); 3004 exposed the degenerate `keyid_swap` (ruling 19), which was fixed in the plan; all six then held the floor with every benign request verified. 3001–3006 are not a held-out set (K1 tunes nothing), so they remain the floor seeds. — R11. — Cost if wrong: the controller may move the floor to fresh seeds (e.g. 3011–3016) with one constant change.
+20. **Evaluation.** `npm run kya:evaluate-floor` (free, offline): seeds 3011–3016 at the fixed anchor, 20 simulated minutes, through `evaluation/kya/replay.js` (the real ingress, admin and analyst routers on loopback HTTP; memory db, memory nonce store, memory rate limiter, test-only key, stub reviewer store). Metrics: per attack sent / verified / unverified / invalid / refused / expected-class met / codes; benign sent / verified by lookalike and refusal codes; malicious-operator requests apart; `floorHeld` (0 accepted attacks), `allExpected`, `benignVerifiedRate`, verify latency p50/p95. Write-once `reports/kya-floor-3011-3016.json` (`flag: 'wx'`, refused if it exists, before any work); any other allowed seed runs without writing; `write: true` with other seeds is refused; an incomplete run (missing / skipped outcome, transport error) throws `floor_eval_incomplete` and writes nothing; seeds 3101–3106 and 3201–3999 are refused (`seed_reserved_for_k2_k4`) by the evaluation, the simulator CLI (`seed-rules.js`, pinned equal) and the integration suite. Live: `npm run kya:floor-live -- --run-id KSIM-…` scores a live run from its labels and request rows (prints only). **Disclosure:** while writing, the plan-writer ran this plan's code in a scratch copy outside the repository on smoke seeds 9311–9313 and once on 3001–3006 (nothing committed); 3004 exposed the degenerate `keyid_swap` (ruling 19), which was fixed in the plan; all six then held the floor with every benign request verified. 3011–3016 are not a held-out set (K1 tunes nothing), so they remain the floor seeds. — R11. — Cost if wrong: the controller may move the floor to fresh seeds (e.g. 3011–3016) with one constant change. **Controller ruling (2026-12-23):** because of that disclosure the floor seeds are the fresh 3011–3016, never run while writing.
 
 21. **Cleanup by run.** `npm run kya:simulate -- --cleanup <runId>` deletes the run's rows from all seven tables exhaustively (`queryAllByRun`), refuses a run carrying a non-simulated row (`not_simulated`) and fails loudly if a row survives (`cleanup_stuck`). A request row inherits the run of its key's entity; rows with no entity (unknown keys, `apply`) take the `x-kya-sim-run` header when it matches `^KSIM-\d{1,4}_\d{8}T\d{4}$` (the header is on every simulated request, benign and attack alike, so it labels nothing). Not deleted (documented): audit entries (append-only by design), Redis nonce / rate keys (TTL ≤ 65 s / 20 s, keyed hashes only), Kafka events (retention). — R9/R13. — Cost if wrong: an attacker could tag its own unknown-key requests as a simulator run and have them cleaned with it; K1 has no real traffic.
 
@@ -136,7 +136,7 @@ Copied verbatim from the Payments spec §12 (every task's requirements include t
 - No Docker changes beyond the 16 running services without asking.
 - Ground truth never visible to detection code (label wall).
 - Implementers run strictly one at a time; never `git add -f` under `.superpowers/`.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; merges and pushes only on the user's explicit choice.
+- Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`; merges and pushes only on the user's explicit choice.
 
 Copied verbatim from the KYA spec §12: "All Payments §12 constraints apply verbatim, plus: `agents/core/agent-identity/` never imports `services/`, `evaluation/` or the gateway and never names buyers, sellers, merchants or the marketplace; no private key is persisted, logged or sent; signatures are verified with Node `crypto` only (no new crypto dependency); `KYA_HASH_KEY` required with no fallback; Payments behaviour for non-agent checkouts unchanged; ATO code and `payment-risk-agent.js` unmodified."
 
@@ -151,8 +151,9 @@ K1-specific:
 - **Committed numbers:** no epoch-millisecond literals in new files (ISO strings; the RFC 9421 `created` / `expires` parameters are epoch **seconds** by definition and appear in the vectors); floats in committed reports rounded (rates 4 decimals).
 - **UI:** dark Tailwind, `lucide-react`, `kyaRequest` → `requestJson`, admin and reviewer tokens only via `adminToken.js`, React children only, page wrappers add no `p-6`, no new WebSocket event.
 - **Tests:** unit tests offline (memory db `fakeQueryDb`, `MemoryNonceStore`, fake Redis objects, in-process Express on `127.0.0.1:0` with `node:http` clients, `vi.mock` for singletons); integration tests (`*.integration.js`) on the production stack with the gateway **stopped** (KYA's own guard, Task 14a): Postgres with 030, Kafka, Redis; no SQLite, no in-memory platform fallback, no `USE_LLM=false`.
+- **Lint (added 2026-12-23):** `npx eslint .` stays at 0 errors (CI enforces it): no unused variables, imports or caught errors (`catch {`), no empty blocks without a comment, no component defined during render, no synchronous `setState` in an effect (use `src/hooks/useResetOnChange.js`). Where the plan's code breaks this, fix it minimally and say so in the report.
 - **Workflow:** branch `feature/kya-1` (created by the controller from `feature/payments-4` after P4 completes); implementers commit their own task, never push, run strictly one at a time, never `git add -f` under `.superpowers/`, and run the **full** unit command before reporting.
-- **Subagent commands:** the unit commands, `npx vite build`, `npm run kya:evaluate-floor -- --seeds 9311` (smoke; never without `--seeds`, never 3001–3006, never a reserved seed), `node backend/services/kya/simulator/cli.js --help` / `--seed 9311 --dry-run`. Never `kya:simulate` without `--dry-run`/`--help`, `kya:floor-live`, migrations, the gateway, Docker, Redis, Kafka or the integration suite.
+- **Subagent commands:** the unit commands, `npx vite build`, `npm run kya:evaluate-floor -- --seeds 9311` (smoke; never without `--seeds`, never 3011–3016, never a reserved seed), `node backend/services/kya/simulator/cli.js --help` / `--seed 9311 --dry-run`. Never `kya:simulate` without `--dry-run`/`--help`, `kya:floor-live`, migrations, the gateway, Docker, Redis, Kafka or the integration suite.
 - **Test commands:**
   - Unit: `npx vitest run backend/agents/core/agent-identity backend/services/kya backend/evaluation/kya backend/streaming/__tests__ backend/gateway/__tests__ backend/evaluation/shared/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js backend/services/payments/__tests__/label-wall.test.js backend/services/payments/__tests__/topic-privacy.test.js backend/services/payments/__tests__/wiring.test.js backend/services/ato/__tests__/label-wall.test.js backend/services/ato/__tests__/topic-privacy.test.js backend/agents/core/account-security/__tests__/import-boundary.test.js backend/agents/core/payment-risk/__tests__/import-boundary.test.js`
   - Full suite (before every report): `npx vitest run` — compare with the Task 0 baseline, report only NEW failures.
@@ -499,7 +500,7 @@ export function isMissingKyaTable(err) {
 git add backend/shared/common/migrations/030-kya-identity.js backend/shared/common/migrations/030-kya-identity.pg.sql backend/shared/common/migrations/index.js backend/shared/common/init-postgres.sql backend/shared/common/database.js backend/services/kya/tables.js backend/services/kya/__tests__/migration-030.test.js
 git commit -m "feat(kya): migration 030 — the seven K1 tables, id map, init block, missing-table detection
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -840,7 +841,7 @@ export const normalizeCodes = (codes) => [...new Set(codes)].sort();
 git add backend/agents/core/agent-identity
 git commit -m "feat(kya): agent-identity core primitives — letter ids, keyed hashes, strict Ed25519 JWK + thumbprint, reason codes and trust result, import boundary
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -1388,7 +1389,7 @@ export function keyStatusCodes(key, { createdMs }) {
 git add backend/agents/core/agent-identity
 git commit -m "feat(kya): RFC 9421-shaped Ed25519 request signatures — canonical subset, smuggling and algorithm-confusion refusals, window, key status at created, self-generated vectors
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -1605,7 +1606,7 @@ export function reserveSpend(state, { reservationId, amountCents, checkoutRef, r
 git add backend/agents/core/agent-identity
 git commit -m "feat(kya): principal-signed mandates — canonical JSON with integer cents, domain-tagged signatures, scope checks, pure cumulative-spend reservation
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -2029,7 +2030,7 @@ export class KyaPublisher {
 git add backend/streaming/private-topics.js backend/streaming/__tests__/private-topics.test.js backend/services/kya
 git commit -m "feat(kya): private kya.requests / kya.registry topics, KYA_HASH_KEY rule, ids, keyed lock, whitelisting stores, code-only events, Payments separation test
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -2520,7 +2521,7 @@ and in `audit-log.test.js` add, next to the `account_security.*` assertion (`:25
 git add backend/services/kya backend/agents/core/safety/governance/audit-log.js backend/agents/core/safety/__tests__/audit-log.test.js
 git commit -m "feat(kya): deterministic simulated KYB, operator/agent/key registry with rotation and revocation, analyst-only transitions with two-person rule and kya.* audit types
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -2834,7 +2835,7 @@ export class MandateService {
 git add backend/services/kya
 git commit -m "feat(kya): principal credentials (hashed, masked) and the mandate service — principal-signed submission and revocation, idempotent reservation under a per-mandate lock
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -3607,7 +3608,7 @@ export class MemoryNonceStore {
 git add backend/services/kya backend/evaluation/kya/memory-nonce-store.js backend/evaluation/shared/__tests__/memory-query-db-guard.test.js
 git commit -m "feat(kya): signed agent ingress — Redis replay store (SET NX PX), rate limits with memory fallback, the verifier (window, key status, Ed25519, nonce, standing, mandate reservation), codes-only router
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -4113,7 +4114,7 @@ KYA_STREAM_MONITOR=true
 git add backend/services/kya backend/gateway/body-limits.js backend/gateway/safety-cors.js backend/gateway/server.js backend/gateway/__tests__/body-limits.test.js backend/gateway/__tests__/safety-cors.test.js .env.example
 git commit -m "feat(kya): failure-isolated boot, KYA ingestion monitor, open status whitelist, gateway raw parser / CORS / ingress mount / shutdown
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -4515,7 +4516,7 @@ app.use('/api/kya', createKyaRouter({ getRuntime: getKyaRuntime }));   // KYA K1
 git add backend/services/kya backend/gateway/server.js
 git commit -m "feat(kya): open status and overview (counts only), masked admin reads, key directory, analyst actions with admin + reviewer tokens
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -4914,7 +4915,7 @@ export function planRun({ runId, seed, ...opts }) {
 ```js
 // backend/services/kya/simulator/seed-rules.js — the K1 seed rules the simulator applies (plan K1 R11). The simulator may not
 // import evaluation code, so the ranges are restated here and pinned to evaluation/kya/seeds.js by floor-eval.test.js.
-export const FLOOR_SEEDS = Object.freeze([3001, 3002, 3003, 3004, 3005, 3006]);
+export const FLOOR_SEEDS = Object.freeze([3011, 3012, 3013, 3014, 3015, 3016]);
 export const isReservedSeed = (s) => (s >= 3101 && s <= 3106) || (s >= 3201 && s <= 3999);
 ```
 
@@ -4958,7 +4959,7 @@ export class GroundTruthStore {
 git add backend/services/kya
 git commit -m "feat(kya): seeded simulator plan — world of benign, sloppy and malicious operators, lookalikes, K1 attacks, in-memory keys, ground truth behind the label wall
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -5080,7 +5081,7 @@ describe('kya:simulate CLI', () => {
   it('refuses reserved and floor seeds, a missing reviewer pair, unknown flags', async () => {
     expect((await run(['--seed', '3201', '--dry-run'])).err).toBe('seed_reserved_for_k2_k4');
     expect((await run(['--seed', '3104', '--dry-run'])).err).toBe('seed_reserved_for_k2_k4');
-    expect((await run(['--seed', '3003', '--dry-run'])).err).toBe('seed_floor_offline_only');
+    expect((await run(['--seed', '3013', '--dry-run'])).err).toBe('seed_floor_offline_only');
     expect((await run(['--seed', '3030'])).err).toMatch(/--reviewer-tokens needs two files/);
     expect((await run(['--seed', '3030', '--bogus'])).code).toBe(1);
     expect(() => parseOptions({ cleanup: 'bad id' })).toThrow(/needs a run id/);
@@ -5130,7 +5131,7 @@ describe('KYA floor evaluation', () => {
   });
   it('K2-K4 seeds are refused by every K1 tool (one rule, pinned across evaluation and the CLI)', async () => {
     for (const s of [3101, 3106, 3201, 3206, 3301, 3406, 3999]) { expect(isReservedForLaterPhases(s)).toBe(true); expect(isReservedSeed(s)).toBe(true); expect(() => assertK1Seed(s)).toThrow(/seed_reserved_for_k2_k4/); }
-    for (const s of [3001, 3030, 3031, 3047, 9311]) { expect(isReservedForLaterPhases(s)).toBe(false); expect(isReservedSeed(s)).toBe(false); }
+    for (const s of [3011, 3030, 3031, 3047, 9311]) { expect(isReservedForLaterPhases(s)).toBe(false); expect(isReservedSeed(s)).toBe(false); }
     expect(FLOOR_SEEDS).toEqual(KYA_FLOOR_SEEDS);
     await expect(runFloorEvaluation({ seeds: [3201], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
   });
@@ -5454,7 +5455,7 @@ import { FLOOR_SEEDS, isReservedSeed } from './seed-rules.js';
 
 export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed 10] [--dry-run]
        npm run kya:simulate -- --cleanup <runId> | --status <runId>
-  --seed N            0-${MAX_SEED}; not 3001-3006 (offline floor seeds) nor 3101-3106 / 3201-3999 (K2-K4)
+  --seed N            0-${MAX_SEED}; not 3011-3016 (offline floor seeds) nor 3101-3106 / 3201-3999 (K2-K4)
   --minutes M         simulated minutes (10-120)
   --speed S           simulated seconds per real second (1-60, default 10): 20 simulated minutes take two real minutes
   --reviewer-tokens   two files, each holding one per-reviewer token (npm run safety:reviewers); the analyst steps need two reviewers
@@ -5534,10 +5535,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 ```js
 // backend/evaluation/kya/seeds.js — the KYA seed block, named once (spec §11, plan K1 R11, ruling 20). K1 evaluates the
-// cryptographic floor on 3001-3006 (not a held-out set: K1 tunes nothing; the report is write-once anyway). Calibration
+// cryptographic floor on 3011-3016 (not a held-out set: K1 tunes nothing; the report is write-once anyway). Calibration
 // 3101-3106 and every held-out range 3201+ (3201-3206 K2, 3301-3306 K3, 3401-3406 K4, the rest of the block unassigned)
 // belong to K2-K4 and are refused by every K1 tool. Kept live run 3030, WS check 3031, integration default 3047.
-export const KYA_FLOOR_SEEDS = Object.freeze([3001, 3002, 3003, 3004, 3005, 3006]);
+export const KYA_FLOOR_SEEDS = Object.freeze([3011, 3012, 3013, 3014, 3015, 3016]);
 export const KYA_CALIBRATION_SEEDS = Object.freeze([3101, 3102, 3103, 3104, 3105, 3106]);
 export const KYA_KEPT_SEEDS = Object.freeze({ live: 3030, ws: 3031 });
 export const KYA_IT_DEFAULT_SEED = 3047;
@@ -5606,8 +5607,8 @@ export async function replayKyaPlan(plan, { anchorMs }) {
 ```js
 // backend/evaluation/kya/floor-eval.js — the K1 cryptographic floor (spec §1, §11; plan K1 R11, ruling 20): every attack
 // request is refused (never `verified`) and lands in its expected class; benign requests (lookalikes included) verify;
-// malicious-operator requests are reported apart. Seeds 3001-3006 (KYA_FLOOR_SEEDS) write the report ONCE
-// (reports/kya-floor-3001-3006.json, flag 'wx'); any other allowed seed runs without writing. An incomplete run (a step
+// malicious-operator requests are reported apart. Seeds 3011-3016 (KYA_FLOOR_SEEDS) write the report ONCE
+// (reports/kya-floor-3011-3016.json, flag 'wx'); any other allowed seed runs without writing. An incomplete run (a step
 // without an outcome, a skipped step, a transport error, a label without a step) throws floor_eval_incomplete and writes
 // nothing. Reserved seeds (calibration / held-out of K2-K4) are refused.
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
@@ -5616,7 +5617,7 @@ import { percentiles } from '../../agents/core/account-security/stats.js';
 import { replayKyaPlan } from './replay.js';
 import { KYA_FLOOR_SEEDS, KYA_EVAL_ANCHOR, assertK1Seed } from './seeds.js';
 
-export const FLOOR_REPORT = new URL('./reports/kya-floor-3001-3006.json', import.meta.url);
+export const FLOOR_REPORT = new URL('./reports/kya-floor-3011-3016.json', import.meta.url);
 export const FLOOR_VERSION = 'kya-floor-v1';
 const r4 = (x) => Math.round(x * 10000) / 10000;
 const isFloorSet = (seeds) => seeds.length === KYA_FLOOR_SEEDS.length && seeds.every((s, i) => s === KYA_FLOOR_SEEDS[i]);
@@ -5687,7 +5688,7 @@ export async function runFloorEvaluation({ seeds = KYA_FLOOR_SEEDS, write = isFl
 
 ```js
 // backend/evaluation/kya/floor-eval-cli.js — npm run kya:evaluate-floor [-- --seeds 9311,9312] (free, offline). Without
-// --seeds it runs the floor seeds 3001-3006 and writes the report once; with --seeds it prints and writes nothing.
+// --seeds it runs the floor seeds 3011-3016 and writes the report once; with --seeds it prints and writes nothing.
 import { pathToFileURL } from 'url';
 import { parseFlags } from '../safety/classifier/cli-args.js';
 import { runFloorEvaluation } from './floor-eval.js';
@@ -5695,7 +5696,7 @@ import { runFloorEvaluation } from './floor-eval.js';
 export async function main(argv = process.argv.slice(2), { out = console.log, err = console.error } = {}) {
   try {
     const p = parseFlags(argv, { seeds: 'value', minutes: 'value' });
-    if (p.help) { out('Usage: npm run kya:evaluate-floor [-- --seeds a,b] [--minutes 20]   (free; writes reports/kya-floor-3001-3006.json once, only for the floor seeds)'); return 0; }
+    if (p.help) { out('Usage: npm run kya:evaluate-floor [-- --seeds a,b] [--minutes 20]   (free; writes reports/kya-floor-3011-3016.json once, only for the floor seeds)'); return 0; }
     const seeds = p.values.seeds ? p.values.seeds.split(',').map(Number) : undefined;
     const r = await runFloorEvaluation({ ...(seeds ? { seeds, write: false } : {}), ...(p.values.minutes ? { minutes: Number(p.values.minutes) } : {}) });
     out(JSON.stringify({ version: r.version, seeds: r.seeds, floorHeld: r.floorHeld, allExpected: r.allExpected, total: r.total, verifyMs: r.verifyMs }));
@@ -5760,7 +5761,7 @@ Add the three `package.json` scripts after `"payments:benchmark"`.
 git add backend/services/kya backend/evaluation/kya package.json
 git commit -m "feat(kya): simulator runner through the real ingress, simulated analyst, cleanup by run, controller CLI, offline replay and the write-once cryptographic-floor evaluation
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -6275,7 +6276,7 @@ export default function KyaMandates() {
 git add src/components/kya src/pages/kya src/App.jsx src/components/Layout.jsx backend/services/kya/__tests__/ui-kya-format.test.js
 git commit -m "feat(kya): KYA Overview, Operators + KYB queue, Agents & Keys and Mandates pages under Trust & Safety
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -6358,7 +6359,7 @@ git diff --stat <BASE> -- backend/services/payments backend/agents/core/payment-
 git add backend/services/kya/__tests__/helpers/gateway-guard.js backend/services/kya/__tests__/kya-1.integration.js package.json CLAUDE.md
 git commit -m "test(kya): K1 integration suite (floor, replay on Redis, cap on Postgres, private topics, routes, snapshots, cleanup) and the CLAUDE.md K1 section
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ```
 
 ---
@@ -6372,7 +6373,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - [ ] **Step 3: Migration 030.** Apply `030-kya-identity.pg.sql` twice (second run: notices only); `\d kya_requests` shows the table, its pkey and 4 indexes; every `kya_*` table exists.
 - [ ] **Step 4: Gateway boot with the ingress on (command line only).** The user stops the running gateway; start it from the repo root with `KYA_INGRESS_ENABLED=true` in the process environment (not in `.env`). Expect `[kya] core on (key id …; ingress on; replay store …; monitor on)` and unchanged `[safety]`, ATO and `[payments]` lines (the replay-store part may say "redis not ready yet" while ioredis is still connecting at that instant; `/api/kya/status` `replayStore.available` must read `true` before Step 6). Snapshot policies / modes / manifests / controls: byte-identical with Task 0 (35 rows; TS-ATO `metrics.production` may differ); `safety_audit_log` unchanged by the boot; `kya.requests` and `kya.registry` exist (`kafka-topics --list`). `/api/kya/status` → core on, ingress on, no key id in the body.
 - [ ] **Step 5: Reviewers.** Use two existing per-reviewer token files if the controller holds them; else `npm run safety:reviewers -- --command add --id kya1-a --out "$SCRATCH/kya1-a.token"` and the same for `kya1-b` (two permanent `reviewer.added` entries; recorded).
-- [ ] **Step 6: The floor evaluation (once, write-once).** `npm run kya:evaluate-floor` → `backend/evaluation/kya/reports/kya-floor-3001-3006.json`; record `floorHeld`, `allExpected`, totals, per-attack codes, benign by lookalike, malicious-operator counts, verify p50/p95; whole-table counts and Redis `DBSIZE` unchanged by it (offline); commit `eval(kya): K1 cryptographic floor on 3001-3006 (run once, write-once)`.
+- [ ] **Step 6: The floor evaluation (once, write-once).** `npm run kya:evaluate-floor` → `backend/evaluation/kya/reports/kya-floor-3011-3016.json`; record `floorHeld`, `allExpected`, totals, per-attack codes, benign by lookalike, malicious-operator counts, verify p50/p95; whole-table counts and Redis `DBSIZE` unchanged by it (offline); commit `eval(kya): K1 cryptographic floor on 3011-3016 (run once, write-once)`.
 - [ ] **Step 7: Live kept run.** `npm run kya:simulate -- --seed 3030 --reviewer-tokens "$SCRATCH/kya1-a.token,$SCRATCH/kya1-b.token"` (20 simulated minutes at speed 10 ≈ 2 real minutes). Record: the CLI's verdict counts and analyst stats; `npm run kya:floor-live -- --run-id KSIM-3030_<ts>` (floorHeld, allExpected, per-attack codes, benign refusals, malicious-operator counts, **verify p50/p95 on Postgres + Redis — spec target p95 < 10 ms, recorded whatever it is**); `/api/kya/status` (verifier counts, `rateLimited` (expected 0), replay store claimed / seen / unavailable, rate limits on redis, publisher published / failed, monitor matched / unmatched); `/api/kya/overview?hours=1` (counts); `redis-cli --scan --pattern 'kya:*' | wc -l` and two sampled `PTTL`s (≤ 65000 / ≤ 20000) with key shapes (hash prefixes only); audit entries by type since Task 0 (`kya.operator_activated`, `kya.operator_approval_recorded`: one per analyst call).
 - [ ] **Step 8: Analyst spot checks (through the API, the two reviewer tokens).** On one benign operator of the kept run: restrict → `kya.operator_restricted`; reinstate (one reviewer) → `kya.operator_reinstated`; suspend → reinstate with reviewer A (`pendingSecondReview: true`, `kya.operator_approval_recorded`) then reviewer B (`kya.operator_reinstated`); revoke one agent key on the platform's initiative → `kya.key_revoked`; the same reviewer twice → `409 second_reviewer_required`; without the reviewer token → `401 reviewerRequired`. Each call exactly one audit entry (listed by seq).
 - [ ] **Step 9: WebSocket check and cleanup.** A `*` subscriber (the P1 13b script) during a second run (`--seed 3031`): 0 matches for `KOP-`, `KAG-`, `KMD-`, `KRQ-`, `KKY-`, `KPC-`, `BYR-`, `KSIM-3031`, `kya.`. Then `npm run kya:simulate -- --cleanup KSIM-3031_<ts>`; `--status` all zero.
