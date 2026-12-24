@@ -6,7 +6,8 @@ import { SIGNATURE_LABEL, componentsFor, serializeSignatureParams, contentDigest
 
 /** Returns the four signed headers (content-digest only with a body) and the signature base (for tests and vectors). */
 export function signRequest({ privateKey, method, targetUri, signatureAgent, body = null, created, expires, nonce, keyid }) {
-  const hasBody = Buffer.isBuffer(body) ? body.length > 0 : typeof body === 'string' && body.length > 0;
+  if (body !== null && typeof body !== 'string' && !Buffer.isBuffer(body)) throw Object.assign(new Error('body_invalid'), { code: 'body_invalid' });
+  const hasBody = body !== null && body.length > 0;
   const bytes = hasBody ? Buffer.from(body) : null;
   const components = componentsFor(hasBody);
   const headers = { 'signature-agent': signatureAgent };

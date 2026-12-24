@@ -5,7 +5,8 @@
 export const KEY_STATUSES = Object.freeze(['pending', 'active', 'rotated', 'revoked']);
 export const KEY_ROLES = Object.freeze(['agent', 'operator_root']);
 
-export function keyStatusCodes(key, { createdMs } = {}) {
+export function keyStatusCodes(key, at) {
+  const createdMs = at?.createdMs;
   if (!key) return ['unknown_key'];
   if (key.status === 'revoked') return ['key_revoked'];
   if (key.status !== 'active' && key.status !== 'rotated') return ['key_not_active'];

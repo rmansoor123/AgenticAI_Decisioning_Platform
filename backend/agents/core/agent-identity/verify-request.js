@@ -10,7 +10,7 @@ import { KEY_ID_RE, publicKeyObjectOf } from './jwk.js';
 
 export const SIGNED_HEADERS = Object.freeze(['signature-input', 'signature', 'signature-agent', 'content-digest']);
 const HEADER_VALUE_RE = /^[\x20-\x7e]{1,512}$/;
-const METHOD_RE = /^[A-Za-z-]{1,32}$/;
+const METHOD_RE = /^[A-Z-]{1,32}$/;   // case-sensitive (HTTP methods are): never folded
 
 /** Header names that occur more than once in the raw header list (Node joins duplicates, so rawHeaders is the truth). */
 export function duplicatedSignedHeaders(rawHeaders = []) {
@@ -22,8 +22,10 @@ export function duplicatedSignedHeaders(rawHeaders = []) {
   return [...seen].filter(([, n]) => n > 1).map(([name]) => name);
 }
 
-/** -> { codes: [] , parsed } when structurally sound, else { codes: [<code>], parsed: null }. */
-export function parseSignedRequest({ method, targetUri, headers: given, rawHeaders = [], body = null }) {
+/** -> { codes: [] , parsed } when structurally sound, else { codes: [<code>], parsed: null }. `rawHeaders` and `body` have no
+ *  default: an omitted one is refused, and only an explicit null (or an empty Buffer) says "no body". */
+export function parseSignedRequest(request) {
+  const { method, targetUri, headers: given, rawHeaders, body } = request ?? {};
   const no = (code) => ({ codes: [code], parsed: null });
   const headers = given ?? {};
   if (!Array.isArray(rawHeaders)) return no('header_invalid');   // duplicates could not be seen
@@ -58,7 +60,7 @@ export function parseSignedRequest({ method, targetUri, headers: given, rawHeade
   if (typeof targetUri !== 'string' || !HEADER_VALUE_RE.test(targetUri)) return no('target_uri_invalid');
   const base = buildSignatureBase({
     components: expected,
-    values: { '@method': method.toUpperCase(), '@target-uri': targetUri, 'signature-agent': agent, 'content-digest': digestHeader },
+    values: { '@method': method, '@target-uri': targetUri, 'signature-agent': agent, 'content-digest': digestHeader },
     paramsValue: si.value.paramsValue
   });
   return { codes: [], parsed: { created, expires, nonce, keyid, alg, signatureAgent: agent, components: [...expected], signature: sg.value, base } };

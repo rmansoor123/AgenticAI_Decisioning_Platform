@@ -11,7 +11,7 @@ describe('verification cost', () => {
   it('p95 < 10 ms for parse + window + signature over 2,000 requests', () => {
     const k = testKey('bench-key');
     const T = 1797508800;
-    const body = Buffer.from(JSON.stringify({ mandateId: 'KMD-AAAAAAAAAAAAAAAA', checkoutRef: 'chk_ref_0001', amountCents: 4599, currency: 'USD', counterparty: 'SLR-A1', category: 'home' }));
+    const body = Buffer.from(JSON.stringify({ mandateId: 'KMD-AAAAAAAAAAAAAAAA', checkoutRef: 'chk_ref_0001', amountCents: 4599, currency: 'USD', counterparty: 'cp-0001', category: 'home' }));
     const reqs = Array.from({ length: 2000 }, (_, i) => signRequest({ privateKey: k.privateKey, method: 'POST', targetUri: 'http://localhost:3001/api/kya/agent/checkout', signatureAgent: '"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory"', body, created: T, expires: T + 60, nonce: `bench-nonce-${String(i).padStart(8, '0')}`, keyid: k.keyid }).headers);
     const ms = [];
     for (const h of reqs) {

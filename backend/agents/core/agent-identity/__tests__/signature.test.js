@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { createHmac } from 'crypto';
 import { signRequest } from '../signing.js';
-import { parseSignedRequest, windowCodes, verifyEd25519, duplicatedSignedHeaders } from '../verify-request.js';
+import { parseSignedRequest, windowCodes, verifyEd25519, duplicatedSignedHeaders, SIGNED_HEADERS } from '../verify-request.js';
 import { parseSignatureInput, parseContentDigest, splitTopLevel } from '../structured-fields.js';
 import { WINDOW, NONCE_TTL_MS, contentDigestOf } from '../signature-base.js';
 import { keyStatusCodes } from '../key-status.js';
@@ -49,7 +49,12 @@ describe('structure, smuggling and algorithm confusion', () => {
     const dup = { ...H, 'signature-input': [H['signature-input'], H['signature-input']] };
     expect(duplicatedSignedHeaders(rawOf(dup))).toEqual(['signature-input']);
     expect(codesOf(dup)).toEqual(['header_duplicated']);
-    expect(codesOf({ ...H, 'content-digest': [H['content-digest'], H['content-digest']] })).toEqual(['header_duplicated']);
+    expect(SIGNED_HEADERS).toHaveLength(4);
+    for (const name of SIGNED_HEADERS) {
+      const twice = { ...H, [name]: [H[name], H[name]] };
+      expect(duplicatedSignedHeaders(rawOf(twice))).toEqual([name]);
+      expect(codesOf(twice)).toEqual(['header_duplicated']);
+    }
   });
   it('two dictionary members (a second signature smuggled into one header) are refused', () => {
     expect(codesOf({ ...H, 'signature-input': `${H['signature-input']}, sig2=("@method");created=1;expires=2;nonce="AAAAAAAAAAAAAAAAAAAA";keyid="${k2.keyid}";alg="ed25519"` }, { raw: [] })).toEqual(['multiple_signatures']);
@@ -68,7 +73,7 @@ describe('structure, smuggling and algorithm confusion', () => {
     expect(codesOf(swap(/;created=(\d+);expires=(\d+)/, ';expires=$2;created=$1'))).toEqual(['signature_input_malformed']);
     expect(parseSignatureInput('sig1=("@method");created=x').code).toBe('signature_input_malformed');
   });
-  it('a different label, a short signature and a non-canonical base64 are refused', () => {
+  it('a different label and a short signature are refused', () => {
     expect(codesOf({ ...H, 'signature-input': H['signature-input'].replace('sig1=', 'sig2=') })).toEqual(['signature_label_mismatch']);
     expect(codesOf({ ...H, signature: 'sig1=:AAAA:' })).toEqual(['signature_malformed']);
   });
@@ -147,8 +152,26 @@ describe('fails closed: malformed input ends in a refusal code, never an excepti
   });
   it('a method that is not a plain token is refused', () => {
     for (const method of ['', 'POST\nX', 'PO ST', 'ı', null, 7, {}, Symbol('POST')]) expect(codesOf(H, { method })).toEqual(['components_invalid']);
-    expect(check(H, { method: undefined, body: bodyOf(V) }).codes).toEqual([]);   // the helper defaults to POST
     expect(parseSignedRequest({ targetUri: V.request.targetUri, headers: H, rawHeaders: rawOf(H), body: bodyOf(V) }).codes).toEqual(['components_invalid']);
+  });
+  it('the method is case-sensitive: a POST signature is refused for any other spelling', () => {
+    expect(codesOf(H, { method: 'POST' })).toEqual([]);
+    for (const method of ['post', 'PoSt', 'Post']) expect(codesOf(H, { method })).toEqual(['components_invalid']);
+  });
+  it('an omitted body or raw header list is refused; only null says "no body"', () => {
+    const req = { method: 'GET', targetUri: G.request.targetUri, headers: G.expected.headers, rawHeaders: rawOf(G.expected.headers), body: null };
+    const without = (name) => { const r = { ...req }; delete r[name]; return parseSignedRequest(r).codes; };
+    expect(parseSignedRequest(req).codes).toEqual([]);
+    expect(without('body')).toEqual(['body_invalid']);
+    expect(parseSignedRequest({ ...req, body: undefined }).codes).toEqual(['body_invalid']);
+    expect(without('rawHeaders')).toEqual(['header_invalid']);
+    expect(parseSignedRequest({ ...req, rawHeaders: undefined }).codes).toEqual(['header_invalid']);
+    for (const none of [undefined, null, {}]) expect(parseSignedRequest(none)).toEqual({ codes: ['header_invalid'], parsed: null });
+  });
+  it('the signer throws on a body it cannot sign instead of signing "no body"', () => {
+    const signWith = (body) => signRequest({ ...G.request, privateKey: k1.privateKey, keyid: k1.keyid, body });
+    for (const body of [new Uint8Array([1]), { a: 1 }, 0, false]) expect(() => signWith(body)).toThrow('body_invalid');
+    expect(signWith(null).headers).toEqual(G.expected.headers);
   });
   it('null headers and a header list that is not a list are refused', () => {
     expect(parseSignedRequest({ method: 'GET', targetUri: 'x', headers: null, rawHeaders: [], body: null }).codes).toEqual(['signature_missing']);
@@ -175,7 +198,7 @@ describe('fails closed: malformed input ends in a refusal code, never an excepti
   });
   it('a key judged at no usable time is not active; a revocation still wins', () => {
     const key = { status: 'active', validFrom: '2026-12-21T10:00:00.000Z', validTo: '2026-12-22T10:00:00.000Z', overlapUntil: null };
-    for (const at of [{}, { createdMs: NaN }, { createdMs: null }, { createdMs: '1' }, undefined]) {
+    for (const at of [{}, { createdMs: NaN }, { createdMs: null }, { createdMs: '1' }, undefined, null]) {
       expect(keyStatusCodes(key, at)).toEqual(['key_not_active']);
       expect(keyStatusCodes({ ...key, status: 'revoked' }, at)).toEqual(['key_revoked']);
     }
