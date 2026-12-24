@@ -2123,7 +2123,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Evaluation** (`backend/evaluation/kya/`, free, offline: real routers and verifier over loopback, in-memory stores, virtual clock):
   - `npm run kya:evaluate-floor` runs the floor seeds 3011–3016 once and writes `reports/kya-floor-3011-3016.json` once. With `-- --seeds 9311` (smoke seed) it prints and writes nothing, and refuses the floor seeds.
   - `npm run kya:floor-live -- --run-id <runId>` scores a stored live run (read-only).
-  - Reserved for K2–K4 and refused by every K1 tool: 3101–3106 and 3201–3999. Live runs use 3030 (kept) and 3031 (WebSocket check), the integration suite 3047.
+  - Reserved for K2–K4 and refused for every run and evaluation: 3101–3106 and 3201–3999 (`--status` and `--cleanup` accept any run id). Live runs use 3030 (kept) and 3031 (WebSocket check), the integration suite 3047.
 - **API** (`/api/kya`):
   - Open: `GET /status` (whitelisted counters; KYA's own codes only, a driver or database code reads `dependency_error`) and `GET /overview?hours=` (counts; hours snap up to 1 / 6 / 24 / 168 / 720; 20 s cache).
   - Admin read token: `GET /operators`, `/kyb-queue`, `/operators/:id`, `/operators/:id/key-directory`, `/agents`, `/mandates`, `/requests`.
@@ -2156,11 +2156,14 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
     - A page left during an analyst action loses its note; the stored state shows after a reload.
   - Left behind:
     - Audit entries of simulator runs are permanent, and Redis keys only expire.
-    - The integration suite publishes to the shared `kya.*` topics while the gateway is stopped. The restarted gateway's monitor counts those events as `unmatched`; nothing is written and nothing needs cleaning.
+    - The integration suite publishes to the shared `kya.*` topics while the gateway is stopped. Nothing is written afterwards and nothing needs cleaning, but the restarted gateway's monitor may count those events:
+      - Only on partitions where its group already has a committed offset, that is where it consumed KYA events before. Elsewhere it starts at the end of the topic (`fromBeginning: false`; KafkaJS commits only what it consumed).
+      - There, request events count as `unmatched` (their rows are gone) and registry events under `registryEvents` / `byType`; registry events are never matched or unmatched.
+      - Without earlier KYA traffic all of these stay 0, which is correct.
 - **Tests:**
   - Unit: `npx vitest run backend/agents/core/agent-identity backend/services/kya backend/evaluation/kya backend/streaming/__tests__ backend/gateway/__tests__ backend/evaluation/shared/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js backend/services/payments/__tests__/label-wall.test.js backend/services/payments/__tests__/topic-privacy.test.js backend/services/payments/__tests__/wiring.test.js backend/services/ato/__tests__/label-wall.test.js backend/services/ato/__tests__/topic-privacy.test.js backend/agents/core/account-security/__tests__/import-boundary.test.js backend/agents/core/payment-risk/__tests__/import-boundary.test.js`; UI `npx vite build`.
   - Integration (controller only): `npm run test:integration:kya` (`KYA_IT_SEED` default 3047; kept, floor and reserved seeds are refused).
-    - Preconditions, checked before the first row: gateway stopped (port and consumer groups), `DB_BACKEND=postgres` with migration 030, `CACHE_BACKEND=redis`, `STREAMING_BACKEND=kafka`, 35 policies.
+    - Preconditions, checked before the first row: gateway stopped (port and consumer groups), `DB_BACKEND=postgres` with migration 030, `CACHE_BACKEND=redis`, `STREAMING_BACKEND=kafka`, 35 policies, rows for each of the four kept Payments runs.
     - One simulator run (10 minutes at speed 10) goes through the real routers in process, on Postgres, Redis and Kafka, under a test-only hash key; audit entries are captured, not stored.
     - It checks: the floor; a replay across two gateway instances that share Redis; no verification without Redis; 40 parallel checkouts against one cap; `idempotency_conflict`; no lock-out by 125 forged requests and 125 copies; the data at rest; the topics; the WebSocket bus; the routes; policies, controls and tables unchanged; cleanup to zero run rows with the kept runs unchanged.
     - Summary lines are prefixed `[kya-1]` (add `-- --reporter=default`: in an agent's shell vitest hides the output of passing tests). If the process dies: `npm run kya:simulate -- --cleanup <the run id it printed first>`.
@@ -2169,7 +2172,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - the write-once floor report (3011–3016): attacks sent and accepted, expected codes, benign verified rate, verify latency;
   - the kept live run 3030: verdicts, codes per attack, `verifyMs` p50 / p95 against the 10 ms p95 target, `maxLagMs`, `kya:floor-live` agreeing with the CLI;
   - the WebSocket check with run 3031 and its cleanup; open routes without identifiers;
-  - the integration suite and the `unmatched` count after the restart;
+  - the integration suite, and the monitor's `unmatched` and `registryEvents` after the restart (0 is correct without earlier KYA traffic);
   - the UI in a browser; end snapshots against Task 0 (policies, modes, controls, tables, audit entries); unit totals.
 
 ## Documentation

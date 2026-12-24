@@ -15,8 +15,10 @@
  * Every row carries the run id (the header SIM_RUN_HEADER, or the entity it belongs to), so cleanupRun() removes exactly this run;
  * afterAll does it when the cleanup case did not, also after a beforeAll that failed half-way, and then proves the rest
  * unchanged. Redis: only kya:* keys, written by the services, left to their TTL (<= 70 s); no FLUSH, no KEYS. Kafka: two
- * consumer groups of its own, deleted at the end; its events stay in the shared kya.* topics until retention, so the monitor
- * of a restarted gateway counts them as `unmatched` (it writes nothing).
+ * consumer groups of its own, deleted at the end; its events stay in the shared kya.* topics until retention. The monitor of a
+ * restarted gateway (it writes nothing) resumes only on partitions where its group has a committed offset, that is where it
+ * consumed KYA events before; elsewhere it starts at the end of the topic. There it counts the request events as `unmatched`
+ * and the registry events under `registryEvents` / `byType`. Without earlier KYA traffic all of these correctly stay 0.
  *
  * The run is scored right after its last step (scoreStoredRun, as the CLI and kya:floor-live do): a later request that carries
  * the run id has no label and would make the run incomplete. A host too slow for the plan's timing fails as `lag_exceeded`,
@@ -60,7 +62,9 @@ import { cleanupRun, countRunRows, RUN_TABLES } from '../simulator/cleanup.js';
 import { assertKyaPortClosed, assertKyaGatewayStopped, kafkaGroupOf } from './helpers/gateway-guard.js';
 
 const SUITE = 'kya-1.integration';
-const SEED = assertK1Seed(Number(process.env.KYA_IT_SEED ?? KYA_IT_DEFAULT_SEED));
+const seedText = process.env.KYA_IT_SEED || String(KYA_IT_DEFAULT_SEED);   // unset or empty: the default, never seed 0
+if (!/^\d{1,6}$/.test(seedText)) throw new Error(`KYA_IT_SEED must be plain digits (default ${KYA_IT_DEFAULT_SEED})`);
+const SEED = assertK1Seed(Number(seedText));
 if (Object.values(KYA_KEPT_SEEDS).includes(SEED)) throw new Error(`KYA_IT_SEED ${SEED} is a kept run's seed; pick another (default ${KYA_IT_DEFAULT_SEED})`);
 if (KYA_FLOOR_SEEDS.includes(SEED)) throw new Error(`KYA_IT_SEED ${SEED} is a floor seed (offline evaluation only); pick another (default ${KYA_IT_DEFAULT_SEED})`);
 const MINUTES = 10;
@@ -188,6 +192,12 @@ async function changedSinceStart({ except = [] } = {}) {
   });
 }
 
+async function assertAsAtStart() {
+  const changed = await changedSinceStart();
+  if (changed.length) throw new Error(`changed since the start: ${changed.join(', ')}`);
+  say('kept runs, policies, modes and counted tables are as at the start');
+}
+
 // ---- requests outside the plan (they carry the run id like the plan's) --------------------------------------------------------
 
 const EXTRA = 900000;            // ordinals no plan reaches
@@ -280,6 +290,8 @@ async function setUp() {
   await checkPreconditions();
   const state = await takeState();
   need(Object.keys(state.policies).length === POLICY_COUNT, `expected ${POLICY_COUNT} policies, found ${Object.keys(state.policies).length}: boot the gateway once on this branch, then stop it`);
+  const absent = PAYMENTS_KEPT_RUNS.filter(run => !(state.paymentsKept[run] > 0));
+  need(absent.length === 0, `kept Payments run(s) without a pay_checkouts row: ${absent.join(', ')}. Is this the right database? Comparing 0 with 0 would prove nothing`);
   before = state;
   say(`start: run ${RUN_ID} (if this process dies: npm run kya:simulate -- --cleanup ${RUN_ID}); tables ${JSON.stringify(before.tables)}; kya ${JSON.stringify(before.kyaTables)}; other KYA runs ${Object.keys(before.kyaRuns).join(',') || 'none'}; payments kept ${JSON.stringify(before.paymentsKept)}; redis dbsize ${await getRedisClient().dbsize()}`);
 
@@ -352,18 +364,16 @@ afterAll(async () => {
   await attempt('server close', closeServers);
   if (writing && !cleaned) {
     await attempt(`cleanup of ${RUN_ID} (by hand: npm run kya:simulate -- --cleanup ${RUN_ID})`, async () => { say(`cleanup after a failure: deleted ${JSON.stringify(await removeRun())}`); });
-    await attempt('comparison with the start state', async () => {
-      const changed = await changedSinceStart();
-      if (changed.length) throw new Error(`changed since the start: ${changed.join(', ')}`);
-      say('cleanup after a failure: kept runs, policies, modes and counted tables as at the start');
-    });
+    await attempt('comparison with the start state', assertAsAtStart);
   }
   await attempt(`Kafka groups ${GROUP}-*`, deleteOwnGroups);
   if (writing) {
     await attempt('last look for late rows', async () => {   // a write that outlived its request
       await sleep(5000);
       const late = Object.values(await countRunRows({ getDb: getDbOps, runId: RUN_ID })).reduce((x, n) => x + n, 0);
-      if (late) say(`${late} row(s) written after the cleanup: deleted ${JSON.stringify(await removeRun())}`);
+      if (!late) return;
+      say(`${late} row(s) written after the cleanup: deleted ${JSON.stringify(await removeRun())}`);
+      await assertAsAtStart();
     });
   }
   await attempt('Kafka disconnect', async () => { await streaming?.producer?.disconnect(); await streaming?.admin?.disconnect(); });
@@ -379,8 +389,12 @@ describe('KYA K1 on the production stack', () => {
     say(`floor ${RUN_ID}: ${score.labels} labels, floorHeld ${s.floorHeld}, allExpected ${s.allExpected}, acceptedAttacks ${s.acceptedAttacks}, benign ${s.benign.verified}/${s.benign.sent}, malicious operators ${s.malicious.verified}/${s.malicious.sent}, maxLagMs ${maxLagMs}, problems ${JSON.stringify(s.problems)}`);
     for (const [kind, a] of Object.entries(s.attacks)) say(`  ${kind}: sent ${a.sent}, accepted ${a.accepted}, expectedMet ${a.expectedMet}, codes ${JSON.stringify(a.codes)}`);
     say(`verifyMs ${JSON.stringify(score.verifyMs)}; analyst ${JSON.stringify(analyst.stats)}`);
-    if (s.acceptedAttacks === 0 && s.problems.lag_exceeded) throw new Error(`lag_exceeded: ${s.problems.lag_exceeded} step(s) ran too late for the plan's timing (max ${maxLagMs} ms). The host is too slow; this is no detection result. Run again on a quiet host`);
-    expect(failureOf(score, 'run_incomplete')).toBeNull();
+    const failure = failureOf(score, 'run_incomplete');   // every problem by count, accepted attacks first
+    if (failure) {
+      const late = s.problems.lag_exceeded ? `${s.problems.lag_exceeded} step(s) ran too late for the plan's timing (max ${maxLagMs} ms)` : null;
+      if (late && s.acceptedAttacks === 0) throw new Error(`lag_exceeded: ${late}. The host is too slow, so this is no detection result: run again on a quiet host. All of it: ${failure}`);
+      throw new Error(late ? `${failure}. Also, ${late}` : failure);
+    }
     expect(score).toMatchObject({ problems: [], floorHeld: true, allExpected: true, acceptedAttacks: 0, benignVerifiedRate: 1 });
     expect(score.labels).toBe(plan.labels.length);
     expect(analyst.stats.failed).toBe(0);
