@@ -308,16 +308,20 @@ describe('seed rules and ground truth', () => {
     const store = new GroundTruthStore({ getDb: () => db });
     const labels = [{ stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay' }, { stepId: 'S-000002', class: 'benign', kind: 'normal' }];
     expect(KYA_TABLES[GROUND_TRUTH_TABLE]).toBe(GROUND_TRUTH_PK);
-    expect(await store.writeLabels(RUN, labels, [{ stepId: 'S-000001', requestId: 'KRQ-A', status: 401, lagMs: 12, lagLimitMs: 1000 }])).toBe(2);
+    expect(await store.writeLabels(RUN, labels, [{ stepId: 'S-000001', requestId: 'KRQ-A', status: 401, verdict: 'invalid', codes: ['replay'], lagMs: 12, lagLimitMs: 1000 }], { problems: { missing: 1 } })).toBe(2);
     const rows = (await store.listByRun(RUN)).sort((a, b) => a.stepId.localeCompare(b.stepId));
-    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', requestId: 'KRQ-A', status: 401, lagMs: 12, lagLimitMs: 1000, runLabels: 2 });
-    expect(rows[1]).toMatchObject({ expectedCode: null, requestId: null, status: null, lagMs: null, lagLimitMs: null, runLabels: 2 });
+    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', requestId: 'KRQ-A', status: 401, codes: ['replay'], problem: null, lagMs: 12, lagLimitMs: 1000, runLabels: 2, runProblems: { missing: 1 } });
+    expect(rows[1]).toMatchObject({ expectedCode: null, requestId: null, status: null, codes: null, problem: 'missing', lagMs: null, lagLimitMs: null, runLabels: 2, runProblems: { missing: 1 } });
     expect(await store.listByRun(runOf(9312))).toEqual([]);
+    // the run id is checked on the rows too, not only in the query
+    const loose = new GroundTruthStore({ getDb: () => ({ query: async () => [{ data: { labelId: 'a', runId: RUN } }, { data: { labelId: 'b', runId: runOf(9312) } }, { data: { labelId: 'c' } }] }) });
+    expect((await loose.listByRun(RUN)).map(r => r.labelId)).toEqual(['a']);
   });
   it('an unknown class or run id writes nothing', async () => {
     const db = fakeQueryDb();
     const store = new GroundTruthStore({ getDb: () => db });
     await expect(store.writeLabels(RUN, [{ stepId: 'S-000001', class: 'benign', kind: 'normal' }, { stepId: 'S-000002', class: 'other', kind: 'x' }], [])).rejects.toMatchObject({ code: 'label_class_unknown' });
+    for (const problems of [[], 'none', { missing: 0 }, { missing: '1' }]) await expect(store.writeLabels(RUN, [{ stepId: 'S-000001', class: 'benign', kind: 'normal' }], [], { problems })).rejects.toMatchObject({ code: 'run_problems_invalid' });
     await expect(store.writeLabels('bad id', [{ stepId: 'S-000001', class: 'benign', kind: 'normal' }], [])).rejects.toMatchObject({ code: 'run_id_invalid' });
     expect(await store.listByRun(RUN)).toEqual([]);
   });

@@ -10,8 +10,9 @@ import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { startOfflineGateway, EVAL_ADMIN_TOKEN, EVAL_REVIEWER_TOKENS } from '../../../evaluation/kya/replay.js';
 
 const KEY = 'ab'.repeat(32);
+const ENV = { KYA_HASH_KEY: KEY, DB_BACKEND: 'postgres', SAFETY_ADMIN_TOKEN: EVAL_ADMIN_TOKEN };
 const NOW = Date.parse('2026-12-21T12:00:30.000Z');
-const run = async (argv, { env = { KYA_HASH_KEY: KEY }, deps = null, now = () => NOW } = {}) => { const out = []; const err = []; const code = await main(argv, { env, out: (m) => out.push(m), err: (m) => err.push(m), now, deps }); return { code, out: out.join('\n'), err: err.join('\n') }; };
+const run = async (argv, { env = ENV, deps = null, now = () => NOW } = {}) => { const out = []; const err = []; const code = await main(argv, { env, out: (m) => out.push(m), err: (m) => err.push(m), now, deps }); return { code, out: out.join('\n'), err: err.join('\n') }; };
 const deps = (over = {}) => ({ initializeDb: async () => {}, getDbBackendType: () => 'postgres', getDbOps: () => ({ count: async () => 0 }), fetchImpl: async () => ({ json: async () => ({ data: { ingress: { enabled: false } } }) }), sleep: async () => {}, ...over });
 const dir = mkdtempSync(path.join(tmpdir(), 'kyacli-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -49,7 +50,7 @@ describe('kya:simulate CLI', () => {
     }
   });
   it('refuses without KYA_HASH_KEY, on a non-Postgres db, without migration 030, and when the ingress is off — codes only', async () => {
-    const args = ['--seed', '3030', '--reviewer-tokens', '/nonexistent/a,/nonexistent/b'];
+    const args = ['--seed', '3030', '--reviewer-tokens', TOKENS];
     expect((await run(args, { env: {} })).err).toBe('refused: hash_key_missing');
     expect((await run(args, { deps: deps({ getDbBackendType: () => 'sqlite' }) })).err).toBe('refused: db_backend_not_postgres');
     const missing = deps({ getDbOps: () => ({ count: async () => { throw Object.assign(new Error('relation "kya_requests" does not exist'), { code: '42P01' }); } }) });
@@ -58,28 +59,41 @@ describe('kya:simulate CLI', () => {
     expect(off.err).toMatch(/^refused: ingress_disabled/);
     expect(off.out + off.err).not.toContain(KEY);
   });
+  it('refuses before the database factory is called when DB_BACKEND is not postgres (the factory would create a SQLite file)', async () => {
+    let calls = 0;
+    const d = deps({ initializeDb: async () => { calls++; } });
+    for (const DB_BACKEND of [undefined, '', 'sqlite']) {
+      for (const argv of [['--seed', '9311', '--reviewer-tokens', TOKENS], ['--status', 'KSIM-1_20261221T1200'], ['--cleanup', 'KSIM-1_20261221T1200']]) {
+        const r = await run(argv, { deps: d, env: { ...ENV, DB_BACKEND } });
+        expect([r.code, r.err]).toEqual([1, 'refused: db_backend_not_postgres']);
+      }
+    }
+    expect(calls).toBe(0);
+  });
   it('signs for the origin the gateway verifies (resolveIngressOrigin), and refuses one it cannot use', async () => {
     const asked = [];
     const d = deps({ fetchImpl: async (url) => { asked.push(url); return { json: async () => null }; } });
     const args = ['--seed', '9311', '--reviewer-tokens', TOKENS];
-    await run(args, { deps: d, env: { KYA_HASH_KEY: KEY, KYA_INGRESS_ORIGIN: 'http://LOCALHOST:3001' } });
+    await run(args, { deps: d, env: { ...ENV, KYA_INGRESS_ORIGIN: 'http://LOCALHOST:3001' } });
     expect(asked).toEqual(['http://localhost:3001/api/kya/status']);
-    expect((await run(args, { deps: d, env: { KYA_HASH_KEY: KEY, KYA_INGRESS_ORIGIN: 'localhost:3001/x' } })).err).toBe('refused: config_invalid:origin');
+    expect((await run(args, { deps: d, env: { ...ENV, KYA_INGRESS_ORIGIN: 'localhost:3001/x' } })).err).toBe('refused: config_invalid:origin');
     expect(asked).toHaveLength(1);
   });
   it('refuses without Redis behind the ingress, an admin token or two usable, different reviewer tokens', async () => {
-    const env = { KYA_HASH_KEY: KEY, SAFETY_ADMIN_TOKEN: EVAL_ADMIN_TOKEN };
-    const up = (available = true) => deps({ fetchImpl: async () => ({ json: async () => ({ data: { ingress: { enabled: true }, replayStore: { available } } }) }) });
+    const env = ENV;
+    let asked = 0;
+    const up = (available = true) => deps({ fetchImpl: async () => { asked++; return { json: async () => ({ data: { ingress: { enabled: true }, replayStore: { available } } }) }; } });
     const go = async (tokens, e = env, d = up()) => (await run(['--seed', '9311', '--reviewer-tokens', tokens], { env: e, deps: d })).err;
     expect(await go(TOKENS, env, up(false))).toMatch(/^refused: replay_store_unavailable/);
-    expect(await go(TOKENS, { KYA_HASH_KEY: KEY })).toBe('refused: admin_token_missing');
+    expect(asked).toBe(1);
+    expect(await go(TOKENS, { ...ENV, SAFETY_ADMIN_TOKEN: undefined })).toBe('refused: admin_token_missing');
     expect(await go('/nonexistent/a,/nonexistent/b')).toBe('refused: reviewer_token_unreadable');
     expect(await go(`${file('empty', '\n')},${file('b2', EVAL_REVIEWER_TOKENS[1])}`)).toBe('refused: reviewer_token_invalid');
     expect(await go(`${file('c1', EVAL_REVIEWER_TOKENS[0])},${file('c2', EVAL_REVIEWER_TOKENS[0])}`)).toBe('refused: reviewer_tokens_identical');
+    expect(asked).toBe(1);   // the tokens are checked before the gateway is asked
   });
-  it('--cleanup counts, then deletes; the kept live run needs --include-kept; --status only counts', async () => {
+  it.each(['KSIM-3030_20261221T1200', 'KSIM-3031_20261221T1200'])('--cleanup counts, then deletes; the kept run %s needs --include-kept; --status only counts', async (kept) => {
     const db = fakeQueryDb();
-    const kept = 'KSIM-3030_20261221T1200';
     await db.insert('kya_operators', 'operator_id', 'o', { operatorId: 'o', runId: kept, simulated: true });
     const d = deps({ getDbOps: () => db });
     const refused = await run(['--cleanup', kept], { deps: d });
@@ -100,7 +114,7 @@ describe('kya:simulate CLI', () => {
 describe('kya:simulate CLI, a whole run against an in-process gateway on a virtual clock', () => {
   let virtual; let gateway;
   const now = () => virtual;
-  const env = () => ({ KYA_HASH_KEY: KEY, SAFETY_ADMIN_TOKEN: EVAL_ADMIN_TOKEN, KYA_INGRESS_ORIGIN: gateway.origin });
+  const env = () => ({ ...ENV, KYA_INGRESS_ORIGIN: gateway.origin });
   // the gateway reports its replay store as the real one does; everything else is what it answers
   const d = () => deps({ getDbOps: () => gateway.db, fetchImpl: fetch, sleep: async (ms) => { virtual += ms; } });
   const args = (seed) => ['--seed', String(seed), '--minutes', '10', '--speed', '30', '--reviewer-tokens', TOKENS];
@@ -112,7 +126,7 @@ describe('kya:simulate CLI, a whole run against an in-process gateway on a virtu
     expect(first.err).toBe('');
     expect(first.code).toBe(0);
     const [plan, result] = first.out.split('\n').map(l => JSON.parse(l));
-    expect(result).toMatchObject({ runId: plan.runId, problems: {}, analyst: { failed: 0 }, labels: gateway.db.tables.get('kya_ground_truth').size });
+    expect(result).toMatchObject({ runId: plan.runId, problems: {}, floorHeld: true, allExpected: true, acceptedAttacks: 0, verifiedLate: {}, benign: { verifiedRate: 1 }, analyst: { failed: 0 }, labels: gateway.db.tables.get('kya_ground_truth').size });
     expect(result.verdicts.refused).toBe(2);
     for (const secret of [KEY, EVAL_ADMIN_TOKEN, ...EVAL_REVIEWER_TOKENS, 'PRIVATE KEY']) expect(first.out + first.err).not.toContain(secret);
     virtual = NOW;

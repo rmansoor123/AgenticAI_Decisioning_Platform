@@ -11,7 +11,7 @@ vi.mock('../replay.js', () => ({ replayKyaPlan: async () => { throw new Error('r
 const { runFloorEvaluation, writeReportOnce, FLOOR_REPORT } = await import('../floor-eval.js');
 const { main } = await import('../floor-eval-cli.js');
 const { KYA_FLOOR_SEEDS, KYA_KEPT_SEEDS, assertK1Seed, isReservedForLaterPhases } = await import('../seeds.js');
-const { FLOOR_SEEDS, KEPT_LIVE_SEED, isReservedSeed } = await import('../../../services/kya/simulator/seed-rules.js');
+const { FLOOR_SEEDS, KEPT_SEEDS, isReservedSeed } = await import('../../../services/kya/simulator/seed-rules.js');
 
 const FLOOR = [...KYA_FLOOR_SEEDS];
 const newFile = () => path.join(mkdtempSync(path.join(tmpdir(), 'kyafloor-')), 'r.json');
@@ -47,7 +47,7 @@ describe('KYA floor evaluation, refusals', () => {
     for (const s of [3011, 3030, 3031, 3047, 9311]) { expect(isReservedForLaterPhases(s)).toBe(false); expect(isReservedSeed(s)).toBe(false); }
     for (let s = 0; s <= 9999; s++) if (isReservedSeed(s) !== isReservedForLaterPhases(s)) throw new Error(`the two rules differ at ${s}`);
     expect(FLOOR_SEEDS).toEqual(KYA_FLOOR_SEEDS);
-    expect(KEPT_LIVE_SEED).toBe(KYA_KEPT_SEEDS.live);
+    expect(KEPT_SEEDS).toEqual(Object.values(KYA_KEPT_SEEDS));
     await expect(runFloorEvaluation({ seeds: [3201], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
     await expect(runFloorEvaluation({ seeds: [9311, 3101], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
     expect(touched).toEqual([]);

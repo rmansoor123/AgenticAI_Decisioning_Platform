@@ -21,15 +21,15 @@ export const EVAL_ADMIN_TOKEN = 'kya-eval-admin-token';
 export const EVAL_REVIEWER_TOKENS = Object.freeze(['kya-eval-reviewer-token-a-0001', 'kya-eval-reviewer-token-b-0002']);
 const REVIEWERS = new Map(EVAL_REVIEWER_TOKENS.map((t, i) => [t, { reviewerId: `kya-eval-${'ab'[i]}`, active: true }]));
 
-/** The KYA routes as the gateway mounts them, in process on `clock`. */
-export async function startOfflineGateway({ clock, secret = EVAL_SECRET }) {
+/** The KYA routes as the gateway mounts them, in process on `clock`. `before`: middleware in front of the ingress (tests). */
+export async function startOfflineGateway({ clock, secret = EVAL_SECRET, before = (_req, _res, next) => next() }) {
   const db = fakeQueryDb({ recordCalls: false });
   const audits = [];
   const built = buildKyaServices({ getDb: () => db, secret, origin: 'http://127.0.0.1:0', config: loadIngressConfig(), getStreaming: () => null, getRedis: () => null, isRedisAvailable: () => false, getAudit: () => ({ record: async (e) => { audits.push(e); } }), clock, nonceStore: new MemoryNonceStore({ clock }) });
   const runtime = { ...built, coreStatus: { enabled: true, reason: null }, ingressStatus: { enabled: true, reason: null } };
   const getRuntime = () => runtime;
   const app = express();
-  app.use('/api/kya/agent', ...kyaRawBodyParsers());
+  app.use('/api/kya/agent', before, ...kyaRawBodyParsers());
   app.use(express.json({ limit: '100kb' }));
   app.use('/api/kya/agent', createKyaIngressRouter({ getRuntime, enabled: () => true }));
   app.use('/api/kya', createKyaAnalystRouter({ getRuntime, getReviewerStore: () => ({ resolve: async (t) => REVIEWERS.get(t) ?? null }), adminWrite: requireSafetyAdmin({ getToken: () => EVAL_ADMIN_TOKEN }) }));

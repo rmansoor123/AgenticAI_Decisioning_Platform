@@ -153,7 +153,7 @@ describe('simulated analyst', () => {
   it('anything but an activated operator is a failed review; review never throws', async () => {
     for (const answers of [
       [new Error(`bad header ${TOKENS[0]}`)], [{ status: 500, json: {} }], [{ text: true }], [rec('constructor')], [rec('approve'), { status: 401, json: {} }], [rec('approve'), { json: null }],
-      [rec('approve'), done('pending', false)], [rec('review'), done('pending', true), done('pending', true)], [rec('review'), done('pending', true), done('active', true)], [rec('review'), done('pending', true), { status: 409, json: {} }]
+      [rec('approve'), done('pending', false)], [rec('review'), done('active', false)], [rec('review'), done('pending', true), done('pending', true)], [rec('review'), done('pending', true), done('active', true)], [rec('review'), done('pending', true), { status: 409, json: {} }]
     ]) {
       const { analyst } = analystWith(answers);
       expect(await analyst.review('KOP-A')).toEqual({ activated: false });

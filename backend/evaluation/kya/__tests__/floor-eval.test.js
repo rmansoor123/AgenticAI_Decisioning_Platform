@@ -58,6 +58,19 @@ describe('KYA floor evaluation', () => {
     expect(scoreOutcomes(plan, [...perfect(), answer(id, 'invalid', ['replay'])]).problems).toEqual([`${id}:outcome_duplicate`]);
     expect(scoreOutcomes(plan, [...perfect(), answer('S-999999', 'verified', [])]).problems).toEqual(['S-999999:label_missing']);
   });
+  it('a late attack that verified is named; it is an accepted attack unless its refusal depends on the clock', () => {
+    const late = { status: 200, verdict: 'verified', codes: [], lagMs: 100 };
+    for (const kind of ATTACKS) {
+      const timed = ['expired_key', 'rotated_out_key', 'replay', 'clock_skew'].includes(kind);
+      const s = scoreOutcomes(plan, withOne(attack(kind).stepId, late));
+      expect(problemCounts(s.problems)).toEqual({ lag_exceeded: 1, [`attack_verified_late:${kind}`]: 1 });
+      expect([kind, s.acceptedAttacks, s.verifiedLate, s.floorHeld, s.allExpected]).toEqual([kind, timed ? 0 : 1, { [kind]: 1 }, false, false]);
+    }
+    const unknown = scoreOutcomes(plan, withOne(attack('forged_signature').stepId, { ...late, lagMs: null }));
+    expect(problemCounts(unknown.problems)).toEqual({ lag_unrecorded: 1, 'attack_verified_late:forged_signature': 1 });
+    const benign = plan.labels.find(l => l.class === 'benign');
+    expect(scoreOutcomes(plan, withOne(benign.stepId, { lagMs: 100 }))).toMatchObject({ problems: [`${benign.stepId}:lag_exceeded`], acceptedAttacks: 0, verifiedLate: {} });
+  });
   it('a run without labels, without an attack kind, without benign traffic or with a broken label never passes', () => {
     const score = (labels) => scoreOutcomes({ labels }, perfect(labels));
     for (const labels of [[], plan.labels.filter(l => l.class !== 'attack'), plan.labels.filter(l => l.kind !== 'replay'), plan.labels.filter(l => l.class !== 'benign')]) expect(verdictOf(score(labels))).toEqual([false, false, false]);

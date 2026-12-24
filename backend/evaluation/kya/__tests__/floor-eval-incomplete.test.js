@@ -12,7 +12,9 @@ const cases = {
   'a step without an outcome': [(r) => ({ ...r, outcomes: r.outcomes.slice(1) }), /:missing/],
   'a transport error': [(r) => ({ ...r, outcomes: r.outcomes.map((o, i) => (i === 5 ? { ...o, status: 0, error: 'ECONNRESET' } : o)) }), /:ECONNRESET/],
   'a failed analyst review': [(r) => ({ ...r, analyst: { ...r.analyst, failed: 1 } }), /run:analyst_review_failed/],
-  'a request that was not logged': [(r) => ({ ...r, outcomes: r.outcomes.map((o, i) => (i === 5 ? { ...o, requestId: null } : o)) }), /run:request_log_incomplete/]
+  'a request that was not logged': [(r) => ({ ...r, outcomes: r.outcomes.map((o, i) => (i === 5 ? { ...o, requestId: null } : o)) }), /run:request_log_incomplete/],
+  'a request log that was cut off': [(r) => ({ ...r, stores: { ...r.stores, requests: { listSince: async (...a) => ({ ...await r.stores.requests.listSince(...a), truncated: true }) } } }), /run:request_log_incomplete/],
+  'an attack that verified late': [(r) => { const o = r.outcomes.findLast(x => x.codes?.includes('signature_invalid')); return { ...r, outcomes: r.outcomes.map(x => (x === o ? { ...x, status: 200, verdict: 'verified', codes: [], lagMs: 9e9 } : x)) }; }, /attack_verified_late:\w+.*accepted attacks: 1/]
 };
 describe('KYA floor evaluation, incomplete runs', () => {
   it('the same replay unchanged is complete', async () => expect((await evaluate((r) => r)).floorHeld).toBe(true));

@@ -6,8 +6,8 @@
  * ingress enabled), enrols principals in process (the simulated account system) on Postgres, acts as the analyst through the
  * analyst API (SAFETY_ADMIN_TOKEN + two reviewer token files: never printed), and writes the run's labels to kya_ground_truth
  * only after the last request. Refuses: K2-K4 seeds, the offline floor seeds, missing KYA_HASH_KEY, a non-Postgres db, a
- * missing migration 030, a gateway whose ingress is off. A run with a step that cannot be scored (skipped, no answer, too
- * late) or a failed review writes its labels, says run_incomplete and exits 1. Output: counts and codes only.
+ * missing migration 030, a gateway whose ingress is off. At the end the stored run is scored exactly as kya:floor-live
+ * does it (score.js): a step that cannot be scored (skipped, no answer, too late) or a failed review is run_incomplete, exit 1. Output: counts and codes only.
  */
 import 'dotenv/config';
 import { readFileSync } from 'fs';
@@ -22,12 +22,13 @@ import { createKyaStores } from '../stores.js';
 import { PrincipalService } from '../principals.js';
 import { planRun, PLAN_DEFAULTS, SPEED_MAX } from './plan.js';
 import { simRunIdFor, MAX_SEED } from './ids.js';
-import { runPlan, answerClass, outcomeProblem } from './runner.js';
+import { runPlan, answerClass } from './runner.js';
+import { scoreOutcomes, scoreStoredRun, problemCounts, summaryOf, failureOf, exitCodeOf } from './score.js';
 import { httpTransport } from './agent-client.js';
 import { createHttpAnalyst } from './analyst-client.js';
 import { GroundTruthStore } from './ground-truth-store.js';
 import { cleanupRun, countRunRows, isKeptRun } from './cleanup.js';
-import { FLOOR_SEEDS, KEPT_LIVE_SEED, isReservedSeed } from './seed-rules.js';
+import { FLOOR_SEEDS, KEPT_SEEDS, isReservedSeed } from './seed-rules.js';
 
 const DEFAULT_SPEED = 10;
 export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed ${DEFAULT_SPEED}] [--dry-run]
@@ -38,9 +39,10 @@ export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens 
   --reviewer-tokens   two files, each holding one per-reviewer token (npm run safety:reviewers); the analyst steps need two reviewers
   --dry-run           plan and print the counts; no DB, no HTTP
   --cleanup RUN       count, then delete the run's rows from the seven kya_* tables
-  --include-kept      allow --cleanup of the kept live run (seed ${KEPT_LIVE_SEED})
+  --include-kept      allow --cleanup of a kept run (seeds ${KEPT_SEEDS.join(', ')})
   --status RUN        print the run's row counts per table
-Exit code: 0 done; 1 refused, failed or run_incomplete (its labels are written, but the run cannot be scored).
+Exit code: 0 done, and for a run: no attack accepted, each refused for its own reason, every benign request verified; 2 the
+run is complete but not that; 1 refused, failed or run_incomplete (its labels are written, but the run cannot be scored).
 Free: no LLM. Needs KYA_HASH_KEY, DB_BACKEND=postgres, migration 030; a run also needs SAFETY_ADMIN_TOKEN and the gateway running with KYA_INGRESS_ENABLED=true.`;
 const FLAGS = Object.freeze({ seed: 'value', minutes: 'value', speed: 'value', 'reviewer-tokens': 'value', 'dry-run': 'boolean', cleanup: 'value', 'include-kept': 'boolean', status: 'value' });
 /** What a reviewer token looks like (reviewer-store.js resolves 20-200 characters), and what a header can carry. */
@@ -108,9 +110,10 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
   const key = resolveKyaHashKey(env);
   if (!key.ok) return refuse(key.reason);
   try {
+    if (env.DB_BACKEND !== 'postgres') return refuse('db_backend_not_postgres');   // before the factory: for any other value it creates a SQLite file
     const d = deps ?? await defaultDeps();
     await d.initializeDb();
-    if (d.getDbBackendType() !== 'postgres') return refuse('db_backend_not_postgres');
+    if (d.getDbBackendType() !== 'postgres') return refuse('db_backend_not_postgres');   // it falls back when Postgres does not answer
     const getDb = d.getDbOps;
     try { await getDb().count('kya_requests'); } catch (e) { return refuse(isMissingKyaTable(e) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(e)}`); }
     if (opts.mode !== 'run') {
@@ -120,12 +123,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     }
     const origin = resolveIngressOrigin(env);   // the origin the gateway verifies: a raw setting could make every signature wrong
     if (!origin) return refuse('config_invalid:origin');
-    const st = await d.fetchImpl(`${origin}/api/kya/status`, { redirect: 'error', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }).then(r => r.json()).catch(() => null);
-    if (st?.data?.ingress?.enabled !== true) return refuse('ingress_disabled (start the gateway with KYA_INGRESS_ENABLED=true)');
-    if (st.data.replayStore?.available === false) return refuse('replay_store_unavailable (no signed request can verify without Redis)');
     if (!env.SAFETY_ADMIN_TOKEN) return refuse('admin_token_missing');
     let reviewerTokens;
     try { reviewerTokens = readReviewerTokens(opts.tokenFiles); } catch (e) { return refuse(safeErrorCode(e)); }
+    const st = await d.fetchImpl(`${origin}/api/kya/status`, { redirect: 'error', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }).then(r => r.json()).catch(() => null);
+    if (st?.data?.ingress?.enabled !== true) return refuse('ingress_disabled (start the gateway with KYA_INGRESS_ENABLED=true)');
+    if (st.data.replayStore?.available === false) return refuse('replay_store_unavailable (no signed request can verify without Redis)');
     const plan = planOf(minute());
     if (Object.values(await countRunRows({ getDb, runId: plan.runId })).some(n => n > 0)) return refuse('run_exists (a run id is one seed and one minute: wait a minute, or clean it up)');
     const startMs = now() + 1000;
@@ -135,16 +138,17 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     out(JSON.stringify({ runId: plan.runId, counts: plan.counts, realSeconds: Math.round(plan.windowMs / opts.speed / 1000) }));
     const until = async (ms) => { for (let w = ms - now(); w > 0; w = ms - now()) await d.sleep(Math.ceil(w)); };
     const outcomes = await runPlan({ plan, origin, send: httpTransport(origin), clock: { now, until }, toTime, analyst, principals });
-    const labels = await new GroundTruthStore({ getDb }).writeLabels(plan.runId, plan.labels, outcomes);
-    const byStep = new Map(outcomes.map(o => [o.stepId, o]));
-    const problems = tally([...plan.labels.map(l => outcomeProblem(byStep.get(l.stepId))).filter(Boolean), ...Array(analyst.stats.failed).fill('analyst_review_failed')]);
+    // the stored labels say what only this process knows (the run's problems); then the run is read back and scored
+    const seen = scoreOutcomes(plan, outcomes, { found: Array(analyst.stats.failed).fill('run:analyst_review_failed') });
+    const labels = await new GroundTruthStore({ getDb }).writeLabels(plan.runId, plan.labels, outcomes, { problems: problemCounts(seen.problems) });
+    const score = await scoreStoredRun({ getDb, runId: plan.runId });
     out(JSON.stringify({
       runId: plan.runId, requests: outcomes.length, verdicts: tally(outcomes.map(o => (o.skipped ? `skipped:${o.skipped}` : answerClass(o) ?? `http_${o.status}`))),
-      labels, analyst: analyst.stats, maxLagMs: outcomes.reduce((m, o) => Math.max(m, o.lagMs ?? 0), 0), problems
+      labels, analyst: analyst.stats, maxLagMs: outcomes.reduce((m, o) => Math.max(m, o.lagMs ?? 0), 0), ...summaryOf(score)
     }));
-    if (Object.keys(problems).length === 0) return 0;
-    err(`run_incomplete: ${Object.entries(problems).map(([k, n]) => `${k}=${n}`).join(', ')}`);
-    return 1;
+    const failure = failureOf(score, 'run_incomplete');
+    if (failure) err(failure);
+    return exitCodeOf(score);
   } catch (e) { err(`failed: ${safeErrorCode(e)}`); return 1; }
 }
 

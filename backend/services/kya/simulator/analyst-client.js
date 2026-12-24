@@ -2,7 +2,7 @@
 // recommendation through the admin API and activates it through the analyst API (admin token + reviewer tokens), a second
 // reviewer when the API answers pendingSecondReview. Policy: never activate a `decline`. Tokens come from the caller (the
 // CLI reads them from files; never printed, never logged) and go to the origin only (a redirect is an error). review() never
-// throws: an unreadable answer, or one that does not say `active`, counts as failed, and a run with a failed review is
+// throws: an unreadable answer, or one that does not say `active`, counts as failed, as does a `review` operator that one reviewer could activate, and a run with a failed review is
 // incomplete.
 const TIMEOUT_MS = 10000;
 
@@ -24,6 +24,7 @@ export function createHttpAnalyst({ origin, adminToken, reviewerTokens, fetchImp
       if (rec !== 'approve' && rec !== 'review') return failed();
       const activate = (reviewer) => call('POST', `/operators/${operatorId}/activate`, { reviewer, body: { reasonCode: rec === 'approve' ? 'kyb_verified' : 'kyb_override_documented' } });
       let answer = await activate(reviewerTokens[0]);
+      if (rec === 'review' && answer?.pendingSecondReview !== true) return failed();   // one reviewer was enough: the two-person rule is broken
       if (answer?.pendingSecondReview === true) {
         stats.secondReviews++;
         answer = await activate(reviewerTokens[1]);
