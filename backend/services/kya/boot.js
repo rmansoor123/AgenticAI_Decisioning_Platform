@@ -89,6 +89,8 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
     if (!built?.verifier || !built.services?.stores || !built.nonceStore) throw fault('services_module_invalid');
   } catch (err) { return offRuntime(`config_invalid:${safeErrorCode(err)}`); }
 
+  if (mine.cancelled) built.stopRedisReconnect?.();
+
   const runtime = {
     ...built, monitor: null, coreStatus: { enabled: true, reason: null, keyId: key.keyId },   // keyId: withheld from the open status
     ingressStatus: ingressEnabled(env) ? { enabled: true, reason: null } : { enabled: false, reason: 'disabled_by_env' }
@@ -127,9 +129,11 @@ export function stopKyaServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log
 }
 
 async function stop(timeoutMs, say) {
+  getKyaRuntime()?.stopRedisReconnect?.();   // first, and without waiting: the gateway may close Redis next
   const work = async () => {
     if (job) { job.cancelled = true; await job.promise; }
     const runtime = getKyaRuntime();
+    runtime?.stopRedisReconnect?.();   // of a start that was still running
     const monitor = runtime?.monitor;
     if (!monitor) return 'idle';
     runtime.monitor = null;

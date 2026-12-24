@@ -9,6 +9,7 @@ import { PrincipalService } from './principals.js';
 import { MandateService } from './mandates.js';
 import { RedisNonceStore } from './nonce-store.js';
 import { RateLimiter } from './rate-limit.js';
+import { reconnectingRedis } from './redis-reconnect.js';
 import { PendingCap } from './pending-cap.js';
 import { KyaVerifier } from './verifier.js';
 import { KyaStreamMonitor } from './monitor.js';
@@ -18,12 +19,13 @@ export function buildKyaServices({ getDb, secret, origin, config, getStreaming, 
   const hasher = createKeyedHasher(secret);
   const stores = createKyaStores({ getDb });
   const publisher = new KyaPublisher({ getStreaming });
-  const nonces = nonceStore ?? new RedisNonceStore({ getRedis, isAvailable: isRedisAvailable, timeoutMs: config.redisTimeoutMs });
-  const rateLimiter = new RateLimiter({ getRedis, isAvailable: isRedisAvailable, limits: config.rateLimits, timeoutMs: config.redisTimeoutMs, clock });
+  const redis = reconnectingRedis({ getRedis, isRedisAvailable });
+  const nonces = nonceStore ?? new RedisNonceStore({ getRedis: redis.getRedis, isAvailable: redis.isRedisAvailable, timeoutMs: config.redisTimeoutMs });
+  const rateLimiter = new RateLimiter({ getRedis: redis.getRedis, isAvailable: redis.isRedisAvailable, limits: config.rateLimits, timeoutMs: config.redisTimeoutMs, clock });
   const registry = new RegistryService({ stores, hasher, publisher, getAudit, kybData: loadKybData(), pendingCap: new PendingCap({ stores, max: config.maxPendingOperators }), clock });
   const principals = new PrincipalService({ stores, hasher, publisher, clock });
   const mandates = new MandateService({ stores, hasher, publisher, nonceStore: nonces, clock });
   const verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter, registry, mandates, publisher, origin, simRunTags, clock });
-  return { verifier, publisher, nonceStore: nonces, rateLimiter, services: { stores, hasher, registry, principals, mandates } };
+  return { verifier, publisher, nonceStore: nonces, rateLimiter, stopRedisReconnect: redis.stop, services: { stores, hasher, registry, principals, mandates } };
 }
 export const createKyaMonitor = ({ stores, streaming }) => new KyaStreamMonitor({ stores, streaming });
