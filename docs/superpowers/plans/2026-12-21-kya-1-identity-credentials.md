@@ -83,7 +83,7 @@ Each: **decision** — why — cost if wrong.
 
 7. **Trust result and reason codes** (`agent-identity/reason-codes.js`): three disjoint catalogues — `INVALID_CODES` (structure, smuggling, window, signature, key status, replay, mandate and principal-statement failures), `UNVERIFIED_CODES` (`signature_missing`, `unknown_key`, `key_not_active`, `agent_not_active`, `operator_not_active`, `operator_suspended`, `operator_restricted_route`, `replay_check_unavailable`, `dependency_unavailable`), `INFO_CODES` (outcomes such as `reservation_ok`, `mandate_created`, `operator_restricted`). `trustResultOf(codes)`: any invalid → `invalid`; else any unverified → `unverified`; else `verified`; an unknown code throws (no silent pass). Response-only codes that never reach `kya_requests`: `ingress_disabled`, `kya_unavailable`, `route_unknown`, `body_too_large`, `body_unreadable`, `rate_limited`. An unregistered agent is `unverified` (spec §5: "unknown agent"), never `verified`. — Spec §5 trust result. — Cost if wrong: a code re-classed later changes stored verdicts only going forward (codes are stored, so history can be re-derived).
 
-8. **Replay.** The nonce is claimed only after the signature verified (a forged request cannot burn another key's nonce), under `kya:nonce:v1:<knc_ keyed hash of "<keyid>:<nonce>">` with `SET NX PX 65000` (TTL = 60 s past + 5 s future: as long as a request carrying it can be accepted), 50 ms timeout. `seen` → `invalid replay`; Redis not configured / not ready / error / timeout → `unverified replay_check_unavailable`. Principal revocation statements use the same store with `principal:<credentialId>:<nonce>` (`statement_replay`). — Spec §5 / R4. — Cost if wrong: with Redis down every signed request is `unverified` (fail-closed by design; logged once at boot and counted on `/status`).
+8. **Replay.** The nonce is claimed only after the signature verified (a forged request cannot burn another key's nonce), under `kya:nonce:v1:<knc_ keyed hash of "<keyid>:<nonce>">` with `SET NX PX 70000` (60 s past + 5 s future + 1 s because the window is judged in whole seconds + 4 s margin for the store's latency and clock: always longer than a request carrying it can be accepted), 50 ms timeout. `seen` → `invalid replay`; Redis not configured / not ready / error / timeout → `unverified replay_check_unavailable`. Principal revocation statements use the same store with `principal:<credentialId>:<nonce>` (`statement_replay`). — Spec §5 / R4. — Cost if wrong: with Redis down every signed request is `unverified` (fail-closed by design; logged once at boot and counted on `/status`).
 
 9. **Rate limits** (`config/kya-ingress-v1.json`): fixed 10 s windows, 120 requests per key id hash (`kkh_`), 1,200 per IP hash (`kip_`), Redis `INCR` + `PEXPIRE` (keys `kya:rl:v1:<kind>:<hash>:<bucket>`), in-memory fallback of ≤ 10,000 buckets per process when Redis is absent or failing. The IP limit applies before any parsing, the key limit right after the structural parse. A rate-limited request is answered `429 { verdict: 'unverified', codes: ['rate_limited'] }`, counted, **not logged** (flood bound). The simulator's busiest agent sends ≤ ~40 requests per 10 s at the default speed, and every simulated request shares the loopback IP — hence the IP limit. — R4. — Cost if wrong: thresholds are a priori; the live run reports `rateLimited` (expected 0).
 
@@ -95,7 +95,7 @@ Each: **decision** — why — cost if wrong.
 
 13. **Principal channel.** Principal credentials are enrolled by the platform's own account system — in K1 only in process (simulator CLI, tests, the integration suite), **no route**: the raw principal id becomes `principalHash` (`kpr_`, `KYA_HASH_KEY`) and `principalMask` (`BYR-…WXYZ`) and is never stored. A mandate is a principal-signed document `{ v: 1, credentialId, agentId, currency, perPurchaseCapCents, cumulativeCapCents, counterparties?, categories?, issuedAt, expiresAt, nonce }` (integers in cents ≤ 10,000,000, per-purchase ≤ cumulative, sorted unique scope lists ≤ 50, ISO-8601 UTC milliseconds, lifetime ≤ 90 d, at least one of counterparties / categories, currency in EUR/GBP/USD, categories from the KYA vocabulary), signed over `"kya-mandate-v1\n" + canonicalJson(doc)`; the agent presents it (`POST /api/kya/agent/mandates`, agent-signed); `mandateId = KMD-` + letters of `sha256(canonicalJson(doc))` (idempotent). Revocation is a principal-signed statement `{ v, mandateId, credentialId, revokedAt, nonce }` over `"kya-mandate-revocation-v1\n" + …` posted to `POST /api/kya/agent/mandates/:mandateId/revoke` (no agent signature: the principal's signature is the authentication; window 60 s / 5 s on `revokedAt`; nonce replay). Mandate edits = a new mandate plus a revocation. — Spec §4/§5/R7. — Cost if wrong: an enrolment route (with the account system's authentication) is a K2+ addition.
 
-14. **Reservation semantics.** `checkout` body exactly `{ mandateId, checkoutRef, amountCents, currency, counterparty, category }`; reservation id `KRS-` + letters of `sha256(mandateId:checkoutRef)`: the same `checkoutRef` with the same amount is `reservation_existing` (no second spend), with another amount `idempotency_conflict`. Scope checks (status, expiry at verification time, agent, currency, per-purchase cap, counterparty-or-category) and the cumulative cap run under the per-mandate lock (`keyed-lock.js`, in process, single gateway) together with revocation; ≤ 500 reservations per mandate (`reservations_full`). **K1 never releases a reservation** (no checkout outcome until K2/K4). The concurrency proof is at the service level on a slow memory db (guaranteed interleaving) with a lock-free control that overspends (the test can fail), plus 50 parallel HTTP checkouts end to end. — R7. — Cost if wrong: a second gateway instance would need a database-level reservation (documented known limit).
+14. **Reservation semantics.** `checkout` body exactly `{ mandateId, checkoutRef, amountCents, currency, counterparty, category }`; reservation id `KRS-` + letters of `sha256(mandateId:checkoutRef)`: the same `checkoutRef` with the same amount, counterparty and category is `reservation_existing` (no second spend), with any of the three different `idempotency_conflict` (amended 2026-12-23: comparing the amount alone let one reservation cover purchases from several counterparties). Scope checks (status, expiry at verification time, agent, currency, per-purchase cap, counterparty-or-category) and the cumulative cap run under the per-mandate lock (`keyed-lock.js`, in process, single gateway) together with revocation; ≤ 500 reservations per mandate (`reservations_full`). **K1 never releases a reservation** (no checkout outcome until K2/K4). The concurrency proof is at the service level on a slow memory db (guaranteed interleaving) with a lock-free control that overspends (the test can fail), plus 50 parallel HTTP checkouts end to end. — R7. — Cost if wrong: a second gateway instance would need a database-level reservation (documented known limit).
 
 15. **What is stored where.** `kya_requests` row: `requestId, ts, route, verdict, codes, keyId, keyRef, nonceHash, created, expires, components, operatorId, agentId, mandateId, reservationId, ref, httpStatus, verifyMs, totalMs, runId, simulated` — no body, no principal, no IP, no nonce. Operators: hashes + country + KYB codes. Keys: public JWK `{kty,crv,x}` only (any `d` refused at the JWK parser and stripped by the store). Mandates: masked principal, principal hash, scope, canonical document and signature (K4 evidence; admin only). Every store writes a fixed field list (`stores.js` `STORE_FIELDS`). Kafka and logs: ids and codes only (ruling 16). Admin views: masked principal, `keyRef`, counts of counterparties; the public JWKs only on the admin key directory. Ids: `KOP-`, `KAG-`, `KKY-`, `KPC-`, `KMD-`, `KRQ-`, `KRS-`, `KEV-`, `KGT-` + 16 letters A–P (hash-derived or random; never a digit run, never a label). — R8. — Cost if wrong: a field added later must be added to the whitelist and its test on purpose.
 
@@ -109,7 +109,7 @@ Each: **decision** — why — cost if wrong.
 
 20. **Evaluation.** `npm run kya:evaluate-floor` (free, offline): seeds 3011–3016 at the fixed anchor, 20 simulated minutes, through `evaluation/kya/replay.js` (the real ingress, admin and analyst routers on loopback HTTP; memory db, memory nonce store, memory rate limiter, test-only key, stub reviewer store). Metrics: per attack sent / verified / unverified / invalid / refused / expected-class met / codes; benign sent / verified by lookalike and refusal codes; malicious-operator requests apart; `floorHeld` (0 accepted attacks), `allExpected`, `benignVerifiedRate`, verify latency p50/p95. Write-once `reports/kya-floor-3011-3016.json` (`flag: 'wx'`, refused if it exists, before any work); any other allowed seed runs without writing; `write: true` with other seeds is refused; an incomplete run (missing / skipped outcome, transport error) throws `floor_eval_incomplete` and writes nothing; seeds 3101–3106 and 3201–3999 are refused (`seed_reserved_for_k2_k4`) by the evaluation, the simulator CLI (`seed-rules.js`, pinned equal) and the integration suite. Live: `npm run kya:floor-live -- --run-id KSIM-…` scores a live run from its labels and request rows (prints only). **Disclosure:** while writing, the plan-writer ran this plan's code in a scratch copy outside the repository on smoke seeds 9311–9313 and once on 3001–3006 (nothing committed); 3004 exposed the degenerate `keyid_swap` (ruling 19), which was fixed in the plan; all six then held the floor with every benign request verified. 3011–3016 are not a held-out set (K1 tunes nothing), so they remain the floor seeds. — R11. — Cost if wrong: the controller may move the floor to fresh seeds (e.g. 3011–3016) with one constant change. **Controller ruling (2026-12-23):** because of that disclosure the floor seeds are the fresh 3011–3016, never run while writing.
 
-21. **Cleanup by run.** `npm run kya:simulate -- --cleanup <runId>` deletes the run's rows from all seven tables exhaustively (`queryAllByRun`), refuses a run carrying a non-simulated row (`not_simulated`) and fails loudly if a row survives (`cleanup_stuck`). A request row inherits the run of its key's entity; rows with no entity (unknown keys, `apply`) take the `x-kya-sim-run` header when it matches `^KSIM-\d{1,4}_\d{8}T\d{4}$` (the header is on every simulated request, benign and attack alike, so it labels nothing). Not deleted (documented): audit entries (append-only by design), Redis nonce / rate keys (TTL ≤ 65 s / 20 s, keyed hashes only), Kafka events (retention). — R9/R13. — Cost if wrong: an attacker could tag its own unknown-key requests as a simulator run and have them cleaned with it; K1 has no real traffic.
+21. **Cleanup by run.** `npm run kya:simulate -- --cleanup <runId>` deletes the run's rows from all seven tables exhaustively (`queryAllByRun`), refuses a run carrying a non-simulated row (`not_simulated`) and fails loudly if a row survives (`cleanup_stuck`). A request row inherits the run of its key's entity; rows with no entity (unknown keys, `apply`) take the `x-kya-sim-run` header when it matches `^KSIM-\d{1,4}_\d{8}T\d{4}$` (the header is on every simulated request, benign and attack alike, so it labels nothing). Not deleted (documented): audit entries (append-only by design), Redis nonce / rate keys (TTL ≤ 70 s / 20 s, keyed hashes only), Kafka events (retention). — R9/R13. — Cost if wrong: an attacker could tag its own unknown-key requests as a simulator run and have them cleaned with it; K1 has no real traffic.
 
 22. **API and Overview (R12).** Open: `GET /api/kya/status` (whitelisted components: core, ingress, verifier counts and code counts, latency, replay store, rate limits, publisher, monitor; the hash key id withheld) and `GET /api/kya/overview?hours=` (snap up to 1/6/24/168/720; counts by status of operators, agents, keys, credentials, mandates; KYB queue counts; requests by verdict, route and top 12 codes; verify p50/p95; 20 s single-flight cache; ≤ 20,000 request rows, `truncated`). Admin read: `/operators[?status]`, `/kyb-queue`, `/operators/:operatorId` (operator, agents, keys), `/operators/:operatorId/key-directory` (JWKs, Web Bot Auth draft shape, `verification: 'unverified'`), `/agents[?operatorId]` (with keys: `keyRef`, role, status, validity), `/mandates[?status&agentId]` (masked principal, scope summary with counterparty count, spent, reservation count), `/requests[?hours&verdict]` (codes). Strict query validation (400 with a fixed message), KYA OFF → 503 with its reason (`migrationRequired` for 030). No WebSocket event. — R12. — Cost if wrong: none.
 
@@ -117,7 +117,7 @@ Each: **decision** — why — cost if wrong.
 
 24. **Env.** `.env` is touched only by Task 0 (R14). `.env.example` documents `KYA_HASH_KEY=` (required, 64 hex), `KYA_INGRESS_ENABLED=false`, `KYA_INGRESS_ORIGIN=` (default `http://localhost:${PORT}`), `KYA_STREAM_MONITOR=true`. 14b starts the gateway with `KYA_INGRESS_ENABLED=true` **on the command line** (the default stays off). — R4/R14. — Cost if wrong: none.
 
-25. **Snapshot rule (14b).** Policies (35 rows), modes, capability manifests and controls byte-identical with Task 0 (TS-ATO `metrics.production` may move: scheduled demoter, P3/P4 precedent). Whole-table counts of `pay_*`, `financial_ledger`, `risk_events`, `cases`, `auth_events`, `ato_actions`, `ato_campaigns`, `sellers`, `safety_verdicts` unchanged by K1; `kya_*` grow by exactly the kept run 3030's rows; `safety_audit_log` grows only by the listed entries (two `reviewer.added` if 14b creates reviewers, the live run's `kya.*` entries, the analyst spot checks). Redis: `kya:*` keys expire (≤ 65 s); Neo4j untouched.
+25. **Snapshot rule (14b).** Policies (35 rows), modes, capability manifests and controls byte-identical with Task 0 (TS-ATO `metrics.production` may move: scheduled demoter, P3/P4 precedent). Whole-table counts of `pay_*`, `financial_ledger`, `risk_events`, `cases`, `auth_events`, `ato_actions`, `ato_campaigns`, `sellers`, `safety_verdicts` unchanged by K1; `kya_*` grow by exactly the kept run 3030's rows; `safety_audit_log` grows only by the listed entries (two `reviewer.added` if 14b creates reviewers, the live run's `kya.*` entries, the analyst spot checks). Redis: `kya:*` keys expire (≤ 70 s); Neo4j untouched.
 
 26. **No risk event, no WS event, no policy.** K1 writes no `risk_events` row, publishes nothing on the WebSocket bus and registers no policy (spec §9's `risk_events` domain `kya` kinds are K2+).
 
@@ -857,7 +857,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes (Task 2): `KEY_ID_RE`, `publicKeyObjectOf` (`jwk.js`); `testKey`, `rawOf`, `joinedOf` (`__tests__/helpers.js`); `percentiles` (`account-security/stats.js:3`).
 - Produces:
-  - `signature-base.js`: `SIGNATURE_LABEL = 'sig1'`, `SIGNATURE_ALG = 'ed25519'`, `COMPONENTS_WITH_BODY`, `COMPONENTS_WITHOUT_BODY`, `PARAM_ORDER`, `WINDOW = { pastSec: 60, futureSec: 5, maxLifetimeSec: 300 }`, `NONCE_TTL_MS = 65000`, `NONCE_RE`, `componentsFor(hasBody)`, `serializeSignatureParams({ components, created, expires, nonce, keyid, alg? })`, `contentDigestOf(bytes)`, `buildSignatureBase({ components, values, paramsValue })`.
+  - `signature-base.js`: `SIGNATURE_LABEL = 'sig1'`, `SIGNATURE_ALG = 'ed25519'`, `COMPONENTS_WITH_BODY`, `COMPONENTS_WITHOUT_BODY`, `PARAM_ORDER`, `WINDOW = { pastSec: 60, futureSec: 5, maxLifetimeSec: 300 }`, `NONCE_TTL_MS = 70000`, `NONCE_RE`, `componentsFor(hasBody)`, `serializeSignatureParams({ components, created, expires, nonce, keyid, alg? })`, `contentDigestOf(bytes)`, `buildSignatureBase({ components, values, paramsValue })`.
   - `structured-fields.js`: `splitTopLevel(value)`, `parseSignatureInput(value) → { ok, code, value: { label, components, params, paramsValue } }`, `parseSignatureHeader(value, label) → { ok, code, value: Buffer(64) }`, `parseContentDigest(value) → { ok, code, value: Buffer(32) }`.
   - `signing.js`: `signRequest({ privateKey, method, targetUri, signatureAgent, body?, created, expires, nonce, keyid }) → { headers: { 'signature-agent', 'content-digest'?, 'signature-input', signature }, base }`, `signBytes(privateKey, bytes) → base64url`.
   - `verify-request.js`: `SIGNED_HEADERS`, `duplicatedSignedHeaders(rawHeaders) → names[]`, `parseSignedRequest({ method, targetUri, headers, rawHeaders, body }) → { codes: [] , parsed: { created, expires, nonce, keyid, alg, signatureAgent, components, signature, base } } | { codes: [code], parsed: null }`, `windowCodes({ created, expires }, nowSec) → codes[]`, `verifyEd25519({ base, signature, publicJwk }) → boolean` (never throws).
@@ -1055,7 +1055,9 @@ describe('window (spec §5: 60 s past, 5 s future, expires <= created + 300 s)',
     expect(windowCodes({ created: t, expires: t + 301 }, t)).toEqual(['expires_too_far']);
     expect(windowCodes({ created: t, expires: t + 10 }, t + 10)).toEqual(['signature_expired']);
     expect(WINDOW).toEqual({ pastSec: 60, futureSec: 5, maxLifetimeSec: 300 });
-    expect(NONCE_TTL_MS).toBe(65000);
+    expect(NONCE_TTL_MS).toBe(70000);
+    // created = now + 5 is still accepted at created + 60.999 s (whole seconds): 65.999 s after the first claim
+    expect(NONCE_TTL_MS).toBeGreaterThan((WINDOW.futureSec + WINDOW.pastSec + 1) * 1000);
   });
 });
 
@@ -1127,8 +1129,9 @@ export const COMPONENTS_WITHOUT_BODY = Object.freeze(['@method', '@target-uri', 
 export const PARAM_ORDER = Object.freeze(['created', 'expires', 'nonce', 'keyid', 'alg']);
 /** Spec §5: 60 s past, 5 s future, expires at most 300 s after created. */
 export const WINDOW = Object.freeze({ pastSec: 60, futureSec: 5, maxLifetimeSec: 300 });
-/** A nonce must be remembered for as long as a request carrying it can still be accepted (plan K1 ruling 8). */
-export const NONCE_TTL_MS = (WINDOW.pastSec + WINDOW.futureSec) * 1000;
+/** A nonce must be remembered for longer than a request carrying it can be accepted (plan K1 ruling 8): the window, one
+ *  second because it is judged in whole seconds, and a margin for the store's latency and clock. */
+export const NONCE_TTL_MS = (WINDOW.pastSec + WINDOW.futureSec + 1) * 1000 + 4000;
 export const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 export const componentsFor = (hasBody) => (hasBody ? COMPONENTS_WITH_BODY : COMPONENTS_WITHOUT_BODY);
@@ -1487,6 +1490,10 @@ describe('cumulative spend reservation (pure)', () => {
     expect(ok).toBe(33); expect(st.spentCents).toBe(990);
     expect(reserveSpend(st, { reservationId: 'KRS-0', amountCents: 30 }).codes).toEqual(['reservation_existing']);
     expect(reserveSpend(st, { reservationId: 'KRS-0', amountCents: 31 }).codes).toEqual(['idempotency_conflict']);
+    const one = { reservationId: 'KRS-S', amountCents: 10, counterparty: 'CP-A', category: 'home' };
+    const s1 = { ...base, ...reserveSpend(base, one).next };
+    expect(reserveSpend(s1, one).codes).toEqual(['reservation_existing']);
+    for (const diff of [{ amountCents: 11 }, { counterparty: 'CP-B' }, { category: 'toys' }]) expect(reserveSpend(s1, { ...one, ...diff }).codes).toEqual(['idempotency_conflict']);
     expect(reserveSpend({ ...base, reservations: { a: { amountCents: 1 } } }, { reservationId: 'b', amountCents: 1, maxReservations: 1 }).codes).toEqual(['reservations_full']);
     expect(base.spentCents).toBe(0);   // never mutated
   });
@@ -1567,11 +1574,12 @@ export const canonicalRevocationBytes = (doc) => Buffer.from(`${REVOCATION_DOMAI
 /** Scope of one purchase against a stored mandate (status, time, agent, currency, per-purchase cap, counterparty/category).
  *  The cumulative cap is reserveSpend's (it needs the serialised state). */
 export function scopeCodes(m, { agentId, amountCents, currency, counterparty, category, atMs }) {
+  // An agent that does not hold the mandate learns nothing else about it.
+  if (agentId !== m.agentId) return ['mandate_agent_mismatch'];
   const codes = [];
   if (m.status === 'revoked') codes.push('mandate_revoked');
   if (atMs >= Date.parse(m.expiresAt)) codes.push('mandate_expired');
   if (atMs < Date.parse(m.issuedAt) - MANDATE_LIMITS.futureSkewMs) codes.push('mandate_not_yet_valid');
-  if (agentId !== m.agentId) codes.push('mandate_agent_mismatch');
   if (currency !== m.scope.currency) codes.push('currency_mismatch');
   if (amountCents > m.scope.perPurchaseCapCents) codes.push('over_per_purchase_cap');
   const cps = m.scope.counterparties; const cats = m.scope.categories;
@@ -1584,16 +1592,17 @@ export function scopeCodes(m, { agentId, amountCents, currency, counterparty, ca
   return codes;
 }
 
-/** Pure cumulative-spend reservation. Idempotent per reservationId: the same amount again is `reservation_existing` (no
- *  second spend); a different amount is `idempotency_conflict`. Never mutates `state`. */
-export function reserveSpend(state, { reservationId, amountCents, checkoutRef, requestId, at, maxReservations = MANDATE_LIMITS.maxReservations }) {
+/** Pure cumulative-spend reservation. Idempotent per reservationId: the same purchase (amount, counterparty, category)
+ *  again is `reservation_existing` (no second spend); any difference is `idempotency_conflict`. Never mutates `state`. */
+export function reserveSpend(state, { reservationId, amountCents, counterparty, category, checkoutRef, requestId, at, maxReservations = MANDATE_LIMITS.maxReservations }) {
   const reservations = state.reservations || {};
   const existing = reservations[reservationId];
-  if (existing) return existing.amountCents === amountCents ? { codes: ['reservation_existing'], next: null, reservation: existing } : { codes: ['idempotency_conflict'], next: null, reservation: null };
+  const same = existing && existing.amountCents === amountCents && existing.counterparty === counterparty && existing.category === category;
+  if (existing) return same ? { codes: ['reservation_existing'], next: null, reservation: existing } : { codes: ['idempotency_conflict'], next: null, reservation: null };
   if (Object.keys(reservations).length >= maxReservations) return { codes: ['reservations_full'], next: null, reservation: null };
   const spent = Number(state.spentCents) || 0;
   if (spent + amountCents > state.cumulativeCapCents) return { codes: ['cumulative_cap_exceeded'], next: null, reservation: null };
-  const reservation = { amountCents, checkoutRef, requestId, at };
+  const reservation = { amountCents, counterparty, category, checkoutRef, requestId, at };
   return { codes: ['reservation_ok'], next: { spentCents: spent + amountCents, reservations: { ...reservations, [reservationId]: reservation } }, reservation };
 }
 ```
@@ -2730,7 +2739,7 @@ export class PrincipalService {
 // per (mandate, checkoutRef). K1 never releases a reservation (no checkout outcome feed until K2/K4: documented).
 import { verify } from 'crypto';
 import { publicKeyObjectOf } from '../../agents/core/agent-identity/jwk.js';
-import { WINDOW } from '../../agents/core/agent-identity/signature-base.js';
+import { WINDOW, NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js';
 import {
   validateMandateDocument, canonicalMandateBytes, mandateDigest, mandateCanonical, validateRevocation, canonicalRevocationBytes,
   scopeCodes, reserveSpend, MANDATE_LIMITS
@@ -2797,7 +2806,7 @@ export class MandateService {
     const m0 = await this.stores.mandates.get(mandateId);
     if (!m0) return { codes: ['mandate_not_found'] };
     if (m0.credentialId !== cred.credentialId) return { codes: ['statement_invalid'], m: m0 };
-    const claim = this.nonceStore ? await this.nonceStore.claim(this.hasher.hash('nonce', `principal:${cred.credentialId}:${st.nonce}`), (WINDOW.pastSec + WINDOW.futureSec) * 1000) : 'unavailable';
+    const claim = this.nonceStore ? await this.nonceStore.claim(this.hasher.hash('nonce', `principal:${cred.credentialId}:${st.nonce}`), NONCE_TTL_MS) : 'unavailable';
     if (claim === 'seen') return { codes: ['statement_replay'], m: m0 };
     if (claim !== 'claimed') return { codes: ['replay_check_unavailable'], m: m0 };
     return this.withLock(mandateId, async () => {
@@ -2824,7 +2833,7 @@ export class MandateService {
       const codes = scopeCodes(m, { agentId: agent.agentId, amountCents: body.amountCents, currency: body.currency, counterparty: body.counterparty, category: body.category, atMs: nowMs });
       if (codes.length) return { codes, ...out };
       const at = new Date(nowMs).toISOString();
-      const r = reserveSpend({ spentCents: m.spentCents, reservations: m.reservations, cumulativeCapCents: m.scope.cumulativeCapCents }, { reservationId, amountCents: body.amountCents, checkoutRef: body.checkoutRef, requestId, at });
+      const r = reserveSpend({ spentCents: m.spentCents, reservations: m.reservations, cumulativeCapCents: m.scope.cumulativeCapCents }, { reservationId, amountCents: body.amountCents, counterparty: body.counterparty, category: body.category, checkoutRef: body.checkoutRef, requestId, at });
       if (r.next) await this.stores.mandates.update({ ...m, ...r.next, updatedAt: at });
       return { codes: r.codes, ref: m.mandateId, ...(r.reservation ? { reservationId } : {}), ...out };
     });
@@ -2987,7 +2996,7 @@ describe('RedisNonceStore', () => {
     const s = new RedisNonceStore({ getRedis: () => r, isAvailable: () => true });
     expect(await s.claim('knc_' + 'a'.repeat(32), NONCE_TTL_MS)).toBe('claimed');
     expect(await s.claim('knc_' + 'a'.repeat(32), NONCE_TTL_MS)).toBe('seen');
-    expect(r.calls[0]).toEqual(['set', `${NONCE_PREFIX}:knc_${'a'.repeat(32)}`, 'PX', 65000, 'NX']);
+    expect(r.calls[0]).toEqual(['set', `${NONCE_PREFIX}:knc_${'a'.repeat(32)}`, 'PX', 70000, 'NX']);
   });
   it('not configured, not ready, an error or a hang are "unavailable" (the verifier answers unverified)', async () => {
     expect(await new RedisNonceStore({ getRedis: () => null, isAvailable: () => true }).claim('x', 1)).toBe('unavailable');
@@ -3243,7 +3252,7 @@ describe('the cumulative cap under concurrency (single gateway, per-mandate lock
 
 ```js
 // backend/services/kya/nonce-store.js — replay protection (spec §5, plan K1 R4, ruling 8): one Redis key per nonce hash,
-// SET NX PX with TTL = the acceptance window (65 s). claim() -> 'claimed' (first sight), 'seen' (a replay) or 'unavailable'
+// SET NX PX with TTL = NONCE_TTL_MS (70 s, longer than the acceptance window). claim() -> 'claimed' (first sight), 'seen' (a replay) or 'unavailable'
 // (Redis not configured / not ready / error / slower than timeoutMs): the verifier maps 'unavailable' to unverified
 // replay_check_unavailable — never verified. Keys hold keyed hashes only. Never logs a value.
 export const NONCE_PREFIX = 'kya:nonce:v1';
@@ -5387,7 +5396,7 @@ export function createHttpAnalyst({ origin, adminToken, reviewerTokens, fetchImp
 // K1 tables exhaustively (queryAllByRun). A non-simulated row carrying the run id stops the cleanup before anything is
 // deleted (not_simulated); a row that survives its delete stops it loudly (cleanup_stuck). Only kya_* rows of this run are
 // touched: kept Payments / ATO runs and other KYA runs survive by construction. Not deleted (documented): audit entries
-// (append-only by design), Redis nonce and rate keys (TTL <= 65 s / 20 s, keyed hashes only), Kafka events (retention).
+// (append-only by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, keyed hashes only), Kafka events (retention).
 import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
 import { KYA_TABLES } from '../tables.js';
 import { RUN_ID_RE } from '../constants.js';
@@ -6333,7 +6342,7 @@ export async function assertKyaGatewayStopped({ streaming, suite, port = process
 
   Cases (each `it`):
   1. **The floor live on the production stack:** `runPlan` with the real clock (`toTime = start + at / 30`), the HTTP analyst and `built.services.principals`; `scoreOutcomes(plan, outcomes)`: `problems` empty, `floorHeld`, `allExpected`, every benign step verified; log `[kya-1] floor …` with per-attack codes and the verifier's `verifyMs` p50/p95.
-  2. **Replay across real Redis:** take one verified checkout's sent request and resend it → `invalid`, `['replay']`; `PTTL` of its nonce key (`kya:nonce:v1:knc_…`, built with the test hasher from `keyid:nonce`) is in (0, 65000]; a `SCAN` of `kya:*` finds no key containing a raw nonce, key id, IP or `BYR-`.
+  2. **Replay across real Redis:** take one verified checkout's sent request and resend it → `invalid`, `['replay']`; `PTTL` of its nonce key (`kya:nonce:v1:knc_…`, built with the test hasher from `keyid:nonce`) is in (0, 70000]; a `SCAN` of `kya:*` finds no key containing a raw nonce, key id, IP or `BYR-`.
   3. **Redis unavailable → never verified:** a second `buildKyaServices` with `isRedisAvailable: () => false` on the same Postgres: a freshly signed `whoami` of an activated agent answers `unverified`, `['replay_check_unavailable']`.
   4. **The cumulative cap on Postgres:** a fresh mandate (cap 1000, per purchase 500) of an active agent; 40 parallel HTTP checkouts of 30 cents → exactly 33 `reservation_ok`, the stored `spentCents` 990.
   5. **At rest:** every `kya_*` row of the run has only its `STORE_FIELDS` keys (ground truth: its own keys); no row contains a `BYR-` id (masks `BYR-…` allowed in `principalMask` only), a legal name of the catalogue, a registry number, a `.test` domain, `"d":`, `PRIVATE KEY`, a dotted IPv4 or a nonce; `kya_requests` rows have no body field.
@@ -6342,7 +6351,7 @@ export async function assertKyaGatewayStopped({ streaming, suite, port = process
   8. **Routes:** open `/api/kya/status` and `/api/kya/overview` contain no id pattern of the run and no key id; admin routes without the token → 401.
   9. **Policies and controls:** `snapshotSafety` equals the start (35 policies; TS-ATO `metrics.production` may differ — strip it as P3 did); the audit collector holds exactly the simulated analyst's `kya.operator_activated` / `kya.operator_approval_recorded` entries (one per call, codes only) and `safety_audit_log` count is unchanged.
   10. **Whole tables:** all non-KYA counts equal the start; `kya_*` counts grew by exactly the run's `countRunRows`.
-  11. **Cleanup:** write the labels (`GroundTruthStore.writeLabels`), then `cleanupRun({ getDb, runId })` → `countRunRows` all zero; `kya_*` whole-table counts back to the start; kept KYA runs and Payments kept runs unchanged; Redis keys of the run remain until their TTL (≤ 65 s; logged).
+  11. **Cleanup:** write the labels (`GroundTruthStore.writeLabels`), then `cleanupRun({ getDb, runId })` → `countRunRows` all zero; `kya_*` whole-table counts back to the start; kept KYA runs and Payments kept runs unchanged; Redis keys of the run remain until their TTL (≤ 70 s; logged).
 
   `afterAll`: close the HTTP server, stop the test consumers, unsubscribe the bus probe, run the cleanup if a case failed before 11, `closeRedis()`.
 
@@ -6379,7 +6388,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 - [ ] **Step 4: Gateway boot with the ingress on (command line only).** The user stops the running gateway; start it from the repo root with `KYA_INGRESS_ENABLED=true` in the process environment (not in `.env`). Expect `[kya] core on (key id …; ingress on; replay store …; monitor on)` and unchanged `[safety]`, ATO and `[payments]` lines (the replay-store part may say "redis not ready yet" while ioredis is still connecting at that instant; `/api/kya/status` `replayStore.available` must read `true` before Step 6). Snapshot policies / modes / manifests / controls: byte-identical with Task 0 (35 rows; TS-ATO `metrics.production` may differ); `safety_audit_log` unchanged by the boot; `kya.requests` and `kya.registry` exist (`kafka-topics --list`). `/api/kya/status` → core on, ingress on, no key id in the body.
 - [ ] **Step 5: Reviewers.** Use two existing per-reviewer token files if the controller holds them; else `npm run safety:reviewers -- --command add --id kya1-a --out "$SCRATCH/kya1-a.token"` and the same for `kya1-b` (two permanent `reviewer.added` entries; recorded).
 - [ ] **Step 6: The floor evaluation (once, write-once).** `npm run kya:evaluate-floor` → `backend/evaluation/kya/reports/kya-floor-3011-3016.json`; record `floorHeld`, `allExpected`, totals, per-attack codes, benign by lookalike, malicious-operator counts, verify p50/p95; whole-table counts and Redis `DBSIZE` unchanged by it (offline); commit `eval(kya): K1 cryptographic floor on 3011-3016 (run once, write-once)`.
-- [ ] **Step 7: Live kept run.** `npm run kya:simulate -- --seed 3030 --reviewer-tokens "$SCRATCH/kya1-a.token,$SCRATCH/kya1-b.token"` (20 simulated minutes at speed 10 ≈ 2 real minutes). Record: the CLI's verdict counts and analyst stats; `npm run kya:floor-live -- --run-id KSIM-3030_<ts>` (floorHeld, allExpected, per-attack codes, benign refusals, malicious-operator counts, **verify p50/p95 on Postgres + Redis — spec target p95 < 10 ms, recorded whatever it is**); `/api/kya/status` (verifier counts, `rateLimited` (expected 0), replay store claimed / seen / unavailable, rate limits on redis, publisher published / failed, monitor matched / unmatched); `/api/kya/overview?hours=1` (counts); `redis-cli --scan --pattern 'kya:*' | wc -l` and two sampled `PTTL`s (≤ 65000 / ≤ 20000) with key shapes (hash prefixes only); audit entries by type since Task 0 (`kya.operator_activated`, `kya.operator_approval_recorded`: one per analyst call).
+- [ ] **Step 7: Live kept run.** `npm run kya:simulate -- --seed 3030 --reviewer-tokens "$SCRATCH/kya1-a.token,$SCRATCH/kya1-b.token"` (20 simulated minutes at speed 10 ≈ 2 real minutes). Record: the CLI's verdict counts and analyst stats; `npm run kya:floor-live -- --run-id KSIM-3030_<ts>` (floorHeld, allExpected, per-attack codes, benign refusals, malicious-operator counts, **verify p50/p95 on Postgres + Redis — spec target p95 < 10 ms, recorded whatever it is**); `/api/kya/status` (verifier counts, `rateLimited` (expected 0), replay store claimed / seen / unavailable, rate limits on redis, publisher published / failed, monitor matched / unmatched); `/api/kya/overview?hours=1` (counts); `redis-cli --scan --pattern 'kya:*' | wc -l` and two sampled `PTTL`s (≤ 70000 / ≤ 20000) with key shapes (hash prefixes only); audit entries by type since Task 0 (`kya.operator_activated`, `kya.operator_approval_recorded`: one per analyst call).
 - [ ] **Step 8: Analyst spot checks (through the API, the two reviewer tokens).** On one benign operator of the kept run: restrict → `kya.operator_restricted`; reinstate (one reviewer) → `kya.operator_reinstated`; suspend → reinstate with reviewer A (`pendingSecondReview: true`, `kya.operator_approval_recorded`) then reviewer B (`kya.operator_reinstated`); revoke one agent key on the platform's initiative → `kya.key_revoked`; the same reviewer twice → `409 second_reviewer_required`; without the reviewer token → `401 reviewerRequired`. Each call exactly one audit entry (listed by seq).
 - [ ] **Step 9: WebSocket check and cleanup.** A `*` subscriber (the P1 13b script) during a second run (`--seed 3031`): 0 matches for `KOP-`, `KAG-`, `KMD-`, `KRQ-`, `KKY-`, `KPC-`, `BYR-`, `KSIM-3031`, `kya.`. Then `npm run kya:simulate -- --cleanup KSIM-3031_<ts>`; `--status` all zero.
 - [ ] **Step 10: Integration.** The user stops the gateway (the guard enforces it): `npm run test:integration:kya`; record the `[kya-1]` lines. Restart the gateway with `KYA_INGRESS_ENABLED=true`; note the monitor's `unmatched` (the re-read integration events; nothing to clean).
