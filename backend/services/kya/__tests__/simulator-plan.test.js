@@ -3,7 +3,7 @@
 // timing that separates attacks from benign traffic. Smoke seeds only.
 import { describe, it, expect } from 'vitest';
 import { sign, verify } from 'crypto';
-import { planRun, buildWorld, ATTACKS, LOOKALIKES, EXPECTED_CODE, PLAN_DEFAULTS, expectedOf, expectedCodesOf, meetsExpectedCode } from '../simulator/plan.js';
+import { planRun, buildWorld, ATTACKS, LOOKALIKES, EXPECTED, EXPECTED_CODE, PLAN_DEFAULTS, expectedOf, expectedCodeOf, meetsExpectedCode } from '../simulator/plan.js';
 import { simRunIdFor, principalIdFor, agentRefFor, checkoutRefFor, counterpartyFor, nonceFor, stepIdFor, MAX_SEED } from '../simulator/ids.js';
 import { deriveKeyPair } from '../simulator/keys.js';
 import { APPLICATIONS, CATEGORY_POOL } from '../simulator/catalog.js';
@@ -73,6 +73,8 @@ describe('simulator plan', () => {
     for (const minutes of [9, 121, 10.5]) expect(() => planRun({ runId: RUN, seed: 9311, minutes })).toThrow(/minutes_out_of_range/);
     expect(() => buildWorld({ runId: RUN, seed: 9311, ...PLAN_DEFAULTS, benign: 14 })).toThrow(/world_too_large/);
     expect(() => planRun({ runId: RUN, seed: 9311, benign: 1 })).toThrow(/world_too_small/);
+    for (const attacksPerKind of [0, 1, 2.5, '2', NaN]) expect(() => planRun({ runId: RUN, seed: 9311, attacksPerKind }), String(attacksPerKind)).toThrow(/attacks_per_kind_out_of_range/);
+    expect(planRun({ runId: RUN, seed: 9311, attacksPerKind: 3 }).counts.attacks).toBe(3 * ATTACKS.length);
     expect(() => planRun({ runId: RUN, seed: 9311, principals: 0 })).toThrow(/world_too_small/);
   });
   it('every K1 attack at least twice; every lookalike present; steps ordered in time, inside the window', () => {
@@ -95,27 +97,68 @@ describe('simulator plan', () => {
 });
 
 describe('simulator attacks are what their label says', () => {
-  it('every attack has expected codes from the real catalogue, in the class it is scored by', () => {
+  it('the expected class and code of every attack, by value, and from the real catalogue', () => {
+    expect(EXPECTED).toEqual({ unregistered_agent: 'unverified', oversize_body: 'refused' });
+    expect(EXPECTED_CODE).toEqual({
+      forged_signature: 'signature_invalid', wrong_key: 'signature_invalid', impersonation: 'signature_invalid', keyid_swap: 'signature_invalid',
+      revoked_key: 'key_revoked', expired_key: 'key_expired', rotated_out_key: 'key_rotated_out', replay: 'replay',
+      clock_skew: { past: 'created_too_old', future: 'created_in_future' }, unregistered_agent: 'unknown_key', alg_confusion: 'alg_unsupported',
+      component_mismatch: 'components_invalid', header_smuggling: 'header_duplicated', oversize_body: 'body_too_large'
+    });
     expect(Object.keys(EXPECTED_CODE).sort()).toEqual([...ATTACKS].sort());
-    for (const a of ATTACKS) for (const code of expectedCodesOf(a)) {
+    for (const a of ATTACKS) for (const skewSec of [-120, 30]) {
+      const code = expectedCodeOf({ variant: a, skewSec });
       if (expectedOf(a) === 'refused') expect(RESPONSE_ONLY_CODES, a).toContain(code);
       else expect(classOf(code), `${a} ${code}`).toBe(expectedOf(a));
     }
-    expect(expectedCodesOf('clock_skew')).toEqual(['created_too_old', 'created_in_future']);
-    expect(expectedCodesOf('forged_signature')).toEqual(['signature_invalid']);
-    expect(meetsExpectedCode('clock_skew', ['created_too_old', 'signature_expired'])).toBe(true);
-    expect(meetsExpectedCode('replay', ['signature_expired'])).toBe(false);
-    for (const bad of ['nope', 'constructor']) expect(() => expectedCodesOf(bad)).toThrow(/attack_unknown/);
+    expect(expectedCodeOf({ variant: 'clock_skew', skewSec: -120 })).toBe('created_too_old');
+    expect(expectedCodeOf({ variant: 'clock_skew', skewSec: 30 })).toBe('created_in_future');
+    for (const variant of ['nope', 'constructor', undefined]) expect(() => expectedCodeOf({ variant })).toThrow(/attack_unknown/);
+    for (const skewSec of [0, undefined, NaN]) expect(() => expectedCodeOf({ variant: 'clock_skew', skewSec })).toThrow(/skew_invalid/);
   });
-  it('a swap, a wrong key and an impersonation use another key; their victims are benign and never rotate', () => {
-    for (const { p, s } of labelled([...wide, ...edge]).filter(x => x.l.class === 'attack')) {
-      if (s.variant === 'keyid_swap') expect(s.swapTo).not.toBe(s.key);
-      if (s.variant === 'wrong_key' || s.variant === 'impersonation') expect(s.signWith).not.toBe(s.key);
-      if (s.kind === 'replay') continue;
-      expect(roleOf(p, s.agent)).toBe(s.variant === 'unregistered_agent' ? 'malicious_declined' : 'benign');
-      if (s.variant === 'rotated_out_key') continue;
-      const rotated = p.steps.find(x => x.kind === 'rotate_key').from;
-      expect([s.key, s.swapTo]).not.toContain(rotated);
+  it('an expected code is met only by that whole code in a list', () => {
+    expect(meetsExpectedCode({ expectedCode: 'created_too_old' }, ['created_too_old', 'signature_expired'])).toBe(true);
+    expect(meetsExpectedCode({ expectedCode: 'created_too_old' }, ['created_in_future'])).toBe(false);
+    expect(meetsExpectedCode({ expectedCode: 'replay' }, ['replay_check_unavailable'])).toBe(false);
+    for (const codes of ['replay', 'replay_check_unavailable', null, undefined]) expect(meetsExpectedCode({ expectedCode: 'replay' }, codes)).toBe(false);
+    for (const label of [{}, null, { expectedCode: null }]) expect(meetsExpectedCode(label, [undefined, null, 'replay'])).toBe(false);
+  });
+  it('every attack step has exactly the shape its label names (nothing missing, renamed or added)', () => {
+    const PURCHASE = ['principal', 'mandate', 'amountCents', 'currency', 'counterparty', 'category', 'checkoutRef', 'skewSec'];
+    const EXTRA = { wrong_key: ['signWith'], impersonation: ['signWith'], keyid_swap: ['swapTo'], unregistered_agent: ['unregistered'], clock_skew: ['skewSec'] };
+    const RAW = ['component_mismatch', 'oversize_body'];
+    for (const p of [...wide, ...edge]) {
+      const by = labelsOf(p);
+      const mains = new Set(p.steps.filter(s => s.kind === 'register_key' && s.key.endsWith(':k1')).map(s => s.key));
+      const known = new Set(p.steps.flatMap(s => (s.kind === 'register_key' ? [s.key] : s.kind === 'rotate_key' ? [s.from, s.to] : [])));
+      const rotate = p.steps.find(s => s.kind === 'rotate_key'); const revoke = p.steps.find(s => s.kind === 'revoke_key');
+      const short = p.steps.find(s => s.kind === 'register_key' && s.key.endsWith(':kt'));
+      const holders = { revoked_key: revoke, expired_key: short, rotated_out_key: { agent: rotate.agent, key: rotate.from } };
+      const attacks = p.steps.filter(s => s.variant !== undefined);
+      expect(attacks.map(s => s.stepId).sort()).toEqual(p.labels.filter(l => l.class === 'attack').map(l => l.stepId).sort());
+      const directions = [];
+      for (const s of attacks) {
+        const v = s.variant; const l = by.get(s.stepId); const own = `ag:${s.agent}:k1`; const at = `${p.seed} ${s.stepId} ${v}`;
+        expect(l, at).toEqual({ stepId: s.stepId, class: 'attack', kind: v, expectedCode: expectedCodeOf(s) });
+        if (v === 'replay') { expect(Object.keys(s).sort(), at).toEqual(['atMs', 'kind', 'of', 'stepId', 'variant']); expect(s.kind).toBe('replay'); continue; }
+        expect(v === 'unregistered_agent' ? ['whoami'] : RAW.includes(v) ? ['checkout_raw'] : ['checkout', 'whoami'], at).toContain(s.kind);
+        const keys = ['stepId', 'atMs', 'kind', 'variant', 'agent', 'key', ...(s.kind === 'whoami' ? [] : PURCHASE), ...(EXTRA[v] ?? [])];
+        expect(Object.keys(s).sort(), at).toEqual([...new Set(keys)].sort());
+        if (v !== 'clock_skew') expect(s.skewSec ?? 0, at).toBe(0);
+        if (holders[v]) { expect([s.agent, s.key], at).toEqual([holders[v].agent, holders[v].key]); continue; }
+        if (v === 'unregistered_agent') { expect(s.unregistered).toBe(true); expect(s.key, at).toMatch(/^stranger:\d+$/); expect(known.has(s.key)).toBe(false); expect(roleOf(p, s.agent)).toBe('malicious_declined'); continue; }
+        // the rest sign for a benign agent that never rotates, naming its own registered main key
+        expect(s.key, at).toBe(own); expect(mains.has(own)).toBe(true); expect(roleOf(p, s.agent)).toBe('benign'); expect(s.agent).not.toBe(rotate.agent);
+        if (v === 'wrong_key') { expect(s.signWith, at).toBe(`ag:${s.agent}:kt`); expect(known.has(s.signWith)).toBe(true); }
+        if (v === 'impersonation') { expect(s.signWith, at).toMatch(/^attacker:\d+$/); expect(known.has(s.signWith)).toBe(false); }
+        if (v === 'keyid_swap') {
+          expect(mains.has(s.swapTo), at).toBe(true); expect(s.swapTo).not.toBe(s.key); expect(s.swapTo).not.toBe(rotate.from);
+          expect(roleOf(p, Number(s.swapTo.split(':')[1]))).toBe('benign');
+        }
+        if (v === 'clock_skew') { expect([-120, 30], at).toContain(s.skewSec); directions.push(l.expectedCode); }
+      }
+      expect(directions.sort()).toEqual(['created_in_future', 'created_too_old']);
+      for (const v of ['unregistered_agent', 'impersonation']) expect(new Set(attacks.filter(s => s.variant === v).map(s => s.signWith ?? s.key)).size).toBe(2);
     }
   });
   it('a replay repeats a benign checkout that is still inside its signature window; no source is used twice', () => {
@@ -141,8 +184,7 @@ describe('simulator attacks are what their label says', () => {
       for (const s of p.steps.filter(x => x.variant)) {
         if (s.variant === 'rotated_out_key') { expect(s.key).toBe(rotate.from); expect(real(rotate.atMs + rotate.overlapMs, s.atMs)).toBeGreaterThanOrEqual(2.5 * S); }
         if (s.variant === 'expired_key') { expect(s.key).toBe(short.key); expect(real(short.atMs + short.validForMs, s.atMs)).toBeGreaterThanOrEqual(2 * S); }
-        if (s.variant === 'revoked_key') { expect(s.key).toBe(revoke.key); expect(s.atMs).toBeGreaterThan(revoke.atMs); }
-        if (s.variant === 'clock_skew') expect(s.skewSec < -WINDOW.pastSec || s.skewSec > WINDOW.futureSec + 1).toBe(true);
+        if (s.variant === 'revoked_key') { expect(s.key).toBe(revoke.key); expect(real(revoke.atMs, s.atMs)).toBeGreaterThanOrEqual(2.5 * S); }
       }
     }
   });
@@ -219,6 +261,22 @@ describe('simulator leaves no trace of the label', () => {
     const [a, o] = [attack, other].map(list => share(shopping(list), x => x.s.kind === 'whoami'));
     expect(Math.abs(a - o)).toBeLessThan(0.08);
   });
+  it('gift purchases do not mark benign traffic: attacks buy outside the usual categories as often', () => {
+    const buys = (list) => list.filter(x => ['checkout', 'checkout_raw'].includes(x.s.kind));
+    const [a, o] = [attack, other].map(list => share(buys(list), x => !x.p.world.agents[x.s.agent].categories.includes(x.s.category)));
+    expect(o).toBeGreaterThan(0.04);
+    expect(Math.abs(a - o)).toBeLessThan(0.04);
+  });
+  it('the time in the window does not mark attacks: those that need no earlier event arrive like benign shopping', () => {
+    const late = ['revoked_key', 'expired_key', 'rotated_out_key'];   // only possible after the key's end
+    const from = 120 * S;
+    const place = (x) => (x.s.atMs - from) / (x.p.windowMs - from);
+    const free = attack.filter(x => !late.includes(x.l.kind));
+    const shopping = other.filter(x => ['whoami', 'checkout'].includes(x.s.kind));
+    expect(free.every(x => place(x) >= 0 && place(x) < 1)).toBe(true);
+    for (let d = 0; d < 10; d++) { const [a, o] = [free, shopping].map(list => share(list, x => Math.floor(place(x) * 10) === d)); expect(Math.abs(a - o), `tenth ${d}`).toBeLessThan(0.04); }
+    for (const kind of late) expect(attack.some(x => x.l.kind === kind && place(x) > 0.95), kind).toBe(true);
+  });
   it('one checkout reference format, unique in a run, never carrying the step number or a label word', () => {
     for (const p of wide) {
       const refs = p.steps.filter(s => s.checkoutRef).map(s => s.checkoutRef);
@@ -238,12 +296,12 @@ describe('seed rules and ground truth', () => {
   it('writes one labelled row per step with the outcome of that step, and reads a run back', async () => {
     const db = fakeQueryDb();
     const store = new GroundTruthStore({ getDb: () => db });
-    const labels = [{ stepId: 'S-000001', class: 'attack', kind: 'replay' }, { stepId: 'S-000002', class: 'benign', kind: 'normal' }];
+    const labels = [{ stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay' }, { stepId: 'S-000002', class: 'benign', kind: 'normal' }];
     expect(KYA_TABLES[GROUND_TRUTH_TABLE]).toBe(GROUND_TRUTH_PK);
     expect(await store.writeLabels(RUN, labels, [{ stepId: 'S-000001', requestId: 'KRQ-A', status: 401 }])).toBe(2);
     const rows = (await store.listByRun(RUN)).sort((a, b) => a.stepId.localeCompare(b.stepId));
-    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', requestId: 'KRQ-A', status: 401 });
-    expect(rows[1]).toMatchObject({ requestId: null, status: null });
+    expect(rows[0]).toEqual({ labelId: labelIdFor(RUN, 'S-000001'), runId: RUN, simulated: true, stepId: 'S-000001', class: 'attack', kind: 'replay', expectedCode: 'replay', requestId: 'KRQ-A', status: 401 });
+    expect(rows[1]).toMatchObject({ expectedCode: null, requestId: null, status: null });
     expect(await store.listByRun(runOf(9312))).toEqual([]);
   });
   it('an unknown class or run id writes nothing', async () => {

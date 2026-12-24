@@ -17,22 +17,25 @@ export const ATTACKS = Object.freeze([
 /** The class the floor requires of each attack: never `verified`; most must be `invalid`; refused = answered before the verifier. */
 export const EXPECTED = Object.freeze({ unregistered_agent: 'unverified', oversize_body: 'refused' });
 export const expectedOf = (attack) => EXPECTED[attack] ?? 'invalid';
-const oneOf = (...codes) => Object.freeze(codes);
-/** The reason each attack must be refused for (any one of the listed codes; others may accompany it): the class alone would let
- *  it pass for a reason it does not test. Derived from the verifier's order: structure, window, key lookup, signature, key
- *  status, nonce. `body_too_large` is the body parser's answer (RESPONSE_ONLY_CODES in ingress.js). */
+/** The one reason each attack must be refused for (other codes may accompany it): the class alone would let it pass for a reason
+ *  it does not test. Derived from the verifier's order: structure, window, key lookup, signature, key status, nonce.
+ *  `clock_skew` depends on its direction. `body_too_large` is the body parser's answer (RESPONSE_ONLY_CODES in ingress.js). */
 export const EXPECTED_CODE = Object.freeze({
-  forged_signature: oneOf('signature_invalid'), wrong_key: oneOf('signature_invalid'), impersonation: oneOf('signature_invalid'), keyid_swap: oneOf('signature_invalid'),
-  revoked_key: oneOf('key_revoked'), expired_key: oneOf('key_expired'), rotated_out_key: oneOf('key_rotated_out'), replay: oneOf('replay'),
-  clock_skew: oneOf('created_too_old', 'created_in_future'), unregistered_agent: oneOf('unknown_key'), alg_confusion: oneOf('alg_unsupported'),
-  component_mismatch: oneOf('components_invalid'), header_smuggling: oneOf('header_duplicated'), oversize_body: oneOf('body_too_large')
+  forged_signature: 'signature_invalid', wrong_key: 'signature_invalid', impersonation: 'signature_invalid', keyid_swap: 'signature_invalid',
+  revoked_key: 'key_revoked', expired_key: 'key_expired', rotated_out_key: 'key_rotated_out', replay: 'replay',
+  clock_skew: Object.freeze({ past: 'created_too_old', future: 'created_in_future' }), unregistered_agent: 'unknown_key', alg_confusion: 'alg_unsupported',
+  component_mismatch: 'components_invalid', header_smuggling: 'header_duplicated', oversize_body: 'body_too_large'
 });
 const fault = (code) => Object.assign(new Error(code), { code });
-export function expectedCodesOf(attack) {
-  if (!Object.hasOwn(EXPECTED_CODE, attack)) throw fault('attack_unknown');
-  return EXPECTED_CODE[attack];
+/** The expected code of one attack step { variant, skewSec? }. planRun puts it on the step's label. */
+export function expectedCodeOf({ variant, skewSec }) {
+  if (!Object.hasOwn(EXPECTED_CODE, variant)) throw fault('attack_unknown');
+  if (variant !== 'clock_skew') return EXPECTED_CODE[variant];
+  if (!Number.isInteger(skewSec) || skewSec === 0) throw fault('skew_invalid');
+  return EXPECTED_CODE.clock_skew[skewSec < 0 ? 'past' : 'future'];
 }
-export const meetsExpectedCode = (attack, codes) => expectedCodesOf(attack).some(c => codes.includes(c));
+/** Whether an answer's `codes` (an array) hold the label's expected code, compared whole. A label without one is never met. */
+export const meetsExpectedCode = (label, codes) => typeof label?.expectedCode === 'string' && Array.isArray(codes) && codes.includes(label.expectedCode);
 export const LOOKALIKES = Object.freeze(['high_volume', 'gift_purchase', 'mandate_edit', 'clock_skew_inside', 'rotation_overlap', 'spare_key_before_revocation', 'short_key_before_expiry']);
 export const PLAN_DEFAULTS = Object.freeze({ minutes: 20, speed: 1, benign: 5, sloppy: 2, maliciousPass: 1, maliciousDeclined: 2, principals: 24, attacksPerKind: 2 });
 export const SPEED_MAX = 30;   // above it the margins around a key's end are shorter than the one-second precision of `created`
@@ -83,6 +86,7 @@ export function planRun({ runId, seed, ...opts }) {
   const o = { ...PLAN_DEFAULTS, ...opts };
   if (!Number.isInteger(o.minutes) || o.minutes < 10 || o.minutes > 120) throw fault('minutes_out_of_range');
   if (!Number.isInteger(o.speed) || o.speed < 1 || o.speed > SPEED_MAX) throw fault('speed_out_of_range');
+  if (!Number.isInteger(o.attacksPerKind) || o.attacksPerKind < 2) throw fault('attacks_per_kind_out_of_range');   // none would pass every floor check; one leaves out a skew direction
   const world = buildWorld({ runId, seed, ...o });
   const rng = createRng(`kya-plan:${seed}`);
   const windowMs = o.minutes * 60 * S;
@@ -151,16 +155,18 @@ export function planRun({ runId, seed, ...opts }) {
   }
   let checkoutN = 0;
   /** A purchase inside the scope of a mandate of agent `a` in force at `t` (null: it holds none). Benign shopping and attacks
-   *  both use it, so a purchase never shows which of them it is. */
-  const purchaseFor = (a, t) => {
+   *  both use it, so a purchase never shows which of them it is. A gift goes to an allowed counterparty, but is outside the
+   *  categories this agent usually buys; `needGift` takes the first chance of one. */
+  const purchaseFor = (a, t, needGift = false) => {
     const options = mandatesOf(a.ordinal);
     if (!options.length) return null;
     let { p, m } = rng.pick(options);
     const rep = replaced.get(m.key);
     if (rep && t >= rep.at) m = p.mandates.find(x => x.key === rep.by);
-    return { m, fields: {
+    const gift = Boolean(m.counterparties) && (needGift || rng.chance(0.2));
+    return { m, gift, fields: {
       principal: p.ordinal, mandate: m.key, amountCents: Math.min(m.perPurchaseCapCents, rng.int(5, 60) * 100), currency: m.currency,
-      counterparty: m.counterparties ? rng.pick(m.counterparties) : counterpartyFor(rng.int(0, COUNTERPARTY_POOL_SIZE - 1)), category: rng.pick(m.categories ?? a.categories)
+      counterparty: m.counterparties ? rng.pick(m.counterparties) : counterpartyFor(rng.int(0, COUNTERPARTY_POOL_SIZE - 1)), category: rng.pick(gift ? CATEGORY_POOL.filter(c => !a.categories.includes(c)) : m.categories ?? a.categories)
     } };
   };
   const inOverlap = (key, t) => key === rotatedKey && t >= rotationAt;
@@ -180,17 +186,14 @@ export function planRun({ runId, seed, ...opts }) {
       const t = slot + jitter();
       const key = keyFor(a, t);
       const kindOf = (other) => (a.highVolume ? 'high_volume' : other ?? (inOverlap(key, t) ? 'rotation_overlap' : 'normal'));
-      const purchase = purchaseFor(a, t);
+      const plain = !a.highVolume && !isMalicious(role);
+      const firstGift = plain && !seen.has('gift_purchase');
+      const purchase = purchaseFor(a, t, firstGift);
       const left = purchase ? purchase.m.cumulativeCapCents - (spent.get(purchase.m.key) || 0) : 0;
       if (left < 100) { add(t, 'whoami', { agent: a.ordinal, key }, roleLabel(role, kindOf())); continue; }
-      const { m, fields } = purchase;
+      const { m, gift, fields } = purchase;
       fields.amountCents = Math.min(left, fields.amountCents);
       spent.set(m.key, (spent.get(m.key) || 0) + fields.amountCents);
-      const plain = !a.highVolume && !isMalicious(role);
-      // a gift: from an allowed counterparty, but outside the categories this agent usually buys
-      const firstGift = plain && !seen.has('gift_purchase');
-      const gift = Boolean(m.counterparties) && (firstGift || rng.chance(0.2));
-      if (gift) fields.category = rng.pick(CATEGORY_POOL.filter(c => !a.categories.includes(c)));
       const skews = skewsFor(key, t);
       const skewed = skews.length > 0 && !(gift && firstGift) && ((plain && !seen.has('clock_skew_inside')) || rng.chance(0.1));
       const kind = kindOf(skewed ? 'clock_skew_inside' : gift ? 'gift_purchase' : undefined);
@@ -206,16 +209,18 @@ export function planRun({ runId, seed, ...opts }) {
   add(shopStart + 30 * S + jitter(), 'whoami', { agent: spareAgent.ordinal, key: `ag:${spareAgent.ordinal}:ks` }, benignLabel('spare_key_before_revocation'));
   add(shopStart + 40 * S + jitter(), 'whoami', { agent: shortAgent.ordinal, key: `ag:${shortAgent.ordinal}:kt` }, benignLabel('short_key_before_expiry'));
   // attacks
-  const lo = windowMs * 0.45; const hi = windowMs * 0.95;
-  const between = (from, to) => Math.round(from + rng.next() * (to - from));
+  /** Attacks arrive over the whole time benign agents shop; one that uses a dead key only from a margin after its end. */
+  const attackAt = (from = shopStart) => Math.floor(from + rng.next() * (windowMs - from));
+  const REPLAY_DELAYS = [2 * S, 30 * S];
   // never the agent that rotated: these attacks test the signature or the structure, on a key that is otherwise good
   const victims = active.filter(a => roleOf(a) === 'benign' && a !== rotationAgent);
   const holders = victims.filter(a => mandatesOf(a.ordinal).length);
   const strangers = world.agents.filter(a => roleOf(a) === 'malicious_declined');
-  if (!holders.length || sources.filter(c => c.t >= lo && c.t < hi - 60 * S).length < o.attacksPerKind) throw fault('world_too_small');
-  const attack = (kind, at, step) => add(at, step.kind, { ...step, variant: kind }, { class: 'attack', kind });
+  const capturable = sources.filter(c => c.t + REPLAY_DELAYS[1] + S <= windowMs);   // its replay still falls inside the window
+  if (!holders.length || capturable.length < o.attacksPerKind) throw fault('world_too_small');
+  const attack = (kind, at, step) => add(at, step.kind, { ...step, variant: kind }, { class: 'attack', kind, expectedCode: expectedCodeOf({ ...step, variant: kind }) });
   /** An attack on agent `a`: a purchase or a status call, in about the shares benign traffic has. */
-  const signedAttack = (kind, a, fields = {}, at = between(lo, hi)) => {
+  const signedAttack = (kind, a, fields = {}, at = attackAt()) => {
     const purchase = rng.chance(0.2) ? null : purchaseFor(a, at);
     const base = { agent: a.ordinal, key: `ag:${a.ordinal}:k1` };
     attack(kind, at, purchase ? { kind: 'checkout', ...base, ...purchase.fields, checkoutRef: checkoutRefFor(runId, checkoutN++), skewSec: 0, ...fields } : { kind: 'whoami', ...base, ...fields });
@@ -223,10 +228,10 @@ export function planRun({ runId, seed, ...opts }) {
   /** An attack that needs a body: a real mandate, counterparty and reference, as in any other checkout. */
   const rawAttack = (kind) => {
     const a = rng.pick(holders);
-    const at = between(lo, hi);
+    const at = attackAt();
     attack(kind, at, { kind: 'checkout_raw', agent: a.ordinal, key: `ag:${a.ordinal}:k1`, ...purchaseFor(a, at).fields, checkoutRef: checkoutRefFor(runId, checkoutN++), skewSec: 0 });
   };
-  const captured = rng.shuffle(sources.filter(c => c.t >= lo && c.t < hi - 60 * S)).slice(0, o.attacksPerKind);
+  const captured = rng.shuffle(capturable).slice(0, o.attacksPerKind);
   for (let i = 0; i < o.attacksPerKind; i++) {
     const first = i % 2 === 0;
     signedAttack('forged_signature', rng.pick(victims));
@@ -234,12 +239,12 @@ export function planRun({ runId, seed, ...opts }) {
     signedAttack('impersonation', rng.pick(victims), { signWith: `attacker:${i}` });
     const swapped = rng.pick(victims);
     signedAttack('keyid_swap', swapped, { swapTo: `ag:${rng.pick(victims.filter(a => a !== swapped)).ordinal}:k1` });   // onto the same key it would be a benign request
-    signedAttack('revoked_key', spareAgent, { key: `ag:${spareAgent.ordinal}:ks` }, between(spareRevokeAt + after(30 * S), hi));
-    signedAttack('expired_key', shortAgent, { key: `ag:${shortAgent.ordinal}:kt` }, between(keyTimes[`ag:${shortAgent.ordinal}:kt`] + shortLifeMs + after(60 * S), hi));
-    signedAttack('rotated_out_key', rotationAgent, { key: rotatedKey }, between(rotationAt + overlapMs + after(30 * S), hi));
-    attack('replay', captured[i].t + (first ? 2 * S : 30 * S) + jitter(), { kind: 'replay', of: captured[i].id });
+    signedAttack('revoked_key', spareAgent, { key: `ag:${spareAgent.ordinal}:ks` }, attackAt(spareRevokeAt + after(30 * S)));
+    signedAttack('expired_key', shortAgent, { key: `ag:${shortAgent.ordinal}:kt` }, attackAt(keyTimes[`ag:${shortAgent.ordinal}:kt`] + shortLifeMs + after(60 * S)));
+    signedAttack('rotated_out_key', rotationAgent, { key: rotatedKey }, attackAt(rotationAt + overlapMs + after(30 * S)));
+    attack('replay', captured[i].t + REPLAY_DELAYS[i % 2] + jitter(), { kind: 'replay', of: captured[i].id });
     signedAttack('clock_skew', rng.pick(victims), { skewSec: first ? -120 : 30 });
-    attack('unregistered_agent', between(lo, hi), { kind: 'whoami', agent: rng.pick(strangers).ordinal, key: `stranger:${i}`, unregistered: true });
+    attack('unregistered_agent', attackAt(), { kind: 'whoami', agent: rng.pick(strangers).ordinal, key: `stranger:${i}`, unregistered: true });
     signedAttack('alg_confusion', rng.pick(victims));
     rawAttack('component_mismatch');
     signedAttack('header_smuggling', rng.pick(victims));

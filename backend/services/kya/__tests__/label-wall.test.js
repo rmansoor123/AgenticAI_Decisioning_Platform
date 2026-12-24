@@ -42,8 +42,11 @@ describe('KYA label wall', () => {
   });
   it('no production module anywhere imports the KYA simulator or evaluation/kya', () => {
     const EVAL = path.join(BACKEND, 'evaluation/kya');
-    const files = ['agents', 'services', 'gateway', 'streaming', 'shared'].flatMap(d => listSourceFiles(path.join(BACKEND, d), { exclude: [SIM] }));
-    expect(files.length).toBeGreaterThan(300);
+    // everything under backend/ except generated reports and the evaluation, so a new directory is covered without a change here
+    const NOT_PRODUCTION = ['coverage', 'evaluation'].map(d => path.join(BACKEND, d));
+    const files = listSourceFiles(BACKEND, { exclude: [SIM, ...NOT_PRODUCTION] }).filter(f => /\.m?js$/.test(f));
+    const scannedDirs = new Set(files.map(f => path.relative(BACKEND, f).split(path.sep)[0]));
+    for (const d of ['agents', 'gateway', 'graph', 'mcp', 'services', 'shared', 'streaming', 'telemetry']) expect(scannedDirs, d).toContain(d);
     const walled = (to) => [SIM, EVAL].some(d => to === d || to.startsWith(d + path.sep));
     expect(files.flatMap(f => findImports(readFileSync(f, 'utf8')).filter(s => walled(resolveImport(f, s) || '')).map(s => `${path.relative(BACKEND, f)} -> ${s}`))).toEqual([]);
   });

@@ -1,7 +1,8 @@
 // backend/services/kya/simulator/ground-truth-store.js — THE KYA ground-truth module (plan K1 R10, ruling 19; label wall).
 // Only the simulator, evaluation/kya and their tests import it; the label-wall test proves no detection entry point reaches
 // it. One row per labelled plan step: { labelId, runId, simulated, stepId, class, kind,
-// requestId, status } (the outcome's request id and HTTP status, null without one).
+// expectedCode, requestId, status } (expectedCode: attacks only, else null; the outcome's request id and HTTP status, null
+// without one).
 import { createHash } from 'crypto';
 import { toUpperLetters } from '../../../agents/core/agent-identity/ids.js';
 import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
@@ -22,7 +23,7 @@ export class GroundTruthStore {
     let n = 0;
     for (const l of labels) {
       const labelId = labelIdFor(runId, l.stepId);
-      await this.getDb().insert(GROUND_TRUTH_TABLE, GROUND_TRUTH_PK, labelId, { labelId, runId, simulated: true, stepId: l.stepId, class: l.class, kind: l.kind, requestId: byStep.get(l.stepId)?.requestId ?? null, status: byStep.get(l.stepId)?.status ?? null });
+      await this.getDb().insert(GROUND_TRUTH_TABLE, GROUND_TRUTH_PK, labelId, { labelId, runId, simulated: true, stepId: l.stepId, class: l.class, kind: l.kind, expectedCode: l.expectedCode ?? null, requestId: byStep.get(l.stepId)?.requestId ?? null, status: byStep.get(l.stepId)?.status ?? null });
       n++;
     }
     return n;
