@@ -5034,6 +5034,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ### Task 12: The runner (live and offline through the real ingress), the simulated analyst, cleanup by run, the controller CLI, the offline replay, the write-once floor evaluation and the live floor report
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- From Task 11: build `checkout_raw` bodies from the step's own fields; score codes with `meetsExpectedCode`; derive the forged signature and the smuggled nonce per step (run, path and step), because values that depend only on run and path repeat within a run and would be refused, or recognised, for the wrong reason. Test that they are distinct within a run.
 - The CLIs take the ingress origin from `resolveIngressOrigin(env)` (Task 10's first commit), never from the raw variable: a non-canonical value would make every request `signature_invalid`. Test `http://LOCALHOST:3001`.
 - N22: `floor-live` with 0 labels or any problem prints `floor_eval_incomplete` and exits 1; otherwise exits 0 only if `floorHeld && allExpected`, else 2. Unit tests for the empty and the incomplete run.
 - N21: `expectedMet` requires `EXPECTED_CODE` as well as the class.
