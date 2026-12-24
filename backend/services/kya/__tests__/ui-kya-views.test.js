@@ -7,10 +7,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 globalThis.React = React;
 const { kyaRequest, kyaAdmin, kyaAnalystAction } = await import('../../../../src/components/kya/kyaApi.js');
-const { startLoad, loadedState, failedState, createFlight } = await import('../../../../src/components/kya/useKyaLoad.js');
+const { startLoad, loadedState, failedState } = await import('../../../../src/components/kya/useKyaLoad.js');
 const { errorText } = await import('../../../../src/components/kya/kyaFormat.js');
 const { default: KyaLoadError } = await import('../../../../src/components/kya/KyaLoadError.jsx');
 const { default: KyaReviewerBar } = await import('../../../../src/components/kya/KyaReviewerBar.jsx');
+const { createActionRunner } = await import('../../../../src/components/kya/kyaActions.js');
+const { default: KyaActionNotes } = await import('../../../../src/components/kya/KyaActionNote.jsx');
 const { default: AnalystActionForm } = await import('../../../../src/components/kya/AnalystActionForm.jsx');
 const { StatusGrid } = await import('../../../../src/components/kya/KyaStatusCard.jsx');
 const { RequestsTable } = await import('../../../../src/components/kya/KyaRequestsCard.jsx');
@@ -83,21 +85,63 @@ describe('KYA loading', () => {
     expect(failed).toEqual({ data: { n: 1 }, error: 'boom', loading: false });
     expect(loadedState({ n: 2 })).toEqual({ data: { n: 2 }, error: null, loading: false });
   });
-  it('a flight refuses a second submit until the first settled', async () => {
-    const flight = createFlight();
-    const gate = deferred();
-    const task = vi.fn(() => gate.promise);
-    const a = flight(task); const b = flight(task);
-    expect(task).toHaveBeenCalledTimes(1);
-    gate.reject(new Error('x'));
-    await expect(a).rejects.toThrow('x'); await b;
-    await flight(async () => 'again').then(v => expect(v).toBe('again'));
-  });
   it('the error note has a retry button and says when the data is stale', () => {
     expect(html(KyaLoadError, { error: null, onRetry: () => {} })).toBe('');
     expect(text(KyaLoadError, { error: 'boom', onRetry: () => {} })).toMatch(/boom.*Retry/);
     expect(text(KyaLoadError, { error: 'boom', onRetry: () => {} })).not.toMatch(/stale/);
     expect(text(KyaLoadError, { error: 'boom', stale: true, onRetry: () => {} })).toMatch(/stale/);
+  });
+});
+
+describe('KYA analyst actions', () => {
+  const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+  const runner = () => { let records = {}; const r = createActionRunner((next) => { records = next; }); r.attach(); return { r, records: () => records }; };
+  const job = (request, more = {}) => ({ label: 'Suspend', subject: 'operator KOP-A', request, describe: (x) => `now ${x.status}`, ...more });
+  it('a second action on the same operator sends nothing until the first answered; another operator is free', async () => {
+    const { r, records } = runner();
+    const gate = deferred();
+    const request = vi.fn(() => gate.promise);
+    const first = r.run('KOP-A', job(request));
+    expect(await r.run('KOP-A', job(request))).toBe(false);
+    expect(await r.run('KOP-A/KKY-R', job(request, { group: 'KOP-A' }))).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(records()['KOP-A']).toMatchObject({ running: 'Suspend', group: 'KOP-A', note: null, started: 1, settled: 0 });
+    expect(await r.run('KOP-B', job(async () => ({ status: 'active' }), { subject: 'operator KOP-B' }))).toBe(true);
+    gate.resolve({ status: 'suspended' });
+    expect(await first).toBe(true);
+    expect(records()['KOP-A']).toMatchObject({ running: null, settled: 1, note: { ok: true, text: 'operator KOP-A: now suspended' } });
+  });
+  it('a failure stays until dismissed or until the same key answers again', async () => {
+    const { r, records } = runner();
+    const failing = job(() => Promise.reject(Object.assign(new Error('kya_store_timeout'), { status: 503 })), { label: 'Revoke key', subject: 'key KKY-A' });
+    await r.run('KKY-A', failing);
+    await r.run('KKY-B', job(async () => ({ status: 'revoked' }), { subject: 'key KKY-B' }));
+    expect(records()['KKY-A'].note).toEqual({ ok: false, text: 'key KKY-A: Revoke key failed. The database did not answer in time.' });
+    const gate = deferred();
+    const again = r.run('KKY-A', job(() => gate.promise, { subject: 'key KKY-A' }));
+    expect(records()['KKY-A'].note.ok).toBe(false);
+    gate.resolve({ status: 'revoked' }); await again;
+    expect(records()['KKY-A'].note).toEqual({ ok: true, text: 'key KKY-A: now revoked' });
+    r.dismiss('KKY-A');
+    expect(records()['KKY-A'].note).toBeNull();
+    expect(records()['KKY-B'].note.ok).toBe(true);
+  });
+  it('after the page unmounted nothing is applied and the caller is told so', async () => {
+    const seen = vi.fn();
+    const r = createActionRunner(seen); r.attach();
+    const gate = deferred();
+    const run = r.run('KOP-A', job(() => gate.promise));
+    r.detach(); seen.mockClear();
+    gate.resolve({ status: 'suspended' });
+    expect(await run).toBe(false);
+    expect(seen).not.toHaveBeenCalled();
+  });
+  it('each result can be dismissed; a running one cannot', () => {
+    const records = { 'KOP-A': { running: 'Suspend', subject: 'operator KOP-A', note: null, started: 1 }, 'KKY-A': { running: null, subject: 'key KKY-A', note: { ok: false, text: 'key KKY-A: Revoke key failed.' }, started: 1 } };
+    const out = html(KyaActionNotes, { records, onDismiss: () => {} });
+    expect(out).toContain('operator KOP-A: Suspend is running');
+    expect(out).toContain('aria-label="Dismiss: key KKY-A"');
+    expect(out).not.toContain('aria-label="Dismiss: operator KOP-A"');
   });
 });
 
@@ -109,11 +153,14 @@ describe('KYA markup', () => {
     expect(out).toContain('revi…ue');
   });
   it('action forms have labelled controls and real buttons; no confirmation before it is asked for', () => {
-    const out = html(AnalystActionForm, { actions: ['suspend'], subject: 'operator KOP-A', pathFor: () => '/x', onResult: () => {} });
+    const out = html(AnalystActionForm, { actions: ['suspend'], subject: 'operator KOP-A', onSubmit: () => {} });
     expect(out).toContain('aria-label="Reason for operator KOP-A"');
     expect(out).toContain('type="button"');
     expect(out).toContain('aria-label="Suspend: operator KOP-A"');
     expect(out).not.toMatch(/Confirm/);
+    const busy = html(AnalystActionForm, { actions: ['suspend'], subject: 'operator KOP-A', running: 'Suspend', onSubmit: () => {} });
+    expect(busy).toMatch(/<select[^>]*disabled/);
+    expect(busy).toMatch(/Suspend is running/);
   });
   it('status: an absent component shows a dash, not zeros', () => {
     const out = text(StatusGrid, { s: { core: { enabled: false, reason: 'hash_key_missing' }, ingress: { enabled: false, reason: 'not_started' }, verifier: null, replayStore: null, rateLimits: null, events: null, monitor: { enabled: false, reason: 'core_off' } } });
@@ -137,11 +184,12 @@ describe('KYA markup', () => {
     expect(out).toMatch(/Waiting for a second reviewer: activate approved by r1/);
   });
   it('agents: a key can be revoked unless it is revoked already', () => {
-    const key = (keyRef, status, more = {}) => ({ keyRef, status, role: 'agent', validFrom: null, validTo: null, overlapUntil: null, revokedAt: null, revokedBy: null, revocationReason: null, ...more });
-    const out = html(AgentsTable, { agents: [{ agentId: 'KAG-A', operatorId: 'KOP-A', purpose: 'shopping', categories: ['books'], keys: [key('KKY-LIVE', 'rotated'), key('KKY-DEAD', 'revoked', { revokedBy: 'platform', revocationReason: 'abuse_reports' })] }], onResult: () => {} });
+    const key = (keyRef, status, more = {}) => ({ keyRef, status, expired: false, role: 'agent', validFrom: null, validTo: null, overlapUntil: null, revokedAt: null, revokedBy: null, revocationReason: null, ...more });
+    const out = html(AgentsTable, { agents: [{ agentId: 'KAG-A', operatorId: 'KOP-A', purpose: 'shopping', categories: ['books'], keys: [key('KKY-LIVE', 'rotated'), key('KKY-DEAD', 'revoked', { revokedBy: 'platform', revocationReason: 'abuse_reports' }), key('KKY-OLD', 'active', { expired: true })] }], records: {}, onRevoke: () => {} });
     expect(out).toContain('aria-label="Reason for key KKY-LIVE"');
     expect(out).not.toContain('aria-label="Reason for key KKY-DEAD"');
     expect(out).toContain('abuse_reports');
+    expect(out).toMatch(/active<\/span> <span[^>]*>expired/);
   });
   it('mandates: the mask as sent, the derived expired status, both scope lists', () => {
     const out = text(MandatesTable, { status: 'expired', rows: [{ mandateId: 'KMD-A', principal: 'BYR-…WXYZ', agentId: 'KAG-A', operatorId: 'KOP-A', status: 'expired', scope: { currency: 'USD', perPurchaseCapCents: 100, cumulativeCapCents: 1000, counterpartyCount: 2, categories: ['books'] }, spentCents: 500, reservationCount: 1, expiresAt: '2026-12-01T00:00:00.000Z', revokedAt: null }] });

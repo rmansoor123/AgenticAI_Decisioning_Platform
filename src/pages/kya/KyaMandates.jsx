@@ -3,9 +3,10 @@
 import { useState } from 'react'
 import { FileSignature } from 'lucide-react'
 import KyaLoadError from '../../components/kya/KyaLoadError'
+import KyaPager from '../../components/kya/KyaPager'
 import { kyaAdmin, hasAdminToken } from '../../components/kya/kyaApi'
 import { useKyaLoad } from '../../components/kya/useKyaLoad'
-import { STATUS_CLASS, fmtCents, spentRatio, scopeText } from '../../components/kya/kyaFormat'
+import { STATUS_CLASS, fmtCents, spentRatio, scopeText, PAGE_SIZE } from '../../components/kya/kyaFormat'
 import { fmtTime } from '../../components/ato/atoFormat'
 
 const FILTERS = ['active', 'revoked', 'expired']
@@ -25,7 +26,7 @@ export function MandatesTable({ rows, status }) {
             <td>{fmtTime(m.expiresAt)}</td>
           </tr>
         ))}
-        {rows.length === 0 && <tr><td colSpan={8} className="px-3 py-4 text-gray-500">No {status} mandates.</td></tr>}
+        {rows.length === 0 && <tr><td colSpan={8} className="px-3 py-4 text-gray-500">No {status} mandates on this page.</td></tr>}
       </tbody>
     </table>
   )
@@ -33,8 +34,9 @@ export function MandatesTable({ rows, status }) {
 
 export default function KyaMandates() {
   const [status, setStatus] = useState('active')
+  const [offset, setOffset] = useState(0)
   const admin = hasAdminToken()
-  const { data, error, loading, reload } = useKyaLoad(admin ? `/mandates?status=${status}&limit=200` : null, kyaAdmin)
+  const { data, error, loading, reload } = useKyaLoad(admin ? `/mandates?status=${status}&limit=${PAGE_SIZE}&offset=${offset}` : null, kyaAdmin)
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
@@ -47,15 +49,15 @@ export default function KyaMandates() {
       {!admin ? <p className="text-sm text-gray-500">Mandates need the admin token. Save it on the Review Queue page first.</p> : (
         <>
           <div className="flex flex-wrap items-center gap-1">
-            {FILTERS.map(s => <button key={s} type="button" aria-pressed={status === s} onClick={() => setStatus(s)} className={`rounded-md px-2 py-1 text-xs ${status === s ? 'bg-indigo-500/30 text-white' : 'text-gray-400 hover:text-white'}`}>{s}</button>)}
+            {FILTERS.map(s => <button key={s} type="button" aria-pressed={status === s} onClick={() => { setStatus(s); setOffset(0) }} className={`rounded-md px-2 py-1 text-xs ${status === s ? 'bg-indigo-500/30 text-white' : 'text-gray-400 hover:text-white'}`}>{s}</button>)}
             <button type="button" disabled={loading} onClick={reload} className="ml-2 rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50">Refresh mandates</button>
           </div>
           <KyaLoadError error={error} stale={Boolean(data)} busy={loading} onRetry={reload} />
           {!data && !error && <p className="text-sm text-gray-500">Loading mandates…</p>}
           {data && (
             <section className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/60">
-              {data.total > data.mandates.length && <p className="px-3 pt-2 text-xs text-gray-500">Showing {data.mandates.length} of {data.total}.</p>}
               <MandatesTable rows={data.mandates} status={data.status} />
+              <KyaPager offset={offset} shown={data.mandates.length} total={data.total} onPage={setOffset} />
             </section>
           )}
         </>

@@ -15,25 +15,17 @@ export function startLoad(request, onData, onError) {
   return () => { live = false }
 }
 
-/** `run(task)` does nothing while an earlier task has not settled (no double submit). */
-export function createFlight() {
-  let busy = false
-  return async (task) => {
-    if (busy) return undefined
-    busy = true
-    try { return await task() } finally { busy = false }
-  }
-}
-
-/** { data, error, loading, reload }. `path` null: nothing is requested. `request` must be a stable function. */
-export function useKyaLoad(path, request) {
+/** { data, error, loading, reload }. `path` null: nothing is requested. `request` must be a stable function. A new
+ *  `version` reads the same path again, keeping the data on screen. */
+export function useKyaLoad(path, request, version = 0) {
   const [state, setState] = useState(LOADING)
   const [tick, setTick] = useState(0)
   useResetOnChange(path, () => setState(LOADING))
+  useResetOnChange(version, () => setState(previous => ({ ...previous, loading: true })))
   useEffect(() => {
     if (!path) return undefined
     return startLoad(() => request(path), data => setState(loadedState(data)), err => setState(previous => failedState(previous, errorText(err))))
-  }, [path, request, tick])
+  }, [path, request, tick, version])
   const reload = useCallback(() => { setState(previous => ({ ...previous, loading: true })); setTick(t => t + 1) }, [])
   return { ...state, reload }
 }

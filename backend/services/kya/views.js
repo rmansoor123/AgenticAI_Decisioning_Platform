@@ -28,9 +28,11 @@ export function operatorView(o, nowMs) {
   };
 }
 export const agentView = (a) => ({ agentId: a.agentId, operatorId: a.operatorId, purpose: a.purpose, categories: list(a.categories), status: a.status, createdAt: a.createdAt, simulated: a.simulated === true });
-export const keyView = (k) => ({
+/** `expired` is the key-status rule at `nowMs`: an active or rotated key past `validTo` (its stored status does not change). */
+export const keyView = (k, nowMs) => ({
   keyRef: k.keyRef, role: k.role, operatorId: k.operatorId, agentId: k.agentId ?? null, status: k.status, validFrom: k.validFrom ?? null, validTo: k.validTo ?? null,
-  overlapUntil: k.overlapUntil ?? null, rotatedAt: k.rotatedAt ?? null, replacedBy: k.replacedBy ?? null, revokedAt: k.revokedAt ?? null, revokedBy: k.revokedBy ?? null, revocationReason: k.revocationReason ?? null, simulated: k.simulated === true
+  overlapUntil: k.overlapUntil ?? null, rotatedAt: k.rotatedAt ?? null, replacedBy: k.replacedBy ?? null, revokedAt: k.revokedAt ?? null, revokedBy: k.revokedBy ?? null, revocationReason: k.revocationReason ?? null, simulated: k.simulated === true,
+  expired: keyStatusCodes(k, { createdMs: nowMs }).includes('key_expired')
 });
 /** Counterparties are counted, never listed. A count of 0 or an empty category list: the mandate does not limit it. */
 export const mandateView = (m, nowMs) => ({

@@ -84,7 +84,8 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const stores = storesOf();
     const [o, agents, keys] = await Promise.all([stores.operators.get(operatorId), stores.agents.listWhere('operatorId', operatorId), stores.keys.listWhere('operatorId', operatorId)]);
     if (!o) throw new ApiError('operator_not_found', 404);
-    return { operator: operatorView(o, now()), agents: agents.map(agentView), keys: keys.map(keyView) };
+    const nowMs = now();
+    return { operator: operatorView(o, nowMs), agents: agents.map(agentView), keys: keys.map(k => keyView(k, nowMs)) };
   });
 
   get('/operators/:operatorId/key-directory', admin, async (req) => {
@@ -103,7 +104,8 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const shown = page(agents);
     // one read per operator on the page, not one per agent
     const keys = (await Promise.all([...new Set(shown.map(a => a.operatorId))].map(o => stores.keys.listWhere('operatorId', o)))).flat();
-    return { total: agents.length, agents: shown.map(a => ({ ...agentView(a), keys: keys.filter(k => k.agentId === a.agentId).map(keyView) })) };
+    const nowMs = now();
+    return { total: agents.length, agents: shown.map(a => ({ ...agentView(a), keys: keys.filter(k => k.agentId === a.agentId).map(k => keyView(k, nowMs)) })) };
   });
 
   get('/mandates', admin, async (req) => {

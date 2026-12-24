@@ -7,7 +7,7 @@ import { createKyaRouter } from '../api.js';
 import { createKyaAnalystRouter } from '../analyst-api.js';
 import { startKyaWorld } from './helpers/kya-world.js';
 import { buildKyaOverview } from '../overview.js';
-import { operatorView, keyDirectoryView, mandateView, requestView } from '../views.js';
+import { operatorView, keyView, keyDirectoryView, mandateView, requestView } from '../views.js';
 import { kyaRawBodyParsers, createKyaIngressRouter } from '../ingress.js';
 import { KyaError } from '../registry.js';
 import { createKyaStores } from '../stores.js';
@@ -452,5 +452,17 @@ describe('the overview under a slow or failing store', () => {
     await pause(40);
     expect(db.started).toBe(started);
     await s.close();
+  });
+});
+
+describe('key view: expired (the key-status rule, the server clock)', () => {
+  const at = Date.parse('2026-12-23T12:00:00.000Z');
+  const key = (more) => ({ keyRef: 'KKY-A', role: 'agent', operatorId: 'KOP-A', status: 'active', validFrom: '2026-12-01T00:00:00.000Z', validTo: '2027-01-01T00:00:00.000Z', ...more });
+  it('is true from validTo on for an active or rotated key, false otherwise', () => {
+    expect(keyView(key(), at).expired).toBe(false);
+    expect(keyView(key({ validTo: '2026-12-23T12:00:00.000Z' }), at).expired).toBe(true);
+    expect(keyView(key({ status: 'rotated', validTo: '2026-12-02T00:00:00.000Z' }), at).expired).toBe(true);
+    expect(keyView(key({ status: 'revoked', validTo: '2026-12-02T00:00:00.000Z' }), at).expired).toBe(false);
+    expect(keyView(key({ status: 'pending', validFrom: null, validTo: null }), at).expired).toBe(false);
   });
 });

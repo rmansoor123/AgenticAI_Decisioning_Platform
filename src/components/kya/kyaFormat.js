@@ -10,11 +10,29 @@ export const ANALYST_REASONS = Object.freeze(['kyb_verified', 'kyb_override_docu
 /** The analyst transitions of plan K1 ruling 11, by current status. */
 export const ACTIONS_FOR = Object.freeze({ pending: ['activate', 'suspend'], active: ['restrict', 'suspend'], restricted: ['reinstate', 'suspend'], suspended: ['reinstate'] })
 export const ACTION_LABELS = Object.freeze({ activate: 'Activate', restrict: 'Restrict', suspend: 'Suspend', reinstate: 'Reinstate', revoke: 'Revoke key' })
+/** A key's badge: the server's status, never in the colour of a usable key once the server says it has expired. */
+export const keyBadge = (k) => (k.expired ? { className: STATUS_CLASS.expired, note: 'expired' } : { className: STATUS_CLASS[k.status] ?? '', note: '' })
+
+export const PAGE_SIZE = 50
+const MAX_OFFSET = 10000   // the API refuses a larger one
+/** The pager of a list read with `offset`: its position text and the offsets of the pages beside it (null: none). */
+export function pageInfo({ offset, shown, total }) {
+  const next = offset + PAGE_SIZE
+  return {
+    text: shown > 0 ? `${offset + 1}–${offset + shown} of ${total}` : `none of ${total} on this page`,
+    prev: offset > 0 ? Math.max(0, offset - PAGE_SIZE) : null,
+    next: next < total && next <= MAX_OFFSET ? next : null
+  }
+}
+/** `pending` is the KYB queue: longest wait first (at most 200, no offset). The other lists are newest first, by page. */
+export const operatorsPath = (filter, offset) => (filter === 'pending' ? '/kyb-queue' : `/operators?limit=${PAGE_SIZE}&offset=${offset}${filter === 'all' ? '' : `&status=${filter}`}`)
+export const emptyRequestsText = (verdict) => `No ${verdict === 'all' ? '' : `${verdict} `}signed requests in this window.`
 /** Destructive actions ask for an in-page confirmation first. */
 export const needsConfirm = (action) => action === 'suspend' || action === 'revoke'
 export const CONFIRM_TEXT = Object.freeze({
   suspend: 'Its signed requests will no longer be accepted.',
-  revoke: 'The key stops working at once and cannot be restored.'
+  revoke: 'The key stops working at once and cannot be restored.',
+  revokeRoot: 'The operator can then no longer manage its keys, and a pending operator can no longer be activated. The key stops at once and cannot be restored.'
 })
 export const CODE_TEXT = Object.freeze({
   second_reviewer_required: 'This step needs a different reviewer: save the second reviewer\'s token and try again.',
@@ -69,6 +87,7 @@ export function errorText(e) {
   if (e?.reviewerRequired) return 'A valid reviewer token is required for this action (npm run safety:reviewers).'
   // 503 with adminRequired: no admin token is configured on the server, and its own message says so
   if (e?.adminRequired && e.status !== 503) return 'The admin token is missing or was rejected: save it on the Review Queue page, then retry.'
+  if (e?.status === 403) return 'The server refused this request: it is not allowed from here (403).'
   if (e?.migrationRequired) return CODE_TEXT.migration_030_missing
   const code = e?.message
   if (!code) return 'Request failed.'

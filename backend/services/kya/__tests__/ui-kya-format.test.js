@@ -2,14 +2,14 @@
 // kyaApi, no page padding, the reviewer token only as a header, reasons pinned to the backend list).
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText } from '../../../../src/components/kya/kyaFormat.js';
+import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, operatorsPath, emptyRequestsText, keyBadge } from '../../../../src/components/kya/kyaFormat.js';
 import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
 import { KYA_CODES } from '../public-codes.js';
 import { MANDATE_VIEW_STATUSES } from '../views.js';
 import { KEY_STATUSES } from '../../../agents/core/agent-identity/key-status.js';
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
-const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx'];
+const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'components/kya/KyaPager.jsx', 'components/kya/kyaActions.js', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx'];
 
 describe('KYA UI helpers', () => {
   it('colour every operator, key and mandate status and every verdict', () => {
@@ -57,6 +57,25 @@ describe('KYA UI helpers', () => {
   it('a refused action failed; one without an answer is only unconfirmed', () => {
     expect(actionErrorNote('Suspend', { message: 'transition_not_allowed', status: 409 })).toBe('Suspend failed. Not allowed from the operator\'s current status.');
     expect(actionErrorNote('Revoke key', { message: 'Could not reach the server', status: 0 })).toBe('Revoke key was not confirmed: check the current status. Could not reach the server');
+  });
+  it('pages through the API offset, never past what it accepts', () => {
+    expect(PAGE_SIZE).toBe(50);
+    expect(pageInfo({ offset: 0, shown: 50, total: 120 })).toEqual({ text: '1–50 of 120', prev: null, next: 50 });
+    expect(pageInfo({ offset: 100, shown: 20, total: 120 })).toEqual({ text: '101–120 of 120', prev: 50, next: null });
+    expect(pageInfo({ offset: 50, shown: 0, total: 50 })).toEqual({ text: 'none of 50 on this page', prev: 0, next: null });
+    expect(pageInfo({ offset: 10000, shown: 50, total: 20000 }).next).toBeNull();
+  });
+  it('reads the pending operators from the queue (longest wait first), the others by page', () => {
+    expect(operatorsPath('pending', 0)).toBe('/kyb-queue');
+    expect(operatorsPath('active', 50)).toBe('/operators?limit=50&offset=50&status=active');
+    expect(operatorsPath('all', 0)).toBe('/operators?limit=50&offset=0');
+  });
+  it('names the verdict filter in the empty text; an expired key is never green; a 403 is a sentence', () => {
+    expect(emptyRequestsText('all')).toBe('No signed requests in this window.');
+    expect(emptyRequestsText('invalid')).toBe('No invalid signed requests in this window.');
+    expect(keyBadge({ status: 'active', expired: false })).toEqual({ className: STATUS_CLASS.active, note: '' });
+    expect(keyBadge({ status: 'active', expired: true })).toEqual({ className: STATUS_CLASS.expired, note: 'expired' });
+    expect(errorText({ message: 'Forbidden', status: 403 })).toBe('The server refused this request: it is not allowed from here (403).');
   });
   it('pages: React children only, requests through kyaApi, no page padding, tokens only via the helpers', () => {
     for (const f of FILES) {

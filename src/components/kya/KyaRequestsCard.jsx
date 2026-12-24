@@ -5,13 +5,13 @@ import { ScrollText } from 'lucide-react'
 import { kyaAdmin } from './kyaApi'
 import { useKyaLoad } from './useKyaLoad'
 import KyaLoadError from './KyaLoadError'
-import { VERDICT_CLASS, codesText } from './kyaFormat'
+import { VERDICT_CLASS, codesText, emptyRequestsText } from './kyaFormat'
 import { fmtTime } from '../ato/atoFormat'
 
 const WINDOWS = [[1, '1 h'], [24, '24 h'], [168, '7 d'], [720, '30 d']]
 const VERDICTS = ['all', ...Object.keys(VERDICT_CLASS)]
 
-export function RequestsTable({ rows }) {
+export function RequestsTable({ rows, verdict = 'all' }) {
   return (
     <table className="min-w-full text-left text-xs text-gray-300">
       <thead className="text-gray-500"><tr><th scope="col" className="py-2 pr-3">At</th><th scope="col" className="pr-3">Route</th><th scope="col" className="pr-3">Verdict</th><th scope="col" className="pr-3">Codes</th><th scope="col" className="pr-3">Key</th><th scope="col" className="pr-3">Agent</th><th scope="col">HTTP</th></tr></thead>
@@ -24,7 +24,7 @@ export function RequestsTable({ rows }) {
             <td className="pr-3 font-mono">{r.agentId ?? '—'}</td><td>{r.httpStatus ?? '—'}</td>
           </tr>
         ))}
-        {rows.length === 0 && <tr><td colSpan={7} className="py-4 text-gray-500">No signed requests in this window.</td></tr>}
+        {rows.length === 0 && <tr><td colSpan={7} className="py-4 text-gray-500">{emptyRequestsText(verdict)}</td></tr>}
       </tbody>
     </table>
   )
@@ -50,7 +50,7 @@ export default function KyaRequestsCard() {
         <div className="overflow-x-auto">
           {data.truncated && <p className="mb-2 text-xs text-amber-300">Only the newest requests of this window were read (truncated).</p>}
           {data.total > data.requests.length && <p className="mb-2 text-xs text-gray-500">Showing {data.requests.length} of {data.total}.</p>}
-          <RequestsTable rows={data.requests} />
+          <RequestsTable rows={data.requests} verdict={verdict} />
         </div>
       )}
     </section>
