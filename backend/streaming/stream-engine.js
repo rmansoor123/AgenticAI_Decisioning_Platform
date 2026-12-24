@@ -14,7 +14,7 @@ let eventBus = null;
 try {
   const mod = await import('../gateway/websocket/event-bus.js');
   eventBus = mod.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available; bridge disabled
 }
 
@@ -470,7 +470,7 @@ class StreamEngine {
           partition: result.partition,
           offset: result.offset
         });
-      } catch (err) {
+      } catch {
         // Swallow bridge errors so they never disrupt the streaming pipeline
       }
     }
@@ -528,7 +528,7 @@ class StreamEngine {
    */
   getConsumerGroups() {
     const groups = [];
-    for (const [compositeKey, group] of this.consumerGroups.entries()) {
+    for (const group of this.consumerGroups.values()) {
       groups.push({
         groupId: group.groupId,
         topicName: group.topic.name,

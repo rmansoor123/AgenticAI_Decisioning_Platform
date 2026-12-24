@@ -88,7 +88,7 @@ async function runTests() {
   let threw = false;
   try {
     await kb.addDocumentWithChunks('invalid-namespace', { text: 'test' });
-  } catch (e) {
+  } catch {
     threw = true;
   }
   assert(threw, 'Throws for invalid namespace');

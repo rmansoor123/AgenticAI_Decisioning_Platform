@@ -15,7 +15,7 @@ let eventBus = null;
 try {
   const module = await import('../../gateway/websocket/event-bus.js');
   eventBus = module.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available
 }
 

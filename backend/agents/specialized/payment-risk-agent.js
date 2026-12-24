@@ -200,7 +200,6 @@ export class PaymentRiskAgent extends BaseAgent {
 
       const non3dsTxns = allTxns.filter(t => t.threeDsStatus === 'not_attempted' || t.threeDsStatus === 'failed' || !t.threeDsStatus);
       const failed3ds = allTxns.filter(t => t.threeDsStatus === 'failed');
-      const challenged3ds = allTxns.filter(t => t.threeDsStatus === 'challenged');
 
       const non3dsRatio = allTxns.length > 0 ? non3dsTxns.length / allTxns.length : 0;
       const bypassAttempted = non3dsRatio > 0.7 && allTxns.length >= 5;
@@ -471,7 +470,7 @@ export class PaymentRiskAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

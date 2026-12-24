@@ -117,7 +117,7 @@ export default function ProfileUpdatesLive() {
     try {
       // Parse changes if it's a string
       let changes = formData.changes
-      try { changes = JSON.parse(changes) } catch {}
+      try { changes = JSON.parse(changes) } catch { /* ignored: best effort */ }
 
       const response = await fetch(`${API_BASE}/profile-updates`, {
         method: 'POST',

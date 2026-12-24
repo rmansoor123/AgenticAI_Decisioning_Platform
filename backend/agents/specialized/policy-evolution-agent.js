@@ -193,7 +193,7 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
                 }
               }
             }
-          } catch (e) {
+          } catch {
             // Fall through to hardcoded clustering
           }
         }
@@ -464,7 +464,7 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
           estimatedFPRate = triggers > 0
             ? (triggers - truePositives) / triggers
             : 0;
-        } catch (e) {
+        } catch {
           // Continue with zero estimates
         }
 
@@ -647,7 +647,7 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
           if (deployResult.success) {
             this.rulePipeline.get(ruleId).stage = 'SHADOW';
           }
-        } catch (e) {
+        } catch {
           // Shadow deployment failed, rule stays in PROPOSED
         }
       }
@@ -662,7 +662,7 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
           source: this.agentId,
           domain: 'policy-evolution'
         }]);
-      } catch (e) {
+      } catch {
         // Knowledge base write is non-critical
       }
 
@@ -685,7 +685,7 @@ export class PolicyEvolutionAgent extends AutonomousAgent {
             if (checkResult.success && checkResult.data.readyForPromotion) {
               await this.act({ type: 'promote_rule', params: { ruleId } });
             }
-          } catch (e) {
+          } catch {
             // Shadow check failed, will retry next cycle
           }
         }

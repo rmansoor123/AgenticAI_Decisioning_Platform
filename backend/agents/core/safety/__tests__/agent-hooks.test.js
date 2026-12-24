@@ -1,5 +1,5 @@
 // backend/agents/core/safety/__tests__/agent-hooks.test.js
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { AgentSafetyHooks, computeEvidenceTrust } from '../agent-hooks.js';
 import { PolicyRegistry } from '../policy-registry.js';
 import { SafetyControls } from '../controls.js';

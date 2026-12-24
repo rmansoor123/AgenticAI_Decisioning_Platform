@@ -47,7 +47,7 @@ export function classifyPayouts({ payouts, holdsByEvent, atIso, settlementDelayM
  *  [entry.ts, next bank change); the latest change is open-ended (a held payout pays out after the window). Attribution is
  *  by `attributeAt` (settlement time); snapshots taken before the fix carry none and fall back to the request ts. A
  *  blocked payout (attributeAt null, status blocked) is never paid and belongs to no bank. `windowEnd` is kept for callers. */
-export function payoutsUnderBank(entry, bankEntries, classified, windowEnd = null) {
+export function payoutsUnderBank(entry, bankEntries, classified, _windowEnd = null) {
   const next = bankEntries.map(b => b.ts).filter(t => t > entry.ts).sort()[0] ?? '9999-12-31T23:59:59.999Z';
   return classified.filter((p) => {
     if (p.status === 'blocked') return false;

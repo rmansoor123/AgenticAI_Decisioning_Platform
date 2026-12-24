@@ -99,7 +99,7 @@ describe('cascade hooks for the classifier', () => {
 
   it('skips the cache write when a layer cache tag changes during the run (transient no_model, cold start)', async () => {
     const sets = [];
-    const cache = { get: async () => null, set: async (k, v) => { sets.push(k); } };
+    const cache = { get: async () => null, set: async (k, _v) => { sets.push(k); } };
     let calls = 0;
     const client = { classify: async () => {
       calls++;

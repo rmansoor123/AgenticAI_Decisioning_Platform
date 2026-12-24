@@ -186,7 +186,7 @@ export async function buildDefaultGraph(agent) {
     return results;
   });
 
-  graph.addNode('replan', async (ctx) => {
+  graph.addNode('replan', async (_ctx) => {
     // Re-plan is handled inline; this node just marks it happened
     return { replanned: true };
   });

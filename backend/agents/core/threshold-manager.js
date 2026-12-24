@@ -137,7 +137,7 @@ class ThresholdManager {
         thresholds,
         updatedAt: new Date().toISOString()
       });
-    } catch (e) {
+    } catch {
       // DB persistence failed — thresholds still in memory
     }
   }
@@ -151,7 +151,7 @@ class ThresholdManager {
           this.thresholds.set(data.agentId, data.thresholds);
         }
       }
-    } catch (e) {
+    } catch {
       // DB load failed — use defaults
     }
   }

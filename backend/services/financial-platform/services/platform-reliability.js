@@ -4,7 +4,7 @@
  *
  * Maps directly to ChimeCore's "platform health, reliability, and adoption" metrics.
  */
-import { getDbOps } from '../../../shared/common/database-factory.js';
+
 
 class PlatformReliability {
   constructor() {
@@ -91,7 +91,7 @@ class PlatformReliability {
       { name: 'MLflow', check: () => this._checkEndpoint('http://localhost:5001/health'), category: 'ML' },
       { name: 'ML Models', check: () => this._checkEndpoint('http://localhost:3001/api/ml/inference/health'), category: 'ML' },
       { name: 'OFAC Screening', check: async () => true, category: 'Compliance' }, // Always available from cache
-      { name: 'Feature Store', check: async () => { try { const { getFeatureStoreBackendType } = await import('../../../streaming/feature-store-factory.js'); return true; } catch { return false; } }, category: 'Data' },
+      { name: 'Feature Store', check: async () => { try { await import('../../../streaming/feature-store-factory.js'); return true; } catch { return false; } }, category: 'Data' },
       { name: 'Data Connectors', check: () => this._checkEndpoint('http://localhost:3001/api/data-platform/connectors/stats'), category: 'Data' },
       { name: 'Financial Ledger', check: () => this._checkEndpoint('http://localhost:3001/api/financial-platform/ledger/types'), category: 'Financial' }
     ];

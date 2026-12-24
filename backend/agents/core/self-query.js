@@ -164,7 +164,7 @@ class SelfQueryEngine {
           this.stats.llmSuccessCount++;
           return result;
         }
-      } catch (e) {
+      } catch {
         this.stats.parseErrors++;
         // Fall through to hardcoded fallback
       }

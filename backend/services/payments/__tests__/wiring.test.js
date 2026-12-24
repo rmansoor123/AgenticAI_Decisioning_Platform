@@ -37,7 +37,6 @@ describe('resolvePaymentsHashKey (ruling 4)', () => {
       expect(Object.keys(r)).toEqual(['ok', 'reason']);
       expect(JSON.stringify(r)).not.toContain(k.slice(0, 8));
     }
-    const good = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: TEST_KEY });
   });
   it('the success result never exposes the secret enumerably; hashing still works', () => {
     const r = resolvePaymentsHashKey({ PAYMENTS_HASH_KEY: TEST_KEY });

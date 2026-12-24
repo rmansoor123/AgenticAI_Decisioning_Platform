@@ -96,7 +96,7 @@ describe('Gatekeeper', () => {
   });
 
   it('checks egress outside the tool context so sinks do not recurse', async () => {
-    const { gk } = await setup();
+    await setup();
     let seen = 'unset';
     const spy = { authorizeEgress: async () => { seen = currentToolContext(); return { allowed: true }; } };
     globalThis.fetch = vi.fn(async () => ({ ok: true }));

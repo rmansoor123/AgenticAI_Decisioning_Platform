@@ -46,7 +46,7 @@ router.get('/onboarding/stats', async (req, res) => {
 
     try {
       rawStats = engine.getStats ? engine.getStats() : {};
-    } catch (e) {
+    } catch {
       connected = false;
     }
 

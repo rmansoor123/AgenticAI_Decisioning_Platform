@@ -427,7 +427,7 @@ function mapActionToDecision(action) {
   return mapping[action] || 'APPROVED';
 }
 
-function calculateComparison(baseline, simulated, transactions) {
+function calculateComparison(baseline, simulated, _transactions) {
   return {
     approvalRateChange: (parseFloat(simulated.summary.approvalRate) - parseFloat(baseline.summary.approvalRate)).toFixed(4),
     blockRateChange: (parseFloat(simulated.summary.blockRate) - parseFloat(baseline.summary.blockRate)).toFixed(4),

@@ -152,7 +152,7 @@ function App() {
           if (data.type === 'metrics') {
             setMetrics(data.data)
           }
-        } catch (e) {
+        } catch {
           // Ignore malformed WebSocket messages
         }
       }

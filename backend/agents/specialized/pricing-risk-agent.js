@@ -63,7 +63,7 @@ export class PricingRiskAgent extends BaseAgent {
     });
 
     this.registerTool('detect_price_manipulation', 'Detect frequent changes and coordinated patterns', async (params) => {
-      const { sellerId, listingId } = params;
+      const { sellerId } = params;
       const pricingRecords = (await db_ops.getAll('pricing_records', 10000, 0) || [])
         .map(r => r.data).filter(r => r.sellerId === sellerId);
       const now = Date.now();
@@ -90,7 +90,7 @@ export class PricingRiskAgent extends BaseAgent {
     });
 
     this.registerTool('check_arbitrage_patterns', 'Detect cross-marketplace price exploitation', async (params) => {
-      const { sellerId, price, category } = params;
+      const { sellerId, category } = params;
       // Check if seller has multiple listings with extreme price variance
       const sellerListings = (await db_ops.getAll('listings', 10000, 0) || [])
         .map(l => l.data).filter(l => l.sellerId === sellerId && l.category === category);
@@ -268,7 +268,7 @@ export class PricingRiskAgent extends BaseAgent {
       try {
         const result = await this.llmClient.complete('You are the pricing risk authority. Return ONLY JSON: {"action":"APPROVE|FLAG|REJECT","confidence":0.0-1.0,"reason":"..."}', `Risk: ${risk.score}/100, Critical: ${risk.criticalFactors}\nFactors: ${factors.map(f => f.factor).join(', ')}`);
         if (result?.content) { const m = result.content.match(/\{[\s\S]*?\}/); if (m) { const p = JSON.parse(m[0]); if (['APPROVE', 'FLAG', 'REJECT'].includes(p.action)) return { ...p, llmEnhanced: true }; } }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
     if (risk.score >= 61 || risk.criticalFactors > 0) return { action: 'REJECT', confidence: 0.90, reason: 'High pricing risk — rejecting' };
     if (risk.score >= 31) return { action: 'FLAG', confidence: 0.75, reason: 'Moderate pricing risk — flagged' };

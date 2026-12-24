@@ -255,7 +255,7 @@ export class ChainOfThought {
     // Key Evidence
     if (this.evidence.length > 0) {
       sections.push('**Key Evidence:**');
-      this.evidence.forEach((e, i) => {
+      this.evidence.forEach((e, _i) => {
         const direction = e.supports.length > 0 ? '+' : e.contradicts.length > 0 ? '-' : '~';
         sections.push(`${direction} ${e.content}`);
       });
@@ -266,14 +266,14 @@ export class ChainOfThought {
     const analyses = this.steps.filter(s => s.type === STEP_TYPES.ANALYSIS);
     if (analyses.length > 0) {
       sections.push('**Analysis:**');
-      analyses.forEach((a, i) => sections.push(`- ${a.content}`));
+      analyses.forEach((a, _i) => sections.push(`- ${a.content}`));
       sections.push('');
     }
 
     // Conclusions
     if (this.conclusions.length > 0) {
       sections.push('**Conclusions:**');
-      this.conclusions.forEach((c, i) => {
+      this.conclusions.forEach((c, _i) => {
         sections.push(`=> ${c.content} (${c.confidence.label})`);
       });
     }

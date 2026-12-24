@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert';
-import { ReasoningGraph, buildDefaultGraph } from '../reasoning-graph.js';
+import { ReasoningGraph } from '../reasoning-graph.js';
 
 // ── Test: Basic linear traversal ──
 
@@ -14,9 +14,9 @@ async function testLinearTraversal() {
   const graph = new ReasoningGraph();
   const visited = [];
 
-  graph.addNode('A', async (ctx) => { visited.push('A'); return 'resultA'; });
-  graph.addNode('B', async (ctx) => { visited.push('B'); return 'resultB'; });
-  graph.addNode('C', async (ctx) => { visited.push('C'); return 'resultC'; });
+  graph.addNode('A', async (_ctx) => { visited.push('A'); return 'resultA'; });
+  graph.addNode('B', async (_ctx) => { visited.push('B'); return 'resultB'; });
+  graph.addNode('C', async (_ctx) => { visited.push('C'); return 'resultC'; });
 
   graph.addEdge('A', 'B');
   graph.addEdge('B', 'C');
@@ -80,7 +80,7 @@ async function testLoopWithExit() {
   const graph = new ReasoningGraph();
   let counter = 0;
 
-  graph.addNode('process', async (ctx) => {
+  graph.addNode('process', async (_ctx) => {
     counter++;
     return { iteration: counter };
   });
@@ -107,7 +107,7 @@ async function testMaxVisitsSafety() {
   // Always loop back (infinite)
   graph.addEdge('infinite', 'infinite');
 
-  const result = await graph.execute('infinite', {});
+  await graph.execute('infinite', {});
   assert.ok(counter <= 20, `Should stop at max visits (${counter} iterations)`);
   console.log('  [PASS] Max visits safety prevents infinite loops');
 }

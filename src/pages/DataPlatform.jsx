@@ -540,7 +540,7 @@ LIMIT 100`}
   )
 }
 
-function PipelineCard({ title, icon: Icon, color, description, stats, pipelines }) {
+function PipelineCard({ title, color, description, stats, pipelines }) {
   const colorClasses = {
     blue: 'border-blue-500/30 bg-blue-500/10',
     purple: 'border-purple-500/30 bg-purple-500/10',

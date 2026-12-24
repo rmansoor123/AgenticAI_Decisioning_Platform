@@ -206,7 +206,7 @@ export default function Invoicing() {
             { status: 'SENT', color: 'blue', icon: Send },
             { status: 'PAID', color: 'emerald', icon: CheckCircle },
             { status: 'OVERDUE', color: 'red', icon: AlertTriangle }
-          ].map(({ status, color, icon: Icon }) => (
+          ].map(({ status, color }) => (
             <div key={status} className={`bg-[#1a1f2e] rounded-xl border border-${color}-500/20 p-3 flex items-center gap-3`}>
               <div className={`p-2 bg-${color}-400/10 rounded-lg`}>
                 <Icon className={`w-4 h-4 text-${color}-400`} />

@@ -19,13 +19,7 @@ let getKnowledgeBase = null;
 try {
   const mod = await import('../core/knowledge-base.js');
   getKnowledgeBase = mod.getKnowledgeBase;
-} catch (_) {}
-
-let eventBus = null;
-try {
-  const mod = await import('../../gateway/websocket/event-bus.js');
-  eventBus = mod.getEventBus();
-} catch (_) {}
+} catch (_) { /* ignored: best effort */ }
 
 export class DataPlaygroundAgent extends BaseAgent {
   constructor() {
@@ -69,7 +63,7 @@ export class DataPlaygroundAgent extends BaseAgent {
               const result = await this.llmClient.complete(prompt, { temperature: 0.1 });
               const extracted = result.content?.match(/SELECT[^;]+/i);
               if (extracted) sql = extracted[0];
-            } catch (_) {}
+            } catch (_) { /* ignored: best effort */ }
           }
 
           if (!sql) sql = nlToSqlFallback(question, schemas);
@@ -313,7 +307,7 @@ export class DataPlaygroundAgent extends BaseAgent {
 
   // ─── TPAOR Overrides ────────────────────────────────────────────────────────
 
-  async think(input, context) {
+  async think(input, _context) {
     const analysis = {
       understanding: '',
       operationType: 'general_query',
@@ -337,7 +331,7 @@ export class DataPlaygroundAgent extends BaseAgent {
           analysis.llmEnhanced = true;
           return analysis;
         }
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
     }
 
     // Fallback: regex classification
@@ -389,7 +383,7 @@ export class DataPlaygroundAgent extends BaseAgent {
     return plan;
   }
 
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const toolResults = actions.filter(a => a.result);
     const successCount = toolResults.filter(a => a.result?.success !== false).length;
 

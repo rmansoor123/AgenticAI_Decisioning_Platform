@@ -201,7 +201,7 @@ export default function SellerSegmentation() {
       const res = await fetch('/api/seller-tools/segmentation/clusters')
       const data = await safeJson(res)
       setClusterData(data.clusters || [])
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
   }
 
   async function fetchBenefits() {
@@ -209,7 +209,7 @@ export default function SellerSegmentation() {
       const res = await fetch('/api/seller-tools/segmentation/benefits')
       const data = await safeJson(res)
       setTierBenefits(data.benefits || null)
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
   }
 
   async function fetchAlerts() {
@@ -217,7 +217,7 @@ export default function SellerSegmentation() {
       const res = await fetch('/api/seller-tools/segmentation/alerts')
       const data = await safeJson(res)
       setAlertsData(data)
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
   }
 
   async function fetchActions() {
@@ -225,7 +225,7 @@ export default function SellerSegmentation() {
       const res = await fetch('/api/seller-tools/segmentation/actions')
       const data = await safeJson(res)
       setActionsData(data)
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
   }
 
   async function fetchConfig() {
@@ -236,7 +236,7 @@ export default function SellerSegmentation() {
       if (data.config?.weights) {
         setConfigWeights({ ...data.config.weights })
       }
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
   }
 
   async function fetchSellerHistory(sellerId) {

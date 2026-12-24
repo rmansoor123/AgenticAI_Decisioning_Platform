@@ -227,7 +227,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Screen against watchlists
     this.registerTool('screen_watchlist', 'Screen against sanctions, PEP, and watchlists', async (params) => {
-      const { name, dateOfBirth, country, businessName } = params;
+      const { name, country, businessName } = params;
 
       if (API_MODE === 'real') {
         try {
@@ -263,7 +263,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Check fraud databases
     this.registerTool('check_fraud_databases', 'Check seller against fraud databases', async (params) => {
-      const { email, businessName, phone, taxId } = params;
+      const { email, businessName, phone } = params;
 
       if (API_MODE !== 'simulation') {
         try {
@@ -348,7 +348,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Check financial history
     this.registerTool('check_financial_history', 'Check credit and financial history', async (params) => {
-      const { businessName, taxId, country } = params;
+      const { businessName, taxId } = params;
 
       if (API_MODE !== 'simulation') {
         try {
@@ -499,7 +499,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Analyze historical patterns
     this.registerTool('analyze_historical_patterns', 'Check for patterns in similar sellers', async (params) => {
-      const { businessCategory, country, businessAge } = params;
+      const { businessCategory, country } = params;
 
       const similarSellers = (await db_ops.getAll('sellers', 10000, 0) || [])
         .map(s => s.data)
@@ -1256,7 +1256,7 @@ export class SellerOnboardingAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded logic
       }
     }

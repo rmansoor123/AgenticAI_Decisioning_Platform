@@ -219,7 +219,7 @@ Synthesize all evidence and return your final assessment as JSON.`;
  * Phase instructions loaded from shared/reflect-phase.md in the prompt registry.
  * LLM returns: { shouldRevise, revisedAction, revisedConfidence, concerns, contraArgument, biasCheck, premortem, reflectionConfidence }
  */
-export function buildReflectPrompt({ agentName, agentRole, input, evidence, proposedDecision, riskScore, confidence, chainOfThought, domainKnowledge }) {
+export function buildReflectPrompt({  agentRole, input, evidence, proposedDecision, riskScore, confidence, domainKnowledge }) {
   const domainSection = domainKnowledge
     ? `\n<domain_expertise>\n${domainKnowledge}\n</domain_expertise>\n`
     : '';
@@ -336,7 +336,7 @@ export function parseLLMJson(text, fallback = null) {
     if (jsonMatch) {
       return JSON.parse(jsonMatch[0]);
     }
-  } catch (e) {
+  } catch {
     // Parse failed
   }
   return fallback;

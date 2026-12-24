@@ -45,7 +45,7 @@ class ConnectorRegistry {
         config: JSON.stringify(config || {}), schema: JSON.stringify(schema || {}),
         status: 'REGISTERED', registeredAt: source.registeredAt
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     // Start polling if configured
     if (pollIntervalMs > 0 && type !== 'webhook') {
@@ -119,7 +119,7 @@ class ConnectorRegistry {
             recordId, sourceId, data: record,
             ingestedAt: new Date().toISOString()
           });
-        } catch (_) {}
+        } catch (_) { /* ignored: best effort */ }
       }
 
       source.status = 'HEALTHY';
@@ -146,7 +146,7 @@ class ConnectorRegistry {
   /**
    * Unified query — agents call this to get data from any/all sources.
    */
-  async query({ entity, entityId, fields, sources, freshness = '5m' }) {
+  async query({ entity, entityId, sources, freshness = '5m' }) {
     const freshnessMs = this._parseFreshness(freshness);
     const results = {};
     const lineage = [];
@@ -181,7 +181,7 @@ class ConnectorRegistry {
             freshness: sourceRecords[0]?.ingestedAt
           });
         }
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
     }
 
     return {

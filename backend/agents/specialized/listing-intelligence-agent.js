@@ -22,18 +22,6 @@ import { createSelfCorrection } from '../core/self-correction.js';
 import { getConfidenceCalibrator } from '../core/confidence-calibrator.js';
 import { getKnowledgeBase } from '../core/knowledge-base.js';
 
-// Try to import graph queries for network peer lookup
-let graphNeighbors = null;
-try {
-  const graphEngine = await import('../../graph/graph-engine.js');
-  graphNeighbors = (sellerId, depth) => {
-    const engine = graphEngine.getGraphEngine();
-    return engine.getNeighbors(sellerId, depth);
-  };
-} catch (e) {
-  // Graph engine not available, that's okay
-}
-
 export class ListingIntelligenceAgent extends AutonomousAgent {
   constructor() {
     super({
@@ -102,7 +90,7 @@ export class ListingIntelligenceAgent extends AutonomousAgent {
     this.registerTool(
       'get_category_pricing',
       'Compute pricing statistics (median, mean, min, max) per category across all listings',
-      async (params) => {
+      async (_params) => {
         try {
           const allListings = await db_ops.getAll('listings', 1000, 0);
           const listings = allListings.map(l => l.data || l);
@@ -424,7 +412,7 @@ export class ListingIntelligenceAgent extends AutonomousAgent {
           type: detection.type || 'listing_anomaly',
           severity: detection.severity || 'MEDIUM'
         });
-      } catch (e) { /* non-fatal */ }
+      } catch { /* non-fatal */ }
 
       // Broadcast via messenger
       try {
@@ -435,7 +423,7 @@ export class ListingIntelligenceAgent extends AutonomousAgent {
             priority: detection.severity === 'CRITICAL' ? 3 : 2
           });
         }
-      } catch (e) { /* non-fatal */ }
+      } catch { /* non-fatal */ }
 
       // Knowledge base write
       try {
@@ -450,7 +438,7 @@ export class ListingIntelligenceAgent extends AutonomousAgent {
             source: this.agentId
           }]);
         }
-      } catch (e) { /* non-fatal */ }
+      } catch { /* non-fatal */ }
     }
 
     if (this.detections.length > 200) {

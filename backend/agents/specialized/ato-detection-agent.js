@@ -148,7 +148,7 @@ export class ATODetectionAgent extends BaseAgent {
   async registerTools() {
     // Tool 1: Check device trust score from ato_events history
     this.registerTool('check_device_trust', 'Check device fingerprint trust score from ATO event history', async (params) => {
-      const { deviceFingerprint, sellerId } = params;
+      const { deviceFingerprint } = params;
 
       const events = (await db_ops.getAll('ato_events', 10000, 0) || [])
         .map(e => e.data)
@@ -594,7 +594,7 @@ export class ATODetectionAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) { /* fallback */ }
+      } catch { /* fallback */ }
     }
 
     const thresholds = this.autonomyThresholds;

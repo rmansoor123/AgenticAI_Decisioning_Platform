@@ -226,7 +226,7 @@ function runTests() {
   // ── Test 15: runBatch returns results array ──
   console.log('\nTest 15: runBatch returns results array');
   const mockAgent = {
-    async reason(input) {
+    async reason(_input) {
       return {
         result: {
           recommendation: { action: 'REJECT' },

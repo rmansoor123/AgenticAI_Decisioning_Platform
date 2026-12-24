@@ -83,7 +83,7 @@ export async function verifyEmail(email) {
     };
   }
 
-  const [localPart, domain] = email.split('@');
+  const [, domain] = email.split('@');
   const emailHash = hashString(email);
 
   // Disposable email domains

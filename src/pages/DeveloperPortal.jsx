@@ -21,7 +21,7 @@ function CodeBlock({ code, language }) {
   )
 }
 
-function Section({ title, icon: Icon, children, defaultOpen = false }) {
+function Section({ title, children, defaultOpen = false }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
     <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">

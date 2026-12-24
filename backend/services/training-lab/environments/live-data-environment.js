@@ -21,7 +21,7 @@ class LiveDataEnvironment {
     try {
       const record = await db_ops.getById('sellers', 'seller_id', sellerId);
       seller = record?.data || null;
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     if (!seller) {
       // Fallback: pick a random seller
@@ -49,7 +49,7 @@ class LiveDataEnvironment {
       });
       externalData = queryResult.results || {};
       this.stats.realDataPoints += queryResult.totalRecords || 0;
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     this.stats.runs++;
 

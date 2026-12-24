@@ -10,7 +10,7 @@ let eventBus = null;
 try {
   const module = await import('../../gateway/websocket/event-bus.js');
   eventBus = module.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available
 }
 
@@ -56,7 +56,7 @@ class OutcomeSimulator {
       if (typeof callback === 'function') {
         try {
           callback(payload);
-        } catch (e) {
+        } catch {
           // Callback errors are non-fatal
         }
       }
@@ -69,7 +69,7 @@ class OutcomeSimulator {
   /**
    * Generate a probabilistic outcome based on decision quality.
    */
-  _generateOutcome(action, riskScore, confidence) {
+  _generateOutcome(action, riskScore, _confidence) {
     const roll = Math.random();
 
     if (action === 'REJECT' || action === 'BLOCK') {

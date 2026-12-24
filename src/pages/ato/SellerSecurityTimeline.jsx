@@ -10,7 +10,7 @@ import { fmtTime, factorsText, POLICY_LABELS } from '../../components/ato/atoFor
 const SELLER_ID_RE = /^[A-Za-z0-9:_.-]{1,128}$/
 
 const Band = ({ band }) => (band ? <span className={`rounded px-1.5 py-0.5 ${BAND_CLASS[band] || ''}`}>{band}</span> : <span className="text-gray-600">—</span>)
-const Section = ({ icon: Icon, title, children }) => (
+const Section = ({  title, children }) => (
   <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
     <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><Icon className="h-4 w-4" />{title}</h2>
     {children}

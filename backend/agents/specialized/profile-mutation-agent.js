@@ -17,31 +17,31 @@ let getKnowledgeBase = null;
 try {
   const mod = await import('../core/knowledge-base.js');
   getKnowledgeBase = mod.getKnowledgeBase;
-} catch (e) { /* not available */ }
+} catch { /* not available */ }
 
 let getConfidenceCalibrator = null;
 try {
   const mod = await import('../core/confidence-calibrator.js');
   getConfidenceCalibrator = mod.getConfidenceCalibrator;
-} catch (e) { /* not available */ }
+} catch { /* not available */ }
 
 let getSelfCorrection = null;
 try {
   const mod = await import('../core/self-correction.js');
   getSelfCorrection = mod.createSelfCorrection;
-} catch (e) { /* not available */ }
+} catch { /* not available */ }
 
 let getAgentMessenger = null;
 try {
   const mod = await import('../core/agent-messenger.js');
   getAgentMessenger = mod.getAgentMessenger;
-} catch (e) { /* not available */ }
+} catch { /* not available */ }
 
 let eventBus = null;
 try {
   const mod = await import('../../gateway/websocket/event-bus.js');
   eventBus = mod.getEventBus();
-} catch (e) { /* not available */ }
+} catch { /* not available */ }
 
 export class ProfileMutationAgent extends AutonomousAgent {
   constructor() {
@@ -319,7 +319,7 @@ export class ProfileMutationAgent extends AutonomousAgent {
             severity: detection.severity || 'MEDIUM'
           });
         }
-      } catch (e) { /* non-fatal */ }
+      } catch { /* non-fatal */ }
 
       try {
         const messenger = this.profileMessenger || this.messenger;
@@ -330,7 +330,7 @@ export class ProfileMutationAgent extends AutonomousAgent {
             priority: detection.severity === 'CRITICAL' ? 3 : 2
           });
         }
-      } catch (e) { /* non-fatal */ }
+      } catch { /* non-fatal */ }
 
       try {
         if (this.knowledgeBase && typeof this.knowledgeBase.addKnowledge === 'function') {
@@ -344,7 +344,7 @@ export class ProfileMutationAgent extends AutonomousAgent {
             source: this.agentId
           }]);
         }
-      } catch (e) { /* non-fatal */ }
+      } catch { /* non-fatal */ }
     }
 
     if (this.detections.length > 200) {

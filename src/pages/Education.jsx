@@ -302,7 +302,7 @@ function StatusBadge({ status }) {
 
 // ─── Technology Card ─────────────────────────────────────────────────────────
 
-function TechCard({ tech, accentText }) {
+function TechCard({ tech }) {
   const [expanded, setExpanded] = useState(false)
   return (
     <div

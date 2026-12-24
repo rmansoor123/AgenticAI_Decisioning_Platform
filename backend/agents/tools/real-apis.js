@@ -20,7 +20,7 @@ const API_KEYS = {
  * Real Identity Verification - Onfido
  */
 export async function verifyIdentityReal(params) {
-  const { documentType, documentNumber, country, applicantId, documentId } = params;
+  const {    applicantId, documentId } = params;
 
   if (!API_KEYS.ONFIDO_API_KEY) {
     console.warn("Missing ONFIDO_API_KEY, falling back to simulation logic inside real wrapper or finding errors");
@@ -144,7 +144,7 @@ export async function checkIpReputationReal(ipAddress) {
  * Real Bank Account Verification - Plaid
  */
 export async function verifyBankAccountReal(params) {
-  const { accountNumber, routingNumber, accountHolderName, accessToken, accountId } = params;
+  const {   accountHolderName, accessToken, accountId } = params;
 
   try {
     if (!API_KEYS.PLAID_CLIENT_ID || !API_KEYS.PLAID_SECRET) throw new Error("PLAID credentials not configured");

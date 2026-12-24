@@ -113,7 +113,7 @@ async function getRedisSegment(sellerId) {
       const raw = await redis.get(`segment:${sellerId}`);
       if (raw) return JSON.parse(raw);
     }
-  } catch (_) {}
+  } catch (_) { /* ignored: best effort */ }
   return null;
 }
 
@@ -124,7 +124,7 @@ async function setRedisSegment(sellerId, data) {
     if (redis && isRedisAvailable()) {
       await redis.set(`segment:${sellerId}`, JSON.stringify(data), 'EX', 60);
     }
-  } catch (_) {}
+  } catch (_) { /* ignored: best effort */ }
 }
 
 // --- Clustering ---
@@ -236,7 +236,7 @@ async function getMLRiskScore(seller) {
         const result = await model.predict(features.vector);
         return { score: result.score, source: 'live-inference' };
       }
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return null;
   } catch (_) {
@@ -341,9 +341,9 @@ async function initRealtimeSegmentation() {
                 await redis.del(`segment:${sid}`);
               }
             }
-          } catch (_) {}
+          } catch (_) { /* ignored: best effort */ }
         }
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
     }, 10000);
 
     console.log('[seller-segmentation] Real-time event listeners started');

@@ -124,7 +124,7 @@ export class ProductAdoptionAgent {
   }
 
   _detect(fnName, ctx) {
-    const { sellerData, sellerTx, sellerListings, sellerCases } = ctx;
+    const { sellerData, sellerTx, sellerListings } = ctx;
     switch (fnName) {
       case 'hasListings':         return sellerListings.length > 0;
       case 'hasPayments':         return sellerTx.length > 0;

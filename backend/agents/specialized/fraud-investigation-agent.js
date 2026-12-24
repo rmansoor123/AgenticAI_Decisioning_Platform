@@ -65,8 +65,8 @@ export class FraudInvestigationAgent extends BaseAgent {
     });
 
     // Tool: Check velocity (transaction frequency)
-    this.registerTool('check_velocity', 'Analyze transaction velocity patterns', async (params) => {
-      const { userId, timeWindowHours = 24 } = params;
+    this.registerTool('check_velocity', 'Analyze transaction velocity patterns', async (_params) => {
+      
       const velocity = {
         transactions_1h: Math.floor(Math.random() * 10) + 1,
         transactions_24h: Math.floor(Math.random() * 30) + 5,
@@ -95,8 +95,8 @@ export class FraudInvestigationAgent extends BaseAgent {
     });
 
     // Tool: Analyze user history
-    this.registerTool('analyze_history', 'Review user transaction history', async (params) => {
-      const { userId } = params;
+    this.registerTool('analyze_history', 'Review user transaction history', async (_params) => {
+      
       const history = {
         accountAge: Math.floor(Math.random() * 365) + 30,
         totalTransactions: Math.floor(Math.random() * 500) + 10,
@@ -228,7 +228,7 @@ export class FraudInvestigationAgent extends BaseAgent {
 
     // Tool: Analyze geographic patterns
     this.registerTool('analyze_location', 'Check location and geo patterns', async (params) => {
-      const { transactionId, ipAddress } = params;
+      const {  ipAddress } = params;
       const geoData = ipAddress ? await getGeoLocation(ipAddress) : null;
       const geo = {
         transactionCountry: ['US', 'UK', 'NG', 'RO', 'CA'][Math.floor(Math.random() * 5)],
@@ -243,8 +243,8 @@ export class FraudInvestigationAgent extends BaseAgent {
     });
 
     // Tool: Query ML models
-    this.registerTool('query_ml_model', 'Get ML model predictions', async (params) => {
-      const { features } = params;
+    this.registerTool('query_ml_model', 'Get ML model predictions', async (_params) => {
+      
       const prediction = {
         fraudScore: Math.random(),
         confidence: 0.85 + Math.random() * 0.15,
@@ -260,8 +260,8 @@ export class FraudInvestigationAgent extends BaseAgent {
     });
 
     // Tool: Search similar cases
-    this.registerTool('search_similar_cases', 'Find similar historical cases', async (params) => {
-      const { pattern } = params;
+    this.registerTool('search_similar_cases', 'Find similar historical cases', async (_params) => {
+      
       const cases = [
         { caseId: 'CASE-001', similarity: 0.92, outcome: 'CONFIRMED_FRAUD', amount: 5200 },
         { caseId: 'CASE-002', similarity: 0.87, outcome: 'FALSE_POSITIVE', amount: 3100 },
@@ -441,7 +441,7 @@ export class FraudInvestigationAgent extends BaseAgent {
   }
 
   // Override observe to generate investigation report
-  async observe(actions, context) {
+  async observe(actions, _context) {
     const evidence = actions.map(a => ({
       source: a.action.type,
       data: a.result?.data,
@@ -627,7 +627,7 @@ export class FraudInvestigationAgent extends BaseAgent {
             }
           }
         }
-      } catch (e) {
+      } catch {
         // Fall through to hardcoded logic
       }
     }

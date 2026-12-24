@@ -23,8 +23,8 @@ export class PaymentProcessingAgent {
   }
 
   async evaluate(input) {
-    const { sellerId, buyerId, amount, currency = 'USD', method = 'CARD',
-            country = 'US', riskScore = 0, action = 'AUTHORIZE' } = input;
+    const {     
+              action = 'AUTHORIZE' } = input;
     const startTime = Date.now();
 
     if (action === 'AUTHORIZE') return this._authorize(input, startTime);
@@ -85,7 +85,7 @@ export class PaymentProcessingAgent {
         approved, declineReason, processingFee, netAmount, checks,
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       paymentId, action: 'AUTHORIZE', approved, declineReason,

@@ -46,10 +46,9 @@ async function runTest(file) {
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, SUITE_TIMEOUT_MS);
 
-    let stdout = '';
     let stderr = '';
 
-    child.stdout.on('data', (data) => { stdout += data; });
+    child.stdout.resume();   // drain, so a chatty suite never blocks on a full pipe
     child.stderr.on('data', (data) => { stderr += data; });
 
     child.on('exit', (code) => {

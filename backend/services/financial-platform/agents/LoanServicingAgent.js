@@ -97,7 +97,7 @@ export class LoanServicingAgent {
         lateFee, earlyPaymentDiscount, newBalance,
         createdAt: new Date().toISOString()
       });
-    } catch (_) {}
+    } catch (_) { /* ignored: best effort */ }
 
     return {
       loanId, sellerId, loanStatus, paymentStatus,

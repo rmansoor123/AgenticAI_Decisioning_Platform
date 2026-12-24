@@ -40,17 +40,19 @@ class DocumentIngestionEngine {
           extractedText = content || `[PDF content from ${url || 'upload'}]`;
           extractedMetadata.pageCount = Math.ceil((content || '').length / 3000) || 1;
           break;
-        case 'json':
+        case 'json': {
           const parsed = typeof content === 'string' ? JSON.parse(content) : content;
           extractedText = JSON.stringify(parsed, null, 2);
           extractedMetadata.keys = Object.keys(parsed);
           break;
-        case 'csv':
+        }
+        case 'csv': {
           extractedText = content || '';
           const lines = extractedText.split('\n');
           extractedMetadata.rows = lines.length;
           extractedMetadata.columns = lines[0]?.split(',').length || 0;
           break;
+        }
         case 'markdown':
           extractedText = content || '';
           extractedMetadata.headings = (extractedText.match(/^#+\s/gm) || []).length;
@@ -97,7 +99,7 @@ class DocumentIngestionEngine {
 
       try {
         await db_ops.insert('training_documents', 'doc_id', docId, record);
-      } catch (_) {}
+      } catch (_) { /* ignored: best effort */ }
 
       this.stats.ingested++;
       this.stats.byFormat[format] = (this.stats.byFormat[format] || 0) + 1;

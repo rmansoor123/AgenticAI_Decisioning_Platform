@@ -41,8 +41,8 @@ export class TaxAgent {
     return { error: `Unknown action: ${action}` };
   }
 
-  _calculateTax(amount, country, state, type) {
-    let salesTax = 0, vat = 0, gst = 0, pst = 0, withholding = 0;
+  _calculateTax(amount, country, state, _type) {
+    let salesTax = 0, vat = 0, gst = 0, pst = 0;
     const rates = TAX_RATES[country] || TAX_RATES.default;
 
     if (country === 'US') {

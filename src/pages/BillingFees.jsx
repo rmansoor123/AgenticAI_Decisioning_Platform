@@ -54,7 +54,7 @@ function TypeBadge({ type }) {
   )
 }
 
-function StatCard({ icon: Icon, label, value, sub, color = 'blue' }) {
+function StatCard({  label, value, sub, color = 'blue' }) {
   const colors = {
     blue: 'from-blue-500/20 to-blue-600/5 border-blue-500/30',
     green: 'from-emerald-500/20 to-emerald-600/5 border-emerald-500/30',

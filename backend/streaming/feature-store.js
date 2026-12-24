@@ -207,13 +207,13 @@ class FeatureStore {
 
     try {
       await db_ops.insert('feature_store', 'feature_key', latestKey, data);
-    } catch (err) {
+    } catch {
       // Table may not exist — silently degrade
     }
 
     try {
       await db_ops.insert('feature_store', 'feature_key', pitKey, data);
-    } catch (err) {
+    } catch {
       // Table may not exist — silently degrade
     }
   }
@@ -244,7 +244,7 @@ class FeatureStore {
         }
         return exactRow.data.features || null;
       }
-    } catch (err) {
+    } catch {
       // Table may not exist
     }
 
@@ -259,7 +259,7 @@ class FeatureStore {
         }
         return latestRow.data.features || null;
       }
-    } catch (err) {
+    } catch {
       // Table may not exist
     }
 

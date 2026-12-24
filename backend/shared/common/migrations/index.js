@@ -138,7 +138,7 @@ export function getMigrationStatus(db) {
       pending: migrations.filter(m => !applied.find(a => a.version === m.version)),
       total: migrations.length
     };
-  } catch (error) {
+  } catch {
     return {
       applied: [],
       pending: migrations,

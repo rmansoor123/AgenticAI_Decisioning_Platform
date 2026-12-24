@@ -25,7 +25,7 @@ function produceToStream(topic, key, value) {
   if (!_streamEngine) return;
   try {
     _streamEngine.produce(topic, key, value);
-  } catch (e) {
+  } catch {
     // Non-critical — don't break the pipeline if streaming fails
   }
 }
@@ -247,7 +247,7 @@ class TransactionPipeline {
   /**
    * Enrich transaction with additional data
    */
-  async enrichTransaction(transaction) {
+  async enrichTransaction(_transaction) {
     // Simulate enrichment
     return {
       deviceTrust: Math.floor(Math.random() * 100),

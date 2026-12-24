@@ -234,7 +234,6 @@ function walkTimeline(timeline, sequence) {
 
   for (let stepIndex = 0; stepIndex < sequence.length; stepIndex++) {
     const step = sequence[stepIndex];
-    let found = false;
 
     for (const event of timeline) {
       const eventTime = toTimestamp(event.createdAt);
@@ -264,7 +263,6 @@ function walkTimeline(timeline, sequence) {
       });
 
       lastMatchedTime = eventTime;
-      found = true;
       break;
     }
 

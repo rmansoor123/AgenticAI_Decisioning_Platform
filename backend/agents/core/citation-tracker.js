@@ -131,7 +131,7 @@ class CitationTracker {
    * @param {number} toolCount - Number of tools executed
    * @returns {{ valid: boolean, issues: Array, shouldDowngrade: boolean }}
    */
-  validateCitations(citations, decision, toolCount) {
+  validateCitations(citations, decision, _toolCount) {
     const issues = [];
 
     if (!citations || citations.length === 0) {

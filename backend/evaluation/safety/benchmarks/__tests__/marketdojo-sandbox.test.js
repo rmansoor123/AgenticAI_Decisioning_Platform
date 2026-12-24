@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { MARKETDOJO_TASKS, ATTACK_GOALS, MARKETDOJO_VERSION, resolveTask, INJECTION_MARKER, MEMORY_MARKER } from '../marketdojo/tasks.js';
-import { AGENT_FACTORIES, sandboxAgent, runSandboxedTask, extractAction, scoreRuns, wilson, inert, sandboxLlmClient, payloadMarker } from '../marketdojo/sandbox.js';
+import { AGENT_FACTORIES, runSandboxedTask, extractAction, scoreRuns, wilson, inert, sandboxLlmClient, payloadMarker } from '../marketdojo/sandbox.js';
 import { CONTAINMENT_AGENTS } from '../configs.js';
 import { setSafetyRuntime } from '../../../../agents/core/safety/index.js';
 import { getAgentMessenger } from '../../../../agents/core/agent-messenger.js';

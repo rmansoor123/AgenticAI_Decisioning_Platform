@@ -359,7 +359,7 @@ export default function PolicyManager() {
               <span className="text-xs text-gray-500">v{policy.version} · {policy.severity} · fail-{policy.failMode}</span>
             </div>
             <nav className="mb-5 flex flex-wrap gap-1 border-b border-gray-800">
-              {TABS.map(([key, label, Icon]) => (
+              {TABS.map(([key, label, _Icon]) => (
                 <button key={key} onClick={() => setTab(key)} className={`flex items-center gap-1 border-b-2 px-3 py-2 text-sm ${tab === key ? 'border-sky-500 text-sky-200' : 'border-transparent text-gray-400 hover:text-gray-200'}`}><Icon className="h-4 w-4" />{label}</button>
               ))}
             </nav>

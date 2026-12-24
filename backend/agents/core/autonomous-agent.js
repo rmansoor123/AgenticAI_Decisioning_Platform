@@ -20,7 +20,7 @@ let eventBus = null;
 try {
   const module = await import('../../gateway/websocket/event-bus.js');
   eventBus = module.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available, that's okay
 }
 
@@ -312,7 +312,7 @@ export class AutonomousAgent extends BaseAgent {
    * Use this to emit alerts, update dashboards, etc.
    * @param {Object} result - The result from reason()
    */
-  async _postCycle(result) {
+  async _postCycle(_result) {
     throw new Error(
       `${this.constructor.name} must implement _postCycle(result). ` +
       'This method should handle the result of an autonomous scan cycle.'

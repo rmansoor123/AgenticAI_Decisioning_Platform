@@ -18,7 +18,7 @@ let eventBus = null;
 try {
   const module = await import('../../gateway/websocket/event-bus.js');
   eventBus = module.getEventBus();
-} catch (e) {
+} catch {
   // Event bus not available, that's okay
 }
 
@@ -213,7 +213,7 @@ class ActiveLearningManager {
    * Create an active learning case for human review.
    * Rate-limited per agent to prevent case flooding.
    */
-  async _createLearningCase({ trigger, agentId, sellerId, decision, confidence, reasoning, riskScore, priority, metadata }) {
+  async _createLearningCase({ trigger, agentId, sellerId, decision, reasoning, riskScore, priority, metadata }) {
     // Rate limit check
     if (!this._checkRateLimit(agentId)) {
       this._stats.casesRateLimited++;

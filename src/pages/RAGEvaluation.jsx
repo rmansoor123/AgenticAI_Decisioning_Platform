@@ -4,7 +4,7 @@ import { Brain, Activity, Target, Shield, RefreshCw, TrendingUp, AlertTriangle, 
 
 const EVAL_API = 'http://localhost:8000'
 
-function ScoreCard({ title, score, icon: Icon, color, inverted = false }) {
+function ScoreCard({ title, score, color, inverted = false }) {
   const displayScore = inverted ? 1 - score : score
   const pct = (displayScore * 100).toFixed(1)
   const bgColor = displayScore >= 0.8 ? 'bg-green-900/30 border-green-700' : displayScore >= 0.6 ? 'bg-yellow-900/30 border-yellow-700' : 'bg-red-900/30 border-red-700'

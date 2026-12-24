@@ -213,7 +213,7 @@ router.post('/sellers', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
 
         // Fire-and-forget evaluation via Python eval service
         try {
@@ -271,7 +271,7 @@ router.post('/sellers', async (req, res) => {
               timestamp: new Date().toISOString()
             });
           }).catch(() => {});
-        } catch {}
+        } catch { /* ignored: best effort */ }
       });
   } catch (error) {
     console.error('Onboarding error:', error);
@@ -387,50 +387,6 @@ router.get('/stats', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
-
-// Legacy helper function (kept for backward compatibility, but agent is used instead)
-function performOnboardingRiskAssessment(seller) {
-  const signals = [];
-  let riskScore = 0;
-
-  // Check various risk factors
-  if (!seller.kycVerified) {
-    signals.push({ signal: 'KYC_NOT_VERIFIED', weight: 20 });
-    riskScore += 20;
-  }
-
-  if (!seller.bankVerified) {
-    signals.push({ signal: 'BANK_NOT_VERIFIED', weight: 15 });
-    riskScore += 15;
-  }
-
-  if (['NG', 'RO', 'UA', 'PK'].includes(seller.country)) {
-    signals.push({ signal: 'HIGH_RISK_COUNTRY', weight: 25 });
-    riskScore += 25;
-  }
-
-  // Email domain check
-  const emailDomain = seller.email?.split('@')[1];
-  if (emailDomain && ['tempmail.com', 'guerrillamail.com', '10minutemail.com'].includes(emailDomain)) {
-    signals.push({ signal: 'DISPOSABLE_EMAIL', weight: 30 });
-    riskScore += 30;
-  }
-
-  // Decision logic
-  let decision = 'APPROVE';
-  if (riskScore >= 50) {
-    decision = 'REJECT';
-  } else if (riskScore >= 25) {
-    decision = 'REVIEW';
-  }
-
-  return {
-    riskScore,
-    signals,
-    decision,
-    evaluatedAt: new Date().toISOString()
-  };
-}
 
 // New endpoint to get agent evaluation details
 router.get('/sellers/:sellerId/agent-evaluation', async (req, res) => {

@@ -55,7 +55,7 @@ ${results.map((r, i) => `[${i}] ${(r.text || '').slice(0, 300)}`).join('\n\n')}
 Return ONLY a JSON array of scores, one per document, in order. Example: [8, 3, 7, 5]`;
 
       const response = await this.llmClient.generateText(prompt, { temperature: 0, maxTokens: 200 });
-      const scores = JSON.parse(response.match(/\[[\d\s,\.]+\]/)?.[0] || '[]');
+      const scores = JSON.parse(response.match(/\[[\d\s,.]+\]/)?.[0] || '[]');
 
       if (scores.length === results.length) {
         this.stats.llmReranks++;
@@ -63,7 +63,7 @@ Return ONLY a JSON array of scores, one per document, in order. Example: [8, 3, 
           .map((r, i) => ({ ...r, _rerankScore: scores[i] / 10, _rerankMethod: 'llm' }))
           .sort((a, b) => b._rerankScore - a._rerankScore);
       }
-    } catch (e) {
+    } catch {
       // LLM reranking failed; fall through to heuristic
     }
 

@@ -239,7 +239,7 @@ async function runTests() {
   try {
     await db_ops.insert('sellers', 'seller_id', 'SLR-TEST001', testSeller);
     console.log('  Seeded test seller: SLR-TEST001');
-  } catch (e) {
+  } catch {
     // Already exists — update it
     await db_ops.update('sellers', 'seller_id', 'SLR-TEST001', testSeller);
     console.log('  Test seller SLR-TEST001 already exists, updated');

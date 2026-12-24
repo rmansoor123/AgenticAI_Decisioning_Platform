@@ -70,7 +70,7 @@ describe('Mailpit client', () => {
   });
   it('a full last page is reported as truncated, ids are filtered to strings, fetch refuses redirects', async () => {
     const full = Array.from({ length: 500 }, (_, i) => ({ ID: `p${i}` }));
-    const fetchImpl = vi.fn(async (url, init = {}) => (String(url).includes('search') ? ok({ messages: full }) : ok(null)));
+    const fetchImpl = vi.fn(async (url, _init = {}) => (String(url).includes('search') ? ok({ messages: full }) : ok(null)));
     const res = await createMailpitClient({ fetchImpl }).deleteRun('SIM-3-T');
     expect(res.error).toBe('mailpit_truncated');
     expect(res.deleted).toBe(500);

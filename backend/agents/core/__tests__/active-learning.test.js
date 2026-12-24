@@ -129,7 +129,7 @@ class MockAgent {
     this.delay = delay;
     this.shouldFail = shouldFail;
   }
-  async reason(input, context) {
+  async reason(input, _context) {
     await new Promise(r => setTimeout(r, this.delay));
     if (this.shouldFail) throw new Error(`Mock failure from ${this.agentId}`);
     return { result: { decision: 'APPROVE', agentId: this.agentId, input }, success: true };
