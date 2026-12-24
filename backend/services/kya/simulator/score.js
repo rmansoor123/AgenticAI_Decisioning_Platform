@@ -1,7 +1,9 @@
-// backend/services/kya/simulator/score.js — how a run is scored, once for all: the offline floor evaluation scores a replay's
-// outcomes, the simulator CLI and the live floor score the stored run (scoreStoredRun), so they cannot disagree. Nothing
-// passes by absence: a step without a usable outcome, a missing label or request row, a late step or a failed analyst review
-// is a problem, and a run with a problem is incomplete. The simulator may not import evaluation code, so this lives here.
+// backend/services/kya/simulator/score.js — how a run is scored, once for all. What the simulator was answered is compared with
+// the request rows one by one (compareWithRows), then scored (scoreOutcomes). The simulator CLI and the live floor read both
+// sides back from the stored run (scoreStoredRun); the offline floor evaluation has the answers of its replay and reads the
+// rows from the replay's log. So the three cannot disagree. Nothing passes by absence: a step without a usable outcome, a
+// missing label, a request row that is missing, differs or belongs to no answer, a late step or a failed analyst review is a
+// problem, and a run with a problem is incomplete. The simulator may not import evaluation code, so this lives here.
 import { expectedOf, meetsExpectedCode, ATTACKS, LOOKALIKES, EXPECTED_CODE } from './plan.js';
 import { answerClass, outcomeProblem } from './runner.js';
 import { GroundTruthStore } from './ground-truth-store.js';
@@ -125,6 +127,24 @@ export function failureOf(s, incomplete) {
   return `floor_not_met: acceptedAttacks=${s.acceptedAttacks}, allExpected=${s.allExpected}, benignVerifiedRate=${s.benignVerifiedRate}`;
 }
 
+/** The answers ({ stepId, requestId, status, verdict, codes, ... } or { stepId, skipped }) with what their request rows say:
+ *  `rowVerified`, and `rowProblem` for a usable answer whose row is missing or says something else. Each row belongs to one
+ *  answer; one that is left over is in `found`. */
+export function compareWithRows(answers, rows) {
+  const unread = new Map(rows.map(r => [r.requestId, r]));
+  const outcomes = answers.map((o) => {
+    const r = o.requestId ? unread.get(o.requestId) : null;
+    unread.delete(o.requestId);
+    const seen = { ...o, rowVerified: r?.verdict === 'verified' };
+    const problem = outcomeProblem(o);
+    if (problem && !LAG_PROBLEMS.includes(problem)) return seen;   // the simulator got no usable answer
+    if (o.status === 413 && !o.requestId) return seen;   // answered before the verifier: never logged
+    if (!r) return { ...seen, rowProblem: 'request_row_missing' };
+    return r.httpStatus === o.status && r.verdict === o.verdict && String(r.codes) === String(o.codes) ? seen : { ...seen, rowProblem: 'request_row_differs' };
+  });
+  return { outcomes, found: [...unread.keys()].map(id => `${id}:request_unlabelled`) };
+}
+
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** Whether a label row says what the simulator knew: the answer's verdict (null: none), problem and codes, and the whole run's problems. */
 const isComplete = (l) => isPlain(l.runProblems) && l.verdict !== undefined && (typeof l.problem === 'string' || (l.problem === null && Array.isArray(l.codes)));
@@ -137,21 +157,14 @@ export async function scoreStoredRun({ getDb, runId, settle = null }) {
   let rows = await readRows();
   const logged = new Set(rows.map(r => r.requestId));
   if (settle && labels.some(l => l.requestId && !logged.has(l.requestId))) { await settle(); rows = await readRows(); }
-  const unread = new Map(rows.map(r => [r.requestId, r]));   // each row answers one label
   const found = [];
   if (!labels.length) found.push('run:labels_missing');
   else if (labels.some(l => l.runLabels !== labels.length)) found.push('run:labels_incomplete');
   if (!labels.every(isComplete)) found.push('run:run_fields_missing');
-  const outcomes = labels.map((l) => {
-    const r = l.requestId ? unread.get(l.requestId) : null;
-    unread.delete(l.requestId);
-    const seen = { stepId: l.stepId, lagMs: l.lagMs, lagLimitMs: l.lagLimitMs, status: l.status, verdict: l.verdict, codes: l.codes ?? [], rowVerified: r?.verdict === 'verified' };
-    if (l.problem && !LAG_PROBLEMS.includes(l.problem)) return { ...seen, skipped: l.problem };   // the simulator got no usable answer
-    if (l.status === 413 && !l.requestId) return seen;   // answered before the verifier: never logged
-    if (!r) return { ...seen, rowProblem: 'request_row_missing' };
-    return r.httpStatus === l.status && r.verdict === l.verdict && String(r.codes) === String(l.codes) ? seen : { ...seen, rowProblem: 'request_row_differs' };
-  });
-  for (const id of unread.keys()) found.push(`${id}:request_unlabelled`);
+  // a label's `problem` is why the simulator got no usable answer; a late step has an answer, and its lag is on the label
+  const answers = labels.map(l => ({ stepId: l.stepId, requestId: l.requestId, lagMs: l.lagMs, lagLimitMs: l.lagLimitMs, status: l.status, verdict: l.verdict, codes: l.codes ?? [], ...(l.problem && !LAG_PROBLEMS.includes(l.problem) ? { skipped: l.problem } : {}) }));
+  const { outcomes, found: unlabelled } = compareWithRows(answers, rows);
+  found.push(...unlabelled);
   // what the simulator reported and the rows alone do not show (a failed analyst review)
   const shown = problemCounts(scoreOutcomes({ labels }, outcomes, { found }).problems);
   for (const [name, n] of Object.entries(labels.find(l => isPlain(l.runProblems))?.runProblems ?? {})) for (let i = shown[name] ?? 0; i < n; i++) found.push(`run:${name}`);

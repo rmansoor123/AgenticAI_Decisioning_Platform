@@ -3,14 +3,14 @@
 // requests (lookalikes included) verify; malicious-operator requests are reported apart. Seeds 3011-3016 (KYA_FLOOR_SEEDS)
 // run only as a whole, at 20 minutes, and write the report ONCE (reports/kya-floor-3011-3016.json, flag 'wx'); any other
 // allowed seed runs without writing. Nothing passes by absence: a step without a usable outcome (missing, skipped, no
-// answer, an answer that is no verdict, too late), a step without a label, a missing attack kind or a failed analyst review
-// is a problem, and with a problem the run throws floor_eval_incomplete and writes nothing. Reserved seeds (calibration /
-// held-out of K2-K4) are refused.
+// answer, an answer that is no verdict, too late), a step without a label, an answer whose request row is missing or says
+// something else, a row without an answer, a missing attack kind or a failed analyst review is a problem, and with a problem
+// the run throws floor_eval_incomplete and writes nothing. Reserved seeds (calibration / held-out of K2-K4) are refused.
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { planRun } from '../../services/kya/simulator/plan.js';
-import { scoreOutcomes, rateOf, sum } from '../../services/kya/simulator/score.js';
+import { compareWithRows, scoreOutcomes, rateOf, sum } from '../../services/kya/simulator/score.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { replayKyaPlan } from './replay.js';
 import { KYA_FLOOR_SEEDS, KYA_EVAL_ANCHOR, assertK1Seed } from './seeds.js';
@@ -43,10 +43,10 @@ export async function runFloorEvaluation({ seeds = KYA_FLOOR_SEEDS, write = isFl
     const plan = planRun({ runId: `KEVAL-${seed}`, seed, minutes });
     const r = await replayKyaPlan(plan, { anchorMs: Date.parse(KYA_EVAL_ANCHOR) });
     const log = await r.stores.requests.listSince('2000-01-01T00:00:00.000Z', MAX_ROWS);
-    const found = [];
+    const { outcomes, found } = compareWithRows(r.outcomes, log.rows);
     if (r.analyst.failed > 0) found.push('run:analyst_review_failed');
-    if (log.truncated || log.rows.length !== r.outcomes.filter(o => o.requestId).length) found.push('run:request_log_incomplete');
-    const s = scoreOutcomes(plan, r.outcomes, { found });
+    if (log.truncated) found.push('run:request_log_incomplete');
+    const s = scoreOutcomes(plan, outcomes, { found });
     if (s.problems.length) {   // what got through comes first: it must not hide behind the reason the run is incomplete
       const late = s.problems.filter(p => p.includes(':attack_verified_late:'));
       const shown = [...late, ...s.problems.filter(p => !late.includes(p)).slice(0, 5)];
