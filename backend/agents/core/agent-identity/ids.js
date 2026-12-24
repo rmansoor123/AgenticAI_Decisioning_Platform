@@ -11,10 +11,12 @@ export const toUpperLetters = (hex) => String(hex).toLowerCase().replace(/[0-9a-
 function assertPrefix(prefix) {
   if (!PREFIX_RE.test(String(prefix))) throw Object.assign(new Error('id_prefix_invalid'), { code: 'id_prefix_invalid' });
 }
-/** Deterministic id: prefix + 16 letters of sha256(material). Same material, same id (idempotent writes). */
+/** Deterministic id: prefix + 16 letters of sha256(material). Same material, same id (idempotent writes).
+ *  Anything but a non-empty string is refused: coercing it would give distinct things one id. */
 export function letterIdFor(prefix, material) {
   assertPrefix(prefix);
-  return `${prefix}${toUpperLetters(createHash('sha256').update(String(material), 'utf8').digest('hex')).slice(0, 16)}`;
+  if (typeof material !== 'string' || material === '') throw Object.assign(new Error('id_seed_invalid'), { code: 'id_seed_invalid' });
+  return `${prefix}${toUpperLetters(createHash('sha256').update(material, 'utf8').digest('hex')).slice(0, 16)}`;
 }
 /** Random id (request and event ids): prefix + 16 letters of 8 random bytes. */
 export function randomLetterId(prefix, rand = randomBytes) {

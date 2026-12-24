@@ -18,6 +18,11 @@ describe('ids', () => {
     expect(toUpperLetters('0f9a')).toBe('APJK');
     expect(() => letterIdFor('kop-', 'x')).toThrow(/id_prefix_invalid/);
   });
+  it('a seed that is not a non-empty string is refused with a coded error', () => {
+    for (const seed of [undefined, null, '', 42, { a: 1 }, ['x']]) {
+      expect(() => letterIdFor('KOP-', seed), String(seed)).toThrow(expect.objectContaining({ code: 'id_seed_invalid', message: 'id_seed_invalid' }));
+    }
+  });
 });
 
 describe('keyed hashes', () => {
@@ -32,6 +37,12 @@ describe('keyed hashes', () => {
     expect(() => createKeyedHasher('')).toThrow(/hash_key_invalid/);
     expect(() => createKeyedHasher('ab'.repeat(31))).toThrow(/hash_key_invalid/);
     expect(() => h.hash('email', 'x')).toThrow(/hash_kind_unknown/);
+  });
+  it('a non-string value is refused and never appears in the error; null, undefined and empty stay null', () => {
+    for (const value of [{ a: 1 }, ['x'], 42, 0, false, Symbol('s')]) {
+      expect(() => h.hash('ip', value), typeof value).toThrow(expect.objectContaining({ code: 'hash_value_invalid', message: 'hash_value_invalid' }));
+    }
+    for (const value of [null, undefined, '']) expect(h.hash('ip', value)).toBeNull();
   });
   it('an inherited property name is not a hash kind', () => {
     for (const kind of ['constructor', '__proto__', 'toString']) expect(() => h.hash(kind, 'x'), kind).toThrow(/hash_kind_unknown/);

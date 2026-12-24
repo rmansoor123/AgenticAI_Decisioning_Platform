@@ -22,6 +22,7 @@ export function createKeyedHasher(secretHex) {
     hash(kind, value) {
       if (!Object.hasOwn(HASH_KINDS, kind)) throw Object.assign(new Error('hash_kind_unknown'), { code: 'hash_kind_unknown' });
       if (value === null || value === undefined || value === '') return null;
+      if (typeof value !== 'string') throw Object.assign(new Error('hash_value_invalid'), { code: 'hash_value_invalid' });   // coercing would merge distinct values
       return HASH_KINDS[kind] + lower(createHmac('sha256', key).update(`kya:v1:${kind}:${value}`).digest('hex').slice(0, 32));
     }
   });
