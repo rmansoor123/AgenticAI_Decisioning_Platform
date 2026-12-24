@@ -48,7 +48,7 @@ describe('ModelScorer', () => {
     expect(['ok', 'warn', 'alert']).toContain(d.score.level);
   });
   it('the Triton scorer posts the meta tensor names to TRITON_URL with the clamped timeout', async () => {
-    const fetchImpl = vi.fn(async (url, init) => ({ ok: true, status: 200, json: async () => ({ outputs: [{ name: 'probabilities', data: [0.2, 0.8] }] }), body: null }));
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ outputs: [{ name: 'probabilities', data: [0.2, 0.8] }] }), body: null }));
     const s = createTritonModelScorer({ env: { TRITON_URL: 'http://localhost:8010', PAYMENTS_MODEL_TIMEOUT_MS: '9999' }, meta, fetchImpl });
     expect(s.timeoutMs).toBe(200);
     const r = await s.score({ signal, checkoutId: 'CHK-3' });

@@ -410,6 +410,7 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
     const preCount = await db().count('pay_losses');
     await db().insert('risk_events', 'event_id', id, { eventId: id, sellerId: 'SLR-IT3-NOPE', domain: 'ato', eventType: 'FUNDS_LOST', riskScore: 100, metadata: { amountUsd: 12.34, currency: 'USD', caseId: 'CASE-ATO-IT3', journalEntryIds: [], payoutEventIds: [] }, createdAt: new Date(Date.now() - 60000).toISOString(), runId: `${RUN_ID}-ato`, simulated: true });
     const reader = new AtoLossReader({ getDb: getDbOps, config: { ...ATO_SYNC_DEFAULTS, lookbackDays: 5 / 1440 } });
+    const survivors = [];   // asserted after the clean-up, so it never hides a failure of the case itself
     try {
       expect((await reader.sync()).mirrored).toBeGreaterThanOrEqual(1);
       expect(rowData(await db().getById('pay_losses', 'loss_id', mirrorId))).toMatchObject({ amountCents: 1234, source: 'ato_funds_lost', basis: 'ato_recovery', posting: null, sourceRef: id, subjectKind: 'seller' });
@@ -422,7 +423,7 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
       for (const r of await store.listBySource('ato_funds_lost')) {
         if (preIds.has(r.lossId)) continue;
         await db().delete('pay_losses', 'loss_id', r.lossId);   // a mirror row this case caused
-        if (rowData(await db().getById('pay_losses', 'loss_id', r.lossId))) throw new Error('payments-3: a mirror row this case caused survived its delete');
+        if (rowData(await db().getById('pay_losses', 'loss_id', r.lossId))) survivors.push(r.lossId);
         if (r.lossId !== mirrorId) console.warn('[payments-3] removed a mirror row of a live FUNDS_LOST event the ATO case caused');
       }
       for (const r of preRows) {
@@ -431,6 +432,7 @@ describe('Payments P3 on the production stack (disputes, ledger, losses; gateway
         console.warn('[payments-3] restored a pre-existing mirror row the reader dropped');
       }
     }
+    expect(survivors, 'mirror rows this case caused that survived their delete').toEqual([]);
     expect(rowData(await db().getById('risk_events', 'event_id', id))).toBeNull();
     expect((await store.listBySource('ato_funds_lost')).map(r => r.lossId).sort()).toEqual([...preIds].sort());
     expect(await db().count('pay_losses')).toBe(preCount);

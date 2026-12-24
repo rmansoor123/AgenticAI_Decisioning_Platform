@@ -22,7 +22,7 @@ import { fileURLToPath } from 'url';
 import { randomBytes } from 'crypto';
 import { planFor } from './datasets.js';
 import { replayPaymentsPlan, assertPreventionComplete, REPLAY_PREVENTION_TIMEOUT_MS } from './replay.js';
-import { privateRegistry, outcomeRow, PRIVATE_CONTROLS, OFFLINE_BREAKER, PREVENTION_DISCLOSURES } from './prevention-eval.js';
+import { privateRegistry, PRIVATE_CONTROLS, OFFLINE_BREAKER, PREVENTION_DISCLOSURES } from './prevention-eval.js';
 import { preventionMetrics } from './prevention-metrics.js';
 import { runDisputeEpisode, assertEpisodeComplete } from './dispute-eval.js';
 import { onnxLookupScorer } from './onnx-scoring.js';

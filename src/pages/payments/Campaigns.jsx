@@ -1,6 +1,7 @@
 // src/pages/payments/Campaigns.jsx — Payment campaigns (P4, admin): accounts clustered by shared checkout infrastructure; key prefixes only.
 import { useEffect, useState } from 'react'
 import { Network } from 'lucide-react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { paymentsRequest, hasAdminToken } from '../../components/payments/paymentsApi'
 import { fmtTime } from '../../components/payments/paymentsFormat'
 import { CAMPAIGN_STATUS_CLASS, campaignClosedText, infraText } from '../../components/payments/intelligence/intelligenceFormat'
@@ -25,14 +26,11 @@ export default function PaymentCampaigns() {
       .catch(e => { if (live) setError(errorText(e)) })
     return () => { live = false }
   }, [admin, status])
+  // a new selection never shows the previous campaign, graph or error while loading
+  useResetOnChange(selected, () => { if (selected) { setDetail(null); setGraph(null); setError(null); setGraphError(null) } })
   useEffect(() => {
     if (!selected) return
     let live = true
-    // a new selection never shows the previous campaign, graph or error while loading
-    setDetail(null)
-    setGraph(null)
-    setError(null)
-    setGraphError(null)
     // the graph can fail (campaigns off, missing tables) while the detail is readable: show the detail and the graph error
     paymentsRequest(`/intelligence/campaigns/${selected}`, { admin: true })
       .then(d => { if (live) setDetail(d) })
