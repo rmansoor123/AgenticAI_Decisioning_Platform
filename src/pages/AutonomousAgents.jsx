@@ -12,6 +12,13 @@ function timeAgo(dateStr) {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
+// Flattens a pipeline entry ({ id, stage, rule, ...stage timestamps }) for the rule board
+function toBoardRule(entry) {
+  const stage = entry.stage === 'DEPRECATED' ? 'REJECTED' : entry.stage
+  const since = { PROPOSED: entry.proposedAt, SHADOW: entry.shadowDeployedAt, ACTIVE: entry.promotedAt, REJECTED: entry.rejectedAt }[stage]
+  return { ...entry.rule, id: entry.id, stage, timeInStage: since || entry.proposedAt }
+}
+
 function formatDuration(ms) {
   if (!ms && ms !== 0) return 'N/A'
   if (ms < 1000) return `${ms}ms`
@@ -178,9 +185,9 @@ export default function AutonomousAgents() {
         fetch(`${API_BASE}/agents/cross-domain/history?limit=20`).then(r => r.json())
       ])
       if (statusRes.success) setCdStatus(statusRes.data)
-      if (detectionsRes.success) setCdDetections(detectionsRes.data || [])
-      if (patternsRes.success) setCdPatterns(patternsRes.data || [])
-      if (historyRes.success) setCdHistory(historyRes.data || [])
+      if (detectionsRes.success) setCdDetections(detectionsRes.data?.detections || [])
+      if (patternsRes.success) setCdPatterns(patternsRes.data?.patterns || [])
+      if (historyRes.success) setCdHistory(historyRes.data?.cycles || [])
     } catch (err) {
       console.error('Failed to fetch cross-domain data:', err)
     }
@@ -188,14 +195,15 @@ export default function AutonomousAgents() {
 
   const fetchPolicyEvolutionData = useCallback(async () => {
     try {
-      const [statusRes, pipelineRes, historyRes] = await Promise.all([
+      const [statusRes, proposalsRes, historyRes] = await Promise.all([
         fetch(`${API_BASE}/agents/policy-evolution/status`).then(r => r.json()),
-        fetch(`${API_BASE}/agents/policy-evolution/pipeline`).then(r => r.json()),
+        fetch(`${API_BASE}/agents/policy-evolution/proposals?limit=200`).then(r => r.json()),
         fetch(`${API_BASE}/agents/policy-evolution/history?limit=20`).then(r => r.json())
       ])
       if (statusRes.success) setPeStatus(statusRes.data)
-      if (pipelineRes.success) setPePipeline(pipelineRes.data || [])
-      if (historyRes.success) setPeHistory(historyRes.data || [])
+      // /proposals has every stage; /pipeline returns SHADOW rules only
+      if (proposalsRes.success) setPePipeline((proposalsRes.data?.proposals || []).map(toBoardRule))
+      if (historyRes.success) setPeHistory(historyRes.data?.cycles || [])
     } catch (err) {
       console.error('Failed to fetch policy evolution data:', err)
     }
@@ -389,7 +397,7 @@ export default function AutonomousAgents() {
                     ) : cdDetections.map((d, i) => (
                       <tr key={d.id || i} className="hover:bg-gray-800/30">
                         <td className="p-3 text-indigo-400 font-mono text-xs">{d.sellerId || 'N/A'}</td>
-                        <td className="p-3 text-white text-xs">{d.pattern || 'Unknown'}</td>
+                        <td className="p-3 text-white text-xs">{d.patternName || d.patternId || 'Unknown'}</td>
                         <td className="p-3">
                           <div className="flex items-center gap-2">
                             <div className="w-16 h-1.5 bg-gray-700 rounded-full overflow-hidden">
@@ -412,7 +420,7 @@ export default function AutonomousAgents() {
                             {(d.severity || 'UNKNOWN').toUpperCase()}
                           </span>
                         </td>
-                        <td className="p-3 text-xs text-gray-500">{d.timestamp ? timeAgo(d.timestamp) : 'N/A'}</td>
+                        <td className="p-3 text-xs text-gray-500">{d.detectedAt ? timeAgo(d.detectedAt) : 'N/A'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -429,7 +437,7 @@ export default function AutonomousAgents() {
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                     {cdPatterns.map((p, i) => (
-                      <div key={p.id || i} className="bg-gray-900/50 border border-gray-800 rounded-xl p-4">
+                      <div key={p.patternId || i} className="bg-gray-900/50 border border-gray-800 rounded-xl p-4">
                         <div className="flex items-center justify-between mb-2">
                           <h4 className="text-sm font-semibold text-white truncate">{p.name || 'Unnamed Pattern'}</h4>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${severityBadge(p.severity)}`}>
@@ -438,15 +446,15 @@ export default function AutonomousAgents() {
                         </div>
                         <p className="text-xs text-gray-400 mb-3 line-clamp-2">{p.description || 'No description'}</p>
                         <div className="flex items-center gap-2 text-xs text-gray-500 mb-2">
-                          <span>{p.steps?.length || p.stepCount || 0} steps</span>
+                          <span>{p.sequence?.length || 0} steps</span>
                           <span>|</span>
                           <span>min conf: {p.minConfidence ? `${(p.minConfidence * 100).toFixed(0)}%` : 'N/A'}</span>
                         </div>
-                        {p.steps && p.steps.length > 0 && (
+                        {p.sequence?.length > 0 && (
                           <div className="flex flex-wrap gap-1">
-                            {p.steps.map((step, si) => (
+                            {p.sequence.map((step, si) => (
                               <span key={si} className="text-[10px] bg-gray-800 text-gray-400 px-1.5 py-0.5 rounded">
-                                {typeof step === 'string' ? step : step.name || step.type || `step-${si + 1}`}
+                                {step.label || step.domain || `step-${si + 1}`}
                               </span>
                             ))}
                           </div>
