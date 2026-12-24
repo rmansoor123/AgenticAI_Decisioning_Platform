@@ -4177,6 +4177,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
 - Every query parameter is checked with `typeof === 'string'` before its pattern (a repeated parameter arrives as an array and would pass a bare `RE.test`): test a repeated `agentId` / `operatorId` / `status` gives 400, not 500.
+- Follow-ups from the Task 9 review, in a separate first commit of this task: (M1) move the origin rule of `boot.js` into a small module both boot and the simulator CLI can import, `resolveIngressOrigin(env)`, and say in `.env.example` that agents sign the canonical form (lower-case, no default port); (M2) anchor the static wiring tests to line start with the full call (`getStreaming`, `getStreamingBackendType`, `getSafetyRuntime`), and assert that the mount precedes the 404 handler and boot precedes `server.listen(`, so that a commented-out, late or argument-less call fails; (M3) replace the 450 ms wall-clock limit in `monitor.test.js` by a wide margin or fake timers; (M4) probe each table with a bounded read of one row, not `COUNT(*)`; (M5) the monitor logs a failure code again after a successful tick.
 - The ingress part of `/api/kya/status` is `componentStatus(rt?.ingressStatus, { status: ingressStatus }, INGRESS_STATUS_KEYS)` (Task 9), so that `bodyRefused` shows; a plain `whitelist(...)` drops it. Test it through the route.
 - In the request view, a `keyId` on a row refused before its signature verified (no `keyRef`) is only a claim: return it as `claimedKeyId`, never as the caller's key, and test it.
 - N18: the key directory filters on both times (`overlapUntil`, `validTo`) with `nowMs`; test a key past its overlap.
@@ -5033,6 +5034,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 ### Task 12: The runner (live and offline through the real ingress), the simulated analyst, cleanup by run, the controller CLI, the offline replay, the write-once floor evaluation and the live floor report
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
+- The CLIs take the ingress origin from `resolveIngressOrigin(env)` (Task 10's first commit), never from the raw variable: a non-canonical value would make every request `signature_invalid`. Test `http://LOCALHOST:3001`.
 - N22: `floor-live` with 0 labels or any problem prints `floor_eval_incomplete` and exits 1; otherwise exits 0 only if `floorHeld && allExpected`, else 2. Unit tests for the empty and the incomplete run.
 - N21: `expectedMet` requires `EXPECTED_CODE` as well as the class.
 - N23: `--speed` is limited to 1-30; correct USAGE.
