@@ -13,6 +13,7 @@ const { default: KyaLoadError } = await import('../../../../src/components/kya/K
 const { default: KyaReviewerBar } = await import('../../../../src/components/kya/KyaReviewerBar.jsx');
 const { createActionRunner } = await import('../../../../src/components/kya/kyaActions.js');
 const { default: KyaActionNotes } = await import('../../../../src/components/kya/KyaActionNote.jsx');
+const { default: KyaPager } = await import('../../../../src/components/kya/KyaPager.jsx');
 const { default: AnalystActionForm } = await import('../../../../src/components/kya/AnalystActionForm.jsx');
 const { StatusGrid } = await import('../../../../src/components/kya/KyaStatusCard.jsx');
 const { RequestsTable } = await import('../../../../src/components/kya/KyaRequestsCard.jsx');
@@ -161,6 +162,13 @@ describe('KYA markup', () => {
     const busy = html(AnalystActionForm, { actions: ['suspend'], subject: 'operator KOP-A', running: 'Suspend', onSubmit: () => {} });
     expect(busy).toMatch(/<select[^>]*disabled/);
     expect(busy).toMatch(/Suspend is running/);
+  });
+  it('the pager has nothing to show before the first answer; a button without a page is off but keeps the focus', () => {
+    expect(html(KyaPager, { offset: 0, onPage: () => {} })).toBe('');
+    const last = html(KyaPager, { offset: 100, shown: 30, total: 130, onPage: () => {} });
+    expect(last).toContain('101–130 of 130');
+    expect(last).not.toMatch(/ disabled=/);   // the browser takes the focus from a disabled button
+    expect(last.match(/<button[^>]*>/g).map(b => b.includes('aria-disabled="true"'))).toEqual([false, true]);
   });
   it('status: an absent component shows a dash, not zeros', () => {
     const out = text(StatusGrid, { s: { core: { enabled: false, reason: 'hash_key_missing' }, ingress: { enabled: false, reason: 'not_started' }, verifier: null, replayStore: null, rateLimits: null, events: null, monitor: { enabled: false, reason: 'core_off' } } });

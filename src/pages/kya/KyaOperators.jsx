@@ -116,9 +116,9 @@ export default function KyaOperators() {
                   {data.operators.length === 0 && <tr><td colSpan={7} className="px-3 py-4 text-gray-500">{offset > 0 ? 'No operators on this page.' : 'No operators with this status.'}</td></tr>}
                 </tbody>
               </table>
-              {filter !== 'pending' && <KyaPager offset={offset} shown={data.operators.length} total={total} onPage={setOffset} />}
             </section>
           )}
+          {filter !== 'pending' && <KyaPager key={filter} offset={offset} shown={data?.operators.length} total={data?.total} onPage={setOffset} />}
         </>
       )}
     </div>

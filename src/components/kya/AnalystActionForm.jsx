@@ -1,8 +1,10 @@
 // src/components/kya/AnalystActionForm.jsx — the controls of one analyst action. The reason is a code; suspend and revoke ask
 // for a confirmation in the page. The page sends the request (kyaActions.js): `running` names an action in flight for the
-// same subject, and the form is then disabled. Nothing is automatic.
+// same subject, and the form is then disabled and an open confirmation closed: it would come back after the answer and take
+// the focus from it. Nothing is automatic.
 import { useRef, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
+import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { ANALYST_REASONS, ACTION_LABELS, CONFIRM_TEXT, needsConfirm } from './kyaFormat'
 
 const select = 'rounded border border-gray-700 bg-gray-950 px-2 py-1 text-gray-100'
@@ -13,6 +15,7 @@ export default function AnalystActionForm({ actions, subject, confirmText, runni
   const [confirming, setConfirming] = useState(false)
   const [missing, setMissing] = useState(false)
   const submitButton = useRef(null)
+  useResetOnChange(running, () => setConfirming(false))
   const label = ACTION_LABELS[action] ?? action
   const off = Boolean(running) || disabled
   const send = () => { setConfirming(false); onSubmit(action, reason) }
@@ -28,7 +31,7 @@ export default function AnalystActionForm({ actions, subject, confirmText, runni
       <button type="button" ref={submitButton} aria-label={`${label}: ${subject}`} disabled={off} onClick={submit} className="rounded bg-indigo-600 px-3 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-50">{label}</button>
       {running && <span className="text-amber-300">{running} is running…</span>}
       {missing && <span role="alert" className="text-red-300">Pick a reason.</span>}
-      {confirming && !running && (
+      {confirming && (
         <div role="group" aria-label={`Confirm: ${label} ${subject}`} className="flex flex-wrap items-center gap-2 rounded-md border border-amber-700/60 bg-amber-900/20 p-2 text-amber-100">
           <span>{label} {subject}? {confirmText ?? CONFIRM_TEXT[action]}</span>
           <button type="button" disabled={off} onClick={send} className="rounded bg-amber-600 px-3 py-1 font-medium text-white hover:bg-amber-500 disabled:opacity-50">Confirm</button>

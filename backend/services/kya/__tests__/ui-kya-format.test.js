@@ -2,7 +2,7 @@
 // kyaApi, no page padding, the reviewer token only as a header, reasons pinned to the backend list).
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, operatorsPath, emptyRequestsText, keyBadge } from '../../../../src/components/kya/kyaFormat.js';
+import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge } from '../../../../src/components/kya/kyaFormat.js';
 import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
 import { KYA_CODES } from '../public-codes.js';
 import { MANDATE_VIEW_STATUSES } from '../views.js';
@@ -64,6 +64,13 @@ describe('KYA UI helpers', () => {
     expect(pageInfo({ offset: 100, shown: 20, total: 120 })).toEqual({ text: '101–120 of 120', prev: 50, next: null });
     expect(pageInfo({ offset: 50, shown: 0, total: 50 })).toEqual({ text: 'none of 50 on this page', prev: 0, next: null });
     expect(pageInfo({ offset: 10000, shown: 50, total: 20000 }).next).toBeNull();
+    // the page is loading or failed: it names the page and claims no rows; both ways out stay open
+    expect(pageInfo({ offset: 50, shown: undefined, total: 130 })).toEqual({ text: 'page 2 of 3', prev: 0, next: 100 });
+  });
+  it('the root key confirmation says what a revocation does not stop', () => {
+    expect(CONFIRM_TEXT.revokeRoot).toMatch(/agent keys keep working/);
+    expect(CONFIRM_TEXT.revokeRoot).toMatch(/stolen root key/);
+    expect(CONFIRM_TEXT.revokeRoot).toMatch(/[Ss]uspend the operator to stop them/);
   });
   it('reads the pending operators from the queue (longest wait first), the others by page', () => {
     expect(operatorsPath('pending', 0)).toBe('/kyb-queue');

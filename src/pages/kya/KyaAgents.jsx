@@ -75,9 +75,9 @@ export default function KyaAgents() {
           {data && (
             <section className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/60">
               <AgentsTable agents={data.agents} records={records} disabled={loading} onRevoke={onRevoke} />
-              <KyaPager offset={offset} shown={data.agents.length} total={data.total} onPage={setOffset} />
             </section>
           )}
+          <KyaPager offset={offset} shown={data?.agents.length} total={data?.total} onPage={setOffset} />
           <KyaRequestsCard />
         </>
       )}

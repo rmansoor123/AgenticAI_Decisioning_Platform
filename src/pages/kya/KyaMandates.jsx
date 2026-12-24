@@ -57,9 +57,9 @@ export default function KyaMandates() {
           {data && (
             <section className="overflow-x-auto rounded-xl border border-gray-800 bg-gray-900/60">
               <MandatesTable rows={data.mandates} status={data.status} />
-              <KyaPager offset={offset} shown={data.mandates.length} total={data.total} onPage={setOffset} />
             </section>
           )}
+          <KyaPager key={status} offset={offset} shown={data?.mandates.length} total={data?.total} onPage={setOffset} />
         </>
       )}
     </div>

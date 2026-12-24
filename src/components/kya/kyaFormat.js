@@ -15,11 +15,12 @@ export const keyBadge = (k) => (k.expired ? { className: STATUS_CLASS.expired, n
 
 export const PAGE_SIZE = 50
 const MAX_OFFSET = 10000   // the API refuses a larger one
-/** The pager of a list read with `offset`: its position text and the offsets of the pages beside it (null: none). */
+/** The pager of a list read with `offset`: its position text and the offsets of the pages beside it (null: none). Without
+ *  `shown` the page is still loading, or it failed. */
 export function pageInfo({ offset, shown, total }) {
   const next = offset + PAGE_SIZE
   return {
-    text: shown > 0 ? `${offset + 1}–${offset + shown} of ${total}` : `none of ${total} on this page`,
+    text: shown === undefined ? `page ${Math.floor(offset / PAGE_SIZE) + 1} of ${Math.max(1, Math.ceil(total / PAGE_SIZE))}` : shown > 0 ? `${offset + 1}–${offset + shown} of ${total}` : `none of ${total} on this page`,
     prev: offset > 0 ? Math.max(0, offset - PAGE_SIZE) : null,
     next: next < total && next <= MAX_OFFSET ? next : null
   }
@@ -32,7 +33,7 @@ export const needsConfirm = (action) => action === 'suspend' || action === 'revo
 export const CONFIRM_TEXT = Object.freeze({
   suspend: 'Its signed requests will no longer be accepted.',
   revoke: 'The key stops working at once and cannot be restored.',
-  revokeRoot: 'The operator can then no longer manage its keys, and a pending operator can no longer be activated. The key stops at once and cannot be restored.'
+  revokeRoot: 'The operator can then no longer manage its keys, and a pending operator can no longer be activated. The key stops at once and cannot be restored. The operator\'s agent keys keep working, including any registered with a stolen root key: suspend the operator to stop them.'
 })
 export const CODE_TEXT = Object.freeze({
   second_reviewer_required: 'This step needs a different reviewer: save the second reviewer\'s token and try again.',
