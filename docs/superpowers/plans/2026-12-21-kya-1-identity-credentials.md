@@ -3664,7 +3664,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
 - N16: the new safety-cors `describe` gets its own app, `base`, `acao(path, origin, method = 'GET')`, `beforeAll` and `afterAll`, like the ATO block.
-- The verifier status whitelist includes the counters added after the Task 8 review (log writes that failed or timed out, bodies refused before the IP limit).
+- The ingress status component shows `bodyRefused: 'count'` from `ingressStatus()` (`ingress.js`, added after the Task 8 review); `verifier.status()` keys are unchanged. Cleanup passes a larger `{ timeoutMs }` to the store's list reads (Task 12).
 - `PUBLISHER_STATUS_KEYS` gains `dropped: 'count'` (Task 5 added it to the publisher's `status()`).
 - N17: `buildKyaServices` runs inside the config `try`, so a bad KYB file is `config_invalid:<code>`; the monitor's `poll` catches per event and counts the failure; `statusError` is whitelisted for every component. `gateway-wiring.test.js` belongs to this task's file list.
 - Test that boot without migration 030 leaves the gateway up with KYA off (`migration_030_missing`).
