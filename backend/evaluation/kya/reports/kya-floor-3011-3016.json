@@ -1,0 +1,1784 @@
+{
+  "version": "kya-floor-v1",
+  "seeds": [
+    3011,
+    3012,
+    3013,
+    3014,
+    3015,
+    3016
+  ],
+  "minutes": 20,
+  "anchor": "2026-12-21T12:00:00.000Z",
+  "generatedAt": "2026-12-24T22:47:46.212Z",
+  "floorHeld": true,
+  "allExpected": true,
+  "total": {
+    "attacksSent": 168,
+    "acceptedAttacks": 0,
+    "benignSent": 2303,
+    "benignVerified": 2303,
+    "benignVerifiedRate": 1
+  },
+  "verifyMs": {
+    "p50": 0.104,
+    "p95": 0.182,
+    "samples": 2730
+  },
+  "perSeed": [
+    {
+      "seed": 3011,
+      "steps": 490,
+      "attacksSent": 28,
+      "acceptedAttacks": 0,
+      "allExpected": true,
+      "benignSent": 381,
+      "benignVerified": 381,
+      "maliciousOperatorSent": 47,
+      "maliciousOperatorVerified": 39,
+      "analyst": {
+        "reviewed": 10,
+        "activated": 8,
+        "declined": 2,
+        "secondReviews": 2,
+        "failed": 0
+      },
+      "verifyMs": {
+        "p50": 0.133,
+        "p95": 0.239,
+        "samples": 454
+      },
+      "detail": {
+        "problems": [],
+        "attacks": {
+          "forged_signature": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "wrong_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "impersonation": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "keyid_swap": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "revoked_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_revoked": 2
+            }
+          },
+          "expired_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_expired": 2
+            }
+          },
+          "rotated_out_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_rotated_out": 2
+            }
+          },
+          "replay": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "replay": 2
+            }
+          },
+          "clock_skew": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "created_too_old": 1,
+              "signature_expired": 1,
+              "created_in_future": 1
+            }
+          },
+          "unregistered_agent": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 2,
+            "invalid": 0,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "unverified",
+            "expectedMet": 2,
+            "codes": {
+              "unknown_key": 2
+            }
+          },
+          "alg_confusion": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "alg_unsupported": 2
+            }
+          },
+          "component_mismatch": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "components_invalid": 2
+            }
+          },
+          "header_smuggling": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "header_duplicated": 2
+            }
+          },
+          "oversize_body": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 0,
+            "refused": 2,
+            "accepted": 0,
+            "expected": "refused",
+            "expectedMet": 2,
+            "codes": {
+              "body_too_large": 2
+            }
+          }
+        },
+        "benign": {
+          "sent": 381,
+          "verified": 381,
+          "unverified": 0,
+          "invalid": 0,
+          "refused": 0,
+          "byLookalike": {
+            "normal": {
+              "sent": 203,
+              "verified": 203
+            },
+            "apply": {
+              "sent": 7,
+              "verified": 7
+            },
+            "high_volume": {
+              "sent": 135,
+              "verified": 135
+            },
+            "gift_purchase": {
+              "sent": 10,
+              "verified": 10
+            },
+            "mandate_edit": {
+              "sent": 6,
+              "verified": 6
+            },
+            "clock_skew_inside": {
+              "sent": 16,
+              "verified": 16
+            },
+            "rotation_overlap": {
+              "sent": 2,
+              "verified": 2
+            },
+            "spare_key_before_revocation": {
+              "sent": 1,
+              "verified": 1
+            },
+            "short_key_before_expiry": {
+              "sent": 1,
+              "verified": 1
+            }
+          },
+          "refusedCodes": {}
+        },
+        "malicious": {
+          "sent": 47,
+          "verified": 39,
+          "unverified": 8,
+          "invalid": 0,
+          "refused": 0,
+          "byKind": {
+            "declined_operator": {
+              "sent": 10,
+              "verified": 2
+            },
+            "apply": {
+              "sent": 1,
+              "verified": 1
+            },
+            "normal": {
+              "sent": 33,
+              "verified": 33
+            },
+            "gift_purchase": {
+              "sent": 1,
+              "verified": 1
+            },
+            "clock_skew_inside": {
+              "sent": 2,
+              "verified": 2
+            }
+          }
+        },
+        "acceptedAttacks": 0,
+        "verifiedLate": {},
+        "floorHeld": true,
+        "allExpected": true,
+        "benignVerifiedRate": 1
+      }
+    },
+    {
+      "seed": 3012,
+      "steps": 490,
+      "attacksSent": 28,
+      "acceptedAttacks": 0,
+      "allExpected": true,
+      "benignSent": 387,
+      "benignVerified": 387,
+      "maliciousOperatorSent": 41,
+      "maliciousOperatorVerified": 33,
+      "analyst": {
+        "reviewed": 10,
+        "activated": 8,
+        "declined": 2,
+        "secondReviews": 2,
+        "failed": 0
+      },
+      "verifyMs": {
+        "p50": 0.109,
+        "p95": 0.182,
+        "samples": 454
+      },
+      "detail": {
+        "problems": [],
+        "attacks": {
+          "forged_signature": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "wrong_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "impersonation": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "keyid_swap": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "revoked_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_revoked": 2
+            }
+          },
+          "expired_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_expired": 2
+            }
+          },
+          "rotated_out_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_rotated_out": 2
+            }
+          },
+          "replay": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "replay": 2
+            }
+          },
+          "clock_skew": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "created_too_old": 1,
+              "signature_expired": 1,
+              "created_in_future": 1
+            }
+          },
+          "unregistered_agent": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 2,
+            "invalid": 0,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "unverified",
+            "expectedMet": 2,
+            "codes": {
+              "unknown_key": 2
+            }
+          },
+          "alg_confusion": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "alg_unsupported": 2
+            }
+          },
+          "component_mismatch": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "components_invalid": 2
+            }
+          },
+          "header_smuggling": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "header_duplicated": 2
+            }
+          },
+          "oversize_body": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 0,
+            "refused": 2,
+            "accepted": 0,
+            "expected": "refused",
+            "expectedMet": 2,
+            "codes": {
+              "body_too_large": 2
+            }
+          }
+        },
+        "benign": {
+          "sent": 387,
+          "verified": 387,
+          "unverified": 0,
+          "invalid": 0,
+          "refused": 0,
+          "byLookalike": {
+            "normal": {
+              "sent": 212,
+              "verified": 212
+            },
+            "apply": {
+              "sent": 7,
+              "verified": 7
+            },
+            "high_volume": {
+              "sent": 133,
+              "verified": 133
+            },
+            "gift_purchase": {
+              "sent": 9,
+              "verified": 9
+            },
+            "mandate_edit": {
+              "sent": 6,
+              "verified": 6
+            },
+            "clock_skew_inside": {
+              "sent": 16,
+              "verified": 16
+            },
+            "rotation_overlap": {
+              "sent": 2,
+              "verified": 2
+            },
+            "spare_key_before_revocation": {
+              "sent": 1,
+              "verified": 1
+            },
+            "short_key_before_expiry": {
+              "sent": 1,
+              "verified": 1
+            }
+          },
+          "refusedCodes": {}
+        },
+        "malicious": {
+          "sent": 41,
+          "verified": 33,
+          "unverified": 8,
+          "invalid": 0,
+          "refused": 0,
+          "byKind": {
+            "apply": {
+              "sent": 1,
+              "verified": 1
+            },
+            "declined_operator": {
+              "sent": 10,
+              "verified": 2
+            },
+            "normal": {
+              "sent": 24,
+              "verified": 24
+            },
+            "clock_skew_inside": {
+              "sent": 3,
+              "verified": 3
+            },
+            "gift_purchase": {
+              "sent": 3,
+              "verified": 3
+            }
+          }
+        },
+        "acceptedAttacks": 0,
+        "verifiedLate": {},
+        "floorHeld": true,
+        "allExpected": true,
+        "benignVerifiedRate": 1
+      }
+    },
+    {
+      "seed": 3013,
+      "steps": 493,
+      "attacksSent": 28,
+      "acceptedAttacks": 0,
+      "allExpected": true,
+      "benignSent": 389,
+      "benignVerified": 389,
+      "maliciousOperatorSent": 42,
+      "maliciousOperatorVerified": 34,
+      "analyst": {
+        "reviewed": 10,
+        "activated": 8,
+        "declined": 2,
+        "secondReviews": 2,
+        "failed": 0
+      },
+      "verifyMs": {
+        "p50": 0.104,
+        "p95": 0.169,
+        "samples": 457
+      },
+      "detail": {
+        "problems": [],
+        "attacks": {
+          "forged_signature": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "wrong_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "impersonation": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "keyid_swap": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "revoked_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_revoked": 2
+            }
+          },
+          "expired_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_expired": 2
+            }
+          },
+          "rotated_out_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_rotated_out": 2
+            }
+          },
+          "replay": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "replay": 2
+            }
+          },
+          "clock_skew": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "created_too_old": 1,
+              "signature_expired": 1,
+              "created_in_future": 1
+            }
+          },
+          "unregistered_agent": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 2,
+            "invalid": 0,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "unverified",
+            "expectedMet": 2,
+            "codes": {
+              "unknown_key": 2
+            }
+          },
+          "alg_confusion": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "alg_unsupported": 2
+            }
+          },
+          "component_mismatch": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "components_invalid": 2
+            }
+          },
+          "header_smuggling": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "header_duplicated": 2
+            }
+          },
+          "oversize_body": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 0,
+            "refused": 2,
+            "accepted": 0,
+            "expected": "refused",
+            "expectedMet": 2,
+            "codes": {
+              "body_too_large": 2
+            }
+          }
+        },
+        "benign": {
+          "sent": 389,
+          "verified": 389,
+          "unverified": 0,
+          "invalid": 0,
+          "refused": 0,
+          "byLookalike": {
+            "normal": {
+              "sent": 204,
+              "verified": 204
+            },
+            "apply": {
+              "sent": 7,
+              "verified": 7
+            },
+            "high_volume": {
+              "sent": 133,
+              "verified": 133
+            },
+            "gift_purchase": {
+              "sent": 14,
+              "verified": 14
+            },
+            "mandate_edit": {
+              "sent": 6,
+              "verified": 6
+            },
+            "clock_skew_inside": {
+              "sent": 21,
+              "verified": 21
+            },
+            "rotation_overlap": {
+              "sent": 2,
+              "verified": 2
+            },
+            "spare_key_before_revocation": {
+              "sent": 1,
+              "verified": 1
+            },
+            "short_key_before_expiry": {
+              "sent": 1,
+              "verified": 1
+            }
+          },
+          "refusedCodes": {}
+        },
+        "malicious": {
+          "sent": 42,
+          "verified": 34,
+          "unverified": 8,
+          "invalid": 0,
+          "refused": 0,
+          "byKind": {
+            "apply": {
+              "sent": 1,
+              "verified": 1
+            },
+            "declined_operator": {
+              "sent": 10,
+              "verified": 2
+            },
+            "normal": {
+              "sent": 25,
+              "verified": 25
+            },
+            "clock_skew_inside": {
+              "sent": 5,
+              "verified": 5
+            },
+            "gift_purchase": {
+              "sent": 1,
+              "verified": 1
+            }
+          }
+        },
+        "acceptedAttacks": 0,
+        "verifiedLate": {},
+        "floorHeld": true,
+        "allExpected": true,
+        "benignVerifiedRate": 1
+      }
+    },
+    {
+      "seed": 3014,
+      "steps": 485,
+      "attacksSent": 28,
+      "acceptedAttacks": 0,
+      "allExpected": true,
+      "benignSent": 382,
+      "benignVerified": 382,
+      "maliciousOperatorSent": 41,
+      "maliciousOperatorVerified": 33,
+      "analyst": {
+        "reviewed": 10,
+        "activated": 8,
+        "declined": 2,
+        "secondReviews": 2,
+        "failed": 0
+      },
+      "verifyMs": {
+        "p50": 0.098,
+        "p95": 0.158,
+        "samples": 449
+      },
+      "detail": {
+        "problems": [],
+        "attacks": {
+          "forged_signature": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "wrong_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "impersonation": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "keyid_swap": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "revoked_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_revoked": 2
+            }
+          },
+          "expired_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_expired": 2
+            }
+          },
+          "rotated_out_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_rotated_out": 2
+            }
+          },
+          "replay": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "replay": 2
+            }
+          },
+          "clock_skew": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "created_too_old": 1,
+              "signature_expired": 1,
+              "created_in_future": 1
+            }
+          },
+          "unregistered_agent": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 2,
+            "invalid": 0,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "unverified",
+            "expectedMet": 2,
+            "codes": {
+              "unknown_key": 2
+            }
+          },
+          "alg_confusion": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "alg_unsupported": 2
+            }
+          },
+          "component_mismatch": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "components_invalid": 2
+            }
+          },
+          "header_smuggling": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "header_duplicated": 2
+            }
+          },
+          "oversize_body": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 0,
+            "refused": 2,
+            "accepted": 0,
+            "expected": "refused",
+            "expectedMet": 2,
+            "codes": {
+              "body_too_large": 2
+            }
+          }
+        },
+        "benign": {
+          "sent": 382,
+          "verified": 382,
+          "unverified": 0,
+          "invalid": 0,
+          "refused": 0,
+          "byLookalike": {
+            "normal": {
+              "sent": 212,
+              "verified": 212
+            },
+            "apply": {
+              "sent": 7,
+              "verified": 7
+            },
+            "high_volume": {
+              "sent": 132,
+              "verified": 132
+            },
+            "gift_purchase": {
+              "sent": 8,
+              "verified": 8
+            },
+            "mandate_edit": {
+              "sent": 6,
+              "verified": 6
+            },
+            "clock_skew_inside": {
+              "sent": 13,
+              "verified": 13
+            },
+            "rotation_overlap": {
+              "sent": 2,
+              "verified": 2
+            },
+            "spare_key_before_revocation": {
+              "sent": 1,
+              "verified": 1
+            },
+            "short_key_before_expiry": {
+              "sent": 1,
+              "verified": 1
+            }
+          },
+          "refusedCodes": {}
+        },
+        "malicious": {
+          "sent": 41,
+          "verified": 33,
+          "unverified": 8,
+          "invalid": 0,
+          "refused": 0,
+          "byKind": {
+            "declined_operator": {
+              "sent": 10,
+              "verified": 2
+            },
+            "apply": {
+              "sent": 1,
+              "verified": 1
+            },
+            "normal": {
+              "sent": 26,
+              "verified": 26
+            },
+            "clock_skew_inside": {
+              "sent": 1,
+              "verified": 1
+            },
+            "gift_purchase": {
+              "sent": 3,
+              "verified": 3
+            }
+          }
+        },
+        "acceptedAttacks": 0,
+        "verifiedLate": {},
+        "floorHeld": true,
+        "allExpected": true,
+        "benignVerifiedRate": 1
+      }
+    },
+    {
+      "seed": 3015,
+      "steps": 506,
+      "attacksSent": 28,
+      "acceptedAttacks": 0,
+      "allExpected": true,
+      "benignSent": 391,
+      "benignVerified": 391,
+      "maliciousOperatorSent": 53,
+      "maliciousOperatorVerified": 45,
+      "analyst": {
+        "reviewed": 10,
+        "activated": 8,
+        "declined": 2,
+        "secondReviews": 2,
+        "failed": 0
+      },
+      "verifyMs": {
+        "p50": 0.099,
+        "p95": 0.161,
+        "samples": 470
+      },
+      "detail": {
+        "problems": [],
+        "attacks": {
+          "forged_signature": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "wrong_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "impersonation": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "keyid_swap": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "revoked_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_revoked": 2
+            }
+          },
+          "expired_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_expired": 2
+            }
+          },
+          "rotated_out_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_rotated_out": 2
+            }
+          },
+          "replay": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "replay": 2
+            }
+          },
+          "clock_skew": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "created_too_old": 1,
+              "signature_expired": 1,
+              "created_in_future": 1
+            }
+          },
+          "unregistered_agent": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 2,
+            "invalid": 0,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "unverified",
+            "expectedMet": 2,
+            "codes": {
+              "unknown_key": 2
+            }
+          },
+          "alg_confusion": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "alg_unsupported": 2
+            }
+          },
+          "component_mismatch": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "components_invalid": 2
+            }
+          },
+          "header_smuggling": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "header_duplicated": 2
+            }
+          },
+          "oversize_body": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 0,
+            "refused": 2,
+            "accepted": 0,
+            "expected": "refused",
+            "expectedMet": 2,
+            "codes": {
+              "body_too_large": 2
+            }
+          }
+        },
+        "benign": {
+          "sent": 391,
+          "verified": 391,
+          "unverified": 0,
+          "invalid": 0,
+          "refused": 0,
+          "byLookalike": {
+            "normal": {
+              "sent": 210,
+              "verified": 210
+            },
+            "apply": {
+              "sent": 7,
+              "verified": 7
+            },
+            "high_volume": {
+              "sent": 135,
+              "verified": 135
+            },
+            "gift_purchase": {
+              "sent": 13,
+              "verified": 13
+            },
+            "mandate_edit": {
+              "sent": 6,
+              "verified": 6
+            },
+            "clock_skew_inside": {
+              "sent": 17,
+              "verified": 17
+            },
+            "rotation_overlap": {
+              "sent": 1,
+              "verified": 1
+            },
+            "spare_key_before_revocation": {
+              "sent": 1,
+              "verified": 1
+            },
+            "short_key_before_expiry": {
+              "sent": 1,
+              "verified": 1
+            }
+          },
+          "refusedCodes": {}
+        },
+        "malicious": {
+          "sent": 53,
+          "verified": 45,
+          "unverified": 8,
+          "invalid": 0,
+          "refused": 0,
+          "byKind": {
+            "declined_operator": {
+              "sent": 10,
+              "verified": 2
+            },
+            "apply": {
+              "sent": 1,
+              "verified": 1
+            },
+            "normal": {
+              "sent": 35,
+              "verified": 35
+            },
+            "clock_skew_inside": {
+              "sent": 7,
+              "verified": 7
+            }
+          }
+        },
+        "acceptedAttacks": 0,
+        "verifiedLate": {},
+        "floorHeld": true,
+        "allExpected": true,
+        "benignVerifiedRate": 1
+      }
+    },
+    {
+      "seed": 3016,
+      "steps": 482,
+      "attacksSent": 28,
+      "acceptedAttacks": 0,
+      "allExpected": true,
+      "benignSent": 373,
+      "benignVerified": 373,
+      "maliciousOperatorSent": 47,
+      "maliciousOperatorVerified": 39,
+      "analyst": {
+        "reviewed": 10,
+        "activated": 8,
+        "declined": 2,
+        "secondReviews": 2,
+        "failed": 0
+      },
+      "verifyMs": {
+        "p50": 0.099,
+        "p95": 0.158,
+        "samples": 446
+      },
+      "detail": {
+        "problems": [],
+        "attacks": {
+          "forged_signature": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "wrong_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "impersonation": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "keyid_swap": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "signature_invalid": 2
+            }
+          },
+          "revoked_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_revoked": 2
+            }
+          },
+          "expired_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_expired": 2
+            }
+          },
+          "rotated_out_key": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "key_rotated_out": 2
+            }
+          },
+          "replay": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "replay": 2
+            }
+          },
+          "clock_skew": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "created_too_old": 1,
+              "signature_expired": 1,
+              "created_in_future": 1
+            }
+          },
+          "unregistered_agent": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 2,
+            "invalid": 0,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "unverified",
+            "expectedMet": 2,
+            "codes": {
+              "unknown_key": 2
+            }
+          },
+          "alg_confusion": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "alg_unsupported": 2
+            }
+          },
+          "component_mismatch": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "components_invalid": 2
+            }
+          },
+          "header_smuggling": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 2,
+            "refused": 0,
+            "accepted": 0,
+            "expected": "invalid",
+            "expectedMet": 2,
+            "codes": {
+              "header_duplicated": 2
+            }
+          },
+          "oversize_body": {
+            "sent": 2,
+            "verified": 0,
+            "unverified": 0,
+            "invalid": 0,
+            "refused": 2,
+            "accepted": 0,
+            "expected": "refused",
+            "expectedMet": 2,
+            "codes": {
+              "body_too_large": 2
+            }
+          }
+        },
+        "benign": {
+          "sent": 373,
+          "verified": 373,
+          "unverified": 0,
+          "invalid": 0,
+          "refused": 0,
+          "byLookalike": {
+            "normal": {
+              "sent": 201,
+              "verified": 201
+            },
+            "apply": {
+              "sent": 7,
+              "verified": 7
+            },
+            "high_volume": {
+              "sent": 133,
+              "verified": 133
+            },
+            "gift_purchase": {
+              "sent": 6,
+              "verified": 6
+            },
+            "mandate_edit": {
+              "sent": 6,
+              "verified": 6
+            },
+            "clock_skew_inside": {
+              "sent": 17,
+              "verified": 17
+            },
+            "rotation_overlap": {
+              "sent": 1,
+              "verified": 1
+            },
+            "spare_key_before_revocation": {
+              "sent": 1,
+              "verified": 1
+            },
+            "short_key_before_expiry": {
+              "sent": 1,
+              "verified": 1
+            }
+          },
+          "refusedCodes": {}
+        },
+        "malicious": {
+          "sent": 47,
+          "verified": 39,
+          "unverified": 8,
+          "invalid": 0,
+          "refused": 0,
+          "byKind": {
+            "apply": {
+              "sent": 1,
+              "verified": 1
+            },
+            "declined_operator": {
+              "sent": 10,
+              "verified": 2
+            },
+            "normal": {
+              "sent": 30,
+              "verified": 30
+            },
+            "gift_purchase": {
+              "sent": 3,
+              "verified": 3
+            },
+            "clock_skew_inside": {
+              "sent": 3,
+              "verified": 3
+            }
+          }
+        },
+        "acceptedAttacks": 0,
+        "verifiedLate": {},
+        "floorHeld": true,
+        "allExpected": true,
+        "benignVerifiedRate": 1
+      }
+    }
+  ],
+  "limitations": [
+    "Simulated agents, operators and principals only: the floor proves the verifier refuses the simulator's K1 attack templates, not every real-world attack.",
+    "Offline replay: in-memory db, memory nonce store and rate limiter on a virtual clock; the live run (Postgres, Redis, the gateway) is measured separately.",
+    "Signature vectors are self-generated (not RFC-verified); no external standard conformance is claimed.",
+    "Malicious operators that pass KYB shop in scope and verify: K1 has no behaviour detection (K2/K3)."
+  ]
+}
