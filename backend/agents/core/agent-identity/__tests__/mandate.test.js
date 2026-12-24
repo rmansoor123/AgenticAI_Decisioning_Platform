@@ -63,7 +63,10 @@ describe('scope', () => {
     expect(scopeCodes(m(), q({ amountCents: 15001 }))).toEqual(['over_per_purchase_cap']);
     expect(scopeCodes(m(), q({ category: 'toys' }))).toEqual(['category_out_of_scope']);
     const both = m({ scope: { currency: 'USD', perPurchaseCapCents: 15000, cumulativeCapCents: 50000, categories: ['electronics'], counterparties: ['SLR-B'] } });
-    expect(scopeCodes(both, q({ category: 'toys', counterparty: 'SLR-B' }))).toEqual([]);
+    // every list the mandate carries must match: a second list never widens it
+    expect(scopeCodes(both, q({ counterparty: 'SLR-B' }))).toEqual([]);
+    expect(scopeCodes(both, q({ category: 'toys', counterparty: 'SLR-B' }))).toEqual(['category_out_of_scope']);
+    expect(scopeCodes(both, q())).toEqual(['counterparty_out_of_scope']);
     expect(scopeCodes(both, q({ category: 'toys' }))).toEqual(['counterparty_out_of_scope', 'category_out_of_scope']);
   });
 });
@@ -80,7 +83,7 @@ describe('cumulative spend reservation (pure)', () => {
     const s1 = { ...base, ...reserveSpend(base, one).next };
     expect(reserveSpend(s1, one).codes).toEqual(['reservation_existing']);
     for (const diff of [{ amountCents: 11 }, { counterparty: 'CP-B' }, { category: 'toys' }]) expect(reserveSpend(s1, { ...one, ...diff }).codes).toEqual(['idempotency_conflict']);
-    expect(reserveSpend({ ...base, reservations: { a: { amountCents: 1 } } }, { reservationId: 'b', amountCents: 1, maxReservations: 1 }).codes).toEqual(['reservations_full']);
+    expect(reserveSpend({ ...base, spentCents: 1, reservations: { a: { amountCents: 1 } } }, { reservationId: 'b', amountCents: 1, maxReservations: 1 }).codes).toEqual(['reservations_full']);
     expect(base.spentCents).toBe(0);   // never mutated
   });
 });
@@ -188,11 +191,16 @@ describe('cumulative spend reservation fails closed', () => {
   });
   it('reservation ids: inherited names are not existing reservations, unusable ids are refused', () => {
     for (const reservationId of ['constructor', 'toString']) expect(reserveSpend(base, { ...one, reservationId }).codes, reservationId).toEqual(['reservation_ok']);
-    for (const reservationId of [undefined, null, '', '__proto__', 1, ['KRS-A'], {}]) refused(reserveSpend(base, { reservationId, amountCents: undefined }), 'body_invalid', show(reservationId));
     for (const reservationId of [undefined, null, '', '__proto__', 1, ['KRS-A'], {}]) refused(reserveSpend(base, { ...one, reservationId }), 'body_invalid', show(reservationId));
   });
-  it('a duplicate id with an unreadable stored entry is a conflict, not a new purchase', () => {
-    for (const entry of [null, undefined, 0, {}]) refused(reserveSpend({ ...base, reservations: { 'KRS-B': entry } }, one), 'idempotency_conflict', show(entry));
+  it('a spent total that differs from the sum of the reservations, or an entry without a readable amount, is refused', () => {
+    const entry = base.reservations['KRS-A'];
+    for (const spentCents of [0, 899, 901]) refused(reserveSpend({ ...base, spentCents }, one), 'mandate_invalid', show(spentCents));
+    refused(reserveSpend({ spentCents: 0, reservations: { 'KRS-A': entry }, cumulativeCapCents: 1000 }, { ...one, amountCents: 1000 }), 'mandate_invalid');
+    refused(reserveSpend({ ...base, reservations: {} }, one), 'mandate_invalid');
+    for (const id of ['KRS-B', 'KRS-C']) for (const bad of [null, undefined, 0, {}, { amountCents: NaN }, { amountCents: '0' }, { amountCents: 0 }]) refused(reserveSpend({ ...base, reservations: { 'KRS-A': entry, [id]: bad } }, one), 'mandate_invalid', `${id} ${show(bad)}`);
+    // amounts that cancel out still do not reconcile
+    refused(reserveSpend({ ...base, reservations: { 'KRS-A': { amountCents: 1000 }, 'KRS-C': { amountCents: -100 } } }, one), 'mandate_invalid');
   });
   it('counterparty and category are strings when given', () => {
     for (const bad of [null, 1, ['CP-A'], {}]) for (const k of ['counterparty', 'category']) refused(reserveSpend(base, { ...one, [k]: bad }), 'body_invalid', `${k} ${show(bad)}`);
@@ -200,5 +208,62 @@ describe('cumulative spend reservation fails closed', () => {
   it('the reservation limit cannot be switched off', () => {
     const full = { spentCents: 500, cumulativeCapCents: 1000, reservations: Object.fromEntries(Array.from({ length: MANDATE_LIMITS.maxReservations }, (_, i) => [`KRS-F${i}`, { amountCents: 1 }])) };
     for (const maxReservations of [undefined, null, NaN, Infinity, 501, '501']) refused(reserveSpend(full, { ...one, maxReservations }), 'reservations_full', show(maxReservations));
+  });
+});
+
+describe('limits are binding (literal values, both sides of every boundary)', () => {
+  const iso = (ms) => new Date(ms).toISOString();
+  const valid = (over, nowMs) => validateMandateDocument(doc(over), nowMs === undefined ? OPTS : { ...OPTS, nowMs });
+  const stored = (over = {}, scope = {}) => ({ status: 'active', agentId: 'KAG-AAAAAAAAAAAAAAAA', issuedAt: doc().issuedAt, expiresAt: doc().expiresAt, scope: { currency: 'USD', perPurchaseCapCents: 15000, cumulativeCapCents: 50000, categories: ['electronics'], ...scope }, ...over });
+  const buy = (over = {}) => ({ agentId: 'KAG-AAAAAAAAAAAAAAAA', amountCents: 4599, currency: 'USD', counterparty: 'SLR-A', category: 'electronics', atMs: NOW, ...over });
+  const issued = Date.parse(doc().issuedAt); const expires = Date.parse(doc().expiresAt);
+  it('the limits', () => {
+    expect(MANDATE_LIMITS).toEqual({ maxCapCents: 10000000, maxLifetimeMs: 7776000000, maxScopeEntries: 50, maxReservations: 500, futureSkewMs: 5000 });
+    expect(Object.isFrozen(MANDATE_LIMITS)).toBe(true);
+  });
+  it('caps: 1 to 10,000,000 cents, per purchase up to the cumulative cap', () => {
+    expect(valid({ perPurchaseCapCents: 10000000, cumulativeCapCents: 10000000 })).toEqual([]);
+    expect(valid({ cumulativeCapCents: 10000001 })).toEqual(['mandate_invalid']);
+    expect(valid({ perPurchaseCapCents: 1, cumulativeCapCents: 1 })).toEqual([]);
+    expect(valid({ perPurchaseCapCents: 0 })).toEqual(['mandate_invalid']);
+    expect(valid({ perPurchaseCapCents: 50001 })).toEqual(['mandate_invalid']);
+    expect(scopeCodes(stored({}, { cumulativeCapCents: 10000000 }), buy())).toEqual([]);
+    expect(scopeCodes(stored({}, { cumulativeCapCents: 10000001 }), buy())).toEqual(['mandate_invalid']);
+  });
+  it('lifetime: longer than nothing, at most 90 days', () => {
+    expect(valid({ expiresAt: iso(issued + 7776000000) })).toEqual([]);
+    expect(valid({ expiresAt: iso(issued + 7776000001) })).toEqual(['mandate_invalid']);
+    expect(valid({ expiresAt: iso(issued + 1) })).toEqual([]);
+    expect(valid({ expiresAt: iso(issued) })).toEqual(['mandate_invalid']);
+  });
+  it('scope lists: 1 to 50 entries of 1 to 64 allowed characters', () => {
+    const entries = (n) => Array.from({ length: n }, (_, i) => `CP-${String(i).padStart(3, '0')}`);
+    expect(valid({ counterparties: entries(50) })).toEqual([]);
+    expect(valid({ counterparties: entries(51) })).toEqual(['mandate_invalid']);
+    expect(valid({ counterparties: ['Az09_:.-', 'a'.repeat(64)] })).toEqual([]);
+    for (const bad of ['', 'a'.repeat(65), 'CP A', 'CP/A', 'CP-A\n', 'CP-\u00c4']) {
+      expect(valid({ counterparties: [bad] }), JSON.stringify(bad)).toEqual(['mandate_invalid']);
+      expect(scopeCodes(stored({}, { counterparties: [bad] }), buy({ counterparty: bad || 'SLR-A' })), JSON.stringify(bad)).toEqual(['mandate_invalid']);
+    }
+  });
+  it('time: 5 s of future skew, expired exactly at expiresAt', () => {
+    expect(valid({}, issued - 5000)).toEqual([]);
+    expect(valid({}, issued - 5001)).toEqual(['mandate_not_yet_valid']);
+    expect(valid({}, expires - 1)).toEqual([]);
+    expect(valid({}, expires)).toEqual(['mandate_expired']);
+    expect(scopeCodes(stored(), buy({ atMs: issued - 5000 }))).toEqual([]);
+    expect(scopeCodes(stored(), buy({ atMs: issued - 5001 }))).toEqual(['mandate_not_yet_valid']);
+    expect(scopeCodes(stored(), buy({ atMs: expires - 1 }))).toEqual([]);
+    expect(scopeCodes(stored(), buy({ atMs: expires }))).toEqual(['mandate_expired']);
+  });
+  it('a purchase of 1 cent up to exactly the per-purchase cap', () => {
+    expect(scopeCodes(stored(), buy({ amountCents: 1 }))).toEqual([]);
+    expect(scopeCodes(stored(), buy({ amountCents: 15000 }))).toEqual([]);
+    expect(scopeCodes(stored(), buy({ amountCents: 15001 }))).toEqual(['over_per_purchase_cap']);
+  });
+  it('the 500th reservation is accepted, the 501st is not', () => {
+    const state = (n) => ({ spentCents: n, cumulativeCapCents: 1000, reservations: Object.fromEntries(Array.from({ length: n }, (_, i) => [`KRS-F${i}`, { amountCents: 1 }])) });
+    expect(reserveSpend(state(499), { reservationId: 'KRS-N', amountCents: 1 }).codes).toEqual(['reservation_ok']);
+    expect(reserveSpend(state(500), { reservationId: 'KRS-N', amountCents: 1 }).codes).toEqual(['reservations_full']);
   });
 });

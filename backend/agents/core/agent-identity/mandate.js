@@ -85,7 +85,8 @@ const isScope = (s) => isPlain(s) && typeof s.currency === 'string' && CURRENCY_
   && (s.counterparties !== undefined || s.categories !== undefined) && scopeList(s.counterparties, null) && scopeList(s.categories, null);
 const isName = (x) => typeof x === 'string' && x !== '';
 
-/** Scope of one purchase against a stored mandate (status, time, agent, currency, per-purchase cap, counterparty/category).
+/** Scope of one purchase against a stored mandate (status, time, agent, currency, per-purchase cap, counterparty, category).
+ *  Every scope list the mandate carries must match: a second list narrows the mandate, it never widens it.
  *  The cumulative cap is reserveSpend's (it needs the serialised state). An unreadable mandate or time is `mandate_invalid`,
  *  an unreadable amount, counterparty or category `body_invalid`. */
 export function scopeCodes(m, purchase) {
@@ -100,29 +101,29 @@ export function scopeCodes(m, purchase) {
   if (atMs < Date.parse(m.issuedAt) - MANDATE_LIMITS.futureSkewMs) codes.push('mandate_not_yet_valid');
   if (currency !== m.scope.currency) codes.push('currency_mismatch');
   if (amountCents > m.scope.perPurchaseCapCents) codes.push('over_per_purchase_cap');
-  const cps = m.scope.counterparties; const cats = m.scope.categories;
-  const cpHit = Array.isArray(cps) && cps.includes(counterparty);
-  const catHit = Array.isArray(cats) && cats.includes(category);
-  if (!cpHit && !catHit) {
-    if (Array.isArray(cps)) codes.push('counterparty_out_of_scope');
-    if (Array.isArray(cats)) codes.push('category_out_of_scope');
-  }
+  const { counterparties, categories } = m.scope;
+  if (counterparties !== undefined && !counterparties.includes(counterparty)) codes.push('counterparty_out_of_scope');
+  if (categories !== undefined && !categories.includes(category)) codes.push('category_out_of_scope');
   return codes;
 }
 
+/** The total of the stored reservations; NaN (equal to nothing) when any entry has no readable amount. */
+const reservedCents = (reservations) => Object.values(reservations).reduce((sum, r) => sum + (isPlain(r) && isCents(r.amountCents) ? r.amountCents : NaN), 0);
+
 /** Pure cumulative-spend reservation. Idempotent per reservationId: the same purchase (amount, counterparty, category)
- *  again is `reservation_existing` (no second spend); any difference is `idempotency_conflict`. Never mutates `state`. */
+ *  again is `reservation_existing` (no second spend); any difference is `idempotency_conflict`. A state whose spentCents is not
+ *  the sum of its reservations is `mandate_invalid` (reservations are never released). Never mutates `state`. */
 export function reserveSpend(state, request) {
   const { reservationId, amountCents, counterparty, category, checkoutRef, requestId, at, maxReservations = MANDATE_LIMITS.maxReservations } = request ?? {};
   const refuse = (code) => ({ codes: [code], next: null, reservation: null });
   if (typeof reservationId !== 'string' || !RESERVATION_ID_RE.test(reservationId) || !Number.isSafeInteger(amountCents) || amountCents < 1
     || ![counterparty, category].every(x => x === undefined || typeof x === 'string')) return refuse('body_invalid');
-  // A corrupt total must not read as zero, nor a lost reservation list as "nothing reserved yet".
-  if (!isPlain(state?.reservations) || !Number.isSafeInteger(state.spentCents) || state.spentCents < 0 || !isCents(state.cumulativeCapCents)) return refuse('mandate_invalid');
+  // A corrupt total must not read as zero, nor a lost reservation as "nothing reserved yet".
+  if (!isPlain(state?.reservations) || !isCents(state.cumulativeCapCents) || state.spentCents !== reservedCents(state.reservations)) return refuse('mandate_invalid');
   const { reservations, spentCents, cumulativeCapCents } = state;
   if (Object.hasOwn(reservations, reservationId)) {
     const existing = reservations[reservationId];
-    const same = isPlain(existing) && existing.amountCents === amountCents && existing.counterparty === counterparty && existing.category === category;
+    const same = existing.amountCents === amountCents && existing.counterparty === counterparty && existing.category === category;
     return same ? { codes: ['reservation_existing'], next: null, reservation: existing } : refuse('idempotency_conflict');
   }
   const limit = Number.isSafeInteger(maxReservations) ? Math.min(maxReservations, MANDATE_LIMITS.maxReservations) : 0;
