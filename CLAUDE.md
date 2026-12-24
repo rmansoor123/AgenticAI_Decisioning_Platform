@@ -2063,6 +2063,115 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
     - The Task 0 files were lost in a reboot; counts and modes were recovered from the session log. The byte comparison of the 34 policy rows with Task 0 was made at the P4 boot (2026-12-20) and is not repeated here; no policy row was updated after that boot.
     - Unit: 3,818 passed, with the baseline's failures unchanged (25 files, 6 tests, 8 errors). Python: payments 42, ATO 24 passed.
 
+## Know Your Agent — identity & credentials (K1)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-19-know-your-agent-design.md` · `docs/superpowers/plans/2026-12-21-kya-1-identity-credentials.md`. Task briefs, reports, reviews and the controller ledger (`progress.md`, with every ruling and the deferred items) in `.superpowers/sdd/2026-12-21-kya-1-identity-credentials/`.
+- **Scope:**
+  - K1 answers who an AI shopping agent is and for whom it buys: verified operators, agent keys, signed requests, principal-signed mandates. It verifies and logs only.
+  - It registers no policy (the registry stays at 35), takes no action, does not feed Payments (K2) and judges no behaviour (K3). No LLM, no paid call, $0.
+  - Simulated operators, agents and principals only.
+- **Migration 030** (`backend/shared/common/migrations/030-kya-identity.pg.sql`): `kya_operators`, `kya_agents`, `kya_keys`, `kya_principal_credentials`, `kya_mandates`, `kya_requests`, `kya_ground_truth`. Without it KYA is OFF `migration_030_missing`, the data routes answer 503 `migrationRequired` and the gateway boots normally.
+- **Core `backend/agents/core/agent-identity/`** (domain-neutral; imports Node built-ins, its own files, the `account-security` field helpers and the governance canonical JSON, enforced by an import-boundary test):
+  - **Signatures:** one RFC 9421-shaped signature (`sig1`, Ed25519) over `@method`, `@target-uri`, `signature-agent` and, exactly when there is a body, `content-digest` (sha-256), with `created`, `expires`, `nonce`, `keyid`, `alg` in that order. Only this canonical form is accepted: stricter than the RFC, so that signer and verifier can never read a request differently. Test vectors are self-generated; no conformance is claimed (`unverified`).
+  - **Window:** `created` at most 60 s old and 5 s ahead, `expires` at most 300 s after `created`.
+  - **Keys:** Ed25519 public JWKs named by their thumbprint; low-order points are refused. Status `pending`, `active`, `rotated` (valid until the overlap ends), `revoked`. Expiry and rotation are judged at `created`, a revocation at once.
+  - **Trust result:** `verified`, `unverified` or `invalid`, derived from reason codes (`reason-codes.js`). One invalid code beats everything; an unknown code throws.
+  - **Mandates:** canonical JSON with integer cents and domain-tagged signatures. Every scope list a mandate carries (counterparties, categories) must match: a second list narrows it.
+- **`KYA_HASH_KEY`:** exactly 64 hex characters, required, no fallback to another secret. Missing or malformed → KYA OFF `hash_key_missing` / `hash_key_invalid`, before any I/O. Never logged; its key id is withheld from the open `/status`.
+- **Signed ingress `/api/kya/agent/*`** (`ingress.js`, `verifier.js`; OFF unless `KYA_INGRESS_ENABLED=true`):
+  - Routes: `POST /operators/apply`, `/operators/:id/agents`, `/operators/:id/agents/:id/keys`, `/operators/:id/keys/:ref/rotate`, `/operators/:id/keys/:ref/revoke`, `/mandates`, `/mandates/:id/revoke`, `/checkout`; `GET /whoami`. An application is signed by the root key it names, registry routes by the operator's root key, mandates / checkout / whoami by an agent key. A mandate revocation carries the principal's own signature and no agent signature.
+  - The body is read raw (16 KiB, no compression) before the global JSON parser (`gateway/body-limits.js`). No CORS headers on these paths; the rest of `/api/kya` is limited to the UI origins.
+  - Order: IP limit → structure and window → key lookup → signature → key role and status → nonce → key limit → window again → standing read again → the route's action. Except that a key id is unknown (`unknown_key`), nothing about a key is answered before its signature verified.
+  - Answers: 200 `verified`, 403 `unverified`, 401 `invalid`, with `{ verdict, codes, requestId, ref }`. Response-only codes, never in the request log: `ingress_disabled` and `route_unknown` (404), the reason KYA is OFF (503), `body_too_large` (413), `body_unreadable` (400), `rate_limited` (429).
+  - **Replay:** one Redis key per nonce hash (`SET NX PX`, 70 s: longer than a request can be accepted). Redis not ready → `unverified` `replay_check_unavailable`, never `verified`.
+  - **Rate limits** (`config/kya-ingress-v1.json`): 120 per key and 1,200 per IP (IPv6: per /64) in 10 s, in Redis, with an in-memory fallback. A key is charged only after its signature verified and its nonce was new, so forged requests and copies of a captured one cannot lock its holder out. They are bounded by the IP limit.
+  - A request refused before the key's holder was established is logged with the claimed key id only, without key reference, agent or operator.
+- **Operators and KYB** (`registry.js`, `kyb.js`):
+  - An application stores the operator as `pending` with a deterministic, simulated KYB result: `approve`, `review` or `decline`. It recommends; an analyst decides.
+  - Data files in `services/kya/config/`, all invented: `kyb-v1.json` (rules), `synthetic-business-registry.json` (16 entries), `synthetic-sanctions.json`, `synthetic-domain-ages.json` (`.test` domains).
+  - Decline codes: `country_not_allowed`, `registry_dissolved`, `sanctions_hit`. Review codes: `domain_age_unknown`, `domain_too_young` (< 90 days), `legal_name_missing`, `registry_not_found`, `registry_country_mismatch`, `registry_name_mismatch`, `registry_domain_mismatch`.
+  - Analyst actions, each with the admin token and a per-reviewer token: activate, restrict, suspend, reinstate an operator; revoke a key. A restricted operator's agents still verify and it can rotate and revoke keys, but it cannot register agents or keys. A suspended operator verifies nothing.
+  - **Two different reviewers** are needed to activate an operator that KYB did not approve, to activate one that shares its registry number, legal name or domain with a suspended operator (a simulated suspension counts only within its own run), and to reinstate a suspended one. A first approval lapses after 24 h.
+  - One audit entry per action, codes only: `kya.operator_approval_recorded`, `kya.operator_activated`, `kya.operator_restricted`, `kya.operator_suspended`, `kya.operator_reinstated`, `kya.key_revoked`.
+- **Principals and mandates** (`principals.js`, `mandates.js`):
+  - A principal credential (a simulated passkey) is enrolled in process by the platform's account system: no route exists. Principal ids need at least 12 characters, because the mask shows 8.
+  - An agent submits a mandate its principal signed: currency, cap per purchase, cumulative cap, counterparties and / or categories, at most 90 days.
+  - A checkout reserves against the mandate under a per-mandate lock, so parallel checkouts cannot exceed the cumulative cap. The key, agent, operator and credential are read again inside the lock. A revoked credential stops its mandates.
+  - Idempotent per `checkoutRef`: the same purchase is `reservation_existing`; another amount, counterparty or category is `idempotency_conflict`. At most 500 reservations per mandate.
+  - A principal's revocation is immediate. A replayed statement on a mandate that is still active completes the revocation (its first attempt had failed); otherwise it is `statement_replay`.
+- **Kafka:** private topics `kya.requests` and `kya.registry` (never bridged to the WebSocket). Payloads are whitelisted by key and by value: ids, statuses, codes, amounts, run tags. A failed publish never fails a request. The monitor (group `kya-ingestion`) checks each request event against its `kya_requests` row (`matched` / `unmatched`) and writes nothing.
+- **Identity data:**
+
+  | Data | Stored as |
+  |---|---|
+  | Legal name, registry number, contact domain | keyed hashes; the country in clear |
+  | Principal id | keyed hash and mask (`BYR-…WXYZ`) |
+  | Public keys and key ids | in clear in `kya_keys`; shown only on the admin key directory (a key id also as a claim in the admin request log) |
+  | Mandates | the signed document (scope, counterparties) and the principal's signature; admin views count the counterparties |
+  | Requests | codes, ids, claimed key id, nonce hash; never a body, principal or IP |
+
+  Private keys are never stored: the simulator derives them in memory. An IP is only ever a keyed hash inside a Redis rate-limit key.
+- **Simulator** (`backend/services/kya/simulator/`, `npm run kya:simulate -- --help`):
+  - Usage: `npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes 20] [--speed 10] [--dry-run]`; `-- --status <runId>`; `-- --cleanup <runId>`. A run needs `SAFETY_ADMIN_TOKEN` and the gateway running with its ingress on; reviewer tokens are read from files and never printed.
+  - World: 5 benign, 2 sloppy, 1 malicious operator that passes KYB and 2 that are declined, 2 agents each, 24 principals. The simulated analyst never activates a `decline`.
+  - Benign lookalikes on every seed: high-volume agent, gift purchase, mandate edit, clock skew inside the window, old key inside the rotation overlap, spare key before its revocation, short-lived key before its expiry.
+  - 14 attacks, at least two of each: forged signature, wrong key, impersonation, key-id swap, revoked / expired / rotated-out key, replay, clock skew, unregistered agent, algorithm confusion, component mismatch, header smuggling, oversize body. Each label names the one code its refusal must show.
+  - Compressed clock: `--speed` divides the simulated time. A step that runs too late for the plan's timing is `lag_exceeded` and the run is incomplete; it is no detection result.
+  - Run id `KSIM-<seed>_<yyyymmddThhmm>`. Labels are written after the last request to `kya_ground_truth`, which no detection code can reach (label wall).
+  - The CLI, `kya:floor-live` and the integration suite score the stored run with one scorer (`score.js`), row by row. Exit code 0: no attack accepted, each refused for its expected code, every benign request verified; 2: complete, but not that; 1: refused, failed or incomplete.
+  - Cleanup deletes the run's rows from the seven tables and refuses non-simulated rows; runs of seeds 3030 and 3031 need `--include-kept`. It does not delete audit entries, Redis keys (≤ 70 s) or Kafka events.
+- **Evaluation** (`backend/evaluation/kya/`, free, offline: real routers and verifier over loopback, in-memory stores, virtual clock):
+  - `npm run kya:evaluate-floor` runs the floor seeds 3011–3016 once and writes `reports/kya-floor-3011-3016.json` once. With `-- --seeds 9311` (smoke seed) it prints and writes nothing, and refuses the floor seeds.
+  - `npm run kya:floor-live -- --run-id <runId>` scores a stored live run (read-only).
+  - Reserved for K2–K4 and refused by every K1 tool: 3101–3106 and 3201–3999. Live runs use 3030 (kept) and 3031 (WebSocket check), the integration suite 3047.
+- **API** (`/api/kya`):
+  - Open: `GET /status` (whitelisted counters; KYA's own codes only, a driver or database code reads `dependency_error`) and `GET /overview?hours=` (counts; hours snap up to 1 / 6 / 24 / 168 / 720; 20 s cache).
+  - Admin read token: `GET /operators`, `/kyb-queue`, `/operators/:id`, `/operators/:id/key-directory`, `/agents`, `/mandates`, `/requests`.
+  - Admin and reviewer token: `POST /operators/:id/{activate,restrict,suspend,reinstate}`, `/keys/:ref/revoke`; body `{ reasonCode }` only.
+- **UI** (Trust & Safety): `/kya` (Overview, open counts), `/kya/operators` (KYB queue and analyst actions), `/kya/agents` (agents, keys, signed-request log), `/kya/mandates`. The pending queue shows the 200 longest-waiting operators, the request log the newest 100.
+- **Env:** `KYA_HASH_KEY` (required), `KYA_INGRESS_ENABLED` (exactly `true` turns the ingress on), `KYA_INGRESS_ORIGIN` (the origin agents sign; default `http://localhost:${PORT}`), `KYA_STREAM_MONITOR` (`false` → monitor off).
+- **Known limits:**
+  - Evidence:
+    - Simulated agents only. The floor shows that the verifier refuses the simulator's own attack templates, not every real attack.
+    - A malicious operator that passes KYB verifies in K1; its requests are reported apart (behaviour is K3).
+    - Something still separates simulated attacks from benign traffic: attacks with a dead key come late in a run, and in 10-minute runs the share of `whoami` calls differs.
+    - KYB data is synthetic and domain ages are relative to today: the Orchard and Cedar fixtures stop being `domain_too_young` on 2027-02-18 and 2027-03-10, after which fewer applicants need a review.
+  - Keys:
+    - **Revoke a compromised key, do not rotate it.** Expiry and rotation are judged at `created`, so an old key can sign for up to 60 s longer.
+    - Root keys cannot be rotated. Revoking one ends that operator's key management (it has to apply again) and leaves its agent keys valid: suspend the operator to stop them. Reinstating does not check the root key.
+    - An agent whose clock lags is refused (`key_not_yet_valid`) for up to 60 s after it registered a key.
+    - A key with unreadable validity dates is refused by the verifier but shown with its stored status.
+  - Mandates and operators:
+    - Reservations are never released in K1 (there is no checkout outcome until K2 / K4).
+    - A credential revocation can land just before a reservation write that already read it as active.
+    - A database write that never settles holds its mandate's lock (writes have no timeout, by design).
+    - Suspending a company does not touch its other active operators. A first approver may have decided before a suspension became known; the audit entries show it.
+  - Operation:
+    - One gateway instance: the registry and mandate locks and the rate-limit fallback live in the process.
+    - Redis down → no signed request verifies.
+    - KYA stays off until a restart when its database probe fails at boot.
+    - A verified request can be missing from the log when the log write fails (`logFailed`); the money state is on the mandate.
+    - During a store outage the monitor handles about one event per 3 s.
+    - `/overview` reads every registry row (at most 4 reads at once). After a failed load it answers 503 for 15 s; if a read never settles, until a restart.
+    - A page left during an analyst action loses its note; the stored state shows after a reload.
+  - Left behind:
+    - Audit entries of simulator runs are permanent, and Redis keys only expire.
+    - The integration suite publishes to the shared `kya.*` topics while the gateway is stopped. The restarted gateway's monitor counts those events as `unmatched`; nothing is written and nothing needs cleaning.
+- **Tests:**
+  - Unit: `npx vitest run backend/agents/core/agent-identity backend/services/kya backend/evaluation/kya backend/streaming/__tests__ backend/gateway/__tests__ backend/evaluation/shared/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js backend/services/payments/__tests__/label-wall.test.js backend/services/payments/__tests__/topic-privacy.test.js backend/services/payments/__tests__/wiring.test.js backend/services/ato/__tests__/label-wall.test.js backend/services/ato/__tests__/topic-privacy.test.js backend/agents/core/account-security/__tests__/import-boundary.test.js backend/agents/core/payment-risk/__tests__/import-boundary.test.js`; UI `npx vite build`.
+  - Integration (controller only): `npm run test:integration:kya` (`KYA_IT_SEED` default 3047; kept, floor and reserved seeds are refused).
+    - Preconditions, checked before the first row: gateway stopped (port and consumer groups), `DB_BACKEND=postgres` with migration 030, `CACHE_BACKEND=redis`, `STREAMING_BACKEND=kafka`, 35 policies.
+    - One simulator run (10 minutes at speed 10) goes through the real routers in process, on Postgres, Redis and Kafka, under a test-only hash key; audit entries are captured, not stored.
+    - It checks: the floor; a replay across two gateway instances that share Redis; no verification without Redis; 40 parallel checkouts against one cap; `idempotency_conflict`; no lock-out by 125 forged requests and 125 copies; the data at rest; the topics; the WebSocket bus; the routes; policies, controls and tables unchanged; cleanup to zero run rows with the kept runs unchanged.
+    - Summary lines are prefixed `[kya-1]` (add `-- --reporter=default`: in an agent's shell vitest hides the output of passing tests). If the process dies: `npm run kya:simulate -- --cleanup <the run id it printed first>`.
+- **Real results (14b):** not measured yet. 14b records here, each measured at 14b:
+  - migration 030 applied twice, its indexes, and the boot line;
+  - the write-once floor report (3011–3016): attacks sent and accepted, expected codes, benign verified rate, verify latency;
+  - the kept live run 3030: verdicts, codes per attack, `verifyMs` p50 / p95 against the 10 ms p95 target, `maxLagMs`, `kya:floor-live` agreeing with the CLI;
+  - the WebSocket check with run 3031 and its cleanup; open routes without identifiers;
+  - the integration suite and the `unmatched` count after the restart;
+  - the UI in a browser; end snapshots against Task 0 (policies, modes, controls, tables, audit entries); unit totals.
+
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)
