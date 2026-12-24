@@ -5848,6 +5848,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 - N27: the action form gets `key={o.status}`; the result note lives in `Detail` and survives a refresh; `error` is cleared on the next successful load.
 - The operator detail shows that activation needs a second reviewer when the company was suspended before (`pendingSecondReview` in the action's answer), and shows `root_key_revoked` as a plain message.
 - N19: show the derived `expired` state of a mandate.
+- `CODE_TEXT` gains `overview_unavailable`: "temporarily unavailable, try again in 15 seconds".
 - Mandates offer `expired` as a filter; request rows show `claimedKeyId` as "claimed, not verified"; the overview names both counts of operators waiting for a second reviewer (activation, reinstatement). The open status shows KYA's own reason codes only.
 - A mandate with both scope lists shows both (every list must match), not only the categories.
 - N28: the sidebar keeps the "KYA …" entries under Trust & Safety (the Payments pattern); page titles say "Agents (KYA)".
