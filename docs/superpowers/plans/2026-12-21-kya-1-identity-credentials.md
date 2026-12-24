@@ -4176,6 +4176,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 
 **Amendments (controller, 2026-12-23; binding, they override the code and text below where they differ):**
 - Every query parameter is checked with `typeof === 'string'` before its pattern (a repeated parameter arrives as an array and would pass a bare `RE.test`): test a repeated `agentId` / `operatorId` / `status` gives 400, not 500.
+- In the request view, a `keyId` on a row refused before its signature verified (no `keyRef`) is only a claim: return it as `claimedKeyId`, never as the caller's key, and test it.
 - N18: the key directory filters on both times (`overlapUntil`, `validTo`) with `nowMs`; test a key past its overlap.
 - N19: mandate views and overview counts derive `expired` (`expiresAt` <= now), and expired mandates are not counted as active.
 
