@@ -22,6 +22,8 @@ const limits = readFileSync(new URL('../../../gateway/body-limits.js', import.me
 const STEPS = {
   parsers: /^mountJsonParsers\(app\);/m,
   ingress: /^app\.use\('\/api\/kya\/agent', createKyaIngressRouter\(\{ getRuntime: getKyaRuntime \}\)\);/m,
+  analystApi: /^app\.use\('\/api\/kya', createKyaAnalystRouter\(\{ getRuntime: getKyaRuntime, getReviewerStore: \(\) => governanceFor\(getSafetyRuntime\(\)\)\?\.reviewers \?\? null \}\)\);/m,
+  api: /^app\.use\('\/api\/kya', createKyaRouter\(\{ getRuntime: getKyaRuntime \}\)\);/m,
   paymentsBoot: /^await startPaymentsServices\(\{/m,
   boot: /^await startKyaServices\(\{ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime \}\);/m,
   notFound: /^app\.use\(\(req, res\) => \{\n {2}res\.status\(404\)/m,
@@ -30,7 +32,7 @@ const STEPS = {
   close: /^ {2}server\.close\(/m,
   listen: /^server\.listen\(/m
 };
-const KYA_STEPS = ['ingress', 'boot', 'stop'];
+const KYA_STEPS = ['ingress', 'analystApi', 'api', 'boot', 'stop'];
 /** The steps that are missing, there twice, or not after the step before them. */
 function misplaced(source) {
   let last = -1; const bad = [];
@@ -46,7 +48,7 @@ describe('gateway KYA wiring', () => {
     expect(raw).toBeGreaterThan(0);
     expect(raw).toBeLessThan(limits.indexOf('express.json('));
   });
-  it('the ingress is mounted, KYA boots after Payments and stops on SIGTERM', () => {
+  it('the ingress and then the API are mounted, KYA boots after Payments and stops on SIGTERM', () => {
     expect(misplaced(server)).toEqual([]);
   });
   it('a commented-out, argument-less, repeated or late line is found', () => {
