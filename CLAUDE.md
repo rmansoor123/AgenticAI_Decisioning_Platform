@@ -2179,13 +2179,17 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
     - One simulator run (10 minutes at speed 10) goes through the real routers in process, on Postgres, Redis and Kafka, under a test-only hash key; audit entries are captured, not stored.
     - It checks: the floor; a replay across two gateway instances that share Redis; no verification without Redis; 40 parallel checkouts against one cap; `idempotency_conflict`; no lock-out by 125 forged requests and 125 copies; the data at rest; the topics; the WebSocket bus; the routes; policies, controls and tables unchanged; cleanup to zero run rows with the kept runs unchanged.
     - Summary lines are prefixed `[kya-1]` (add `-- --reporter=default`: in an agent's shell vitest hides the output of passing tests). If the process dies: `npm run kya:simulate -- --cleanup <the run id it printed first>`.
-- **Real results (14b):** not measured yet. 14b records here, each measured at 14b:
-  - migration 030 applied twice, its indexes, and the boot line;
-  - the write-once floor report (3011–3016): attacks sent and accepted, expected codes, benign verified rate, verify latency;
-  - the kept live run 3030: verdicts, codes per attack, `verifyMs` p50 / p95 against the 10 ms p95 target, `maxLagMs`, `kya:floor-live` agreeing with the CLI;
-  - the WebSocket check with run 3031 and its cleanup; open routes without identifiers;
-  - the integration suite, and the monitor's `unmatched` and `registryEvents` after the restart (0 is correct without earlier KYA traffic);
-  - the UI in a browser; end snapshots against Task 0 (policies, modes, controls, tables, audit entries); unit totals.
+- **Real results (14b, 2026-12-24, branch `feature/kya-1`, $0 spent):**
+  - Migration 030 applied twice (7 tables, 22 indexes; the second run gave notices only). Boot: `[kya] core on (ingress on; simulator run tags ON: …; replay store redis ready; monitor on)`; with the default environment `ingress OFF: disabled_by_env; simulator run tags off`. Postgres `statement_timeout` is 0 (a write that never settles holds its mandate lock); Redis is `noeviction`.
+  - **Floor evaluation (3011–3016, offline, run once):** 0 of 168 attacks accepted, every one refused with its expected code; benign 2,303 / 2,303 verified; verify p50 0.10 / p95 0.18 ms (in memory).
+  - **Kept live run `KSIM-3030_20261224T2247`** (20 minutes at speed 10): 446 requests, 0 of 28 attacks accepted, all with the expected code; benign 379 / 379; malicious operators' in-scope requests 31 / 39 verified (K1 has no behaviour detection); 8 operators activated, 2 with a second reviewer, 2 declined; max lag 37 ms; `kya:floor-live` agreed with the CLI. Monitor 446 / 446 matched, 538 events, 0 failed. 35 mandates with 257 reservations: every `spentCents` equals their sum.
+  - **Latency target missed:** verify p50 5.4 / **p95 12.0 ms** against 10 ms (p95 10.9 ms over 896 requests of runs 3030 and 3031; 7.1 ms in the integration suite, without the gateway's other work).
+  - Analyst API: restrict, reinstate, suspend, two-person reinstatement and key revocation, one audit entry each; the same reviewer twice is 409, a missing token 401.
+  - Run 3031: 452 requests, 0 accepted, 380 / 380 benign; no KYA identifier on the WebSocket (the `BYR-` ids there belong to the demo transaction pipeline); cleaned to 0 rows. A second run was cut by SIGTERM: 163 reservations consistent, none without its log row, the CLI exited 1 (`run_incomplete`); cleaned.
+  - Integration (`KSIM-3047_20261224T2255`): 11 / 11 in 106 s; 33 of 40 parallel checkouts reserved 990 of 1,000 cents; no lock-out by 125 forged and 125 copied requests. After the restart the monitor counted its 572 request events as `unmatched`, as described above.
+  - UI: the four pages in headless Chrome on real data; principals masked, no token in a page or URL; one operator of run 3030 restricted through the page and left so.
+  - End snapshots equal Task 0: 35 policies, modes, controls, manifests, 28 tables, graph counts. The audit log grew by 39 entries (2 `reviewer.added` for `kya1-a` / `kya1-b`, 37 `kya.*`). `kya_*` holds run 3030 and 2 untagged unsigned requests from the smoke check.
+  - Not measured: recovery after a real Redis restart (unit tests and a loopback probe with the real client only).
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
