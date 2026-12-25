@@ -385,6 +385,7 @@ import { createPaymentsRiskRouter } from '../services/payments/api.js';
 import { createPaymentsIntelligenceRouter } from '../services/payments/intelligence/api.js';
 import { getPaymentsRuntime } from '../services/payments/runtime.js';
 import { startKyaServices, stopKyaServices } from '../services/kya/boot.js';
+import { registerKyaPack } from '../services/kya/policies/register-pack.js';
 import { getKyaRuntime } from '../services/kya/runtime.js';
 import { createKyaIngressRouter } from '../services/kya/ingress.js';
 import { createKyaRouter } from '../services/kya/api.js';
@@ -505,6 +506,8 @@ try {
     // TS-PAY-MODEL; registry 35) through the bootstrap's pack path (mergePacks + registry.register; never overwrites a mode).
     // A failure leaves payments prevention in its shadow fallback.
     try { await registerPaymentsPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[payments] PAYMENTS_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
+    // KYA K2: KYA_PACK (4 policies, all shadow; registry 39). A failure leaves the KYA executor in its shadow fallback.
+    try { await registerKyaPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[kya] KYA_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
     const autoDemoter = new AutoDemoter({
       registry: safetyRuntime.registry,

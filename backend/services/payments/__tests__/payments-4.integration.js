@@ -546,10 +546,10 @@ describe('Payments P4 on the production stack (Triton model, Redis counters, Neo
     console.log(`[payments-4] bus: ${bus.length} events, 0 matches`);
   });
 
-  it('policies and controls: 35 rows, the 34 earlier rows identical, TS-PAY-MODEL shadow v1; manifests and controls identical', async () => {
+  it('policies and controls: 39 rows (KYA_PACK included), every row identical, TS-PAY-MODEL shadow v1; manifests and controls identical', async () => {
     const now = await snapshotSafety(db());
-    expect(Object.keys(now.policies)).toHaveLength(35);
-    expect(Object.keys(safetyBefore.policies)).toHaveLength(35);
+    expect(Object.keys(now.policies)).toHaveLength(39);
+    expect(Object.keys(safetyBefore.policies)).toHaveLength(39);
     const model = JSON.parse(now.policies[PAYMENTS_MODEL_POLICY_ID]);
     expect(model).toMatchObject({ mode: 'shadow', version: 1 });
     for (const id of ALL_PAY_IDS) expect(JSON.parse(now.policies[id]).mode).toBe('shadow');

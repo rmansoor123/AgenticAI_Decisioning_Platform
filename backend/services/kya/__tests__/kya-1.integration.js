@@ -80,7 +80,7 @@ const PROBE_TYPE = `kya-it:probe-${tag}`;
 const ADMIN = `kya-it-admin-${randomBytes(12).toString('hex')}`;
 const REVIEWER_TOKENS = ['a', 'b'].map(x => `kya-it-reviewer-${x}-${randomBytes(12).toString('hex')}`);
 const REVIEWERS = new Map(REVIEWER_TOKENS.map((t, i) => [t, { reviewerId: `kya-it-${'ab'[i]}`, active: true }]));
-const POLICY_COUNT = 35;
+const POLICY_COUNT = 39;
 const KYA_TABLE_NAMES = Object.keys(KYA_TABLES);
 const OTHER_TABLES = Object.freeze(['pay_checkouts', 'pay_scores', 'pay_actions', 'pay_disputes', 'pay_campaigns', 'financial_ledger', 'risk_events', 'cases', 'auth_events', 'ato_actions', 'ato_campaigns', 'sellers', 'safety_verdicts', 'safety_audit_log']);
 const PAYMENTS_KEPT_RUNS = Object.freeze(['PSIM-1616_20261216T2231', 'PSIM-2626_20261217T0337', 'PSIM-3636_20261218T0139', 'PSIM-4646_20261220T2052']);

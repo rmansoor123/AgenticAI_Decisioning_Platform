@@ -21,6 +21,8 @@ const limits = readFileSync(new URL('../../../gateway/body-limits.js', import.me
 /** The lines of server.js that KYA depends on, each a whole statement at the start of its line, in the order they must run. */
 const STEPS = {
   parsers: /^mountJsonParsers\(app\);/m,
+  paymentsPack: /^ {4}try \{ await registerPaymentsPack\(\{ registry: safetyRuntime\.registry \}\); \}/m,
+  kyaPack: /^ {4}try \{ await registerKyaPack\(\{ registry: safetyRuntime\.registry \}\); \} catch \(err\) \{ console\.warn\(`\[kya\] KYA_PACK registration failed: \$\{err\?\.code \|\| err\?\.name \|\| 'error'\}`\); \}/m,
   ingress: /^app\.use\('\/api\/kya\/agent', createKyaIngressRouter\(\{ getRuntime: getKyaRuntime \}\)\);/m,
   analystApi: /^app\.use\('\/api\/kya', createKyaAnalystRouter\(\{ getRuntime: getKyaRuntime, getReviewerStore: \(\) => governanceFor\(getSafetyRuntime\(\)\)\?\.reviewers \?\? null \}\)\);/m,
   api: /^app\.use\('\/api\/kya', createKyaRouter\(\{ getRuntime: getKyaRuntime \}\)\);/m,
@@ -32,7 +34,7 @@ const STEPS = {
   close: /^ {2}server\.close\(/m,
   listen: /^server\.listen\(/m
 };
-const KYA_STEPS = ['ingress', 'analystApi', 'api', 'boot', 'stop'];
+const KYA_STEPS = ['kyaPack', 'ingress', 'analystApi', 'api', 'boot', 'stop'];
 /** The steps that are missing, there twice, or not after the step before them. */
 function misplaced(raw) {
   const source = raw.replace(/\/\*[\s\S]*?\*\//g, '');   // a line inside a block comment does not run
@@ -51,6 +53,12 @@ describe('gateway KYA wiring', () => {
   });
   it('the ingress and then the API are mounted, KYA boots after Payments and stops on SIGTERM', () => {
     expect(misplaced(server)).toEqual([]);
+  });
+  it('KYA_PACK is registered directly after the Payments pack; the initSafety line (pinned by ATO) names no KYA pack', () => {
+    const between = server.slice(STEPS.paymentsPack.exec(server).index, STEPS.kyaPack.exec(server).index).split('\n').slice(1).filter(l => l.trim());
+    expect(between.every(l => l.trim().startsWith('//')), between.join('\n')).toBe(true);
+    expect(server).toContain('const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });');
+    expect(server).toContain("import { registerKyaPack } from '../services/kya/policies/register-pack.js';");
   });
   it('a commented-out, argument-less, repeated or late line is found', () => {
     const line = (step) => STEPS[step].exec(server)[0];

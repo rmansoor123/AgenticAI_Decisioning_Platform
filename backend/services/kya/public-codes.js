@@ -21,6 +21,8 @@ export const KYA_CODES = Object.freeze([
   // verifier and mandates
   'route_unknown', 'clock_invalid', 'verdict_incomplete', 'action_result_invalid', 'recheck_invalid', 'request_id_invalid', 'id_seed_invalid', 'id_prefix_invalid',
   'reason_code_unknown', 'codes_not_array', 'component_value_invalid', 'hash_kind_unknown', 'hash_value_invalid', 'principal_invalid', 'reason_invalid',
+  // action selection and executor
+  'kya_actions_config_invalid', 'verification_invalid', 'operator_failures_invalid', 'decide_input_invalid', 'policy_unknown', 'decide_timeout',
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',
   // API

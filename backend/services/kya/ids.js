@@ -3,8 +3,8 @@
 import { letterIdFor, randomLetterId } from '../../agents/core/agent-identity/ids.js';
 import { ID_PREFIXES, REQUEST_ID_RE, AGENT_CHECKOUT_PREFIX, AGENT_CHECKOUT_ID_RE } from './constants.js';
 
-/** Every part must be a non-empty string: a missing part would otherwise give a valid id shared by unrelated rows. */
 const seedInvalid = () => Object.assign(new Error('id_seed_invalid'), { code: 'id_seed_invalid' });
+/** Every part must be a non-empty string: a missing part would otherwise give a valid id shared by unrelated rows. */
 function assertParts(...parts) {
   if (!parts.length || parts.some(p => typeof p !== 'string' || p === '')) throw seedInvalid();
 }

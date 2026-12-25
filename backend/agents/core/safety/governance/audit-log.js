@@ -28,7 +28,8 @@ export const AUDIT_EVENT_TYPES = Object.freeze([
   'account_security.recovery_step', 'account_security.funds_lost',
   'payments.action_flagged', 'payments.review_queued', 'payments.action_executed', 'payments.would_have_rollup',
   'payments.dispute_packet_reviewed', 'payments.dispute_submitted', 'payments.dispute_accepted', 'payments.loss_written_off', 'payments.loss_refunded',
-  'kya.operator_approval_recorded', 'kya.operator_activated', 'kya.operator_restricted', 'kya.operator_suspended', 'kya.operator_reinstated', 'kya.key_revoked'
+  'kya.operator_approval_recorded', 'kya.operator_activated', 'kya.operator_restricted', 'kya.operator_suspended', 'kya.operator_reinstated', 'kya.key_revoked',
+  'kya.action_flagged', 'kya.review_queued', 'kya.action_executed', 'kya.would_have_rollup'
 ]);
 
 // Secret-like key names are never stored (case-insensitive; any name ending in key/Key).
