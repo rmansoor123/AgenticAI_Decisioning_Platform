@@ -149,9 +149,9 @@ const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** Whether a label row says what the simulator knew: the answer's verdict (null: none), problem and codes, and the whole run's problems. */
 const isComplete = (l) => isPlain(l.runProblems) && l.verdict !== undefined && (typeof l.problem === 'string' || (l.problem === null && Array.isArray(l.codes)));
 
-/** A stored run: its kya_ground_truth labels (with what the simulator saw) joined to kya_requests by request id.
- *  `settle`: if a row is missing, awaited once before the rows are read again. */
-export async function scoreStoredRun({ getDb, runId, settle = null }) {
+/** What a stored run holds: its labels, its request rows, the answers on the labels compared with those rows, and what is wrong
+ *  with the labels as a whole (`found`). `settle`: if a row is missing, awaited once before the rows are read again. */
+export async function readStoredRun({ getDb, runId, settle = null }) {
   const labels = await withTimeout(new GroundTruthStore({ getDb }).listByRun(runId), RUN_READ_TIMEOUT_MS, 'kya_store_timeout');
   const readRows = () => createKyaStores({ getDb }).requests.listByRun(runId, { timeoutMs: RUN_READ_TIMEOUT_MS });
   let rows = await readRows();
@@ -165,8 +165,20 @@ export async function scoreStoredRun({ getDb, runId, settle = null }) {
   const answers = labels.map(l => ({ stepId: l.stepId, requestId: l.requestId, lagMs: l.lagMs, lagLimitMs: l.lagLimitMs, status: l.status, verdict: l.verdict, codes: l.codes ?? [], ...(l.problem && !LAG_PROBLEMS.includes(l.problem) ? { skipped: l.problem } : {}) }));
   const { outcomes, found: unlabelled } = compareWithRows(answers, rows);
   found.push(...unlabelled);
-  // what the simulator reported and the rows alone do not show (a failed analyst review)
-  const shown = problemCounts(scoreOutcomes({ labels }, outcomes, { found }).problems);
-  for (const [name, n] of Object.entries(labels.find(l => isPlain(l.runProblems))?.runProblems ?? {})) for (let i = shown[name] ?? 0; i < n; i++) found.push(`run:${name}`);
+  return { labels, rows, outcomes, found };
+}
+/** `found` plus the problems the simulator reported (on its labels) that `shown` does not have: a failed analyst review. */
+export function withRunProblems(labels, found, shown) {
+  const counts = problemCounts(shown);
+  const out = [...found];
+  for (const [name, n] of Object.entries(labels.find(l => isPlain(l.runProblems))?.runProblems ?? {})) for (let i = counts[name] ?? 0; i < n; i++) out.push(`run:${name}`);
+  return out;
+}
+
+/** A stored run: its kya_ground_truth labels (with what the simulator saw) joined to kya_requests by request id.
+ *  `settle`: if a row is missing, awaited once before the rows are read again. */
+export async function scoreStoredRun({ getDb, runId, settle = null }) {
+  const { labels, rows, outcomes, found: first } = await readStoredRun({ getDb, runId, settle });
+  const found = withRunProblems(labels, first, scoreOutcomes({ labels }, outcomes, { found: first }).problems);
   return { runId, labels: labels.length, ...scoreOutcomes({ labels }, outcomes, { found }), verifyMs: percentiles(rows.map(r => r.verifyMs)) };
 }

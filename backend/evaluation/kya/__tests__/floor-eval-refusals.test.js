@@ -10,7 +10,7 @@ vi.mock('../../../services/kya/simulator/plan.js', async (original) => ({ ...awa
 vi.mock('../replay.js', () => ({ replayKyaPlan: async () => { throw new Error('replayed'); } }));
 const { runFloorEvaluation, writeReportOnce, FLOOR_REPORT } = await import('../floor-eval.js');
 const { main } = await import('../floor-eval-cli.js');
-const { KYA_FLOOR_SEEDS, KYA_KEPT_SEEDS, assertK1Seed, isReservedForLaterPhases } = await import('../seeds.js');
+const { KYA_FLOOR_SEEDS, KYA_KEPT_SEEDS, KYA_K2_SEEDS, KYA_CALIBRATION_SEEDS, KYA_HELD_OUT_K2_SEEDS, assertK1Seed, assertK2EvalSeeds, isReservedForLaterPhases } = await import('../seeds.js');
 const { FLOOR_SEEDS, KEPT_SEEDS, isReservedSeed } = await import('../../../services/kya/simulator/seed-rules.js');
 
 const FLOOR = [...KYA_FLOOR_SEEDS];
@@ -47,9 +47,22 @@ describe('KYA floor evaluation, refusals', () => {
     for (const s of [3011, 3030, 3031, 3047, 9311]) { expect(isReservedForLaterPhases(s)).toBe(false); expect(isReservedSeed(s)).toBe(false); }
     for (let s = 0; s <= 9999; s++) if (isReservedSeed(s) !== isReservedForLaterPhases(s)) throw new Error(`the two rules differ at ${s}`);
     expect(FLOOR_SEEDS).toEqual(KYA_FLOOR_SEEDS);
-    expect(KEPT_SEEDS).toEqual(Object.values(KYA_KEPT_SEEDS));
+    expect(KEPT_SEEDS).toEqual([...Object.values(KYA_KEPT_SEEDS), KYA_K2_SEEDS.live]);
     await expect(runFloorEvaluation({ seeds: [3201], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
     await expect(runFloorEvaluation({ seeds: [9311, 3101], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
+    expect(touched).toEqual([]);
+  });
+  it('K2 evaluation: calibration and held-out seeds only as their whole set and under their own name; smoke takes none of the named ones', () => {
+    const [calibration, heldOut] = [[...KYA_CALIBRATION_SEEDS], [...KYA_HELD_OUT_K2_SEEDS]];
+    expect(assertK2EvalSeeds(calibration, 'calibration')).toEqual(calibration);
+    expect(assertK2EvalSeeds([...heldOut].reverse(), 'held_out')).toHaveLength(6);
+    expect(assertK2EvalSeeds([9311, 9312], 'smoke')).toEqual([9311, 9312]);
+    for (const [seeds, purpose, code] of [
+      [calibration, 'held_out', 'seeds_not_the_held_out_set'], [heldOut, 'calibration', 'seeds_not_the_calibration_set'], [calibration.slice(1), 'calibration', 'seeds_not_the_calibration_set'],
+      [[...heldOut, 9311], 'held_out', 'seeds_not_the_held_out_set'], [[9311, calibration[0]], 'smoke', 'seed_reserved'], [[heldOut[0]], 'smoke', 'seed_reserved'], [[KYA_K2_SEEDS.live], 'smoke', 'seed_reserved'],
+      [[KYA_FLOOR_SEEDS[0]], 'smoke', 'seed_reserved'], [[], 'smoke', 'seeds_invalid'], [[9311, 9311], 'smoke', 'seeds_invalid'], ['9311', 'smoke', 'seeds_invalid'], [[9311], 'constructor', 'purpose_unknown'], [[9311], undefined, 'purpose_unknown']
+    ]) expect(() => assertK2EvalSeeds(seeds, purpose), code).toThrow(expect.objectContaining({ code }));
+    for (const s of Object.values(KYA_K2_SEEDS)) expect(assertK1Seed(s)).toBe(s);
     expect(touched).toEqual([]);
   });
   it('the report does not exist yet (the controller writes it once, in 14b) or is the complete one', () => {

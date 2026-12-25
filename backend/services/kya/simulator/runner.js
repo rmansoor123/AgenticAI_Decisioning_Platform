@@ -4,12 +4,14 @@
 // the analyst decisions go through the analyst API (admin token + reviewer tokens). Every request step yields one outcome
 // { stepId, status, verdict, codes, requestId, ref, ms, lagMs, lagLimitMs } — or { skipped: <code> } when a precondition from an
 // earlier step is missing. outcomeProblem() says which outcomes cannot be scored (the evaluation then refuses to report:
-// incomplete). Private keys never leave this process.
+// incomplete). Steps with one `burst` id are signed first and then sent together; a plan without bursts is sent one by one.
+// Private keys never leave this process.
 import { lagLimitMs } from './plan.js';
 import { deriveKeyPair } from './keys.js';
 import { nonceFor } from './ids.js';
 import { signedRequest, principalStatementRequest, signMandate } from './agent-client.js';
 import { operatorIdFor, agentIdFor, keyRefFor, credentialIdFor } from '../ids.js';
+import { textHashOf } from '../page-scan.js';
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -76,7 +78,7 @@ export function requestFor(step, ctx, { origin, nowMs, toTime }) {
     case 'submit_mandate': {
       const m = mandateSpec(plan, step.principal, step.mandate);
       const doc = { v: 1, credentialId: ctx.credentialIdOf(step.principal), agentId: ctx.agentIdOf(step.agent), currency: m.currency, perPurchaseCapCents: m.perPurchaseCapCents, cumulativeCapCents: m.cumulativeCapCents,
-        ...(m.categories ? { categories: m.categories } : {}), ...(m.counterparties ? { counterparties: m.counterparties } : {}), issuedAt: iso(nowMs), expiresAt: iso(nowMs + m.lifetimeDays * 86400000), nonce: nonceFor(plan.runId, n, 'mandate') };
+        ...(m.categories ? { categories: m.categories } : {}), ...(m.counterparties ? { counterparties: m.counterparties } : {}), issuedAt: iso(nowMs), expiresAt: iso(m.lifetimeMs === undefined ? nowMs + m.lifetimeDays * 86400000 : toTime(step.atMs + m.lifetimeMs)), nonce: nonceFor(plan.runId, n, 'mandate') };
       const principalKey = ctx.key(plan.world.principals[step.principal].credentialLabel);
       return signed({ method: 'POST', path: '/api/kya/agent/mandates', body: { mandate: doc, principalSignature: signMandate(doc, principalKey) }, operatorId: agentOp(step.agent), signer: ctx.key(step.key) });
     }
@@ -86,6 +88,7 @@ export function requestFor(step, ctx, { origin, nowMs, toTime }) {
       const statement = { v: 1, mandateId, credentialId: ctx.credentialIdOf(step.principal), revokedAt: iso(nowMs), nonce: nonceFor(plan.runId, n, 'revoke') };
       return principalStatementRequest({ path: `/api/kya/agent/mandates/${mandateId}/revoke`, statement, principalKey: ctx.key(plan.world.principals[step.principal].credentialLabel), runId: plan.runId });
     }
+    case 'browse': return signed({ method: 'POST', path: '/api/kya/agent/browse', body: { pageIds: step.pageIds }, operatorId: agentOp(step.agent), signer: ctx.key(step.key) });
     case 'whoami':
     case 'checkout':
     case 'checkout_raw': {
@@ -107,32 +110,83 @@ export function requestFor(step, ctx, { origin, nowMs, toTime }) {
   }
 }
 
+/** Writes the plan's pages (the shops' listings) before the run, all with one time and in the order of the plan. */
+export async function storePages({ plan, stores, nowMs }) {
+  const at = iso(nowMs);
+  for (const { pageId, counterparty, category, text } of plan.pages) await stores.pages.put({ pageId, counterparty, category, text, textHash: textHashOf(text), createdAt: at, updatedAt: at, runId: plan.runId, simulated: true });
+}
+
+const CHECKOUT_PATH = '/api/kya/agent/checkout';
+export const HANDOVERS_AT_ONCE = 4;
+export const DRAIN_MS = 60000;
+
+/** Calls `work` for each item, HANDOVERS_AT_ONCE at a time. A failure stops nothing: whoever counts the results misses one. */
+function createQueue(work) {
+  const waiting = []; let open = 0; let closed = false; let idle = () => {};
+  const next = () => {
+    while (!closed && open < HANDOVERS_AT_ONCE && waiting.length) {
+      open++;
+      Promise.resolve(waiting.shift()).then(work).catch(() => {}).finally(() => { open--; next(); });
+    }
+    if (!open && !waiting.length) idle();
+  };
+  return {
+    add: (item) => { waiting.push(item); next(); },
+    /** Resolves when all are done, or after `ms`: then nothing more is started. */
+    drain: (ms) => new Promise((resolve) => {
+      const timer = setTimeout(() => { closed = true; resolve(); }, ms);
+      idle = () => { clearTimeout(timer); resolve(); };
+      next();
+    })
+  };
+}
+
+/** The steps from `i` that are sent together: one, or all of a burst (they are neighbours in the plan). */
+function groupAt(steps, i) {
+  let end = i + 1;
+  if (steps[i].burst !== undefined) while (steps[end]?.burst === steps[i].burst) end++;
+  return steps.slice(i, end);
+}
+
 /**
  * clock: { now() -> ms, until(ms) -> Promise } (live: real time + sleep; offline: a virtual clock that jumps).
  * analyst: { review(operatorId) -> { activated: boolean } }; principals: { enroll({ principalId, publicJwk, runId, simulated }) }.
  * A step's lag runs from its planned time to its answer, so it also covers a request that waited on its way.
+ * onCheckout: async ({ step, outcome, request }), for every checkout that was given a request id. The plan does not wait for it;
+ * at the end the calls still open get `drainMs`.
  */
-export async function runPlan({ plan, origin, send, clock, toTime, analyst, principals, onOutcome = () => {} }) {
+export async function runPlan({ plan, origin, send, clock, toTime, analyst, principals, onOutcome = () => {}, onCheckout = null, drainMs = DRAIN_MS }) {
   const ctx = createRunContext(plan);
-  for (const step of plan.steps) {
-    await clock.until(toTime(step.atMs));
+  const handOvers = onCheckout ? createQueue(onCheckout) : null;
+  const record = (o) => { ctx.outcomes.push(o); onOutcome(o); };
+  for (let i = 0, group; i < plan.steps.length; i += group.length) {
+    group = groupAt(plan.steps, i);
+    const [first] = group;
+    await clock.until(toTime(first.atMs));
     const nowMs = clock.now();
-    if (step.kind === 'analyst_review') { await analyst.review(ctx.operatorIdOf(step.operator)); continue; }
-    if (step.kind === 'enroll') {
-      const p = plan.world.principals[step.principal];
+    if (first.kind === 'analyst_review') { await analyst.review(ctx.operatorIdOf(first.operator)); continue; }
+    if (first.kind === 'enroll') {
+      const p = plan.world.principals[first.principal];
       await principals.enroll({ principalId: p.principalId, publicJwk: ctx.key(p.credentialLabel).publicJwk, runId: plan.runId, simulated: true });
       continue;
     }
-    const req = requestFor(step, ctx, { origin, nowMs, toTime });
-    if (!req) continue;
-    if (req.skipped) { const o = { stepId: step.stepId, skipped: req.skipped }; ctx.outcomes.push(o); onOutcome(o); continue; }
-    const r = await send(req);
-    ctx.sent.set(step.stepId, req);
-    const o = { stepId: step.stepId, status: r.status, verdict: r.json?.verdict ?? null, codes: Array.isArray(r.json?.codes) ? r.json.codes : [], requestId: r.json?.requestId ?? null, ref: r.json?.ref ?? null, ms: r.ms,
-      lagMs: Math.max(0, Math.round(clock.now() - toTime(step.atMs))), lagLimitMs: lagLimitMs(step, plan.speed), ...(r.error ? { error: r.error } : {}) };
-    if (step.kind === 'submit_mandate' && o.verdict === 'verified' && o.ref) ctx.mandateIds.set(step.mandate, o.ref);
-    ctx.outcomes.push(o);
-    onOutcome(o);
+    const requests = group.map(step => requestFor(step, ctx, { origin, nowMs, toTime }));
+    const answers = await Promise.all(requests.map(async (req) => (!req || req.skipped ? null : { r: await send(req), at: clock.now() })));
+    const checkouts = [];
+    group.forEach((step, k) => {
+      const req = requests[k];
+      if (!req) return;
+      if (req.skipped) { record({ stepId: step.stepId, skipped: req.skipped }); return; }
+      const { r, at } = answers[k];
+      ctx.sent.set(step.stepId, req);
+      const o = { stepId: step.stepId, status: r.status, verdict: r.json?.verdict ?? null, codes: Array.isArray(r.json?.codes) ? r.json.codes : [], requestId: r.json?.requestId ?? null, ref: r.json?.ref ?? null, ms: r.ms,
+        lagMs: Math.max(0, Math.round(at - toTime(step.atMs))), lagLimitMs: lagLimitMs(step, plan.speed), ...(r.error ? { error: r.error } : {}) };
+      if (step.kind === 'submit_mandate' && o.verdict === 'verified' && o.ref) ctx.mandateIds.set(step.mandate, o.ref);
+      record(o);
+      if (handOvers && o.requestId && req.path === CHECKOUT_PATH) checkouts.push({ step, outcome: o, request: req });
+    });
+    checkouts.forEach(c => handOvers.add(c));
   }
+  await handOvers?.drain(drainMs);
   return ctx.outcomes;
 }

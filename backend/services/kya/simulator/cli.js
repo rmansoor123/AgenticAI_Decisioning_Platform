@@ -2,6 +2,8 @@
 /**
  * Controller CLI (plan K1 R10, ruling 19): npm run kya:simulate -- --seed N [--minutes 20] [--speed 10] --reviewer-tokens <fileA>,<fileB>
  *   [--dry-run] | --cleanup <runId> [--include-kept] | --status <runId>
+ * --profile k2 (plan K2 Task 6) adds mandate abuse, listing pages and what follows a checkout: the hand-over to Payments and the
+ * issuer's decision, both produced to Kafka from here (score-k2.js scores it).
  * Free (no LLM). A run plays the seeded plan through the REAL gateway ingress (KYA_INGRESS_ORIGIN, which must answer
  * ingress enabled), enrols principals in process (the simulated account system) on Postgres, acts as the analyst through the
  * analyst API (SAFETY_ADMIN_TOKEN + two reviewer token files: never printed), and writes the run's labels to kya_ground_truth
@@ -16,36 +18,44 @@ import { parseFlags } from '../../../evaluation/safety/classifier/cli-args.js';
 import { SIM_RUN_ID_RE, safeErrorCode } from '../constants.js';
 import { resolveKyaHashKey } from '../hash-key.js';
 import { resolveIngressOrigin } from '../origin.js';
-import { isMissingKyaTable } from '../tables.js';
+import { isMissingKyaTable, isMissingKyaK2Table } from '../tables.js';
 import { createKeyedHasher } from '../../../agents/core/agent-identity/hashing.js';
 import { createKyaStores } from '../stores.js';
 import { PrincipalService } from '../principals.js';
 import { planRun, PLAN_DEFAULTS, SPEED_MAX } from './plan.js';
+import { planK2Run } from './plan-k2.js';
+import { createHandOvers } from './payment-event.js';
+import { awaitSettlement, exitCodeOfK2, failureOfK2, floorOfK2, scoreStoredK2Run, summaryOfK2 } from './score-k2.js';
 import { simRunIdFor, MAX_SEED } from './ids.js';
-import { runPlan, answerClass } from './runner.js';
+import { runPlan, answerClass, storePages } from './runner.js';
 import { scoreOutcomes, scoreStoredRun, LOG_SETTLE_MS, problemCounts, summaryOf, failureOf, exitCodeOf } from './score.js';
 import { httpTransport } from './agent-client.js';
 import { createHttpAnalyst } from './analyst-client.js';
 import { GroundTruthStore } from './ground-truth-store.js';
-import { cleanupRun, countRunRows, isKeptRun } from './cleanup.js';
+import { cleanupRun, countRunRows, countPaymentsRows, isKeptRun } from './cleanup.js';
 import { FLOOR_SEEDS, KEPT_SEEDS, isReservedSeed } from './seed-rules.js';
 
 const DEFAULT_SPEED = 10;
-export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed ${DEFAULT_SPEED}] [--dry-run]
+const PROFILES = ['k1', 'k2'];
+export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed ${DEFAULT_SPEED}] [--profile k1|k2] [--dry-run]
        npm run kya:simulate -- --cleanup <runId> [--include-kept] | --status <runId>
   --seed N            0-${MAX_SEED}; not 3011-3016 (offline floor seeds) nor 3101-3106 / 3201-3999 (K2-K4)
   --minutes M         simulated minutes (10-120)
   --speed S           simulated seconds per real second (1-${SPEED_MAX}, default ${DEFAULT_SPEED}): 20 simulated minutes take two real minutes at ${DEFAULT_SPEED}
+  --profile P         k1 (default): cryptographic attacks and benign shopping; k2: also mandate abuse, listing injection, payments
+                      (needs migration 031, Kafka and a gateway with verification on)
   --reviewer-tokens   two files, each holding one per-reviewer token (npm run safety:reviewers); the analyst steps need two reviewers
   --dry-run           plan and print the counts; no DB, no HTTP
-  --cleanup RUN       count, then delete the run's rows from the seven kya_* tables
+  --cleanup RUN       count, then delete the run's rows from the kya_* tables and its kya risk events; rows Payments made of the
+                      run are only counted: exit 3 and the command that removes them
   --include-kept      allow --cleanup of a kept run (seeds ${KEPT_SEEDS.join(', ')})
   --status RUN        print the run's row counts per table
 Exit code: 0 done, and for a run: no attack accepted, each refused for its own reason, every benign request verified; 2 the
-run is complete but not that; 1 refused, failed or run_incomplete (its labels are written, but the run cannot be scored).
+run is complete but not that; 1 refused, failed or run_incomplete (its labels are written, but the run cannot be scored); 3 cleaned up, but Payments
+still holds rows of the run. A k2 run also needs every abuse refused for its own reason, each race within its cap with a winner, and balanced mandates for 0.
 Free: no LLM. Needs KYA_HASH_KEY, DB_BACKEND=postgres, migration 030; a run also needs SAFETY_ADMIN_TOKEN and the gateway running with KYA_INGRESS_ENABLED=true and
 KYA_SIM_RUN_TAGS=true (run_tags_off otherwise).`;
-const FLAGS = Object.freeze({ seed: 'value', minutes: 'value', speed: 'value', 'reviewer-tokens': 'value', 'dry-run': 'boolean', cleanup: 'value', 'include-kept': 'boolean', status: 'value' });
+const FLAGS = Object.freeze({ seed: 'value', minutes: 'value', speed: 'value', profile: 'value', 'reviewer-tokens': 'value', 'dry-run': 'boolean', cleanup: 'value', 'include-kept': 'boolean', status: 'value' });
 /** What a reviewer token looks like (reviewer-store.js resolves 20-200 characters), and what a header can carry. */
 const TOKEN_RE = /^[\x21-\x7e]{20,200}$/;
 const STATUS_TIMEOUT_MS = 10000;
@@ -69,10 +79,12 @@ export function parseOptions(values) {
   if (seed === undefined) throw new Error('--seed is required (see --help)');
   if (isReservedSeed(seed)) throw fault('seed_reserved_for_k2_k4');
   if (FLOOR_SEEDS.includes(seed)) throw fault('seed_floor_offline_only');
+  const profile = values.profile ?? PROFILES[0];
+  if (!PROFILES.includes(profile)) throw new Error('--profile must be k1 or k2');
   const dryRun = values['dry-run'] === true;
   const tokens = values['reviewer-tokens'] === undefined ? [] : values['reviewer-tokens'].split(',').map(f => f.trim()).filter(Boolean);
   if (!dryRun && (tokens.length !== 2 || tokens[0] === tokens[1])) throw new Error('--reviewer-tokens needs two files');
-  return { mode: 'run', seed, minutes: int(values.minutes, 'minutes', 10, 120, PLAN_DEFAULTS.minutes), speed: int(values.speed, 'speed', 1, SPEED_MAX, DEFAULT_SPEED), tokenFiles: tokens, dryRun };
+  return { mode: 'run', seed, minutes: int(values.minutes, 'minutes', 10, 120, PLAN_DEFAULTS.minutes), speed: int(values.speed, 'speed', 1, SPEED_MAX, DEFAULT_SPEED), profile, tokenFiles: tokens, dryRun };
 }
 
 /** A usage error without what was typed: a stray argument may be a token. */
@@ -87,10 +99,11 @@ function readReviewerTokens(files) {
 }
 
 async function defaultDeps() {
-  const db = await import('../../../shared/common/database-factory.js');
-  return { initializeDb: db.initializeDb, getDbOps: db.getDbOps, getDbBackendType: db.getDbBackendType, fetchImpl: fetch, sleep: (ms) => new Promise(r => setTimeout(r, ms)) };
+  const [db, streaming] = await Promise.all([import('../../../shared/common/database-factory.js'), import('../../../streaming/streaming-factory.js')]);
+  return { getStreamingBackend: streaming.getStreamingBackend, getStreamingBackendType: streaming.getStreamingBackendType, initializeDb: db.initializeDb, getDbOps: db.getDbOps, getDbBackendType: db.getDbBackendType, fetchImpl: fetch, sleep: (ms) => new Promise(r => setTimeout(r, ms)) };
 }
 
+const counted = (counts) => Object.entries(counts).map(([k, n]) => `${k}=${n}`).join(', ');
 const tally = (list) => list.reduce((t, k) => ({ ...t, [k]: (t[k] || 0) + 1 }), {});
 
 export async function main(argv = process.argv.slice(2), { env = process.env, out = console.log, err = console.error, now = Date.now, deps = null } = {}) {
@@ -101,7 +114,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     opts = parseOptions(p.values);
   } catch (e) { err(usageError(e)); return 1; }
   const refuse = (reason) => { err(`refused: ${reason}`); return 1; };
-  const planOf = (anchorMs) => planRun({ runId: simRunIdFor(opts.seed, anchorMs), seed: opts.seed, minutes: opts.minutes, speed: opts.speed });
+  const k2 = opts.profile === 'k2';
+  const planOf = (anchorMs) => (k2 ? planK2Run : planRun)({ runId: simRunIdFor(opts.seed, anchorMs), seed: opts.seed, minutes: opts.minutes, speed: opts.speed });
   const minute = () => Math.floor(now() / 60000) * 60000;
   if (opts.mode === 'run' && opts.dryRun) {
     const plan = planOf(minute());
@@ -118,9 +132,19 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     const getDb = d.getDbOps;
     try { await getDb().count('kya_requests'); } catch (e) { return refuse(isMissingKyaTable(e) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(e)}`); }
     if (opts.mode !== 'run') {
-      out(JSON.stringify({ runId: opts.runId, rows: await countRunRows({ getDb, runId: opts.runId }) }));
-      if (opts.mode === 'cleanup') out(JSON.stringify({ runId: opts.runId, deleted: await cleanupRun({ getDb, runId: opts.runId, includeKept: opts.includeKept }) }));
-      return 0;
+      const { runId } = opts;
+      const rows = await countRunRows({ getDb, runId });
+      const paymentsRows = await countPaymentsRows({ getDb, runId });
+      const left = Object.keys(paymentsRows).length > 0;
+      out(JSON.stringify({ runId, rows, ...(left ? { paymentsRows } : {}) }));
+      if (opts.mode !== 'cleanup') return 0;
+      out(JSON.stringify({ runId, deleted: await cleanupRun({ getDb, runId, includeKept: opts.includeKept }) }));
+      if (!left) return 0;
+      err(`payments_rows_left: ${counted(paymentsRows)}; run: npm run payments:simulate -- --cleanup ${runId}`);
+      return 3;
+    }
+    if (k2) {
+      try { await getDb().count('kya_verifications'); } catch (e) { return refuse(isMissingKyaK2Table(e) ? 'migration_031_missing' : `db_probe_failed:${safeErrorCode(e)}`); }
     }
     const origin = resolveIngressOrigin(env);   // the origin the gateway verifies: a raw setting could make every signature wrong
     if (!origin) return refuse('config_invalid:origin');
@@ -131,26 +155,37 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     if (st?.data?.ingress?.enabled !== true) return refuse('ingress_disabled (start the gateway with KYA_INGRESS_ENABLED=true)');
     if (st.data.replayStore?.available === false) return refuse('replay_store_unavailable (no signed request can verify without Redis)');
     if (st.data.verifier?.simRunTags !== true) return refuse('run_tags_off (start the gateway with KYA_SIM_RUN_TAGS=true)');
+    let streaming = null;
+    if (k2) {
+      if (st.data.verification?.enabled === false) return refuse('verification_off (the gateway would verify no checkout)');
+      streaming = await d.getStreamingBackend();
+      if (d.getStreamingBackendType() !== 'kafka') return refuse('kafka_unavailable (the hand-over to Payments needs it)');
+    }
     const plan = planOf(minute());
     if (Object.values(await countRunRows({ getDb, runId: plan.runId })).some(n => n > 0)) return refuse('run_exists (a run id is one seed and one minute: wait a minute, or clean it up)');
+    const stores = createKyaStores({ getDb });
+    if (k2) await storePages({ plan, stores, nowMs: now() });
+    const handOvers = k2 ? createHandOvers({ plan, stores, publish: (topic, k, value) => streaming.produce(topic, k, value), clock: now }) : null;
     const startMs = now() + 1000;
     const toTime = (at) => startMs + at / opts.speed;
-    const principals = new PrincipalService({ stores: createKyaStores({ getDb }), hasher: createKeyedHasher(key.secret), clock: now });
+    const principals = new PrincipalService({ stores, hasher: createKeyedHasher(key.secret), clock: now });
     const analyst = createHttpAnalyst({ origin, adminToken: env.SAFETY_ADMIN_TOKEN, reviewerTokens, fetchImpl: d.fetchImpl });
     out(JSON.stringify({ runId: plan.runId, counts: plan.counts, realSeconds: Math.round(plan.windowMs / opts.speed / 1000) }));
     const until = async (ms) => { for (let w = ms - now(); w > 0; w = ms - now()) await d.sleep(Math.ceil(w)); };
-    const outcomes = await runPlan({ plan, origin, send: httpTransport(origin), clock: { now, until }, toTime, analyst, principals });
+    const outcomes = await runPlan({ plan, origin, send: httpTransport(origin), clock: { now, until }, toTime, analyst, principals, onCheckout: handOvers?.onCheckout });
+    const handoffs = new Map(handOvers?.handoffs);   // as they are now: one that ends later does not count
     // the stored labels say what only this process knows (the run's problems); then the run is read back and scored
-    const seen = scoreOutcomes(plan, outcomes, { found: Array(analyst.stats.failed).fill('run:analyst_review_failed') });
-    const labels = await new GroundTruthStore({ getDb }).writeLabels(plan.runId, plan.labels, outcomes, { problems: problemCounts(seen.problems) });
-    const score = await scoreStoredRun({ getDb, runId: plan.runId, settle: () => d.sleep(LOG_SETTLE_MS) });
+    const seen = (k2 ? floorOfK2 : scoreOutcomes)(plan, outcomes, { found: Array(analyst.stats.failed).fill('run:analyst_review_failed') });
+    const labels = await new GroundTruthStore({ getDb }).writeLabels(plan.runId, plan.labels, outcomes, { problems: problemCounts(seen.problems), handoffs });
+    if (k2) await awaitSettlement({ getDb, runId: plan.runId, requestIds: outcomes.filter(o => handoffs.get(o.stepId)?.issuer).map(o => o.requestId), pause: () => d.sleep(LOG_SETTLE_MS) });
+    const score = await (k2 ? scoreStoredK2Run : scoreStoredRun)({ getDb, runId: plan.runId, settle: () => d.sleep(LOG_SETTLE_MS) });
     out(JSON.stringify({
       runId: plan.runId, requests: outcomes.length, verdicts: tally(outcomes.map(o => (o.skipped ? `skipped:${o.skipped}` : answerClass(o) ?? `http_${o.status}`))),
-      labels, analyst: analyst.stats, maxLagMs: outcomes.reduce((m, o) => Math.max(m, o.lagMs ?? 0), 0), ...summaryOf(score)
+      labels, analyst: analyst.stats, maxLagMs: outcomes.reduce((m, o) => Math.max(m, o.lagMs ?? 0), 0), ...(k2 ? { ...summaryOfK2(score), verifyMs: score.verifyMs } : summaryOf(score))
     }));
-    const failure = failureOf(score, 'run_incomplete');
+    const failure = k2 ? failureOfK2(score) : failureOf(score, 'run_incomplete');
     if (failure) err(failure);
-    return exitCodeOf(score);
+    return (k2 ? exitCodeOfK2 : exitCodeOf)(score);
   } catch (e) { err(`failed: ${safeErrorCode(e)}`); return 1; }
 }
 

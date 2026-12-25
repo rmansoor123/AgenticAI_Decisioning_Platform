@@ -1,14 +1,14 @@
 // backend/services/kya/simulator/cleanup.js — --cleanup <runId> (plan K1 R9, ruling 21): deletes a run's rows from the seven
-// K1 tables exhaustively (queryAllWhere). Everything is read and checked before the first delete: only a full simulator run
+// K1 tables, the three K2 tables (without migration 031 they hold nothing) and risk_events (domain `kya` only) exhaustively (queryAllWhere). Everything is read and checked before the first delete: only a full simulator run
 // id is accepted (never a prefix or an empty value), the kept runs need `includeKept`, a row of
 // another run in the answer stops it (foreign_row), a non-simulated row carrying the
 // run id stops it (not_simulated), and so does a row whose id does not lead back to a row of this run (row_id_mismatch). A
-// row that survives its delete stops it loudly (cleanup_stuck). Only kya_* rows of this run are touched: kept Payments / ATO
-// runs, other KYA runs and rows without a run survive by construction. Not deleted (documented): audit entries (append-only
+// row that survives its delete stops it loudly (cleanup_stuck). Only KYA's own rows of this run are touched: the rows
+// Payments made from the run's checkouts are counted (countPaymentsRows) and left to its own cleanup; kept Payments / ATO runs, other KYA runs and rows without a run survive by construction. Not deleted (documented): audit entries (append-only
 // by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, the application counter 2 h, keyed hashes only), Kafka events (retention).
 import { queryAllWhere, rowData } from '../../../agents/core/account-security/fields.js';
-import { KYA_TABLES } from '../tables.js';
-import { SIM_RUN_ID_RE, SIM_RUN_PREFIX } from '../constants.js';
+import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaK2Table } from '../tables.js';
+import { SIM_RUN_ID_RE, SIM_RUN_PREFIX, RISK_EVENT_DOMAIN } from '../constants.js';
 import { withTimeout } from '../timeouts.js';
 import { ID_FIELD as STORE_ID_FIELD } from '../stores.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
@@ -18,6 +18,12 @@ import { KEPT_SEEDS } from './seed-rules.js';
 export const RUN_READ_TIMEOUT_MS = 60000;
 const ID_FIELD = { ...STORE_ID_FIELD, [GROUND_TRUTH_TABLE]: 'labelId' };
 export const RUN_TABLES = Object.freeze(Object.keys(KYA_TABLES).map(t => Object.freeze([t, KYA_TABLES[t], ID_FIELD[t]])));
+/** What a K2 run adds. */
+export const K2_RUN_TABLES = Object.freeze([...Object.keys(KYA_K2_TABLES).map(t => Object.freeze([t, KYA_K2_TABLES[t], ID_FIELD[t]])), Object.freeze(['risk_events', 'event_id', 'eventId'])]);
+const ALL_TABLES = Object.freeze([...RUN_TABLES, ...K2_RUN_TABLES]);
+/** Where Payments keeps rows with the run's id (names only: KYA does not import Payments). Its ground truth holds none of an
+ *  agent run. */
+const PAYMENTS_RUN_TABLES = Object.freeze(['pay_checkouts', 'pay_scores', 'pay_cards', 'pay_actions', 'pay_holds', 'pay_disputes', 'pay_dispute_evidence', 'pay_losses']);
 const fault = (code, message = code) => Object.assign(new Error(message), { code });
 const assertRun = (runId) => { if (typeof runId !== 'string' || !SIM_RUN_ID_RE.test(runId)) throw fault('run_id_invalid'); };
 export const isKeptRun = (runId) => KEPT_SEEDS.some(seed => runId.startsWith(`${SIM_RUN_PREFIX}${seed}_`));
@@ -27,11 +33,31 @@ const read = (promise) => withTimeout(promise, RUN_READ_TIMEOUT_MS, 'kya_store_t
  *  does not do what it says, and nothing may be deleted on its word. */
 async function readRun(getDb, runId) {
   const rows = {};
-  for (const [table] of RUN_TABLES) {
-    rows[table] = await read(queryAllWhere(getDb(), table, "data->>'runId' = ?", [runId], () => true));
-    if (rows[table].some(r => r.runId !== runId)) throw fault('foreign_row', `the ${table} rows read for run ${runId} include another run's`);
+  for (const [table] of ALL_TABLES) {
+    try { rows[table] = await tableRows(getDb, table, runId); } catch (err) { if (!isMissingKyaK2Table(err)) throw err; rows[table] = []; }
   }
+  rows.risk_events = rows.risk_events.filter(r => r.domain === RISK_EVENT_DOMAIN);   // other domains tag their events with runs too
   return rows;
+}
+async function tableRows(getDb, table, runId) {
+  const rows = await read(queryAllWhere(getDb(), table, "data->>'runId' = ?", [runId], () => true));
+  if (rows.some(r => r.runId !== runId)) throw fault('foreign_row', `the ${table} rows read for run ${runId} include another run's`);
+  return rows;
+}
+/** How many rows of the run Payments holds, per table; tables without any are left out, so {} means none. */
+export async function countPaymentsRows({ getDb, runId }) {
+  assertRun(runId);
+  const counts = {};
+  for (const table of [...PAYMENTS_RUN_TABLES, 'risk_events']) {
+    let rows;
+    try { rows = await tableRows(getDb, table, runId); } catch (err) {
+      if (err?.code !== '42P01' || !String(err.message).includes(table)) throw err;   // the migrations of Payments are optional
+      continue;
+    }
+    const n = table === 'risk_events' ? rows.filter(r => r.domain === 'payments').length : rows.length;
+    if (n) counts[table] = n;
+  }
+  return counts;
 }
 export async function countRunRows({ getDb, runId }) {
   assertRun(runId);
@@ -44,7 +70,7 @@ export async function cleanupRun({ getDb, runId, includeKept = false }) {
   const rows = await readRun(getDb, runId);
   const real = Object.values(rows).flat().filter(r => r.simulated !== true).length;
   if (real) throw fault('not_simulated', `${real} non-simulated row(s) carry run ${runId}; nothing was deleted`);
-  for (const [table, pk, idField] of RUN_TABLES) {
+  for (const [table, pk, idField] of ALL_TABLES) {
     for (const r of rows[table]) {
       const id = r[idField];
       const target = typeof id === 'string' && id !== '' ? rowData(await read(getDb().getById(table, pk, id))) : null;
@@ -52,8 +78,8 @@ export async function cleanupRun({ getDb, runId, includeKept = false }) {
     }
   }
   const deleted = {};
-  // the request log and the labels first, the registry last (operators are the parents)
-  for (const [table, pk, idField] of [...RUN_TABLES].reverse()) {
+  // what refers to a request first, then the request log and the labels, the registry last (operators are the parents)
+  for (const [table, pk, idField] of [...ALL_TABLES].reverse()) {
     for (const r of rows[table]) await getDb().delete(table, pk, r[idField]);
     deleted[table] = rows[table].length;
   }

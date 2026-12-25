@@ -104,7 +104,7 @@ describe('kya:simulate CLI', () => {
     }
     expect(USAGE).toContain('KYA_SIM_RUN_TAGS=true');
   });
-  it.each(['KSIM-3030_20261221T1200', 'KSIM-3031_20261221T1200'])('--cleanup counts, then deletes; the kept run %s needs --include-kept; --status only counts', async (kept) => {
+  it.each(['KSIM-3030_20261221T1200', 'KSIM-3031_20261221T1200', 'KSIM-3032_20261221T1200'])('--cleanup counts, then deletes; the kept run %s needs --include-kept; --status only counts', async (kept) => {
     const db = fakeQueryDb();
     await db.insert('kya_operators', 'operator_id', 'o', { operatorId: 'o', runId: kept, simulated: true });
     const d = deps({ getDbOps: () => db });
@@ -140,6 +140,7 @@ describe('kya:simulate CLI, a whole run against an in-process gateway on a virtu
     const [plan, result] = first.out.split('\n').map(l => JSON.parse(l));
     expect(result).toMatchObject({ runId: plan.runId, problems: {}, floorHeld: true, allExpected: true, acceptedAttacks: 0, verifiedLate: {}, benign: { verifiedRate: 1 }, analyst: { failed: 0 }, labels: gateway.db.tables.get('kya_ground_truth').size });
     expect(result.verdicts.refused).toBe(2);
+    expect([...gateway.db.tables.get('kya_ground_truth').values()].some(r => 'k2' in r.data)).toBe(false);   // a K1 run is stored as before K2
     for (const secret of [KEY, EVAL_ADMIN_TOKEN, ...EVAL_REVIEWER_TOKENS, 'PRIVATE KEY']) expect(first.out + first.err).not.toContain(secret);
     virtual = NOW;
     expect((await run(args(9312), { env: env(), deps: d(), now })).err).toMatch(/^refused: run_exists/);

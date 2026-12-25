@@ -1,13 +1,15 @@
 // plan K1 Task 12 (R10, ruling 19): the signing client, the transport, the runner's lag and the simulated analyst. What fails
 // here must never look like a refused attack.
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'crypto';
 import http from 'http';
 import net from 'net';
 import { signedRequest, httpTransport } from '../simulator/agent-client.js';
-import { answerClass, outcomeProblem, runPlan } from '../simulator/runner.js';
+import { answerClass, outcomeProblem, runPlan, createRunContext, requestFor } from '../simulator/runner.js';
 import { createHttpAnalyst } from '../simulator/analyst-client.js';
 import { deriveKeyPair } from '../simulator/keys.js';
 import { lagLimitMs, planRun } from '../simulator/plan.js';
+import { planK2Run } from '../simulator/plan-k2.js';
 import { scoreOutcomes } from '../../../evaluation/kya/floor-eval.js';
 import { playRun } from './helpers/sim-run.js';
 
@@ -159,5 +161,76 @@ describe('simulated analyst', () => {
       expect(await analyst.review('KOP-A')).toEqual({ activated: false });
       expect(analyst.stats).toMatchObject({ activated: 0, failed: 1 });
     }
+  });
+});
+
+describe('K2: bursts, pages, short mandates and the hand-over queue', () => {
+  const T0 = Date.parse('2026-12-21T12:00:00.000Z');
+  const clockAt = () => { let t = T0; return { now: () => t, until: async (ms) => { t = Math.max(t, ms); } }; };
+  /** The set-up verifies; every checkout gets its own request id. */
+  const answering = (log, delay = () => 0) => async (req) => {
+    const n = log.push(req);
+    log.open = (log.open ?? 0) + 1; log.most = Math.max(log.most ?? 0, log.open);
+    const ms = delay(req, n);
+    await new Promise(r => (ms ? setTimeout(r, ms) : setImmediate(r)));
+    log.open--;
+    return { status: 200, json: { verdict: 'verified', codes: [], requestId: `R${n}`, ref: 'KMD-AAAAAAAAAAAAAAAA' }, ms: 1 };
+  };
+  const play = (plan, send, over = {}) => runPlan({ plan, origin: 'http://127.0.0.1:1', send, clock: clockAt(), toTime: (at) => T0 + at / plan.speed, analyst: { review: async () => ({ activated: true }) }, principals: { enroll: async () => {} }, ...over });
+  const k2 = planK2Run({ runId: RUN, seed: 9311, minutes: 10, speed: 10 });
+
+  it('a K1 plan gives the outcome list it gave before K2', async () => {
+    const { outcomes } = await playRun({ seed: 9311 });
+    expect(createHash('sha256').update(JSON.stringify(outcomes.map(({ ms: _m, requestId: _r, ref: _f, ...o }) => o))).digest('hex')).toBe('c34ef075859c00c5e08939656bb7dff908bf4047624ce4f0292d1bbb90d1d1b7');
+  }, 30000);
+  it('the steps of a burst are under way together, all others one by one; outcomes keep the plan order', async () => {
+    const log = [];
+    const order = [];
+    const outcomes = await play(k2, answering(log, (req, n) => (req.path.endsWith('/checkout') ? n % 7 : 0)), { onOutcome: (o) => order.push(o.stepId) });
+    expect(log.most).toBe(6);
+    expect(outcomes.map(o => o.stepId)).toEqual(k2.steps.filter(s => !['enroll', 'analyst_review'].includes(s.kind)).map(s => s.stepId));
+    expect(order).toEqual(outcomes.map(o => o.stepId));
+    const flat = [];
+    await play({ ...k2, steps: k2.steps.map(({ burst: _b, ...s }) => s) }, answering(flat));
+    expect(flat.most).toBe(1);
+  }, 30000);
+  it('a browse sends exactly its page ids; a mandate with lifetimeMs ends at a planned time, however late it is submitted', () => {
+    const ctx = createRunContext(k2);
+    const at = (step, nowMs) => JSON.parse(requestFor(step, ctx, { origin: 'http://127.0.0.1:1', nowMs, toTime: (t) => T0 + t / k2.speed }).body.toString());
+    const browse = k2.steps.find(s => s.kind === 'browse');
+    expect(at(browse, T0)).toEqual({ pageIds: browse.pageIds });
+    const short = k2.world.principals.flatMap(p => p.mandates).find(m => m.lifetimeMs);
+    const step = k2.steps.find(s => s.kind === 'submit_mandate' && s.mandate === short.key);
+    for (const late of [0, 1500]) expect(at(step, T0 + step.atMs / 10 + late).mandate.expiresAt).toBe(new Date(T0 + (step.atMs + short.lifetimeMs) / 10).toISOString());
+  });
+  it('onCheckout gets every checkout with a request id, four at a time, does not hold up the plan, and is waited for at the end', async () => {
+    const log = [];
+    const seen = []; let open = 0; let most = 0; let sentAtFirstEnd = null;
+    const outcomes = await play(k2, answering(log), {
+      onCheckout: async ({ step, outcome, request }) => {
+        most = Math.max(most, ++open);
+        await new Promise(r => setTimeout(r, 20));
+        sentAtFirstEnd ??= log.length;
+        open--; seen.push(outcome.requestId);
+        expect(request.path).toBe('/api/kya/agent/checkout');
+        expect(outcome.stepId).toBe(step.stepId);
+        if (seen.length % 5 === 0) throw new Error('a failed hand-over stops nothing');
+      }
+    });
+    const checkouts = log.map((r, i) => [r, `R${i + 1}`]).filter(([r]) => r.path.endsWith('/checkout')).map(([, id]) => id);
+    expect([...seen].sort()).toEqual(checkouts.sort());
+    expect([most, open]).toEqual([4, 0]);
+    expect(sentAtFirstEnd).toBeGreaterThan(5);
+    expect(outcomes.length).toBe(log.length);
+  });
+  it('a hand-over that never ends is given up after drainMs; a checkout without a request id is not handed over', async () => {
+    let calls = 0;
+    const started = Date.now();
+    const outcomes = await play(k2, answering([]), { drainMs: 50, onCheckout: () => { calls++; return new Promise(() => {}); } });
+    expect(calls).toBe(4);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(outcomes.length).toBeGreaterThan(300);
+    const none = await play(k2, async (req) => ({ status: 200, json: { verdict: 'verified', codes: [], ref: 'KMD-AAAAAAAAAAAAAAAA' }, ms: 1, req }), { onCheckout: () => { throw new Error('called'); } });
+    expect(none.every(o => o.requestId === null)).toBe(true);
   });
 });

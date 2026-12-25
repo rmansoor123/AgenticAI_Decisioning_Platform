@@ -2,6 +2,7 @@
 // vocabulary, the run tag is the same on benign and attack requests, ids are hash-derived, no private key material leaves.
 import { describe, it, expect } from 'vitest';
 import { planRun } from '../simulator/plan.js';
+import { planK2Run } from '../simulator/plan-k2.js';
 import { createRunContext, requestFor } from '../simulator/runner.js';
 import { simRunIdFor } from '../simulator/ids.js';
 import { OPERATOR_ID_RE, AGENT_ID_RE } from '../constants.js';
@@ -74,5 +75,19 @@ describe('simulator leakage', () => {
       expect(nonceOf(real)).toMatch(/^[A-Za-z0-9_-]{24}$/);
     }
     expect(new Set(smuggled.flat().map(nonceOf)).size).toBe(24);
+  });
+  it('K2: no request of a K2 plan carries label vocabulary; a burst id never leaves; requests of one kind have one set of fields', () => {
+    const k2 = planK2Run({ runId: RUN, seed: 9311 });
+    const sent = emit(k2).emitted;
+    const WORDS = new RegExp(`${LABEL_WORDS.source}|abuse|redirect|race|burst|imperative|quoted|injected|lookalike|expired|k2`, 'i');
+    const shapes = new Map();
+    for (const { r } of sent) {
+      const body = json(r);
+      const { mandate: _m, ...rest } = body ?? {};
+      expect(WORDS.exec(JSON.stringify({ path: r.path, headers: { ...r.headers, signature: null, 'signature-input': null, 'content-digest': null }, body: rest }).replace(/"(nonce|principalSignature|x|kid)":"[^"]*"/g, ''))?.[0]).toBeUndefined();
+      const route = r.path.split('/').at(-1);
+      if (['browse', 'mandates'].includes(route)) shapes.set(route, (shapes.get(route) ?? new Set()).add(Object.keys(body).join()));
+    }
+    expect(Object.fromEntries([...shapes].map(([k, v]) => [k, [...v]]))).toEqual({ browse: ['pageIds'], mandates: ['mandate,principalSignature'] });
   });
 });

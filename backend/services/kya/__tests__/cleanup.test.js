@@ -2,22 +2,25 @@
 // stops it before the first delete.
 import { describe, it, expect } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
-import { cleanupRun, countRunRows, RUN_TABLES } from '../simulator/cleanup.js';
-import { KYA_TABLES } from '../tables.js';
+import { cleanupRun, countRunRows, countPaymentsRows, RUN_TABLES, K2_RUN_TABLES } from '../simulator/cleanup.js';
+import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
 
-const seed = (db, runId, simulated = true, tag = runId) => Promise.all(RUN_TABLES.map(([t, pk, idf], i) => db.insert(t, pk, `${tag}-${i}`, { [idf]: `${tag}-${i}`, runId, simulated })));
-const rowsIn = (db) => RUN_TABLES.map(([t]) => db.tables.get(t)?.size ?? 0);
+const ALL = [...RUN_TABLES, ...K2_RUN_TABLES];
+const N = ALL.length;
+const seed = (db, runId, simulated = true, tag = runId) => Promise.all(ALL.map(([t, pk, idf], i) => db.insert(t, pk, `${tag}-${i}`, { [idf]: `${tag}-${i}`, runId, simulated, ...(t === 'risk_events' ? { domain: 'kya' } : {}) })));
+const rowsIn = (db) => ALL.map(([t]) => db.tables.get(t)?.size ?? 0);
 const deletes = (db) => db.calls.filter(c => c.op === 'delete').length;
 describe('KYA cleanup by runId', () => {
-  it('covers all seven tables and only the run', async () => {
+  it('covers the seven K1 tables, the three K2 tables and the risk events, and only the run', async () => {
     expect(RUN_TABLES.map(r => r[0]).sort()).toEqual(Object.keys(KYA_TABLES).sort());
+    expect(K2_RUN_TABLES.map(r => r[0]).sort()).toEqual([...Object.keys(KYA_K2_TABLES), 'risk_events'].sort());
     const db = fakeQueryDb();
     await seed(db, 'KSIM-1_20261221T1200'); await seed(db, 'KSIM-3030_20261221T1300');
     await db.insert('pay_checkouts', 'checkout_id', 'CHK-1', { checkoutId: 'CHK-1', runId: 'KSIM-1_20261221T1200', simulated: true });
     const del = await cleanupRun({ getDb: () => db, runId: 'KSIM-1_20261221T1200' });
-    expect(Object.values(del)).toEqual(Array(7).fill(1));
-    expect(Object.values(await countRunRows({ getDb: () => db, runId: 'KSIM-1_20261221T1200' }))).toEqual(Array(7).fill(0));
-    expect(Object.values(await countRunRows({ getDb: () => db, runId: 'KSIM-3030_20261221T1300' }))).toEqual(Array(7).fill(1));
+    expect(Object.values(del)).toEqual(Array(N).fill(1));
+    expect(Object.values(await countRunRows({ getDb: () => db, runId: 'KSIM-1_20261221T1200' }))).toEqual(Array(N).fill(0));
+    expect(Object.values(await countRunRows({ getDb: () => db, runId: 'KSIM-3030_20261221T1300' }))).toEqual(Array(N).fill(1));
     expect(await db.getById('pay_checkouts', 'checkout_id', 'CHK-1')).not.toBeNull();   // never a non-KYA table
   });
   it('refuses a run carrying a non-simulated row, deleting nothing', async () => {
@@ -41,12 +44,12 @@ describe('KYA cleanup by runId', () => {
     await cleanupRun({ getDb: () => db, runId: 'KSIM-1_20261221T1200' });
     expect(rowsIn(db)).toEqual(before.map(n => n - 1));   // the rows without a run, and those of similar ids, are still there
   });
-  it.each(['KSIM-3030_20261221T1300', 'KSIM-3031_20261221T1300'])('the kept run %s needs includeKept, given as true', async (runId) => {
+  it.each(['KSIM-3030_20261221T1300', 'KSIM-3031_20261221T1300', 'KSIM-3032_20261221T1300'])('the kept run %s needs includeKept, given as true', async (runId) => {
     const db = fakeQueryDb();
     await seed(db, runId);
     for (const includeKept of [undefined, false, 'false', 1]) await expect(cleanupRun({ getDb: () => db, runId, includeKept })).rejects.toMatchObject({ code: 'run_kept' });
     expect(deletes(db)).toBe(0);
-    expect(Object.values(await cleanupRun({ getDb: () => db, runId, includeKept: true }))).toEqual(Array(7).fill(1));
+    expect(Object.values(await cleanupRun({ getDb: () => db, runId, includeKept: true }))).toEqual(Array(N).fill(1));
   });
   it('a row whose id names another row, or none, stops it before anything is deleted', async () => {
     const runId = 'KSIM-4_20261221T1200';
@@ -97,5 +100,42 @@ describe('KYA cleanup by runId', () => {
     await seed(db, 'KSIM-6_20261221T1200');
     const stuck = { ...db, delete: async (t, pk, id) => (t === 'kya_keys' ? undefined : db.delete(t, pk, id)) };
     await expect(cleanupRun({ getDb: () => stuck, runId: 'KSIM-6_20261221T1200' })).rejects.toMatchObject({ code: 'cleanup_stuck' });
+  });
+  it('risk events of another domain are neither counted nor deleted; one of domain kya that is not simulated stops it', async () => {
+    const runId = 'KSIM-1_20261221T1200';
+    const db = fakeQueryDb();
+    await seed(db, runId);
+    await db.insert('risk_events', 'event_id', 'RE-PAY', { eventId: 'RE-PAY', domain: 'payments', runId, simulated: true });
+    await db.insert('risk_events', 'event_id', 'RE-REAL', { eventId: 'RE-REAL', domain: 'onboarding', runId, simulated: false });
+    expect((await countRunRows({ getDb: () => db, runId })).risk_events).toBe(1);
+    expect((await cleanupRun({ getDb: () => db, runId })).risk_events).toBe(1);
+    expect([...db.tables.get('risk_events').keys()].sort()).toEqual(['RE-PAY', 'RE-REAL']);
+    await db.insert('risk_events', 'event_id', 'RE-X', { eventId: 'RE-X', domain: 'kya', runId, simulated: false });
+    await expect(cleanupRun({ getDb: () => db, runId })).rejects.toMatchObject({ code: 'not_simulated' });
+  });
+  it('without migration 031 the K2 tables count as empty; any other failure stops it', async () => {
+    const runId = 'KSIM-1_20261221T1200';
+    const failing = (db, err) => ({ ...db, query: async (t, ...a) => { if (Object.hasOwn(KYA_K2_TABLES, t)) throw err(t); return db.query(t, ...a); } });
+    const db = fakeQueryDb();
+    await Promise.all(RUN_TABLES.map(([t, pk, idf]) => db.insert(t, pk, 'x', { [idf]: 'x', runId, simulated: true })));
+    const missing = failing(db, (t) => Object.assign(new Error(`relation "${t}" does not exist`), { code: '42P01' }));
+    const down = failing(db, () => Object.assign(new Error('down'), { code: 'ECONNREFUSED' }));
+    await expect(cleanupRun({ getDb: () => down, runId })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    expect(deletes(db)).toBe(0);
+    expect(await cleanupRun({ getDb: () => missing, runId })).toMatchObject({ kya_operators: 1, kya_pages: 0 });
+  });
+  it('counts the rows Payments holds of the run, by table, and touches none', async () => {
+    const runId = 'KSIM-1_20261221T1200';
+    const db = fakeQueryDb();
+    for (const [t, id] of [['pay_checkouts', 'a'], ['pay_checkouts', 'b'], ['pay_scores', 'a']]) await db.insert(t, 'checkout_id', id, { checkoutId: id, runId, simulated: true });
+    await db.insert('pay_scores', 'checkout_id', 'other', { checkoutId: 'other', runId: 'PSIM-1', simulated: true });
+    await db.insert('risk_events', 'event_id', 'p', { eventId: 'p', domain: 'payments', runId, simulated: true });
+    await db.insert('risk_events', 'event_id', 'k', { eventId: 'k', domain: 'kya', runId, simulated: true });
+    const some = { ...db, query: async (t, ...a) => { if (t === 'pay_disputes') throw Object.assign(new Error('relation "pay_disputes" does not exist'), { code: '42P01' }); return db.query(t, ...a); } };
+    expect(await countPaymentsRows({ getDb: () => some, runId })).toEqual({ pay_checkouts: 2, pay_scores: 1, risk_events: 1 });
+    expect(await countPaymentsRows({ getDb: () => some, runId: 'KSIM-2_20261221T1200' })).toEqual({});
+    await expect(countPaymentsRows({ getDb: () => ({ query: async () => { throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' }); } }), runId })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    await expect(countPaymentsRows({ getDb: () => db, runId: '%' })).rejects.toMatchObject({ code: 'run_id_invalid' });
+    expect(deletes(db)).toBe(0);
   });
 });
