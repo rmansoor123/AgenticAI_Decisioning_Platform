@@ -70,6 +70,35 @@ describe('a farm that grows, merges or pauses', () => {
   }, LONG);
 });
 
+describe('a farm that was found too late, so never charged, and comes back in parts', () => {
+  /** Found 30 h after its last checkout; `days` later its eight people come back as two groups of four on devices of their own. */
+  const late = async (days) => { const w = await farmWorld(); await w.store(group('a', 0, 8, NOW - 40 * MIN)); w.advance(30 * HOUR); await w.farms.tick(); expect(w.campaigns()).toMatchObject([{ status: 'CLOSED', charged: false }]); expect(charges(w)).toEqual([0, 0]); w.advance(days * DAY); await w.remove(group('a', 0, 8, NOW - 40 * MIN)); return w; };   // in the window they would link the parts
+  const part = (w, k, at = 0) => testingRows(`part${k}`, { at, from: w.clock() - 40 * MIN }).map((r, i) => ({ ...r, principalKey: principal(`a-p${k * 4 + (i % 4)}`) }));
+  const active = (w) => w.campaigns().filter(c => c.status === 'ACTIVE');
+  it.each([3, 20])('%i days later, both in one tick: one charge', async (days) => {
+    const w = await late(days); await w.store([...part(w, 0), ...part(w, 1)]); await w.farms.tick(); await w.farms.tick();
+    expect(active(w)).toHaveLength(2); expect(charges(w)).toEqual([1, 1]); w.farms.announced.clear(); await w.farms.tick(); expect(charges(w)).toEqual([1, 1]);
+  });
+  it.each([[3, 5 * MIN], [20, 5 * MIN], [3, 13 * HOUR], [20, 13 * HOUR], [20, 9 * DAY]])('%i days later, the second %i ms after the first (12 h are another day): one charge', async (days, pause) => {
+    const w = await late(days); await w.store(part(w, 0)); await w.farms.tick(); expect(charges(w)).toEqual([1, 1]);
+    w.advance(pause); await w.store(part(w, 1)); await w.farms.tick(); expect(charges(w)).toEqual([1, 1]);
+  });
+  it.each([3, 20])('%i days later, and any one write of the tick fails: one charge in the end', async (days) => {
+    for (let k = 1; k <= 8; k++) for (const done of [false, true]) {
+      const w = await late(days); await w.store([...part(w, 0), ...part(w, 1)]); let n = 0;
+      for (const op of ['insert', 'update']) { const real = w.db[op].bind(w.db); w.db[op] = async (...a) => { if (++n !== k) return real(...a); if (done) await real(...a); throw err(); }; }
+      await w.farms.tick(); w.farms.announced.clear(); await w.farms.tick(); await w.farms.tick();
+      expect(active(w), `write ${k}`).toHaveLength(2); expect(charges(w), `write ${k}`).toEqual([1, 1]);
+    }
+  });
+  it('two such farms: a part of both and a part of one are charged once', async () => {
+    const w = await farmWorld(); await w.store([...group('a', 0, 6, NOW - 40 * MIN), ...group('b', 0, 6, NOW - 40 * MIN)]); w.advance(30 * HOUR); await w.farms.tick(); expect(w.campaigns()).toHaveLength(2); w.advance(20 * DAY);
+    const from = (tag, names) => testingRows(tag, { from: w.clock() - 40 * MIN }).map((r, i) => ({ ...r, principalKey: principal(names[i % 4]) }));
+    await w.store([...from('x', ['a-p0', 'a-p1', 'b-p0', 'b-p1']), ...from('y', ['b-p2', 'b-p3', 'b-p4', 'b-p5'])]); await w.farms.tick(); await w.farms.tick();
+    expect(active(w)).toHaveLength(2); expect(charges(w)).toEqual([1, 1]);
+  });
+});
+
 describe('random histories, with failures and restarts', () => {
   const PAUSES = [5 * MIN, HOUR, 7 * HOUR, 30 * HOUR];
   const TABLES = ['kya_campaigns', 'kya_reputation_events', 'risk_events'];

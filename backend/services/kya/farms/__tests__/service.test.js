@@ -309,7 +309,7 @@ describe('one charge for what the operator did', () => {
     for (const [name, stock, origin] of [
       ['one of four from each of two', [farm('A', ['a-p0', 'x', 'y'], 30), farm('B', ['a-p1', 'z', 'q'], 40)], B],
       ['one of four from one', [farm('A', ['a-p0', 'x', 'y'], 30)], null],
-      ['three from a farm never charged, one from a charged one', [farm('A', ['a-p0', 'a-p1', 'a-p2'], 40, { charged: false }), farm('B', ['a-p3', 'x', 'y'], 30)], null],
+      ['three from a farm never charged, one from a charged one', [farm('A', ['a-p0', 'a-p1', 'a-p2'], 40, { charged: false }), farm('B', ['a-p3', 'x', 'y'], 30)], A],
       ['two from each', [farm('A', ['a-p0', 'a-p1'], 40, { charged: false }), farm('B', ['a-p2', 'a-p3'], 30)], B],
       ['two from each, both seen in the window', [farm('A', ['a-p0', 'a-p1'], 40, { charged: false, lastSeenAt: at(3) }), farm('B', ['a-p2', 'a-p3'], 30, { lastSeenAt: at(3), closedReason: 'superseded' })], B],
       ['nobody, on the device of a farm whose member list was cut', [farm('A', ['x', 'y'], 30, { membersCut: true, infrastructure: [{ kind: 'device', key: HASHER.hash('device', 'a-device') }] })], A],
@@ -360,6 +360,16 @@ describe('events that are owed', () => {
     expect(w.farms.status().failed - before).toBe(5);
     heal(); await w.farms.tick(); expect(counts(w)).toEqual([7, 7]);
   });
+  it('farms whose events can never be written do not block the others, whichever these are', async () => {
+    const ops = 'ABCDEFGH'.split('').map(c => `KOP-${c.repeat(16)}`);
+    for (const good of ops) {
+      const w = await farmWorld(); for (const operatorId of ops) await w.store(testingRows('a', { operatorId }));
+      let bad = () => true; const insert = w.db.insert.bind(w.db); w.db.insert = async (t, pk, id, data) => { if (t === 'kya_reputation_events' && bad(data)) throw err('field_invalid'); return insert(t, pk, id, data); };
+      await w.farms.tick(); await w.remove(ops.flatMap(operatorId => testingRows('a', { operatorId }))); await w.farms.tick();
+      bad = (data) => data.operatorId !== good; for (let i = 0; i < 2; i++) await w.farms.tick();
+      expect(w.reputationEvents().map(e => e.operatorId), good).toEqual([good]);
+    }
+  });
   it('has a share of the time of its own: a backlog that uses up every tick does not keep it waiting', async () => {
     let now = 0; const w = await farmWorld({ farms: { now: () => now, operatorsAtOnce: 1, liveBudgetMs: 100, budgetMs: 200 } }); const real = w.k3.stores.behaviour.listByOperatorInRun.bind(w.k3.stores.behaviour);
     await w.store(testingRows('a')); const heal = failing(w, 'insert', 'kya_reputation_events'); await w.farms.tick(); await w.remove(testingRows('a')); await w.farms.tick(); heal();
@@ -406,7 +416,20 @@ describe('operator by operator (ruling S26)', () => {
     const w = await farmWorld({ farms: { chunk: 2 } }); for (const operatorId of OPS) await w.store(testingRows('a', { operatorId }));
     const query = w.db.query.bind(w.db); w.db.query = async (t, where, params, ...a) => { if (t === 'kya_campaigns' && where.includes('operatorId') && params.includes(OPS[2])) throw err('kya_store_timeout'); return query(t, where, params, ...a); };
     await w.farms.tick();
-    expect(w.campaigns().map(c => c.operatorId[4]).sort().join('')).toBe('ABEFG'); expect(w.farms.status().failed).toBe(1);
+    expect(w.campaigns().map(c => c.operatorId[4]).sort().join('')).toBe('ABDEFG'); expect(w.farms.status().failed).toBe(1);
+  });
+  it('a failed read is repeated in halves, down to the operator it fails for; a database that is away is not asked hundreds of times', async () => {
+    const w = await farmWorld(); const many = Array.from({ length: 64 }, (_, i) => `KOP-${'ABCDEFGH'[i >> 3]}${'ABCDEFGH'[i & 7]}${'A'.repeat(14)}`); for (const operatorId of many) await w.store(testingRows('a', { operatorId }));
+    const query = w.db.query.bind(w.db); let asked = 0; let bad = () => true;
+    w.db.query = async (t, where, params, ...a) => { if (t === 'kya_campaigns' && where.includes('operatorId')) { asked++; if (bad(params)) throw err('kya_store_timeout'); } return query(t, where, params, ...a); };
+    await w.farms.tick(); expect(w.campaigns()).toEqual([]); expect(asked).toBeLessThanOrEqual(12); expect(w.farms.status().failed).toBeGreaterThan(0);
+    asked = 0; bad = (params) => params.includes(many[0]) || params.includes(many[37]); await w.farms.tick();
+    expect(w.campaigns()).toHaveLength(62); expect(asked).toBeLessThan(30);
+  });
+  it('the repeated reads have a time limit', async () => {
+    let now = 0; const w = await farmWorld({ farms: { now: () => now } }); for (const operatorId of OPS) await w.store(testingRows('a', { operatorId }));
+    const query = w.db.query.bind(w.db); let asked = 0; w.db.query = async (t, where, params, ...a) => { if (t === 'kya_campaigns' && where.includes('operatorId')) { asked++; now += 20000; if (params.length > 1) throw err('kya_store_timeout'); } return query(t, where, params, ...a); };
+    await w.farms.tick(); expect(asked).toBe(3);
   });
   it('at most operatorsAtOnce read at the same time, the default a few', async () => {
     const w = await farmWorld(); for (const operatorId of OPS) await w.store(testingRows('a', { operatorId }));
