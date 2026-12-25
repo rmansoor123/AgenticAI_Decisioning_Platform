@@ -22,8 +22,8 @@ const msg = (value) => ({ partition: 0, message: { value: Buffer.from(JSON.strin
 beforeEach(() => { published.length = 0; });
 
 describe('private topics', () => {
-  it('auth.events and the three payments topics are private', () => {
-    expect(PRIVATE_TOPICS).toEqual(['auth.events', 'payments.checkout', 'payments.issuer', 'payments.disputes']);
+  it('auth.events, the three payments topics and the two KYA topics are private', () => {
+    expect(PRIVATE_TOPICS).toEqual(['auth.events', 'payments.checkout', 'payments.issuer', 'payments.disputes', 'kya.requests', 'kya.registry']);
     for (const t of PRIVATE_TOPICS) expect(isPrivateTopic(t)).toBe(true);
     expect(isPrivateTopic('risk.events')).toBe(false);
   });

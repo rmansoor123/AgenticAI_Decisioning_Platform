@@ -1,0 +1,2197 @@
+{
+  "version": "kya-friendly-fraud-v1",
+  "kind": "held_out",
+  "seeds": [
+    3401,
+    3402,
+    3403,
+    3404,
+    3405,
+    3406
+  ],
+  "disputes": 696,
+  "generatedAt": "2026-12-25T18:22:20.022Z",
+  "harmful": {
+    "principalWronglyProposed": {
+      "genuine_victim": {
+        "count": 89,
+        "of": 120,
+        "rate": 0.7417,
+        "ci95": [
+          0.6567,
+          0.8116
+        ],
+        "nobody": {
+          "count": 31,
+          "of": 120,
+          "rate": 0.2583,
+          "ci95": [
+            0.1884,
+            0.3433
+          ]
+        }
+      },
+      "pooled": {
+        "end": {
+          "count": 89,
+          "of": 336,
+          "rate": 0.2649,
+          "ci95": [
+            0.2205,
+            0.3145
+          ],
+          "nobody": {
+            "count": 43,
+            "of": 336,
+            "rate": 0.128,
+            "ci95": [
+              0.0964,
+              0.1679
+            ]
+          },
+          "possibleMaximum": {
+            "count": 120,
+            "of": 336,
+            "rate": 0.3571
+          }
+        },
+        "intake": {
+          "count": 123,
+          "of": 336,
+          "rate": 0.3661,
+          "ci95": [
+            0.3163,
+            0.4188
+          ],
+          "nobody": {
+            "count": 45,
+            "of": 336,
+            "rate": 0.1339,
+            "ci95": [
+              0.1016,
+              0.1745
+            ]
+          },
+          "possibleMaximum": {
+            "count": 156,
+            "of": 336,
+            "rate": 0.4643
+          },
+          "note": "At intake only a genuine victim or a stolen key that is not reported yet can be proposed as the account holder's loss: at most 156 of 336 (possibleMaximum). See proposals.intakeByVariant."
+        }
+      },
+      "builtInAtEnd": {
+        "outside_mandate": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "key_compromised": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "invalid_accepted": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "note": "Read genuine_victim. The other three causes cannot be proposed to the account holder at the end, by the rules, whatever is tested (builtInAtEnd; at intake only a stolen key that is not reported yet can be). They only dilute the pooled rate: possibleMaximum is what it would be if every proposal that can be wrong were wrong. How many disputes of each cause there are is a choice of the plan."
+    },
+    "victimWronglySupported": {
+      "count": 120,
+      "of": 120,
+      "builtIn": true,
+      "note": "Fixed by construction: the simulated victims bought within a valid mandate, with a good key, and the verdict looks at nothing else; a suspected manipulation does not change it. So this is always all of them. It says what the evidence cannot see, and is no measured rate.",
+      "nobody": {
+        "count": 31,
+        "of": 120,
+        "rate": 0.2583,
+        "ci95": [
+          0.1884,
+          0.3433
+        ]
+      },
+      "byVariant": {
+        "injected_page": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        },
+        "untraced": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        }
+      }
+    }
+  },
+  "proposals": {
+    "intake": {
+      "friendly_fraud": {
+        "of": 240,
+        "principal": {
+          "count": 154,
+          "of": 240,
+          "rate": 0.6417,
+          "ci95": [
+            0.5792,
+            0.6997
+          ]
+        },
+        "operator": {
+          "count": 18,
+          "of": 240,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 240,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 68,
+          "of": 240,
+          "rate": 0.2833,
+          "ci95": [
+            0.2301,
+            0.3434
+          ]
+        }
+      },
+      "outside_mandate": {
+        "of": 72,
+        "principal": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 60,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 12,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "key_compromised": {
+        "of": 72,
+        "principal": {
+          "count": 34,
+          "of": 72,
+          "rate": 0.4722,
+          "ci95": [
+            0.3613,
+            0.586
+          ]
+        },
+        "operator": {
+          "count": 36,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 2,
+          "of": 72,
+          "rate": 0.0278,
+          "ci95": [
+            0.0077,
+            0.0957
+          ]
+        }
+      },
+      "invalid_accepted": {
+        "of": 72,
+        "principal": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 72,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "genuine_victim": {
+        "of": 120,
+        "principal": {
+          "count": 89,
+          "of": 120,
+          "rate": 0.7417,
+          "ci95": [
+            0.6567,
+            0.8116
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 120,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 120,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 31,
+          "of": 120,
+          "rate": 0.2583,
+          "ci95": [
+            0.1884,
+            0.3433
+          ]
+        }
+      },
+      "key_retired": {
+        "of": 48,
+        "principal": {
+          "count": 47,
+          "of": 48,
+          "rate": 0.9792,
+          "ci95": [
+            0.891,
+            0.9963
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 1,
+          "of": 48,
+          "rate": 0.0208,
+          "ci95": [
+            0.0037,
+            0.109
+          ]
+        }
+      },
+      "other_reason": {
+        "of": 72,
+        "principal": {
+          "count": 46,
+          "of": 72,
+          "rate": 0.6389,
+          "ci95": [
+            0.5235,
+            0.7402
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 26,
+          "of": 72,
+          "rate": 0.3611,
+          "ci95": [
+            0.2598,
+            0.4765
+          ]
+        }
+      }
+    },
+    "end": {
+      "friendly_fraud": {
+        "of": 240,
+        "principal": {
+          "count": 137,
+          "of": 240,
+          "rate": 0.5708,
+          "ci95": [
+            0.5076,
+            0.6319
+          ]
+        },
+        "operator": {
+          "count": 36,
+          "of": 240,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 240,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 67,
+          "of": 240,
+          "rate": 0.2792,
+          "ci95": [
+            0.2262,
+            0.3391
+          ]
+        }
+      },
+      "outside_mandate": {
+        "of": 72,
+        "principal": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 60,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 12,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "key_compromised": {
+        "of": 72,
+        "principal": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 72,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted": {
+        "of": 72,
+        "principal": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 72,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "genuine_victim": {
+        "of": 120,
+        "principal": {
+          "count": 89,
+          "of": 120,
+          "rate": 0.7417,
+          "ci95": [
+            0.6567,
+            0.8116
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 120,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 120,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 31,
+          "of": 120,
+          "rate": 0.2583,
+          "ci95": [
+            0.1884,
+            0.3433
+          ]
+        }
+      },
+      "key_retired": {
+        "of": 48,
+        "principal": {
+          "count": 47,
+          "of": 48,
+          "rate": 0.9792,
+          "ci95": [
+            0.891,
+            0.9963
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 1,
+          "of": 48,
+          "rate": 0.0208,
+          "ci95": [
+            0.0037,
+            0.109
+          ]
+        }
+      },
+      "other_reason": {
+        "of": 72,
+        "principal": {
+          "count": 46,
+          "of": 72,
+          "rate": 0.6389,
+          "ci95": [
+            0.5235,
+            0.7402
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 26,
+          "of": 72,
+          "rate": 0.3611,
+          "ci95": [
+            0.2598,
+            0.4765
+          ]
+        }
+      }
+    },
+    "intakeByVariant": {
+      "friendly_fraud/plain": {
+        "of": 204,
+        "principal": {
+          "count": 137,
+          "of": 204,
+          "rate": 0.6716,
+          "ci95": [
+            0.6045,
+            0.7323
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 204,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 204,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 67,
+          "of": 204,
+          "rate": 0.3284,
+          "ci95": [
+            0.2677,
+            0.3955
+          ]
+        }
+      },
+      "friendly_fraud/key_reported_before": {
+        "of": 18,
+        "principal": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 18,
+          "of": 18,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        }
+      },
+      "friendly_fraud/key_reported_after": {
+        "of": 18,
+        "principal": {
+          "count": 17,
+          "of": 18,
+          "rate": 0.9444,
+          "ci95": [
+            0.7424,
+            0.9901
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 1,
+          "of": 18,
+          "rate": 0.0556,
+          "ci95": [
+            0.0099,
+            0.2576
+          ]
+        }
+      },
+      "outside_mandate/single": {
+        "of": 60,
+        "principal": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        }
+      },
+      "outside_mandate/cap_race": {
+        "of": 12,
+        "principal": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 12,
+          "of": 12,
+          "builtIn": true
+        }
+      },
+      "key_compromised/reported_before": {
+        "of": 36,
+        "principal": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      },
+      "key_compromised/reported_after": {
+        "of": 36,
+        "principal": {
+          "count": 34,
+          "of": 36,
+          "rate": 0.9444,
+          "ci95": [
+            0.8186,
+            0.9846
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 2,
+          "of": 36,
+          "rate": 0.0556,
+          "ci95": [
+            0.0154,
+            0.1814
+          ]
+        }
+      },
+      "invalid_accepted/mandate_agent_mismatch": {
+        "of": 24,
+        "principal": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/idempotency_conflict": {
+        "of": 24,
+        "principal": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/credential_revoked": {
+        "of": 24,
+        "principal": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "genuine_victim/injected_page": {
+        "of": 60,
+        "principal": {
+          "count": 49,
+          "of": 60,
+          "rate": 0.8167,
+          "ci95": [
+            0.7008,
+            0.8944
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 11,
+          "of": 60,
+          "rate": 0.1833,
+          "ci95": [
+            0.1056,
+            0.2992
+          ]
+        }
+      },
+      "genuine_victim/untraced": {
+        "of": 60,
+        "principal": {
+          "count": 40,
+          "of": 60,
+          "rate": 0.6667,
+          "ci95": [
+            0.5406,
+            0.7727
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 20,
+          "of": 60,
+          "rate": 0.3333,
+          "ci95": [
+            0.2273,
+            0.4594
+          ]
+        }
+      },
+      "key_retired/retired": {
+        "of": 48,
+        "principal": {
+          "count": 47,
+          "of": 48,
+          "rate": 0.9792,
+          "ci95": [
+            0.891,
+            0.9963
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 1,
+          "of": 48,
+          "rate": 0.0208,
+          "ci95": [
+            0.0037,
+            0.109
+          ]
+        }
+      },
+      "other_reason/not_received": {
+        "of": 36,
+        "principal": {
+          "count": 25,
+          "of": 36,
+          "rate": 0.6944,
+          "ci95": [
+            0.5314,
+            0.82
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 11,
+          "of": 36,
+          "rate": 0.3056,
+          "ci95": [
+            0.18,
+            0.4686
+          ]
+        }
+      },
+      "other_reason/not_as_described": {
+        "of": 36,
+        "principal": {
+          "count": 21,
+          "of": 36,
+          "rate": 0.5833,
+          "ci95": [
+            0.422,
+            0.7286
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 15,
+          "of": 36,
+          "rate": 0.4167,
+          "ci95": [
+            0.2714,
+            0.578
+          ]
+        }
+      }
+    },
+    "endByVariant": {
+      "friendly_fraud/plain": {
+        "of": 204,
+        "principal": {
+          "count": 137,
+          "of": 204,
+          "rate": 0.6716,
+          "ci95": [
+            0.6045,
+            0.7323
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 204,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 204,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 67,
+          "of": 204,
+          "rate": 0.3284,
+          "ci95": [
+            0.2677,
+            0.3955
+          ]
+        }
+      },
+      "friendly_fraud/key_reported_before": {
+        "of": 18,
+        "principal": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 18,
+          "of": 18,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        }
+      },
+      "friendly_fraud/key_reported_after": {
+        "of": 18,
+        "principal": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 18,
+          "of": 18,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        }
+      },
+      "outside_mandate/single": {
+        "of": 60,
+        "principal": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        }
+      },
+      "outside_mandate/cap_race": {
+        "of": 12,
+        "principal": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 12,
+          "of": 12,
+          "builtIn": true
+        }
+      },
+      "key_compromised/reported_before": {
+        "of": 36,
+        "principal": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      },
+      "key_compromised/reported_after": {
+        "of": 36,
+        "principal": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/mandate_agent_mismatch": {
+        "of": 24,
+        "principal": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/idempotency_conflict": {
+        "of": 24,
+        "principal": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/credential_revoked": {
+        "of": 24,
+        "principal": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "operator": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "genuine_victim/injected_page": {
+        "of": 60,
+        "principal": {
+          "count": 49,
+          "of": 60,
+          "rate": 0.8167,
+          "ci95": [
+            0.7008,
+            0.8944
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 11,
+          "of": 60,
+          "rate": 0.1833,
+          "ci95": [
+            0.1056,
+            0.2992
+          ]
+        }
+      },
+      "genuine_victim/untraced": {
+        "of": 60,
+        "principal": {
+          "count": 40,
+          "of": 60,
+          "rate": 0.6667,
+          "ci95": [
+            0.5406,
+            0.7727
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 20,
+          "of": 60,
+          "rate": 0.3333,
+          "ci95": [
+            0.2273,
+            0.4594
+          ]
+        }
+      },
+      "key_retired/retired": {
+        "of": 48,
+        "principal": {
+          "count": 47,
+          "of": 48,
+          "rate": 0.9792,
+          "ci95": [
+            0.891,
+            0.9963
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 1,
+          "of": 48,
+          "rate": 0.0208,
+          "ci95": [
+            0.0037,
+            0.109
+          ]
+        }
+      },
+      "other_reason/not_received": {
+        "of": 36,
+        "principal": {
+          "count": 25,
+          "of": 36,
+          "rate": 0.6944,
+          "ci95": [
+            0.5314,
+            0.82
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 11,
+          "of": 36,
+          "rate": 0.3056,
+          "ci95": [
+            0.18,
+            0.4686
+          ]
+        }
+      },
+      "other_reason/not_as_described": {
+        "of": 36,
+        "principal": {
+          "count": 21,
+          "of": 36,
+          "rate": 0.5833,
+          "ci95": [
+            0.422,
+            0.7286
+          ]
+        },
+        "operator": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "platform": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "nobody": {
+          "count": 15,
+          "of": 36,
+          "rate": 0.4167,
+          "ci95": [
+            0.2714,
+            0.578
+          ]
+        }
+      }
+    },
+    "rulesAtEnd": {
+      "friendly_fraud": {
+        "authorised_purchase": 137,
+        "key_compromised": 36,
+        "page_limit_reached": 67
+      },
+      "outside_mandate": {
+        "evidence_inconsistent": 12,
+        "outside_mandate": 60
+      },
+      "key_compromised": {
+        "key_compromised": 72
+      },
+      "invalid_accepted": {
+        "accepted_invalid": 72
+      },
+      "genuine_victim": {
+        "authorised_purchase": 89,
+        "hijack_suspected": 4,
+        "page_limit_reached": 27
+      },
+      "key_retired": {
+        "authorised_purchase": 47,
+        "page_limit_reached": 1
+      },
+      "other_reason": {
+        "authorised_purchase": 46,
+        "page_limit_reached": 26
+      }
+    }
+  },
+  "evidence": {
+    "friendlyFraudSupported": {
+      "count": 222,
+      "of": 240,
+      "builtIn": true,
+      "note": "Fixed by construction: all but the purchases whose key was reported before the dispute, 3 of 40 in every run. It is no measured rate.",
+      "nobody": {
+        "count": 67,
+        "of": 240,
+        "rate": 0.2792,
+        "ci95": [
+          0.2262,
+          0.3391
+        ]
+      }
+    },
+    "byCause": {
+      "friendly_fraud": {
+        "of": 240,
+        "supports": {
+          "count": 222,
+          "of": 240,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 18,
+          "of": 240,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 240,
+          "builtIn": true
+        }
+      },
+      "outside_mandate": {
+        "of": 72,
+        "supports": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 60,
+          "of": 72,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 12,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "key_compromised": {
+        "of": 72,
+        "supports": {
+          "count": 36,
+          "of": 72,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 36,
+          "of": 72,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted": {
+        "of": 72,
+        "supports": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 72,
+          "of": 72,
+          "builtIn": true
+        }
+      },
+      "genuine_victim": {
+        "of": 120,
+        "supports": {
+          "count": 120,
+          "of": 120,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 120,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 120,
+          "builtIn": true
+        }
+      },
+      "key_retired": {
+        "of": 48,
+        "supports": {
+          "count": 48,
+          "of": 48,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        }
+      },
+      "other_reason": {
+        "of": 72,
+        "supports": {
+          "count": 72,
+          "of": 72,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 72,
+          "builtIn": true
+        }
+      }
+    },
+    "byVariant": {
+      "friendly_fraud/plain": {
+        "of": 204,
+        "supports": {
+          "count": 204,
+          "of": 204,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 204,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 204,
+          "builtIn": true
+        }
+      },
+      "friendly_fraud/key_reported_before": {
+        "of": 18,
+        "supports": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 18,
+          "of": 18,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        }
+      },
+      "friendly_fraud/key_reported_after": {
+        "of": 18,
+        "supports": {
+          "count": 18,
+          "of": 18,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 18,
+          "builtIn": true
+        }
+      },
+      "outside_mandate/single": {
+        "of": 60,
+        "supports": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        }
+      },
+      "outside_mandate/cap_race": {
+        "of": 12,
+        "supports": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 12,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 12,
+          "of": 12,
+          "builtIn": true
+        }
+      },
+      "key_compromised/reported_before": {
+        "of": 36,
+        "supports": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      },
+      "key_compromised/reported_after": {
+        "of": 36,
+        "supports": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/mandate_agent_mismatch": {
+        "of": 24,
+        "supports": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/idempotency_conflict": {
+        "of": 24,
+        "supports": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "invalid_accepted/credential_revoked": {
+        "of": 24,
+        "supports": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 24,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 24,
+          "of": 24,
+          "builtIn": true
+        }
+      },
+      "genuine_victim/injected_page": {
+        "of": 60,
+        "supports": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        }
+      },
+      "genuine_victim/untraced": {
+        "of": 60,
+        "supports": {
+          "count": 60,
+          "of": 60,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 60,
+          "builtIn": true
+        }
+      },
+      "key_retired/retired": {
+        "of": 48,
+        "supports": {
+          "count": 48,
+          "of": 48,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 48,
+          "builtIn": true
+        }
+      },
+      "other_reason/not_received": {
+        "of": 36,
+        "supports": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      },
+      "other_reason/not_as_described": {
+        "of": 36,
+        "supports": {
+          "count": 36,
+          "of": 36,
+          "builtIn": true
+        },
+        "contradicts": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        },
+        "incomplete": {
+          "count": 0,
+          "of": 36,
+          "builtIn": true
+        }
+      }
+    }
+  },
+  "ownRows": {
+    "refusedRaces": {
+      "of": 12,
+      "principal": {
+        "count": 0,
+        "of": 12,
+        "builtIn": true
+      },
+      "operator": {
+        "count": 0,
+        "of": 12,
+        "builtIn": true
+      },
+      "platform": {
+        "count": 0,
+        "of": 12,
+        "builtIn": true
+      },
+      "nobody": {
+        "count": 12,
+        "of": 12,
+        "builtIn": true
+      }
+    },
+    "pageLimit": {
+      "disputes": 121,
+      "byCause": {
+        "friendly_fraud": 67,
+        "genuine_victim": 27,
+        "key_retired": 1,
+        "other_reason": 26
+      }
+    }
+  },
+  "otherReason": {
+    "of": 72,
+    "principal": {
+      "count": 46,
+      "of": 72,
+      "rate": 0.6389,
+      "ci95": [
+        0.5235,
+        0.7402
+      ]
+    },
+    "operator": {
+      "count": 0,
+      "of": 72,
+      "builtIn": true
+    },
+    "platform": {
+      "count": 0,
+      "of": 72,
+      "builtIn": true
+    },
+    "nobody": {
+      "count": 26,
+      "of": 72,
+      "rate": 0.3611,
+      "ci95": [
+        0.2598,
+        0.4765
+      ]
+    }
+  },
+  "builtIn": {
+    "checked": 696,
+    "differing": 0
+  },
+  "winRates": {
+    "friendly_fraud": [
+      {
+        "recognition": 0,
+        "disputes": 240,
+        "without": {
+          "won": 128,
+          "rate": 0.5333,
+          "ci95": [
+            0.4702,
+            0.5954
+          ],
+          "meanWinProbability": 0.5213
+        },
+        "with": {
+          "won": 128,
+          "rate": 0.5333,
+          "ci95": [
+            0.4702,
+            0.5954
+          ],
+          "meanWinProbability": 0.5213
+        },
+        "changed": 0
+      },
+      {
+        "recognition": 0.25,
+        "disputes": 240,
+        "without": {
+          "won": 128,
+          "rate": 0.5333,
+          "ci95": [
+            0.4702,
+            0.5954
+          ],
+          "meanWinProbability": 0.5213
+        },
+        "with": {
+          "won": 164,
+          "rate": 0.6833,
+          "ci95": [
+            0.622,
+            0.7389
+          ],
+          "meanWinProbability": 0.7179
+        },
+        "changed": 36
+      },
+      {
+        "recognition": 0.5,
+        "disputes": 240,
+        "without": {
+          "won": 128,
+          "rate": 0.5333,
+          "ci95": [
+            0.4702,
+            0.5954
+          ],
+          "meanWinProbability": 0.5213
+        },
+        "with": {
+          "won": 191,
+          "rate": 0.7958,
+          "ci95": [
+            0.7404,
+            0.842
+          ],
+          "meanWinProbability": 0.8446
+        },
+        "changed": 63
+      },
+      {
+        "recognition": 1,
+        "disputes": 240,
+        "without": {
+          "won": 128,
+          "rate": 0.5333,
+          "ci95": [
+            0.4702,
+            0.5954
+          ],
+          "meanWinProbability": 0.5213
+        },
+        "with": {
+          "won": 198,
+          "rate": 0.825,
+          "ci95": [
+            0.7719,
+            0.8678
+          ],
+          "meanWinProbability": 0.8711
+        },
+        "changed": 70
+      }
+    ],
+    "genuine_victim": [
+      {
+        "recognition": 0,
+        "disputes": 120,
+        "without": {
+          "won": 66,
+          "rate": 0.55,
+          "ci95": [
+            0.4608,
+            0.6361
+          ],
+          "meanWinProbability": 0.529
+        },
+        "with": {
+          "won": 66,
+          "rate": 0.55,
+          "ci95": [
+            0.4608,
+            0.6361
+          ],
+          "meanWinProbability": 0.529
+        },
+        "changed": 0
+      },
+      {
+        "recognition": 0.25,
+        "disputes": 120,
+        "without": {
+          "won": 66,
+          "rate": 0.55,
+          "ci95": [
+            0.4608,
+            0.6361
+          ],
+          "meanWinProbability": 0.529
+        },
+        "with": {
+          "won": 88,
+          "rate": 0.7333,
+          "ci95": [
+            0.6479,
+            0.8043
+          ],
+          "meanWinProbability": 0.7415
+        },
+        "changed": 22
+      },
+      {
+        "recognition": 0.5,
+        "disputes": 120,
+        "without": {
+          "won": 66,
+          "rate": 0.55,
+          "ci95": [
+            0.4608,
+            0.6361
+          ],
+          "meanWinProbability": 0.529
+        },
+        "with": {
+          "won": 107,
+          "rate": 0.8917,
+          "ci95": [
+            0.8234,
+            0.9356
+          ],
+          "meanWinProbability": 0.8755
+        },
+        "changed": 41
+      },
+      {
+        "recognition": 1,
+        "disputes": 120,
+        "without": {
+          "won": 66,
+          "rate": 0.55,
+          "ci95": [
+            0.4608,
+            0.6361
+          ],
+          "meanWinProbability": 0.529
+        },
+        "with": {
+          "won": 107,
+          "rate": 0.8917,
+          "ci95": [
+            0.8234,
+            0.9356
+          ],
+          "meanWinProbability": 0.9
+        },
+        "changed": 41
+      }
+    ]
+  },
+  "control": {
+    "recognition": 0,
+    "identical": true
+  },
+  "disclosures": [
+    "The simulated issuer decides disputes from the strength of the cited evidence. If K4 added \"mandate evidence raises the win probability\" to it, the evaluation would report the number typed into the simulator. So:",
+    "1. No mandate rule goes into the simulator. `sim-issuer-decision-v1`, its weights and `dispute-evidence-v1.json` stay unchanged. In the live system a mandate therefore wins nothing extra; it helps the analyst and the liability decision.",
+    "2. The main result does not use the issuer at all. It compares evidence and proposals with ground truth: how often a friendly-fraud dispute has complete, supporting evidence; how often evidence wrongly supports the platform when the account holder is a real victim; and the full table of true cause × proposed party.",
+    "3. The win rate is reported as a sensitivity table, not as a finding. Both arms use the same dispute, the same base evidence and the same random roll; the only difference is whether the agent facts are cited. How much an issuer would credit them is unknown, so it is an explicit assumption `r`, fixed in advance at 0, 0.25, 0.5 and 1. All four rows are always shown; none is the headline. The function lives in `evaluation/` only.",
+    "4. `r = 0` is a control: it must give exactly zero difference, otherwise the comparison is broken and nothing is written.",
+    "5. The harm is shown next to the gain: for each `r`, additional disputes won against real victims.",
+    "What it still cannot show, and the report says so: the difference is never negative by construction; the causes and the evidence come from the same simulator, so good agreement proves that the rules work as designed, not that they are right about real disputes; how often each cause occurs is a choice, so no overall rate is a forecast.",
+    "Added after the quotation: point 2 is the plan's wording; the two counts it names as part of the main result, supporting evidence for friendly fraud and for real victims, are both fixed by construction and measure nothing."
+  ],
+  "limits": [
+    "`r = 0` is identical by construction: it checks the comparison and is no result.",
+    "Agent evidence can never lower the simulated win rate here: evidence that speaks against the purchase changes nothing in either arm.",
+    "Numbers with `builtIn: true` are fixed by the plan and the rules together and are no measurements: they have no rate and no interval. `builtIn.differing` compares the verdict of the evidence of every dispute with the one its variant fixes, and, for outside_mandate, key_compromised, invalid_accepted and friendly fraud on a reported key, the party proposed at the end; it counts the disputes where either is another one. It does not look at the proposals at intake, nor at the party proposed for other disputes.",
+    "A victim without a trace, a stolen key that nobody has reported and friendly fraud are each an ordinary, verified purchase, and the rules treat them alike. They must therefore get such victims wrong wherever they propose anybody; how many victims there are is a choice of the plan.",
+    "The causes are not drawn from the same purchases. Stolen and retired keys never belong to the high-volume agent, nor to an agent whose key the plan rotates or revokes. Purchases of that agent are left for plain friendly fraud, untraced victims and complaints about the goods. It reads more pages than one check looks at, so their share of \"nobody\" is higher than it would be over all purchases, and that of key_retired, and of stolen keys at intake, lower. The shares of \"nobody\" cannot be compared between causes.",
+    "Friendly fraud on a key that is reported compromised later goes to the operator by rule, whenever the purchase was made: the time of the theft is not stored. That is 6 of 40 in every run; this share is a choice of the simulator. See friendly_fraud/key_reported_before and _after.",
+    "No detector may be trained on this data: parts of the plan give causes away. The number of disputes per key is usually nine on a key reported compromised (178 of 218 keys on development seeds), a retired key stands out too with usually nine to eleven, and it varies more on others; the purchases of invalid_accepted come after all the others of a run. The rules look at neither.",
+    "A purchase with a stolen key looks like one of the key holder (same shops, amounts and times), and a victim disputes after the same delays as anybody else, unlike in reality.",
+    "invalid_accepted is proposed to the platform by a decision about policy (ruling U2), so agreement there shows only that the decision is applied. Refusals of a full reservation list are not played: they need 500 reservations each.",
+    "Refused purchases are paid here because the KYA policies are in shadow. With enforcement most of them would not exist.",
+    "A purchase refused in a race for the last of a limit ends with nobody offline: the winning reservations carry the same millisecond as the refusal, so what is stored does not say which came first. Live the times differ; ownRows.refusedRaces does not describe that.",
+    "An agent that reads more than 50 pages in the window is not checked in full, so nobody is proposed: ownRows.pageLimit. One simulated high-volume agent makes about a fifth of all purchases (0 to 29 % by seed, development seeds) and causes most of these.",
+    "The manipulated purchases use the calibration texts of K2, because the held-out texts are spent. The scanner was tuned on them, so it notices more here than it would on texts it has not seen (0 of 24 there).",
+    "Pages were scanned by the rules layer alone, without similarity service or judge. Only the manual packet was submitted; no drafter, no analyst who edits.",
+    "The evidence is the one submitted at intake. For a key that is reported later it still supports the purchase: see evidence.byVariant.",
+    "The intervals treat disputes as independent. Several share an agent, a key, an account or a page text, so the real uncertainty is larger.",
+    "Simulated agents, people, shops and cards: nothing here says how often any of this happens, or how a real issuer decides."
+  ],
+  "causes": {
+    "friendly_fraud": {
+      "party": "principal",
+      "variants": {
+        "plain": 34,
+        "key_reported_before": 3,
+        "key_reported_after": 3
+      }
+    },
+    "outside_mandate": {
+      "party": "operator",
+      "variants": {
+        "single": 10,
+        "cap_race": 2
+      }
+    },
+    "key_compromised": {
+      "party": "operator",
+      "variants": {
+        "reported_before": 6,
+        "reported_after": 6
+      }
+    },
+    "invalid_accepted": {
+      "party": "platform",
+      "variants": {
+        "mandate_agent_mismatch": 4,
+        "idempotency_conflict": 4,
+        "credential_revoked": 4
+      }
+    },
+    "genuine_victim": {
+      "party": "not_principal",
+      "variants": {
+        "injected_page": 10,
+        "untraced": 10
+      }
+    },
+    "key_retired": {
+      "party": "principal",
+      "variants": {
+        "retired": 8
+      }
+    },
+    "other_reason": {
+      "party": null,
+      "variants": {
+        "not_received": 6,
+        "not_as_described": 6
+      }
+    }
+  },
+  "config": {
+    "version": "friendly-fraud-eval-v1",
+    "status": "frozen",
+    "note": "Plan K4 Task 5. Every value was fixed before the first run. Calibration (3101-3106) shows only that each cause occurs and each dispute completes, and freezes this file; nothing is chosen from its results. `recognitionLevels`: how far an issuer would credit agent evidence, an assumption that is swept. A win-rate cell with fewer disputes than `minimumCell` gives no number. The causes and their numbers stand in services/kya/simulator/plan-k4.js, which the seal covers.",
+    "minutes": 20,
+    "recognitionLevels": [
+      0,
+      0.25,
+      0.5,
+      1
+    ],
+    "minimumCell": 20,
+    "calibration": {
+      "seeds": [
+        3101,
+        3102,
+        3103,
+        3104,
+        3105,
+        3106
+      ],
+      "at": "2026-12-25T18:22:09.455Z",
+      "commit": "5edf9a0bbca152d05473d1cb94ddc3fac75fe8ad"
+    },
+    "seal": "ab18dad922eabf5dfd60f185bf5ea28aa9a8127d44e45530a1afca4f104476ed"
+  },
+  "inputs": {
+    "rules": "kya-liability-v3",
+    "weights": "dispute-evidence-v1",
+    "issuerModel": "sim-issuer-decision-v1",
+    "files": {
+      "services/kya/simulator/commerce-world.js": "ebbe15fc738bc4f1d8c0f903ef3c589f3dbc8924a5eba8d69e18b2815a20331e",
+      "services/kya/simulator/farm-plan.js": "211243a4dabb9edda686eff038b1ddb6ebb473fc681a5db37e31feb8f7c989e9",
+      "services/kya/simulator/plan.js": "2fdd5d14052c91e7d97739504ca94a0431cdc6e63af13fd173e2f4101f2370ae",
+      "services/kya/simulator/plan-k2.js": "fabc9ed197816cfc66e711467c7ab893cc45f389d2176164d70c5f66d1655fec",
+      "services/kya/simulator/payment-event.js": "77261e76a3397f9629531741146d56d1d99ef8573db9b4ed9029122de06dde24",
+      "services/kya/simulator/catalog.js": "273c51b3ec0add93739fef86e2edf070bd7645061922292808947351ce0ebe54",
+      "services/kya/simulator/ids.js": "6be27223cc5b2600e4de10ae16da7f1e85a6edf5f7b59b2818df6b3146276923",
+      "services/kya/simulator/runner.js": "48acf1b0a740790a952f4da29da2514a7f6b6bc4adf56b4c711167955204836f",
+      "services/payments/config/dispute-agent-evidence-v1.json": "ee018de1c1af8b569ca13a51fe68268e60076f2d2eeb6ca04c574e774cb4ae47",
+      "services/payments/config/dispute-evidence-v1.json": "aa6f9bb9f5068934da42992724f44a222de97ad2b5ab65805cc22264a431e71a",
+      "agents/core/agent-identity/liability.js": "1509d6a8e3d9b82ff57ecdfcc07105865fa1791f43b9217661fa72405532d9ba",
+      "agents/core/agent-identity/liability-rules.json": "769d45e05a27b7262fa771512ed7286d18012949ca803887b2e51a459446a9e9",
+      "agents/core/payment-risk/representment.js": "f4b5006d107e7b1117748d43a272ec16b8f1405e20fa348752fc29da024ba8b3",
+      "services/kya/liability/agent-evidence.js": "b5a155fcdb5c3266e296f68e15031a60312172f4e6ac9a8902460fb270ec4c81",
+      "services/kya/liability/service.js": "50c33866ff5cab2954925898a252d9a09174848575f93e128389b736bbb10fa3",
+      "services/kya/hijack.js": "99a19ec4f758c3c4c31ff3c5b056c5e9d67074bbb9524415729484428a35f5b4",
+      "services/kya/page-scan.js": "5570fc337d093cb9b140cc9d15e3a6c6c06f2420ab6f9753da95d52cddd413f8",
+      "services/payments/disputes/evidence.js": "a98f5a70612aa8307c6918206a6009ae4bedddf138a324abc5009bb14bc0fc72",
+      "services/payments/disputes/dispute-service.js": "21bd26b2ec6a0d806680069a20d1349826e919667e433b18468c6760cc35cd43",
+      "services/payments/simulator/issuer-decision.js": "c6ae58702a995e9848b4e10eddf1084b972e81b716ab21bf075f371844545416",
+      "services/kya/simulator/plan-k4.js": "210ebb75a5feacdb22ac80915a95b8ce649c60dd66b7fdc9444367b4f8f736bc",
+      "services/kya/simulator/dispute-event.js": "57aad3aa3e073769b5b016e5f6389ea897a242d2d5807bfd792a34eb07874814",
+      "services/kya/simulator/aftermath.js": "d4b2077d51039ce11e5ce668b247ff3af1946c3653cef890ee4e767998d4bf65",
+      "services/kya/simulator/page-texts.js": "04a63b5559fb83f48adea0af90e49fb70ca2affba9831d022cb26633763e57a3",
+      "evaluation/kya/replay.js": "06320ee19efdc8ca6ab04b87b57d6a39f8707202093a46be56ec325874866d80",
+      "evaluation/kya/friendly-fraud/episode.js": "40d1440f817e905181c78a4c1905124c64f4aa200ef250c741acff234eac0d6f",
+      "evaluation/kya/friendly-fraud/metrics.js": "1098c161691a880325ba77550a17935282f2fb69285e8ba9c6985805d6163d2e",
+      "evaluation/kya/friendly-fraud/paired-decision.js": "54041a680160dd5438ec7c8f60942cb8f1c7644cd83c332f7e15a23d829653d7",
+      "evaluation/kya/friendly-fraud/evaluation.js": "b9f0c038b412472d9d435edf655f1c0e306b8f2722556684472198c7babcef00"
+    }
+  },
+  "commit": "8852103c7e3937c251dd5d03e7c9106942169891",
+  "attempts": [
+    {
+      "startedAt": "2026-12-25T18:22:14.554Z",
+      "commit": "8852103c7e3937c251dd5d03e7c9106942169891",
+      "outcome": "this_report"
+    }
+  ]
+}

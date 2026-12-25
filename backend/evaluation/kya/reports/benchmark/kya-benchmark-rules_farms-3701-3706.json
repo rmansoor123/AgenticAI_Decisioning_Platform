@@ -1,0 +1,1414 @@
+{
+  "version": "kya-farm-eval-v1",
+  "kind": "benchmark",
+  "configuration": "rules_farms",
+  "seeds": [
+    3701,
+    3702,
+    3703,
+    3704,
+    3705,
+    3706
+  ],
+  "anchor": "2026-12-21T12:00:00.000Z",
+  "generatedAt": "2026-12-25T15:38:21.467Z",
+  "commit": "39efb67cecd0ea47d5c7c5cc211e7855c76aa274",
+  "attempts": 1,
+  "calibration": {
+    "report": "kya-farm-calibration-3101-3106.json",
+    "sha256": "1ffc46a7e18551a4a2300050f42d12164cdcbc500e913a000541060138053d3a",
+    "round": 1,
+    "commit": "e4a52820601d7a3d3af2b32e14e75d665b75add6",
+    "changeProposed": false
+  },
+  "rulesStoppedUsd": 0,
+  "farms": {
+    "precision": {
+      "count": 36,
+      "of": 40,
+      "rate": 0.9,
+      "ci95": [
+        0.8537,
+        0.9487
+      ]
+    },
+    "recall": {
+      "count": 36,
+      "of": 48,
+      "rate": 0.75,
+      "ci95": [
+        0.6875,
+        0.8125
+      ]
+    },
+    "wrong": {
+      "false": {
+        "office": 3,
+        "shared_kiosk": 1
+      },
+      "mixed": {}
+    },
+    "minutesToDetection": {
+      "n": 36,
+      "p50": 96,
+      "p90": 309,
+      "max": 766
+    },
+    "perKind": {
+      "farm_card_testing": {
+        "recall": {
+          "count": 10,
+          "of": 12,
+          "rate": 0.8333,
+          "ci95": [
+            0.6667,
+            1
+          ]
+        },
+        "people": {
+          "count": 55,
+          "of": 90,
+          "rate": 0.6111,
+          "ci95": [
+            0.4486,
+            0.8072
+          ]
+        },
+        "minutesToDetection": {
+          "n": 10,
+          "p50": 85,
+          "p90": 214,
+          "max": 214
+        }
+      },
+      "farm_scalping": {
+        "recall": {
+          "count": 11,
+          "of": 12,
+          "rate": 0.9167,
+          "ci95": [
+            0.75,
+            1
+          ]
+        },
+        "people": {
+          "count": 75,
+          "of": 90,
+          "rate": 0.8333,
+          "ci95": [
+            0.6939,
+            0.9529
+          ]
+        },
+        "minutesToDetection": {
+          "n": 11,
+          "p50": 64,
+          "p90": 100,
+          "max": 116
+        }
+      },
+      "farm_promo_abuse": {
+        "recall": {
+          "count": 10,
+          "of": 12,
+          "rate": 0.8333,
+          "ci95": [
+            0.6667,
+            1
+          ]
+        },
+        "people": {
+          "count": 67,
+          "of": 92,
+          "rate": 0.7283,
+          "ci95": [
+            0.5333,
+            0.8864
+          ]
+        },
+        "minutesToDetection": {
+          "n": 10,
+          "p50": 236,
+          "p90": 538,
+          "max": 538
+        }
+      },
+      "farm_reselling": {
+        "recall": {
+          "count": 5,
+          "of": 12,
+          "rate": 0.4167,
+          "ci95": [
+            0.25,
+            0.5
+          ]
+        },
+        "people": {
+          "count": 25,
+          "of": 94,
+          "rate": 0.266,
+          "ci95": [
+            0.1373,
+            0.3933
+          ]
+        },
+        "minutesToDetection": {
+          "n": 5,
+          "p50": 197,
+          "p90": 766,
+          "max": 766
+        }
+      }
+    },
+    "members": {
+      "precision": {
+        "count": 222,
+        "of": 244,
+        "rate": 0.9098,
+        "ci95": [
+          0.8627,
+          0.9606
+        ]
+      },
+      "recall": {
+        "count": 222,
+        "of": 366,
+        "rate": 0.6066,
+        "ci95": [
+          0.5371,
+          0.6601
+        ]
+      }
+    },
+    "stored": 40
+  },
+  "lookalikes": {
+    "all": {
+      "checkouts": 2625,
+      "ofFlaggedPeople": {
+        "count": 24,
+        "of": 2625,
+        "rate": 0.0091,
+        "ci95": [
+          0.0031,
+          0.0146
+        ]
+      },
+      "ofTouchedGroups": {
+        "count": 57,
+        "of": 2625,
+        "rate": 0.0217,
+        "ci95": [
+          0.0083,
+          0.0352
+        ]
+      },
+      "raisedByFarm": {
+        "count": 0,
+        "of": 2625,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.0011
+      },
+      "raisedByModel": null,
+      "raised": {
+        "count": 0,
+        "of": 2625,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.0011
+      }
+    },
+    "honest": {
+      "checkouts": 2985,
+      "ofFlaggedPeople": {
+        "count": 24,
+        "of": 2985,
+        "rate": 0.008,
+        "ci95": [
+          0.0027,
+          0.0128
+        ]
+      },
+      "ofTouchedGroups": {
+        "count": 57,
+        "of": 2985,
+        "rate": 0.0191,
+        "ci95": [
+          0.0073,
+          0.0309
+        ]
+      },
+      "raisedByFarm": {
+        "count": 0,
+        "of": 2985,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.001
+      },
+      "raisedByModel": null,
+      "raised": {
+        "count": 0,
+        "of": 2985,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.001
+      }
+    },
+    "ordinary": {
+      "checkouts": 360,
+      "ofFlaggedPeople": {
+        "count": 0,
+        "of": 360,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.0083
+      },
+      "ofTouchedGroups": {
+        "count": 0,
+        "of": 360,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.0083
+      },
+      "raisedByFarm": {
+        "count": 0,
+        "of": 360,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.0083
+      },
+      "raisedByModel": null,
+      "raised": {
+        "count": 0,
+        "of": 360,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.0083
+      }
+    },
+    "perKind": {
+      "busy_agent": {
+        "groups": 12,
+        "checkouts": 1050,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 1050,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0028
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 1050,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0028
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 1050,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0028
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 1050,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0028
+        },
+        "operators": {
+          "withoutFarm": 8,
+          "losingPoints": 0,
+          "pointsLost": 0
+        }
+      },
+      "household": {
+        "groups": 48,
+        "checkouts": 330,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 330,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.009
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 330,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.009
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 330,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.009
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 330,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.009
+        },
+        "operators": {
+          "withoutFarm": 18,
+          "losingPoints": 3,
+          "pointsLost": 118.6701
+        }
+      },
+      "office": {
+        "groups": 18,
+        "checkouts": 238,
+        "ofFlaggedPeople": {
+          "count": 16,
+          "of": 238,
+          "rate": 0.0672,
+          "ci95": [
+            0.017,
+            0.1205
+          ]
+        },
+        "ofTouchedGroups": {
+          "count": 36,
+          "of": 238,
+          "rate": 0.1513,
+          "ci95": [
+            0.036,
+            0.2672
+          ]
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 238,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0125
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 238,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0125
+        },
+        "operators": {
+          "withoutFarm": 11,
+          "losingPoints": 3,
+          "pointsLost": 118.6701
+        }
+      },
+      "gift_buying": {
+        "groups": 60,
+        "checkouts": 306,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 306,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0097
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 306,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0097
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 306,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0097
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 306,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0097
+        },
+        "operators": {
+          "withoutFarm": 23,
+          "losingPoints": 2,
+          "pointsLost": 78.814
+        }
+      },
+      "public_promo": {
+        "groups": 6,
+        "checkouts": 194,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 194,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0153
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 194,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0153
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 194,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0153
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 194,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0153
+        },
+        "operators": {
+          "withoutFarm": 4,
+          "losingPoints": 0,
+          "pointsLost": 0
+        }
+      },
+      "launch_day": {
+        "groups": 6,
+        "checkouts": 156,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 156,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.019
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 156,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.019
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 156,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.019
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 156,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.019
+        },
+        "operators": {
+          "withoutFarm": 5,
+          "losingPoints": 1,
+          "pointsLost": 39.4813
+        }
+      },
+      "office_group_order": {
+        "groups": 12,
+        "checkouts": 112,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 112,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0264
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 112,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0264
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 112,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0264
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 112,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0264
+        },
+        "operators": {
+          "withoutFarm": 8,
+          "losingPoints": 1,
+          "pointsLost": 39.4813
+        }
+      },
+      "shared_kiosk": {
+        "groups": 6,
+        "checkouts": 91,
+        "ofFlaggedPeople": {
+          "count": 6,
+          "of": 91,
+          "rate": 0.0659,
+          "ci95": [
+            0,
+            0.1818
+          ]
+        },
+        "ofTouchedGroups": {
+          "count": 19,
+          "of": 91,
+          "rate": 0.2088,
+          "ci95": [
+            0,
+            0.5758
+          ]
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 91,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0324
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 91,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0324
+        },
+        "operators": {
+          "withoutFarm": 6,
+          "losingPoints": 1,
+          "pointsLost": 39.4813
+        }
+      },
+      "resale_household": {
+        "groups": 6,
+        "checkouts": 34,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 34,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0843
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 34,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0843
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 34,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0843
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 34,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0843
+        },
+        "operators": {
+          "withoutFarm": 3,
+          "losingPoints": 0,
+          "pointsLost": 0
+        }
+      },
+      "office_launch": {
+        "groups": 6,
+        "checkouts": 98,
+        "ofFlaggedPeople": {
+          "count": 0,
+          "of": 98,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0301
+        },
+        "ofTouchedGroups": {
+          "count": 0,
+          "of": 98,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0301
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 98,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0301
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 98,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.0301
+        },
+        "operators": {
+          "withoutFarm": 5,
+          "losingPoints": 2,
+          "pointsLost": 78.814
+        }
+      },
+      "earlier_customer": {
+        "groups": 12,
+        "checkouts": 16,
+        "ofFlaggedPeople": {
+          "count": 2,
+          "of": 16,
+          "rate": 0.125,
+          "ci95": [
+            0,
+            0.375
+          ]
+        },
+        "ofTouchedGroups": {
+          "count": 2,
+          "of": 16,
+          "rate": 0.125,
+          "ci95": [
+            0,
+            0.375
+          ]
+        },
+        "raisedByFarm": {
+          "count": 0,
+          "of": 16,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.1707
+        },
+        "raisedByModel": null,
+        "raised": {
+          "count": 0,
+          "of": 16,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "upper95": 0.1707
+        },
+        "operators": {
+          "withoutFarm": 0,
+          "losingPoints": 0,
+          "pointsLost": 0
+        }
+      }
+    }
+  },
+  "money": {
+    "basis": "simulated: a refusal stops the whole amount, a step-up a share of it, a review nothing by itself. Upper estimate: 80 % for every kind. Lower estimate: 80 % for card testing, 5 % for the other kinds. The simulated confirmation of the Payments benchmark (P4): the issuer's 3-D Secure tables, chosen by the ground truth. An impostor abandons or fails 80 of 100 challenges, the owner of the card 5 of 100. Money is counted at these shares, not drawn per checkout. The upper estimate treats every farm buyer as an impostor; the lower one gives the kinds of `ownCardKinds`, whose buyers mostly pay with cards of their own, the owner's share.",
+    "fraud": {
+      "approvedUsd": 73846.86,
+      "declinedByIssuer": {
+        "checkouts": 159,
+        "usd": 9949.31
+      },
+      "refused": {
+        "checkouts": 0,
+        "usd": 0
+      },
+      "reviewed": {
+        "checkouts": 0,
+        "usd": 0
+      },
+      "steppedUp": {
+        "checkouts": 153,
+        "usd": 18177.31
+      },
+      "untouched": {
+        "checkouts": 488,
+        "usd": 55669.55
+      },
+      "stoppedUpperEstimate": {
+        "count": 14541.85,
+        "of": 73846.86,
+        "rate": 0.1969,
+        "ci95": [
+          0.1478,
+          0.249
+        ]
+      },
+      "stoppedLowerEstimate": {
+        "count": 1033.23,
+        "of": 73846.86,
+        "rate": 0.014,
+        "ci95": [
+          0.0122,
+          0.0161
+        ]
+      },
+      "perKind": {
+        "farm_card_testing": {
+          "approvedUsd": 2220.76,
+          "declinedByIssuer": {
+            "checkouts": 124,
+            "usd": 4785.5
+          },
+          "refused": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "reviewed": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "steppedUp": {
+            "checkouts": 17,
+            "usd": 165.82
+          },
+          "untouched": {
+            "checkouts": 57,
+            "usd": 2054.94
+          },
+          "stoppedUpperEstimate": {
+            "count": 132.66,
+            "of": 2220.76,
+            "rate": 0.0597,
+            "ci95": [
+              0.0164,
+              0.0796
+            ]
+          },
+          "stoppedLowerEstimate": {
+            "count": 132.66,
+            "of": 2220.76,
+            "rate": 0.0597,
+            "ci95": [
+              0.0164,
+              0.0796
+            ]
+          }
+        },
+        "farm_scalping": {
+          "approvedUsd": 31866.09,
+          "declinedByIssuer": {
+            "checkouts": 21,
+            "usd": 3042.52
+          },
+          "refused": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "reviewed": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "steppedUp": {
+            "checkouts": 56,
+            "usd": 10222.1
+          },
+          "untouched": {
+            "checkouts": 122,
+            "usd": 21643.99
+          },
+          "stoppedUpperEstimate": {
+            "count": 8177.68,
+            "of": 31866.09,
+            "rate": 0.2566,
+            "ci95": [
+              0.1309,
+              0.3878
+            ]
+          },
+          "stoppedLowerEstimate": {
+            "count": 511.11,
+            "of": 31866.09,
+            "rate": 0.016,
+            "ci95": [
+              0.0082,
+              0.0242
+            ]
+          }
+        },
+        "farm_promo_abuse": {
+          "approvedUsd": 12714.66,
+          "declinedByIssuer": {
+            "checkouts": 6,
+            "usd": 296.65
+          },
+          "refused": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "reviewed": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "steppedUp": {
+            "checkouts": 59,
+            "usd": 3711.47
+          },
+          "untouched": {
+            "checkouts": 161,
+            "usd": 9003.19
+          },
+          "stoppedUpperEstimate": {
+            "count": 2969.18,
+            "of": 12714.66,
+            "rate": 0.2335,
+            "ci95": [
+              0.1438,
+              0.3166
+            ]
+          },
+          "stoppedLowerEstimate": {
+            "count": 185.57,
+            "of": 12714.66,
+            "rate": 0.0146,
+            "ci95": [
+              0.009,
+              0.0198
+            ]
+          }
+        },
+        "farm_reselling": {
+          "approvedUsd": 27045.35,
+          "declinedByIssuer": {
+            "checkouts": 8,
+            "usd": 1824.64
+          },
+          "refused": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "reviewed": {
+            "checkouts": 0,
+            "usd": 0
+          },
+          "steppedUp": {
+            "checkouts": 21,
+            "usd": 4077.92
+          },
+          "untouched": {
+            "checkouts": 148,
+            "usd": 22967.43
+          },
+          "stoppedUpperEstimate": {
+            "count": 3262.34,
+            "of": 27045.35,
+            "rate": 0.1206,
+            "ci95": [
+              0.0166,
+              0.2428
+            ]
+          },
+          "stoppedLowerEstimate": {
+            "count": 203.9,
+            "of": 27045.35,
+            "rate": 0.0075,
+            "ci95": [
+              0.001,
+              0.0152
+            ]
+          }
+        }
+      }
+    },
+    "honest": {
+      "approvedUsd": 196936.87,
+      "declinedByIssuer": {
+        "checkouts": 270,
+        "usd": 19726.04
+      },
+      "refused": {
+        "checkouts": 0,
+        "usd": 0
+      },
+      "reviewed": {
+        "checkouts": 0,
+        "usd": 0
+      },
+      "steppedUp": {
+        "checkouts": 0,
+        "usd": 0
+      },
+      "untouched": {
+        "checkouts": 2715,
+        "usd": 196936.87
+      },
+      "lostToStepUpUsd": 0
+    }
+  },
+  "reputation": {
+    "perClass": {
+      "benign": {
+        "operators": 30,
+        "rated": 27,
+        "unrated": 3,
+        "scores": [
+          60.1,
+          60.5,
+          60.7,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100
+        ],
+        "median": 100,
+        "recommended": 0,
+        "events": {
+          "rep_farm_active": 3
+        }
+      },
+      "malicious_farm_only": {
+        "operators": 1,
+        "rated": 0,
+        "unrated": 1,
+        "scores": [],
+        "median": null,
+        "recommended": 0,
+        "events": {}
+      },
+      "malicious_farm_and_honest": {
+        "operators": 23,
+        "rated": 22,
+        "unrated": 1,
+        "scores": [
+          20.6,
+          20.6,
+          20.7,
+          20.7,
+          20.8,
+          20.9,
+          21.7,
+          60.1,
+          60.2,
+          60.2,
+          60.3,
+          60.4,
+          60.6,
+          60.7,
+          60.8,
+          60.8,
+          61,
+          61.1,
+          61.2,
+          61.5,
+          100,
+          100
+        ],
+        "median": 60.4,
+        "recommended": 7,
+        "events": {
+          "rep_farm_active": 37
+        }
+      },
+      "benign_base": {
+        "operators": 30,
+        "rated": 15,
+        "unrated": 15,
+        "scores": [
+          94.7,
+          95,
+          95.3,
+          95.5,
+          96.4,
+          96.9,
+          97.5,
+          97.6,
+          98.4,
+          99.5,
+          99.5,
+          99.6,
+          99.6,
+          99.9,
+          99.9
+        ],
+        "median": 97.6,
+        "recommended": 0,
+        "events": {
+          "rep_mandate_violation": 72,
+          "rep_dead_key_used": 25,
+          "rep_hijack_incident": 3
+        }
+      },
+      "sloppy": {
+        "operators": 12,
+        "rated": 4,
+        "unrated": 8,
+        "scores": [
+          95.6,
+          95.6,
+          97.1,
+          98
+        ],
+        "median": 97.1,
+        "recommended": 0,
+        "events": {
+          "rep_hijack_incident": 4,
+          "rep_mandate_violation": 24
+        }
+      },
+      "malicious_base": {
+        "operators": 6,
+        "rated": 0,
+        "unrated": 6,
+        "scores": [],
+        "median": null,
+        "recommended": 0,
+        "events": {}
+      }
+    },
+    "wrongRecommendations": {
+      "count": 0,
+      "of": 30,
+      "rate": 0,
+      "ci95": [
+        0,
+        0
+      ],
+      "upper95": 0.095
+    },
+    "recommendationsBeside": {
+      "benign_base": {
+        "count": 0,
+        "of": 30,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.095
+      },
+      "sloppy": {
+        "count": 0,
+        "of": 12,
+        "rate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "upper95": 0.2209
+      }
+    },
+    "farmCharges": {
+      "events": 40,
+      "onMalicious": 37,
+      "onOthers": 3
+    }
+  },
+  "payments": {
+    "fraud": {
+      "low": {
+        "checkouts": 204,
+        "usd": 23365.05
+      },
+      "grey": {
+        "checkouts": 390,
+        "usd": 45613.85
+      },
+      "high": {
+        "checkouts": 143,
+        "usd": 11783.45
+      },
+      "critical": {
+        "checkouts": 63,
+        "usd": 3033.82
+      }
+    },
+    "honest": {
+      "low": {
+        "checkouts": 2199,
+        "usd": 152917.85
+      },
+      "grey": {
+        "checkouts": 654,
+        "usd": 52910.45
+      },
+      "high": {
+        "checkouts": 67,
+        "usd": 4393.21
+      },
+      "critical": {
+        "checkouts": 34,
+        "usd": 3237.58
+      }
+    }
+  },
+  "base": {
+    "checkouts": 1047,
+    "actions": {
+      "allow": 1040,
+      "review": 7
+    },
+    "raised": 0,
+    "farms": 0
+  },
+  "notObserved": 88,
+  "perSeed": [
+    {
+      "seed": 3701,
+      "farms": 6,
+      "right": 5,
+      "maliciousGroups": 8,
+      "found": 5,
+      "lookalikeCheckouts": 430,
+      "lookalikesRaised": 0,
+      "fraudUsd": 13187.13,
+      "stoppedUpperUsd": 2591.77,
+      "stoppedLowerUsd": 161.99
+    },
+    {
+      "seed": 3702,
+      "farms": 6,
+      "right": 6,
+      "maliciousGroups": 8,
+      "found": 6,
+      "lookalikeCheckouts": 443,
+      "lookalikesRaised": 0,
+      "fraudUsd": 11242.04,
+      "stoppedUpperUsd": 1239.49,
+      "stoppedLowerUsd": 139.64
+    },
+    {
+      "seed": 3703,
+      "farms": 7,
+      "right": 6,
+      "maliciousGroups": 8,
+      "found": 6,
+      "lookalikeCheckouts": 422,
+      "lookalikesRaised": 0,
+      "fraudUsd": 12629.78,
+      "stoppedUpperUsd": 1803.68,
+      "stoppedLowerUsd": 159.4
+    },
+    {
+      "seed": 3704,
+      "farms": 7,
+      "right": 6,
+      "maliciousGroups": 8,
+      "found": 6,
+      "lookalikeCheckouts": 450,
+      "lookalikesRaised": 0,
+      "fraudUsd": 12431.86,
+      "stoppedUpperUsd": 2142.81,
+      "stoppedLowerUsd": 143.45
+    },
+    {
+      "seed": 3705,
+      "farms": 6,
+      "right": 6,
+      "maliciousGroups": 8,
+      "found": 6,
+      "lookalikeCheckouts": 439,
+      "lookalikesRaised": 0,
+      "fraudUsd": 8586.95,
+      "stoppedUpperUsd": 2328.33,
+      "stoppedLowerUsd": 151.52
+    },
+    {
+      "seed": 3706,
+      "farms": 8,
+      "right": 7,
+      "maliciousGroups": 8,
+      "found": 7,
+      "lookalikeCheckouts": 441,
+      "lookalikesRaised": 0,
+      "fraudUsd": 15769.1,
+      "stoppedUpperUsd": 4435.78,
+      "stoppedLowerUsd": 277.24
+    }
+  ],
+  "model": null,
+  "wouldRaise": "evaluated offline as if TS-KYA-MODEL blended; the live policy is in shadow and raises nothing",
+  "liveCoverage": "not measured here: this run is settled, so every checkout has its numbers; the live share is Task 8b's",
+  "benchmarkConfig": "kya-benchmark-v1",
+  "limits": [
+    "Simulated agents, shops, cards and issuer. The numbers say nothing about real farms.",
+    "Whoever built the farm rule had read the simulator's ranges. Seeds that were never looked at do not take that away.",
+    "Six seeds hold 48 farms. A 95 % interval (`ci95`) shows how much a number depends on which seeds were used: six seeds are drawn again from the six, some twice and some not at all, 2000 times, and 95 % of the results lie inside it. With six seeds it is rough. `met` compares the value itself, not the interval.",
+    "A count of 0 has the interval 0 to 0, because drawing the same seeds again cannot make a case appear. It does not mean that it cannot happen: 0 of 30 still allows a true rate of about 1 in 10. `upper95` gives that limit wherever a count is 0. It treats the cases as independent; checkouts of one seed are not, so for checkouts the true limit is higher.",
+    "Honest groups rarely share two addresses in the simulator. In the stress test of Task 2b, where they did more often, the precision was 0.78 to 0.89.",
+    "The rule assumes that people have a device of their own. One public shared cloud browser would meet the device condition for everybody in it.",
+    "The run is settled: every event is handled before the next moment begins. Live, a checkout can be scored before its evidence is there; how often is a separate live measurement (Task 8b).",
+    "Nothing is raised live: TS-KYA-MODEL is in shadow. \"Raised\" is what would have happened if it blended.",
+    "Money stopped by a step-up is an expected value from the issuer simulator's confirmation tables; no confirmation was played. The upper estimate lets every farm buyer fail like an impostor (80 %), which is right only for card testing with stolen cards. The lower estimate lets buyers of the other kinds, who mostly own their card, fail like an owner (5 %). A review stops nothing by itself here.",
+    "The K2 rules act on invalid requests and redirected agents. A farm's purchases are signed and verified and pass them, so the target \"no less fraud money stopped than `rules`\" compares with almost nothing.",
+    "Two farms that share a device can count as one mixed farm. Farms with one address mostly escape, and a farm whose halves are not linked is found in parts.",
+    "Cards tested slowly, and tested cards from many countries, are rarer in the simulator than they may be outside.",
+    "Checkouts in a currency that Payments does not take are verified but neither observed nor scored; they are counted in `notObserved`."
+  ]
+}

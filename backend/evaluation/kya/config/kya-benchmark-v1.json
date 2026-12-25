@@ -1,0 +1,38 @@
+{
+  "version": "kya-benchmark-v1",
+  "note": "Plan K3 Task 7. What the calibration, the held-out evaluation and the benchmark of agent-farm detection have in common. Fixed before any of the seeds below was run; the calibration report holds the hash of this file, and a change of it afterwards refuses both later runs. `replay`: k2 without the K3 observer, no_farms with the observer and the reputation, farms with the farm job as well.",
+  "seeds": { "calibration": [3101, 3102, 3103, 3104, 3105, 3106], "heldOut": [3301, 3302, 3303, 3304, 3305, 3306], "benchmark": [3701, 3702, 3703, 3704, 3705, 3706] },
+  "tickMinutes": 5,
+  "configurations": {
+    "rules": { "replay": "k2", "farm": false, "model": false },
+    "rules_farms": { "replay": "farms", "farm": true, "model": false },
+    "rules_model": { "replay": "no_farms", "farm": false, "model": true },
+    "all": { "replay": "farms", "farm": true, "model": true }
+  },
+  "targets": { "farmPrecision": 0.9, "farmRecall": 0.7, "lookalikesRaisedMax": 0.005 },
+  "bootstrap": { "samples": 2000, "key": "kya-bootstrap-v1" },
+  "confirmation": {
+    "impostorFails": 0.8,
+    "ownerFails": 0.05,
+    "note": "The simulated confirmation of the Payments benchmark (P4): the issuer's 3-D Secure tables, chosen by the ground truth. An impostor abandons or fails 80 of 100 challenges, the owner of the card 5 of 100. Money is counted at these shares, not drawn per checkout. The upper estimate treats every farm buyer as an impostor; the lower one gives the kinds of `ownCardKinds`, whose buyers mostly pay with cards of their own, the owner's share.",
+    "ownCardKinds": ["farm_scalping", "farm_promo_abuse", "farm_reselling"]
+  },
+  "band": { "from": 0.1, "lookalikesMax": 0.01, "honestMax": 0.005 },
+  "farmRule": {
+    "note": "The values stay unless the calibration contradicts a target: the upper end of the 95 % interval of precision or of recall is below it. The moves are those that Task 2b allows; they are measured for the report and never applied by the command.",
+    "moves": [
+      { "family": "testing", "pattern": 0, "feature": "instruments_per_device", "to": 4 },
+      { "family": "testing", "pattern": 0, "feature": "instruments_per_device", "to": 6 },
+      { "family": "testing", "pattern": 0, "feature": "declined_share", "to": 0.36 },
+      { "family": "scalping", "pattern": 0, "feature": "resale_share", "to": 0.6 },
+      { "family": "promo_abuse", "pattern": 0, "feature": "promo_principals", "to": 5 },
+      { "family": "reselling", "pattern": 0, "feature": "resale_share", "to": 0.6 }
+    ]
+  },
+  "paymentsWeights": {
+    "note": "Pairs of points for kya_behaviour_risk and kya_operator_reputation whose sum is within maxPoints. Chosen: the most fraud money lifted from below `high` to `high`, among the pairs that lift at most honestMax of the honest checkouts. The active pair stays (ruling S32) unless the chosen one lifts at least minGain more of the fraud money and the 95 % interval by seed of that gain lies above 0, or the 95 % interval of the honest checkouts that the active pair lifts lies above honestMax.",
+    "points": [0, 5, 10, 15],
+    "honestMax": 0.005,
+    "minGain": 0.01
+  }
+}

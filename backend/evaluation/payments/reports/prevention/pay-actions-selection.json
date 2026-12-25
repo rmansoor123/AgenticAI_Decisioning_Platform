@@ -1,0 +1,2473 @@
+{
+  "config": "pay-prevention-v1",
+  "baseActions": "pay-actions-v1",
+  "seeds": [
+    1101,
+    1102,
+    1103,
+    1104,
+    1105,
+    1106
+  ],
+  "posture": "enforced",
+  "objective": {
+    "challengeCostUsd": 2,
+    "reviewCostUsd": 5,
+    "falseDeclineCost": "amount",
+    "legitChallengeFailureCost": "amount"
+  },
+  "constraints": {
+    "challengesPer1000LegitMax": 150,
+    "falseDeclinesPer1000LegitMax": 5
+  },
+  "observedObjectiveDefinition": "A24: fraud.blockedObservedUsd - benign.falseDeclineUsd - benign.challengeFailureUsd - challengeCostUsd x benign.challenges - reviewCostUsd x benign.reviews (simulated 3-D Secure blocks excluded from the benefit; costs unchanged)",
+  "rankings": {
+    "plan": [
+      {
+        "params": {
+          "threeDsMinAmount": 100,
+          "binHoldRawGte": 20
+        },
+        "objective": 5287.6,
+        "observedObjective": -1935.56
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 25,
+          "binHoldRawGte": 20
+        },
+        "objective": 5113.95,
+        "observedObjective": -2109.21
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 100,
+          "binHoldRawGte": 15
+        },
+        "objective": 5050.31,
+        "observedObjective": -2172.85
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 0,
+          "binHoldRawGte": 20
+        },
+        "objective": 4944.16,
+        "observedObjective": -2305.92
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 25,
+          "binHoldRawGte": 15
+        },
+        "objective": 4876.66,
+        "observedObjective": -2346.5
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 100,
+          "binHoldRawGte": 10
+        },
+        "objective": 4823.81,
+        "observedObjective": -2399.35
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 0,
+          "binHoldRawGte": 15
+        },
+        "objective": 4706.87,
+        "observedObjective": -2543.21
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 25,
+          "binHoldRawGte": 10
+        },
+        "objective": 4650.16,
+        "observedObjective": -2573
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 0,
+          "binHoldRawGte": 10
+        },
+        "objective": 4480.37,
+        "observedObjective": -2769.71
+      }
+    ],
+    "observedOnly": [
+      {
+        "params": {
+          "threeDsMinAmount": 100,
+          "binHoldRawGte": 20
+        },
+        "objective": 5287.6,
+        "observedObjective": -1935.56
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 25,
+          "binHoldRawGte": 20
+        },
+        "objective": 5113.95,
+        "observedObjective": -2109.21
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 100,
+          "binHoldRawGte": 15
+        },
+        "objective": 5050.31,
+        "observedObjective": -2172.85
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 0,
+          "binHoldRawGte": 20
+        },
+        "objective": 4944.16,
+        "observedObjective": -2305.92
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 25,
+          "binHoldRawGte": 15
+        },
+        "objective": 4876.66,
+        "observedObjective": -2346.5
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 100,
+          "binHoldRawGte": 10
+        },
+        "objective": 4823.81,
+        "observedObjective": -2399.35
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 0,
+          "binHoldRawGte": 15
+        },
+        "objective": 4706.87,
+        "observedObjective": -2543.21
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 25,
+          "binHoldRawGte": 10
+        },
+        "objective": 4650.16,
+        "observedObjective": -2573
+      },
+      {
+        "params": {
+          "threeDsMinAmount": 0,
+          "binHoldRawGte": 10
+        },
+        "objective": 4480.37,
+        "observedObjective": -2769.71
+      }
+    ]
+  },
+  "chosen": {
+    "params": {
+      "threeDsMinAmount": 100,
+      "binHoldRawGte": 20
+    },
+    "objective": 5287.6,
+    "observedObjective": -1935.56,
+    "file": "pay-actions-v2.json",
+    "noneFeasible": false,
+    "planChoice": {
+      "params": {
+        "threeDsMinAmount": 100,
+        "binHoldRawGte": 20
+      },
+      "objective": 5287.6
+    },
+    "observedOnlyChoice": {
+      "params": {
+        "threeDsMinAmount": 100,
+        "binHoldRawGte": 20
+      },
+      "observedObjective": -1935.56
+    },
+    "rankingsAgree": true,
+    "keptPriorReason": null
+  },
+  "candidates": [
+    {
+      "params": {
+        "threeDsMinAmount": 0,
+        "binHoldRawGte": 10
+      },
+      "version": "pay-actions-cand-0-10",
+      "objective": 4480.37,
+      "observedObjective": -2769.71,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 333,
+          "challengesPer1000": 94.4413,
+          "netNewChallenges": 199,
+          "netNewPer1000": 56.4379,
+          "challengeFailures": 7,
+          "challengeFailureUsd": 1349.26,
+          "falseDeclines": 11,
+          "falseDeclinesPer1000": 3.1197,
+          "falseDeclineUsd": 1413.76,
+          "reviews": 18,
+          "reviewsPer1000": 5.1049,
+          "wouldHaveStops": 11,
+          "wouldHaveStopUsd": 1413.76
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 90,
+          "blockedUsd": 7999.39,
+          "blockedObservedCount": 69,
+          "blockedObservedUsd": 749.31,
+          "blockedSimulatedCount": 21,
+          "blockedSimulatedUsd": 7250.08,
+          "simulatedShareUsd": 0.9063,
+          "simulatedShareCount": 0.2333,
+          "reviewUsd": 9851.12,
+          "authorizedUsdByCarrier": {
+            "issuer": 9609.32,
+            "merchant": 11189.98
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 25,
+            "merchant": 25
+          },
+          "wouldHaveStopUsd": 749.31
+        },
+        "reviewLoad": {
+          "total": 85,
+          "per1000Checkouts": 21.0292,
+          "benignShare": 0.2118,
+          "executed": 85,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 333,
+            "firedFraud": 125,
+            "fraudBlockedCount": 21,
+            "fraudBlockedUsd": 7250.08,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 21,
+            "fraudBlockedSimulatedUsd": 7250.08,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12040.36
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 19,
+            "firedFraud": 305,
+            "fraudBlockedCount": 2,
+            "fraudBlockedUsd": 568.38,
+            "fraudBlockedObservedCount": 2,
+            "fraudBlockedObservedUsd": 568.38,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 11,
+            "falseDeclineUsd": 1413.76,
+            "wouldHaveFraudUsd": 749.31
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 58,
+            "blockedUsd": 159.06,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 18.62,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 1.88,
+              "merchant": 9.93
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 24,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 20,
+            "blockedUsd": 51.72,
+            "blockedObservedCount": 17,
+            "blockedObservedUsd": 43.42,
+            "blockedSimulatedCount": 3,
+            "blockedSimulatedUsd": 8.3,
+            "reviewUsd": 4.66,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 4.66
+            },
+            "wouldHaveStopUsd": 43.42,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 38,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 155,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 0,
+        "binHoldRawGte": 15
+      },
+      "version": "pay-actions-cand-0-15",
+      "objective": 4706.87,
+      "observedObjective": -2543.21,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 333,
+          "challengesPer1000": 94.4413,
+          "netNewChallenges": 199,
+          "netNewPer1000": 56.4379,
+          "challengeFailures": 7,
+          "challengeFailureUsd": 1349.26,
+          "falseDeclines": 10,
+          "falseDeclinesPer1000": 2.8361,
+          "falseDeclineUsd": 1179.33,
+          "reviews": 19,
+          "reviewsPer1000": 5.3885,
+          "wouldHaveStops": 10,
+          "wouldHaveStopUsd": 1179.33
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 89,
+          "blockedUsd": 7996.46,
+          "blockedObservedCount": 68,
+          "blockedObservedUsd": 746.38,
+          "blockedSimulatedCount": 21,
+          "blockedSimulatedUsd": 7250.08,
+          "simulatedShareUsd": 0.9067,
+          "simulatedShareCount": 0.236,
+          "reviewUsd": 9854.05,
+          "authorizedUsdByCarrier": {
+            "issuer": 9609.32,
+            "merchant": 11192.91
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 25,
+            "merchant": 26
+          },
+          "wouldHaveStopUsd": 746.38
+        },
+        "reviewLoad": {
+          "total": 96,
+          "per1000Checkouts": 23.7506,
+          "benignShare": 0.1979,
+          "executed": 96,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 333,
+            "firedFraud": 125,
+            "fraudBlockedCount": 21,
+            "fraudBlockedUsd": 7250.08,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 21,
+            "fraudBlockedSimulatedUsd": 7250.08,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12040.36
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 18,
+            "firedFraud": 286,
+            "fraudBlockedCount": 1,
+            "fraudBlockedUsd": 565.45,
+            "fraudBlockedObservedCount": 1,
+            "fraudBlockedObservedUsd": 565.45,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 10,
+            "falseDeclineUsd": 1179.33,
+            "wouldHaveFraudUsd": 741.84
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 58,
+            "blockedUsd": 159.06,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 18.62,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 1.88,
+              "merchant": 9.93
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 24,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 19,
+            "blockedUsd": 48.79,
+            "blockedObservedCount": 16,
+            "blockedObservedUsd": 40.49,
+            "blockedSimulatedCount": 3,
+            "blockedSimulatedUsd": 8.3,
+            "reviewUsd": 7.59,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 7.59
+            },
+            "wouldHaveStopUsd": 40.49,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 38,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 136,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 0,
+        "binHoldRawGte": 20
+      },
+      "version": "pay-actions-cand-0-20",
+      "objective": 4944.16,
+      "observedObjective": -2305.92,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 333,
+          "challengesPer1000": 94.4413,
+          "netNewChallenges": 199,
+          "netNewPer1000": 56.4379,
+          "challengeFailures": 7,
+          "challengeFailureUsd": 1349.26,
+          "falseDeclines": 9,
+          "falseDeclinesPer1000": 2.5525,
+          "falseDeclineUsd": 937.04,
+          "reviews": 20,
+          "reviewsPer1000": 5.6721,
+          "wouldHaveStops": 9,
+          "wouldHaveStopUsd": 937.04
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 89,
+          "blockedUsd": 7996.46,
+          "blockedObservedCount": 68,
+          "blockedObservedUsd": 746.38,
+          "blockedSimulatedCount": 21,
+          "blockedSimulatedUsd": 7250.08,
+          "simulatedShareUsd": 0.9067,
+          "simulatedShareCount": 0.236,
+          "reviewUsd": 9854.05,
+          "authorizedUsdByCarrier": {
+            "issuer": 9609.32,
+            "merchant": 11192.91
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 25,
+            "merchant": 26
+          },
+          "wouldHaveStopUsd": 746.38
+        },
+        "reviewLoad": {
+          "total": 97,
+          "per1000Checkouts": 23.998,
+          "benignShare": 0.2062,
+          "executed": 97,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 333,
+            "firedFraud": 125,
+            "fraudBlockedCount": 21,
+            "fraudBlockedUsd": 7250.08,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 21,
+            "fraudBlockedSimulatedUsd": 7250.08,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12040.36
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 17,
+            "firedFraud": 283,
+            "fraudBlockedCount": 1,
+            "fraudBlockedUsd": 565.45,
+            "fraudBlockedObservedCount": 1,
+            "fraudBlockedObservedUsd": 565.45,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 9,
+            "falseDeclineUsd": 937.04,
+            "wouldHaveFraudUsd": 741.84
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 58,
+            "blockedUsd": 159.06,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 18.62,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 1.88,
+              "merchant": 9.93
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 24,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 19,
+            "blockedUsd": 48.79,
+            "blockedObservedCount": 16,
+            "blockedObservedUsd": 40.49,
+            "blockedSimulatedCount": 3,
+            "blockedSimulatedUsd": 8.3,
+            "reviewUsd": 7.59,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 7.59
+            },
+            "wouldHaveStopUsd": 40.49,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 38,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 133,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 25,
+        "binHoldRawGte": 10
+      },
+      "version": "pay-actions-cand-25-10",
+      "objective": 4650.16,
+      "observedObjective": -2573,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 249,
+          "challengesPer1000": 70.6183,
+          "netNewChallenges": 120,
+          "netNewPer1000": 34.0329,
+          "challengeFailures": 5,
+          "challengeFailureUsd": 1320.55,
+          "falseDeclines": 11,
+          "falseDeclinesPer1000": 3.1197,
+          "falseDeclineUsd": 1413.76,
+          "reviews": 18,
+          "reviewsPer1000": 5.1049,
+          "wouldHaveStops": 11,
+          "wouldHaveStopUsd": 1413.76
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 80,
+          "blockedUsd": 7972.47,
+          "blockedObservedCount": 69,
+          "blockedObservedUsd": 749.31,
+          "blockedSimulatedCount": 11,
+          "blockedSimulatedUsd": 7223.16,
+          "simulatedShareUsd": 0.906,
+          "simulatedShareCount": 0.1375,
+          "reviewUsd": 9851.12,
+          "authorizedUsdByCarrier": {
+            "issuer": 9607.44,
+            "merchant": 11218.78
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 24,
+            "merchant": 36
+          },
+          "wouldHaveStopUsd": 749.31
+        },
+        "reviewLoad": {
+          "total": 85,
+          "per1000Checkouts": 21.0292,
+          "benignShare": 0.2118,
+          "executed": 85,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 249,
+            "firedFraud": 63,
+            "fraudBlockedCount": 11,
+            "fraudBlockedUsd": 7223.16,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 11,
+            "fraudBlockedSimulatedUsd": 7223.16,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12011.56
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 19,
+            "firedFraud": 305,
+            "fraudBlockedCount": 2,
+            "fraudBlockedUsd": 568.38,
+            "fraudBlockedObservedCount": 2,
+            "fraudBlockedObservedUsd": 568.38,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 11,
+            "falseDeclineUsd": 1413.76,
+            "wouldHaveFraudUsd": 749.31
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 51,
+            "blockedUsd": 140.44,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 30.43
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 17,
+            "blockedUsd": 43.42,
+            "blockedObservedCount": 17,
+            "blockedObservedUsd": 43.42,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4.66,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 12.96
+            },
+            "wouldHaveStopUsd": 43.42,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 155,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 25,
+        "binHoldRawGte": 15
+      },
+      "version": "pay-actions-cand-25-15",
+      "objective": 4876.66,
+      "observedObjective": -2346.5,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 249,
+          "challengesPer1000": 70.6183,
+          "netNewChallenges": 120,
+          "netNewPer1000": 34.0329,
+          "challengeFailures": 5,
+          "challengeFailureUsd": 1320.55,
+          "falseDeclines": 10,
+          "falseDeclinesPer1000": 2.8361,
+          "falseDeclineUsd": 1179.33,
+          "reviews": 19,
+          "reviewsPer1000": 5.3885,
+          "wouldHaveStops": 10,
+          "wouldHaveStopUsd": 1179.33
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 79,
+          "blockedUsd": 7969.54,
+          "blockedObservedCount": 68,
+          "blockedObservedUsd": 746.38,
+          "blockedSimulatedCount": 11,
+          "blockedSimulatedUsd": 7223.16,
+          "simulatedShareUsd": 0.9063,
+          "simulatedShareCount": 0.1392,
+          "reviewUsd": 9854.05,
+          "authorizedUsdByCarrier": {
+            "issuer": 9607.44,
+            "merchant": 11221.71
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 24,
+            "merchant": 37
+          },
+          "wouldHaveStopUsd": 746.38
+        },
+        "reviewLoad": {
+          "total": 96,
+          "per1000Checkouts": 23.7506,
+          "benignShare": 0.1979,
+          "executed": 96,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 249,
+            "firedFraud": 63,
+            "fraudBlockedCount": 11,
+            "fraudBlockedUsd": 7223.16,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 11,
+            "fraudBlockedSimulatedUsd": 7223.16,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12011.56
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 18,
+            "firedFraud": 286,
+            "fraudBlockedCount": 1,
+            "fraudBlockedUsd": 565.45,
+            "fraudBlockedObservedCount": 1,
+            "fraudBlockedObservedUsd": 565.45,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 10,
+            "falseDeclineUsd": 1179.33,
+            "wouldHaveFraudUsd": 741.84
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 51,
+            "blockedUsd": 140.44,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 30.43
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 16,
+            "blockedUsd": 40.49,
+            "blockedObservedCount": 16,
+            "blockedObservedUsd": 40.49,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 7.59,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 15.89
+            },
+            "wouldHaveStopUsd": 40.49,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 136,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 25,
+        "binHoldRawGte": 20
+      },
+      "version": "pay-actions-cand-25-20",
+      "objective": 5113.95,
+      "observedObjective": -2109.21,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 249,
+          "challengesPer1000": 70.6183,
+          "netNewChallenges": 120,
+          "netNewPer1000": 34.0329,
+          "challengeFailures": 5,
+          "challengeFailureUsd": 1320.55,
+          "falseDeclines": 9,
+          "falseDeclinesPer1000": 2.5525,
+          "falseDeclineUsd": 937.04,
+          "reviews": 20,
+          "reviewsPer1000": 5.6721,
+          "wouldHaveStops": 9,
+          "wouldHaveStopUsd": 937.04
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 79,
+          "blockedUsd": 7969.54,
+          "blockedObservedCount": 68,
+          "blockedObservedUsd": 746.38,
+          "blockedSimulatedCount": 11,
+          "blockedSimulatedUsd": 7223.16,
+          "simulatedShareUsd": 0.9063,
+          "simulatedShareCount": 0.1392,
+          "reviewUsd": 9854.05,
+          "authorizedUsdByCarrier": {
+            "issuer": 9607.44,
+            "merchant": 11221.71
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 24,
+            "merchant": 37
+          },
+          "wouldHaveStopUsd": 746.38
+        },
+        "reviewLoad": {
+          "total": 97,
+          "per1000Checkouts": 23.998,
+          "benignShare": 0.2062,
+          "executed": 97,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 249,
+            "firedFraud": 63,
+            "fraudBlockedCount": 11,
+            "fraudBlockedUsd": 7223.16,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 11,
+            "fraudBlockedSimulatedUsd": 7223.16,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12011.56
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 17,
+            "firedFraud": 283,
+            "fraudBlockedCount": 1,
+            "fraudBlockedUsd": 565.45,
+            "fraudBlockedObservedCount": 1,
+            "fraudBlockedObservedUsd": 565.45,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 9,
+            "falseDeclineUsd": 937.04,
+            "wouldHaveFraudUsd": 741.84
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 51,
+            "blockedUsd": 140.44,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 30.43
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 16,
+            "blockedUsd": 40.49,
+            "blockedObservedCount": 16,
+            "blockedObservedUsd": 40.49,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 7.59,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 15.89
+            },
+            "wouldHaveStopUsd": 40.49,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 133,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 100,
+        "binHoldRawGte": 10
+      },
+      "version": "pay-actions-cand-100-10",
+      "objective": 4823.81,
+      "observedObjective": -2399.35,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 179,
+          "challengesPer1000": 50.7657,
+          "netNewChallenges": 79,
+          "netNewPer1000": 22.405,
+          "challengeFailures": 4,
+          "challengeFailureUsd": 1286.9,
+          "falseDeclines": 11,
+          "falseDeclinesPer1000": 3.1197,
+          "falseDeclineUsd": 1413.76,
+          "reviews": 18,
+          "reviewsPer1000": 5.1049,
+          "wouldHaveStops": 11,
+          "wouldHaveStopUsd": 1413.76
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 80,
+          "blockedUsd": 7972.47,
+          "blockedObservedCount": 69,
+          "blockedObservedUsd": 749.31,
+          "blockedSimulatedCount": 11,
+          "blockedSimulatedUsd": 7223.16,
+          "simulatedShareUsd": 0.906,
+          "simulatedShareCount": 0.1375,
+          "reviewUsd": 9851.12,
+          "authorizedUsdByCarrier": {
+            "issuer": 9607.44,
+            "merchant": 11218.78
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 24,
+            "merchant": 36
+          },
+          "wouldHaveStopUsd": 749.31
+        },
+        "reviewLoad": {
+          "total": 85,
+          "per1000Checkouts": 21.0292,
+          "benignShare": 0.2118,
+          "executed": 85,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 179,
+            "firedFraud": 63,
+            "fraudBlockedCount": 11,
+            "fraudBlockedUsd": 7223.16,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 11,
+            "fraudBlockedSimulatedUsd": 7223.16,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12011.56
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 19,
+            "firedFraud": 305,
+            "fraudBlockedCount": 2,
+            "fraudBlockedUsd": 568.38,
+            "fraudBlockedObservedCount": 2,
+            "fraudBlockedObservedUsd": 568.38,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 11,
+            "falseDeclineUsd": 1413.76,
+            "wouldHaveFraudUsd": 749.31
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 51,
+            "blockedUsd": 140.44,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 30.43
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 17,
+            "blockedUsd": 43.42,
+            "blockedObservedCount": 17,
+            "blockedObservedUsd": 43.42,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4.66,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 12.96
+            },
+            "wouldHaveStopUsd": 43.42,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 155,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 100,
+        "binHoldRawGte": 15
+      },
+      "version": "pay-actions-cand-100-15",
+      "objective": 5050.31,
+      "observedObjective": -2172.85,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 179,
+          "challengesPer1000": 50.7657,
+          "netNewChallenges": 79,
+          "netNewPer1000": 22.405,
+          "challengeFailures": 4,
+          "challengeFailureUsd": 1286.9,
+          "falseDeclines": 10,
+          "falseDeclinesPer1000": 2.8361,
+          "falseDeclineUsd": 1179.33,
+          "reviews": 19,
+          "reviewsPer1000": 5.3885,
+          "wouldHaveStops": 10,
+          "wouldHaveStopUsd": 1179.33
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 79,
+          "blockedUsd": 7969.54,
+          "blockedObservedCount": 68,
+          "blockedObservedUsd": 746.38,
+          "blockedSimulatedCount": 11,
+          "blockedSimulatedUsd": 7223.16,
+          "simulatedShareUsd": 0.9063,
+          "simulatedShareCount": 0.1392,
+          "reviewUsd": 9854.05,
+          "authorizedUsdByCarrier": {
+            "issuer": 9607.44,
+            "merchant": 11221.71
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 24,
+            "merchant": 37
+          },
+          "wouldHaveStopUsd": 746.38
+        },
+        "reviewLoad": {
+          "total": 96,
+          "per1000Checkouts": 23.7506,
+          "benignShare": 0.1979,
+          "executed": 96,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 179,
+            "firedFraud": 63,
+            "fraudBlockedCount": 11,
+            "fraudBlockedUsd": 7223.16,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 11,
+            "fraudBlockedSimulatedUsd": 7223.16,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12011.56
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 18,
+            "firedFraud": 286,
+            "fraudBlockedCount": 1,
+            "fraudBlockedUsd": 565.45,
+            "fraudBlockedObservedCount": 1,
+            "fraudBlockedObservedUsd": 565.45,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 10,
+            "falseDeclineUsd": 1179.33,
+            "wouldHaveFraudUsd": 741.84
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 51,
+            "blockedUsd": 140.44,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 30.43
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 16,
+            "blockedUsd": 40.49,
+            "blockedObservedCount": 16,
+            "blockedObservedUsd": 40.49,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 7.59,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 15.89
+            },
+            "wouldHaveStopUsd": 40.49,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 136,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    },
+    {
+      "params": {
+        "threeDsMinAmount": 100,
+        "binHoldRawGte": 20
+      },
+      "version": "pay-actions-cand-100-20",
+      "objective": 5287.6,
+      "observedObjective": -1935.56,
+      "feasible": {
+        "ok": true,
+        "failed": []
+      },
+      "metrics": {
+        "checkouts": 4042,
+        "benign": {
+          "n": 3526,
+          "challenges": 179,
+          "challengesPer1000": 50.7657,
+          "netNewChallenges": 79,
+          "netNewPer1000": 22.405,
+          "challengeFailures": 4,
+          "challengeFailureUsd": 1286.9,
+          "falseDeclines": 9,
+          "falseDeclinesPer1000": 2.5525,
+          "falseDeclineUsd": 937.04,
+          "reviews": 20,
+          "reviewsPer1000": 5.6721,
+          "wouldHaveStops": 9,
+          "wouldHaveStopUsd": 937.04
+        },
+        "fraud": {
+          "n": 516,
+          "usd": 80591.94,
+          "blockedCount": 79,
+          "blockedUsd": 7969.54,
+          "blockedObservedCount": 68,
+          "blockedObservedUsd": 746.38,
+          "blockedSimulatedCount": 11,
+          "blockedSimulatedUsd": 7223.16,
+          "simulatedShareUsd": 0.9063,
+          "simulatedShareCount": 0.1392,
+          "reviewUsd": 9854.05,
+          "authorizedUsdByCarrier": {
+            "issuer": 9607.44,
+            "merchant": 11221.71
+          },
+          "authorizedCountByCarrier": {
+            "issuer": 24,
+            "merchant": 37
+          },
+          "wouldHaveStopUsd": 746.38
+        },
+        "reviewLoad": {
+          "total": 97,
+          "per1000Checkouts": 23.998,
+          "benignShare": 0.2062,
+          "executed": 97,
+          "wouldHave": 0,
+          "basis": "executed"
+        },
+        "byPolicy": {
+          "TS-PAY-3DS": {
+            "firedBenign": 179,
+            "firedFraud": 63,
+            "fraudBlockedCount": 11,
+            "fraudBlockedUsd": 7223.16,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 11,
+            "fraudBlockedSimulatedUsd": 7223.16,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 12011.56
+          },
+          "TS-PAY-DECLINE": {
+            "firedBenign": 0,
+            "firedFraud": 287,
+            "fraudBlockedCount": 67,
+            "fraudBlockedUsd": 180.93,
+            "fraudBlockedObservedCount": 67,
+            "fraudBlockedObservedUsd": 180.93,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 180.93
+          },
+          "TS-PAY-VELOCITY-HOLD": {
+            "firedBenign": 17,
+            "firedFraud": 283,
+            "fraudBlockedCount": 1,
+            "fraudBlockedUsd": 565.45,
+            "fraudBlockedObservedCount": 1,
+            "fraudBlockedObservedUsd": 565.45,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 9,
+            "falseDeclineUsd": 937.04,
+            "wouldHaveFraudUsd": 741.84
+          },
+          "TS-PAY-REVIEW": {
+            "firedBenign": 36,
+            "firedFraud": 88,
+            "fraudBlockedCount": 0,
+            "fraudBlockedUsd": 0,
+            "fraudBlockedObservedCount": 0,
+            "fraudBlockedObservedUsd": 0,
+            "fraudBlockedSimulatedCount": 0,
+            "fraudBlockedSimulatedUsd": 0,
+            "falseDeclines": 0,
+            "falseDeclineUsd": 0,
+            "wouldHaveFraudUsd": 10419.5
+          }
+        },
+        "byPattern": {
+          "card_testing": {
+            "n": 183,
+            "usd": 516.73,
+            "blockedCount": 51,
+            "blockedUsd": 140.44,
+            "blockedObservedCount": 51,
+            "blockedObservedUsd": 140.44,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 9.93,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 30.43
+            },
+            "wouldHaveStopUsd": 140.44,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 138,
+              "TS-PAY-VELOCITY-HOLD": 146,
+              "TS-PAY-REVIEW": 20
+            }
+          },
+          "bin_attack": {
+            "n": 208,
+            "usd": 563.57,
+            "blockedCount": 16,
+            "blockedUsd": 40.49,
+            "blockedObservedCount": 16,
+            "blockedObservedUsd": 40.49,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 7.59,
+            "authorizedUsdByCarrier": {
+              "issuer": 0,
+              "merchant": 15.89
+            },
+            "wouldHaveStopUsd": 40.49,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 147,
+              "TS-PAY-VELOCITY-HOLD": 133,
+              "TS-PAY-REVIEW": 23
+            }
+          },
+          "stolen_card": {
+            "n": 46,
+            "usd": 41870.44,
+            "blockedCount": 7,
+            "blockedUsd": 5317.76,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 7,
+            "blockedSimulatedUsd": 5317.76,
+            "reviewUsd": 3159.27,
+            "authorizedUsdByCarrier": {
+              "issuer": 2905.44,
+              "merchant": 4508.01
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 37,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 8
+            }
+          },
+          "reshipping_ring": {
+            "n": 45,
+            "usd": 24158.88,
+            "blockedCount": 4,
+            "blockedUsd": 1905.4,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 4,
+            "blockedSimulatedUsd": 1905.4,
+            "reviewUsd": 2559.49,
+            "authorizedUsdByCarrier": {
+              "issuer": 3031.5,
+              "merchant": 1410.95
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 26,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 3,
+              "TS-PAY-REVIEW": 18
+            }
+          },
+          "friendly_fraud": {
+            "n": 15,
+            "usd": 5374.61,
+            "blockedCount": 1,
+            "blockedUsd": 565.45,
+            "blockedObservedCount": 1,
+            "blockedObservedUsd": 565.45,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 0,
+            "authorizedUsdByCarrier": {
+              "issuer": 3252.19,
+              "merchant": 1556.97
+            },
+            "wouldHaveStopUsd": 565.45,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 0,
+              "TS-PAY-VELOCITY-HOLD": 1,
+              "TS-PAY-REVIEW": 1
+            }
+          },
+          "ato_linked_spend": {
+            "n": 19,
+            "usd": 8107.71,
+            "blockedCount": 0,
+            "blockedUsd": 0,
+            "blockedObservedCount": 0,
+            "blockedObservedUsd": 0,
+            "blockedSimulatedCount": 0,
+            "blockedSimulatedUsd": 0,
+            "reviewUsd": 4117.77,
+            "authorizedUsdByCarrier": {
+              "issuer": 418.31,
+              "merchant": 3699.46
+            },
+            "wouldHaveStopUsd": 0,
+            "firedByPolicy": {
+              "TS-PAY-3DS": 0,
+              "TS-PAY-DECLINE": 1,
+              "TS-PAY-VELOCITY-HOLD": 0,
+              "TS-PAY-REVIEW": 18
+            }
+          }
+        }
+      },
+      "skipped": []
+    }
+  ],
+  "disclosures": [
+    "3ds_counterfactual_label_derived: a TS-PAY-3DS challenge the issuer did not run is answered with the issuer simulator's response tables, selected by the ground-truth label (owner for benign and friendly_fraud, impostor otherwise); every TS-PAY-3DS block, benign challenge failure and passed-challenge liability shift from such a challenge is simulated, not observed. Blocked figures are split into *Observed* (decline or hold executed by the policy itself, or an issuer-run challenge) and *Simulated*.",
+    "as_configured_would_have: under as_configured every TS-PAY policy is in shadow, so its review load, reviewUsd and would-have stops are would-have records; nothing was queued, challenged or stopped.",
+    "ato_linked_spend_own_card_impostor_table: the simulator issues every attack checkout as impostor, including ato_linked_spend on the attacker's own prepaid card; the counterfactual follows it, which is optimistic for own-card spend."
+  ],
+  "limitations": [
+    "Simulated data only: rates measure the simulator's own patterns, not real-world prevention.",
+    "A required 3-D Secure challenge the issuer did not run is answered with the simulator's response tables by holder; real cardholder behaviour differs.",
+    "Stops cannot exceed what the deterministic bands and velocity features detect: P1's held-out stolen_card (0.119) and reshipping_ring (0.205) high-or-above recall is the baseline, not a P2 target.",
+    "Manual review outcomes are unknown: fraud routed to review is reported apart and is not counted as blocked.",
+    "Friendly fraud is a genuine purchase by the card holder; prevention at checkout cannot stop it by construction."
+  ]
+}

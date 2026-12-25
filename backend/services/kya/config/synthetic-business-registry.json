@@ -1,0 +1,23 @@
+{
+  "version": "synthetic-registry-v1",
+  "synthetic": true,
+  "note": "Invented companies and registry numbers (prefix SR-). Not a real company register.",
+  "entries": [
+    { "registryNumber": "SR-100101", "legalName": "northwind agent works ltd", "country": "GB", "status": "active", "contactDomain": "northwind-agents.test" },
+    { "registryNumber": "SR-100102", "legalName": "bluefin shopping assistants inc", "country": "US", "status": "active", "contactDomain": "bluefin-assist.test" },
+    { "registryNumber": "SR-100103", "legalName": "kestrel commerce automation gmbh", "country": "DE", "status": "active", "contactDomain": "kestrel-auto.test" },
+    { "registryNumber": "SR-100104", "legalName": "maple cart robotics corp", "country": "CA", "status": "active", "contactDomain": "maplecart.test" },
+    { "registryNumber": "SR-100105", "legalName": "tulip order agents bv", "country": "NL", "status": "active", "contactDomain": "tulip-orders.test" },
+    { "registryNumber": "SR-100106", "legalName": "lumiere achats intelligents sas", "country": "FR", "status": "active", "contactDomain": "lumiere-achats.test" },
+    { "registryNumber": "SR-100107", "legalName": "shamrock basket ai ltd", "country": "IE", "status": "active", "contactDomain": "shamrock-basket.test" },
+    { "registryNumber": "SR-100108", "legalName": "harbor price watch llc", "country": "US", "status": "active", "contactDomain": "harbor-pricewatch.test" },
+    { "registryNumber": "SR-100109", "legalName": "orchard gift agents ltd", "country": "GB", "status": "active", "contactDomain": "orchard-gifts.test" },
+    { "registryNumber": "SR-100110", "legalName": "granite reorder systems inc", "country": "US", "status": "active", "contactDomain": "granite-reorder.test" },
+    { "registryNumber": "SR-100111", "legalName": "fjord buying bots as", "country": "NL", "status": "active", "contactDomain": "fjord-buying.test" },
+    { "registryNumber": "SR-100112", "legalName": "cedar checkout labs llc", "country": "US", "status": "active", "contactDomain": "cedar-checkout.test" },
+    { "registryNumber": "SR-100113", "legalName": "quill commerce agents ltd", "country": "GB", "status": "dissolved", "contactDomain": "quill-commerce.test" },
+    { "registryNumber": "SR-100114", "legalName": "vector deal hunters inc", "country": "US", "status": "active", "contactDomain": "vector-deals.test" },
+    { "registryNumber": "SR-100115", "legalName": "pebble shopping ai gmbh", "country": "DE", "status": "active", "contactDomain": "pebble-shop.test" },
+    { "registryNumber": "SR-100116", "legalName": "aurora basket services sas", "country": "FR", "status": "active", "contactDomain": "aurora-basket.test" }
+  ]
+}

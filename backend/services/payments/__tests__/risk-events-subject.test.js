@@ -67,3 +67,47 @@ describe('payments risk events subject (I3)', () => {
     expect(r.timeline).toBe(4);
   });
 });
+
+describe('P2 writes no new kind of risk event (plan P2 ruling 19)', () => {
+  it('the executor at every mode writes no risk_events row and no seller key; the seller-level tools still count zero', async () => {
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    const { PaymentsExecutor } = await import('../executor.js');
+    const { PAYMENTS_POLICIES } = await import('../policies/payments-pack.js');
+    const { ACTIONS_V1 } = await import('./helpers/actions-v1.js');
+    const dbs = [];
+    for (const mode of ['shadow', 'flag', 'escalate', 'block']) {
+      const db = fakeQueryDb();
+      dbs.push(db);
+      const ex = new PaymentsExecutor({ getDb: () => db, getRegistry: () => ({ get: (id) => ({ ...PAYMENTS_POLICIES.find(p => p.policyId === id), mode }) }), getControls: () => ({ isKillSwitchOn: () => false }), config: ACTIONS_V1, log: () => {} });
+      for (const band of ['grey', 'high', 'critical']) await ex.decide({ checkout: { checkoutId: `CHK-S-${band}`, ts: now, amount: 20, merchantId: MERCHANT, deviceKey: 'dvk_' + 'a'.repeat(32), runId: 'PSIM-S', simulated: true }, score: { value: 70, band }, band, raw: { device_cards_h24: 9 } });
+      expect(db.tables.has('risk_events')).toBe(false);
+      expect(JSON.stringify([...db.tables.values()].flatMap(t => [...t.values()]))).not.toMatch(/sellerId|SLR-PAYSUBJ/);
+    }
+    // A2 (not vacuous): the seller tools read every row the executor wrote at every mode, next to real payments risk rows
+    expect(dbs.every(db => (db.tables.get('pay_actions')?.size ?? 0) > 0)).toBe(true);
+    expect(dbs.some(db => (db.tables.get('pay_holds')?.size ?? 0) > 0)).toBe(true);
+    rows.length = 0;
+    for (let i = 1; i <= 4; i++) rows.push(payRow(i));
+    for (const db of dbs) for (const t of db.tables.values()) for (const { data } of t.values()) rows.push(data);
+    expect(rows.length).toBeGreaterThan(4);
+    const r = await readings();
+    expect([r.repeat, r.correlation, r.timeline]).toEqual([0, 0, 0]);
+  });
+});
+describe('P3 dispute and loss risk events stay merchant-keyed (plan P3 ruling 11)', () => {
+  it('DISPUTE_LOST and LOSS_POSTED rows carry merchantId, no seller key, and the seller-level tools count zero', async () => {
+    const { disputeRiskEventRow } = await import('../disputes/risk-events.js');
+    const at = now;
+    const lost = disputeRiskEventRow('DISPUTE_LOST', { ref: 'PDS-a', merchantId: MERCHANT, at, runId: 'PSIM-S', simulated: true, metadata: { disputeId: 'PDS-a', reasonCategory: 'fraud', amountUsd: 10, decidedBy: 'deadline_missed', extra: 'dropped' } });
+    const posted = disputeRiskEventRow('LOSS_POSTED', { ref: 'PLS-a', merchantId: MERCHANT, at, runId: 'PSIM-S', simulated: true, metadata: { lossId: 'PLS-a', source: 'chargeback_lost', basis: 'deadline_missed', amountUsd: 10, reasonCategory: 'fraud' } });
+    for (const r of [lost, posted]) {
+      expect(r).toMatchObject({ merchantId: MERCHANT, domain: 'payments', riskScore: null });
+      expect(Object.keys(r)).not.toContain('sellerId');
+    }
+    expect(lost.metadata).toEqual({ disputeId: 'PDS-a', reasonCategory: 'fraud', amountUsd: 10, decidedBy: 'deadline_missed' });
+    rows.length = 0;
+    rows.push(lost, posted);
+    const r = await readings();
+    expect([r.repeat, r.correlation, r.timeline]).toEqual([0, 0, 0]);
+  });
+});

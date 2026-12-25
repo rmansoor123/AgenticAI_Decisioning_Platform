@@ -1,0 +1,51 @@
+{
+  "version": "dispute-agent-evidence-v1",
+  "phrases": {
+    "agent_signature": {
+      "verified": [
+        "the agent's request signature was verified",
+        "verified agent signature"
+      ],
+      "not_verified": [
+        "the agent's request signature was not verified",
+        "unverified agent signature"
+      ]
+    },
+    "mandate_signature": {
+      "valid": [
+        "the mandate signature was verified"
+      ],
+      "invalid": [
+        "the mandate signature could not be verified"
+      ]
+    },
+    "mandate_scope": {
+      "in_scope": [
+        "the purchase was within the mandate",
+        "inside the mandate's limits"
+      ],
+      "out_of_scope": [
+        "the request was outside the mandate"
+      ]
+    },
+    "agent_key": {
+      "good": [
+        "no compromise of the agent key is recorded"
+      ],
+      "suspected": [
+        "compromise of the agent key is suspected"
+      ],
+      "compromised": [
+        "the agent key was reported compromised"
+      ]
+    },
+    "charged_account": {
+      "same": [
+        "the charged account is the account the mandate belongs to"
+      ],
+      "different": [
+        "the charged account is not the account the mandate belongs to"
+      ]
+    }
+  }
+}

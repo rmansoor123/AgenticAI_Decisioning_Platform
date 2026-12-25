@@ -127,6 +127,22 @@ const SP_800_63B = [
   u('7.1', 'Session Bindings'), u('7.2', 'Reauthentication'), u('8.1', 'Authenticator Threats'), u('8.2', 'Threat Mitigation Strategies')
 ];
 
+// Payments P4 (plan ruling 21): no PCI DSS or card-network source is in the repository, so every identifier is 'unverified'
+// unless the controller verified it against the primary source (.superpowers/sdd/2026-12-19-payments-4-intelligence/
+// coverage-sources.md; none existed when this was written). Only PCI DSS principal requirement numbers are used (no
+// sub-requirement numbers); network items are program names with catalogue ids of our own, never rule numbers.
+const PCI_DSS = [
+  u('3', 'Protect Stored Account Data'), u('6', 'Develop and Maintain Secure Systems and Software'),
+  u('7', 'Restrict Access to System Components and Cardholder Data by Business Need to Know'),
+  u('8', 'Identify Users and Authenticate Access to System Components'), u('10', 'Log and Monitor All Access to System Components and Cardholder Data'),
+  u('12', 'Support Information Security with Organizational Policies and Programs')
+];
+const CARD_NETWORK_RULES = [
+  u('VISA-VAMP', 'Visa Acquirer Monitoring Program (dispute and fraud monitoring)'),
+  u('MC-ECP', 'Mastercard Excessive Chargeback Program'),
+  u('EMV-3DS-LIABILITY', 'EMV 3-D Secure authentication and the fraud liability shift')
+];
+
 export const FRAMEWORKS = Object.freeze([
   { key: 'owasp_llm_2025', name: 'OWASP Top 10 for LLM Applications', version: '2025', scope: 'complete (10 of 10)',
     source: { url: 'https://genai.owasp.org/llm-top-10/', retrieved: '2026-12-12' }, items: OWASP_LLM },
@@ -143,5 +159,9 @@ export const FRAMEWORKS = Object.freeze([
   { key: 'mitre_attack', name: 'MITRE ATT&CK', version: 'unverified (Enterprise; T1451 Mobile)', scope: 'selected: techniques and mitigations relevant to account takeover',
     source: { note: 'Not verified offline: identifiers and titles are marked unverified until checked against attack.mitre.org (see coverage-sources.md)' }, items: ATTACK },
   { key: 'nist_sp_800_63b', name: 'NIST SP 800-63B — Digital Identity Guidelines: Authentication and Lifecycle Management', version: 'Revision 3 (June 2017, with updates)', scope: 'selected sections relevant to account takeover',
-    source: { note: 'Not verified offline: section numbers and titles are marked unverified until checked against pages.nist.gov/800-63-3/sp800-63b.html (Rev 4 renumbers sections; see coverage-sources.md)' }, items: SP_800_63B }
+    source: { note: 'Not verified offline: section numbers and titles are marked unverified until checked against pages.nist.gov/800-63-3/sp800-63b.html (Rev 4 renumbers sections; see coverage-sources.md)' }, items: SP_800_63B },
+  { key: 'pci_dss', name: 'PCI DSS', version: 'v4.0.1 (unverified)', scope: 'selected principal requirements relevant to stored card data and fraud operations',
+    source: { note: 'Not verified offline: requirement numbers and titles are marked unverified until checked against the PCI SSC document library (see coverage-sources.md). No sub-requirement numbers are used.' }, items: PCI_DSS },
+  { key: 'card_network_rules', name: 'Card network rules (programs)', version: 'unverified', scope: 'program names only; catalogue ids are internal, not network rule numbers',
+    source: { note: 'Not verified offline: program names from general knowledge; verify against current Visa, Mastercard and EMVCo publications (see coverage-sources.md).' }, items: CARD_NETWORK_RULES }
 ]);

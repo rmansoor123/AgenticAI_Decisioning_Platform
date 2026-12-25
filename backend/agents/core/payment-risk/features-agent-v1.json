@@ -1,0 +1,11 @@
+{
+  "version": "pay-agent-features-v1",
+  "description": "Trust result of an automated purchaser, beside pay-features-v1 and never part of the model's input vector. Present only on checkouts that carry an agent request reference. Signals are 0-1; a null signal adds nothing.",
+  "features": [
+    { "id": "kya_present", "description": "1 when the checkout carries an agent request reference" },
+    { "id": "kya_result", "description": "Trust result of the request: verified 0, unverified (also: could not be read) 0.5, invalid 1" },
+    { "id": "kya_mandate_headroom", "description": "Share of the mandate left after this purchase; the signal rises from 0 at 0.1 to 1 at 0; null when unknown" },
+    { "id": "kya_operator_standing", "description": "Standing of the agent's operator: active 0, restricted 0.5, not active 1; null when unknown" },
+    { "id": "kya_hijack_signal", "description": "Hijack level 0-3; the signal is level / 3" }
+  ]
+}

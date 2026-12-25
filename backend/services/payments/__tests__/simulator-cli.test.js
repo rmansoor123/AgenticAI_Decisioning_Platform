@@ -115,4 +115,47 @@ describe('payments:simulate', () => {
     expect(d.initializeDb).not.toHaveBeenCalled();
     expect(d.getStreamingBackend).not.toHaveBeenCalled();
   });
+  it('P3: --disputes is opt-in, --dispute-day-ms is bounded and needs --disputes', () => {
+    expect(parseOptions({ seed: '5' }, NOW)).toMatchObject({ disputes: false, disputeDayMs: 60000 });
+    expect(parseOptions({ seed: '5', disputes: true, 'dispute-day-ms': '2000' }, NOW)).toMatchObject({ disputes: true, disputeDayMs: 2000 });
+    expect(() => parseOptions({ seed: '5', disputes: true, 'dispute-day-ms': '50' }, NOW)).toThrow(/--dispute-day-ms/);
+    expect(() => parseOptions({ seed: '5', 'dispute-day-ms': '2000' }, NOW)).toThrow(/needs --disputes/);
+  });
+  it('P3: a run with --disputes produces the planned chargebacks after the checkouts (sleep injected)', async () => {
+    const d = await deps();
+    const produce = vi.fn(async () => {});
+    d.getStreamingBackend = vi.fn(async () => ({ produce }));
+    const out = []; const err = [];
+    const code = await main(['--seed', '5', '--disputes', '--dispute-day-ms', '100'], { env: { PAYMENTS_HASH_KEY: TEST_KEY }, out: (m) => out.push(m), err: (m) => err.push(m), now: () => NOW, deps: d, sleep: async () => {} });
+    expect(code).toBe(0);
+    const topics = produce.mock.calls.map(c => c[0]);
+    const first = topics.indexOf('payments.disputes');
+    expect(first).toBeGreaterThan(0);
+    expect(topics.slice(first).every(t => t === 'payments.disputes')).toBe(true);
+    expect(out.join('\n')).toMatch(/"disputesProduced":\d+/);
+  });
+});
+
+describe('payments:simulate --cleanup and the payments graph (plan P4 ruling 23)', () => {
+  it('passes a graph only when GRAPH_BACKEND=neo4j and always closes it; without it no graph is created', async () => {
+    const d = await deps();
+    const deleteRun = vi.fn(async () => 4);
+    const close = vi.fn(async () => {});
+    d.createGraph = vi.fn(async () => ({ graph: { deleteRun }, close }));
+    const off = await run(['--cleanup', 'PSIM-5_20261210T1200'], { d });
+    expect(off.code).toBe(0);
+    expect(d.createGraph).not.toHaveBeenCalled();
+    expect(JSON.parse(off.out).deleted).not.toHaveProperty('neo4j');
+    const on = await run(['--cleanup', 'PSIM-5_20261210T1200'], { d, env: { PAYMENTS_HASH_KEY: TEST_KEY, GRAPH_BACKEND: 'neo4j' } });
+    expect(on.code).toBe(0);
+    expect(deleteRun).toHaveBeenCalledWith('PSIM-5_20261210T1200');
+    expect(JSON.parse(on.out).deleted.neo4j).toEqual({ deleted: 4 });
+    expect(close).toHaveBeenCalledTimes(1);
+    deleteRun.mockRejectedValueOnce(Object.assign(new Error('bolt 10.0.0.3'), { code: 'ServiceUnavailable' }));
+    const failed = await run(['--cleanup', 'PSIM-5_20261210T1200'], { d, env: { PAYMENTS_HASH_KEY: TEST_KEY, GRAPH_BACKEND: 'neo4j' } });
+    expect(failed.code).toBe(0);
+    expect(JSON.parse(failed.out).deleted.neo4j).toEqual({ error: 'ServiceUnavailable' });
+    expect(failed.out + failed.err).not.toMatch(/10\.0\.0\.3/);
+    expect(close).toHaveBeenCalledTimes(2);
+  });
 });

@@ -148,7 +148,19 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Red Team Lab', href: '/trust-safety/redteam' },
         { name: 'Governance', href: '/trust-safety/governance' },
         { name: 'Payments Overview', href: '/payments' },
-        { name: 'Payment Checkouts', href: '/payments/checkouts' }
+        { name: 'Payment Checkouts', href: '/payments/checkouts' },
+        { name: 'Payment Disputes', href: '/payments/disputes' },
+        { name: 'Payment Losses', href: '/payments/losses' },
+        { name: 'Payment Campaigns', href: '/payments/campaigns' },
+        { name: 'Payments Benchmark', href: '/payments/benchmark' },
+        { name: 'KYA Overview', href: '/kya' },
+        { name: 'KYA Operators', href: '/kya/operators' },
+        { name: 'KYA Agents & Keys', href: '/kya/agents' },
+        { name: 'KYA Mandates', href: '/kya/mandates' },
+        { name: 'KYA Verifications', href: '/kya/verifications' },
+        { name: 'KYA Agent Farms', href: '/kya/farms' },
+        { name: 'KYA Liability', href: '/kya/liability' },
+        { name: 'KYA Benchmark', href: '/kya/benchmark' }
       ]
     },
     {

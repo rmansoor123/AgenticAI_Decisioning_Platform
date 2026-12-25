@@ -93,7 +93,7 @@ describe('coverage API (plan e Task 9)', () => {
     setSafetyRuntime(baseRuntime({ registry: { list: () => [{ policyId: 'TS-NEW-1', name: 'New' }], get: () => null } }));
     const r = await get('/governance/coverage');
     expect(r.status).toBe(200);
-    expect(r.body.data.frameworks.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001', 'mitre_attack', 'nist_sp_800_63b']);
+    expect(r.body.data.frameworks.map(f => f.key)).toEqual(['owasp_llm_2025', 'owasp_agentic', 'mitre_atlas', 'nist_ai_rmf', 'eu_ai_act', 'iso_42001', 'mitre_attack', 'nist_sp_800_63b', 'pci_dss', 'card_network_rules']);
     expect(r.body.data.errors).toEqual(expect.arrayContaining([{ kind: 'unmapped_subject', subject: { kind: 'policy', id: 'TS-NEW-1' } }]));
   });
 });
@@ -145,6 +145,21 @@ describe('ATO governance through the injected extension (ATO-4 Task 12)', () => 
     expect(['ato', 'marketplace']).toContain(all.latest.scope);
     expect((await get('/governance/fairness?scope=ato')).body.data.history.map(h => h.scope)).toEqual(['ato']);
     expect((await get('/governance/fairness?scope=marketplace')).body.data.latest.scope).toBe('marketplace');
+  });
+  it('every registered scope can be asked for, and the answer names them; an unknown one is ignored (KYA K4)', async () => {
+    const { FairnessStore } = await import('../../../agents/core/safety/governance/fairness-store.js');
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    resetGovernanceExtensions();
+    registerGovernanceExtension({ name: 'x', fairnessScope: { scope: 'extra', load: async () => ({}), rates: ['refuse'], subjectLabel: 'operators' } });
+    const db = fakeQueryDb(); const store = new FairnessStore({ getDb: () => db });
+    const base = { windowStart: '2026-12-05T00:00:00.000Z', windowEnd: '2026-12-12T00:00:00.000Z', windowDays: 7, actor: 't', source: {}, result: { config: {}, totals: {}, dimensions: {}, alerts: [] } };
+    await store.record(base); await store.record({ ...base, scope: 'extra' });
+    setSafetyRuntime(rt(db));
+    const { data } = (await get('/governance/fairness?scope=extra')).body;
+    expect(data.history.map(h => h.scope)).toEqual(['extra']);
+    expect(data.scopes).toEqual(['marketplace', 'ato', 'extra']);
+    expect((await get('/governance/fairness?scope=constructor')).body.data.history).toHaveLength(2);
+    resetGovernanceExtensions();
   });
 });
 

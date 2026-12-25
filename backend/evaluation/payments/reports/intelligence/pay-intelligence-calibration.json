@@ -1,0 +1,388 @@
+{
+  "version": "pay-intelligence-eval-v1",
+  "seeds": [
+    1101,
+    1102,
+    1103,
+    1104,
+    1105,
+    1106
+  ],
+  "heldOut": false,
+  "complete": true,
+  "dataset": {
+    "buyers": 150,
+    "merchants": 20,
+    "minutes": 60,
+    "historyDays": 14
+  },
+  "modelSha256": "4d6eaa17c20f1fdae3581dae5b63122dbef6cffe30f9db0fcff22afe8bd617c1",
+  "modelBands": {
+    "greyFrom": 10,
+    "highFrom": 71
+  },
+  "campaignConfigVersion": "pay-campaign-v1",
+  "actionsVersion": "pay-actions-v2",
+  "weightsVersion": "pay-weights-v0",
+  "checks": {
+    "vectorMismatches": 0,
+    "modelUnavailable": 0,
+    "bandMismatches": 0,
+    "campaignPostureMismatches": 0
+  },
+  "skipped": [],
+  "labels": 69,
+  "model": {
+    "checkouts": 4042,
+    "benign": 3526,
+    "positives": 501,
+    "positivePatterns": [
+      "card_testing",
+      "bin_attack",
+      "stolen_card",
+      "reshipping_ring",
+      "ato_linked_spend"
+    ],
+    "auc": 0.9996,
+    "ap": 0.9978,
+    "perPattern": {
+      "card_testing": {
+        "checkouts": 183,
+        "labels": 6,
+        "auc": 0.9998,
+        "ap": 0.997,
+        "labelDetectedGrey": 1,
+        "labelDetectedHigh": 1
+      },
+      "bin_attack": {
+        "checkouts": 208,
+        "labels": 6,
+        "auc": 1,
+        "ap": 0.9997,
+        "labelDetectedGrey": 1,
+        "labelDetectedHigh": 1
+      },
+      "stolen_card": {
+        "checkouts": 46,
+        "labels": 23,
+        "auc": 0.9961,
+        "ap": 0.9119,
+        "labelDetectedGrey": 1,
+        "labelDetectedHigh": 1
+      },
+      "reshipping_ring": {
+        "checkouts": 45,
+        "labels": 6,
+        "auc": 1,
+        "ap": 0.998,
+        "labelDetectedGrey": 1,
+        "labelDetectedHigh": 1
+      },
+      "friendly_fraud": {
+        "checkouts": 15,
+        "labels": 15,
+        "auc": 0.5542,
+        "ap": 0.0053,
+        "labelDetectedGrey": 0,
+        "labelDetectedHigh": 0
+      },
+      "ato_linked_spend": {
+        "checkouts": 19,
+        "labels": 13,
+        "auc": 1,
+        "ap": 0.9917,
+        "labelDetectedGrey": 1,
+        "labelDetectedHigh": 1
+      }
+    },
+    "benignGreyRate": 0.0133,
+    "benignHighRate": 0.0048,
+    "benignByPersona": {
+      "bulk_digital": {
+        "checkouts": 913,
+        "greyRate": 0.0055,
+        "highRate": 0
+      },
+      "gifter": {
+        "checkouts": 213,
+        "greyRate": 0,
+        "highRate": 0
+      },
+      "household": {
+        "checkouts": 215,
+        "greyRate": 0.0233,
+        "highRate": 0
+      },
+      "new_legit": {
+        "checkouts": 335,
+        "greyRate": 0.0657,
+        "highRate": 0.0507
+      },
+      "privacy": {
+        "checkouts": 175,
+        "greyRate": 0,
+        "highRate": 0
+      },
+      "regular": {
+        "checkouts": 1380,
+        "greyRate": 0.0094,
+        "highRate": 0
+      },
+      "traveller": {
+        "checkouts": 295,
+        "greyRate": 0.0068,
+        "highRate": 0
+      }
+    },
+    "vectorsChecked": 16168,
+    "vectorMismatches": 0,
+    "modelUnavailable": 0
+  },
+  "campaigns": {
+    "detected": 19,
+    "attack": 6,
+    "falseCampaigns": 13,
+    "mixed": 0,
+    "precision": 0.3158,
+    "perLabel": [
+      {
+        "pattern": "bin_attack",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "reshipping_ring",
+        "accounts": 3,
+        "jaccard": 1,
+        "minutesToDetect": 16.7
+      },
+      {
+        "pattern": "card_testing",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "bin_attack",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "reshipping_ring",
+        "accounts": 5,
+        "jaccard": 1,
+        "minutesToDetect": 16
+      },
+      {
+        "pattern": "card_testing",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "bin_attack",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "reshipping_ring",
+        "accounts": 3,
+        "jaccard": 1,
+        "minutesToDetect": 16.2
+      },
+      {
+        "pattern": "card_testing",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "bin_attack",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "reshipping_ring",
+        "accounts": 4,
+        "jaccard": 1,
+        "minutesToDetect": 14.1
+      },
+      {
+        "pattern": "bin_attack",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "reshipping_ring",
+        "accounts": 3,
+        "jaccard": 1,
+        "minutesToDetect": 13.9
+      },
+      {
+        "pattern": "card_testing",
+        "accounts": 2,
+        "jaccard": 0,
+        "minutesToDetect": null
+      },
+      {
+        "pattern": "reshipping_ring",
+        "accounts": 3,
+        "jaccard": 1,
+        "minutesToDetect": 7.7
+      }
+    ],
+    "benignAccountsInCampaignsByPersona": {
+      "household": 39
+    },
+    "ticks": 4796
+  },
+  "boost": {
+    "asConfigured": {
+      "off": {
+        "checkouts": 4042,
+        "benign": 3526,
+        "benignGrey": 333,
+        "benignGreyPer1000": 94.4413,
+        "benignHighPlus": 36,
+        "benignThreeDs": 179,
+        "benignThreeDsPer1000": 50.7657,
+        "boostedCheckouts": 0,
+        "benignBoosted": 0,
+        "fraudBoosted": 0,
+        "fraudBlockedUsd": 0,
+        "fraudBlockedObservedUsd": 0,
+        "fraudBlockedSimulatedUsd": 0,
+        "fraudReviewUsd": 10419.5,
+        "falseDeclines": 0,
+        "falseDeclinesPer1000": 0,
+        "falseDeclineUsd": 0,
+        "benignChallengesPer1000": 50.7657,
+        "benignNetNewChallengesPer1000": 22.405,
+        "benignChallengeFailures": 0,
+        "reviews": 124,
+        "benignReviews": 36
+      },
+      "on": {
+        "checkouts": 4042,
+        "benign": 3526,
+        "benignGrey": 351,
+        "benignGreyPer1000": 99.5462,
+        "benignHighPlus": 36,
+        "benignThreeDs": 185,
+        "benignThreeDsPer1000": 52.4674,
+        "boostedCheckouts": 18,
+        "benignBoosted": 18,
+        "fraudBoosted": 0,
+        "fraudBlockedUsd": 0,
+        "fraudBlockedObservedUsd": 0,
+        "fraudBlockedSimulatedUsd": 0,
+        "fraudReviewUsd": 10419.5,
+        "falseDeclines": 0,
+        "falseDeclinesPer1000": 0,
+        "falseDeclineUsd": 0,
+        "benignChallengesPer1000": 52.4674,
+        "benignNetNewChallengesPer1000": 23.823,
+        "benignChallengeFailures": 0,
+        "reviews": 124,
+        "benignReviews": 36
+      },
+      "benignGreyPer1000": {
+        "off": 94.4413,
+        "on": 99.5462
+      },
+      "benignThreeDsPer1000": {
+        "off": 50.7657,
+        "on": 52.4674
+      },
+      "benignBoostedByPersona": {
+        "household": {
+          "checkouts": 18,
+          "accounts": 15
+        }
+      }
+    },
+    "enforced": {
+      "off": {
+        "checkouts": 4042,
+        "benign": 3526,
+        "benignGrey": 333,
+        "benignGreyPer1000": 94.4413,
+        "benignHighPlus": 36,
+        "benignThreeDs": 179,
+        "benignThreeDsPer1000": 50.7657,
+        "boostedCheckouts": 0,
+        "benignBoosted": 0,
+        "fraudBoosted": 0,
+        "fraudBlockedUsd": 7969.54,
+        "fraudBlockedObservedUsd": 746.38,
+        "fraudBlockedSimulatedUsd": 7223.16,
+        "fraudReviewUsd": 9854.05,
+        "falseDeclines": 9,
+        "falseDeclinesPer1000": 2.5525,
+        "falseDeclineUsd": 937.04,
+        "benignChallengesPer1000": 50.7657,
+        "benignNetNewChallengesPer1000": 22.405,
+        "benignChallengeFailures": 4,
+        "reviews": 97,
+        "benignReviews": 20
+      },
+      "on": {
+        "checkouts": 4042,
+        "benign": 3526,
+        "benignGrey": 351,
+        "benignGreyPer1000": 99.5462,
+        "benignHighPlus": 36,
+        "benignThreeDs": 185,
+        "benignThreeDsPer1000": 52.4674,
+        "boostedCheckouts": 18,
+        "benignBoosted": 18,
+        "fraudBoosted": 0,
+        "fraudBlockedUsd": 7969.54,
+        "fraudBlockedObservedUsd": 746.38,
+        "fraudBlockedSimulatedUsd": 7223.16,
+        "fraudReviewUsd": 9854.05,
+        "falseDeclines": 9,
+        "falseDeclinesPer1000": 2.5525,
+        "falseDeclineUsd": 937.04,
+        "benignChallengesPer1000": 52.4674,
+        "benignNetNewChallengesPer1000": 23.823,
+        "benignChallengeFailures": 4,
+        "reviews": 97,
+        "benignReviews": 20
+      },
+      "fraudBlockedUsd": {
+        "off": 7969.54,
+        "on": 7969.54
+      },
+      "falseDeclines": {
+        "off": 9,
+        "on": 9
+      },
+      "benignChallengesPer1000": {
+        "off": 50.7657,
+        "on": 52.4674
+      }
+    },
+    "bandMismatches": 0
+  },
+  "disclosures": [
+    "simulated_data_only: every checkout, label, persona and issuer result comes from the payments simulator; the numbers measure how separable the simulator's own templates are, not real-world performance.",
+    "onnx_staging_scored_in_process: the committed staging pay-risk-v1 ONNX (sha256 checked against meta.json) is scored in a local Python onnxruntime process, not by Triton; every scored vector is checked against the captured one (vectorMismatches).",
+    "campaign_thresholds_a_priori: the counter and graph thresholds of pay-campaign-v1 were fixed before any evaluation; at most one adjustment round on calibration seeds 1101-1106 is permitted and none has been made.",
+    "3ds_counterfactual_label_derived: as in P2, a TS-PAY-3DS challenge the issuer did not run is answered from the issuer simulator's response tables selected by the ground-truth label (owner for benign and friendly_fraud, impostor otherwise); blocks resting on it are reported as simulated, not observed.",
+    "benign_lookalikes_are_simulator_personas: the benign lookalikes the boost and the campaigns can hit (household, gifter, new_legit, privacy, traveller, ...) are simulator personas with built-in shared infrastructure, not observed customer behaviour."
+  ],
+  "limitations": [
+    "Six seeds: a handful of rings; precision and Jaccard are coarse.",
+    "The boost is measured with the P2 rules (pay-actions-v2): a grey checkout below $100 fires nothing, so the boost changes friction only from $100.",
+    "The model bands (greyFrom / highFrom) were chosen on the calibration seeds 1101-1106, so model grey / high rates on those seeds are in-sample for the bands; only the held-out run 1701-1706 is out of sample.",
+    "TS-PAY-MODEL is in shadow in every replay (as configured): the model is reported beside the rules and never blends here; the blended configuration is the benchmark's rules_model.",
+    "Campaign ticks run every graph.tickMs of simulated time when a checkout passes the boundary (a tick at T sees checkouts before T only), plus one final tick just after the run's last checkout (never before the anchor) for the campaign outcome counts; the final tick cannot boost anything.",
+    "A campaign member is an attack account when any of its checkouts belongs to a ground-truth label (any pattern, friendly fraud included); minutes to detection use the first campaign holding any of the label's accounts and can be negative when an account was already in a campaign before the label began."
+  ]
+}

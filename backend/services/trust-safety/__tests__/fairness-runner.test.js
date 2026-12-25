@@ -149,3 +149,17 @@ describe('ATO scope (ATO-4 Task 12; injected through the governance extensions, 
   });
 });
 
+
+describe('payments scope (Payments P4 Task 11): a scope may carry dimensions and subjects', () => {
+  it('computes with the scope dimensions and counts check.subjectId; the stored result names only those dimensions', async () => {
+    const db = fakeQueryDb();
+    const store = new FairnessStore({ getDb: () => db, now: () => '2026-12-12T15:30:00.000Z' });
+    const checks = Array.from({ length: 30 }, (_, i) => ({ subjectId: `B${i % 6}`, at: '2026-12-10T00:00:00.000Z', wouldBe: i % 3 ? [] : ['three_ds'], effective: [], policyByRate: { three_ds: 'TS-PAY-3DS' }, groups: { country: 'US', card_type: 'credit', account_age: 'y1_2' } }));
+    const load = vi.fn(async () => ({ checks, source: { events: 30, actions: 10, sellersMissing: 0, truncated: false } }));
+    const { audit, result } = await runFairnessAudit({ getDb: () => db, store, now: new Date('2026-12-12T15:30:00Z'), actor: 't', scope: 'payments', scopes: { payments: { load, rates: ['three_ds', 'actioned'], dimensions: ['country', 'card_type', 'account_age'] } } });
+    expect(audit.scope).toBe('payments');
+    expect(Object.keys(result.dimensions)).toEqual(['country', 'card_type', 'account_age']);
+    expect(result.totals.sellers).toBe('1-19');
+    expect(result.dimensions.country.groups[0].status).toBe('ok');   // 30 checks, 6 distinct subjects
+  });
+});

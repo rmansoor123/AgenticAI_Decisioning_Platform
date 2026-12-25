@@ -7,8 +7,8 @@ import { LIABILITY_SHIFT_OUTCOMES } from '../../../agents/core/payment-risk/voca
 
 export const CARD_STATES = Object.freeze(['valid', 'invalid', 'expired', 'cvv_mismatch', 'reported_lost', 'insufficient', 'do_not_honor']);
 const STATE_CODE = Object.freeze({ invalid: '14', expired: '54', cvv_mismatch: 'N7', insufficient: '51', do_not_honor: '05' });
-const OWNER_3DS = Object.freeze([['frictionless', 70], ['challenge_passed', 25], ['abandoned', 4], ['challenge_failed', 1]]);
-const IMPOSTOR_3DS = Object.freeze([['frictionless', 15], ['challenge_passed', 5], ['abandoned', 35], ['challenge_failed', 45]]);
+export const OWNER_3DS = Object.freeze([['frictionless', 70], ['challenge_passed', 25], ['abandoned', 4], ['challenge_failed', 1]]);
+export const IMPOSTOR_3DS = Object.freeze([['frictionless', 15], ['challenge_passed', 5], ['abandoned', 35], ['challenge_failed', 45]]);
 const declined = (responseCode) => ({ decision: 'declined', responseCode, threeDS: 'not_attempted', liabilityShift: false });
 
 export function issuerOutcome(rng, { state, cardCountry, amount, holder }) {

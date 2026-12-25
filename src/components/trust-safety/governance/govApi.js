@@ -12,12 +12,13 @@ export const STATUS_CLASS = {
 export const hasAdminToken = () => loadAdminToken().length > 0
 
 export class GovError extends Error {
-  constructor(message, { status = 0, adminRequired = false, reviewerRequired = false, migrationRequired = false } = {}) {
+  constructor(message, { status = 0, adminRequired = false, reviewerRequired = false, migrationRequired = false, codes = undefined } = {}) {
     super(message)
     this.status = status
     this.adminRequired = adminRequired
     this.reviewerRequired = reviewerRequired
     this.migrationRequired = migrationRequired
+    this.codes = Array.isArray(codes) ? codes : undefined
   }
 }
 
@@ -38,7 +39,7 @@ export async function requestJson(base, path, { method = 'GET', body, admin = fa
   }
   if (!resp.ok || !res?.success) {
     const reviewerRequired = res?.reviewerRequired === true
-    throw new GovError(res?.error || `Request failed (${resp.status})`, { status: resp.status, reviewerRequired, migrationRequired: res?.migrationRequired === true, adminRequired: res?.adminRequired === true || (resp.status === 401 && !reviewerRequired) })
+    throw new GovError(res?.error || `Request failed (${resp.status})`, { status: resp.status, reviewerRequired, migrationRequired: res?.migrationRequired === true, codes: res?.codes, adminRequired: res?.adminRequired === true || (resp.status === 401 && !reviewerRequired) })
   }
   return res.data
 }

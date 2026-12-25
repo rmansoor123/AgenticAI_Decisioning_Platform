@@ -1,0 +1,67 @@
+{
+  "provenance": "self-generated, not RFC-verified",
+  "note": "Produced with Node crypto Ed25519 from the label-derived test key (seed = sha256(\"kya-test-vector:v1:\" + keyLabel), PKCS#8). No RFC 9421 Appendix B.2.6 or RFC 8037 text was readable in the repository or node_modules when the plan was written (plan K1 ruling 4), so these vectors prove only that the signer and verifier agree byte for byte and stay stable; they are not evidence of RFC conformance.",
+  "keys": {
+    "agent-key-1": {
+      "publicJwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "SKri8UbzVYF9OaCaf7Iwl_Yt8a6yoYQg7NsunmUUIpo"
+      },
+      "keyid": "H3kMH6EYvuvcQEMc6EjqWoWSjP87GzGLT4HkK2nF-1Q"
+    },
+    "agent-key-2": {
+      "publicJwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "LEzf3eXkmxCCFRwEMGDnriZ8GrGDa4swBs31JcEurNY"
+      },
+      "keyid": "_sUI6IYSHe1oGY5pOTLmk5J1yDMc1Ul2SKz9u48vv2E"
+    }
+  },
+  "vectors": [
+    {
+      "name": "post-with-body",
+      "keyLabel": "agent-key-1",
+      "request": {
+        "method": "POST",
+        "targetUri": "http://localhost:3001/api/kya/agent/checkout",
+        "signatureAgent": "\"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory\"",
+        "body": "{\"amountCents\":4599,\"category\":\"electronics\",\"checkoutRef\":\"chk_ref_0001\",\"counterparty\":\"cp-0001\",\"currency\":\"USD\",\"mandateId\":\"KMD-AAAAAAAAAAAAAAAA\"}",
+        "created": 1797508800,
+        "expires": 1797508860,
+        "nonce": "bm9uY2UtMDAwMDAwMDAwMDAx"
+      },
+      "expected": {
+        "base": "\"@method\": POST\n\"@target-uri\": http://localhost:3001/api/kya/agent/checkout\n\"signature-agent\": \"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory\"\n\"content-digest\": sha-256=:49fmAWDaWM+wR/uxcDn3HtbGJrSUfZAJl0Hgj4Fo2Kc=:\n\"@signature-params\": (\"@method\" \"@target-uri\" \"signature-agent\" \"content-digest\");created=1797508800;expires=1797508860;nonce=\"bm9uY2UtMDAwMDAwMDAwMDAx\";keyid=\"H3kMH6EYvuvcQEMc6EjqWoWSjP87GzGLT4HkK2nF-1Q\";alg=\"ed25519\"",
+        "headers": {
+          "signature-agent": "\"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory\"",
+          "content-digest": "sha-256=:49fmAWDaWM+wR/uxcDn3HtbGJrSUfZAJl0Hgj4Fo2Kc=:",
+          "signature-input": "sig1=(\"@method\" \"@target-uri\" \"signature-agent\" \"content-digest\");created=1797508800;expires=1797508860;nonce=\"bm9uY2UtMDAwMDAwMDAwMDAx\";keyid=\"H3kMH6EYvuvcQEMc6EjqWoWSjP87GzGLT4HkK2nF-1Q\";alg=\"ed25519\"",
+          "signature": "sig1=:9snIrqX7nwmlnH/2O8b1nYwpuD/jnKYL3GhyJJDS7poAQxTg7IjICV5+37nEYEUlZ+m00kvj3gz6lwHpM35ECw==:"
+        }
+      }
+    },
+    {
+      "name": "get-without-body",
+      "keyLabel": "agent-key-1",
+      "request": {
+        "method": "GET",
+        "targetUri": "http://localhost:3001/api/kya/agent/whoami",
+        "signatureAgent": "\"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory\"",
+        "body": null,
+        "created": 1797508800,
+        "expires": 1797508830,
+        "nonce": "bm9uY2UtMDAwMDAwMDAwMDAz"
+      },
+      "expected": {
+        "base": "\"@method\": GET\n\"@target-uri\": http://localhost:3001/api/kya/agent/whoami\n\"signature-agent\": \"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory\"\n\"@signature-params\": (\"@method\" \"@target-uri\" \"signature-agent\");created=1797508800;expires=1797508830;nonce=\"bm9uY2UtMDAwMDAwMDAwMDAz\";keyid=\"H3kMH6EYvuvcQEMc6EjqWoWSjP87GzGLT4HkK2nF-1Q\";alg=\"ed25519\"",
+        "headers": {
+          "signature-agent": "\"http://localhost:3001/api/kya/operators/KOP-AAAAAAAAAAAAAAAA/key-directory\"",
+          "signature-input": "sig1=(\"@method\" \"@target-uri\" \"signature-agent\");created=1797508800;expires=1797508830;nonce=\"bm9uY2UtMDAwMDAwMDAwMDAz\";keyid=\"H3kMH6EYvuvcQEMc6EjqWoWSjP87GzGLT4HkK2nF-1Q\";alg=\"ed25519\"",
+          "signature": "sig1=:QXfGQ9seuspoXqSpTA9fQnoudhEAKjV4YFBDyJd0D4SGQnU3i0tvspjsy1LOb4dxHpa/EiLxEHp9p2uHKGM5AQ==:"
+        }
+      }
+    }
+  ]
+}

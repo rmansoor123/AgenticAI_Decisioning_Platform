@@ -1,0 +1,16 @@
+{
+  "version": "kya-farm-v2",
+  "note": "Plan K3 rulings R4, R5, S8. Principals of one operator and one run are linked by a shared value of `linkKinds` (never an IP); a farm needs `minPrincipals` of them that carry the evidence of an abuse family (kya-behaviour-v2.json). A farm lists at most `maxMembers` members. Testing: a buyer on the hot device carries the evidence with a declined answer or with `minInstrumentsTried` instruments in a day.",
+  "limits": [
+    "Expect a precision of about 0.91 and a recall of about 0.72: measured on 100 seeds that nobody had used for choosing (2000-2099): precision 0.908 (95 % 0.893-0.925), recall 0.725 (0.693-0.757). The numbers of the development seeds (0.96 and 0.74) are too good. All of it is simulated traffic.",
+    "Precision falls when honest groups share two addresses more often than the simulator lets them: 0.87-0.89, 0.85-0.86 and 0.78-0.81 in three steps of the stress test.",
+    "The rule assumes that people have a device of their own. Agents hosted in one shared cloud browser meet `principals_per_device` for everybody; then only the other conditions are left.",
+    "A public device (a kiosk) is assumed to have one pick-up address and seldom another address that its buyers share; the rest goes to addresses of their own. With two it looks like a farm as soon as its buyers use one code or buy much that sells on.",
+    "Honest businesses it can flag: IT procurement and charities that deliver to two sites, schools with one card, student halls with a shared PC, travel desks with a corporate code, a dropshipper with repeat customers.",
+    "Evasion: a farm that uses one address mostly escapes."
+  ],
+  "linkKinds": ["instrument", "device", "destination"],
+  "minPrincipals": 3,
+  "minInstrumentsTried": 2,
+  "maxMembers": 200
+}

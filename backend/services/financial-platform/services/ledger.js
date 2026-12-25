@@ -12,6 +12,8 @@
  *   PLATFORM_ESCROW   — funds in transit between parties
  *   SETTLEMENT        — bank settlement account
  *   SUSPENSE          — unmatched or disputed funds
+ *   FRAUD_LOSS        — fraud and chargeback losses (expense; payments disputes, write-offs, refunds)
+ *   OPERATOR_RESERVE  — paid in by agent operators; written only through recordWithId (MANAGED_TYPES)
  *
  * Core Principles:
  *   1. Immutable — entries never modified, only corrected with reversals
@@ -23,7 +25,7 @@ import { getDbOps } from '../../../shared/common/database-factory.js';
 
 const ACCOUNT_TYPES = [
   'SELLER_WALLET', 'SELLER_ESCROW', 'SELLER_RESERVE',
-  'PLATFORM_REVENUE', 'PLATFORM_ESCROW', 'SETTLEMENT', 'SUSPENSE'
+  'PLATFORM_REVENUE', 'PLATFORM_ESCROW', 'SETTLEMENT', 'SUSPENSE', 'FRAUD_LOSS', 'OPERATOR_RESERVE'
 ];
 
 const TRANSACTION_TYPES = {
@@ -40,8 +42,19 @@ const TRANSACTION_TYPES = {
   INTEREST_PAYMENT:    { debit: 'PLATFORM_REVENUE',   credit: 'SELLER_WALLET',    description: 'Savings interest paid' },
   FX_CONVERSION:       { debit: 'SELLER_WALLET',      credit: 'SELLER_WALLET',    description: 'Currency conversion' },
   ADJUSTMENT:          { debit: 'SUSPENSE',           credit: 'SELLER_WALLET',    description: 'Manual adjustment' },
+  DISPUTE_OPENED:      { debit: 'SUSPENSE',          credit: 'SETTLEMENT',       description: 'Chargeback amount withdrawn by the issuer, held in suspense pending the dispute' },
+  DISPUTE_LOSS:        { debit: 'FRAUD_LOSS',        credit: 'SUSPENSE',         description: 'Lost or accepted chargeback moved from suspense to fraud loss' },
+  FRAUD_WRITE_OFF:     { debit: 'FRAUD_LOSS',        credit: 'PLATFORM_ESCROW',  description: 'Analyst write-off of an unrecoverable fraud amount' },
+  FRAUD_REFUND:        { debit: 'FRAUD_LOSS',        credit: 'SETTLEMENT',       description: 'Analyst refund of a fraudulent checkout' },
+  OPERATOR_RESERVE_DEPOSIT:   { debit: 'SETTLEMENT',       credit: 'OPERATOR_RESERVE', description: 'Reserve paid in by an agent operator' },
+  OPERATOR_RECOVERY:          { debit: 'OPERATOR_RESERVE', credit: 'FRAUD_LOSS',       description: 'Dispute loss recovered from an operator reserve' },
+  OPERATOR_RECOVERY_REVERSAL: { debit: 'FRAUD_LOSS',       credit: 'OPERATOR_RESERVE', description: 'Recovery returned to the operator reserve' },
   REVERSAL:            { debit: null,                  credit: null,               description: 'Reversal of previous entry' }
 };
+
+export const MANAGED_TYPES = Object.freeze(['OPERATOR_RESERVE_DEPOSIT', 'OPERATOR_RECOVERY', 'OPERATOR_RECOVERY_REVERSAL']);
+const MANAGED_ENTRY_ID_RE = /^LED-KLG-[A-P]{16}$/;
+const managed = () => { throw Object.assign(new Error('managed_type'), { code: 'managed_type' }); };
 
 class FinancialLedger {
   constructor() {
@@ -55,13 +68,26 @@ class FinancialLedger {
    * Record a double-entry transaction.
    * Creates exactly 2 entries: one DEBIT and one CREDIT.
    */
-  async record({ type, sellerId, amount, currency = 'USD', reference, metadata = {}, description }) {
+  async record(input) {
+    // The generic entry point (POST /ledger/record passes the request body) may neither use these types nor name the reserve account.
+    // Compared as strings: a JSON list with one name in it would find the same entry of TRANSACTION_TYPES.
+    if (MANAGED_TYPES.includes(String(input?.type)) || [input?.metadata?.debitAccount, input?.metadata?.creditAccount].map(String).includes('OPERATOR_RESERVE')) managed();
+    return this._write(input, { entryId: `LED-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`, timestamp: new Date().toISOString() });
+  }
+
+  /** The same pair under an id and a time the caller derives, so writing it again replaces the same two rows. MANAGED_TYPES only; no
+   *  route calls it: whoever chooses an id can overwrite a row. */
+  async recordWithId(input, { entryId, timestamp } = {}) {
+    if (!MANAGED_TYPES.includes(input?.type)) managed();
+    if (!MANAGED_ENTRY_ID_RE.test(String(entryId)) || Number.isNaN(Date.parse(timestamp))) throw Object.assign(new Error('entry_id_invalid'), { code: 'entry_id_invalid' });
+    return this._write(input, { entryId, timestamp });
+  }
+
+  async _write({ type, sellerId, amount, currency = 'USD', reference, metadata = {}, description }, { entryId, timestamp }) {
     if (!type || !TRANSACTION_TYPES[type]) throw new Error(`Invalid transaction type: ${type}`);
     if (!amount || amount <= 0) throw new Error('Amount must be positive');
 
     const txType = TRANSACTION_TYPES[type];
-    const entryId = `LED-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-    const timestamp = new Date().toISOString();
     const db_ops = getDbOps();
 
     // Debit entry
@@ -133,6 +159,7 @@ class FinancialLedger {
 
     if (original.length !== 2) throw new Error(`Cannot find balanced pair for ${originalEntryId}`);
 
+    if (original.some(e => MANAGED_TYPES.includes(e.transactionType))) managed();
     const debit = original.find(e => e.entryType === 'DEBIT');
     const credit = original.find(e => e.entryType === 'CREDIT');
 
@@ -309,7 +336,9 @@ class FinancialLedger {
         PLATFORM_REVENUE: 'Fees and commissions earned by platform',
         PLATFORM_ESCROW: 'Funds in transit between buyer and seller',
         SETTLEMENT: 'Bank settlement account for external transfers',
-        SUSPENSE: 'Unmatched or disputed funds pending resolution'
+        SUSPENSE: 'Unmatched or disputed funds pending resolution',
+        FRAUD_LOSS: 'Fraud and chargeback losses (expense)',
+        OPERATOR_RESERVE: 'Reserve paid in by agent operators, spent on recovered dispute losses'
       }[type] || type
     }));
   }
@@ -318,6 +347,8 @@ class FinancialLedger {
     return { ...this.stats };
   }
 }
+
+export { ACCOUNT_TYPES, TRANSACTION_TYPES };
 
 let instance = null;
 export function getLedger() {

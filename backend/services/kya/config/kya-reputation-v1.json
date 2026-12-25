@@ -1,0 +1,9 @@
+{
+  "version": "kya-reputation-v1",
+  "note": "Plan K3 rulings R8, R12. A failure loses half its weight every `halfLifeDays`. Below `minAttributable` checkouts in `windowDays` an operator is unrated. Rate codes are scaled by failures / max(`rateFloor`, checkouts). A rated score under `recommendBelow` recommends a restriction; an analyst decides. The weights are in agents/core/agent-identity/reputation.js.",
+  "halfLifeDays": 30,
+  "windowDays": 90,
+  "minAttributable": 20,
+  "rateFloor": 20,
+  "recommendBelow": 40
+}

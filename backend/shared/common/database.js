@@ -251,7 +251,28 @@ function getIdField(table) {
     pay_cards: 'card_token',
     pay_checkouts: 'checkout_id',
     pay_scores: 'checkout_id',
-    pay_ground_truth: 'label_id'
+    pay_ground_truth: 'label_id',
+    pay_actions: 'action_id',
+    pay_holds: 'hold_id',
+    pay_disputes: 'dispute_id',
+    pay_dispute_evidence: 'evidence_id',
+    pay_losses: 'loss_id',
+    financial_ledger: 'entry_id',
+    pay_campaigns: 'campaign_id',
+    kya_operators: 'operator_id',
+    kya_agents: 'agent_id',
+    kya_keys: 'key_id',
+    kya_principal_credentials: 'credential_id',
+    kya_mandates: 'mandate_id',
+    kya_requests: 'request_id',
+    kya_ground_truth: 'label_id',
+    kya_verifications: 'verification_id',
+    kya_actions: 'action_id',
+    kya_pages: 'page_id',
+    kya_behaviour: 'behaviour_id',
+    kya_campaigns: 'campaign_id',
+    kya_reputation_events: 'event_id',
+    kya_liability: 'liability_id'
   };
   return idFields[table] || 'id';
 }

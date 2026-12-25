@@ -11,10 +11,10 @@ describe('payments topic privacy', () => {
     expect([CHECKOUT_TOPIC, ISSUER_TOPIC, DISPUTES_TOPIC]).toEqual([PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_ISSUER_TOPIC, PAYMENTS_DISPUTES_TOPIC]);
     for (const t of [CHECKOUT_TOPIC, ISSUER_TOPIC, DISPUTES_TOPIC]) expect(isPrivateTopic(t)).toBe(true);
   });
-  it('no payments source names the disputes topic or restates a topic string (P1 never produces disputes)', () => {
+  it('no payments source but the simulator dispute writer and the P3 dispute consumer (and its boot log) name the disputes topic or restates a topic string', () => {
     const files = listSourceFiles(path.join(BACKEND, 'services/payments'));
     expect(files.length).toBeGreaterThan(5);
-    const offenders = files.filter(f => !f.endsWith('constants.js')).filter(f => /DISPUTES_TOPIC|'payments\.(checkout|issuer|disputes)'/.test(readFileSync(f, 'utf8')));
+    const offenders = files.filter(f => !f.endsWith('constants.js') && !['simulator/dispute-writer.js', 'disputes/dispute-ingestion.js', 'payments/boot.js'].some(a => f.endsWith(a))).filter(f => /DISPUTES_TOPIC|'payments\.(checkout|issuer|disputes)'/.test(readFileSync(f, 'utf8')));
     expect(offenders.map(f => path.relative(BACKEND, f))).toEqual([]);
   });
 });

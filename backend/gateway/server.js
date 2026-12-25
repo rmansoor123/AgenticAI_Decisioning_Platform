@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import { safetyCorsDelegate } from './safety-cors.js';
+import { logPathOf } from './request-log.js';
 
 // Prevent crashes from unhandled promise rejections in background agents
 process.on('unhandledRejection', (reason, _promise) => {
@@ -364,6 +365,7 @@ import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-
 import { initSafety } from '../agents/core/safety/bootstrap.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { ATO_PACK } from '../services/ato/policies/ato-pack.js';
+import { registerPaymentsPack } from '../services/payments/policies/register-pack.js';
 import { getEventBus as getSafetyEventBus } from './websocket/event-bus.js';
 import { getSafetyRuntime } from '../agents/core/safety/index.js';
 import { AutoDemoter, startAutoDemotion } from '../agents/core/safety/auto-demotion.js';
@@ -376,14 +378,27 @@ import { startFairnessAudits, runFairnessAudit } from '../services/trust-safety/
 import { governanceFor } from '../services/trust-safety/governance/services.js';
 import { registerGovernanceExtension } from '../services/trust-safety/governance/extensions.js';
 import { atoGovernanceExtension } from '../services/ato/governance/extension.js';
+import { paymentsGovernanceExtension } from '../services/payments/governance/extension.js';
+import { kyaGovernanceExtension } from '../services/kya/governance/extension.js';
 import { startAtoServices, stopAtoServices } from '../services/ato/boot.js';
 import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';
 import { createPaymentsRiskRouter } from '../services/payments/api.js';
+import { createPaymentsIntelligenceRouter } from '../services/payments/intelligence/api.js';
 import { getPaymentsRuntime } from '../services/payments/runtime.js';
+import { createAgentDisputeReader } from '../services/payments/disputes/agent-dispute-view.js';
+import { createAgentEvidencePort } from './agent-evidence-port.js';
+import { startKyaServices, stopKyaServices } from '../services/kya/boot.js';
+import { registerKyaPack } from '../services/kya/policies/register-pack.js';
+import { getKyaRuntime } from '../services/kya/runtime.js';
+import { createKyaIngressRouter } from '../services/kya/ingress.js';
+import { createKyaRouter } from '../services/kya/api.js';
+import { createKyaAnalystRouter } from '../services/kya/analyst-api.js';
+import { createPaymentsDisputesRouter, createPaymentsLossesRouter } from '../services/payments/disputes/api.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
 import { createAtoRecoveryRouter } from '../services/ato/recovery-api.js';
 import { createSimulatedIdentityVerifier } from '../services/ato/simulator/identity-verifier.js';   // injected: boot and recovery must not reach ground truth (label wall)
+import { createSimulatedIssuerDecider } from '../services/payments/simulator/issuer-decision.js';   // injected: production payments modules never import the simulator (label wall)
 import { startAtoSimulatorSchedule, runScheduledTick } from '../services/ato/simulator/scheduler.js';   // injected: boot must not reach ground truth (label wall)
 import { createMessagingRouter } from '../services/trust-safety/messaging/api.js';
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
@@ -463,7 +478,7 @@ app.use((req, res, next) => {
   res.on('finish', () => {
     const duration = Date.now() - start;
     if (process.env.NODE_ENV !== 'production') {
-      console.log(`${req.method} ${req.path} ${res.statusCode} ${duration}ms`);
+      console.log(`${req.method} ${logPathOf(req)} ${res.statusCode} ${duration}ms`);
     }
     try {
       getPlatformReliability().recordRequest({
@@ -487,8 +502,16 @@ if (!db_ops) {
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
 try {
   registerGovernanceExtension(atoGovernanceExtension);   // ATO-4: coverage, controls, fairness scope and the ato-risk-v1 card (injected like the pack)
+  registerGovernanceExtension(paymentsGovernanceExtension);   // Payments P4: coverage, controls, fairness scope and the pay-risk-v1 card
+  registerGovernanceExtension(kyaGovernanceExtension);   // KYA K4: coverage, controls, fairness scope, the kya-risk-v1 card and the liability rule card
   const safetyRuntime = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK, ATO_PACK] });
   if (safetyRuntime) {
+    // Payments P2/P4: PAYMENTS_PACK (5 policies, all shadow: the 4 checkout-friction policies plus P4's scoring-layer
+    // TS-PAY-MODEL; registry 35) through the bootstrap's pack path (mergePacks + registry.register; never overwrites a mode).
+    // A failure leaves payments prevention in its shadow fallback.
+    try { await registerPaymentsPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[payments] PAYMENTS_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
+    // KYA K2/K3: KYA_PACK (5 policies, all shadow: 4 action policies and the scoring policy TS-KYA-MODEL; registry 40). A failure leaves the KYA executor in its shadow fallback.
+    try { await registerKyaPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[kya] KYA_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
     const autoDemoter = new AutoDemoter({
       registry: safetyRuntime.registry,
@@ -947,7 +970,15 @@ app.use('/api/onboarding', sellerOnboardingRouter);
 // /api/ato/security so its own admin gates apply.
 app.use('/api/ato/security/recovery', createAtoRecoveryRouter({ getRecovery: () => getAtoRuntime()?.recovery ?? null, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
 app.use('/api/ato/security', createAtoSecurityRouter({ getDb: getDbOps, getRuntime: getAtoRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));
-app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime }));   // Payments P1: open counts, admin masked checkouts
+// Payments P3: disputes queue + representment actions and losses (admin read token; every action also needs a per-reviewer
+// token). Mounted before /api/payments/risk so their own admin gates apply.
+app.use('/api/payments/risk/disputes', createPaymentsDisputesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
+app.use('/api/payments/risk/losses', createPaymentsLossesRouter({ getRuntime: getPaymentsRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));
+app.use('/api/payments/risk/intelligence', createPaymentsIntelligenceRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime }));   // Payments P4: admin campaigns (key prefixes only), open stored reports
+app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRuntime: getPaymentsRuntime, getRegistry: () => getSafetyRuntime()?.registry ?? null }));   // Payments P1: open counts, admin masked checkouts
+app.use('/api/kya/agent', createKyaIngressRouter({ getRuntime: getKyaRuntime }));   // KYA K1: signed agent ingress (404 ingress_disabled unless KYA_INGRESS_ENABLED=true; 503 while KYA is OFF)
+app.use('/api/kya', createKyaAnalystRouter({ getRuntime: getKyaRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));   // KYA K1: analyst actions (admin token + per-reviewer token)
+app.use('/api/kya', createKyaRouter({ getRuntime: getKyaRuntime }));   // KYA K1: open status / overview (counts), admin reads (masked)
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);
@@ -1203,7 +1234,9 @@ if (process.env.SAFETY_FAIRNESS_AUDITS !== 'false' && getSafetyRuntime()) {
   const fairnessStore = governanceFor(getSafetyRuntime()).fairnessStore;
   startFairnessAudits({ store: fairnessStore, scope: 'marketplace', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'marketplace' }) });
   startFairnessAudits({ store: fairnessStore, scope: 'ato', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'ato' }) });
-  console.log('[safety] fairness audits: weekly windows (marketplace and ATO scopes), checked every 6 h');
+  startFairnessAudits({ store: fairnessStore, scope: 'payments', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'payments' }) });
+  startFairnessAudits({ store: fairnessStore, scope: 'kya', run: () => runFairnessAudit({ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'kya' }) });
+  console.log('[safety] fairness audits: weekly windows (marketplace, ATO, payments and KYA scopes), checked every 6 h');
 }
 
 // ATO-1 identity signals (docs/superpowers/specs/2026-12-12-ato-design.md): Kafka auth.events ingestion + deterministic
@@ -1219,7 +1252,18 @@ await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, get
 // Payments P1 (docs/superpowers/specs/2026-12-16-payments-risk-design.md): Kafka payments.checkout + payments.issuer ingestion
 // with deterministic checkout scoring. Never blocks boot: PAYMENTS_HASH_KEY missing, Kafka down, PAYMENTS_INGESTION=false or
 // migration 026 missing -> ingestion OFF with a code on GET /api/payments/risk/status. Registers no policy (P2).
-await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType });
+// P2: prevention (PAYMENTS_PACK modes from the registry, real SafetyControls; shadow writes would-have records only;
+// PAYMENTS_PREVENTION=false or migration 027 missing -> OFF). The grey-zone agent runs only with PAYMENTS_AGENT_REVIEW=true.
+// P3: disputes (Kafka payments.disputes, deadline sweep, ledger postings, ATO funds_lost mirror; PAYMENTS_DISPUTES=false or migration 028 missing -> OFF). The representment drafter runs only with PAYMENTS_DISPUTE_DRAFTER=true.
+// KYA K2: a checkout with an agentRequestRef asks KYA for its trust result (KYA starts after Payments: read per call).
+// K4: a dispute on an agent's purchase asks KYA for its evidence; while KYA is off or starting the port throws, and Payments tries again.
+await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getAgentTrust: (q) => getKyaRuntime()?.agentTrust?.resolve(q) ?? null, agentEvidence: createAgentEvidencePort({ getRuntime: getKyaRuntime }), createIssuerDecider: createSimulatedIssuerDecider });
+// Know Your Agent K1 (docs/superpowers/specs/2026-12-19-know-your-agent-design.md): operator registry, agent keys, signed
+// agent ingress (RFC 9421-shaped Ed25519, Redis replay store), principal-signed mandates, private kya.* topics and the KYA
+// ingestion monitor. Never blocks boot: KYA_HASH_KEY missing / malformed or migration 030 missing -> KYA OFF with a code on
+// GET /api/kya/status. Payments reads its trust results (getAgentTrust above). The ingress is OFF unless KYA_INGRESS_ENABLED=true.
+// K4: its liability cases read Payments' disputes through the reader (KYA_LIABILITY=false or migration 033 missing -> only they are OFF).
+await startKyaServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, disputeReader: createAgentDisputeReader({ getDb: getDbOps }) });
 
 // Observability
 app.use('/api/observability', observabilityRouter);
@@ -1512,6 +1556,7 @@ process.on('SIGTERM', async () => {
   scanWorker?.stop();
   await stopAtoServices();   // bounded (5 s): stops the simulator schedule, waits for an in-flight auth.events batch, then releases the consumer
   await stopPaymentsServices();   // bounded (5 s): waits for an in-flight batch, then releases both consumers
+  await stopKyaServices();   // bounded (5 s): stops the KYA monitor
   server.close(() => process.exit(0));
 });
 

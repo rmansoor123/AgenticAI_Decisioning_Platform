@@ -47,6 +47,8 @@ export class PlanBuilder {
     });
     events.sort((a, b) => a.tsMs - b.tsMs || a.order - b.order || a.gen - b.gen);
     const labels = this.labels.map((l, i) => ({ labelId: `PGT-${this.tag}-${String(i + 1).padStart(4, '0')}`, runId: this.runId, pattern: l.pattern, checkoutIds: l.refs.map(r => r.checkoutId), simulated: true }));
-    return { events: events.map(({ topic, key, value }) => ({ topic, key, value })), labels };
+    // P3: the finalized checkouts (ids assigned) for the dispute planner; mechanism fields only, never a label.
+    const checkouts = ordered.map(it => ({ checkoutId: it.checkoutId, tsMs: it.tsMs, amount: it.amount, brand: it.card.info?.brand ?? null, issuer: { decision: it.issuer.decision, liabilityShift: it.issuer.liabilityShift === true } }));
+    return { events: events.map(({ topic, key, value }) => ({ topic, key, value })), labels, checkouts };
   }
 }

@@ -29,6 +29,13 @@ import atoPrevention from './023-ato-prevention.js';
 import atoRecovery from './024-ato-recovery.js';
 import atoCampaigns from './025-ato-campaigns.js';
 import paymentsCheckout from './026-payments-checkout.js';
+import paymentsPrevention from './027-payments-prevention.js';
+import paymentsDisputes from './028-payments-disputes.js';
+import paymentsIntelligence from './029-payments-intelligence.js';
+import kyaIdentity from './030-kya-identity.js';
+import kyaVerification from './031-kya-verification.js';
+import kyaBehaviour from './032-kya-behaviour.js';
+import kyaLiability from './033-kya-liability.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -56,7 +63,14 @@ const migrations = [
   { version: '023', name: 'ato-prevention', migration: atoPrevention },
   { version: '024', name: 'ato-recovery', migration: atoRecovery },
   { version: '025', name: 'ato-campaigns', migration: atoCampaigns },
-  { version: '026', name: 'payments-checkout', migration: paymentsCheckout }
+  { version: '026', name: 'payments-checkout', migration: paymentsCheckout },
+  { version: '027', name: 'payments-prevention', migration: paymentsPrevention },
+  { version: '028', name: 'payments-disputes', migration: paymentsDisputes },
+  { version: '029', name: 'payments-intelligence', migration: paymentsIntelligence },
+  { version: '030', name: 'kya-identity', migration: kyaIdentity },
+  { version: '031', name: 'kya-verification', migration: kyaVerification },
+  { version: '032', name: 'kya-behaviour', migration: kyaBehaviour },
+  { version: '033', name: 'kya-liability', migration: kyaLiability }
 ];
 
 /**

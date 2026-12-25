@@ -20,7 +20,7 @@ export function listSourceFiles(dir, { exclude = [] } = {}) {
   return out.sort();
 }
 
-const SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"]([^'"]+)['"]/g;
+const SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"`]([^'"`]+)['"`]/g;
 export function findImports(source) {
   return [...String(source).matchAll(SPEC)].map(m => m[1]);
 }

@@ -1,0 +1,15 @@
+{
+  "version": "pay-prevention-v1",
+  "note": "Declared before any selection run (plan P2 ruling 18). Selection on calibration seeds 1101-1106 only; held-out 1501-1506 evaluated once, never select.",
+  "baseActions": "pay-actions-v1",
+  "grid": { "threeDsMinAmount": [0, 25, 100], "binHoldRawGte": [10, 15, 20] },
+  "objective": { "challengeCostUsd": 2, "reviewCostUsd": 5, "falseDeclineCost": "amount", "legitChallengeFailureCost": "amount" },
+  "constraints": { "challengesPer1000LegitMax": 150, "falseDeclinesPer1000LegitMax": 5 },
+  "limitations": [
+    "Simulated data only: rates measure the simulator's own patterns, not real-world prevention.",
+    "A required 3-D Secure challenge the issuer did not run is answered with the simulator's response tables by holder; real cardholder behaviour differs.",
+    "Stops cannot exceed what the deterministic bands and velocity features detect: P1's held-out stolen_card (0.119) and reshipping_ring (0.205) high-or-above recall is the baseline, not a P2 target.",
+    "Manual review outcomes are unknown: fraud routed to review is reported apart and is not counted as blocked.",
+    "Friendly fraud is a genuine purchase by the card holder; prevention at checkout cannot stop it by construction."
+  ]
+}

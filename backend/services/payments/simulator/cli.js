@@ -19,13 +19,15 @@ import { selectMerchants, writeRun } from './runner.js';
 import { resolveAtoLinkedIps } from './ato-linkage-source.js';
 import { cleanupRun, countRunRows } from './cleanup.js';
 import { summarizeRun } from './report.js';
+import { writeDisputes } from './dispute-writer.js';
+import { DAY_MS_MIN, DAY_MS_MAX } from '../../../agents/core/payment-risk/disputes.js';
 
 export const HARD_MAX_EVENTS = 50000;
 // The run id carries the seed; the pan guard (loose-separator Luhn windows) flags a long seed digit run joined to the
 // 8-digit timestamp, even across '_'. A seed of at most 4 digits keeps every run id under 13 digits in a row.
 export const MAX_SEED = 9999;
 const WAIT_MS = 180000;
-export const USAGE = `Usage: npm run payments:simulate -- --seed N [--buyers 150] [--merchants 20] [--minutes 60] [--history-days 14] [--patterns a,b|none] [--max-events 20000] [--anchor ISO] [--dry-run] [--wait]
+export const USAGE = `Usage: npm run payments:simulate -- --seed N [--buyers 150] [--merchants 20] [--minutes 60] [--history-days 14] [--patterns a,b|none] [--max-events 20000] [--anchor ISO] [--dry-run] [--wait] [--disputes [--dispute-day-ms N]]
        npm run payments:simulate -- --cleanup <runId>
        npm run payments:simulate -- --status <runId>
   --seed N          integer seed 0-${MAX_SEED} (required for a run); the same inputs give the same events
@@ -38,11 +40,13 @@ export const USAGE = `Usage: npm run payments:simulate -- --seed N [--buyers 150
   --anchor ISO      end of the live window (default: now, floored to the minute)
   --dry-run         plan and print the summary; write nothing, no Kafka
   --wait            after producing, wait for the gateway's ingestion and print scores by band and pattern
+  --disputes        also produce the planned chargebacks on the compressed clock (opt-in; the process stays up until the last one)
+  --dispute-day-ms N one simulated day in ms for --disputes (${DAY_MS_MIN}-${DAY_MS_MAX}, default 60000)
   --cleanup RUN     delete the run's checkouts, scores, cards, ground truth and payments risk events
   --status RUN      print the run's row counts per table
   --help, -h        print this and exit (no DB, no Kafka)
 Free: no LLM. Requires PAYMENTS_HASH_KEY, DB_BACKEND=postgres and migration 026; a run also needs STREAMING_BACKEND=kafka.`;
-const FLAGS = Object.freeze({ seed: 'value', buyers: 'value', merchants: 'value', minutes: 'value', 'history-days': 'value', patterns: 'value', 'max-events': 'value', anchor: 'value', 'dry-run': 'boolean', wait: 'boolean', cleanup: 'value', status: 'value' });
+const FLAGS = Object.freeze({ seed: 'value', buyers: 'value', merchants: 'value', minutes: 'value', 'history-days': 'value', patterns: 'value', 'max-events': 'value', anchor: 'value', 'dry-run': 'boolean', wait: 'boolean', disputes: 'boolean', 'dispute-day-ms': 'value', cleanup: 'value', status: 'value' });
 
 function int(v, name, lo, hi, dflt) {
   if (v === undefined) return dflt;
@@ -74,11 +78,13 @@ export function parseOptions(values, nowMs) {
     if (t > nowMs + 60000) throw new Error('--anchor cannot be in the future');
     anchorMs = Math.floor(t / 60000) * 60000;
   }
+  if (values['dispute-day-ms'] !== undefined && values.disputes !== true) throw new Error('--dispute-day-ms needs --disputes');
+  const disputeDayMs = int(values['dispute-day-ms'], 'dispute-day-ms', DAY_MS_MIN, DAY_MS_MAX, 60000);
   return {
     mode: 'run', seed, buyers, patterns, anchorMs,
     merchants: int(values.merchants, 'merchants', 1, 100, 20), minutes: int(values.minutes, 'minutes', 30, 240, 60),
     historyDays: int(values['history-days'], 'history-days', 1, 30, 14), maxEvents: int(values['max-events'], 'max-events', 1, HARD_MAX_EVENTS, 20000),
-    dryRun: values['dry-run'] === true, wait: values.wait === true
+    dryRun: values['dry-run'] === true, wait: values.wait === true, disputes: values.disputes === true, disputeDayMs
   };
 }
 
@@ -87,7 +93,13 @@ async function defaultDeps() {
   return { initializeDb: db.initializeDb, getDbOps: db.getDbOps, getDbBackendType: db.getDbBackendType, getStreamingBackend: streaming.getStreamingBackend, getStreamingBackendType: streaming.getStreamingBackendType };
 }
 
-export async function main(argv = process.argv.slice(2), { env = process.env, out = console.log, err = console.error, now = Date.now, deps = null } = {}) {
+/** The payments graph for a cleanup, and how to close its shared driver (lazy: neo4j is imported only for GRAPH_BACKEND=neo4j). */
+async function defaultCreateGraph() {
+  const [{ Neo4jPaymentsGraph }, { CAMPAIGN_CONFIG }, client] = await Promise.all([import('../campaigns/neo4j-graph.js'), import('../campaigns/config.js'), import('../../../graph/neo4j-client.js')]);
+  return { graph: new Neo4jPaymentsGraph({ getDriver: client.getNeo4jDriver, timeoutMs: CAMPAIGN_CONFIG.graph.txTimeoutMs }), close: () => client.closeNeo4j() };
+}
+
+export async function main(argv = process.argv.slice(2), { env = process.env, out = console.log, err = console.error, now = Date.now, deps = null, sleep = (ms) => new Promise(r => setTimeout(r, ms)) } = {}) {
   let opts;
   try {
     const parsed = parseFlags(argv, FLAGS);
@@ -102,7 +114,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     if (d.getDbBackendType() !== 'postgres') { err('refused: db_backend_not_postgres'); return 1; }
     const getDb = d.getDbOps;
     try { await getDb().count('pay_checkouts'); } catch (e) { err(`refused: ${isMissingPaymentsTable(e) ? 'migration_026_missing' : `db_probe_failed:${errorCode(e)}`}`); return 1; }
-    if (opts.mode === 'cleanup') { out(JSON.stringify({ runId: opts.runId, deleted: await cleanupRun({ getDb, runId: opts.runId }) })); return 0; }
+    if (opts.mode === 'cleanup') {
+      // Plan P4 ruling 23: the run's Neo4j nodes too, only when the payments graph is the configured backend (no driver otherwise)
+      const g = env.GRAPH_BACKEND === 'neo4j' ? await (d.createGraph ?? defaultCreateGraph)() : null;
+      try { out(JSON.stringify({ runId: opts.runId, deleted: await cleanupRun({ getDb, runId: opts.runId, graph: g?.graph ?? null }) })); } finally { await g?.close?.().catch(() => {}); }
+      return 0;
+    }
     if (opts.mode === 'status') { out(JSON.stringify({ runId: opts.runId, rows: await countRunRows({ getDb, runId: opts.runId }) })); return 0; }
     const runId = simRunIdFor(opts.seed, opts.anchorMs);
     const merchants = await selectMerchants({ getDb, count: opts.merchants, seed: opts.seed });
@@ -121,6 +138,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
       const scores = new ScoreStore({ getDb });
       while ((await scores.listByRun(runId)).length < plan.counts.checkouts && now() < end) await new Promise(res => setTimeout(res, 2000));
       out(JSON.stringify(await summarizeRun({ getDb, runId })));
+    }
+    if (opts.disputes) {
+      const last = plan.disputes.at(-1);
+      out(JSON.stringify({ runId, disputesPlanned: plan.disputes.length, dayMs: opts.disputeDayMs, lastInMs: last ? last.delayDays * opts.disputeDayMs : 0 }));
+      const w = await writeDisputes({ plan, dayMs: opts.disputeDayMs, now, sleep, produce: (topic, k, value) => streaming.produce(topic, k, value) });
+      out(JSON.stringify({ runId, disputesProduced: w.produced }));
     }
     return 0;
   } catch (e) {

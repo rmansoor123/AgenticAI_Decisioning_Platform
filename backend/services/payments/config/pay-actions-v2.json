@@ -1,0 +1,53 @@
+{
+  "version": "pay-actions-v2",
+  "note": "Selected by npm run payments:evaluate-prevention -- --select on calibration seeds 1101,1102,1103,1104,1105,1106 (enforced posture, pay-prevention-v1 objective and constraints; the observed-only objective agreed, A24). Held-out seeds never select.",
+  "rules": [
+    {
+      "id": "three_ds",
+      "action": "require_3ds",
+      "bands": [
+        "grey"
+      ],
+      "minAmount": 100
+    },
+    {
+      "id": "review",
+      "action": "manual_review",
+      "bands": [
+        "high"
+      ]
+    },
+    {
+      "id": "decline",
+      "action": "decline",
+      "bands": [
+        "critical"
+      ]
+    },
+    {
+      "id": "velocity_hold",
+      "action": "velocity_hold",
+      "triggers": [
+        {
+          "kind": "device",
+          "feature": "device_cards_h24",
+          "rawGte": 6,
+          "ttlMinutes": 1440
+        },
+        {
+          "kind": "bin",
+          "feature": "bin_small_m15",
+          "rawGte": 20,
+          "ttlMinutes": 60,
+          "smallAmountOnly": true
+        },
+        {
+          "kind": "card",
+          "feature": "declines_card_h24",
+          "rawGte": 3,
+          "ttlMinutes": 1440
+        }
+      ]
+    }
+  ]
+}

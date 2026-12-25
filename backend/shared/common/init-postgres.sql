@@ -762,3 +762,234 @@ CREATE TABLE IF NOT EXISTS pay_ground_truth (
     updated_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_pay_ground_truth_run ON pay_ground_truth ((data->>'runId'));
+
+-- Payments P2 (migration 027): checkout actions and velocity holds (shadow-first; no PAN, keyed hashes only)
+CREATE TABLE IF NOT EXISTS pay_actions (
+    action_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_actions_checkout ON pay_actions ((data->>'checkoutId'));
+CREATE INDEX IF NOT EXISTS idx_pay_actions_ts ON pay_actions ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_pay_actions_policy_ts ON pay_actions ((data->>'policyId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_pay_actions_run ON pay_actions ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS pay_holds (
+    hold_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_holds_target_exp ON pay_holds ((data->>'targetRef'), (data->>'expiresAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_holds_held ON pay_holds ((data->>'heldAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_holds_run ON pay_holds ((data->>'runId'));
+
+-- Payments P3 (migration 028): disputes, evidence, losses and the ledger table (no PAN, keyed hashes only)
+CREATE TABLE IF NOT EXISTS pay_disputes (
+    dispute_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_disputes_checkout ON pay_disputes ((data->>'checkoutId'));
+CREATE INDEX IF NOT EXISTS idx_pay_disputes_state ON pay_disputes ((data->>'state'));
+CREATE INDEX IF NOT EXISTS idx_pay_disputes_opened ON pay_disputes ((data->>'openedAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_disputes_followups ON pay_disputes ((data->>'followUpsDone'));
+CREATE INDEX IF NOT EXISTS idx_pay_disputes_run ON pay_disputes ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS pay_dispute_evidence (
+    evidence_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_dispute_evidence_dispute ON pay_dispute_evidence ((data->>'disputeId'));
+CREATE INDEX IF NOT EXISTS idx_pay_dispute_evidence_run ON pay_dispute_evidence ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS pay_losses (
+    loss_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_losses_ts ON pay_losses ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_pay_losses_checkout ON pay_losses ((data->>'checkoutId'));
+CREATE INDEX IF NOT EXISTS idx_pay_losses_source ON pay_losses ((data->>'source'));
+CREATE INDEX IF NOT EXISTS idx_pay_losses_run ON pay_losses ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS financial_ledger (
+    entry_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_financial_ledger_reference ON financial_ledger ((data->>'reference'));
+CREATE INDEX IF NOT EXISTS idx_financial_ledger_group ON financial_ledger ((data->>'ledgerEntryGroup'));
+
+-- Payments P4 (migration 029): detected campaigns (keyed infrastructure keys only)
+CREATE TABLE IF NOT EXISTS pay_campaigns (
+    campaign_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_status_last ON pay_campaigns ((data->>'status'), (data->>'lastSeenAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_last ON pay_campaigns ((data->>'lastSeenAt'));
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_run ON pay_campaigns ((data->>'runId'));
+CREATE INDEX IF NOT EXISTS idx_pay_campaigns_runids ON pay_campaigns USING GIN ((data->'runIds') jsonb_path_ops);
+
+-- Know Your Agent K1 (migration 030): operators, agents, keys, principal credentials, mandates, the signed-request log, ground truth
+CREATE TABLE IF NOT EXISTS kya_operators (
+    operator_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_operators_status ON kya_operators ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_operators_run ON kya_operators ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_agents (
+    agent_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_agents_operator ON kya_agents ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_agents_status ON kya_agents ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_agents_run ON kya_agents ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_keys (
+    key_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_keys_ref ON kya_keys ((data->>'keyRef'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_operator ON kya_keys ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_agent ON kya_keys ((data->>'agentId'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_status ON kya_keys ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_keys_run ON kya_keys ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_principal_credentials (
+    credential_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_principal_credentials_principal ON kya_principal_credentials ((data->>'principalHash'));
+CREATE INDEX IF NOT EXISTS idx_kya_principal_credentials_status ON kya_principal_credentials ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_principal_credentials_run ON kya_principal_credentials ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_mandates (
+    mandate_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_agent ON kya_mandates ((data->>'agentId'));
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_credential ON kya_mandates ((data->>'credentialId'));
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_status ON kya_mandates ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_mandates_run ON kya_mandates ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_requests (
+    request_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_requests_ts ON kya_requests ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_verdict_ts ON kya_requests ((data->>'verdict'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_agent_ts ON kya_requests ((data->>'agentId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_run ON kya_requests ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_ground_truth (
+    label_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_ground_truth_run ON kya_ground_truth ((data->>'runId'));
+
+-- Know Your Agent K2 (migration 031): checkout verifications, policy actions, pages, the agent reference on Payments checkouts
+CREATE TABLE IF NOT EXISTS kya_verifications (
+    verification_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_checkout ON kya_verifications ((data->>'checkoutId'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_request ON kya_verifications ((data->>'requestId'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_ts ON kya_verifications ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_result_ts ON kya_verifications ((data->>'result'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_operator_ts ON kya_verifications ((data->>'operatorId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_agent_ts ON kya_verifications ((data->>'agentId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_run ON kya_verifications ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_actions (
+    action_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_actions_verification ON kya_actions ((data->>'verificationId'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_policy_ts ON kya_actions ((data->>'policyId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_subject_ts ON kya_actions ((data->>'subjectId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_ts ON kya_actions ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_run ON kya_actions ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_pages (
+    page_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_pages_run ON kya_pages ((data->>'runId'));
+DO $$ BEGIN
+  IF to_regclass('pay_checkouts') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_pay_checkouts_agent_ref ON pay_checkouts ((data->>'agentRequestRef')) WHERE (data->>'agentRequestRef') IS NOT NULL;
+  END IF;
+END $$;
+
+-- Know Your Agent K3 (migration 032): agent behaviour, agent farms, operator reputation events
+CREATE TABLE IF NOT EXISTS kya_behaviour (
+    behaviour_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_ts ON kya_behaviour ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator ON kya_behaviour ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_run ON kya_behaviour ((data->>'runId'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_request ON kya_behaviour ((data->>'requestId'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator_created ON kya_behaviour ((data->>'operatorId'), created_at);
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator_ts ON kya_behaviour ((data->>'operatorId'), (data->>'ts'));
+CREATE TABLE IF NOT EXISTS kya_campaigns (
+    campaign_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_campaigns_operator ON kya_campaigns ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_campaigns_status ON kya_campaigns ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_campaigns_run_ids ON kya_campaigns USING GIN ((data->'runIds'));
+CREATE TABLE IF NOT EXISTS kya_reputation_events (
+    event_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_reputation_events_ts ON kya_reputation_events ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_reputation_events_operator ON kya_reputation_events ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_reputation_events_run ON kya_reputation_events ((data->>'runId'));
+
+-- Know Your Agent K4 (migration 033): liability cases, and the lookups K4 makes in existing tables
+CREATE TABLE IF NOT EXISTS kya_liability (
+    liability_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kya_liability_dispute ON kya_liability ((data->>'disputeId'));
+CREATE INDEX IF NOT EXISTS idx_kya_liability_status ON kya_liability ((data->>'status'), created_at);
+CREATE INDEX IF NOT EXISTS idx_kya_liability_operator ON kya_liability ((data->>'operatorId'), created_at);
+CREATE INDEX IF NOT EXISTS idx_kya_liability_run ON kya_liability ((data->>'runId'));
+CREATE INDEX IF NOT EXISTS idx_kya_requests_reservation ON kya_requests ((data->>'reservationId'), created_at) WHERE (data->>'reservationId') IS NOT NULL;
+DO $$ BEGIN
+  IF to_regclass('financial_ledger') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_financial_ledger_seller ON financial_ledger ((data->>'sellerId'), created_at);
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF to_regclass('pay_disputes') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_pay_disputes_agent_purchase ON pay_disputes ((data->>'agentPurchase'), created_at) WHERE (data->>'agentPurchase') IS NOT NULL;
+  END IF;
+END $$;

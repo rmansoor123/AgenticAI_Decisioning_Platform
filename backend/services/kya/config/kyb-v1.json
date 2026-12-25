@@ -1,0 +1,8 @@
+{
+  "version": "kyb-v1",
+  "synthetic": true,
+  "note": "Deterministic, simulated business verification (plan K1 R6, ruling 12). Every data file is invented; no real registry, sanctions list or WHOIS source is consulted. Results recommend; an analyst decides.",
+  "allowedCountries": ["CA", "DE", "FR", "GB", "IE", "NL", "US"],
+  "minDomainAgeDays": 90,
+  "declineCodes": ["country_not_allowed", "registry_dissolved", "sanctions_hit"]
+}

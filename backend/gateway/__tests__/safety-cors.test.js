@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import cors from 'cors';
-import { isTrustSafetyPath, isMessagingPath, isAtoSecurityPath, isPaymentsRiskPath, safetyCorsDelegate } from '../safety-cors.js';
+import { isTrustSafetyPath, isMessagingPath, isAtoSecurityPath, isPaymentsRiskPath, isKyaIngressPath, isKyaPath, safetyCorsDelegate } from '../safety-cors.js';
 
 describe('isTrustSafetyPath', () => {
   it('matches the safety API case-insensitively', () => {
@@ -86,5 +86,34 @@ describe('isPaymentsRiskPath (Payments P1)', () => {
     let opts;
     safetyCorsDelegate(['http://ui.test'])({ path: '/api/payments/risk/status' }, (_e, o) => { opts = o; });
     expect(opts).toMatchObject({ origin: ['http://ui.test'], allowedHeaders: expect.arrayContaining(['X-Safety-Admin-Token']) });
+  });
+});
+
+describe('KYA CORS (plan K1 ruling 18)', () => {
+  let server, base;
+  beforeAll(async () => {
+    const app = express();
+    app.use(cors(safetyCorsDelegate(['http://ui.test'])));
+    app.get('/api/kya/status', (_q, r) => r.json({}));
+    app.get('/api/kya/agent/whoami', (_q, r) => r.json({}));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise(r => server.once('listening', r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  afterAll(() => new Promise(r => server.close(r)));
+  const acao = async (path, origin, method = 'GET') => (await fetch(base + path, { method, headers: { Origin: origin } })).headers.get('access-control-allow-origin');
+
+  it('matches the KYA paths only', () => {
+    expect(isKyaIngressPath('/api/kya/agent/checkout')).toBe(true);
+    expect(isKyaIngressPath('/API/KYA/AGENT')).toBe(true);
+    expect(isKyaIngressPath('/api/kya/status')).toBe(false);
+    expect(isKyaPath('/api/kya/status')).toBe(true);
+    expect(isKyaPath('/api/kyax')).toBe(false);
+  });
+  it('the ingress sends no CORS headers even to an allowed origin; /api/kya echoes only allowed origins', async () => {
+    expect(await acao('/api/kya/agent/whoami', 'http://ui.test')).toBeNull();
+    expect(await acao('/api/kya/agent/whoami', 'http://ui.test', 'OPTIONS')).toBeNull();
+    expect(await acao('/api/kya/status', 'http://ui.test')).toBe('http://ui.test');
+    expect(await acao('/api/kya/status', 'http://evil.test')).toBeNull();
   });
 });

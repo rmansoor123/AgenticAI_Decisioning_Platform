@@ -1,0 +1,6 @@
+{
+  "version": "kya-actions-v1",
+  "note": "Plan K2 ruling 16: TS-KYA-RESTRICT recommends restricting an operator after `failures` invalid verifications in `windowHours`. The level from which TS-KYA-REVIEW fires is `reviewFromLevel` of the hijack config.",
+  "failures": 5,
+  "windowHours": 24
+}

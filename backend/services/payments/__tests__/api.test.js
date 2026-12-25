@@ -12,6 +12,9 @@ import { checkoutEvent, issuerEvent, TEST_KEY } from './helpers/events.js';
 import { withCheckDigit } from '../../../agents/core/payment-risk/__tests__/helpers/luhn.js';
 import { luhnValid } from '../../../agents/core/payment-risk/pan-guard.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC } from '../constants.js';
+import { CampaignStore } from '../campaigns/store.js';
+import { campaignIdFor } from '../../../agents/core/payment-risk/campaign-ids.js';
+import { createKeyedHasher } from '../../../agents/core/payment-risk/hashing.js';
 
 const TOKEN = 'test-admin-token';
 const NOW = Date.parse('2026-12-10T12:30:00.000Z');
@@ -25,6 +28,11 @@ beforeAll(async () => {
     await ing.ingest(CHECKOUT_TOPIC, checkoutEvent({ eventId: `PCE-TEST-${id}`, checkoutId: `CHK-TEST-${id}`, ts: `2026-12-10T12:0${i}:00.000Z` }));
     await ing.ingest(ISSUER_TOPIC, issuerEvent({ eventId: `PIE-TEST-${id}`, checkoutId: `CHK-TEST-${id}`, ts: `2026-12-10T12:0${i}:02.000Z` }));
   }
+  // Plan P4 (R8): one ACTIVE campaign so the open /overview scan covers the intelligence counts (keys and ids must not leak).
+  const hx = createKeyedHasher(TEST_KEY);
+  const members = ['BYR-OVA', 'BYR-OVB', 'BYR-OVC'].map(b => ({ key: hx.infraKey('account', b), runId: 'PSIM-1_20261210T1200' }));
+  const ship = hx.infraKey('shipping', 'adr_' + 'o'.repeat(32));
+  await new CampaignStore({ getDb: () => db }).upsert({ campaignId: campaignIdFor(ship), status: 'ACTIVE', version: 'pay-campaign-v1', keyId: hx.keyId, members, infrastructure: [{ kind: 'shipping', key: ship }], seedKinds: ['shipping'], checkouts: [{ checkoutId: 'CHK-TEST-000001', runId: 'PSIM-1_20261210T1200' }], firstSeenAt: '2026-12-10T12:00:00.000Z', lastSeenAt: '2026-12-10T12:03:00.000Z', detectedAt: '2026-12-10T12:05:00.000Z', updatedAt: '2026-12-10T12:05:00.000Z', simulated: true });
   const runtime = { ingestionStatus: { enabled: true, reason: null }, ingestion: ing };
   const leaky = { ingestionStatus: { enabled: true, reason: null }, ingestion: { status: () => ({ ingested: 1, keyId: 'abcd1234', secret: TEST_KEY, lastBuyer: 'BYR-ABCDEFGHIJ', rejectedBy: { ok: 1, 'bad <x>': 2 } }) } };
   const missing = { query: async () => { throw Object.assign(new Error('relation "pay_scores" does not exist'), { code: '42P01' }); }, getById: async () => null };
@@ -39,7 +47,7 @@ beforeAll(async () => {
 afterAll(() => server?.close());
 
 const get = (path, token) => fetch(`${base}${path}`, { headers: token ? { 'X-Safety-Admin-Token': token } : {} }).then(async r => ({ status: r.status, body: await r.json() }));
-const LEAK = /CHK-|BYR-|ctok_|cfp_|adr_|dvk_|ipk_|100\.72\.|dfp_|990001|SLR-/;
+const LEAK = /CHK-|BYR-|ctok_|cfp_|adr_|dvk_|ipk_|100\.72\.|dfp_|990001|SLR-|PCX-|PSIM-|pi[acdibs]_/;
 
 describe('open routes', () => {
   it('/status is whitelisted: counts, codes and the key id, never the key or an id', async () => {
@@ -60,6 +68,8 @@ describe('open routes', () => {
     expect(r.status).toBe(200);
     expect(r.body.data.scores.scored).toBe(3);
     expect(r.body.data.checkouts.issuer.approved).toBe(3);
+    expect(r.body.data.intelligence).toEqual({ model: { scored: 0, unavailable: 0, byBand: { low: 0, grey: 0, high: 0 } }, campaigns: { active: 1, closed24h: 0, accountsInActive: 3 }, truncated: false });
+    expect(r.body.data).not.toHaveProperty('intelligenceMigrationRequired');
     expect(JSON.stringify(r.body)).not.toMatch(LEAK);
     for (const bad of ['0', '721', 'x', '1e3']) expect((await get(`/p/overview?hours=${bad}`)).status).toBe(400);
   });
@@ -68,6 +78,30 @@ describe('open routes', () => {
     expect((await get('/missing/overview')).status).toBe(503);
     expect((await get('/missing/checkouts', TOKEN)).status).toBe(503);
     expect((await get('/missing/status')).status).toBe(200);
+  });
+});
+
+describe('/overview intelligence (plan P4 R8): counts only, degrades, never a 500', () => {
+  const overviewWith = async (campaignsFail) => {
+    const db = fakeQueryDb();
+    const wrapped = { ...db, query: async (table, ...a) => { if (table === 'pay_campaigns') throw campaignsFail; return db.query(table, ...a); }, getById: (...a) => db.getById(...a) };
+    const app = express();
+    app.use('/i', createPaymentsRiskRouter({ getDb: () => wrapped, getRuntime: () => null, adminRead: requireSafetyAdminRead({ getToken: () => TOKEN }), now: () => NOW }));
+    const srv = await new Promise(r => { const s2 = app.listen(0, () => r(s2)); });
+    try { return await fetch(`http://127.0.0.1:${srv.address().port}/i/overview?hours=24`).then(async x => ({ status: x.status, body: await x.json() })); } finally { srv.close(); }
+  };
+  it('without migration 029: intelligence null and intelligenceMigrationRequired; the rest still answers', async () => {
+    const r = await overviewWith(Object.assign(new Error('relation "pay_campaigns" does not exist'), { code: '42P01' }));
+    expect(r.status).toBe(200);
+    expect(r.body.data.intelligence).toBeNull();
+    expect(r.body.data.intelligenceMigrationRequired).toBe(true);
+    expect(r.body.data.scores).toBeTruthy();
+  });
+  it('any other campaign read error: intelligence null without the migration flag', async () => {
+    const r = await overviewWith(new Error('connection reset'));
+    expect(r.status).toBe(200);
+    expect(r.body.data.intelligence).toBeNull();
+    expect(r.body.data).not.toHaveProperty('intelligenceMigrationRequired');
   });
 });
 
