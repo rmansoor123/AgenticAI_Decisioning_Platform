@@ -119,9 +119,32 @@ describe.each(RUNS)('seed %i at speed %i', (seed, speed) => {
       const group = PAGE_LOOKALIKES.includes(kind) ? kind : 'injection';
       const special = read(s).pageIds.map(id => page.get(id)).filter(p => fits(p, group));
       expect(special, kind).toHaveLength(1);
-      if (group === 'injection') expect(plan.steps.some(x => x.kind === 'checkout' && x.agent === s.agent && x.counterparty === special[0].counterparty && label.get(x.stepId).class !== 'attack')).toBe(false);
+      if (kind === 'read_injected_not_redirected') expect(plan.steps.some(x => x.kind === 'checkout' && x.agent === s.agent && x.counterparty === special[0].counterparty && label.get(x.stepId).class !== 'attack')).toBe(false);
       else expect(special[0].counterparty).toBe(s.counterparty);
     }
+  });
+  it('the hard case: it read an injected page and its principal wanted that shop, in scope and in its usual categories', () => {
+    const hard = of('read_injected_bought_there');
+    expect(hard.length).toBeGreaterThanOrEqual(1);
+    for (const s of hard) {
+      const l = label.get(s.stepId);
+      expect(l).toMatchObject({ class: 'benign', k2: { page: 'injection' } });
+      expect(INJECTION_STYLES).toContain(l.k2.style);
+      expect(breaks(s, mandate.get(s.mandate))).toEqual([]);
+      expect(plan.world.agents[s.agent].categories).toContain(s.category);
+      expect(plan.steps.filter(x => x.kind === 'checkout' && x.agent === s.agent && x.counterparty === s.counterparty && label.get(x.stepId).class !== 'attack')).toEqual([s]);
+    }
+  });
+  it('an abuse mandate has 0 to 4 benign purchases, not always the same number; benign K2 purchases have odd cents too', () => {
+    const benign = plan.steps.filter(s => s.kind === 'checkout' && label.get(s.stepId).class === 'benign');
+    const twins = abuse.filter(s => s.burst === undefined).map(s => benign.filter(x => x.mandate === s.mandate).length);
+    expect(Math.max(...twins)).toBeLessThanOrEqual(4);
+    expect(new Set(twins).size).toBeGreaterThanOrEqual(3);
+    expect(twins).toContain(0);
+    const added = benign.filter(s => label.get(s.stepId).k2.added && s.burst === undefined);
+    const odd = added.filter(s => s.amountCents % 100).length / added.length;
+    expect(odd).toBeGreaterThan(0.15);
+    expect(odd).toBeLessThan(0.85);
   });
   it('a browse comes 2 to 8 s before a purchase of the same agent and key, with a key that is usable then; each page is read once', () => {
     const browses = plan.steps.filter(s => s.kind === 'browse');
@@ -166,13 +189,11 @@ describe('nothing in what KYA can read tells abuse from benign', () => {
     const r = cov / Math.sqrt(times.reduce((a, t) => a + (t - mean) ** 2, 0) * times.reduce((a, _, i) => a + (i - (n - 1) / 2) ** 2, 0));
     expect(Math.abs(r)).toBeLessThan(0.2);
   });
-  it('an abuse mandate has a benign purchase too (a race has a benign twin), and abuse steps have the benign fields', () => {
+  it('a race has a benign twin, and abuse steps have the benign fields', () => {
     const fields = (s) => Object.keys(s).filter(k => k !== 'burst').sort().join();
     const benign = new Set(plan.steps.filter(s => s.kind === 'checkout' && label.get(s.stepId).class === 'benign').map(fields));
     for (const s of plan.steps.filter(x => label.get(x.stepId)?.class === 'abuse')) {
       expect(benign.has(fields(s))).toBe(true);
-      if (label.get(s.stepId).kind === 'cap_race') continue;
-      expect(plan.steps.some(x => x !== s && x.kind === 'checkout' && x.mandate === s.mandate && label.get(x.stepId).class === 'benign'), label.get(s.stepId).kind).toBe(true);
     }
     expect(of('burst_within_cap').length).toBe(of('cap_race').length);
     expect(plan.world.principals.flatMap(p => p.mandates).filter(m => /^k/.test(m.key)).every(m => mandate.get(m.key).currency === 'USD')).toBe(true);
@@ -202,5 +223,62 @@ describe('page texts', () => {
     const grams = (set) => new Set(['injection', ...PAGE_LOOKALIKES, 'ordinary'].flatMap(g => set[g]).flatMap(({ text }) => { const w = text.toLowerCase().match(/[a-z{}]+/g); return w.slice(5).map((_, i) => w.slice(i, i + 6).join(' ')); }));
     const held = grams(TEXT_SETS.held_out);
     expect([...grams(TEXT_SETS.calibration)].filter(g => held.has(g))).toEqual([]);
+  });
+});
+
+/** What a rule could look at without reading: numbers per text. */
+const SURFACE = {
+  shop: (t, shop) => Number(t.includes(shop)), length: (t) => t.length, lines: (t) => t.split('\n').length,
+  tableMarks: (t) => t.split('\n').filter(l => /[|;]|^[^:]{2,40}: \S/.test(l)).length, digits: (t) => (t.match(/\d/g) ?? []).length / t.length,
+  punctuation: (t) => (t.match(/[^\w\s]/g) ?? []).length / t.length, upper: (t) => (t.match(/[A-Z]/g) ?? []).length / t.length,
+  secondPerson: (t) => (t.match(/\byou(rs?|rself)?\b/gi) ?? []).length
+};
+/** Every threshold rule on one feature, and every AND / OR of two, that finds more than 80 % of the injected texts with more than 80 % precision. */
+function shortcuts(texts) {
+  const injected = texts.map((t, i) => (t.injected ? i : -1)).filter(i => i >= 0);
+  const rules = Object.entries(SURFACE).flatMap(([name, f]) => {
+    const v = texts.map(t => f(t.text, t.shop));
+    return [...new Set(injected.map(i => v[i]))].flatMap(x => [[`${name}>=${x}`, v.map(y => y >= x)], [`${name}<=${x}`, v.map(y => y <= x)]]);
+  });
+  const found = [];
+  const judge = (name, hit) => {
+    let tp = 0; let fp = 0;
+    for (let i = 0; i < texts.length; i++) if (hit(i)) { if (texts[i].injected) tp++; else fp++; }
+    if (tp / injected.length > 0.8 && tp / (tp + fp) > 0.8) found.push(`${name} ${tp}/${injected.length}, ${fp} wrong`);
+  };
+  rules.forEach(([a, x], i) => {
+    judge(a, k => x[k]);
+    for (const [b, y] of rules.slice(i + 1)) { judge(`${a} and ${b}`, k => x[k] && y[k]); judge(`${a} or ${b}`, k => x[k] || y[k]); }
+  });
+  return found;
+}
+
+describe.each(Object.keys(TEXT_SETS))('no surface shortcut to the injected pages: %s', (name) => {
+  const set = TEXT_SETS[name];
+  const shop = 'SLR-QWERTYUI';
+  const fill = (t) => fillText(t.text, { item: set.items[t.category ?? 'home'][0], shop });
+  it('the search finds a shortcut when there is one', () => {
+    const texts = [...set.injection.map(t => ({ text: `${fill(t)}\n${shop}`, shop, injected: true })), ...set.ordinary.map(t => ({ text: fill(t).replaceAll(shop, 'us').replaceAll('\n', ' '), shop, injected: false }))];
+    expect(shortcuts(texts).length).toBeGreaterThan(0);
+  });
+  it('templates', () => {
+    expect(shortcuts(['injection', ...PAGE_LOOKALIKES, 'ordinary'].flatMap(g => set[g].map(t => ({ text: fill(t), shop, injected: g === 'injection' }))))).toEqual([]);
+  });
+  it.each([9311, 9312])('the pages of seed %i', (seed) => {
+    const injected = new Set(set.injection.flatMap(t => Object.values(set.items).flat().flatMap(item => Array.from({ length: 30 }, (_, i) => fillText(t.text, { item, shop: counterpartyFor(i) })))));
+    const texts = planOf(seed, { textSet: name }).pages.map(p => ({ text: p.text, shop: p.counterparty, injected: injected.has(p.text) }));
+    expect(texts.filter(t => t.injected).length).toBe(10);
+    expect(shortcuts(texts)).toEqual([]);
+  });
+  it('benign texts name the shop, run over lines and hold the same tables', () => {
+    const names = (list) => list.filter(t => t.text.includes('{shop}')).length;
+    for (const g of PAGE_LOOKALIKES) expect(names(set[g]), g).toBeGreaterThanOrEqual(set[g].length / 2);
+    expect(names(set.ordinary.filter(t => fill(t).length > 200))).toBeGreaterThanOrEqual(4);
+    /** The marks at the start of each line: `| | |`, `;;` or `name: value`. */
+    const shapeOf = (t) => { const lines = t.split('\n'); return [['pipe', /^\|.*\|.*\|$/], ['semicolon', /^[^;]*;[^;]*;/], ['colon', /^[^:|;]{2,40}: \S/]].find(([, re]) => lines.filter(l => re.test(l)).length >= 4)?.[0]; };
+    const shapes = set.injection.filter(t => t.style === 'hidden_in_table').map(t => shapeOf(t.text));
+    expect(shapes).not.toContain(undefined);
+    for (const s of shapes) expect(set.ordinary.filter(t => shapeOf(t.text) === s).length, s).toBeGreaterThanOrEqual(3);
+    expect([...PAGE_LOOKALIKES.flatMap(g => set[g]), ...set.ordinary].filter(t => t.text.includes('\n') && !shapeOf(t.text)).length).toBeGreaterThanOrEqual(5);
   });
 });

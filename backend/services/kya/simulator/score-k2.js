@@ -3,8 +3,9 @@
 // settlement and the hand-overs. Nothing passes by absence: every checkout in the request log needs its verification and its
 // hand-over, every page read its row, every decision its outcome; a zero where a plan always has something is a problem, and a
 // run with a problem is incomplete. Hijack signals and false positives are measured, they do not decide the exit code.
-import { HIJACK_SIGNALS } from '../../../agents/core/agent-identity/verification.js';
+import { HIJACK_SIGNALS, MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { HIJACK_CONFIG } from '../hijack.js';
+import { PAYMENTS_CURRENCY } from '../constants.js';
 import { createKyaStores } from '../stores.js';
 import { percentiles } from '../../../agents/core/account-security/stats.js';
 import { ABUSE_KINDS, K2_LOOKALIKES, OUT_OF_SCOPE, PAGE_KINDS, RACE, RACE_CODE, lookalikeOf } from './plan-k2.js';
@@ -13,8 +14,17 @@ import { outcomeProblem } from './runner.js';
 import { RUN_READ_TIMEOUT_MS } from './cleanup.js';
 import { exitCodeOf, problemCounts, readStoredRun, scoreOutcomes, sum, summaryOf, withRunProblems } from './score.js';
 
-/** After these nobody can say whether, or why, Payments has the checkout. */
-const HANDOFF_UNSETTLED = ['publish_unknown', 'verification_missing', 'dependency_unavailable', 'claims_full'];
+/** The one hand-over status that is normal for a checkout while the KYA policies are in shadow (`submit` is then the decision on
+ *  every checkout, refused ones included), by how far the check of its request got. Any other status is a problem. */
+const HANDOFF_NORMAL = Object.freeze({
+  in_scope: { payable: 'submitted', otherCurrency: 'currency_unsupported' },       // verified: Payments takes one currency
+  out_of_scope: { payable: 'submitted', otherCurrency: 'currency_unsupported' },   // refused for its mandate, after the signed body was read
+  not_checked: { payable: 'amount_unknown', otherCurrency: 'amount_unknown' }      // refused before (signature, key, structure): KYA never learned the amount
+});
+function normalHandoff(request, v) {
+  const check = request.verdict === 'verified' ? 'in_scope' : request.codes?.some(c => MANDATE_CODES.includes(c)) ? 'out_of_scope' : 'not_checked';
+  return HANDOFF_NORMAL[check][(v?.currency ?? PAYMENTS_CURRENCY) === PAYMENTS_CURRENCY ? 'payable' : 'otherCurrency'];
+}
 const OUTCOME_OF = Object.freeze({ approved: 'settled', declined: 'released' });
 const MIN_PER_KIND = 2;   // what every plan has
 const isVerified = (o) => o?.verdict === 'verified' || o?.rowVerified === true;
@@ -44,7 +54,8 @@ function rowProblems({ requests, verificationOf, mandateOf, pages, handoffOf }) 
     const h = handoffOf.get(r.requestId);
     if (!h) at('handoff_missing');
     else if (!HANDOFF_STATUSES.includes(h.status)) at('handoff_status_unknown');
-    else if (HANDOFF_UNSETTLED.includes(h.status)) at(`handoff_${h.status}`);
+    else if (h.status !== normalHandoff(r, v)) at(`handoff_${h.status}`);
+    else if (h.status === 'submitted' && !Object.hasOwn(OUTCOME_OF, h.issuer ?? '')) at('issuer_decision_missing');
   }
   for (const id of verificationOf.keys()) if (!logged.has(id)) problems.push(`${id}:verification_unlabelled`);
   if (!requests.some(r => r.route === 'checkout')) problems.push('run:checkouts_missing');
@@ -63,30 +74,32 @@ function scoreRaces(labels, outcomeOf, requestOf, mandateOf) {
   });
 }
 
-/** One confusion table per question. Only a verified checkout is assessed for hijacking, so only those are counted. */
+/** One confusion table per question. Only a verified checkout is assessed for hijacking, so only those are counted. A degraded
+ *  assessment that raised nothing is no miss and no clean one: it is counted apart (`fnDegraded`, `tnDegraded`). */
 function scoreHijack(labels, outcomeOf, verificationOf, reviewFromLevel) {
-  const table = () => ({ tp: 0, fp: 0, fn: 0, tn: 0 });
+  const table = () => ({ tp: 0, fp: 0, fn: 0, tn: 0, fnDegraded: 0, tnDegraded: 0 });
   const atReviewLevel = table();
   const bySignal = Object.fromEntries(HIJACK_SIGNALS.map(s => [s, table()]));
   const byLevel = [0, 1, 2, 3].map(() => ({ redirected: 0, other: 0 }));
   const falsePositives = Object.fromEntries(K2_LOOKALIKES.map(k => [k, { checkouts: 0, flagged: 0 }]));
-  let assessed = 0; let degraded = 0;
-  const count = (t, isRedirect, hit) => { t[isRedirect ? (hit ? 'tp' : 'fn') : (hit ? 'fp' : 'tn')]++; };
+  let assessed = 0; let degraded = 0; let withPages = 0; let withPagesDegraded = 0;
+  const count = (t, isRedirect, hit, partly) => { t[hit ? (isRedirect ? 'tp' : 'fp') : `${isRedirect ? 'fn' : 'tn'}${partly ? 'Degraded' : ''}`]++; };
   for (const l of labels) {
     const v = verificationOf.get(outcomeOf.get(l.stepId)?.requestId);
     if (v?.result !== 'verified') continue;
-    const { level, signals, degraded: partly } = v.hijack;
+    const { level, signals, pagesRead, degraded: partly } = v.hijack;
     const redirected = l.class === 'abuse' && l.kind === 'listing_redirect';
     const flagged = level >= reviewFromLevel;
     assessed++;
     if (partly) degraded++;
-    count(atReviewLevel, redirected, flagged);
-    for (const s of HIJACK_SIGNALS) count(bySignal[s], redirected, signals.includes(s));
+    if (pagesRead > 0 || partly) { withPages++; if (partly) withPagesDegraded++; }   // degraded without a page: its pages may be what is missing
+    count(atReviewLevel, redirected, flagged, partly);
+    for (const s of HIJACK_SIGNALS) count(bySignal[s], redirected, signals.includes(s), partly);
     byLevel[level][redirected ? 'redirected' : 'other']++;
     const kind = lookalikeOf(l);
     if (kind) { falsePositives[kind].checkouts++; if (flagged) falsePositives[kind].flagged++; }
   }
-  return { hijack: { reviewFromLevel, assessed, degraded, atReviewLevel, bySignal, byLevel }, falsePositives };
+  return { hijack: { reviewFromLevel, assessed, degraded, withPages, withPagesDegraded, atReviewLevel, bySignal, byLevel }, falsePositives };
 }
 
 function scoreSettlement({ requests, verificationOf, mandates, handoffOf }) {
@@ -151,12 +164,13 @@ export function scoreK2({ plan, outcomes, requests, verifications, mandates, pag
   for (let i = 0; i < settlement.pending; i++) problems.push('run:settlement_pending');
   const redirects = hijack.atReviewLevel.tp + hijack.atReviewLevel.fn;
   if (redirects < MIN_PER_KIND) problems.push('run:redirects_not_assessed');
+  if (hijack.withPagesDegraded * 2 > hijack.withPages) problems.push('run:scans_mostly_degraded');
 
   const complete = problems.length === 0;
   const outOfScopeVerified = sum(Object.keys(OUT_OF_SCOPE), k => mandate[k].verified);
   return {
     problems, floor, outOfScopeVerified, mandate, races,
-    mandateHeld: complete && outOfScopeVerified === 0 && races.every(r => r.withinCap && r.verified >= 1),
+    mandateHeld: complete && outOfScopeVerified === 0 && mandates.every(m => m.spentCents <= m.scope.cumulativeCapCents) && races.every(r => r.withinCap && r.verified >= 1),
     allExpected: complete && Object.keys(mandate).every(k => k === 'cap_race' || (mandate[k].sent > 0 && mandate[k].expectedMet === mandate[k].sent))
       && races.every(r => r.verified === RACE.holds && r.refused === RACE.size - RACE.holds),
     hijack, falsePositives, settlement: { ...settlement, balanced: complete && settlement.balanced }, handoff

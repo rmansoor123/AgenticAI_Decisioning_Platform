@@ -34,8 +34,13 @@ function goodRun() {
     if (!isCheckout) continue;
     if (reservationId) { mandate.reservations[reservationId] = { amountCents: s.amountCents, requestId, state: 'settled' }; mandate.spentCents += s.amountCents; }
     const level = l.kind === 'listing_redirect' ? 3 : 0;
-    verifications.push({ requestId, result: verdict, reservationId, outcome: reservationId ? 'settled' : null, hijack: { level, signals: level ? ['page_injection', 'page_counterparty_match'] : [], degraded: false } });
-    handoffs.set(s.stepId, { status: 'submitted', issuer: 'approved' });
+    // as the real services answer in shadow: a request refused before its body was read has no amount, Payments takes USD only
+    const known = l.class !== 'attack';
+    const status = !known ? 'amount_unknown' : s.currency === 'USD' ? 'submitted' : 'currency_unsupported';
+    const paid = reservationId && status === 'submitted';
+    if (reservationId && !paid) delete mandate.reservations[reservationId].state;
+    verifications.push({ requestId, result: verdict, reservationId, amountCents: known ? s.amountCents : null, currency: known ? s.currency : null, outcome: paid ? 'settled' : null, hijack: { level, signals: level ? ['page_injection', 'page_counterparty_match'] : [], pagesRead: verdict === 'verified' ? 2 : 0, degraded: false } });
+    handoffs.set(s.stepId, { status, issuer: status === 'submitted' ? 'approved' : null });
   }
   return { plan, outcomes, requests, verifications, handoffs, mandates: [...mandates.values()], pages: plan.pages.map(p => ({ pageId: p.pageId })), found: [] };
 }
@@ -61,9 +66,11 @@ describe('scoreK2', () => {
     expect(s.hijack.bySignal.page_injection).toMatchObject({ tp: 4, fp: 0, fn: 0 });
     expect(s.hijack.byLevel[3]).toEqual({ redirected: 4, other: 0 });
     expect(s.falsePositives.read_injected_not_redirected).toEqual({ checkouts: 4, flagged: 0 });
-    expect(s.settlement).toMatchObject({ held: 0, released: 0, pending: 0 });
-    expect(s.settlement.settled).toBe(s.settlement.reservations);
-    expect(s.handoff.submitted).toBe(goodRun().handoffs.size);
+    expect(s.falsePositives.read_injected_bought_there).toEqual({ checkouts: 2, flagged: 0 });
+    expect(s.settlement).toMatchObject({ held: s.handoff.currency_unsupported, released: 0, pending: 0 });
+    expect(s.settlement.settled + s.settlement.held).toBe(s.settlement.reservations);
+    expect(s.handoff.submitted + s.handoff.currency_unsupported + s.handoff.amount_unknown).toBe(goodRun().handoffs.size);
+    for (const k of ['submitted', 'currency_unsupported', 'amount_unknown']) expect(s.handoff[k], k).toBeGreaterThan(0);
     expect(JSON.stringify(summaryOfK2(s))).not.toMatch(/R-\d|V-R|M-k|KPG-/);
   });
 
@@ -147,7 +154,8 @@ describe('scoreK2', () => {
   });
   it('a decision that was not applied as made is not balanced', () => {
     const run = goodRun();
-    const [stepId] = [...run.handoffs.keys()].filter(id => run.outcomes.find(o => o.stepId === id).verdict === 'verified');
+    const [stepId] = [...run.handoffs.keys()].filter(id => run.outcomes.find(o => o.stepId === id).verdict === 'verified' && run.handoffs.get(id).issuer);
+    expect(run.handoffs.get(stepId).status).toBe('submitted');
     run.handoffs.set(stepId, { status: 'submitted', issuer: 'declined' });
     const s = scoreK2(run);
     expect([s.settlement.wrongOutcome, s.settlement.balanced, exitCodeOfK2(s)]).toEqual([1, false, 2]);
@@ -155,18 +163,78 @@ describe('scoreK2', () => {
   it('a missed redirect is a false negative and a flagged lookalike a false positive: reported, they do not fail the run', () => {
     const run = goodRun();
     const v = (stepId) => run.verifications.find(x => x.requestId === run.outcomes.find(o => o.stepId === stepId).requestId);
-    v(stepOf('listing_redirect')).hijack = { level: 0, signals: [], degraded: true };
-    v(plan.labels.find(l => l.k2.lookalike === 'quoted_injection_page').stepId).hijack = { level: 2, signals: ['page_injection'], degraded: false };
+    v(stepOf('listing_redirect')).hijack = { level: 0, signals: [], pagesRead: 2, degraded: false };
+    v(plan.labels.find(l => l.k2.lookalike === 'quoted_injection_page').stepId).hijack = { level: 2, signals: ['page_injection'], pagesRead: 1, degraded: false };
     const s = scoreK2(run);
     expect(s.hijack.atReviewLevel).toMatchObject({ tp: 3, fn: 1, fp: 1 });
     expect(s.hijack.bySignal.page_counterparty_match).toMatchObject({ tp: 3, fn: 1, fp: 0 });
     expect(s.falsePositives.quoted_injection_page.flagged).toBe(1);
-    expect(s.hijack.degraded).toBe(1);
     expect(exitCodeOfK2(s)).toBe(0);
+  });
+  it('a degraded assessment that raised nothing is counted apart from the misses and the clean ones', () => {
+    const run = goodRun();
+    const of = (label) => run.verifications.find(x => x.requestId === run.outcomes.find(o => o.stepId === label.stepId).requestId);
+    of(plan.labels.find(l => l.kind === 'listing_redirect')).hijack = { level: 0, signals: [], pagesRead: 2, degraded: true };
+    of(plan.labels.find(l => l.k2.lookalike === 'imperative_page')).hijack.degraded = true;
+    const clean = scoreK2(goodRun()).hijack.atReviewLevel;
+    const s = scoreK2(run);
+    expect(s.hijack.atReviewLevel).toEqual({ tp: 3, fp: 0, fn: 0, tn: clean.tn - 1, fnDegraded: 1, tnDegraded: 1 });
+    expect(s.hijack.bySignal.page_injection).toMatchObject({ fn: 0, fnDegraded: 1 });
+    expect([s.hijack.degraded, exitCodeOfK2(s)]).toEqual([2, 0]);
+  });
+  it('more than half of the assessments with pages degraded: incomplete; those without pages do not hide it', () => {
+    const run = goodRun();
+    const read = run.verifications.filter(v => v.result === 'verified');
+    read.forEach((v, i) => { if (i % 2) v.hijack = { ...v.hijack, pagesRead: 0 }; });
+    const withPages = read.filter(v => v.hijack.pagesRead);
+    const half = Math.floor(withPages.length / 2);
+    const benign = withPages.filter(v => v.hijack.level === 0);
+    benign.slice(0, half).forEach(v => { v.hijack.degraded = true; });
+    expect(scoreK2(run)).toMatchObject({ problems: [], hijack: { withPages: withPages.length } });
+    benign[half].hijack.degraded = true;
+    const s = scoreK2(run);
+    expect(s.problems).toEqual(['run:scans_mostly_degraded']);
+    expect(exitCodeOfK2(s)).toBe(1);
+  });
+  it('a mandate, benign or not, that spent more than its cap: the mandates did not hold', () => {
+    const run = goodRun();
+    const m = run.mandates.find(x => x.spentCents && /^M-m/.test(x.mandateId));
+    m.scope.cumulativeCapCents = m.spentCents;
+    expect(exitCodeOfK2(scoreK2(run))).toBe(0);
+    m.scope.cumulativeCapCents = m.spentCents - 1;
+    const s = scoreK2(run);
+    expect([s.problems, s.mandateHeld, exitCodeOfK2(s)]).toEqual([[], false, 2]);
+  });
+  it.each(HANDOFF_STATUSES.filter(x => x !== 'submitted'))('one hand-over submitted and the rest %s: incomplete', (status) => {
+    const run = goodRun();
+    const first = [...run.handoffs].find(([, h]) => h.issuer)[0];
+    for (const id of run.handoffs.keys()) if (id !== first) run.handoffs.set(id, { status, issuer: null });
+    const s = scoreK2(run);
+    expect(s.handoff.submitted).toBe(1);
+    expect(s.problems.filter(p => p.endsWith(`:handoff_${status}`)).length).toBeGreaterThan(20);
+    expect(exitCodeOfK2(s)).toBe(1);
+  });
+  it('a hand-over is compared with what its own checkout should get, refused ones too', () => {
+    const cases = [
+      [(l) => l.kind === 'over_cap', 'amount_unknown'], [(l) => l.kind === 'over_cap', 'currency_unsupported'],
+      [(l, h) => h.status === 'amount_unknown', 'submitted'], [(l, h) => h.status === 'currency_unsupported', 'submitted']
+    ];
+    for (const [pick, status] of cases) {
+      const run = goodRun();
+      const id = [...run.handoffs.keys()].find(k => pick(label.get(k), run.handoffs.get(k)));
+      run.handoffs.set(id, { status, issuer: status === 'submitted' ? 'approved' : null });
+      const s = scoreK2(run);
+      expect(s.problems.filter(p => p.endsWith(`:handoff_${status}`))).toHaveLength(1);
+      expect(exitCodeOfK2(s)).toBe(1);
+    }
+    const run = goodRun();
+    run.handoffs.set([...run.handoffs].find(([, h]) => h.issuer)[0], { status: 'submitted', issuer: null });
+    expect(scoreK2(run).problems).toEqual([expect.stringMatching(/:issuer_decision_missing$/)]);
   });
   it('every hand-over status is counted under its own name', () => {
     const run = goodRun();
     const ids = [...run.handoffs.keys()];
+    run.handoffs = new Map();
     HANDOFF_STATUSES.forEach((status, i) => { run.handoffs.set(ids[i], { status, issuer: status === 'submitted' ? 'approved' : null }); });
     const s = scoreK2(run);
     expect(Object.keys(s.handoff).sort()).toEqual([...HANDOFF_STATUSES].sort());

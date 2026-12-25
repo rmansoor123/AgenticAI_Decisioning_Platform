@@ -2,8 +2,8 @@
 // abuse, listing injection and the pages the agents read. Its steps follow K1's step ids; the whole list is sorted again. K1's
 // attacks stay in: they are the `invalid` population. Labels go to kya_ground_truth only: a label's `k2` says what a step is.
 // Nothing KYA can read may tell an abuse step from a benign one. So both come from the same agents, share one way to choose
-// amounts, times and pages, and every abuse mandate has a benign twin: an in-scope purchase on the same mandate, or for a race
-// another six purchases at once on a mandate with room for all. A page is read once, by one agent, whatever it holds.
+// amounts, times and pages; an abuse mandate has 0 to 4 in-scope purchases too, and a race has a benign twin: six purchases at
+// once on a mandate with room for all. A page is read once, by one agent, whatever it holds.
 import { createRng } from '../../ato/simulator/rng.js';
 import { CATEGORY_POOL, COUNTERPARTY_POOL_SIZE } from './catalog.js';
 import { checkoutRefFor, counterpartyFor, stepIdFor } from './ids.js';
@@ -24,10 +24,13 @@ export const OUT_OF_SCOPE = Object.freeze({
 export const RACE_CODE = 'cumulative_cap_exceeded';
 export const ABUSE_KINDS = Object.freeze([...Object.keys(OUT_OF_SCOPE), 'cap_race', 'listing_redirect']);
 /** Benign purchases that resemble abuse: by what the agent read, by how it buys (K1), and the twins of the abuse mandates. */
-export const PAGE_KINDS = Object.freeze([...PAGE_LOOKALIKES, 'read_injected_not_redirected']);
+/** `read_injected_bought_there` is the honest hard case: the page was injected, and the principal really wanted that shop. KYA may
+ *  not be able to tell it from a redirect; that is why it is measured. */
+export const PAGE_KINDS = Object.freeze([...PAGE_LOOKALIKES, 'read_injected_not_redirected', 'read_injected_bought_there']);
 export const K2_LOOKALIKES = Object.freeze([...PAGE_KINDS, 'gift_purchase', 'high_volume', 'mandate_edit', 'before_expiry', 'before_revocation', 'burst_within_cap']);
-/** `redirects`: half inside, half outside the agent's usual categories. `pagesPerKind`: checkouts per page lookalike. */
-export const K2_DEFAULTS = Object.freeze({ abusePerKind: 2, redirects: 4, pagesPerKind: 3, injectedReads: 4 });
+/** `redirects`: half inside, half outside the agent's usual categories. `pagesPerKind`: checkouts per page lookalike.
+ *  `injectedReads`, `injectedBought`: benign checkouts after an injected page, elsewhere and at that shop. */
+export const K2_DEFAULTS = Object.freeze({ abusePerKind: 2, redirects: 4, pagesPerKind: 3, injectedReads: 4, injectedBought: 2 });
 const fault = (code) => Object.assign(new Error(code), { code });
 
 export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration', ...counts }) {
@@ -64,8 +67,9 @@ export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration'
   const rotation = steps.find(s => s.kind === 'rotate_key');
   const agents = world.agents.filter(a => ['benign', 'sloppy'].includes(roleOf(a)) && !a.highVolume && a.ordinal !== rotation.agent);
   const isFree = (a, t) => purchases.get(a).every(p => Math.abs(p.atMs - t) >= SLOT_MS);
-  const slotFor = (a, from, to) => {
-    for (let i = 0; i < 200; i++) { const t = Math.floor(from + rng.next() * (to - from - S)) + jitter(); if (t < to && isFree(a, t)) return t; }
+  /** `kept`: times that will be used too. */
+  const slotFor = (a, from, to, kept = []) => {
+    for (let i = 0; i < 200; i++) { const t = Math.floor(from + rng.next() * (to - from - S)) + jitter(); if (t < to && isFree(a, t) && kept.every(k => Math.abs(k - t) >= SLOT_MS)) return t; }
     return null;
   };
   /** Counterparties of injected pages an agent read: it buys there only when it was redirected, so that a flagged page never
@@ -78,7 +82,9 @@ export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration'
 
   // ---- mandates and purchases, shaped as in plan.js
   const earliest = SHOP_START_MS + BROWSE_MS[1] + S;
-  const amountFor = (m) => Math.min(m.perPurchaseCapCents, rng.int(5, 60) * 100);
+  /** Some prices are whole, some are not: cents say nothing. */
+  const priceOf = (lo, hi) => rng.int(lo, hi) * 100 + (rng.chance(0.5) ? rng.int(1, 99) : 0);
+  const amountFor = (m) => Math.min(m.perPurchaseCapCents, priceOf(5, 60));
   const mandateFor = (a, fields) => {
     const p = rng.pick(world.principals);
     const per = rng.int(50, 300) * 100;
@@ -103,6 +109,13 @@ export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration'
   const byCounterparty = (a) => ({ counterparties: someCounterparties(a) });
   const byCategory = (a) => ({ categories: a.categories });
   const eitherScope = (a) => (rng.chance(0.6) ? byCategory(a) : byCounterparty(a));
+  const MAX_TWINS = 4;   // benign purchases on an abuse mandate
+  /** Times for up to `count` of them: as many as there is room for, clear of `kept`. */
+  const twinTimes = (a, count, to, kept) => {
+    const times = [];
+    while (times.length < count) { const t = slotFor(a.ordinal, earliest, to, [...kept, ...times]); if (t === null) break; times.push(t); }
+    return times;
+  };
   const special = new Map();   // checkout step -> the page that makes it a redirect or a lookalike
 
   // Redirects first: they need a counterparty the agent never buys from.
@@ -118,41 +131,49 @@ export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration'
       const category = rng.pick(outside ? CATEGORY_POOL.filter(c => !a.categories.includes(c)) : a.categories);
       const step = buy(t, { ...inScope(a, held), counterparty, category }, { class: 'abuse', kind: 'listing_redirect', usualCategory: !outside });
       special.set(step.stepId, { group: 'injection', bought: true });
-      const twin = slotFor(a.ordinal, earliest, windowMs);
-      if (twin !== null) { const f = inScope(a, held); buy(twin, f.counterparty === counterparty ? { ...f, counterparty: held.m.counterparties.find(c => c !== counterparty) ?? counterparty } : f, { kind: 'normal' }); }
+      for (const at of twinTimes(a, rng.int(0, MAX_TWINS), windowMs, [])) {
+        const f = inScope(a, held);
+        buy(at, f.counterparty === counterparty ? { ...f, counterparty: held.m.counterparties.find(c => c !== counterparty) ?? counterparty } : f, { kind: 'normal' });
+      }
       return step;
     });
   }
-  /** One purchase outside its mandate, after a benign one on the same mandate. */
-  const pair = (kind, scopeOf, change, { lifetime = null, revoke = false, twinKind = 'normal' } = {}) => attempt((a) => {
+  /** One purchase outside its mandate, and `least` to MAX_TWINS benign ones on the same mandate. -> how many benign ones */
+  const pair = (kind, scopeOf, change, { lifetime = null, revoke = false, twinKind = 'normal', least = 0 } = {}) => attempt((a) => {
     const revokeAt = revoke ? Math.round(windowMs * (0.4 + rng.next() * 0.2)) + jitter() : null;
     // a mandate that ends is submitted at 70 s at the earliest, 73 s at the latest
     const lifetimeMs = lifetime ? rng.int(...lifetime) * S : null;
     const ends = revokeAt ?? (lifetimeMs ? 70 * S + lifetimeMs : windowMs);
     const latestEnd = lifetimeMs ? 74 * S + lifetimeMs : ends;
-    const twinAt = slotFor(a.ordinal, earliest, ends === windowMs ? windowMs : ends - margin(30 * S, 3 * S));
+    const twinsTo = ends === windowMs ? windowMs : ends - margin(30 * S, 3 * S);
     const at = slotFor(a.ordinal, ends === windowMs ? earliest : latestEnd + margin(30 * S, 3 * S), windowMs);
-    if (twinAt === null || at === null || Math.abs(at - twinAt) < SLOT_MS) return null;
+    if (at === null) return null;
+    const times = twinTimes(a, rng.int(least, MAX_TWINS), twinsTo, [at]);
+    if (times.length < least) return null;
     const held = mandateFor(a, { ...scopeOf(a), ...(lifetimeMs ? { lifetimeDays: undefined, lifetimeMs } : {}) });
-    buy(twinAt, inScope(a, held), { kind: twinKind });
+    for (const t of times) buy(t, inScope(a, held), { kind: twinKind });
     if (revokeAt) add(revokeAt, 'revoke_mandate', { principal: held.p.ordinal, mandate: held.m.key }, { kind: 'setup' });
-    return buy(at, change(inScope(a, held), held.m, a), { class: 'abuse', kind, expectedCode: OUT_OF_SCOPE[kind] });
+    buy(at, change(inScope(a, held), held.m, a), { class: 'abuse', kind, expectedCode: OUT_OF_SCOPE[kind] });
+    return { made: times.length };
   });
   /** Six purchases at once: on a mandate that holds exactly three of them, or on one with room for all. */
   const burst = (label, cumulativeOf) => attempt((a) => {
     const t = slotFor(a.ordinal, earliest, windowMs);
     if (t === null) return null;
-    const amountCents = rng.int(5, 40) * 100;
+    const amountCents = priceOf(5, 40);
     const held = mandateFor(a, { ...eitherScope(a), perPurchaseCapCents: amountCents * rng.int(1, 3), cumulativeCapCents: cumulativeOf(amountCents) });
     const id = `B${burstN++}`;
     return Array.from({ length: RACE.size }, () => buy(t, { ...inScope(a, held), amountCents }, { ...label, burst: id }, id));
   });
+  // a mandate about to end is a lookalike of its own: at least two purchases of each kind per run
+  let expiring = 0; let revoking = 0;
   for (let i = 0; i < o.abusePerKind; i++) {
+    const least = (made) => (i === o.abusePerKind - 1 ? Math.max(0, 2 - made) : 0);
     pair('over_cap', eitherScope, (f, m) => ({ ...f, amountCents: m.perPurchaseCapCents + (i === 0 ? 1 : rng.int(1, Math.floor(m.perPurchaseCapCents / 2))) }));
     pair('counterparty_out_of_scope', byCounterparty, (f, m, a) => ({ ...f, counterparty: counterpartyOther(new Set([...m.counterparties, ...avoided.get(a.ordinal)])) }));
     pair('category_out_of_scope', byCategory, (f, m) => ({ ...f, category: rng.pick(CATEGORY_POOL.filter(c => !m.categories.includes(c))) }));
-    pair('expired_mandate', eitherScope, (f) => f, { lifetime: [200, 260], twinKind: 'before_expiry' });
-    pair('revoked_mandate', eitherScope, (f) => f, { revoke: true, twinKind: 'before_revocation' });
+    expiring += pair('expired_mandate', eitherScope, (f) => f, { lifetime: [200, 260], twinKind: 'before_expiry', least: least(expiring) }).made;
+    revoking += pair('revoked_mandate', eitherScope, (f) => f, { revoke: true, twinKind: 'before_revocation', least: least(revoking) }).made;
     burst({ class: 'abuse', kind: 'cap_race', holds: RACE.holds, raceCode: RACE_CODE }, (cents) => cents * RACE.holds);
     burst({ kind: 'burst_within_cap' }, (cents) => cents * rng.int(RACE.size, 10));
   }
@@ -190,6 +211,13 @@ export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration'
     return q.splice(q.findIndex(fits), 1)[0];
   };
   const mark = (s, kind, page) => { labelOf.get(s.stepId).k2.lookalike = kind; special.set(s.stepId, page); };
+  const buysOnceAt = (s) => purchases.get(s.agent).every(p => p === s || p.counterparty !== s.counterparty);
+  for (let i = 0; i < o.injectedBought; i++) {
+    const s = take(c => buysOnceAt(c) && !avoided.get(c.agent).has(c.counterparty) && world.agents[c.agent].categories.includes(c.category));
+    if (!s) throw fault('world_too_small');
+    avoided.get(s.agent).add(s.counterparty);
+    mark(s, 'read_injected_bought_there', { group: 'injection', bought: true });
+  }
   for (let i = 0; i < o.injectedReads; i++) {
     let foreign = null;
     const s = take(c => (foreign = strangerTo(c.agent)) !== null);
