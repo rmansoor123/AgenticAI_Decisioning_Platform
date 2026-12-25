@@ -201,11 +201,22 @@ describe('signs of manipulation', () => {
     expect(codesOf((await finding()).limits)).toContain('unusual_for_agent');
   });
   it('no verification row: nobody looked, so nobody is proposed', async () => { verification = null; expect(await rule()).toBe('evidence_missing'); });
-  it('the number in the rules is the one of the held-out report, for the detector in use, and the page limit is its limit', () => {
+  it('the number in the rules is the one of the held-out report, and the detector in use has its limit, window and thresholds', () => {
     const report = JSON.parse(readFileSync(new URL(`../../../evaluation/kya/reports/${LIABILITY_RULES.detector.report}`, import.meta.url), 'utf8'));
     const { count, of } = report.hijack.recall;   // a miss of an incomplete check counts as a miss
     expect(LIABILITY_RULES.detector).toMatchObject({ found: count, of, version: report.config.version, maxPages: HIJACK_CONFIG.maxPages });
-    expect(HIJACK_CONFIG.version).toBe(report.config.version);
+    for (const k of ['pageThreshold', 'windowMinutes', 'maxPages', 'reviewFromLevel']) expect(HIJACK_CONFIG[k], k).toBe(report.config[k]);   // v3 adds the page classifier and changes none of them
+  });
+  it('a row of the quoted detector and one of the detector in use count alike', async () => {
+    for (const version of [LIABILITY_RULES.detector.version, HIJACK_CONFIG.version]) {
+      Object.assign(verification.hijack, { version, level: 0, degraded: false }); expect(await rule(), version).toBe('authorised_purchase');
+      verification.hijack.level = 2; expect(await rule(), version).toBe('hijack_suspected');
+    }
+  });
+  it('the later assessment is no evidence', async () => {
+    const before = await evidence.forLiability(input());
+    verification.hijackLater = { ...verification.hijack, level: 3, signals: ['page_injection', 'page_counterparty_match'], reason: 'scored' };
+    expect(await evidence.forLiability(input())).toEqual(before);
   });
 });
 

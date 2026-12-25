@@ -169,6 +169,25 @@ describe('KYA stores', () => {
   });
 });
 
+describe('reads for the later assessment (plan K5)', () => {
+  const at = (s) => `2026-12-25T12:00:${s}.000Z`;
+  it('the degraded verifications since a time, newest first, cut at the limit', async () => {
+    const db = fakeQueryDb(); const { verifications } = createKyaStores({ getDb: () => db });
+    for (const [id, s, degraded] of [['V1', '01', true], ['V2', '02', false], ['V3', '03', true], ['V4', '04', true]]) await verifications.put({ verificationId: id, ts: at(s), hijack: { degraded } });
+    const ids = async (...a) => { const r = await verifications.listDegradedSince(...a); return [r.rows.map(v => v.verificationId), r.truncated]; };
+    expect(await ids(at('02'), 10)).toEqual([['V4', 'V3'], false]);
+    expect(await ids(at('01'), 2)).toEqual([['V4', 'V3'], true]);
+    for (const bad of [['yesterday', 5], [at('01'), 0]]) await expect(verifications.listDegradedSince(...bad)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
+  it('an agent\'s rows before a time: later ones do not use up the limit', async () => {
+    const db = fakeQueryDb(); const { requests } = createKyaStores({ getDb: () => db });
+    for (const s of ['01', '02', '03', '04']) await requests.put({ requestId: `R${s}`, ts: at(s), agentId: 'KAG-A' });
+    const { rows, truncated } = await requests.listByAgentSince('KAG-A', at('01'), 2, { before: at('03') });
+    expect([rows.map(r => r.requestId), truncated]).toEqual([['R02', 'R01'], false]);
+    await expect(requests.listByAgentSince('KAG-A', at('01'), 2, { before: 'soon' })).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
+});
+
 describe('the read of a checkout', () => {
   it('the Postgres db has `raw`: without it every checkout would go back to four reads, and nothing would say so', () => {
     expect(typeof db_ops_pg.raw).toBe('function');

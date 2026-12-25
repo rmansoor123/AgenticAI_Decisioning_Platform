@@ -9,10 +9,11 @@
 // is off alone: disabled_by_env (KYA_VERIFICATION=false), migration_031_missing, db_probe_failed:<code>, start_failed:<code> or
 // monitor_off. Behaviour and reputation (plan K3) need the verification and migration 032 and are off alone too (the farm job with them): disabled_by_env
 // (KYA_INTELLIGENCE=false), verification_off, migration_032_missing, db_probe_failed:<code> or config_invalid:<code>. Farms are found without Neo4j; their graph
-// needs GRAPH_BACKEND=neo4j. Liability (plan K4) needs only the core, migration 033 and a reader of Payments' disputes (`disputeReader`, passed in by the gateway) and is
+// needs GRAPH_BACKEND=neo4j. The page classifier (plan K5) is asked in the background unless KYA_STEER_CLASSIFIER=false; nothing here waits for the safety lab. Liability (plan K4) needs only the core, migration 033 and a reader of Payments' disputes (`disputeReader`, passed in by the gateway) and is
 // off alone: disabled_by_env (KYA_LIABILITY=false), dispute_reader_missing, migration_033_missing, db_probe_failed:<code> or config_invalid:<code>; the agent evidence for Payments
 // (runtime.liability.evidence) is there in the first four cases too. The model kya-risk-v1 needs TRITON_URL and its placed file; without them the rows have no score and nothing else changes. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
 import { readFileSync } from 'fs';
+import { createPageScoreClient, createSafetyLabClient } from '../../agents/core/safety/layers/safety-lab-client.js';
 import { resolveKyaHashKey } from './hash-key.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
 import { KYA_K3_TABLES, isMissingK3Table } from './k3-tables.js';
@@ -80,7 +81,7 @@ function modelNote({ intelligence }) {
   return model ? `, model ${model.enabled ? 'on' : `OFF: ${model.reason}`}` : '';
 }
 
-async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadLiability = () => import('./liability/boot.js'), disputeReader = null, loadNeo4j = () => import('../../graph/neo4j-client.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
+async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadLiability = () => import('./liability/boot.js'), disputeReader = null, loadNeo4j = () => import('../../graph/neo4j-client.js'), loadConfig = loadIngressConfig, createPageScore = () => createPageScoreClient({ labClient: createSafetyLabClient() }), clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
   const step = (work) => withTimeout(Promise.resolve().then(work), stepTimeoutMs, 'kya_boot_timeout');
   const key = resolveKyaHashKey(env);
   if (!key.ok) return offRuntime(key.reason);
@@ -99,7 +100,7 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
     const config = await step(loadConfig);
     mod = await step(loadServices);
     if (typeof mod?.buildKyaServices !== 'function') throw fault('services_module_invalid');
-    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit: () => safety()?.audit ?? null, getSafetyRuntime: safety, simRunTags: runTagsEnabled(env), clock });
+    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit: () => safety()?.audit ?? null, getSafetyRuntime: safety, simRunTags: runTagsEnabled(env), clock, pageScoreClient: steerEnabled(env) ? createPageScore() : null });
     if (!built?.verifier || !built.services?.stores || !built.nonceStore) throw fault('services_module_invalid');
   } catch (err) { return offRuntime(`config_invalid:${safeErrorCode(err)}`); }
 
@@ -115,7 +116,7 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   const k2 = buildVerification({ off: k2Off, mod, getDb, services: built.services, getSafetyRuntime: safety, clock, observers });
   const k3 = await buildIntelligence({ off: k3Off ?? (k2.status.enabled ? null : 'verification_off'), step, env, loadIntelligence, loadNeo4j, getDb, services: built.services, verification: k2.verification, ...redis, getSafetyRuntime: safety, clock });
   Object.assign(runtime, { intelligence: k3.intelligence, intelligenceStatus: k3.status });
-  Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores, verification: k2.verification, settlement: k2.settlement }));
+  Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores, verification: k2.verification, settlement: k2.settlement, steer: built.services.steer }));
   runtime.verificationStatus = k2.status;
   const k4 = await buildLiability({ step, loadLiability, env, getDb, services: built.services, k2Off, disputeReader, getAudit: () => safety()?.audit ?? null, clock });
   Object.assign(runtime, { liability: k4.liability, liabilityStatus: k4.status });
@@ -138,6 +139,8 @@ async function buildLiability({ step, loadLiability, k2Off, ...deps }) {
     return await startLiability({ ...deps, step, ...(k2Off === 'migration_031_missing' ? { verificationOf: async () => null } : {}) });
   } catch (err) { return { liability: null, status: { enabled: false, reason: `config_invalid:${safeErrorCode(err)}` } }; }
 }
+
+const steerEnabled = (env) => String(env.KYA_STEER_CLASSIFIER ?? 'true').toLowerCase() !== 'false';
 
 /** Why verification cannot run (a reason), or null. Migration 031 is its own: K1 runs without it. */
 async function verificationOff({ env, getDb, step }) {
@@ -184,13 +187,13 @@ async function redisAccess({ getRedis, isRedisAvailable, loadRedis, step }) {
   return { getRedis, isRedisAvailable };
 }
 
-function startMonitor(mine, { env, streaming, mod, stores, verification, settlement }) {
+function startMonitor(mine, { env, streaming, mod, stores, verification, settlement, steer }) {
   const off = (reason) => ({ monitor: null, monitorStatus: { enabled: false, reason } });
   if (!streaming) return off('kafka_unavailable');
   if (String(env.KYA_STREAM_MONITOR ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
   if (mine.cancelled) return off('stopped');
   try {
-    const monitor = mod.createKyaMonitor({ stores, streaming, verification, settlement });
+    const monitor = mod.createKyaMonitor({ stores, streaming, verification, settlement, steer });
     monitor.start();
     return { monitor, monitorStatus: { enabled: true, reason: null } };
   } catch (err) { return off(`start_failed:${safeErrorCode(err)}`); }

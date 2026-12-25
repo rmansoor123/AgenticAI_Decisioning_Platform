@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createSafetyLabClient, createNliClient, SafetyLabError, isNoModel } from '../layers/safety-lab-client.js';
+import { getAllCircuitBreakerStates } from '../../circuit-breaker.js';
+import { createSafetyLabClient, createNliClient, createPageScoreClient, PAGE_SCORE_TIMEOUT_MS, SafetyLabError, isNoModel } from '../layers/safety-lab-client.js';
 
 const res = (status, body) => new Response(body === undefined ? 'not json' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const fetchReturning = (...items) => {
@@ -157,6 +158,36 @@ describe('createNliClient', () => {
     const nli = createNliClient({ labClient: { nliClassify: async () => { throw new Error('boom'); } }, breaker: b });
     await expect(nli.classify({ premise: 'p', hypothesis: 'h' })).rejects.toThrow('boom');
     expect(b.recordFailure).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('page scores (kya k5)', () => {
+  const PAGES = [{ id: 'KPG-A', text: 'SECRET words' }];
+  it('posts the pages and waits longer than the lab may work', async () => {
+    const answer = { modelId: 'KPPG-1', headSha256: 'f', results: [] }; const fetchImpl = fetchReturning(res(200, answer), res(200, answer));
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const lab = createSafetyLabClient({ baseUrl: 'http://lab', fetchImpl });
+    expect(await lab.pageScore(PAGES)).toEqual(answer);
+    await lab.pageScore(PAGES, { timeoutMs: 5 });
+    expect(timeout.mock.calls.map(c => c[0])).toEqual([PAGE_SCORE_TIMEOUT_MS, 5]);
+    expect(PAGE_SCORE_TIMEOUT_MS).toBe(210000);
+    expect([fetchImpl.mock.calls[0][0], JSON.parse(fetchImpl.mock.calls[0][1].body)]).toEqual(['http://lab/kya/page-score', { pages: PAGES }]);
+    timeout.mockRestore();
+  });
+  it('no model, a busy lab and a refused input never trip its breaker; every other failure counts', async () => {
+    for (const [code, failures] of [['no_model', 0], ['page_score_busy', 0], ['invalid_input', 0], ['unreachable', 1], ['timeout', 1], ['admission_refused', 1], ['page_score_timeout', 1]]) {
+      const b = breaker();
+      const client = createPageScoreClient({ labClient: { pageScore: async () => { throw new SafetyLabError('x', { code }); } }, breaker: b });
+      await expect(client.pageScore(PAGES)).rejects.toMatchObject({ code });
+      expect([code, b.recordFailure.mock.calls.length]).toEqual([code, failures]);
+    }
+  });
+  it('has a breaker of its own and asks nobody while it is open', async () => {
+    const pageScore = vi.fn();
+    await expect(createPageScoreClient({ labClient: { pageScore }, breaker: breaker(true) }).pageScore(PAGES)).rejects.toMatchObject({ code: 'circuit_open' });
+    expect(pageScore).not.toHaveBeenCalled();
+    await createPageScoreClient({ labClient: { pageScore } }).pageScore(PAGES);
+    expect(getAllCircuitBreakerStates().map(s => s.name)).toContain('kya:page-score');
   });
 });
 

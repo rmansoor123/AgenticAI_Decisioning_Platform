@@ -11,13 +11,16 @@ import { MANDATE_LIMITS, RESERVATION_OUTCOMES, canonicalMandateBytes, mandateDig
 import { keyStatusCodes } from '../../../agents/core/agent-identity/key-status.js';
 import { MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { classOf, isKnownCode, trustResultOf } from '../../../agents/core/agent-identity/reason-codes.js';
-import { OUTSIDE_MANDATE_CODES, POLICY_CHOICE_CODES } from '../../../agents/core/agent-identity/liability.js';
+import { LIABILITY_RULES, OUTSIDE_MANDATE_CODES, POLICY_CHOICE_CODES } from '../../../agents/core/agent-identity/liability.js';
 import { HIJACK_CONFIG } from '../hijack.js';
 import { mandateIdFor, requestIdOfCheckout } from '../ids.js';
 import { REQUEST_ID_RE } from '../constants.js';
 
 /** K2 levels: 1 = unusual intent only, 2 and 3 = the agent read an injected page or bought where a flagged page sent it. */
 export const HIJACK_LEVEL_MIN = 2;
+/** The detector whose result the findings quote, and the one in use (plan K5): its layers and thresholds are the same, the page classifier
+ *  only adds to them, so what a row of either says is worth no less than the quoted number. */
+const DETECTORS = [LIABILITY_RULES.detector.version, HIJACK_CONFIG.version];
 const BAD_SIGNATURE = ['signature_invalid', 'keyid_mismatch', 'content_digest_mismatch', 'key_not_found', 'unknown_key'];
 const DEAD_KEY = ['key_revoked', 'key_expired', 'key_not_yet_valid', 'key_rotated_out', 'key_not_active'];
 /** Policy refusals whose paid counterparty is compared with the signed list too (U25); of another agent's mandate the list says nothing here. */
@@ -134,13 +137,13 @@ function refusalConfirmed({ mandate, doc, request, codes, amountCents, currency 
 }
 
 /** A refused request was never assessed: its row says level 0, which is not "nothing found". Nor does the level of another
- *  detector version count: the findings quote the result of this one. */
+ *  detector version count. */
 function manipulationOf(verification) {
   const h = verification?.hijack;
   const unusualIntent = INTENT_SIGNALS.some(s => h?.signals?.includes(s));
   const answer = (hijackSignal, hijackGap = null) => ({ hijackSignal, hijackGap, unusualIntent });
   if (verification?.result !== 'verified' || !h) return answer(null, 'not_checked');
-  if (h.version !== HIJACK_CONFIG.version || !Number.isInteger(h.level) || h.level < 0) return answer(null, 'incomplete');
+  if (!DETECTORS.includes(h.version) || !Number.isInteger(h.level) || h.level < 0) return answer(null, 'incomplete');
   if (h.level >= HIJACK_LEVEL_MIN) return answer(true);
   if (h.degraded === false) return answer(false);
   return answer(null, h.pagesRead >= HIJACK_CONFIG.maxPages ? 'page_limit' : 'incomplete');

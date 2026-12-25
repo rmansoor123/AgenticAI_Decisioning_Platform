@@ -3,7 +3,7 @@
 // its kya_requests row (matched / unmatched), and both topics' payloads against their whitelists and value rules (rejectedBy
 // unknown_field / unknown_type / value_invalid). With `verification` (plan K2 Task 4) a matched checkout is then verified, the
 // pages of a matched browse are scanned, and lost checkouts are swept every SWEEP_EVERY_MS; with `settlement` payments.issuer is
-// read too. These count their own failures: the counts here stay those of K1, and none of them backs the loop off. poll()
+// read too. `steer` (plan K5) is told to start its next batch, which nothing here waits for. These count their own failures: the counts here stay those of K1, and none of them backs the loop off. poll()
 // empties the engine's buffer, so an event that cannot be checked (the store fails) is counted as failed and the batch goes on;
 // a poll that fails backs the loop off (doubling, capped at 10 s). Nothing here stops the gateway.
 import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_ISSUER_TOPIC, MONITOR_GROUP, safeErrorCode } from './constants.js';
@@ -15,8 +15,8 @@ const CONSUMER = 'kya-monitor';
 const hasOnly = (e, keys) => e !== null && typeof e === 'object' && !Array.isArray(e) && Object.keys(e).every(k => keys.includes(k));
 
 export class KyaStreamMonitor {
-  constructor({ stores, streaming, verification = null, settlement = null, groupId = MONITOR_GROUP, batch = 50, intervalMs = 500, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, streaming, verification, settlement, groupId, batch, intervalMs, clock, log });
+  constructor({ stores, streaming, verification = null, settlement = null, steer = null, groupId = MONITOR_GROUP, batch = 50, intervalMs = 500, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, streaming, verification, settlement, steer, groupId, batch, intervalMs, clock, log });
     this.stats = { received: 0, requestEvents: 0, registryEvents: 0, matched: 0, unmatched: 0, rejected: 0, failed: 0, rejectedBy: {}, byType: {}, lastEventAt: null, lastFailureCode: null };
     this.timer = null; this.running = false; this.stopping = false; this.inflight = null; this.backoffMs = 0; this.groups = null; this.sweptAt = null; this.toScan = new Set();
     this.logged = new Set();
@@ -70,6 +70,7 @@ export class KyaStreamMonitor {
     await this._k2(() => this.settlement?.retry({ stopped: () => this.stopping }));   // before the new events: what fails now waits for a later tick
     if (this.settlement && this.groups.issuer && await this._issuerBatch()) more = true;
     await this._scanPages();
+    this.steer?.tick();
     if (this.stopping) return false;
     await this._sweep();
     if (failure) throw failure.err;
@@ -103,6 +104,7 @@ export class KyaStreamMonitor {
     const stopped = () => this.stopping;
     await this._k2(() => this.verification?.sweep({ stopped }));
     await this._k2(() => this.settlement?.sweep({ stopped }));
+    await this._k2(() => this.verification?.sweepLater?.({ stopped }));
   }
   _seen(kind) { this.stats.received++; this.stats[kind]++; this.stats.lastEventAt = new Date(this.clock()).toISOString(); }
   async onRequest(e) {
@@ -128,6 +130,7 @@ export class KyaStreamMonitor {
   /** Waits for the event being checked (a store read is bounded), not for the rest of its batch. The engine keeps the groups. */
   async stop() {
     this.running = false; this.stopping = true;
+    this.steer?.stop();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     await this.inflight;
   }

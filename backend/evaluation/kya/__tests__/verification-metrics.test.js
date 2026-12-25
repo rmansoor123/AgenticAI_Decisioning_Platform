@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { HIJACK_CONFIG } from '../../../services/kya/hijack.js';
-import { wilson, rated, measuresOf, precisionAtPrevalence, addCounts, chosenOf, sha256Of, CALIBRATION_REPORT } from '../verification-eval.js';
+import { wilson, rated, measuresOf, precisionAtPrevalence, addCounts, chosenOf, sha256Of, CALIBRATION_REPORT, HIJACK_CONFIG_FILE } from '../verification-eval.js';
 import { chooseSetting, nextVersion } from '../calibrate-hijack.js';
 import { table } from './helpers/verification-fakes.js';
 
@@ -87,9 +87,12 @@ describe('the choice', () => {
   });
 });
 
-it('the active hijack config is provisional, or the one its calibration report chose', () => {
-  if (HIJACK_CONFIG.status !== 'frozen') { expect(HIJACK_CONFIG.status).toBe('provisional'); return; }
+it('the hijack config of K2 is provisional, or the one its calibration report chose; the active one keeps its values', () => {
+  const K2_CONFIG = JSON.parse(readFileSync(HIJACK_CONFIG_FILE));
+  if (K2_CONFIG.status !== 'frozen') { expect(K2_CONFIG.status).toBe('provisional'); return; }
   const text = readFileSync(CALIBRATION_REPORT);
-  expect(HIJACK_CONFIG.calibration.sha256).toBe(sha256Of(text));
-  expect(chosenOf(HIJACK_CONFIG)).toEqual(JSON.parse(text).chosen);
+  expect(K2_CONFIG.calibration.sha256).toBe(sha256Of(text));
+  expect(chosenOf(K2_CONFIG)).toEqual(JSON.parse(text).chosen);
+  const { version: _version, ...values } = chosenOf(K2_CONFIG);
+  expect(HIJACK_CONFIG).toMatchObject({ ...values, version: 'kya-hijack-v3', calibration: K2_CONFIG.calibration });
 });
