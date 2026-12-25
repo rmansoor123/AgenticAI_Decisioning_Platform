@@ -19,7 +19,7 @@ export default function LiabilitySummary({ data, evaluation = null }) {
     <section aria-label="Summary" className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Tile label="Gross loss" value={usd(data.grossCents)} note="Booked losses of lost and accepted disputes on agent purchases." />
-        <Tile label="Taken from reserves" value={usd(data.recoveredCents)} note="Finished recoveries only." />
+        <Tile label="Taken from reserves" value={usd(data.recoveredCents)} note="Finished recoveries, and late postings of recoveries that had been given up." />
         <Tile label="Given back" value={usd(data.reversedCents)} note="Finished reversals only." />
         <Tile label="Net loss" value={usd(data.netCents)} note="Gross, less taken, plus given back." />
       </div>

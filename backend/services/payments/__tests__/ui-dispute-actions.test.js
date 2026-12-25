@@ -33,6 +33,12 @@ describe('reassembling the evidence', () => {
   });
 });
 
+it('while the evidence is being reassembled, neither button of the question can be used again', async () => {
+  await open(agent()); await page.click('Reassemble the evidence'); let release; post = () => new Promise((r) => { release = () => r({}); });
+  await page.click('Confirm', dialog()); for (const name of ['Confirm', 'Cancel']) expect(page.isOff(page.button(name, dialog()))).toBe(true); expect(server.posts()).toHaveLength(1);
+  await page.act(release); expect(dialog()).toBeNull();
+});
+
 describe('a refusal', () => {
   it('agent facts that changed: the reason stays on the page while the dispute is read again', async () => {
     const view = agent(); view.evidence.packet.approvedBy = 'ana'; await open(view); await page.click('Submit to issuer'); post = () => ({ status: 409, error: 'agent_evidence_changed', codes: ['agent_key'] });

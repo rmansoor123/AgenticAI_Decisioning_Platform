@@ -1,8 +1,9 @@
 // backend/services/kya/__tests__/liability-late.test.js — plan K4 Task 4, fix round 2: a posting of an abandoned recovery that lands after a later
 // recovery is found; a landed debit is a way on although the dispute is gone; the confirmed amount is the recovered one.
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { readFileSync } from 'fs';
 const dbRef = vi.hoisted(() => ({ current: null }));
-vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => dbRef.current }));
+vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => dbRef.current, initializeDb: async () => 'postgres' }));
 const { liabilityWorld, OUTSIDE, HASHER, OP, ANA, BEN, CAZ, NOW } = await import('./helpers/liability-world.js');
 const { ReserveLedger, postingKeyFor } = await import('../liability/reserve-ledger.js');
 const { SLOW_PER_SWEEP } = await import('../liability/service.js');
@@ -28,7 +29,37 @@ const giveBack = async (reviewerId = 'dan') => {
   const { seq, operatorId, amountCents } = (await w.row(d)).recovery.earlier.find(e => e.late === 'taken');
   for (const kind of ['recovery', 'reversal']) await reserve.post({ kind, postingKey: postingKeyFor(kind, liabilityId, String(seq)), operatorId, amountCents, simulated, reviewerId });
 };
+/** The step of CLAUDE.md as it is written there: only its two placeholders are filled in, and its imports go through this file's. */
+async function stepOfTheManual({ liabilityId, reviewerId }) {
+  const manual = readFileSync(new URL('../../../../CLAUDE.md', import.meta.url), 'utf8');
+  const code = manual.split('**Giving back a late posting by hand.**')[1].match(/```js\n([\s\S]*?)```/)[1].replaceAll('<liability id>', liabilityId).replaceAll('<your reviewer id>', reviewerId);
+  const modules = {
+    './backend/node_modules/dotenv/config.js': async () => ({}), './backend/shared/common/database-factory.js': () => import('../../../shared/common/database-factory.js'), './backend/services/kya/hash-key.js': () => import('../hash-key.js'),
+    './backend/agents/core/agent-identity/hashing.js': () => import('../../../agents/core/agent-identity/hashing.js'), './backend/services/kya/liability/reserve-ledger.js': () => import('../liability/reserve-ledger.js')
+  };
+  const said = []; const AsyncFunction = (async () => {}).constructor;
+  await new AsyncFunction('load', 'console', `'use strict';${code.replaceAll('import(', 'load(')}`)((name) => modules[name](), { log: (...a) => said.push(a.join(' ')) });
+  return said;
+}
 beforeEach(async () => { w = liabilityWorld({ dbRef }); await w.operator(); await w.deposit(200); d = w.dispute(1); await w.svc.sweep(); await w.confirm(d); });
+
+describe('the step by hand, as CLAUDE.md gives it', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  it.each([['the pair', 2], ['its debit only', 1]])('%s: given back once, whatever is repeated; the next sweep clears the flag', async (_n, legs) => {
+    vi.stubEnv('KYA_HASH_KEY', 'ab'.repeat(32)); const late = await givenUp(); await again(); await w.recover(d, CAZ); await arrive(late, legs); await w.svc.sweep();
+    const { liabilityId, attentionCodes } = await w.row(d); expect(attentionCodes).toEqual([LATE]); const before = net('OPERATOR_RESERVE');
+    expect(await stepOfTheManual({ liabilityId, reviewerId: 'dan' })).toEqual([`1 recovery ${legs === 2 ? 'exists' : 'completed'}`, '1 reversal posted']);
+    expect(net('OPERATOR_RESERVE')).toBe(before + 4999); const rows = JSON.stringify(ledger());
+    expect(await stepOfTheManual({ liabilityId, reviewerId: 'dan' })).toEqual(['1 recovery exists', '1 reversal exists']); expect(JSON.stringify(ledger())).toBe(rows);
+    expect(ledger().filter(r => r.metadata.reviewerId === 'dan').map(r => r.transactionType)).toEqual(['OPERATOR_RECOVERY_REVERSAL', 'OPERATOR_RECOVERY_REVERSAL']);
+    await w.svc.sweep(); expect(await w.row(d)).toMatchObject({ attentionCodes: [], recovery: { earlier: [{ late: 'given_back' }] } });
+    expect(await stepOfTheManual({ liabilityId, reviewerId: 'dan' })).toEqual([]);   // nothing is left to give back
+  });
+  it('with another hash key it stops before it writes', async () => {
+    vi.stubEnv('KYA_HASH_KEY', 'cd'.repeat(32)); const late = await givenUp(); await again(); await w.recover(d, CAZ); await arrive(late); await w.svc.sweep(); const rows = JSON.stringify(ledger());
+    await expect(stepOfTheManual({ liabilityId: (await w.row(d)).liabilityId, reviewerId: 'dan' })).rejects.toMatchObject({ code: 'posting_conflict' }); expect(JSON.stringify(ledger())).toBe(rows);
+  });
+});
 
 describe('a posting of an abandoned recovery lands after a later recovery', () => {
   it.each([['the pair', 2], ['its debit only', 1]])('%s: flagged once, shown with its operator, counted as taken, in every later status', async (_n, legs) => {

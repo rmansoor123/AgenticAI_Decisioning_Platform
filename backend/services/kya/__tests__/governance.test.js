@@ -266,6 +266,25 @@ describe('the fairness card as it runs', () => {
   });
 });
 
+describe('the fairness card, scope by scope', () => {
+  const latest = (scope) => ({ latest: scope && { scope, windowStart: W.windowStart, windowEnd: W.windowEnd, config: {}, totals: {}, source: {}, alerts: [], dimensions: {} }, history: [], scopes: ['marketplace', 'ato', 'payments', 'kya'] });
+  let page; let server; let waiting;
+  const start = async (answer) => { const { default: FairnessCard } = await import('../../../../src/components/trust-safety/governance/FairnessCard.jsx'); waiting = {}; server = stubServer((p) => answer(new URL(p, 'http://x').searchParams.get('scope'))); page = await mount(React.createElement(FairnessCard)); };
+  afterEach(async () => { await page.unmount(); server.restore(); });
+  it('the late answer of the scope before, good or bad, changes nothing', async () => {
+    await start((scope) => (['ato', 'kya'].includes(scope) ? new Promise((r) => { waiting[scope] = r; }) : latest(scope ?? 'marketplace')));
+    for (const [button, scope, answer] of [['Account takeover', 'ato', latest('ato')], ['Agents (KYA)', 'kya', { status: 503, error: 'LATE-ERROR' }]]) {
+      await page.click(button); await page.click('Payments'); const before = page.text(); expect(before).toMatch(/One check per checkout, counted by buyer/);
+      await page.act(() => waiting[scope](answer)); expect(page.text()).toBe(before);
+    }
+  });
+  it('the introduction is that of the audit on screen; without one, that of the scope asked for', async () => {
+    const { fairnessIntro } = await import('../../../../src/components/trust-safety/governance/fairnessView.js');
+    await start((scope) => latest({ null: 'kya', ato: 'ato' }[scope] ?? null));
+    expect(page.text()).toContain(fairnessIntro('kya')); await page.click('Account takeover'); expect(page.text()).toContain(fairnessIntro('ato')); await page.click('Payments'); expect(page.text()).toContain(fairnessIntro('payments'));
+  });
+});
+
 describe('the governance page', () => {
   it('every scope there is has its own words, every rate a label; an unknown scope borrows none', async () => {
     const { fairnessIntro, fairnessRates, SCOPE_LABEL } = await import('../../../../src/components/trust-safety/governance/fairnessView.js');

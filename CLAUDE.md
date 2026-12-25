@@ -2356,9 +2356,9 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | Measurement | Result (95 % interval) |
   |---|---|
   | **Real victims proposed as the one who pays** | **89 of 120 = 74 % (66–81 %)**; nobody named: 31 |
-  | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36. Without the 36 whose key was reported stolen, which a rule decides: 137 of 204 = 67 % |
+  | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36. Without the 36 whose key was reported stolen, which a rule decides: 137 of 204 = 67 % (60–73 %) |
 
-  "Proposed to the account holder" means signed, in the mandate, good key, no trace of manipulation, and the detector found 0 of 24 manipulations in its own held-out test. In this simulator the packet supports the platform against every real victim (120 of 120, fixed by the setup). Do not quote the pooled rate (26 %) alone: three of its four causes can never be proposed to the account holder at the end. How many more disputes would be won is unknown. All limits: `backend/evaluation/kya/friendly-fraud/README.md`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent. The report belongs to commit `8852103`. Three files it hashed have changed since: `services/kya/liability/service.js` (approvals, recovery), `services/payments/disputes/dispute-service.js` and `evidence.js` (failures at a submit). The output on development seeds 1–24 is identical before and after (U33).
+  "Proposed to the account holder" means signed, in the mandate, good key, no trace of manipulation, and the detector found 0 of 24 manipulations in its own held-out test. In this simulator the packet supports the platform against every real victim (120 of 120, fixed by the setup). Do not quote the pooled rate (26 %) alone: three of its four causes can never be proposed to the account holder at the end. How many more disputes would be won is unknown. All limits: `backend/evaluation/kya/friendly-fraud/README.md`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent. The report belongs to commit `8852103`. Three files it hashed have changed since: `services/kya/liability/service.js` (approvals, recovery, sweep bookkeeping), `services/payments/disputes/dispute-service.js` and `evidence.js` (failures at a submit). The output on development seeds 1–24 is identical before and after (U33).
 - **Migration 033** (`backend/shared/common/migrations/033-kya-liability.pg.sql`): table `kya_liability` (one case per dispute, by a unique index) and lookup indexes. Apply it with the gateway stopped, because building the indexes blocks writes on `financial_ledger`, `pay_disputes` and `kya_requests`. Without it the liability cases alone are OFF `migration_033_missing` (routes 503); Payments' disputes still get the agent evidence.
 - **Env:** `KYA_LIABILITY` (default on; `false` → OFF `disabled_by_env`). `PAYMENTS_DISPUTE_DRAFTER` stays `false` during a K4 run, or it drafts agent disputes with a paid model.
 - **Who is proposed** (`agents/core/agent-identity/liability.js`; the rules in `liability-rules.json` are read in order, the first that fits decides):
@@ -2377,7 +2377,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Only a finished, lost dispute with a posted loss is recovered. `pay_losses` stays gross; the recovery is a posting of its own.
   - Each posting id is derived from the case, its kind and its number, so a repeat finds the same two rows. The intent is stored before the ledger is written.
   - Deposits: one reviewer, at most $100,000, once per `depositRef`. There are no withdrawals.
-  - The open ledger routes (`POST /api/financial-platform/ledger/record` and `/reverse`) refuse every reserve type and the reserve account (400 `managed_type`). Reserve rows name the operator only by a keyed hash (`krv_…`).
+  - The general ledger routes (`POST /api/financial-platform/ledger/record` and `/reverse`) refuse every reserve type and the reserve account (400 `managed_type`), and the two open entry reads leave out the `metadata` of reserve postings (reviewer, run). Reserve rows name the operator only by a keyed hash (`krv_…`).
 
   | What fails | What you see | What to do |
   |---|---|---|
@@ -2393,16 +2393,28 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | The evidence changed after confirmation | `inputs_changed`; no recovery | Reopen and confirm again |
   | The reserve is below zero | `reserve_negative` on the operator's recovered cases | Deposit, or reverse one |
 
-  **Giving back a late posting by hand.** No route does this. Take `liabilityId` and the entry with `late: "taken"` from `recovery.earlier` of the stored case (`seq`, `operatorId`, `runId`, `amountCents`), then run this from the repo root with the gateway's `.env` (same `KYA_HASH_KEY`). It finishes the late pair if one row is missing and posts its reversal; run twice it adds nothing. The next sweep shows `given_back` and clears the flag. It writes no audit entry; the rows carry your reviewer id.
+  **Giving back a late posting by hand.** No route does this. Run the script below in the folder the gateway runs from, so that it uses the same `.env` (same database and `KYA_HASH_KEY`): fill in the two values in angle brackets, start `node --input-type=module`, paste it and press Ctrl-D.
+  - `liabilityId`: the id (`KLB-…`) of the flagged case on `/kya/liability`. `reviewerId`: your own id from `npm run safety:reviewers -- --command list`.
+  - Everything else (`seq`, `operatorId`, `runId`, `amountCents`, `simulated`) is read from the stored case. Only the earlier recoveries that the last sweep marked `late: "taken"` are given back.
+  - It finishes the late pair if one row is missing and posts its reversal, one printed line each (`posted`, `completed`, or `exists`). Run twice it adds nothing. No line at all means that nothing is marked. `posting_conflict` means another hash key, or rows that differ from the case.
+  - The next sweep shows `given_back` and clears the flag. The step writes no audit entry; the rows it posts carry your reviewer id.
 
   ```js
-  // node --input-type=module, with import 'dotenv/config' first
+  await import('./backend/node_modules/dotenv/config.js');
+  const liabilityId = '<liability id>';
+  const reviewerId = '<your reviewer id>';
   const { initializeDb, getDbOps } = await import('./backend/shared/common/database-factory.js'); await initializeDb();
   const { resolveKyaHashKey } = await import('./backend/services/kya/hash-key.js');
   const { createKeyedHasher } = await import('./backend/agents/core/agent-identity/hashing.js');
   const { ReserveLedger, postingKeyFor } = await import('./backend/services/kya/liability/reserve-ledger.js');
   const reserve = new ReserveLedger({ getDb: getDbOps, hasher: createKeyedHasher(resolveKyaHashKey(process.env).secret) });
-  for (const kind of ['recovery', 'reversal']) await reserve.post({ kind, postingKey: postingKeyFor(kind, liabilityId, String(seq)), operatorId, runId, amountCents, simulated, reviewerId: '<your reviewer id>' });
+  const { recovery, simulated } = (await getDbOps().getById('kya_liability', 'liability_id', liabilityId)).data;
+  for (const { seq, operatorId, runId, amountCents } of recovery.earlier.filter(e => e.late === 'taken')) {
+    for (const kind of ['recovery', 'reversal']) {
+      const { status } = await reserve.post({ kind, postingKey: postingKeyFor(kind, liabilityId, String(seq)), operatorId, runId, amountCents, simulated, reviewerId });
+      console.log(seq, kind, status);
+    }
+  }
   ```
 
 - **API** (`/api/kya`): `GET /liability`, `/liability/summary`, `/liability/evaluation`, `/liability/:id` (admin read token); `POST /liability/:id/{confirm,recover,reverse,reopen}` and `/operators/:id/reserve-deposits` (admin and reviewer token). Every action on a case names the version it saw, and an old one gets 409 `version_conflict`; a first approval raises the version too. Deposits carry no version: `depositRef` keeps them from landing twice.
@@ -2411,6 +2423,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Commands:**
   - Live run (controller): start the eval service first (`cd backend/evaluation && VECTOR_BACKEND=qdrant uvicorn main:app --host 127.0.0.1 --port 8000`; without it page scans are degraded and the run is incomplete), then the gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`, then `npm run kya:simulate -- --seed 3071 --profile k4 --speed 10 --reviewer-tokens <fileA>,<fileB>`. `--dispute-day-ms` (5000–60000, default 10000) sets how fast dispute days pass. Seed 3070 is the kept run. **Do not restart the gateway during a run** (see limits).
   - Cleanup, with the gateway running: `npm run kya:simulate -- --cleanup <run>` first, then `npm run payments:simulate -- --cleanup <run>`. **Always set the `KYA_HASH_KEY` the run was written with.** With another one the cleanup deletes nothing (`reserve_key_mismatch`); since every simulated posting names its run, this also covers a run with deposits only. The same answer means that a posting arrived after its operator was deleted: remove that posting by its `entry_id`.
+  - **Going back to K3 code: clean up the K4 runs first, while K4 still runs.** K3's cleanup knows neither `kya_liability` nor the reserve postings, so it would leave them behind. K3 also refuses the packet of an open agent dispute that has the agent section, so finish those disputes before. Migration 033 can stay: K3 does not read its table.
   - `npm run kya:evaluate-friendly-fraud -- --seeds 9341` (smoke, writes nothing); `npm run kya:fairness`.
   - Seeds: live 3070, disposable 3071, integration 3073, smoke 9341.
 - **Known limits:**
@@ -2419,7 +2432,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - A half-posted recovery whose loss disappears stays flagged until a person acts.
   - Friendly fraud on a key later reported stolen goes to the operator: the time of the theft is not stored.
   - Reputation (K3) counts every lost dispute against the operator, friendly fraud included. K4 feeds nothing back to it.
-  - The sweep evaluates every open case each minute (tried with 300, in memory only), and the list reads all agent disputes.
+  - **Reads grow with the number of disputes.** Measured in memory with 1,000 disputes (980 on agent purchases): a list page of 100 cases makes 301 database reads, because it reads the disputes of its own page only. The summary makes 1,966 and an idle sweep, every minute, 2,946, plus up to five for the evidence of each open case: both still read every dispute. Not tried on Postgres at that size.
   - A KYA fairness alert does not appear on the policy's card. The page's action flow has not been tried in a browser yet.
 - **Tests:**
   - Unit as for K3, plus `backend/gateway/__tests__` and `backend/evaluation/kya`. `kya-4-rehearsal.test.js` plays the whole integration suite on stand-ins (12 s); it proves nothing about Postgres, Kafka or Redis.

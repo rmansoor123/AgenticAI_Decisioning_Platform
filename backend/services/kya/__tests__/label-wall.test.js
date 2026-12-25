@@ -14,6 +14,9 @@ const scanned = () => [...listSourceFiles(path.join(BACKEND, 'agents')), ...list
 const DETECTION_ENTRIES = () => [...listSourceFiles(path.join(BACKEND, 'services/kya'), { exclude: [SIM] }), ...listSourceFiles(path.join(BACKEND, 'agents/core/agent-identity'))].filter(f => f.endsWith('.js'));
 /** A command that a person starts, no detection: it brings the shared fairness command, whose flag parser lives in evaluation/. */
 const FAIRNESS_CLI = path.join(BACKEND, 'services/kya/governance/fairness-cli.js');
+/** The held-out report of the liability rules by the name of its constant, and the folder it lies in, written as one path or in parts. */
+const REPORT_NAME = /\bLIABILITY_REPORT\b/;
+const REPORTS_FOLDER = /\bkya['"`]?\s*[/,]\s*['"`]?reports\b/;
 const isTarget = (to, target) => to === target || to === target.replace(/\.js$/, '');
 function closure(entry) {
   const seen = new Set();
@@ -71,9 +74,17 @@ describe('KYA label wall', () => {
     expect(reachedBy('services/kya/liability/evaluation-report.js')).toEqual([...CARD, 'services/kya/api.js', 'services/kya/governance/rule-card.js'].sort());
     const naming = (re) => files.filter(f => re.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f));
     expect(naming(/\breadCommitted\b/)).toEqual(['services/kya/benchmark-reports.js', 'services/kya/liability/evaluation-report.js']);
+    expect(naming(REPORT_NAME)).toEqual(['services/kya/benchmark-reports.js', 'services/kya/liability/evaluation-report.js']);
+    expect(naming(REPORTS_FOLDER)).toEqual(['services/kya/benchmark-reports.js']);
+    expect(files.filter(f => /\bREPORTS_DIR\b/.test(readFileSync(f, 'utf8')) && [...findImports(readFileSync(f, 'utf8'))].some(s => isTarget(resolveImport(f, s) || '', path.join(BACKEND, 'services/kya/benchmark-reports.js')))).map(f => path.relative(BACKEND, f))).toEqual(['services/kya/liability/evaluation-report.js']);
     expect(naming(/kya-friendly-fraud/)).toEqual(['services/kya/benchmark-reports.js']);   // nor does anybody read the file by itself
     // an import whose target is not written there cannot be followed: these two are known (one is a method called import)
     expect(naming(/\bimport\s*\(\s*(?!['"`])|\bimport\s*\(\s*`[^`]*\$\{/)).toEqual(['agents/core/agent-orchestrator.js', 'agents/core/chain-of-thought.js']);
+  });
+  it('self-test: the report is seen by its constant and its folder by its path, however it is put together', () => {
+    for (const s of ["import { LIABILITY_REPORT } from './benchmark-reports.js'", 'reports.LIABILITY_REPORT']) expect(s).toMatch(REPORT_NAME);
+    for (const s of ["'../../evaluation/kya/reports/'", "path.join(BACKEND, 'evaluation', 'kya', 'reports')", '`${EVAL}/kya/reports`']) expect(s).toMatch(REPORTS_FOLDER);
+    expect("'../../evaluation/ato/reports/benchmark'").not.toMatch(REPORTS_FOLDER);
   });
   it('self-test: an import is found in every form it can be written', () => {
     expect(findImports("import a from './a.js'; import './b.js'; await import(`./c.js`); await import( './d.js'); export * from \"./e.js\"; require('./f.js')")).toEqual(['./a.js', './b.js', './c.js', './d.js', './e.js', './f.js']);

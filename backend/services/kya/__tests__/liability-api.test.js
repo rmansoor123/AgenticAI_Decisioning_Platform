@@ -245,9 +245,9 @@ describe('what the page needs to say who may do what (plan K4 Task 6)', () => {
   it('the list carries the state and amount of the dispute; when Payments cannot be read it says so instead of showing nothing', async () => {
     const d = w.dispute(1); await w.svc.sweep();
     expect((await get('/liability')).body.data).toMatchObject({ disputesRead: true, cases: [{ dispute: { state: 'lost', settled: true, amountCents: 4999, currency: 'USD' } }] });
-    const { listAgentDisputes } = w.svc.disputes; w.svc.disputes.listAgentDisputes = async () => { throw new Error('SECRET'); };
+    const read = w.svc.disputes.get; w.svc.disputes.get = async () => { throw new Error('SECRET'); };
     expect((await get('/liability')).body.data).toMatchObject({ disputesRead: false, cases: [{ liabilityId: idOf(d), dispute: null }] });
-    w.svc.disputes.listAgentDisputes = listAgentDisputes; w.disputes.length = 0;
+    w.svc.disputes.get = read; w.disputes.length = 0;
     expect((await get('/liability')).body.data).toMatchObject({ disputesRead: true, cases: [{ dispute: null }] });
   });
   it('the summary counts first approvals that still count, and no longer after a day', async () => {

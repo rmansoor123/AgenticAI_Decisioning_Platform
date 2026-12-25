@@ -85,10 +85,19 @@ describe('what the dialog says', () => {
   });
 });
 
+describe('a started recovery whose posting cannot be read any more', () => {
+  it('an open dialog says only that, promises no sum, and cannot be confirmed; the block says the same', async () => {
+    await open(started({ debitPosted: false })); await page.click(`Recover: case ${ID}`); expect(words(dialog())).toMatch(/no money has left the reserve for it.*50\.01 USD afterwards/);
+    on.c = started({ debitPosted: null }); await page.click('Refresh');
+    expect(words(dialog())).toMatch(/^Whether money has left could not be read/); expect(words(dialog())).not.toMatch(/no money has left|USD|Take|reserve holds/); expect(page.isOff(page.button('Confirm', dialog()))).toBe(true);
+    expect(words(panel())).toMatch(/Not possible now: Whether money has left could not be read/); expect(words(panel())).not.toMatch(/Not possible now: The reserve holds/); expect(server.posts()).toEqual([]);
+  });
+});
+
 describe('after an answer', () => {
   it.each([
     ['done', () => ({ status: 'confirmed', pendingSecondReview: false, version: 4 }), /Confirmed: the agent's operator/], ['a first approval', () => ({ status: 'proposed', pendingSecondReview: true, version: 4 }), /Nothing is confirmed yet/],
-    ['refused', () => refuse(409, 'version_conflict'), /Somebody changed this case/], ['no reviewer', () => refuse(401, 'reviewer_required', { reviewerRequired: true }), /reviewer token/], ['no answer', () => new Error('lost'), /was not confirmed: check the current status/]
+    ['refused', () => refuse(409, 'version_conflict'), /This case has changed since you opened it \(perhaps by your own earlier click\)/], ['no reviewer', () => refuse(401, 'reviewer_required', { reviewerRequired: true }), /reviewer token/], ['no answer', () => new Error('lost'), /was not confirmed: check the current status/]
   ])('%s: it is said, and the case, the list and the sums are each read again once', async (_n, post, text) => {
     await open(); on.post = post; await confirm('operator'); const since = server.calls.length; await page.click('Confirm', dialog());
     expect(said()).toMatch(text); expect(asked(since)).toEqual(EVERYTHING);
@@ -113,6 +122,28 @@ describe('after an answer', () => {
     await open(); await confirm('operator'); on.detail = () => refuse(503, 'kya_store_timeout'); await page.click('Confirm', dialog());
     expect(words(panel())).toMatch(/data below is stale/); expect(page.isOff(page.button(`Confirm: case ${ID}`))).toBe(true);
     on.detail = null; await page.click('Retry'); expect(page.isOff(page.button(`Confirm: case ${ID}`))).toBe(false);
+  });
+});
+
+describe('the list and the panel', () => {
+  const last = () => new URL(server.calls.filter(c => c.path.startsWith('/api/kya/liability?')).at(-1).path, 'http://x').searchParams;
+  it('Older sends the cursor of the page on screen, Newer goes back, and each filter starts at the first page again', async () => {
+    on.list = () => ({ total: 9, disputesRead: true, cases: [on.c], nextCursor: `next-${last().get('cursor') ?? 'first'}` }); await open();
+    const older = async () => { await page.click('Older'); return last().get('cursor'); };
+    expect(last().get('cursor')).toBeNull(); expect(await older()).toBe('next-first'); expect(await older()).toBe('next-next-first'); expect(page.text()).toContain('page 3');
+    await page.click('Newer'); expect(last().get('cursor')).toBe('next-first'); expect(page.text()).toContain('page 2');
+    await page.click('confirmed'); expect([last().get('status'), last().get('cursor')]).toEqual(['confirmed', null]); expect(page.text()).toContain('page 1');
+    expect(await older()).toBe('next-first'); await page.tick(page.root.all(n => n.localName === 'input' && /flagged only/.test(words(n.parentNode)))[0], true);
+    expect([last().get('attention'), last().get('cursor')]).toEqual(['true', null]); expect(page.text()).toContain('page 1');
+  });
+  it('Close gives the focus back to the row of the case, or to the filter in use when the row has left the list', async () => {
+    await open(); expect(document.activeElement).toBe(panel()); await page.click('Close'); expect(panel()).toBeUndefined(); expect(document.activeElement).toBe(page.button(ID));
+    await page.click(ID); on.list = () => ({ total: 0, disputesRead: true, cases: [], nextCursor: null }); await page.click('Refresh'); await page.click('Close'); expect(document.activeElement.getAttribute('aria-pressed')).toBe('true');
+  });
+  it('while the case is read again nothing can be decided on what is on screen', async () => {
+    await open(); await confirm('operator'); let release; on.detail = () => new Promise((r) => { release = () => r(on.c); }); await page.click('Refresh');
+    for (const b of [page.button(`Confirm: case ${ID}`), page.button('Confirm', dialog())]) expect(page.isOff(b)).toBe(true); expect(server.posts()).toEqual([]);
+    await page.act(release); expect(page.isOff(page.button(`Confirm: case ${ID}`))).toBe(false);
   });
 });
 

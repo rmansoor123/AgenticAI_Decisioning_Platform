@@ -115,13 +115,16 @@ export const CHANGED_TEXT = 'The evidence has changed since this suggestion was 
 /** The debit of a started recovery (or of one given up too early) is in the ledger: only then the service finishes it, with the stored
  *  amount and whatever has changed since. In every other case it checks everything again. */
 export const debitLanded = (c) => c.debitPosted === true && ['pending', 'abandoned'].includes(c.recovery?.status)
+/** A recovery was started (or given up) and the ledger did not say whether its debit is there: then nothing is said about its money. */
+export const debitUnread = (c) => ['pending', 'abandoned'].includes(c.recovery?.status) && typeof c.debitPosted !== 'boolean'
+export const DEBIT_UNREAD_TEXT = 'Whether money has left could not be read. Refresh to ask again.'
 /** The operator whose reserve a stored recovery was taken from. */
 export const takenFrom = (c) => c.recovery?.operatorId ?? c.operatorId
 /** Why a recovery would be refused now, as far as the page can know. */
 export function recoverBlocks(c) {
   if (debitLanded(c)) return []
   const { status } = c.recovery ?? {}
-  const unread = ['pending', 'abandoned'].includes(status) && c.debitPosted !== false && 'It could not be read whether the money of the started recovery has left the reserve already. Refresh to ask again.'
+  const unread = debitUnread(c) && DEBIT_UNREAD_TEXT
   if (c.confirmed?.party !== 'operator') return [unread, 'Only a loss confirmed for the operator can be recovered from its reserve.'].filter(Boolean)
   const d = c.dispute
   if (!d) return [unread, `${NO_DISPUTE}, so there is no loss to recover.`].filter(Boolean)
@@ -135,8 +138,8 @@ export function recoverBlocks(c) {
     settled && d.loss.amountCents !== (status === 'pending' ? c.recovery.amountCents : c.confirmed.lossCents ?? d.loss.amountCents) && CODE_TEXT.recovery_amount_changed,
     c.evidence === 'changed' && CODE_TEXT.inputs_changed,
     c.evidence === 'not_read' && NOT_READ,
-    balance === null && 'The operator\'s reserve cannot be read, so nothing can be taken from it.',
-    balance !== null && settled && balance < d.loss.amountCents && `The reserve holds ${usd(balance)} and the loss is ${usd(d.loss.amountCents)}. A recovery takes the whole loss or nothing.`
+    !unread && balance === null && 'The operator\'s reserve cannot be read, so nothing can be taken from it.',
+    !unread && balance !== null && settled && balance < d.loss.amountCents && `The reserve holds ${usd(balance)} and the loss is ${usd(d.loss.amountCents)}. A recovery takes the whole loss or nothing.`
   ].filter(Boolean)
 }
 export const canReopen = (c) => ['confirmed', 'reversed'].includes(c.status)

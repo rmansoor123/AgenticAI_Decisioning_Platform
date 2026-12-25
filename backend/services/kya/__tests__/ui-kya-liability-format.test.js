@@ -111,7 +111,9 @@ describe('who may do what, before the click', () => {
     expect(blocks({ dispute: { ...aCase().dispute, amountCents: 100, loss: { amountCents: 100, posted: true } } })).toContain(CODE_TEXT.recovery_amount_changed);
   });
   it('when the ledger could not be read it says so, for a started recovery only, and hides no other reason', () => {
-    expect(F.recoverBlocks(started({ debitPosted: null })).join()).toMatch(/could not be read whether/i); expect(F.recoverBlocks(started({ debitPosted: null, reserve: { balanceCents: 1 } })).join()).toMatch(/could not be read whether.*whole loss or nothing/is);
+    for (const balanceCents of [1, 10000, null]) expect(F.recoverBlocks(started({ debitPosted: null, reserve: { balanceCents } }))).toEqual([F.DEBIT_UNREAD_TEXT]);   // no sum with a reserve that may be debited already
+    expect(F.DEBIT_UNREAD_TEXT).toMatch(/^Whether money has left could not be read/);
+    expect(F.recoverBlocks(started({ debitPosted: null, evidence: 'changed' }))).toEqual([F.DEBIT_UNREAD_TEXT, CODE_TEXT.inputs_changed]);
     expect(F.recoverBlocks(confirmed('operator', { debitPosted: false }))).toEqual([]);
   });
   it('a recovery that was given up is a new one again, unless its debit is in the ledger', () => {
@@ -221,7 +223,7 @@ describe('honest at the point of decision', () => {
 describe('summary, list and answers', () => {
   const SUMMARY = { disputes: 9, cases: { total: 8, simulated: 8, proposed: 4, confirmed: 2, recovered: 1, reversed: 1 }, attention: 3, waitingForSecondReviewer: 2, reservesBelowZero: { operators: 1, cases: 2 }, grossCents: 500000, recoveredCents: 4999, reversedCents: 1000, netCents: 496001, byParty: {}, byProposedParty: { principal: { cases: 3, lossCents: 100 }, nobody: { cases: 5, lossCents: 200 } }, byRule: {}, limits: LIABILITY_LIMITS };
   it('gross, taken, given back and net; waiting, second reviewer, flagged; reserves below zero', () => {
-    const t = text(LiabilitySummary, { data: SUMMARY });
+    const t = text(LiabilitySummary, { data: SUMMARY }); expect(t).toMatch(/Taken from reserves.*Finished recoveries, and late postings of recoveries that had been given up\./);
     for (const n of ['5,000.00 USD', '49.99 USD', '10.00 USD', '4,960.01 USD', 'Waiting for a confirmation 4', 'Waiting for a second reviewer 2', 'Flagged 3']) expect(t).toContain(n);
     expect(t).toMatch(/1 operator.*below zero/); for (const l of LIABILITY_LIMITS) expect(t).toContain(l.text);
   });

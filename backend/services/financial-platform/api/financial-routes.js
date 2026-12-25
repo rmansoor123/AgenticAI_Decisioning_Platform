@@ -16,7 +16,7 @@ import { getWorkingCapitalAgent } from '../agents/WorkingCapitalAgent.js';
 import { getInsuranceAgent } from '../agents/InsuranceAgent.js';
 import { getFXAgent } from '../agents/FXAgent.js';
 import { SellerFinancialProfile } from '../models/SellerFinancialProfile.js';
-import { getLedger } from '../services/ledger.js';
+import { MANAGED_TYPES, getLedger } from '../services/ledger.js';
 import { getPaymentProcessor } from '../services/payment-processor.js';
 import { getAllRules } from '../rules/credit-policies.js';
 import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
@@ -26,6 +26,12 @@ const router = express.Router();
 // Plan P3 ruling 1: migration 028 created financial_ledger (no migration had); the four ledger mutation routes below were
 // failing until then and are now admin-only, so nobody can reverse or forge a payments posting through an open route.
 const ledgerWrite = requireSafetyAdmin();
+// The two entry reads are open. The metadata of an operator-reserve posting names a reviewer and a run (on both of its rows), so it stays here.
+const openEntry = (entry) => {
+  if (!MANAGED_TYPES.includes(entry.transactionType)) return entry;
+  const { metadata: _metadata, ...rest } = entry;
+  return rest;
+};
 
 // POST /underwrite — trigger underwriting
 router.post('/underwrite', async (req, res) => {
@@ -233,7 +239,7 @@ router.get('/ledger/:sellerId/entries', async (req, res) => {
   try {
     const ledger = getLedger();
     const entries = await ledger.getSellerLedger(req.params.sellerId, parseInt(req.query.limit) || 50);
-    res.json({ success: true, data: entries });
+    res.json({ success: true, data: entries.map(openEntry) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -244,7 +250,7 @@ router.get('/ledger/:sellerId', async (req, res) => {
   try {
     const ledger = getLedger();
     const entries = await ledger.getSellerLedger(req.params.sellerId);
-    res.json({ success: true, data: entries });
+    res.json({ success: true, data: entries.map(openEntry) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

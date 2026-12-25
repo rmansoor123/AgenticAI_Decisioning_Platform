@@ -75,12 +75,20 @@ const disputeView = (d) => ({
 const casesOf = async (service, statuses = LIABILITY_STATUSES) => (await Promise.all(statuses.map(s => service.store.listWhere('status', s)))).flat();
 const newestFirst = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || a.liabilityId.localeCompare(b.liabilityId);
 
+const DISPUTES_AT_ONCE = 8;
+/** The disputes of these cases, by id: a page reads its own, however many there are. One that cannot be read fails the whole read. */
+async function disputesOf(service, cases) {
+  const found = [];
+  for (let i = 0; i < cases.length; i += DISPUTES_AT_ONCE) found.push(...await Promise.all(cases.slice(i, i + DISPUTES_AT_ONCE).map(c => service.disputes.get(c.disputeId))));
+  return new Map(found.filter(Boolean).map(d => [d.disputeId, d]));
+}
+
 /** `after`: { createdAt, liabilityId } of the last case of the page before; `attention`: only those with, or without, a flag. */
 export async function listCases({ service, status = null, attention = null, after = null, limit = CASES_PER_PAGE }) {
   const rows = (await casesOf(service, status ? [status] : LIABILITY_STATUSES)).filter(c => attention === null || Boolean(c.attention) === attention).sort(newestFirst);
   const rest = after ? rows.filter(c => newestFirst(after, c) < 0) : rows;
   const page = rest.slice(0, limit);
-  const disputes = page.length ? await service.disputes.listAgentDisputes().then(list => new Map(list.map(d => [d.disputeId, d])), () => null) : new Map();
+  const disputes = await disputesOf(service, page).catch(() => null);
   const disputeOf = (c) => { const d = disputes?.get(c.disputeId); return d ? { state: d.state, settled: d.settled === true, amountCents: d.amountCents, currency: d.currency } : null; };
   return { status, attention, total: rows.length, disputesRead: disputes !== null, cases: page.map(c => ({ ...caseView(c), dispute: disputeOf(c) })), nextCursor: rest.length > limit ? `${page.at(-1).createdAt}_${page.at(-1).liabilityId}` : null };
 }

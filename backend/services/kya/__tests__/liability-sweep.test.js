@@ -100,6 +100,23 @@ describe('the sweep', () => {
     await w.svc.sweep(); await w.svc.sweep();
     expect([(await w.row(a)).status, (await w.row(b)).attentionCodes, w.rows('financial_ledger').length]).toEqual(['proposed', ['recovery_basis_gone'], ledger]);
   });
+  it('a case that is deleted while the sweep is at work is skipped: no failed sweep, no log line, nothing written back', async () => {
+    const w = world(); await w.operator(); await w.deposit(); const { liability } = w.stores;
+    const down = { ...w.db, insert: async (t, ...a) => { if (t === 'financial_ledger') throw new Error('down'); return w.db.insert(t, ...a); }, update: async (t, pk, id, r) => { const changes = w.db.tables.get(t)?.has(id) ? 1 : 0; await w.db.update(t, pk, id, r); return { changes }; } };
+    const [a, b, c] = [1, 2, 3].map(n => w.dispute(n)); await w.svc.sweep();
+    await w.confirm(a); dbRef.current = down; await expect(w.recover(a)).rejects.toThrow('down'); dbRef.current = { ...down, insert: w.db.insert };
+    await w.svc.reopen({ ...(await w.at(a)), reasonCode: 'new_evidence', reviewer: ANA });
+    for (const reviewer of [ANA, { reviewerId: 'ben' }]) await w.confirm(a, reviewer);
+    await w.recover(a, { reviewerId: 'caz' });   // its first recovery was given up, so the sweep reads this case twice
+    await w.confirm(b); w.facts[b.disputeId] = { ...OUTSIDE, codes: ['mandate_expired'] };   // to be flagged
+    w.facts[c.disputeId] = { ...OUTSIDE, codes: ['mandate_expired'] };   // to be refreshed
+    const ids = await Promise.all([a, b, c].map(async d => (await w.row(d)).liabilityId)); const gone = (id) => liability.delete(id);
+    const settle = w.svc._settle.bind(w.svc); w.svc._settle = async (row) => { await settle(row); if (row.liabilityId === ids[0]) await gone(ids[0]); };
+    const read = w.svc.evidence.forLiability; w.svc.evidence = { forLiability: async (d) => { const found = await read(d); if (d !== a) await gone(ids[[a, b, c].indexOf(d)]); return found; } };
+    w.disputes.splice(0, 2); w.svc.disputes.get = async (id) => [a, b, c].find(d => d.disputeId === id) ?? null;   // a and b are no longer listed: only the sweep over the cases meets them
+    await w.svc.sweep();
+    expect(w.svc.status()).toMatchObject({ sweepFailed: 0, lastFailureCode: null }); expect(w.logs).toEqual([]); expect(w.rows('kya_liability')).toEqual([]);
+  });
   it('the request of a run\'s dispute is gone: its cleanup is under way, and no case is made', async () => {
     const w = world(); await w.svc.noteEarlierRuns(); const [run, live] = [w.dispute(1, { runId: NEW }), w.dispute(2)];
     for (const d of [run, live]) w.facts[d.disputeId] = { ...OUTSIDE, missing: 'request' };

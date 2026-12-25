@@ -385,7 +385,7 @@ export class LiabilityService {
         for (const found of this._due(status, (await this.store.listWhere('status', status)).filter(r => this._maySweep(r)))) {
           if (holdsMoney(found)) reserves.set(found.recovery.operatorId, [...(reserves.get(found.recovery.operatorId) ?? []), found]);
           await this._guard(() => this.withLock(`liability:${found.liabilityId}`, async () => { const row = await this.store.get(found.liabilityId); if (row?.status === status) await this._settle(row); }));
-          if (gaveUpEarlier(found)) await this._guard(() => this.withLock(`liability:${found.liabilityId}`, async () => this._followEarlier(await this.store.get(found.liabilityId))));
+          if (gaveUpEarlier(found)) await this._guard(() => this.withLock(`liability:${found.liabilityId}`, async () => { const row = await this.store.get(found.liabilityId); if (row) await this._followEarlier(row); }));
         }
       });
     }
@@ -422,11 +422,13 @@ export class LiabilityService {
     }
     if (!this.stopping) this.stats.reserveNegative = below;
   }
-  /** One failure stops nothing else. Logged once per code until a sweep without a failure. */
+  /** One failure stops nothing else. Logged once per code until a sweep without a failure. A case that was deleted meanwhile (a cleanup) is
+   *  no failure: there is nothing left to follow. */
   async _guard(work) {
     if (this.stopping) return;
     try { await work(); } catch (err) {
       const code = safeErrorCode(err);
+      if (code === 'kya_row_missing') return;
       this.stats.sweepFailed++;
       this.stats.lastFailureCode = code;
       if (this.logged.has(code)) return;

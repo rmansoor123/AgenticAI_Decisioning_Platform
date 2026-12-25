@@ -15,7 +15,7 @@ Held-out seeds 3401–3406, run once on 2026-12-25: 696 simulated disputes. Repo
 | … whose agent had read a page with injected instructions | 49 of 60 |
 | … without any trace | 40 of 60 |
 | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36 |
-| … without the 36 whose key was reported stolen (a rule decides those) | 137 of 204 = 67 % |
+| … without the 36 whose key was reported stolen (a rule decides those) | 137 of 204 = 67 % (60–73 %) |
 
 **The proposal does not tell a victim from a liar.** It names real victims more often than people who commit friendly fraud. "Proposed
 to the account holder" means: signed, within the mandate, good key, no trace found. It does not mean the person is lying, so naming the
@@ -33,6 +33,7 @@ Of those files three have changed since:
 |---|---|---|
 | `services/kya/liability/service.js` | `47e4e89` | A first approval raises the case's version, so a reviewer with an older screen cannot give the second approval unknowingly |
 | `services/kya/liability/service.js` | `c2d1ce9` | Recovery only: a late posting of a recovery that was given up is found; the confirmed amount is stored and must still be the loss; a reopened case whose debit has landed can be confirmed without its dispute |
+| `services/kya/liability/service.js` | "fix(kya): the last corrections of the liability page, list and sweep" | Sweep bookkeeping only: a case deleted during a sweep is skipped instead of counted as a failure |
 | `services/payments/disputes/dispute-service.js` | "fix(payments): a failed write cannot hide an adverse agent fact" | Submit only: an adverse fact whose write fails is kept in memory; a checkout that cannot be read answers 503 |
 | `services/payments/disputes/evidence.js` | the same commit | The check before a submit names a failed checkout read by its own code |
 

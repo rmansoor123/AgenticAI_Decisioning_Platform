@@ -38,7 +38,9 @@ class MiniElement extends MiniNode {
   removeAttribute(name) { this.attributes.delete(name); }
   get id() { return this.getAttribute('id') ?? ''; }
   get options() { return this.all(n => n.localName === 'option'); }
-  focus() { this.ownerDocument.activeElement = this; }
+  focus() { if (!isOff(this)) this.ownerDocument.activeElement = this; }
+  /** For a selector of the form [name="value"] only. */
+  querySelector(selector) { const [, name, value] = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector); return this.all(n => n.getAttribute(name) === value)[0] ?? null; }
   /** Every element below that `test` accepts, in document order. */
   all(test) { return this.childNodes.filter(n => n.nodeType === 1).flatMap(n => [...(test(n) ? [n] : []), ...n.all(test)]); }
 }
@@ -93,14 +95,19 @@ export async function mount(element) {
     field: (name, within) => one('fields', ['input', 'select', 'textarea'], name, within),
     /** Elements with this role. */
     find: (role) => host.all(n => n.getAttribute('role') === role),
-    click: (name, within) => { const node = page.button(name, within); usable(node); node.focus(); return act(() => propsOf(node).onClick({ preventDefault() {} })); },
+    click: (name, within) => { const node = page.button(name, within); usable(node); node.focus(); return act(() => { propsOf(node).onClick({ preventDefault() {} }); }); },   // like a browser, it does not wait for what the handler returns
     /** Two clicks before the page could draw anything in between. */
     clickTwice: (name, within) => { const { onClick } = usable(page.button(name, within)); return act(() => { onClick({}); onClick({}); }); },
     type: (name, value, within) => { const props = usable(page.field(name, within)); return act(() => props.onChange({ target: { value } })); },
+    /** Picks an option of a select: one that is there and not disabled. */
+    choose: (name, value, within) => {
+      const node = page.field(name, within);
+      if (!node.options.some(o => !isOff(o) && (propsOf(o).value ?? words(o)) === value)) throw new Error(`no option ${value} in ${nameOf(node)}`);
+      return page.type(name, value, within);
+    },
     tick: (node, checked) => { const props = usable(node); return act(() => props.onChange({ target: { checked } })); },
     unmount: async () => { await act(() => root.unmount()); document.body.removeChild(host); }
   };
-  page.choose = page.type;
   return page;
 }
 

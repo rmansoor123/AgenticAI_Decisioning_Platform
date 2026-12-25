@@ -5,7 +5,7 @@ import AnalystActionForm from './AnalystActionForm'
 import PrincipalNote from './PrincipalNote'
 import { fmtTime } from '../ato/atoFormat'
 import {
-  CHANGED_TEXT, NO_PARTY_TEXT, PARTIES, REOPEN_REASON_TEXT, REVERSAL_REASON_TEXT, approvalsFor, canReopen, confirmBlocks, confirmReason, confirmResult, confirmSteps, debitLanded,
+  CHANGED_TEXT, DEBIT_UNREAD_TEXT, NO_PARTY_TEXT, PARTIES, REOPEN_REASON_TEXT, REVERSAL_REASON_TEXT, approvalsFor, canReopen, confirmBlocks, confirmReason, confirmResult, confirmSteps, debitLanded, debitUnread,
   isOverride, partyText, recoverBlocks, recoverResult, recoverSteps, reopenResult, reverseResult, reverseSteps, takenFrom, usd
 } from './liabilityFormat'
 
@@ -27,6 +27,7 @@ function ReserveAfter({ c, amountCents, landed }) {
   return landed ? <>The reserve holds {usd(balance)} now and stays at that.</> : <>The reserve holds {usd(balance)} now{Number.isFinite(amountCents) ? ` and ${usd(balance - amountCents)} afterwards` : ''}.</>
 }
 export function RecoverText({ c }) {
+  if (debitUnread(c)) return <p>{DEBIT_UNREAD_TEXT}</p>
   const landed = debitLanded(c)
   const again = !landed && c.recovery?.status === 'pending'
   const amountCents = landed || again ? c.recovery.amountCents : c.dispute?.loss?.amountCents
