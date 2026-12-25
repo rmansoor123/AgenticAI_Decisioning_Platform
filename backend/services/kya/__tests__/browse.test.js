@@ -77,6 +77,20 @@ describe('POST /browse', () => {
     expect(outcome(copy)).toEqual([401, 'invalid', ['replay']]);
     expect(await rowOf(copy)).not.toHaveProperty('pageIds');
   });
+  it('when the row cannot be stored nothing was recorded, and the answer says so; whoami keeps its answer', async () => {
+    const real = w.db.insert; const v = w.runtime.verifier; const before = v.status();
+    w.db.insert = async (t, ...rest) => { if (t === 'kya_requests') throw new Error('down'); return real(t, ...rest); };
+    let r; let m;
+    try { r = await browse({ pageIds: pages(2) }); m = await w.send('GET', WHOAMI, { key: a.agentKey, opId: a.opId }); } finally { w.db.insert = real; }
+    expect(outcome(r)).toEqual([403, 'unverified', ['dependency_unavailable']]);
+    expect(r).not.toHaveProperty('ref');
+    expect(outcome(m)).toEqual([200, 'verified', []]);
+    expect(await rowOf(r)).toBeNull();
+    expect(w.produced.find(e => e.value.requestId === r.requestId).value).toMatchObject({ verdict: 'unverified', codes: ['dependency_unavailable'] });
+    const after = v.status();
+    expect([after.handled - before.handled, after.verified - before.verified, after.unverified - before.unverified, after.logFailed - before.logFailed]).toEqual([2, 1, 1, 2]);
+    expect(after.codes.browse_recorded).toBe(before.codes.browse_recorded);
+  });
   it('reads and counts exactly what whoami does', async () => {
     const work = async (send) => {
       w.db.calls.length = 0;

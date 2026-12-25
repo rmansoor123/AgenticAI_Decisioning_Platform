@@ -33,7 +33,7 @@ import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 import { INGRESS_BASE, SIM_RUN_HEADER, SIM_RUN_ID_RE, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE, MANDATE_ID_RE, CODE_RE, errorCode } from './constants.js';
 
 /** signer: who signs; standing: what the operator's status must allow; done: the action's success codes (one is needed for
- *  `verified`; whoami has no action of its own). */
+ *  `verified`; whoami has no action of its own); rowIsAction: storing the request row is all the action does. */
 export const ROUTES = Object.freeze({
   apply: { signer: 'proof', standing: null, done: ['operator_pending', 'operator_exists'] },
   register_agent: { signer: 'root', standing: 'register', done: ['agent_registered', 'agent_exists'] },
@@ -42,7 +42,7 @@ export const ROUTES = Object.freeze({
   revoke_key: { signer: 'root', standing: 'manage', done: ['key_revoked_now'] },
   submit_mandate: { signer: 'agent', standing: 'agent', done: ['mandate_created', 'mandate_exists'] },
   checkout: { signer: 'agent', standing: 'agent', done: ['reservation_ok', 'reservation_existing'] },
-  browse: { signer: 'agent', standing: 'agent', done: ['browse_recorded'] },
+  browse: { signer: 'agent', standing: 'agent', done: ['browse_recorded'], rowIsAction: true },
   whoami: { signer: 'agent', standing: 'agent', done: null },
   revoke_mandate: { signer: 'principal', standing: null, done: ['mandate_revoked_now', 'mandate_already_revoked'] }
 });
@@ -113,8 +113,8 @@ export class KyaVerifier {
       ctx.codes = [...ctx.codes.filter(isKnownCode), 'dependency_unavailable'];
       this._failed(err);
     }
-    const codes = normalizeCodes(ctx.codes);
-    const verdict = trustResultOf(codes);
+    let codes = normalizeCodes(ctx.codes);
+    let verdict = trustResultOf(codes);
     const verifyMs = Math.round((performance.now() - t0) * 1000) / 1000;
     const row = {
       requestId, ts: new Date(nowMs).toISOString(), route, verdict, codes, keyId: ctx.parsed?.keyid ?? null, keyRef: ctx.keyRef,
@@ -122,9 +122,15 @@ export class KyaVerifier {
       components: ctx.parsed?.components ?? null, operatorId: ctx.operator?.operatorId ?? ctx.signer?.operatorId ?? null, agentId: ctx.agent?.agentId ?? ctx.signer?.agentId ?? null, mandateId: ctx.mandateId, reservationId: ctx.reservationId,
       ref: ctx.ref, pageIds: ctx.pageIds ?? undefined, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
     };
-    this._count(verdict, codes, verifyMs);
     // Only the wait is bounded: a write that is still running may be stored after it was counted as failed.
-    try { await withTimeout(this.stores.requests.put({ ...row, totalMs: Math.round((performance.now() - t0) * 1000) / 1000 }), this.logTimeoutMs, 'kya_log_timeout'); } catch (err) { this.stats.logFailed++; this._failed(err); }
+    try { await withTimeout(this.stores.requests.put({ ...row, totalMs: Math.round((performance.now() - t0) * 1000) / 1000 }), this.logTimeoutMs, 'kya_log_timeout'); } catch (err) {
+      this.stats.logFailed++; this._failed(err);
+      if (spec.rowIsAction && verdict === 'verified') {
+        codes = ['dependency_unavailable']; verdict = trustResultOf(codes); ctx.ref = null;
+        Object.assign(row, { codes, verdict });   // for the event
+      }
+    }
+    this._count(verdict, codes, verifyMs);
     try { this.publisher?.publishRequest(requestEvent(row, { amountCents: ctx.amountCents ?? undefined, currency: ctx.currency ?? undefined })); } catch (err) { this._failed(err); }
     return { http: HTTP[verdict], verdict, codes, requestId, ref: ctx.ref };
   }

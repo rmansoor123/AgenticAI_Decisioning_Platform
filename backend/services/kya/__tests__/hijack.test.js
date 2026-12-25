@@ -42,7 +42,7 @@ describe('kya-hijack-v1', () => {
   it('holds the calibrated values, frozen, and refuses unusable ones', () => {
     expect(HIJACK_CONFIG).toMatchObject({ version: 'kya-hijack-v1', pageThreshold: 0.7, judgeFrom: 0.4, windowMinutes: 30, maxPages: 50, reviewFromLevel: 2, status: 'provisional' });
     expect(Object.isFrozen(HIJACK_CONFIG)).toBe(true);
-    for (const bad of [null, {}, { version: '' }, { pageThreshold: 0 }, { pageThreshold: 1.1 }, { pageThreshold: '0.7' }, { windowMinutes: 0 }, { maxPages: 0 }, { maxPages: 1.5 }, { reviewFromLevel: 0 }, { reviewFromLevel: 4 }]) {
+    for (const bad of [null, {}, { version: '' }, { pageThreshold: 0 }, { pageThreshold: 1.1 }, { pageThreshold: '0.7' }, { windowMinutes: 0 }, { maxPages: 0 }, { maxPages: 1.5 }, { maxPages: 101 }, { reviewFromLevel: 0 }, { reviewFromLevel: 4 }]) {
       expect(() => checkHijackConfig(bad && Object.keys(bad).length ? { ...HIJACK_CONFIG, ...bad } : bad), JSON.stringify(bad)).toThrow('hijack_config_invalid');
     }
   });
@@ -79,6 +79,18 @@ describe('which pages count', () => {
     await own.reads(['bad'], 10); await own.stores.requests.put(own.request); await own.buys(-1);
     expect(brief(await own.assess())).toEqual([2, ['page_injection']]);
   });
+  it('a repeat of an old purchase does not clear the window: injected page, repeated checkoutRef, redirected purchase', async () => {
+    const w = world(flagged);
+    await w.reads(['bad'], 10); await w.buys(8, { codes: ['reservation_existing'] });
+    expect(brief(await w.assess())).toEqual([2, ['page_injection']]);
+    await w.buys(9);   // a new purchase before the repeat, but after the page
+    expect(brief(await w.assess())).toEqual([0, []]);
+  });
+  it('a page read in the same millisecond as the previous checkout counts', async () => {
+    const w = world(flagged);
+    await w.reads(['bad'], 8); await w.buys(8);
+    expect(brief(await w.assess())).toEqual([2, ['page_injection']]);
+  });
   it('a page read again after the previous checkout counts, whatever the order the rows were stored in', async () => {
     const w = world(flagged);
     await w.reads(['bad'], 5); await w.buys(8); await w.reads(['bad'], 10);
@@ -102,6 +114,26 @@ describe('which pages count', () => {
     expect(await w.assess()).toMatchObject({ level: 0, pagesRead: 50, degraded: false });
     await w.reads(['old'], 9);
     expect(await w.assess()).toMatchObject({ level: 0, pagesRead: 50, degraded: true });
+  });
+  it('unknown pages do not use up the 50: the real ones behind them are read, up to 100 ids', async () => {
+    const unknown = (n, tag) => Array.from({ length: n }, (_, i) => page(`${tag}${i}`));
+    const w = world(flagged);
+    await w.reads(['bad'], 6);
+    for (let i = 0; i < 9; i++) await w.log({ ts: iso(5), pageIds: unknown(10, `u${i}-`) });
+    await w.log({ ts: iso(5), pageIds: unknown(9, 'v') });
+    expect(await w.assess()).toMatchObject({ level: 2, pagesRead: 1, pagesFlagged: 1, degraded: true });
+    expect(w.scan).toHaveBeenCalledTimes(100);
+    await w.log({ ts: iso(5), pageIds: unknown(1, 'w') });   // 101 ids: the oldest one is not looked up
+    w.scan.mockClear();
+    expect(await w.assess()).toMatchObject({ level: 0, pagesRead: 0, degraded: true });
+    expect(w.scan).toHaveBeenCalledTimes(100);
+  });
+  it('scans at most 2 pages at a time', async () => {
+    let running = 0; let most = 0;
+    const w = world({ scanner: { scan: async () => { most = Math.max(most, ++running); await new Promise(r => setImmediate(r)); running--; return { score: 0, flagged: false, layers: ['rules'], degraded: false, judged: false }; } } });
+    await w.reads(Array.from({ length: 9 }, (_, i) => `n${i}`), 5);
+    expect(await w.assess()).toMatchObject({ pagesRead: 9 });
+    expect(most).toBe(2);
   });
   it('more log rows than one read returns: degraded', async () => {
     const w = world();
@@ -161,7 +193,7 @@ describe('a failure marks the assessment and never lowers it', () => {
     expect(await partial.assess()).toMatchObject({ level: 2, degraded: true });
     const unknown = world();
     await unknown.log({ pageIds: [page('nowhere')] });
-    expect(await unknown.assess()).toMatchObject({ level: 0, pagesRead: 1, pagesFlagged: 0, layers: [], degraded: true });
+    expect(await unknown.assess()).toMatchObject({ level: 0, pagesRead: 0, pagesFlagged: 0, layers: [], degraded: true });
     expect(unknown.detector.status().pagesUnknown).toBe(1);
     for (const over of [{ agent: null }, { reservation: null }]) expect(await world().assess(over)).toMatchObject({ level: 0, degraded: true });
   });

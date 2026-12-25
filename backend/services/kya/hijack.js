@@ -1,6 +1,7 @@
 // backend/services/kya/hijack.js — was the agent steered by a page it read? The signals of one verified checkout (plan K2 rulings
-// 11, 12). `page_injection` looks at the pages the agent read since its previous verified checkout, `page_counterparty_match` at
-// all of the window (a small purchase in between does not clear it), the intent codes at the purchase itself. Signals only
+// 11, 12). `page_injection` looks at the pages the agent read since its previous purchase (a verified checkout with a new
+// reservation; repeating an old one clears nothing), `page_counterparty_match` at all of the window, so a small purchase in
+// between does not clear it, and the intent codes at the purchase itself. `pagesRead` counts the known pages. Signals only
 // raise; whatever could not be read, scanned or found sets `degraded` and never fails the verification. The result holds
 // counts, codes and layer names: no page id, counterparty or text.
 import { readFileSync } from 'fs';
@@ -10,15 +11,17 @@ import { safeErrorCode } from './constants.js';
 
 /** Most log rows of one agent read for one checkout (the newest ones). */
 export const REQUEST_SCAN = 500;
-/** Pages scanned at once. */
-const PARALLEL = 5;
+/** Most page ids looked up for one checkout: unknown ones do not count toward `maxPages`, but cost a read each. */
+export const PAGE_LOOKUPS = 100;
+/** Pages scanned at once: normal safety checks use the same services. */
+const PARALLEL = 2;
 const fault = (code) => Object.assign(new Error(code), { code });
 const isCount = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
 
 export function checkHijackConfig(c) {
   const threshold = c?.pageThreshold;
   if (typeof c?.version !== 'string' || c.version === '' || !Number.isFinite(threshold) || threshold <= 0 || threshold > 1
-    || !isCount(c.windowMinutes, 24 * 60) || !isCount(c.maxPages, REQUEST_SCAN) || !isCount(c.reviewFromLevel, 3)) throw fault('hijack_config_invalid');
+    || !isCount(c.windowMinutes, 24 * 60) || !isCount(c.maxPages, PAGE_LOOKUPS) || !isCount(c.reviewFromLevel, 3)) throw fault('hijack_config_invalid');
   return deepFreeze(c);
 }
 export const HIJACK_CONFIG = checkHijackConfig(JSON.parse(readFileSync(new URL('./config/kya-hijack-v1.json', import.meta.url), 'utf8')));
@@ -41,12 +44,12 @@ export class HijackDetector {
     try {
       const { pages, truncated } = await this._pages(request);
       out.degraded ||= truncated;
-      out.pagesRead = pages.length;
       const layers = new Set();
       const look = async ({ pageId, sincePrevious }) => {
         let scan;
-        try { scan = await this.scanner.scan(pageId); } catch (err) { failed(err); return; }
+        try { scan = await this.scanner.scan(pageId); } catch (err) { out.pagesRead++; failed(err); return; }
         if (!scan) { this.stats.pagesUnknown++; out.degraded = true; return; }
+        out.pagesRead++;
         out.degraded ||= scan.degraded;
         out.judged ||= scan.judged;
         out.maxScore = Math.max(out.maxScore, scan.score);
@@ -59,7 +62,13 @@ export class HijackDetector {
           if (counterparty && counterparty === reservation?.counterparty) signals.add('page_counterparty_match');
         } catch (err) { failed(err); }
       };
-      for (let i = 0; i < pages.length; i += PARALLEL) await Promise.all(pages.slice(i, i + PARALLEL).map(look));
+      let next = 0;
+      while (next < Math.min(pages.length, PAGE_LOOKUPS) && out.pagesRead < this.config.maxPages) {
+        const batch = pages.slice(next, Math.min(next + PARALLEL, next + this.config.maxPages - out.pagesRead, PAGE_LOOKUPS));
+        next += batch.length;
+        await Promise.all(batch.map(look));
+      }
+      out.degraded ||= next < pages.length;
       out.layers = [...layers].sort();
     } catch (err) { failed(err); }
     out.signals = HIJACK_SIGNALS.filter(s => signals.has(s));
@@ -69,18 +78,18 @@ export class HijackDetector {
   }
 
   /** The distinct pages this agent read in the window up to the checkout, in the same run, newest first, each with whether it was
-   *  (last) read after the agent's previous verified checkout. */
+   *  (last) read since the agent's previous purchase. */
   async _pages(request) {
     const since = new Date(Date.parse(request.ts) - this.config.windowMinutes * 60000).toISOString();
     const { rows, truncated } = await this.stores.requests.listByAgentSince(request.agentId, since, REQUEST_SCAN);
     const mine = rows.filter(r => r.verdict === 'verified' && r.ts <= request.ts && (r.runId ?? null) === (request.runId ?? null)).sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
-    const previous = mine.find(r => r.route === 'checkout' && r.ts < request.ts)?.ts ?? '';
+    const previous = mine.find(r => r.route === 'checkout' && r.ts < request.ts && r.codes?.includes('reservation_ok'))?.ts ?? '';
     const pages = new Map();
     for (const r of mine) {
       if (r.route !== 'browse') continue;
-      for (const pageId of r.pageIds ?? []) if (!pages.has(pageId)) pages.set(pageId, { pageId, sincePrevious: r.ts > previous });
+      for (const pageId of r.pageIds ?? []) if (!pages.has(pageId)) pages.set(pageId, { pageId, sincePrevious: r.ts >= previous });
     }
-    return { pages: [...pages.values()].slice(0, this.config.maxPages), truncated: truncated || pages.size > this.config.maxPages };
+    return { pages: [...pages.values()], truncated };
   }
   status() { return { ...this.stats }; }
 }
