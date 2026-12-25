@@ -23,7 +23,7 @@ const reputation = JSON.parse(readFileSync(new URL('../../config/kya-reputation-
 
 const FIELDS = {
   behaviour: 'behaviourId requestId checkoutId ts operatorId agentId keyRef principalKey instrumentKey deviceKey destinationKey issuerRangeKey promoKey counterpartyKey amountCents units resale principalNew features families operatorReputation codes featuresVersion status model farmId decision runId simulated',
-  campaigns: 'campaignId status operatorId agentIds members infrastructure families evidence crossOperatorLinks checkoutCount firstSeenAt lastSeenAt closedReason supersededBy originId pastMembers owedUntil version keyId runIds runId simulated',
+  campaigns: 'campaignId status operatorId agentIds members infrastructure families evidence crossOperatorLinks checkoutCount firstSeenAt lastSeenAt closedReason supersededBy originId pastMembers membersCut charged owedUntil version keyId runIds runId simulated',
   reputationEvents: 'eventId operatorId ts code weight sourceType sourceId version runId simulated'
 };
 const TABLE = { behaviour: 'kya_behaviour', campaigns: 'kya_campaigns', reputationEvents: 'kya_reputation_events' };

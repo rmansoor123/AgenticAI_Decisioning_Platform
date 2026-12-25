@@ -8,7 +8,7 @@ import { assertReputationConfig } from '../../../agents/core/agent-identity/repu
 import { KYA_ACTIONS_CONFIG } from '../actions.js';
 import { Neo4jKyaGraph } from '../farms/graph.js';
 import { createFarmRiskEvents } from '../farms/risk-events.js';
-import { FarmService } from '../farms/service.js';
+import { FarmService, OPERATOR_ROWS } from '../farms/service.js';
 import { HIJACK_CONFIG } from '../hijack.js';
 import { createBehaviourCounters, createRedisBehaviourStore } from './counters.js';
 import { createK3Facts } from './facts.js';
@@ -28,8 +28,9 @@ export function buildKyaIntelligence({ getDb, services, verification, getRedis, 
   const { behaviour, campaigns, reputationEvents } = createBehaviourStores(getDb);
   const counters = createBehaviourCounters({ store: counterStore ?? createRedisBehaviourStore({ getRedis, isAvailable: isRedisAvailable }), config, limits: counterLimits, clock, settled: streamSettled });
   const reputation = new ReputationService({ getDb, stores, behaviour, events: reputationEvents, registry, executor: verification.executor, config: assertReputationConfig(load('kya-reputation-v1')), reviewFromLevel, clock, ...(log ? { log } : {}) });
+  // `maxMembers` of the file is for reading a farm; the job needs everyone, to know them again (ruling S29). A read has no more people than rows.
   const farms = new FarmService({
-    getDb, behaviour, campaigns, reputation, riskEvents: createFarmRiskEvents({ getDb, clock }), config: farmConfigOf(load('kya-farm-v2'), config), keyId: hasher.keyId,
+    getDb, behaviour, campaigns, reputation, riskEvents: createFarmRiskEvents({ getDb, clock }), config: farmConfigOf({ ...load('kya-farm-v2'), maxMembers: OPERATOR_ROWS }, config), keyId: hasher.keyId,
     graph: getNeo4jDriver ? new Neo4jKyaGraph({ getDriver: getNeo4jDriver }) : null, graphReason, clock, ...(log ? { log } : {}), ...farmOptions
   });
   const observer = new BehaviourObserver({

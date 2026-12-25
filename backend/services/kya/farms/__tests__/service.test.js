@@ -139,10 +139,10 @@ describe('the life of a farm', () => {
     expect(w.campaigns()).toMatchObject([{ status: 'ACTIVE' }]);
     expect(w.farms.status().truncated).toBe(1);
   });
-  it('lists at most maxMembers after a truncated read too, counts them all, and a split of the others is still known', async () => {
+  it('lists at most maxMembers after a truncated read too, counts them all and keeps the others as past ones', async () => {
     const w = await farmWorld(); w.farms.config = farmConfigOf({ ...rawConfig('kya-farm-v2'), maxMembers: 5 }, rawConfig('kya-behaviour-v2'));
     await w.store(testingRows('a', { people: 4 })); await w.farms.tick(); await w.remove(testingRows('a'));
-    await w.store(testingRows('a', { people: 6, at: 100, from: NOW - 14 * MIN }).map((r, i) => ({ ...r, principalKey: principal(`a-q${i % 6}`) })));
+    await w.store(testingRows('a', { people: 6, at: 100, from: NOW - 14 * MIN }));
     w.farms.operatorRows = 11; w.advance(20 * MIN); await w.farms.tick();
     expect(w.campaigns()).toHaveLength(1);
     expect(w.campaigns()[0].members).toHaveLength(5);
@@ -295,18 +295,44 @@ describe('one charge for what the operator did', () => {
     expect(w.campaigns()).toHaveLength(2); expect(charges(w)).toEqual([2, 2]);
   });
   it('a part of a part is charged to the first farm; what was last seen more than a year ago is forgotten', async () => {
-    const w = await farmWorld(); const put = (c, name, over = {}) => w.k3.stores.campaigns.put({ campaignId: `KFM-${c.repeat(16)}`, status: 'CLOSED', closedReason: 'stale', operatorId: OPERATOR, agentIds: [], members: [principal(`${name}0`), principal(`${name}1`)], infrastructure: [], families: ['testing'], evidence: { memberCount: 1, families: {}, features: {} }, firstSeenAt: new Date(NOW - 30 * DAY).toISOString(), lastSeenAt: new Date(NOW - 30 * DAY).toISOString(), runIds: [RUN], runId: RUN, simulated: true, ...over });
+    const w = await farmWorld(); const put = (c, name, over = {}) => w.k3.stores.campaigns.put({ campaignId: `KFM-${c.repeat(16)}`, status: 'CLOSED', closedReason: 'stale', operatorId: OPERATOR, agentIds: [], members: [principal(`${name}0`), principal(`${name}1`)], infrastructure: [], families: ['testing'], evidence: { memberCount: 1, families: {}, features: {} }, firstSeenAt: new Date(NOW - 30 * DAY).toISOString(), lastSeenAt: new Date(NOW - 30 * DAY).toISOString(), charged: true, runIds: [RUN], runId: RUN, simulated: true, ...over });
     await put('A', 'x'); await put('B', 'a-p', { originId: `KFM-${'A'.repeat(16)}` });
     await put('C', 'b-p', { firstSeenAt: new Date(NOW - 366 * DAY).toISOString(), lastSeenAt: new Date(NOW - 366 * DAY).toISOString() });
     await w.store([...testingRows('a'), ...testingRows('b')]); await w.farms.tick();
     const originFor = (name) => active(w).find(c => c.members.includes(principal(name))).originId;
     expect([originFor('a-p0'), originFor('b-p0')]).toEqual([`KFM-${'A'.repeat(16)}`, null]);
   });
+  it('a found farm that continues several charged ones is charged to the oldest; one that was never charged makes nobody free', async () => {
+    const at = (days) => new Date(NOW - days * DAY).toISOString();
+    const farm = (c, names, first, over = {}) => ({ campaignId: `KFM-${c.repeat(16)}`, status: 'CLOSED', closedReason: 'stale', operatorId: OPERATOR, agentIds: [], members: names.map(principal), infrastructure: [], families: ['testing'], evidence: { memberCount: names.length, families: {}, features: {} }, firstSeenAt: at(first), lastSeenAt: at(20), charged: true, runIds: [RUN], runId: RUN, simulated: true, ...over });
+    const A = `KFM-${'A'.repeat(16)}`; const B = `KFM-${'B'.repeat(16)}`;
+    for (const [name, stock, origin] of [
+      ['one of four from each of two', [farm('A', ['a-p0', 'x', 'y'], 30), farm('B', ['a-p1', 'z', 'q'], 40)], B],
+      ['one of four from one', [farm('A', ['a-p0', 'x', 'y'], 30)], null],
+      ['three from a farm never charged, one from a charged one', [farm('A', ['a-p0', 'a-p1', 'a-p2'], 40, { charged: false }), farm('B', ['a-p3', 'x', 'y'], 30)], null],
+      ['two from each', [farm('A', ['a-p0', 'a-p1'], 40, { charged: false }), farm('B', ['a-p2', 'a-p3'], 30)], B],
+      ['two from each, both seen in the window', [farm('A', ['a-p0', 'a-p1'], 40, { charged: false, lastSeenAt: at(3) }), farm('B', ['a-p2', 'a-p3'], 30, { lastSeenAt: at(3), closedReason: 'superseded' })], B],
+      ['nobody, on the device of a farm whose member list was cut', [farm('A', ['x', 'y'], 30, { membersCut: true, infrastructure: [{ kind: 'device', key: HASHER.hash('device', 'a-device') }] })], A],
+      ['nobody, on the device of any other farm', [farm('A', ['x', 'y'], 30, { infrastructure: [{ kind: 'device', key: HASHER.hash('device', 'a-device') }] })], null],
+      ['half of a known farm, seen in the window, in a farm of mostly new people', [farm('A', ['a-p0', 'x'], 30, { lastSeenAt: at(3), closedReason: 'superseded' })], A],
+      ['the same, seen before the window', [farm('A', ['a-p0', 'x'], 30, { lastSeenAt: at(8), closedReason: 'superseded' })], null],
+      ['less than half of a known farm seen in the window', [farm('A', ['a-p0', 'x', 'y'], 30, { lastSeenAt: at(3), closedReason: 'superseded' })], null],
+      ['one former member of a farm whose member list was cut', [farm('A', ['w', 'x', 'y'], 30, { membersCut: true, pastMembers: [principal('a-p0')] })], A],
+      ['one from a farm whose member list was cut', [farm('A', ['a-p0', 'x', 'y'], 30, { membersCut: true })], A]
+    ]) {
+      const w = await farmWorld(); for (const c of stock) await w.k3.stores.campaigns.put(c); await w.store(testingRows('a')); await w.farms.tick(); await w.farms.tick();
+      const [now] = active(w); expect(active(w), name).toHaveLength(1);
+      expect([now.originId, now.charged], name).toEqual([origin, true]);
+      expect(w.reputationEvents().map(e => e.sourceId), name).toEqual([origin ?? now.campaignId]);
+      expect(w.riskEvents(), name).toHaveLength(1);
+    }
+  });
   it('first seen with evidence older than a day: stored as stale and counted, no charge; when it goes on it is charged once', async () => {
     const w = await farmWorld(); await w.store(testingRows('a')); w.advance(30 * HOUR); await w.farms.tick(); await w.farms.tick();
     expect(w.campaigns()).toMatchObject([{ status: 'CLOSED', closedReason: 'stale' }]);
     expect(charges(w)).toEqual([0, 0]);
     expect(w.farms.status()).toMatchObject({ foundLate: 1, opened: 0, closed: 0 });
+    expect(w.campaigns()[0].charged).toBe(false);
     await w.store(testingRows('a', { at: 60, from: w.clock() - 40 * MIN })); await w.farms.tick();
     expect([w.campaigns().length, active(w).length, ...charges(w)]).toEqual([1, 1, 1, 1]);
   });
@@ -333,6 +359,18 @@ describe('events that are owed', () => {
     expect(w.campaigns().every(c => c.closedReason === 'stale' && c.owedUntil !== null)).toBe(true);
     expect(w.farms.status().failed - before).toBe(5);
     heal(); await w.farms.tick(); expect(counts(w)).toEqual([7, 7]);
+  });
+  it('has a share of the time of its own: a backlog that uses up every tick does not keep it waiting', async () => {
+    let now = 0; const w = await farmWorld({ farms: { now: () => now, operatorsAtOnce: 1, liveBudgetMs: 100, budgetMs: 200 } }); const real = w.k3.stores.behaviour.listByOperatorInRun.bind(w.k3.stores.behaviour);
+    await w.store(testingRows('a')); const heal = failing(w, 'insert', 'kya_reputation_events'); await w.farms.tick(); await w.remove(testingRows('a')); await w.farms.tick(); heal();
+    w.k3.stores.behaviour.listByOperatorInRun = async (...a) => { now += 150; return real(...a); };
+    for (const c of 'ABCDEFGHIJ') await w.store([{ ...rowOf('x', { principal: 'z' }, { operatorId: `KOP-${c.repeat(16)}` }), declined: false }]);
+    await w.farms.tick(); expect(w.farms.status().operatorsLeft).toBeGreaterThan(0); expect(counts(w)).toEqual([1, 1]);
+  });
+  it('an open farm that is not found any more, because its operator is read incompletely, gets them too', async () => {
+    const w = await farmWorld({ farms: { operatorRows: 30 } }); await w.store(testingRows('a')); const heal = failing(w, 'insert', 'kya_reputation_events'); await w.farms.tick(); heal();
+    for (let d = 0; d < 3; d++) { await w.store(Array.from({ length: 40 }, (_, i) => ({ ...rowOf(`y${d}-${i}`, { principal: `y${i}` }, { ms: w.clock() }), declined: false }))); await w.farms.tick(); w.advance(DAY); }
+    expect(w.campaigns()).toMatchObject([{ status: 'ACTIVE' }]); expect(counts(w)).toEqual([1, 1]);
   });
   it('not after that, not for a farm that has them, not for one found too late', async () => {
     const { w, heal } = await closedUnpaid('kya_reputation_events'); w.advance(7 * DAY + MIN); heal(); await w.farms.tick(); expect(w.reputationEvents()).toEqual([]);
@@ -363,6 +401,12 @@ describe('operator by operator (ruling S26)', () => {
     await w.remove(other); await w.store(flood(1)); await w.farms.tick();
     expect(w.campaigns()).toMatchObject([{ status: 'CLOSED', closedReason: 'evidence_gone' }]);
     expect(w.farms.status().truncated).toBe(2);
+  });
+  it('stored farms that cannot be read cost their chunk of operators, not the run', async () => {
+    const w = await farmWorld({ farms: { chunk: 2 } }); for (const operatorId of OPS) await w.store(testingRows('a', { operatorId }));
+    const query = w.db.query.bind(w.db); w.db.query = async (t, where, params, ...a) => { if (t === 'kya_campaigns' && where.includes('operatorId') && params.includes(OPS[2])) throw err('kya_store_timeout'); return query(t, where, params, ...a); };
+    await w.farms.tick();
+    expect(w.campaigns().map(c => c.operatorId[4]).sort().join('')).toBe('ABEFG'); expect(w.farms.status().failed).toBe(1);
   });
   it('at most operatorsAtOnce read at the same time, the default a few', async () => {
     const w = await farmWorld(); for (const operatorId of OPS) await w.store(testingRows('a', { operatorId }));
