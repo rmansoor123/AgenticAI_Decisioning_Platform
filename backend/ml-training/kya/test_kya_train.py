@@ -105,9 +105,63 @@ def test_the_card_says_what_the_plan_asks(trained):
     assert c['yardstick']['recall'] == 0.54 and c['yardstick']['precision'] == 0.95 and {'model', 'ruleNow', 'ruleEver', 'ruleOrModel', 'yardstick'} <= set(c)
     assert card['baseTraffic']['test']['checkouts'] > 0
     text = ' '.join(card['limitations'])
-    for words in ('Simulated data only', 'rarely share two addresses', 'expect lower numbers', 'agent size', 'leave-one-farm-kind-out'):
+    for words in ('Simulated data only', 'rarely share two addresses', 'expect lower numbers', 'agent size', 'leave-one-farm-kind-out', 'first checkout', 'calibration seeds', 'no detector of new kinds'):
         assert words.lower() in text.lower(), words
+    assert card['bandDecidedBy'] in ('all honest', 'lookalikes', 'both', 'floor') and card['bandDecidedBy'] in text
+    assert [p['position'] for p in card['recallByPosition']['positions']] == ['1', '2', '3-5', '6-10', '11+'] and card['recallByPosition']['split'] == 'test'
+    assert card['intervals'] is None                          # one test seed
     assert card['splits']['calibration']['seeds'] == '4' and card['trainedAt'].endswith('Z')
+
+
+def test_the_yardsticks_number_is_never_the_models_recall(trained):
+    card = json.loads((trained[0] / 'out' / 'model_card.json').read_text())
+    for place in (card['metrics']['test'], card['metrics']['validation'], card['comparison']['yardstick']):
+        assert 'compare it with the yardstick only' in place['recallAtPrecision95Note']
+
+
+def test_position_in_the_farm():
+    ts = '2026-12-21T12:%02d:00.000Z'
+    rows = [{'y': 1, 'seed': s, 'groupId': 'g', 'ts': ts % i} for s in (1, 2) for i in range(12)] + [{'y': 0, 'seed': 1, 'groupId': 'h', 'ts': ts % 0}]
+    scores = np.array(([0.0] * 2 + [0.9] * 10) * 2 + [0.9])
+    order = np.random.RandomState(0).permutation(len(rows))
+    got = T.recall_by_position([rows[i] for i in order], scores[order], 0.7)
+    assert got == [{'position': '1', 'checkouts': 2, 'grey': 0, 'recall': 0.0}, {'position': '2', 'checkouts': 2, 'grey': 0, 'recall': 0.0}, {'position': '3-5', 'checkouts': 6, 'grey': 6, 'recall': 1.0},
+                   {'position': '6-10', 'checkouts': 10, 'grey': 10, 'recall': 1.0}, {'position': '11+', 'checkouts': 4, 'grey': 4, 'recall': 1.0}]
+
+
+def test_intervals_draw_whole_seeds():
+    rows = [{'y': 1, 'seed': s, 'kind': 'farm_scalping'} for s in range(4) for _ in range(5)] + [{'y': 0, 'seed': s, 'kind': 'office'} for s in range(4) for _ in range(5)]
+    scores = np.array([0.9 if r['y'] and r['seed'] < 2 else 0.0 for r in rows])
+    m = {'lookalikeKinds': ['office']}
+    got = T.intervals_by_seed(rows, scores, 0.7, m)
+    assert got['recall'] == [0.0, 1.0] and got['benignGreyRate'] == [0.0, 0.0] and got['seeds'] == 4      # 5 of 5 or 0 of 5 per seed: no narrower
+    assert got == T.intervals_by_seed(rows, scores, 0.7, m)
+    assert T.intervals_by_seed([r for r in rows if r['seed'] == 0], scores[[r['seed'] == 0 for r in rows]], 0.7, m) is None
+
+
+def test_the_model_at_the_false_alarm_rate_of_the_rule():
+    rows = [{'y': 1, 'ruleNow': i == 0, 'ruleEver': True} for i in range(4)] + [{'y': 0, 'ruleNow': i == 0, 'ruleEver': False} for i in range(4)]
+    c = T.comparison(rows, np.array([0.9, 0.8, 0.3, 0.1, 0.85, 0.2, 0.2, 0.0]), 0.95)
+    assert c['ruleNow']['benignRate'] == 0.25 and c['model']['benignRate'] == 0.0
+    assert {k: c['modelAtRuleRate'][k] for k in ('threshold', 'recall', 'benignRate')} == {'threshold': 0.2001, 'recall': 0.75, 'benignRate': 0.25}
+    assert 'false-alarm' in c['note']
+
+
+def test_which_limit_decided_the_band():
+    assert T.band_decided_by(np.arange(1000) / 1000.0, np.zeros(100), 0.9941) == 'all honest'
+    assert T.band_decided_by(np.concatenate([np.zeros(900), [0.5, 0.5], np.zeros(98)]), np.concatenate([[0.5, 0.5], np.zeros(98)]), 0.5001) == 'lookalikes'
+    assert T.band_decided_by(np.zeros(100), np.zeros(10), T.GREY_FLOOR) == 'floor'
+
+
+def test_a_sample_never_goes_to_staging_also_from_code(trained):
+    _, data, _ = trained
+    for out, report in ((T.DEFAULT_OUT, 'r.json'), ('x', T.DEFAULT_REPORT), (T.DEFAULT_OUT + '/../kya-risk-v1/', 'r.json')):
+        with pytest.raises(T.SampleNotStaged):
+            T.train(str(data), out, report, sample=True)
+
+
+def test_ranges():
+    assert T.ranges([3501, 3502, 3503, 4001, 4002, 7]) == '7, 3501-3503, 4001-4002'
 
 
 def test_metrics_count_by_hand():

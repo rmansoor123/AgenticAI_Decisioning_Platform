@@ -111,6 +111,11 @@ def test_seeds(tmp_path):
     assert D.load_export(str(tmp_path)).manifest['sample'] is False
 
 
+def test_training_seeds_are_those_of_ruling_s30():
+    assert D.SEEDS['train'] == list(range(3501, 3541)) + list(range(4001, 4081))
+    assert [len(D.SEEDS[n]) for n in D.SPLITS] == [120, 10, 10, 6]
+
+
 def test_files_and_labels(tmp_path):
     H.write_export(tmp_path)
     with open(tmp_path / 'test.jsonl', 'a', encoding='utf-8') as f:

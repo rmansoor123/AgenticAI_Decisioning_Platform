@@ -22,7 +22,7 @@ FEATURE_IDS = [f['id'] for f in DEFS['features']]
 EXPORT_VERSION = 'kya-training-export-v1'
 SPLITS = ('train', 'validation', 'test', 'calibration')
 # evaluation/kya/seeds.js; a sample takes seeds below SAMPLE_BELOW, which belong to no set
-SEEDS = {'train': range(3501, 3541), 'validation': range(3541, 3551), 'test': range(3551, 3561), 'calibration': range(3101, 3107)}
+SEEDS = {'train': [*range(3501, 3541), *range(4001, 4081)], 'validation': list(range(3541, 3551)), 'test': list(range(3551, 3561)), 'calibration': list(range(3101, 3107))}
 SAMPLE_BELOW = 1900
 ROW_FIELDS = ('split', 'seed', 'runId', 'checkoutId', 'ts', 'operatorId', 'principalKey', 'groupId', 'kind', 'y', 'atFarmOperator', 'ruleNow', 'ruleEver', 'features', 'vector')
 OWN = ('seed', 'runId', 'operatorId', 'principalKey', 'checkoutId')      # no two splits share one of these
@@ -84,8 +84,8 @@ def _assert_seeds(manifest, sample):
             raise SplitIntegrityError('a sample takes only seeds below %d' % SAMPLE_BELOW)
     else:
         for n in SPLITS:
-            if sorted(seeds[n]) != list(SEEDS[n]):
-                raise SplitIntegrityError('%s does not hold exactly the seeds %d-%d' % (n, SEEDS[n][0], SEEDS[n][-1]))
+            if sorted(seeds[n]) != SEEDS[n]:
+                raise SplitIntegrityError('%s does not hold exactly its %d seeds of the plan' % (n, len(SEEDS[n])))
 
 
 def _read(data_dir, name, entry):

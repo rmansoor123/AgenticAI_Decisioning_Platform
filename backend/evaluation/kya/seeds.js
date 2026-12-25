@@ -13,8 +13,8 @@ export const KYA_K2_SEEDS = Object.freeze({ live: 3032, disposable: 3033, integr
 export const KYA_IT_DEFAULT_SEED = 3047;
 export const KYA_SMOKE_SEED = 9311;
 const range = (from, to) => Object.freeze(Array.from({ length: to - from + 1 }, (_, i) => from + i));
-/** K3 model: training, validation, test. */
-export const KYA_TRAIN_SEEDS = range(3501, 3540);
+/** K3 model: training (120 seeds, ruling S30), validation, test. */
+export const KYA_TRAIN_SEEDS = Object.freeze([...range(3501, 3540), ...range(4001, 4080)]);
 export const KYA_VALIDATION_SEEDS = range(3541, 3550);
 export const KYA_TEST_SEEDS = range(3551, 3560);
 /** K3: each used once. */
@@ -27,11 +27,12 @@ export const KYA_K3_SEEN_SEEDS = Object.freeze([...range(1900, 1959), ...range(2
 /** K3 on the real stack and the CLI smoke: the kept live run, the integration suite, the smoke. */
 export const KYA_K3_SEEDS = Object.freeze({ live: 3060, integration: 3063, smoke: 9331 });
 export const KYA_EVAL_ANCHOR = '2026-12-21T12:00:00.000Z';
-/** K1 refuses calibration and every held-out seed of the KYA block. */
+/** K1 refuses calibration and every held-out seed of the KYA block. The same ranges as in the simulator's seed-rules.js, which is frozen: the
+ *  training seeds from 4001 on are refused beside it, below. */
 export const isReservedForLaterPhases = (seed) => (seed >= 3101 && seed <= 3106) || (seed >= 3201 && seed <= 3999);
 export function assertK1Seed(seed) {
   if (!Number.isInteger(seed) || seed < 0 || seed > 9999) throw Object.assign(new Error('seed_out_of_range'), { code: 'seed_out_of_range' });
-  if (isReservedForLaterPhases(seed)) throw Object.assign(new Error('seed_reserved_for_k2_k4'), { code: 'seed_reserved_for_k2_k4' });
+  if (isReservedForLaterPhases(seed) || KYA_TRAIN_SEEDS.includes(seed)) throw Object.assign(new Error('seed_reserved_for_k2_k4'), { code: 'seed_reserved_for_k2_k4' });
   return seed;
 }
 
@@ -46,7 +47,7 @@ export function assertK2EvalSeeds(seeds, purpose) {
     if (seeds.length !== set.length || !set.every(s => seeds.includes(s))) refuse(`seeds_not_the_${purpose}_set`);
   } else if (purpose === 'smoke') {
     const taken = [...KYA_FLOOR_SEEDS, ...Object.values(KYA_KEPT_SEEDS), ...Object.values(KYA_K2_SEEDS), ...Object.values(KYA_K3_SEEDS), KYA_IT_DEFAULT_SEED];
-    if (seeds.some(s => isReservedForLaterPhases(s) || taken.includes(s))) refuse('seed_reserved');
+    if (seeds.some(s => isReservedForLaterPhases(s) || KYA_TRAIN_SEEDS.includes(s) || taken.includes(s))) refuse('seed_reserved');
   } else refuse('purpose_unknown');
   return seeds;
 }

@@ -8,9 +8,11 @@
 //    open ones are done.
 //  * The same checkout again (Payments' retry, a redelivery) shares the work in progress or is answered from its row, as it was
 //    answered the first time: nothing is counted twice.
-//  * The model (plan K3 Task 6) is asked last before the row, only for a row with all its features, and only in the time the answer has
-//    left without MODEL_ROW_MS for the row: it cannot make an answer late. Its request is a read like the others: the checkout
-//    keeps its place until it has ended. Whatever it says or fails to say is on the row and nowhere in the answer.
+//  * The model (plan K3 Task 6) is asked after the row is stored and the answer has left, so it costs an answer neither numbers nor time.
+//    Its part and the decision with it are then written on the row. Until then, and for good if the process ends in between, `model` is
+//    null: not scored. A later call for the checkout is answered from the row and never scores it. Only a row with all its features
+//    whose answer was in time is scored. The checkout keeps its place until its request has ended (the scorer gives up on one after a
+//    second); at most half of the places are used for scoring, so a slow model leaves the others to new checkouts.
 // Codes and counts only in the status; no value of a purchase is ever logged.
 import { percentiles } from '../../../agents/core/account-security/stats.js';
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
@@ -24,8 +26,6 @@ import { behaviourIdFor } from './ids.js';
 export const OBSERVE_TIMEOUT_MS = 80;
 export const MAX_PENDING = 16;
 export const LATE_MS = 5000;
-/** What the write of the row needs of the answer's time. */
-export const MODEL_ROW_MS = 20;
 const DAY_MS = 24 * 3600e3;
 const LATENCY_WINDOW = 1000;
 const LATE = 'observer_timeout';
@@ -48,10 +48,12 @@ export class BehaviourObserver {
    *  from memory (FarmService). `scorer`: createKyaModelScorer's, or null; `policyMode`: () => the mode of TS-KYA-MODEL. */
   constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex = null, scorer = null, policyMode = () => 'shadow', countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
     Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex, scorer, policyMode, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
-    this.flights = new Map();   // behaviour id -> { work, late, startedAt, answerBy, reads }
+    this.flights = new Map();   // behaviour id -> { work, done, late, startedAt, reads, scoring, unscored }
     this.stopping = false;
+    this.scoring = 0;   // flights that ask the model
+    this.maxScoring = Math.max(1, Math.floor(maxPending / 2));
     this.latencies = [];
-    this.stats = { observed: 0, ok: 0, partial: 0, unavailable: 0, repeated: 0, timeouts: 0, overloaded: 0, lateRows: 0, failed: 0, codes: {}, lastFailureCode: null };
+    this.stats = { observed: 0, ok: 0, partial: 0, unavailable: 0, repeated: 0, timeouts: 0, overloaded: 0, lateRows: 0, failed: 0, modelRowsFailed: 0, codes: {}, lastFailureCode: null };
   }
 
   /** `verification`, `mandate`: the rows the trust answer was made from; `counterparty`: who sold, checked against the reservation;
@@ -76,11 +78,11 @@ export class BehaviourObserver {
       const tell = () => this.counters.arrived?.(input.purchase?.ts);   // of a late one, also when it is not worked on
       if (this.stopping) { tell(); return unavailable('stopped'); }
       if (this.flights.size >= this.maxPending) { tell(); this.stats.overloaded++; return unavailable('observer_overloaded'); }
-      const startedAt = this.now();
-      flight = { late: false, told: false, startedAt, answerBy: startedAt + waitMs, reads: [] };
+      flight = { late: false, told: false, startedAt: this.now(), reads: [], scoring: false, unscored: null };
       this.flights.set(id, flight);
       flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch((err) => { if (!flight.told) tell(); return this._failed(err); });
-      flight.work.then(() => this._readsDone(flight)).then(() => this.flights.delete(id));
+      flight.done = flight.work.then(() => (flight.unscored ? this._score(flight.unscored, flight) : undefined));
+      flight.done.then(() => this._readsDone(flight)).then(() => { this.flights.delete(id); if (flight.scoring) this.scoring--; });
     }
     if (flight.late) return unavailable(LATE);   // as the first caller was answered
     let timer;
@@ -92,6 +94,9 @@ export class BehaviourObserver {
   async _readsDone({ reads }) {
     for (let n = -1; n < reads.length;) { n = reads.length; await Promise.all(reads); }
   }
+
+  /** Every read belongs to its flight from the moment it starts, whatever becomes of the others. */
+  _watchOf(flight) { return (read) => { flight.reads.push(Promise.resolve(read).then(() => {}, () => {})); }; }
 
   _failed(err) {
     this.stats.failed++;
@@ -110,8 +115,7 @@ export class BehaviourObserver {
       issuerRangeKey: key('issuer_range', p.issuerRange), promoKey: null, counterpartyKey: key('counterparty', counterparty),
       amountCents: v.amountCents, units: p.units, resale: p.resale, principalNew: null, runId: v.runId ?? null, simulated: v.simulated === true
     };
-    /** Every read belongs to this flight from the moment it starts, whatever becomes of the others. */
-    const watch = (read) => { flight.reads.push(Promise.resolve(read).then(() => {}, () => {})); };
+    const watch = this._watchOf(flight);
     const facts = (async () => this.facts.of(row, { watch }))().catch(err => ({ ...NO_FACTS, failed: safeErrorCode(err) }));
     watch(facts);
     const [stored, request, credential] = await Promise.all([this.behaviour.get(id, { watch }), this.stores.requests.get(v.requestId, { watch }), mandate?.credentialId ? this.stores.credentials.get(mandate.credentialId, { watch }) : null]);
@@ -131,37 +135,47 @@ export class BehaviourObserver {
     if (counted.capped) codes.push('counter_capped');   // that feature is missing; the others stand
     for (const c of codes) this.stats.codes[c] = (this.stats.codes[c] ?? 0) + 1;
     const base = baseActionOf(selectKyaActions(v, { operatorFailures: 0 }, this.actionsConfig));
-    const model = await this._modelOf(raw, codes.length === 0, flight, watch);
     const farm = this.farmIndex?.activeFarmOf(row) ?? null;
     const mode = this.policyMode();
-    const { would, raised, reasons } = blendDecision({ base, model, farm, mode });   // recorded in every mode; the answer does not hold it (ruling S4)
+    /** Recorded in every mode; the answer does not hold it (ruling S4). */
+    const decide = (model) => { const { would, raised, reasons } = blendDecision({ base, model, farm, mode }); return { base, would, raised, mode, reasons }; };
+    const model = codes.length ? this._notScored('features_incomplete') : this.scoring >= this.maxScoring ? this._notScored('model_places_taken') : null;
+    if (this.scorer && !model) { flight.scoring = true; this.scoring++; }
     Object.assign(row, {
       features: usable ? raw : null, families: usable ? familyEvidence(raw, this.config) : null, operatorReputation: known.operatorReputation, codes, featuresVersion: BEHAVIOUR_VERSION,
-      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model, farmId: farm?.campaignId ?? null, decision: { base, would, raised, mode, reasons }
+      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model, farmId: farm?.campaignId ?? null, decision: decide(model)
     });
-    return this._store(row, flight, until);
+    const written = await this._store(row, flight, until);
+    if (this.scorer && !written.model) flight.unscored = { row: written, decide };
+    return this._again(written);
   }
 
-  /** The model's part of the row, or null without a model. `whole`: no feature is missing for a reason the model has not learned from: a count that is
-   *  withheld, failed or capped looks like nothing it was trained on. Never throws. */
-  async _modelOf(raw, whole, flight, watch) {
+  /** The model's part of a row that is not sent to it, or null without a model. A count that is withheld, failed or capped looks like nothing
+   *  the model has learned from. */
+  _notScored(reason) {
     if (!this.scorer) return null;
+    this.scorer.skipped(reason);
+    return { status: 'unavailable', score: null, band: null, version: this.scorer.version };
+  }
+
+  /** Asks the model about a stored and answered row and writes its part. Never throws. The row is only updated: one that was deleted meanwhile
+   *  does not come back. */
+  async _score({ row, decide }, flight) {
     let a;
-    try {
-      a = whole ? await this.scorer.score(toVector(raw), { timeoutMs: flight.answerBy - this.now() - MODEL_ROW_MS, watch }) : this.scorer.skipped('features_incomplete');
-    } catch (err) { this.stats.lastFailureCode = safeErrorCode(err); }
-    return a?.status === 'ok' ? { status: 'ok', score: a.score, band: a.band, version: a.version } : { status: 'unavailable', score: null, band: null, version: this.scorer.version };
+    try { a = await this.scorer.score(toVector(row.features), { watch: this._watchOf(flight) }); } catch (err) { this.stats.lastFailureCode = safeErrorCode(err); }
+    const model = a?.status === 'ok' ? { status: 'ok', score: a.score, band: a.band, version: a.version } : { status: 'unavailable', score: null, band: null, version: this.scorer.version };
+    try { await this.behaviour.update({ ...row, model, decision: decide(model) }); } catch (err) { this.stats.modelRowsFailed++; this.stats.lastFailureCode = safeErrorCode(err); }
   }
 
   /** The row is what a later call for this checkout is answered from, so it says when nobody waited for it any more, also when that
-   *  happened during the write. */
+   *  happened during the write. -> the row as it is stored */
   async _store(row, flight, until) {
-    const tooLate = (r) => ({ ...r, status: r.status === 'ok' ? 'partial' : r.status, codes: [...r.codes, LATE] });
+    const tooLate = () => ({ ...row, status: row.status === 'ok' ? 'partial' : row.status, codes: [...row.codes, LATE], model: row.model ?? this._notScored('no_time_left') });
     if (this.now() >= until) throw fault('observer_expired');
-    const wasLate = flight.late;
-    await this.behaviour.put(wasLate ? tooLate(row) : row);
-    if (flight.late) { this.stats.lateRows++; if (!wasLate) await this.behaviour.put(tooLate(row)); }
-    return this._again(flight.late ? tooLate(row) : row);
+    let stored = flight.late ? tooLate() : row;
+    await this.behaviour.put(stored);
+    if (flight.late) { this.stats.lateRows++; if (stored === row) { stored = tooLate(); await this.behaviour.put(stored); } }
+    return stored;
   }
 
   _again({ status, codes, families, operatorReputation }) {
@@ -186,10 +200,10 @@ export class BehaviourObserver {
     return this.counters.catchingUp?.() ? 'stream_catching_up' : null;
   }
 
-  /** No new checkout from now on; settles when the open ones have their row or have failed. Never rejects. */
+  /** No new checkout from now on; settles when the open ones have their row and its model part, or have failed. Never rejects. */
   async stop() {
     this.stopping = true;
-    await Promise.all([...this.flights.values()].map(f => f.work));
+    await Promise.all([...this.flights.values()].map(f => f.done));
   }
 
   status() {

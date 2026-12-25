@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { createHash } from 'crypto';
 import { tmpdir } from 'os';
 import path from 'path';
-import { EXPORT_ANCHORS, ROW_FIELDS, SPLIT_NAMES, assertExportSeeds, exportSplits, main, ruleMarksOf, targetOf } from '../training-export.js';
+import { EXPORT_ANCHORS, ROW_FIELDS, SPLIT_NAMES, assertExportSeeds, exportSeed, exportSplits, main, ruleMarksOf, targetOf } from '../training-export.js';
 import { SIMULATOR_FREEZE, assertSimulatorFrozen } from '../simulator-freeze.js';
 import * as S from '../seeds.js';
 import { BEHAVIOUR_FEATURE_IDS, BEHAVIOUR_VERSION, toVector } from '../../../agents/core/agent-identity/behaviour-features.js';
@@ -31,6 +31,11 @@ describe('the seeds', () => {
     expect(assertExportSeeds({ train: [1701], validation: [1702], test: [1703], calibration: [1704] }, { sample: true })).toBeTruthy();
     for (const seed of [1960, 2150, 3101, 3501, 9999, -1, 1.5, '1701']) expect(() => assertExportSeeds({ train: [seed], validation: [1702], test: [1703], calibration: [1704] }, { sample: true }), `${seed}`).toThrow('seed_not_allowed');
     expect(() => assertExportSeeds({ train: [1701], validation: [1701], test: [1703], calibration: [1704] }, { sample: true })).toThrow('split_integrity');
+  });
+  it('one seed alone is guarded as well: never a reserved one, and only for its own split', async () => {
+    for (const seed of [3301, 3306, 3701, 3590, 3201, 1900, 2200, 2339]) for (const split of SPLIT_NAMES) await expect(exportSeed(seed, split), `${seed}`).rejects.toThrow('seed_not_allowed');
+    for (const [seed, split] of [[3501, 'test'], [4001, 'validation'], [3551, 'train'], [3101, 'train'], [3541, 'calibration'], [3060, 'train'], [4081, 'train'], [1960, 'train'], [-1, 'train'], [1.5, 'train'], ['1701', 'train'], [undefined, 'train']]) await expect(exportSeed(seed, split), `${seed} ${split}`).rejects.toThrow('seed_not_the_split');
+    for (const split of ['held_out', undefined, 'toString']) await expect(exportSeed(1701, split)).rejects.toThrow('split_unknown');
   });
   it('the command refuses before it writes', async () => {
     const out = path.join(tmpdir(), `kya-never-${process.pid}`);
@@ -62,6 +67,12 @@ describe('the target', () => {
 });
 
 describe('what the rule alone says of a checkout', () => {
+  it('at the interval of the farm job', () => {
+    const anchorMs = Date.parse(S.KYA_EVAL_ANCHOR); const at = (min) => new Date(anchorMs + min * 60000).toISOString();
+    const rows = rowsOf('t', 12, i => ({ principal: `p${i % 4}`, instrument: `i${i}`, device: 'd', declined: i % 2 === 0 })).map((r, i) => ({ ...r, behaviourId: `b${i}`, ts: at(61 + i / 10) }));
+    const later = { ...rows[0], behaviourId: 'later', ts: at(66) };   // the job ran at minute 65
+    expect(ruleMarksOf([...rows, later], { anchorMs }).get('later')).toEqual({ now: true, ever: true });
+  });
   it('`now`: its buyer was in a farm that an earlier tick found; `ever`: some tick found them', () => {
     const anchorMs = Date.parse(S.KYA_EVAL_ANCHOR); const at = (min) => new Date(anchorMs + min * 60000).toISOString();
     const rows = rowsOf('t', 12, i => ({ principal: `p${i % 4}`, instrument: `i${i}`, device: 'd', declined: i % 2 === 0 })).map((r, i) => ({ ...r, behaviourId: `b${i}`, ts: at(60 + i * 5) }));

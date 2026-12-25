@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { BEHAVIOUR_FEATURE_IDS, BEHAVIOUR_VERSION, toVector } from '../../agents/core/agent-identity/behaviour-features.js';
 import { detectFarms, farmConfigOf } from '../../agents/core/agent-identity/farm-detect.js';
 import { featureConfigOf } from '../../services/kya/model/model-meta.js';
+import { TICK_EVERY_MS } from '../../services/kya/farms/service.js';
 import { COMMERCE_LOOKALIKES, COMMERCE_SPAN_MS, FARM_KINDS } from '../../services/kya/simulator/commerce-world.js';
 import { simRunIdFor } from '../../services/kya/simulator/ids.js';
 import { planK2Run } from '../../services/kya/simulator/plan-k2.js';
@@ -42,9 +43,9 @@ const SAMPLE_BELOW = 1900;
 const SAMPLE_FROM = 1701;
 const SAMPLE_MAX = 10;
 const PARITY = Object.freeze({ seed: 1700, rows: 50 });
-/** The job's farms every so many minutes are the same as every 60 (task 2b); shorter makes `ruleNow` finer. */
-const RULE_EVERY_MINUTES = 15;
 const MIN = 60000;
+/** As the live farm job: what the rule could know at a checkout depends on it. */
+const RULE_EVERY_MINUTES = TICK_EVERY_MS / MIN;
 const fault = (code) => Object.assign(new Error(code), { code });
 
 /** { split: seeds } when it may be exported: exactly the sets of the plan, or for a sample small seeds that belong to none. */
@@ -55,6 +56,13 @@ export function assertExportSeeds(seeds, { sample = false } = {}) {
   if (new Set(all).size !== all.length) throw fault('split_integrity');
   if (!SPLIT_NAMES.every(s => seeds[s]?.length > 0 && (sample || (seeds[s].length === SPLITS[s].length && SPLITS[s].every(x => seeds[s].includes(x)))))) throw fault('seeds_not_the_split');
   return seeds;
+}
+
+/** One seed on its own, for whoever calls: never a reserved one; of the named split, or one that belongs to no set. */
+function assertSplitSeed(seed, split) {
+  if (NEVER.has(seed)) throw fault('seed_not_allowed');
+  if (!SPLIT_NAMES.includes(split)) throw fault('split_unknown');
+  if (!SPLITS[split].includes(seed) && !(Number.isInteger(seed) && seed >= 0 && seed < SAMPLE_BELOW)) throw fault('seed_not_the_split');
 }
 
 /** 1: a checkout of a farm; 0: any other of the commerce plan, honest people at a farm's operator included; null: of the plan under it. */
@@ -79,17 +87,18 @@ export function ruleMarksOf(rows, { anchorMs, everyMinutes = RULE_EVERY_MINUTES 
 }
 
 /** One seed on the live path -> { plan, replay }. A checkout that Payments refused or the observer did not complete would be missing silently. */
-async function replaySeed(seed, anchorMs) {
+async function replaySeed(seed, split) {
+  assertSplitSeed(seed, split);
+  const anchorMs = Date.parse(EXPORT_ANCHORS[split]);
   const plan = planK2Run({ runId: simRunIdFor(seed, anchorMs), seed, minutes: 10, commerce: {} });
   const replay = await replayKyaPlan(plan, { anchorMs, k2: true, payments: true });
   if (replay.payProblems.length || !replay.behaviour.length || replay.behaviour.some(b => b.status !== 'ok' || b.codes.length)) throw fault('replay_incomplete');
-  return { plan, replay };
+  return { plan, replay, anchorMs };
 }
 const featuresOf = (row) => Object.fromEntries(BEHAVIOUR_FEATURE_IDS.map(id => [id, row.features[id]]));
 
 export async function exportSeed(seed, split) {
-  const anchorMs = Date.parse(EXPORT_ANCHORS[split]);
-  const { plan, replay } = await replaySeed(seed, anchorMs);
+  const { plan, replay, anchorMs } = await replaySeed(seed, split);
   const stepOf = new Map(replay.outcomes.map(o => [o.requestId, o.stepId]));
   const labels = new Map(plan.labels.map(l => [l.stepId, l]));
   const marks = ruleMarksOf(labelOf(plan, replay).map(l => l.row), { anchorMs });
@@ -132,7 +141,7 @@ export async function exportSplits({ outDir = DEFAULT_OUT_DIR, seeds = SPLITS, s
 
 /** Rows of a small seed as the observer stores them: the first of each pattern of missing values, then evenly spread ones. */
 export async function parityFixture() {
-  const { replay } = await replaySeed(PARITY.seed, Date.parse(KYA_EVAL_ANCHOR));
+  const { replay } = await replaySeed(PARITY.seed, 'calibration');
   const all = replay.behaviour.map(b => ({ features: b.features, vector: toVector(b.features) }));
   const patternOf = (r) => r.vector.map(v => (v === -1 ? 'x' : '.')).join('');
   const first = all.filter((r, i) => all.findIndex(o => patternOf(o) === patternOf(r)) === i).slice(0, PARITY.rows);

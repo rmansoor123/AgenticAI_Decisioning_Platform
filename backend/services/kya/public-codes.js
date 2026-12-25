@@ -32,7 +32,7 @@ export const KYA_CODES = Object.freeze([
   'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'event_out_of_time', 'stream_catching_up', 'waiting_for_traffic', 'observer_stuck', 'skipped_no_budget',
   'counts_invalid', 'facts_invalid', 'overloaded', 'timeout', 'ts_invalid', 'behaviour_config_invalid', 'reputation_config_invalid', 'reputation_code_unknown',
   // the model
-  'triton_url_missing', 'triton_url_invalid', 'model_meta_missing', 'model_meta_unreadable', 'model_meta_invalid', 'model_onnx_unreadable', 'model_sha_mismatch', 'model_error', 'no_time_left', 'features_incomplete', 'bad_input', 'bad_output', 'breaker_open', 'network',
+  'triton_url_missing', 'triton_url_invalid', 'model_meta_missing', 'model_meta_unreadable', 'model_meta_invalid', 'model_onnx_unreadable', 'model_sha_mismatch', 'model_error', 'no_time_left', 'features_incomplete', 'model_places_taken', 'request_abandoned', 'bad_input', 'bad_output', 'breaker_open', 'network',
   // farms and their graph
   'farm_config_invalid', 'graph_row_invalid', 'graph_delete_incomplete', 'graph_nodes_left', 'neo4j_unavailable', 'neo4j_timeout', 'neo4j_error',
   // events

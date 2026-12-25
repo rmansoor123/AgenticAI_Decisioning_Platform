@@ -2,12 +2,12 @@
 // meta describes; without a model there is a status and nothing else.
 import { describe, it, expect, vi } from 'vitest';
 import { createHash } from 'crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { MODEL_NAME, SERVED_DIR, loadModelMeta, validateModelMeta, verifyModelFile } from '../model-meta.js';
-import { MODEL_TIMEOUT, createKyaModelScorer, modelBandFor, openKyaModel, scoreFromProbability } from '../model-scorer.js';
+import { ABANDONED_MAX, ABANDON_COOLDOWN_MS, MODEL_TIMEOUT, REQUEST_LIMIT_MS, createKyaModelScorer, modelBandFor, openKyaModel, scoreFromProbability } from '../model-scorer.js';
 import { kyaModelCards } from '../card.js';
 import { MODEL_STATUS_KEYS, whitelist } from '../../status-view.js';
 import { publicCode } from '../../public-codes.js';
@@ -75,18 +75,35 @@ describe('time', () => {
     expect(MODEL_TIMEOUT).toEqual({ default: 50, min: 5, max: 50 });
     expect([undefined, '', 'x', '-3', '0', '1', '30', '9999'].map(v => scorerOf(never, { KYA_MODEL_TIMEOUT_MS: v }).timeoutMs)).toEqual([50, 50, 50, 50, 50, 5, 30, 50]);
   });
-  it('never longer than the caller has left; with nearly nothing left no request is made', async () => {
-    const s = scorerOf(vi.fn(never)); const startedAt = performance.now();
-    expect(await s.score(vector(), { timeoutMs: 12.7 })).toEqual({ status: 'unavailable', reason: 'timeout' });
-    expect(performance.now() - startedAt).toBeLessThan(45);
-    const fetchImpl = vi.fn(answers(0.5)); const t = scorerOf(fetchImpl);
-    for (const timeoutMs of [4.9, 0, -20, NaN]) expect(await t.score(vector(), { timeoutMs })).toEqual({ status: 'unavailable', reason: 'no_time_left' });
-    expect(fetchImpl).not.toHaveBeenCalled();
+  it('a request that never ends is given up after a second at most, and counted; none is sent for a while, then one at a time', async () => {
+    let calls = 0; const ends = []; let now = 0;
+    const s = createKyaModelScorer({ env: { ...ENV, KYA_MODEL_TIMEOUT_MS: '5' }, meta: metaOf(), fetchImpl: () => { calls++; return new Promise((ok) => { ends.push(() => ok({ ok: false, status: 503, body: null })); }); }, requestLimitMs: 30, now: () => now });
+    const ask = async () => { const open = []; const a = await s.score(vector(), { watch: p => open.push(p) }); return { reason: a.reason, open }; };
+    const all = await Promise.all([ask(), ask(), ask()]);
+    await Promise.all(all.flatMap(a => a.open));   // they settle although no request has ended
+    expect(s.status()).toMatchObject({ abandoned: 3, lastFailureCode: 'request_abandoned' });
+    now = ABANDON_COOLDOWN_MS - 1; expect((await ask()).reason).toBe('request_abandoned');
+    expect(calls).toBe(3);
+    now = ABANDON_COOLDOWN_MS;
+    expect((await Promise.all([ask(), ask(), ask()])).map(a => a.reason).sort()).toEqual(['request_abandoned', 'request_abandoned', 'timeout']);
+    expect(calls).toBe(4);
+    ends.forEach(end => end()); await new Promise((r) => { setTimeout(r, 5); });
+    await Promise.all([ask(), ask()]); expect(calls).toBe(6);   // all have ended: as before
+    ends.forEach(end => end());
   });
+  it('and not at all while too many of them are open', async () => {
+    let calls = 0; let now = 0; const ends = [];
+    const s = createKyaModelScorer({ env: { ...ENV, KYA_MODEL_TIMEOUT_MS: '5' }, meta: metaOf(), fetchImpl: () => { calls++; return new Promise((ok) => { ends.push(() => ok({ ok: false, status: 503, body: null })); }); }, requestLimitMs: 6, now: () => now });
+    for (let i = 0; i < ABANDONED_MAX + 5; i++) { const open = []; await s.score(vector(), { watch: p => open.push(p) }); await Promise.all(open); now += ABANDON_COOLDOWN_MS; }
+    expect(calls).toBe(ABANDONED_MAX);
+    ends[0](); await new Promise((r) => { setTimeout(r, 5); });
+    await s.score(vector()); expect(calls).toBe(ABANDONED_MAX + 1);   // one has ended
+  });
+  it('the limits', () => expect([REQUEST_LIMIT_MS, ABANDON_COOLDOWN_MS]).toEqual([1000, 30000]));
   it('the request itself is handed to `watch`: it is still open when the wait for it is over', async () => {
     let end; let settled = false; const watched = [];
     const s = scorerOf(() => new Promise((ok) => { end = () => ok({ ok: false, status: 503, body: null }); }));
-    expect(await s.score(vector(), { timeoutMs: 8, watch: (p) => { watched.push(p); p.then(() => { settled = true; }); } })).toMatchObject({ reason: 'timeout' });
+    expect(await s.score(vector(), { watch: (p) => { watched.push(p); p.then(() => { settled = true; }); } })).toMatchObject({ reason: 'timeout' });
     expect([watched.length, settled]).toEqual([1, false]);
     end(); await watched[0];
     expect(settled).toBe(true);
@@ -133,14 +150,21 @@ describe('the meta and the served file', () => {
   it('every key of the status is on the open list, and every code it counts is KYA\'s', async () => {
     const s = scorerOf(answers(0.5)); await s.score(vector());
     expect(Object.keys(whitelist({ enabled: true, reason: null, ...s.status() }, MODEL_STATUS_KEYS)).sort()).toEqual(Object.keys({ enabled: 1, reason: 1, ...s.status() }).sort());
-    for (const c of ['no_time_left', 'features_incomplete', 'bad_input', 'bad_output', 'breaker_open', 'timeout', 'network', 'model_error']) expect(publicCode(c), c).toBe(c);
+    for (const c of ['no_time_left', 'features_incomplete', 'model_places_taken', 'request_abandoned', 'bad_input', 'bad_output', 'breaker_open', 'timeout', 'network', 'model_error']) expect(publicCode(c), c).toBe(c);
   });
   it('the card: whitelisted fields, the policy and its mode; none without a model', () => {
-    const { dir, root } = placed();
-    writeFileSync(path.join(root, 'model_card.json'), JSON.stringify({ modelId: MODEL_NAME, version: MODEL_NAME, bands: { greyFrom: 0.7 }, limitations: ['simulated data only'], secret: 'x', metrics: { test: { auc: 0.9 } } }));
-    expect(kyaModelCards({ dir, policyMode: 'block', forcedShadow: true })).toEqual({ cards: [{ modelId: MODEL_NAME, version: MODEL_NAME, bands: { greyFrom: 0.7 }, metrics: { test: { auc: 0.9 } }, limitations: ['simulated data only'], kind: 'kya_model', policyId: 'TS-KYA-MODEL', status: 'SHADOW (forced: kill switch)' }], unavailable: [] });
+    const { dir, root } = placed(); const { sha256 } = JSON.parse(readFileSync(path.join(root, 'meta.json'), 'utf8'));
+    writeFileSync(path.join(root, 'model_card.json'), JSON.stringify({ sha256, modelId: MODEL_NAME, version: MODEL_NAME, bands: { greyFrom: 0.7 }, limitations: ['simulated data only'], secret: 'x', metrics: { test: { auc: 0.9 } } }));
+    expect(kyaModelCards({ dir, policyMode: 'block', forcedShadow: true })).toEqual({ cards: [{ modelId: MODEL_NAME, version: MODEL_NAME, sha256, bands: { greyFrom: 0.7 }, metrics: { test: { auc: 0.9 } }, limitations: ['simulated data only'], kind: 'kya_model', policyId: 'TS-KYA-MODEL', status: 'SHADOW (forced: kill switch)' }], unavailable: [] });
     expect(kyaModelCards({ dir }).cards[0].status).toBe('SHADOW');
     expect(kyaModelCards({ dir: pathToFileURL('/nowhere/') })).toEqual({ cards: [], unavailable: [{ kind: 'kya_model', reason: 'model card unavailable (model not placed)' }] });
     rmSync(root, { recursive: true });
+  });
+  it('the card of another model is not shown as this one\'s', () => {
+    for (const sha256 of ['b'.repeat(64), undefined]) {
+      const { dir, root } = placed(); writeFileSync(path.join(root, 'model_card.json'), JSON.stringify({ modelId: MODEL_NAME, sha256 }));
+      expect(kyaModelCards({ dir })).toEqual({ cards: [], unavailable: [{ kind: 'kya_model', reason: 'model card unavailable (it belongs to another model file)' }] });
+      rmSync(root, { recursive: true });
+    }
   });
 });

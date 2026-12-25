@@ -1,6 +1,8 @@
 // plan K3 Task 1: the K3 seed ranges, named once, opened only through assertK3Seed by purpose.
 import { describe, it, expect } from 'vitest';
 import * as S from '../seeds.js';
+import { assertDevelopmentSeeds } from '../farm-dev.js';
+import { assertSeeds } from '../farm-eval.js';
 import { KEPT_SEEDS, isReservedSeed, FLOOR_SEEDS, K3_NOT_LIVE_SEEDS } from '../../../services/kya/simulator/seed-rules.js';
 import { parseOptions } from '../../../services/kya/simulator/cli.js';
 
@@ -13,7 +15,7 @@ const SETS = {
 
 describe('K3 seeds', () => {
   it('are the ranges of the plan', () => {
-    expect(S.KYA_TRAIN_SEEDS).toEqual(range(3501, 3540));
+    expect(S.KYA_TRAIN_SEEDS).toEqual([...range(3501, 3540), ...range(4001, 4080)]);   // ruling S30
     expect(S.KYA_VALIDATION_SEEDS).toEqual(range(3541, 3550));
     expect(S.KYA_TEST_SEEDS).toEqual(range(3551, 3560));
     expect(S.KYA_K3_HELD_OUT_SEEDS).toEqual(range(3301, 3306));
@@ -40,6 +42,8 @@ describe('K3 seeds', () => {
       expect(() => S.assertK1Seed(seed)).toThrow(/seed_reserved_for_k2_k4/);
       expect(() => S.assertK2EvalSeeds([seed], 'smoke')).toThrow(/seed_reserved/);
     }
+    const refusals = [[S.assertK1Seed, /seed_reserved/], [s => assertSeeds([s], 'smoke'), /seed_reserved/], [s => assertSeeds([s], 'calibration'), /seeds_not_the/], [s => assertSeeds([s], 'held_out'), /seeds_not_the/], [s => assertDevelopmentSeeds([s]), /seed_not/]];
+    for (const seed of range(4001, 4080)) for (const [guard, error] of refusals) expect(() => guard(seed), String(seed)).toThrow(error);   // Task 7's commands too
     for (const seed of Object.values(S.KYA_K3_SEEDS)) expect(() => S.assertK2EvalSeeds([seed], 'smoke'), String(seed)).toThrow(/seed_reserved/);
   });
   it('seed-rules.js says what seeds.js says; 3060 is kept', () => {
@@ -57,7 +61,7 @@ describe('K3 seeds', () => {
   });
   it('the live CLI takes the K3 live seed and refuses the held-out, training and benchmark seeds', () => {
     expect(parseOptions({ seed: '3060', 'dry-run': true }).seed).toBe(3060);
-    for (const seed of [...SETS.held_out, ...SETS.train, ...SETS.validation, ...SETS.test, ...SETS.benchmark]) {
+    for (const seed of [...SETS.held_out, ...SETS.train.filter(s => s < 4000), ...SETS.validation, ...SETS.test, ...SETS.benchmark]) {
       expect(() => parseOptions({ seed: String(seed), 'dry-run': true }), String(seed)).toThrow(/seed_reserved_for_k2_k4/);
     }
   });
