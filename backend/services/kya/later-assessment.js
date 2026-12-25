@@ -1,5 +1,5 @@
 // backend/services/kya/later-assessment.js — the second look at a verified checkout that was assessed while pages were not scored yet (plan
-// K5 Task 5). Once all its pages have a result, or after 30 minutes of an answering lab with what is known, the detector looks at the same pages again, and
+// K5 Task 5). Once all its pages have a result, or after 30 minutes of an answering lab (at the latest after 22 hours) with what is known, the detector looks at the same pages again, and
 // the row gets `hijackLater` beside `hijack`, once. Only the row and the policy action change: no risk event, no observer, nothing Payments
 // or the liability rules read. Waiting checkouts are kept in memory; after a start they are read from the rows of the last 24 hours.
 import { hijackTrace } from './hijack.js';
@@ -13,6 +13,8 @@ import { withTimeout } from './timeouts.js';
 export const WAIT_MS = 30 * 60000;
 /** An older checkout is left as it is. */
 export const LATER_WINDOW_MS = 24 * 3600 * 1000;
+/** From this age on it is made with what is known, whatever the lab does: two hours are over 200 sweeps, enough for each to have a turn. */
+export const LAST_CALL_MS = LATER_WINDOW_MS - 2 * 3600 * 1000;
 /** Most rows read after a start, and most checkouts that wait (the oldest is dropped, and counted). */
 export const LATER_SCAN = 2000;
 export const MAX_LATER = 5000;
@@ -48,8 +50,11 @@ export class LaterAssessments {
     for (const [id, entry] of [...this.waiting].sort(([, a], [, b]) => a.triedAt - b.triedAt || a.madeAt - b.madeAt)) {
       if (stopped() || this.clock() - started >= SWEEP_BUDGET_MS) return;
       if (entry.busy) continue;   // outlived its timeout
-      if (started - entry.ts > LATER_WINDOW_MS) { this.waiting.delete(id); this.stats.expired++; continue; }
-      const waited = started - Math.max(entry.madeAt, this.steer.answeringSince) >= WAIT_MS;
+      if (started - entry.ts > LATER_WINDOW_MS && entry.triedAt - entry.ts >= LAST_CALL_MS) {   // one that slept past the end is still tried once
+        this.waiting.delete(id); this.stats.expired++;
+        continue;
+      }
+      const waited = started - entry.ts >= LAST_CALL_MS || started - Math.max(entry.madeAt, this.steer.answeringSince) >= WAIT_MS;
       if (!waited && entry.pages && [...entry.pages].some(p => this.steer.isOpen(p))) continue;
       entry.busy = true;
       entry.triedAt = started;

@@ -23,7 +23,14 @@ const GONE = Object.freeze(['unreachable', 'shutting_down']);
 /** The lab is there and did not start the batch. */
 const NOT_NOW = Object.freeze(['page_score_busy', 'admission_refused']);
 /** Failures of a batch that its pages did not cause. After any other one the next batch is half as large, until the page is found. */
-const NOT_THE_PAGES = new Set([...NO_HEAD, ...GONE, ...NOT_NOW, 'circuit_open']);
+const NOT_THE_PAGES = new Set([...NO_HEAD, 'page_score_busy', 'shutting_down', 'circuit_open']);
+/** The page (its prompt takes too much memory, or it crashed the lab) or the machine: a page is blamed only when it fails alone again after
+ *  another one was scored. The wait grows, because a machine without memory, or a lab that is off, must not be asked all the time. */
+const MAYBE_A_PAGE = new Set(['admission_refused', 'unreachable']);
+/** So long without a scored batch, the lab counts as not answering whatever it says. */
+const SILENT_MS = 30 * 60000;
+/** Of the places in a batch one in four goes to a page that no checkout waits for. */
+const OTHERS_EVERY = 4;
 /** A page code that is final for this text and head. It is stored on the row, so that no restart asks again. */
 const FINAL = 'too_many_tokens';
 const fault = (code) => Object.assign(new Error(code), { code });
@@ -65,9 +72,15 @@ export class SteerScanner {
     this.stats = { scored: 0, flagged: 0, failed: 0, dropped: 0, lastBatch: null, lastFailureCode: null };
     this.state = 'never_seen';   // no answer yet
     this.headSeen = false;       // the lab had the config's head at least once since the start
-    this.queue = new Map();      // page id -> its windows, the newest last; a page leaves it when its result is stored
+    this.queue = new Map();      // page id -> { windows, doubt }, the newest last; a page leaves it when its result is stored. doubt: `good` when it failed alone (MAYBE_A_PAGE)
     this.failedPages = new Map();   // page id -> { until, textHash }; kept after `until`, because such a page comes after all others
-    this.batchPages = MAX_BATCH_PAGES;   // most pages of the next batch
+    /** The queue is read from both ends in turn, so that new bad pages at one cannot keep the other from being scored. Each end has its own
+     *  batch size and its `spoilt`: the pages of the smallest batch that failed, one of which is bad. */
+    this.lanes = Object.fromEntries(['newest', 'oldest', 'doubted', 'failed'].map(k => [k, { name: k, size: MAX_BATCH_PAGES, spoilt: [] }]));
+    this.last = null; this.turned = false; this.picks = 0;
+    this.good = 0;                       // batches with a result
+    this.lost = 0;                       // `unreachable` in a row
+    this.failingSince = null;            // the first failure after the last batch with a result
     this.answeringSince = Infinity;      // since when batches get a result, or a plain "no head"; Infinity while the lab is away or fails
     this.waiting = () => new Set();
     this.locked = createKeyedLock();   // per page: scan and result are written by replacing the row
@@ -90,8 +103,9 @@ export class SteerScanner {
   isOpen(pageId) { return this.queue.has(pageId) || this._failed(pageId) !== null; }
 
   _queue(pageId, text) {
+    const doubt = this.queue.get(pageId)?.doubt ?? null;
     this.queue.delete(pageId);
-    this.queue.set(pageId, windowsOf(text, this.config.steerModel));
+    this.queue.set(pageId, { windows: windowsOf(text, this.config.steerModel), doubt });
     if (this.queue.size <= MAX_QUEUE) return;
     this.queue.delete(this.queue.keys().next().value);
     this.stats.dropped++;
@@ -118,17 +132,19 @@ export class SteerScanner {
   stop() { this.stopped = true; }
 
   async _run() {
-    let pages = [];
+    let pages = []; const lane = this._lane();
     const failedBefore = this.stats.failed;
     try {
-      pages = await this._collect();
+      pages = await this._collect(lane);
       if (!pages.length || this.stopped) return;
       const startedAt = this.clock();
-      const results = await this._ask(pages);
+      const results = await this._ask(pages, lane);
       if (this.stopped) return;
       this.state = 'ready'; this.headSeen = true;
       this._answers();
-      this.batchPages = Math.min(this.batchPages * 2, MAX_BATCH_PAGES);
+      this.good++; this.lost = 0; this.failingSince = null; this.waitMs = 0;
+      lane.size = Math.min(lane.size * 2, MAX_BATCH_PAGES);
+      lane.spoilt = lane.spoilt.filter(id => !pages.some(p => p.pageId === id));
       if (this.stats.failed === failedBefore) this.stats.lastFailureCode = null;
       const at = new Date(this.clock()).toISOString();
       this.stats.lastBatch = { at, pages: pages.length, windows: pages.reduce((n, p) => n + p.windows, 0), ms: this.clock() - startedAt };
@@ -141,34 +157,65 @@ export class SteerScanner {
     } catch (err) {
       const code = safeErrorCode(err);
       this.stats.lastFailureCode = code;
-      if (err.lab && !NOT_THE_PAGES.has(code)) this._narrow(pages, code);
-      else this.waitMs = Math.min(this.waitMs ? this.waitMs * 2 : RETRY_MIN_MS, RETRY_MAX_MS);
+      const pagesDidIt = err.lab && !NOT_THE_PAGES.has(code);
+      if (pagesDidIt) this._narrow(lane, pages, code);
+      this.waitMs = pagesDidIt && !MAYBE_A_PAGE.has(code) ? 0 : Math.min(this.waitMs ? this.waitMs * 2 : RETRY_MIN_MS, RETRY_MAX_MS);
       this.retryAt = this.clock() + (this.waitMs || RETRY_MIN_MS);
     }
   }
-  /** One of these pages may have spoilt the batch: half as many next time; a page that was alone is left alone for a while. */
-  _narrow(pages, code) {
-    this.waitMs = 0;
-    if (pages.length === 1) this._fail(pages[0], code);
-    this.batchPages = Math.max(1, Math.floor(pages.length / 2));   // of what was sent: the windows may have allowed fewer than `batchPages`
+  /** One of these pages may have spoilt the batch: half of them next time; a page that was alone is left alone for a while. */
+  _narrow(lane, pages, code) {
+    if (code === 'unreachable' && ++this.lost < 2) return;   // a lab that was just switched off
+    lane.size = Math.max(1, Math.floor(pages.length / 2));
+    lane.spoilt = pages.length > 1 ? pages.map(p => p.pageId) : [];
+    if (pages.length > 1) return;
+    const entry = this.queue.get(pages[0].pageId);
+    if (!MAYBE_A_PAGE.has(code) || (entry && entry.doubt !== null && entry.doubt < this.good)) this._fail(pages[0], code);
+    else if (entry) entry.doubt = this.good;
   }
   _answers() { if (this.answeringSince === Infinity) this.answeringSince = this.clock(); }
 
-  /** The next pages with their text: those a checkout waits for, then the newest, as many as fit. Pages that failed before come
-   *  when no other is left, so that they never share a batch with one that did not. */
-  async _collect() {
+  /** Whose turn it is, with the pages it takes from (`ids`). Pages that failed before come when no other is left, so that they never share
+   *  a batch with one that did not. A page in doubt waits until another one was scored; then it is asked again, every other time at most, so that the others go on. */
+  _lane() {
+    const { newest, oldest, doubted, failed } = this.lanes;
+    const ids = { again: [], untried: [], failed: [], doubted: [] };
+    for (const [id, { doubt }] of this.queue) ids[doubt !== null ? (doubt < this.good ? 'again' : 'doubted') : this.failedPages.has(id) ? 'failed' : 'untried'].push(id);
+    const take = (lane, from) => Object.assign(lane, { ids: from });
+    if (ids.again.length && (this.last !== doubted || !ids.untried.length)) return this.last = take(doubted, ids.again);
+    if (!ids.untried.length) return this.last = ids.failed.length ? take(failed, ids.failed) : take(doubted, ids.doubted);
+    const [lane, other] = this.turned ? [oldest, newest] : [newest, oldest];
+    this.turned = !this.turned;
+    const theirs = new Set(other.spoilt);
+    const mine = ids.untried.filter(id => !theirs.has(id));   // the other end is looking for the bad one among these
+    this.last = mine.length ? take(lane, mine) : take(other, ids.untried);
+    return this.last;
+  }
+  /** Those a checkout waits for first, but not all places while there are others. */
+  _inOrder(ids) {
     const waiting = this.waiting();
-    const untried = [...this.queue.keys()].filter(id => !this.failedPages.has(id));
-    const newest = (untried.length ? untried : [...this.queue.keys()]).reverse();
-    const inOrder = [...newest.filter(id => waiting.has(id)), ...newest.filter(id => !waiting.has(id))];
+    const first = ids.filter(id => waiting.has(id)); const others = ids.filter(id => !waiting.has(id));
+    const out = [];
+    let n = this.picks;
+    for (let i = 0, k = 0; i < first.length || k < others.length; n++) out.push(i < first.length && (k >= others.length || n % OTHERS_EVERY !== OTHERS_EVERY - 1) ? first[i++] : others[k++]);
+    return out;
+  }
+
+  /** The next pages of this lane with their text, as many as fit; while it looks for a bad page, half of those it is among. */
+  async _collect(lane) {
+    const spoilt = lane.spoilt.filter(id => lane.ids.includes(id));
+    lane.spoilt = spoilt;
+    const most = spoilt.length ? Math.max(1, Math.floor(spoilt.length / 2)) : lane.size;
     const picked = [];
     let planned = 0;
-    for (const id of inOrder) {
-      if (picked.length >= this.batchPages || planned >= MAX_BATCH_WINDOWS) break;
-      if (planned + this.queue.get(id) > MAX_BATCH_WINDOWS) continue;
-      planned += this.queue.get(id);
+    for (const id of spoilt.length ? spoilt : this._inOrder(lane.name === 'newest' ? [...lane.ids].reverse() : lane.ids)) {
+      if (picked.length >= most || planned >= MAX_BATCH_WINDOWS) break;
+      const { windows } = this.queue.get(id);
+      if (planned + windows > MAX_BATCH_WINDOWS) continue;
+      planned += windows;
       picked.push(id);
     }
+    this.picks += picked.length;
     const pages = [];
     let used = 0;
     for (const pageId of picked) {
@@ -178,7 +225,7 @@ export class SteerScanner {
       if (storedOf(row, textHash, this.config)) { this.queue.delete(pageId); continue; }
       if (text === '' || charsOf(text) > MAX_PAGE_CHARS) { this._fail({ pageId, textHash }, 'invalid_input'); continue; }
       const windows = windowsOf(text, this.config.steerModel);
-      if (used + windows > MAX_BATCH_WINDOWS) { this.queue.set(pageId, windows); continue; }   // its text has grown: a later batch
+      if (used + windows > MAX_BATCH_WINDOWS) { this.queue.set(pageId, { doubt: null, ...this.queue.get(pageId), windows }); continue; }   // its text has grown: a later batch
       used += windows;
       pages.push({ pageId, text, textHash, windows });
     }
@@ -186,11 +233,13 @@ export class SteerScanner {
   }
 
   /** Asks the lab. A failure says something about the lab; one of the database (elsewhere) does not. */
-  async _ask(pages) {
+  async _ask(pages, lane) {
     try { return this._read(await this.client.pageScore(pages.map(({ pageId, text }) => ({ id: pageId, text }))), pages); } catch (err) {
       const code = safeErrorCode(err);
       this.state = this._stateAfter(code);
-      if (NO_HEAD.includes(this.state)) this._answers(); else this.answeringSince = Infinity;
+      this.failingSince ??= this.clock();
+      const gone = GONE.includes(code) && !['doubted', 'failed'].includes(lane.name);   // those may have crashed it, as before
+      if (NO_HEAD.includes(this.state)) this._answers(); else if (gone || this.clock() - this.failingSince >= SILENT_MS) this.answeringSince = Infinity;
       throw Object.assign(fault(code), { lab: true });
     }
   }

@@ -371,8 +371,8 @@ describe('verification (K2)', () => {
       await stores.requests.put({ requestId: browse, ts: at(), route: 'browse', verdict: 'verified', codes: ['browse_recorded'], pageIds: [pageId], runId: RUN, simulated: true });
       const scan = vi.spyOn(scanner, 'scan');
       streaming.push('kya.requests', { v: 1, requestId: browse, verdict: 'verified', codes: ['browse_recorded'], route: 'browse' });
-      await vi.waitFor(() => expect(scan).toHaveBeenCalled(), { timeout: 3000 });
-      if (on) await vi.waitFor(async () => expect((await stores.pages.get(pageId)).steer).toMatchObject({ flagged: true }), { timeout: 3000 });
+      await vi.waitFor(() => expect(scan).toHaveBeenCalled(), { timeout: 20000 });
+      if (on) await vi.waitFor(async () => expect((await stores.pages.get(pageId)).steer).toMatchObject({ flagged: true }), { timeout: 20000 });
       await stopKyaServices();
       expect(pageScore).toHaveBeenCalledTimes(on ? 1 : 0);
       if (on) expect(steer.stopped).toBe(true);

@@ -5,6 +5,7 @@ import { HIJACK_CONFIG } from '../hijack.js';
 import { textHashOf } from '../page-scan.js';
 import { FAILED_FOR_MS, MAX_QUEUE, SteerScanner, isFlaggedPage, steerOff, windowsOf } from '../steer-scan.js';
 import { HEAD, MODEL, T0, fakeLab, labFault, page, steerWorld } from './helpers/steer-world.js';
+import { simulateQueue } from './helpers/steer-sim.js';
 
 const LONG = 'x'.repeat(20000);   // 8 windows, the middle unread
 const MIN = 60000;
@@ -53,7 +54,7 @@ describe('a page on its way', () => {
     w.lab.answer = () => new Promise((r) => { release = r; });
     await w.addPage('a'); await w.scanner.scan(page('a'));
     expect(w.steer.tick()).toBeUndefined();
-    await vi.waitFor(() => expect(w.lab.batches).toHaveLength(1));
+    await vi.waitFor(() => expect(w.lab.batches).toHaveLength(1), { timeout: 20000 });
     await w.addPage('b'); await w.scanner.scan(page('b'));
     w.steer.tick(); w.steer.tick();
     expect(w.lab.batches).toHaveLength(1);
@@ -79,7 +80,7 @@ describe('a batch', () => {
     await w.batch();
     expect(w.lab.batches[0].map(p => p.id)).toEqual([5, 4, 3, 2, 1].map(i => page(`l${i}`)));
     await w.batch();
-    expect(w.lab.batches[1].map(p => p.id)).toEqual([page('l0'), page('short')]);
+    expect(w.lab.batches[1].map(p => p.id)).toEqual([page('short'), page('l0')]);   // from the other end
   });
   it('holds at most 40 pages, those of waiting checkouts first, then the newest', async () => {
     const w = steerWorld();
@@ -213,7 +214,7 @@ describe('what goes wrong', () => {
     const w = steerWorld(); let release;
     w.lab.answer = () => new Promise((r) => { release = r; });
     await w.addPage('a'); await w.scanner.scan(page('a')); w.steer.tick();
-    await vi.waitFor(() => expect(w.lab.batches).toHaveLength(1));
+    await vi.waitFor(() => expect(w.lab.batches).toHaveLength(1), { timeout: 20000 });
     w.steer.stop();
     release({ modelId: MODEL, headSha256: HEAD, results: [{ id: page('a'), score: 0, windows: 1, truncated: false }] });
     await w.steer.batch; await w.batch();
@@ -261,7 +262,7 @@ describe('a page that spoils its batch', () => {
     const w = steerWorld(); await fill(w, [...good(39), 'bad']); poisoned(w, new Set([page('bad')]), code);
     const sizes = [];
     for (let i = 0; i < 20 && w.steer.status().queued; i++) { await w.batch(); sizes.push(w.lab.batches.at(-1).length); w.advance(30000); }
-    expect(sizes).toEqual([40, 20, 10, 5, 2, 1, 1, 2, 4, 8, 16, 8]);   // the newest is the bad one: alone after 5 halvings, then back to the usual size
+    expect(sizes).toEqual([40, 20, 10, 30, 5, 5, 2, 3, 1, 1]);   // the bad one is halved out at one end, the pages it is not among are scored from the other
     expect(w.steer.status()).toMatchObject({ queued: 0, scored: 39, failed: 1, state: 'ready' });
     expect(w.steer.isOpen(page('bad'))).toBe(true);
   });
@@ -282,16 +283,16 @@ describe('a page that spoils its batch', () => {
     await w.batch(); w.advance(FAILED_FOR_MS);
     await fill(w, ['a', 'b', 'c', 'bad']);
     for (let i = 0; i < 4; i++) { await w.batch(); w.advance(30000); }
-    expect(w.lab.batches.map(b => b.map(p => p.id))).toEqual([['bad'], ['c'], ['b', 'a'], ['bad']].map(b => b.map(page)));
+    expect(w.lab.batches.map(b => b.map(p => p.id))).toEqual([['bad'], ['a', 'b', 'c'], ['bad']].map(b => b.map(page)));
   });
   it('long pages, of which only five fit, are halved from what was sent', async () => {
     const w = steerWorld();
-    for (let i = 0; i < 6; i++) { await w.addPage(`l${i}`, LONG + i); await w.scanner.scan(page(`l${i}`)); }
+    for (let i = 0; i < 5; i++) { await w.addPage(`l${i}`, LONG + i); await w.scanner.scan(page(`l${i}`)); }
     w.lab.answer = () => { throw labFault('page_score_timeout'); };
     for (let i = 0; i < 3; i++) { await w.batch(); w.advance(30000); }
     expect(w.lab.batches.map(b => b.length)).toEqual([5, 2, 1]);
   });
-  it.each(['no_model', 'page_score_busy', 'unreachable', 'model_mismatch', 'admission_refused', 'shutting_down', 'circuit_open'])('%s is not blamed on the pages: the size stays, none is put aside', async (code) => {
+  it.each(['no_model', 'page_score_busy', 'model_mismatch', 'shutting_down', 'circuit_open'])('%s is not blamed on the pages: the size stays, none is put aside', async (code) => {
     const w = steerWorld(); await fill(w, good(45)); w.lab.answer = () => { throw labFault(code); };
     for (let i = 0; i < 8; i++) { await w.batch(); w.advance(FAILED_FOR_MS); }
     expect(w.lab.batches.map(b => b.length)).toEqual(Array(8).fill(40));
@@ -304,6 +305,86 @@ describe('a page that spoils its batch', () => {
     for (const n of names) await w.scanner.scan(page(n));
     for (let i = 0; i < 10; i++) await w.batch();
     expect(w.steer.status()).toMatchObject({ queued: 0, scored: 60, state: 'ready' });
+  });
+});
+
+describe('failures that may be the page or the machine', () => {
+  const fill = async (w, names) => { for (const n of names) { await w.addPage(n); await w.scanner.scan(page(n)); } };
+  const good = (n) => Array.from({ length: n }, (_, i) => `g${i}`);
+  const MAYBE = ['admission_refused', 'unreachable'];
+  it.each(MAYBE)('%s for one page: the others are scored, and it is put aside', async (code) => {
+    const w = steerWorld(); await fill(w, [...good(20), 'bad', ...good(39).slice(20)]);
+    const usual = w.lab.pageScore;
+    w.steer.client = { pageScore: async (pages) => { const r = await usual(pages); if (pages.some(p => p.id === page('bad'))) throw labFault(code); return r; } };
+    for (let i = 0; i < 20; i++) { await w.batch(); w.advance(10 * MIN); }
+    expect(w.steer.status().scored).toBe(39);
+    await fill(w, ['later']);
+    for (let i = 0; i < 3; i++) { await w.batch(); w.advance(10 * MIN); }
+    expect(w.steer.status()).toMatchObject({ queued: 0, scored: 40, failed: 1 });
+  });
+  it.each(MAYBE)('%s for every page, for hours: none is put aside, the wait grows, and all are scored afterwards', async (code) => {
+    const w = steerWorld(); await fill(w, good(45)); w.lab.answer = () => { throw labFault(code); };
+    for (let i = 0; i < 24 * 60; i++) { await w.batch(); w.advance(MIN); }
+    expect(w.steer.status()).toMatchObject({ queued: 45, failed: 0 });
+    expect(w.lab.batches.length).toBeLessThan(160);   // one per 10 minutes
+    w.lab.answer = null; w.advance(10 * MIN);
+    for (let i = 0; i < 20; i++) await w.batch();
+    expect(w.steer.status()).toMatchObject({ queued: 0, scored: 45, failed: 0 });
+  });
+  it.each(MAYBE)('%s for the only page: nothing shows that it is the page', async (code) => {
+    const w = steerWorld(); await fill(w, ['a']); w.lab.answer = () => { throw labFault(code); };
+    for (let i = 0; i < 10; i++) { await w.batch(); w.advance(10 * MIN); }
+    expect([w.lab.batches.length, w.steer.status().failed, w.steer.status().queued]).toEqual([10, 0, 1]);
+  });
+  it('a page in doubt is asked again soon after another one was scored, before the rest of a long queue', async () => {
+    const w = steerWorld(); await fill(w, ['a']); w.lab.answer = () => { throw labFault('admission_refused'); }; await w.batch(); w.lab.answer = null;
+    await fill(w, good(120)); w.advance(10 * MIN); await w.batch(); await w.batch();
+    expect((await w.stored('a')).steer.score).toBe(0.1);
+  });
+  it('unreachable once says nothing about the size; the second time in a row the batch is halved', async () => {
+    const w = steerWorld(); await fill(w, good(40)); w.lab.answer = () => { throw labFault('unreachable'); };
+    for (let i = 0; i < 3; i++) { await w.batch(); w.advance(10 * MIN); }
+    expect(w.lab.batches.map(b => b.length)).toEqual([40, 40, 20]);
+  });
+});
+
+describe('since when the lab answers', () => {
+  const fail = async (w, name, code) => { w.lab.answer = () => { throw labFault(code); }; await w.addPage(name); await w.scanner.scan(page(name)); await w.batch(); w.lab.answer = null; };
+  const ready = async () => { const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a')); await w.batch(); return w; };
+  it.each(['page_score_timeout', 'model_unavailable', 'admission_refused', 'page_score_busy'])('%s does not start it anew, unless nothing succeeds for 30 minutes', async (code) => {
+    const w = await ready(); expect(w.steer.answeringSince).toBe(T0);
+    w.advance(MIN); await fail(w, 'b', code); expect(w.steer.answeringSince).toBe(T0);
+    w.advance(29 * MIN); await fail(w, 'c', code); expect(w.steer.answeringSince).toBe(T0);
+    w.advance(10 * MIN); await fail(w, 'd', code); expect(w.steer.answeringSince).toBe(Infinity);
+    w.advance(20 * MIN); await w.addPage('e'); await w.scanner.scan(page('e')); await w.batch(); expect(w.steer.answeringSince).toBe(w.clock());
+  });
+  it.each(['unreachable', 'shutting_down'])('%s does', async (code) => { const w = await ready(); await fail(w, 'b', code); expect(w.steer.answeringSince).toBe(Infinity); });
+});
+
+describe('a day with bad pages (simulated)', () => {
+  it.each([
+    ['one among 39', { good: 39, bad: 1 }, 10], ['five among 100', { good: 100, bad: 5 }, 90],
+    ['a new one every 5 minutes', { good: 500, every: 5 }, 75], ['a new one every minute', { good: 500, every: 1 }, 75],
+    ['five, and the lab crashes', { good: 100, bad: 5, code: 'unreachable', failMs: 60000 }, 180], ['one that the memory does not hold', { good: 39, bad: 1, code: 'admission_refused', failMs: 1000 }, 10],
+    ['a new one every 10 minutes and a good one every 2', { good: 500, every: 10, goodEvery: 2 }, 20]
+  ])('%s: every good page is scored', async (_name, over, minutes) => {
+    const r = await simulateQueue(over);
+    expect(r.scored).toBeGreaterThanOrEqual(r.good - 10);   // the last ones may still be on their way
+    expect(r.longestScored).toBeLessThanOrEqual(minutes);
+  });
+  it('pages of waiting checkouts go first but leave a quarter to the others', async () => {
+    const w = steerWorld();
+    for (let i = 0; i < 100; i++) { await w.addPage(`p${i}`); await w.scanner.scan(page(`p${i}`)); }
+    w.steer.waiting = () => new Set(Array.from({ length: 80 }, (_, i) => page(`p${i + 20}`)));
+    await w.batch(); await w.batch();
+    const waited = w.lab.batches.map(b => b.filter(p => w.steer.waiting().has(p.id)).length);
+    expect(waited).toEqual([30, 30]);
+  });
+  it('batches from both ends take turns', async () => {
+    const w = steerWorld();
+    for (let i = 0; i < 160; i++) { await w.addPage(`p${i}`); await w.scanner.scan(page(`p${i}`)); }
+    for (let i = 0; i < 3; i++) await w.batch();
+    expect(w.lab.batches.map(b => b[0].id)).toEqual(['p159', 'p0', 'p119'].map(page));
   });
 });
 

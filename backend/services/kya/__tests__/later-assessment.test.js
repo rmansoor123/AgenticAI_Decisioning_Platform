@@ -95,6 +95,28 @@ describe('an assessment with the page classifier', () => {
     await w.add('b'); await w.read('b'); await w.buy(); await w.batch(); await w.later.sweep();
     expect([await first(), await w.row()].filter(r => r.hijackLater?.reason === 'waited')).toEqual([]);
   });
+  it('a bad page that fails again and again does not hide a flagged one', async () => {
+    const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); const usual = w.lab.pageScore;
+    w.steer.client = { pageScore: async (pages) => { if (pages.some(p => p.text === 'BAD')) throw labFault('page_score_timeout'); return usual(pages); } };
+    await w.add('shop', 'STEER', SHOP); await w.add('bad', 'BAD'); await w.read('shop', 'bad'); await w.buy();
+    for (let i = 0; i < 40; i++) { w.advance(MIN); await w.scanner.scan(page('bad')); await w.batch(); await w.later.sweep(); }
+    expect((await w.row()).hijackLater).toMatchObject({ level: 3, reason: 'waited', pagesPending: 1, degraded: true });
+    expect(w.rows('kya_actions')).toEqual([expect.objectContaining({ policyId: 'TS-KYA-REVIEW', late: true })]);
+  });
+  it.each([['the lab never came back', false], ['also after a restart', true]])('two hours before the 24 hours end it is made in any case: %s', async (_name, again) => {
+    const w = await world(); w.lab.answer = () => { throw labFault('unreachable'); };
+    await w.add('a'); await w.read('a'); await w.buy(); await w.batch();
+    w.advance(21 * 60 * MIN); await w.later.sweep(); expect(await w.row()).not.toHaveProperty('hijackLater');
+    if (again) w.restart();
+    w.advance(61 * MIN); await w.later.sweep();
+    expect((await w.row()).hijackLater).toMatchObject({ reason: 'waited', pagesPending: 1, degraded: true });
+  });
+  it('a gateway that slept past the end still makes it, once it has tried', async () => {
+    const w = await world(); w.lab.answer = () => { throw labFault('unreachable'); };
+    await w.add('a'); await w.read('a'); await w.buy(); await w.batch(); await w.later.sweep();
+    w.advance(30 * 60 * MIN); await w.later.sweep();
+    expect((await w.row()).hijackLater).toMatchObject({ reason: 'waited' });
+  });
   it('a page with too many tokens is never clean, and there is nothing to wait for', async () => {
     const w = await readyWorld(); w.lab.answer = (pages) => ({ modelId: w.lab.modelId, headSha256: w.lab.head, results: pages.map(({ id }) => ({ id, error: 'too_many_tokens' })) });
     await w.add('a'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy();
