@@ -1,4 +1,4 @@
-// backend/services/kya/stores.js — six of the K1 tables (ground truth has its own module, simulator only) and the three K2 tables behind one whitelisting store (plan K1 R8, ruling 15). A row is
+// backend/services/kya/stores.js — six of the K1 tables (ground truth has its own module, simulator only), the three K2 tables and the K4 one behind one whitelisting store (plan K1 R8, ruling 15). A row is
 // written with exactly its table's fields (anything else — a raw principal id, a legal name, a private key member — is
 // dropped before db_ops sees it), a value that cannot be stored as given is refused (never silently turned into null), and
 // every written row carries runId + simulated; reads are exhaustive (queryAllWhere) or ts-bounded. Every db_ops call is awaited.
@@ -29,14 +29,19 @@ export const STORE_FIELDS = Object.freeze({
   ],
   kya_verifications: ['verificationId', 'version', 'requestId', 'checkoutId', 'ts', 'result', 'codes', 'mandateCheck', 'headroom', 'operatorStanding', 'operatorId', 'agentId', 'keyRef', 'mandateId', 'reservationId', 'amountCents', 'currency', 'hijack', 'decision', 'outcome', 'outcomeAt', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_actions: ['actionId', 'verificationId', 'checkoutId', 'subjectKind', 'subjectId', 'policyId', 'policyVersion', 'mode', 'fallback', 'action', 'outcome', 'reasonCodes', 'ts', 'createdAt', 'runId', 'simulated'],
-  kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'createdAt', 'updatedAt', 'runId', 'simulated']
+  kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_liability: [
+    'liabilityId', 'disputeId', 'checkoutId', 'requestId', 'mandateId', 'agentId', 'operatorId', 'keyRef', 'status', 'version', 'proposal', 'pendingApproval',
+    'confirmed', 'reopened', 'recovery', 'attention', 'attentionCodes', 'history', 'createdAt', 'updatedAt', 'runId', 'simulated'
+  ]
 });
 /** The field of a row that holds its primary key. */
 export const ID_FIELD = Object.freeze({
   kya_operators: 'operatorId', kya_agents: 'agentId', kya_keys: 'keyId', kya_principal_credentials: 'credentialId', kya_mandates: 'mandateId', kya_requests: 'requestId',
-  kya_verifications: 'verificationId', kya_actions: 'actionId', kya_pages: 'pageId'
+  kya_verifications: 'verificationId', kya_actions: 'actionId', kya_pages: 'pageId',
+  kya_liability: 'liabilityId'
 });
-const PK = { ...KYA_TABLES, ...KYA_K2_TABLES };
+const PK = { ...KYA_TABLES, ...KYA_K2_TABLES, kya_liability: 'liability_id' };   // the last one restated: nothing here loads a K4 file (a test compares them)
 const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value
 const isText = (v) => typeof v === 'string' && v !== '';
 /** The fields a subject's list can also be filtered on. */
@@ -248,7 +253,8 @@ export function createKyaStores({ getDb, readTimeoutMs = STORE_TIMEOUT_MS }) {
   return Object.freeze({
     operators: s('kya_operators'), agents: s('kya_agents'), keys: s('kya_keys'), credentials: s('kya_principal_credentials'),
     mandates: s('kya_mandates'), requests: s('kya_requests'),
-    verifications: s('kya_verifications'), actions: s('kya_actions'), pages: s('kya_pages')
+    verifications: s('kya_verifications'), actions: s('kya_actions'), pages: s('kya_pages'),
+    liability: s('kya_liability')
   });
 }
 

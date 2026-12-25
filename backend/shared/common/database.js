@@ -271,7 +271,8 @@ function getIdField(table) {
     kya_pages: 'page_id',
     kya_behaviour: 'behaviour_id',
     kya_campaigns: 'campaign_id',
-    kya_reputation_events: 'event_id'
+    kya_reputation_events: 'event_id',
+    kya_liability: 'liability_id'
   };
   return idFields[table] || 'id';
 }

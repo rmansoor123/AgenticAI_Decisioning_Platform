@@ -104,7 +104,7 @@ describe('analyst transitions', () => {
     expect(audits).toEqual([]);
     expect((await stores.operators.get(opId)).status).toBe('pending');
   });
-  it('the six kya.* audit types are registered with the audit log', () => {
+  it('every kya.* audit type is registered with the audit log', () => {
     for (const t of Object.values(KYA_AUDIT_TYPES)) expect(AUDIT_EVENT_TYPES).toContain(t);
   });
   it('KyaError carries a code and a status only', () => {

@@ -7,7 +7,7 @@ import { isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
 const REASONS = Object.freeze([
   'hash_key_missing', 'hash_key_invalid', 'migration_030_missing', 'core_off', 'disabled_by_env', 'kafka_unavailable', 'stopped', 'not_started', 'kya_unavailable',
   'db_probe_failed', 'start_failed', 'config_invalid', 'migration_031_missing', 'verification_off', 'monitor_off', 'migration_032_missing',
-  'graph_backend_not_neo4j', 'graph_module_unavailable'
+  'graph_backend_not_neo4j', 'graph_module_unavailable', 'migration_033_missing', 'liability_off'
 ]);
 export const KYA_CODES = Object.freeze([
   ...REASONS, 'origin', 'dependency_error',
@@ -35,6 +35,8 @@ export const KYA_CODES = Object.freeze([
   'triton_url_missing', 'triton_url_invalid', 'model_meta_missing', 'model_meta_unreadable', 'model_meta_invalid', 'model_onnx_unreadable', 'model_sha_mismatch', 'model_error', 'no_time_left', 'features_incomplete', 'model_places_taken', 'request_abandoned', 'bad_input', 'bad_output', 'breaker_open', 'network',
   // farms and their graph
   'farm_config_invalid', 'graph_row_invalid', 'graph_delete_incomplete', 'graph_nodes_left', 'neo4j_unavailable', 'neo4j_timeout', 'neo4j_error',
+  // reserve postings
+  'posting_invalid', 'posting_conflict', 'reserve_unreadable', 'managed_type', 'entry_id_invalid',
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',
   // API

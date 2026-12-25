@@ -56,5 +56,7 @@ export const OPERATOR_REVOKE_REASONS = Object.freeze(['key_compromised', 'key_re
 export const SECOND_REVIEW_TTL_MS = 24 * 3600 * 1000;
 export const KYA_AUDIT_TYPES = Object.freeze({
   approvalRecorded: 'kya.operator_approval_recorded', activated: 'kya.operator_activated', restricted: 'kya.operator_restricted',
-  suspended: 'kya.operator_suspended', reinstated: 'kya.operator_reinstated', keyRevoked: 'kya.key_revoked'
+  suspended: 'kya.operator_suspended', reinstated: 'kya.operator_reinstated', keyRevoked: 'kya.key_revoked',
+  liabilityApprovalRecorded: 'kya.liability_approval_recorded', liabilityConfirmed: 'kya.liability_confirmed', liabilityReopened: 'kya.liability_reopened',
+  liabilityRecovered: 'kya.liability_recovered', recoveryReversed: 'kya.recovery_reversed', reserveDeposited: 'kya.reserve_deposited'
 });

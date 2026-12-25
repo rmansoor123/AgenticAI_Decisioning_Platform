@@ -24,7 +24,7 @@ const opened = async (cents = 4999) => (await pl.post({ kind: 'opened', ref: D, 
 
 describe('ledger additions (ruling 2)', () => {
   it('adds FRAUD_LOSS and four balanced dispute / loss types; existing types unchanged', () => {
-    expect(ACCOUNT_TYPES).toEqual(['SELLER_WALLET', 'SELLER_ESCROW', 'SELLER_RESERVE', 'PLATFORM_REVENUE', 'PLATFORM_ESCROW', 'SETTLEMENT', 'SUSPENSE', 'FRAUD_LOSS']);
+    expect(ACCOUNT_TYPES).toEqual(['SELLER_WALLET', 'SELLER_ESCROW', 'SELLER_RESERVE', 'PLATFORM_REVENUE', 'PLATFORM_ESCROW', 'SETTLEMENT', 'SUSPENSE', 'FRAUD_LOSS', 'OPERATOR_RESERVE']);
     expect(TRANSACTION_TYPES.DISPUTE_OPENED).toMatchObject({ debit: 'SUSPENSE', credit: 'SETTLEMENT' });
     expect(TRANSACTION_TYPES.DISPUTE_LOSS).toMatchObject({ debit: 'FRAUD_LOSS', credit: 'SUSPENSE' });
     expect(TRANSACTION_TYPES.FRAUD_WRITE_OFF).toMatchObject({ debit: 'FRAUD_LOSS', credit: 'PLATFORM_ESCROW' });

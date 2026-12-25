@@ -257,6 +257,7 @@ describe('ATO-3 recovery audit types', () => {
     expect(AUDIT_EVENT_TYPES).toEqual(expect.arrayContaining(['account_security.recovery_step', 'account_security.funds_lost']));
     expect(AUDIT_EVENT_TYPES).toEqual(expect.arrayContaining(['kya.operator_approval_recorded', 'kya.operator_activated', 'kya.operator_restricted', 'kya.operator_suspended', 'kya.operator_reinstated', 'kya.key_revoked']));
     expect(AUDIT_EVENT_TYPES).toEqual(expect.arrayContaining(['kya.action_flagged', 'kya.review_queued', 'kya.action_executed', 'kya.would_have_rollup']));
+    expect(AUDIT_EVENT_TYPES).toEqual(expect.arrayContaining(['kya.liability_approval_recorded', 'kya.liability_confirmed', 'kya.liability_reopened', 'kya.liability_recovered', 'kya.recovery_reversed', 'kya.reserve_deposited']));
     expect(sanitizeAuditEvent({ type: 'account_security.recovery_step', actor: 'alice', subject: { kind: 'account', id: 'SLR-1' }, summary: { action: 'freeze', revokedCount: 2, sessionCount: 2 }, refs: ['CASE-ATO-0123456789AB'] }).summary).toEqual({ action: 'freeze', revokedCount: 2 });
   });
 });
