@@ -11,7 +11,7 @@ import { MANDATE_LIMITS, RESERVATION_OUTCOMES, canonicalMandateBytes, mandateDig
 import { keyStatusCodes } from '../../../agents/core/agent-identity/key-status.js';
 import { MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { classOf, isKnownCode, trustResultOf } from '../../../agents/core/agent-identity/reason-codes.js';
-import { OUTSIDE_MANDATE_CODES } from '../../../agents/core/agent-identity/liability.js';
+import { OUTSIDE_MANDATE_CODES, POLICY_CHOICE_CODES } from '../../../agents/core/agent-identity/liability.js';
 import { HIJACK_CONFIG } from '../hijack.js';
 import { mandateIdFor, requestIdOfCheckout } from '../ids.js';
 import { REQUEST_ID_RE } from '../constants.js';
@@ -20,6 +20,8 @@ import { REQUEST_ID_RE } from '../constants.js';
 export const HIJACK_LEVEL_MIN = 2;
 const BAD_SIGNATURE = ['signature_invalid', 'keyid_mismatch', 'content_digest_mismatch', 'key_not_found', 'unknown_key'];
 const DEAD_KEY = ['key_revoked', 'key_expired', 'key_not_yet_valid', 'key_rotated_out', 'key_not_active'];
+/** Policy refusals whose paid counterparty is compared with the signed list too (U25); of another agent's mandate the list says nothing here. */
+const LISTED_POLICY = POLICY_CHOICE_CODES.filter(c => c !== 'mandate_agent_mismatch');
 const INTENT_SIGNALS = ['category_outside_agent', 'purpose_no_purchase'];
 /** Only the operator's own report confirms a compromise (ruling 5); whatever the platform wrote is its suspicion. */
 function compromiseOf({ status, revocationReason, revokedBy }) {
@@ -42,10 +44,11 @@ export function signedMandate(m, credential) {
 /** The refusals outside the mandate that the signed document, the charge and the stored revocation can confirm. */
 const RECHECKED = ['mandate_expired', 'mandate_revoked', 'mandate_not_yet_valid', 'currency_mismatch', 'over_per_purchase_cap'];
 
+const isKnown = (v) => (v ?? null) !== null && v !== '';
 /** One value against everything that was signed or stored about it: one difference is a difference. */
 function compare(charged, ...signed) {
-  const known = signed.filter(v => (v ?? null) !== null);
-  if ((charged ?? null) === null || !known.length) return 'not_compared';
+  const known = signed.filter(isKnown);
+  if (!isKnown(charged) || !known.length) return 'not_compared';
   return known.every(v => v === charged) ? 'same' : 'different';
 }
 
@@ -85,8 +88,9 @@ function reservationsOf(mandate) {
 }
 const totalOf = (list) => list.reduce((sum, r) => sum + r.amountCents, 0);
 
-/** Start and end of the request: it was judged somewhere between them (it can wait for the mandate). */
-const spanOf = (request) => { const start = Date.parse(request.ts); return { start, end: start + Math.ceil(request.totalMs ?? 0) + 1 }; };
+/** Start and end of the request: it was judged somewhere between them (it can wait for the mandate). Without a readable duration
+ *  the end is NaN, and nothing about that moment can be confirmed. */
+const spanOf = ({ ts, totalMs }) => { const start = Date.parse(ts); return { start, end: Number.isFinite(totalMs) && totalMs >= 0 ? start + Math.ceil(totalMs) + 1 : NaN }; };
 
 /** Was the signed total used up when this request was judged? 'yes': even with only what was held during the whole request;
  *  'no': not even with everything that was held at any time of it; 'race': it depends on the moment, which is not stored (the
@@ -104,7 +108,7 @@ function overTotal({ mandate, doc, request, amountCents }) {
 function counterpartyFits({ doc, codes, counterparty }) {
   const refused = codes.includes('counterparty_out_of_scope');
   if (!doc.counterparties) return !refused;
-  return (counterparty ?? null) === null || doc.counterparties.includes(counterparty) !== refused;
+  return !isKnown(counterparty) || doc.counterparties.includes(counterparty) !== refused;
 }
 
 /** Whether an accepted purchase was inside the signed document when it was reserved, the cumulative cap included. */
@@ -125,6 +129,7 @@ function refusalConfirmed({ mandate, doc, request, codes, amountCents, currency 
     { agentId: request.agentId, amountCents, currency, counterparty: 'any', category: 'any', atMs }
   ).sort().join();
   const { start, end } = spanOf(request);
+  if (Number.isNaN(start) || Number.isNaN(end)) return false;
   return at(start) === stored || at(end) === stored;
 }
 
@@ -193,12 +198,14 @@ export class AgentEvidence {
       ...(reservation && !(revokedAtMs(mandate) >= reservedAt) ? ['mandate_record_conflict'] : []),
       ...(reservation && credential && !(revokedAtMs(credential) >= reservedAt) ? ['credential_record_conflict'] : [])
     ];
+    // A refused request has reserved nothing.
+    if (failed.length && Object.values(mandate?.reservations ?? {}).some(r => r?.requestId === requestId)) conflicts.push('refusal_not_confirmed');
     const charge = compared.amount === 'same' && compared.currency === 'same';
     const recheck = outside && doc && charge;
     const total = recheck && codes.includes('cumulative_cap_exceeded') ? overTotal({ mandate, doc, request, ...purchase }) : null;
     if (recheck && (['no', 'unreadable'].includes(total) || !refusalConfirmed({ mandate, doc, request, codes, ...purchase }))) conflicts.push('refusal_not_confirmed');
-    if (recheck && !counterpartyFits({ doc, codes, ...purchase })) conflicts.push('paid_counterparty_conflict');
-    const paidUnknown = codes.includes('counterparty_out_of_scope') && (purchase?.counterparty ?? null) === null;
+    if ((recheck || (doc && codes.some(c => LISTED_POLICY.includes(c)))) && !counterpartyFits({ doc, codes, ...purchase })) conflicts.push('paid_counterparty_conflict');
+    const paidUnknown = codes.includes('counterparty_out_of_scope') && !isKnown(purchase?.counterparty);
 
     let scope = 'unavailable';
     // Released: KYA believes that the purchase failed (U3). Made by another request: it pays for another checkout.
@@ -208,7 +215,7 @@ export class AgentEvidence {
 
     return {
       facts: {
-        found: true, codes, signatureVerified: Boolean(request.keyRef) && request.keyRef === key.keyRef, mandateSignature, scope, reservation: state, compared, conflicts, totalRace: total === 'race',
+        found: true, codes, signatureVerified: Boolean(request.keyRef) && request.keyRef === key.keyRef, mandateSignature, scope, reservation: state, compared, conflicts: [...new Set(conflicts)], totalRace: total === 'race',
         keyCompromise: keyIsFine ? compromiseOf(key) : 'unknown', ...manipulationOf(verification)
       },
       refs, doc, reservationId: request.reservationId ?? null

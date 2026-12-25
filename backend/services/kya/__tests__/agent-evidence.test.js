@@ -35,7 +35,7 @@ let stores, mandates, principal, evidence, mandateId, reservationId, credentialI
 /** One checkout through the real mandate service, and the request row the verifier would log for it. */
 async function checkout(requestId, checkoutRef, body = {}) {
   const r = await mandates.reserve({ agent: AGENT, requestId, body: { mandateId, checkoutRef, category: 'electronics', ...signed, ...body } });
-  await stores.requests.put({ requestId, ts: iso(0), created: NOW / 1000, verdict: trustResultOf(r.codes), codes: r.codes, keyId: 'k1', keyRef: KEY_REF, ...AGENT, mandateId, reservationId: r.reservationId ?? null });
+  await stores.requests.put({ requestId, ts: iso(0), created: NOW / 1000, totalMs: 3, verdict: trustResultOf(r.codes), codes: r.codes, keyId: 'k1', keyRef: KEY_REF, ...AGENT, mandateId, reservationId: r.reservationId ?? null });
   return r;
 }
 async function newMandate(o = {}) {
@@ -86,6 +86,10 @@ describe('agent evidence', () => {
   });
   it('charged differently from what was reserved: inconsistent', async () => {
     expect(await rule({ amountCents: 5000 })).toBe('evidence_inconsistent'); expect(await rule({ counterparty: 'SLR-B2' })).toBe('evidence_inconsistent'); expect(await rule({ currency: 'EUR' })).toBe('evidence_inconsistent');
+  });
+  it('an empty counterparty is not known, which is no difference', async () => {
+    const f = await finding(input({ counterparty: '' }));
+    expect(f).toMatchObject({ party: null, rule: 'evidence_missing' }); expect(codesOf(f.unknown)).toContain('counterparty_not_compared');
   });
   it('a purchase the caller cannot describe is not in scope', async () => {
     const f = await finding({ ...input(), purchase: null });
@@ -161,6 +165,7 @@ describe('the agent\'s signature comes from the request\'s keyRef', () => {
     await request({ keyRef: null });
     expect(await rule()).toBe('accepted_unverified');
     expect(await facts()).toMatchObject({ agent_signature: null, agent_key: null });
+    await mandate({ reservations: {}, spentCents: 0 });   // a refused request has reserved nothing
     const refusedAs = async (codes) => { await request({ keyRef: null, codes, verdict: trustResultOf(codes), reservationId: null }); Object.assign(verification, { codes, result: trustResultOf(codes) }); };
     await refusedAs(['signature_invalid']);
     expect((await facts()).agent_signature).toBe('not_verified');
@@ -168,6 +173,7 @@ describe('the agent\'s signature comes from the request\'s keyRef', () => {
   });
   it('a claimed key that was compromised is not the operator\'s fault', async () => {
     await key({ status: 'revoked', revokedAt: iso(1000), revocationReason: 'key_compromised' });
+    await mandate({ reservations: {}, spentCents: 0 });
     await request({ keyRef: null, codes: ['replay_check_unavailable'], verdict: 'unverified', reservationId: null });
     Object.assign(verification, { codes: ['replay_check_unavailable'], result: 'unverified' });
     expect(await finding()).toMatchObject({ party: null, rule: 'accepted_unverified' });
@@ -421,9 +427,32 @@ describe('a refusal is checked again against the signed document', () => {
       mandateId = await newMandate({ nonce: 'B'.repeat(22) });
       expect(codesOf((await finding(await refusedWith(['counterparty_out_of_scope']))).limits)).toContain('paid_counterparty_conflict');
     });
-    it('who was paid is not known: nobody', async () => {
-      expect((await finding(await refusedWith(['counterparty_out_of_scope'], { counterparty: null }))).party).toBeNull();
+    it.each([null, ''])('who was paid is not known (%j): nobody', async (counterparty) => {
+      const f = await finding(await refusedWith(['counterparty_out_of_scope'], { counterparty }));
+      expect(f.party).toBeNull(); expect(codesOf(f.limits)).not.toContain('paid_counterparty_conflict');
     });
+    it.each(['credential_revoked', 'idempotency_conflict', 'reservations_full'])('%s, which the platform carries: off the list nobody (U25)', async (code) => {
+      expect(await finding(await refusedWith([code]))).toMatchObject({ party: 'platform', rule: 'accepted_invalid' });
+      expect((await finding(await refusedWith([code], { counterparty: '' }))).party).toBe('platform');   // not known is no contradiction
+      const f = await finding(await refusedWith([code], { counterparty: 'SLR-Z9' }));
+      expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('paid_counterparty_conflict');
+    });
+  });
+  it.each([undefined, null, NaN, -1, '3'])('how long the request took is stored as %s: the time of the refusal cannot be read, so nobody', async (totalMs) => {
+    const i = await refusedWith(['over_per_purchase_cap'], { amountCents: 10001 });
+    expect((await finding(i)).party).toBe('operator');
+    const row = await stores.requests.get(REQ2);
+    stores.requests.get = async () => ({ ...row, totalMs });   // NaN cannot be stored
+    const f = await finding(i);
+    expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('refusal_not_confirmed');
+  });
+  it.each([['over_per_purchase_cap', { amountCents: 10001 }], ['credential_revoked', {}]])('%s, but the mandate holds a reservation of this very request: nobody', async (code, body) => {
+    const i = await refusedWith([code], body);
+    expect((await finding(i)).party).not.toBeNull();
+    const m = await stores.mandates.get(mandateId);
+    await mandate({ reservations: { ...m.reservations, 'KRS-BBBBBBBBBBBBBBBB': { ...m.reservations[reservationId], amountCents: 1, requestId: REQ2 } }, spentCents: m.spentCents + 1 });
+    const f = await finding(i);
+    expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('refusal_not_confirmed');
   });
   it('a mandate that cannot be verified: nobody (U17), and no value for the dispute', async () => {
     const i = await refusedWith(['over_per_purchase_cap'], { amountCents: 10001 });
