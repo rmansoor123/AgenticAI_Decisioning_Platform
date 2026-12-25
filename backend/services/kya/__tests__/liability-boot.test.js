@@ -98,6 +98,33 @@ describe('liability at boot', () => {
   });
 });
 
+describe('what startLiability hands to the service', () => {
+  const NEW = 'KSIM-41_20261224T1201';
+  const FACTS = { found: true, codes: ['over_per_purchase_cap'], signatureVerified: true, mandateSignature: 'valid', scope: 'out_of_scope', keyCompromise: 'none', hijackSignal: false, reservation: 'none', compared: { amount: 'same', currency: 'same', counterparty: 'not_compared', account: 'same' }, conflicts: [], totalRace: false };
+  /** The booted service with one confirmed case; only the evidence is a stand-in. */
+  async function confirmedCase() {
+    const db = fakeQueryDb(); const audit = []; const disputes = [];
+    const rt = await boot({ getDb: () => db, disputeReader: reader(disputes), getSafetyRuntime: () => ({ audit: { record: async (e) => { audit.push(e); } } }) });
+    const { service } = rt.liability; service.evidence = { forLiability: async () => ({ facts: FACTS, refs: { operatorId: 'KOP-AAAAAAAAAAAAAAAA', requestId: 'KRQ-AAAAAAAAAAAAAAAA' } }) };
+    await service.noteEarlierRuns();   // what start() asked for
+    disputes.push({ disputeId: 'PDS-aaaaaaaaaaaaaaaaaaaa', checkoutId: 'CHK-1', runId: NEW, simulated: true, state: 'lost', purchase: {} });
+    await service.sweep();
+    const [row] = await service.store.listWhere('status', 'proposed');
+    if (row) await service.confirm({ liabilityId: row.liabilityId, version: 1, party: 'operator', reasonCode: 'evidence_reviewed', reviewer: { reviewerId: 'ana' } });
+    return { db, audit, row };
+  }
+  it('the request log: a run that begins after the start gets its cases', async () => { expect((await confirmedCase()).row).toMatchObject({ runId: NEW }); });
+  it('the risk events: a confirmation writes one', async () => {
+    const { db } = await confirmedCase(); expect([...(db.tables.get('risk_events')?.values() ?? [])].map(r => r.data.eventType)).toEqual(['LIABILITY_ASSIGNED']);
+  });
+  it('the audit log, read when it is needed', async () => { expect((await confirmedCase()).audit.map(e => e.type)).toEqual(['kya.liability_confirmed']); });
+  it('the log: a failing sweep is said by its code', async () => {
+    const { startLiability } = await import('../liability/boot.js'); const rt = await boot(); const lines = [];
+    const { liability } = await startLiability({ getDb: () => fakeQueryDb(), services: rt.services, disputeReader: { get: async () => null, listAgentDisputes: async () => { throw new Error('SECRET'); } }, log: (m) => lines.push(m) });
+    await liability.service.sweep(); expect(lines).toEqual(['[kya] liability sweep failed: code=Error']);
+  });
+});
+
 describe('the stop', () => {
   it('begins no further case, waits for the one in progress within the limit, then says so by a code', async () => {
     for (const [finishes, expected] of [[true, []], [false, ['[kya] last liability case not confirmed: liability_sweep_pending']]]) {

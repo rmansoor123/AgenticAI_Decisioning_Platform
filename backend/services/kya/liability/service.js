@@ -4,9 +4,11 @@
  *  another party than the proposed one, or anything after a reopening, needs two different reviewers within 24 hours; nobody who
  *  confirmed takes the money, and nobody who took it gives it back. Who a reviewer is comes from the caller's token.
  *  Money: the intent is stored before the ledger is written, the ledger's ids come from the case and the number of the recovery, and
- *  the row is finished last. So whatever fails in between, the same click finishes the same posting once.
- *  Lock order, everywhere: case -> reserve; never the reverse, and never a lock of Payments. In one process only, like the P3 locks:
- *  two gateways cannot post one recovery twice, but two different recoveries at the same moment could overdraw a reserve.
+ *  the row is finished last. So whatever fails in between, the same click finishes the same posting once. Until the debit is in the
+ *  ledger nothing has moved, and everything is checked again; once it is, the pair is finished with the stored amount whatever has changed
+ *  since, and another reviewer gives it back if it was wrong.
+ *  Lock order, everywhere: case -> reserve; never the reverse, and never a lock of Payments. In one process only: KYA assumes one gateway
+ *  (U29). Two cannot post one recovery twice, but two different recoveries at the same moment could overdraw a reserve; the sweep flags that.
  *  The sweep proposes, follows the evidence, finishes the bookkeeping of a pair that landed, and flags. It never writes the ledger,
  *  and never a case of a run that is older than this process (U8). */
 import { createHash } from 'crypto';
@@ -24,6 +26,8 @@ import { centsOf, postingKeyFor } from './reserve-ledger.js';
 
 export const SWEEP_EVERY_MS = 60000;
 export const FIRST_SWEEP_MS = 30000;
+/** How many of the confirmed cases that no money can move for (another party than the operator) one sweep looks at, in turn. */
+export const SLOW_PER_SWEEP = 50;
 export const CONFIRM_REASONS = Object.freeze(['evidence_reviewed', 'override_documented']);
 export const REVERSAL_REASONS = Object.freeze(['dispute_reopened', 'assigned_in_error', 'appeal_upheld', 'loss_basis_gone']);
 export const REOPEN_REASONS = Object.freeze(['new_evidence', 'assigned_in_error', 'recovery_reversed']);
@@ -36,6 +40,13 @@ const digestOf = (value) => createHash('sha256').update(canonicalJson(value)).di
 /** A held amount that settles is the same purchase (U18). */
 const comparable = (facts) => ({ ...facts, ...(['held', 'settled'].includes(facts.reservation) ? { reservation: 'reserved' } : {}) });
 const refsOf = (refs) => Object.fromEntries(['requestId', 'mandateId', 'agentId', 'operatorId', 'keyRef'].map(k => [k, refs[k] ?? null]));
+/** The row without these flags. */
+function without(row, ...codes) {
+  const attentionCodes = (row.attentionCodes ?? []).filter(c => !codes.includes(c));
+  return { ...row, attention: attentionCodes[0] ?? null, attentionCodes };
+}
+/** Money is taken, or may be: the reserve of its operator is looked at. */
+const holdsMoney = (row) => row.status === 'recovered' || (row.status === 'confirmed' && row.recovery?.status === 'pending');
 
 export class LiabilityService {
   /** evidence.forLiability(dispute) -> { facts, refs }; disputes.get(id) / .listAgentDisputes(): the injected Payments reader;
@@ -43,9 +54,10 @@ export class LiabilityService {
   constructor({ store, operators, requests = null, evidence, disputes, ledger, riskEvents = null, getAudit = () => null, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { store, operators, requests, evidence, disputes, ledger, riskEvents, getAudit, clock, log });
     this.withLock = createKeyedLock();
-    this.stats = { proposed: 0, refreshed: 0, confirmed: 0, recovered: 0, reversed: 0, reopened: 0, adopted: 0, attention: 0, riskEventsFailed: 0, sweeps: 0, sweepFailed: 0, lastFailureCode: null };
+    this.stats = { proposed: 0, refreshed: 0, confirmed: 0, recovered: 0, reversed: 0, reopened: 0, adopted: 0, attention: 0, reserveNegative: 0, riskEventsFailed: 0, riskEventsCapped: 0, sweeps: 0, sweepFailed: 0, lastFailureCode: null };
     this.earlierRuns = null;   // the runs there were when this process began; null: not known yet
     this.logged = new Set();
+    this.slowAfter = '';       // the last case the slow turn looked at
     this.timer = null; this.running = false; this.stopping = false;
   }
 
@@ -62,6 +74,8 @@ export class LiabilityService {
     if (row.version !== version) refuse('version_conflict');   // the reviewer acts on what the reviewer saw
     return row;
   }
+  /** No money moves for a service that is stopping: nobody would wait for the end of it. */
+  _mayPost() { if (this.stopping) refuse('stopped', 503); }
   _save(row, action, by = 'system', extra = {}) {
     const at = this._now();
     return this.store.update({ ...row, updatedAt: at, history: [...(row.history ?? []), { action, by, at, ...extra }].slice(-HISTORY_MAX) });
@@ -73,6 +87,10 @@ export class LiabilityService {
     if ((row.attentionCodes ?? []).includes(code)) return row;
     this.stats.attention++;
     return this._save({ ...row, attention: row.attention ?? code, attentionCodes: [...(row.attentionCodes ?? []), code] }, 'attention', 'system', { code });
+  }
+
+  async _unflag(row, code) {
+    return (row.attentionCodes ?? []).includes(code) ? this._save(without(row, code), 'attention_cleared', 'system', { code }) : row;
   }
 
   /** The finding on the evidence as it is now. `factsDigest` changes with the evidence only, `digest` with the rules too: a new version
@@ -142,7 +160,7 @@ export class LiabilityService {
       }, 'confirmed', reviewerId, { party });
       this.stats.confirmed++;
       this._audit(KYA_AUDIT_TYPES.liabilityConfirmed, reviewerId, row, { ...said, override, firstReviewer: first?.reviewerId ?? null });
-      try { await this.riskEvents?.liabilityAssigned(row); } catch { this.stats.riskEventsFailed++; }   // the decision stands without it
+      try { if (await this.riskEvents?.liabilityAssigned(row) === 'capped') this.stats.riskEventsCapped++; } catch { this.stats.riskEventsFailed++; }   // the decision stands without it
       return { status: 'confirmed', pendingSecondReview: false, version: row.version };
     });
   }
@@ -162,7 +180,11 @@ export class LiabilityService {
   }
   _posting(row, kind) {
     const r = row.recovery;
-    return { kind, postingKey: postingKeyFor(kind, row.liabilityId, String(r.seq)), operatorId: r.operatorId, amountCents: r.amountCents, simulated: row.simulated === true };
+    return { kind, postingKey: postingKeyFor(kind, row.liabilityId, String(r.seq)), operatorId: r.operatorId, amountCents: r.amountCents, simulated: row.simulated === true, reviewerId: (kind === 'reversal' ? r.reversal : r)?.reviewerId ?? null };
+  }
+  /** Whether the debit of a recovery that is not finished is in the ledger; also of one that was given up before its write arrived. */
+  async _debitLanded(row) {
+    return ['pending', 'abandoned'].includes(row.recovery?.status) && Boolean((await this.ledger.legs(this._posting(row, 'recovery'))).debit);
   }
   /** The recovery before this one must be out of the way: given up without a posting, or given back in full. */
   async _previousIsClosed(row) {
@@ -171,37 +193,51 @@ export class LiabilityService {
     if (status === 'abandoned' ? debit || credit : !debit || !credit) { await this._flag(row, 'recovery_posting_unexpected'); refuse('recovery_posting_unexpected'); }
   }
 
-  /** Takes the whole settled loss from the operator's reserve, or nothing. */
+  /** Takes the whole settled loss from the operator's reserve, or nothing. One whose debit landed is finished instead. */
   async recover({ liabilityId, version, reviewer }) {
     const reviewerId = this._reviewer(reviewer);
+    this._mayPost();
     return this.withLock(`liability:${liabilityId}`, async () => {
-      const seen = await this._row(liabilityId, version);
-      if (seen.status === 'recovered') return { status: 'exists', version: seen.version, amountCents: seen.recovery.amountCents };
-      if (seen.status !== 'confirmed' || seen.confirmed?.party !== 'operator') refuse('not_recoverable');
-      if ([seen.confirmed.reviewerId, seen.confirmed.firstReviewerId].includes(reviewerId)) refuse('second_reviewer_required');
-      const operator = await this.operators.get(seen.operatorId);
-      if (!operator) refuse('operator_not_found', 404);
-      if ((operator.simulated === true) !== (seen.simulated === true)) refuse('simulated_mismatch');
-      return this.withLock(`reserve:${seen.operatorId}`, async () => {
-        let row = seen;
-        const loss = await this._settledLoss(row);
-        if (!loss) refuse('no_settled_loss');
-        const pending = row.recovery?.status === 'pending';
-        if (pending && row.recovery.amountCents !== loss.amountCents) { await this._flag(row, 'recovery_amount_changed'); refuse('recovery_amount_changed'); }
-        if (!pending) {   // money never moves on evidence that changed after the confirmation: reopen and confirm again
-          if ((await this.evaluate(loss.dispute)).proposal.factsDigest !== row.confirmed.factsDigest) { await this._flag(row, 'inputs_changed'); refuse('inputs_changed'); }
-          if (row.recovery) await this._previousIsClosed(row);
-        }
-        const recovery = pending ? row.recovery : this._newRecovery(row, loss, reviewerId);
-        const posting = this._posting({ ...row, recovery }, 'recovery');
-        const { debit } = await this.ledger.legs(posting);
-        // A debit that landed already is in the balance; otherwise the whole amount must be there. Nothing is written if not.
-        if (!debit && (await this.ledger.balanceCents(row.operatorId)) < recovery.amountCents) refuse('reserve_insufficient', 422);
-        if (!pending) row = await this._save({ ...row, recovery }, 'recovery_started', reviewerId);   // before the ledger
-        const posted = await this.ledger.post(posting);   // throws: the intent stays, and the same call resumes it
-        row = await this._recovered(row, posted.entryIds, reviewerId);
-        return { status: 'recovered', version: row.version, amountCents: recovery.amountCents };
-      });
+      const row = await this._row(liabilityId, version);
+      if (row.status === 'recovered') return { status: 'exists', version: row.version, amountCents: row.recovery.amountCents };
+      if (row.status !== 'confirmed') refuse('not_recoverable');
+      const landed = await this._debitLanded(row);
+      if (!landed && row.confirmed.party !== 'operator') refuse('not_recoverable');
+      if ([row.confirmed.reviewerId, row.confirmed.firstReviewerId].includes(reviewerId)) refuse('second_reviewer_required');
+      const done = await (landed ? this._finishLanded(row, reviewerId) : this._takeLoss(row, reviewerId));
+      return { status: 'recovered', version: done.version, amountCents: done.recovery.amountCents };
+    });
+  }
+  /** The reserve is debited already, so nothing is asked any more: the stored amount, on the reserve it was taken from. Whether it was right
+   *  is for the sweep to flag and for another reviewer to reverse. */
+  _finishLanded(row, reviewerId) {
+    return this.withLock(`reserve:${row.recovery.operatorId}`, async () => {
+      this._mayPost();
+      const resumed = row.recovery.status === 'pending' ? row : await this._save({ ...row, recovery: { ...row.recovery, status: 'pending' } }, 'recovery_resumed', reviewerId);
+      const posted = await this.ledger.post(this._posting(resumed, 'recovery'));
+      return this._recovered(resumed, posted.entryIds, reviewerId);
+    });
+  }
+  async _takeLoss(seen, reviewerId) {
+    const operator = await this.operators.get(seen.operatorId);
+    if (!operator) refuse('operator_not_found', 404);
+    if ((operator.simulated === true) !== (seen.simulated === true)) refuse('simulated_mismatch');
+    return this.withLock(`reserve:${seen.operatorId}`, async () => {
+      this._mayPost();
+      let row = seen;
+      const loss = await this._settledLoss(row);
+      if (!loss) refuse('no_settled_loss');
+      const pending = row.recovery?.status === 'pending';
+      if (pending && row.recovery.amountCents !== loss.amountCents) { await this._flag(row, 'recovery_amount_changed'); refuse('recovery_amount_changed'); }
+      // money never moves on evidence that changed after the confirmation, an intent stored before that included: reopen and confirm again
+      if ((await this.evaluate(loss.dispute)).proposal.factsDigest !== row.confirmed.factsDigest) { await this._flag(row, 'inputs_changed'); refuse('inputs_changed'); }
+      if (row.recovery && !pending) await this._previousIsClosed(row);
+      const recovery = pending ? row.recovery : this._newRecovery(row, loss, reviewerId);
+      if ((await this.ledger.balanceCents(row.operatorId)) < recovery.amountCents) refuse('reserve_insufficient', 422);   // nothing is written
+      row = without({ ...row, recovery }, 'inputs_changed', 'recovery_amount_changed');
+      if (!pending) row = await this._save(row, 'recovery_started', reviewerId);   // before the ledger
+      const posted = await this.ledger.post(this._posting(row, 'recovery'));   // throws: the intent stays, and the same call resumes it
+      return this._recovered(row, posted.entryIds, reviewerId);
     });
   }
   /** `seq` is never used twice, so neither is a posting key. */
@@ -212,8 +248,8 @@ export class LiabilityService {
   }
   /** The only place a recovery becomes final, so one that the sweep adopts is audited too (`completedBy: 'system'`). */
   async _recovered(row, entryIds, by) {
-    const attentionCodes = (row.attentionCodes ?? []).filter(c => c !== 'recovery_half_posted');
-    const saved = await this._save({ ...row, status: 'recovered', attention: attentionCodes[0] ?? null, attentionCodes, recovery: { ...row.recovery, status: 'posted', entryIds, completedBy: by } }, 'recovered', by);
+    const answered = without(row, 'recovery_half_posted', 'recovery_amount_changed', 'recovery_posting_unexpected');
+    const saved = await this._save({ ...answered, status: 'recovered', recovery: { ...row.recovery, status: 'posted', entryIds, completedBy: by } }, 'recovered', by);
     this.stats.recovered++;
     this._audit(KYA_AUDIT_TYPES.liabilityRecovered, saved.recovery.reviewerId, saved, { amountUsd: saved.recovery.amountCents / 100, completedBy: by, confirmedBy: saved.confirmed.reviewerId, postingRef: this._posting(saved, 'recovery').postingKey });
     return saved;
@@ -222,12 +258,14 @@ export class LiabilityService {
   /** Gives a recovery back, all of it and only one that is in the ledger. */
   async reverse({ liabilityId, version, reasonCode, reviewer }) {
     const reviewerId = this._reviewer(reviewer, reasonCode, REVERSAL_REASONS);
+    this._mayPost();
     return this.withLock(`liability:${liabilityId}`, async () => {
       const seen = await this._row(liabilityId, version);
       if (seen.status === 'reversed') return { status: 'exists', version: seen.version };
       if (seen.status !== 'recovered') refuse('not_reversible');
       if ([seen.recovery.reviewerId, seen.recovery.completedBy].includes(reviewerId)) refuse('second_reviewer_required');
       return this.withLock(`reserve:${seen.recovery.operatorId}`, async () => {
+        this._mayPost();
         let row = seen;
         const { debit, credit } = await this.ledger.legs(this._posting(row, 'recovery'));
         if (!debit || !credit) { await this._flag(row, 'recovery_posting_missing'); refuse('recovery_posting_missing'); }
@@ -274,10 +312,13 @@ export class LiabilityService {
     const op = OPERATOR_ID_RE.test(String(operatorId)) ? await this.operators.get(operatorId) : null;
     if (!op) refuse('operator_not_found', 404);
     if (op.status === 'pending') refuse('operator_not_active');
+    this._mayPost();
     return this.withLock(`reserve:${operatorId}`, async () => {
-      const posting = { kind: 'deposit', postingKey: postingKeyFor('deposit', operatorId, depositRef), operatorId, amountCents, simulated: op.simulated === true };
-      const { status } = await this.ledger.post(posting);   // the ledger pair is the record: there is no second row to disagree with it
-      if (status !== 'exists') notifyAudit(this.getAudit(), { type: KYA_AUDIT_TYPES.reserveDeposited, actor: reviewerId, subject: { kind: 'kya_operator', id: operatorId }, summary: { amountUsd: amountCents / 100, postingRef: posting.postingKey }, refs: [operatorId] });
+      this._mayPost();
+      const posting = { kind: 'deposit', postingKey: postingKeyFor('deposit', operatorId, depositRef), operatorId, amountCents, simulated: op.simulated === true, reviewerId };
+      const { status, reviewerId: depositedBy } = await this.ledger.post(posting);   // the ledger pair is the record: there is no second row to disagree with it
+      // also when it was there already: the call that made it may have failed after its write, and then nobody was told
+      notifyAudit(this.getAudit(), { type: KYA_AUDIT_TYPES.reserveDeposited, actor: reviewerId, subject: { kind: 'kya_operator', id: operatorId }, summary: { amountUsd: amountCents / 100, postingRef: posting.postingKey, ...(status === 'exists' ? { repeated: true, depositedBy } : {}) }, refs: [operatorId] });
       return { status: status === 'exists' ? 'exists' : 'posted', balanceCents: await this.reserveOf(operatorId) };
     });
   }
@@ -308,16 +349,47 @@ export class LiabilityService {
     const failedBefore = this.stats.sweepFailed;
     await this._guard(() => this.noteEarlierRuns());
     await this._guard(async () => { for (const d of await this.disputes.listAgentDisputes()) if (this._maySweep(d)) await this._guard(() => this.propose(d)); });
-    for (const status of ['confirmed', 'recovered']) {
+    const reserves = new Map();   // operatorId -> its cases with money taken
+    for (const status of ['proposed', 'confirmed', 'recovered']) {
       await this._guard(async () => {
-        for (const found of await this.store.listWhere('status', status)) {
-          if (!this._maySweep(found)) continue;
+        for (const found of this._due(status, (await this.store.listWhere('status', status)).filter(r => this._maySweep(r)))) {
+          if (holdsMoney(found)) reserves.set(found.recovery.operatorId, [...(reserves.get(found.recovery.operatorId) ?? []), found]);
           await this._guard(() => this.withLock(`liability:${found.liabilityId}`, async () => { const row = await this.store.get(found.liabilityId); if (row?.status === status) await this._settle(row); }));
         }
       });
     }
+    await this._followReserves(reserves);
     this.stats.sweeps++;
     if (this.stats.sweepFailed === failedBefore) this.logged.clear();
+  }
+  /** The cases of a status this sweep looks at: those with money to follow every time; those confirmed for another party, which can only be
+   *  flagged, a few in turn; proposals (propose() follows those) only when a recovery was given up before. */
+  _due(status, rows) {
+    if (status === 'recovered') return rows;
+    if (status === 'proposed') return rows.filter(r => r.recovery?.status === 'abandoned');
+    const isSlow = (r) => r.confirmed.party !== 'operator' && !['pending', 'abandoned'].includes(r.recovery?.status);
+    const slow = rows.filter(isSlow).sort((a, b) => (a.liabilityId < b.liabilityId ? -1 : 1));
+    const at = slow.findIndex(r => r.liabilityId > this.slowAfter);
+    const turn = [...slow.slice(Math.max(at, 0)), ...slow.slice(0, Math.max(at, 0))].slice(0, SLOW_PER_SWEEP);
+    this.slowAfter = turn.at(-1)?.liabilityId ?? '';
+    return [...rows.filter(r => !isSlow(r)), ...turn];
+  }
+  /** A reserve below zero (U29) is flagged on every case that took from it, until it is at zero or above again. */
+  async _followReserves(reserves) {
+    let below = 0;
+    for (const [operatorId, cases] of reserves) {
+      await this._guard(async () => {
+        const negative = (await this.ledger.balanceCents(operatorId)) < 0;
+        if (negative) below++;
+        for (const { liabilityId } of cases.filter(c => (c.attentionCodes ?? []).includes('reserve_negative') !== negative)) {
+          await this._guard(() => this.withLock(`liability:${liabilityId}`, async () => {
+            const row = await this.store.get(liabilityId);
+            if (row && holdsMoney(row)) await (negative ? this._flag(row, 'reserve_negative') : this._unflag(row, 'reserve_negative'));
+          }));
+        }
+      });
+    }
+    if (!this.stopping) this.stats.reserveNegative = below;
   }
   /** One failure stops nothing else. Logged once per code until a sweep without a failure. */
   async _guard(work) {
@@ -332,6 +404,11 @@ export class LiabilityService {
     }
   }
   async _settle(row) {
+    if (row.recovery?.status === 'abandoned') {   // given up, and its write arrived after all
+      const { debit, credit } = await this.ledger.legs(this._posting(row, 'recovery'));
+      if (debit || credit) row = await this._flag(row, 'recovery_posting_unexpected');
+    }
+    if (row.status === 'proposed') return;
     if (row.status === 'confirmed' && row.recovery?.status === 'pending') {
       const { debit, credit } = await this.ledger.legs(this._posting(row, 'recovery'));
       if (debit && credit) { this.stats.adopted++; row = await this._recovered(row, [debit.entryId, credit.entryId], 'system'); }
@@ -342,9 +419,11 @@ export class LiabilityService {
       if (debit && credit) { this.stats.adopted++; return void await this._reversed(row, [debit.entryId, credit.entryId], 'system'); }
       if (debit || credit) row = await this._flag(row, 'reversal_half_posted');
     }
-    if (row.status === 'recovered' && !(await this._settledLoss(row))) return void await this._flag(row, 'recovery_basis_gone');
+    if (row.status === 'recovered' && !(row.confirmed.party === 'operator' && (await this._settledLoss(row))?.amountCents === row.recovery.amountCents)) return void await this._flag(row, 'recovery_basis_gone');
     const dispute = await this.disputes.get(row.disputeId);
-    if (dispute && (await this.evaluate(dispute)).proposal.factsDigest !== row.confirmed.factsDigest) await this._flag(row, 'inputs_changed');
+    if (!dispute) return;
+    const same = (await this.evaluate(dispute)).proposal.factsDigest === row.confirmed.factsDigest;
+    await (same ? this._unflag(row, 'inputs_changed') : this._flag(row, 'inputs_changed'));
   }
 
   start() {

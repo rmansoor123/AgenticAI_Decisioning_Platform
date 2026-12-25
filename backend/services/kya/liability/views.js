@@ -11,7 +11,8 @@ export const CASES_PER_PAGE = 100;
 /** Said beside every case and every sum. */
 export const LIABILITY_LIMITS = Object.freeze([
   { code: 'proposal_is_not_a_decision', text: 'A rule only suggests who carries the loss. A person decides, and a person moves the money.' },
-  { code: 'reputation_counts_every_lost_dispute', text: 'A lost dispute on a verified agent purchase lowers the reputation of its operator whoever caused it, friendly fraud included. What is confirmed here adds nothing to that and takes nothing back.' }
+  { code: 'reputation_counts_every_lost_dispute', text: 'A lost dispute on a verified agent purchase lowers the reputation of its operator whoever caused it, friendly fraud included. What is confirmed here adds nothing to that and takes nothing back.' },
+  { code: 'reviewer_ids_are_not_people', text: 'Two or three different reviewers means different reviewer ids. If one person holds two of them, this cannot be seen here: give each person one token.' }
 ].map(Object.freeze));
 
 /** The running liability part, or why there is none (503). */
@@ -87,6 +88,7 @@ export async function summarise({ service }) {
   const taken = cases.flatMap(({ recovery: r }) => (r ? [...(r.earlier ?? []).filter(e => e.outcome === 'reversed'), ...(r.status === 'posted' ? [r] : [])] : []));
   const back = cases.flatMap(({ recovery: r }) => (r ? [...(r.earlier ?? []).filter(e => e.outcome === 'reversed'), ...(r.reversal?.status === 'posted' ? [r] : [])] : []));
   const grossCents = sum([...lossOf.values()]); const recoveredCents = given(taken); const reversedCents = given(back);
+  const overdrawn = cases.filter(c => (c.attentionCodes ?? []).includes('reserve_negative'));   // as the last sweep found them
   const group = (list, keyOf) => {
     const out = {};
     for (const c of list) { const g = (out[keyOf(c)] ??= { cases: 0, lossCents: 0 }); g.cases++; g.lossCents += lossOf.get(c.disputeId) ?? 0; }
@@ -94,7 +96,7 @@ export async function summarise({ service }) {
   };
   return {
     disputes: disputes.length, cases: { total: cases.length, simulated: cases.filter(c => c.simulated === true).length, ...Object.fromEntries(LIABILITY_STATUSES.map(s => [s, cases.filter(c => c.status === s).length])) },
-    attention: cases.filter(c => c.attention).length,
+    attention: cases.filter(c => c.attention).length, reservesBelowZero: { operators: new Set(overdrawn.map(c => c.recovery.operatorId)).size, cases: overdrawn.length },
     grossCents, recoveredCents, reversedCents, netCents: grossCents - recoveredCents + reversedCents,
     byParty: group(cases.filter(c => c.confirmed), c => c.confirmed.party), byProposedParty: group(cases, c => c.proposal.party ?? 'nobody'), byRule: group(cases, c => c.proposal.rule),
     limits: LIABILITY_LIMITS

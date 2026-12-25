@@ -2,7 +2,8 @@
 // (authorisation) AND X-Safety-Reviewer-Token (identity, phase e requireReviewer -> req.reviewer), the ATO-3 / P3 pattern.
 // Bodies are strict ({ reasonCode } only: a reviewer named in the body is an unknown key, 400), so the acting reviewer is
 // always the token's. Errors are codes. One audit entry per call is written by the registry service. Nothing here runs
-// automatically.
+// automatically. Different reviewers means different reviewer ids: one person who holds two tokens cannot be told apart here (ruling U31), so
+// each person gets one token.
 import express from 'express';
 import { requireSafetyAdmin } from '../trust-safety/api/admin-auth.js';
 import { requireReviewer } from '../trust-safety/api/reviewer-auth.js';

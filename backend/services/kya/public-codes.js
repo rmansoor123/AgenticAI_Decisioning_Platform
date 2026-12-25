@@ -39,7 +39,7 @@ export const KYA_CODES = Object.freeze([
   'posting_invalid', 'posting_conflict', 'reserve_unreadable', 'managed_type', 'entry_id_invalid',
   // liability cases
   'liability_not_found', 'version_conflict', 'reviewer_required', 'invalid_reason', 'invalid_party', 'not_proposed', 'operator_unknown', 'dispute_not_found', 'proposal_changed', 'override_reason_required', 'second_reviewer_required',
-  'not_recoverable', 'simulated_mismatch', 'no_settled_loss', 'inputs_changed', 'reserve_insufficient', 'recovery_amount_changed', 'recovery_posting_unexpected', 'recovery_posting_missing', 'recovery_half_posted', 'reversal_half_posted', 'recovery_basis_gone',
+  'not_recoverable', 'simulated_mismatch', 'no_settled_loss', 'inputs_changed', 'reserve_insufficient', 'recovery_amount_changed', 'recovery_posting_unexpected', 'recovery_posting_missing', 'recovery_half_posted', 'reversal_half_posted', 'recovery_basis_gone', 'reserve_negative', 'reserve_key_mismatch',
   'not_reversible', 'not_reopenable', 'recovery_in_progress', 'amount_invalid', 'deposit_ref_invalid', 'operator_not_active', 'liability_sweep_pending', 'hasher_missing',
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',

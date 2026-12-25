@@ -105,7 +105,7 @@ describe('what is shown', () => {
     expect(data).toMatchObject({ disputeId: d.disputeId, evidence: 'same', proposal: { party: 'operator' }, dispute: { state: 'lost', settled: true, amountCents: 4999, loss: { amountCents: 4999, posted: true } }, reserve: { balanceCents: 0 }, history: [{ action: 'proposed', by: 'system' }] });
     expect(data).not.toHaveProperty('runId'); expect(data.dispute).not.toHaveProperty('purchase');
     expect(data.proposal.text.length).toBeGreaterThan(10);
-    expect(data.limits.map(l => l.code)).toEqual(['proposal_is_not_a_decision', 'reputation_counts_every_lost_dispute']);
+    expect(data.limits.map(l => l.code)).toEqual(['proposal_is_not_a_decision', 'reputation_counts_every_lost_dispute', 'reviewer_ids_are_not_people']);
     w.facts[d.disputeId] = { ...OUTSIDE, hijackSignal: true, codes: [], scope: 'in_scope' };
     expect((await get(`/liability/${idOf(d)}`)).body.data).toMatchObject({ evidence: 'changed', proposal: { party: 'operator' } });
     w.facts[d.disputeId] = new Error('SECRET');
@@ -138,6 +138,80 @@ describe('what is shown', () => {
     await w.svc.reopen({ ...(await w.at(a)), reasonCode: 'recovery_reversed', reviewer: ANA }); await w.confirm(a, ANA); await w.confirm(a, BEN); await w.recover(a, CAZ);
     await w.confirm(c);
     expect((await get('/liability/summary')).body.data).toMatchObject({ disputes: 3, cases: { total: 3, simulated: 3, proposed: 1, confirmed: 1, recovered: 1, reversed: 0 }, grossCents: 9998, recoveredCents: 9998, reversedCents: 4999, netCents: 4999, byParty: { operator: { cases: 2, lossCents: 9998 } } });
+  });
+});
+
+describe('the sums and displays, one by one', () => {
+  const summary = async () => (await get('/liability/summary')).body.data;
+  const detail = async (d) => (await get(`/liability/${idOf(d)}`)).body.data;
+  const both = async (d, party) => { for (const r of [ANA, BEN]) await w.svc.confirm({ ...(await w.at(d)), party, reasonCode: 'override_documented', reviewer: r }); };
+  it('every sum of a mixed book, each number different from its neighbours', async () => {
+    const amount = (n) => ({ amountCents: n, loss: { lossId: `PLS-${n}`, amountCents: n, posted: true } });
+    const [a, b, c, e] = [w.dispute(1, amount(1000)), w.dispute(2, { ...amount(200), state: 'accepted' }), w.dispute(3, amount(30)), w.dispute(4, { ...amount(5), simulated: false })];
+    w.dispute(5, { ...amount(7), state: 'submitted' }); w.dispute(6, { ...amount(9), loss: { lossId: 'x', amountCents: 9, posted: false } });
+    w.facts[e.disputeId] = { ...OUTSIDE, keyCompromise: 'suspected' };   // nobody is proposed
+    await w.svc.sweep(); await w.deposit();
+    await w.confirm(a); await w.recover(a); await w.confirm(b); await w.recover(b); await w.reverse(b); await both(c, 'platform');
+    a.state = 'won'; await w.svc.sweep(); a.state = 'lost';
+    const rules = await Promise.all([a, b, c, e].map(async x => (await w.row(x)).proposal.rule)); expect(rules[3]).not.toBe(rules[0]);
+    expect(await summary()).toEqual({
+      disputes: 6, cases: { total: 6, simulated: 5, proposed: 3, confirmed: 1, recovered: 1, reversed: 1 }, attention: 1, reservesBelowZero: { operators: 0, cases: 0 },
+      grossCents: 1235, recoveredCents: 1200, reversedCents: 200, netCents: 235,
+      byParty: { operator: { cases: 2, lossCents: 1200 }, platform: { cases: 1, lossCents: 30 } },
+      byProposedParty: { operator: { cases: 5, lossCents: 1230 }, nobody: { cases: 1, lossCents: 5 } },
+      byRule: { [rules[0]]: { cases: 5, lossCents: 1230 }, [rules[3]]: { cases: 1, lossCents: 5 } }, limits: expect.any(Array)
+    });
+  });
+  it('a recovery that was given up, or is only planned, is no money taken', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); await w.deposit(); await w.confirm(d);
+    const { insert } = w.db; dbRef.current = { ...w.db, insert: async (t, ...x) => { if (t === 'financial_ledger') throw new Error('down'); return insert(t, ...x); } };
+    await expect(w.recover(d)).rejects.toThrow(); dbRef.current = w.db;
+    expect(await summary()).toMatchObject({ recoveredCents: 0, reversedCents: 0, netCents: 4999 });
+    await w.svc.reopen({ ...(await w.at(d)), reasonCode: 'new_evidence', reviewer: ANA }); await both(d, 'operator'); await w.recover(d, CAZ);
+    expect(await summary()).toMatchObject({ recoveredCents: 4999, reversedCents: 0, netCents: 0 });
+    expect((await detail(d)).recovery).toMatchObject({ seq: 2, completedBy: 'caz', earlier: [{ seq: 1, amountCents: 4999, outcome: 'abandoned' }] });
+  });
+  it('a reserve below zero: in the summary by operator and case, in the status, on the case', async () => {
+    const [a, b] = [w.dispute(1), w.dispute(2)]; await w.svc.sweep(); await w.deposit(); for (const d of [a, b]) { await w.confirm(d); await w.recover(d); }
+    for (const r of w.rows('financial_ledger')) if (r.transactionType === 'OPERATOR_RESERVE_DEPOSIT') r.amount = 1;
+    await w.svc.sweep();
+    expect(await summary()).toMatchObject({ reservesBelowZero: { operators: 1, cases: 2 }, attention: 2 });
+    expect((await get('/status', { admin: null })).body.data.liability).toMatchObject({ reserveNegative: 1 });
+    expect(await detail(a)).toMatchObject({ reserve: { balanceCents: -9898 }, attentionCodes: ['reserve_negative'] });
+  });
+  it('the detail of a reversed override: who proposed, confirmed, took and gave back', async () => {
+    const d = w.dispute(1); w.facts[d.disputeId] = { ...OUTSIDE, keyCompromise: 'suspected' }; await w.svc.sweep(); await w.deposit(); await both(d, 'operator'); await w.recover(d, CAZ); await w.reverse(d, ANA);
+    const shown = await detail(d);
+    expect(shown.confirmed).toMatchObject({ party: 'operator', override: true, firstReviewerId: 'ana', reviewerId: 'ben', reasonCode: 'override_documented' });
+    expect(shown.recovery).toMatchObject({ reviewerId: 'caz', completedBy: 'caz', reversal: { status: 'posted', reviewerId: 'ana', completedBy: 'ana', reasonCode: 'assigned_in_error' } });
+    expect([shown.recovery.entryIds.length, shown.recovery.reversal.entryIds.length, shown.proposed.party, shown.confirmedParty, shown.recoveryStatus]).toEqual([2, 2, null, 'operator', 'posted']);
+    expect(shown.history.map(h => h.action)).toEqual(['proposed', 'first_approval', 'confirmed', 'recovery_started', 'recovered', 'reversal_started', 'reversed']);
+    expect(shown.history[1]).toMatchObject({ by: 'ana', party: 'operator' });
+  });
+  it('a first approval is shown while it counts: not after a day, and not for an older version', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); const approve = async () => w.svc.confirm({ ...(await w.at(d)), party: 'platform', reasonCode: 'override_documented', reviewer: ANA });
+    await approve(); w.now += 24 * 3600e3 - 1; expect((await detail(d)).pendingApproval).toMatchObject({ reviewerId: 'ana' });
+    w.now += 1; expect((await detail(d)).pendingApproval).toBeNull();
+    await approve(); const row = await w.row(d); await w.stores.liability.update({ ...row, version: row.version + 1 });
+    expect((await detail(d)).pendingApproval).toBeNull();
+  });
+  it('the notes are those of now while the evidence says the same, and the stored ones when it does not', async () => {
+    const held = { ...OUTSIDE, codes: ['reservation_ok'], scope: 'in_scope', reservation: 'held', compared: { ...OUTSIDE.compared, counterparty: 'same' } };
+    const d = w.dispute(1); w.facts[d.disputeId] = held; await w.svc.sweep(); const before = await detail(d);
+    w.facts[d.disputeId] = { ...held, reservation: 'settled' }; const after = await detail(d);
+    expect([before.evidence, after.evidence]).toEqual(['same', 'same']); expect(after.proposal).not.toEqual(before.proposal);
+    expect((await w.row(d)).proposal.facts).toEqual(before.proposal.facts);
+    w.facts[d.disputeId] = { ...held, keyCompromise: 'confirmed' }; expect((await detail(d)).proposal).toEqual(before.proposal);
+  });
+  it('a last page that is exactly full has no next one', async () => {
+    for (let i = 0; i < 4; i++) w.dispute(i);
+    await w.svc.sweep();
+    const first = (await get('/liability?limit=2')).body.data; const second = (await get(`/liability?limit=2&cursor=${encodeURIComponent(first.nextCursor)}`)).body.data;
+    expect([first.cases.length, second.cases.length, second.nextCursor]).toEqual([2, 2, null]);
+    expect((await get('/liability?limit=4')).body.data.nextCursor).toBeNull();
+  });
+  it('U31: the limits say that a reviewer id is not a person', async () => {
+    const { limits } = await summary(); expect(limits.find(l => l.code === 'reviewer_ids_are_not_people').text).toMatch(/one person.*two/i);
   });
 });
 

@@ -245,14 +245,14 @@ describe('more ways a recovery could be wrong', () => {
     for (const reviewer of [ANA, BEN]) await expect(recover(reviewer)).rejects.toMatchObject({ code: 'second_reviewer_required' });
     expect((await recover(CAZ)).status).toBe('recovered');
   });
-  it('the loss changes while a recovery is half written: flagged, nothing more is posted', async () => {
+  it('the loss changes while a recovery is half written: it is finished with the stored amount, then flagged', async () => {
     await deposit(100); await confirmed(); fail = (id) => id.endsWith('-C');
     await expect(recover()).rejects.toThrow('db down'); fail = null;
     Object.assign(dispute, { amountCents: 100, loss: { lossId: 'PLS-1', amountCents: 100, posted: true } });
-    await expect(recover()).rejects.toMatchObject({ code: 'recovery_amount_changed' });
-    expect(ledgerRows()).toHaveLength(3); expect((await row()).attentionCodes).toContain('recovery_amount_changed');
+    expect(await recover()).toMatchObject({ status: 'recovered', amountCents: 4999 });
+    await svc.sweep(); expect(ledgerRows()).toHaveLength(4); expect((await row()).attentionCodes).toEqual(['recovery_basis_gone']);
   });
-  it('a recovery that was given up, and whose posting is there after all, stops the next one', async () => {
+  it('a recovery that was given up, and whose posting is there after all, is that recovery: no second one is taken', async () => {
     await deposit(200); await confirmed(); fail = () => true;
     await expect(recover()).rejects.toThrow('db down'); fail = null;
     const v1 = await row();
@@ -260,8 +260,8 @@ describe('more ways a recovery could be wrong', () => {
     expect((await row()).recovery).toMatchObject({ seq: 1, status: 'abandoned' });
     await svc.ledger.post(svc._posting(v1, 'recovery'));   // it arrives late
     for (const reviewer of [ANA, BEN]) await svc.confirm({ ...(await at()), party: 'operator', reasonCode: 'evidence_reviewed', reviewer });
-    await expect(recover(CAZ)).rejects.toMatchObject({ code: 'recovery_posting_unexpected' });
-    expect(ledgerRows()).toHaveLength(4); expect((await row()).attention).toBe('recovery_posting_unexpected');
+    expect((await recover(CAZ)).status).toBe('recovered');
+    expect(ledgerRows()).toHaveLength(4); expect((await row()).recovery).toMatchObject({ seq: 1, status: 'posted' });
   });
   it('a recovery whose pair is not in the ledger any more is not given back', async () => {
     await deposit(100); await confirmed(); await recover();
@@ -358,7 +358,7 @@ describe('the audit entries', () => {
     await svc.reopen({ ...(await at()), reasonCode: 'recovery_reversed', reviewer: CAZ });
     await svc.confirm({ ...(await at()), party: 'platform', reasonCode: 'override_documented', reviewer: BEN }); await svc.confirm({ ...(await at()), party: 'platform', reasonCode: 'override_documented', reviewer: CAZ });
     expect(audit.map(e => [e.type, e.actor])).toEqual([
-      ['kya.reserve_deposited', 'ana'], ['kya.liability_confirmed', 'ana'], ['kya.liability_recovered', 'ben'], ['kya.recovery_reversed', 'caz'], ['kya.liability_reopened', 'caz'], ['kya.liability_approval_recorded', 'ben'], ['kya.liability_confirmed', 'caz']
+      ['kya.reserve_deposited', 'ana'], ['kya.reserve_deposited', 'ana'], ['kya.liability_confirmed', 'ana'], ['kya.liability_recovered', 'ben'], ['kya.recovery_reversed', 'caz'], ['kya.liability_reopened', 'caz'], ['kya.liability_approval_recorded', 'ben'], ['kya.liability_confirmed', 'caz']
     ]);
     for (const e of audit) { const kept = sanitizeAuditEvent(e); expect(kept.summary).toEqual(e.summary); expect(kept.refs).toEqual(e.refs); }
     expect(JSON.stringify(audit)).not.toMatch(/BYR-|SLR-|kpr_|krv_|deposit-0001/);

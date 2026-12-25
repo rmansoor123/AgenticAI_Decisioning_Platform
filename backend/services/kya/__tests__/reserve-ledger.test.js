@@ -26,9 +26,9 @@ describe('post', () => {
   it.each([['deposit', 'SETTLEMENT', 'OPERATOR_RESERVE'], ['recovery', 'OPERATOR_RESERVE', 'FRAUD_LOSS'], ['reversal', 'FRAUD_LOSS', 'OPERATOR_RESERVE']])('%s: one balanced pair; posted again it exists', async (kind, debit, credit) => {
     const p = posting(kind);
     const entryIds = [idOf(p, 'D'), idOf(p, 'C')];
-    expect(await reserve.post(p)).toEqual({ status: 'posted', entryIds });
+    expect(await reserve.post(p)).toEqual({ status: 'posted', entryIds, reviewerId: null });
     now += 60000;
-    expect(await reserve.post(p)).toEqual({ status: 'exists', entryIds });
+    expect(await reserve.post(p)).toEqual({ status: 'exists', entryIds, reviewerId: null });
     expect(rows().map(r => [r.entryId, r.entryType, r.accountType, r.amount, r.createdAt])).toEqual([[entryIds[0], 'DEBIT', debit, 49.99, T0], [entryIds[1], 'CREDIT', credit, 49.99, T0]]);
     expect(await new ledgerModule.FinancialLedger().reconcile()).toMatchObject({ balanced: true, orphanedEntries: [] });
   });

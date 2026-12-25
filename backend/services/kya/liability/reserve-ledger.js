@@ -2,11 +2,14 @@
 /** The postings on the operator reserve: each lands once, whatever is repeated or half written. This module knows one posting at a
  *  time. Its caller checks, under a lock per operator that covers the check and the post: that the reserve holds a recovery's amount,
  *  that a recovery is at most the settled loss, and that a reversal gives back a recovery that is there, and no more than it.
+ *  Those locks are held while it reads, so every read ends after a limit. A write is not cut short: it could still land, and only its caller's
+ *  retry, not a guess, says whether it did.
  *  A lock holds in one process: for two gateways only the ids, derived from the posting key, keep one posting from landing twice. */
 import { getLedger, TRANSACTION_TYPES } from '../../financial-platform/services/ledger.js';
 import { queryAllWhere, rowData } from '../../../agents/core/account-security/fields.js';
 import { letterIdFor } from '../../../agents/core/agent-identity/ids.js';
 import { KyaError } from '../registry.js';
+import { STORE_TIMEOUT_MS, withTimeout } from '../timeouts.js';
 
 export const LEDGER_SOURCE = 'kya';
 export const MAX_POSTING_CENTS = 10_000_000;
@@ -25,6 +28,8 @@ export function centsOf(amount) {
 
 export class ReserveLedger {
   constructor({ getDb, hasher, ledger = null, clock = Date.now }) { Object.assign(this, { getDb, hasher, ledger, clock }); }
+  /** `work`: the read, started here. */
+  _read(work) { return withTimeout(Promise.resolve().then(work), STORE_TIMEOUT_MS, 'kya_store_timeout'); }
   subjectOf(operatorId) { return this.hasher.hash('reserve', operatorId); }
 
   /** The stored legs of a posting, each either absent or exactly the leg this posting writes; anything else is a conflict. */
@@ -33,7 +38,7 @@ export class ReserveLedger {
     if (!type || !isCents(amountCents) || typeof operatorId !== 'string' || !operatorId) throw new KyaError('posting_invalid', 422);
     const entryId = `LED-${postingKey}`;
     const read = async (side, entryType, accountType) => {
-      const r = rowData(await this.getDb().getById('financial_ledger', 'entry_id', `${entryId}-${side}`));
+      const r = rowData(await this._read(() => this.getDb().getById('financial_ledger', 'entry_id', `${entryId}-${side}`)));
       if (!r) return null;
       const own = r.ledgerEntryGroup === entryId && r.entryType === entryType && r.accountType === accountType && r.transactionType === type && r.sellerId === this.subjectOf(operatorId)
         && r.currency === 'USD' && r.reference === postingKey && centsOf(r.amount) === amountCents && r.metadata?.source === LEDGER_SOURCE && r.metadata.simulated === (simulated === true);
@@ -44,16 +49,17 @@ export class ReserveLedger {
   }
 
   /** Posts once. A complete pair is adopted; a half pair is completed (same ids, same timestamp), so a retry never doubles. The legs
-   *  are read again after the write: another amount written under the same key at the same moment is a conflict, not a posting. */
+   *  are read again after the write: another amount written under the same key at the same moment is a conflict, not a posting.
+   *  Its metadata names the reviewer and the id of the hash key (the cleanup needs it); a completed pair keeps those of its first leg. */
   async post(p) {
     const { debit, credit } = await this.legs(p);
     const entryId = `LED-${p.postingKey}`;
-    const done = (status) => ({ status, entryIds: [`${entryId}-D`, `${entryId}-C`] });
-    if (debit && credit) return done('exists');
     const kept = debit ?? credit;
+    const metadata = kept?.metadata ?? { source: LEDGER_SOURCE, postingKind: p.kind, simulated: p.simulated === true, keyId: this.hasher.keyId ?? null, reviewerId: p.reviewerId ?? null };
+    const done = (status) => ({ status, entryIds: [`${entryId}-D`, `${entryId}-C`], reviewerId: metadata.reviewerId ?? null });
+    if (debit && credit) return done('exists');
     await (this.ledger ??= getLedger()).recordWithId({
-      type: POSTING_KINDS[p.kind], sellerId: this.subjectOf(p.operatorId), amount: p.amountCents / 100, currency: 'USD', reference: p.postingKey,
-      metadata: { source: LEDGER_SOURCE, postingKind: p.kind, simulated: p.simulated === true }
+      type: POSTING_KINDS[p.kind], sellerId: this.subjectOf(p.operatorId), amount: p.amountCents / 100, currency: 'USD', reference: p.postingKey, metadata
     }, { entryId, timestamp: kept?.createdAt ?? new Date(this.clock()).toISOString() });
     const written = await this.legs(p);
     if (!written.debit || !written.credit) throw new KyaError('posting_conflict', 409);
@@ -65,7 +71,7 @@ export class ReserveLedger {
    *  write, or that stands on the wrong side of it, stops the caller. */
   async balanceCents(operatorId) {
     const subject = this.subjectOf(operatorId);
-    const rows = await queryAllWhere(this.getDb(), 'financial_ledger', "data->>'sellerId' = ?", [subject], r => r.sellerId === subject);
+    const rows = await this._read(() => queryAllWhere(this.getDb(), 'financial_ledger', "data->>'sellerId' = ?", [subject], r => r.sellerId === subject));
     const groups = new Map();
     for (const r of rows) groups.set(r.ledgerEntryGroup, [...(groups.get(r.ledgerEntryGroup) ?? []), r]);
     const own = (r) => r.currency === 'USD' && r.metadata?.source === LEDGER_SOURCE && TYPES.has(r.transactionType) && centsOf(r.amount) !== null;

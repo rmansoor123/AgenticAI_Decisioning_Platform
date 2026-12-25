@@ -5,6 +5,8 @@ const dbRef = vi.hoisted(() => ({ current: null }));
 vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => dbRef.current }));
 const { liabilityWorld, HASHER, OP } = await import('./helpers/liability-world.js');
 const { cleanupRun, countRunRows } = await import('../simulator/cleanup.js');
+const { main } = await import('../simulator/cli.js');
+const { createKeyedHasher } = await import('../../../agents/core/agent-identity/hashing.js');
 
 const [RUN, OTHER] = ['KSIM-41_20261224T1200', 'KSIM-42_20261224T1200'];
 const OP2 = 'KOP-BBBBBBBBBBBBBBBB';
@@ -68,5 +70,32 @@ describe('cleanup of a run with liability cases', () => {
     expect(await clean()).toMatchObject({ kya_liability: 0, financial_ledger: 6 });
     failing('financial_ledger', Object.assign(new Error('relation "financial_ledger" does not exist'), { code: '42P01' }));
     expect(await clean({ runId: OTHER })).not.toHaveProperty('financial_ledger');
+  });
+  it('I3: another hash key is refused before anything is deleted; the right one then finishes', async () => {
+    const wrong = createKeyedHasher('cd'.repeat(32));
+    await expect(clean({ hasher: wrong })).rejects.toMatchObject({ code: 'reserve_key_mismatch' });
+    await expect(countRunRows({ getDb: () => w.db, runId: RUN, hasher: wrong })).rejects.toMatchObject({ code: 'reserve_key_mismatch' });
+    expect(deletes()).toEqual([]); expect(await clean()).toMatchObject({ financial_ledger: 6 });
+  });
+  it.each([['a reversal only', (r) => r.metadata.postingKind !== 'reversal'], ['one leg only', (r) => !(r.metadata.postingKind === 'recovery' && r.entryType === 'DEBIT')]])('I3: %s under another key is enough', async (_n, drop) => {
+    for (const r of of(OP)) if (drop(r)) w.db.tables.get('financial_ledger').delete(r.entryId); else r.sellerId = createKeyedHasher('cd'.repeat(32)).hash('reserve', OP);
+    await expect(clean()).rejects.toMatchObject({ code: 'reserve_key_mismatch' }); expect(deletes()).toEqual([]);
+  });
+  it.each([['an earlier', 0], ['the latest', 1]])('I3: a posting of %s recovery of the case is looked for', async (_n, nth) => {
+    const d = w.disputes[0]; const at = async () => w.at(d);
+    await w.svc.reopen({ ...(await at()), reasonCode: 'recovery_reversed', reviewer: { reviewerId: 'ana' } });
+    for (const reviewerId of ['ana', 'ben']) await w.svc.confirm({ ...(await at()), party: 'operator', reasonCode: 'evidence_reviewed', reviewer: { reviewerId } });
+    await w.recover(d, { reviewerId: 'caz' }); expect(of(OP)).toHaveLength(8);
+    of(OP).filter(r => r.metadata.postingKind === 'recovery' && r.entryType === 'DEBIT')[nth].sellerId = 'krv_other';
+    await expect(clean()).rejects.toMatchObject({ code: 'reserve_key_mismatch' });
+  });
+  it('I3: a posting of ours whose metadata names another key stops it', async () => {
+    of(OP)[0].metadata.keyId = 'ffffffff'; await expect(clean()).rejects.toMatchObject({ code: 'reserve_key_mismatch' }); expect(deletes()).toEqual([]);
+  });
+  it('through the CLI: --status names the reserve postings, --cleanup removes them with the configured key and refuses another', async () => {
+    const run = async (argv, key = 'ab') => { const out = []; const err = []; const code = await main(argv, { env: { KYA_HASH_KEY: key.repeat(32), DB_BACKEND: 'postgres' }, out: (m) => out.push(m), err: (m) => err.push(m), deps: { initializeDb: async () => {}, getDbBackendType: () => 'postgres', getDbOps: () => w.db } }); return { code, out: out.map(x => JSON.parse(x)), err }; };
+    expect((await run(['--status', RUN])).out).toMatchObject([{ rows: { financial_ledger: 6, kya_liability: 1 } }]);
+    expect(await run(['--cleanup', RUN], 'cd')).toMatchObject({ code: 1, err: ['failed: reserve_key_mismatch'] }); expect(deletes()).toEqual([]);
+    const done = await run(['--cleanup', RUN]); expect([done.code, done.err]).toEqual([0, []]); expect(done.out[1].deleted).toMatchObject({ financial_ledger: 6 }); expect(of(OP)).toEqual([]);
   });
 });

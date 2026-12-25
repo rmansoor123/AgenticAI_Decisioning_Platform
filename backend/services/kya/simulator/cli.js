@@ -64,7 +64,7 @@ export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens 
   --cleanup RUN       count, then delete the run's rows from the kya_* tables, its kya risk events and the reserve postings of its operators; rows Payments made of the
                       run are only counted: exit 3 and the command that removes them
   --include-kept      allow --cleanup of a kept run (seeds ${KEPT_SEEDS.join(', ')})
-  --status RUN        print the run's row counts per table
+  --status RUN        print the run's row counts per table, the reserve postings of its operators included
 Exit code: 0 done, and for a run: no attack accepted, each refused for its own reason, every benign request verified; 2 the
 run is complete but not that; 1 refused, failed or run_incomplete (its labels are written, but the run cannot be scored); 3 cleaned up, but Payments
 still holds rows of the run. A k2 run also needs every abuse refused for its own reason, each race within its cap with a winner, and balanced mandates for 0.
@@ -154,12 +154,13 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     try { await getDb().count('kya_requests'); } catch (e) { return refuse(isMissingKyaTable(e) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(e)}`); }
     if (opts.mode !== 'run') {
       const { runId } = opts;
-      const rows = await countRunRows({ getDb, runId });
+      const hasher = createKeyedHasher(key.secret);
+      const rows = await countRunRows({ getDb, runId, hasher });
       const paymentsRows = await countPaymentsRows({ getDb, runId });
       const left = Object.keys(paymentsRows).length > 0;
       out(JSON.stringify({ runId, rows, ...(left ? { paymentsRows } : {}) }));
       if (opts.mode !== 'cleanup') return 0;
-      out(JSON.stringify({ runId, deleted: await cleanupRun({ getDb, runId, hasher: createKeyedHasher(key.secret), includeKept: opts.includeKept }) }));
+      out(JSON.stringify({ runId, deleted: await cleanupRun({ getDb, runId, hasher, includeKept: opts.includeKept }) }));
       if (!left) return 0;
       err(`payments_rows_left: ${counted(paymentsRows)}; run: npm run payments:simulate -- --cleanup ${runId}`);
       return 3;
