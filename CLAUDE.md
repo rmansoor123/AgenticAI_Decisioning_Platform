@@ -2433,7 +2433,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Friendly fraud on a key later reported stolen goes to the operator: the time of the theft is not stored.
   - Reputation (K3) counts every lost dispute against the operator, friendly fraud included. K4 feeds nothing back to it.
   - **Reads grow with the number of disputes.** Measured in memory with 1,000 disputes (980 on agent purchases): a list page of 100 cases makes 301 database reads, because it reads the disputes of its own page only. The summary makes 1,966 and an idle sweep, every minute, 2,946, plus up to five for the evidence of each open case: both still read every dispute. Not tried on Postgres at that size.
-  - A KYA fairness alert does not appear on the policy's card. The page's action flow has not been tried in a browser yet.
+  - A KYA fairness alert does not appear on the policy's card. 
 - **Tests:**
   - Unit as for K3, plus `backend/gateway/__tests__` and `backend/evaluation/kya`. `kya-4-rehearsal.test.js` plays the whole integration suite on stand-ins (12 s); it proves nothing about Postgres, Kafka or Redis.
   - Integration (controller only, gateway stopped, 40 policies, migrations 030–033, Postgres, Kafka, Redis, and Neo4j for K3), from a checkout that has `.env`: `npm run test:integration:kya` runs K1 to K4. Only K4: `npx vitest run --config vitest.integration.config.js --reporter=default backend/gateway/__tests__/kya-4.integration.js` (seed 3073, free: built without a drafter). It refuses to start with a gateway up, while other checkouts of the last 15 minutes are unverified or unsettled, or when an agent dispute or liability case without a run id exists. It compares KYA runs and the Payments runs with disputes row by row; other Payments runs are only counted.
@@ -2442,18 +2442,20 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 
   | Measurement | Result |
   |---|---|
-  | Migration 033 applied twice; boot with 40 policies | `<LIVE: second run, policies, modes>` |
-  | Integration suites K1–K4 | `<LIVE: passed / failed per suite>` |
-  | Twenty recoveries of one case at once; ten cases on a reserve for three | `<LIVE: rows; recovered / refused; lowest balance>` |
-  | Run 3071: requests, attacks accepted, disputes, cases, exit code | `<LIVE>` |
-  | Run 3070 (kept): requests, attacks accepted, disputes, cases, exit code | `<LIVE: run id and numbers>` |
-  | Run 3070: proposals by true cause, real victims proposed as the one who pays first | `<LIVE>` |
-  | Run 3070: ledger pairs, sum per account, reserves below zero | `<LIVE>` |
-  | Length of a K4 run | `<LIVE: minutes>` (about 9–10 computed) |
-  | Payments run without agents: dispute rows as before | `<LIVE>` |
-  | Drills: gateway stopped mid-run, `KYA_LIABILITY=false` | `<LIVE>` |
-  | Browser checks (12, in task-6-report.md) | `<LIVE>` |
-  | Cleanup, kept runs, policies and modes unchanged; paid cost | `<LIVE>` |
+  | Migration 033 applied twice; boot with 40 policies | second run changed nothing; 40 policies, the five KYA policies in shadow; no case made for older data |
+  | Integration suites K1–K4 | K1 11 of 11, K2 8 of 8, K3 5 of 5, K4 18 of 18 (48 s) |
+  | Twenty recoveries of one case at once; ten cases on a reserve for three | one pair of rows for 20 calls; 3 recovered and 7 refused, reserve never below zero |
+  | Run 3071: requests, attacks accepted, disputes, cases, exit code | 969 requests (825 of 825 honest ones verified), 0 attacks accepted, 116 disputes, 116 cases, exit 0; deleted afterwards |
+  | Run 3070 (kept): requests, attacks accepted, disputes, cases, exit code | `KSIM-3070_20261225T2026`: 1,052 requests (901 of 901 honest ones verified), 0 of 28 attacks accepted, 116 disputes, 116 cases, exit 0 |
+  | Run 3070: proposals by true cause, real victims proposed as the one who pays first | **12 of 20 real victims named (3071: 16 of 20)**, against 18 of 40 friendly fraud (3071: 28 of 40): no better than the held-out result. Outside the mandate: operator 10 of 12. Stolen key: operator 12 of 12. Invalid but accepted: platform 12 of 12. Key retired: account holder 8 of 8 |
+  | Run 3070: ledger pairs, sum per account, reserves below zero | 5 KYA postings, 10 rows, all pairs balance: reserve +67.99, loss +92.01, settlement -160.00 USD; none below zero; `/ledger/reconcile` balanced |
+  | Length of a K4 run | 9.3 minutes (3070, speed 10); 6.2 minutes (3071, `--speed 20 --dispute-day-ms 5000`) |
+  | Checking one signed purchase, p95 (target 10 ms) | **13.6 ms in 3070: missed**; 7.5 ms in 3071 |
+  | Manipulated agents flagged in the live runs | **2 of 16 in each run** |
+  | Payments run without agents: dispute rows as before | yes: `PSIM-1919` (18 disputes) has the same fields as the kept `PSIM-3636`, no agent facts, no liability case; deleted afterwards |
+  | Drills: gateway stopped mid-run, `KYA_LIABILITY=false` | Killed (`kill -9`) at 68 cases: the run ended with `gateway_restarted`, exit 1; no dispute with two cases, no unbalanced pair, both cleanups left nothing. Off: liability routes 503 `liability_off:disabled_by_env`, other KYA pages and the agent facts on disputes still there, cases unchanged |
+  | Browser checks (12, in task-6-report.md) | No page errors; confirm, second approval, deposit, recover, reverse, reopen and the version conflict done by click. Not tried: a flagged case, a reserve below zero, the page without migration 033, leaving out an adverse fact. Open: the principal note is shown twice, the sentence picker is cramped, and at 420 px the side menu leaves 164 px for the page |
+  | Cleanup, kept runs, policies and modes unchanged; paid cost | No row of the deleted runs left; policies, modes and controls unchanged. Kept runs unchanged except two fields rewritten at each gateway start: reputation of the operators of `KSIM-3060`, `updatedAt` in `pay_campaigns` (known P4 fault). The paid drafter check was **not run**, so no drafting cost |
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
