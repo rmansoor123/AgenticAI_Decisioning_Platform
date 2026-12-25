@@ -28,9 +28,18 @@ describe('the definition file', () => {
 describe('counterPlan', () => {
   it('gives every counter a key, a member and its window in minutes', () => {
     const plan = counterPlan(BEHAVIOUR);
-    expect(plan.agent_10m).toEqual({ key: 'agent', member: 'checkout', windowMinutes: 10 });
-    expect(plan.agent_small_60m).toEqual({ key: 'agent', member: 'checkout', windowMinutes: 60, smallAmountOnly: true });
-    expect(plan.device_principals).toEqual({ key: 'operatorDevice', member: 'principal', windowMinutes: 10080 });
+    const c = (key, member, windowMinutes) => ({ key, member, windowMinutes });
+    expect(plan).toEqual({
+      agent_10m: c('agent', 'checkout', 10), agent_24h: c('agent', 'checkout', 1440), agent_60m: c('agent', 'checkout', 60),
+      agent_small_60m: { ...c('agent', 'checkout', 60), smallAmountOnly: true },
+      range_instruments: c('operatorRange', 'instrument', 60), principal_instruments: c('principal', 'instrument', 1440),
+      instrument_principals: c('operatorInstrument', 'principal', 10080), device_principals: c('operatorDevice', 'principal', 10080),
+      destination_principals: c('operatorDestination', 'principal', 10080),
+      operator_60m: c('operator', 'checkout', 60), operator_counterparty_60m: c('operatorCounterparty', 'checkout', 60),
+      operator_24h: c('operator', 'checkout', 1440), operator_resale_24h: c('operator', 'resaleCheckout', 1440),
+      promo_principals: c('operatorPromo', 'principal', 1440), promo_instruments: c('operatorPromo', 'instrument', 1440), promo_checkouts: c('operatorPromo', 'checkout', 1440),
+      operator_principals: c('operator', 'principal', 1440), operator_new_principals: c('operator', 'newPrincipal', 1440)
+    });
     const [row] = rowsOf('p', 1, () => ({ principal: 'a', instrument: 'i', device: 'd', destination: 's', range: 'r', promo: 'c', counterparty: 'x', resale: true, isNew: true }));
     const { keys } = counterInputOf(row, BEHAVIOUR);
     for (const c of Object.values(plan)) { expect(typeof keys[c.key]).toBe('string'); expect(typeof keys[c.member]).toBe('string'); }
@@ -41,6 +50,12 @@ describe('counterPlan', () => {
     const ka = counterInputOf(a, BEHAVIOUR).keys;
     expect(ka).toMatchObject({ operatorPromo: null, instrument: null, resaleCheckout: null, newPrincipal: null });
     expect(ka.operatorDevice).not.toBe(counterInputOf(b, BEHAVIOUR).keys.operatorDevice);
+  });
+  it('no row gives an empty input', () => {
+    for (const none of [null, undefined]) {
+      const { keys, small } = counterInputOf(none, BEHAVIOUR);
+      expect([small, ...new Set(Object.values(keys))]).toEqual([false, null]);
+    }
   });
   it('small means below the configured amount', () => {
     const small = (amountCents) => counterInputOf({ amountCents }, BEHAVIOUR).small;
@@ -92,7 +107,7 @@ describe('behaviourFeatures', () => {
   });
   it('invalid facts give their own code; no input at all does not throw', () => {
     expect(behaviourFeatures({ counts: {}, facts: { answered: -1, declined: 0, mandateHeadroom: 2 } })).toMatchObject({ codes: ['facts_invalid'], raw: { mandate_headroom: null } });
-    expect(behaviourFeatures().codes).toEqual(['counts_invalid']);
+    for (const none of [undefined, null]) expect(behaviourFeatures(none).codes).toEqual(['counts_invalid']);
     expect(behaviourFeatures({ counts: {} }).codes).toEqual([]);
   });
 });

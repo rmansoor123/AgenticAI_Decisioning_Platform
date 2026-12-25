@@ -1,7 +1,8 @@
 // backend/agents/core/agent-identity/farm-detect.js
 /** Agent farms: one operator behind many principals (plan K3 Task 2, rulings R4, R5, S8). A farm needs both structure (at least
  *  `minPrincipals` principals linked by a shared instrument, device or destination) and behaviour (an abuse family met by the
- *  rows of those same principals). Sharing alone is only counted. Rows of two operators or of two runs are never joined. Pure:
+ *  rows of those same principals): a farm names only families that at least `minPrincipals` of its members carry (ruling
+ *  S13). Sharing alone is only counted. Rows of two operators or of two runs are never joined. Pure:
  *  `nowIso` and the config are passed in; the result does not depend on the order of the rows. */
 import { isIsoTs } from '../account-security/fields.js';
 import { FAMILIES, assertBehaviourConfig, behaviourFeatures, countsOfRows, counterInputOf, deepFreeze, factsOfRows, familyEvidence } from './behaviour-features.js';
@@ -10,10 +11,12 @@ import { letterIdFor } from './ids.js';
 
 export const FARM_ID_PREFIX = 'KFM-';
 const LINK_FIELDS = Object.freeze({ instrument: 'instrumentKey', device: 'deviceKey', destination: 'destinationKey' });
-const KEY_RES = Object.entries({
+/** The fields of a stored row that hold a keyed hash, and the hash kind (hashing.js) each must be. */
+export const KEY_FIELD_KINDS = Object.freeze({
   principalKey: 'principal', instrumentKey: 'instrument', deviceKey: 'device', destinationKey: 'destination',
   issuerRangeKey: 'issuer_range', promoKey: 'promo', counterpartyKey: 'counterparty'
-}).map(([field, kind]) => [field, new RegExp(`^${HASH_KINDS[kind]}${HASH_BODY_RE_SOURCE}$`)]);
+});
+const KEY_RES = Object.entries(KEY_FIELD_KINDS).map(([field, kind]) => [field, new RegExp(`^${HASH_KINDS[kind]}${HASH_BODY_RE_SOURCE}$`)]);
 /** The value a family is about (the field of a row), the conditions that make one value hot, and whether a row with a hot value
  *  is of the family's kind. */
 const SUBJECTS = Object.freeze({
@@ -33,13 +36,17 @@ const isRow = (r) => r !== null && typeof r === 'object' && isText(r.operatorId)
   && isText(r.principalKey) && (r.runId === undefined || r.runId === null || isText(r.runId))
   && KEY_RES.every(([field, re]) => r[field] === undefined || r[field] === null || (typeof r[field] === 'string' && re.test(r[field])));
 
-/** One config for detectFarms: the farm rule with the behaviour config as `behaviour`. Throws at load. */
+const accepted = new WeakSet();
+/** The one config detectFarms takes: the farm rule with the behaviour config as `behaviour`. Throws at load. */
 export function farmConfigOf(farm, behaviour) {
   assertBehaviourConfig(behaviour);
   const kinds = farm?.linkKinds;
   if (!isText(farm?.version) || !Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length || !kinds.every(k => Object.hasOwn(LINK_FIELDS, k))
-    || !Number.isSafeInteger(farm.minPrincipals) || farm.minPrincipals < 3 || !Number.isSafeInteger(farm.maxMembers) || farm.maxMembers < farm.minPrincipals) throw fault('farm_config_invalid');
-  return deepFreeze({ ...farm, behaviour });
+    || !Number.isSafeInteger(farm.minPrincipals) || farm.minPrincipals < 3 || !Number.isSafeInteger(farm.maxMembers) || farm.maxMembers < farm.minPrincipals
+    || !FAMILIES.every(f => SUBJECTS[f].hot.every(id => Object.hasOwn(behaviour.families[f].all, id)))) throw fault('farm_config_invalid');
+  const config = deepFreeze({ ...farm, behaviour });
+  accepted.add(config);
+  return config;
 }
 
 function* linksOf(row, linkKinds) {
@@ -62,7 +69,7 @@ function componentsOf(rows, linkKinds) {
       else parent.set(find(r.principalKey), find(firstUser.get(key)));
     }
   }
-  return [...groupBy(rows, r => find(r.principalKey)).values()].map(own => ({ rows: own, principals: new Set(own.map(r => r.principalKey)) }));
+  return [...groupBy(rows, r => find(r.principalKey)).values()].map(own => ({ rows: own, principals: principalsIn(own) }));
 }
 
 /** Features at every row, computed from these rows alone; each feature's highest value; the families those values meet. */
@@ -78,15 +85,20 @@ const byTime = (a, b) => compare(a.ts, b.ts) || compare(a.checkoutId, b.checkout
 /** The abuse families of a group of rows: every feature over its own window, at its highest value. */
 export const familiesOf = (rows, config) => evidenceOf([...rows].sort(byTime), config).families;
 
+const principalsIn = (rows) => new Set(rows.map(r => r.principalKey));
 /** The rows that carry a met family: of its kind, at a value that reached the family's own conditions. */
-function supportingRows(rows, raws, met, config) {
-  const checks = met.map(family => {
-    const { field, hot, kind } = SUBJECTS[family];
-    const { all } = config.behaviour.families[family];
-    const values = new Set(rows.filter((_, i) => hot.every(id => raws[i][id] !== null && raws[i][id] >= (all[id] ?? 0))).map(r => r[field]).filter(Boolean));
-    return (row) => values.has(row[field]) && kind(row, config);
-  });
-  return rows.filter(r => checks.some(supports => supports(r)));
+function supportingRows(rows, raws, family, config) {
+  const { field, hot, kind } = SUBJECTS[family];
+  const { all } = config.behaviour.families[family];
+  const values = new Set(rows.filter((_, i) => hot.every(id => raws[i][id] !== null && raws[i][id] >= all[id])).map(r => r[field]).filter(Boolean));
+  return rows.filter(r => values.has(r[field]) && kind(r, config));
+}
+/** The met families that enough principals carry, and the rows that carry them. */
+function carriedBy(rows, { raws, families }, config) {
+  const carried = FAMILIES.filter(f => families[f].met).map(family => ({ family, rows: supportingRows(rows, raws, family, config) }))
+    .filter(c => principalsIn(c.rows).size >= config.minPrincipals);
+  const supporting = new Set(carried.flatMap(c => c.rows));
+  return { met: carried.map(c => c.family).sort(), supporting: rows.filter(r => supporting.has(r)) };
 }
 
 /** Linking values used by at least two of the members; if the members are linked only through others, the values that link them. */
@@ -119,7 +131,7 @@ function farmOf({ operatorId, runId, component, members, met, evidence, rows, op
 /** `rows`: kya_behaviour rows with `declined` (true, false, null). Used are those of the sharing window that ends at `nowIso`.
  *  `structureOnly` counts components that share infrastructure but carry no evidence. */
 export function detectFarms({ rows, config, nowIso }) {
-  assertBehaviourConfig(config?.behaviour);
+  if (!accepted.has(config)) throw fault('farm_config_invalid');
   const farms = [];
   let structureOnly = 0;
   if (!isIsoTs(nowIso)) return { farms, structureOnly, codes: ['now_invalid'] };
@@ -138,10 +150,9 @@ export function detectFarms({ rows, config, nowIso }) {
         // Recomputed on the component's own rows: a family met elsewhere in the operator must not convict a household that
         // happens to use the same agent.
         const evidence = evidenceOf(component.rows, config);
-        const met = FAMILIES.filter(f => evidence.families[f].met).sort();
-        const supporting = met.length ? supportingRows(component.rows, evidence.raws, met, config) : [];
-        const members = new Set(supporting.map(r => r.principalKey));   // those who carry the evidence, not everyone linked to them
-        if (members.size < config.minPrincipals) { structureOnly++; continue; }
+        const { met, supporting } = carriedBy(component.rows, evidence, config);
+        if (!met.length) { structureOnly++; continue; }
+        const members = principalsIn(supporting);   // those who carry the evidence, not everyone linked to them
         farms.push(farmOf({ operatorId, runId: inRun[0].runId ?? null, component, members, met, evidence, rows: supporting, operatorsOn, config }));
       }
     }

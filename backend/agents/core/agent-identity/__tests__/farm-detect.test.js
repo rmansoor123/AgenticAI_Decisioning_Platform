@@ -58,18 +58,39 @@ describe('what must not be found', () => {
     expect(detect(rowsOf('q', 40, i => ({ principal: `q${i}`, instrument: `qi${i}`, device: `qd${i}`, destination: `qa${i}`, promo: 'public', counterparty: 'qx', isNew: true })))).toEqual(NONE));
   it('a resale-heavy launch day with 30 unconnected principals', () =>
     expect(detect(rowsOf('l', 30, i => ({ principal: `l${i}`, instrument: `li${i}`, device: `ld${i}`, destination: `la${i}`, counterparty: 'lx', resale: true })))).toEqual(NONE));
-  it.each([['testing', testing, 4], ['scalping', scalping, 8], ['promo_abuse', promoAbuse, 6], ['reselling', reselling, 6]])('a household of the operator that runs a %s farm', (_, farm, size) => {
+  it.each([['testing', testing, 4], ['scalping', scalping, 8], ['promo_abuse', promoAbuse, 6], ['reselling', reselling, 6]])('a household of the operator that runs a %s farm', (family, farm, size) => {
     const r = detect([...farm(), ...household(4)]);
     expect(r.structureOnly).toBe(1);
-    expect(r.farms.map(f => f.members)).toEqual([detect(farm()).farms[0].members]);
+    expect(r.farms).toEqual(detect(farm()).farms);
+    expect(r.farms[0].families).toEqual([family]);
     expect(r.farms[0].members).toHaveLength(size);
   });
   it('a household linked to the farm by one destination is in the component but not a member', () => {
     const linked = rowsOf('k', 4, i => ({ principal: `k${i}`, instrument: 'ki', device: 'kd', destination: 'sa0', counterparty: `x${i}` }));
     const r = detect([...scalping(), ...linked]);
     expect(r.structureOnly).toBe(0);
-    expect(r.farms.map(f => f.members)).toEqual([principalsOf(...names(8, 's'))]);
+    // the household makes 5 principals on that destination: reselling is met by the component, but only one member carries it
+    expect(familiesOf([...scalping(), ...linked], FARM).reselling.met).toBe(true);
+    expect(r.farms.map(f => [f.families, f.members, f.evidence.families])).toEqual([[['scalping'], principalsOf(...names(8, 's')), { scalping: 1 }]]);
     expect(r.farms[0].infrastructure.map(x => x.key)).not.toContain(keyOf('device', 'kd'));
+  });
+  const linkedTo = (value, o) => rowsOf('n', 3, i => ({ principal: `n${i}`, instrument: `ni${i}`, destination: `na${i}`, counterparty: `nx${i}`, ...value }), { endMin: 0, stepMin: 0, ...o });
+  it.each([
+    ['ordinary purchases at the focus counterparty of', 'scalping', scalping, 8, { device: 'sd0', counterparty: 'sx' }],
+    ['resale purchases at another counterparty than', 'scalping', scalping, 8, { device: 'sd0', resale: true }],
+    ['small purchases in another issuer range than', 'testing', testing, 4, { device: 'td', range: 'other', cents: 199 }],
+    ['resale purchases to other destinations than', 'reselling', reselling, 6, { instrument: 'ri0', resale: true }]
+  ])('linked principals with %s a %s farm are no members', (_, family, farm, size, value) => {
+    const r = detect([...farm(), ...linkedTo(value)]);
+    expect(r.structureOnly).toBe(0);
+    expect(r.farms.map(f => [f.families, f.members])).toEqual([[[family], principalsOf(...names(size, family[0]))]]);
+  });
+  it('two supporters of one family and one of another are no farm', () => {
+    const resale = rowsOf('va', 9, i => ({ principal: i < 6 ? `v${1 + (i % 2)}` : `v${i - 3}`, instrument: 'vi', device: 'vd', destination: 'va', resale: i < 6 }), { endMin: 30 });
+    const small = rowsOf('vt', 10, i => ({ principal: 'v0', instrument: `vi${i}`, device: 'vd', range: 'vr', cents: 199, declined: true }), { operator: 'KOP-A' }).map(r => ({ ...r, agentId: 'KAG-V' }));
+    const families = familiesOf([...resale, ...small], FARM);
+    expect(Object.keys(families).filter(f => families[f].met).sort()).toEqual(['reselling', 'testing']);
+    expect(detect([...resale, ...small])).toEqual({ ...NONE, structureOnly: 1 });
   });
   it('a farm split into halves that share nothing is judged half by half', () => {
     // 6 new principals on 2 instruments, 3 on each and nothing else shared: 3 principals per code and component, 5 are needed
@@ -81,6 +102,9 @@ describe('what must not be found', () => {
     const b = rowsOf('eb', 5, i => ({ principal: `e${i % 3}`, instrument: 'e', device: 'ed', promo: 'b', isNew: true }));
     expect(familiesOf([...a, ...b], FARM).promo_abuse.met).toBe(true);
     expect(detect([...a, ...b])).toEqual({ ...NONE, structureOnly: 1 });
+    // linked to a testing farm by its device, they add neither members nor a family
+    const onDevice = [...a, ...b].map(r => ({ ...r, agentId: 'KAG-E', deviceKey: keyOf('device', 'td') }));
+    expect(detect([...testing(), ...onDevice]).farms.map(f => [f.families, f.members, Object.keys(f.evidence.families)])).toEqual([[['testing'], principalsOf(...names(4, 't')), ['testing']]]);
   });
 });
 
@@ -93,14 +117,14 @@ describe('operators and runs never join', () => {
   });
   it('a device shared by two operators is one cross-operator link of each farm', () => {
     const { farms } = detect([...testing(), ...testing({ operator: 'KOP-B' }).map(r => ({ ...r, instrumentKey: keyOf('instrument', `${r.checkoutId}b`), checkoutId: `${r.checkoutId}b` }))]);
-    expect(farms.map(f => [f.operatorId, f.crossOperatorLinks]).sort()).toEqual([['KOP-A', 1], ['KOP-B', 1]]);
+    expect(farms.map(f => [f.operatorId, f.crossOperatorLinks, f.families]).sort()).toEqual([['KOP-A', 1, ['testing']], ['KOP-B', 1, ['testing']]]);
     expect(farms[0].campaignId).not.toBe(farms[1].campaignId);
   });
   it('the same farm in two runs has two ids, each with its own run; another run is no cross-operator link', () => {
     const { farms } = detect([...reselling({ runId: 'run1' }), ...reselling({ runId: 'run2', operator: 'KOP-B' }), ...reselling()]);
     expect(farms.map(f => f.runIds).sort()).toEqual([[], ['run1'], ['run2']]);
     expect(new Set(farms.map(f => f.campaignId)).size).toBe(3);
-    expect(farms.every(f => f.crossOperatorLinks === 0)).toBe(true);
+    expect(farms.map(f => [f.crossOperatorLinks, f.families])).toEqual(Array(3).fill([0, ['reselling']]));
   });
   it('a run named live is not the live traffic', () =>
     expect(detect([...half('KOP-A', 0), ...half('KOP-A', 3, { runId: 'live' })]).farms).toEqual([]));
@@ -135,6 +159,13 @@ describe('config', () => {
   ])('throws for %s', (_, change) => expect(broken(change)).toThrow('farm_config_invalid'));
   it('throws for a bad behaviour config, or none', () => {
     expect(() => farmConfigOf(rawConfig('kya-farm-v1'), {})).toThrow('behaviour_config_invalid');
-    expect(() => detectFarms({ rows: [], config: rawConfig('kya-farm-v1'), nowIso: NOW })).toThrow('behaviour_config_invalid');
+  });
+  it('throws when a family has no condition on the value it is about', () => {
+    const b = rawConfig('kya-behaviour-v1');
+    delete b.families.promo_abuse.all.promo_infra_ratio;
+    expect(() => farmConfigOf(rawConfig('kya-farm-v1'), b)).toThrow('farm_config_invalid');
+  });
+  it('detectFarms takes only what farmConfigOf made', () => {
+    for (const config of [undefined, rawConfig('kya-farm-v1'), { ...FARM }]) expect(() => detectFarms({ rows: [], config, nowIso: NOW })).toThrow('farm_config_invalid');
   });
 });

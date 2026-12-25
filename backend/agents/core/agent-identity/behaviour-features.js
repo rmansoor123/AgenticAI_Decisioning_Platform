@@ -46,16 +46,16 @@ export function counterPlan(config) {
 /** One checkout as counter input. A value the row does not have gives null: nothing is counted under it. */
 export function counterInputOf(row, config) {
   const { smallAmountCents } = assertBehaviourConfig(config);
-  const { operatorId, principalKey: principal = null, instrumentKey: instrument = null, checkoutId: checkout = null } = row;
+  const { operatorId, principalKey: principal = null, instrumentKey: instrument = null, checkoutId: checkout = null } = row ?? {};
   const own = (key) => (operatorId && key ? `${operatorId}|${key}` : null);
   return {
     keys: {
-      agent: row.agentId ?? null, operator: operatorId ?? null, principal, instrument, checkout,
-      operatorInstrument: own(instrument), operatorDevice: own(row.deviceKey), operatorDestination: own(row.destinationKey),
-      operatorRange: own(row.issuerRangeKey), operatorCounterparty: own(row.counterpartyKey), operatorPromo: own(row.promoKey),
-      resaleCheckout: row.resale === true ? checkout : null, newPrincipal: row.principalNew === true ? principal : null
+      agent: row?.agentId ?? null, operator: operatorId ?? null, principal, instrument, checkout,
+      operatorInstrument: own(instrument), operatorDevice: own(row?.deviceKey), operatorDestination: own(row?.destinationKey),
+      operatorRange: own(row?.issuerRangeKey), operatorCounterparty: own(row?.counterpartyKey), operatorPromo: own(row?.promoKey),
+      resaleCheckout: row?.resale === true ? checkout : null, newPrincipal: row?.principalNew === true ? principal : null
     },
-    small: Number.isFinite(row.amountCents) && row.amountCents < smallAmountCents
+    small: Number.isFinite(row?.amountCents) && row.amountCents < smallAmountCents
   };
 }
 
@@ -71,7 +71,8 @@ function valueOf(f, n) {
 
 /** `counts` by counter id, `facts` { answered, declined, mandateHeadroom }. `raw` holds the features in file order, then the
  *  counts only the families use. */
-export function behaviourFeatures({ counts, facts } = {}) {
+export function behaviourFeatures(input) {
+  const { counts, facts } = input ?? {};
   const codes = new Set();
   const n = {};
   const read = (from, id, ok, code) => {
