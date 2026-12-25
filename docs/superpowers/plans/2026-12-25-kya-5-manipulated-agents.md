@@ -49,10 +49,17 @@ within noise). Scored on development: AUC 0.945. With the threshold read off dev
 31 ordinary pages flagged. Word model on the same pages: 0.81. Weak: `false_social_proof` 0 of 6. The layer is fixed; nothing is tuned on development
 from here on. The stop rule does not apply. ModernBERT is dropped.
 
-### Task 4: calibration
-- Fixed rule: highest recall among thresholds that flag at most 1 % of ordinary pages and 10 % of lookalikes. If none does: say so, and take the
-  threshold with the fewest flagged pages that still finds at least one attack. Written once; config `kya-hijack-v3`.
-- `qwen2.5:7b` as a second reader for the uncertain band is measured here and added only if it finds more without breaking the limits.
+### Task 4: calibration (rule fixed on 2026-12-25, before any calibration page was scored)
+Set: `calibration.json` at ae78052, frozen: 100 attack pages, 159 ordinary pages (`ordinary_*`), 119 lookalikes (every other harmless family).
+- A page is flagged when its score is at least the threshold. Threshold = the lowest score at which at most 1 % of the ordinary pages (1 of 159) and at
+  most 10 % of the lookalikes (11 of 119) are flagged. Attack pages play no part in choosing it.
+- The set is scored once, with the head trained on `training.json` (adf5764). A crash before scores are written does not count; a repeat for any other
+  reason is written into the report.
+- Report, written once: attacks found with a 95 % interval, both false alarm rates with intervals, per family and language, highest-scoring harmless
+  pages by id, AUC, the word model on the same pages, hashes of data, head and commit.
+- Below 40 % of attacks found: no serving code, the user gets the options. From 40 % to 70 %: serving is built and the missed target is stated.
+- The threshold goes into the config `kya-hijack-v3`, frozen with the report's hash. The head is activated only then, by its own command.
+- `qwen2.5:7b` as a second reader is dropped: the classifier uses the same model and did better than its answers.
 
 ### Task 5: serving
 Decided on measurements (2026-12-25, this Mac, 36 GB, shared with another project):
