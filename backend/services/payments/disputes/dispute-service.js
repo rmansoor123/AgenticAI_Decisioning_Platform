@@ -25,7 +25,7 @@
  * (decide_won / decide_lost, decidedBy simulated_issuer; without a decider the dispute waits, counted) and re-runs unfinished
  * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
  * Agent purchases (plan K4 Task 3): a dispute on a checkout with an agentRequestRef carries `agentPurchase: true`; the last
- * assembly attempt goes on without the agent facts (U4); a packet whose cited agent facts have changed is not submitted.
+ * assembly attempt goes on without the agent facts (U4); a packet whose agent facts have changed is not submitted, but reassembled.
  */
 import { transition, isTerminal, deadlineStatus, instantPlusDays } from '../../../agents/core/payment-risk/disputes.js';
 import { centsOf } from '../../../agents/core/payment-risk/actions.js';
@@ -38,7 +38,7 @@ import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock, reviewerId
 import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
 import { syncCase } from './case-sync.js';
 import { buildDraftPrompt, DRAFTER_VERSION } from './drafter-prompt.js';
-import { checkPacket, citedFactIds, evidenceStrength, isAgentFact } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, citedFactIds, evidenceStrength, isAgentFact, hasAgentFacts, agentFactsWorse } from '../../../agents/core/payment-risk/representment.js';
 import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
 import { phrasesFor, EVIDENCE_WEIGHTS } from './evidence-config.js';
 
@@ -424,19 +424,24 @@ export class DisputeService {
     if (!r.ok) throw new DisputeError('packet_check_failed', 422, { codes: r.codes });
   }
 
-  /** The evidence row is a snapshot. A claim that cites an agent fact is sent only while that fact still holds (plan K4 ruling
-   *  18): the analyst edits the packet without it. Nothing is written here; a packet without agent claims asks nobody. */
-  async _agentClaimsHold(d, ev) {
+  /** The evidence row is a snapshot. Its packet is sent only while every agent fact it cites still holds (plan K4 ruling 18) and no
+   *  agent fact, cited or not, has become worse (U22); the number of logged requests alone never stops it. The analyst then
+   *  reassembles the evidence. Nothing is written here. Without an answer nothing worse is known: only a packet that cites
+   *  agent facts has to wait. */
+  async _agentFactsHold(d, ev) {
+    if (!hasAgentFacts(ev.facts)) return;
     const cited = new Set(citedFactIds(ev.packet));
     const claimed = ev.facts.filter(f => isAgentFact(f) && cited.has(f.id));
-    if (!claimed.length) return;
     let present;
-    try { present = new Map((await this.evidence.agentFactsNow({ dispute: d })).map(f => [f.id, f])); } catch (err) {
+    try { present = await this.evidence.agentFactsNow({ dispute: d }); } catch (err) {
       this.log(`[payments] agent evidence check failed: ${errorCode(err)}`);
-      throw new DisputeError('agent_evidence_unavailable', 503);
+      if (claimed.length) throw new DisputeError('agent_evidence_unavailable', 503);
+      return;
     }
-    const changed = claimed.filter(f => present.get(f.id)?.value !== f.value || present.get(f.id)?.available !== f.available);
-    if (changed.length) throw new DisputeError('agent_evidence_changed', 409, { codes: changed.map(f => f.kind).sort() });
+    const now = new Map(present.map(f => [f.id, f]));
+    const changed = claimed.filter(f => f.kind !== 'agent_requests' && (now.get(f.id).value !== f.value || now.get(f.id).available !== f.available)).map(f => f.kind);
+    const codes = [...new Set([...changed, ...agentFactsWorse(ev.facts, present)])].sort();
+    if (codes.length) throw new DisputeError('agent_evidence_changed', 409, { codes });
   }
 
   _audit(type, reviewerId, d, summary) {
@@ -496,6 +501,27 @@ export class DisputeService {
     });
   }
 
+  /** U22: the facts of an agent dispute are read again and the manual packet is written anew (next version, not approved). Without
+   *  an answer about the agent nothing changes. A draft that is still running cannot replace the new packet (version 1 only). */
+  async reassemble({ disputeId, packetVersion, reviewer }) {
+    const reviewerId = this._reviewer(reviewer);
+    return this.withLock(disputeId, async () => {
+      const { d, ev } = await this._forAction(disputeId);
+      this._packetAction(d, ev, packetVersion);
+      if (d.agentPurchase !== true) throw new DisputeError('not_an_agent_dispute', 409);
+      let next;
+      try { next = await this.evidence.reassembled({ dispute: d, evidence: ev }); } catch (err) {
+        this.log(`[payments] reassembly failed: ${errorCode(err)}`);
+        throw new DisputeError('agent_evidence_unavailable', 503);
+      }
+      const { version } = next.packet;
+      await this.evidenceStore.update({ ...next, reviews: [...(ev.reviews || []), { reviewerId, action: 'reassemble', packetVersion: version, at: this._nowIso() }] });
+      await this._reviewed(d);
+      this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'reassemble', packetVersion: version, source: 'manual' });
+      return { packetVersion: version };
+    });
+  }
+
   /** Analyst-initiated only (R2): an approved, passing packet of the exact version, before the deadline. The strength is
    *  recomputed here from the stored facts and the packet's cited fact ids (ruling 7: never a value the analyst sends). */
   async submit({ disputeId, packetVersion, reviewer }) {
@@ -504,10 +530,14 @@ export class DisputeService {
       const { d, ev } = await this._forAction(disputeId);
       this._packetAction(d, ev, packetVersion);
       if (!ev.packet.approvedBy) throw new DisputeError('packet_not_approved', 409);
-      const deadline = deadlineStatus({ state: d.state, nowMs: this.clock(), dueAt: d.dueAt, dayMs: d.dayMs, escalateDays: this.reasons.escalateDays });
-      if (deadline === 'missed' || deadline === 'invalid') throw new DisputeError('deadline_passed', 409);
+      const inTime = () => {
+        const deadline = deadlineStatus({ state: d.state, nowMs: this.clock(), dueAt: d.dueAt, dayMs: d.dayMs, escalateDays: this.reasons.escalateDays });
+        if (deadline === 'missed' || deadline === 'invalid') throw new DisputeError('deadline_passed', 409);
+      };
+      inTime();
       this._checked(ev.packet.sections, ev.facts);
-      await this._agentClaimsHold(d, ev);
+      await this._agentFactsHold(d, ev);
+      inTime();   // the answer about the agent took time
       const t = transition(d.state, 'submit', { actor: 'analyst' });
       if (!t.ok) throw new DisputeError(t.code, 409);
       const now = this._nowIso();

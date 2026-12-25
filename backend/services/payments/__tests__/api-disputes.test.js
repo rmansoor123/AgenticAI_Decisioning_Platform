@@ -279,3 +279,16 @@ describe('fix round 1 (review I1): write-off and refund answer the masked lossVi
     for (const body of responses) for (const k of keys) expect(body).not.toContain(k);
   });
 });
+
+describe('reassembly (plan K4 U22)', () => {
+  it('needs the admin token and a reviewer, takes the packet version only, and is refused for a dispute without an agent', async () => {
+    const path = `/d/${D2}/evidence/reassemble`;
+    expect((await call('POST', path, { reviewer: true, body: { packetVersion: 1 } })).status).toBe(401);
+    expect((await call('POST', path, { admin: true, body: { packetVersion: 1 } })).status).toBe(401);
+    expect((await call('POST', path, { admin: true, reviewer: true, body: { packetVersion: 1, facts: [] } })).status).toBe(400);
+    const { service } = runtime.disputes;
+    const id = disputeIdFor('PDR-TEST-000004');
+    await service.intake(normalizeDisputeEvent(disputeEvent({ eventId: 'PDE-TEST-000004', disputeRef: 'PDR-TEST-000004', checkoutId: 'CHK-TEST-000004' }), { isKnownReason }).event);
+    expect(await call('POST', `/d/${id}/evidence/reassemble`, { admin: true, reviewer: true, body: { packetVersion: 1 } })).toMatchObject({ status: 409, body: { error: 'not_an_agent_dispute' } });
+  });
+});

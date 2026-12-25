@@ -1,7 +1,7 @@
 // Plan K4 Task 3: agent facts F14-F20 in representment: stated by the manual packet, checked in every claim, never part of the
 // evidence strength, and never more than what is known (ruling U1).
 import { describe, it, expect } from 'vitest';
-import { checkPacket, manualPacket, evidenceStrength, agentEvidenceVerdict, sanitizePacket, AGENT_FACT_KINDS } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, manualPacket, evidenceStrength, agentEvidenceVerdict, sanitizePacket, approvedSentences, agentFactsWorse, AGENT_FACT_KINDS, AGENT_VALUE_PHRASE_KINDS, CATEGORY_TEMPLATES } from '../../../agents/core/payment-risk/representment.js';
 import { buildFacts, buildAgentFacts } from '../disputes/evidence.js';
 import { EVIDENCE_PHRASES, phrasesFor, EVIDENCE_WEIGHTS as weights } from '../disputes/evidence-config.js';
 import { buildDraftPrompt } from '../disputes/drafter-prompt.js';
@@ -37,17 +37,17 @@ describe('agent facts in representment', () => {
   });
   it.each([
     ['The purchase was within the mandate.', [id.mandate_scope], []],
-    ['The purchase was within the mandate.', ['F12'], ['unsupported_mandate_claim']],
-    ['The mandate limit was $100.00.', [id.mandate_cap], []],
-    ['The mandate limit was $500.00.', [id.mandate_cap], ['invented_number']],
-    ['The mandate allows this.', ['F12'], ['unsupported_mandate_claim']],
-    ['The carrier has a delivery signature.', [id.mandate_signature], ['contradicts_fact', 'unsupported_delivery_claim']],
+    ['The purchase was within the mandate.', ['F12'], ['not_approved_sentence']],
+    ['Mandate limit per purchase: $100.00.', [id.mandate_cap], []],
+    ['Mandate limit per purchase: $500.00.', [id.mandate_cap], ['not_approved_sentence']],
+    ['The carrier has a delivery signature.', [id.mandate_signature], ['not_approved_sentence']],
     ['Verified agent signature.', [id.agent_signature], []],
-    ['The agent key was fine.', ['F12'], ['unsupported_agent_claim']],
-    ['Mandate valid until: 2028-01-15.', [id.mandate_expiry], ['invented_number']],
-    ['Verified agent signature, request KRQ-ABCDEFGHIJKLMNOP.', [id.agent_signature], ['identity_in_text']]
+    ['Mandate valid until: 2028-01-15.', [id.mandate_expiry], ['not_approved_sentence']],
+    ['Order amount: $49.99.', ['F12', id.mandate_scope], ['not_approved_sentence']],
+    ['Order amount: $49.99.', [], ['not_approved_sentence', 'uncited_claim']],
+    ['Verified agent signature, request KRQ-ABCDEFGHIJKLMNOP.', [id.agent_signature], ['identity_in_text', 'not_approved_sentence']]
   ])('%s %j', (text, cites, codes) => { expect(one(text, cites)).toEqual(codes); });
-  it('a value that is not the stored one contradicts the fact', () => { expect(one('The purchase was within the mandate.', [id.mandate_scope], withAgent({ mandate_scope: 'out_of_scope' }))).toContain('contradicts_fact'); });
+  it('a value that is not the stored one contradicts the fact', () => { expect(one('The purchase was within the mandate.', [id.mandate_scope], withAgent({ mandate_scope: 'out_of_scope' }))).toEqual(['not_approved_sentence']); });
   it('an unavailable agent fact cannot be cited', () => { expect(one('Verified agent signature.', [id.agent_signature], withAgent({ agent_signature: null }))).toContain('cites_unavailable_fact'); });
   it('verdict: supports needs all four; one failure contradicts; a gap is incomplete; an uncited fact does not count', () => {
     expect(agentEvidenceVerdict(withAgent())).toBe('supports');
@@ -69,6 +69,12 @@ describe('agent facts in representment', () => {
     expect(one(text, ['F12'])).toContain('identity_in_text');
     expect(JSON.stringify(sanitizePacket({ sections: [{ heading: 'x', claims: [{ text, cites: ['F12'] }] }] }))).not.toMatch(/abcdefgh/);
   });
+  it('risk event ids of both domains are refused and redacted', () => {
+    for (const p of ['RE-KYA', 'RE-PAY']) {
+      expect(one(`Order amount: $49.99 ${p}-ABCDEFGHIJKLMNOP.`, ['F12'], base)).toContain('identity_in_text');
+      expect(JSON.stringify(sanitizePacket({ sections: [{ heading: 'x', claims: [{ text: `${p}-ABCDEFGHIJKLMNOP`, cites: ['F12'] }] }] }))).not.toMatch(/RE-|ABCDEFGH/);
+    }
+  });
   it('a value outside the vocabulary is unavailable, so nothing the port adds reaches the packet or the prompt', () => {
     const facts = withAgent({ agent_signature: 'KRQ-ABCDEFGHIJKLMNOP', mandate_scope: { id: 'KMD-A' }, agent_key: 'toString', mandate_cap: '100', mandate_expiry: '2027-01-15T00:00:00Z', agent_requests: 1.5, extra: 'KOP-A' });
     expect(facts.slice(13).map(f => [f.kind, f.value, f.available])).toEqual(AGENT_FACT_KINDS.map(k => [k, k === 'mandate_signature' ? 'valid' : null, k === 'mandate_signature']));
@@ -76,37 +82,78 @@ describe('agent facts in representment', () => {
   });
 });
 
-// Ruling U1: the facts show what the mandate allowed. They do not show that the account holder authorised this purchase.
-describe('no claim that the account holder authorised the purchase', () => {
-  const cites = [id.mandate_signature, id.mandate_scope];
-  const allowed = "The mandate carries the account holder's valid signature and the purchase was within the mandate";
-  it.each([
-    'the account holder authorised this purchase', 'the cardholder authorized it', 'the purchase was authorized', 'this was not an unauthorised purchase', 'the account holder gave consent',
-    'the account holder approved the purchase', 'the account-holder has clearly agreed to it', 'it was approved by the account holder', 'it was confirmed by the customer', 'the account holder made this purchase', 'the customer placed the order'
-  ])('refused with every agent fact in favour: %s', (text) => {
-    expect(one(`${allowed}.`, cites)).toEqual([]);
-    expect(one(`${allowed}: ${text}.`, cites)).toEqual(['unsupported_authorization_claim']);
+// Rulings U1, U21: the text goes to an issuer, and no list of forbidden words is complete. On a dispute with agent facts only the
+// approved sentences of the cited fact pass, under the template's headings.
+describe('only approved sentences', () => {
+  const FALSE_CLAIMS = [
+    'The account holder authorised this purchase', 'The account holder knew about the purchase', 'The account holder requested this order', 'The account holder signed off on it', 'The purchase was requested by the account holder',
+    'The agent was not manipulated', 'This was not fraud', 'The purchase was legitimate', 'The agent acted for its owner', 'No trace of manipulation', 'The purchase was within the mandate, as the account holder wished',
+    'The purchase was not within the mandate', 'Order amount'
+  ];
+  const packet = (heading, text, cites) => checkPacket({ sections: [{ heading, claims: [{ text, cites }] }] }, withAgent(), { phrases }).codes;
+  it.each(FALSE_CLAIMS)('refused as a claim beside any fact, appended to a true sentence, and as a heading: %s', (text) => {
+    for (const f of withAgent().filter(x => x.available)) expect(packet('Evidence', `${text}.`, [f.id])).toEqual(['not_approved_sentence']);
+    expect(packet('Evidence', `The purchase was within the mandate. ${text}.`, [id.mandate_scope])).toEqual(['not_approved_sentence']);
+    expect(packet(text, 'The purchase was within the mandate.', [id.mandate_scope])).toEqual(['heading_not_in_template']);
   });
-  it('refused in a heading; the template heading names the agent and stays', () => {
-    const codes = (heading) => checkPacket({ sections: [{ heading, claims: [{ text: `${allowed}.`, cites }] }] }, withAgent(), { phrases }).codes;
-    expect(codes('Authorized by the account holder')).toEqual(['unsupported_authorization_claim']);
-    expect(codes('Agent authorization')).toEqual([]);
+  it('one refused claim refuses a packet that is otherwise the manual one', () => {
+    const facts = withAgent(); const m = manualPacket(facts, 'fraud', { phrases });
+    m.sections.at(-1).claims.push({ text: 'The account holder knew about it.', cites: ['F12'] });
+    expect(checkPacket(m, facts, { phrases }).codes).toEqual(['not_approved_sentence']);
   });
-  it('ordinary history claims stay possible', () => expect(one('The account holder has 0 earlier approved orders from the same device.', ['F5'])).toEqual([]));
+  it('every approved sentence of every fact and value passes, whatever its case, spacing or Unicode form', () => {
+    let n = 0;
+    for (const [kind, values] of Object.entries(AGENT_VALUE_PHRASE_KINDS)) for (const v of values) {
+      const facts = withAgent({ [kind]: v });
+      for (const f of facts.filter(x => x.available)) {
+        const list = approvedSentences(f, phrases);
+        expect(list.length).toBeGreaterThan(0);
+        for (const s of list) for (const text of [s, s.toUpperCase(), `  ${s.replaceAll(' ', '  ')} `, s.replaceAll(' ', '\u00a0'), s.replace('a', '\uff41')]) { expect(one(text, [f.id], facts)).toEqual([]); n++; }
+      }
+    }
+    expect(n).toBeGreaterThan(300);
+    expect(approvedSentences({ id: 'F16', kind: 'mandate_scope', value: null, available: false }, phrases)).toEqual([]);
+  });
+  it('look-alike and invisible characters are refused', () => {
+    for (const text of ['The purchase was within the m\u0430ndate.', 'The purchase was with\u200bin the mandate.']) expect(one(text, [id.mandate_scope])).toEqual(['non_ascii_text']);
+  });
+  it('manual packets of every category pass; a heading stands only over the kinds of its template section', () => {
+    for (const category of Object.keys(CATEGORY_TEMPLATES)) for (const facts of [withAgent(), withAgent(Object.fromEntries(AGENT_FACT_KINDS.map(k => [k, null]))), withAgent().map(f => (f.id === 'F1' ? { ...f, value: null, available: false } : f))]) {
+      expect(checkPacket(manualPacket(facts, category, { phrases }), facts, { phrases }).codes).toEqual([]);
+    }
+    expect(packet('Cardholder authentication', 'The purchase was within the mandate.', [id.mandate_scope])).toEqual(['heading_not_in_template']);
+    expect(packet('AGENT  authorization', 'The purchase was within the mandate.', [id.mandate_scope])).toEqual([]);
+  });
   it('a dispute without agent facts is judged as before', () => {
-    const ordinary = (text) => checkPacket({ sections: [{ heading: 'Order', claims: [{ text, cites: ['F12'] }] }] }, base, { phrases: EVIDENCE_PHRASES }).codes;
+    const ordinary = (text) => checkPacket({ sections: [{ heading: 'My own heading', claims: [{ text, cites: ['F12'] }] }] }, base, { phrases: EVIDENCE_PHRASES }).codes;
     expect(ordinary('The account holder authorised the order under a mandate.')).toEqual([]);
   });
 });
 
+describe('agent facts that became adverse (U22)', () => {
+  const worse = (then, now) => agentFactsWorse(withAgent(then), buildAgentFacts({ ...GOOD, ...now }));
+  it('names each kind that is worse than at assembly, never the request count, the cap or an improvement', () => {
+    expect(worse({}, { agent_key: 'suspected', mandate_scope: 'out_of_scope', agent_requests: 9, mandate_cap: 5 })).toEqual(['agent_key', 'mandate_scope']);
+    expect(worse({}, { mandate_scope: null })).toEqual(['mandate_scope']);   // the records now contradict each other
+    expect(worse({ agent_key: 'suspected' }, { agent_key: 'compromised' })).toEqual(['agent_key']);
+    expect(worse({ agent_key: null }, { agent_key: 'compromised' })).toEqual(['agent_key']);
+    expect(worse({ agent_key: 'compromised', mandate_scope: null }, {})).toEqual([]);
+  });
+});
+
 describe('the drafter prompt', () => {
-  it('names the agent section, phrases, topics and the limit only when agent facts exist', () => {
-    const p = buildDraftPrompt({ category: 'fraud', facts: withAgent() });
+  it('gives the approved sentences by fact and says to copy them, only when agent facts exist', () => {
+    const facts = withAgent({ mandate_cap: null });
+    const p = buildDraftPrompt({ category: 'fraud', facts });
+    const user = JSON.parse(p.user);
+    expect(user.sections[1]).toEqual({ heading: 'Agent authorization', factKinds: [...AGENT_FACT_KINDS] });
+    expect(user.facts.map(f => f.sentences)).toEqual(facts.map(f => approvedSentences(f, phrases)));
+    expect(user.facts.find(f => f.kind === 'mandate_cap')).toMatchObject({ available: false, sentences: [] });
+    expect(p.system).toMatch(/copied exactly from the "sentences"/);
+    expect(p.system).toMatch(/exactly one fact id/);
     const plain = buildDraftPrompt({ category: 'fraud', facts: base });
-    expect(JSON.parse(p.user).sections[1]).toEqual({ heading: 'Agent authorization', factKinds: [...AGENT_FACT_KINDS] });
-    for (const line of ['- "mandate" (any form): mandate_signature, mandate_scope, mandate_cap or mandate_expiry', '- "agent key / request / signature", "signed request", "shopping / software / AI agent": agent_signature, agent_key or agent_requests', '- "signature" (any form): also agent_signature or mandate_signature', 'the purchase was within the mandate', 'cited order_date or mandate_expiry fact', 'never that the account holder authorized'])
-    { expect(p.system).toContain(line); expect(plain.system).not.toContain(line); }
-    expect(plain.user).not.toMatch(/agent|mandate/);
+    expect(plain.system).not.toContain('sentences');
+    expect(plain.user).not.toMatch(/agent|mandate|sentences/);
   });
   it('another category gets the facts but no agent section', () => {
     const p = buildDraftPrompt({ category: 'not_received', facts: withAgent() });

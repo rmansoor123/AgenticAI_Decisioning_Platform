@@ -85,6 +85,7 @@ export function createPaymentsDisputesRouter({ getRuntime, getReviewerStore, adm
   action('/:disputeId/packet/approve', ['packetVersion'], (s, disputeId, b, reviewer) => s.approvePacket({ disputeId, packetVersion: packetVersionOf(b), reviewer }));
   action('/:disputeId/packet/edit', ['packetVersion', 'sections'], (s, disputeId, b, reviewer) => s.editPacket({ disputeId, packetVersion: packetVersionOf(b), sections: b.sections, reviewer }));
   action('/:disputeId/packet/decline', ['packetVersion'], (s, disputeId, b, reviewer) => s.declineDraft({ disputeId, packetVersion: packetVersionOf(b), reviewer }));
+  action('/:disputeId/evidence/reassemble', ['packetVersion'], (s, disputeId, b, reviewer) => s.reassemble({ disputeId, packetVersion: packetVersionOf(b), reviewer }));
   action('/:disputeId/submit', ['packetVersion'], (s, disputeId, b, reviewer) => s.submit({ disputeId, packetVersion: packetVersionOf(b), reviewer }));
   action('/:disputeId/accept', ['reasonCode'], (s, disputeId, b, reviewer) => s.accept({ disputeId, reasonCode: b.reasonCode, reviewer }));
   return router;
