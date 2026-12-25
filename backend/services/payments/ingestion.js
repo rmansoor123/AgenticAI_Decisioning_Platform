@@ -32,6 +32,10 @@ const LATENCY_WINDOW = 1000;
 export const INTELLIGENCE_TIMEOUT_MS = 250;
 /** Plan K2 Task 5: how long a checkout with an agent reference waits for its trust result. */
 export const AGENT_TRUST_TIMEOUT_MS = 250;
+/** One serial loop scores every checkout, so a resolver that hangs must not be waited for again and again: after `failuresToOpen`
+ *  timeouts or errors in a row it is not called for `cooldownMs`, then once as a probe. At most `maxPending` calls are unsettled
+ *  at any time (an abandoned call may still hold a database connection). */
+export const AGENT_TRUST_GUARD = Object.freeze({ failuresToOpen: 3, cooldownMs: 30000, maxPending: 2 });
 /** The resolver compares cents of this currency only. */
 const AGENT_TRUST_CURRENCY = 'USD';
 const TOPICS = Object.freeze([CHECKOUT_TOPIC, ISSUER_TOPIC]);
@@ -63,10 +67,11 @@ export class PaymentsIngestion {
   constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, model = null, intelligence = null, intelligenceTimeoutMs = INTELLIGENCE_TIMEOUT_MS, getAgentTrust = null, agentTrustTimeoutMs = AGENT_TRUST_TIMEOUT_MS, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
     Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, model, intelligence, intelligenceTimeoutMs, getAgentTrust, agentTrustTimeoutMs, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
     this.prevention = null;
+    this.trustGuard = { failures: 0, openUntil: null, probing: false, pending: 0 };
     this.groups = [];
     this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: DEFAULT_MAX_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
     this.latencies = [];
-    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuerMismatchDropped: 0, preventionTimeouts: 0, preventionFailed: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
+    this.stats = { received: 0, ingested: 0, issuerIngested: 0, issuerPending: 0, duplicates: 0, rejected: 0, failed: 0, retried: 0, riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, linkageUnavailable: 0, issuerMismatchDropped: 0, preventionTimeouts: 0, preventionFailed: 0, agentTrustUnavailable: 0, agentTrustTimeouts: 0, rejectedBy: {}, lastEventTs: null, lastIngestedAt: null, lastFailureCode: null };
   }
 
   _reject(reason, eventId) {
@@ -157,18 +162,45 @@ export class PaymentsIngestion {
   async _withAgentTrust(base, e) {
     const trust = await this._agentTrust(e);
     if (trust) return applyAgentOverlay(base, trust);
+    this.stats.agentTrustUnavailable++;
     return applyAgentOverlay({ ...base, inputsUnavailable: [...(base.inputsUnavailable ?? []), 'agent_trust'] }, UNAVAILABLE_TRUST);
   }
 
-  /** The normalized trust result behind the checkout's reference, or null: no resolver, no answer within agentTrustTimeoutMs, a
-   *  failure or a malformed answer. Never throws. The merchant is always sent: a valid reference is worth nothing at another one. */
+  /** The normalized trust result behind the checkout's reference, or null: no resolver, a call the guard refuses, no
+   *  answer within agentTrustTimeoutMs, a failure or a malformed answer. Never throws. The merchant is always sent: a valid
+   *  reference is worth nothing at another one. */
   async _agentTrust(e) {
     if (!this.getAgentTrust || !e.merchantId || e.currency !== AGENT_TRUST_CURRENCY) return null;
     const query = { requestRef: e.agentRequestRef, checkoutId: e.checkoutId, amountCents: Math.round(e.amount * 100), runId: e.runId, merchantId: e.merchantId };
+    const g = this.trustGuard;
+    if (this._trustCallsRefused()) return null;
+    const probe = g.openUntil !== null;
+    if (probe) g.probing = true;
+    g.pending++;
     let timer;
-    const work = Promise.resolve().then(() => this.getAgentTrust(query)).then(normalizeAgentTrust).catch(() => null);
-    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), this.agentTrustTimeoutMs); timer.unref?.(); });
-    try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+    const work = Promise.resolve().then(() => this.getAgentTrust(query)).then((answer) => ({ answer }), () => ({ failed: true })).then((r) => { g.pending--; return r; });
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ failed: true, timeout: true }), this.agentTrustTimeoutMs); timer.unref?.(); });
+    const r = await Promise.race([work, late]);
+    clearTimeout(timer);
+    if (probe) g.probing = false;
+    if (r.timeout) this.stats.agentTrustTimeouts++;
+    if (r.failed) { this._trustFailed(); return null; }
+    g.failures = 0;   // any answer, null and malformed ones too: the resolver is alive
+    if (g.openUntil !== null) { g.openUntil = null; this.log('[payments] agent trust guard closed'); }
+    try { return normalizeAgentTrust(r.answer); } catch { return null; }
+  }
+
+  _trustFailed() {
+    const g = this.trustGuard;
+    if (++g.failures < AGENT_TRUST_GUARD.failuresToOpen) return;
+    if (g.openUntil === null) this.log('[payments] agent trust guard open: consecutive_failures');
+    g.openUntil = this.clock() + AGENT_TRUST_GUARD.cooldownMs;
+  }
+
+  /** AGENT_TRUST_GUARD: true while a checkout with a reference is scored without asking. */
+  _trustCallsRefused() {
+    const g = this.trustGuard;
+    return g.pending >= AGENT_TRUST_GUARD.maxPending || g.probing || (g.openUntil !== null && this.clock() < g.openUntil);
   }
 
   /** The stored model result: exactly { version, value, band, status, reason, ms } with codes only. A scorer that throws or
@@ -291,7 +323,8 @@ export class PaymentsIngestion {
     return {
       checkoutTopic: CHECKOUT_TOPIC, issuerTopic: ISSUER_TOPIC, groupId: this.groupId, keyId: this.hasher.keyId,
       consuming: Boolean(this.groups.length && running && consumerReady), consumerReady, pollBackoffMs: backoffMs, lastPollErrorCode: lastErrorCode,
-      ...this.stats, rejectedBy: { ...this.stats.rejectedBy }, latencyMs: percentiles(this.latencies), ...(this.linkage?.status?.() || {})
+      ...this.stats, agentTrustGuardOpen: this.trustGuard.openUntil !== null || this._trustCallsRefused(),   // open until a good answer closes it
+      rejectedBy: { ...this.stats.rejectedBy }, latencyMs: percentiles(this.latencies), ...(this.linkage?.status?.() || {})
     };
   }
 }

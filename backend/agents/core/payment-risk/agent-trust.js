@@ -17,6 +17,7 @@ const STANDING = Object.freeze({ active: 0, restricted: 0.5, not_active: 1, unkn
 const MANDATE_CHECKS = Object.freeze(['in_scope', 'out_of_scope', 'not_checked']);
 const LOW_HEADROOM = 0.1;
 const CODE_RE = /^[a-z][a-z0-9_]{1,47}$/;
+const VERSION_RE = /^[a-z][a-z0-9.-]{0,39}$/;
 const round = (x, d) => Math.round(x * 10 ** d) / 10 ** d;
 
 /** What is scored when the trust result cannot be read. */
@@ -27,8 +28,8 @@ export function normalizeAgentTrust(t) {
   if (!t || typeof t !== 'object' || !Object.hasOwn(RESULT, t.result) || !Object.hasOwn(STANDING, t.operatorStanding)) return null;
   if (!MANDATE_CHECKS.includes(t.mandateCheck) || ![0, 1, 2, 3].includes(t.hijackLevel)) return null;
   if (t.headroom !== null && !(Number.isFinite(t.headroom) && t.headroom >= 0 && t.headroom <= 1)) return null;
-  if (!Array.isArray(t.codes) || !t.codes.every(c => typeof c === 'string' && CODE_RE.test(c))) return null;
-  return { version: typeof t.version === 'string' ? t.version.slice(0, 40) : null, result: t.result, mandateCheck: t.mandateCheck, headroom: t.headroom, operatorStanding: t.operatorStanding, hijackLevel: t.hijackLevel, codes: t.codes.slice(0, 20) };
+  if (!Array.isArray(t.codes) || !Array.from(t.codes).every(c => typeof c === 'string' && CODE_RE.test(c))) return null;   // Array.from: a hole counts as undefined
+  return { version: typeof t.version === 'string' && VERSION_RE.test(t.version) ? t.version : null, result: t.result, mandateCheck: t.mandateCheck, headroom: t.headroom, operatorStanding: t.operatorStanding, hijackLevel: t.hijackLevel, codes: t.codes.slice(0, 20) };
 }
 
 /** Raw values and 0-1 signals of a normalized trust result; null = unknown, adds nothing. */

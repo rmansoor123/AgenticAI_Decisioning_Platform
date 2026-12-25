@@ -128,6 +128,95 @@ describe('checkouts with a reference', () => {
   });
 });
 
+describe('a resolver that hangs or fails', () => {
+  const HOUR0 = Date.parse('2026-12-10T12:05:00.000Z');
+  const never = () => new Promise(() => {});
+  const down = async () => { throw new Error('SECRET'); };
+  /** An ingestion with a clock that only `advance` moves; `answer` can be replaced between checkouts. */
+  function setup(answer) {
+    let now = HOUR0; let n = 0; const logs = [];
+    const w = { answer, logs, db: fakeQueryDb(), advance: (ms) => { now += ms; } };
+    w.resolver = vi.fn((q) => w.answer(q));
+    w.ing = createPaymentsIngestion({ getDb: () => w.db, secret: TEST_KEY, log: (m) => logs.push(m), clock: () => now, getAgentTrust: w.resolver, agentTrustTimeoutMs: 20 });
+    w.send = async (event) => { expect(await w.ing.ingest(CHECKOUT_TOPIC, event)).toMatchObject({ status: 'ingested' }); return w.db.tables.get('pay_scores').get(event.checkoutId).data; };
+    w.agent = () => { const tag = String.fromCharCode(65 + n % 16) + String.fromCharCode(65 + Math.floor(n++ / 16)); return w.send(agentEvent({ eventId: `PCE-${n}`, checkoutId: `CHK-${tag.repeat(8)}`, agentRequestRef: `KRQ-${tag.repeat(8)}` })); };
+    w.calls = () => w.resolver.mock.calls.length;
+    return w;
+  }
+  const unavailable = (s) => s.inputsUnavailable.includes('agent_trust') && s.agentTrust.result === 'unverified';
+
+  it.each([
+    ['never answers', never, 2], ['answers too late', () => new Promise((resolve) => { setTimeout(() => resolve(TRUST), 30); }), 3]
+  ])('%s: 20 agent checkouts wait at most 3 times, all are scored, and an ordinary one is scored as always', async (_name, answer, most) => {
+    const w = setup(answer);
+    const scores = []; const t0 = performance.now();
+    for (let i = 0; i < 20; i++) scores.push(await w.agent());
+    expect(performance.now() - t0).toBeLessThan(20 * 20 * 0.75);
+    expect(scores.every(unavailable)).toBe(true);
+    expect(w.calls()).toBeGreaterThanOrEqual(2);
+    expect(w.calls()).toBeLessThanOrEqual(most);
+    expect(w.ing.status()).toMatchObject({ ingested: 20, failed: 0, retried: 0, agentTrustUnavailable: 20, agentTrustTimeouts: w.calls(), agentTrustGuardOpen: true });
+    const ordinary = await w.send(checkoutEvent());
+    expect(ordinary).not.toHaveProperty('agentTrust');
+    expect(ordinary.inputsUnavailable).toEqual([]);
+    expect(w.ing.stats.agentTrustUnavailable).toBe(20);
+  });
+  it('never more than two calls are open, also when many checkouts come at once or the 30 s are over', async () => {
+    const w = setup(never);
+    await Promise.all(Array.from({ length: 6 }, () => w.agent()));
+    expect(w.calls()).toBe(2);
+    w.advance(3600e3);
+    expect(unavailable(await w.agent())).toBe(true);
+    expect(w.calls()).toBe(2);
+  });
+  it('an abandoned call that ends makes room for the next one', async () => {
+    const ends = []; const w = setup(() => new Promise((resolve) => { ends.push(resolve); }));
+    await w.agent(); await w.agent();
+    expect(w.ing.status().agentTrustGuardOpen).toBe(true);
+    ends[0](TRUST); await new Promise((r) => { setImmediate(r); });
+    expect(w.ing.status().agentTrustGuardOpen).toBe(false);
+    w.answer = async () => TRUST;
+    expect((await w.agent()).agentTrust.result).toBe('verified');
+  });
+  it('three failures in a row stop the calls for 30 s; then one probe: a failure starts another 30 s, a good answer ends it', async () => {
+    const w = setup(down);
+    for (let i = 0; i < 5; i++) expect(unavailable(await w.agent())).toBe(true);
+    expect(w.calls()).toBe(3);
+    w.answer = async () => TRUST;
+    w.advance(29999); expect(unavailable(await w.agent())).toBe(true); expect(w.calls()).toBe(3);
+    w.answer = down;
+    w.advance(1); expect(w.ing.status().agentTrustGuardOpen).toBe(true);   // until a good answer
+    await w.agent(); expect(w.calls()).toBe(4);
+    await w.agent(); w.advance(29999); await w.agent(); expect(w.calls()).toBe(4);
+    let answer; w.answer = () => new Promise((resolve) => { answer = resolve; });
+    w.advance(1);
+    const probe = w.agent(); await vi.waitFor(() => expect(w.calls()).toBe(5), { interval: 1 });
+    answer(TRUST);
+    expect((await probe).agentTrust.result).toBe('verified');
+    w.answer = async () => TRUST;
+    expect((await w.agent()).agentTrust.result).toBe('verified');
+    expect(w.ing.status()).toMatchObject({ agentTrustGuardOpen: false, agentTrustTimeouts: 0 });
+    w.answer = down; const before = w.calls();
+    for (let i = 0; i < 4; i++) await w.agent();
+    expect(w.calls() - before).toBe(3);   // closed means a fresh count
+    expect(w.logs).toEqual(['[payments] agent trust guard open: consecutive_failures', '[payments] agent trust guard closed', '[payments] agent trust guard open: consecutive_failures']);
+  });
+  it('while the probe is open, no second call is made', async () => {
+    const w = setup(down); for (let i = 0; i < 3; i++) await w.agent();
+    w.answer = never; w.advance(30000);
+    await Promise.all([w.agent(), w.agent(), w.agent()]);
+    expect(w.calls()).toBe(4);
+  });
+  it('no answer and a malformed answer are no outage: they never stop the calls, and they end a row of failures', async () => {
+    const w = setup(async () => null);
+    for (const answer of [async () => null, async () => ({ result: 'x' }), async () => ({ get result() { throw new Error('SECRET'); } })]) { w.answer = answer; for (let i = 0; i < 4; i++) expect(unavailable(await w.agent())).toBe(true); }
+    expect(w.calls()).toBe(12);
+    for (const answer of [down, down, async () => null, down, down]) { w.answer = answer; await w.agent(); }
+    expect(w.calls()).toBe(17);
+    expect(w.ing.status()).toMatchObject({ agentTrustGuardOpen: false, agentTrustUnavailable: 17, agentTrustTimeouts: 0 });
+  });
+});
+
 describe('boot', () => {
   it('passes the resolver to the ingestion only when it was given', async () => {
     const start = async (over) => {

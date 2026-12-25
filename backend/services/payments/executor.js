@@ -249,7 +249,8 @@ export class PaymentsExecutor {
       ts: checkout.ts ?? null, decidedAt: this._now(), runId: checkout.runId ?? null, simulated: checkout.simulated === true
     };
     // P4: keys present only when a model result / campaign hit was passed, so every P2 record shape is unchanged. record.band
-    // is the effective band; deterministicBand stays the score's own band.
+    // is the effective band; deterministicBand is the stored score's band: for a checkout made by an agent that is
+    // the band after the agent-trust overlay (plan K2); the band before it is `agentTrust.baseBand` on the score.
     if (extra.model) record.model = { ...extra.model };
     if (extra.campaign) record.campaign = { ...extra.campaign, hits: [...extra.campaign.hits] };
     // The action row first (review M3), then its audit entry at once (synchronous, no await in between), then the holds:

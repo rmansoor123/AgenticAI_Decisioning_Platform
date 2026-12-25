@@ -87,9 +87,13 @@ describe('normalizeAgentTrust', () => {
     expect(normalizeAgentTrust({ ...trust(), version: undefined }).version).toBeNull();
     expect(normalizeAgentTrust(UNAVAILABLE_TRUST)).toEqual(UNAVAILABLE_TRUST);
   });
+  it('a version that is no short code becomes null; the rest is kept', () => {
+    for (const version of ['kya-verify-v1', 'v1.2', 'a', 'a'.repeat(40)]) expect(normalizeAgentTrust(trust({ version })).version).toBe(version);
+    for (const version of ['', 'a'.repeat(41), 'Kya', '1a', 'a b', 'a\n', 'BYR-ABCDEFGHIJ', 7, null]) expect(normalizeAgentTrust(trust({ version })), String(version)).toEqual(trust({ version: null }));
+  });
   it.each([
     [null], [undefined], ['verified'], [[]], [{}], [trust({ result: 'ok' })], [trust({ result: 'toString' })], [trust({ mandateCheck: 'x' })], [trust({ operatorStanding: 'constructor' })],
     [trust({ hijackLevel: 4 })], [trust({ hijackLevel: '3' })], [trust({ headroom: -0.1 })], [trust({ headroom: 1.1 })], [trust({ headroom: NaN })], [trust({ headroom: undefined })],
-    [trust({ codes: 'reservation_ok' })], [trust({ codes: ['Not A Code'] })], [trust({ codes: [1] })]
+    [trust({ codes: 'reservation_ok' })], [trust({ codes: ['Not A Code'] })], [trust({ codes: [1] })], [trust({ codes: Object.assign(new Array(2), { 1: 'replay' }) })], [trust({ codes: new Array(1) })]
   ])('garbage is null: %#', (t) => { expect(normalizeAgentTrust(t)).toBeNull(); });
 });
