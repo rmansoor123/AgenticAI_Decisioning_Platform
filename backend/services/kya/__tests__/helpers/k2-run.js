@@ -18,6 +18,8 @@ export async function startK2Gateway({ clock, secret, drop = () => false, scoreO
   const cascade = cascadeOf(scoreOf);
   Object.assign(built.services.scanner, { getCascade: () => cascade, getPolicy: () => ({ policyId: SCAN_POLICY_ID, layers: ['rules'] }) });
   const { verification, settlement } = buildKyaVerification({ getDb: () => db, services: built.services, clock });
+  Object.assign(built.services, { verification, settlement });
+  gateway.runtime.verificationStatus = { enabled: true, reason: null };   // as boot.js reports it
   const events = [];
   const streaming = {
     produce: async (topic, key, value) => {

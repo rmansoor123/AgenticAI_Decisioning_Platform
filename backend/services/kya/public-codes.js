@@ -30,7 +30,7 @@ export const KYA_CODES = Object.freeze([
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',
   // API
-  'kya_error', 'overview_unavailable', 'overview_timeout'
+  'kya_error', 'overview_unavailable', 'overview_timeout', 'operator_not_found', 'verification_not_found'
 ]);
 const KNOWN = new Set(KYA_CODES);
 

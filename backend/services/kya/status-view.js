@@ -57,5 +57,22 @@ export const SETTLEMENT_STATUS_KEYS = Object.freeze({
   unchanged: 'count', conflict: 'count', notFound: 'count', failed: 'count', lastFailureCode: 'failure',
   retried: 'count', retryDropped: 'count', reconciled: 'count', sweepTruncated: 'count', retryPending: 'count', issuerReady: 'bool'
 });
+/** `enabled` and `reason` are the verification's: without it nothing is assessed. `degraded`: assessments that could not read,
+ *  find or scan everything; `unavailable`: scans that no layer answered; `incomplete`: pages whose last scan missed a layer, so
+ *  its result was not stored. */
+export const HIJACK_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', pagesUnknown: 'count',
+  scanned: 'count', reused: 'count', unavailable: 'count', incomplete: 'count', storeFailed: 'count', lastFailureCode: 'failure'
+});
+/** The detector and its page scanner as one component, or null without them. */
+export function hijackStatus({ hijack = null, scanner = null } = {}) {
+  if (!hijack && !scanner) return null;
+  return {
+    status() {
+      const h = hijack?.status() ?? {}; const s = scanner?.status() ?? {};
+      return { ...s, incomplete: scanner?.waiting?.size, ...h, lastFailureCode: h.lastFailureCode ?? s.lastFailureCode ?? null };
+    }
+  };
+}
 /** Real status() keys withheld from the open route on purpose (a test pins whitelist + withheld = every real key). */
 export const CORE_STATUS_WITHHELD = Object.freeze(['keyId']);

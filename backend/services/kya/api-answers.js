@@ -3,10 +3,11 @@
 // goes to the log, at most once a minute per code (GET /status is open: a caller must not be able to fill the log).
 import { safeErrorCode } from './constants.js';
 import { publicReason } from './public-codes.js';
-import { isMissingKyaTable } from './tables.js';
+import { isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
 
 const LOG_EVERY_MS = 60000;
 const MIGRATION = 'migration_030_missing';
+const MIGRATION_K2 = 'migration_031_missing';
 
 /** Its message is the answer: fixed texts only, never the refused value. */
 export class BadRequest extends Error {}
@@ -35,6 +36,7 @@ export function createAnswers({ log = (m) => console.warn(m) } = {}) {
     if (err instanceof BadRequest) return answer(400, err.message);
     if (err?.name === 'KyaError') return answer(err.status, err.code, err.status === 401 ? { reviewerRequired: true } : {});
     if (isMissingKyaTable(err) || (err instanceof ApiError && err.code === MIGRATION)) return answer(503, MIGRATION, { migrationRequired: true });
+    if (isMissingKyaK2Table(err)) return answer(503, MIGRATION_K2, { code: MIGRATION_K2, migrationRequired: true });   // K2 routes only: K1 has no such table
     if (err instanceof ApiError) return answer(err.status, err.code);
     report(err);
     return err?.code === 'kya_store_timeout' ? answer(503, 'kya_store_timeout') : answer(500, 'kya_error');

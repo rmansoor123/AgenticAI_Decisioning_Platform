@@ -7,11 +7,17 @@ import { KEY_STATUSES } from '../../agents/core/agent-identity/key-status.js';
 import { TRUST_RESULTS, REASON_CODE_RE, isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
 import { MANDATE_VIEW_STATUSES, mandateStatus } from './views.js';
 import { openApproval } from './approvals.js';
+import { isMissingKyaK2Table } from './tables.js';
+import { KYA_POLICY_IDS } from './policies/kya-pack.js';
 
 export const OVERVIEW_HOURS = Object.freeze([1, 6, 24, 168, 720]);
 export const REQUEST_SCAN = 20000;
 export const READS_AT_ONCE = 4;
 const TOP_CODES = 12;
+const MANDATE_CHECKS = ['in_scope', 'out_of_scope', 'not_checked'];
+const SETTLED = ['settled', 'released'];
+const HIJACK_LEVELS = [0, 1, 2, 3];
+const ACTION_OUTCOMES = ['would_have', 'flagged', 'review_queued', 'executed'];
 const RECOMMENDATIONS = ['approve', 'review', 'decline'];
 const isRouteName = (v) => typeof v === 'string' && REASON_CODE_RE.test(v);
 
@@ -38,12 +44,28 @@ function tally(values, keep) {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+/** The agent checkouts of the window. Only a verified one is assessed for hijacking, so only those have a level; `open` ones hold
+ *  a reservation and have no outcome yet. */
+function verificationCounts({ rows, truncated }) {
+  const assessed = rows.filter(v => v.result === 'verified');
+  return {
+    total: rows.length, truncated, results: countOf(rows.map(v => v.result), TRUST_RESULTS), mandateChecks: countOf(rows.map(v => v.mandateCheck), MANDATE_CHECKS),
+    hijackLevels: countOf(assessed.map(v => v.hijack?.level), HIJACK_LEVELS), hijackDegraded: assessed.filter(v => v.hijack?.degraded === true).length,
+    outcomes: { ...countOf(rows.map(v => v.outcome), SETTLED), open: rows.filter(v => v.reservationId && (v.outcome ?? null) === null).length }
+  };
+}
+const actionCounts = ({ rows, truncated }) => ({
+  total: rows.length, truncated, byPolicy: Object.fromEntries(Object.values(KYA_POLICY_IDS).map(id => [id, countOf(rows.filter(a => a.policyId === id).map(a => a.outcome), ACTION_OUTCOMES)]))
+});
+
 /** `watch` is told of every database read (it may outlive the wait for it); `signal` stops new ones. */
 export async function buildKyaOverview({ stores, hours, nowMs, signal = undefined, watch = undefined }) {
   const sinceIso = new Date(nowMs - hours * 3600e3).toISOString();
   const tables = [[stores.operators, OPERATOR_STATUSES], [stores.agents, AGENT_STATUSES], [stores.keys, KEY_STATUSES], [stores.credentials, CREDENTIAL_STATUSES], [stores.mandates, MANDATE_STATUSES]];
   const jobs = tables.flatMap(([store, statuses], table) => statuses.map(s => async () => ({ table, rows: await store.listWhere('status', s, { watch }) })));
-  const [window, ...lists] = await runLimited([() => stores.requests.listSince(sinceIso, REQUEST_SCAN, { watch }), ...jobs], READS_AT_ONCE, signal);
+  // the K2 tables can be missing (migration 031): that takes away their counts only
+  const optional = (store) => async () => { try { return await store.listSince(sinceIso, REQUEST_SCAN, { watch }); } catch (err) { if (isMissingKyaK2Table(err)) return null; throw err; } };
+  const [window, verified, acted, ...lists] = await runLimited([() => stores.requests.listSince(sinceIso, REQUEST_SCAN, { watch }), optional(stores.verifications), optional(stores.actions), ...jobs], READS_AT_ONCE, signal);
   const [operators, agents, keys, credentials, mandates] = tables.map((_t, table) => lists.filter(l => l.table === table).flatMap(l => l.rows));
   const byStatus = (rows, statuses) => countOf(rows.map(r => r.status), statuses);
   const pending = operators.filter(o => o.status === 'pending');
@@ -60,6 +82,7 @@ export async function buildKyaOverview({ stores, hours, nowMs, signal = undefine
       routes: Object.fromEntries(tally(rows.map(r => r.route), isRouteName)),
       topCodes: Object.fromEntries(tally(rows.flatMap(r => (Array.isArray(r.codes) ? r.codes : [])), isKnownCode).slice(0, TOP_CODES)),
       verifyMs: percentiles(rows.map(r => r.verifyMs))
-    }
+    },
+    verifications: verified && verificationCounts(verified), policyActions: acted && actionCounts(acted), ...(verified && acted ? {} : { verificationMigrationRequired: true })
   };
 }

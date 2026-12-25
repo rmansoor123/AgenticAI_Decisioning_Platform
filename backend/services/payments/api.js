@@ -4,6 +4,7 @@
  * cache; P3 adds dispute and loss counts, never an id or amount). Admin read token: /checkouts (masked: the buyer id as BYR-…WXYZ, last 4 behind dots; never the card token,
  * fingerprint, BIN, address hashes, device or IP keys). Strict query validation (fixed 400 messages; raw input never
  * echoed); errors answer with a code only. Read-only: nothing here changes a row, a policy or a control. No WS event.
+ * K2: a checkout made by an agent also has `agentTrust` (codes and numbers); no other row has the key.
  * P4: open /status.model (whitelisted counts and codes) and admin GET /model/drift (PSI report; 503 model_off when off);
  * open /status.campaigns (the ingestion intelligence hook, its velocity counters and the campaign graph service: counts and codes only);
  * open /overview.intelligence (model band and campaign COUNTS only; null on error, intelligenceMigrationRequired without 029).
@@ -79,6 +80,9 @@ export const actionView = (a) => ({
   carrier: a.liability?.carrier ?? null, amountAtRisk: Number.isFinite(a.amountAtRisk) ? a.amountAtRisk : null, preventionState: a.preventionState ?? null,
   holds: (a.holds || []).map(h => ({ kind: h.kind, expiresAt: h.expiresAt })), heldBy: (a.heldBy || []).map(h => ({ kind: h.kind })), reasonCodes: [...(a.reasonCodes || [])]
 });
+/** The trust result behind an agent checkout's score (plan K2): codes and numbers only. Its factors come after the four shown, so
+ *  this says why a score was raised; `baseValue` and `baseBand` are those before the raise. */
+export const agentTrustView = (t) => ({ result: t.result, hijackLevel: t.hijackLevel, operatorStanding: t.operatorStanding, codes: [...(t.codes || [])], baseValue: t.baseValue, baseBand: t.baseBand });
 export const agentView = (g) => (g ? { version: g.version, status: g.status, verdict: g.verdict ?? null, escalated: g.escalated === true, band: g.band ?? null, raised: g.raised === true } : null);
 
 function policyModes(getRegistry) {
@@ -181,7 +185,7 @@ export function createPaymentsRiskRouter({ getDb, getRuntime, getRegistry = () =
         try { return { actions: (await new ActionStore({ getDb }).listByCheckout(id)).map(actionView) }; } catch (err) { return isMissingPreventionTable(err) ? { actions: null } : { actions: null, actionsError: ACTIONS_READ_FAILED }; }
       };
       const out = [];
-      for (const [c, s] of rows) { if (c && c.ts) out.push({ ...checkoutView(c, s), ...(await actionsOf(c.checkoutId)), agent: agentView(s?.agent) }); }
+      for (const [c, s] of rows) { if (c && c.ts) out.push({ ...checkoutView(c, s), ...(await actionsOf(c.checkoutId)), agent: agentView(s?.agent), ...(s?.agentTrust ? { agentTrust: agentTrustView(s.agentTrust) } : {}) }); }
       res.json({ success: true, data: { hours, band, limit, offset, truncated, checkouts: out } });
     } catch (err) { fail(res, err); }
   });

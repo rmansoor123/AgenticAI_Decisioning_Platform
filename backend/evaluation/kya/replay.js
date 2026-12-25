@@ -50,7 +50,7 @@ export async function startOfflineGateway({ clock, secret = EVAL_SECRET, before 
   const origin = `http://127.0.0.1:${server.address().port}`;
   built.verifier.origin = origin;   // the target URI the ingress rebuilds must be the one the simulator signs
   const close = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
-  return { origin, db, audits, built, close };
+  return { origin, db, audits, built, runtime, close };
 }
 
 const OPEN_BREAKER = Object.freeze({ canExecute: () => true, recordSuccess() {}, recordFailure() {} });

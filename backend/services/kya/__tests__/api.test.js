@@ -136,7 +136,7 @@ async function serve(rt, { now = Date.now, log = () => {}, getReviewerStore = ()
   return { call, close: () => new Promise(r => s.close(r)) };
 }
 /** Stores whose every read answers `rows`, or fails. */
-const storesOf = (read) => Object.fromEntries(['operators', 'agents', 'keys', 'credentials', 'mandates', 'requests'].map(k => [k, { get: async () => read(k), listWhere: async (f, v) => read(k, f, v), listSince: async () => ({ rows: read(k), truncated: false }) }]));
+const storesOf = (read) => Object.fromEntries(['operators', 'agents', 'keys', 'credentials', 'mandates', 'requests', 'verifications', 'actions'].map(k => [k, { get: async () => read(k), listWhere: async (f, v) => read(k, f, v), listSince: async () => ({ rows: read(k), truncated: false }) }]));
 const on = (stores, registry = {}) => ({ coreStatus: { enabled: true, reason: null }, services: { stores, registry } });
 
 describe('query values', () => {
@@ -428,7 +428,7 @@ describe('the overview under a slow or failing store', () => {
     const s = await over(db);
     const all = await Promise.all([...HOURS, ...HOURS].map(h => s.call(`/overview?hours=${h}`)));
     expect(all.map(r => [r.status, r.body.data?.hours])).toEqual([...HOURS, ...HOURS].map(h => [200, h]));
-    expect([db.started, db.most]).toEqual([15 * 5, 4]);
+    expect([db.started, db.most]).toEqual([17 * 5, 4]);
     await s.close();
   });
   it('a store that never answers: the abandoned reads are never added to, however often it is asked', async () => {

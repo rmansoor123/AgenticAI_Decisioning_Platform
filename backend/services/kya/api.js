@@ -2,19 +2,24 @@
 // and GET /overview?hours= (counts only; hours snap up to 1/6/24/168/720; kept 20 s, one load at a time, 503
 // overview_unavailable for 15 s after a failed one). Admin read token
 // (X-Safety-Admin-Token): operators + KYB queue, operator detail, agents & keys, the key directory, mandates (masked
-// principal), the request log (codes). Strict query validation (a repeated parameter arrives as an array: 400), codes-only
+// principal), the request log (codes); K2: the verifications of agent checkouts (paged by a cursor), one with its actions, and
+// the actions (without migration 031: 503 migration_031_missing, the K1 routes go on). Strict query validation (a repeated parameter arrives as an array: 400), codes-only
 // errors, KYA OFF -> 503 with its reason (migration missing -> migrationRequired). Read-only: the analyst mutations live in
 // analyst-api.js. No WebSocket event.
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
-import { OPERATOR_STATUSES, OPERATOR_ID_RE, AGENT_ID_RE } from './constants.js';
+import { OPERATOR_STATUSES, OPERATOR_ID_RE, AGENT_ID_RE, VERIFICATION_ID_RE, TS_RE } from './constants.js';
+import { KYA_POLICY_IDS } from './policies/kya-pack.js';
 import { TRUST_RESULTS } from '../../agents/core/agent-identity/reason-codes.js';
 import { ingressStatus } from './ingress.js';
 import { BadRequest, ApiError, servicesOf, createAnswers, undecodablePath } from './api-answers.js';
 import { createOverviewLoader } from './overview-loader.js';
 import { buildKyaOverview, OVERVIEW_HOURS, REQUEST_SCAN } from './overview.js';
-import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView } from './views.js';
-import { componentStatus, whitelist, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS } from './status-view.js';
+import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
+import {
+  componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
+  VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS
+} from './status-view.js';
 
 export const OVERVIEW_TTL_MS = 20000;
 export const PAGE_MAX = 200;
@@ -31,7 +36,14 @@ const intQ = (q, name, dflt, min, max) => param(q, name, dflt, `integer ${min}-$
 const enumQ = (q, name, dflt, allowed) => param(q, name, dflt, `one of ${allowed.join('|')}`, (s) => (allowed.includes(s) ? s : undefined));
 const idQ = (q, name, re) => param(q, name, null, '', (s) => (re.test(s) ? s : undefined));
 const pageQ = (q, dflt = 50) => { const limit = intQ(q, 'limit', dflt, 1, PAGE_MAX); const offset = intQ(q, 'offset', 0, 0, MAX_OFFSET); return (rows) => rows.slice(offset, offset + limit); };
-const operatorIdOf = (req) => { const id = req.params.operatorId; if (typeof id !== 'string' || !OPERATOR_ID_RE.test(id)) throw new BadRequest('invalid operatorId'); return id; };
+const pathId = (req, name, re) => { const id = req.params[name]; if (typeof id !== 'string' || !re.test(id)) throw new BadRequest(`invalid ${name}`); return id; };
+const operatorIdOf = (req) => pathId(req, 'operatorId', OPERATOR_ID_RE);
+/** Where a page of verifications ended: `<ts>_<verificationId>` of its last row. New rows do not move the pages after it. */
+const cursorOf = (v) => `${v.ts}_${v.verificationId}`;
+const cursorQ = (q) => param(q, 'cursor', null, '', (s) => {
+  const at = s.indexOf('_'); const c = { ts: s.slice(0, at), verificationId: s.slice(at + 1) };
+  return at > 0 && TS_RE.test(c.ts) && Number.isFinite(Date.parse(c.ts)) && VERIFICATION_ID_RE.test(c.verificationId) ? c : undefined;
+});
 
 /** Newest first by `at`, ties by id. */
 const newestFirst = (at, id) => (a, b) => String(b[at]).localeCompare(String(a[at])) || String(a[id]).localeCompare(String(b[id]));
@@ -54,7 +66,9 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
       core: whitelist(rt?.coreStatus ?? { enabled: false, reason: 'not_started' }, CORE_STATUS_KEYS),
       ingress: componentStatus(rt?.ingressStatus, { status: ingressStatus }, INGRESS_STATUS_KEYS, report),
       verifier: part(rt?.verifier, VERIFIER_STATUS_KEYS), replayStore: part(rt?.nonceStore, NONCE_STATUS_KEYS), rateLimits: part(rt?.rateLimiter, RATE_STATUS_KEYS), events: part(rt?.publisher, PUBLISHER_STATUS_KEYS),
-      monitor: componentStatus(rt?.monitorStatus, rt?.monitor ?? null, MONITOR_STATUS_KEYS, report)
+      monitor: componentStatus(rt?.monitorStatus, rt?.monitor ?? null, MONITOR_STATUS_KEYS, report),
+      verification: componentStatus(rt?.verificationStatus, rt?.services?.verification ?? null, VERIFICATION_STATUS_KEYS, report), settlement: part(rt?.services?.settlement, SETTLEMENT_STATUS_KEYS),
+      hijack: componentStatus(rt?.verificationStatus, hijackStatus(rt?.services ?? {}), HIJACK_STATUS_KEYS, report)
     };
   });
 
@@ -126,6 +140,39 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const w = await storesOf().requests.listSince(new Date(now() - hours * 3600e3).toISOString(), REQUEST_SCAN);
     const rows = w.rows.filter(r => !verdict || r.verdict === verdict).sort(newestFirst('ts', 'requestId'));
     return { hours, verdict, truncated: w.truncated, total: rows.length, requests: page(rows).map(requestView) };
+  });
+
+  const sinceIso = (hours) => new Date(now() - hours * 3600e3).toISOString();
+
+  get('/verifications', admin, async (req) => {
+    const hours = intQ(req.query, 'hours', 24, 1, OVERVIEW_HOURS.at(-1));
+    const result = enumQ(req.query, 'result', null, TRUST_RESULTS);
+    const minLevel = intQ(req.query, 'minLevel', 0, 0, 3);
+    const cursor = cursorQ(req.query);
+    const limit = intQ(req.query, 'limit', 50, 1, PAGE_MAX);
+    const byTime = newestFirst('ts', 'verificationId');
+    const w = await storesOf().verifications.listSince(sinceIso(hours), REQUEST_SCAN);
+    const rows = w.rows.filter(v => (!result || v.result === result) && (minLevel === 0 || v.hijack?.level >= minLevel)).sort(byTime);
+    const rest = cursor ? rows.filter(v => byTime(cursor, v) < 0) : rows;
+    const page = rest.slice(0, limit);
+    return { hours, result, minLevel, truncated: w.truncated, total: rows.length, verifications: page.map(verificationView), nextCursor: rest.length > limit ? cursorOf(page.at(-1)) : null };
+  });
+
+  get('/verifications/:verificationId', admin, async (req) => {
+    const verificationId = pathId(req, 'verificationId', VERIFICATION_ID_RE);
+    const { verifications, actions } = storesOf();
+    const [v, taken] = await Promise.all([verifications.get(verificationId), actions.listWhere('verificationId', verificationId)]);
+    if (!v) throw new ApiError('verification_not_found', 404);
+    return { verification: verificationView(v), actions: taken.map(actionView) };
+  });
+
+  get('/actions', admin, async (req) => {
+    const hours = intQ(req.query, 'hours', 24, 1, OVERVIEW_HOURS.at(-1));
+    const policyId = enumQ(req.query, 'policyId', null, Object.values(KYA_POLICY_IDS));
+    const page = pageQ(req.query, 100);
+    const w = await storesOf().actions.listSince(sinceIso(hours), REQUEST_SCAN);
+    const rows = w.rows.filter(a => !policyId || a.policyId === policyId).sort(newestFirst('ts', 'actionId'));
+    return { hours, policyId, truncated: w.truncated, total: rows.length, actions: page(rows).map(actionView) };
   });
 
   router.use(undecodablePath(fail));

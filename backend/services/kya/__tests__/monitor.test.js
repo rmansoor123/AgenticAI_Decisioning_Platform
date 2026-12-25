@@ -284,7 +284,7 @@ describe('the open status', () => {
   const LISTS = Object.entries(view).filter(([k]) => k.endsWith('_STATUS_KEYS'));
   const throwing = (code) => ({ status: () => { throw Object.assign(new Error('x'), { code }); } });
   it('a component whose status() fails says so, whichever it is; the message or a non-code is not repeated', () => {
-    expect(LISTS).toHaveLength(9);
+    expect(LISTS).toHaveLength(10);
     for (const [name, keys] of LISTS) {
       expect(componentStatus({ enabled: true, reason: null }, throwing('boom'), keys), name).toMatchObject({ statusError: 'dependency_error' });
       expect(componentStatus({ enabled: true, reason: null }, throwing('BYR-X secret'), keys), name).toMatchObject({ statusError: 'dependency_error' });

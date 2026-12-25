@@ -41,6 +41,17 @@ export const requestView = (r) => ({
   requestId: r.requestId, ts: r.ts, route: r.route, verdict: r.verdict, codes: list(r.codes), keyRef: r.keyRef ?? null, claimedKeyId: r.keyRef ? null : r.keyId ?? null,
   operatorId: r.operatorId ?? null, agentId: r.agentId ?? null, mandateId: r.mandateId ?? null, httpStatus: r.httpStatus, verifyMs: r.verifyMs ?? null, simulated: r.simulated === true
 });
+/** An agent checkout's verification (plan K2). What the agent read is a count: never a page id, a text or a counterparty. */
+export const verificationView = (v) => ({
+  verificationId: v.verificationId, requestId: v.requestId, checkoutId: v.checkoutId, ts: v.ts, result: v.result, codes: list(v.codes), mandateCheck: v.mandateCheck ?? null, headroom: v.headroom ?? null,
+  operatorStanding: v.operatorStanding ?? null, operatorId: v.operatorId ?? null, agentId: v.agentId ?? null, mandateId: v.mandateId ?? null, reservationId: v.reservationId ?? null, amountCents: v.amountCents ?? null, currency: v.currency ?? null,
+  hijack: v.hijack ? { level: v.hijack.level, signals: list(v.hijack.signals), pagesRead: v.hijack.pagesRead ?? null, pagesFlagged: v.hijack.pagesFlagged ?? null, maxScore: v.hijack.maxScore ?? null, layers: list(v.hijack.layers), degraded: v.hijack.degraded === true } : null,
+  decision: v.decision ?? null, outcome: v.outcome ?? null, outcomeAt: v.outcomeAt ?? null, simulated: v.simulated === true
+});
+export const actionView = (a) => ({
+  actionId: a.actionId, verificationId: a.verificationId, checkoutId: a.checkoutId, subjectKind: a.subjectKind, subjectId: a.subjectId, policyId: a.policyId, policyVersion: a.policyVersion ?? null, mode: a.mode,
+  fallback: a.fallback ?? null, action: a.action, outcome: a.outcome, reasonCodes: list(a.reasonCodes), ts: a.ts, simulated: a.simulated === true
+});
 /** Web Bot Auth draft directory shape ({ keys: [JWK] }), `unverified` against the draft: admin read only (public keys are
  *  admin-only, spec §4). The operator's agent keys that are valid now, by the verifier's key rule (status, validTo,
  *  overlapUntil). Whether their requests are accepted also depends on the operator's status: the route answers it beside them. */
