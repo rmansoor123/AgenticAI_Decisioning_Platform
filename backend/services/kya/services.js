@@ -2,7 +2,7 @@
 // stack) and by the integration test (production stack, in process). Reached by boot only through a dynamic import, so a
 // bad module or data file is config_invalid:<code>, never a gateway crash.
 import { createKeyedHasher } from '../../agents/core/agent-identity/hashing.js';
-import { createKyaStores } from './stores.js';
+import { createKyaStores, createCheckoutRead } from './stores.js';
 import { KyaPublisher } from './events.js';
 import { RegistryService } from './registry.js';
 import { PrincipalService } from './principals.js';
@@ -25,7 +25,7 @@ export function buildKyaServices({ getDb, secret, origin, config, getStreaming, 
   const registry = new RegistryService({ stores, hasher, publisher, getAudit, kybData: loadKybData(), pendingCap: new PendingCap({ stores, max: config.maxPendingOperators }), clock });
   const principals = new PrincipalService({ stores, hasher, publisher, clock });
   const mandates = new MandateService({ stores, hasher, publisher, nonceStore: nonces, clock });
-  const verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter, registry, mandates, publisher, origin, simRunTags, clock });
+  const verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter, registry, mandates, checkoutRead: createCheckoutRead({ getDb, stores }), publisher, origin, simRunTags, clock });
   return { verifier, publisher, nonceStore: nonces, rateLimiter, stopRedisReconnect: redis.stop, services: { stores, hasher, registry, principals, mandates } };
 }
 export const createKyaMonitor = ({ stores, streaming }) => new KyaStreamMonitor({ stores, streaming });

@@ -2,11 +2,14 @@
 // HTTP request, in this order (amended 2026-12-23): IP rate limit -> raw body rules -> structure (core parseSignedRequest)
 // and window -> key lookup (proof of possession for `apply`) -> Ed25519 -> key role and status at `created` -> nonce (Redis
 // SET NX) and key rate limit in one step -> window again -> key, agent and operator read again (standing, Signature-Agent) ->
-// the route's action (registry / mandates). A checkout reads the standing once, inside the mandate lock beside the mandate.
+// the route's action (registry / mandates). A checkout reads the standing once, inside the mandate lock, in one statement with
+// the mandate.
 //  * Nothing about a key is answered before its signature verified. A signature proves who signed, not who sends: anyone can
 //    resend a captured request. So the key's limit is charged only once the nonce was claimed as new, and a request whose
 //    nonce was not is logged with the key as a claim only (keyId; no keyRef, agent, operator or run of the key). A refusal
 //    for the key's role or status comes before the nonce claim and does log keyRef and run: the holder signed it, whoever sent it.
+//  * From the standing read on (the nonce is claimed by then) the agent and operator are logged, also when they are refused; for a
+//    row that is missing or could not be read, the id on the key's row.
 //  * `verified` needs a known success code of the route's action (whoami: its standing); an exception, an unexpected answer
 //    or a missing one is dependency_unavailable.
 // The verdict is the core trustResultOf(codes); the request is logged in kya_requests (codes, ids, claimed key id, nonce hash;
@@ -72,8 +75,8 @@ function parseJson(body) {
 }
 
 export class KyaVerifier {
-  constructor({ stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher = null, origin, simRunTags = false, clock = Date.now, logTimeoutMs = STORE_TIMEOUT_MS, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, hasher, nonceStore, rateLimiter, registry, mandates, publisher, origin, simRunTags: simRunTags === true, clock, log, logTimeoutMs: assertTimeoutMs(logTimeoutMs) });
+  constructor({ stores, hasher, nonceStore, rateLimiter, registry, mandates, checkoutRead, publisher = null, origin, simRunTags = false, clock = Date.now, logTimeoutMs = STORE_TIMEOUT_MS, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, hasher, nonceStore, rateLimiter, registry, mandates, checkoutRead, publisher, origin, simRunTags: simRunTags === true, clock, log, logTimeoutMs: assertTimeoutMs(logTimeoutMs) });
     this.stats = { handled: 0, verified: 0, unverified: 0, invalid: 0, rateLimited: 0, logFailed: 0, lastFailureCode: null, codes: {} };
     this.latency = [];
     this.logged = new Set();
@@ -91,7 +94,7 @@ export class KyaVerifier {
     const runHeader = request.headers?.[SIM_RUN_HEADER];
     const headerRun = this.simRunTags && typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
     const ctx = {
-      route, requestId, address, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null,
+      route, requestId, address, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null, signer: null,
       ref: null, mandateId: null, reservationId: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
     };
     try {
@@ -114,7 +117,7 @@ export class KyaVerifier {
     const row = {
       requestId, ts: new Date(nowMs).toISOString(), route, verdict, codes, keyId: ctx.parsed?.keyid ?? null, keyRef: ctx.keyRef,
       nonceHash: ctx.parsed ? this._nonceHash(ctx.parsed) : null, created: ctx.parsed?.created ?? null, expires: ctx.parsed?.expires ?? null,
-      components: ctx.parsed?.components ?? null, operatorId: ctx.operator?.operatorId ?? null, agentId: ctx.agent?.agentId ?? null, mandateId: ctx.mandateId, reservationId: ctx.reservationId,
+      components: ctx.parsed?.components ?? null, operatorId: ctx.operator?.operatorId ?? ctx.signer?.operatorId ?? null, agentId: ctx.agent?.agentId ?? ctx.signer?.agentId ?? null, mandateId: ctx.mandateId, reservationId: ctx.reservationId,
       ref: ctx.ref, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
     };
     this._count(verdict, codes, verifyMs);
@@ -176,6 +179,7 @@ export class KyaVerifier {
     const late = windowCodes(parsed, Math.floor(this.clock() / 1000));
     if (late.length) return no(...late);
     if (body?.length && !json) return no('body_invalid');
+    if (spec.signer !== 'proof') ctx.signer = { agentId: key.agentId, operatorId: key.operatorId };
     if (ctx.route === 'checkout') return this._settle(ctx, spec, await this._dispatch(ctx, spec, params, json));   // reads its standing in the lock
     ctx.codes.push(...(spec.signer === 'proof' ? await this._applicant(ctx, parsed) : await this._standing(ctx, spec, params, parsed)));
     if (trustResultOf(ctx.codes) !== 'verified') return undefined;
@@ -188,22 +192,23 @@ export class KyaVerifier {
     return keyStatusCodes(key, { createdMs: parsed.created * 1000 });
   }
 
-  /** The key, its agent and its operator as they are now (one parallel read, so no answer is older than the others). */
-  async _standing(ctx, spec, params, parsed) {
+  /** The key, its agent and its operator as they are now: `rows` when a checkout read them with its mandate, else one parallel
+   *  read (so no answer is older than the others). */
+  async _standing(ctx, spec, params, parsed, rows = null) {
     const byAgent = spec.signer === 'agent';
-    const [key, agent, op] = await Promise.all([
+    const [key, agent, op] = rows ? [rows.key, rows.agent, rows.operator] : await Promise.all([
       this.stores.keys.get(parsed.keyid), byAgent && ctx.key.agentId ? this.stores.agents.get(ctx.key.agentId) : null, this.stores.operators.get(ctx.key.operatorId)
     ]);
+    if (byAgent) ctx.agent = agent;   // before any check: a refused request is logged with them too
+    ctx.operator = op;
     const ks = this._keyCodes(key, spec, parsed);
     if (ks.length) return ks;
     if (byAgent) {
       if (!agent) return ['agent_not_active'];
-      ctx.agent = agent;
       if (agent.status !== 'active') return ['agent_not_active'];
       if (agent.operatorId !== key.operatorId) return ['agent_mismatch'];
     }
     if (!op) return ['operator_not_active'];
-    ctx.operator = op;
     const codes = [];
     if (parsed.signatureAgent !== signatureAgentFor(this.origin, op.operatorId)) codes.push('signature_agent_mismatch');
     if (spec.signer === 'root' && params.operatorId !== op.operatorId) codes.push('operator_mismatch');
@@ -254,7 +259,11 @@ export class KyaVerifier {
       case 'rotate_key': return this.registry.rotateKey({ operator: ctx.operator, keyRef: params.keyRef, body: json });
       case 'revoke_key': return this.registry.revokeKeyByOperator({ operator: ctx.operator, keyRef: params.keyRef, body: json });
       case 'submit_mandate': { const r = await this.mandates.submit({ agent: ctx.agent, body: json }); return { ...r, mandateId: r?.ref }; }
-      case 'checkout': return this.mandates.reserve({ agent: { agentId: ctx.key.agentId, operatorId: ctx.key.operatorId }, body: json, requestId: ctx.requestId, recheck: () => this._recheck(ctx, spec, params, ctx.parsed) });
+      case 'checkout': return this.mandates.reserve({
+        agent: { agentId: ctx.key.agentId, operatorId: ctx.key.operatorId }, body: json, requestId: ctx.requestId,
+        read: (mandateId) => this.checkoutRead({ keyId: ctx.parsed.keyid, agentId: ctx.key.agentId, operatorId: ctx.key.operatorId, mandateId }),
+        recheck: (rows) => this._recheck(ctx, spec, params, ctx.parsed, rows)
+      });
       case 'whoami': return { codes: [], ref: ctx.agent.agentId };
       default: throw fault('route_unknown');
     }
@@ -262,8 +271,8 @@ export class KyaVerifier {
 
   /** A checkout's standing, for `reserve` inside the mandate lock (a checkout can wait there): refusal codes only, info codes
    *  go straight to the verdict. Store reads only: calling MandateService here would wait for its own lock forever. */
-  async _recheck(ctx, spec, params, parsed) {
-    const codes = await this._standing(ctx, spec, params, parsed);
+  async _recheck(ctx, spec, params, parsed, rows) {
+    const codes = await this._standing(ctx, spec, params, parsed, rows);
     const isInfo = (c) => classOf(c) === 'info';
     ctx.codes.push(...codes.filter(isInfo));
     return codes.filter(c => !isInfo(c));

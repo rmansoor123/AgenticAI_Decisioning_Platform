@@ -9,7 +9,7 @@ import { createKeyedHasher } from '../../../../agents/core/agent-identity/hashin
 import { signRequest, signBytes } from '../../../../agents/core/agent-identity/signing.js';
 import { canonicalMandateBytes, canonicalRevocationBytes } from '../../../../agents/core/agent-identity/mandate.js';
 import { testKey } from '../../../../agents/core/agent-identity/__tests__/helpers.js';
-import { createKyaStores } from '../../stores.js';
+import { createKyaStores, createCheckoutRead } from '../../stores.js';
 import { RegistryService } from '../../registry.js';
 import { PrincipalService } from '../../principals.js';
 import { MandateService } from '../../mandates.js';
@@ -28,9 +28,21 @@ export const RUN = 'KSIM-3047_20261221T1200';
 export const APPLICATION = { legalName: 'Northwind Agent Works Ltd', country: 'GB', registryNumber: 'SR-100101', contactDomain: 'northwind-agents.test' };
 
 const LIMITS = { key: { limit: 1000, windowSec: 10 }, ip: { limit: 5000, windowSec: 10 }, apply: { limit: 1000, windowSec: 3600 } };
-/** `limits`: per kind, over LIMITS. */
-export async function startKyaWorld({ clock = Date.now, limits = {}, maxPendingOperators = 2000, capNow = undefined, slow = true, nonceStore = null, lock = undefined, bodyParsers = kyaRawBodyParsers, readTimeoutMs = undefined, logTimeoutMs = undefined, simRunTags = true } = {}) {
-  const db = fakeQueryDb({ slow });
+/** db_ops.raw for the one statement a checkout reads with (scalar subselects by primary key), on the tables of a memory db.
+ *  Any other statement throws. `statements` collects { sql, params }. */
+export function withStatements(db, statements = []) {
+  const SUBSELECT = /\(SELECT data FROM (\w+) WHERE (\w+) = \?\) AS (\w+)/g;
+  db.raw = async (sql, params) => {
+    statements.push({ sql, params: [...params] });
+    const parts = [...sql.matchAll(SUBSELECT)];
+    if (sql.replace(SUBSELECT, '#') !== `SELECT ${parts.map(() => '#').join(', ')}` || parts.length !== params.length) throw new Error('withStatements: unsupported statement');
+    return [Object.fromEntries(parts.map(([, table, , alias], i) => [alias, structuredClone(db.tables.get(table)?.get(params[i])?.data ?? null)]))];
+  };
+  return db;
+}
+/** `limits`: per kind, over LIMITS. `statements` (an array): the db also has `raw`, which records there. */
+export async function startKyaWorld({ clock = Date.now, limits = {}, maxPendingOperators = 2000, capNow = undefined, slow = true, nonceStore = null, lock = undefined, bodyParsers = kyaRawBodyParsers, readTimeoutMs = undefined, logTimeoutMs = undefined, simRunTags = true, statements = null } = {}) {
+  const db = statements ? withStatements(fakeQueryDb({ slow }), statements) : fakeQueryDb({ slow });
   const getDb = () => db;
   const hasher = createKeyedHasher(TEST_KEY);
   const stores = createKyaStores({ getDb, readTimeoutMs });
@@ -51,7 +63,7 @@ export async function startKyaWorld({ clock = Date.now, limits = {}, maxPendingO
   const server = app.listen(0, '127.0.0.1');
   await new Promise(r => server.once('listening', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  runtime.verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter: new RateLimiter({ getRedis: () => redis, isAvailable: () => redis.available, limits: { ...LIMITS, ...limits }, clock }), registry, mandates, publisher, origin, clock, logTimeoutMs, ...(simRunTags === null ? {} : { simRunTags }), log: (m) => { logs.push(m); } });
+  runtime.verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter: new RateLimiter({ getRedis: () => redis, isAvailable: () => redis.available, limits: { ...LIMITS, ...limits }, clock }), registry, mandates, checkoutRead: createCheckoutRead({ getDb, stores, readTimeoutMs }), publisher, origin, clock, logTimeoutMs, ...(simRunTags === null ? {} : { simRunTags }), log: (m) => { logs.push(m); } });
 
   const rawSend = (method, path, headers, bytes) => new Promise((resolve, reject) => {
     const req = http.request(origin + path, { method, headers: { ...(bytes ? { 'content-type': 'application/json' } : {}), ...(bytes && !headers['transfer-encoding'] ? { 'content-length': bytes.length } : {}), ...headers } }, (res) => {

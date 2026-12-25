@@ -2,7 +2,7 @@
 // private-key member never reaches db_ops; JWKs are stored as { kty, crv, x }; reads are exhaustive or ts-bounded.
 import { describe, it, expect, vi } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
-import { createKyaStores, whitelistRow, STORE_FIELDS, KyaStore } from '../stores.js';
+import { createKyaStores, createCheckoutRead, whitelistRow, STORE_FIELDS, KyaStore } from '../stores.js';
 import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
 
 describe('KYA stores', () => {
@@ -150,5 +150,31 @@ describe('KYA stores', () => {
       await vi.advanceTimersByTimeAsync(1);
       await settled;
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('the read of a checkout', () => {
+  const IDS = { keyId: 'k', agentId: 'KAG-A', operatorId: 'KOP-A', mandateId: 'KMD-A' };
+  const EMPTY = { key_row: null, agent_row: null, operator_row: null, mandate_row: null };
+  const over = (raw, options = {}) => { const db = { ...fakeQueryDb(), raw }; const getDb = () => db; return createCheckoutRead({ getDb, stores: createKyaStores({ getDb }), ...options }); };
+  it('gives parsed rows, null for a missing one, whether the db parsed the JSON or not', async () => {
+    const row = { keyId: 'k', status: 'active' };
+    for (const key_row of [row, JSON.stringify(row)]) expect(await over(async () => [{ ...EMPTY, key_row }])(IDS)).toEqual({ key: row, agent: null, operator: null, mandate: null });
+  });
+  it('an answer that is not one row with the four columns is an error, never "missing"', async () => {
+    const { mandate_row: _m, ...three } = EMPTY;
+    for (const reply of [undefined, null, [], [null], [three], [EMPTY, EMPTY], [{ data: {} }]]) await expect(over(async () => reply)(IDS), JSON.stringify(reply)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
+  it('an id the key row does not have finds nothing on either path', async () => {
+    const seen = [];
+    const ids = { ...IDS, agentId: undefined };
+    expect((await over(async (_sql, params) => { seen.push(params); return [EMPTY]; })(ids)).agent).toBeNull();
+    expect(seen).toEqual([['k', null, 'KOP-A', 'KMD-A']]);
+    const db = fakeQueryDb(); const getDb = () => db;
+    expect(await createCheckoutRead({ getDb, stores: createKyaStores({ getDb }) })(ids)).toEqual({ key: null, agent: null, operator: null, mandate: null });
+    expect(db.calls.map(c => c.table)).toEqual(['kya_keys', 'kya_operators', 'kya_mandates']);
+  });
+  it('refuses a timeout that is not one', () => {
+    expect(() => over(async () => [EMPTY], { readTimeoutMs: 0 })).toThrow(/kya_timeout_invalid/);
   });
 });

@@ -7,6 +7,7 @@ import { gzipSync } from 'zlib';
 import express from 'express';
 import { testKey } from '../../../agents/core/agent-identity/__tests__/helpers.js';
 import { createKeyedLock } from '../keyed-lock.js';
+import { KYA_TABLES } from '../tables.js';
 import { createKyaIngressRouter, ingressEnabled, ingressStatus } from '../ingress.js';
 import { MemoryNonceStore } from '../../../evaluation/kya/memory-nonce-store.js';
 import { startKyaWorld, RUN } from './helpers/kya-world.js';
@@ -241,9 +242,32 @@ describe('standing that changes during a request', () => {
       atLock = change;
       const r = await checkout();
       expect(outcome(r)).toEqual(expected);
-      expect(await rowOf(w, r)).toMatchObject({ reservationId: null, mandateId: m.mandateId });
+      expect(await rowOf(w, r)).toMatchObject({ reservationId: null, mandateId: m.mandateId, agentId: a.agentId, operatorId: a.opId });
       expect(await spent()).toBe(0);
     }
+  });
+  it('a checkout whose reads fail in the lock is logged with the ids on its key; a copy of it still names nobody', async () => {
+    await fresh();
+    const real = w.db.getById;
+    atLock = () => { w.db.getById = async (t, ...rest) => { if (t === 'kya_operators') throw new Error('down'); return real(t, ...rest); }; };
+    const r = await checkout();
+    w.db.getById = real;
+    expect(outcome(r)).toEqual(['unverified', ['dependency_unavailable']]);
+    expect(await rowOf(w, r)).toMatchObject({ agentId: a.agentId, operatorId: a.opId, keyRef: a.keyRef, reservationId: null });
+    const copy = await w.resend(r.sent);
+    expect(outcome(copy)).toEqual(['invalid', ['replay']]);
+    expect(await rowOf(w, copy)).toMatchObject({ agentId: null, operatorId: null, keyRef: null });
+    const forged = await w.send('POST', CHECKOUT, { key: { ...testKey('attacker-1'), keyid: a.agentKey.keyid }, opId: a.opId, body: purchase(m.mandateId) });
+    expect(forged.codes).toEqual(['signature_invalid']);
+    expect(await rowOf(w, forged)).toMatchObject({ agentId: null, operatorId: null, keyRef: null });
+    expect(await spent()).toBe(0);
+  });
+  it('without a claim of the nonce a checkout names nobody', async () => {
+    await fresh();
+    atClaim = () => { throw new Error('down'); };
+    const r = await checkout();
+    expect(outcome(r)).toEqual(['unverified', ['dependency_unavailable']]);
+    expect(await rowOf(w, r)).toMatchObject({ agentId: null, operatorId: null, keyRef: null });
   });
   it('a checkout of a caller in bad standing is refused for that, whatever its body or mandate', async () => {
     await fresh();
@@ -294,6 +318,125 @@ describe('standing that changes during a request', () => {
     expect(outcome(await again())).toEqual(['unverified', ['operator_suspended']]);
     await w.registry.revokeKeyByPlatform({ keyRef: (await w.stores.operators.get(a.opId)).rootKeyRef, reasonCode: 'key_compromise_suspected', reviewer: REVIEWER });
     expect(outcome(await again())).toEqual(['invalid', ['key_revoked']]);
+  });
+});
+
+describe('a checkout reads standing and mandate in one statement, or in parallel', () => {
+  const NONE = 'KMD-AAAAAAAAAAAAAAAA';
+  const change = (store, id, over) => (w) => async (a, m) => { const s = w.stores[store]; await s.update({ ...(await s.get(id(a, m))), ...over }); };
+  const remove = (store, id) => (w) => (a, m) => w.stores[store].delete(id(a, m));
+  const keyId = (a) => a.agentKey.keyid; const agentId = (a) => a.agentId; const opId = (a) => a.opId; const mandateId = (_a, m) => m.mandateId; const credentialId = (_a, m) => m.credentialId;
+  const past = '2020-01-01T00:00:00.000Z';
+  const CASES = [
+    ['active', null, 'verified', ['reservation_ok']],
+    ['key revoked', change('keys', keyId, { status: 'revoked', revokedAt: past }), 'invalid', ['key_revoked']],
+    ['key expired', change('keys', keyId, { validTo: past }), 'invalid', ['key_expired']],
+    ['key missing', remove('keys', keyId), 'unverified', ['unknown_key']],
+    ['key of another role', change('keys', keyId, { role: 'operator_root' }), 'invalid', ['key_role_mismatch']],
+    ['agent retired', change('agents', agentId, { status: 'retired' }), 'unverified', ['agent_not_active']],
+    ['agent missing', remove('agents', agentId), 'unverified', ['agent_not_active']],
+    ['agent of another operator', change('agents', agentId, { operatorId: 'KOP-AAAAAAAAAAAAAAAA' }), 'invalid', ['agent_mismatch']],
+    ['operator suspended', change('operators', opId, { status: 'suspended' }), 'unverified', ['operator_suspended']],
+    ['operator restricted', change('operators', opId, { status: 'restricted' }), 'verified', ['operator_restricted', 'reservation_ok']],
+    ['operator missing', remove('operators', opId), 'unverified', ['operator_not_active']],
+    ['mandate revoked', change('mandates', mandateId, { status: 'revoked' }), 'invalid', ['mandate_revoked']],
+    ['mandate expired', change('mandates', mandateId, { expiresAt: past }), 'invalid', ['mandate_expired']],
+    ['mandate missing', remove('mandates', mandateId), 'invalid', ['mandate_not_found']],
+    ['mandate of another agent', change('mandates', mandateId, { agentId: 'KAG-AAAAAAAAAAAAAAAA' }), 'invalid', ['mandate_agent_mismatch']],
+    ['mandate of another operator', change('mandates', mandateId, { operatorId: 'KOP-AAAAAAAAAAAAAAAA' }), 'invalid', ['mandate_agent_mismatch']],
+    ['credential revoked', change('credentials', credentialId, { status: 'revoked' }), 'invalid', ['credential_revoked']]
+  ];
+  /** A world whose next checkout runs `hook` once it holds the mandate lock, before its reads. */
+  const lockWorld = async (options = {}) => {
+    const inner = createKeyedLock(); const at = { hook: null };
+    const w = await startKyaWorld({ ...options, lock: (key, fn) => inner(key, async () => { const f = at.hook; at.hook = null; await f?.(); return fn(); }) });
+    return { w, at, inner };
+  };
+  const buy = (w, a, id, ref) => w.send('POST', CHECKOUT, { key: a.agentKey, opId: a.opId, body: purchase(id, ref) });
+
+  for (const statements of [[], null]) {
+    it(`${statements ? 'one statement' : 'parallel reads'}: each state has its verdict, and only an accepted checkout reserves`, async () => {
+      const { w, at } = await lockWorld({ statements });
+      try {
+        for (const [i, [name, mutate, verdict, codes]] of CASES.entries()) {
+          const a = await w.onboard({ rootLabel: `root-one-${i}`, agentLabel: `agent-key-one-${i}` });
+          const m = await w.mandateFor({ ...a, principalLabel: `principal-one-${i}` });
+          at.hook = mutate ? () => mutate(w)(a, m) : null;
+          if (statements) statements.length = 0;
+          const r = await buy(w, a, m.mandateId);
+          expect(outcome(r), name).toEqual([verdict, codes]);
+          expect(await rowOf(w, r), name).toMatchObject({ agentId: a.agentId, operatorId: a.opId });
+          expect((await w.stores.mandates.get(m.mandateId))?.spentCents ?? 0, name).toBe(verdict === 'verified' ? 100 : 0);
+          if (statements) expect(statements.length, name).toBe(1);
+        }
+      } finally { await w.close(); }
+    });
+  }
+  it('a caller in bad standing is told that, never whether the mandate exists', async () => {
+    const w = await startKyaWorld({ statements: [] });
+    try {
+      const a = await w.onboard(); const m = await w.mandateFor(a);
+      await w.registry.suspendOperator({ operatorId: a.opId, reasonCode: 'abuse_reports', reviewer: REVIEWER });
+      for (const id of [m.mandateId, NONE]) expect(outcome(await buy(w, a, id))).toEqual(['unverified', ['operator_suspended']]);
+    } finally { await w.close(); }
+  });
+  it('the statement names four tables, holds no value, runs once in the lock, and only the credential is read after it', async () => {
+    const statements = [];
+    const { w, at, inner } = await lockWorld({ statements });
+    try {
+      const a = await w.onboard(); const m = await w.mandateFor(a);
+      const order = [];
+      const { raw, getById, update } = w.db;
+      w.db.raw = (...args) => { order.push(`statement:${inner.size()}`); return raw(...args); };
+      w.db.update = (t, ...rest) => { order.push(`update:${t}`); return update(t, ...rest); };
+      at.hook = () => { w.db.getById = (t, ...rest) => { order.push(t); return getById(t, ...rest); }; };
+      expect((await buy(w, a, m.mandateId)).codes).toEqual(['reservation_ok']);
+      expect(order).toEqual(['statement:1', 'kya_principal_credentials', 'update:kya_mandates']);
+      expect(statements).toHaveLength(1);
+      expect([...statements[0].sql.matchAll(/FROM (\w+) WHERE (\w+) = \?/g)].map(x => [x[1], x[2]])).toEqual(['kya_keys', 'kya_agents', 'kya_operators', 'kya_mandates'].map(t => [t, KYA_TABLES[t]]));
+      expect(statements[0].params).toEqual([a.agentKey.keyid, a.agentId, a.opId, m.mandateId]);
+      for (const value of statements[0].params) expect(statements[0].sql).not.toContain(value);
+    } finally { await w.close(); }
+  });
+  it('a statement that fails is an error, not a reason to read another way', async () => {
+    const { w, at } = await lockWorld({ statements: [] });
+    try {
+      const a = await w.onboard(); const m = await w.mandateFor(a);
+      const { raw, getById } = w.db; const reads = [];
+      at.hook = () => { w.db.getById = (t, ...rest) => { reads.push(t); return getById(t, ...rest); }; };
+      w.db.raw = async () => { throw Object.assign(new Error('BYR-SECRETSECRET'), { code: '42P01' }); };
+      const r = await buy(w, a, m.mandateId);
+      Object.assign(w.db, { raw, getById });
+      expect(outcome(r)).toEqual(['unverified', ['dependency_unavailable']]);
+      expect(reads).toEqual([]);
+      expect(w.runtime.verifier.status().lastFailureCode).toBe('42P01');
+      expect(await rowOf(w, r)).toMatchObject({ agentId: a.agentId, operatorId: a.opId });
+      expect((await w.stores.mandates.get(m.mandateId)).spentCents).toBe(0);
+    } finally { await w.close(); }
+  });
+  it('a hanging statement frees the lock after the timeout', async () => {
+    const { w, inner } = await lockWorld({ statements: [], readTimeoutMs: 40 });
+    try {
+      const a = await w.onboard(); const m = await w.mandateFor(a);
+      const { raw } = w.db;
+      w.db.raw = () => new Promise(() => {});
+      expect(outcome(await buy(w, a, m.mandateId))).toEqual(['unverified', ['dependency_unavailable']]);
+      expect(w.runtime.verifier.status().lastFailureCode).toBe('kya_store_timeout');
+      expect(inner.size()).toBe(0);
+      w.db.raw = raw;
+      expect((await buy(w, a, m.mandateId, 'chk_ref_0002')).codes).toEqual(['reservation_ok']);
+      expect((await w.revokeMandate(m)).codes).toEqual(['mandate_revoked_now']);
+      expect((await buy(w, a, m.mandateId, 'chk_ref_0003')).codes).toEqual(['mandate_revoked']);
+    } finally { await w.close(); }
+  });
+  it('parallel checkouts with the statement never pass the cap', async () => {
+    const w = await startKyaWorld({ statements: [] });
+    try {
+      const a = await w.onboard(); const m = await w.mandateFor(a);
+      const res = await Promise.all(Array.from({ length: 15 }, (_, i) => buy(w, a, m.mandateId, `chk_race_${String(i).padStart(4, '0')}`)));
+      expect(res.filter(r => r.verdict === 'verified')).toHaveLength(10);
+      expect((await w.stores.mandates.get(m.mandateId)).spentCents).toBe(1000);
+    } finally { await w.close(); }
   });
 });
 

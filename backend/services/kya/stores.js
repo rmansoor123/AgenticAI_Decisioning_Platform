@@ -134,3 +134,26 @@ export function createKyaStores({ getDb, readTimeoutMs = STORE_TIMEOUT_MS }) {
     verifications: s('kya_verifications'), actions: s('kya_actions'), pages: s('kya_pages')
   });
 }
+
+/** Scalar subselects by primary key: one row of four columns, always. */
+const CHECKOUT_SQL = 'SELECT (SELECT data FROM kya_keys WHERE key_id = ?) AS key_row, (SELECT data FROM kya_agents WHERE agent_id = ?) AS agent_row, '
+  + '(SELECT data FROM kya_operators WHERE operator_id = ?) AS operator_row, (SELECT data FROM kya_mandates WHERE mandate_id = ?) AS mandate_row';
+const CHECKOUT_COLUMNS = ['key_row', 'agent_row', 'operator_row', 'mandate_row'];
+
+/** The read of a checkout inside the mandate lock: { keyId, agentId, operatorId, mandateId } -> { key, agent, operator, mandate },
+ *  each a row or null. One statement on one connection (one snapshot), within one read timeout. Only a db without free
+ *  statements (`raw`: the test and replay doubles have none) is read in parallel; a statement that fails is an error. */
+export function createCheckoutRead({ getDb, stores, readTimeoutMs = STORE_TIMEOUT_MS }) {
+  assertTimeoutMs(readTimeoutMs);
+  return async ({ keyId, agentId, operatorId, mandateId }) => {
+    const db = getDb();
+    if (typeof db.raw !== 'function') {
+      const [key, agent, operator, mandate] = await Promise.all([stores.keys.get(keyId), agentId ? stores.agents.get(agentId) : null, stores.operators.get(operatorId), stores.mandates.get(mandateId)]);
+      return { key, agent, operator, mandate };
+    }
+    const rows = await withTimeout(db.raw(CHECKOUT_SQL, [keyId, agentId ?? null, operatorId ?? null, mandateId]), readTimeoutMs, 'kya_store_timeout');
+    if (!Array.isArray(rows) || rows.length !== 1 || !CHECKOUT_COLUMNS.every(c => rows[0] && Object.hasOwn(rows[0], c))) refuse('kya_query_invalid');
+    const [key, agent, operator, mandate] = CHECKOUT_COLUMNS.map(c => rowData({ data: rows[0][c] }));
+    return { key, agent, operator, mandate };
+  };
+}

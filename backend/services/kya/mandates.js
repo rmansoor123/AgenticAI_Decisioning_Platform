@@ -90,28 +90,31 @@ export class MandateService {
   }
 
   /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category } (strict).
-   *  `recheck` (optional, async) returns the caller's current refusal codes (key, agent and operator standing). It runs inside
-   *  the mandate lock, beside the read of the mandate and followed only by the credential's status and the reservation; any code
-   *  refuses, before anything is said about the mandate. A malformed body is answered after it too. It must not call
-   *  this service for the same mandate: the lock is not re-entrant, so that would wait forever. Info codes are not refusals and would read as
+   *  `read` (optional, async) gives { mandate, ... } for the mandate id; it runs once, inside the mandate lock.
+   *  `recheck` (optional, async) returns the caller's current refusal codes (key, agent and operator standing), judged on what
+   *  `read` gave. It is followed only by the credential's status and the reservation; any code refuses, before anything is said
+   *  about the mandate. A malformed body names no mandate: `recheck` then gets null, outside the lock, and is answered first
+   *  too. Neither may call this service for the same mandate: the lock is not re-entrant, so that would wait forever. Info codes are not refusals and would read as
    *  `verified` with nothing reserved, so a recheck that returns only those (or no list) is an error. */
-  async reserve({ agent, body, requestId, recheck = null }) {
+  async reserve({ agent, body, requestId, recheck = null, read = async (id) => ({ mandate: await this.stores.mandates.get(id) }) }) {
     if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) throw fault('request_id_invalid');
-    const standing = async () => {
-      const refusals = recheck === null ? [] : await recheck();
+    const standing = async (rows) => {
+      const refusals = recheck === null ? [] : await recheck(rows);
       if (!Array.isArray(refusals) || (refusals.length && trustResultOf(refusals) === 'verified')) throw fault('recheck_invalid');
       return refusals;
     };
     if (!exactKeys(body, ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId']) || (typeof body.mandateId !== 'string' || !MANDATE_ID_RE.test(body.mandateId))
       || (typeof body.checkoutRef !== 'string' || !CLIENT_REF_RE.test(body.checkoutRef)) || !Number.isSafeInteger(body.amountCents) || body.amountCents < 1 || body.amountCents > MANDATE_LIMITS.maxCapCents
       || (typeof body.currency !== 'string' || !CURRENCY_RE.test(body.currency)) || (typeof body.counterparty !== 'string' || !SCOPE_ENTRY_RE.test(body.counterparty)) || !CATEGORIES.includes(body.category)) {
-      const refusals = await standing();
+      const refusals = await standing(null);
       return { codes: refusals.length ? refusals : ['body_invalid'] };
     }
     const reservationId = reservationIdFor(body.mandateId, body.checkoutRef);
     return this.withLock(body.mandateId, async () => {
-      const [m, refusals] = await Promise.all([this.stores.mandates.get(body.mandateId), standing()]);
+      const rows = await read(body.mandateId);
+      const refusals = await standing(rows);
       if (refusals.length) return { codes: refusals, mandateId: body.mandateId, amountCents: body.amountCents, currency: body.currency };
+      const m = rows.mandate;
       if (!m) return { codes: ['mandate_not_found'], mandateId: body.mandateId };
       const nowMs = this.clock();
       const out = { mandateId: m.mandateId, amountCents: body.amountCents, currency: body.currency };

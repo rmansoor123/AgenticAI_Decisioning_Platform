@@ -5,6 +5,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { testKey } from '../../../agents/core/agent-identity/__tests__/helpers.js';
 import { REQUEST_EVENT_KEYS, REGISTRY_EVENT_KEYS } from '../events.js';
 import { STORE_FIELDS } from '../stores.js';
+import { CLAIM_AND_COUNT, RedisNonceStore } from '../nonce-store.js';
 import { keyRefFor, operatorIdFor } from '../ids.js';
 import { startKyaWorld, RUN } from './helpers/kya-world.js';
 
@@ -112,6 +113,67 @@ describe('replay protection needs the nonce store', () => {
       const r = await whoami();
       expect([r.verdict, r.codes]).toEqual(['unverified', ['replay_check_unavailable']]);
     } finally { w.nonces.available = true; }
+  });
+});
+
+describe('the key limit on the counted path (the real nonce store and rate limiter)', () => {
+  const LIMIT = 3;
+  const now = Date.parse('2026-12-21T12:00:00.000Z');
+  /** A client whose eval does what CLAIM_AND_COUNT says; the other counters are the world's memory Redis. */
+  async function countedWorld() {
+    const nonces = new Set(); const counts = new Map(); const state = { fail: null };
+    let world = null;
+    const client = {
+      multi: () => world.redis.multi(),
+      eval: async (script, keys, nonceKey, rateKey) => {
+        expect([script, keys]).toEqual([CLAIM_AND_COUNT, 2]);
+        if (state.fail) return state.fail();
+        if (nonces.has(nonceKey)) return 0;
+        nonces.add(nonceKey);
+        counts.set(rateKey, (counts.get(rateKey) ?? 0) + 1);
+        return counts.get(rateKey);
+      }
+    };
+    const redis = { getRedis: () => client, isAvailable: () => true };
+    world = await startKyaWorld({ clock: () => now, limits: { key: { limit: LIMIT, windowSec: 10 } }, nonceStore: new RedisNonceStore({ ...redis, timeoutMs: 1000, log: () => {} }) });
+    Object.assign(world.runtime.verifier.rateLimiter, redis);
+    const b = await world.onboard();
+    const send = () => world.send('GET', '/api/kya/agent/whoami', { key: b.agentKey, opId: b.opId });
+    const rateKey = world.runtime.verifier.rateLimiter.counterFor('key', world.hasher.hash('key', b.agentKey.keyid)).key;
+    const logged = async () => (await world.stores.requests.listByRun(RUN)).length;
+    return { world, state, send, logged, charged: () => counts.get(rateKey) ?? 0 };
+  }
+
+  it('request limit + 1 answers 429 and leaves no row; copies are never charged', async () => {
+    const { world, send, logged, charged } = await countedWorld();
+    try {
+      const before = await logged();
+      const first = await send();
+      expect(first.verdict).toBe('verified');
+      for (let i = 0; i < 2 * LIMIT; i++) expect((await world.resend(first.sent)).codes).toEqual(['replay']);
+      expect(charged()).toBe(1);
+      for (let i = 1; i < LIMIT; i++) expect((await send()).verdict).toBe('verified');
+      expect(await logged()).toBe(before + 3 * LIMIT);
+      const over = await send();
+      expect(over).toMatchObject({ status: 429, verdict: 'unverified', codes: ['rate_limited'] });
+      expect(over).not.toHaveProperty('requestId');
+      expect(charged()).toBe(LIMIT + 1);
+      expect(await logged()).toBe(before + 3 * LIMIT);
+      expect((await world.resend(over.sent)).codes).toEqual(['replay']);
+      expect(charged()).toBe(LIMIT + 1);
+    } finally { await world.close(); }
+  });
+  it('a script that fails or answers no count is replay_check_unavailable, never verified', async () => {
+    const { world, state, send, charged } = await countedWorld();
+    try {
+      for (const fail of [() => { throw new Error('NOSCRIPT'); }, () => null, () => 'OK', () => -1]) {
+        state.fail = fail;
+        const r = await send();
+        expect([r.verdict, r.codes]).toEqual(['unverified', ['replay_check_unavailable']]);
+        expect(await world.stores.requests.get(r.requestId)).toMatchObject({ keyRef: null, agentId: null, operatorId: null });
+      }
+      expect(charged()).toBe(0);
+    } finally { await world.close(); }
   });
 });
 
