@@ -87,9 +87,11 @@ export class EvidenceBuilder {
     this.losses = new LossStore({ getDb });
   }
 
-  /** The agent facts as they are now. Throws when the port is missing or fails: that is no evidence of anything. */
+  /** The agent facts as they are now. Throws when the port is missing or fails: that is no evidence of anything. A checkout that cannot
+   *  be read is Payments' own failure, with its own code: the port was not asked at all. */
   async agentFactsNow({ dispute }) {
-    const checkout = await this.checkouts.get(dispute.checkoutId);
+    let checkout;
+    try { checkout = await this.checkouts.get(dispute.checkoutId); } catch (cause) { throw Object.assign(failure('checkout_unavailable'), { cause }); }
     if (!checkout) throw failure('checkout_missing');
     return this._askAgentPort(checkout);
   }

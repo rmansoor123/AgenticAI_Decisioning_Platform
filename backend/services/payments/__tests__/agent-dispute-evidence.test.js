@@ -320,6 +320,45 @@ describe('submit', () => {
     await approve(3);
     expect(await submit(3)).toMatchObject({ state: 'submitted' });
   });
+  const ORDER = [{ heading: 'Order', claims: [{ text: 'Order amount: $49.99.', cites: ['F12'] }] }];
+  /** Writes of the evidence row fail, after they landed when `landed`; -> the repair. */
+  const breakWrites = (landed = false) => { const { update } = db; db.update = async (t, ...a) => { if (t !== 'pay_dispute_evidence') return update(t, ...a); if (landed) await update(t, ...a); throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); }; return () => { db.update = update; }; };
+  it.each(ADVERSE.flatMap(([kind, value]) => [false, true].map(landed => [kind, value, landed])))('U27: %s = %s, seen at a submit whose write fails (landed: %s), holds the packet until a full answer', async (kind, value, landed) => {
+    await service.editPacket({ disputeId: D, packetVersion: 1, sections: ORDER, reviewer: ANA });
+    await approve(2);
+    const changed = { code: 'agent_evidence_changed', status: 409, codes: [kind] };
+    port = vi.fn(async () => ({ ...GOOD, [kind]: value }));
+    const repair = breakWrites(landed);
+    await expect(submit(2)).rejects.toMatchObject(changed);
+    port = vi.fn(down);
+    await expect(submit(2)).rejects.toMatchObject(changed);   // the database is still down
+    repair();
+    for (const next of [down, () => new Promise(() => {}), async () => ({ ...GOOD, [kind]: null })]) { port = vi.fn(next); await expect(submit(2)).rejects.toMatchObject(changed); }
+    await expect(service.editPacket({ disputeId: D, packetVersion: 2, sections: ORDER, reviewer: ANA })).rejects.toMatchObject(changed);
+    port = vi.fn(async () => ({ ...GOOD, [kind]: null }));
+    const again = breakWrites(); await expect(reassemble(2)).rejects.toThrow(); again();   // nor does a reassembly that is not stored lose it
+    await reassemble(2);
+    expect(fact(kind)).toMatchObject({ value, available: true, notConfirmedSince: expect.any(String) });
+    expect(evidence()).not.toHaveProperty('adverseSeen');
+    await approve(3);
+    expect(await submit(3)).toMatchObject({ state: 'submitted' });
+    expect(service.adverseUnstored.size).toBe(0);
+  });
+  it('U27: a good value in the full answer clears a fact that could not be stored', async () => {
+    port = vi.fn(async () => ({ ...GOOD, agent_key: 'compromised' }));
+    const repair = breakWrites(); await expect(submit()).rejects.toMatchObject({ code: 'agent_evidence_changed' }); repair();
+    port = vi.fn(async () => GOOD); await reassemble(1);
+    expect(fact('agent_key')).toMatchObject({ value: 'good' }); await approve(2); expect(await submit(2)).toMatchObject({ state: 'submitted' });
+  });
+  it('a checkout that cannot be read while the agent facts are asked for: 503, nothing sent or written, also for a packet without agent claims', async () => {
+    await service.editPacket({ disputeId: D, packetVersion: 1, sections: ORDER, reviewer: ANA }); await approve(2);
+    const { get } = service.evidence.checkouts; const before = everything();
+    service.evidence.checkouts.get = async () => { throw Object.assign(new Error('SECRET'), { code: 'ECONNRESET' }); };
+    await expect(submit(2)).rejects.toMatchObject({ name: 'DisputeError', code: 'checkout_unavailable', status: 503 });
+    expect(everything()).toBe(before);
+    service.evidence.checkouts.get = get; port = vi.fn(async () => { throw Object.assign(new Error('x'), { code: 'checkout_unavailable' }); });   // the port cannot say this
+    expect(await submit(2)).toMatchObject({ state: 'submitted' });
+  });
   it('U27: an adverse fact seen at a submit is gone when the port then gives a good value', async () => {
     port = vi.fn(async () => ({ ...GOOD, agent_key: 'suspected' }));
     await expect(submit()).rejects.toMatchObject({ code: 'agent_evidence_changed' });

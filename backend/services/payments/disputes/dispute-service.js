@@ -26,7 +26,8 @@
  * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
  * Agent purchases (plan K4 Task 3): a dispute on a checkout with an agentRequestRef carries `agentPurchase: true`; the last
  * assembly attempt goes on without the agent facts (U4); a packet whose agent facts have changed is not submitted, but reassembled.
- * An adverse fact that such a submit saw is stored (`adverseSeen`) and holds the packet until a reassembly (U27).
+ * An adverse fact that such a submit saw is stored (`adverseSeen`) and holds the packet until a reassembly (U27); when that write fails
+ * it is kept in memory for the same purpose, until a reassembly or a restart.
  * The same holds for an agent purchase whose stored evidence has no agent facts at all (assembled before they existed).
  */
 import { transition, isTerminal, deadlineStatus, instantPlusDays } from '../../../agents/core/payment-risk/disputes.js';
@@ -91,6 +92,7 @@ export class DisputeService {
     this.disputes = new DisputeStore({ getDb });
     this.evidenceStore = new EvidenceStore({ getDb });
     this.withLock = createKeyedLock();
+    this.adverseUnstored = new Map();   // disputeId -> the `adverseSeen` that could not be stored
     this.timer = null;
     this._sweeping = null;
     this.stats = {
@@ -418,7 +420,9 @@ export class DisputeService {
   async _forAction(disputeId) {
     const d = await this.disputes.get(disputeId);
     if (!d) throw new DisputeError('dispute_not_found', 404);
-    return { d, ev: await this.evidenceStore.get(evidenceIdFor(disputeId)) };
+    const ev = await this.evidenceStore.get(evidenceIdFor(disputeId));
+    const adverseSeen = this.adverseUnstored.get(disputeId);
+    return { d, ev: ev && adverseSeen ? { ...ev, adverseSeen } : ev };
   }
 
   _packetAction(d, ev, packetVersion) {
@@ -459,7 +463,8 @@ export class DisputeService {
     const at = this._nowIso();
     let present;
     try { present = keepKnownAdverse(ev.facts, await this.evidence.agentFactsNow({ dispute: d }), at); } catch (err) {
-      this.log(`[payments] agent evidence check failed: ${errorCode(err)}`);
+      this.log(`[payments] agent evidence check failed: ${errorCode(err.cause ?? err)}`);
+      if (err.code === 'checkout_unavailable') throw new DisputeError('checkout_unavailable', 503);
       if (claimed.length) throw new DisputeError('agent_evidence_unavailable', 503);
       return;
     }
@@ -469,7 +474,12 @@ export class DisputeService {
     if (!codes.length) return;
     const stored = new Map(ev.facts.map(f => [f.kind, f.value]));
     const adverseSeen = present.filter(f => isAdverse(f) && stored.get(f.kind) !== f.value).map(f => ({ kind: f.kind, value: f.value, available: true, at }));
-    if (adverseSeen.length) await this.evidenceStore.update({ ...ev, adverseSeen });
+    if (adverseSeen.length) {
+      try { await this.evidenceStore.update({ ...ev, adverseSeen }); } catch (err) {
+        this.adverseUnstored.set(d.disputeId, adverseSeen);   // a silent port must not let the packet out after this
+        this.log(`[payments] adverse agent fact not stored, kept in memory: ${errorCode(err)}`);
+      }
+    }
     throw new DisputeError('agent_evidence_changed', 409, { codes });
   }
 
@@ -549,6 +559,7 @@ export class DisputeService {
       const before = new Map((ev.facts || []).map(f => [f.kind, f.value]));
       const changed = next.facts.map(f => ({ kind: f.kind, from: before.get(f.kind) ?? null, to: f.value ?? null })).filter(c => c.from !== c.to);
       await this.evidenceStore.update({ ...next, reviews: [...(ev.reviews || []), { reviewerId, action: 'reassemble', packetVersion: version, changed, at: this._nowIso() }] });
+      this.adverseUnstored.delete(disputeId);
       await this._reviewed(d);
       this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'reassemble', packetVersion: version, source: 'manual', changed: changed.map(c => `${c.kind}: ${c.from ?? 'unknown'} -> ${c.to ?? 'unknown'}`) });   // the audit log keeps no objects
       return { packetVersion: version };

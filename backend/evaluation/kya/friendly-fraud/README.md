@@ -27,14 +27,17 @@ causes in it cannot be proposed to the account holder at the end, whatever is te
 ## Which code it belongs to
 
 The report belongs to commit `8852103` and lists the hash of every file it used. It stays as it is; the seeds are spent (ruling U33).
-Of those files one has changed since:
+Of those files three have changed since:
 
 | File | Commit | Why |
 |---|---|---|
 | `services/kya/liability/service.js` | `47e4e89` | A first approval raises the case's version, so a reviewer with an older screen cannot give the second approval unknowingly |
+| `services/kya/liability/service.js` | `c2d1ce9` | Recovery only: a late posting of a recovery that was given up is found; the confirmed amount is stored and must still be the loss; a reopened case whose debit has landed can be confirmed without its dispute |
+| `services/payments/disputes/dispute-service.js` | "fix(payments): a failed write cannot hide an adverse agent fact" | Submit only: an adverse fact whose write fails is kept in memory; a checkout that cannot be read answers 503 |
+| `services/payments/disputes/evidence.js` | the same commit | The check before a submit names a failed checkout read by its own code |
 
-No proposal, evidence or evaluation code changed. The command gives the same output (1,392 disputes, all but the time of the run) on
-development seeds 1–12 with the code of `8852103` and of `47e4e89`.
+No rule for proposals, no assembly of evidence and no evaluation code changed. The command gives the same output (2,784 disputes, all but
+the time of the run) on development seeds 1–24 with the code of `8852103` and with all of these changes.
 
 ## Counts that measure nothing
 
