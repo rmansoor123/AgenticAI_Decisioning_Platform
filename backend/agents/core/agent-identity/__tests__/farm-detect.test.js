@@ -11,14 +11,17 @@ const NONE = { farms: [], structureOnly: 0, codes: [] };
 const testing = (o) => rowsOf('t', 20, i => ({ principal: `t${i % 4}`, instrument: `ti${i % 12}`, device: 'td', range: 'tr', counterparty: `x${i % 5}`, cents: i % 10 === 0 ? 2000 : 199, declined: i % 2 === 0 }), o);
 /** 8 principals, 2 instruments that everybody uses, one counterparty. */
 const scalping = (o) => rowsOf('s', 16, i => ({ principal: `s${i % 8}`, instrument: `si${Math.floor(i / 8)}`, device: `sd${i % 8}`, destination: `sa${i % 8}`, counterparty: 'sx', resale: true }), o);
-const promoAbuse = (o) => rowsOf('p', 12, i => ({ principal: `p${i % 6}`, instrument: `pi${Math.floor(i / 6)}`, device: `pd${i % 6}`, promo: 'pc', counterparty: `x${i}`, isNew: true }), o);
+/** 6 new principals with 2 instruments, 2 devices and 2 destinations. */
+const promoAbuse = (o) => rowsOf('p', 12, i => ({ principal: `p${i % 6}`, instrument: `pi${Math.floor(i / 6)}`, device: `pd${i % 2}`, destination: `pa${Math.floor((i % 6) / 3)}`, promo: 'pc', counterparty: `x${i}`, isNew: true }), o);
+/** 5 principals with their own instruments on one device; 3 of them send what sells on to one address, 2 other things to another. */
+const network = (o) => rowsOf('w', 15, i => ({ principal: `w${i % 5}`, instrument: `wi${i % 5}`, device: 'wd', destination: `wa${i % 5 < 3 ? 0 : 1}`, counterparty: `x${i}`, resale: i % 5 < 3 }), o);
 const reselling = (o) => rowsOf('r', 6, i => ({ principal: `r${i}`, instrument: `ri${i % 2}`, device: `rd${i}`, destination: 'ra', counterparty: `x${i}`, resale: true }), o);
 const household = (n, o) => rowsOf(`h${n}`, 3 * n, i => ({ principal: `h${n}-${i % n}`, instrument: `hi${n}`, device: `hd${n}`, destination: `ha${n}`, counterparty: `x${i}`, range: 'hr', resale: i % 6 === 0 }), { stepMin: 300, ...o });
 
 describe('farms that must be found', () => {
   it.each([
     ['testing', testing, names(4, 't')], ['scalping', scalping, names(8, 's')],
-    ['promo_abuse', promoAbuse, names(6, 'p')], ['reselling', reselling, names(6, 'r')]
+    ['promo_abuse', promoAbuse, names(6, 'p')], ['reselling', reselling, names(6, 'r')], ['reselling', network, names(3, 'w')]
   ])('%s', (family, make, members) => {
     const { farms, structureOnly } = detect(make());
     expect(structureOnly).toBe(0);
@@ -32,10 +35,10 @@ describe('farms that must be found', () => {
     const [farm] = detect(rows).farms;
     expect(farm).toMatchObject({
       operatorId: 'KOP-A', agentIds: ['KAG-KOP-A'], infrastructure: expect.arrayContaining([{ kind: 'device', key: keyOf('device', 'td') }]), crossOperatorLinks: 0,
-      checkoutCount: 18, firstSeenAt: rows[1].ts, lastSeenAt: rows[19].ts, version: 'kya-farm-v1', runId: 'KSIM-1_a', runIds: ['KSIM-1_a'], simulated: true
+      checkoutCount: 20, firstSeenAt: rows[0].ts, lastSeenAt: rows[19].ts, version: 'kya-farm-v2', runId: 'KSIM-1_a', runIds: ['KSIM-1_a'], simulated: true
     });
     expect(farm.campaignId).toMatch(letterIdRe(FARM_ID_PREFIX));
-    expect(farm.evidence).toMatchObject({ memberCount: 4, features: { range_instruments: 12, declined_share: 0.6 } });
+    expect(farm.evidence).toMatchObject({ memberCount: 4, features: { instruments_per_device: 12, declined_share: 0.6 } });
     const keys = farm.infrastructure.map(x => x.key);
     expect(keys).toEqual([...keys].sort());
   });
@@ -73,21 +76,23 @@ describe('what must not be found', () => {
     expect(familiesOf([...scalping(), ...linked], FARM).reselling.met).toBe(true);
     expect(r.farms.map(f => [f.families, f.members, f.evidence.families])).toEqual([[['scalping'], principalsOf(...names(8, 's')), { scalping: 1 }]]);
     expect(r.farms[0].infrastructure.map(x => x.key)).not.toContain(keyOf('device', 'kd'));
+    expect(r.farms[0].evidence.features.principals_per_destination).toBe(1);   // of the checkouts that met the family, not of the household's
   });
   const linkedTo = (value, o) => rowsOf('n', 3, i => ({ principal: `n${i}`, instrument: `ni${i}`, destination: `na${i}`, counterparty: `nx${i}`, ...value }), { endMin: 0, stepMin: 0, ...o });
   it.each([
-    ['ordinary purchases at the focus counterparty of', 'scalping', scalping, 8, { device: 'sd0', counterparty: 'sx' }],
+    ['ordinary purchases at the focus counterparty of', 'scalping', scalping, 8, { device: 'sd0', counterparty: 'sx' }, { endMin: 5 }],
     ['resale purchases at another counterparty than', 'scalping', scalping, 8, { device: 'sd0', resale: true }],
     ['small purchases in another issuer range than', 'testing', testing, 4, { device: 'td', range: 'other', cents: 199 }],
     ['resale purchases to other destinations than', 'reselling', reselling, 6, { instrument: 'ri0', resale: true }]
-  ])('linked principals with %s a %s farm are no members', (_, family, farm, size, value) => {
-    const r = detect([...farm(), ...linkedTo(value)]);
+  ])('linked principals with %s a %s farm are no members', (_, family, farm, size, value, when) => {
+    const r = detect([...farm(), ...linkedTo(value, when)]);
     expect(r.structureOnly).toBe(0);
     expect(r.farms.map(f => [f.families, f.members])).toEqual([[[family], principalsOf(...names(size, family[0]))]]);
   });
   it('two supporters of one family and one of another are no farm', () => {
-    const resale = rowsOf('va', 9, i => ({ principal: i < 6 ? `v${1 + (i % 2)}` : `v${i - 3}`, instrument: 'vi', device: 'vd', destination: 'va', resale: i < 6 }), { endMin: 30 });
-    const small = rowsOf('vt', 10, i => ({ principal: 'v0', instrument: `vi${i}`, device: 'vd', range: 'vr', cents: 199, declined: true }), { operator: 'KOP-A' }).map(r => ({ ...r, agentId: 'KAG-V' }));
+    // v1 and v2 buy what sells on, for the address of three others too; v0 alone tries instruments
+    const resale = rowsOf('va', 12, i => ({ principal: i < 4 ? `v${3 + (i % 2)}` : `v${1 + (i % 2)}`, instrument: `vo${i % 2}`, device: 'vd', destination: i % 4 < 2 ? 'va' : 'vb', resale: i >= 4 }), { endMin: 30 });
+    const small = rowsOf('vt', 10, i => ({ principal: 'v0', instrument: `vi${i}`, device: 'vd', range: 'vr', cents: 199, declined: true }));
     const families = familiesOf([...resale, ...small], FARM);
     expect(Object.keys(families).filter(f => families[f].met).sort()).toEqual(['reselling', 'testing']);
     expect(detect([...resale, ...small])).toEqual({ ...NONE, structureOnly: 1 });
@@ -97,14 +102,33 @@ describe('what must not be found', () => {
     expect(detect(rowsOf('u', 6, i => ({ principal: `u${i}`, instrument: `ui${i % 2}`, promo: 'uc', isNew: true })))).toEqual({ ...NONE, structureOnly: 2 });
   });
   it('two promo codes do not add up to one abused code', () => {
-    // code a: 6 principals with 6 instruments; code b: 3 of them, one instrument, 5 redemptions
-    const a = rowsOf('ea', 6, i => ({ principal: `e${i}`, instrument: `ei${i}`, device: 'ed', promo: 'a', isNew: true }), { endMin: 20 });
-    const b = rowsOf('eb', 5, i => ({ principal: `e${i % 3}`, instrument: 'e', device: 'ed', promo: 'b', isNew: true }));
-    expect(familiesOf([...a, ...b], FARM).promo_abuse.met).toBe(true);
-    expect(detect([...a, ...b])).toEqual({ ...NONE, structureOnly: 1 });
-    // linked to a testing farm by its device, they add neither members nor a family
-    const onDevice = [...a, ...b].map(r => ({ ...r, agentId: 'KAG-E', deviceKey: keyOf('device', 'td') }));
+    const codes = (o) => rowsOf('e', 6, i => ({ principal: `e${i}`, instrument: `ei${i}`, device: 'ed', destination: `ea${i % 2}`, promo: i < 3 ? 'a' : 'b', isNew: true }), o);
+    expect(detect(codes())).toEqual({ ...NONE, structureOnly: 1 });
+    expect(detect(codes().map(r => ({ ...r, promoKey: keyOf('promo', 'a') }))).farms.map(f => f.families)).toEqual([['promo_abuse']]);
+    // on the device of a testing farm, with one purchase each, they add neither members nor a family
+    const onDevice = codes().map(r => ({ ...r, agentId: 'KAG-E', deviceKey: keyOf('device', 'td') }));
     expect(detect([...testing(), ...onDevice]).farms.map(f => [f.families, f.members, Object.keys(f.evidence.families)])).toEqual([[['testing'], principalsOf(...names(4, 't')), ['testing']]]);
+  });
+  // what honest groups share: one home or one office, or a device of the public
+  const group = (n, count, make, o) => detect(rowsOf('z', count, i => ({ principal: `z${i % n}`, instrument: 'zi', device: 'zd', destination: 'za', counterparty: `x${i}`, ...make(i) }), o));
+  it.each([
+    ['a household of 5 that buys only what sells on, in one hour', 5, 15, () => ({ resale: true })],
+    ['an office of 15 buying one new article for one address within 15 minutes, own instruments and devices', 15, 15, i => ({ instrument: `zi${i}`, device: `zd${i}`, counterparty: 'zx', resale: true })],
+    ['a group order: 8 new people, one public code, one instrument, one address', 8, 12, i => ({ device: `zd${i % 8}`, counterparty: 'zx', promo: 'public', isNew: true })],
+    ['the same group order from two devices of the office', 8, 12, i => ({ device: `zd${i % 2}`, counterparty: 'zx', promo: 'public', isNew: true })],
+    ['an office with company instruments and shared devices, 3 of 5 purchases of what sells on', 10, 20, i => ({ instrument: `zi${i % 3}`, device: `zd${i % 3}`, resale: i % 5 < 3 })],
+    ['a public device: 12 people with their own instruments, one of six declined', 12, 18, i => ({ instrument: `zi${i % 12}`, destination: `za${i % 12}`, declined: i % 6 === 0 })]
+  ])('%s', (_, n, count, make) => expect(group(n, count, make)).toEqual({ ...NONE, structureOnly: 1 }));
+  it('values of different moments do not add up: resale goods to one address first, a second address two days later', () => {
+    const first = rowsOf('ya', 8, i => ({ principal: `y${i % 4}`, instrument: `yi${i % 4}`, device: 'yd', destination: 'ya', counterparty: `x${i}`, resale: true }), { endMin: 2 * 1440 });
+    const later = (resale) => rowsOf('yb', 12, i => ({ principal: `y${i % 4}`, instrument: `yi${i % 4}`, device: 'yd', destination: i % 6 < 3 ? 'ya' : 'yb', counterparty: `x${i}`, resale }));
+    expect(detect([...first, ...later(false)])).toEqual({ ...NONE, structureOnly: 1 });
+    expect(detect([...first, ...later(true)]).farms.map(f => f.families)).toEqual([['reselling']]);
+  });
+  it('who bought the same goods at the same counterparty the day before is linked, but no member', () => {
+    const before = (min) => rowsOf('q', 2, () => ({ principal: 'q', instrument: 'qi', device: 'sd0', destination: 'qa', counterparty: 'sx', resale: true }), { endMin: min });
+    expect(detect([...scalping(), ...before(30 * 60)]).farms.map(f => f.members)).toEqual([principalsOf(...names(8, 's'))]);
+    expect(detect([...scalping(), ...before(60)]).farms.map(f => f.members)).toEqual([principalsOf(...names(8, 's'), 'q')]);
   });
 });
 
@@ -131,6 +155,15 @@ describe('operators and runs never join', () => {
 });
 
 describe('input', () => {
+  it('destinations are shared from the instant their second principal uses them', () => {
+    const same = network().map(r => ({ ...r, ts: minutesBefore(3) }));
+    expect(detect(same).farms[0].evidence.features).toMatchObject({ shared_destinations: 2, principals_per_device: 5 });
+    // three send to one address, and the two others to a second one, all at once
+    const once = rowsOf('i', 5, i => ({ principal: `i${i}`, instrument: `ii${i}`, device: 'id', destination: i < 3 ? 'ia' : 'ib', counterparty: `x${i}`, resale: i < 3 }), { stepMin: 0 });
+    expect(detect(once).farms.map(f => f.members)).toEqual([principalsOf('i0', 'i1', 'i2')]);
+    const oneEach = network().map((r, i) => ({ ...r, destinationKey: keyOf('destination', i % 5 < 3 ? 'wa0' : `own${i % 5}`) }));
+    expect(detect(oneEach).farms).toEqual([]);
+  });
   it('order, equal timestamps and repeated rows change nothing', () => {
     const rows = [...testing(), ...scalping(), ...promoAbuse({ operator: 'KOP-B' }), ...reselling({ operator: 'KOP-C' }), ...household(5)];
     const same = rows.map(r => ({ ...r, ts: minutesBefore(3) }));
@@ -152,20 +185,20 @@ describe('input', () => {
 });
 
 describe('config', () => {
-  const broken = (change) => { const c = rawConfig('kya-farm-v1'); change(c); return () => farmConfigOf(c, rawConfig('kya-behaviour-v1')); };
+  const broken = (change) => { const c = rawConfig('kya-farm-v2'); change(c); return () => farmConfigOf(c, rawConfig('kya-behaviour-v2')); };
   it.each([
     ['no version', c => { c.version = ''; }], ['an IP link', c => { c.linkKinds.push('ip'); }], ['no links', c => { c.linkKinds = []; }], ['a repeated link', c => { c.linkKinds.push('device'); }],
     ['two principals', c => { c.minPrincipals = 2; }], ['a cap below the minimum', c => { c.maxMembers = 2; }]
   ])('throws for %s', (_, change) => expect(broken(change)).toThrow('farm_config_invalid'));
   it('throws for a bad behaviour config, or none', () => {
-    expect(() => farmConfigOf(rawConfig('kya-farm-v1'), {})).toThrow('behaviour_config_invalid');
+    expect(() => farmConfigOf(rawConfig('kya-farm-v2'), {})).toThrow('behaviour_config_invalid');
   });
   it('throws when a family has no condition on the value it is about', () => {
-    const b = rawConfig('kya-behaviour-v1');
-    delete b.families.promo_abuse.all.promo_infra_ratio;
-    expect(() => farmConfigOf(rawConfig('kya-farm-v1'), b)).toThrow('farm_config_invalid');
+    const b = rawConfig('kya-behaviour-v2');
+    delete b.families.scalping[1].counterparty_focus;
+    expect(() => farmConfigOf(rawConfig('kya-farm-v2'), b)).toThrow('farm_config_invalid');
   });
   it('detectFarms takes only what farmConfigOf made', () => {
-    for (const config of [undefined, rawConfig('kya-farm-v1'), { ...FARM }]) expect(() => detectFarms({ rows: [], config, nowIso: NOW })).toThrow('farm_config_invalid');
+    for (const config of [undefined, rawConfig('kya-farm-v2'), { ...FARM }]) expect(() => detectFarms({ rows: [], config, nowIso: NOW })).toThrow('farm_config_invalid');
   });
 });

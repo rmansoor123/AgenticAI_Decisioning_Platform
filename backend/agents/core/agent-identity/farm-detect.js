@@ -5,7 +5,7 @@
  *  S13). Sharing alone is only counted. Rows of two operators or of two runs are never joined. Pure:
  *  `nowIso` and the config are passed in; the result does not depend on the order of the rows. */
 import { isIsoTs } from '../account-security/fields.js';
-import { FAMILIES, assertBehaviourConfig, behaviourFeatures, countsOfRows, counterInputOf, deepFreeze, factsOfRows, familyEvidence } from './behaviour-features.js';
+import { FAMILIES, assertBehaviourConfig, behaviourFeatures, countsOfRows, deepFreeze, factsOfRows, familyEvidence } from './behaviour-features.js';
 import { HASH_BODY_RE_SOURCE, HASH_KINDS } from './hashing.js';
 import { letterIdFor } from './ids.js';
 
@@ -17,13 +17,14 @@ export const KEY_FIELD_KINDS = Object.freeze({
   issuerRangeKey: 'issuer_range', promoKey: 'promo', counterpartyKey: 'counterparty'
 });
 const KEY_RES = Object.entries(KEY_FIELD_KINDS).map(([field, kind]) => [field, new RegExp(`^${HASH_KINDS[kind]}${HASH_BODY_RE_SOURCE}$`)]);
-/** The value a family is about (the field of a row), the conditions that make one value hot, and whether a row with a hot value
- *  is of the family's kind. */
+/** The value a family is about (a field of the row), the condition on it that every pattern must have, how far back a checkout that meets
+ *  the family speaks for others with that value (a window of the behaviour config), and whether such a row is of the family's kind. `whole`: one row of the
+ *  kind makes the others of the same principal there evidence too: the first instrument somebody tried is as telling as the second. */
 const SUBJECTS = Object.freeze({
-  testing: { field: 'issuerRangeKey', hot: ['range_instruments'], kind: (row, config) => counterInputOf(row, config.behaviour).small },
-  scalping: { field: 'counterpartyKey', hot: ['counterparty_focus'], kind: (row) => row.resale === true },
-  promo_abuse: { field: 'promoKey', hot: ['promo_principals', 'promo_infra_ratio'], kind: () => true },
-  reselling: { field: 'destinationKey', hot: ['principals_per_destination'], kind: (row) => row.resale === true }
+  testing: { field: 'deviceKey', about: 'instruments_per_device', window: 'day', kind: (row, raw) => row.declined === true || raw.instruments_per_principal >= 2, whole: true },
+  scalping: { field: 'counterpartyKey', about: 'counterparty_focus', window: 'sale', kind: (row) => row.resale === true },
+  promo_abuse: { field: 'promoKey', about: 'promo_principals', window: 'day', kind: () => true },
+  reselling: { field: 'destinationKey', about: 'principals_per_destination', window: 'day', kind: (row) => row.resale === true }
 });
 
 const fault = (code) => Object.assign(new Error(code), { code });
@@ -43,7 +44,7 @@ export function farmConfigOf(farm, behaviour) {
   const kinds = farm?.linkKinds;
   if (!isText(farm?.version) || !Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length || !kinds.every(k => Object.hasOwn(LINK_FIELDS, k))
     || !Number.isSafeInteger(farm.minPrincipals) || farm.minPrincipals < 3 || !Number.isSafeInteger(farm.maxMembers) || farm.maxMembers < farm.minPrincipals
-    || !FAMILIES.every(f => SUBJECTS[f].hot.every(id => Object.hasOwn(behaviour.families[f].all, id)))) throw fault('farm_config_invalid');
+    || !FAMILIES.every(f => behaviour.families[f].every(pattern => Object.hasOwn(pattern, SUBJECTS[f].about)))) throw fault('farm_config_invalid');
   const config = deepFreeze({ ...farm, behaviour });
   accepted.add(config);
   return config;
@@ -72,33 +73,73 @@ function componentsOf(rows, linkKinds) {
   return [...groupBy(rows, r => find(r.principalKey)).values()].map(own => ({ rows: own, principals: principalsIn(own) }));
 }
 
-/** Features at every row, computed from these rows alone; each feature's highest value; the families those values meet. */
+/** The destinations that two or more principals of these rows used, up to and at every row; rows of one instant see each other. The rows
+ *  are those of the sharing window already. */
+function sharedDestinationsPerRow(rows) {
+  const users = new Map();
+  let shared = 0;
+  const out = [];
+  for (let start = 0, end; start < rows.length; start = end) {
+    for (end = start; end < rows.length && rows[end].ts === rows[start].ts; end++) {
+      const { destinationKey, principalKey } = rows[end];
+      if (!destinationKey) continue;
+      const before = users.get(destinationKey)?.size ?? 0;
+      addTo(users, destinationKey, principalKey);
+      if (before === 1 && users.get(destinationKey).size === 2) shared++;
+    }
+    for (let i = start; i < end; i++) out.push(shared);
+  }
+  return out;
+}
+
+/** At every row: the features, computed from these rows alone, and the families met at that moment. All conditions of a pattern hold
+ *  at one checkout, as they are judged live: the highest values of different moments prove nothing together. */
 function evidenceOf(rows, config) {
   const counts = countsOfRows(rows, config.behaviour);
   const facts = factsOfRows(rows, config.behaviour);
-  const raws = rows.map((_, i) => behaviourFeatures({ counts: counts[i], facts: facts[i] }).raw);
-  const highest = {};
-  for (const raw of raws) for (const [id, v] of Object.entries(raw)) if (v !== null && !(highest[id] >= v)) highest[id] = v;
-  return { raws, highest, families: familyEvidence(highest, config.behaviour) };
+  const shared = sharedDestinationsPerRow(rows);
+  return rows.map((_, i) => {
+    const { raw } = behaviourFeatures({ counts: { ...counts[i], shared_destinations: shared[i] }, facts: facts[i] });
+    return { raw, families: familyEvidence(raw, config.behaviour) };
+  });
 }
 const byTime = (a, b) => compare(a.ts, b.ts) || compare(a.checkoutId, b.checkoutId) || compare(a.principalKey, b.principalKey);
-/** The abuse families of a group of rows: every feature over its own window, at its highest value. */
-export const familiesOf = (rows, config) => evidenceOf([...rows].sort(byTime), config).families;
+/** The abuse families of a group of rows, each at the checkout where it is met best. */
+export function familiesOf(rows, config) {
+  const evidence = evidenceOf([...rows].sort(byTime), config);
+  return Object.fromEntries(FAMILIES.map(f => [f, { value: Math.max(0, ...evidence.map(e => e.families[f].value)), met: evidence.some(e => e.families[f].met) }]));
+}
 
 const principalsIn = (rows) => new Set(rows.map(r => r.principalKey));
-/** The rows that carry a met family: of its kind, at a value that reached the family's own conditions. */
-function supportingRows(rows, raws, family, config) {
-  const { field, hot, kind } = SUBJECTS[family];
-  const { all } = config.behaviour.families[family];
-  const values = new Set(rows.filter((_, i) => hot.every(id => raws[i][id] !== null && raws[i][id] >= all[id])).map(r => r[field]).filter(Boolean));
-  return rows.filter(r => values.has(r[field]) && kind(r, config));
-}
-/** The met families that enough principals carry, and the rows that carry them. */
-function carriedBy(rows, { raws, families }, config) {
-  const carried = FAMILIES.filter(f => families[f].met).map(family => ({ family, rows: supportingRows(rows, raws, family, config) }))
-    .filter(c => principalsIn(c.rows).size >= config.minPrincipals);
+/** The met families that enough principals carry, and the rows that carry them: rows of the family's kind with the value (the device,
+ *  counterparty, code or destination) of a checkout that met the family, in the window that ended there. Who bought at the same
+ *  place days before is no part of it. `features`: the highest values at the checkouts that met a family. */
+function carriedBy(rows, evidence, config) {
+  const carried = [];
+  for (const family of FAMILIES) {
+    const { field, window, kind, whole = false } = SUBJECTS[family];
+    const windowMs = config.behaviour.windowMinutes[window] * 60000;
+    const at = rows.map((_, i) => i).filter(i => evidence[i].families[family].met);
+    const metAt = groupBy(at, i => rows[i][field]);   // in the order of time
+    const passed = new Map();   // value -> how many of its checkouts in metAt are before the row
+    const near = rows.map((_, i) => i).filter((i) => {
+      const r = rows[i];
+      const met = metAt.get(r[field]);
+      if (!met) return false;
+      let n = passed.get(r[field]) ?? 0;
+      while (n < met.length && rows[met[n]].ts < r.ts) n++;
+      passed.set(r[field], n);
+      return n < met.length && Date.parse(rows[met[n]].ts) - Date.parse(r.ts) <= windowMs;
+    });
+    const ofKind = near.filter(i => kind(rows[i], evidence[i].raw));
+    const carriers = new Set(ofKind.map(i => rows[i].principalKey));
+    const own = (whole ? near.filter(i => carriers.has(rows[i].principalKey)) : ofKind).map(i => rows[i]);
+    if (carriers.size >= config.minPrincipals) carried.push({ family, at, rows: own });
+  }
   const supporting = new Set(carried.flatMap(c => c.rows));
-  return { met: carried.map(c => c.family).sort(), supporting: rows.filter(r => supporting.has(r)) };
+  const features = {};
+  for (const i of carried.flatMap(c => c.at)) for (const [id, v] of Object.entries(evidence[i].raw)) if (v !== null && !(features[id] >= v)) features[id] = v;
+  return { met: carried.map(c => c.family).sort(), supporting: rows.filter(r => supporting.has(r)), features };
 }
 
 /** Linking values used by at least two of the members; if the members are linked only through others, the values that link them. */
@@ -112,15 +153,15 @@ function sharedLinks(component, members, linkKinds) {
   return keys.sort().map(key => ({ kind: kindOf.get(key), key }));
 }
 
-function farmOf({ operatorId, runId, component, members, met, evidence, rows, operatorsOn, config }) {
+function farmOf({ operatorId, runId, component, members, met, features, rows, operatorsOn, config }) {
   const infrastructure = sharedLinks(component, members, config.linkKinds);
   return {
     campaignId: letterIdFor(FARM_ID_PREFIX, `farm:${JSON.stringify([operatorId, runId, infrastructure[0].key])}`),
     operatorId, agentIds: sorted(rows.map(r => r.agentId)), members: [...members].sort().slice(0, config.maxMembers), infrastructure, families: met,
     evidence: {
       memberCount: members.size,
-      families: Object.fromEntries(met.map(f => [f, round4(evidence.families[f].value)])),
-      features: Object.fromEntries(Object.keys(evidence.highest).sort().map(id => [id, round4(evidence.highest[id])]))
+      families: Object.fromEntries(met.map(f => [f, 1])),
+      features: Object.fromEntries(Object.keys(features).sort().map(id => [id, round4(features[id])]))
     },
     crossOperatorLinks: infrastructure.filter(({ key }) => operatorsOn.get(key).size > 1).length,
     checkoutCount: new Set(rows.map(r => r.checkoutId)).size, firstSeenAt: rows[0].ts, lastSeenAt: rows.at(-1).ts,
@@ -150,10 +191,10 @@ export function detectFarms({ rows, config, nowIso }) {
         // Recomputed on the component's own rows: a family met elsewhere in the operator must not convict a household that
         // happens to use the same agent.
         const evidence = evidenceOf(component.rows, config);
-        const { met, supporting } = carriedBy(component.rows, evidence, config);
+        const { met, supporting, features } = carriedBy(component.rows, evidence, config);
         if (!met.length) { structureOnly++; continue; }
         const members = principalsIn(supporting);   // those who carry the evidence, not everyone linked to them
-        farms.push(farmOf({ operatorId, runId: inRun[0].runId ?? null, component, members, met, evidence, rows: supporting, operatorsOn, config }));
+        farms.push(farmOf({ operatorId, runId: inRun[0].runId ?? null, component, members, met, features, rows: supporting, operatorsOn, config }));
       }
     }
   }

@@ -63,7 +63,7 @@ describe('the K3 stores', () => {
     const { raw } = behaviourFeatures({ counts: { operator_principals: 7, instrument_principals: 3 }, facts: {} });
     const row = {
       behaviourId: ID.behaviour, requestId: id('KRQ-'), checkoutId: id('CHK-'), ts: TS, operatorId: id('KOP-'), agentId: id('KAG-'), keyRef: id('KKY-'), ...keys, promoKey: null,
-      amountCents: 1250, units: 2, resale: true, principalNew: false, features: raw, families: familyEvidence(raw, BEHAVIOUR), codes: ['counts_invalid'], featuresVersion: 'kya-behaviour-v1', status: 'partial',
+      amountCents: 1250, units: 2, resale: true, principalNew: false, features: raw, families: familyEvidence(raw, BEHAVIOUR), codes: ['counts_invalid'], featuresVersion: 'kya-behaviour-v2', status: 'partial',
       model: { status: 'unavailable', score: null, band: null, version: null }, farmId: ID.campaigns, decision: { base: 'allow', would: 'stepup', raised: false, mode: 'shadow', reasons: ['kya_farm_would_raise'] },
       runId: RUN, simulated: true
     };

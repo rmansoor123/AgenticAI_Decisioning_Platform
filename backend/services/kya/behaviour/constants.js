@@ -6,7 +6,7 @@ import { REPUTATION_STATES } from '../../../agents/core/agent-identity/reputatio
 export { KEY_FIELD_KINDS, REPUTATION_STATES };
 
 export const K3_ID_PREFIXES = Object.freeze({ behaviour: 'KBV-', campaign: FARM_ID_PREFIX, reputationEvent: 'KRE-' });
-/** What links the principals of a farm (kya-farm-v1.json `linkKinds` chooses from these). */
+/** What links the principals of a farm (kya-farm-v2.json `linkKinds` chooses from these). */
 export const INFRA_LINK_KINDS = Object.freeze(['instrument', 'device', 'destination']);
 export const BEHAVIOUR_STATUSES = Object.freeze(['ok', 'partial', 'unavailable']);
 export const MODEL_STATUSES = Object.freeze(['ok', 'unavailable']);

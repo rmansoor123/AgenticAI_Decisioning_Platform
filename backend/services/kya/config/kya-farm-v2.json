@@ -1,0 +1,7 @@
+{
+  "version": "kya-farm-v2",
+  "note": "Plan K3 rulings R4, R5, S8. Principals of one operator and one run are linked by a shared value of `linkKinds` (never an IP); a farm needs `minPrincipals` of them that carry the evidence of an abuse family (kya-behaviour-v2.json). A farm lists at most `maxMembers` members.",
+  "linkKinds": ["instrument", "device", "destination"],
+  "minPrincipals": 3,
+  "maxMembers": 200
+}

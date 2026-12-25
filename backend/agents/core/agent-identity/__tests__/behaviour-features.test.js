@@ -13,13 +13,13 @@ const raw = (counts, facts) => behaviourFeatures({ counts, facts }).raw;
 
 describe('the definition file', () => {
   it('holds the version, the missing value and the ids in model order', () => {
-    expect(BEHAVIOUR_VERSION).toBe('kya-behaviour-v1');
+    expect(BEHAVIOUR_VERSION).toBe('kya-behaviour-v2');
     expect(DEFS.missing).toBe(-1);
     expect(BEHAVIOUR_FEATURE_IDS).toEqual(DEFS.features.map(f => f.id));
     expect(BEHAVIOUR_FEATURE_IDS).toEqual([
       'agent_burst', 'range_instruments', 'small_share', 'declined_share', 'instruments_per_principal', 'principals_per_instrument',
       'principals_per_device', 'principals_per_destination', 'counterparty_focus', 'resale_share', 'promo_principals',
-      'promo_infra_ratio', 'new_principal_share', 'mandate_headroom'
+      'promo_infra_ratio', 'new_principal_share', 'mandate_headroom', 'instruments_per_device'
     ]);
     expect(Object.isFrozen(BEHAVIOUR_FEATURE_IDS)).toBe(true);
   });
@@ -33,9 +33,9 @@ describe('counterPlan', () => {
       agent_10m: c('agent', 'checkout', 10), agent_24h: c('agent', 'checkout', 1440), agent_60m: c('agent', 'checkout', 60),
       agent_small_60m: { ...c('agent', 'checkout', 60), smallAmountOnly: true },
       range_instruments: c('operatorRange', 'instrument', 60), principal_instruments: c('principal', 'instrument', 1440),
-      instrument_principals: c('operatorInstrument', 'principal', 10080), device_principals: c('operatorDevice', 'principal', 10080),
+      instrument_principals: c('operatorInstrument', 'principal', 10080), device_instruments: c('operatorDevice', 'instrument', 1440), device_principals: c('operatorDevice', 'principal', 10080),
       destination_principals: c('operatorDestination', 'principal', 10080),
-      operator_60m: c('operator', 'checkout', 60), operator_counterparty_60m: c('operatorCounterparty', 'checkout', 60),
+      operator_sale: c('operator', 'checkout', 180), operator_counterparty_sale: c('operatorCounterparty', 'checkout', 180),
       operator_24h: c('operator', 'checkout', 1440), operator_resale_24h: c('operator', 'resaleCheckout', 1440),
       promo_principals: c('operatorPromo', 'principal', 1440), promo_instruments: c('operatorPromo', 'instrument', 1440), promo_checkouts: c('operatorPromo', 'checkout', 1440),
       operator_principals: c('operator', 'principal', 1440), operator_new_principals: c('operator', 'newPrincipal', 1440)
@@ -67,20 +67,20 @@ describe('behaviourFeatures', () => {
   it('computes each formula from the counts', () => {
     const r = raw({
       agent_10m: 12, agent_24h: 48, agent_60m: 20, agent_small_60m: 15, range_instruments: 9, principal_instruments: 2, instrument_principals: 4,
-      device_principals: 3, destination_principals: 6, operator_60m: 40, operator_counterparty_60m: 10, operator_24h: 50, operator_resale_24h: 5,
+      device_principals: 3, destination_principals: 6, operator_sale: 40, operator_counterparty_sale: 10, device_instruments: 6, shared_destinations: 2, operator_24h: 50, operator_resale_24h: 5,
       promo_principals: 12, promo_instruments: 4, promo_checkouts: 13, operator_principals: 10, operator_new_principals: 7
     }, { answered: 20, declined: 6, mandateHeadroom: 0.25 });
     expect(r).toEqual({
       agent_burst: 4, range_instruments: 9, small_share: 0.75, declined_share: 0.3, instruments_per_principal: 2, principals_per_instrument: 4,
       principals_per_device: 3, principals_per_destination: 6, counterparty_focus: 0.25, resale_share: 0.1, promo_principals: 12,
-      promo_infra_ratio: 3, new_principal_share: 0.7, mandate_headroom: 0.25, operator_principals: 10
+      promo_infra_ratio: 3, new_principal_share: 0.7, mandate_headroom: 0.25, instruments_per_device: 6, operator_principals: 10, shared_destinations: 2
     });
-    expect(Object.keys(r).slice(0, 14)).toEqual([...BEHAVIOUR_FEATURE_IDS]);
+    expect(Object.keys(r).slice(0, 15)).toEqual([...BEHAVIOUR_FEATURE_IDS]);
   });
   it.each([
     ['agent_burst', n => ({ agent_10m: 4, agent_24h: n })],
     ['small_share', n => ({ agent_small_60m: 4, agent_60m: n })],
-    ['counterparty_focus', n => ({ operator_counterparty_60m: 4, operator_60m: n })],
+    ['counterparty_focus', n => ({ operator_counterparty_sale: 4, operator_sale: n })],
     ['resale_share', n => ({ operator_resale_24h: 4, operator_24h: n })],
     ['promo_infra_ratio', n => ({ promo_principals: 4, promo_instruments: 2, promo_checkouts: n })],
     ['new_principal_share', n => ({ operator_new_principals: 4, operator_principals: n })],
@@ -114,48 +114,67 @@ describe('behaviourFeatures', () => {
 
 describe('toVector', () => {
   it('follows the file order and writes -1 for anything missing', () => {
-    expect(toVector({ mandate_headroom: 0.5, agent_burst: 2, range_instruments: null, small_share: NaN, operator_principals: 9 })).toEqual([2, ...Array(12).fill(-1), 0.5]);
-    expect(toVector(null)).toEqual(Array(14).fill(-1));
+    expect(toVector({ mandate_headroom: 0.5, agent_burst: 2, range_instruments: null, small_share: NaN, instruments_per_device: 3, operator_principals: 9, shared_destinations: 2 })).toEqual([2, ...Array(12).fill(-1), 0.5, 3]);
+    expect(toVector(null)).toEqual(Array(15).fill(-1));
   });
 });
 
 describe('familyEvidence', () => {
-  const EXACT = {
-    testing: { range_instruments: 8, small_share: 0.8, declined_share: 0.3 },
-    scalping: { counterparty_focus: 0.6, resale_share: 0.6, operator_principals: 6, principals_per_instrument: 3 },
-    promo_abuse: { promo_principals: 5, promo_infra_ratio: 2.5, new_principal_share: 0.6 },
-    reselling: { principals_per_destination: 5, resale_share: 0.6, principals_per_instrument: 3 }
+  /** Every pattern at its thresholds. */
+  const PATTERNS = {
+    testing: [{ instruments_per_device: 5, declined_share: 0.3, principals_per_device: 3 }],
+    scalping: [
+      { resale_share: 0.5, counterparty_focus: 0.5, principals_per_device: 3, shared_destinations: 2 },
+      { resale_share: 0.8, counterparty_focus: 0.5, principals_per_instrument: 3, operator_principals: 6 }
+    ],
+    promo_abuse: [{ promo_principals: 4, principals_per_device: 3, shared_destinations: 2 }],
+    reselling: [
+      { resale_share: 0.5, principals_per_destination: 3, principals_per_device: 3, shared_destinations: 2 },
+      { resale_share: 0.8, principals_per_destination: 3, principals_per_instrument: 3, operator_principals: 6 }
+    ]
   };
-  const cases = Object.entries(EXACT).flatMap(([family, at]) => Object.keys(at).map(id => [family, id]));
-  it.each(Object.keys(EXACT))('%s is met when every condition is equal to its threshold', (family) =>
-    expect(familyEvidence(EXACT[family], BEHAVIOUR)[family]).toEqual({ value: 1, met: true }));
-  it.each(cases)('%s is not met with %s just below, or missing', (family, id) => {
-    const below = familyEvidence({ ...EXACT[family], [id]: EXACT[family][id] - 0.001 }, BEHAVIOUR)[family];
+  const patterns = Object.entries(PATTERNS).flatMap(([family, list]) => list.map((at, i) => [family, i, at]));
+  const conditions = patterns.flatMap(([family, i, at]) => Object.keys(at).map(id => [family, i, id, at]));
+  it('the config holds these patterns', () => expect(BEHAVIOUR.families).toEqual(PATTERNS));
+  it.each(patterns)('%s, pattern %i, is met when every condition is equal to its threshold', (family, _, at) =>
+    expect(familyEvidence(at, BEHAVIOUR)[family]).toEqual({ value: 1, met: true }));
+  it.each(conditions)('%s, pattern %i, is not met with %s just below, or missing', (family, _, id, at) => {
+    const below = familyEvidence({ ...at, [id]: at[id] - 0.001 }, BEHAVIOUR)[family];
     expect(below.met).toBe(false);
     expect(below.value).toBeGreaterThan(0.99);
     expect(below.value).toBeLessThan(1);
-    expect(familyEvidence({ ...EXACT[family], [id]: null }, BEHAVIOUR)[family]).toEqual({ value: 0, met: false });
+    expect(familyEvidence({ ...at, [id]: null }, BEHAVIOUR)[family]).toEqual({ value: id === 'shared_destinations' ? 1 : 0, met: false });
   });
-  it('scalping takes a shared device in place of a shared instrument', () =>
-    expect(familyEvidence({ ...EXACT.scalping, principals_per_instrument: null, principals_per_device: 3 }, BEHAVIOUR).scalping.met).toBe(true));
-  it('the value is the smallest condition ratio', () =>
-    expect(familyEvidence({ ...EXACT.testing, range_instruments: 80, small_share: 0.4 }, BEHAVIOUR).testing).toEqual({ value: 0.5, met: false }));
+  it('a count of the group that is not known is left out of the value, but the family is not met', () => {
+    const [pattern] = PATTERNS.promo_abuse;
+    expect(familyEvidence({ ...pattern, promo_principals: 2, shared_destinations: null }, BEHAVIOUR).promo_abuse).toEqual({ value: 0.5, met: false });
+    expect(familyEvidence({ ...pattern, shared_destinations: 0 }, BEHAVIOUR).promo_abuse).toEqual({ value: 0, met: false });
+  });
+  it('conditions of two patterns do not add up', () => {
+    const mixed = { ...PATTERNS.scalping[1], principals_per_instrument: 2, principals_per_device: 3, shared_destinations: 1 };
+    expect(familyEvidence(mixed, BEHAVIOUR).scalping.met).toBe(false);
+  });
+  it('the value is the smallest condition ratio of the best pattern', () => {
+    expect(familyEvidence({ ...PATTERNS.testing[0], instruments_per_device: 80, declined_share: 0.15 }, BEHAVIOUR).testing).toEqual({ value: 0.5, met: false });
+    expect(familyEvidence({ ...PATTERNS.scalping[1], principals_per_device: 1, shared_destinations: 0, operator_principals: 3 }, BEHAVIOUR).scalping).toEqual({ value: 0.5, met: false });
+  });
   it('nothing known is no evidence', () => expect(Object.values(familyEvidence(null, BEHAVIOUR)).every(f => f.value === 0 && !f.met)).toBe(true));
 });
 
 describe('config', () => {
-  const broken = (change) => { const c = rawConfig('kya-behaviour-v1'); change(c); return () => assertBehaviourConfig(c); };
+  const broken = (change) => { const c = rawConfig('kya-behaviour-v2'); change(c); return () => assertBehaviourConfig(c); };
   it.each([
-    ['another version', c => { c.version = 'kya-behaviour-v2'; }], ['no small amount', c => { delete c.smallAmountCents; }],
-    ['a missing window', c => { delete c.windowMinutes.hour; }], ['a day that is not 24 hours', c => { c.windowMinutes.day = 720; }],
+    ['another version', c => { c.version = 'kya-behaviour-v1'; }], ['no small amount', c => { delete c.smallAmountCents; }],
+    ['a missing window', c => { delete c.windowMinutes.sale; }], ['a day that is not 24 hours', c => { c.windowMinutes.day = 720; }],
     ['a missing family', c => { delete c.families.testing; }], ['an unknown family', c => { c.families.other = c.families.testing; }],
-    ['an unknown feature', c => { c.families.testing.all.other = 1; }], ['a threshold of 0', c => { c.families.testing.all.small_share = 0; }],
-    ['no conditions', c => { c.families.testing.all = {}; }], ['an empty alternative', c => { c.families.scalping.any = {}; }]
+    ['an unknown feature', c => { c.families.testing[0].other = 1; }], ['a threshold of 0', c => { c.families.testing[0].declined_share = 0; }],
+    ['no pattern', c => { c.families.testing = []; }], ['an empty second pattern', c => { c.families.scalping[1] = {}; }],
+    ['a pattern that no single checkout can be asked about', c => { c.families.testing.push({ shared_destinations: 2 }); }], ['the form of version 1', c => { c.families.testing = { all: c.families.testing[0] }; }]
   ])('throws for %s', (_, change) => expect(broken(change)).toThrow('behaviour_config_invalid'));
   it('throws for nothing, and freezes what it accepts', () => {
     expect(() => assertBehaviourConfig(null)).toThrow('behaviour_config_invalid');
     expect(() => counterPlan({})).toThrow('behaviour_config_invalid');
-    expect(Object.isFrozen(BEHAVIOUR.families.testing.all)).toBe(true);
+    expect(Object.isFrozen(BEHAVIOUR.families.testing[0])).toBe(true);
   });
 });
 

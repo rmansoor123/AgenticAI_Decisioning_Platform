@@ -75,7 +75,7 @@ describe('the K3 definition files (R14)', () => {
     vi.resetModules();
     vi.doMock('fs', async (original) => {
       const fs = await original();
-      const read = (f, ...a) => { if (/behaviour-features\.json|kya-(behaviour|farm|reputation)-v1\.json/.test(String(f))) throw Object.assign(new Error('gone'), { code: 'ENOENT' }); return fs.readFileSync(f, ...a); };
+      const read = (f, ...a) => { if (/behaviour-features\.json|kya-(behaviour|farm|reputation)-v\d\.json/.test(String(f))) throw Object.assign(new Error('gone'), { code: 'ENOENT' }); return fs.readFileSync(f, ...a); };
       return { ...fs, readFileSync: read, default: { ...fs, readFileSync: read } };
     });
     try {

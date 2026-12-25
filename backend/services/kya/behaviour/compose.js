@@ -24,12 +24,12 @@ const load = (name) => JSON.parse(readFileSync(new URL(`../config/${name}.json`,
 export function buildKyaIntelligence({ getDb, services, verification, getRedis, isRedisAvailable, getNeo4jDriver = null, graphReason = undefined, clock = Date.now, counterStore = null, counterLimits = undefined, streamSettled = false, observerOptions = {}, farmOptions = {}, log = undefined }) {
   const { reviewFromLevel } = HIJACK_CONFIG;
   const { stores, hasher, registry } = services;
-  const config = assertBehaviourConfig(load('kya-behaviour-v1'));
+  const config = assertBehaviourConfig(load('kya-behaviour-v2'));
   const { behaviour, campaigns, reputationEvents } = createBehaviourStores(getDb);
   const counters = createBehaviourCounters({ store: counterStore ?? createRedisBehaviourStore({ getRedis, isAvailable: isRedisAvailable }), config, limits: counterLimits, clock, settled: streamSettled });
   const reputation = new ReputationService({ getDb, stores, behaviour, events: reputationEvents, registry, executor: verification.executor, config: assertReputationConfig(load('kya-reputation-v1')), reviewFromLevel, clock, ...(log ? { log } : {}) });
   const farms = new FarmService({
-    getDb, behaviour, campaigns, reputation, riskEvents: createFarmRiskEvents({ getDb, clock }), config: farmConfigOf(load('kya-farm-v1'), config), keyId: hasher.keyId,
+    getDb, behaviour, campaigns, reputation, riskEvents: createFarmRiskEvents({ getDb, clock }), config: farmConfigOf(load('kya-farm-v2'), config), keyId: hasher.keyId,
     graph: getNeo4jDriver ? new Neo4jKyaGraph({ getDriver: getNeo4jDriver }) : null, graphReason, clock, ...(log ? { log } : {}), ...farmOptions
   });
   const observer = new BehaviourObserver({

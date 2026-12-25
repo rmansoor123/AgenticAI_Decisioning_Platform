@@ -6,8 +6,8 @@ import { farmConfigOf } from '../farm-detect.js';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../../../../services/kya/config/${name}.json`, import.meta.url), 'utf8'));
 export const rawConfig = load;
-export const BEHAVIOUR = assertBehaviourConfig(load('kya-behaviour-v1'));
-export const FARM = farmConfigOf(load('kya-farm-v1'), load('kya-behaviour-v1'));
+export const BEHAVIOUR = assertBehaviourConfig(load('kya-behaviour-v2'));
+export const FARM = farmConfigOf(load('kya-farm-v2'), load('kya-behaviour-v2'));
 export const NOW = '2026-12-24T12:00:00.000Z';
 export const minutesBefore = (m, from = NOW) => new Date(Date.parse(from) - m * 60000).toISOString();
 

@@ -19,7 +19,7 @@ export function rowOf(key, v = {}, { ms = NOW, operatorId = OPERATOR, runId = RU
     behaviourId: behaviourIdFor(requestId), requestId, checkoutId: checkoutIdFor(requestId), ts: new Date(ms).toISOString(), operatorId, agentId: AGENT, keyRef: 'KKY-AAAAAAAAAAAAAAAA',
     principalKey: hash('principal', v.principal), instrumentKey: hash('instrument', v.instrument ?? `i-${key}`), deviceKey: hash('device', v.device ?? `v-${key}`), destinationKey: hash('destination', v.destination ?? `d-${key}`),
     issuerRangeKey: hash('issuer_range', v.range ?? `r-${key}`), promoKey: null, counterpartyKey: hash('counterparty', v.counterparty ?? `c-${key}`), amountCents: v.cents ?? 4500, units: 1, resale: false, principalNew: false,
-    features: null, families: null, operatorReputation: 0, codes: [], featuresVersion: 'kya-behaviour-v1', status: 'ok', model: null, farmId: null,
+    features: null, families: null, operatorReputation: 0, codes: [], featuresVersion: 'kya-behaviour-v2', status: 'ok', model: null, farmId: null,
     decision: { base: 'allow', would: 'allow', raised: false, mode: 'shadow', reasons: [] }, runId, simulated: runId !== null
   };
 }

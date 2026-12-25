@@ -13,8 +13,10 @@ export const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isF
 export const BEHAVIOUR_VERSION = DEFS.version;
 export const BEHAVIOUR_FEATURE_IDS = Object.freeze(DEFS.features.map(f => f.id));
 export const FAMILIES = Object.freeze(['testing', 'scalping', 'promo_abuse', 'reselling']);
+/** Counts of a whole group of linked principals. A single checkout does not know them, so live they are missing. */
+const GROUP_COUNTS = Object.freeze(Object.keys(DEFS.groupCounts));
 /** Counts a family condition may use although the model does not: `raw` carries them after the features. */
-const SUPPORT_COUNTS = Object.freeze(['operator_principals']);
+const SUPPORT_COUNTS = Object.freeze(['operator_principals', ...GROUP_COUNTS]);
 const WINDOWS = [...new Set(Object.values(DEFS.counters).map(c => c.window))];
 const DAY_MINUTES = 24 * 60;
 
@@ -23,7 +25,8 @@ const isPositive = (n) => Number.isFinite(n) && n > 0;
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
 const isConditions = (c) => isObject(c) && Object.keys(c).length > 0
   && Object.entries(c).every(([id, min]) => (BEHAVIOUR_FEATURE_IDS.includes(id) || SUPPORT_COUNTS.includes(id)) && isPositive(min));
-const isFamily = (f) => isObject(f) && isConditions(f.all) && (f.any === undefined || isConditions(f.any));
+/** Patterns; each has a condition that a single checkout can be asked about. */
+const isFamily = (f) => Array.isArray(f) && f.length > 0 && f.every(p => isConditions(p) && !Object.keys(p).every(id => GROUP_COUNTS.includes(id)));
 
 const accepted = new WeakSet();
 /** The config itself, frozen; throws behaviour_config_invalid. Other fields are the wiring's own. */
@@ -81,7 +84,7 @@ export function behaviourFeatures(input) {
     n[id] = v !== null && ok(v) ? v : null;
   };
   if (!isObject(counts)) codes.add('counts_invalid');
-  for (const id of Object.keys(DEFS.counters)) read(counts, id, isCount, 'counts_invalid');
+  for (const id of [...Object.keys(DEFS.counters), ...GROUP_COUNTS]) read(counts, id, isCount, 'counts_invalid');
   for (const id of ['answered', 'declined']) read(facts, id, isCount, 'facts_invalid');
   read(facts, 'mandateHeadroom', v => Number.isFinite(v) && v >= 0 && v <= 1, 'facts_invalid');
   const raw = {};
@@ -98,15 +101,19 @@ export function behaviourFeatures(input) {
 
 export const toVector = (raw) => BEHAVIOUR_FEATURE_IDS.map(id => (Number.isFinite(raw?.[id]) ? raw[id] : DEFS.missing));
 
-/** How far each abuse family is met: the smallest of its conditions' value / threshold, clipped to 1. Of `any` the best one
- *  counts. A missing value is 0, so a family that needs it is not met. */
+/** How far each abuse family is met at one checkout. A family has one or more patterns; a pattern is met when all its conditions
+ *  are, and its value is the smallest of their value / threshold, clipped to 1; the family has the best pattern's. A missing value
+ *  counts as 0. Only a missing group count is left out of `value`, and keeps the pattern from being met: a single checkout can
+ *  have the value 1 and still not be `met`, because only the farm job sees the group. */
 export function familyEvidence(raw, config) {
   const { families } = assertBehaviourConfig(config);
-  const ratios = (conditions) => Object.entries(conditions).map(([id, min]) => (Number.isFinite(raw?.[id]) ? raw[id] / min : 0));
-  return Object.fromEntries(FAMILIES.map(name => {
-    const { all, any } = families[name];
-    const lowest = Math.min(...ratios(all), ...(any ? [Math.max(...ratios(any))] : []));
-    return [name, { value: Math.min(1, lowest), met: lowest >= 1 }];
+  const ratio = ([id, min]) => (Number.isFinite(raw?.[id]) ? raw[id] / min : 0);
+  const unknownGroup = ([id]) => GROUP_COUNTS.includes(id) && !Number.isFinite(raw?.[id]);
+  const lowest = (conditions) => Math.min(...conditions.map(ratio));
+  return Object.fromEntries(FAMILIES.map((name) => {
+    const patterns = families[name].map(Object.entries);
+    const value = Math.max(...patterns.map(p => lowest(p.filter(c => !unknownGroup(c)))));
+    return [name, { value: Math.min(1, value), met: patterns.some(p => lowest(p) >= 1) }];
   }));
 }
 

@@ -188,12 +188,12 @@ describe('the life of a farm', () => {
   });
   it('a new rule version closes no farm by itself: one it does not find stays under its old version until it is stale', async () => {
     const w = await farmWorld(); await w.store(testingRows('a')); await w.farms.tick();
-    const [old] = w.campaigns(); const strict = (version) => farmConfigOf({ ...rawConfig('kya-farm-v1'), minPrincipals: 50, version }, rawConfig('kya-behaviour-v1'));
+    const [old] = w.campaigns(); const strict = (version) => farmConfigOf({ ...rawConfig('kya-farm-v2'), minPrincipals: 50, version }, rawConfig('kya-behaviour-v2'));
     w.farms.config = strict('kya-farm-v99');
     await w.farms.tick();
     expect(w.campaigns()).toEqual([old]);
     // the farm rule has the same version, the behaviour families another one
-    const earlier = { ...old, version: 'kya-farm-v1-kya-behaviour-v99' }; await w.k3.stores.campaigns.put(earlier); w.farms.config = strict('kya-farm-v1');
+    const earlier = { ...old, version: 'kya-farm-v2-kya-behaviour-v99' }; await w.k3.stores.campaigns.put(earlier); w.farms.config = strict('kya-farm-v2');
     await w.farms.tick();
     expect(w.campaigns()).toEqual([earlier]);
     w.advance(25 * HOUR); await w.farms.tick();
@@ -202,7 +202,7 @@ describe('the life of a farm', () => {
   it('a farm that a new version still finds goes on under that version', async () => {
     const w = await farmWorld(); await w.store(testingRows('a')); await w.farms.tick();
     const [{ campaignId, version }] = w.campaigns();
-    w.farms.config = farmConfigOf({ ...rawConfig('kya-farm-v1'), version: 'kya-farm-v99' }, rawConfig('kya-behaviour-v1'));
+    w.farms.config = farmConfigOf({ ...rawConfig('kya-farm-v2'), version: 'kya-farm-v99' }, rawConfig('kya-behaviour-v2'));
     await w.farms.tick();
     expect(w.campaigns()).toMatchObject([{ campaignId, status: 'ACTIVE' }]);
     expect(w.campaigns()[0].version).not.toBe(version);

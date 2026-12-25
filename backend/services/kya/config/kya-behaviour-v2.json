@@ -1,0 +1,22 @@
+{
+  "version": "kya-behaviour-v2",
+  "note": "Plan K3 Tasks 2 and 2b. Windows and thresholds of the behaviour features (defined in agents/core/agent-identity/behaviour-features.json, same version). A checkout below `smallAmountCents` is small. A family is a list of patterns: it is met when every condition of one pattern holds at one checkout. First pattern of the last three families: a shared device, and more than one shared destination (`shared_destinations`, known to the farm job only), which one home or one office does not have. Second pattern: no shared device seen, but a shared instrument, more people than a household and hardly anything bought that does not sell on. Chosen on the development seeds 2200-2239; the reasons and the effect of each value are in the report of Task 2b. `day` must stay 1440: the burst feature divides by 24 hours. `sale`: how long a sale of scarce goods lasts.",
+  "smallAmountCents": 500,
+  "windowMinutes": { "burst": 10, "hour": 60, "sale": 180, "day": 1440, "sharing": 10080 },
+  "families": {
+    "testing": [
+      { "instruments_per_device": 5, "declined_share": 0.3, "principals_per_device": 3 }
+    ],
+    "scalping": [
+      { "resale_share": 0.5, "counterparty_focus": 0.5, "principals_per_device": 3, "shared_destinations": 2 },
+      { "resale_share": 0.8, "counterparty_focus": 0.5, "principals_per_instrument": 3, "operator_principals": 6 }
+    ],
+    "promo_abuse": [
+      { "promo_principals": 4, "principals_per_device": 3, "shared_destinations": 2 }
+    ],
+    "reselling": [
+      { "resale_share": 0.5, "principals_per_destination": 3, "principals_per_device": 3, "shared_destinations": 2 },
+      { "resale_share": 0.8, "principals_per_destination": 3, "principals_per_instrument": 3, "operator_principals": 6 }
+    ]
+  }
+}
