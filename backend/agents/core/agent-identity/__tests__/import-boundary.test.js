@@ -54,6 +54,11 @@ describe('agent-identity import boundary', () => {
       "const c = await import('node:crypto');", 'const here = import.meta.url;'
     ]) expect(found(source), source).toEqual([]);
   });
+  it('scans the K3 rules, which speak of instruments, never of cards', () => {
+    const k3 = ['behaviour-features.js', 'behaviour-features.json', 'farm-detect.js', 'reputation.js'].map(f => path.join(CORE, f));
+    expect(listSourceFiles(CORE)).toEqual(expect.arrayContaining(k3));
+    expect(k3.filter(f => /card/i.test(readFileSync(f, 'utf8')))).toEqual([]);
+  });
   it('never names buyers, sellers, merchants or the marketplace (.js and .json)', () => {
     expect(listSourceFiles(CORE).filter(f => DOMAIN_WORDS.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f))).toEqual([]);
     expect(DOMAIN_WORDS.test('const Merchant = 1')).toBe(true);

@@ -1,0 +1,42 @@
+{
+  "version": "kya-behaviour-v1",
+  "note": "The one definition of the behaviour features (plan K3 Task 2). `features` is in model input order; a missing value is `missing` in the vector and 0 as a signal. A share is numerator / denominator and needs `minObservations` in `observed`. A counter is the number of distinct members seen with one key inside a window; windows are named, their minutes are in the wiring's config. A signal is value / `full`, clipped to 0..1 (`invert`: 1 minus that).",
+  "missing": -1,
+  "minObservations": 5,
+  "counters": {
+    "agent_10m": { "key": "agent", "member": "checkout", "window": "burst" },
+    "agent_24h": { "key": "agent", "member": "checkout", "window": "day" },
+    "agent_60m": { "key": "agent", "member": "checkout", "window": "hour" },
+    "agent_small_60m": { "key": "agent", "member": "checkout", "window": "hour", "smallAmountOnly": true },
+    "range_instruments": { "key": "operatorRange", "member": "instrument", "window": "hour" },
+    "principal_instruments": { "key": "principal", "member": "instrument", "window": "day" },
+    "instrument_principals": { "key": "operatorInstrument", "member": "principal", "window": "sharing" },
+    "device_principals": { "key": "operatorDevice", "member": "principal", "window": "sharing" },
+    "destination_principals": { "key": "operatorDestination", "member": "principal", "window": "sharing" },
+    "operator_60m": { "key": "operator", "member": "checkout", "window": "hour" },
+    "operator_counterparty_60m": { "key": "operatorCounterparty", "member": "checkout", "window": "hour" },
+    "operator_24h": { "key": "operator", "member": "checkout", "window": "day" },
+    "operator_resale_24h": { "key": "operator", "member": "resaleCheckout", "window": "day" },
+    "promo_principals": { "key": "operatorPromo", "member": "principal", "window": "day" },
+    "promo_instruments": { "key": "operatorPromo", "member": "instrument", "window": "day" },
+    "promo_checkouts": { "key": "operatorPromo", "member": "checkout", "window": "day" },
+    "operator_principals": { "key": "operator", "member": "principal", "window": "day" },
+    "operator_new_principals": { "key": "operator", "member": "newPrincipal", "window": "day" }
+  },
+  "features": [
+    { "id": "agent_burst", "type": "burst", "numerator": "agent_10m", "denominator": "agent_24h", "observed": "agent_24h", "full": 10, "meaning": "agent checkouts in 10 min / (own 24 h hourly mean + 1)" },
+    { "id": "range_instruments", "type": "count", "count": "range_instruments", "full": 8, "meaning": "distinct instruments in one issuer range, per operator, 60 min" },
+    { "id": "small_share", "type": "share", "numerator": "agent_small_60m", "denominator": "agent_60m", "observed": "agent_60m", "full": 1, "meaning": "small checkouts / all, per agent, 60 min" },
+    { "id": "declined_share", "type": "share", "numerator": "declined", "denominator": "answered", "observed": "answered", "full": 1, "meaning": "declined / answered checkouts, per operator, 24 h (facts)" },
+    { "id": "instruments_per_principal", "type": "count", "count": "principal_instruments", "full": 5, "meaning": "distinct instruments used by the principal, 24 h" },
+    { "id": "principals_per_instrument", "type": "count", "count": "instrument_principals", "full": 3, "meaning": "distinct principals on the instrument, per operator, 7 d" },
+    { "id": "principals_per_device", "type": "count", "count": "device_principals", "full": 3, "meaning": "distinct principals on the device, per operator, 7 d" },
+    { "id": "principals_per_destination", "type": "count", "count": "destination_principals", "full": 5, "meaning": "distinct principals on the destination, per operator, 7 d" },
+    { "id": "counterparty_focus", "type": "share", "numerator": "operator_counterparty_60m", "denominator": "operator_60m", "observed": "operator_60m", "full": 1, "meaning": "operator checkouts at this counterparty / all operator checkouts, 60 min" },
+    { "id": "resale_share", "type": "share", "numerator": "operator_resale_24h", "denominator": "operator_24h", "observed": "operator_24h", "full": 1, "meaning": "resale-class checkouts / all, per operator, 24 h" },
+    { "id": "promo_principals", "type": "count", "count": "promo_principals", "full": 5, "meaning": "distinct principals redeeming the promo code, per operator, 24 h" },
+    { "id": "promo_infra_ratio", "type": "ratio", "numerator": "promo_principals", "denominator": "promo_instruments", "observed": "promo_checkouts", "full": 2.5, "meaning": "promo principals / distinct instruments redeeming that code, 24 h; observed: its redemptions" },
+    { "id": "new_principal_share", "type": "share", "numerator": "operator_new_principals", "denominator": "operator_principals", "observed": "operator_principals", "full": 1, "meaning": "principals enrolled under 24 h / principals seen, per operator, 24 h" },
+    { "id": "mandate_headroom", "type": "fact", "fact": "mandateHeadroom", "full": 1, "invert": true, "meaning": "unspent share of the mandate's cumulative cap (K2)" }
+  ]
+}

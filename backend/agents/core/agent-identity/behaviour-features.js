@@ -1,0 +1,154 @@
+// backend/agents/core/agent-identity/behaviour-features.js
+/** Behaviour features of an operator's agents (plan K3 Task 2, ruling R3): ratios and distinct counts, never raw volume.
+ *  behaviour-features.json is the one definition, also read by the model trainer. Live, the counts come from a counter store fed
+ *  with counterPlan and counterInputOf; for stored rows countsOfRows recomputes the same counts, so both ways use the same
+ *  formulas (behaviourFeatures) and the same thresholds (familyEvidence). Pure: no clock, config passed in. A bad config
+ *  throws; bad input gives a missing value and a code. */
+import { readFileSync } from 'fs';
+
+const DEFS = JSON.parse(readFileSync(new URL('./behaviour-features.json', import.meta.url), 'utf8'));
+const fault = (code) => Object.assign(new Error(code), { code });
+export const deepFreeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.values(o).forEach(deepFreeze); Object.freeze(o); } return o; };
+
+export const BEHAVIOUR_VERSION = DEFS.version;
+export const BEHAVIOUR_FEATURE_IDS = Object.freeze(DEFS.features.map(f => f.id));
+export const FAMILIES = Object.freeze(['testing', 'scalping', 'promo_abuse', 'reselling']);
+/** Counts a family condition may use although the model does not: `raw` carries them after the features. */
+const SUPPORT_COUNTS = Object.freeze(['operator_principals']);
+const WINDOWS = [...new Set(Object.values(DEFS.counters).map(c => c.window))];
+const DAY_MINUTES = 24 * 60;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isPositive = (n) => Number.isFinite(n) && n > 0;
+const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+const isConditions = (c) => isObject(c) && Object.keys(c).length > 0
+  && Object.entries(c).every(([id, min]) => (BEHAVIOUR_FEATURE_IDS.includes(id) || SUPPORT_COUNTS.includes(id)) && isPositive(min));
+const isFamily = (f) => isObject(f) && isConditions(f.all) && (f.any === undefined || isConditions(f.any));
+
+const accepted = new WeakSet();
+/** The config itself, frozen; throws behaviour_config_invalid. Other fields are the wiring's own. */
+export function assertBehaviourConfig(c) {
+  if (accepted.has(c)) return c;
+  if (!isObject(c) || c.version !== BEHAVIOUR_VERSION || !Number.isSafeInteger(c.smallAmountCents) || c.smallAmountCents <= 0
+    || !isObject(c.windowMinutes) || !WINDOWS.every(w => Number.isSafeInteger(c.windowMinutes[w]) && c.windowMinutes[w] > 0)
+    || c.windowMinutes.day !== DAY_MINUTES   // the burst divides the day's count by 24
+    || !isObject(c.families) || Object.keys(c.families).sort().join() !== [...FAMILIES].sort().join() || !Object.values(c.families).every(isFamily)) throw fault('behaviour_config_invalid');
+  accepted.add(deepFreeze(c));
+  return c;
+}
+
+/** What to count, as a counter store's seeds: distinct `member`s per `key`, both names of counterInputOf's keys. */
+export function counterPlan(config) {
+  const { windowMinutes } = assertBehaviourConfig(config);
+  return Object.fromEntries(Object.entries(DEFS.counters).map(([id, { window, ...c }]) => [id, { ...c, windowMinutes: windowMinutes[window] }]));
+}
+
+/** One checkout as counter input. A value the row does not have gives null: nothing is counted under it. */
+export function counterInputOf(row, config) {
+  const { smallAmountCents } = assertBehaviourConfig(config);
+  const { operatorId, principalKey: principal = null, instrumentKey: instrument = null, checkoutId: checkout = null } = row;
+  const own = (key) => (operatorId && key ? `${operatorId}|${key}` : null);
+  return {
+    keys: {
+      agent: row.agentId ?? null, operator: operatorId ?? null, principal, instrument, checkout,
+      operatorInstrument: own(instrument), operatorDevice: own(row.deviceKey), operatorDestination: own(row.destinationKey),
+      operatorRange: own(row.issuerRangeKey), operatorCounterparty: own(row.counterpartyKey), operatorPromo: own(row.promoKey),
+      resaleCheckout: row.resale === true ? checkout : null, newPrincipal: row.principalNew === true ? principal : null
+    },
+    small: Number.isFinite(row.amountCents) && row.amountCents < smallAmountCents
+  };
+}
+
+function valueOf(f, n) {
+  if (f.type === 'fact') return n[f.fact];
+  if (f.type === 'count') return n[f.count];
+  const [top, bottom, observed] = [n[f.numerator], n[f.denominator], n[f.observed]];
+  if (top === null || bottom === null || observed === null || observed < DEFS.minObservations) return null;
+  if (f.type === 'burst') return top / (bottom / 24 + 1);
+  if (bottom === 0) return null;
+  return f.type === 'share' ? Math.min(1, top / bottom) : top / bottom;
+}
+
+/** `counts` by counter id, `facts` { answered, declined, mandateHeadroom }. `raw` holds the features in file order, then the
+ *  counts only the families use. */
+export function behaviourFeatures({ counts, facts } = {}) {
+  const codes = new Set();
+  const n = {};
+  const read = (from, id, ok, code) => {
+    const v = from?.[id] ?? null;
+    if (v !== null && !ok(v)) codes.add(code);
+    n[id] = v !== null && ok(v) ? v : null;
+  };
+  if (!isObject(counts)) codes.add('counts_invalid');
+  for (const id of Object.keys(DEFS.counters)) read(counts, id, isCount, 'counts_invalid');
+  for (const id of ['answered', 'declined']) read(facts, id, isCount, 'facts_invalid');
+  read(facts, 'mandateHeadroom', v => Number.isFinite(v) && v >= 0 && v <= 1, 'facts_invalid');
+  const raw = {};
+  const signals = {};
+  for (const f of DEFS.features) {
+    const v = valueOf(f, n);
+    raw[f.id] = v;
+    const share = v === null ? 0 : Math.min(1, v / f.full);
+    signals[f.id] = v !== null && f.invert ? 1 - share : share;
+  }
+  for (const id of SUPPORT_COUNTS) raw[id] = n[id];
+  return { raw, signals, codes: [...codes].sort() };
+}
+
+export const toVector = (raw) => BEHAVIOUR_FEATURE_IDS.map(id => (Number.isFinite(raw?.[id]) ? raw[id] : DEFS.missing));
+
+/** How far each abuse family is met: the smallest of its conditions' value / threshold, clipped to 1. Of `any` the best one
+ *  counts. A missing value is 0, so a family that needs it is not met. */
+export function familyEvidence(raw, config) {
+  const { families } = assertBehaviourConfig(config);
+  const ratios = (conditions) => Object.entries(conditions).map(([id, min]) => (Number.isFinite(raw?.[id]) ? raw[id] / min : 0));
+  return Object.fromEntries(FAMILIES.map(name => {
+    const { all, any } = families[name];
+    const lowest = Math.min(...ratios(all), ...(any ? [Math.max(...ratios(any))] : []));
+    return [name, { value: Math.min(1, lowest), met: lowest >= 1 }];
+  }));
+}
+
+/** For every row (sorted by ts) the distinct members under the row's own key in the window that ends at the row; rows of the
+ *  same instant see each other. No entry where the row has no key. */
+function countPerRow(rows, inputs, counters) {
+  const out = rows.map(() => ({}));
+  const times = rows.map(r => Date.parse(r.ts));
+  for (const [id, c] of Object.entries(counters)) {
+    const windowMs = c.windowMinutes * 60000;
+    const byKey = new Map();   // key -> { last: member -> its latest time, queue: [time, member], head }
+    for (let start = 0, end; start < rows.length; start = end) {
+      for (end = start; end < rows.length && times[end] === times[start]; end++) {
+        const { keys, small } = inputs[end];
+        const key = keys[c.key];
+        const member = keys[c.member];
+        if (!key || !member || (c.smallAmountOnly && !small)) continue;
+        if (!byKey.has(key)) byKey.set(key, { last: new Map(), queue: [], head: 0 });
+        const s = byKey.get(key);
+        s.last.set(member, times[end]);
+        s.queue.push([times[end], member]);
+      }
+      for (let i = start; i < end; i++) {
+        const key = inputs[i].keys[c.key];
+        if (!key) continue;
+        const s = byKey.get(key);
+        while (s && s.head < s.queue.length && s.queue[s.head][0] < times[i] - windowMs) {
+          const [t, member] = s.queue[s.head++];
+          if (s.last.get(member) === t) s.last.delete(member);
+        }
+        out[i][id] = s?.last.size ?? 0;
+      }
+    }
+  }
+  return out;
+}
+
+/** The counts of counterPlan at every row, as a counter store would have answered them. `rows` sorted by ts. */
+export const countsOfRows = (rows, config) => countPerRow(rows, rows.map(r => counterInputOf(r, config)), counterPlan(config));
+
+/** { answered, declined } at every row: the operator's checkouts of 24 h with a known outcome. `rows` sorted by ts. */
+export function factsOfRows(rows, config) {
+  const windowMinutes = assertBehaviourConfig(config).windowMinutes.day;
+  const inputs = rows.map(r => ({ keys: { operator: r.operatorId, answered: typeof r.declined === 'boolean' ? r.checkoutId : null, declined: r.declined === true ? r.checkoutId : null } }));
+  return countPerRow(rows, inputs, { answered: { key: 'operator', member: 'answered', windowMinutes }, declined: { key: 'operator', member: 'declined', windowMinutes } });
+}

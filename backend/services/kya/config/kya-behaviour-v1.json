@@ -1,0 +1,12 @@
+{
+  "version": "kya-behaviour-v1",
+  "note": "Plan K3 Task 2. Windows and thresholds of the behaviour features (defined in agents/core/agent-identity/behaviour-features.json, same version). A checkout below `smallAmountCents` is small. A family is met when every condition of `all` and one of `any` reaches its value. Starting values, tuned on the calibration seeds 3101-3106 only, one round. `day` must stay 1440: the burst feature divides by 24 hours.",
+  "smallAmountCents": 500,
+  "windowMinutes": { "burst": 10, "hour": 60, "day": 1440, "sharing": 10080 },
+  "families": {
+    "testing": { "all": { "range_instruments": 8, "small_share": 0.8, "declined_share": 0.3 } },
+    "scalping": { "all": { "counterparty_focus": 0.6, "resale_share": 0.6, "operator_principals": 6 }, "any": { "principals_per_instrument": 3, "principals_per_device": 3 } },
+    "promo_abuse": { "all": { "promo_principals": 5, "promo_infra_ratio": 2.5, "new_principal_share": 0.6 } },
+    "reselling": { "all": { "principals_per_destination": 5, "resale_share": 0.6, "principals_per_instrument": 3 } }
+  }
+}
