@@ -1,7 +1,7 @@
 // backend/services/kya/liability/service.js
 /** One case per disputed agent purchase: who might carry the loss, who a person decided it is, and the money that moved for it (plan K4
  *  Task 4). The rules propose; only a person confirms, and only a person moves money. Two people wherever K4's ruling 6 asks for them:
- *  another party than the proposed one, or anything after a reopening, needs two different reviewers within 24 hours; nobody who
+ *  another party than the proposed one, the account holder (review-rule.js, U32), or anything after a reopening, needs two different reviewers within 24 hours; nobody who
  *  confirmed takes the money, and nobody who took it gives it back. Who a reviewer is comes from the caller's token.
  *  Money: the intent is stored before the ledger is written, the ledger's ids come from the case and the number of the recovery, and
  *  the row is finished last. So whatever fails in between, the same click finishes the same posting once. Until the debit is in the
@@ -23,6 +23,7 @@ import { CLIENT_REF_RE } from '../ids.js';
 import { LIABILITY_ID_PREFIX, LIABILITY_STATUSES } from '../k4-tables.js';
 import { KYA_AUDIT_TYPES, OPERATOR_ID_RE, SECOND_REVIEW_TTL_MS, safeErrorCode } from '../constants.js';
 import { centsOf, postingKeyFor } from './reserve-ledger.js';
+import { LIABILITY_REVIEW } from './review-rule.js';
 
 export const SWEEP_EVERY_MS = 60000;
 export const FIRST_SWEEP_MS = 30000;
@@ -51,8 +52,8 @@ const holdsMoney = (row) => row.status === 'recovered' || (row.status === 'confi
 export class LiabilityService {
   /** evidence.forLiability(dispute) -> { facts, refs }; disputes.get(id) / .listAgentDisputes(): the injected Payments reader;
    *  requests: KYA's request log, which knows every run there was; without it no case of a run is swept. */
-  constructor({ store, operators, requests = null, evidence, disputes, ledger, riskEvents = null, getAudit = () => null, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { store, operators, requests, evidence, disputes, ledger, riskEvents, getAudit, clock, log });
+  constructor({ store, operators, requests = null, evidence, disputes, ledger, riskEvents = null, reviewRule = LIABILITY_REVIEW, getAudit = () => null, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { store, operators, requests, evidence, disputes, ledger, riskEvents, reviewRule, getAudit, clock, log });
     this.withLock = createKeyedLock();
     this.stats = { proposed: 0, refreshed: 0, confirmed: 0, recovered: 0, reversed: 0, reopened: 0, adopted: 0, attention: 0, reserveNegative: 0, riskEventsFailed: 0, riskEventsCapped: 0, sweeps: 0, sweepFailed: 0, lastFailureCode: null };
     this.earlierRuns = null;   // the runs there were when this process began; null: not known yet
@@ -145,7 +146,7 @@ export class LiabilityService {
       if (override && reasonCode !== 'override_documented') refuse('override_reason_required', 400);
       const said = { party, proposed: row.proposal.party, rule: row.proposal.rule, reasonCode };
       let first = null;
-      if (override || row.reopened) {
+      if (override || row.reopened || this.reviewRule.twoReviewersFor.includes(party)) {
         first = this._firstApproval(row, party);
         if (!first) {
           await this._save({ ...row, pendingApproval: { party, version: row.version, reviewerId, reasonCode, at: this._now() } }, 'first_approval', reviewerId, { party });

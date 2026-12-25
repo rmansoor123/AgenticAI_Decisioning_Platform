@@ -190,7 +190,7 @@ describe('the smaller points', () => {
   it('M6: cases no money can move for are looked at in turn, a limited number per sweep, and each in the end', async () => {
     const many = SLOW_PER_SWEEP * 2 + 7; w = liabilityWorld({ dbRef }); await w.operator();
     for (let i = 0; i < many; i++) { const x = w.dispute(i); w.facts[x.disputeId] = { ...OUTSIDE, codes: ['reservation_ok'], scope: 'in_scope', reservation: 'settled', compared: { ...OUTSIDE.compared, counterparty: 'same' } }; }
-    await w.svc.sweep(); for (const x of w.disputes) await w.confirm(x, ANA, 'principal');
+    await w.svc.sweep(); for (const x of w.disputes) { await w.confirm(x, ANA, 'principal'); await w.confirm(x, BEN, 'principal'); }
     for (const x of w.disputes) w.facts[x.disputeId] = CHANGED;
     const flagged = async () => (await Promise.all(w.disputes.map(x => w.row(x)))).filter(r => r.attention === 'inputs_changed').length;
     const seen = []; for (let i = 0; i < 3; i++) { await w.svc.sweep(); seen.push(await flagged()); }

@@ -14,6 +14,9 @@ export const LIABILITY_LIMITS = Object.freeze([
   { code: 'reputation_counts_every_lost_dispute', text: 'A lost dispute on a verified agent purchase lowers the reputation of its operator whoever caused it, friendly fraud included. What is confirmed here adds nothing to that and takes nothing back.' },
   { code: 'reviewer_ids_are_not_people', text: 'Two or three different reviewers means different reviewer ids. If one person holds two of them, this cannot be seen here: give each person one token.' }
 ].map(Object.freeze));
+const ACCOUNT_HOLDER_LIMIT = Object.freeze({ code: 'account_holder_needs_two_reviewers', text: 'A proposal that names the account holder needs two different reviewers within 24 hours. The system cannot tell a manipulated agent from an honest one, so an account holder whose agent was deceived can be named here.' });
+/** With the reason for the second reviewer while that rule is on (ruling U32). */
+const limitsOf = (service) => [...LIABILITY_LIMITS, ...(service.reviewRule.twoReviewersFor.includes('principal') ? [ACCOUNT_HOLDER_LIMIT] : [])];
 
 /** The running liability part, or why there is none (503). */
 export function liabilityOf(getRuntime) {
@@ -74,7 +77,7 @@ export async function readCase({ service, liabilityId, nowMs }) {
     recovery: c.recovery ? recoveryView(c.recovery) : null, dispute: dispute ? disputeView(dispute) : null,
     reserve: c.operatorId ? { balanceCents: await service.reserveOf(c.operatorId) } : null,
     history: (c.history ?? []).map(({ action, by, at, party, reasonCode, code }) => ({ action, by, at, ...(party ? { party } : {}), ...(reasonCode ? { reasonCode } : {}), ...(code ? { code } : {}) })),
-    limits: LIABILITY_LIMITS
+    limits: limitsOf(service)
   };
 }
 
@@ -99,6 +102,6 @@ export async function summarise({ service }) {
     attention: cases.filter(c => c.attention).length, reservesBelowZero: { operators: new Set(overdrawn.map(c => c.recovery.operatorId)).size, cases: overdrawn.length },
     grossCents, recoveredCents, reversedCents, netCents: grossCents - recoveredCents + reversedCents,
     byParty: group(cases.filter(c => c.confirmed), c => c.confirmed.party), byProposedParty: group(cases, c => c.proposal.party ?? 'nobody'), byRule: group(cases, c => c.proposal.rule),
-    limits: LIABILITY_LIMITS
+    limits: limitsOf(service)
   };
 }

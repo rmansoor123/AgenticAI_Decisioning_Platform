@@ -105,7 +105,7 @@ describe('what is shown', () => {
     expect(data).toMatchObject({ disputeId: d.disputeId, evidence: 'same', proposal: { party: 'operator' }, dispute: { state: 'lost', settled: true, amountCents: 4999, loss: { amountCents: 4999, posted: true } }, reserve: { balanceCents: 0 }, history: [{ action: 'proposed', by: 'system' }] });
     expect(data).not.toHaveProperty('runId'); expect(data.dispute).not.toHaveProperty('purchase');
     expect(data.proposal.text.length).toBeGreaterThan(10);
-    expect(data.limits.map(l => l.code)).toEqual(['proposal_is_not_a_decision', 'reputation_counts_every_lost_dispute', 'reviewer_ids_are_not_people']);
+    expect(data.limits.map(l => l.code)).toEqual(['proposal_is_not_a_decision', 'reputation_counts_every_lost_dispute', 'reviewer_ids_are_not_people', 'account_holder_needs_two_reviewers']);
     w.facts[d.disputeId] = { ...OUTSIDE, hijackSignal: true, codes: [], scope: 'in_scope' };
     expect((await get(`/liability/${idOf(d)}`)).body.data).toMatchObject({ evidence: 'changed', proposal: { party: 'operator' } });
     w.facts[d.disputeId] = new Error('SECRET');
@@ -209,6 +209,11 @@ describe('the sums and displays, one by one', () => {
     const first = (await get('/liability?limit=2')).body.data; const second = (await get(`/liability?limit=2&cursor=${encodeURIComponent(first.nextCursor)}`)).body.data;
     expect([first.cases.length, second.cases.length, second.nextCursor]).toEqual([2, 2, null]);
     expect((await get('/liability?limit=4')).body.data.nextCursor).toBeNull();
+  });
+  it('U32: the limits say why an account holder is named by two reviewers only, on every read, and not when the rule is switched off', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); const code = 'account_holder_needs_two_reviewers';
+    for (const { limits } of [await summary(), await detail(d)]) expect(limits.find(l => l.code === code).text).toMatch(/cannot tell a manipulated agent from an honest one/);
+    w.svc.reviewRule = { twoReviewersFor: [] }; expect((await summary()).limits.map(l => l.code)).not.toContain(code);
   });
   it('U31: the limits say that a reviewer id is not a person', async () => {
     const { limits } = await summary(); expect(limits.find(l => l.code === 'reviewer_ids_are_not_people').text).toMatch(/one person.*two/i);

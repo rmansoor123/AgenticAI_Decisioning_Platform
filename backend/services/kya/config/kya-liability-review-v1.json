@@ -1,0 +1,5 @@
+{
+  "version": "kya-liability-review-v1",
+  "note": "Parties whose proposal two different reviewers must confirm (plan K4 ruling U32). The principal is one: the system cannot tell a manipulated agent from an honest one. [] means one reviewer for every proposal; an override and a reopened case always need two.",
+  "twoReviewersFor": ["principal"]
+}
