@@ -29,6 +29,8 @@ export const ID_FIELD = Object.freeze({
 const PK = { ...KYA_TABLES, ...KYA_K2_TABLES };
 const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value
 const isText = (v) => typeof v === 'string' && v !== '';
+/** The fields a subject's list can also be filtered on. */
+const FILTER_FIELDS = Object.freeze(['result']);
 const X_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MASK_RE = /^[A-Za-z0-9_-]{4}…[A-Za-z0-9_-]{4}$/;   // first 4 and last 4 characters of a principal id (BYR-…GHIJ)
 
@@ -113,12 +115,15 @@ export class KyaStore {
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }
-  /** One subject's rows since a time: one query, at most `limit` rows. */
-  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs } = {}) {
-    if (!isText(value) || !isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
+  /** One subject's rows since a time: one query, at most `limit` rows. `where` ({ result }) is part of the query, so the limit
+   *  counts matching rows only. */
+  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs, where = {} } = {}) {
+    const filters = Object.entries(where);
+    if (!isText(value) || !isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1 || !filters.every(([f, v]) => FILTER_FIELDS.includes(f) && isText(v))) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);
-    const rows = await this._read(this.getDb().query(this.table, `data->>'${field}' = ? AND data->>'ts' >= ?`, [value, sinceIso], limit + 1), timeoutMs);
-    const data = rows.map(rowData).filter(r => r && r[field] === value && String(r.ts) >= sinceIso);
+    const sql = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...filters.map(([f]) => `data->>'${f}' = ?`)].join(' AND ');
+    const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...filters.map(([, v]) => v)], limit + 1), timeoutMs);
+    const data = rows.map(rowData).filter(r => r && r[field] === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => r[f] === v));
     return { rows: data.slice(0, limit), truncated: rows.length > limit };
   }
   listByAgentSince(agentId, sinceIso, limit, opts) { return this._listBySince('agentId', agentId, sinceIso, limit, opts); }

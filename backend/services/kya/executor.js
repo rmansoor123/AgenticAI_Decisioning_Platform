@@ -8,8 +8,9 @@
  * Modes and kill switch are read once per decision. Only an executed REFUSE or STEPUP changes the decision. RESTRICT is a
  * recommendation in every mode: at block it is review_queued, and the executor keeps only the actions store, so it could not
  * change an operator. One row per subject and policy (RESTRICT: per operator and UTC day); the first one stands and a
- * redelivery answers from it. Decisions run one at a time, because the store's put is an upsert, each at most `timeoutMs`; a
- * timed-out run starts no further write. A stored row is always audited, also when its write outlived the timeout.
+ * redelivery answers from it, whatever the mode is by then. Decisions run one at a time, because the store's put is an upsert,
+ * each at most `timeoutMs`; a timed-out run starts no further write. A write that outlives the timeout can still land, so until
+ * it settles its action is not decided again (action_write_pending: the caller retries). A stored row is always audited.
  */
 import { notifyAudit } from '../../agents/core/safety/governance/notify.js';
 import { MODE_RANK } from '../../agents/core/safety/policy-registry.js';
@@ -47,6 +48,7 @@ export class KyaExecutor {
     this.rollup = { counts: {}, total: 0, since: null };
     this._withLock = createKeyedLock();
     this._depth = 0;
+    this._pending = new Map();   // action id -> its write, until that settles
   }
 
   _now() { return new Date(this.clock()).toISOString(); }
@@ -103,17 +105,18 @@ export class KyaExecutor {
 
   async _one(v, item, modes, ctx) {
     if (!Object.hasOwn(modes, item.policyId)) throw fault('policy_unknown');
-    const { mode, version, fallback } = modes[item.policyId];
-    if (isOff(mode)) { this.stats.policyOff++; return null; }
     const restrict = item.policyId === P.RESTRICT;
     if (!item.subjectId) throw fault('id_seed_invalid');
     const actionId = actionIdFor(restrict ? `${item.subjectId}:${v.ts.slice(0, 10)}` : item.subjectId, item.policyId);
     this._guard(ctx);
+    if (this._pending.has(actionId)) throw fault('action_write_pending');
     const stored = await this.actions.get(actionId);
     if (stored) { this.stats.deduped++; return stored; }
+    const { mode, version, fallback } = modes[item.policyId];
+    if (isOff(mode)) { this.stats.policyOff++; return null; }
     this._guard(ctx);
     const outcome = restrict && mode === 'block' ? 'review_queued' : OUTCOME_OF[mode];
-    const row = await this.actions.put({
+    const row = await this._put({
       actionId, verificationId: v.verificationId, checkoutId: v.checkoutId, subjectKind: item.subjectKind, subjectId: item.subjectId, policyId: item.policyId, policyVersion: version,
       mode, fallback, action: item.action, outcome, reasonCodes: [...item.reasonCodes], ts: v.ts, createdAt: this._now(), runId: v.runId ?? null, simulated: v.simulated === true
     });
@@ -123,6 +126,12 @@ export class KyaExecutor {
     return row;
   }
 
+  async _put(row) {
+    const write = this.actions.put(row);
+    this._pending.set(row.actionId, write);
+    try { return await write; } finally { this._pending.delete(row.actionId); }
+  }
+
   _guard(ctx) { if (ctx.aborted) throw fault('decide_timeout'); }
 
   /** A code only, never the message: it may hold a value. */
@@ -130,7 +139,7 @@ export class KyaExecutor {
     const code = safeErrorCode(err);
     this.stats.failed++;
     this.stats.lastFailureCode = code;
-    this.log(`[kya] action decision failed: ${code}`);
+    try { this.log(`[kya] action decision failed: ${code}`); } catch { /* a logger never breaks a decision */ }
     return { failed: code };
   }
 

@@ -115,11 +115,13 @@ describe('first decision wins', () => {
     const db = fakeQueryDb();
     const first = await run(make({ mode: 'block', db }));
     const before = JSON.stringify([...db.tables.get('kya_actions')]);
-    const again = make({ mode: 'shadow', db });
-    expect(await run(again)).toEqual(first);
-    expect(JSON.stringify([...db.tables.get('kya_actions')])).toBe(before);
-    expect(again.audit.record).not.toHaveBeenCalled();
-    expect(again.ex.status()).toMatchObject({ deduped: 3, decided: 0, rollupPending: 0 });
+    for (const mode of ['shadow', 'draft', 'retired']) {
+      const again = make({ mode, db });
+      expect(await run(again), mode).toEqual(first);
+      expect(JSON.stringify([...db.tables.get('kya_actions')])).toBe(before);
+      expect(again.audit.record).not.toHaveBeenCalled();
+      expect(again.ex.status()).toMatchObject({ deduped: 3, decided: 0, policyOff: 0, rollupPending: 0 });
+    }
     const shadowFirst = fakeQueryDb();
     await run(make({ mode: 'shadow', db: shadowFirst }));
     expect((await run(make({ mode: 'block', db: shadowFirst }))).decision).toBe('submit');
@@ -179,6 +181,42 @@ describe('a failure never throws and asks for a retry', () => {
     await new Promise(r => setTimeout(r, 10));
     expect(t.rows().map(r => r.policyId).sort()).toEqual([P.REFUSE, P.STEPUP]);   // the write already in flight landed; the next ones never started
     expect(t.audit.record.mock.calls.map(([e]) => e.summary.policyId).sort()).toEqual([P.REFUSE, P.STEPUP]);   // and a stored row is audited
+  });
+  it('a write that outlives its timeout is never overtaken: the retry waits for it and answers from its row', async () => {
+    const db = fakeQueryDb();
+    const insert = db.insert.bind(db);
+    let land;
+    db.insert = (...a) => new Promise((resolve) => { land = () => resolve(insert(...a)); });
+    let mode = 'block';
+    const t = make({ db, timeoutMs: 20, getRegistry: () => registry(mode) });
+    const refusal = { verification: INVALID, picked: pick(INVALID).slice(0, 1) };
+    expect(await t.ex.decide(refusal)).toEqual({ failed: 'decide_timeout' });
+    db.insert = insert;
+    mode = 'shadow';
+    expect(await t.ex.decide(refusal)).toEqual({ failed: 'action_write_pending' });
+    expect(t.rows()).toEqual([]);
+    land();
+    await new Promise(r => setTimeout(r, 5));
+    for (let i = 0; i < 2; i++) expect(await t.ex.decide(refusal)).toMatchObject({ decision: 'refuse', actions: [{ mode: 'block', outcome: 'executed' }] });
+    expect(t.rows()).toMatchObject([{ mode: 'block', outcome: 'executed' }]);
+    expect(t.audit.record.mock.calls.map(([e]) => [e.type, e.summary.mode])).toEqual([['kya.action_executed', 'block']]);
+    expect(t.ex.status()).toMatchObject({ decided: 1, wouldHave: 0, rollupPending: 0 });
+  });
+  it('a late write that fails frees its id: the retry decides anew', async () => {
+    const db = fakeQueryDb();
+    const insert = db.insert.bind(db);
+    let fail;
+    db.insert = () => new Promise((_, reject) => { fail = () => reject(new Error('x')); });
+    const t = make({ mode: 'block', db, timeoutMs: 20 });
+    expect(await run(t, UNVERIFIED)).toEqual({ failed: 'decide_timeout' });
+    db.insert = insert;
+    fail();
+    await new Promise(r => setTimeout(r, 5));
+    expect(await run(t, UNVERIFIED)).toMatchObject({ decision: 'confirm' });
+  });
+  it('a logger that throws does not make decide throw', async () => {
+    const t = make({ log: () => { throw new Error('x'); } });
+    expect(await t.ex.decide(null)).toEqual({ failed: 'decide_input_invalid' });
   });
   it('an audit that throws, rejects or is missing changes nothing but a counter', async () => {
     for (const record of [() => { throw new Error('x'); }, async () => { throw new Error('x'); }]) {

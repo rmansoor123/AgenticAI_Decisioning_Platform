@@ -76,13 +76,21 @@ describe('countOperatorFailures', () => {
     await stores.verifications.put(current);
     expect((await count(stores)).operatorFailures).toBe(1);
   });
-  it('one read of kya_verifications, at most 200 rows, and says when there were more', async () => {
+  it('one read of kya_verifications, at most 200 failures, and says when there were more', async () => {
     const { db, stores } = setup();
     await seed(stores, 201);
     db.calls.length = 0;
     expect(await count(stores)).toEqual({ operatorFailures: 201, truncated: true });
     expect(db.calls).toHaveLength(1);
     expect(JSON.stringify(db.calls[0])).toContain('kya_verifications');
+  });
+  it('failures do not hide behind volume: 50 of them older than 201 verified purchases still fire', async () => {
+    const { stores } = setup();
+    await seed(stores, 50, { ts: at(600) });
+    await seed(stores, 201, { tag: 'B', result: 'verified', codes: ['reservation_ok'] });
+    const { operatorFailures, truncated } = await count(stores);
+    expect({ operatorFailures, truncated }).toEqual({ operatorFailures: 51, truncated: false });
+    expect(ids(current, operatorFailures)).toEqual(['REFUSE', 'RESTRICT']);
   });
   it('reads nothing unless the result is invalid and names an operator: a key ref is never resolved to one', async () => {
     const { db, stores } = setup();

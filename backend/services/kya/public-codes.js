@@ -22,7 +22,7 @@ export const KYA_CODES = Object.freeze([
   'route_unknown', 'clock_invalid', 'verdict_incomplete', 'action_result_invalid', 'recheck_invalid', 'request_id_invalid', 'id_seed_invalid', 'id_prefix_invalid',
   'reason_code_unknown', 'codes_not_array', 'component_value_invalid', 'hash_kind_unknown', 'hash_value_invalid', 'principal_invalid', 'reason_invalid',
   // action selection and executor
-  'kya_actions_config_invalid', 'verification_invalid', 'operator_failures_invalid', 'decide_input_invalid', 'policy_unknown', 'decide_timeout',
+  'kya_actions_config_invalid', 'verification_invalid', 'operator_failures_invalid', 'decide_input_invalid', 'policy_unknown', 'decide_timeout', 'action_write_pending',
   // page scan and hijack signals
   'scan_unavailable', 'scan_result_invalid', 'hijack_config_invalid',
   // events

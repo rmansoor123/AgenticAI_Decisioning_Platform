@@ -33,6 +33,20 @@ describe('KYA stores', () => {
     expect((await s.requests.listSince('2026-12-21T12:02:00.000Z', 10)).rows.length).toBe(3);
     expect(() => s.agents.listWhere("x' OR 1=1 --", 'a')).toThrow(/invalid field name/);
   });
+  it('the lists of one subject take an equality filter on a fixed field; the limit then counts matching rows only', async () => {
+    const db = fakeQueryDb(); const { verifications: v } = createKyaStores({ getDb: () => db });
+    const since = '2026-12-24T10:00:00.000Z';
+    for (let i = 0; i < 6; i++) await v.put({ verificationId: `KVR-${i}`, operatorId: 'KOP-A', agentId: 'KAG-A', ts: `2026-12-24T10:0${i}:00.000Z`, result: i < 2 ? 'invalid' : 'verified' });
+    for (const [method, id] of [['listByOperatorSince', 'KOP-A'], ['listByAgentSince', 'KAG-A']]) {
+      const { rows, truncated } = await v[method](id, since, 2, { where: { result: 'invalid' } });
+      expect([rows.map(r => r.verificationId).sort(), truncated], method).toEqual([['KVR-0', 'KVR-1'], false]);
+      expect((await v[method](id, since, 1, { where: { result: 'invalid' } })).truncated, method).toBe(true);
+      expect((await v[method](id, since, 2)).truncated, method).toBe(true);
+    }
+    db.calls.length = 0;
+    for (const where of [{ codes: 'x' }, { "result' OR 1=1 --": 'x' }, { constructor: 'x' }, { result: '' }, { result: null }]) await expect(v.listByOperatorSince('KOP-A', since, 2, { where }), JSON.stringify(where)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+    expect(db.calls).toEqual([]);
+  });
   it('an update the db reports as matching no row is an error', async () => {
     const reply = { changes: 0 };
     const s = createKyaStores({ getDb: () => ({ ...fakeQueryDb(), update: async () => reply }) });

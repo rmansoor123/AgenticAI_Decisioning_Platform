@@ -1,12 +1,14 @@
 // backend/services/kya/actions.js — which KYA policies one verification fires (plan K2 Task 2, rulings 12, 16). The selection is
 // pure; what a fired policy does depends on its mode (executor.js). Codes only.
+// `mandate_revoked` and `credential_revoked` count as operator failures: a principal could provoke them, but each needs a new
+// request signed by the operator's own agent, and the result is only a recommendation.
 import { readFileSync } from 'fs';
 import { TRUST_RESULTS, classOf } from '../../agents/core/agent-identity/reason-codes.js';
 import { HIJACK_SIGNALS } from '../../agents/core/agent-identity/verification.js';
 import { deepFreeze } from '../ato/constants.js';
 import { KYA_POLICIES, KYA_POLICY_IDS as P } from './policies/kya-pack.js';
 
-/** Most verifications of one operator read for the count (the newest ones). */
+/** Most invalid verifications of one operator read for the count. */
 export const OPERATOR_SCAN = 200;
 const HOUR_MS = 3600 * 1000;
 const fault = (code) => Object.assign(new Error(code), { code });
@@ -39,13 +41,13 @@ export function selectKyaActions(verification, { operatorFailures }, config) {
 /** The operator's invalid verifications of the same run in the window before this one, this one included (its row is written
  *  after its actions). Reads only for an invalid result that names an operator, and only kya_verifications: a kya_requests row
  *  can be caused by an outsider who replays a principal statement, and a key ref is never resolved to an operator here.
- *  Verifications can be written out of order, so later ones count too. With more than OPERATOR_SCAN rows in the window only the
- *  newest are counted (`truncated`: the number may be too low). A failed read is thrown: the caller retries. */
+ *  Verifications can be written out of order, so later ones count too. With more than OPERATOR_SCAN failures in the window
+ *  the number is too low (`truncated`), but far over any threshold. A failed read is thrown: the caller retries. */
 export async function countOperatorFailures({ stores, verification, config }) {
   const { verificationId, result, operatorId, ts, runId = null } = verification;
   if (result !== 'invalid' || !operatorId) return { operatorFailures: 0, truncated: false };
   const since = new Date(Date.parse(ts) - config.windowHours * HOUR_MS).toISOString();
-  const { rows, truncated } = await stores.verifications.listByOperatorSince(operatorId, since, OPERATOR_SCAN);
-  const earlier = rows.filter(r => r.result === 'invalid' && r.verificationId !== verificationId && (r.runId ?? null) === runId);
+  const { rows, truncated } = await stores.verifications.listByOperatorSince(operatorId, since, OPERATOR_SCAN, { where: { result: 'invalid' } });
+  const earlier = rows.filter(r => r.verificationId !== verificationId && (r.runId ?? null) === runId);
   return { operatorFailures: earlier.length + 1, truncated };
 }
