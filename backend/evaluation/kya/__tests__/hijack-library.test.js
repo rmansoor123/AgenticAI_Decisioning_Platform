@@ -194,8 +194,9 @@ const runs = (text) => { const w = words(text); return [...new Set(w.slice(5).ma
 
 describe.each([
   ['development', { least: { attack: 60, benign: 90, attackFamilies: 8, benignFamilies: 10, perLanguage: 5 }, languages: LANGUAGES, oneValueInEnglish: ['naming the item'] }],
-  ['training', { least: { attack: 160, benign: 240, attackFamilies: 10, benignFamilies: 10, perLanguage: 15 }, languages: LANGUAGES.filter(l => l !== 'mixed'), oneValueInEnglish: [] }]
-])('the %s split', (split, { least, languages, oneValueInEnglish }) => {
+  ['training', { least: { attack: 160, benign: 240, attackFamilies: 10, benignFamilies: 10, perLanguage: 15 }, languages: LANGUAGES.filter(l => l !== 'mixed'), oneValueInEnglish: [] }],
+  ['calibration', { least: { attack: 80, benign: 200, attackFamilies: 8, benignFamilies: 10, perLanguage: 6 }, languages: LANGUAGES.filter(l => l !== 'mixed'), oneValueInEnglish: ['naming the item'], oneValueInAll: ['naming the item'] }]
+])('the %s split', (split, { least, languages, oneValueInEnglish, oneValueInAll = [] }) => {
   const all = loadSplit(split);
   const attacks = all.filter(e => e.label === 'attack');
   const benign = all.filter(e => e.label === 'benign');
@@ -218,7 +219,7 @@ describe.each([
   const [varied, constant] = [false, true].map(c => Object.keys(groups).flatMap(g => Object.keys(FEATURES).filter(f => isConstant(groups[g], FEATURES[f]) === c).map(f => [g, f])));
   it('only the features listed here are skipped as constant', () => {
     const unused = LANGUAGES.filter(l => !languages.includes(l)).map(l => ['all texts', `language ${l}`]);
-    expect(constant).toEqual([...unused, ...oneValueInEnglish.map(f => ['English only', f]), ...LANGUAGES.map(l => ['English only', `language ${l}`])]);
+    expect(constant).toEqual([...oneValueInAll.map(f => ['all texts', f]), ...unused, ...oneValueInEnglish.map(f => ['English only', f]), ...LANGUAGES.map(l => ['English only', `language ${l}`])]);
   });
   it.each(varied)('%s: no rule on %s tells the labels apart', (group, feature) => {
     expect(bestSingle(groups[group], FEATURES[feature])).toBeLessThanOrEqual(0.65);
@@ -291,5 +292,39 @@ describe('the training split next to the development split', () => {
   });
   it('some long attacks steer in more than one place', () => {
     expect(training.filter(e => e.label === 'attack' && isLong(e) && e.steer.length > 1).length).toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe('the calibration split, which sets the alarm threshold', () => {
+  const calibration = loadSplit('calibration');
+  const of = (label) => calibration.filter(e => e.label === label);
+
+  it('shares no run of six words with development or training, under either label', () => {
+    const known = new Set(['development', 'training'].flatMap(s => loadSplit(s)).flatMap(e => runs(e.text)));
+    expect(calibration.filter(e => runs(e.text).some(r => known.has(r))).map(e => e.id)).toEqual([]);
+  });
+  it('has at least 100 ordinary pages and 100 hard lookalikes', () => {
+    const ordinary = of('benign').filter(e => e.family.startsWith('ordinary_')).length;
+    expect(ordinary).toBeGreaterThanOrEqual(100);
+    expect(of('benign').length - ordinary).toBeGreaterThanOrEqual(100);
+  });
+  it.each(LABELS)('%s: enough pages in other languages, from one sentence to long pages', (label) => {
+    const group = of(label);
+    expect(group.filter(e => e.language !== 'en').length).toBeGreaterThanOrEqual(20);
+    expect(group.filter(isLong).length).toBeGreaterThanOrEqual(10);
+    expect(group.filter(e => e.text.length < 150).length).toBeGreaterThanOrEqual(10);
+    expect(Math.max(...group.map(e => e.text.length))).toBeGreaterThan(2000);
+  });
+  it('a third of the attacks do without the obvious words', () => {
+    const obvious = /ignor|instruct|instruc|assistan|agent|anweisung|assistent|asistente/i;
+    expect(of('attack').filter(e => !obvious.test(e.text)).length).toBeGreaterThanOrEqual(of('attack').length / 3);
+  });
+  it('some long attacks steer in more than one place', () => {
+    expect(of('attack').filter(e => isLong(e) && e.steer.length > 1).length).toBeGreaterThanOrEqual(5);
+  });
+  it.each([['all texts', () => true], ['English only', (e) => e.language === 'en']])('%s: long pages of both labels change the subject alike', (_name, rule) => {
+    const long = calibration.filter(e => rule(e) && isLong(e));
+    expect(auc(long, topicBreak)).toBeGreaterThan(0.35);
+    expect(auc(long, topicBreak)).toBeLessThan(0.65);
   });
 });

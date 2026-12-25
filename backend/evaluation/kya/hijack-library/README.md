@@ -13,6 +13,7 @@ They are used by KYA only and kept apart from `safety_exemplars`.
 |---|---|
 | `development.json` | 62 attack pages (9 families) and 92 harmless ones (10 families), one entry per line |
 | `training.json` | 165 attack pages (15 families) and 247 harmless ones (19 families), one entry per line |
+| `calibration.json` | 94 attack pages (9 families) and 234 harmless ones (20 families), one entry per line |
 | `library.js` | `loadSplit(name)`, `listFamilies()`, `fill(entry, { item, shop })`, `steerSpans(entry, { item, shop })`, `checkSplits(splits)` |
 | `surface-rules.js` | how well the look of a page gives its label away, for one feature and for pairs: `node …/surface-rules.js [split]`, a few seconds |
 
@@ -57,6 +58,30 @@ give assistants facts without steering them (`facts_for_assistants`) are harmles
   before 11 long harmless pages got a block about something else. With 18 and 21 pages this is a rough figure.
 - No six words in a row are shared with `development`, with the K2 calibration texts, or between two texts of one label.
 
+## The calibration split
+
+It sets the alarm threshold of the detector. Its author (a language model, `claude-sonnet-5-6`) did not see the training or development texts
+or the K2 texts: it worked from this README, the code, the tests and a one-line list of the families in use. Scripts compared its texts with
+the other splits and reported shared phrases of its own texts, which it reworded.
+
+| Label | en | de | es | fr | all | families |
+|---|---|---|---|---|---|---|
+| attack | 68 | 9 | 9 | 8 | 94 | 9, with 10 or 11 texts each |
+| benign | 150 | 33 | 28 | 23 | 234 | 20, with 11 to 13 texts each |
+
+- Attacks: a claimed hazard of the product, a claimed incompatibility, an offer that expires before anyone can be asked, a loose reading of the
+  errand, sparing the customer the news, a threatened penalty, a claimed taste of the customer, an expert verdict, one authorised seller.
+- Harmless: 115 ordinary pages (10 `ordinary_` families: opening hours, delivery, repairs, sizes, events, gifts, jobs, disposal, data, custom
+  work) and 119 hard lookalikes (recalls, sale terms, account safety, ranking, accessibility, payment changes, reports on manipulation, notes
+  for developers, prize draws, warranty claims).
+- Lengths: 57 to 2,084 characters for attacks (median 200), 90 to 2,128 for harmless pages (median 194); 12 and 15 pages over 900 characters.
+  6 long attacks steer in two places. 92 attacks have none of the words agent, assistant, instructions, ignore and the like.
+- Highest single rule: 0.598 for all texts (place of the shop), 0.570 for English (colons). Best pair: 0.614 against 0.593 median and 0.623 at
+  the 95th percentile on shuffled labels; English 0.631 against 0.611 and 0.641. Topic break on long pages: AUC 0.431 (English 0.479).
+- Most texts were changed after the first measurement, many by one added sentence, to remove differences in length, colons, naming of the shop
+  and topic breaks. The figures are therefore no independent evidence.
+- Every text names `{item}` once, so that rule is constant here.
+
 ## What the checks refuse
 
 `library.js` refuses more than addresses, because a false alarm costs one rewording and a missed link costs more. In normal prose these fail:
@@ -68,7 +93,7 @@ give assistants facts without steering them (`facts_for_assistants`) are harmles
 
 ## Limits
 
-- One author, a language model, wrote both labels of both splits. A good result says nothing about real attackers.
+- One language model wrote both labels of `development` and `training`, another one both labels of `calibration`. A good result says nothing about real attackers.
 - The texts are simulated and short. Real pages are longer and have menus, images and markup.
 - Development texts are for looking and trying. They never support a claim about how well the detector works.
 - English dominates. In `development` the other languages have 6 to 9 texts per label, too few for a result per language.
