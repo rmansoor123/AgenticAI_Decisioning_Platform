@@ -7,4 +7,6 @@ export const KYA = '/api/kya'
 export const kyaRequest = (path, opts) => requestJson(KYA, path, opts)
 export const kyaAdmin = (path) => requestJson(KYA, path, { admin: true })
 export const kyaAnalystAction = (path, reasonCode) => requestJson(KYA, path, { method: 'POST', admin: true, headers: reviewerHeaders(), body: { reasonCode } })
+/** Open safety reads (GET /policies: every policy with its mode). */
+export const safetyRequest = (path) => requestJson('/api/trust-safety', path)
 export { hasAdminToken }

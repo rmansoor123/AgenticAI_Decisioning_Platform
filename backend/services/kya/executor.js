@@ -33,7 +33,8 @@ const ROLLUP_KEYS = Object.freeze({ [P.REFUSE]: 'refuse', [P.STEPUP]: 'stepUp', 
 const isOff = (mode) => mode === 'draft' || mode === 'retired';
 const fault = (code) => Object.assign(new Error(code), { code });
 
-/** What happens to the checkout: refuse > confirm > duplicate (this purchase was already submitted) > submit. */
+/** What happens to the checkout: refuse > confirm > duplicate (its reservation exists already; that does not say the
+ *  purchase was submitted: the first answer, or its request row, may have been lost) > submit. */
 function decisionOf(verification, actions) {
   const executed = (policyId) => actions.some(a => a.policyId === policyId && a.outcome === 'executed');
   if (executed(P.REFUSE)) return 'refuse';
@@ -48,6 +49,7 @@ export class KyaExecutor {
     this.rollup = { counts: {}, total: 0, since: null };
     this._withLock = createKeyedLock();
     this._depth = 0;
+    this.rollupsWritten = Promise.resolve();   // settles with the audit writes of every flush so far
     this._pending = new Map();   // action id -> its write, until that settles
   }
 
@@ -143,13 +145,15 @@ export class KyaExecutor {
     return { failed: code };
   }
 
-  /** notifyAudit never waits and swallows errors; failures are counted here. */
+  /** notifyAudit never waits and swallows errors; failures are counted here. Returns the write (never rejects), or undefined. */
   _emit(event) {
     let audit;
-    try { audit = this.getAudit?.() ?? null; } catch { this.stats.auditFailed++; return; }
-    if (typeof audit?.record !== 'function') return;
-    const record = async (e) => { try { return await audit.record(e); } catch { this.stats.auditFailed++; return null; } };
+    try { audit = this.getAudit?.() ?? null; } catch { this.stats.auditFailed++; return undefined; }
+    if (typeof audit?.record !== 'function') return undefined;
+    let written;
+    const record = (e) => { written = (async () => { try { return await audit.record(e); } catch { this.stats.auditFailed++; return null; } })(); return written; };
     notifyAudit({ record }, event);
+    return written;
   }
 
   _audit(row) {
@@ -166,13 +170,16 @@ export class KyaExecutor {
     if (this.rollup.total >= ROLLUP_MAX || this.clock() - Date.parse(this.rollup.since) >= ROLLUP_EVERY_MS) this.flushRollup();
   }
 
-  /** One audit entry with the pending would-have counts (no ids). Also for the owner's timer and at stop. */
+  /** One audit entry with the pending would-have counts (no ids). Also for the owner's timer and at stop. The returned promise
+   *  never rejects and settles when this and every earlier rollup is written, or has failed and was counted. */
   flushRollup() {
     const { counts, total, since } = this.rollup;
-    if (!total) return;
+    if (!total) return this.rollupsWritten;
     this.rollup = { counts: {}, total: 0, since: null };
     const summary = { windowStart: since, windowEnd: this._now(), total, ...Object.fromEntries(Object.values(ROLLUP_KEYS).map(k => [k, counts[k] ?? 0])) };
-    this._emit({ type: 'kya.would_have_rollup', actor: ACTOR, subject: { kind: 'policy_pack', id: 'kya' }, summary, refs: [] });
+    const written = this._emit({ type: 'kya.would_have_rollup', actor: ACTOR, subject: { kind: 'policy_pack', id: 'kya' }, summary, refs: [] });
+    this.rollupsWritten = Promise.all([this.rollupsWritten, written]).then(() => {});
+    return this.rollupsWritten;
   }
 
   status() { return { ...this.stats, rollupPending: this.rollup.total, queueDepth: this._depth }; }

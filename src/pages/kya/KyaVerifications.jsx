@@ -7,9 +7,9 @@ import KyaStatusCard, { VerificationGrid } from '../../components/kya/KyaStatusC
 import VerificationTiles from '../../components/kya/VerificationTiles'
 import VerificationsTable from '../../components/kya/VerificationsTable'
 import VerificationDetail from '../../components/kya/VerificationDetail'
-import { kyaRequest, kyaAdmin, hasAdminToken } from '../../components/kya/kyaApi'
+import { kyaRequest, kyaAdmin, safetyRequest, hasAdminToken } from '../../components/kya/kyaApi'
 import { useKyaLoad } from '../../components/kya/useKyaLoad'
-import { VERDICT_CLASS, HIJACK_NOTE, SHADOW_NOTE, verificationsPath } from '../../components/kya/kyaFormat'
+import { VERDICT_CLASS, HIJACK_NOTE, policyModeNote, verificationsPath } from '../../components/kya/kyaFormat'
 
 const WINDOWS = [[1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '7 d'], [720, '30 d']]
 const RESULTS = ['all', ...Object.keys(VERDICT_CLASS)]
@@ -52,6 +52,7 @@ export default function KyaVerifications() {
   const [hours, setHours] = useState(24)
   const admin = hasAdminToken()
   const { data, error, loading, reload } = useKyaLoad(`/overview?hours=${hours}`, kyaRequest)
+  const policies = useKyaLoad('/policies', safetyRequest)
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -64,12 +65,12 @@ export default function KyaVerifications() {
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {WINDOWS.map(([h, label]) => <button key={h} type="button" aria-pressed={hours === h} onClick={() => setHours(h)} className={`rounded-md px-2 py-1 text-xs ${hours === h ? 'bg-indigo-500/30 text-white' : 'text-gray-400 hover:text-white'}`}>{label}</button>)}
-          <button type="button" disabled={loading} onClick={reload} className="ml-2 rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50">Refresh counts</button>
+          <button type="button" disabled={loading} onClick={() => { reload(); policies.reload() }} className="ml-2 rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:bg-gray-800 disabled:opacity-50">Refresh counts</button>
         </div>
       </div>
       <div role="note" className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
         <p>{HIJACK_NOTE}</p>
-        <p>{SHADOW_NOTE}</p>
+        <p>{policyModeNote(policies.error ? null : policies.data)}</p>
       </div>
       <KyaLoadError error={error} stale={Boolean(data)} busy={loading} onRetry={reload} />
       {!data && !error && <p className="text-sm text-gray-500">Loading counts…</p>}

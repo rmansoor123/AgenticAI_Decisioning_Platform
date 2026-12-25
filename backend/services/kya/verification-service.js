@@ -174,8 +174,8 @@ export class VerificationService {
     }
   }
 
-  /** The would-have counts that are still pending go to the audit log. */
-  stop() { this.executor.flushRollup(); }
+  /** The would-have counts that are still pending go to the audit log. Settles when they are written; never rejects. */
+  stop() { return this.executor.flushRollup(); }
 
   /** `pending`: runs that outlived their timeout. `actionWritePending`: checkouts held up by an action write that has not
    *  settled. When it settles, either way, the next try goes on; one that never does holds them until a restart. */

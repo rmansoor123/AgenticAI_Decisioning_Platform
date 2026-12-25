@@ -21,10 +21,10 @@ import { exitCodeOf, problemCounts, readStoredRun, scoreOutcomes, sum, summaryOf
 const HANDOFF_NORMAL = Object.freeze({
   in_scope: { payable: 'submitted', otherCurrency: 'currency_unsupported' },       // verified: Payments takes one currency
   out_of_scope: { payable: 'submitted', otherCurrency: 'currency_unsupported' },   // refused for its mandate, after the signed body was read
-  not_checked: { payable: 'amount_unknown', otherCurrency: 'amount_unknown' }      // refused before (signature, key, structure): KYA never learned the amount
+  not_checked: { payable: 'amount_unknown', otherCurrency: 'amount_unknown' }      // refused before (signature, key, structure, unknown mandate): KYA never learned the amount
 });
 function normalHandoff(request, v) {
-  const check = request.verdict === 'verified' ? 'in_scope' : request.codes?.some(c => MANDATE_CODES.includes(c)) ? 'out_of_scope' : 'not_checked';
+  const check = request.verdict === 'verified' ? 'in_scope' : request.codes?.some(c => c !== 'mandate_not_found' && MANDATE_CODES.includes(c)) ? 'out_of_scope' : 'not_checked';
   return HANDOFF_NORMAL[check][(v?.currency ?? PAYMENTS_CURRENCY) === PAYMENTS_CURRENCY ? 'payable' : 'otherCurrency'];
 }
 const OUTCOME_OF = Object.freeze({ approved: 'settled', declined: 'released' });
@@ -266,5 +266,5 @@ export async function scoreStoredK2Run({ getDb, runId, settle = null }) {
   const [verifications, mandates, pages] = await Promise.all(['verifications', 'mandates', 'pages'].map(s => stores[s].listByRun(runId, { timeoutMs: RUN_READ_TIMEOUT_MS })));
   const handoffs = new Map(labels.filter(l => l.k2?.handoff).map(l => [l.stepId, l.k2.handoff]));
   const score = (known) => scoreK2({ plan: { labels }, outcomes, requests: rows, verifications, mandates, pages, handoffs, found: known });
-  return { runId, labels: labels.length, ...score(withRunProblems(labels, found, score(found).problems)), verifyMs: percentiles(rows.map(r => r.verifyMs)) };
+  return { runId, labels: labels.length, ...score(withRunProblems(labels, found, score(found).problems)), verifyMs: { checkout: percentiles(rows.filter(r => r.route === 'checkout').map(r => r.verifyMs)), allRoutes: percentiles(rows.map(r => r.verifyMs)) } };
 }

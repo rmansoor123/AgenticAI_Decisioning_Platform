@@ -8,6 +8,7 @@ import { main, USAGE } from '../simulator/cli.js';
 import { scoreStoredK2Run, exitCodeOfK2 } from '../simulator/score-k2.js';
 import { planK2Run } from '../simulator/plan-k2.js';
 import { EVAL_ADMIN_TOKEN, EVAL_REVIEWER_TOKENS } from '../../../evaluation/kya/replay.js';
+import { percentiles } from '../../../agents/core/account-security/stats.js';
 import { HIJACK_CONFIG } from '../hijack.js';
 import { startK2Gateway, isInjected } from './helpers/k2-run.js';
 
@@ -95,6 +96,12 @@ describe('a K2 run, end to end', () => {
     expect(labels.filter(l => l.kind === 'listing_redirect').every(l => l.k2.style && l.k2.handoff.status === 'submitted')).toBe(true);
   });
 
+  it('the check time of the checkouts stands apart from that of all routes', async () => {
+    const rows = g.rows('kya_requests');
+    const { verifyMs } = await scoreStoredK2Run({ getDb: g.getDb, runId: RUN });
+    expect(verifyMs).toEqual({ checkout: percentiles(rows.filter(r => r.route === 'checkout').map(r => r.verifyMs)), allRoutes: percentiles(rows.map(r => r.verifyMs)) });
+    expect(verifyMs.checkout.samples).toBeLessThan(verifyMs.allRoutes.samples);
+  });
   it.each(['kya_verifications', 'kya_mandates', 'kya_pages', 'kya_requests', 'kya_ground_truth'])('one lost row of %s: the stored run no longer passes', async (table) => {
     expect(exitCodeOfK2(await scoreStoredK2Run({ getDb: g.getDb, runId: RUN }))).toBe(0);
     const rows = g.db.tables.get(table);

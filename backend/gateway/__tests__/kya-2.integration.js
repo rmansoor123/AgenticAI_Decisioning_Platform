@@ -486,6 +486,9 @@ describe('KYA K2 on the production stack', () => {
   });
 
   it('3. an agent checkout carries its verification in pay_scores; a checkout without a reference has none of the new keys', async () => {
+    const s = ingestion.status();
+    // first: a checkout whose trust answer came too late also differs from its verification below
+    if (s.agentTrustTimeouts > 0 || s.agentTrustUnavailable > 0) throw new Error(`host too slow, repeat the run: the agent-trust check timed out ${s.agentTrustTimeouts} times and was unavailable for ${s.agentTrustUnavailable} checkouts, so this is no result`);
     const checkouts = await rowsOf('pay_checkouts');
     const scores = new Map((await rowsOf('pay_scores')).map(s => [s.checkoutId, s]));
     const agentRows = checkouts.filter(c => c.agentRequestRef !== undefined);
@@ -498,8 +501,7 @@ describe('KYA K2 on the production stack', () => {
       return !t || !v || c.agentRequestRef !== v.requestId || t.result !== v.result || t.mandateCheck !== v.mandateCheck || t.hijackLevel !== v.hijack.level || s.value < t.baseValue || (v.result === 'invalid' && !['high', 'critical'].includes(s.band));
     });
     expect(differing.map(c => c.checkoutId)).toEqual([]);
-    const s = ingestion.status();
-    expect({ unavailable: s.agentTrustUnavailable, timeouts: s.agentTrustTimeouts, open: s.agentTrustGuardOpen, failed: s.failed, rejected: s.rejected }).toEqual({ unavailable: 0, timeouts: 0, open: false, failed: 0, rejected: 0 });
+    expect({ open: s.agentTrustGuardOpen, failed: s.failed, rejected: s.rejected }).toEqual({ open: false, failed: 0, rejected: 0 });
     // hashes and shop ids are made of the letters a-p: these words can only come from a key or a code
     for (const row of [checkouts.find(c => c.checkoutId === plain), scores.get(plain)]) { expect(row).toBeTruthy(); expect(JSON.stringify(row)).not.toMatch(/agent|kya/i); }
     const answer = await call('/api/payments/risk/checkouts?hours=1&limit=200', ADMIN);

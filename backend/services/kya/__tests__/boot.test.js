@@ -356,4 +356,39 @@ describe('verification (K2)', () => {
     await stopKyaServices();
     expect(records.map(r => r.type)).toEqual(['kya.would_have_rollup']);   // the pending counts are written at stop
   });
+  describe('the last would-have counts at stop', () => {
+    /** A started runtime with one count pending; `record` is the audit write. */
+    const withPending = async (record) => {
+      const rt = await start({ opts: { getSafetyRuntime: () => ({ audit: { record } }) } });
+      rt.services.verification.executor._count('TS-KYA-REFUSE');
+    };
+    it('the stop waits until they are stored', async () => {
+      let stored = false;
+      await withPending(() => new Promise(r => { setTimeout(() => { stored = true; r(); }, 50); }));
+      expect(await stopKyaServices()).toBe('stopped');
+      expect(stored).toBe(true);
+    });
+    it('also for counts whose write had already started', async () => {
+      let stored = false;
+      await withPending(() => new Promise(r => { setTimeout(() => { stored = true; r(); }, 50); }));
+      getKyaRuntime().services.verification.executor.flushRollup();
+      await stopKyaServices();
+      expect(stored).toBe(true);
+    });
+    it('a write that never ends costs no more than the one stop limit, and is logged as a code', async () => {
+      const lines = [];
+      await withPending(never);
+      const t0 = performance.now();
+      expect(await stopKyaServices({ timeoutMs: 100, log: (m) => lines.push(m) })).toBe('stopped');
+      expect(performance.now() - t0).toBeGreaterThanOrEqual(90);
+      expect(lines).toEqual(['[kya] last would-have counts not confirmed: rollup_timeout']);
+    });
+    it('after a monitor that used up the limit they are sent, not waited for', async () => {
+      const record = vi.fn(never);
+      await withPending(record);
+      getKyaRuntime().monitor.stop = never;
+      expect(await stopKyaServices({ timeoutMs: 30, log: () => {} })).toBe('timeout');
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+  });
 });

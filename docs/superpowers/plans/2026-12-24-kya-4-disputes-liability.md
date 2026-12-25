@@ -2,6 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Read first — corrections from the K2 final review (2026-12-25). They override the text below where the two differ.**
+> - Forged, replayed, dead-key and unknown-mandate checkouts have no signed amount. K2's hand-over answers `amount_unknown` and nothing reaches Payments, so they never become a dispute.
+> - `accepted_invalid` and the platform rule can therefore only fire for refusals with an amount: those made after the mandate was read. Beside the mandate codes that is only the rare key, agent or operator stopped while its request was being checked.
+> - The ruling "forged / dead-key / replayed → platform" (ruling 1, assumption A6, the cause `invalid_accepted`) has no case in K2's data. Report it as empty, or redesign the cause, before Task 5.
+> - K4 reads the reservation's state (`mandate.reservations[id].state`: absent = held, `settled`, `released`), not only `verification.outcome`: the outcome can be missing, or `conflict`, while the reservation is final.
+
 **Goal:** When a purchase made by an AI agent is charged back, the platform gathers what it can prove (the agent's signature, the account holder's signed mandate, the request log), proposes who should carry the loss, and lets analysts confirm it and, if it is the operator, recover the amount once from that operator's reserve.
 
 **Architecture:** Disputes stay in the P3 lifecycle. Payments and KYA still import nothing from each other: the gateway injects an `agentEvidence` function into Payments and a read-only dispute reader into KYA. A pure rule set in `agents/core/agent-identity/` proposes; `services/kya/liability/` stores the case, takes the analyst decisions and posts to the existing ledger under deterministic entry ids.

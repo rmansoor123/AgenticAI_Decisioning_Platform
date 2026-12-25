@@ -300,6 +300,17 @@ describe('scoreK2', () => {
     run.handoffs.set([...run.handoffs].find(([, h]) => h.issuer)[0], { status: 'submitted', issuer: null });
     expect(scoreK2(run).problems).toEqual([expect.stringMatching(/:issuer_decision_missing$/)]);
   });
+  it('a checkout for a mandate nobody knows has no signed amount: amount_unknown is its normal hand-over', () => {
+    const run = goodRun();
+    const [stepId] = [...run.handoffs].find(([id, h]) => h.status === 'amount_unknown' && run.outcomes.some(o => o.stepId === id && o.verdict === 'invalid'));
+    const { requestId } = run.outcomes.find(o => o.stepId === stepId);
+    const row = run.requests.find(r => r.requestId === requestId);
+    row.codes = ['mandate_not_found'];
+    const handoffProblems = () => scoreK2(run).problems.filter(p => p.startsWith(`${requestId}:handoff_`));
+    expect(handoffProblems()).toEqual([]);
+    run.handoffs.set(stepId, { status: 'submitted', issuer: 'approved' });
+    expect(handoffProblems()).toEqual([`${requestId}:handoff_submitted`]);
+  });
   it('every hand-over status is counted under its own name', () => {
     const run = goodRun();
     const ids = [...run.handoffs.keys()];

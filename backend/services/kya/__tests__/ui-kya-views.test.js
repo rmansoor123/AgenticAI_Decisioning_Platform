@@ -6,7 +6,7 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 globalThis.React = React;
-const { kyaRequest, kyaAdmin, kyaAnalystAction } = await import('../../../../src/components/kya/kyaApi.js');
+const { kyaRequest, kyaAdmin, kyaAnalystAction, safetyRequest } = await import('../../../../src/components/kya/kyaApi.js');
 const { startLoad, loadedState, failedState } = await import('../../../../src/components/kya/useKyaLoad.js');
 const { errorText } = await import('../../../../src/components/kya/kyaFormat.js');
 const { default: KyaLoadError } = await import('../../../../src/components/kya/KyaLoadError.jsx');
@@ -25,7 +25,7 @@ const { default: KyaVerifications } = await import('../../../../src/pages/kya/Ky
 const { default: VerificationTiles } = await import('../../../../src/components/kya/VerificationTiles.jsx');
 const { default: VerificationsTable } = await import('../../../../src/components/kya/VerificationsTable.jsx');
 const { VerificationFacts } = await import('../../../../src/components/kya/VerificationDetail.jsx');
-const { HIJACK_NOTE, SHADOW_NOTE } = await import('../../../../src/components/kya/kyaFormat.js');
+const { HIJACK_NOTE, SHADOW_NOTE, policyModeNote } = await import('../../../../src/components/kya/kyaFormat.js');
 
 const html = (component, props) => renderToStaticMarkup(React.createElement(component, props));
 /** The text a reader gets: tags removed. */
@@ -189,8 +189,9 @@ describe('KYA markup', () => {
     const out = text(OverviewBody, { data: {
       hours: 24, operators: { pending: 2 }, agents: {}, keys: {}, credentials: {}, mandates: { active: 1, revoked: 0, expired: 5 },
       kybQueue: { pending: 2, approve: 1, review: 1, decline: 0, awaitingSecondReviewer: 3 }, reinstatementsAwaitingSecondReviewer: 4,
-      requests: { total: 9, truncated: true, verdicts: { verified: 9 }, routes: {}, topCodes: { replay: 2 }, verifyMs: { p50: 1, p95: 2, samples: 9 } }
+      requests: { total: 9, truncated: true, verdicts: { verified: 9 }, routes: {}, topCodes: { replay: 2 }, verifyMs: { checkout: { p50: 1, p95: 2, samples: 3 }, allRoutes: { p50: 1, p95: 3, samples: 9 } } }
     } });
+    expect(out).toMatch(/verify p95: checkouts 2 ms · all routes 3 ms/);
     expect(out).toMatch(/activation:? 3/i);
     expect(out).toMatch(/reinstatement:? 4/i);
     expect(out).toMatch(/expired 5/);
@@ -239,13 +240,27 @@ describe('KYA verifications', () => {
   it('the page always carries both notes, also without a token', () => {
     const out = text(KyaVerifications, {});
     expect(out).toContain(HIJACK_NOTE);
-    expect(out).toContain(SHADOW_NOTE);
+    expect(out).toContain(policyModeNote(null));   // before the modes are read nothing is claimed
+    expect(out).not.toContain(SHADOW_NOTE);
+  });
+  it('the policy modes are read from the open policy list', async () => {
+    const fetch = answer(200, { success: true, data: [] });
+    vi.stubGlobal('fetch', fetch);
+    await safetyRequest('/policies');
+    expect(fetch.mock.calls[0][0]).toBe('/api/trust-safety/policies');
+  });
+  it('holds without an outcome are shown, split by verification; none, or no count, shows no warning', () => {
+    const withHolds = (staleHolds) => ({ ...COUNTS, verifications: { ...COUNTS.verifications, outcomes: { settled: 4, released: 1, conflict: 2, open: 1, staleHolds } } });
+    const out = text(VerificationTiles, { data: withHolds({ total: 6, withVerification: 3, withoutVerification: 2, notChecked: 1 }) });
+    expect(out).toMatch(/settled 4 · released 1 · conflict 2 · open 1/);
+    expect(out).toMatch(/6 reservations older than 15 minutes have no outcome .*3 with a verification · 2 without one · 1 made before this window or not checked/);
+    expect(text(VerificationTiles, { data: withHolds({ total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0 }) })).not.toMatch(/older than 15 minutes/);
   });
   it('four tiles: results, outside the mandate, hijack signals with the incomplete checks, policy records', () => {
     const out = text(VerificationTiles, { data: COUNTS });
     expect(html(VerificationTiles, { data: COUNTS }).match(/data-tile/g)).toHaveLength(4);
     expect(out).toMatch(/Agent checkouts 9 verified 6 · unverified 1 · invalid 2/);
-    expect(out).toMatch(/Outside the mandate 2/);
+    expect(out).toMatch(/Outside the mandate 2 agent answered invalid; still handed to Payments while the policies only record/);
     expect(out).toMatch(/Hijack level 2 or 3 1 of 6 checked · 3 checks incomplete · found 0 of 24 in its evaluation/);
     expect(out).toMatch(/Policy records 5 would have 4 · flagged 0 · review queued 0 · executed 1/);
   });

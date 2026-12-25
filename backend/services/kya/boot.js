@@ -152,6 +152,7 @@ export function stopKyaServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log
 }
 
 async function stop(timeoutMs, say) {
+  const until = performance.now() + timeoutMs;
   getKyaRuntime()?.stopRedisReconnect?.();   // first, and without waiting: the gateway may close Redis next
   const work = async () => {
     if (job) { job.cancelled = true; await job.promise; }
@@ -169,7 +170,15 @@ async function stop(timeoutMs, say) {
     const code = safeErrorCode(err);
     say(`[kya] monitor stop failed: ${code}`);
     return code === 'stop_timeout' ? 'timeout' : 'failed';
-  } finally {
-    try { getKyaRuntime()?.services?.verification?.stop(); } catch { /* the stop goes on */ }
-  }
+  } finally { await flushCounts(until, say); }
+}
+
+/** Writes the last would-have counts and waits for them in what the stop has left of its limit. Never throws. */
+async function flushCounts(until, say) {
+  try {
+    const written = Promise.resolve(getKyaRuntime()?.services?.verification?.stop());
+    written.catch(() => {});   // also when nothing waits for it
+    const leftMs = until - performance.now();
+    if (leftMs >= 1) await withTimeout(written, leftMs, 'rollup_timeout');
+  } catch (err) { say(`[kya] last would-have counts not confirmed: ${safeErrorCode(err)}`); }
 }

@@ -247,7 +247,12 @@ describe('the overview', () => {
   it('a stored value that is not a known code or a route name never reaches the open route', async () => {
     const rows = [{ verdict: 'verified', route: 'whoami', codes: ['replay'], verifyMs: 2 }, { verdict: 'constructor', route: 'BYR-ABCDEFGHIJ', codes: ['BYR-X', 'constructor', 'toString', null], verifyMs: 'x' }, { verdict: 'invalid', route: null, codes: 'replay' }];
     const { requests } = await buildKyaOverview({ stores: storesOf((k) => (k === 'requests' ? rows : [])), hours: 1, nowMs: NOW });
-    expect(requests).toEqual({ total: 3, truncated: false, verdicts: { verified: 1, unverified: 0, invalid: 1 }, routes: { whoami: 1 }, topCodes: { replay: 1 }, verifyMs: { p50: 2, p95: 2, samples: 1 } });
+    expect(requests).toEqual({ total: 3, truncated: false, verdicts: { verified: 1, unverified: 0, invalid: 1 }, routes: { whoami: 1 }, topCodes: { replay: 1 }, verifyMs: { checkout: { p50: null, p95: null, samples: 0 }, allRoutes: { p50: 2, p95: 2, samples: 1 } } });
+  });
+  it('check time: checkouts apart from all routes', async () => {
+    const rows = [['checkout', 8], ['checkout', 12], ['whoami', 1], ['browse', 2]].map(([route, verifyMs]) => ({ verdict: 'verified', route, codes: [], verifyMs }));
+    const { requests } = await buildKyaOverview({ stores: storesOf((k) => (k === 'requests' ? rows : [])), hours: 1, nowMs: NOW });
+    expect(requests.verifyMs).toEqual({ checkout: { p50: 8, p95: 12, samples: 2 }, allRoutes: { p50: 2, p95: 12, samples: 4 } });
   });
 });
 

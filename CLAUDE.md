@@ -2204,7 +2204,8 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Made from the stored `kya_requests` row, one per request (`KVR-` id derived from the request id). Order: actions, then the verification row, then the risk event. The row is the commit marker.
   - Holds result, codes, mandate check (`in_scope`, `out_of_scope`, `not_checked`), headroom, operator standing, hijack level 0–3 with signals, and the decision (`submit`, `refuse`, `confirm`, `duplicate`).
   - A sweep every 30 s verifies checkouts between 45 s and 15 minutes old that have no row.
-- **Hand-over** (`checkout-handoff.js`): the platform's checkout service calls `handOffCheckout`. It waits up to 15 s for the verification, compares amount, currency, run and merchant with what was signed, sets `checkoutId` (`CHK-` + the letters of the `KRQ-` id) and `agentRequestRef`, and publishes to `payments.checkout`. It fails closed: anything missing, late or different publishes nothing. USD only. Refused checkouts are still handed over while `TS-KYA-REFUSE` is in shadow.
+- **Hand-over** (`checkout-handoff.js`): the platform's checkout service calls `handOffCheckout`. It waits up to 15 s for the verification, compares amount, currency, run and merchant with what was signed, sets `checkoutId` (`CHK-` + the letters of the `KRQ-` id) and `agentRequestRef`, and publishes to `payments.checkout`. It fails closed: anything missing, late or different publishes nothing. USD only.
+  - **Refused checkouts:** while `TS-KYA-REFUSE` is in shadow, only those refused after the mandate was read (outside its scope or cap, revoked, expired) are still handed over; so is the rare one whose key, agent or operator is stopped while its request is being checked. Forged, replayed, dead-key and unknown-mandate checkouts have no signed amount: the hand-over answers `amount_unknown` and nothing reaches Payments.
 - **Payments overlay** (`agents/core/payment-risk/agent-trust.js`, own feature and weight files):
   - Fixed points, raise-only, at most band `high`; the points are a judgement, not calibrated. `invalid` → at least high; `unverified` or hijack level 2 and up → at least grey.
   - Stored as `pay_scores.agentTrust`. A checkout without a reference has exactly the rows and responses it had before.
@@ -2215,9 +2216,11 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Policies** (all in shadow; promotion is the user's): `TS-KYA-REFUSE` (invalid), `TS-KYA-STEPUP` (unverified), `TS-KYA-REVIEW` (hijack level 3), `TS-KYA-RESTRICT` (5 invalid verifications of one operator in 24 h; a recommendation in every mode, one per operator and UTC day).
 - **API** (`/api/kya`):
   - Open: `/status` adds `verification`, `settlement`, `hijack`; `/overview` adds `verifications` and `policyActions`. Counts, codes and flags only.
+    - `verifications.outcomes`: `settled`, `released`, `conflict`, `open`, and `staleHolds`: reservations of all mandates (ended ones included, whatever the window) older than 15 minutes without a final state, split into `withVerification`, `withoutVerification` and `notChecked` (made before the window, or the window was cut off).
+    - `requests.verifyMs` is `{ checkout, allRoutes }`, as in the simulator's K2 result; the 10 ms target is read on `checkout`.
   - Admin read token: `GET /verifications?hours&result&minLevel&cursor&limit`, `/verifications/:id` (with its actions), `/actions?hours&policyId&limit&offset`. No principal, counterparty, page id or page text.
   - Payments `GET /checkouts` (admin) shows `agentTrust` on agent checkouts only.
-- **UI:** `/kya/verifications` (four counts, table, detail, status), an "AI agent" line in the Payments checkouts table. The page states the 0 of 24 and that the policies only record; keep both notes until a new evaluation says otherwise.
+- **UI:** `/kya/verifications` (four counts, table, detail, status), an "AI agent" line in the Payments checkouts table. The page states the 0 of 24; keep that note until a new evaluation says otherwise. The note on the policies follows their modes (`GET /api/trust-safety/policies`) and claims nothing when they cannot be read. Holds without an outcome are shown with the counts.
 - **Env:** `KYA_VERIFICATION` (default on; `false` → OFF `disabled_by_env`). It needs the monitor: `KYA_STREAM_MONITOR=false` → `monitor_off`.
 - **Commands:**
   - `npm run kya:simulate -- --seed N --profile k2 --speed 10 --reviewer-tokens <fileA>,<fileB>`: K1's run plus mandate abuse, injected listings, hand-over and issuer decisions. Needs migration 031, Kafka and a gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`.
@@ -2232,10 +2235,10 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | **Hijacked purchases found, held-out 3201–3206** | **0 of 24** (95 % interval 0 to 13.8 %) |
   | Hijack false positives, held-out | 0 of 1,673 |
   | Hijack, calibration 3101–3106 | 3 of 24 found, 1 false positive in 1,880; the precision target was missed |
-  | Out-of-scope purchases verified | 0 of 60 |
-  | Cap races within the cap | 12 of 12 |
-  | K1 attacks accepted | 0 of 168 |
-  | Benign requests verified | 4,156 of 4,156 |
+  | Out-of-scope purchases verified, held-out | 0 of 60 |
+  | Cap races within the cap, held-out | 12 of 12 |
+  | K1 attacks accepted, held-out | 0 of 168 |
+  | Benign requests verified, held-out | 4,156 of 4,156 |
 
 - **Known limits:**
   - Evidence:
@@ -2251,10 +2254,12 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Money and hand-over:
     - The per-mandate lock is in one process: a second gateway would break both the cap and the settlement.
     - A lost issuer event leaves the reservation held: the buyer has less room, never more. The same holds for events lost in a crash or stop, and for checkouts that were never handed over.
+    - **Purchases nobody can finish:** a reservation that was stored but answered with an error, a lost first answer, and a lost `kya_requests` row. A retry of the same purchase is a `duplicate` and is not submitted, so the money stays held until the mandate ends. `/overview` counts them in `staleHolds`; nothing releases them.
     - Hand-over claims and kept issuer events are lost at a restart. At most 100,000 claims are held; when that is full and none can be given up, nothing is handed over.
     - A checkout older than the 15-minute sweep gets no verification. A refused checkout whose first ingest failed ends as `amount_unknown` and is not handed over. The settlement sweep sees the newest 2,000 requests.
   - Payments:
     - Two agent-trust calls that never settle keep the trust check off until a restart (`agentTrustGuardOpen`). While it is open a forged reference gets at least grey, not high.
+    - After a restart Payments can score an agent checkout before KYA is up. The score then keeps the lower raise (unverified: at least grey, also for an invalid one) and is not made again; counted in `agentTrustUnavailable`.
     - With KYA or its verification off, every agent checkout is at least grey. `PAYMENTS_AGENT_REVIEW=true` would send those to the paid reviewer.
 - **Tests:**
   - Unit: `npx vitest run backend/agents/core/agent-identity backend/agents/core/payment-risk backend/services/kya backend/services/payments backend/evaluation/kya backend/gateway/__tests__ backend/streaming/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js`; UI `npx vite build`.
@@ -2271,7 +2276,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | Run 3032: hijacks found, false positives per lookalike | |
   | Run 3032: `hijack.degraded` against `atPageLimit`; similarity health before / after | |
   | Time from answer to verification row, p50 / p95 | |
-  | `verifyMs` p50 / p95 (target 10 ms) | |
+  | `verifyMs` p50 / p95: checkouts (target 10 ms) / all routes | |
   | Hand-over: submitted, timeouts; Payments bands by trust result | |
   | Settlement: settled / released / held, balanced | |
   | Payments run without agents: no new key | |

@@ -2,7 +2,8 @@
 // kyaApi, no page padding, the reviewer token only as a header, reasons pinned to the backend list).
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge, headroomText, hijackText, outcomeText, verificationsPath, DECISION_TEXT, HIJACK_NOTE, SHADOW_NOTE } from '../../../../src/components/kya/kyaFormat.js';
+import { KYA_POLICY_IDS } from '../policies/kya-pack.js';
+import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge, headroomText, hijackText, outcomeText, verificationsPath, DECISION_TEXT, HIJACK_NOTE, SHADOW_NOTE, KYA_POLICIES, policyModeNote } from '../../../../src/components/kya/kyaFormat.js';
 import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
 import { KYA_CODES } from '../public-codes.js';
 import { MANDATE_VIEW_STATUSES } from '../views.js';
@@ -99,6 +100,16 @@ describe('KYA UI helpers', () => {
     expect([headroomText(0.256), headroomText(0), headroomText(null)]).toEqual(['26 %', '0 %', '—']);
     expect([outcomeText({ outcome: 'settled' }), outcomeText({ outcome: null, reservationId: 'KRS-A' }), outcomeText({ outcome: null, reservationId: null })]).toEqual(['settled', 'open', '—']);
     expect(Object.keys(DECISION_TEXT)).toEqual(['submit', 'refuse', 'confirm', 'duplicate']);
+  });
+  it('the policy note follows the modes the server gives; without all four it claims nothing', () => {
+    expect([...KYA_POLICIES].sort()).toEqual(Object.values(KYA_POLICY_IDS).sort());
+    const list = (over = {}) => [{ policyId: 'TS-PAY-3DS', mode: 'block' }, ...KYA_POLICIES.map(policyId => ({ policyId, mode: over[policyId] ?? 'shadow' }))];
+    expect(policyModeNote(list())).toBe(SHADOW_NOTE);
+    const mixed = policyModeNote(list({ 'TS-KYA-REFUSE': 'block' }));
+    expect(mixed).toContain('TS-KYA-REFUSE block');
+    expect(mixed).toContain('TS-KYA-STEPUP shadow');
+    expect(mixed).not.toContain('All four');
+    for (const unknown of [null, undefined, {}, [], list().slice(0, -1), list().map(({ policyId }) => ({ policyId }))]) expect(policyModeNote(unknown)).toMatch(/modes of the four KYA policies are not known/);
   });
   it('says what the evaluation found, and that the policies only record', () => {
     expect(HIJACK_NOTE).toBe('Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.');

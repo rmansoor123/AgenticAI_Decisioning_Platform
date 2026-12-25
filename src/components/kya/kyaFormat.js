@@ -77,6 +77,15 @@ export const codesText = (codes) => (Array.isArray(codes) && codes.length ? code
 /** The result of the one held-out evaluation, unsoftened. Change it only with a new evaluation. */
 export const HIJACK_NOTE = 'Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.'
 export const SHADOW_NOTE = 'All four KYA policies only record what they would have done (shadow): no checkout is refused, held or sent to review by them, and no operator is restricted.'
+/** Mirrors services/kya/policies/kya-pack.js KYA_POLICY_IDS (pinned equal by ui-kya-format.test.js). */
+export const KYA_POLICIES = Object.freeze(['TS-KYA-REFUSE', 'TS-KYA-STEPUP', 'TS-KYA-REVIEW', 'TS-KYA-RESTRICT'])
+/** What the four policies do, from the server's policy list (null: not read). Without all four modes nothing is claimed. */
+export function policyModeNote(policies) {
+  const modes = KYA_POLICIES.map(id => (Array.isArray(policies) ? policies.find(p => p?.policyId === id)?.mode : null))
+  if (!modes.every(m => typeof m === 'string' && m)) return 'The modes of the four KYA policies are not known: this page cannot say whether they only record or also act.'
+  if (modes.every(m => m === 'shadow')) return SHADOW_NOTE
+  return `Not all of the KYA policies only record: ${KYA_POLICIES.map((id, i) => `${id} ${modes[i]}`).join(', ')}. In shadow a policy only records what it would have done.`
+}
 export const DECISION_TEXT = Object.freeze({ submit: 'submit', refuse: 'refuse', confirm: 'principal confirms', duplicate: 'duplicate' })
 export const OUTCOME_TEXT = Object.freeze({ would_have: 'would have', flagged: 'flagged', review_queued: 'review queued', executed: 'executed' })
 /** No colour of approval at any level. */

@@ -15,7 +15,11 @@ export const REQUEST_SCAN = 20000;
 export const READS_AT_ONCE = 4;
 const TOP_CODES = 12;
 const MANDATE_CHECKS = ['in_scope', 'out_of_scope', 'not_checked'];
-const SETTLED = ['settled', 'released'];
+const OUTCOMES = ['settled', 'released', 'conflict'];
+/** A reservation without a final state is stale after this long. */
+export const STALE_HOLD_MS = 15 * 60000;
+/** A request is stamped a little before its reservation: this close to the start of the window its verification may lie outside. */
+const WINDOW_EDGE_MS = 60000;
 const HIJACK_LEVELS = [0, 1, 2, 3];
 const ACTION_OUTCOMES = ['would_have', 'flagged', 'review_queued', 'executed'];
 const RECOMMENDATIONS = ['approve', 'review', 'decline'];
@@ -44,14 +48,31 @@ function tally(values, keep) {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+/** Live reservations (no final state) older than STALE_HOLD_MS, over all mandates, ended ones included, whatever the window.
+ *  Split by whether the request that made them has a verification. Only the window's verifications were read, so for an older
+ *  reservation, or when that read was cut off, a missing one proves nothing: `notChecked`. */
+function staleHolds({ mandates, verified, sinceMs, nowMs }) {
+  const known = new Set(verified.rows.map(v => v.requestId));
+  const out = { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0 };
+  for (const r of mandates.flatMap(m => Object.values(m.reservations ?? {}))) {
+    const at = Date.parse(r?.at);
+    if ((r?.state ?? null) !== null || at >= nowMs - STALE_HOLD_MS) continue;   // an unreadable time counts as stale
+    out.total++;
+    if (known.has(r?.requestId)) out.withVerification++;
+    else if (!verified.truncated && at >= sinceMs + WINDOW_EDGE_MS) out.withoutVerification++;
+    else out.notChecked++;
+  }
+  return out;
+}
+
 /** The agent checkouts of the window. Only a verified one is assessed for hijacking, so only those have a level; `open` ones hold
  *  a reservation and have no outcome yet. */
-function verificationCounts({ rows, truncated }) {
+function verificationCounts({ rows, truncated }, stale) {
   const assessed = rows.filter(v => v.result === 'verified');
   return {
     total: rows.length, truncated, results: countOf(rows.map(v => v.result), TRUST_RESULTS), mandateChecks: countOf(rows.map(v => v.mandateCheck), MANDATE_CHECKS),
     hijackLevels: countOf(assessed.map(v => v.hijack?.level), HIJACK_LEVELS), hijackDegraded: assessed.filter(v => v.hijack?.degraded === true).length,
-    outcomes: { ...countOf(rows.map(v => v.outcome), SETTLED), open: rows.filter(v => v.reservationId && (v.outcome ?? null) === null).length }
+    outcomes: { ...countOf(rows.map(v => v.outcome), OUTCOMES), open: rows.filter(v => v.reservationId && (v.outcome ?? null) === null).length, staleHolds: stale }
   };
 }
 const actionCounts = ({ rows, truncated }) => ({
@@ -60,7 +81,8 @@ const actionCounts = ({ rows, truncated }) => ({
 
 /** `watch` is told of every database read (it may outlive the wait for it); `signal` stops new ones. */
 export async function buildKyaOverview({ stores, hours, nowMs, signal = undefined, watch = undefined }) {
-  const sinceIso = new Date(nowMs - hours * 3600e3).toISOString();
+  const sinceMs = nowMs - hours * 3600e3;
+  const sinceIso = new Date(sinceMs).toISOString();
   const tables = [[stores.operators, OPERATOR_STATUSES], [stores.agents, AGENT_STATUSES], [stores.keys, KEY_STATUSES], [stores.credentials, CREDENTIAL_STATUSES], [stores.mandates, MANDATE_STATUSES]];
   const jobs = tables.flatMap(([store, statuses], table) => statuses.map(s => async () => ({ table, rows: await store.listWhere('status', s, { watch }) })));
   // the K2 tables can be missing (migration 031): that takes away their counts only
@@ -81,8 +103,8 @@ export async function buildKyaOverview({ stores, hours, nowMs, signal = undefine
       total: rows.length, truncated: window.truncated, verdicts: countOf(rows.map(r => r.verdict), TRUST_RESULTS),
       routes: Object.fromEntries(tally(rows.map(r => r.route), isRouteName)),
       topCodes: Object.fromEntries(tally(rows.flatMap(r => (Array.isArray(r.codes) ? r.codes : [])), isKnownCode).slice(0, TOP_CODES)),
-      verifyMs: percentiles(rows.map(r => r.verifyMs))
+      verifyMs: { checkout: percentiles(rows.filter(r => r.route === 'checkout').map(r => r.verifyMs)), allRoutes: percentiles(rows.map(r => r.verifyMs)) }
     },
-    verifications: verified && verificationCounts(verified), policyActions: acted && actionCounts(acted), ...(verified && acted ? {} : { verificationMigrationRequired: true })
+    verifications: verified && verificationCounts(verified, staleHolds({ mandates, verified, sinceMs, nowMs })), policyActions: acted && actionCounts(acted), ...(verified && acted ? {} : { verificationMigrationRequired: true })
   };
 }
