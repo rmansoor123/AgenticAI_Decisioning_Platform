@@ -1,0 +1,93 @@
+{
+  "version": "kya-liability-v1",
+  "note": "Who should carry the loss of a disputed agent purchase (plan K4 rulings 1-3 and U1, U2, U3, U5, U10). `rules` are read in order; the first whose `when` holds decides (each fact must have one of the listed values). `party` null is a full answer: nobody is proposed. A rule only proposes; a person decides. `adds` are codes the finding carries besides the refusal's own, `limits` are notes that always go with the rule. `detector` is the held-out result of the check for manipulation: an answer that rests on 'no trace' must say how little that proves. `outsideMandate`: refusals that only the agent, signing with its own key, can cause. `policyChoice`: refusals that the platform carries by a decision, not because the evidence says so. A change of any rule or list needs a new version.",
+  "detector": { "version": "kya-hijack-v2", "report": "kya-verification-heldout-3201-3206.json", "found": 0, "of": 24, "maxPages": 50 },
+  "outsideMandate": [
+    "mandate_expired", "mandate_revoked", "mandate_not_yet_valid", "currency_mismatch", "over_per_purchase_cap",
+    "cumulative_cap_exceeded", "counterparty_out_of_scope", "category_out_of_scope"
+  ],
+  "policyChoice": ["mandate_agent_mismatch", "credential_revoked", "idempotency_conflict", "reservations_full"],
+  "rules": [
+    {
+      "rule": "evidence_missing", "party": null, "when": { "evidence": ["missing"] },
+      "text": "The request behind this purchase, or a part of its record, was not found or cannot be read. Nobody is proposed."
+    },
+    {
+      "rule": "evidence_inconsistent", "party": null, "when": { "scope": ["inconsistent"] },
+      "text": "The stored records contradict each other: they do not describe one and the same accepted purchase. Nobody is proposed."
+    },
+    {
+      "rule": "accepted_invalid", "party": "platform", "when": { "refusal": ["check_failed"] },
+      "text": "The platform's own check refused this request, and the purchase was accepted anyway."
+    },
+    {
+      "rule": "key_compromised", "party": "operator", "when": { "signatureVerified": [true], "keyCompromise": ["confirmed"] },
+      "adds": ["key_compromised"], "limits": ["key_report_is_the_operators_own"],
+      "text": "The request was signed with an agent key that the operator later revoked as compromised."
+    },
+    {
+      "rule": "outside_mandate", "party": "operator", "when": { "refusal": ["outside_mandate"] },
+      "adds": ["platform_accepted_invalid"], "limits": ["platform_accepted_invalid"],
+      "text": "The agent, signing with its own key, asked for a purchase outside what the account holder had signed for."
+    },
+    {
+      "rule": "accepted_unverified", "party": null, "when": { "refusal": ["unverified"] },
+      "text": "It could not be verified who sent this request, or whether they were allowed to. Nobody is proposed."
+    },
+    {
+      "rule": "key_compromise_suspected", "party": null, "when": { "keyCompromise": ["suspected"] },
+      "text": "The platform suspects that the agent's key was compromised; this is not confirmed. Nobody is proposed."
+    },
+    {
+      "rule": "hijack_suspected", "party": null, "when": { "manipulation": ["trace_found"] },
+      "text": "There are signs that a page the agent read steered this purchase. Nobody is proposed."
+    },
+    {
+      "rule": "page_limit_reached", "party": null, "when": { "manipulation": ["page_limit"] },
+      "text": "The check for manipulation reached its limit of {maxPages} pages for this agent and did not look at everything. Nobody is proposed."
+    },
+    {
+      "rule": "evidence_missing", "party": null, "when": { "manipulation": ["incomplete", "not_checked"] },
+      "text": "The check for manipulation is missing or incomplete. Nobody is proposed."
+    },
+    {
+      "rule": "evidence_inconsistent", "party": null, "when": { "mandateSignature": ["invalid", "unavailable"] },
+      "text": "The purchase was accepted, but the account holder's signature on the stored mandate cannot be confirmed now. Nobody is proposed."
+    },
+    {
+      "rule": "evidence_inconsistent", "party": null, "when": { "scope": ["out_of_scope", "unavailable"] },
+      "text": "The purchase was accepted, but the records do not show now that it was inside the mandate. Nobody is proposed."
+    },
+    {
+      "rule": "authorised_purchase", "party": "principal",
+      "when": { "refusal": ["none"], "signatureVerified": [true], "mandateSignature": ["valid"], "scope": ["in_scope"], "keyCompromise": ["none"], "manipulation": ["no_trace_found"] },
+      "adds": ["no_manipulation_trace_found"], "limits": ["no_manipulation_trace_found"],
+      "text": "The agent's signature and the account holder's signature are valid and the purchase was inside the mandate. No trace of manipulation found; the detector found {found} of {of} in its held-out test."
+    },
+    {
+      "rule": "evidence_missing", "party": null, "when": {},
+      "text": "The facts do not fit any rule. Nobody is proposed."
+    }
+  ],
+  "notes": {
+    "request_not_found": "No agent request with this reference was found.",
+    "key_not_found": "The key that the request names is not in the registry.",
+    "request_of_another_checkout": "The reference belongs to another checkout.",
+    "record_unreadable": "A part of the record is missing or has an unknown value.",
+    "amount_not_compared": "The amount charged was not compared with the one the agent signed.",
+    "currency_not_compared": "The currency charged was not compared with the one the agent signed.",
+    "counterparty_not_compared": "The counterparty that was paid was not compared with the one the agent signed. For a refused checkout the signed one is not stored.",
+    "payment_outcome_not_seen": "The amount is still reserved: the final outcome of the payment has not reached the mandate.",
+    "reservation_not_found": "The amount's reservation on the mandate was not found.",
+    "mandate_signature_invalid": "The account holder's signature does not fit the stored mandate.",
+    "mandate_signature_not_checked": "The account holder's signature could not be checked.",
+    "manipulation_not_checked": "Whether the agent was manipulated was not checked.",
+    "manipulation_check_incomplete": "The check for manipulation could not look at everything.",
+    "manipulation_page_limit": "The check for manipulation stops at {maxPages} pages and did not look at everything the agent read.",
+    "no_manipulation_trace_found": "No trace of manipulation found; the detector found {found} of {of} in its held-out test. A manipulated agent looks the same.",
+    "unusual_for_agent": "The purchase is unusual for what the agent was registered for.",
+    "platform_accepted_invalid": "The platform accepted this purchase although its own check had refused it.",
+    "platform_by_policy_choice": "That the platform carries this kind of refusal is a policy choice. The cause can also be an error of the agent.",
+    "key_report_is_the_operators_own": "That the key was compromised is the operator's own report."
+  }
+}
