@@ -9,15 +9,25 @@ import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { KYA_TABLES, KYA_K2_TABLES } from './tables.js';
 import { HASH_KINDS, HASH_BODY_RE_SOURCE } from '../../agents/core/agent-identity/hashing.js';
+import { REPUTATION_CODES } from '../../agents/core/agent-identity/reputation.js';
+import { REPUTATION_STATES } from './behaviour/constants.js';
+import { isTime, isVersion, listOf, numberIn, objectOf, oneOf, wholeUpTo } from './shapes.js';
 import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 
 export const STORE_FIELDS = Object.freeze({
-  kya_operators: ['operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval', 'history', 'reputation', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_operators: [
+    'operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval',
+    'history', 'reputation', 'createdAt', 'updatedAt', 'runId', 'simulated'
+  ],
   kya_agents: ['agentId', 'operatorId', 'agentRef', 'purpose', 'categories', 'status', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_keys: ['keyId', 'keyRef', 'role', 'operatorId', 'agentId', 'publicJwk', 'status', 'validFrom', 'validTo', 'overlapUntil', 'rotatedAt', 'replacedBy', 'revokedAt', 'revokedBy', 'revokedByReviewer', 'revocationReason', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_principal_credentials: ['credentialId', 'thumbprint', 'principalHash', 'principalMask', 'publicJwk', 'status', 'enrolledAt', 'revokedAt', 'updatedAt', 'runId', 'simulated'],
   kya_mandates: ['mandateId', 'credentialId', 'principalHash', 'principalMask', 'agentId', 'operatorId', 'scope', 'issuedAt', 'expiresAt', 'canonical', 'principalSignature', 'status', 'spentCents', 'reservations', 'revokedAt', 'revokedBy', 'createdAt', 'updatedAt', 'runId', 'simulated'],
-  kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'pageIds', 'promoKey', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated'],
+  kya_requests: [
+    'requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components',
+    'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'pageIds', 'promoKey', 'httpStatus', 'verifyMs', 'totalMs',
+    'runId', 'simulated'
+  ],
   kya_verifications: ['verificationId', 'version', 'requestId', 'checkoutId', 'ts', 'result', 'codes', 'mandateCheck', 'headroom', 'operatorStanding', 'operatorId', 'agentId', 'keyRef', 'mandateId', 'reservationId', 'amountCents', 'currency', 'hijack', 'decision', 'outcome', 'outcomeAt', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_actions: ['actionId', 'verificationId', 'checkoutId', 'subjectKind', 'subjectId', 'policyId', 'policyVersion', 'mode', 'fallback', 'action', 'outcome', 'reasonCodes', 'ts', 'createdAt', 'runId', 'simulated'],
   kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'createdAt', 'updatedAt', 'runId', 'simulated']
@@ -53,7 +63,17 @@ function promoKeyOnly(v) {
   if (v !== null && (typeof v !== 'string' || !PROMO_KEY_RE.test(v))) refuse('kya_row_value_invalid');
   return v;
 }
-const FIELD_CHECKS = Object.freeze({ publicJwk: jwkOnly, principalMask: maskOnly, promoKey: promoKeyOnly });
+/** The reputation summary of an operator (plan K3 ruling R9): what reputationScore answers, with its version and time. */
+const isReputation = objectOf({
+  state: oneOf(REPUTATION_STATES), score: numberIn(0, 100),
+  reasons: listOf(objectOf({ code: oneOf(Object.keys(REPUTATION_CODES)), points: numberIn(0, 1e6), count: wholeUpTo(1e9) })),
+  version: isVersion, computedAt: isTime
+});
+function reputationOnly(v) {
+  if (v !== null && !isReputation(v)) refuse('field_invalid');
+  return v;
+}
+const FIELD_CHECKS = Object.freeze({ publicJwk: jwkOnly, principalMask: maskOnly, promoKey: promoKeyOnly, reputation: reputationOnly });
 /** JSON would write NaN / Infinity as null. */
 const finiteOnly = (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? refuse('kya_row_value_invalid') : v);
 

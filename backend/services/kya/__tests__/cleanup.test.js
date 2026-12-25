@@ -137,18 +137,28 @@ describe('KYA cleanup by runId', () => {
     const missing = failing(db, (t) => Object.assign(new Error(`relation "${t}" does not exist`), { code: '42P01' }));
     expect(await cleanupRun({ getDb: () => missing, runId })).toMatchObject({ kya_operators: 1, kya_behaviour: 0, kya_campaigns: 0, kya_reputation_events: 0 });
   });
-  it('a farm seen in this run and another one stays, without this run; one of this run alone goes; a real one stops it', async () => {
+  it('a farm of this run goes; one of another run is not touched; a real one stops it', async () => {
     const [runId, other] = ['KSIM-1_20261221T1200', 'KSIM-2_20261221T1200'];
     const db = fakeQueryDb();
     const farm = (id, runIds, tag, simulated = true) => db.insert('kya_campaigns', 'campaign_id', id, { campaignId: id, runIds, runId: tag, simulated });
-    await farm('KFM-own', [runId], runId); await farm('KFM-untagged', [runId], null); await farm('KFM-shared', [runId, other], null); await farm('KFM-other', [other], other);
-    expect((await countRunRows({ getDb: () => db, runId })).kya_campaigns).toBe(3);
+    await farm('KFM-own', [runId], runId); await farm('KFM-untagged', [runId], null); await farm('KFM-other', [other], other);
     expect((await cleanupRun({ getDb: () => db, runId })).kya_campaigns).toBe(2);
-    expect([...db.tables.get('kya_campaigns').keys()].sort()).toEqual(['KFM-other', 'KFM-shared']);
-    expect((await db.getById('kya_campaigns', 'campaign_id', 'KFM-shared')).data).toEqual({ campaignId: 'KFM-shared', runIds: [other], runId: other, simulated: true });
-    expect((await countRunRows({ getDb: () => db, runId })).kya_campaigns).toBe(0);
+    expect([...db.tables.get('kya_campaigns').keys()]).toEqual(['KFM-other']);
     await farm('KFM-mixed', [runId], null, false);
     await expect(cleanupRun({ getDb: () => db, runId })).rejects.toMatchObject({ code: 'not_simulated' });
+  });
+  it.each([
+    ['lists another run too', ['KSIM-1_20261221T1200', 'KSIM-2_20261221T1200'], null],
+    ['lists this run but is tagged with another', ['KSIM-1_20261221T1200'], 'KSIM-2_20261221T1200'],
+    ['is tagged with this run but lists another', ['KSIM-2_20261221T1200'], 'KSIM-1_20261221T1200']
+  ])('a farm that %s stops the cleanup before any delete (ruling S8)', async (_name, runIds, tag) => {
+    const runId = 'KSIM-1_20261221T1200';
+    const db = fakeQueryDb();
+    await seed(db, runId);
+    await db.insert('kya_campaigns', 'campaign_id', 'KFM-shared', { campaignId: 'KFM-shared', runIds, runId: tag, simulated: true });
+    await expect(cleanupRun({ getDb: () => db, runId })).rejects.toMatchObject({ code: 'foreign_row' });
+    await expect(countRunRows({ getDb: () => db, runId })).rejects.toMatchObject({ code: 'foreign_row' });
+    expect([deletes(db), db.calls.filter(c => c.op === 'update').length]).toEqual([0, 0]);
   });
   it('counts the rows Payments holds of the run, by table, and touches none', async () => {
     const runId = 'KSIM-1_20261221T1200';

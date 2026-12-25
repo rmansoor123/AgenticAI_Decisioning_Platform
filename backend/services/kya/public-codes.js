@@ -13,7 +13,7 @@ export const KYA_CODES = Object.freeze([
   // boot and composition
   'ingress_config_invalid', 'services_module_invalid', 'kyb_data_not_synthetic', 'rate_limits_invalid', 'kya_boot_timeout', 'stop_timeout', 'rollup_timeout',
   // stores and waits
-  'kya_store_timeout', 'kya_log_timeout', 'kya_timeout_invalid', 'kya_table_unknown', 'kya_query_invalid', 'kya_row_value_invalid', 'kya_row_id_missing', 'kya_row_missing', 'kya_row_run_tags_missing',
+  'kya_store_timeout', 'kya_log_timeout', 'kya_timeout_invalid', 'kya_table_unknown', 'kya_query_invalid', 'kya_row_value_invalid', 'field_invalid', 'kya_row_id_missing', 'kya_row_missing', 'kya_row_run_tags_missing',
   // Redis
   'claim_invalid', 'redis_unavailable', 'redis_timeout', 'redis_unexpected_reply', 'redis_error', 'rate_hit_invalid',
   // applications

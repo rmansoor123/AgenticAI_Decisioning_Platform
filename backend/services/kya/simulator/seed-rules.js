@@ -4,3 +4,5 @@ export const FLOOR_SEEDS = Object.freeze([3011, 3012, 3013, 3014, 3015, 3016]);
 export const isReservedSeed = (s) => (s >= 3101 && s <= 3106) || (s >= 3201 && s <= 3999);
 /** The kept runs (3030 live, 3031 WebSocket check, 3032 live K2, 3060 live K3): cleanup refuses them unless told otherwise. */
 export const KEPT_SEEDS = Object.freeze([3030, 3031, 3032, 3060]);
+/** K3's integration and smoke seeds: of its named seeds only the live one (3060) is for a run through this CLI. */
+export const K3_NOT_LIVE_SEEDS = Object.freeze([3063, 9331]);

@@ -33,13 +33,13 @@ import { httpTransport } from './agent-client.js';
 import { createHttpAnalyst } from './analyst-client.js';
 import { GroundTruthStore } from './ground-truth-store.js';
 import { cleanupRun, countRunRows, countPaymentsRows, isKeptRun } from './cleanup.js';
-import { FLOOR_SEEDS, KEPT_SEEDS, isReservedSeed } from './seed-rules.js';
+import { FLOOR_SEEDS, KEPT_SEEDS, K3_NOT_LIVE_SEEDS, isReservedSeed } from './seed-rules.js';
 
 const DEFAULT_SPEED = 10;
 const PROFILES = ['k1', 'k2'];
 export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed ${DEFAULT_SPEED}] [--profile k1|k2] [--dry-run]
        npm run kya:simulate -- --cleanup <runId> [--include-kept] | --status <runId>
-  --seed N            0-${MAX_SEED}; not 3011-3016 (offline floor seeds) nor 3101-3106 / 3201-3999 (K2-K4)
+  --seed N            0-${MAX_SEED}; not 3011-3016 (offline floor seeds) nor 3101-3106 / 3201-3999 (K2-K4), nor ${K3_NOT_LIVE_SEEDS.join(' / ')} (K3, not live)
   --minutes M         simulated minutes (10-120)
   --speed S           simulated seconds per real second (1-${SPEED_MAX}, default ${DEFAULT_SPEED}): 20 simulated minutes take two real minutes at ${DEFAULT_SPEED}
   --profile P         k1 (default): cryptographic attacks and benign shopping; k2: also mandate abuse, listing injection, payments
@@ -79,6 +79,7 @@ export function parseOptions(values) {
   if (seed === undefined) throw new Error('--seed is required (see --help)');
   if (isReservedSeed(seed)) throw fault('seed_reserved_for_k2_k4');
   if (FLOOR_SEEDS.includes(seed)) throw fault('seed_floor_offline_only');
+  if (K3_NOT_LIVE_SEEDS.includes(seed)) throw fault('seed_purpose_mismatch');
   const profile = values.profile ?? PROFILES[0];
   if (!PROFILES.includes(profile)) throw new Error('--profile must be k1 or k2');
   const dryRun = values['dry-run'] === true;

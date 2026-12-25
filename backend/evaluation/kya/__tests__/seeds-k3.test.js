@@ -1,7 +1,7 @@
 // plan K3 Task 1: the K3 seed ranges, named once, opened only through assertK3Seed by purpose.
 import { describe, it, expect } from 'vitest';
 import * as S from '../seeds.js';
-import { KEPT_SEEDS, isReservedSeed, FLOOR_SEEDS } from '../../../services/kya/simulator/seed-rules.js';
+import { KEPT_SEEDS, isReservedSeed, FLOOR_SEEDS, K3_NOT_LIVE_SEEDS } from '../../../services/kya/simulator/seed-rules.js';
 import { parseOptions } from '../../../services/kya/simulator/cli.js';
 
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
@@ -47,6 +47,13 @@ describe('K3 seeds', () => {
     expect(FLOOR_SEEDS).toEqual(S.KYA_FLOOR_SEEDS);
     for (let s = 0; s <= 9999; s++) if (isReservedSeed(s) !== S.isReservedForLaterPhases(s)) throw new Error(`differ at ${s}`);
     expect(KEPT_SEEDS).toContain(3060);
+  });
+  it('the live CLI refuses the K3 integration and smoke seeds: of the named K3 seeds it takes only the live one', () => {
+    for (const seed of Object.values(S.KYA_K3_SEEDS).filter(x => x !== S.KYA_K3_SEEDS.live)) {
+      expect(() => parseOptions({ seed: String(seed), 'dry-run': true }), String(seed)).toThrow(/seed_purpose_mismatch/);
+      expect(() => S.assertK3Seed(seed, 'live')).toThrow(/seed_purpose_mismatch/);
+    }
+    expect([...K3_NOT_LIVE_SEEDS]).toEqual([S.KYA_K3_SEEDS.integration, S.KYA_K3_SEEDS.smoke]);
   });
   it('the live CLI takes the K3 live seed and refuses the held-out, training and benchmark seeds', () => {
     expect(parseOptions({ seed: '3060', 'dry-run': true }).seed).toBe(3060);
