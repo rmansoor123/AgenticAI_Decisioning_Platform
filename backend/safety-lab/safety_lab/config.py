@@ -67,3 +67,11 @@ SENTINEL_KEY = "qwen2.5-1.5b"
 # layers; a group holds at most this many bytes of them. Admission = (embedding + largest layer + group) x factor.
 STREAMED_MAX_BUFFER_BYTES = int(env_number("SAFETY_LAB_STREAMED_BUFFER_GIB", 4, float, minimum=0.25, maximum=64) * GIB)
 STREAMED_MEMORY_FACTOR = 1.25
+
+
+def page_score_seconds():
+    """Plan K5 Task 5: how long one batch of POST /kya/page-score may run before it stops between two layers."""
+    return env_number("SAFETY_LAB_PAGE_SCORE_SECONDS", 180, int, minimum=30, maximum=900)
+
+
+PAGE_SCORE_SECONDS = page_score_seconds()
