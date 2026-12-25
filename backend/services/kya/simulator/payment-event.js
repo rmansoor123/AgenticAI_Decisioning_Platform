@@ -41,19 +41,19 @@ function runStartMs(runId) {
  *  for any other step: then card, device and address follow from the principal's ordinal. */
 export function paymentOf(plan, step) {
   if (!step.payment) return null;
-  const { instruments, destinations } = plan.world.infrastructure;
+  const { instruments, devices, destinations } = plan.world.infrastructure;
   const { instrument, device, destination } = step.payment;
-  return { instrument: { ordinal: instrument, ...instruments[instrument] }, device: { ordinal: device }, destination: { ordinal: destination, ...destinations[destination] } };
+  return { instrument: { ordinal: instrument, ...instruments[instrument] }, device: { ordinal: device, ...devices[device] }, destination: { ordinal: destination, ...destinations[destination] } };
 }
 
 /** Card, device and addresses of a commerce purchase. Its hash inputs never meet those of a principal's ordinal. */
-function paymentParts(runId, { instrument, device, destination }, { home }) {
+function paymentParts(runId, { instrument, device, destination }) {
   const of = (what, ordinal) => [`payment-${what}`, runId, `c${ordinal}`];
   const address = (ordinal, country) => ({ hash: `adr_${letters(32, ...of('address', ordinal)).toLowerCase()}`, country });
   return {
     card: { token: `ctok_${letters(24, ...of('card', instrument.ordinal)).toLowerCase()}`, fingerprint: `cfp_${letters(32, ...of('fingerprint', instrument.ordinal)).toLowerCase()}`, bin: instrument.bin, last4: String(number(0, 9999, ...of('last4', instrument.ordinal))).padStart(4, '0') },
     device: { fingerprint: `dv_${letters(24, ...of('device', device.ordinal)).toLowerCase()}` },
-    ip: `${DOCUMENTATION_NETS[number(0, 2, ...of('net', device.ordinal))]}.${number(1, 254, ...of('host', device.ordinal))}`, network: { ipCountry: home, networkType: 'residential' },
+    ip: `${DOCUMENTATION_NETS[number(0, 2, ...of('net', device.ordinal))]}.${number(1, 254, ...of('host', device.ordinal))}`, network: { ipCountry: device.country, networkType: 'residential' },
     billing: address(instrument.billing, instrument.billingCountry), shipping: address(destination.ordinal, destination.country)
   };
 }
@@ -64,7 +64,7 @@ export function paymentEventFor({ runId, principal: { ordinal, principalId, acco
   const of = (what) => [`payment-${what}`, runId, ordinal];
   const [bin, country] = BINS[number(0, BINS.length - 1, ...of('bin'))];
   const address = { hash: `adr_${letters(32, ...of('address')).toLowerCase()}`, country };
-  const parts = payment ? paymentParts(runId, payment, { home }) : {
+  const parts = payment ? paymentParts(runId, payment) : {
     card: { token: `ctok_${letters(24, ...of('card')).toLowerCase()}`, fingerprint: `cfp_${letters(32, ...of('fingerprint')).toLowerCase()}`, bin, last4: String(number(0, 9999, ...of('last4'))).padStart(4, '0') },
     device: { fingerprint: `dv_${letters(24, ...of('device')).toLowerCase()}` },
     ip: `${DOCUMENTATION_NETS[number(0, 2, ...of('net'))]}.${number(1, 254, ...of('host'))}`, network: { ipCountry: country, networkType: 'residential' },

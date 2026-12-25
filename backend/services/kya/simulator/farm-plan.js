@@ -4,6 +4,13 @@
 // in the ranges they draw from. The ranges overlap on purpose, and are not fitted to any rule: some farms stay below what a rule can
 // see, some honest groups go above it. Which is which is only on the labels (class, kind, groupId), which go to kya_ground_truth.
 //
+// What honest shoppers do as well: use a second card or device, ship to someone else, pay with a corporate card that bills to a head
+// office or with a card from another country, use a code only their friends or colleagues have, enrol together. Operators of both
+// classes come in one range of sizes, and most of those with a farm serve honest shoppers besides.
+//
+// An evaluation tells the rows of this plan from those of the K1 or K2 plan under it by their labels: here every label has a
+// `groupId` (null for ordinary shoppers and set-up), there none has (`groupId !== undefined`).
+//
 // Time. The plan spans 48 simulated hours. Most shoppers enrolled more than a day before they buy, some later, in both classes,
 // so that windows of minutes, an hour and a day all say something. That needs a virtual clock (the offline replay, speed 1).
 // A live run lasts minutes: with `compressed` the same 48 hours are pressed into the run's window. Then every principal is new
@@ -19,35 +26,49 @@ const S = 1000; const MIN = 60 * S; const HOUR = 60 * MIN; const DAY = 24 * HOUR
 const SETUP_END_MS = 90 * S;            // operators, agents and keys are registered
 const KEY_LIFE_MS = 30 * DAY;
 const FIRST_SALE_MS = HOUR;
-const EARLIER_BY_MS = DAY;              // how long before a farm's first purchase its earlier customers bought
+const EARLIER_BY_MS = [12 * HOUR, 40 * HOUR];   // how long before a farm's first purchase its earlier customers bought
 const fault = (code) => Object.assign(new Error(code), { code });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** Per kind: how many people and checkouts, over how many minutes, and the shares of their purchases: by people who enrolled less than
- *  a day before (`fresh`), of small and of high amounts, of goods that sell on easily (`resale`), at the group's own shop (`focus`), with
- *  a promo code (`promo`). A pair is a range each group draws from. `code`: the group's own code, a public one, or either.
- *  `instruments`, `devices`, `destinations`: how many the group shares; absent: each person's own. `unknown`: every purchase tries
- *  another instrument, of which that share does not work, from `ranges` issuer ranges. `eachTime`: every purchase goes to another destination. */
+/** Per kind: how many people and checkouts, over how many minutes, how new its people are (`fresh`: about the share who enrolled less than
+ *  a day before they buy), and the shares of its purchases: of small and of high amounts, of goods that sell on easily (`resale`), at the
+ *  group's own shop (`focus`), with a promo code (`promo`). A pair is a range each group draws from. `code`: the group's own code, a
+ *  public one, or either; absent: whatever code each person has. `instruments`, `devices`, `destinations`: how many the group shares;
+ *  absent: each person's own. `billedAway`: how often a shared card bills to another address: a head office, a
+ *  parent who lives elsewhere. `workstations`: devices half of such groups share. `elsewhere`: purchases sent to another address than
+ *  usual, some of them to a parcel locker many people use. `pickup`: purchases collected where the group's device is. `batch`: how often such a group enrols together. `slow`: a minority that takes this long instead. `unknown`: every purchase
+ *  tries another instrument, of which that share does not work, from `ranges` issuer ranges. `eachTime`: every purchase goes to another
+ *  destination. */
 const GROUPS = Object.freeze({
-  farm_card_testing: { people: [4, 12], checkouts: [8, 25], minutes: [15, 600], fresh: [0.2, 0.9], small: [0.5, 1], high: [0, 0.2], resale: [0, 0.4], focus: [0.2, 0.9], promo: [0, 0.1], unknown: [0.3, 0.85], ranges: [1, 3], devices: [1, 3], destinations: [1, 4] },
-  farm_scalping: { people: [4, 12], checkouts: [8, 25], minutes: [5, 360], fresh: [0.2, 0.9], small: [0, 0.1], high: [0.3, 0.9], resale: [0.6, 1], focus: [0.5, 1], promo: [0, 0.15], instruments: [2, 5], devices: [1, 4], destinations: [2, 6] },
-  farm_promo_abuse: { people: [4, 12], checkouts: [8, 25], minutes: [30, 1300], fresh: [0.4, 1], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.6], focus: [0.2, 0.8], promo: [0.6, 1], code: 'either', instruments: [1, 5], devices: [1, 4], destinations: [1, 5] },
-  farm_reselling: { people: [4, 12], checkouts: [8, 25], minutes: [180, 1380], fresh: [0.1, 0.7], small: [0, 0.1], high: [0.3, 0.8], resale: [0.55, 1], focus: [0.1, 0.5], promo: [0, 0.15], instruments: [1, 5], devices: [1, 4], destinations: [1, 3] },
-  busy_agent: { people: [18, 35], checkouts: [80, 92], minutes: [1100, 1380], fresh: [0.1, 0.4], small: [0.1, 0.6], high: [0, 0.3], resale: [0.1, 0.5], focus: [0, 0.3], promo: [0, 0.15], ownAgent: true },
-  household: { people: [2, 5], checkouts: [3, 10], minutes: [60, 1380], fresh: [0, 0.5], small: [0, 0.4], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.5], promo: [0, 0.3], instruments: [1, 2], devices: [1, 3], destinations: [1, 1] },
-  office: { people: [6, 14], checkouts: [8, 16], minutes: [60, 600], fresh: [0, 0.5], small: [0, 0.5], high: [0, 0.4], resale: [0.1, 0.6], focus: [0.1, 0.7], promo: [0, 0.2], instruments: [1, 5], destinations: [1, 1] },
+  farm_card_testing: { people: [4, 12], checkouts: [8, 25], minutes: [5, 240], slow: [240, 600], fresh: [0.2, 0.9], small: [0.5, 1], high: [0, 0.2], resale: [0, 0.4], focus: [0.2, 0.9], promo: [0, 0.1], unknown: [0.3, 0.85], ranges: [1, 3], devices: [1, 3], destinations: [1, 4], batch: 0.35 },
+  farm_scalping: { people: [4, 12], checkouts: [8, 25], minutes: [5, 360], fresh: [0.2, 0.9], small: [0, 0.1], high: [0.3, 0.9], resale: [0.6, 1], focus: [0.5, 1], promo: [0, 0.15], instruments: [2, 5], devices: [1, 4], destinations: [2, 6], batch: 0.35 },
+  farm_promo_abuse: { people: [4, 12], checkouts: [8, 25], minutes: [30, 1300], fresh: [0.4, 1], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.6], focus: [0.2, 0.8], promo: [0.6, 1], code: 'either', instruments: [1, 5], devices: [1, 4], destinations: [1, 5], batch: 0.35 },
+  farm_reselling: { people: [4, 12], checkouts: [8, 25], minutes: [180, 1380], fresh: [0.1, 0.7], small: [0, 0.1], high: [0.3, 0.8], resale: [0.55, 1], focus: [0.1, 0.5], promo: [0, 0.15], instruments: [1, 5], devices: [1, 4], destinations: [1, 3], batch: 0.35 },
+  busy_agent: { people: [18, 35], checkouts: [80, 92], minutes: [1100, 1380], fresh: [0.1, 0.4], small: [0.1, 0.6], high: [0, 0.3], resale: [0.1, 0.5], focus: [0, 0.3], promo: [0, 0.3], ownAgent: true, elsewhere: [0.08, 0.15] },
+  household: { people: [2, 5], checkouts: [3, 10], minutes: [60, 1380], fresh: [0, 0.5], small: [0, 0.4], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.5], promo: [0, 0.3], instruments: [1, 2], devices: [1, 3], destinations: [1, 1], elsewhere: [0.08, 0.15], billedAway: 0.12 },
+  office: { people: [6, 14], checkouts: [8, 16], minutes: [60, 600], fresh: [0, 0.5], small: [0, 0.5], high: [0, 0.4], resale: [0.1, 0.6], focus: [0.1, 0.7], promo: [0, 0.5], code: 'either', instruments: [1, 5], destinations: [1, 1], billedAway: 0.5, workstations: [1, 4], batch: 0.4 },
   gift_buying: { people: [1, 1], checkouts: [3, 7], minutes: [10, 900], fresh: [0, 0.6], small: [0, 0.3], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.8], promo: [0, 0.2], eachTime: true },
-  public_promo: { people: [30, 30], checkouts: [30, 34], minutes: [180, 1200], fresh: [0.3, 0.8], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.5], focus: [0.3, 1], promo: [0.85, 1], code: 'public' },
-  launch_day: { people: [25, 25], checkouts: [25, 30], minutes: [15, 120], fresh: [0.2, 0.7], small: [0, 0.1], high: [0.3, 0.9], resale: [0.8, 1], focus: [0.85, 1], promo: [0, 0.15] },
-  office_group_order: { people: [6, 10], checkouts: [6, 13], minutes: [10, 120], fresh: [0.2, 0.9], small: [0, 0.3], high: [0, 0.2], resale: [0, 0.3], focus: [0.5, 1], promo: [0.85, 1], code: 'public', instruments: [1, 1], destinations: [1, 1] },
-  shared_kiosk: { people: [12, 12], checkouts: [12, 20], minutes: [240, 1380], fresh: [0.1, 0.8], small: [0.1, 0.6], high: [0, 0.3], resale: [0, 0.5], focus: [0, 0.4], promo: [0, 0.3], devices: [1, 1] },
-  resale_household: { people: [5, 5], checkouts: [9, 16], minutes: [60, 900], fresh: [0, 0.5], small: [0, 0.1], high: [0.3, 0.8], resale: [0.6, 1], focus: [0, 0.5], promo: [0, 0.15], instruments: [1, 1], devices: [1, 3], destinations: [1, 1] },
-  office_launch: { people: [15, 15], checkouts: [15, 18], minutes: [6, 15], fresh: [0, 0.5], small: [0, 0], high: [0.3, 0.9], resale: [0.9, 1], focus: [1, 1], promo: [0, 0.1], devices: [1, 1], destinations: [1, 1] },
+  public_promo: { people: [30, 30], checkouts: [30, 34], minutes: [180, 1200], fresh: [0.3, 0.8], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.5], focus: [0.3, 1], promo: [0.85, 1], code: 'public', elsewhere: [0.08, 0.15] },
+  launch_day: { people: [25, 25], checkouts: [25, 30], minutes: [15, 120], fresh: [0.2, 0.7], small: [0, 0.1], high: [0.3, 0.9], resale: [0.8, 1], focus: [0.85, 1], promo: [0, 0.15], elsewhere: [0.08, 0.15] },
+  office_group_order: { people: [6, 10], checkouts: [6, 13], minutes: [10, 120], fresh: [0.2, 0.9], small: [0, 0.3], high: [0, 0.2], resale: [0, 0.3], focus: [0.5, 1], promo: [0.85, 1], code: 'public', instruments: [1, 1], destinations: [1, 1], billedAway: 0.5, workstations: [1, 2], batch: 0.4 },
+  shared_kiosk: { people: [12, 12], checkouts: [12, 20], minutes: [240, 1380], fresh: [0.1, 0.8], small: [0.1, 0.6], high: [0, 0.3], resale: [0, 0.5], focus: [0, 0.4], promo: [0, 0.3], devices: [1, 1], elsewhere: [0.08, 0.15], pickup: [0.1, 0.4] },
+  resale_household: { people: [5, 5], checkouts: [5, 9], minutes: [240, 1380], fresh: [0, 0.5], small: [0, 0.1], high: [0.1, 0.5], resale: [0.4, 0.8], focus: [0, 0.5], promo: [0, 0.15], instruments: [1, 2], devices: [1, 3], destinations: [1, 1], billedAway: 0.12 },
+  office_launch: { people: [15, 15], checkouts: [15, 18], minutes: [6, 15], fresh: [0, 0.5], small: [0, 0], high: [0.3, 0.9], resale: [0.9, 1], focus: [1, 1], promo: [0, 0.1], destinations: [1, 1], batch: 0.4 },
   /** Everybody else: each is a group of one, without a groupId. */
-  normal: { people: [1, 1], checkouts: [1, 3], minutes: [30, 1380], fresh: [0.25, 0.25], small: [0.1, 0.5], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.5], promo: [0, 0.2] }
+  normal: { people: [1, 1], checkouts: [1, 3], minutes: [30, 1380], fresh: [0.1, 0.3], small: [0.1, 0.5], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.5], promo: [0, 0.3], elsewhere: [0.08, 0.15] }
 });
 const FOREIGN_SHARE = 0.06;             // ordinary shoppers who pay in another currency
 const COVER_SHARE = [0.2, 0.5];         // of the purchases of a farm that also buys like everybody else
+const SLOW_SHARE = 0.18;
+const LOCKER_SHARE = 0.25;              // of the purchases sent elsewhere
+const WORKSTATIONS_SHARE = 0.5;
+const SECOND_CARD_SHARE = 0.13;         // of people with several purchases; and those whose card was declined, this often:
+const AFTER_DECLINE_SHARE = 0.6;
+const SECOND_DEVICE_SHARE = 0.13;
+const ROTATE_SHARE = 0.2;
+const OPERATOR_CHECKOUTS = { median: 55, spread: 0.7, range: [15, 250] };
+const HONEST_SHARE = [0.1, 0.8];        // at an operator with a farm
+const FARM_ONLY_SHARE = 0.12;           // of those operators: no honest shopper at all
 
 /** The options with their defaults, or null without commerce. Only counts and `compressed` can be chosen. */
 export function commerceOptions(commerce, speed = 1) {
@@ -103,112 +124,193 @@ export function addCommerce(plan, options) {
     }
   };
 
-  // ---- who runs what
-  const byRole = (role) => rng.shuffle(world.operators.filter(o => o.role === role));
-  const bad = byRole('commerce_malicious'); const good = byRole('commerce_benign');
-  const mixed = bad.slice(0, Math.max(anyFarm ? 1 : 0, Math.round(bad.length / 3)));   // also serve honest shoppers
-  const host = good[0];                                                             // its shared device is one a farm uses too
   const agentsOf = new Map(world.operators.map(o => [o, world.agents.filter(a => a.operator === o.ordinal)]));
-
   const groups = [];
-  /** One group: its people, what they share, and its purchases. `from`: not before this time. */
-  function groupOf(kind, operator, { from = undefined, cover = false } = {}) {
+
+  /** Second cards and devices, for whoever bought more than once. A card everybody shares by nature (one order) stays the only one. */
+  function varyWithin(d, purchases) {
+    const alone = (range) => range !== undefined && range[1] === 1;
+    for (const person of new Set(purchases.map(p => p.person))) {
+      const list = purchases.filter(p => p.person === person).sort((a, b) => a.at - b.at);
+      if (list.length < 2) continue;
+      const from = rng.int(1, list.length - 1);
+      if (!d.unknown && !alone(d.instruments)) {
+        const spare = () => (list[0].instrument === person.instrument ? person.card() : person.instrument);
+        if (!list[0].instrument.works && rng.chance(AFTER_DECLINE_SHARE)) { const card = spare(); for (const p of list.slice(1)) p.instrument = card; }
+        else if (rng.chance(SECOND_CARD_SHARE)) list[from].instrument = spare();
+      }
+      if (!alone(d.devices) && rng.chance(SECOND_DEVICE_SHARE)) list[from].device = list[0].device === person.device ? world.device(person.home.country) : person.device;
+    }
+  }
+
+  const lockers = new Map();
+  /** Somebody else's address, mostly in the same country, or a parcel locker (one per country). */
+  const other = (person, somebody) => {
+    const { country } = person.home;
+    if (somebody || !rng.chance(LOCKER_SHARE)) return world.destination(rng.chance(0.9) ? country : undefined);
+    if (!lockers.has(country)) lockers.set(country, world.destination(country));
+    return lockers.get(country);
+  };
+
+  /** One group: its people, what they share, and its purchases. `from`: not before this time. `country`: where it lives. It has no
+   *  operator yet: place() gives it one. */
+  function groupOf(kind, { from = undefined, cover = false, country = undefined } = {}) {
     const d = GROUPS[kind];
     const drawn = Object.fromEntries(['fresh', 'small', 'high', 'resale', 'focus', 'promo'].map(k => [k, between(d[k])]));
-    const agents = d.ownAgent ? [world.agentOf(operator)] : rng.shuffle(agentsOf.get(operator)).slice(0, rng.int(1, 2));
-    const country = d.destinations ? world.issuerRange()[1] : undefined;   // who shares an address lives in one country
-    const people = Array.from({ length: rng.int(...d.people) }, () => Object.assign(world.person(country), { agent: rng.pick(agents), fresh: rng.chance(drawn.fresh) }));
+    const lives = country ?? (d.destinations || d.devices ? world.issuerRange()[1] : undefined);   // who shares an address or a device
+    const people = Array.from({ length: rng.int(...d.people) }, () => Object.assign(world.person(lives), { fresh: drawn.fresh }));
     const count = Math.max(people.length, rng.int(...d.checkouts));
     const several = (range, make) => Array.from({ length: Math.min(people.length, rng.int(...range)) }, make);
     const shared = {};
-    if (d.destinations) shared.destination = several(d.destinations, () => world.destination(country));
-    if (d.devices) shared.device = several(d.devices, () => world.device());
-    if (d.instruments) shared.instrument = several(d.instruments, () => world.instrument({ billing: shared.destination?.[0] ?? people[0].home }));
+    if (d.destinations) shared.destination = several(d.destinations, () => world.destination(lives));
+    const devices = d.devices ?? (d.workstations && rng.chance(WORKSTATIONS_SHARE) ? d.workstations : null);
+    if (devices) shared.device = several(devices, () => world.device(lives));
+    const collected = d.pickup ? { share: between(d.pickup), at: world.destination(lives) } : null;
+    if (d.instruments) shared.instrument = several(d.instruments, () => world.instrument({ billing: d.billedAway && rng.chance(d.billedAway) ? world.destination(rng.chance(0.85) ? lives : undefined) : shared.destination?.[0] ?? people[0].home }));
     const unknown = d.unknown ? { failing: between(d.unknown), ranges: Array.from({ length: rng.int(...d.ranges) }, world.issuerRange) } : null;
     const shop = world.shop();
     const code = d.code === undefined ? null : d.code === 'public' || rng.chance(0.5) ? rng.pick(world.publicCodes) : world.code();
-    const length = Math.min(Math.round(between(d.minutes) * MIN), COMMERCE_SPAN_MS - 10 * MIN - (from ?? 0));
+    const minutes = d.slow && rng.chance(SLOW_SHARE) ? d.slow : d.minutes;
+    const length = Math.min(Math.round(between(minutes) * MIN), COMMERCE_SPAN_MS - 10 * MIN - (from ?? 0));
     const start = startFor(length, from);
     const plain = { small: between(GROUPS.normal.small), high: between(GROUPS.normal.high), resale: between(GROUPS.normal.resale), focus: 0, promo: 0.1 };
     const coverShare = cover ? between(COVER_SHARE) : 0;
+    const elsewhere = d.elsewhere ? between(d.elsewhere) : 0;
     const buyers = rng.shuffle([...people, ...Array.from({ length: count - people.length }, () => rng.pick(people))]);
     const purchases = buyers.map((person) => {
       const ordinary = rng.chance(coverShare);
       const s = ordinary ? plain : drawn;
-      const own = (k) => (shared[k] ? shared[k][people.indexOf(person) % shared[k].length] : person[k]);
+      // of several addresses or devices a group shares, each person mostly uses one
+      const own = (k) => (!shared[k] ? person[k] : k !== 'instrument' && rng.chance(ROTATE_SHARE) ? rng.pick(shared[k]) : shared[k][people.indexOf(person) % shared[k].length]);
       const range = unknown && rng.pick(unknown.ranges);
       const x = rng.next();
       const usesCode = rng.chance(s.promo);
+      const usual = shared.destination ? own('destination') : person.home;
       return {
-        person, agent: person.agent, at: start + rng.int(0, length),
+        person, at: start + rng.int(0, length),
         amountCents: priceIn(AMOUNT_RANGES[x < s.small ? 'small' : x > 1 - s.high ? 'high' : 'everyday']),
         category: rng.pick(rng.chance(s.resale) ? RESALE_CATEGORIES : OTHER_CATEGORIES), counterparty: rng.chance(s.focus) ? shop : world.shop(),
-        code: usesCode ? (!ordinary && code) || rng.pick(world.publicCodes) : null,
-        device: own('device'), destination: d.eachTime ? world.destination(person.home.country) : shared.destination ? own('destination') : person.home,
+        usesCode, code: usesCode && !ordinary ? code : null,
+        device: own('device'), destination: collected && rng.chance(collected.share) ? collected.at : d.eachTime || rng.chance(elsewhere) ? other(person, d.eachTime) : usual,
         instrument: unknown ? world.instrument({ billing: world.destination(range[1]), range, failing: unknown.failing }) : own('instrument')
       };
     });
+    varyWithin(d, purchases);
     linkAll(rng, purchases, shared);
-    const group = { kind, operator, purchases, shop, start: Math.min(...purchases.map(p => p.at)), shared };
+    const group = { kind, purchases, shop, start: Math.min(...purchases.map(p => p.at)), shared, country: lives, ownAgent: d.ownAgent === true, batch: d.batch !== undefined && rng.chance(d.batch) };
     groups.push(group);
     return group;
   }
+  /** Who bought without a code of the group's has one of the operator's customers, a public one, or one of their own. */
+  function place(group, operator) {
+    group.operator = operator;
+    const agents = group.ownAgent ? [world.agentOf(operator)] : rng.shuffle(agentsOf.get(operator)).slice(0, rng.int(1, 2));
+    for (const person of new Set(group.purchases.map(p => p.person))) {
+      person.agent = rng.pick(agents);
+      const x = rng.next();
+      const code = () => (person.code ??= x < 0.4 ? rng.pick(world.publicCodes) : x < 0.85 ? rng.pick(world.codesOf.get(operator)) : world.code());
+      for (const p of group.purchases) if (p.person === person) Object.assign(p, { agent: person.agent, code: p.usesCode ? p.code ?? code() : null });
+    }
+    return group;
+  }
 
-  // ---- farms, spread over the malicious operators
+  // ---- farms: each malicious operator has one, as far as there are enough, and some have more
+  const byRole = (role) => rng.shuffle(world.operators.filter(o => o.role === role));
+  const bad = byRole('commerce_malicious'); const good = byRole('commerce_benign');
   const farmKinds = rng.shuffle(FARM_KINDS.flatMap(k => Array(options.farms[k]).fill(k)));
   const covered = new Set(rng.shuffle(farmKinds.map((_, i) => i)).slice(0, Math.ceil(farmKinds.length / 4)));
   // the farm that had customers before: one that buys at a shop of its own, late enough for them
   const before = options.lookalikes.earlier_customer > 0 ? farmKinds.indexOf(['farm_scalping', 'farm_reselling'].find(k => farmKinds.includes(k))) : -1;
-  const farms = farmKinds.map((kind, i) => groupOf(kind, bad[i % bad.length], { cover: covered.has(i), ...(i === before ? { from: FIRST_SALE_MS + EARLIER_BY_MS + 4 * HOUR } : {}) }));
+  const farms = farmKinds.map((kind, i) => place(
+    groupOf(kind, { cover: covered.has(i), ...(i === before ? { from: FIRST_SALE_MS + EARLIER_BY_MS[0] + 2 * HOUR } : {}) }), i < bad.length ? bad[i] : rng.pick(bad)
+  ));
   if (before >= 0) {
     const farm = farms[before];
-    const soldAt = farm.purchases.filter(p => p.counterparty === farm.shop);
+    const soldAt = farm.purchases.find(p => p.counterparty === farm.shop) ?? farm.purchases[0];
     for (let i = 0; i < options.lookalikes.earlier_customer; i++) {
-      const person = Object.assign(world.person(), { agent: rng.pick(agentsOf.get(farm.operator)), fresh: true });
+      const person = Object.assign(world.person(farm.country), { fresh: between([0.2, 0.8]) });
+      const last = farm.start - rng.int(EARLIER_BY_MS[0], Math.min(EARLIER_BY_MS[1], farm.start - FIRST_SALE_MS));
       const link = rng.pick(['device', 'destination']);
       const value = rng.pick(farm.purchases)[link];
-      const purchases = Array.from({ length: rng.int(1, 2) }, () => ({
-        person, agent: person.agent, at: rng.int(FIRST_SALE_MS, farm.start - EARLIER_BY_MS), amountCents: priceIn(AMOUNT_RANGES[rng.pick(['everyday', 'high'])]),
-        category: rng.pick(RESALE_CATEGORIES), counterparty: (soldAt[0] ?? farm.purchases[0]).counterparty, code: null, device: person.device, destination: person.home, instrument: person.instrument, [link]: value
+      const purchases = Array.from({ length: rng.int(1, 2) }, (_, j) => ({
+        person, at: j === 0 ? last : rng.int(Math.min(FIRST_SALE_MS, last), last), amountCents: priceIn(AMOUNT_RANGES[rng.pick(['everyday', 'high'])]),
+        category: rng.pick(RESALE_CATEGORIES), counterparty: soldAt.counterparty, usesCode: false, code: null, device: person.device, destination: person.home, instrument: person.instrument, [link]: value
       }));
-      groups.push({ kind: 'earlier_customer', operator: farm.operator, purchases });
+      const group = { kind: 'earlier_customer', purchases };
+      groups.push(place(group, farm.operator));
     }
   }
 
-  // ---- honest groups, most of them at benign operators; two kinds that share infrastructure sit at the host
-  for (const kind of COMMERCE_LOOKALIKES) {
-    if (kind === 'earlier_customer') continue;
-    for (let i = 0; i < options.lookalikes[kind]; i++) {
-      const at = i === 0 && ['shared_kiosk', 'office'].includes(kind) ? host : i === 0 && kind === 'household' && mixed.length ? mixed[0] : rng.pick(good);
-      const { shared } = groupOf(kind, at);
-      // a public device: a farm of another operator works from it too, in place of one of its own
-      if (kind === 'shared_kiosk' && i === 0 && farms.length) {
-        const own = rng.pick(rng.pick(farms).purchases).device;
-        for (const p of groups.flatMap(g => g.purchases)) if (p.device === own) p.device = shared.device[0];
-      }
-    }
+  // ---- honest groups and everybody else
+  const partner = farms.length ? rng.pick(farms) : null;   // works from a public device too, in the country where that is
+  const honest = COMMERCE_LOOKALIKES.filter(k => k !== 'earlier_customer').flatMap(kind => Array.from({ length: options.lookalikes[kind] }, (_, i) =>
+    groupOf(kind, kind === 'shared_kiosk' && i === 0 && partner ? { country: partner.country } : {})));
+  const kiosk = honest.find(g => g.kind === 'shared_kiosk');
+  if (kiosk && partner) {
+    const own = rng.pick(partner.purchases).device;
+    for (const p of groups.flatMap(g => g.purchases)) if (p.device === own) p.device = kiosk.shared.device[0];
   }
-
-  // ---- everybody else
   const grouped = groups.reduce((n, g) => n + g.purchases.length, 0);
   const ordinary = options.background ?? Math.max(COMMERCE_DEFAULTS.ordinaryMin, COMMERCE_DEFAULTS.checkouts - grouped);
-  const serving = [...good, ...mixed];
-  for (let left = ordinary, i = 0; left > 0; i++) {
-    const g = groupOf('normal', serving[i % serving.length]);
+  for (let left = ordinary; left > 0;) {
+    const g = groupOf('normal');
     g.purchases.length = Math.min(left, g.purchases.length);
     left -= g.purchases.length;
     if (rng.chance(FOREIGN_SHARE)) for (const p of g.purchases) p.currency = 'EUR';
+    honest.push(g);
   }
+
+  // ---- which operator each of them uses. Every operator draws its size from one range; with a farm, what the farm leaves of it
+  // goes to honest shoppers. The sizes are scaled together until everybody has a place.
+  const sizeOf = (g) => g.purchases.length;
+  const placedAt = (o) => groups.filter(g => g.operator === o);
+  const farmed = (o) => placedAt(o).filter(g => FARM_KINDS.includes(g.kind)).reduce((n, g) => n + sizeOf(g), 0);
+  const { median, spread, range: [least, most] } = OPERATOR_CHECKOUTS;
+  const drawSize = () => Math.min(most, Math.max(least, median * Math.exp(spread * Math.sqrt(-2 * Math.log(1 - rng.next())) * Math.cos(2 * Math.PI * rng.next()))));
+  const sizes = [...good, ...bad].map(operator => ({ operator, size: drawSize(), farm: farmed(operator), only: rng.chance(FARM_ONLY_SHARE) }));
+  const honestAt = ({ size, farm, only }, scale) => {
+    if (!farm) return size * scale;
+    const [lo, hi] = HONEST_SHARE.map(x => (farm * x) / (1 - x));
+    return only ? 0 : Math.min(hi, Math.max(lo, size * scale - farm));
+  };
+  const wanted = honest.reduce((n, g) => n + sizeOf(g), 0);
+  let [lower, upper] = [0, 100];
+  for (let i = 0; i < 40; i++) { const mid = (lower + upper) / 2; if (sizes.reduce((n, s) => n + honestAt(s, mid), 0) < wanted) lower = mid; else upper = mid; }
+  const rooms = sizes.map(s => ({ operator: s.operator, farm: s.farm, left: honestAt(s, upper) }));
+  const settle = (g, among) => {
+    const fits = among.filter(r => r.left >= sizeOf(g));
+    const roomiest = [...among].sort((a, b) => b.left - a.left)[0];
+    const room = fits.length ? rng.weighted(fits.map(r => [r, r.left])) : roomiest;
+    room.left -= sizeOf(g);
+    place(g, room.operator);
+    return room;
+  };
+  // the public device and an office are at one operator, which has no farm
+  const office = honest.find(g => g.kind === 'office');
+  const host = kiosk ? settle(kiosk, rooms.filter(r => !r.farm)) : null;
+  if (host && office) settle(office, [host]);
+  for (const g of rng.shuffle(honest).sort((a, b) => sizeOf(b) - sizeOf(a))) if (!g.operator) settle(g, rooms);
 
   // ---- when each person enrolled, and one mandate per person and agent, with room for all that is bought on it
   const bought = new Map();
   for (const g of groups) for (const p of g.purchases) bought.set(p.person, [...(bought.get(p.person) ?? []), p]);
-  for (const [person, list] of bought) {
-    const first = Math.min(...list.map(p => p.at));
-    const older = !person.fresh && first > DAY + 30 * MIN;
-    person.enrolAt = older ? rng.int(SETUP_END_MS, first - DAY - 5 * MIN) : rng.int(Math.max(SETUP_END_MS, first - 23 * HOUR), first - 20 * MIN);
-    person.mandateAt = person.enrolAt + rng.int(5 * S, 10 * MIN);
-    person.accountDays = !older && rng.chance(0.6) ? rng.int(1, 20) : rng.int(30, 900);
+  // One distribution of ages for everybody, from minutes to the whole span; `fresh` only moves its weight towards the young end.
+  const ageBefore = (first, fresh) => {
+    const youngest = 4 * MIN;
+    const power = Math.min(4, Math.log(24 / 36) / Math.log(Math.min(0.95, Math.max(0.05, fresh))));   // that share is younger than 24 of 36 hours
+    return youngest + (first - SETUP_END_MS - youngest) * rng.next() ** power;
+  };
+  const firstOf = (person) => Math.min(...bought.get(person).map(p => p.at));
+  for (const g of groups) {
+    const people = [...new Set(g.purchases.map(p => p.person))];
+    const opens = Math.min(...people.map(firstOf));
+    const together = g.batch ? { at: opens - ageBefore(opens, people[0].fresh), within: rng.int(3, 40) * MIN } : null;
+    for (const person of people) {
+      const first = firstOf(person);
+      person.enrolAt = Math.round(together ? together.at + rng.next() * Math.min(together.within, (opens - together.at) / 2) : first - ageBefore(first, person.fresh));
+      person.mandateAt = person.enrolAt + Math.min(rng.int(5 * S, 10 * MIN), Math.floor((first - person.enrolAt) / 2));
+      person.accountDays = Math.max(1, Math.round(900 ** (rng.next() ** (0.2 + 0.8 * person.fresh))));
+    }
   }
   const added = world.numberAll();
   const principals = new Map(added.principals.map(p => [p.ordinal, p]));

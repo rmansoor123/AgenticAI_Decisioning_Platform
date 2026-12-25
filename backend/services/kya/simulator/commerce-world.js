@@ -37,6 +37,11 @@ export const ISSUER_RANGES = Object.freeze([
 /** Any instrument may be expired, blocked or mistyped. */
 const FAILING_SHARE = 0.05;
 const PUBLIC_CODES = 4;
+/** Codes an operator's own customers have: a newsletter, an employer, a friend. */
+const OPERATOR_CODES = [1, 3];
+/** People who hold a card from another country, and members of a group who live in another one than the rest. */
+const FOREIGN_CARD_SHARE = 0.035;
+const ABROAD_SHARE = 0.03;
 
 const fault = (code) => Object.assign(new Error(code), { code });
 
@@ -48,15 +53,18 @@ export function createCommerceWorld({ rng, plan, malicious }) {
   const issuerRange = () => rng.pick(ISSUER_RANGES);
 
   const destination = (country = issuerRange()[1]) => keep(made.destinations, { country });
-  const device = () => keep(made.devices, {});
+  /** `country`: where it goes online, which is what an address lookup says of its purchases. */
+  const device = (country) => keep(made.devices, { country });
   /** `billing`: the address the issuer knows. `failing`: how many of such instruments do not work. */
   const instrument = ({ billing, range = null, failing = FAILING_SHARE }) => {
     const [bin] = range ?? rng.pick(ISSUER_RANGES.filter(([, country]) => country === billing.country));
     return keep(made.instruments, { bin, works: !rng.chance(failing), billing });
   };
+  /** `country`: where the group lives; absent: anywhere. */
   const person = (country) => {
-    const home = destination(country);
-    return keep(made.people, { home, device: device(), instrument: instrument({ billing: home }), mandates: new Map() });
+    const home = destination(country === undefined || rng.chance(ABROAD_SHARE) ? undefined : country);
+    const card = () => instrument({ billing: rng.chance(FOREIGN_CARD_SHARE) ? destination() : home });
+    return keep(made.people, { home, device: device(home.country), instrument: card(), card });
   };
   const code = () => keep(made.codes, {});
   const publicCodes = Array.from({ length: PUBLIC_CODES }, code);
@@ -72,6 +80,7 @@ export function createCommerceWorld({ rng, plan, malicious }) {
     return { role, application: free[i], ordinal, rootKeyLabel: `op:${ordinal}:root` };
   });
   const agents = [];
+  const codesOf = new Map(operators.map(o => [o, Array.from({ length: rng.int(...OPERATOR_CODES) }, code)]));
   const agentOf = (operator) => keep(agents, { operator: operator.ordinal, purpose: rng.pick(PURPOSES), categories: rng.shuffle([...RESALE_CATEGORIES, ...OTHER_CATEGORIES]).slice(0, rng.int(2, 5)).sort() });
   for (const o of operators) for (let j = rng.int(2, 3); j > 0; j--) agentOf(o);
 
@@ -91,9 +100,9 @@ export function createCommerceWorld({ rng, plan, malicious }) {
       principals: inOrder(made.people).map(({ ordinal, home, accountDays }) => ({ ordinal, principalId: principalIdFor(runId, ordinal), credentialLabel: `pr:${ordinal}:cred`, home: home.country, accountDays, mandates: [] })),
       infrastructure: {
         instruments: instruments.map(({ bin, works, billing }) => ({ bin, works, billing: billing.ordinal, billingCountry: billing.country })),
-        devices: made.devices.length, destinations: destinations.map(({ country }) => ({ country }))
+        devices: inOrder(made.devices).map(({ country }) => ({ country })), destinations: destinations.map(({ country }) => ({ country }))
       }
     };
   }
-  return { operators, agents, agentOf, person, instrument, device, destination, code, publicCodes, shop, issuerRange, numberAll };
+  return { operators, agents, agentOf, person, instrument, device, destination, code, codesOf, publicCodes, shop, issuerRange, numberAll };
 }

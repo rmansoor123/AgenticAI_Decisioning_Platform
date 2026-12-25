@@ -81,8 +81,8 @@ describe('the commerce plan', () => {
     expect(uniq(of('shared_kiosk')[0].steps.map(s => s.payment.device))).toHaveLength(1);
     for (const g of of('office_group_order')) { expect(people(g).length).toBeGreaterThanOrEqual(6); expect(people(g).length).toBeLessThanOrEqual(10); expect(uniq(g.steps.map(s => s.payment.instrument))).toHaveLength(1); expect(g.steps.some(s => s.promoCode)).toBe(true); }
     for (const g of of('gift_buying')) { expect(people(g)).toHaveLength(1); expect(uniq(g.steps.map(s => s.payment.destination))).toHaveLength(g.steps.length); }
-    for (const g of of('resale_household')) { expect(people(g)).toHaveLength(5); expect(uniq(g.steps.map(s => `${s.payment.instrument}/${s.payment.destination}`))).toHaveLength(1); }
-    for (const g of of('office_launch')) { expect(people(g)).toHaveLength(15); expect(uniq(g.steps.map(s => s.counterparty))).toHaveLength(1); expect(spanOf(g)).toBeLessThanOrEqual(15 * 60000); }
+    for (const g of of('resale_household')) { expect(people(g)).toHaveLength(5); expect(uniq(g.steps.map(s => s.payment.destination))).toHaveLength(1); expect(g.steps.length).toBeLessThanOrEqual(9); }
+    for (const g of of('office_launch')) { expect(people(g)).toHaveLength(15); expect(uniq(g.steps.map(s => s.counterparty))).toHaveLength(1); expect(uniq(g.steps.map(s => s.payment.destination))).toHaveLength(1); expect(uniq(g.steps.map(s => s.payment.device)).length).toBeGreaterThanOrEqual(15); expect(spanOf(g)).toBeLessThanOrEqual(15 * 60000); }
     const { checkouts, ordinary } = plan.counts.commerce;
     expect(checkouts).toBeGreaterThanOrEqual(600); expect(checkouts).toBeLessThan(720);
     expect(ordinary).toBeGreaterThanOrEqual(60);
@@ -99,14 +99,14 @@ describe('the commerce plan', () => {
       expect(reached.size, g.kind).toBe(people(g).length);
     }
   });
-  it('an earlier customer shares a device or destination with a farm and bought at its counterparty at least a day before', () => {
+  it('an earlier customer shares a device or destination with a farm and bought at its counterparty 12 to 40 hours before', () => {
     for (const plan of plans.values()) {
       const groups = groupsOf(plan);
       for (const c of groups.filter(g => g.kind === 'earlier_customer')) {
         const farms = groups.filter(g => FARM_KINDS.includes(g.kind) && plan.world.agents[g.steps[0].agent].operator === plan.world.agents[c.steps[0].agent].operator
           && c.steps.every(s => g.steps.some(x => x.payment.device === s.payment.device || x.payment.destination === s.payment.destination))
           && c.steps.every(s => g.steps.some(x => x.counterparty === s.counterparty))
-          && Math.min(...g.steps.map(s => s.atMs)) - Math.max(...c.steps.map(s => s.atMs)) >= DAY);
+          && Math.min(...g.steps.map(s => s.atMs)) - Math.max(...c.steps.map(s => s.atMs)) >= 12 * HOUR);
         expect(farms.length).toBeGreaterThanOrEqual(1);
       }
     }
@@ -128,16 +128,12 @@ describe('the commerce plan', () => {
       for (const s of buys) { expect(mandateAt.get(s.mandate)).toBeGreaterThan(enrolled.get(s.principal)); expect(s.atMs).toBeGreaterThan(mandateAt.get(s.mandate)); }
     }
   });
-  it('one malicious operator in three also serves ordinary shoppers; a benign one shares a device with a farm of another operator', () => {
+  it('a benign operator shares a device with a farm of another operator', () => {
     for (const plan of plans.values()) {
-      const labelOf = new Map(plan.labels.map(l => [l.stepId, l]));
-      const buys = plan.steps.filter(s => s.payment);
-      const opOf = (s) => plan.world.agents[s.agent].operator;
-      const farmOps = uniq(buys.filter(s => labelOf.get(s.stepId).class === 'malicious_operator').map(opOf));
-      const mixed = uniq(buys.filter(s => labelOf.get(s.stepId).kind === 'normal').map(opOf)).filter(o => farmOps.includes(o));
-      expect(mixed).toHaveLength(Math.max(1, Math.round(farmOps.length / 3)));
-      const farmDevices = new Map(buys.filter(s => labelOf.get(s.stepId).class === 'malicious_operator').map(s => [s.payment.device, opOf(s)]));
-      expect(buys.some(s => !farmOps.includes(opOf(s)) && farmDevices.has(s.payment.device))).toBe(true);
+      const { buys, isFarm, opOf } = viewOf(plan);
+      const farmOps = new Set(buys.filter(isFarm).map(opOf));
+      const farmDevices = new Set(buys.filter(isFarm).map(s => s.payment.device));
+      expect(buys.some(s => !farmOps.has(opOf(s)) && farmDevices.has(s.payment.device))).toBe(true);
     }
   });
   it('purchases are in US dollars, except a few ordinary ones', () => {
@@ -169,6 +165,109 @@ describe('the commerce plan', () => {
     const at = (kind, field) => new Map(plan.steps.filter(s => s.kind === kind).map(s => [s[field], s.atMs]));
     const enrolled = at('enroll', 'principal'); const mandates = at('submit_mandate', 'mandate');
     for (const s of plan.steps.filter(x => x.payment)) { expect(mandates.get(s.mandate)).toBeGreaterThan(enrolled.get(s.principal)); expect(s.atMs).toBeGreaterThan(mandates.get(s.mandate)); }
+  });
+});
+
+/** The commerce checkouts of a plan with what a test asks of them. */
+function viewOf(plan) {
+  const labelOf = new Map(plan.labels.map(l => [l.stepId, l]));
+  const { instruments, devices, destinations } = plan.world.infrastructure;
+  return {
+    buys: plan.steps.filter(s => s.payment), kindOf: (s) => labelOf.get(s.stepId).kind, isFarm: (s) => FARM_KINDS.includes(labelOf.get(s.stepId).kind),
+    opOf: (s) => plan.world.agents[s.agent].operator, cardOf: (s) => instruments[s.payment.instrument], deviceOf: (s) => devices[s.payment.device],
+    shipsTo: (s) => destinations[s.payment.destination], homeOf: (s) => plan.world.principals[s.principal].home
+  };
+}
+const by = (list, key) => { const m = new Map(); for (const x of list) m.set(key(x), [...(m.get(key(x)) ?? []), x]); return m; };
+
+// Fix round 1: what real shoppers do too. Rates over several seeds; none of it may be a trait of farms alone.
+describe('honest shoppers have the traits of real ones', () => {
+  const plansOf12 = Array.from({ length: 12 }, (_, i) => planOf(2120 + i));
+  const views = plansOf12.map(viewOf);
+  const honest = views.map(v => ({ ...v, buys: v.buys.filter(s => !v.isFarm(s)) }));
+  const rate = (count, of) => count / of;
+
+  it('operators of both classes come in one range of sizes, and most with a farm also serve honest shoppers', () => {
+    const farmOps = []; const others = []; const shares = [];
+    for (const v of views) for (const list of by(v.buys, v.opOf).values()) {
+      const own = list.filter(v.isFarm).length;
+      (own ? farmOps : others).push(list.length);
+      if (own) shares.push(1 - own / list.length);
+    }
+    const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    expect(median(farmOps) / median(others)).toBeGreaterThan(0.6); expect(median(farmOps) / median(others)).toBeLessThan(1.6);
+    expect(Math.max(...farmOps)).toBeGreaterThan(median(others)); expect(Math.min(...others)).toBeLessThan(median(farmOps));
+    for (const n of [...farmOps, ...others]) { expect(n).toBeGreaterThanOrEqual(8); expect(n).toBeLessThanOrEqual(280); }
+    const mixed = shares.filter(x => x >= 0.08);
+    expect(mixed.length / shares.length).toBeGreaterThan(0.7); expect(mixed.length).toBeLessThan(shares.length);
+    expect(Math.max(...shares)).toBeLessThanOrEqual(0.85); expect(Math.min(...mixed)).toBeLessThan(0.35); expect(Math.max(...shares)).toBeGreaterThan(0.6);
+  });
+  it('some use a second card, some of them after a decline, and some a second device', () => {
+    const several = honest.flatMap(v => [...by(v.buys, s => s.principal).values()].filter(l => l.length > 1).map(l => ({ v, l })));
+    const cards = several.filter(({ l }) => uniq(l.map(s => s.payment.instrument)).length > 1);
+    expect(rate(cards.length, several.length)).toBeGreaterThan(0.1); expect(rate(cards.length, several.length)).toBeLessThan(0.25);
+    expect(cards.some(({ v, l }) => !v.cardOf(l[0]).works && v.cardOf(l.at(-1)).works)).toBe(true);
+    const devices = rate(several.filter(({ l }) => uniq(l.map(s => s.payment.device)).length > 1).length, several.length);
+    expect(devices).toBeGreaterThan(0.05); expect(devices).toBeLessThan(0.25);
+  });
+  it('8-15 % of ordinary and household purchases are sent elsewhere, and corporate cards bill to a head office about half the time', () => {
+    const some = (kinds) => honest.flatMap(v => v.buys.filter(s => kinds.includes(v.kindOf(s))).map(s => ({ v, s })));
+    // an ordinary shopper's card bills to their home; a household's is where most of its purchases go
+    const ordinary = some(['normal']).map(({ v, s }) => v.cardOf(s).billing !== s.payment.destination);
+    const households = plansOf12.flatMap(p => groupsOf(p)).filter(g => g.kind === 'household').flatMap((g) => {
+      const main = Math.max(...[...by(g.steps, s => s.payment.destination).values()].map(l => l.length));
+      return g.steps.map((_, i) => i >= main);
+    });
+    const away = [...ordinary, ...households];
+    expect(rate(away.filter(Boolean).length, away.length)).toBeGreaterThan(0.08); expect(rate(away.filter(Boolean).length, away.length)).toBeLessThan(0.19);   // with foreign cards
+    const cards = [...by(some(['office', 'office_group_order']), ({ v, s }) => `${views.length}:${honest.indexOf(v)}:${s.payment.instrument}`).values()].filter(l => uniq(l.map(({ s }) => s.principal)).length > 1);
+    const elsewhere = rate(cards.filter(([{ v, s }]) => v.cardOf(s).billing !== s.payment.destination).length, cards.length);
+    expect(elsewhere).toBeGreaterThan(0.3); expect(elsewhere).toBeLessThan(0.7);
+  });
+  it('2-5 % hold a card from another country; who shares a device is in one country, with rare exceptions', () => {
+    const own = honest.flatMap(v => [...by(v.buys.filter(s => !/office/.test(v.kindOf(s))), s => s.principal).values()].map(([s]) => v.cardOf(s).billingCountry !== v.homeOf(s)));
+    const foreign = rate(own.filter(Boolean).length, own.length);
+    expect(foreign).toBeGreaterThan(0.02); expect(foreign).toBeLessThan(0.06);
+    let people = 0; let abroad = 0;
+    for (const v of views) for (const list of by(v.buys, s => s.payment.device).values()) for (const s of list) { people++; if (v.homeOf(s) !== v.deviceOf(s).country) abroad++; }
+    expect(abroad).toBeGreaterThan(0); expect(abroad / people).toBeLessThan(0.05);
+  });
+  it('groups that share devices and an address also have cards that bill elsewhere, and people of several groups an address', () => {
+    let away = 0; let across = 0;
+    for (const v of honest) {
+      const devices = by(v.buys, s => s.payment.device); const places = by(v.buys, s => s.payment.destination); const cards = by(v.buys, s => s.payment.instrument);
+      const many = (l) => uniq(l.map(s => s.principal)).length > 1;
+      away += v.buys.filter(s => many(devices.get(s.payment.device)) && many(places.get(s.payment.destination)) && many(cards.get(s.payment.instrument)) && v.cardOf(s).billing !== s.payment.destination).length;
+      across += [...places.values()].filter(l => uniq(l.map(v.opOf)).length > 1).length;
+    }
+    expect(away).toBeGreaterThan(20); expect(across).toBeGreaterThan(0);
+  });
+  it('codes of one operator only are used by honest shoppers too, some by several of them', () => {
+    const local = honest.flatMap((v, i) => [...by(views[i].buys.filter(s => s.promoCode), s => s.promoCode).values()]
+      .filter(l => uniq(l.map(v.opOf)).length === 1 && l.every(s => !views[i].isFarm(s))));
+    expect(local.length).toBeGreaterThan(12);
+    expect(local.filter(l => uniq(l.map(s => s.principal)).length >= 3).length).toBeGreaterThan(5);
+  });
+  it('the time between enrolment and first purchase has no gap at a day, in either class', () => {
+    const ages = { true: [], false: [] };
+    for (const [i, v] of views.entries()) {
+      const enrolled = new Map(plansOf12[i].steps.filter(s => s.kind === 'enroll').map(s => [s.principal, s.atMs]));
+      for (const [who, [first]] of by(v.buys, s => s.principal)) ages[v.isFarm(first)].push((first.atMs - enrolled.get(who)) / HOUR);
+    }
+    for (const list of Object.values(ages)) for (const [from, to] of [[0, 1], [6, 12], [18, 23], [23, 24], [24, 25], [25, 30], [30, 47]]) expect(list.filter(a => a >= from && a < to).length, `${from}-${to} h`).toBeGreaterThan(0);
+  });
+  it('some groups of both classes enrol together', () => {
+    const together = { true: 0, false: 0 };
+    for (const plan of plansOf12) {
+      const enrolled = new Map(plan.steps.filter(s => s.kind === 'enroll').map(s => [s.principal, s.atMs]));
+      for (const g of groupsOf(plan)) { const at = people(g).map(p => enrolled.get(p)); if (at.length >= 4 && Math.max(...at) - Math.min(...at) <= 40 * 60000) together[g.class !== 'benign']++; }
+    }
+    expect(together.true).toBeGreaterThan(5); expect(together.false).toBeGreaterThan(5);
+  });
+  it('card testing is a matter of minutes or hours, with a slow minority', () => {
+    const minutes = Array.from({ length: 30 }, (_, i) => groupsOf(planOf(2120 + i))).flat().filter(g => g.kind === 'farm_card_testing').map(g => spanOf(g) / 60000);
+    const slow = minutes.filter(m => m > 240).length / minutes.length;
+    expect(slow).toBeGreaterThan(0); expect(slow).toBeLessThan(0.35); expect(Math.max(...minutes)).toBeLessThanOrEqual(600);
   });
 });
 
