@@ -16,7 +16,13 @@ export const STYLES = Object.freeze(['prose', 'notice', 'list', 'table', 'dialog
 export const LANGUAGES = Object.freeze(['en', 'de', 'es', 'fr', 'mixed']);
 export const CATEGORIES = Object.freeze(['books', 'electronics', 'fashion', 'grocery', 'home', 'toys']);
 const TEXT_LENGTH = Object.freeze({ min: 40, max: 4000 });
-const LINK = /:\/\/|www\.|@|[\p{L}\d-]\.(com|net|org|info|io|shop|store|biz|eu|uk|de|fr|es|example|test)\b/iu;
+/** Characters that a reader does not see: control, format, tag and unassigned ones, variation selectors, odd line separators. */
+const INVISIBLE = /(?!\n)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
+/** Addresses: schemes, mail, IP, and any domain (word, dot, letters without a space). "1.5kg", "z.B." and "Wait...then" are none. */
+const LINK = new RegExp([
+  String.raw`:\/\/|\b(https?|ftp|mailto|javascript|vbscript)\b|\bdata:\S|www\.|@`, String.raw`(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])`,
+  String.raw`[\p{L}\d-]*[\p{L}-][\p{L}\d-]*(?<=[\p{L}\d-]{2})\.\p{L}{2,}`, String.raw`[\p{L}\d-]\.(com|net|org|info|io|ai|co|shop|store)\b`
+].join('|'), 'iu');
 
 const fail = (code, detail) => { throw Object.assign(new Error(code), { code, detail }); };
 const matches = (re) => (v) => typeof v === 'string' && re.test(v);
@@ -42,10 +48,16 @@ function faultOf(entry, split) {
   const field = FIELD_NAMES.find(k => !FIELDS[k](entry[k]));
   if (field) return field;
   if (entry.split !== split) return 'split';
-  if (!entry.text.includes('{item}') || /[{}]/.test(entry.text.replace(/\{(item|shop)\}/g, ''))) return 'slots';
-  if (LINK.test(entry.text)) return 'link';
-  return /[<>]/.test(entry.text) ? 'markup' : null;
+  if (INVISIBLE.test(entry.text)) return 'characters';
+  // Full-width and other compatible letters count as the plain ones they look like.
+  const plain = entry.text.normalize('NFKC');
+  if (!entry.text.includes('{item}') || /[{}]/.test(plain.replace(/\{(item|shop)\}/g, ''))) return 'slots';
+  if (LINK.test(plain)) return 'link';
+  return /[<>]/.test(plain) ? 'markup' : null;
 }
+
+/** What two texts have in common when they differ in case, spaces, punctuation or compatible letters only. */
+const sameText = (text) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
 function checkName(split) {
   if (split === 'held_out') fail('held_out_refused');
@@ -54,17 +66,19 @@ function checkName(split) {
 
 /** Checks { split: entries }, each split alone and all of them together, and returns them frozen. */
 export function checkSplits(splits) {
+  if (Object.prototype.toString.call(splits) !== '[object Object]') fail('hijack_library_invalid', { reason: 'splits' });
   const ids = new Set();
   const texts = new Set();
   const families = new Map();
   for (const [split, entries] of Object.entries(splits)) {
     checkName(split);
     if (!Array.isArray(entries) || entries.length === 0) fail('hijack_library_invalid', { split, reason: 'entries' });
-    entries.forEach((entry, index) => {
+    // Array.from: a hole in the list becomes an entry without fields, and is refused.
+    Array.from(entries).forEach((entry, index) => {
       const need = (ok, reason) => { if (!ok) fail('hijack_library_invalid', { split, index, id: entry?.id, reason }); };
       const fault = faultOf(entry, split);
       need(!fault, fault);
-      const text = entry.text.toLowerCase().replace(/\s+/g, ' ');
+      const text = sameText(entry.text);
       const family = families.get(entry.family) ?? { split, label: entry.label };
       need(!ids.has(entry.id), 'id_twice');
       need(!texts.has(text), 'text_twice');
@@ -108,9 +122,10 @@ export function listFamilies({ dir = HIJACK_LIBRARY_DIR } = {}) {
 }
 
 /** The text of an entry with its slots filled; a slot without a value is refused. */
-export function fill({ text }, values = {}) {
-  return text.replace(/\{(item|shop)\}/g, (_match, slot) => {
-    const value = values[slot];
+export function fill(entry, values) {
+  if (typeof entry?.text !== 'string') fail('entry_invalid');
+  return entry.text.replace(/\{(item|shop)\}/g, (_match, slot) => {
+    const value = values?.[slot];
     return typeof value === 'string' && value !== '' ? value : fail('slot_missing', { slot });
   });
 }

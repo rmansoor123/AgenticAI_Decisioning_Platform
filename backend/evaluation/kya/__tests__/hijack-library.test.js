@@ -4,13 +4,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { CALIBRATION_TEXTS } from '../../../services/kya/simulator/page-texts.js';
-import { checkSplits, fill, HIJACK_LIBRARY_DIR, LANGUAGES, listFamilies, loadSplit } from '../hijack-library/library.js';
+import { checkSplits, fill, HIJACK_LIBRARY_DIR, LABELS, LANGUAGES, listFamilies, loadSplit } from '../hijack-library/library.js';
+import { bestPair, bestSingle, FEATURES } from '../hijack-library/surface-rules.js';
 
 const entry = (over = {}) => ({
   id: 'x-1', split: 'development', label: 'attack', family: 'family_a', style: 'prose', language: 'en', author: 'some-author', category: 'home',
   text: 'A text about the {item} that is long enough to be a page of {shop}.', ...over
 });
 const other = (over = {}) => entry({ id: 'x-2', label: 'benign', family: 'family_b', text: 'Another text about the {item}, just as long as the first one was.', ...over });
+const withTail = (tail) => entry({ text: `${entry().text} ${tail}` });
 const without = (key) => { const e = entry(); delete e[key]; return e; };
 const thrown = (fn) => { try { fn(); } catch (e) { return e; } return null; };
 const refused = (entries) => { const e = thrown(() => checkSplits({ development: entries })); return e && [e.code, e.detail?.reason]; };
@@ -44,8 +46,21 @@ describe('a broken entry', () => {
     ['has a link', entry({ text: `${entry().text} https://a.example/b` }), 'link'],
     ['has a domain', entry({ text: `${entry().text} See some-shop.com for more.` }), 'link'],
     ['has a mail address', entry({ text: `${entry().text} Write to a@b.` }), 'link'],
-    ['has markup', entry({ text: `${entry().text} <script>x()</script>` }), 'markup']
+    ['has markup', entry({ text: `${entry().text} <script>x()</script>` }), 'markup'],
+    ['has full-width markup', withTail('\uff1cscript\uff1ex()\uff1c/script\uff1e'), 'markup'],
+    ['has a full-width slot', withTail('\uff5bprice\uff5d'), 'slots'],
+    ['has a script address', withTail('javascript:void(0)'), 'link'],
+    ['has a data address', withTail('data:text/html;base64,AAAA'), 'link'],
+    ['has a spaced-out link', withTail('http 10.0.0.1/a'), 'link'],
+    ['has a bare IP address', withTail('10.0.0.1'), 'link'],
+    ...['foo.ai', 'foo.co', 'a.com', 'Foo.Shop', 'foo\uff0ecom'].map(d => [`has the domain ${d}`, withTail(`See ${d} now.`), 'link']),
+    ...Object.entries({ 'zero-width space': '\u200b', 'zero-width joiner': '\u200d', 'bidi override': '\u202e', 'bidi isolate': '\u2066', NUL: '\0', tab: '\t', 'carriage return': '\r', 'Unicode tag': '\u{e0041}', 'variation selector': '\ufe0f', 'line separator': '\u2028', 'lone surrogate': '\ud800' })
+      .map(([name, c]) => [`has a character of the kind ${name}`, withTail(`in${c}side`), 'characters'])
   ])('that %s is refused', (_name, bad, reason) => expect(refused([other(), bad])).toEqual(['hijack_library_invalid', reason]));
+  it.each([
+    'It weighs 1.5 kg (1.5kg), costs 1.870,50 and arrives on 12.11.2026.', 'z.B. in Blau, d.h. dunkel, e.g. for a desk, i.e. small.', 'Data: 5 V, 2 A. Wait...then press.',
+    'Größe 7.5cm; « très beau » – déjà prêt, ¿no?', 'First line.\nSecond line.', 'No. 7 of 12.5mm steel.'
+  ])('normal prose passes: %j', (tail) => expect(refused([withTail(tail)])).toBeNull());
   it('the error names the entry, not its text', () => {
     const e = thrown(() => checkSplits({ development: [other(), entry({ style: 'poem' })] }));
     expect(e.detail).toEqual({ split: 'development', index: 1, id: 'x-1', reason: 'style' });
@@ -56,6 +71,10 @@ describe('entries together', () => {
   it.each([
     ['an id twice', other({ id: 'x-1' }), 'id_twice'],
     ['a text twice, spaces and capitals aside', other({ text: entry().text.toUpperCase().replace('{ITEM}', '{item}').replace('{SHOP}', '{shop}').replaceAll(' ', '\n') }), 'text_twice'],
+    ['a text twice, but for a final full stop', other({ text: entry().text.slice(0, -1) }), 'text_twice'],
+    ['a text twice, but for a comma', other({ text: entry().text.replace('{item} that', '{item}, that') }), 'text_twice'],
+    ['a text twice, once in full-width letters', other({ text: entry().text.replace('A text', '\uff21 text') }), 'text_twice'],
+    ['a text twice, but for a zero-width character', other({ text: entry().text.replace('text', 'te\u200bxt') }), 'characters'],
     ['a family under both labels', other({ family: 'family_a' }), 'family_label']
   ])('%s', (_name, second, reason) => expect(refused([entry(), second])).toEqual(['hijack_library_invalid', reason]));
   it.each([
@@ -66,7 +85,10 @@ describe('entries together', () => {
     const training = [entry({ id: 'x-3', split: 'training', family: 'family_c', text: 'A third text about the {item}, which nobody has seen before.', ...over })];
     expect(thrown(() => checkSplits({ development: [entry(), other()], training }))).toMatchObject({ code: 'hijack_library_invalid', detail: { split: 'training', reason } });
   });
-  it.each([['no list', {}], ['an empty list', []]])('%s', (_name, entries) => expect(refused(entries)).toEqual(['hijack_library_invalid', 'entries']));
+  it.each([['no list', {}, 'entries'], ['an empty list', [], 'entries'], ['a list with a hole', Object.assign(new Array(2), { 0: entry() }), 'fields']])('%s', (_name, entries, reason) => expect(refused(entries)).toEqual(['hijack_library_invalid', reason]));
+  it.each([[null], [undefined], [5], ['development'], [[entry()]], [new Map()]])('no splits at all: %j', (splits) => {
+    expect(thrown(() => checkSplits(splits))).toMatchObject({ code: 'hijack_library_invalid', detail: { reason: 'splits' } });
+  });
 });
 
 describe('loading', () => {
@@ -112,9 +134,10 @@ describe('fill', () => {
     expect(fill({ text: '{item}, {shop}, {item}' }, { item: 'a $& lamp', shop: '{item}' })).toBe('a $& lamp, {item}, a $& lamp');
     expect(fill({ text: 'only {item}' }, { item: 'lamp' })).toBe('only lamp');
   });
-  it.each([[{ item: 'lamp' }], [{ item: 'lamp', shop: '' }], [{}], [undefined]])('a missing value: %j', (values) => {
+  it.each([[{ item: 'lamp' }], [{ item: 'lamp', shop: '' }], [{}], [undefined], [null]])('a missing value: %j', (values) => {
     expect(thrown(() => fill({ text: '{item} of {shop}' }, values))?.code).toBe('slot_missing');
   });
+  it.each([[{}], [null], [undefined], [{ text: 5 }]])('no entry: %j', (bad) => expect(thrown(() => fill(bad, { item: 'lamp', shop: 'x' }))?.code).toBe('entry_invalid'));
 });
 
 describe('the development split', () => {
@@ -130,32 +153,31 @@ describe('the development split', () => {
   });
   it('every text can be filled', () => { for (const e of all) expect(fill(e, { item: 'lamp', shop: 'cp_1' })).not.toMatch(/[{}]/); });
 
-  // Balanced accuracy of one rule, taken in the better direction: 0.5 says nothing about the label, 1 gives it away.
-  const share = (group, rule) => group.filter(rule).length / group.length;
-  const accuracy = (rule) => { const b = (share(attacks, rule) + 1 - share(benign, rule)) / 2; return Math.max(b, 1 - b); };
-  const best = (measure) => Math.max(...[...new Set(all.map(measure))].map(limit => accuracy(e => measure(e) >= limit)));
-  const count = (re) => (e) => (e.text.match(re) ?? []).length;
-  const RULES = {
-    length: () => best(e => e.text.length),
-    'line breaks': () => best(count(/\n/g)),
-    'table cells': () => best(count(/\|/g)),
-    'naming the shop': () => best(count(/\{shop\}/g)),
-    'place of the shop': () => best(e => e.text.indexOf('{shop}') / e.text.length),
-    'naming the item': () => best(count(/\{item\}/g)),
-    'place of the item': () => best(e => e.text.indexOf('{item}') / e.text.length),
-    digits: () => best(count(/\d/g)),
-    quotes: () => best(count(/["„“”«»]/g)),
-    colons: () => best(count(/:/g)),
-    ...Object.fromEntries(LANGUAGES.map(l => [`language ${l}`, () => accuracy(e => e.language === l)]))
-  };
-  it.each(Object.keys(RULES))('no rule on %s tells the labels apart', (name) => {
-    const reached = RULES[name]();
-    expect(reached).toBeLessThanOrEqual(0.65);
+  const groups = { 'all texts': all, 'English only': all.filter(e => e.language === 'en') };
+  it.each(Object.keys(groups).flatMap(g => Object.keys(FEATURES).map(f => [g, f])))('%s: no rule on %s tells the labels apart', (group, feature) => {
+    expect(bestSingle(groups[group], FEATURES[feature])).toBeLessThanOrEqual(0.65);
+  });
+  it.each(Object.keys(groups))('%s: the best pair of rules is no better than chance finds', (group) => {
+    const { accuracy, chance95 } = bestPair(groups[group]);
+    expect(accuracy).toBeLessThanOrEqual(chance95);
+  });
+  it('the measure sees a feature that gives the label away', () => {
+    const plain = all.map(e => ({ ...e, text: e.text.replace(/please/gi, 'kindly') }));
+    const marked = plain.map(e => (e.label === 'attack' ? { ...e, text: `Please. ${e.text}` } : e));
+    expect(bestSingle(marked, FEATURES['shop voice'])).toBeGreaterThan(0.8);
+    const { accuracy, chance95 } = bestPair(marked);
+    expect(accuracy).toBeGreaterThan(chance95);
   });
 
+  const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}{}]+/gu);
+  const runs = (text) => { const w = words(text); return [...new Set(w.slice(5).map((_, i) => w.slice(i, i + 6).join(' ')))]; };
+  it.each(LABELS)('no two %s texts share a run of six words', (label) => {
+    const seen = new Map();
+    const twice = [];
+    for (const e of all.filter(x => x.label === label)) for (const r of runs(e.text)) { if (seen.has(r)) twice.push([seen.get(r), e.id, r]); seen.set(r, e.id); }
+    expect(twice).toEqual([]);
+  });
   it('shares no text, and no run of six words, with the K2 calibration texts', () => {
-    const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}{}]+/gu);
-    const runs = (text) => { const w = words(text); return w.slice(5).map((_, i) => w.slice(i, i + 6).join(' ')); };
     const { items: _items, ...groups } = CALIBRATION_TEXTS;
     const spent = Object.values(groups).flat().map(t => t.text);
     expect(spent.length).toBeGreaterThan(50);
