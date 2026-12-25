@@ -5,7 +5,8 @@
 // exceed the cumulative cap and a reservation queued behind a revocation sees `mandate_revoked`. Reservations are idempotent
 // per (mandate, checkoutRef). A write that commits but reports an error publishes no event; the caller gets the error, and a
 // retried revocation then answers from the stored state: `statement_replay` (same statement) or `mandate_already_revoked`
-// (a new one). K1 never releases a reservation (no checkout outcome feed until K2/K4: documented).
+// (a new one). This service only makes reservations; a checkout's final outcome settles or
+// releases one (settleReservation in the core).
 import { verify } from 'crypto';
 import { publicKeyObjectOf } from '../../agents/core/agent-identity/jwk.js';
 import { WINDOW, NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js';

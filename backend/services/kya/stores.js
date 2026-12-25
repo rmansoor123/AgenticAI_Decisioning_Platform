@@ -1,4 +1,4 @@
-// backend/services/kya/stores.js — six of the K1 tables (ground truth has its own module, simulator only) behind one whitelisting store (plan K1 R8, ruling 15). A row is
+// backend/services/kya/stores.js — six of the K1 tables (ground truth has its own module, simulator only) and the three K2 tables behind one whitelisting store (plan K1 R8, ruling 15). A row is
 // written with exactly its table's fields (anything else — a raw principal id, a legal name, a private key member — is
 // dropped before db_ops sees it), a value that cannot be stored as given is refused (never silently turned into null), and
 // every written row carries runId + simulated; reads are exhaustive (queryAllWhere) or ts-bounded. Every db_ops call is awaited.
@@ -7,7 +7,7 @@
 // hold a request or a lock forever; a write is never timed out (nobody could tell whether it was stored). update() replaces the stored row, so it takes the FULL row.
 import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
-import { KYA_TABLES } from './tables.js';
+import { KYA_TABLES, KYA_K2_TABLES } from './tables.js';
 import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 
 export const STORE_FIELDS = Object.freeze({
@@ -16,12 +16,17 @@ export const STORE_FIELDS = Object.freeze({
   kya_keys: ['keyId', 'keyRef', 'role', 'operatorId', 'agentId', 'publicJwk', 'status', 'validFrom', 'validTo', 'overlapUntil', 'rotatedAt', 'replacedBy', 'revokedAt', 'revokedBy', 'revokedByReviewer', 'revocationReason', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_principal_credentials: ['credentialId', 'thumbprint', 'principalHash', 'principalMask', 'publicJwk', 'status', 'enrolledAt', 'revokedAt', 'updatedAt', 'runId', 'simulated'],
   kya_mandates: ['mandateId', 'credentialId', 'principalHash', 'principalMask', 'agentId', 'operatorId', 'scope', 'issuedAt', 'expiresAt', 'canonical', 'principalSignature', 'status', 'spentCents', 'reservations', 'revokedAt', 'revokedBy', 'createdAt', 'updatedAt', 'runId', 'simulated'],
-  kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated']
+  kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'pageIds', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated'],
+  kya_verifications: ['verificationId', 'version', 'requestId', 'checkoutId', 'ts', 'result', 'codes', 'mandateCheck', 'headroom', 'operatorStanding', 'operatorId', 'agentId', 'keyRef', 'mandateId', 'reservationId', 'amountCents', 'currency', 'hijack', 'decision', 'outcome', 'outcomeAt', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_actions: ['actionId', 'verificationId', 'checkoutId', 'subjectKind', 'subjectId', 'policyId', 'policyVersion', 'mode', 'fallback', 'action', 'outcome', 'reasonCodes', 'ts', 'createdAt', 'runId', 'simulated'],
+  kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'createdAt', 'updatedAt', 'runId', 'simulated']
 });
 /** The field of a row that holds its primary key. */
 export const ID_FIELD = Object.freeze({
-  kya_operators: 'operatorId', kya_agents: 'agentId', kya_keys: 'keyId', kya_principal_credentials: 'credentialId', kya_mandates: 'mandateId', kya_requests: 'requestId'
+  kya_operators: 'operatorId', kya_agents: 'agentId', kya_keys: 'keyId', kya_principal_credentials: 'credentialId', kya_mandates: 'mandateId', kya_requests: 'requestId',
+  kya_verifications: 'verificationId', kya_actions: 'actionId', kya_pages: 'pageId'
 });
+const PK = { ...KYA_TABLES, ...KYA_K2_TABLES };
 const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value
 const isText = (v) => typeof v === 'string' && v !== '';
 const X_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -53,7 +58,7 @@ export function whitelistRow(table, row) {
 export class KyaStore {
   constructor({ getDb, table, readTimeoutMs = STORE_TIMEOUT_MS }) {
     if (!Object.hasOwn(ID_FIELD, table)) refuse('kya_table_unknown');
-    Object.assign(this, { getDb, table, pk: KYA_TABLES[table], idField: ID_FIELD[table], readTimeoutMs: assertTimeoutMs(readTimeoutMs) });
+    Object.assign(this, { getDb, table, pk: PK[table], idField: ID_FIELD[table], readTimeoutMs: assertTimeoutMs(readTimeoutMs) });
   }
   /** `watch` gets the read itself: it runs on after the wait for it has timed out. */
   _read(promise, timeoutMs = this.readTimeoutMs, watch = undefined) { watch?.(promise); return withTimeout(promise, timeoutMs, 'kya_store_timeout'); }
@@ -108,6 +113,16 @@ export class KyaStore {
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }
+  /** One subject's rows since a time: one query, at most `limit` rows. */
+  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs } = {}) {
+    if (!isText(value) || !isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const rows = await this._read(this.getDb().query(this.table, `data->>'${field}' = ? AND data->>'ts' >= ?`, [value, sinceIso], limit + 1), timeoutMs);
+    const data = rows.map(rowData).filter(r => r && r[field] === value && String(r.ts) >= sinceIso);
+    return { rows: data.slice(0, limit), truncated: rows.length > limit };
+  }
+  listByAgentSince(agentId, sinceIso, limit, opts) { return this._listBySince('agentId', agentId, sinceIso, limit, opts); }
+  listByOperatorSince(operatorId, sinceIso, limit, opts) { return this._listBySince('operatorId', operatorId, sinceIso, limit, opts); }
   delete(id) { return this.getDb().delete(this.table, this.pk, id); }
 }
 
@@ -115,6 +130,7 @@ export function createKyaStores({ getDb, readTimeoutMs = STORE_TIMEOUT_MS }) {
   const s = (table) => new KyaStore({ getDb, table, readTimeoutMs });
   return Object.freeze({
     operators: s('kya_operators'), agents: s('kya_agents'), keys: s('kya_keys'), credentials: s('kya_principal_credentials'),
-    mandates: s('kya_mandates'), requests: s('kya_requests')
+    mandates: s('kya_mandates'), requests: s('kya_requests'),
+    verifications: s('kya_verifications'), actions: s('kya_actions'), pages: s('kya_pages')
   });
 }

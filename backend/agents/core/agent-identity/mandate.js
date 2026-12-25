@@ -107,12 +107,16 @@ export function scopeCodes(m, purchase) {
   return codes;
 }
 
-/** The total of the stored reservations; NaN (equal to nothing) when any entry has no readable amount. */
-const reservedCents = (reservations) => Object.values(reservations).reduce((sum, r) => sum + (isPlain(r) && isCents(r.amountCents) ? r.amountCents : NaN), 0);
+/** What a checkout's outcome made of a reservation: none yet (held), settled (spent for good) or released (gives its amount back). */
+export const RESERVATION_OUTCOMES = Object.freeze(['settled', 'released']);
+const isReservation = (r) => isPlain(r) && isCents(r.amountCents) && (r.state === undefined || RESERVATION_OUTCOMES.includes(r.state));
+
+/** What the reservations hold: released ones count zero; NaN (equal to nothing) when any entry is unreadable. */
+const reservedCents = (reservations) => Object.values(reservations).reduce((sum, r) => sum + (!isReservation(r) ? NaN : r.state === 'released' ? 0 : r.amountCents), 0);
 
 /** Pure cumulative-spend reservation. Idempotent per reservationId: the same purchase (amount, counterparty, category)
  *  again is `reservation_existing` (no second spend); any difference is `idempotency_conflict`. A state whose spentCents is not
- *  the sum of its reservations is `mandate_invalid` (reservations are never released). Never mutates `state`. */
+ *  the sum of its reservations (released ones count zero) is `mandate_invalid`. Never mutates `state`. */
 export function reserveSpend(state, request) {
   const { reservationId, amountCents, counterparty, category, checkoutRef, requestId, at, maxReservations = MANDATE_LIMITS.maxReservations } = request ?? {};
   const refuse = (code) => ({ codes: [code], next: null, reservation: null });
@@ -123,6 +127,8 @@ export function reserveSpend(state, request) {
   const { reservations, spentCents, cumulativeCapCents } = state;
   if (Object.hasOwn(reservations, reservationId)) {
     const existing = reservations[reservationId];
+    // A released reservation holds no money: confirming it again would approve a purchase outside the cap.
+    if (existing.state === 'released') return refuse('idempotency_conflict');
     const same = existing.amountCents === amountCents && existing.counterparty === counterparty && existing.category === category;
     return same ? { codes: ['reservation_existing'], next: null, reservation: existing } : refuse('idempotency_conflict');
   }
@@ -131,4 +137,20 @@ export function reserveSpend(state, request) {
   if (amountCents > cumulativeCapCents - spentCents) return refuse('cumulative_cap_exceeded');
   const reservation = { amountCents, counterparty, category, checkoutRef, requestId, at };
   return { codes: ['reservation_ok'], next: { spentCents: spentCents + amountCents, reservations: { ...reservations, [reservationId]: reservation } }, reservation };
+}
+
+/** Pure. Applies a checkout's final outcome to its reservation. The first final outcome stands; the same one again changes
+ *  nothing. `requestId` must be the request that made the reservation. Never mutates `state`. */
+export function settleReservation(state, request) {
+  const { reservationId, requestId, outcome, at } = request ?? {};
+  const answer = (status, next = null) => ({ status, next });
+  if (typeof reservationId !== 'string' || !RESERVATION_ID_RE.test(reservationId) || !isName(requestId) || !RESERVATION_OUTCOMES.includes(outcome) || !isIsoTs(at)) return answer('invalid');
+  if (!isPlain(state?.reservations) || state.spentCents !== reservedCents(state.reservations)) return answer('invalid');
+  if (!Object.hasOwn(state.reservations, reservationId)) return answer('not_found');
+  const r = state.reservations[reservationId];
+  if (r.requestId !== requestId) return answer('not_found');
+  if (r.state === outcome) return answer('unchanged');
+  if (r.state !== undefined) return answer('conflict');
+  const reservations = { ...state.reservations, [reservationId]: { ...r, state: outcome, finalAt: at } };
+  return answer(outcome, { spentCents: reservedCents(reservations), reservations });
 }

@@ -265,7 +265,10 @@ function getIdField(table) {
     kya_principal_credentials: 'credential_id',
     kya_mandates: 'mandate_id',
     kya_requests: 'request_id',
-    kya_ground_truth: 'label_id'
+    kya_ground_truth: 'label_id',
+    kya_verifications: 'verification_id',
+    kya_actions: 'action_id',
+    kya_pages: 'page_id'
   };
   return idFields[table] || 'id';
 }

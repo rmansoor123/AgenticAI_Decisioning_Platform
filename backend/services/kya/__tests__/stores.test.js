@@ -3,11 +3,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { createKyaStores, whitelistRow, STORE_FIELDS, KyaStore } from '../stores.js';
-import { KYA_TABLES } from '../tables.js';
+import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
 
 describe('KYA stores', () => {
-  it('cover the six registry/log tables (ground truth has its own module, simulator only)', () => {
-    expect(Object.keys(STORE_FIELDS).sort()).toEqual(Object.keys(KYA_TABLES).filter(t => t !== 'kya_ground_truth').sort());
+  it('cover the six K1 registry/log tables and the three K2 tables (ground truth has its own module, simulator only)', () => {
+    expect(Object.keys(STORE_FIELDS).sort()).toEqual([...Object.keys(KYA_TABLES).filter(t => t !== 'kya_ground_truth'), ...Object.keys(KYA_K2_TABLES)].sort());
     for (const fields of Object.values(STORE_FIELDS)) { expect(fields).toContain('runId'); expect(fields).toContain('simulated'); }
   });
   it('drop anything outside the field list, and the private member of a JWK', async () => {

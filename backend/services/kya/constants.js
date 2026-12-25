@@ -1,7 +1,7 @@
 // backend/services/kya/constants.js — KYA wiring constants, defined once (plan K1 Global Constraints F5). Topics derive from
 // the streaming privacy guard; id grammars and codes come from the cores; nothing here is imported from Payments (ruling 2).
 import { letterIdRe } from '../../agents/core/agent-identity/ids.js';
-export { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC } from '../../streaming/private-topics.js';
+export { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_ISSUER_TOPIC } from '../../streaming/private-topics.js';
 export { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { errorCode } from '../../agents/core/account-security/fields.js';
 import { CODE_RE, TS_RE } from '../ato/constants.js';
@@ -10,7 +10,8 @@ export { errorCode, CODE_RE, TS_RE };
 export const safeErrorCode = (err) => { const code = errorCode(err); return CODE_RE.test(code) ? code : 'error'; };
 
 export const ID_PREFIXES = Object.freeze({
-  operator: 'KOP-', agent: 'KAG-', key: 'KKY-', credential: 'KPC-', mandate: 'KMD-', request: 'KRQ-', reservation: 'KRS-', event: 'KEV-'
+  operator: 'KOP-', agent: 'KAG-', key: 'KKY-', credential: 'KPC-', mandate: 'KMD-', request: 'KRQ-', reservation: 'KRS-', event: 'KEV-',
+  verification: 'KVR-', action: 'KAC-', page: 'KPG-'
 });
 export const OPERATOR_ID_RE = letterIdRe(ID_PREFIXES.operator);
 export const AGENT_ID_RE = letterIdRe(ID_PREFIXES.agent);
@@ -20,6 +21,14 @@ export const MANDATE_ID_RE = letterIdRe(ID_PREFIXES.mandate);
 export const REQUEST_ID_RE = letterIdRe(ID_PREFIXES.request);
 export const RESERVATION_ID_RE = letterIdRe(ID_PREFIXES.reservation);
 export const EVENT_ID_RE = letterIdRe(ID_PREFIXES.event);
+export const VERIFICATION_ID_RE = letterIdRe(ID_PREFIXES.verification);
+export const ACTION_ID_RE = letterIdRe(ID_PREFIXES.action);
+export const PAGE_ID_RE = letterIdRe(ID_PREFIXES.page);
+/** An agent checkout's id is its request's id under this prefix (plan K2 ruling 2, ids.js). Not a KYA prefix: Payments' own ids share it. */
+export const AGENT_CHECKOUT_PREFIX = 'CHK-';
+export const AGENT_CHECKOUT_ID_RE = letterIdRe(AGENT_CHECKOUT_PREFIX);
+/** The domain of KYA's risk events. */
+export const RISK_EVENT_DOMAIN = 'kya';
 
 export const INGRESS_BASE = '/api/kya/agent';
 export const MONITOR_GROUP = 'kya-ingestion';       // KafkaJS groups kya-ingestion-kya-requests / kya-ingestion-kya-registry

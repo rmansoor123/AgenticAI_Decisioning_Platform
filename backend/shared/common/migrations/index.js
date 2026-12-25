@@ -33,6 +33,7 @@ import paymentsPrevention from './027-payments-prevention.js';
 import paymentsDisputes from './028-payments-disputes.js';
 import paymentsIntelligence from './029-payments-intelligence.js';
 import kyaIdentity from './030-kya-identity.js';
+import kyaVerification from './031-kya-verification.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -64,7 +65,8 @@ const migrations = [
   { version: '027', name: 'payments-prevention', migration: paymentsPrevention },
   { version: '028', name: 'payments-disputes', migration: paymentsDisputes },
   { version: '029', name: 'payments-intelligence', migration: paymentsIntelligence },
-  { version: '030', name: 'kya-identity', migration: kyaIdentity }
+  { version: '030', name: 'kya-identity', migration: kyaIdentity },
+  { version: '031', name: 'kya-verification', migration: kyaVerification }
 ];
 
 /**

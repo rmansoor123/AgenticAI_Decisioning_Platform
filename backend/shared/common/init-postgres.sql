@@ -900,3 +900,41 @@ CREATE TABLE IF NOT EXISTS kya_ground_truth (
     updated_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_kya_ground_truth_run ON kya_ground_truth ((data->>'runId'));
+
+-- Know Your Agent K2 (migration 031): checkout verifications, policy actions, pages, the agent reference on Payments checkouts
+CREATE TABLE IF NOT EXISTS kya_verifications (
+    verification_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_checkout ON kya_verifications ((data->>'checkoutId'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_request ON kya_verifications ((data->>'requestId'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_ts ON kya_verifications ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_result_ts ON kya_verifications ((data->>'result'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_operator_ts ON kya_verifications ((data->>'operatorId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_agent_ts ON kya_verifications ((data->>'agentId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_verifications_run ON kya_verifications ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_actions (
+    action_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_actions_verification ON kya_actions ((data->>'verificationId'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_policy_ts ON kya_actions ((data->>'policyId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_subject_ts ON kya_actions ((data->>'subjectId'), (data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_ts ON kya_actions ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_actions_run ON kya_actions ((data->>'runId'));
+CREATE TABLE IF NOT EXISTS kya_pages (
+    page_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_pages_run ON kya_pages ((data->>'runId'));
+DO $$ BEGIN
+  IF to_regclass('pay_checkouts') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS idx_pay_checkouts_agent_ref ON pay_checkouts ((data->>'agentRequestRef')) WHERE (data->>'agentRequestRef') IS NOT NULL;
+  END IF;
+END $$;

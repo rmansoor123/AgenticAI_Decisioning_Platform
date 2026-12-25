@@ -33,7 +33,7 @@ export const UNVERIFIED_CODES = Object.freeze([
 export const INFO_CODES = Object.freeze([
   'operator_pending', 'operator_exists', 'agent_exists', 'key_exists', 'key_registered', 'key_rotated', 'key_revoked_now',
   'agent_registered', 'mandate_exists', 'mandate_created', 'mandate_revoked_now', 'mandate_already_revoked',
-  'reservation_ok', 'reservation_existing', 'operator_restricted'
+  'reservation_ok', 'reservation_existing', 'operator_restricted', 'browse_recorded'
 ]);
 
 const CLASS = new Map([
