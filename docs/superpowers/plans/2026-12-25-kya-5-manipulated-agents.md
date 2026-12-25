@@ -44,16 +44,32 @@ None met the targets on its own. The spec's first choice (ModernBERT) is therefo
   steering text, so long attack pages need its position (`steer: [start, end]`, checked by the library).
 - The model card records hashes of the splits, seed and commit.
 
+Result on the reviewed training split (adf5764, frozen): layer 17 chosen by cross-validation over training families (AUC 0.94; layers 16 to 20 are equal
+within noise). Scored on development: AUC 0.945. With the threshold read off development itself: 49 of 62 attacks found, 5 of 61 lookalikes and 0 of
+31 ordinary pages flagged. Word model on the same pages: 0.81. Weak: `false_social_proof` 0 of 6. The layer is fixed; nothing is tuned on development
+from here on. The stop rule does not apply. ModernBERT is dropped.
+
 ### Task 4: calibration
 - Fixed rule: highest recall among thresholds that flag at most 1 % of ordinary pages and 10 % of lookalikes. If none does: say so, and take the
   threshold with the fewest flagged pages that still finds at least one attack. Written once; config `kya-hijack-v3`.
 - `qwen2.5:7b` as a second reader for the uncertain band is measured here and added only if it finds more without breaking the limits.
 
 ### Task 5: serving
-- Safety lab: `POST /kya/page-score` (windows in, one score per page out), own slot, pointer and reload; 503 `no_model` without a model.
-- `page-scan.js`: a third layer `steer_classifier` through the client and its own breaker. An unavailable lab or missing model gives a degraded scan,
-  never a clean one, and is tried again. Without a model the detector works as in v2.
-- Checkouts read stored scans. A page that has no scan yet is scanned within the present budget; over budget it counts as degraded.
+Decided on measurements (2026-12-25, this Mac, 36 GB, shared with another project):
+
+| Way | Free memory needed | Time |
+|---|---|---|
+| Layers 0 to 17 kept loaded | about 14.8 GB with the guard's headroom (13.9 GB was free at best) | not measured |
+| Streamed layer by layer | 2 to 2.5 GB | 8 to 9.5 s for one page, 13 s for 10, 32 s for 40 |
+
+- Pages are scored in the background, in batches, streamed. A checkout never waits for the model.
+- Safety lab: `POST /kya/page-score` (a batch of texts in; score, model id and `truncated` per page out; one batch at a time, busy is a coded answer),
+  own pointer and reload; 503 `no_model` without a trained head. Admission as for every other model.
+- `page-scan.js` keeps the fast layers. A `steer_classifier` result is written to the page's scan when its batch is done. Until then the scan says
+  `pending`, and an assessment made on it is degraded, never clean.
+- An assessment that was made while a page was pending is made again once its pages are scored, at most once per checkout and within 24 h. The
+  first result stays in the row beside the later one. Shadow only: a later result never changes a payment decision.
+- An unavailable lab or missing model is retried and shown in `/status`. Without a model the detector works as in v2.
 - The page limit: flagged pages and pages of the purchased shop are looked at first, so that 50 harmless pages cannot hide one bad page.
 
 ### Task 6: signal, status and pages
