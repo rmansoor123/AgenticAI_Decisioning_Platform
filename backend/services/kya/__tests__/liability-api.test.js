@@ -155,7 +155,7 @@ describe('the sums and displays, one by one', () => {
     a.state = 'won'; await w.svc.sweep(); a.state = 'lost';
     const rules = await Promise.all([a, b, c, e].map(async x => (await w.row(x)).proposal.rule)); expect(rules[3]).not.toBe(rules[0]);
     expect(await summary()).toEqual({
-      disputes: 6, cases: { total: 6, simulated: 5, proposed: 3, confirmed: 1, recovered: 1, reversed: 1 }, attention: 1, reservesBelowZero: { operators: 0, cases: 0 },
+      disputes: 6, cases: { total: 6, simulated: 5, proposed: 3, confirmed: 1, recovered: 1, reversed: 1 }, attention: 1, waitingForSecondReviewer: 0, reservesBelowZero: { operators: 0, cases: 0 },
       grossCents: 1235, recoveredCents: 1200, reversedCents: 200, netCents: 235,
       byParty: { operator: { cases: 2, lossCents: 1200 }, platform: { cases: 1, lossCents: 30 } },
       byProposedParty: { operator: { cases: 5, lossCents: 1230 }, nobody: { cases: 1, lossCents: 5 } },
@@ -217,6 +217,41 @@ describe('the sums and displays, one by one', () => {
   });
   it('U31: the limits say that a reviewer id is not a person', async () => {
     const { limits } = await summary(); expect(limits.find(l => l.code === 'reviewer_ids_are_not_people').text).toMatch(/one person.*two/i);
+  });
+});
+
+describe('what the page needs to say who may do what (plan K4 Task 6)', () => {
+  const detail = async (d) => (await get(`/liability/${idOf(d)}`)).body.data;
+  it('the list carries the state and amount of the dispute; when Payments cannot be read it says so instead of showing nothing', async () => {
+    const d = w.dispute(1); await w.svc.sweep();
+    expect((await get('/liability')).body.data).toMatchObject({ disputesRead: true, cases: [{ dispute: { state: 'lost', settled: true, amountCents: 4999, currency: 'USD' } }] });
+    const { listAgentDisputes } = w.svc.disputes; w.svc.disputes.listAgentDisputes = async () => { throw new Error('SECRET'); };
+    expect((await get('/liability')).body.data).toMatchObject({ disputesRead: false, cases: [{ liabilityId: idOf(d), dispute: null }] });
+    w.svc.disputes.listAgentDisputes = listAgentDisputes; w.disputes.length = 0;
+    expect((await get('/liability')).body.data).toMatchObject({ disputesRead: true, cases: [{ dispute: null }] });
+  });
+  it('the summary counts first approvals that still count, and no longer after a day', async () => {
+    const d = w.dispute(1); w.dispute(2); await w.svc.sweep(); const waiting = async () => (await get('/liability/summary')).body.data.waitingForSecondReviewer;
+    expect(await waiting()).toBe(0);
+    await w.svc.confirm({ ...(await w.at(d)), party: 'platform', reasonCode: 'override_documented', reviewer: ANA }); expect(await waiting()).toBe(1);
+    w.now += 24 * 3600e3; expect(await waiting()).toBe(0);
+  });
+  it('the detail names the parties that need two reviewers, from the switch that is on', async () => {
+    const d = w.dispute(1); await w.svc.sweep();
+    expect((await detail(d)).twoReviewersFor).toEqual(['principal']);
+    w.svc.reviewRule = { twoReviewersFor: [] }; expect((await detail(d)).twoReviewersFor).toEqual([]);
+  });
+  it('the detail carries the eight agent facts, those kinds only; null when they cannot be read', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); expect((await detail(d)).agentFacts).toBeNull();
+    w.svc.evidence.forRepresentment = async () => ({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'out_of_scope', agent_key: 'good', mandate_cap: 100, mandate_expiry: '2027-01-15', agent_requests: null, charged_account: 'same', secret: 'SECRET' });
+    expect((await detail(d)).agentFacts).toEqual([['agent_signature', 'verified'], ['mandate_signature', 'valid'], ['mandate_scope', 'out_of_scope'], ['agent_key', 'good'], ['mandate_cap', 100], ['mandate_expiry', '2027-01-15'], ['agent_requests', null], ['charged_account', 'same']].map(([kind, value]) => ({ kind, value })));
+    w.svc.evidence.forRepresentment = async () => { throw new Error('SECRET'); }; expect((await detail(d)).agentFacts).toBeNull();
+  });
+  it('the held-out result is served to the admin only, with the sentence beside a suggestion of the account holder', async () => {
+    expect((await get('/liability/evaluation', { admin: null })).status).toBe(401);
+    const { data } = (await get('/liability/evaluation')).body;
+    expect(data).toMatchObject({ available: true, report: { kind: 'held_out' }, principal: { separates: false } });
+    expect(data.principal.text).toContain(`${data.principal.victims.count} of ${data.principal.victims.of}`);
   });
 });
 

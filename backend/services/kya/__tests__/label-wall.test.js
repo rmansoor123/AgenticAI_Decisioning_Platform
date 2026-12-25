@@ -12,6 +12,8 @@ const OTHER_GT = ['services/payments/simulator/ground-truth-store.js', 'services
 const scanned = () => [...listSourceFiles(path.join(BACKEND, 'agents')), ...listSourceFiles(path.join(BACKEND, 'services/kya'), { exclude: [SIM] })];
 /** Every production KYA module outside the simulator, plus the core: the detection side. */
 const DETECTION_ENTRIES = () => [...listSourceFiles(path.join(BACKEND, 'services/kya'), { exclude: [SIM] }), ...listSourceFiles(path.join(BACKEND, 'agents/core/agent-identity'))].filter(f => f.endsWith('.js'));
+/** A command that a person starts, no detection: it brings the shared fairness command, whose flag parser lives in evaluation/. */
+const FAIRNESS_CLI = path.join(BACKEND, 'services/kya/governance/fairness-cli.js');
 const isTarget = (to, target) => to === target || to === target.replace(/\.js$/, '');
 function closure(entry) {
   const seen = new Set();
@@ -52,7 +54,11 @@ describe('KYA label wall', () => {
   });
   it('no detection entry reaches any evaluation code, even transitively', () => {
     const EVALUATION = path.join(BACKEND, 'evaluation') + path.sep;
-    for (const e of DETECTION_ENTRIES()) expect([...closure(e)].filter(f => f.startsWith(EVALUATION)), path.relative(BACKEND, e)).toEqual([]);
+    for (const e of DETECTION_ENTRIES().filter(f => f !== FAIRNESS_CLI)) expect([...closure(e)].filter(f => f.startsWith(EVALUATION)), path.relative(BACKEND, e)).toEqual([]);
+  });
+  it('the fairness command reaches the flag parser and nothing else of the evaluation, and no module imports it', () => {
+    expect([...closure(FAIRNESS_CLI)].map(f => path.relative(BACKEND, f)).filter(f => f.startsWith('evaluation/'))).toEqual(['evaluation/safety/classifier/cli-args.js']);
+    expect(DETECTION_ENTRIES().filter(f => f !== FAIRNESS_CLI && closure(f).has(FAIRNESS_CLI))).toEqual([]);
   });
   it('no KYA file (simulator and evaluation included) reaches Payments or ATO ground truth or names their tables', () => {
     const all = [...listSourceFiles(path.join(BACKEND, 'services/kya')), ...listSourceFiles(path.join(BACKEND, 'evaluation/kya'))];

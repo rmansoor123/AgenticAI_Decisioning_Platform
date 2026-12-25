@@ -1,13 +1,16 @@
 // src/pages/payments/Disputes.jsx — Payment Disputes (spec §10, P3): queue + representment editor; admin token, reviewer token for actions.
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Scale } from 'lucide-react'
 import { hasAdminToken } from '../../components/payments/paymentsApi'
 import ReviewerBar from '../../components/payments/disputes/ReviewerBar'
 import DisputesQueue from '../../components/payments/disputes/DisputesQueue'
 import DisputeDetail from '../../components/payments/disputes/DisputeDetail'
+import { disputeFromSearch } from '../../components/payments/disputes/agentPacket'
 
 export default function Disputes() {
-  const [selected, setSelected] = useState(null)
+  const [params] = useSearchParams()   // a KYA liability case links to its dispute
+  const [selected, setSelected] = useState(() => disputeFromSearch(params))
   const [refresh, setRefresh] = useState(0)
   return (
     <div className="space-y-6">
@@ -23,7 +26,7 @@ export default function Disputes() {
           <ReviewerBar />
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <DisputesQueue selected={selected} onSelect={setSelected} refresh={refresh} />
-            {selected ? <DisputeDetail disputeId={selected} onChanged={() => setRefresh(n => n + 1)} /> : <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 text-sm text-gray-500">Select a dispute.</section>}
+            {selected ? <DisputeDetail key={selected} disputeId={selected} onChanged={() => setRefresh(n => n + 1)} /> : <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4 text-sm text-gray-500">Select a dispute.</section>}
           </div>
         </>
       )}

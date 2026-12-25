@@ -54,7 +54,7 @@ export default function CardsCard() {
               {card.kind === 'policy' && <Block label="Latest golden evaluation" value={card.evaluation} />}
               {card.kind === 'policy' && arr(card.fairness?.alerts).length > 0 && <Block label="Fairness alerts naming this policy (for human review)" value={card.fairness.alerts} />}
               {card.kind === 'policy' && <Block label="Framework coverage" value={arr(card.coverage).map(c => `${c.framework} ${c.id} (${c.level})`).join(', ') || null} />}
-              {card.kind !== 'policy' && <Block label="Details (model_card.json)" value={card.details} />}
+              {card.kind !== 'policy' && <Block label={card.kind === 'kya_rules' ? 'Rules, in the order they are read' : 'Details (model_card.json)'} value={card.details} />}
               <div className="mt-2">
                 <div className="text-[10px] uppercase tracking-wide text-gray-500">Limitations</div>
                 <ul className="list-disc pl-5 text-xs text-gray-300">{arr(card.limitations).map((l, k) => <li key={k}>{String(l)}</li>)}</ul>

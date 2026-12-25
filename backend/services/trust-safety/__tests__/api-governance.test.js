@@ -146,6 +146,21 @@ describe('ATO governance through the injected extension (ATO-4 Task 12)', () => 
     expect((await get('/governance/fairness?scope=ato')).body.data.history.map(h => h.scope)).toEqual(['ato']);
     expect((await get('/governance/fairness?scope=marketplace')).body.data.latest.scope).toBe('marketplace');
   });
+  it('every registered scope can be asked for, and the answer names them; an unknown one is ignored (KYA K4)', async () => {
+    const { FairnessStore } = await import('../../../agents/core/safety/governance/fairness-store.js');
+    const { fakeQueryDb } = await import('../../../agents/core/safety/__tests__/helpers/fake-query-db.js');
+    resetGovernanceExtensions();
+    registerGovernanceExtension({ name: 'x', fairnessScope: { scope: 'extra', load: async () => ({}), rates: ['refuse'], subjectLabel: 'operators' } });
+    const db = fakeQueryDb(); const store = new FairnessStore({ getDb: () => db });
+    const base = { windowStart: '2026-12-05T00:00:00.000Z', windowEnd: '2026-12-12T00:00:00.000Z', windowDays: 7, actor: 't', source: {}, result: { config: {}, totals: {}, dimensions: {}, alerts: [] } };
+    await store.record(base); await store.record({ ...base, scope: 'extra' });
+    setSafetyRuntime(rt(db));
+    const { data } = (await get('/governance/fairness?scope=extra')).body;
+    expect(data.history.map(h => h.scope)).toEqual(['extra']);
+    expect(data.scopes).toEqual(['marketplace', 'ato', 'extra']);
+    expect((await get('/governance/fairness?scope=constructor')).body.data.history).toHaveLength(2);
+    resetGovernanceExtensions();
+  });
 });
 
 describe('cards API (plan e Task 10)', () => {

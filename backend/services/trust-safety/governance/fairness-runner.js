@@ -75,11 +75,11 @@ export function startFairnessAudits({ store, run, scope = 'marketplace', checkEv
   return { tick, stop };
 }
 
-export const USAGE = `Usage: npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--scope marketplace|ato|payments] [--dry-run]
+export const USAGE = `Usage: npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--scope marketplace|ato|payments|kya] [--dry-run]
   --window-days N  days in the window (1-90, default 7)
   --end DATE       window end (exclusive, UTC midnight); default today
   --actor NAME     recorded on the audit (default $USER)
-  --scope S        marketplace (default), ato or payments
+  --scope S        marketplace (default), ato, payments or kya
   --dry-run        compute and print; store nothing
   --help, -h       print this and exit (no DB access)
 Free: read-only analytics, no LLM. Requires DB_BACKEND=postgres and migration 021 (unless --dry-run).`;

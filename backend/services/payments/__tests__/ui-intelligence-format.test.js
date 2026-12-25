@@ -70,6 +70,6 @@ describe('payments intelligence UI helpers (R8)', () => {
     expect(read('App.jsx')).toMatch(/\/payments\/campaigns/);
     expect(read('App.jsx')).toMatch(/\/payments\/benchmark/);
     expect(read('components/Layout.jsx')).toMatch(/\/payments\/benchmark/);
-    expect(read('components/trust-safety/governance/FairnessCard.jsx')).toMatch(/card_type: 'Card type'/);
+    expect(read('components/trust-safety/governance/fairnessView.js')).toMatch(/card_type: 'Card type'/);
   });
 });

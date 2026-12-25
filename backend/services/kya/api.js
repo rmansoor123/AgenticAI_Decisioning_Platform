@@ -22,6 +22,7 @@ import { benchmarkReports } from './benchmark-reports.js';
 import { CAMPAIGN_STATUSES, FARM_ID_RE } from './k3-tables.js';
 import { LIABILITY_STATUSES, LIABILITY_ID_RE } from './k4-tables.js';
 import { CASES_PER_PAGE, liabilityOf, listCases, readCase, summarise } from './liability/views.js';
+import { liabilityEvaluation } from './liability/evaluation-report.js';
 import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
 import {
   componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
@@ -227,7 +228,8 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     return listCases({ ...liabilityOf(getRuntime), status, attention: attention === null ? null : attention === 'true', after, limit });
   });
 
-  get('/liability/summary', admin, () => summarise(liabilityOf(getRuntime)));
+  get('/liability/summary', admin, () => summarise({ ...liabilityOf(getRuntime), nowMs: now() }));
+  get('/liability/evaluation', admin, () => liabilityEvaluation());   // the committed held-out report; needs no running part
 
   get('/liability/:liabilityId', admin, (req) => {
     const liabilityId = pathId(req, 'liabilityId', LIABILITY_ID_RE);

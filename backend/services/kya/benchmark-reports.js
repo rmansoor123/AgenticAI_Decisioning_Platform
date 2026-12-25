@@ -16,8 +16,11 @@ const MAX_ITEMS = 200;
 /** A listed file, parsed; null when it is missing, a link, too large or not JSON. Any other name, a path included, throws. */
 export function readReport(name, dir = REPORTS_DIR) {
   if (!REPORTS.some(r => r.file === name)) throw Object.assign(new Error('report_name_refused'), { code: 'report_name_refused' });
+  return readCommitted(new URL(name, dir));
+}
+/** The file at a URL the caller fixed itself, parsed; null when it is missing, a link, too large or not JSON. */
+export function readCommitted(url) {
   try {
-    const url = new URL(name, dir);
     const file = lstatSync(url);
     return file.isFile() && file.size <= MAX_BYTES ? JSON.parse(readFileSync(url, 'utf8')) : null;
   } catch {
@@ -27,10 +30,10 @@ export function readReport(name, dir = REPORTS_DIR) {
 
 // What may leave a report. `V`: a plain value or a list of plain values; an object: these fields; `list`: of each entry; `map`: of
 // each value, under the report's own key.
-const V = null;
-const list = (of) => ({ list: of });
-const map = (of) => ({ map: of });
-const fields = (...names) => Object.fromEntries(names.map(n => [n, V]));
+export const V = null;
+export const list = (of) => ({ list: of });
+export const map = (of) => ({ map: of });
+export const fields = (...names) => Object.fromEntries(names.map(n => [n, V]));
 
 const RATE = fields('count', 'of', 'rate', 'ci95', 'upper95', 'value');
 const TARGET = fields('id', 'value', 'target', 'atLeast', 'met', 'ci95', 'comparedWith', 'estimate', 'lowerEstimate', 'trivial', 'reason');
@@ -61,7 +64,7 @@ const isPlain = (v) => v === null || ['number', 'boolean', 'string'].includes(ty
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const cut = (v) => (typeof v === 'string' ? v.slice(0, MAX_TEXT) : v);
 /** `value` as far as `shape` allows it; undefined: nothing of it. */
-function project(value, shape) {
+export function project(value, shape) {
   if (shape === V) {
     if (Array.isArray(value)) return value.filter(isPlain).slice(0, MAX_ITEMS).map(cut);
     return isPlain(value) ? cut(value) : undefined;

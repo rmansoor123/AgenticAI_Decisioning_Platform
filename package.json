@@ -41,6 +41,7 @@
     "payments:export-training": "node backend/evaluation/payments/training-export-cli.js",
     "payments:evaluate-intelligence": "node backend/evaluation/payments/intelligence-eval-cli.js",
     "payments:fairness": "node backend/services/payments/governance/fairness-cli.js",
+    "kya:fairness": "node backend/services/kya/governance/fairness-cli.js",
     "payments:benchmark": "node backend/evaluation/payments/benchmark-cli.js",
     "kya:simulate": "node backend/services/kya/simulator/cli.js",
     "kya:evaluate-floor": "node backend/evaluation/kya/floor-eval-cli.js",

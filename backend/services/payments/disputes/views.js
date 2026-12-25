@@ -3,7 +3,7 @@
 // the ATO victim's seller id (its kind only, with the ATO case reference; amendment A15). Every view is a whitelist: a field
 // a stored row gains later never reaches a response by accident.
 import { deadlineStatus } from '../../../agents/core/payment-risk/disputes.js';
-import { checkPacket, citedFactIds, evidenceStrength, hasAgentFacts, agentEvidenceVerdict, approvedSentences } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, citedFactIds, evidenceStrength, hasAgentFacts, agentEvidenceVerdict, approvedSentences, isAdverse, isAgentFact, templateFor } from '../../../agents/core/payment-risk/representment.js';
 import { usdOf } from '../../../agents/core/payment-risk/actions.js';
 import { EVIDENCE_WEIGHTS, phrasesFor } from './evidence-config.js';
 
@@ -17,6 +17,21 @@ export const disputeListView = (d, { nowMs, escalateDays }) => ({
 
 export const postingView = (p) => (p ? { status: p.status, amountUsd: usdOf(p.amountCents), code: p.code ?? null, entryId: p.entryId ?? null, at: p.at ?? null } : null);
 
+/** The headings under which a packet of an agent dispute may stand, each with its kinds of fact: the category's template, the agent section
+ *  for the categories whose template has none, and `Evidence` for the rest. `openedBy`: the facts of which one must be cited under the
+ *  heading; without any, `fallback` is the heading. Found by asking the check itself, so the two cannot differ. */
+function packetTemplate(facts, category, phrases) {
+  const template = templateFor(category, facts) ?? [];
+  const agentSection = templateFor('fraud', facts).find(s => s.kinds.some(kind => isAgentFact({ kind })));
+  const sections = template.includes(agentSection) ? template : [...template, agentSection];
+  const placed = new Set(sections.flatMap(s => s.kinds));
+  const rest = facts.map(f => f.kind).filter(k => !placed.has(k));
+  const opens = (heading, f) => !checkPacket({ sections: [{ heading, claims: [{ text: approvedSentences(f, phrases)[0], cites: [f.id] }] }] }, facts, { phrases }).codes.some(c => c !== 'adverse_fact_omitted');
+  return [...sections, ...(rest.length ? [{ heading: 'Evidence', kinds: rest, fallback: null }] : [])].map(({ heading, kinds, fallback }) => ({
+    heading, fallback: fallback ?? 'Evidence', kinds: [...kinds], openedBy: facts.filter(f => kinds.includes(f.kind) && approvedSentences(f, phrases).length && opens(heading, f)).map(f => f.id)
+  }));
+}
+
 export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDENCE_WEIGHTS, phrases = null }) {
   const agent = hasAgentFacts(ev?.facts);
   return {
@@ -28,7 +43,7 @@ export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDEN
     label: d.label ?? null,
     postings: Object.fromEntries(['opened', 'won', 'lost', 'accepted'].map(k => [k, postingView(d.postings?.[k])])), lossId: d.lossId ?? null,
     evidence: ev ? {
-      facts: (ev.facts || []).map(f => ({ id: f.id, kind: f.kind, value: f.value, available: f.available === true, ...(f.notConfirmedSince ? { notConfirmedSince: f.notConfirmedSince } : {}), ...(agent ? { sentences: approvedSentences(f, phrases ?? phrasesFor(ev.facts)) } : {}) })), manualStrength: ev.manualStrength ?? null,
+      facts: (ev.facts || []).map(f => ({ id: f.id, kind: f.kind, value: f.value, available: f.available === true, ...(f.notConfirmedSince ? { notConfirmedSince: f.notConfirmedSince } : {}), ...(agent ? { agent: isAgentFact(f), adverse: isAdverse(f), sentences: approvedSentences(f, phrases ?? phrasesFor(ev.facts)) } : {}) })), manualStrength: ev.manualStrength ?? null,
       packet: { version: ev.packet.version, source: ev.packet.source, sections: ev.packet.sections, approvedBy: ev.packet.approvedBy ?? null, approvedAt: ev.packet.approvedAt ?? null, editedBy: ev.packet.editedBy ?? null, updatedAt: ev.packet.updatedAt ?? null },
       // The same check the service applies to an approval / submission (ruling 6, with the value-phrase table).
       packetCheck: checkPacket({ sections: ev.packet.sections }, ev.facts || [], { phrases: phrases ?? phrasesFor(ev.facts) }).codes,
@@ -38,7 +53,7 @@ export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDEN
       // The verdict is about the stored facts, as of agentVerdictAsOf; submit asks again. agentEvidence 'unavailable': the agent
       // facts could not be read, which is not "there is no agent evidence". `adverseSeen`: found by a refused submit;
       // reassemble. `sentences`: the only claims a packet may make (U21).
-      ...(agent ? { agentVerdict: agentEvidenceVerdict(ev.facts), agentVerdictAsOf: ev.assembledAt ?? null, agentEvidence: ev.agentEvidence ?? null, ...(ev.adverseSeen ? { adverseSeen: ev.adverseSeen.map(f => ({ kind: f.kind, value: f.value, at: f.at })) } : {}) } : {})
+      ...(agent ? { template: packetTemplate(ev.facts, d.reasonCategory, phrases ?? phrasesFor(ev.facts)), agentVerdict: agentEvidenceVerdict(ev.facts), agentVerdictAsOf: ev.assembledAt ?? null, agentEvidence: ev.agentEvidence ?? null, ...(ev.adverseSeen ? { adverseSeen: ev.adverseSeen.map(f => ({ kind: f.kind, value: f.value, at: f.at })) } : {}) } : {})
     } : null
   };
 }

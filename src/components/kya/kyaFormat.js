@@ -1,4 +1,6 @@
 // src/components/kya/kyaFormat.js — pure helpers for the KYA pages (tested from backend/services/kya/__tests__).
+import { CODE_TEXT } from './kyaCodes'
+export { CODE_TEXT }
 export const STATUS_CLASS = Object.freeze({
   pending: 'bg-amber-500/15 text-amber-300', active: 'bg-emerald-500/15 text-emerald-300', restricted: 'bg-orange-500/15 text-orange-300',
   suspended: 'bg-red-500/15 text-red-300', rotated: 'bg-sky-500/15 text-sky-300', revoked: 'bg-red-500/15 text-red-300', retired: 'bg-gray-700/60 text-gray-300',
@@ -34,40 +36,6 @@ export const CONFIRM_TEXT = Object.freeze({
   suspend: 'Its signed requests will no longer be accepted.',
   revoke: 'The key stops working at once and cannot be restored.',
   revokeRoot: 'The operator can then no longer manage its keys, and a pending operator can no longer be activated. The key stops at once and cannot be restored. The operator\'s agent keys keep working, including any registered with a stolen root key: suspend the operator to stop them.'
-})
-export const CODE_TEXT = Object.freeze({
-  second_reviewer_required: 'This step needs a different reviewer: save the second reviewer\'s token and try again.',
-  transition_not_allowed: 'Not allowed from the operator\'s current status.',
-  root_key_revoked: 'The operator\'s root key has been revoked, so it could never sign a request: it cannot be activated.',
-  reason_invalid: 'Pick a reason.',
-  key_already_revoked: 'The key is already revoked.',
-  operator_not_found: 'Operator not found.',
-  key_not_found: 'Key not found.',
-  overview_unavailable: 'temporarily unavailable, try again in 15 seconds',
-  hash_key_missing: 'KYA is off: KYA_HASH_KEY is not set.',
-  hash_key_invalid: 'KYA is off: KYA_HASH_KEY is not valid.',
-  migration_030_missing: 'KYA is off: apply migration 030.',
-  migration_031_missing: 'Verification is off: apply migration 031. The other KYA pages keep working.',
-  migration_032_missing: 'Behaviour, farms and reputation are off: apply migration 032. The other KYA pages keep working.',
-  intelligence_off: 'Behaviour, farms and reputation are off.',
-  farm_not_found: 'Agent farm not found.',
-  verification_not_found: 'Verification not found.',
-  core_off: 'KYA is off: its core did not start.',
-  disabled_by_env: 'KYA is off: disabled by configuration.',
-  not_started: 'KYA is off: it has not started yet.',
-  stopped: 'KYA is off: it has been stopped.',
-  kya_unavailable: 'KYA is off: it is not available on this server.',
-  db_probe_failed: 'KYA is off: the database check at start failed.',
-  start_failed: 'KYA is off: it failed to start.',
-  config_invalid: 'KYA is off: its configuration is not valid.',
-  application_rate_limited: 'Too many applications from this address: try again in an hour.',
-  applications_full: 'New applications are paused: too many operators wait for a review.',
-  kya_store_timeout: 'The database did not answer in time.',
-  kya_error: 'The server could not complete the request.',
-  dependency_error: 'A service that KYA depends on failed.',
-  invalid_request: 'The server refused the request as not valid.',
-  invalid_id: 'The server refused the id as not valid.',
-  invalid_path: 'The server refused the address as not valid.'
 })
 export function fmtCents(cents, currency) {
   if (!Number.isFinite(cents)) return '—'
@@ -135,7 +103,7 @@ export function errorText(e) {
   // 503 with adminRequired: no admin token is configured on the server, and its own message says so
   if (e?.adminRequired && e.status !== 503) return 'The admin token is missing or was rejected: save it on the Review Queue page, then retry.'
   if (e?.status === 403) return 'The server refused this request: it is not allowed from here (403).'
-  if (e?.migrationRequired) return CODE_TEXT[['migration_031_missing', 'migration_032_missing'].includes(e.message) ? e.message : 'migration_030_missing']
+  if (e?.migrationRequired) return CODE_TEXT[['migration_031_missing', 'migration_032_missing', 'migration_033_missing'].includes(e.message) ? e.message : 'migration_030_missing']
   const code = e?.message
   if (!code) return 'Request failed.'
   if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code]

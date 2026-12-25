@@ -49,7 +49,7 @@ export const thresholdClass = (t) => (thresholdBadge(t) === 'verified' ? 'bg-eme
 
 /** A29: the audit's subject noun and count. A payments audit counts buyers; marketplace and older rows count sellers. */
 export function fairnessSubject(latest) {
-  const label = typeof latest?.subjectLabel === 'string' && latest.subjectLabel ? latest.subjectLabel : latest?.scope === 'payments' ? 'buyers' : 'sellers'
+  const label = typeof latest?.subjectLabel === 'string' && latest.subjectLabel ? latest.subjectLabel : { payments: 'buyers', kya: 'operators' }[latest?.scope] ?? 'sellers'
   const count = latest?.totals?.[label] ?? latest?.totals?.sellers
   return { label, count, title: label.charAt(0).toUpperCase() + label.slice(1) }
 }

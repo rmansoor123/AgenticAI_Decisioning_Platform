@@ -80,12 +80,14 @@ describe('what K4 left alone', () => {
     expect(sha('services/payments/simulator/issuer-decision.js')).toBe('c6ae58702a995e9848b4e10eddf1084b972e81b716ab21bf075f371844545416');
     expect(sha('services/payments/config/dispute-evidence-v1.json')).toBe('aa6f9bb9f5068934da42992724f44a222de97ad2b5ab65805cc22264a431e71a');
   });
-  it('no file outside evaluation/ knows the assumption `recognition`', () => {
+  it('no file outside evaluation/ knows the assumption `recognition`, but for the reader that shows the committed report', () => {
     const files = [];
     const walk = (dir) => { for (const n of readdirSync(dir)) { const p = path.join(dir, n); if (n === 'node_modules' || p === path.join(BACKEND, 'evaluation')) continue; if (statSync(p).isDirectory()) walk(p); else if (/\.(m?jsx?|json)$/.test(n)) files.push(p); } };
     for (const d of [BACKEND, path.join(BACKEND, '../src')]) walk(d);
     expect(files.length).toBeGreaterThan(500);
-    expect(files.filter(f => /\brecognition\b/.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f))).toEqual(['services/growth-platform/agents/ProductAdoptionAgent.js']);   // "feature recognition": older than KYA, no part of it
+    expect(files.filter(f => /\brecognition\b/.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f)).sort()).toEqual(['services/growth-platform/agents/ProductAdoptionAgent.js', 'services/kya/liability/evaluation-report.js']);   // "feature recognition": older than KYA, no part of it
+    // it is read for the page and the rule card (Task 6); nothing that scores, drafts, proposes or decides may import the reader
+    expect(files.filter(f => !f.includes('__tests__') && /evaluation-report\.js['"]/.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f)).sort()).toEqual(['services/kya/api.js', 'services/kya/governance/rule-card.js']);
   });
   it('the replay without the K4 option returns what it did: no new key, and an option that does nothing changes no answer', async () => {
     const plan = planRun({ runId: simRunIdFor(SEED, ANCHOR), seed: SEED, minutes: 10 });

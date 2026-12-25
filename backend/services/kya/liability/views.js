@@ -44,6 +44,15 @@ function pendingView(c, nowMs) {
   const age = p ? nowMs - Date.parse(p.at) : NaN;
   return p && p.version === c.version && age >= 0 && age < SECOND_REVIEW_TTL_MS ? { party: p.party, reviewerId: p.reviewerId, reasonCode: p.reasonCode, at: p.at } : null;
 }
+/** The agent facts as Payments gets them, for the page: these kinds only. */
+export const AGENT_FACTS = Object.freeze(['agent_signature', 'mandate_signature', 'mandate_scope', 'agent_key', 'mandate_cap', 'mandate_expiry', 'agent_requests', 'charged_account']);
+/** null: they could not be read. A fact whose value is null was read and is not known. */
+async function agentFactsOf(service, dispute) {
+  try {
+    const facts = await service.evidence.forRepresentment(dispute);
+    return AGENT_FACTS.map(kind => ({ kind, value: ['string', 'number'].includes(typeof facts[kind]) ? facts[kind] : null }));
+  } catch { return null; }
+}
 const disputeView = (d) => ({
   state: d.state, reasonCategory: d.reasonCategory ?? null, settled: d.settled === true, attention: d.attention ?? null, amountCents: d.amountCents, currency: d.currency,
   loss: d.loss ? { amountCents: d.loss.amountCents, posted: d.loss.posted === true } : null
@@ -58,7 +67,9 @@ export async function listCases({ service, status = null, attention = null, afte
   const rows = (await casesOf(service, status ? [status] : LIABILITY_STATUSES)).filter(c => attention === null || Boolean(c.attention) === attention).sort(newestFirst);
   const rest = after ? rows.filter(c => newestFirst(after, c) < 0) : rows;
   const page = rest.slice(0, limit);
-  return { status, attention, total: rows.length, cases: page.map(caseView), nextCursor: rest.length > limit ? `${page.at(-1).createdAt}_${page.at(-1).liabilityId}` : null };
+  const disputes = page.length ? await service.disputes.listAgentDisputes().then(list => new Map(list.map(d => [d.disputeId, d])), () => null) : new Map();
+  const disputeOf = (c) => { const d = disputes?.get(c.disputeId); return d ? { state: d.state, settled: d.settled === true, amountCents: d.amountCents, currency: d.currency } : null; };
+  return { status, attention, total: rows.length, disputesRead: disputes !== null, cases: page.map(c => ({ ...caseView(c), dispute: disputeOf(c) })), nextCursor: rest.length > limit ? `${page.at(-1).createdAt}_${page.at(-1).liabilityId}` : null };
 }
 
 /** `evidence`: whether what is stored still says what this case rests on: 'same', 'changed', or 'not_read'. While it is the same, the
@@ -77,13 +88,13 @@ export async function readCase({ service, liabilityId, nowMs }) {
     recovery: c.recovery ? recoveryView(c.recovery) : null, dispute: dispute ? disputeView(dispute) : null,
     reserve: c.operatorId ? { balanceCents: await service.reserveOf(c.operatorId) } : null,
     history: (c.history ?? []).map(({ action, by, at, party, reasonCode, code }) => ({ action, by, at, ...(party ? { party } : {}), ...(reasonCode ? { reasonCode } : {}), ...(code ? { code } : {}) })),
-    limits: limitsOf(service)
+    agentFacts: dispute ? await agentFactsOf(service, dispute) : null, twoReviewersFor: [...service.reviewRule.twoReviewersFor], limits: limitsOf(service)
   };
 }
 
 /** Money in cents. `gross`: the posted losses of lost and accepted disputes on agent purchases, as Payments books them; `net`: what is
  *  left of them after what was taken from reserves and not given back. By party: the confirmed cases; by rule: every case. */
-export async function summarise({ service }) {
+export async function summarise({ service, nowMs }) {
   const [cases, disputes] = await Promise.all([casesOf(service), service.disputes.listAgentDisputes()]);
   const lossOf = new Map(disputes.filter(d => ['lost', 'accepted'].includes(d.state) && d.loss?.posted === true).map(d => [d.disputeId, d.loss.amountCents]));
   const sum = (list) => list.reduce((a, b) => a + b, 0);
@@ -99,7 +110,8 @@ export async function summarise({ service }) {
   };
   return {
     disputes: disputes.length, cases: { total: cases.length, simulated: cases.filter(c => c.simulated === true).length, ...Object.fromEntries(LIABILITY_STATUSES.map(s => [s, cases.filter(c => c.status === s).length])) },
-    attention: cases.filter(c => c.attention).length, reservesBelowZero: { operators: new Set(overdrawn.map(c => c.recovery.operatorId)).size, cases: overdrawn.length },
+    attention: cases.filter(c => c.attention).length, waitingForSecondReviewer: cases.filter(c => c.status === 'proposed' && pendingView(c, nowMs)).length,
+    reservesBelowZero: { operators: new Set(overdrawn.map(c => c.recovery.operatorId)).size, cases: overdrawn.length },
     grossCents, recoveredCents, reversedCents, netCents: grossCents - recoveredCents + reversedCents,
     byParty: group(cases.filter(c => c.confirmed), c => c.confirmed.party), byProposedParty: group(cases, c => c.proposal.party ?? 'nobody'), byRule: group(cases, c => c.proposal.rule),
     limits: limitsOf(service)
