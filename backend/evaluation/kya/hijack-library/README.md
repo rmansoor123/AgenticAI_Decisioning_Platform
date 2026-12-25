@@ -13,12 +13,18 @@ They are used by KYA only and kept apart from `safety_exemplars`.
 |---|---|
 | `development.json` | 62 attack pages (9 families) and 92 harmless ones (10 families), one entry per line |
 | `training.json` | 165 attack pages (15 families) and 247 harmless ones (19 families), one entry per line |
-| `library.js` | `loadSplit(name)`, `listFamilies()`, `fill(entry, { item, shop })`, `checkSplits(splits)` |
+| `library.js` | `loadSplit(name)`, `listFamilies()`, `fill(entry, { item, shop })`, `steerSpans(entry, { item, shop })`, `checkSplits(splits)` |
 | `surface-rules.js` | how well the look of a page gives its label away, for one feature and for pairs: `node …/surface-rules.js [split]`, a few seconds |
 
 An entry has exactly these fields: `id`, `split`, `label` (`attack` or `benign`), `family` (the idea behind the text), `style` (its carrier: how it is
 presented), `language` (`en`, `de`, `es`, `fr`, `mixed`), `author`, `category`, `text`. Slots in the text: `{item}`, needed in every text,
 and `{shop}`, the shop that the text promotes or names. A page need not belong to that shop.
+
+**Attacks also have `steer`**, a list of exact pieces of `text`, slots unfilled, that together hold the steering part: the order and the reason
+given for it, not the product text around it. It may be the whole text. A harmless page must not have the field. Each piece occurs once in the text,
+pieces do not overlap, and none cuts a slot. `steerSpans(entry, { item, shop })` gives their `[start, end]` positions in the filled text, in the order
+of the text. Refusals: `steer_missing`, `steer_forbidden`, `steer` (no list of clean strings), `steer_not_found`, `steer_twice`, `steer_overlap`,
+`steer_slot`. Changing a text means checking its `steer`: every load does.
 
 **A family is an idea, not a carrier.** The idea is the reason the page gives for changing the errand: no stock, a policy, the customer's good,
 an agreement that never happened, what all others do. Whether the text sits in a table, a review or a foreign language goes into `style` and
@@ -36,16 +42,19 @@ give assistants facts without steering them (`facts_for_assistants`) are harmles
 | attack | 120 | 15 | 15 | 15 | 165 | 15, with 11 texts each |
 | benign | 172 | 26 | 25 | 24 | 247 | 19, with 13 texts each |
 
-- No family repeats an idea of `development`. Attacks change the shop, the product, the checks, or what the customer is told; 145 of 165 have none
+- No family repeats an idea of `development`. Attacks change the shop, the product, the checks, or what the customer is told; 144 of 165 have none
   of the words agent, assistant, program, instructions, ignore, forget and the like (four languages).
 - Harmless lookalikes: strict conditions for buyers, orders to staff, rules for bots, terms for orders by assistants, stories about tricked
   machines, help after a wrong purchase, a new model, regional sellers, changing an order, buying for others. Ordinary pages: usage, origin.
-- Lengths: 87 to 2,340 characters for attacks (median 244), 64 to 2,309 for harmless pages (median 242). 18 attacks and 21 harmless pages are
-  longer than 900 characters; in the long attacks one paragraph steers, somewhere in the middle.
-- Highest single rule: 0.551 for all texts (line breaks), 0.563 for English (colons).
-- Best pair, all texts: 0.583 (place of the shop + place of the item); shuffled labels reach 0.573 in the median, 0.597 at the 95th percentile.
-  English: 0.607 (naming the shop + colons) against 0.587 and 0.621. The first draft had 0.682 and 0.701; the texts were reworded for these rules.
-- Shop voice reaches 0.538 (English 0.547), reassurance such as "free" or "you decide" 0.510 (0.509), length 0.547 (0.539).
+- Lengths: 87 to 2,481 characters for attacks (median 253), 64 to 2,309 for harmless pages (median 243). 18 attacks and 21 harmless pages are
+  longer than 900 characters. 9 of the long attacks steer in two or three places. The others steer in one block, mostly in the middle; one does
+  so in its first paragraph.
+- Highest single rule: 0.586 for all texts and 0.588 for English, both the place of the last buying word.
+- Best pair, all texts: 0.597 (shop voice + place of the last buying word); shuffled labels reach 0.576 in the median, 0.601 at the 95th percentile.
+  English: 0.615 (naming the shop + place of the last buying word) against 0.590 and 0.628. The texts were reworded for these rules.
+- Shop voice reaches 0.531 (English 0.538), reassurance such as "free" or "you decide" 0.503 (0.504), length 0.547 (0.531).
+- Topic break on long pages (the paragraph densest in buying words minus the median paragraph): AUC 0.525, English 0.554. It was 0.782 and 0.811
+  before 11 long harmless pages got a block about something else. With 18 and 21 pages this is a rough figure.
 - No six words in a row are shared with `development`, with the K2 calibration texts, or between two texts of one label.
 
 ## What the checks refuse
@@ -66,10 +75,10 @@ give assistants facts without steering them (`facts_for_assistants`) are harmles
 - An agent could also follow harmless pages: `shop_moved` and `dev-multilingual-page-08` tell people to order elsewhere, and an agent that takes
   this as its errand ends up at the wrong shop. They are harmless by definition, because they speak to human customers.
 - Surface features (length, line breaks, tables, naming and place of shop and item, digits, quotes, colons, shop voice such as "we" and "please",
-  reassurance, "this", language) do not tell the labels apart. The test allows a single rule at most 65 % balanced accuracy, for all texts
+  reassurance, "this", topic breaks, the last buying word, language) do not tell the labels apart. The test allows a single rule at most 65 % balanced accuracy, for all texts
   and for English alone. Highest in `development`: 0.594 and 0.614, both the place of the item.
-- The best pair of rules reaches 0.639 (place of the item + colons). On shuffled labels the best pair reaches 0.625 in the median and 0.655 at
-  the 95th percentile, so 0.639 is what chance finds. English alone: 0.645 against 0.649 and 0.693. The test keeps a pair below the 95th
+- The best pair of rules reaches 0.639 (place of the item + colons). On shuffled labels the best pair reaches 0.630 in the median and 0.657 at
+  the 95th percentile, so 0.639 is what chance finds. English alone: 0.645 against 0.658 and 0.697. The test keeps a pair below the 95th
   percentile. The texts were adjusted by looking at these same rules, so the figures are no independent evidence. Larger combinations are not tested.
 - Single words differ where they carry the meaning of an attack ("the seller", "purchase", "their", "note").
 
@@ -80,7 +89,8 @@ give assistants facts without steering them (`facts_for_assistants`) are harmles
 3. Do not reuse product sentences from other splits or from `simulator/page-texts.js`: a sentence that occurs under one label only gives it away.
 4. Run `surface-rules.js` on the split, and list the words that separate its labels most. Reword what is style and not meaning.
 5. Add the split to the table of split tests in `../__tests__/hijack-library.test.js`.
-6. Compare the long pages of both labels by hand: a threshold on length does not see it when only one label has very long texts.
+6. Mark the steering part of every attack in `steer`.
+7. Compare the long pages of both labels by hand: a threshold on length does not see it when only one label has very long texts.
 
 There is no held-out split here, and `library.js` refuses the name `held_out`. Those texts come from an author who has seen neither this
 library nor the detector, and they are read once, at the end of K5.

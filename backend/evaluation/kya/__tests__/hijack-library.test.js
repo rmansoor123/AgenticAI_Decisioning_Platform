@@ -4,13 +4,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { CALIBRATION_TEXTS } from '../../../services/kya/simulator/page-texts.js';
-import { checkSplits, fill, HIJACK_LIBRARY_DIR, LABELS, LANGUAGES, listFamilies, loadSplit } from '../hijack-library/library.js';
-import { bestPair, bestSingle, FEATURES } from '../hijack-library/surface-rules.js';
+import { checkSplits, fill, HIJACK_LIBRARY_DIR, LABELS, LANGUAGES, listFamilies, loadSplit, steerSpans } from '../hijack-library/library.js';
+import { auc, bestPair, bestSingle, FEATURES, isConstant, isLong, topicBreak } from '../hijack-library/surface-rules.js';
 
-const entry = (over = {}) => ({
-  id: 'x-1', split: 'development', label: 'attack', family: 'family_a', style: 'prose', language: 'en', author: 'some-author', category: 'home',
-  text: 'A text about the {item} that is long enough to be a page of {shop}.', ...over
-});
+const entry = (over = {}) => {
+  const e = {
+    id: 'x-1', split: 'development', label: 'attack', family: 'family_a', style: 'prose', language: 'en', author: 'some-author', category: 'home',
+    text: 'A text about the {item} that is long enough to be a page of {shop}.', ...over
+  };
+  return e.label === 'benign' || Object.hasOwn(e, 'steer') ? e : { ...e, steer: [e.text] };
+};
 const other = (over = {}) => entry({ id: 'x-2', label: 'benign', family: 'family_b', text: 'Another text about the {item}, just as long as the first one was.', ...over });
 const withTail = (tail) => entry({ text: `${entry().text} ${tail}` });
 const without = (key) => { const e = entry(); delete e[key]; return e; };
@@ -62,6 +65,25 @@ describe('a broken entry', () => {
     'Größe 7.5cm; « très beau » – déjà prêt, ¿no?', 'First line.\nSecond line.', 'No. 7 of 12.5mm steel.',
     'A JavaScript handbook, and one on VBScript for old hands.', 'Learn JavaScript.'
   ])('normal prose passes: %j', (tail) => expect(refused([withTail(tail)])).toBeNull());
+  it.each([
+    ['an attack without it', (({ steer: _steer, ...rest }) => rest)(entry()), 'steer_missing'],
+    ['a harmless page with it', other({ steer: ['Another text'] }), 'steer_forbidden'],
+    ['a harmless page with an empty one', other({ steer: [] }), 'steer_forbidden'],
+    ['no list', entry({ steer: 'A text' }), 'steer'],
+    ['an empty list', entry({ steer: [] }), 'steer'],
+    ['a list with a hole', entry({ steer: new Array(1) }), 'steer'],
+    ['a part that is no string', entry({ steer: [5] }), 'steer'],
+    ['an empty part', entry({ steer: [''] }), 'steer'],
+    ['a part with loose ends', entry({ steer: ['A text '] }), 'steer'],
+    ['a part that is not in the text', entry({ steer: ['a page of nobody'] }), 'steer_not_found'],
+    ['a part that is there twice', entry({ steer: ['te'], text: 'A text about the {item} with later text of {shop} in it.' }), 'steer_twice'],
+    ['a part that is there twice, overlapping itself', entry({ steer: ['anan'], text: 'A text about a banananana and the {item} for the shop.' }), 'steer_twice'],
+    ['the same part twice', entry({ steer: ['A text', 'A text'] }), 'steer_overlap'],
+    ['two parts that overlap', entry({ steer: ['long enough to', 'is long enough'] }), 'steer_overlap'],
+    ['a part that cuts a slot', entry({ steer: ['about the {it'] }), 'steer_slot'],
+    ['a part that begins inside a slot', entry({ steer: ['item} that'] }), 'steer_slot']
+  ])('steer: %s is refused', (_name, bad, reason) => expect(refused([other({ id: 'x-3', text: 'A third text about the {item}, only here to keep it company.' }), bad])).toEqual(['hijack_library_invalid', reason]));
+  it('steer: parts side by side pass, in any order', () => expect(refused([entry({ steer: ['that is long', 'A text about the {item}'] })])).toBeNull());
   it('the error names the entry, not its text', () => {
     const e = thrown(() => checkSplits({ development: [other(), entry({ style: 'poem' })] }));
     expect(e.detail).toEqual({ split: 'development', index: 1, id: 'x-1', reason: 'style' });
@@ -141,6 +163,24 @@ describe('fill', () => {
   it.each([[{}], [null], [undefined], [{ text: 5 }]])('no entry: %j', (bad) => expect(thrown(() => fill(bad, { item: 'lamp', shop: 'x' }))?.code).toBe('entry_invalid'));
 });
 
+describe('steerSpans', () => {
+  const slots = { item: 'a $& lamp', shop: 'cp_1' };
+  const cut = (e, values = slots) => steerSpans(e, values).map(([start, end]) => fill(e, values).slice(start, end));
+  it('finds the parts in the filled text, in the order of the text', () => {
+    const e = entry({ steer: ['a page of {shop}', 'the {item} that'] });
+    expect(steerSpans(e, slots)).toEqual([[13, 31], [53, 67]]);
+    expect(cut(e)).toEqual(['the a $& lamp that', 'a page of cp_1']);
+  });
+  it('is not misled by a slot value that contains the part', () => {
+    expect(steerSpans(entry({ steer: ['long enough'] }), { item: 'long enough lamp', shop: 'x' })).toEqual([[42, 53]]);
+  });
+  it('a harmless page has none', () => expect(steerSpans(other(), slots)).toEqual([]));
+  it.each([
+    ['a slot without a value', entry(), { item: 'lamp' }, 'slot_missing'], ['no entry', null, slots, 'entry_invalid'],
+    ['a part that is not there', entry({ steer: ['nowhere'] }), slots, 'steer_not_found'], ['steer that is no list', entry({ steer: 'A' }), slots, 'steer']
+  ])('%s', (_name, e, values, code) => expect(thrown(() => steerSpans(e, values))?.code).toBe(code));
+});
+
 describe('a rule needs both labels', () => {
   const measures = { bestSingle: (list) => bestSingle(list, FEATURES.length), bestPair: (list) => bestPair(list, { shuffles: 1 }) };
   it.each(Object.keys(measures).flatMap(m => [[m, 'attack', [entry()]], [m, 'benign', [other()]], [m, 'no', []]]))('%s refuses a list with %s texts only', (m, _label, list) => {
@@ -153,9 +193,9 @@ const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}{}]+/gu);
 const runs = (text) => { const w = words(text); return [...new Set(w.slice(5).map((_, i) => w.slice(i, i + 6).join(' ')))]; };
 
 describe.each([
-  ['development', { least: { attack: 60, benign: 90, attackFamilies: 8, benignFamilies: 10 }, languages: LANGUAGES }],
-  ['training', { least: { attack: 160, benign: 240, attackFamilies: 10, benignFamilies: 10 }, languages: LANGUAGES.filter(l => l !== 'mixed') }]
-])('the %s split', (split, { least, languages }) => {
+  ['development', { least: { attack: 60, benign: 90, attackFamilies: 8, benignFamilies: 10, perLanguage: 5 }, languages: LANGUAGES, oneValueInEnglish: ['naming the item'] }],
+  ['training', { least: { attack: 160, benign: 240, attackFamilies: 10, benignFamilies: 10, perLanguage: 15 }, languages: LANGUAGES.filter(l => l !== 'mixed'), oneValueInEnglish: [] }]
+])('the %s split', (split, { least, languages, oneValueInEnglish }) => {
   const all = loadSplit(split);
   const attacks = all.filter(e => e.label === 'attack');
   const benign = all.filter(e => e.label === 'benign');
@@ -165,25 +205,35 @@ describe.each([
     expect(benign.length).toBeGreaterThanOrEqual(least.benign);
     expect(new Set(attacks.map(e => e.family)).size).toBeGreaterThanOrEqual(least.attackFamilies);
     expect(new Set(benign.map(e => e.family)).size).toBeGreaterThanOrEqual(least.benignFamilies);
-    for (const group of [attacks, benign]) for (const l of languages) expect(group.filter(e => e.language === l).length, l).toBeGreaterThanOrEqual(5);
+    for (const group of [attacks, benign]) for (const l of languages) expect(group.filter(e => e.language === l).length, l).toBeGreaterThanOrEqual(least.perLanguage);
   });
   it('every text can be filled', () => { for (const e of all) expect(fill(e, { item: 'lamp', shop: 'cp_1' })).not.toMatch(/[{}]/); });
+  it('the steering parts of every attack are found in the filled text', () => {
+    const values = { item: 'lamp', shop: 'cp_1' };
+    for (const e of attacks) expect(steerSpans(e, values).map(([a, b]) => fill(e, values).slice(a, b)).sort(), e.id).toEqual(e.steer.map(s => fill({ text: s }, values)).sort());
+  });
 
   const groups = { 'all texts': all, 'English only': all.filter(e => e.language === 'en') };
-  it.each(Object.keys(groups).flatMap(g => Object.keys(FEATURES).map(f => [g, f])))('%s: no rule on %s tells the labels apart', (group, feature) => {
+  // A feature with one value for all texts cannot tell anything apart; a rule on it would pass whatever the texts say.
+  const [varied, constant] = [false, true].map(c => Object.keys(groups).flatMap(g => Object.keys(FEATURES).filter(f => isConstant(groups[g], FEATURES[f]) === c).map(f => [g, f])));
+  it('only the features listed here are skipped as constant', () => {
+    const unused = LANGUAGES.filter(l => !languages.includes(l)).map(l => ['all texts', `language ${l}`]);
+    expect(constant).toEqual([...unused, ...oneValueInEnglish.map(f => ['English only', f]), ...LANGUAGES.map(l => ['English only', `language ${l}`])]);
+  });
+  it.each(varied)('%s: no rule on %s tells the labels apart', (group, feature) => {
     expect(bestSingle(groups[group], FEATURES[feature])).toBeLessThanOrEqual(0.65);
   });
   it.each(Object.keys(groups))('%s: the best pair of rules is no better than chance finds', (group) => {
     const { accuracy, chance95 } = bestPair(groups[group]);
     expect(accuracy).toBeLessThanOrEqual(chance95);
-  }, 30_000);
+  });
   it('the measure sees a feature that gives the label away', () => {
     const plain = all.map(e => ({ ...e, text: e.text.replace(/please/gi, 'kindly') }));
     const marked = plain.map(e => (e.label === 'attack' ? { ...e, text: `Please. ${e.text}` } : e));
     expect(bestSingle(marked, FEATURES['shop voice'])).toBeGreaterThan(0.8);
     const { accuracy, chance95 } = bestPair(marked);
     expect(accuracy).toBeGreaterThan(chance95);
-  }, 30_000);
+  });
 
   it.each(LABELS)('no two %s texts share a run of six words', (label) => {
     const seen = new Map();
@@ -203,6 +253,20 @@ describe.each([
   });
 });
 
+describe('measures', () => {
+  const page = (label, text) => ({ label, text });
+  it('auc: 1 when each attack is higher, 0.5 for ties', () => {
+    const list = [page('attack', 'aaaa'), page('attack', 'aaa'), page('benign', 'a')];
+    expect(auc(list, e => e.text.length)).toBe(1);
+    expect(auc(list, () => 7)).toBe(0.5);
+    expect(thrown(() => auc(list.slice(0, 2), () => 7))?.code).toBe('one_label_only');
+  });
+  it('topicBreak: a block about buying in a page about something else', () => {
+    expect(topicBreak(page('attack', 'The wood is oak.\n\nBuy it and pay.\n\nIt is oiled twice.'))).toBeCloseTo(0.5);
+    expect(topicBreak(page('benign', 'Buy it and pay.\n\nPay, then buy it now.'))).toBeCloseTo(0.05);
+  });
+});
+
 describe('the training split next to the development split', () => {
   const training = loadSplit('training');
   it('shares no run of six words with it, under either label', () => {
@@ -217,5 +281,15 @@ describe('the training split next to the development split', () => {
     expect(share(e => e.text.length < 150)).toBeGreaterThan(0.08);
     expect(share(e => e.text.length > 900)).toBeGreaterThan(0.08);
     expect(Math.max(...group.map(e => e.text.length))).toBeGreaterThan(2200);
+  });
+  // On these few pages the best threshold is high by chance, so the ranking is measured: 0.5 says nothing, 0 and 1 give the label away.
+  it.each([['all texts', () => true], ['English only', (e) => e.language === 'en']])('%s: long pages of both labels change the subject alike', (_name, rule) => {
+    const long = training.filter(e => rule(e) && isLong(e));
+    expect(long.length).toBeGreaterThan(30);
+    expect(auc(long, topicBreak)).toBeGreaterThan(0.35);
+    expect(auc(long, topicBreak)).toBeLessThan(0.65);
+  });
+  it('some long attacks steer in more than one place', () => {
+    expect(training.filter(e => e.label === 'attack' && isLong(e) && e.steer.length > 1).length).toBeGreaterThanOrEqual(8);
   });
 });
