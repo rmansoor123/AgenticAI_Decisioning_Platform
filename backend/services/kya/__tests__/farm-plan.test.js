@@ -128,13 +128,14 @@ describe('the commerce plan', () => {
       for (const s of buys) { expect(mandateAt.get(s.mandate)).toBeGreaterThan(enrolled.get(s.principal)); expect(s.atMs).toBeGreaterThan(mandateAt.get(s.mandate)); }
     }
   });
-  it('a benign operator shares a device with a farm of another operator', () => {
-    for (const plan of plans.values()) {
-      const { buys, isFarm, opOf } = viewOf(plan);
+  it('in some seeds, not in all, a farm works from the public device at a benign operator', () => {
+    const shares = Array.from({ length: 20 }, (_, i) => {
+      const { buys, isFarm, opOf } = viewOf(planOf(2120 + i));
       const farmOps = new Set(buys.filter(isFarm).map(opOf));
       const farmDevices = new Set(buys.filter(isFarm).map(s => s.payment.device));
-      expect(buys.some(s => !farmOps.has(opOf(s)) && farmDevices.has(s.payment.device))).toBe(true);
-    }
+      return buys.some(s => !farmOps.has(opOf(s)) && farmDevices.has(s.payment.device));
+    }).filter(Boolean).length;
+    expect(shares).toBeGreaterThanOrEqual(5); expect(shares).toBeLessThanOrEqual(15);
   });
   it('purchases are in US dollars, except a few ordinary ones', () => {
     let other = 0;
@@ -241,6 +242,29 @@ describe('honest shoppers have the traits of real ones', () => {
       across += [...places.values()].filter(l => uniq(l.map(v.opOf)).length > 1).length;
     }
     expect(away).toBeGreaterThan(20); expect(across).toBeGreaterThan(0);
+  });
+  it('honest groups too have three or more cards on one billing address and a device that ships to several; addresses used at two operators occur in both classes', () => {
+    let rows = 0; const across = { true: 0, false: 0 };
+    for (const v of views) {
+      const cards = by(v.buys, s => v.cardOf(s).billing); const devices = by(v.buys, s => s.payment.device);
+      rows += v.buys.filter(s => !v.isFarm(s) && uniq(cards.get(v.cardOf(s).billing).map(x => x.payment.instrument)).length >= 3 && uniq(devices.get(s.payment.device).map(x => x.payment.destination)).length > 1).length;
+      for (const l of by(v.buys, s => s.payment.destination).values()) if (uniq(l.map(v.opOf)).length > 1) for (const s of l) across[v.isFarm(s)]++;
+    }
+    expect(rows).toBeGreaterThan(30);
+    expect(across.true).toBeGreaterThan(5); expect(across.false).toBeGreaterThan(5);
+  });
+  it('offices send 10-30 % elsewhere, mostly home, and some have two sites', () => {
+    let away = 0; let home = 0; let all = 0; let two = 0; let offices = 0;
+    for (const plan of Array.from({ length: 40 }, (_, i) => planOf(2120 + i))) for (const g of groupsOf(plan).filter(x => ['office', 'office_group_order'].includes(x.kind))) {
+      const places = [...by(g.steps, s => s.payment.destination).values()];
+      const sites = places.filter(l => people({ steps: l }).length > 1).length;
+      if (g.kind === 'office') { offices++; if (sites > 1) two++; }
+      const single = places.filter(l => people({ steps: l }).length === 1).flat();
+      all += g.steps.length; away += single.length;
+      home += single.filter(s => plan.world.infrastructure.destinations[s.payment.destination].country === plan.world.principals[s.principal].home).length;
+    }
+    expect(away / all).toBeGreaterThan(0.1); expect(away / all).toBeLessThan(0.3); expect(home / away).toBeGreaterThan(0.7);
+    expect(two / offices).toBeGreaterThan(0.2); expect(two / offices).toBeLessThan(0.47);
   });
   it('codes of one operator only are used by honest shoppers too, some by several of them', () => {
     const local = honest.flatMap((v, i) => [...by(views[i].buys.filter(s => s.promoCode), s => s.promoCode).values()]

@@ -35,22 +35,24 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
  *  group's own shop (`focus`), with a promo code (`promo`). A pair is a range each group draws from. `code`: the group's own code, a
  *  public one, or either; absent: whatever code each person has. `instruments`, `devices`, `destinations`: how many the group shares;
  *  absent: each person's own. `billedAway`: how often a shared card bills to another address: a head office, a
- *  parent who lives elsewhere. `workstations`: devices half of such groups share. `elsewhere`: purchases sent to another address than
- *  usual, some of them to a parcel locker many people use. `pickup`: purchases collected where the group's device is. `batch`: how often such a group enrols together. `slow`: a minority that takes this long instead. `unknown`: every purchase
- *  tries another instrument, of which that share does not work, from `ranges` issuer ranges. `eachTime`: every purchase goes to another
- *  destination. */
+ *  parent who lives elsewhere. `company`: all its cards or none. `workstations`: devices half of such groups
+ *  share. `elsewhere`: purchases sent to another address than usual, some of them to a parcel locker many people use, or (`toHome`: how often) to the person's own home. `locker`: purchases that
+ *  some of these groups have sent to a parcel locker. `sites`: destinations of the third of such groups that has more than one.
+ *  `pickup`: purchases collected where the group's device is. `batch`: how often such a group enrols together. `slow`: a minority that
+ *  takes this long instead. `unknown`: every purchase tries another instrument, of which that share does not work, from `ranges` issuer
+ *  ranges. `eachTime`: every purchase goes to another destination. */
 const GROUPS = Object.freeze({
-  farm_card_testing: { people: [4, 12], checkouts: [8, 25], minutes: [5, 240], slow: [240, 600], fresh: [0.2, 0.9], small: [0.5, 1], high: [0, 0.2], resale: [0, 0.4], focus: [0.2, 0.9], promo: [0, 0.1], unknown: [0.3, 0.85], ranges: [1, 3], devices: [1, 3], destinations: [1, 4], batch: 0.35 },
-  farm_scalping: { people: [4, 12], checkouts: [8, 25], minutes: [5, 360], fresh: [0.2, 0.9], small: [0, 0.1], high: [0.3, 0.9], resale: [0.6, 1], focus: [0.5, 1], promo: [0, 0.15], instruments: [2, 5], devices: [1, 4], destinations: [2, 6], batch: 0.35 },
-  farm_promo_abuse: { people: [4, 12], checkouts: [8, 25], minutes: [30, 1300], fresh: [0.4, 1], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.6], focus: [0.2, 0.8], promo: [0.6, 1], code: 'either', instruments: [1, 5], devices: [1, 4], destinations: [1, 5], batch: 0.35 },
-  farm_reselling: { people: [4, 12], checkouts: [8, 25], minutes: [180, 1380], fresh: [0.1, 0.7], small: [0, 0.1], high: [0.3, 0.8], resale: [0.55, 1], focus: [0.1, 0.5], promo: [0, 0.15], instruments: [1, 5], devices: [1, 4], destinations: [1, 3], batch: 0.35 },
+  farm_card_testing: { people: [4, 12], checkouts: [8, 25], minutes: [5, 240], slow: [240, 600], fresh: [0.2, 0.9], small: [0.5, 1], high: [0, 0.2], resale: [0, 0.4], focus: [0.2, 0.9], promo: [0, 0.1], unknown: [0.3, 0.85], ranges: [1, 3], devices: [1, 3], destinations: [1, 4], locker: [0.04, 0.16], batch: 0.35 },
+  farm_scalping: { people: [4, 12], checkouts: [8, 25], minutes: [5, 360], fresh: [0.2, 0.9], small: [0, 0.1], high: [0.3, 0.9], resale: [0.6, 1], focus: [0.5, 1], promo: [0, 0.15], instruments: [2, 5], devices: [1, 4], destinations: [2, 6], locker: [0.04, 0.16], batch: 0.35 },
+  farm_promo_abuse: { people: [4, 12], checkouts: [8, 25], minutes: [30, 1300], fresh: [0.4, 1], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.6], focus: [0.2, 0.8], promo: [0.6, 1], code: 'either', instruments: [1, 5], devices: [1, 4], destinations: [1, 5], locker: [0.04, 0.16], batch: 0.35 },
+  farm_reselling: { people: [4, 12], checkouts: [8, 25], minutes: [180, 1380], fresh: [0.1, 0.7], small: [0, 0.1], high: [0.3, 0.8], resale: [0.55, 1], focus: [0.1, 0.5], promo: [0, 0.15], instruments: [1, 5], devices: [1, 4], destinations: [1, 3], locker: [0.04, 0.16], batch: 0.35 },
   busy_agent: { people: [18, 35], checkouts: [80, 92], minutes: [1100, 1380], fresh: [0.1, 0.4], small: [0.1, 0.6], high: [0, 0.3], resale: [0.1, 0.5], focus: [0, 0.3], promo: [0, 0.3], ownAgent: true, elsewhere: [0.08, 0.15] },
   household: { people: [2, 5], checkouts: [3, 10], minutes: [60, 1380], fresh: [0, 0.5], small: [0, 0.4], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.5], promo: [0, 0.3], instruments: [1, 2], devices: [1, 3], destinations: [1, 1], elsewhere: [0.08, 0.15], billedAway: 0.12 },
-  office: { people: [6, 14], checkouts: [8, 16], minutes: [60, 600], fresh: [0, 0.5], small: [0, 0.5], high: [0, 0.4], resale: [0.1, 0.6], focus: [0.1, 0.7], promo: [0, 0.5], code: 'either', instruments: [1, 5], destinations: [1, 1], billedAway: 0.5, workstations: [1, 4], batch: 0.4 },
+  office: { people: [6, 14], checkouts: [8, 16], minutes: [60, 600], fresh: [0, 0.5], small: [0, 0.5], high: [0, 0.4], resale: [0.1, 0.6], focus: [0.1, 0.7], promo: [0, 0.5], code: 'either', instruments: [1, 5], destinations: [1, 1], sites: [2, 2], elsewhere: [0.1, 0.3], toHome: 0.7, billedAway: 0.5, company: true, workstations: [1, 4], batch: 0.4 },
   gift_buying: { people: [1, 1], checkouts: [3, 7], minutes: [10, 900], fresh: [0, 0.6], small: [0, 0.3], high: [0, 0.4], resale: [0, 0.6], focus: [0, 0.8], promo: [0, 0.2], eachTime: true },
   public_promo: { people: [30, 30], checkouts: [30, 34], minutes: [180, 1200], fresh: [0.3, 0.8], small: [0.1, 0.4], high: [0, 0.3], resale: [0.1, 0.5], focus: [0.3, 1], promo: [0.85, 1], code: 'public', elsewhere: [0.08, 0.15] },
   launch_day: { people: [25, 25], checkouts: [25, 30], minutes: [15, 120], fresh: [0.2, 0.7], small: [0, 0.1], high: [0.3, 0.9], resale: [0.8, 1], focus: [0.85, 1], promo: [0, 0.15], elsewhere: [0.08, 0.15] },
-  office_group_order: { people: [6, 10], checkouts: [6, 13], minutes: [10, 120], fresh: [0.2, 0.9], small: [0, 0.3], high: [0, 0.2], resale: [0, 0.3], focus: [0.5, 1], promo: [0.85, 1], code: 'public', instruments: [1, 1], destinations: [1, 1], billedAway: 0.5, workstations: [1, 2], batch: 0.4 },
+  office_group_order: { people: [6, 10], checkouts: [6, 13], minutes: [10, 120], fresh: [0.2, 0.9], small: [0, 0.3], high: [0, 0.2], resale: [0, 0.3], focus: [0.5, 1], promo: [0.85, 1], code: 'public', instruments: [1, 1], destinations: [1, 1], elsewhere: [0.1, 0.3], toHome: 0.7, billedAway: 0.5, company: true, workstations: [1, 2], batch: 0.4 },
   shared_kiosk: { people: [12, 12], checkouts: [12, 20], minutes: [240, 1380], fresh: [0.1, 0.8], small: [0.1, 0.6], high: [0, 0.3], resale: [0, 0.5], focus: [0, 0.4], promo: [0, 0.3], devices: [1, 1], elsewhere: [0.08, 0.15], pickup: [0.1, 0.4] },
   resale_household: { people: [5, 5], checkouts: [5, 9], minutes: [240, 1380], fresh: [0, 0.5], small: [0, 0.1], high: [0.1, 0.5], resale: [0.4, 0.8], focus: [0, 0.5], promo: [0, 0.15], instruments: [1, 2], devices: [1, 3], destinations: [1, 1], billedAway: 0.12 },
   office_launch: { people: [15, 15], checkouts: [15, 18], minutes: [6, 15], fresh: [0, 0.5], small: [0, 0], high: [0.3, 0.9], resale: [0.9, 1], focus: [1, 1], promo: [0, 0.1], destinations: [1, 1], batch: 0.4 },
@@ -61,6 +63,9 @@ const FOREIGN_SHARE = 0.06;             // ordinary shoppers who pay in another 
 const COVER_SHARE = [0.2, 0.5];         // of the purchases of a farm that also buys like everybody else
 const SLOW_SHARE = 0.18;
 const LOCKER_SHARE = 0.25;              // of the purchases sent elsewhere
+const LOCKER_GROUPS_SHARE = 0.3;        // of the farms: use lockers at all
+const SITES_SHARE = 1 / 3;
+const PUBLIC_DEVICE_SHARE = 0.5;        // of the runs: a farm works from the kiosk
 const WORKSTATIONS_SHARE = 0.5;
 const SECOND_CARD_SHARE = 0.13;         // of people with several purchases; and those whose card was declined, this often:
 const AFTER_DECLINE_SHARE = 0.6;
@@ -143,11 +148,11 @@ export function addCommerce(plan, options) {
     }
   }
 
+  /** Somebody else's address, mostly in the same country. */
+  const elseTo = (person) => world.destination(rng.chance(0.9) ? person.home.country : undefined);
+  /** The parcel locker of a country, for whoever uses one. */
   const lockers = new Map();
-  /** Somebody else's address, mostly in the same country, or a parcel locker (one per country). */
-  const other = (person, somebody) => {
-    const { country } = person.home;
-    if (somebody || !rng.chance(LOCKER_SHARE)) return world.destination(rng.chance(0.9) ? country : undefined);
+  const lockerIn = (country) => {
     if (!lockers.has(country)) lockers.set(country, world.destination(country));
     return lockers.get(country);
   };
@@ -162,11 +167,14 @@ export function addCommerce(plan, options) {
     const count = Math.max(people.length, rng.int(...d.checkouts));
     const several = (range, make) => Array.from({ length: Math.min(people.length, rng.int(...range)) }, make);
     const shared = {};
-    if (d.destinations) shared.destination = several(d.destinations, () => world.destination(lives));
+    if (d.destinations) shared.destination = several(d.sites && rng.chance(SITES_SHARE) ? d.sites : d.destinations, () => world.destination(lives));
     const devices = d.devices ?? (d.workstations && rng.chance(WORKSTATIONS_SHARE) ? d.workstations : null);
     if (devices) shared.device = several(devices, () => world.device(lives));
     const collected = d.pickup ? { share: between(d.pickup), at: world.destination(lives) } : null;
-    if (d.instruments) shared.instrument = several(d.instruments, () => world.instrument({ billing: d.billedAway && rng.chance(d.billedAway) ? world.destination(rng.chance(0.85) ? lives : undefined) : shared.destination?.[0] ?? people[0].home }));
+    // a company has one billing address for all its cards; in a household each card has its owner's
+    const payer = d.billedAway ? world.destination(rng.chance(0.85) ? lives : undefined) : null;
+    const companyAway = d.company ? rng.chance(d.billedAway) : null;
+    if (d.instruments) shared.instrument = several(d.instruments, () => world.instrument({ billing: payer && (companyAway ?? rng.chance(d.billedAway)) ? payer : shared.destination?.[0] ?? people[0].home }));
     const unknown = d.unknown ? { failing: between(d.unknown), ranges: Array.from({ length: rng.int(...d.ranges) }, world.issuerRange) } : null;
     const shop = world.shop();
     const code = d.code === undefined ? null : d.code === 'public' || rng.chance(0.5) ? rng.pick(world.publicCodes) : world.code();
@@ -176,6 +184,15 @@ export function addCommerce(plan, options) {
     const plain = { small: between(GROUPS.normal.small), high: between(GROUPS.normal.high), resale: between(GROUPS.normal.resale), focus: 0, promo: 0.1 };
     const coverShare = cover ? between(COVER_SHARE) : 0;
     const elsewhere = d.elsewhere ? between(d.elsewhere) : 0;
+    const lockerShare = d.locker && rng.chance(LOCKER_GROUPS_SHARE) ? between(d.locker) : 0;
+    const sentTo = (person, usual) => {
+      if (collected && rng.chance(collected.share)) return collected.at;
+      if (rng.chance(lockerShare)) return lockerIn(person.home.country);
+      if (d.eachTime) return elseTo(person);
+      if (!rng.chance(elsewhere)) return usual;
+      if (d.toHome && rng.chance(d.toHome)) return person.home;
+      return rng.chance(LOCKER_SHARE) ? lockerIn(person.home.country) : elseTo(person);
+    };
     const buyers = rng.shuffle([...people, ...Array.from({ length: count - people.length }, () => rng.pick(people))]);
     const purchases = buyers.map((person) => {
       const ordinary = rng.chance(coverShare);
@@ -191,7 +208,7 @@ export function addCommerce(plan, options) {
         amountCents: priceIn(AMOUNT_RANGES[x < s.small ? 'small' : x > 1 - s.high ? 'high' : 'everyday']),
         category: rng.pick(rng.chance(s.resale) ? RESALE_CATEGORIES : OTHER_CATEGORIES), counterparty: rng.chance(s.focus) ? shop : world.shop(),
         usesCode, code: usesCode && !ordinary ? code : null,
-        device: own('device'), destination: collected && rng.chance(collected.share) ? collected.at : d.eachTime || rng.chance(elsewhere) ? other(person, d.eachTime) : usual,
+        device: own('device'), destination: sentTo(person, usual),
         instrument: unknown ? world.instrument({ billing: world.destination(range[1]), range, failing: unknown.failing }) : own('instrument')
       };
     });
@@ -242,7 +259,7 @@ export function addCommerce(plan, options) {
   }
 
   // ---- honest groups and everybody else
-  const partner = farms.length ? rng.pick(farms) : null;   // works from a public device too, in the country where that is
+  const partner = farms.length && rng.chance(PUBLIC_DEVICE_SHARE) ? rng.pick(farms) : null;   // in some runs one works from a public device too, in the country where that is
   const honest = COMMERCE_LOOKALIKES.filter(k => k !== 'earlier_customer').flatMap(kind => Array.from({ length: options.lookalikes[kind] }, (_, i) =>
     groupOf(kind, kind === 'shared_kiosk' && i === 0 && partner ? { country: partner.country } : {})));
   const kiosk = honest.find(g => g.kind === 'shared_kiosk');
