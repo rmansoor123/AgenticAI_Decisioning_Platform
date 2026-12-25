@@ -2,7 +2,8 @@
 // count (plan K3 Task 7). Pure: `episodes` are those of farm-episode.js, one per seed; the result holds counts, rates and codes, and
 // no key or id of a person, an operator or a farm.
 //  * Every rate is { count, of, rate, ci95 }. The interval is a bootstrap over the seeds, because checkouts of one seed share a world:
-//    with six seeds it is rough. Nothing measured is null, never 0 or 1.
+//    with six seeds it is rough. Nothing measured is null, never 0 or 1. A count of 0 has 0 to 0
+//    as its interval whatever is drawn, so the exact upper bound stands beside it as `upper95`.
 //  * Farms are judged by their members (ruling S23), as in farm-dev.js: right when at least 80 % of everybody a farm ever named belong to one
 //    malicious group.
 //  * A checkout is raised when the farm index or the model would have turned its `allow` into a step-up at that moment. Live nothing
@@ -45,6 +46,8 @@ export function intervals(n, bootstrap) {
     return of > 0 ? count / of : null;
   });
 }
+/** The largest rate at which 0 of `n` independent cases still happens in 5 % of all tries: 0 of 30 allows 0.095. */
+const upperOfNone = (n) => r4(1 - 0.05 ** (1 / n));
 /** `positive`, `negative`: how many scores of each side at each distinct score, ascending -> { auc, averagePrecision }, or null without both
  *  sides. AUC: Mann-Whitney, ties count one half. Average precision: from the highest score, tied ones together, as scikit-learn. */
 function rankMeasures(positive, negative) {
@@ -207,7 +210,7 @@ function moneyPart(seeds, rated) {
   };
   const estimates = (wanted) => Object.fromEntries(Object.entries(FAILS).map(([name, fails]) => {
     const own = (s) => s.rows.filter(c => isFarm(c) && c.approved && wanted(c));
-    const stopped = rated(s => [stoppedCents(own(s), fails), sum(own(s), c => c.cents)]);
+    const { upper95: _cents, ...stopped } = rated(s => [stoppedCents(own(s), fails), sum(own(s), c => c.cents)]);
     return [name === 'upper' ? 'stoppedUpperEstimate' : 'stoppedLowerEstimate', { ...stopped, count: usd(stopped.count), of: usd(stopped.of) }];
   }));
   const honest = side(isHonest);
@@ -239,7 +242,7 @@ export function farmMetrics(episodes, { config = 'all' } = {}) {
   const rated = (countOf) => {
     const counts = seeds.map(countOf);
     const [count, of] = [sum(counts, c => c[0]), sum(counts, c => c[1])];
-    return { count, of, rate: of ? r4(count / of) : null, ci95: ci(counts) };
+    return { count, of, rate: of ? r4(count / of) : null, ci95: ci(counts), ...(count === 0 && of > 0 ? { upper95: upperOfNone(of) } : {}) };
   };
   const lookalikes = (s) => s.rows.filter(c => isHonest(c) && isLookalike(c));
   const rulesOnly = seeds.map(s => decided(s.run, KYA_BENCHMARK.configurations.rules));

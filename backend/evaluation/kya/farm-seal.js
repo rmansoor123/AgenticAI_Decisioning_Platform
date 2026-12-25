@@ -5,8 +5,9 @@
 //    commit of the calibration;
 //  * the configs, the simulator, the model file and its band are those of the calibration report (hashes);
 //  * a report gets its name in one step and is never replaced. A run stays spent when its report is gone: the attempts log names every file that was
-//    written, and what the log or the reports ever held in the git history, on any branch, counts too. Only a report and a log that were both
-//    deleted before anybody committed them leave no trace;
+//    written, and what the log or the reports ever held in the git history counts too, on any branch and on any commit the reflog still knows. What cannot
+//    be seen: a report and a log both deleted before anybody committed them; a commit that no ref and no reflog has any more; a clone that was
+//    made from the earlier history;
 //  * every start is a line in the attempts log, also when the process is killed: git then shows the log as a change, and the next run
 //    is refused until somebody has looked at it and committed it. Its number is in the report. The log holds codes, never a result.
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, readdirSync } from 'fs';
@@ -58,13 +59,15 @@ export function rulesInUse() {
   return { ...rule, weights };
 }
 
-/** createGit, and what the history of every branch holds of a file: the lines that were ever added to it, and whether it was ever there. */
+/** createGit, and what the history of every branch and of the reflog holds of a file: the lines that were ever added to it, and whether it was
+ *  ever there. `fileAt`: its text at a commit. */
 export function createFarmGit(root = ROOT) {
   const git = (...args) => { try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { throw fault('git_unavailable'); } };
   return {
     ...createGit(root),
-    linesEver: (file) => git('log', '--all', '-m', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=', '--', file).split('\n').filter(l => /^\+(?!\+\+ )/.test(l)).map(l => l.slice(1)),
-    everHad: (file) => git('log', '--all', '-1', '--format=%H', '--', file).trim() !== ''
+    linesEver: (file) => git('log', '--all', '--reflog', '-m', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '--format=', '--', file).split('\n').filter(l => /^\+(?!\+\+ )/.test(l)).map(l => l.slice(1)),
+    everHad: (file) => git('log', '--all', '--reflog', '-1', '--format=%H', '--', file).trim() !== '',
+    fileAt: (commit, file) => git('show', `${commit}:${file}`)
   };
 }
 
@@ -106,6 +109,8 @@ const assertSameModel = (model, report) => { if (model.sha256 !== report.model.s
 // ---- the second round of the calibration
 const ROUND_2_CONFIGS = [/^backend\/services\/kya\/config\/kya-(farm|behaviour)-v\d+\.json$/, /^backend\/agents\/core\/payment-risk\/weights\/agent-weights-v[1-9]\d*\.json$/];
 const ROUND_2_LOADERS = ['backend/services/kya/behaviour/compose.js', 'backend/evaluation/kya/farm-dev.js', TRUST_FILE];
+/** A loader without the names of the versions it loads. Version 0 of the weights is K2's and stays. */
+const withoutVersions = (source) => source.replace(/\b(kya-farm|kya-behaviour)-v\d+|\b(agent-weights)-v[1-9]\d*/g, (_all, a, b) => `${a ?? b}-v*`);
 const isRound2Config = (file) => ROUND_2_CONFIGS.some(re => re.test(file));
 /** Tests name versions; nothing that is measured loads one. */
 const isTest = (file) => /^backend\/.*\/__tests__\/.*\.test\.js$/.test(file);
@@ -137,6 +142,7 @@ export function assertProposedChange(d, first, { configs, simulator, model, inUs
   const chosen = paymentsWeights?.chosen; const now = inUse.weights.behaviour.weights;
   if (pair.length && (now.kya_behaviour_risk !== chosen.behaviourRisk || now.kya_operator_reputation !== chosen.operatorReputation)) throw fault('round_2_change_not_allowed');
   if (!d.git.changedSince(first.commit).every(f => isOwnReport(f) || isRound2Config(f) || ROUND_2_LOADERS.includes(f) || isTest(f))) throw fault('changed_since_calibration');
+  if (!ROUND_2_LOADERS.every(f => withoutVersions(d.git.fileAt(first.commit, f)) === withoutVersions(d.git.fileAt('HEAD', f)))) throw fault('changed_since_calibration');
 }
 
 /** Held-out and benchmark: everything is as the last calibration left it -> { state, calibration, model }. `model`: null when no configuration

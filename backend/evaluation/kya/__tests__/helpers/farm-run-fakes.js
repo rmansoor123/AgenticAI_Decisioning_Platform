@@ -7,7 +7,7 @@ import { loadRuleConfigs } from '../../farm-dev.js';
 import { goodEpisode } from './farm-episodes.js';
 
 /** A clean git whose history knows nothing of a report. */
-export const gitFake = (over = {}) => cleanGit({ linesEver: () => [], everHad: () => false, ...over });
+export const gitFake = (over = {}) => cleanGit({ linesEver: () => [], everHad: () => false, fileAt: () => 'loader', ...over });
 export const SHA = 'b'.repeat(64);
 export const META = Object.freeze({ version: 'kya-risk-v1', sha256: SHA, bands: { greyFrom: 0.5 } });
 export const CONFIGS = Object.freeze({ 'backend/services/kya/config/kya-farm-v2.json': 'c1', 'backend/services/kya/config/kya-behaviour-v2.json': 'c2' });

@@ -125,6 +125,17 @@ describe('reputation', () => {
   });
 });
 
+describe('a count of 0', () => {
+  it('has the exact upper bound beside it: 0 of 30 still allows about 1 in 10; an amount of money has none', () => {
+    const operators = Array.from({ length: 30 }, () => operator());
+    const m = of(episode(1, FARM, { operators }));
+    expect(m.reputation.wrongRecommendations).toMatchObject({ count: 0, of: 30, upper95: 0.095 });
+    expect(m.farms.precision).not.toHaveProperty('upper95');
+    expect(m.farms.recall).toMatchObject({ count: 0, of: 1, upper95: 0.95 });
+    expect(m.money.fraud.stoppedUpperEstimate).not.toHaveProperty('upper95');
+  });
+});
+
 describe('intervals and targets', () => {
   it('seeds are drawn again, the same way every time; one seed has no interval', () => {
     const ci = intervals(6);

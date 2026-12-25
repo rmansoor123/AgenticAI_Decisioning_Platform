@@ -113,6 +113,14 @@ describe('a run stays spent, on a real git', () => {
   it('on another branch too', async () => {
     const r = await evaluated(); r.run('checkout', '-qb', 'other'); r.commit(); r.run('checkout', '-q', '-'); await refused(r);
   });
+  it('on a commit that no branch has any more, while the reflog knows it', async () => {
+    const r = await evaluated(); const before = r.run('rev-parse', 'HEAD'); r.commit();
+    r.run('reset', '-q', '--hard', before); await refused(r);
+  });
+  it('the source of a file at a commit', () => {
+    const r = repo(); const first = r.commit(); writeFileSync(path.join(r.dir, '../../../a.js'), '2'); r.commit();
+    expect([r.f.options.git.fileAt(first, 'backend/a.js'), r.f.options.git.fileAt('HEAD', 'backend/a.js')]).toEqual(['1', '2']);
+  });
   it('a crash does not spend it, and its number counts also when its line is gone from the file', async () => {
     const r = repo(); calibrated(r.f, { commit: r.commit() }); r.commit();
     await expect(heldOut(r.f, { play: async () => { throw new Error('x'); } })).rejects.toMatchObject({ code: 'held_out_incomplete' });
@@ -222,7 +230,7 @@ describe('held-out: the one run', () => {
     const report = await heldOut(calibrated(fakes()));
     expect(report.withoutDisclosedSeed).toMatchObject({ seed: 3301, seeds: HELD.slice(1), farms: { precision: { count: 5, of: 5 } }, lookalikes: { all: { checkouts: 30 } } });
     expect(report.withoutDisclosedSeed.targets).toHaveLength(4);
-    expect(report.limits.join(' ')).toMatch(/3301 was replayed once in memory on 2026-12-25 .* only its row count/);
+    expect(report.limits.join(' ')).toMatch(/3301 was replayed once in memory on 2026-12-25 .* only its row count.*plans.*built in memory once.*nothing was replayed or viewed/);
     expect(LIMITS.join(' ')).not.toContain('3301');   // it is the held-out report's
   });
   it('playAll asks for a purpose too, before the first seed', async () => {
@@ -243,7 +251,7 @@ describe('calibration', () => {
     const report = await calibrate(f);
     expect(f.played).toEqual(CAL);
     expect(read(f, CAL_REPORT)).toEqual(report);
-    expect(report).toMatchObject({ kind: 'calibration', round: 1, commit: COMMIT, configs: CONFIGS, model: { sha256: SHA, greyFrom: 0.5 }, changeProposed: false, band: { confirmed: true }, farmRule: { decision: 'kept' }, paymentsWeights: { decision: 'kept' } });
+    expect(report).toMatchObject({ kind: 'calibration', round: 1, commit: COMMIT, configs: CONFIGS, model: { sha256: SHA, greyFrom: 0.5 }, changeProposed: false, limits: expect.arrayContaining([expect.stringMatching(/lookalike.*chose the band.*optimistic/)]), band: { confirmed: true }, farmRule: { decision: 'kept' }, paymentsWeights: { decision: 'kept' } });
     await expect(calibrate(f)).rejects.toMatchObject({ code: 'calibration_exists' });
     expect((await heldOut(f)).kind).toBe('held_out');
   });
@@ -297,6 +305,29 @@ describe('calibration', () => {
     const [f, run] = second(over, first);
     await expect(run).rejects.toMatchObject({ code });
     expect([f.played, attemptsOf(f.dir)]).toEqual([[], []]);
+  });
+  describe('round 2: a loader may change only the names of the versions it loads', () => {
+    const FARM_DEV = 'backend/evaluation/kya/farm-dev.js'; const TRUST = 'backend/agents/core/payment-risk/agent-trust.js';
+    const source = (file) => readFileSync(new URL(`../../../../${file}`, import.meta.url), 'utf8');
+    const run = (file, change) => {
+      const now = change(source(file));
+      expect(now).not.toBe(source(file));
+      return second({ git: gitFake({ changedSince: () => [file], fileAt: (commit, f) => (f === file && commit !== COMMIT ? now : source(f)) }) });
+    };
+    it.each([
+      ['what makes a farm right', FARM_DEV, s => s.replace('PURE_SHARE = 0.8', 'PURE_SHARE = 0.5')],
+      ['the scoring of Payments', TRUST, s => s.replace('Math.floor(sum + 0.5)', 'Math.ceil(sum)')],
+      ['the job\'s wiring', 'backend/services/kya/behaviour/compose.js', s => s.replace('maxMembers: OPERATOR_ROWS', 'maxMembers: 3')],
+      ['the weights of K2', TRUST, s => s.replace('agent-weights-v0', 'agent-weights-v2')],
+      ['a version and something else', FARM_DEV, s => s.replace('kya-farm-v2', 'kya-farm-v3').replace('PURE_SHARE = 0.8', 'PURE_SHARE = 0.5')]
+    ])('refused: %s', async (_name, file, change) => {
+      const [f, done] = run(file, change);
+      await expect(done).rejects.toMatchObject({ code: 'changed_since_calibration' });
+      expect(f.played).toEqual([]);
+    });
+    it.each([[FARM_DEV, s => s.replace('kya-farm-v2', 'kya-farm-v3')], [TRUST, s => s.replace('agent-weights-v1.json', 'agent-weights-v2.json')]])('accepted: only a version name in %s', async (file, change) => {
+      expect(await run(file, change)[1]).toMatchObject({ round: 2 });
+    });
   });
   it('round 2 without round 1', async () => { await expect(calibrate(fakes(), { round: 2 })).rejects.toMatchObject({ code: 'calibration_missing' }); });
   it('not after the held-out set was used', async () => {
@@ -387,7 +418,10 @@ describe('the command', () => {
     const r = await cli(['--held-out', '--write'], (o) => runFarmEvaluation({ ...f.options, ...o, log: () => {} }));
     expect(r).toMatchObject({ code: 0, err: '' });
     expect(r.out).toContain('farm_recall');
-    expect(r.out).toMatch(/fraud_money_stopped.*says nothing/);
+    expect(r.out).toMatch(/target fraud_money_stopped \(upper estimate\).*says nothing/);
+    expect(r.out).toMatch(/without seed 3301, fraud_money_stopped \(upper estimate\).*says nothing/);
+    expect(r.out).toMatch(/0 \(0 of \d+.*could still be up to/);
+    expect(r.out).toContain('drawn again');
     expect(r.out).toMatch(/upper estimate.*lower estimate/);
     expect(r.out).toContain(HELD_REPORT);
     expect(CALIBRATION.kind).toBe('calibration');
