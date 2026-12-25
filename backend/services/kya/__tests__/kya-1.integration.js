@@ -15,7 +15,7 @@
  * Every row carries the run id (the header SIM_RUN_HEADER, or the entity it belongs to), so cleanupRun() removes exactly this run;
  * afterAll does it when the cleanup case did not, also after a beforeAll that failed half-way, and then proves the rest
  * unchanged. Redis: only kya:* keys, written by the services, left to their TTL (<= 70 s, the
- * application counter <= 2 h); no FLUSH, no KEYS. Kafka: two
+ * application counter <= 2 h; the behaviour counters of other K3 runs, which this suite does not write: their own window); no FLUSH, no KEYS. Kafka: two
  * consumer groups of its own, deleted at the end; its events stay in the shared kya.* topics until retention. The monitor of a
  * restarted gateway (it writes nothing) resumes only on partitions where its group has a committed offset, that is where it
  * consumed KYA events before; elsewhere it starts at the end of the topic. On the resumed partitions it counts the request events as `unmatched`
@@ -47,7 +47,10 @@ import { KYA_TABLES } from '../tables.js';
 import { STORE_FIELDS } from '../stores.js';
 import { REQUEST_EVENT_KEYS, REGISTRY_EVENT_KEYS } from '../events.js';
 import { NONCE_PREFIX } from '../nonce-store.js';
+import { readFileSync } from 'fs';
 import { RATE_PREFIX } from '../rate-limit.js';
+import { counterPlan } from '../../../agents/core/agent-identity/behaviour-features.js';
+import { COUNTER_LIMITS, KYA_COUNTER_PREFIX } from '../behaviour/counters.js';
 import { keyRefFor } from '../ids.js';
 import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, KYA_AUDIT_TYPES, SIM_RUN_ID_RE } from '../constants.js';
 import { planRun } from '../simulator/plan.js';
@@ -575,7 +578,13 @@ describe('KYA K1 on the production stack', () => {
     cleaned = true;
     const redis = getRedisClient();
     // the counter of applications per address lives for two of its windows, like every rate key; everything else is short
-    const lifetimes = await Promise.all((await scanKya()).map(async k => [await redis.pttl(k), k.startsWith(`${RATE_PREFIX}:apply:`) ? config.rateLimits.apply.windowSec * 2000 : NONCE_TTL_MS]));
+    // and K3's behaviour counters of other runs live for the window of their count, plus the slack
+    const plan = counterPlan(JSON.parse(readFileSync(new URL('../config/kya-behaviour-v2.json', import.meta.url), 'utf8')));
+    const maxOf = (k) => {
+      if (k.startsWith(`${KYA_COUNTER_PREFIX}:`)) return ((plan[k.slice(KYA_COUNTER_PREFIX.length + 1).split(':')[0]]?.windowMinutes ?? 0) + COUNTER_LIMITS.ttlSlackMinutes) * 60000;
+      return k.startsWith(`${RATE_PREFIX}:apply:`) ? config.rateLimits.apply.windowSec * 2000 : NONCE_TTL_MS;
+    };
+    const lifetimes = await Promise.all((await scanKya()).map(async k => [await redis.pttl(k), maxOf(k)]));
     expect(lifetimes.filter(([t, max]) => t === -1 || t > max)).toEqual([]);   // -1: a key without an end
     say(`cleanup ${JSON.stringify(deleted)}; everything else as at the start; ${lifetimes.length} kya:* keys left to expire (<= ${NONCE_TTL_MS} ms, the application counter <= ${config.rateLimits.apply.windowSec * 2000} ms); redis dbsize ${await redis.dbsize()}`);
   }, 240000);

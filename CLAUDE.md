@@ -2310,6 +2310,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **API** (`/api/kya`): open `/status` and `/overview` add component states and counts only. Admin read token: `GET /farms?status&limit`, `/farms/:id` (each value beside its threshold, members masked, node counts), `/operators/:id/reputation` (state, score, reasons, last 50 events), `/benchmark` (whitelisted fields of the committed reports, model card).
 - **UI:** `/kya/farms` (the reason of each farm in words, "Shadow: nothing was blocked", honest businesses that look the same), `/kya/benchmark` (limits first, misses shown as misses), a reputation card on the operator panel of `/kya/operators`, farm and reputation counts on the overview.
 - **Commands:**
+  - The eval service must run for a complete live run (`cd backend/evaluation && VECTOR_BACKEND=qdrant uvicorn main:app --host 127.0.0.1 --port 8000`): without it the page scans are degraded and the run ends `run_incomplete`, exit 1 (this happened to the first try of 3060, which was cleaned up and repeated).
   - Live run (controller): `npm run kya:simulate -- --seed 3060 --profile k2 --commerce --speed 10 --reviewer-tokens <fileA>,<fileB>`, gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`. Cleanup as for K2, both domains.
   - Smoke runs (write nothing): `npm run kya:evaluate-farms -- --seeds 1801`, `npm run kya:benchmark -- --seeds 1801 --configs rules,rules_farms`.
   - Model: `npm run kya:export-training`, then `python3 backend/ml-training/kya/kya_train.py`.
@@ -2334,13 +2335,17 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 
   | Measurement | Result |
   |---|---|
-  | Migration 032 applied twice; boot with 40 policies | <8b: result> |
-  | Run 3060: behaviour rows, farms opened, honest groups in a farm | <8b: counts> |
-  | Time added to the trust answer by the observer, p50 / p95 | <8b: ms> |
-  | Checkouts scored before their evidence was there | <8b: share> |
-  | Model served: latency, rows scored | <8b: ms, counts> |
-  | Integration suites | <8b: result> |
-  | Cleanup, kept runs, policies and modes unchanged | <8b: result> |
+  | Migration 032 applied twice; boot with 40 policies | second run only notices; 40 policies, `TS-KYA-MODEL` new and in shadow |
+  | Run 3060 (`KSIM-3060_20261225T1639`, kept): requests, attacks, behaviour rows | 1,793 requests, 0 of 28 attacks accepted, 1,389 of 1,389 benign verified; 828 behaviour rows for 828 verified checkouts, 707 `ok` and 121 `partial` (`event_out_of_time`: partitions out of order at speed 10) |
+  | Run 3060: farms | 6 opened, all 6 of them real, of 8 true farms; no honest group as a farm; 2 honest `earlier_customer` principals among 38 members. A second tick changed no row |
+  | Run 3060: hijacks | 0 of 4 found; `degraded` 59 = page limit 59 |
+  | Time added to the trust answer by the observer, p50 / p95 | 1.6 / 3.8 ms, 0 timeouts (limit 80 ms); verify of all routes p50 2.8 / p95 5.9 ms |
+  | Checkouts scored before their evidence was there | 0 of 844 (each score has its verification result) |
+  | Model served: latency, rows scored | Triton p50 1.4 / p95 2.0 ms alone, 1.4 / 5.1 ms in the run; 707 scored. Would have raised 63 of 126 farm checkouts and 11 of 554 honest ones (2.0 %; held-out: 0.53 %), mostly offices. Served and local scores differ by at most 1.8e-7 (2,000 test vectors) |
+  | Model server and Neo4j unreachable (run 3062, own gateway only) | 0 attacks accepted, 1,483 of 1,483 benign, balanced; breaker open after 6 failures; farms still found (5 of 8, none false); known farms not opened again after the restart |
+  | `KYA_INTELLIGENCE=false` (run 3033) | no behaviour row, no new key in 207 scores, K1 and K2 as before |
+  | Integration suites | kya-1 11, kya-2 8 and kya-3 all passed, Payments 33 passed and 2 skipped. kya-1's Redis check needed the lifetimes of the behaviour counters; kya-2 refuses to start within 15 minutes of a live run |
+  | Cleanup, kept runs, policies and modes unchanged | runs 3062, 3033 and the first 3060 cleaned to 0 rows; every row of the earlier kept runs identical, except `updatedAt` of closed `pay_campaigns` rows, which Payments' own campaign job rewrites on every tick (P4: `sameRow` compares JSON text, Postgres reorders the keys); 39 earlier policies, modes, containment and controls unchanged |
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
