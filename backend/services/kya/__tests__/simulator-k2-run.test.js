@@ -201,7 +201,7 @@ describe('--profile k2, refusals', () => {
     const k1 = await quick(['--seed', '9311', '--dry-run']);
     expect((await quick(['--seed', '9311', '--profile', 'k1', '--dry-run'])).out).toBe(k1.out);
     expect(JSON.parse(k1.out).counts.abuse).toBeUndefined();
-    for (const p of ['', 'K2', 'k3']) expect(await quick(['--seed', '9311', '--profile', p, '--dry-run'])).toMatchObject({ code: 1, err: '--profile must be k1 or k2' });
+    for (const p of ['', 'K2', 'k3']) expect(await quick(['--seed', '9311', '--profile', p, '--dry-run'])).toMatchObject({ code: 1, err: '--profile must be k1, k2 or k4' });
     expect(USAGE).toContain('--profile');
   });
   it('needs migration 031, Kafka and a gateway that verifies', async () => {

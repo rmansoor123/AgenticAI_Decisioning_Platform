@@ -2,7 +2,11 @@
 // cryptographic floor on 3011-3016 (not a held-out set: K1 tunes nothing; the report is write-once anyway). Calibration
 // 3101-3106 and every held-out range 3201+ (3201-3206 K2, 3301-3306 K3, 3401-3406 K4, the rest of the block unassigned)
 // belong to K2-K4 and are refused for every run and evaluation. Kept live run 3030, WS check 3031, integration default 3047.
-// K3 opens its own ranges through assertK3Seed only, by purpose.
+// K3 opens its own ranges through assertK3Seed only, by purpose; K4 through assertK4Seed, which stands in the simulator's
+// seed-rules.js because planK4Run itself calls it (development 1-99, held-out 3401-3406, live 3070, disposable 3071, integration 3073).
+import { K4_NAMED_SEEDS, K4_SEED_SETS, assertK4Seed } from '../../services/kya/simulator/seed-rules.js';
+
+export { K4_SEED_SETS as KYA_K4_SEEDS, assertK4Seed };
 export const KYA_FLOOR_SEEDS = Object.freeze([3011, 3012, 3013, 3014, 3015, 3016]);
 export const KYA_CALIBRATION_SEEDS = Object.freeze([3101, 3102, 3103, 3104, 3105, 3106]);
 export const KYA_KEPT_SEEDS = Object.freeze({ live: 3030, ws: 3031 });
@@ -46,7 +50,7 @@ export function assertK2EvalSeeds(seeds, purpose) {
     const set = K2_EVAL_SETS[purpose];
     if (seeds.length !== set.length || !set.every(s => seeds.includes(s))) refuse(`seeds_not_the_${purpose}_set`);
   } else if (purpose === 'smoke') {
-    const taken = [...KYA_FLOOR_SEEDS, ...Object.values(KYA_KEPT_SEEDS), ...Object.values(KYA_K2_SEEDS), ...Object.values(KYA_K3_SEEDS), KYA_IT_DEFAULT_SEED];
+    const taken = [...KYA_FLOOR_SEEDS, ...Object.values(KYA_KEPT_SEEDS), ...Object.values(KYA_K2_SEEDS), ...Object.values(KYA_K3_SEEDS), ...K4_NAMED_SEEDS, KYA_IT_DEFAULT_SEED];
     if (seeds.some(s => isReservedForLaterPhases(s) || KYA_TRAIN_SEEDS.includes(s) || taken.includes(s))) refuse('seed_reserved');
   } else refuse('purpose_unknown');
   return seeds;

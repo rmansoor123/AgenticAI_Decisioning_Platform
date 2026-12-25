@@ -50,6 +50,7 @@
     "kya:export-training": "node backend/evaluation/kya/training-export.js",
     "kya:evaluate-farms": "node backend/evaluation/kya/farm-eval-cli.js",
     "kya:benchmark": "node backend/evaluation/kya/benchmark-cli.js",
+    "kya:evaluate-friendly-fraud": "node backend/evaluation/kya/friendly-fraud/cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

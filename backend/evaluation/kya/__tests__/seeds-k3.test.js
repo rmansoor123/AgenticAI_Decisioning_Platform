@@ -47,7 +47,7 @@ describe('K3 seeds', () => {
     for (const seed of Object.values(S.KYA_K3_SEEDS)) expect(() => S.assertK2EvalSeeds([seed], 'smoke'), String(seed)).toThrow(/seed_reserved/);
   });
   it('seed-rules.js says what seeds.js says; 3060 is kept', () => {
-    expect(KEPT_SEEDS).toEqual([...Object.values(S.KYA_KEPT_SEEDS), S.KYA_K2_SEEDS.live, S.KYA_K3_SEEDS.live]);
+    expect(KEPT_SEEDS).toEqual([...Object.values(S.KYA_KEPT_SEEDS), S.KYA_K2_SEEDS.live, S.KYA_K3_SEEDS.live, ...S.KYA_K4_SEEDS.live]);
     expect(FLOOR_SEEDS).toEqual(S.KYA_FLOOR_SEEDS);
     for (let s = 0; s <= 9999; s++) if (isReservedSeed(s) !== S.isReservedForLaterPhases(s)) throw new Error(`differ at ${s}`);
     expect(KEPT_SEEDS).toContain(3060);

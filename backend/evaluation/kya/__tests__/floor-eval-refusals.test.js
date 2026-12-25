@@ -47,7 +47,7 @@ describe('KYA floor evaluation, refusals', () => {
     for (const s of [3011, 3030, 3031, 3047, 9311]) { expect(isReservedForLaterPhases(s)).toBe(false); expect(isReservedSeed(s)).toBe(false); }
     for (let s = 0; s <= 9999; s++) if (isReservedSeed(s) !== isReservedForLaterPhases(s)) throw new Error(`the two rules differ at ${s}`);
     expect(FLOOR_SEEDS).toEqual(KYA_FLOOR_SEEDS);
-    expect(KEPT_SEEDS).toEqual([...Object.values(KYA_KEPT_SEEDS), KYA_K2_SEEDS.live, 3060]);   // 3060: K3's live run
+    expect(KEPT_SEEDS).toEqual([...Object.values(KYA_KEPT_SEEDS), KYA_K2_SEEDS.live, 3060, 3070]);   // 3060, 3070: the live runs of K3 and K4
     await expect(runFloorEvaluation({ seeds: [3201], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
     await expect(runFloorEvaluation({ seeds: [9311, 3101], write: false })).rejects.toMatchObject({ code: 'seed_reserved_for_k2_k4' });
     expect(touched).toEqual([]);

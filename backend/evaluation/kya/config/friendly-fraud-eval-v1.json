@@ -1,0 +1,8 @@
+{
+  "version": "friendly-fraud-eval-v1",
+  "status": "provisional",
+  "note": "Plan K4 Task 5. Every value was fixed before the first run. Calibration (3101-3106) shows only that each cause occurs and each dispute completes, and freezes this file; nothing is chosen from its results. `recognitionLevels`: how far an issuer would credit agent evidence, an assumption that is swept. A win-rate cell with fewer disputes than `minimumCell` gives no number. The causes and their numbers stand in services/kya/simulator/plan-k4.js, which the seal covers.",
+  "minutes": 20,
+  "recognitionLevels": [0, 0.25, 0.5, 1],
+  "minimumCell": 20
+}

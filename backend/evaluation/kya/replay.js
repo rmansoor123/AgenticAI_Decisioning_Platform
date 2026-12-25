@@ -6,6 +6,8 @@
 // rules layer alone (no similarity service, no judge).
 // With `payments: true` as well, the real PaymentsIngestion scores the handed-over checkouts on the same db, asks KYA about each and
 // is observed (plan K3 ruling S5): the counters are in memory and every wait is long, so a busy machine changes no result.
+// With `extend` (plan K4, ruling U7) a caller gets the running stack before the first step and again after the last one, while the
+// server is still open; without it nothing here differs from what K3 measured with.
 // With `jobs` the farm job and the reputation run as they do live, every 5 minutes of virtual time (plan K3 Task 7).
 import express from 'express';
 import { fakeQueryDb } from '../shared/memory-query-db.js';
@@ -142,8 +144,11 @@ function startJobs({ k3, farms = true, onTick = null, anchorMs, setClock }) {
  *  run to the result. `payments: true` (with k2) adds payCheckouts, payScores, behaviour (the kya_behaviour rows), payMs (the time
  *  of each checkout), payProblems (codes of events Payments did not take) and the K3 services as `intelligence`;
  *  `intelligence: false` runs Payments without an observer. `jobs` (with the observer): { farms, onTick, spanMs } runs the farm job, unless
- *  `farms` is false, and the reputation every 5 minutes until `spanMs` after the start, and adds their number as `jobTicks`. `hijackConfig`: the values to scan and assess with, in place of the active config. */
-export async function replayKyaPlan(plan, { anchorMs, k2 = false, payments = false, intelligence = true, jobs = null, hijackConfig = null }) {
+ *  `farms` is false, and the reputation every 5 minutes until `spanMs` after the start, and adds their number as `jobTicks`. `hijackConfig`: the values to scan and assess with, in place of the active config.
+ *  `extend` (with k2): async ({ getDb, services, clock, setClock, origin, principals, toTime }) -> { clockOf(clock), after({ outcomes, handoffs }) }, each optional: called before
+ *  the first step; `clockOf` may wrap the clock of the run; `after` runs when everything is quiet, and its answer is added as `extended`. */
+export async function replayKyaPlan(plan, { anchorMs, k2 = false, payments = false, intelligence = true, jobs = null, hijackConfig = null, extend = null }) {
+  if (extend && !k2) throw Object.assign(new Error('extend_needs_k2'), { code: 'extend_needs_k2' });
   let virtual = anchorMs;
   const clock = () => virtual;
   const { origin, db, audits, built, close } = await startOfflineGateway({ clock });
@@ -155,13 +160,17 @@ export async function replayKyaPlan(plan, { anchorMs, k2 = false, payments = fal
     const setClock = (ms) => { if (ms > virtual) virtual = ms; };
     const running = jobs ? startJobs({ ...jobs, k3: after.k3, anchorMs, setClock }) : null;
     const until = async (ms) => { await after?.quiet(); await running?.until(ms); setClock(ms); };
-    const outcomes = await runPlan({ plan, origin, send: httpTransport(origin), clock: { now: clock, until }, toTime: (at) => anchorMs + at / plan.speed, analyst, principals, ...(after ? { onCheckout: after.onCheckout } : {}) });
+    const toTime = (at) => anchorMs + at / plan.speed;
+    const extension = extend ? await extend({ getDb: () => db, services: built.services, clock, setClock, origin, principals, toTime }) : null;
+    const runClock = { now: clock, until };
+    const outcomes = await runPlan({ plan, origin, send: httpTransport(origin), clock: extension?.clockOf?.(runClock) ?? runClock, toTime, analyst, principals, ...(after ? { onCheckout: after.onCheckout } : {}) });
     const result = { outcomes, audits, analyst: analyst.stats, verifierStatus: built.verifier.status(), stores };
     if (!k2) return result;
     if (running) await until(anchorMs + jobs.spanMs);
     await after.quiet();
+    const extended = extension?.after ? { extended: await extension.after({ outcomes, handoffs: after.handoffs }) } : {};
     const [requests, verifications, mandates, pages] = await Promise.all(['requests', 'verifications', 'mandates', 'pages'].map(s => stores[s].listByRun(plan.runId)));
-    const full = { ...result, requests, verifications, mandates, pages, handoffs: after.handoffs };
+    const full = { ...result, requests, verifications, mandates, pages, handoffs: after.handoffs, ...extended };
     if (!payments) return full;
     const rowsOf = (table) => [...(db.tables.get(table)?.values() ?? [])].map(r => r.data).filter(r => r.runId === plan.runId);
     return { ...full, payCheckouts: rowsOf('pay_checkouts'), payScores: rowsOf('pay_scores'), behaviour: after.k3 ? await after.k3.stores.behaviour.listByRun(plan.runId) : [], payMs: after.pay.checkoutMs, payProblems: after.pay.problems, intelligence: after.k3, ...(running ? { jobTicks: running.count() } : {}) };
