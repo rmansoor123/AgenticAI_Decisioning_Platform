@@ -39,7 +39,7 @@ export function buildKyaIntelligence({ getDb, services, verification, getRedis, 
   const model = openKyaModel({ env, config, ...modelOptions });
   const policyMode = () => { try { return modelPolicyMode(getSafetyRuntime()); } catch { return 'shadow'; } };
   const observer = new BehaviourObserver({
-    counters, hasher, stores, behaviour, facts: createK3Facts({ getDb, stores, behaviour, clock }), config, actionsConfig: { ...KYA_ACTIONS_CONFIG, reviewFromLevel }, farmIndex: farms, scorer: model.scorer, policyMode,
+    counters, hasher, stores, behaviour, facts: createK3Facts({ getDb, stores, behaviour, clock }), config, actionsConfig: { ...KYA_ACTIONS_CONFIG, reviewFromLevel }, farmIndex: farms, scorer: model.scorer, policyMode, clock,
     countersAvailable: () => (counterStore ? true : isRedisAvailable() === true), ...observerOptions
   });
   return { observer, reputation, farms, model, stores: { behaviour, campaigns, reputationEvents } };

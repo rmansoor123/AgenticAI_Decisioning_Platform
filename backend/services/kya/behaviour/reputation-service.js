@@ -9,12 +9,15 @@
 // Failed signatures, unknown keys, replays and rate limits never get here. The events come from the verification's observers slot;
 // tick() makes up for what was lost there, adds the disputes and recomputes. A low score only recommends: one kya_actions row per
 // operator in 24 h, through the executor, which can change no operator. This module has no way to restrict one either.
+// A run made before K3 is left as it is (earlier-runs.js): no event, no summary, no recommendation. An operator of any run is recomputed
+// when something of it is new, not because a day has passed: a finished run would else get a recommendation every day.
 import { rowData, isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { REPUTATION_CODES, assertReputationConfig, reputationScore } from '../../../agents/core/agent-identity/reputation.js';
 import { KYA_POLICIES, KYA_POLICY_IDS } from '../policies/kya-pack.js';
 import { OPERATOR_STATUSES, safeErrorCode } from '../constants.js';
 import { requestIdOfCheckout, verificationIdFor } from '../ids.js';
 import { STORE_TIMEOUT_MS, withTimeout } from '../timeouts.js';
+import { mayBeEarlier, withoutEarlierRuns } from './earlier-runs.js';
 import { reputationEventIdFor } from './ids.js';
 
 export const TICK_EVERY_MS = 5 * 60000;
@@ -68,7 +71,10 @@ export class ReputationService {
 
   /** For the observers slot of the VerificationService, which bounds and counts it. */
   async onVerification({ verification, request }) {
-    for (const event of await this._eventsOf(verification, () => request)) await this.record(event);
+    const events = await this._eventsOf(verification, () => request);
+    // delivered long after it was made; if its run is of K3 the tick finds it too
+    if (events.length && mayBeEarlier(verification, this.clock()) && !await this.behaviour.hasRun(verification.runId)) return;
+    for (const event of events) await this.record(event);
   }
 
   /** `requestOf`: gives the request row; asked only where it matters. */
@@ -165,9 +171,11 @@ export class ReputationService {
     const [made, seen] = await Promise.all([this.stores.verifications.listSince(from, SCAN), this.behaviour.listSince(from, SCAN)]);
     if (made.truncated || seen.truncated) this.stats.truncated++;
     for (const r of seen.rows) if (r.operatorId) this.due.add(r.operatorId);
-    await this._each('verification', made.rows, v => v.verificationId, async (v) => {
+    const { rows, failure } = await withoutEarlierRuns(made.rows, this.behaviour);
+    await this._each('verification', rows, v => v.verificationId, async (v) => {
       for (const event of await this._eventsOf(v, () => this.stores.requests.get(v.requestId))) await this.record(event);
     });
+    if (failure) throw failure;   // the next tick scans the same time again
   }
   /** `work` for every row, those that failed last time after the others, so that no number of them holds up a good one. A row that can
    *  never be recorded is counted and passed over (`skip`); the first other failure is thrown at the end. */
@@ -199,20 +207,22 @@ export class ReputationService {
     const lost = rows.slice(0, DISPUTE_SCAN).map(rowData).filter(d => d?.state === 'lost' && d.openedAt >= since && !d.refused && requestIdOfCheckout(d.checkoutId));
     const handled = new Set(lost.filter(d => this.handled.has(d.disputeId)).map(d => d.disputeId));
     this.handled = handled;
-    await this._each('dispute', lost.filter(d => !handled.has(d.disputeId)), d => d.disputeId, async (d) => {
+    const { rows: open, failure } = await withoutEarlierRuns(lost.filter(d => !handled.has(d.disputeId)), this.behaviour);
+    await this._each('dispute', open, d => d.disputeId, async (d) => {
       const requestId = requestIdOfCheckout(d.checkoutId);
       const [checkout, v] = await Promise.all([read(db.getById('pay_checkouts', 'checkout_id', d.checkoutId)).then(rowData), this.stores.verifications.get(verificationIdFor(requestId))]);
       const own = checkout?.agentRequestRef === requestId && v?.result === 'verified' && v.operatorId && (v.runId ?? null) === (d.runId ?? null);
       if (own) await this.record({ operatorId: v.operatorId, code: 'rep_dispute_lost', sourceType: 'dispute', sourceId: d.disputeId, ts: isIsoTs(d.outcome?.at) ? d.outcome.at : this._iso(nowMs), runId: v.runId ?? null, simulated: v.simulated === true });
       handled.add(d.disputeId);
     }, d => handled.add(d.disputeId));
+    if (failure) throw failure;
   }
 
-  /** Summaries older than a day: decay and the 90-day window move them. */
+  /** Live operators' summaries older than a day: decay and the 90-day window move them. */
   async _stale(nowMs) {
     const before = this._iso(nowMs - DAY_MS);
     for (const status of OPERATOR_STATUSES) {
-      for (const o of await this.stores.operators.listWhere('status', status)) if (o.reputation && o.reputation.computedAt < before) this.due.add(o.operatorId);
+      for (const o of await this.stores.operators.listWhere('status', status)) if (!o.runId && o.reputation && o.reputation.computedAt < before) this.due.add(o.operatorId);
     }
   }
 

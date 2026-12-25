@@ -39,6 +39,9 @@ describe('access', () => {
   it('every new route: 401 without the admin token', async () => {
     for (const p of ROUTES()) expect((await call(p, null)).status, p).toBe(401);
   });
+  it('every new route: 401 with a wrong token', async () => {
+    for (const p of ROUTES()) for (const wrong of ['wrong', `${TOKEN}x`, TOKEN.slice(1)]) expect((await call(p, wrong)).status, p).toBe(401);
+  });
   it('every new route: 503 migrationRequired without 032', async () => {
     const off = await serve(runtimeOf({ intelligence: null, intelligenceStatus: { enabled: false, reason: 'migration_032_missing' } }));
     for (const p of ROUTES()) {
@@ -149,6 +152,14 @@ describe('open routes', () => {
     expect(s.farms).toMatchObject({ active: 1 });
     expect(JSON.stringify([o, s])).not.toMatch(IDS);
     expect(JSON.stringify([o, s])).not.toMatch(HASH);
+  });
+  it('/overview counts farms in the database, not by reading them; a read that fails takes away the farm counts only', async () => {
+    const reads = []; const campaigns = { countWhere: async (f, v) => { reads.push([f, v]); return v === 'ACTIVE' ? 3 : 70000; }, listWhere: () => { throw new Error('read in full'); } };
+    const withFarms = (c) => serve(runtimeOf({ intelligence: { ...w.k3, stores: { ...w.k3.stores, campaigns: c } } }));
+    expect((await (await withFarms(campaigns))('/overview', null)).body.data.farms).toEqual({ ACTIVE: 3, CLOSED: 70000 });
+    expect(reads).toEqual([['status', 'ACTIVE'], ['status', 'CLOSED']]);
+    const failing = await (await withFarms({ countWhere: async () => { throw Object.assign(new Error('SECRET'), { code: 'ECONNRESET' }); } }))('/overview', null);
+    expect([failing.status, failing.body.data.farms, failing.body.data.operators.active]).toEqual([200, null, 1]);
   });
   it('/overview without K3: farms are not counted, never zero', async () => {
     const off = await serve(runtimeOf({ intelligence: null }));

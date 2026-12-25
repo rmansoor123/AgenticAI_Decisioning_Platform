@@ -55,7 +55,7 @@ const newestFirst = (at, id) => (a, b) => String(b[at]).localeCompare(String(a[a
 export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead(), now = Date.now, log = undefined, overviewWaitMs = undefined }) {
   const router = express.Router();
   const { fail, report } = createAnswers({ log });
-  const overview = createOverviewLoader({ load: (hours, stores, reads) => buildKyaOverview({ stores, hours, nowMs: now(), campaigns: campaignsOf(), ...reads }), ttlMs: OVERVIEW_TTL_MS, now, report, waitMs: overviewWaitMs });
+  const overview = createOverviewLoader({ load: (hours, stores, reads) => buildKyaOverview({ stores, hours, nowMs: now(), campaigns: campaignsOf(), report, ...reads }), ttlMs: OVERVIEW_TTL_MS, now, report, waitMs: overviewWaitMs });
   const storesOf = () => servicesOf(getRuntime).stores;
   /** Not through the overview loader's sources: K3 may be off, and then farms are not counted. */
   const campaignsOf = () => getRuntime?.()?.intelligence?.stores?.campaigns ?? null;

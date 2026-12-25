@@ -7,7 +7,8 @@ import { OPERATOR, AGENT, RUN, NOW } from '../../__tests__/helpers/k2-world.js';
 import { KYA_POLICY_IDS } from '../../policies/kya-pack.js';
 import { MANDATE_CODES } from '../../../../agents/core/agent-identity/verification.js';
 import { behaviourIdFor } from '../ids.js';
-import { newRequestId, checkoutIdFor } from '../../ids.js';
+import { newRequestId, checkoutIdFor, verificationIdFor } from '../../ids.js';
+import { buildKyaOverview } from '../../overview.js';
 import { findImports, resolveImport } from '../../../../agents/core/account-security/__tests__/helpers/import-scan.js';
 
 const DAY = 24 * 3600e3;
@@ -52,10 +53,10 @@ describe('the ledger', () => {
     expect(counted.sort()).toEqual(['category_out_of_scope', 'counterparty_out_of_scope', 'cumulative_cap_exceeded', 'mandate_expired', 'mandate_revoked', 'over_per_purchase_cap']);
   });
   it('a lost event is made up for by the tick', async () => {
-    const w = await k3World(); const observers = w.verification.observers.splice(0);
+    const w = await k3World(); w.verification.observers.splice(0);
     await w.make({ amountCents: 9999 });
     expect(events(w)).toEqual([]);
-    w.verification.observers.push(...observers);
+    await observed(w, 1);
     await w.reputation.tick(); await w.reputation.tick();
     expect(events(w)).toMatchObject([{ code: 'rep_mandate_violation' }]);
   });
@@ -96,7 +97,7 @@ describe('a dead key', () => {
 describe('lost disputes', () => {
   const dispute = (c, over = {}) => ({ disputeId: `PDS-${'p'.repeat(20)}`, checkoutId: c.checkoutId, state: 'lost', openedAt: iso(NOW - DAY), outcome: { at: iso(NOW - 3600e3) }, runId: RUN, simulated: true, ...over });
   const put = (w, c, d = {}, checkout = {}) => Promise.all([
-    w.db.insert('pay_disputes', 'dispute_id', d.disputeId ?? `PDS-${'p'.repeat(20)}`, dispute(c, d)), w.db.insert('pay_checkouts', 'checkout_id', c.checkoutId, { checkoutId: c.checkoutId, agentRequestRef: c.requestId, runId: RUN, ...checkout })
+    observed(w, 1), w.db.insert('pay_disputes', 'dispute_id', d.disputeId ?? `PDS-${'p'.repeat(20)}`, dispute(c, d)), w.db.insert('pay_checkouts', 'checkout_id', c.checkoutId, { checkoutId: c.checkoutId, agentRequestRef: c.requestId, runId: RUN, ...checkout })
   ]);
   it('on a verified agent checkout count once; the tables of Payments are only read', async () => {
     const w = await k3World(); await put(w, await w.make());
@@ -139,12 +140,88 @@ describe('lost disputes', () => {
   });
 });
 
+/** Every row of every table, byte for byte. */
+const everything = (w) => JSON.stringify([...w.db.tables].map(([t, rows]) => [t, [...rows]]).filter(([, rows]) => rows.length));
+const recommended = (w) => w.rows('kya_actions').filter(a => a.policyId === KYA_POLICY_IDS.RESTRICT);
+const lostDispute = (w, c, n = 'p') => Promise.all([
+  w.db.insert('pay_disputes', 'dispute_id', `PDS-${n.repeat(20)}`, { disputeId: `PDS-${n.repeat(20)}`, checkoutId: c.checkoutId, state: 'lost', openedAt: iso(NOW - DAY), outcome: { at: iso(NOW) }, ...TAGS }),
+  w.db.insert('pay_checkouts', 'checkout_id', c.checkoutId, { checkoutId: c.checkoutId, agentRequestRef: c.requestId, ...TAGS })
+]);
+describe('a run from before K3 (a run without a behaviour row)', () => {
+  /** Verified, refused and hijacked purchases, a dead key and a lost dispute, made while there was no K3. */
+  async function earlierRun() {
+    const w = await k3World(); const observers = w.verification.observers.splice(0);
+    const good = await w.make(); const refused = await w.make({ amountCents: 9999 });
+    const v = await w.verification.byRequest(good.requestId); const hijacked = newRequestId();
+    await w.stores.verifications.put({ ...v, requestId: hijacked, verificationId: verificationIdFor(hijacked), checkoutId: checkoutIdFor(hijacked), hijack: { ...v.hijack, level: 3 } });
+    await w.stores.keys.put({ keyId: 'thumb-1', keyRef: 'KKY-BBBBBBBBBBBBBBBB', role: 'agent', operatorId: OPERATOR, agentId: AGENT, status: 'revoked', revokedAt: iso(NOW - 3600e3), ...TAGS });
+    await w.make({ row: { verdict: 'invalid', codes: ['key_revoked'], keyId: 'thumb-1', keyRef: 'KKY-BBBBBBBBBBBBBBBB', operatorId: null, agentId: null, mandateId: null, reservationId: null, nonceHash: `kno_${'a'.repeat(32)}`, created: NOW / 1000 } });
+    await lostDispute(w, good);
+    w.verification.observers.push(...observers);
+    return { w, good, refused };
+  }
+  it.each([['half an hour', 30 * 60000], ['a day', DAY], ['six days', 6 * DAY]])('%s later: the jobs, the overview and a start write nothing at all', async (_n, later) => {
+    const { w } = await earlierRun(); w.advance(later); const before = everything(w);
+    for (let i = 0; i < 3; i++) {
+      await w.reputation.tick(); await w.k3.farms.tick();
+      await buildKyaOverview({ stores: w.stores, hours: 720, nowMs: w.clock(), campaigns: w.k3.stores.campaigns });
+      expect(everything(w)).toBe(before);
+      w.advance(3 * 3600e3);
+    }
+    expect(w.reputation.status()).toMatchObject({ failed: 0, recorded: 0, recomputed: 0, due: 0 });
+  });
+  it('an event or checkout of it that is delivered again after K3 has started adds nothing either', async () => {
+    const { w, good, refused } = await earlierRun(); w.advance(3600e3); const before = everything(w);
+    await w.reputation.onVerification({ verification: await w.verification.byRequest(refused.requestId), request: {} });
+    const answer = await w.ask(good);
+    expect(answer).toMatchObject({ result: 'verified' });
+    expect(answer).not.toHaveProperty('behaviourRisk');
+    expect(everything(w)).toBe(before);
+    expect([...w.store.sets?.keys?.() ?? []]).toEqual([]);
+    expect(w.observer.status().codes).toEqual({ run_before_k3: 1 });
+  });
+  it('a run of K3 is made up for late as well: its checkout, its event and its dispute', async () => {
+    const { w, good } = await earlierRun(); await observed(w, 1); w.advance(3600e3);
+    await w.ask(good);
+    expect(w.behaviour()).toHaveLength(2);
+    await w.reputation.tick();
+    expect(events(w).map(e => e.code).sort()).toEqual(['rep_dead_key_used', 'rep_dispute_lost', 'rep_hijack_incident', 'rep_mandate_violation']);
+  });
+  it('live rows need no behaviour row; when the runs cannot be read, the simulated rows wait and the live ones do not', async () => {
+    const { w, refused } = await earlierRun(); await observed(w, 1);
+    const LIVE = 'KOP-BBBBBBBBBBBBBBBB'; const v = await w.verification.byRequest(refused.requestId); const id = newRequestId();
+    await w.stores.operators.put({ ...(await w.stores.operators.get(OPERATOR)), operatorId: LIVE, runId: null, simulated: false });
+    await w.stores.verifications.put({ ...v, requestId: id, verificationId: verificationIdFor(id), checkoutId: checkoutIdFor(id), operatorId: LIVE, runId: null, simulated: false });
+    const query = w.db.query.bind(w.db);
+    w.db.query = async (t, where, ...a) => { if (t === 'kya_behaviour' && where === "data->>'runId' = ?") throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); return query(t, where, ...a); };
+    await w.reputation.tick();
+    expect(events(w).map(e => [e.operatorId, e.code])).toEqual([[LIVE, 'rep_mandate_violation']]);
+    expect(w.reputation.status()).toMatchObject({ failed: 2, lastFailureCode: 'ECONNRESET' });
+    expect((await w.stores.operators.get(LIVE)).reputation).toMatchObject({ state: 'unrated' });
+    w.db.query = query; w.advance(3600e3);
+    await w.reputation.tick();
+    expect(events(w)).toHaveLength(5);
+  });
+  it('an idle operator of a run is recommended once, not every day; a live one is recomputed daily', async () => {
+    const w = await k3World(); await ruin(w); await observed(w);
+    const LIVE = 'KOP-BBBBBBBBBBBBBBBB';
+    await w.stores.operators.put({ operatorId: LIVE, status: 'active', reputation: REP, runId: null, simulated: false });
+    await w.reputation.tick();
+    const { reputation } = await w.stores.operators.get(OPERATOR);
+    for (let h = 0; h < 6 * 24; h += 6) { w.advance(6 * 3600e3); await w.reputation.tick(); }
+    expect(recommended(w)).toHaveLength(1);
+    expect((await w.stores.operators.get(OPERATOR)).reputation).toEqual(reputation);
+    expect(Date.parse((await w.stores.operators.get(LIVE)).reputation.computedAt)).toBeGreaterThan(NOW + 4 * DAY);
+  });
+});
+
 describe('the summary', () => {
   it('unrated below 20 checkouts, then rated; decay is followed without new events', async () => {
     const w = await k3World(); await ruin(w); await observed(w, 19);
     expect(await w.reputation.recompute(OPERATOR)).toMatchObject({ state: 'unrated', score: null });
     await observed(w, 1);
     expect(await w.reputation.recompute(OPERATOR)).toMatchObject({ state: 'rated', score: 0, version: 'kya-reputation-v1' });
+    await w.stores.operators.update({ ...(await w.stores.operators.get(OPERATOR)), runId: null, simulated: false });   // those of a run are left alone
     w.advance(60 * DAY);
     await w.reputation.tick();
     expect((await w.stores.operators.get(OPERATOR)).reputation).toMatchObject({ state: 'rated', score: expect.any(Number), computedAt: iso(NOW + 60 * DAY) });

@@ -38,7 +38,7 @@ function Targets({ report }) {
     const [id, label, group] = def
     const t = report.targets?.find(x => x.id === id)
     if (!t) return []
-    if (!group) return [[id, label, `${usd(t.value)} upper estimate, ${usd(t.lowerEstimate)} lower`, `more than ${usd(t.target)} (the K2 rules)`, '—', verdict(t)]]
+    if (!group) return [[id, label, `${usd(t.value)} upper estimate, ${usd(t.lowerEstimate)} lower`, `at least ${usd(t.target)} (what the K2 rules stop)`, '—', verdict(t)]]
     const raw = rawOf(report, def)
     const digits = group === 'lookalikes' ? pct : pct1
     return [[id, label, `${digits(t.value)}${raw ? ` (${raw.count} of ${raw.of})` : ''}`, `${t.atLeast ? 'at least' : 'at most'} ${pct1(t.target)}`, interval(t.ci95), verdict(t)]]
@@ -84,17 +84,10 @@ function Money({ report }) {
 
 function Model({ report, model, mode }) {
   const m = report.model?.measured
-  const out = Object.entries(report.leaveOneFarmKindOut?.kinds ?? {})
   return (
     <Section title="The model (kya-risk-v1, held-out)">
       <p className="text-xs">TS-KYA-MODEL is {mode ? `set to ${mode}` : 'in a mode this page could not read'}. It only records: promoting it adds no enforcement yet, and no checkout is stepped up.</p>
       {m && <Table head={['Measure', 'Value']} rows={[['auc', 'AUC', m.auc?.value], ['ap', 'Average precision', m.averagePrecision?.value], ['precision', 'Precision', rate(m.precision)], ['recall', 'Recall', rate(m.recall)], ['honest', 'Honest checkouts in grey', rate(m.honestGrey, pct)], ...Object.entries(m.perFarmKind ?? {}).map(([k, r]) => [k, `Recall, ${plain(k)}`, rate(r)])]} />}
-      {out.length > 0 && (
-        <>
-          <p className="text-xs">A kind of farm the model never trained on is mostly missed:</p>
-          <Table head={['Farm kind', 'Recall when left out of training', 'Recall when trained on it']} rows={out.map(([k, x]) => [k, plain(k), pct1(x.recall), pct1(x.recallWithIt)])} />
-        </>
-      )}
       {model.cards.map(card => (
         <div key={card.modelId} className="text-xs">
           <p>Model card: {card.modelId} {card.version} · {card.type} · trained {card.trainedAt}</p>
@@ -102,6 +95,20 @@ function Model({ report, model, mode }) {
         </div>
       ))}
       {model.unavailable.map(u => <p key={u.reason} className="text-xs text-gray-500">{u.reason}</p>)}
+    </Section>
+  )
+}
+
+/** From the trainer's test split, not from the held-out run. */
+function LeftOutKinds({ report }) {
+  const { source, kinds } = report.leaveOneFarmKindOut ?? {}
+  const rows = Object.entries(kinds ?? {})
+  if (!rows.length) return null
+  return (
+    <Section title="Kinds of farm the model never trained on">
+      <p className="text-xs text-gray-500">Not from the run above. Source: {source ?? 'not stated'}.</p>
+      <p className="text-xs">Such a kind is mostly missed:</p>
+      <Table head={['Farm kind', 'Recall when left out of training', 'Recall when trained on it']} rows={rows.map(([k, x]) => [k, plain(k), pct1(x.recall), pct1(x.recallWithIt)])} />
     </Section>
   )
 }
@@ -141,6 +148,7 @@ export function BenchmarkBody({ data, mode = null }) {
           <HeldOut report={held.report} />
           <Money report={held.report} />
           <Model report={held.report} model={data.model} mode={mode} />
+          <LeftOutKinds report={held.report} />
         </>
       ) : <p className="text-sm text-amber-300">The held-out report is not available on this server.</p>}
       <Configurations reports={data.reports} />

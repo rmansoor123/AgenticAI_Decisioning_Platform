@@ -185,7 +185,7 @@ export function farmNotes(f) {
   return [
     f.originId && `continues an earlier group (${f.originId})`,
     f.foundLate && 'found late: its evidence was already more than 24 h old when first seen, so it is not counted against the operator',
-    f.status === 'CLOSED' && f.closedReason && `closed: ${CLOSED_TEXT[f.closedReason] ?? plain(f.closedReason)}`
+    f.status === 'CLOSED' && f.closedReason && `closed: ${CLOSED_TEXT[f.closedReason] ?? plain(f.closedReason)}${f.closedReason === 'superseded' && f.supersededBy ? ` (${f.supersededBy})` : ''}`
   ].filter(Boolean)
 }
 

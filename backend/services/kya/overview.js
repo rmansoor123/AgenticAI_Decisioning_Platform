@@ -88,22 +88,23 @@ const actionCounts = ({ rows, truncated }) => ({
   total: rows.length, truncated, byPolicy: Object.fromEntries(Object.values(KYA_POLICY_IDS).map(id => [id, countOf(rows.filter(a => a.policyId === id).map(a => a.outcome), ACTION_OUTCOMES)]))
 });
 
-/** `watch` is told of every database read (it may outlive the wait for it); `signal` stops new ones. */
-export async function buildKyaOverview({ stores, hours, nowMs, campaigns = null, signal = undefined, watch = undefined }) {
+/** `watch` is told of every database read (it may outlive the wait for it); `signal` stops new ones. `report` gets the error of a part that
+ *  is left out. */
+export async function buildKyaOverview({ stores, hours, nowMs, campaigns = null, report = () => {}, signal = undefined, watch = undefined }) {
   const sinceMs = nowMs - hours * 3600e3;
   const sinceIso = new Date(sinceMs).toISOString();
   const tables = [[stores.operators, OPERATOR_STATUSES], [stores.agents, AGENT_STATUSES], [stores.keys, KEY_STATUSES], [stores.credentials, CREDENTIAL_STATUSES], [stores.mandates, MANDATE_STATUSES]];
   const jobs = tables.flatMap(([store, statuses], table) => statuses.map(s => async () => ({ table, rows: await store.listWhere('status', s, { watch }) })));
   // the K2 tables can be missing (migration 031): that takes away their counts only
   const optional = (store) => async () => { try { return await store.listSince(sinceIso, REQUEST_SCAN, { watch }); } catch (err) { if (isMissingKyaK2Table(err)) return null; throw err; } };
-  // without K3 (or migration 032) the farms are not counted: null, never zero
+  // without K3, or when they cannot be counted, the farms are null, never zero; the rest of the overview does not depend on them
   const farmsOf = async () => {
     if (!campaigns) return null;
     try {
       const out = {};
-      for (const status of CAMPAIGN_STATUSES) out[status] = (await campaigns.listWhere('status', status, { watch })).length;
+      for (const status of CAMPAIGN_STATUSES) out[status] = await campaigns.countWhere('status', status, { watch });
       return out;
-    } catch (err) { if (isMissingK3Table(err)) return null; throw err; }
+    } catch (err) { if (!isMissingK3Table(err)) report(err); return null; }
   };
   const [window, verified, acted, farms, ...lists] = await runLimited([() => stores.requests.listSince(sinceIso, REQUEST_SCAN, { watch }), optional(stores.verifications), optional(stores.actions), farmsOf, ...jobs], READS_AT_ONCE, signal);
   const [operators, agents, keys, credentials, mandates] = tables.map((_t, table) => lists.filter(l => l.table === table).flatMap(l => l.rows));

@@ -36,7 +36,7 @@ export function FarmFacts({ f }) {
       {f.conditions.map(c => <Family key={c.family} {...c} />)}
       {Object.keys(f.highest ?? {}).length > 0 && (
         <details>
-          <summary className="cursor-pointer text-gray-400">Highest value of each measure at any checkout of the group (not one principal&apos;s, and not all at the same time)</summary>
+          <summary className="cursor-pointer text-gray-400">Highest value of each measure at the checkouts that met a condition set (not one principal&apos;s, and not all at the same time)</summary>
           <ul>{Object.entries(f.highest).map(([id, v]) => <li key={id}>{conditionLabel(id)}: <span className="tabular-nums text-white">{conditionValue(id, v)}</span></li>)}</ul>
         </details>
       )}

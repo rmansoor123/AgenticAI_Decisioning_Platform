@@ -215,6 +215,20 @@ describe('the K3 stores', () => {
     await expect(s.behaviour.countByOperatorSince(operatorId, '2026-12-02T00:00:00.000Z')).rejects.toMatchObject({ code: 'kya_query_invalid' });
     await expect(s.behaviour.countByOperatorSince('', 'x')).rejects.toMatchObject({ code: 'kya_query_invalid' });
   });
+  it('count the rows with a value, and ask whether a run has any: one bounded query', async () => {
+    const { db, s } = make(); const put = (n, runId) => s.behaviour.put({ behaviourId: `KBV-${n.repeat(16)}`, ts: '2026-12-01T00:00:00.000Z', status: 'ok', runId, simulated: runId !== null });
+    await put('A', RUN); await put('B', RUN); await put('C', null);
+    expect([await s.behaviour.countWhere('status', 'ok'), await s.behaviour.countWhere('status', 'partial')]).toEqual([3, 0]);
+    db.calls.length = 0;
+    expect([await s.behaviour.hasRun(RUN), await s.behaviour.hasRun('KSIM-1_20260101T0000')]).toEqual([true, false]);
+    expect(db.calls.map(c => [c.where, c.limit])).toEqual([["data->>'runId' = ?", 1], ["data->>'runId' = ?", 1]]);
+    await expect(s.behaviour.hasRun(null)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+    const calls = []; db.raw = async (...a) => { calls.push(a); return [{ n: 7 }]; };
+    expect(await s.behaviour.countWhere('status', 'ok')).toBe(7);
+    expect(calls).toEqual([["SELECT COUNT(*)::int AS n FROM kya_behaviour WHERE data->>'status' = ?", ['ok']]]);
+    db.raw = async () => [];
+    await expect(s.behaviour.countWhere('status', 'ok')).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
   it('the rows of one run, or the live ones, since a time; the runs that have any', async () => {
     const db = fakeQueryDb(); const { behaviour } = createBehaviourStores(() => db);
     const put = (n, ts, runId) => behaviour.put({ behaviourId: id('KBV-', n), operatorId: op, ts, runId, simulated: runId !== null });

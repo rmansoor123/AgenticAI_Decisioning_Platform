@@ -8,6 +8,7 @@
 //    open ones are done.
 //  * The same checkout again (Payments' retry, a redelivery) shares the work in progress or is answered from its row, as it was
 //    answered the first time: nothing is counted twice.
+//  * A checkout of a run from before K3 (earlier-runs.js) that is delivered again gets no row and is not counted: such a run stays as it is.
 //  * The model (plan K3 Task 6) is asked after the row is stored and the answer has left, so it costs an answer neither numbers nor time.
 //    Its part and the decision with it are then written on the row. Until then, and for good if the process ends in between, `model` is
 //    null: not scored. A later call for the checkout is answered from the row and never scores it. Only a row with all its features
@@ -21,6 +22,7 @@ import { baseActionOf, selectKyaActions } from '../actions.js';
 import { blendDecision } from '../model/decision.js';
 import { safeErrorCode } from '../constants.js';
 import { assertTimeoutMs } from '../timeouts.js';
+import { mayBeEarlier } from './earlier-runs.js';
 import { behaviourIdFor } from './ids.js';
 
 export const OBSERVE_TIMEOUT_MS = 80;
@@ -29,6 +31,7 @@ export const LATE_MS = 5000;
 const DAY_MS = 24 * 3600e3;
 const LATENCY_WINDOW = 1000;
 const LATE = 'observer_timeout';
+const EARLIER = 'run_before_k3';
 const fault = (code) => Object.assign(new Error(code), { code });
 const isText = (v) => typeof v === 'string' && v !== '' && v.length <= 200;
 
@@ -46,8 +49,8 @@ const unavailable = (reason) => ({ status: 'unavailable', reason });
 export class BehaviourObserver {
   /** `actionsConfig`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `config`: the behaviour config. `farmIndex`: { activeFarmOf(row) }, asked
    *  from memory (FarmService). `scorer`: createKyaModelScorer's, or null; `policyMode`: () => the mode of TS-KYA-MODEL. */
-  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex = null, scorer = null, policyMode = () => 'shadow', countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
-    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex, scorer, policyMode, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
+  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex = null, scorer = null, policyMode = () => 'shadow', clock = Date.now, countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
+    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex, scorer, policyMode, clock, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
     this.flights = new Map();   // behaviour id -> { work, done, late, startedAt, reads, scoring, unscored }
     this.stopping = false;
     this.scoring = 0;   // flights that ask the model
@@ -119,6 +122,11 @@ export class BehaviourObserver {
     const facts = (async () => this.facts.of(row, { watch }))().catch(err => ({ ...NO_FACTS, failed: safeErrorCode(err) }));
     watch(facts);
     const [stored, request, credential] = await Promise.all([this.behaviour.get(id, { watch }), this.stores.requests.get(v.requestId, { watch }), mandate?.credentialId ? this.stores.credentials.get(mandate.credentialId, { watch }) : null]);
+    if (!stored && mayBeEarlier(v, this.clock()) && !await this.behaviour.hasRun(v.runId, { watch })) {
+      this.counters.arrived?.(p.ts);
+      this.stats.codes[EARLIER] = (this.stats.codes[EARLIER] ?? 0) + 1;
+      return unavailable(EARLIER);
+    }
     flight.told = true;   // by its first delivery, or by counting it below
     if (stored) { this.stats.repeated++; return this._again(stored); }
     row.promoKey = request?.promoKey ?? null;

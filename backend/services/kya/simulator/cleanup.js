@@ -9,7 +9,7 @@
 // the rows are gone and graph_nodes_left says what is not: the same cleanup again finishes it. The farm index of a running gateway is in its
 // memory and drops the run's farms with its next tick (5 minutes); a tick that was already under way can write a farm or nodes of the run
 // again, then clean up again. Not deleted (documented): audit entries (append-only
-// by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, the application counter 2 h, keyed hashes only), Kafka events (retention).
+// by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, the application counter 2 h, keyed hashes only) and the run's behaviour counters (`runKeysPattern`; TTL at most their window and an hour after the last checkout), Kafka events (retention).
 import { queryAllWhere, rowData } from '../../../agents/core/account-security/fields.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaK2Table } from '../tables.js';
 import { SIM_RUN_ID_RE, SIM_RUN_PREFIX, RISK_EVENT_DOMAIN, safeErrorCode } from '../constants.js';

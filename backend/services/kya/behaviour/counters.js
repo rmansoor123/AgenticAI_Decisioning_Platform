@@ -17,6 +17,7 @@
 import { VelocityCounters } from '../../../agents/core/payment-risk/velocity-counters.js';
 import { counterInputOf, counterPlan } from '../../../agents/core/agent-identity/behaviour-features.js';
 import { RedisCounterStore } from '../../ato/campaigns/redis-counter-store.js';
+import { SIM_RUN_ID_RE } from '../constants.js';
 
 export const KYA_COUNTER_PREFIX = 'kya:beh:v1';
 /** `cap` is far above the checkouts one operator makes in a day; `timeoutMs` leaves room for the row inside the observer's 80 ms. */
@@ -26,6 +27,11 @@ export const LATE_EVENT_MS = 60000;
 const KEY = 'key:';
 
 export const scopeOf = (runId) => (runId ? `sim:${runId}` : 'live');
+/** For SCAN: every counter key of one simulator run, and no other. */
+export function runKeysPattern(runId) {
+  if (typeof runId !== 'string' || !SIM_RUN_ID_RE.test(runId)) throw Object.assign(new Error('run_id_invalid'), { code: 'run_id_invalid' });
+  return `${KYA_COUNTER_PREFIX}:*:${scopeOf(runId)}|*`;
+}
 export const createRedisBehaviourStore = ({ getRedis, isAvailable }) => new RedisCounterStore({ getRedis, isAvailable, prefix: KYA_COUNTER_PREFIX });
 
 /** `settled`: the stream is known to have nothing older on its way at the start (the offline replay, tests). */

@@ -1,6 +1,6 @@
 // plan K3 Task 4: the live counts of the core's plan, one run apart from another, and never a wrong number.
 import { describe, it, expect } from 'vitest';
-import { createBehaviourCounters, createRedisBehaviourStore, scopeOf, COUNTER_LIMITS, KYA_COUNTER_PREFIX } from '../counters.js';
+import { createBehaviourCounters, createRedisBehaviourStore, scopeOf, runKeysPattern, COUNTER_LIMITS, KYA_COUNTER_PREFIX } from '../counters.js';
 import { counterPlan } from '../../../../agents/core/agent-identity/behaviour-features.js';
 import { BEHAVIOUR } from '../../../../agents/core/agent-identity/__tests__/behaviour-helpers.js';
 import { behaviourFeatures, countsOfRows } from '../../../../agents/core/agent-identity/behaviour-features.js';
@@ -43,6 +43,17 @@ describe('the behaviour counters', () => {
     const scopes = [...store.sets.keys()].map(k => k.slice(k.indexOf(':') + 1));
     expect(scopes.every(k => /^(sim:KSIM-1_a|sim:KSIM-2_b|live)\|/.test(k))).toBe(true);
     expect([scopeOf('KSIM-1_a'), scopeOf(null), scopeOf(undefined)]).toEqual(['sim:KSIM-1_a', 'live', 'live']);
+  });
+  it('the pattern of a run finds each of its keys as they are in Redis, and none of another run or the live rows', async () => {
+    const RUN = 'KSIM-3063_20261225T1600'; const { client, log } = redisDouble({});
+    const counters = createBehaviourCounters({ store: createRedisBehaviourStore({ getRedis: () => client, isAvailable: () => true }), config: BEHAVIOUR, settled: true, clock: CLOCK });
+    const keysOf = async (runId) => { log.length = 0; await counters.observe(row(1, { runId })); return [...new Set(log.map(([, key]) => key))]; };
+    const pattern = new RegExp(`^${runKeysPattern(RUN).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*')}$`);   // Redis: only * ? [ ] \ are special
+    const own = await keysOf(RUN);
+    expect(own).toHaveLength(PLAN.length);
+    expect(own.filter(k => !pattern.test(k))).toEqual([]);
+    for (const other of [null, 'KSIM-3063_20261225T1601', 'KSIM-3032_20261225T1030']) expect((await keysOf(other)).filter(k => pattern.test(k)), String(other)).toEqual([]);
+    for (const bad of ['', null, '*', 'KSIM-3063_*', 'KSIM-3063']) expect(() => runKeysPattern(bad), String(bad)).toThrow('run_id_invalid');
   });
   it('a count at the cap is missing, not too low; the cap is far above a day of one operator', async () => {
     const { counters } = world({ limits: { ...COUNTER_LIMITS, cap: 3 } });

@@ -2299,9 +2299,11 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 
   Without seed 3301, which a test had replayed once in memory (only its row count seen): precision 87.5 % (missed), lookalikes 0.42 %, recall 87.5 %. Of the honest groups, shared kiosks (6.3 % of their checkouts raised) and offices (2.8 %) were flagged most; offices were 6 of the 7 honest groups wrongly found as farms. Full reports and every limit: `backend/evaluation/kya/reports/` and `/kya/benchmark`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent.
 - **Migration 032** (`backend/shared/common/migrations/032-kya-behaviour.pg.sql`): `kya_behaviour`, `kya_campaigns`, `kya_reputation_events`. Without it K3 alone is OFF `migration_032_missing` (K1 and K2 go on) and its routes answer 503 with `migrationRequired`.
-- **Env:** `KYA_INTELLIGENCE` (default on; `false` → OFF `disabled_by_env`; needs verification, else `verification_off`). The model also needs `TRITON_URL` and the placed files; the graph needs `GRAPH_BACKEND=neo4j` (farms are found without it). A broken K3 config switches off K3 alone (`config_invalid:<code>`).
+- **Env:** `KYA_INTELLIGENCE` (default on; `false` → OFF `disabled_by_env`; needs verification, else `verification_off`). The model also needs `TRITON_URL` and the placed files; `KYA_MODEL_TIMEOUT_MS` (5–50, default 50) can only shorten the wait for it; the graph needs `GRAPH_BACKEND=neo4j` (farms are found without it). A broken K3 config switches off K3 alone (`config_invalid:<code>`).
+- **Runs from before K3 are left alone** (`services/kya/behaviour/earlier-runs.js`): a run without a `kya_behaviour` row (`KSIM-3030_…`, `KSIM-3032_…`) gets no reputation event, summary, recommendation, farm or behaviour row, also when its events are delivered again. Live rows (no run id) are always handled. An operator of a run is not recomputed merely because a day has passed; live ones are, daily.
+- **One change outside KYA:** `services/ato/campaigns/redis-counter-store.js` takes an optional `bound` (a count that ends at the event's own time). Only KYA passes it; without it ATO and Payments send the same Redis commands and get the same counts as before.
 - **What runs:**
-  - **Behaviour** (`services/kya/behaviour/`): one `kya_behaviour` row per verified checkout that Payments takes: 39 features from Redis counters and stored facts, the abuse families met, and, when the model is served, its score. Checkouts in a currency Payments does not take are not observed.
+  - **Behaviour** (`services/kya/behaviour/`): one `kya_behaviour` row per verified checkout that Payments takes: 15 features from Redis counters and stored facts, the abuse families met, and, when the model is served, its score. Checkouts in a currency Payments does not take are not observed.
   - **Farms** (`services/kya/farms/`, rule `kya-farm-v2` + `kya-behaviour-v2`): every 5 minutes. A farm is one operator's principals linked by a shared card, device or address who meet an abuse family (card testing, scalping, promo abuse, reselling). Rows of different runs are never linked. A farm with no new evidence for 24 h closes.
   - **Reputation** (`kya-reputation-v1`): every 5 minutes. 0–100 over 90 days, half-life 30 days; under 20 checkouts an operator is **Unrated**; under 40 a restriction is **recommended** (policy `TS-KYA-RESTRICT`, at most one per 24 h).
   - **Model `kya-risk-v1`** (`services/kya/model/`): trained on simulator data; the committed staging copy is `backend/ml-training/kya/artifacts/kya-risk-v1/`. The gateway serves only the placed copy `backend/ml-training/model-repository/kya-risk-v1/` (copy the folder, restart Triton). Without it rows have no score and `/status` says why. It mostly misses a kind of farm it never trained on (recall 6–30 % when left out).
@@ -2311,14 +2313,23 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Live run (controller): `npm run kya:simulate -- --seed 3060 --profile k2 --commerce --speed 10 --reviewer-tokens <fileA>,<fileB>`, gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`. Cleanup as for K2, both domains.
   - Smoke runs (write nothing): `npm run kya:evaluate-farms -- --seeds 1801`, `npm run kya:benchmark -- --seeds 1801 --configs rules,rules_farms`.
   - Model: `npm run kya:export-training`, then `python3 backend/ml-training/kya/kya_train.py`.
-  - Seeds: live 3060, integration 3063, smoke 9331.
+  - Seeds: live 3060, integration 3063, smoke 9331. The simulator refuses the model's training seeds 4001–4080.
 - **Known limits:**
   - Farms: the rule assumes people have a device of their own (agents in one shared cloud browser do not); honest IT procurement, charities, schools, student halls, travel desks and dropshippers can look like farms; a farm with one address mostly escapes. On seeds not used for choosing the rule, expect precision about 0.91 and recall about 0.72, less when honest groups share two addresses often (0.78–0.89).
   - Live, a checkout can be scored before the evidence of earlier ones is there; late events are not counted in the windows.
-  - The run cleanup leaves the run's Redis counter keys to their TTL.
+  - A cleanup by the command line leaves the run's counters in Redis until their TTL (at most 7 days and an hour); only the integration suite removes its own.
+  - No retention for `kya_behaviour`, `kya_reputation_events` and live Neo4j nodes: they grow until somebody deletes them.
+  - A run whose first checkout reaches the observer more than 20 minutes after it was signed is taken for one from before K3 and is not observed.
+  - Parked in the final review:
+    - When the stored farms cannot be read, the retry can leave a whole chunk of operators for the next tick.
+    - Matching very long farm histories does not yield to the event loop (52 farms of 5,000 members: 105–175 ms).
+    - Checkouts waiting for the model count toward the 16 places of the observer, so a burst can lose numbers.
+    - A model update that never settles keeps its scoring place until a restart (visible as `model_places_taken`).
+    - The sample guard of the training tools does not cover `--candidate`.
+    - `labelledRowsOf` in the sealed `evaluation/kya/farm-dev.js` does not check its seeds.
   - The farm and reputation pages need K3 running; the benchmark reports are readable while it is off, except without migration 032.
   - A reputation recommendation is held back for 24 h after one from failed checks; the reputation card says so.
-- **Tests:** unit as for K2 (`backend/services/kya`, `backend/agents/core/agent-identity`, `backend/evaluation/kya` and the K2 list). Integration (controller only, gateway stopped, 40 policies, migrations 030–032, Postgres, Kafka, Redis, Neo4j): `npm run test:integration:kya` runs K1, K2 and `backend/gateway/__tests__/kya-3.integration.js` (seed 3063). Its run is compressed and says nothing about accuracy. The registry holds **40 policies** (35 + 5 KYA).
+- **Tests:** unit as for K2 (`backend/services/kya`, `backend/agents/core/agent-identity`, `backend/evaluation/kya` and the K2 list). Integration (controller only, gateway stopped, 40 policies, migrations 030–032, Postgres, Kafka, Redis, Neo4j): `npm run test:integration:kya` runs K1, K2 and `backend/gateway/__tests__/kya-3.integration.js` (seed 3063). Its run is compressed and says nothing about accuracy: an honest household or office in a farm is printed as a `FINDING` and fails nothing; a farm record or index entry that the rule does not give on the same rows fails it. The registry holds **40 policies** (35 + 5 KYA).
 - **Real results (8b, live):**
 
   | Measurement | Result |

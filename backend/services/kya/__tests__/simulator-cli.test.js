@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { main, parseOptions, USAGE } from '../simulator/cli.js';
+import { TRAINING_SEEDS } from '../simulator/seed-rules.js';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { startOfflineGateway, EVAL_ADMIN_TOKEN, EVAL_REVIEWER_TOKENS } from '../../../evaluation/kya/replay.js';
 
@@ -168,4 +169,13 @@ describe('kya:simulate CLI, a whole run against an in-process gateway on a virtu
     expect(slow.err).toMatch(/^run_incomplete: .*lag_exceeded=\d/);
     expect(JSON.parse(slow.out.split('\n')[1]).maxLagMs).toBeGreaterThanOrEqual(900);
   }, 30000);
+});
+
+describe('the training seeds of kya-risk-v1', () => {
+  it('4001-4080 are refused for a run, and nothing beside them', () => {
+    expect(TRAINING_SEEDS).toEqual({ from: 4001, to: 4080 });
+    for (const seed of ['4001', '4040', '4080']) expect(() => parseOptions({ seed, 'dry-run': true }), seed).toThrow('seed_reserved_for_k2_k4');
+    for (const seed of ['4000', '4081']) expect(parseOptions({ seed, 'dry-run': true }).seed).toBe(Number(seed));
+    expect(USAGE).toContain('4001-4080');
+  });
 });

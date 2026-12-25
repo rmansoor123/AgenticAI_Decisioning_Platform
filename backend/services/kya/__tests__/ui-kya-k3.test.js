@@ -9,6 +9,7 @@ import { benchmarkReports } from '../benchmark-reports.js';
 globalThis.React = React;
 const { farmReason, errorText, FARM_SHADOW } = await import('../../../../src/components/kya/kyaFormat.js');
 const { default: AgentFarms } = await import('../../../../src/pages/kya/AgentFarms.jsx');
+const { default: KyaLoadError } = await import('../../../../src/components/kya/KyaLoadError.jsx');
 const { default: FarmTable } = await import('../../../../src/components/kya/farms/FarmTable.jsx');
 const { FarmFacts } = await import('../../../../src/components/kya/farms/FarmDetail.jsx');
 const { default: FarmGraph } = await import('../../../../src/components/kya/farms/FarmGraph.jsx');
@@ -52,6 +53,10 @@ describe('Agent Farms', () => {
     expect(t).toContain('no new evidence for 24 h');
     expect(text(FarmTable, { farms: [], onSelect: () => {} })).toContain('No agent farms');
   });
+  it('a farm that was merged says into which one', () => {
+    const t = text(FarmTable, { farms: [{ ...FARM, status: 'CLOSED', closedReason: 'superseded', supersededBy: `KFM-${'D'.repeat(16)}` }], onSelect: () => {} });
+    expect(t).toContain(`closed: merged into another farm (KFM-${'D'.repeat(16)})`);
+  });
   it('the detail: each condition beside its threshold, honest businesses named, nothing blocked', () => {
     const t = text(FarmFacts, { f: DETAIL });
     expect(t).toContain(FARM_SHADOW);
@@ -60,7 +65,7 @@ describe('Agent Farms', () => {
     expect(t).toMatch(/charities/);
     expect(t).toMatch(/schools/);
     expect(t).toMatch(/shared cloud browser|share one cloud browser/);
-    expect(t).toMatch(/highest value/i);
+    expect(t).toMatch(/highest value of each measure at the checkouts that met a condition set/i);
     expect(t).toContain('…abcd');
     expect(t).toContain('6 more not shown');
   });
@@ -77,6 +82,12 @@ describe('Agent Farms', () => {
   it('strings render as text', () => {
     const evil = '<img src=x onerror=alert(1)>';
     for (const out of [html(FarmTable, { farms: [{ ...FARM, operatorId: evil, closedReason: evil }], onSelect: () => {} }), html(FarmFacts, { f: { ...DETAIL, members: [evil], agentIds: [evil] } })]) expect(out).not.toContain('<img');
+  });
+  it('K3 off (503) and a wrong token are said in words, with a way to try again', () => {
+    const shown = (error) => text(KyaLoadError, { error: errorText(error), stale: false, busy: false, onRetry: () => {} });
+    expect(shown(Object.assign(new Error('migration_032_missing'), { status: 503, migrationRequired: true }))).toContain('apply migration 032');
+    expect(shown(Object.assign(new Error('intelligence_off:disabled_by_env'), { status: 503 }))).toContain('Behaviour, farms and reputation are off');
+    expect(shown(Object.assign(new Error('x'), { status: 401, adminRequired: true }))).toContain('admin token is missing or was rejected');
   });
   it('API refusals become sentences', () => {
     const e = (message, migrationRequired) => Object.assign(new Error(message), { status: 503, migrationRequired });
@@ -144,6 +155,16 @@ describe('KYA Benchmark', () => {
     expect(t).toMatch(/proves nothing/);
     expect(t).toMatch(/adds no enforcement/);
     expect(t).toContain('model not placed');
+  });
+  it('kinds left out of training: the trainer\'s test split, named, under a heading of its own and not as held-out', () => {
+    const headings = [...html(BenchmarkBody, { data }).matchAll(/<section.*?<h2[^>]*>(.*?)<\/h2>(.*?)<\/section>/gs)];
+    const [own, ...more] = headings.filter(([, , body]) => body.includes('Recall when left out of training'));
+    expect(more).toEqual([]);
+    expect(own[1]).not.toMatch(/held-out/i);
+    expect(text(BenchmarkBody, { data })).toContain(held.leaveOneFarmKindOut.source.replace(/&/g, '&amp;'));
+  });
+  it('the money goal says "at least", as it was judged', () => {
+    expect(t).toContain('at least USD 0.00 (what the K2 rules stop)');
   });
   it('a report that is missing, and no admin token', () => {
     expect(text(BenchmarkBody, { data: { reports: [{ id: 'held_out', available: false }], model: data.model } })).toContain('not available');

@@ -162,6 +162,20 @@ export class KyaStore {
     assertTimeoutMs(timeoutMs);
     return (await this._read(this.getDb().query(this.table, `data->>'${field}' = ?`, [value], max), timeoutMs, watch)).length;
   }
+  /** How many rows have this value. Counted by the database where it can, as below. */
+  async countWhere(field, value, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
+    assertField(field);
+    if (!isText(value)) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const db = this.getDb();
+    const where = `data->>'${field}' = ?`;
+    if (typeof db.raw !== 'function') return (await this._read(queryAllWhere(db, this.table, where, [value], (r) => r[field] === value), timeoutMs, watch)).length;
+    const rows = await this._read(db.raw(`SELECT COUNT(*)::int AS n FROM ${this.table} WHERE ${where}`, [value]), timeoutMs, watch);
+    if (!Number.isSafeInteger(rows?.[0]?.n)) refuse('kya_query_invalid');
+    return rows[0].n;
+  }
+  /** Whether the run has a row here. */
+  async hasRun(runId, opts) { return (await this.countUpTo('runId', runId, 1, opts)) > 0; }
   async listSince(sinceIso, limit = 20000, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
     if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);

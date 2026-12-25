@@ -12,9 +12,10 @@
  * hand-over, Payments ingestion and behaviour observer, in this process, on consumer groups of its own and under TEST-ONLY hash
  * keys. The farm job runs once, for this run only (scopeRunId). The reputation service's tick is never run: it covers every
  * run; only this run's operators are recomputed. Such a compressed run shows that the parts work together and says NOTHING
- * about accuracy. "No household or office member" is a property of the rule that the offline evaluation did not fully meet
- * (precision 0.85 held-out, offices the main false farm): if that assertion alone fails, it is a detection finding, not a
- * wiring fault.
+ * about accuracy. An honest household or office in a farm is a property of the rule (precision 0.85 held-out, offices the main
+ * false farm): it is printed as a finding and fails nothing (ruling S33). What fails is a farm record or an index entry that the rule
+ * does not give on the same rows. Verified checkouts without a behaviour row are allowed only as far as the observer and Payments' guard
+ * counted them.
  *
  * Next to data that must survive: preconditions are proven and the start state recorded before the first row is written; every
  * row carries the run id; afterAll removes the run (rows, Neo4j nodes, Redis counter keys) also after a failure. Policies, modes,
@@ -38,7 +39,7 @@ import { assertK3Seed, KYA_K3_SEEDS } from '../../evaluation/kya/seeds.js';
 import { snapshotSafety, countTables, stripProductionEvidence, stable } from '../../services/ato/__tests__/helpers/stack.js';
 import { buildKyaServices, buildKyaVerification } from '../../services/kya/services.js';
 import { buildKyaIntelligence } from '../../services/kya/behaviour/compose.js';
-import { KYA_COUNTER_PREFIX, scopeOf } from '../../services/kya/behaviour/counters.js';
+import { runKeysPattern } from '../../services/kya/behaviour/counters.js';
 import { loadIngressConfig } from '../../services/kya/boot.js';
 import { KyaStreamMonitor } from '../../services/kya/monitor.js';
 import { SWEEP_SCAN, SWEEP_WINDOW_MS } from '../../services/kya/verification-service.js';
@@ -49,6 +50,7 @@ import { createKyaAnalystRouter } from '../../services/kya/analyst-api.js';
 import { createKyaStores } from '../../services/kya/stores.js';
 import { KYA_MODEL_POLICY_ID, KYA_POLICY_IDS } from '../../services/kya/policies/kya-pack.js';
 import { KYA_GRAPH_LABELS } from '../../services/kya/farms/graph.js';
+import { isOwnCheckout } from '../../services/kya/behaviour/facts.js';
 import { PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_ISSUER_TOPIC, KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, SIM_RUN_ID_RE } from '../../services/kya/constants.js';
 import { planK2Run } from '../../services/kya/simulator/plan-k2.js';
 import { createHandOvers } from '../../services/kya/simulator/payment-event.js';
@@ -65,6 +67,7 @@ import { createPaymentsIngestion } from '../../services/payments/ingestion.js';
 import { PAYMENTS_TABLES, PREVENTION_TABLES, DISPUTE_TABLES, INTELLIGENCE_TABLES } from '../../services/payments/tables.js';
 import { cleanupRun as cleanupPayments, countRunRows as countPayments, RUN_TABLES as PAYMENTS_RUN_TABLES } from '../../services/payments/simulator/cleanup.js';
 import { assertGatewayStopped } from '../../services/payments/__tests__/helpers/gateway-guard.js';
+import { accountForRows, farmContradictions } from './helpers/kya-3-checks.js';
 
 const SUITE = 'kya-3.integration';
 const SEED = assertK3Seed(KYA_K3_SEEDS.integration, 'integration');   // fixed: no variable can point this suite elsewhere
@@ -87,7 +90,8 @@ const COUNTED_TABLES = Object.freeze([...new Set([...KYA_ROWS, ...Object.keys({ 
   'financial_ledger', 'cases', 'auth_events', 'ato_actions', 'ato_campaigns', 'sellers', 'safety_verdicts', 'safety_audit_log'])]);
 const PAYMENTS_KEPT_RUNS = Object.freeze(['PSIM-1616_20261216T2231', 'PSIM-2626_20261217T0337', 'PSIM-3636_20261218T0139', 'PSIM-4646_20261220T2052']);
 const HOUSEHOLD_AND_OFFICE = Object.freeze(['household', 'office']);
-const COUNTER_KEYS = `${KYA_COUNTER_PREFIX}:*:key:${scopeOf(RUN_ID)}|*`;
+const COUNTER_KEYS = runKeysPattern(RUN_ID);
+const DEL_BATCH = 500;
 const FULL_HASH = /k(?:pr|in|dv|ds|ir|pm|cp|ln|rg|dm|nc|ip|kh)_[a-p]{9,}/;
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -117,12 +121,17 @@ const rowsOf = (table) => queryAllByRun(db(), table, RUN_ID);
 
 /** The run's counter keys, by SCAN (never KEYS). */
 async function counterKeys() {
-  const found = []; let cursor = '0';
+  const found = new Set(); let cursor = '0';   // SCAN can give a key twice
   do {
     const [next, keys] = await getRedisClient().scan(cursor, 'MATCH', COUNTER_KEYS, 'COUNT', 1000);
-    cursor = next; found.push(...keys);
+    cursor = next; for (const key of keys) found.add(key);
   } while (cursor !== '0');
-  return found;
+  return [...found];
+}
+async function deleteKeys(keys) {
+  let deleted = 0;
+  for (let i = 0; i < keys.length; i += DEL_BATCH) deleted += await getRedisClient().del(...keys.slice(i, i + DEL_BATCH));
+  return deleted;
 }
 async function graphNodes() {
   const session = getNeo4jDriver().session();
@@ -226,6 +235,14 @@ async function waitStable(ms = 90000) {
 
 const operatorStatuses = async () => Object.fromEntries((await rowsOf('kya_operators')).map(o => [o.operatorId, o.status]));
 const verifiedRows = async () => (await rowsOf('kya_verifications')).filter(v => v.result === 'verified');
+/** What became of the hand-over of a request, or 'missing'. */
+const handoffOf = (requestId) => handoffs.get(outcomes.find(o => o.requestId === requestId)?.stepId)?.status ?? 'missing';
+/** The verified checkouts that Payments was given, their behaviour rows, and what the services say of the missing ones. */
+async function readObserved() {
+  const taken = (await verifiedRows()).filter(v => handoffOf(v.requestId) === 'submitted').map(v => v.checkoutId);
+  const rows = await rowsOf('kya_behaviour');
+  return { taken, rows, account: accountForRows({ taken, rows, observer: intelligence.observer.status(), payments: ingestion.status() }) };
+}
 
 async function setUp() {
   await checkPreconditions();
@@ -272,7 +289,12 @@ async function setUp() {
   handoffs = new Map(handOvers.handoffs);
   await awaitSettlement({ getDb: getDbOps, runId: RUN_ID, requestIds: outcomes.filter(o => handoffs.get(o.stepId)?.issuer).map(o => o.requestId), pause: () => sleep(LOG_SETTLE_MS) });
   const submitted = [...handoffs.values()].filter(h => h.status === 'submitted').length;
-  const stored = await until(async () => { goOn(); return (await rowsOf('pay_checkouts')).filter(r => r.issuer).length >= submitted && (await rowsOf('kya_behaviour')).length >= submitted; }, 180000, 2000);
+  // only a verified checkout is observed, so the refused ones among the submitted never get a row. First Payments has to have asked about all of them
+  const stored = await until(async () => {
+    goOn();
+    if ((await rowsOf('pay_checkouts')).filter(r => r.eventId && r.issuer).length < submitted) return false;
+    return intelligence.observer.status().pending === 0 && (await readObserved()).account.unexplained === 0;
+  }, 180000, 2000);
   say(`run ${RUN_ID}: ${outcomes.length} requests, ${submitted} handed over, rows ${stored ? 'complete' : 'INCOMPLETE'}, observer ${JSON.stringify(intelligence.observer.status())}`);
 
   statusesBeforeJobs = await operatorStatuses();
@@ -300,7 +322,7 @@ async function removeRun() {
     }
     // the KYA cleanup leaves the counters to their TTL; this suite removes its own
     const keys = await counterKeys();
-    if (keys.length) deleted.redis_keys = (deleted.redis_keys ?? 0) + await getRedisClient().del(...keys);
+    if (keys.length) deleted.redis_keys = (deleted.redis_keys ?? 0) + await deleteKeys(keys);
     await sleep(LOG_SETTLE_MS);
     const left = { kya: await countKya({ getDb: getDbOps, runId: RUN_ID }), payments: await countPayments({ getDb: getDbOps, runId: RUN_ID }), keys: (await counterKeys()).length, nodes: await graphNodes() };
     if (allZero(left.kya) && allZero(left.payments) && left.keys === 0 && left.nodes === 0) return deleted;
@@ -345,33 +367,42 @@ describe('KYA K3 on the production stack', () => {
     expect([now.modes, now.manifests, now.controls]).toEqual([before.modes, before.manifests, before.controls]);
   });
 
-  it('2. one behaviour row for every verified checkout Payments took; the others are only in a currency it does not take', async () => {
-    const stepOf = new Map(outcomes.map(o => [o.requestId, o.stepId]));
+  it('2. a behaviour row for every verified checkout Payments took, but for those the services say they left out; the others are only in a currency it does not take', async () => {
     const verified = await verifiedRows();
-    const statusOf = (v) => handoffs.get(stepOf.get(v.requestId))?.status ?? 'missing';
-    expect([...new Set(verified.map(statusOf))].filter(s => s !== 'submitted' && s !== 'currency_unsupported')).toEqual([]);
-    const taken = verified.filter(v => statusOf(v) === 'submitted');
-    const rows = await rowsOf('kya_behaviour');
-    expect(rows.map(r => r.checkoutId).sort()).toEqual(taken.map(v => v.checkoutId).sort());
-    say(`behaviour rows ${rows.length}: ${JSON.stringify(rows.reduce((n, r) => ({ ...n, [r.status]: (n[r.status] ?? 0) + 1 }), {}))}`);
+    expect([...new Set(verified.map(v => handoffOf(v.requestId)))].filter(s => s !== 'submitted' && s !== 'currency_unsupported')).toEqual([]);
+    const { taken, rows, account } = await readObserved();
+    const statuses = rows.reduce((n, r) => ({ ...n, [r.status]: (n[r.status] ?? 0) + 1 }), {});
+    say(`behaviour rows ${rows.length} of ${taken.length} verified checkouts: ${JSON.stringify(statuses)}; missing ${account.missing}, counted by the services ${JSON.stringify(account.reasons)}`);
+    expect(taken.length).toBeGreaterThan(0);
+    expect(account).toMatchObject({ foreign: 0, unexplained: 0 });
+    expect(new Set(rows.map(r => r.checkoutId)).size).toBe(rows.length);
+    expect(statuses.ok ?? 0).toBeGreaterThan(0);
     const model = intelligence.model.status();
     if (model.enabled) expect(rows.filter(r => r.model?.status === 'ok').length).toBeGreaterThan(0);
     else say(`model not used: ${model.reason}`);
   });
 
-  it('3. farms are opened, and no household or office member is in one', async () => {
+  it('3. farms are opened, and every farm record and index entry is what the rule gives on the same rows; honest members are a finding', async () => {
     const campaigns = await rowsOf('kya_campaigns');
-    expect(campaigns.filter(c => c.status === 'ACTIVE').length).toBeGreaterThan(0);
+    const rows = await rowsOf('kya_behaviour');
     const labels = new Map(plan.labels.map(l => [l.stepId, l.kind]));
     const stepOf = new Map(outcomes.map(o => [o.requestId, o.stepId]));
     const kindsOf = new Map();
-    for (const r of await rowsOf('kya_behaviour')) {
+    for (const r of rows) {
       if (!kindsOf.has(r.principalKey)) kindsOf.set(r.principalKey, new Set());
       kindsOf.get(r.principalKey).add(labels.get(stepOf.get(r.requestId)));
     }
-    const members = campaigns.flatMap(c => [...c.members, ...(c.pastMembers ?? [])]);
-    say(`farms ${campaigns.length}: ${JSON.stringify(campaigns.map(c => ({ families: c.families, kinds: [...new Set(c.members.flatMap(m => [...(kindsOf.get(m) ?? [])]))] })))}`);
-    expect(members.filter(m => HOUSEHOLD_AND_OFFICE.some(k => kindsOf.get(m)?.has(k)))).toEqual([]);
+    const declinedOf = new Map((await rowsOf('pay_checkouts')).filter(c => isOwnCheckout(c) && typeof c.issuer?.decision === 'string').map(c => [c.checkoutId, c.issuer.decision === 'declined']));
+    const status = intelligence.farms.status();
+    const { expected, contradictions } = farmContradictions({
+      rows, declinedOf, campaigns, activeFarmOf: (q) => intelligence.farms.activeFarmOf(q), config: intelligence.farms.config, nowIso: status.lastTickAt, kindsOf
+    });
+    say(`farms ${campaigns.length} stored, ${expected} by the rule on the same rows: ${JSON.stringify(campaigns.map(c => ({ families: c.families, kinds: [...new Set(c.members.flatMap(m => [...(kindsOf.get(m) ?? [])]))] })))}`);
+    const honest = new Set(campaigns.flatMap(c => c.members).filter(m => HOUSEHOLD_AND_OFFICE.some(k => kindsOf.get(m)?.has(k))));
+    if (honest.size) say(`FINDING (detection, not wiring): ${honest.size} household or office member(s) in a farm`);
+    expect([status.failed, status.lastFailureCode]).toEqual([0, null]);
+    expect(contradictions).toEqual([]);
+    expect(campaigns.filter(c => c.status === 'ACTIVE').length, `the rule itself finds ${expected} on these rows; with 0 this is a detection finding`).toBeGreaterThan(0);
   });
 
   it('4. the farm job and the reputation changed no operator status; the pages get the farms without a full hash', async () => {
@@ -382,13 +413,15 @@ describe('KYA K3 on the production stack', () => {
     const [first] = JSON.parse(list.text).data.farms;
     const detail = await call(`/farms/${first.campaignId}`);
     const reputation = await call(`/operators/${first.operatorId}/reputation`);
-    expect([detail.status, reputation.status, (await call('/farms', null)).status]).toEqual([200, 200, 401]);
+    expect([detail.status, reputation.status, (await call('/farms', null)).status, (await call('/farms', `${ADMIN}x`)).status]).toEqual([200, 200, 401, 401]);
     for (const r of [list, detail, reputation]) expect(r.text).not.toMatch(FULL_HASH);
     expect(await graphNodes()).toBeGreaterThan(0);
   });
 
   it('5. cleanup: no row, counter key or graph node of the run is left; kept runs, tables, policies, modes and controls are as at the start', async () => {
+    expect((await counterKeys()).length, 'counter keys of the run before the cleanup').toBeGreaterThan(0);   // else "none left" would prove nothing
     const deleted = await removeRun();
+    expect(deleted.redis_keys).toBeGreaterThan(0);
     await assertAsAtStart();
     cleaned = true;
     say(`cleanup ${JSON.stringify(deleted)}; ${audits.length} audit entries captured, none stored`);
