@@ -10,7 +10,7 @@ const ok = {
   reservation: 'settled', compared: { amount: 'same', currency: 'same', counterparty: 'same', account: 'same' }
 };
 const refused = { scope: 'out_of_scope', reservation: 'none', compared: { amount: 'same', currency: 'same', counterparty: 'not_compared', account: 'same' }, hijackSignal: null, hijackGap: 'not_checked' };
-const NO_TRACE = 'no trace of manipulation found; the detector found 0 of 24 in its held-out test';
+const NO_TRACE = 'no trace of manipulation found; the detector kya-hijack-v2 found 0 of 24 in its held-out test';
 const propose = (change) => proposeLiability({ ...ok, ...change });
 const codesOf = (list) => list.map(x => x.code);
 

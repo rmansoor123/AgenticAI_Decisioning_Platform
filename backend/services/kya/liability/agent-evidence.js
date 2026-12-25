@@ -18,9 +18,10 @@ import { REQUEST_ID_RE } from '../constants.js';
 
 /** K2 levels: 1 = unusual intent only, 2 and 3 = the agent read an injected page or bought where a flagged page sent it. */
 export const HIJACK_LEVEL_MIN = 2;
-/** The detector whose result the findings quote, and the one in use (plan K5): its layers and thresholds are the same, the page classifier
- *  only adds to them, so what a row of either says is worth no less than the quoted number. */
-const DETECTORS = [LIABILITY_RULES.detector.version, HIJACK_CONFIG.version];
+/** The detector whose held-out figure the findings quote, and the one in use (plan K5): the same layers and thresholds, and the page
+ *  classifier beside them. Rows of both count alike; the figure is the first one's only, so a row of the other names its version. */
+const QUOTED = LIABILITY_RULES.detector.version;
+const DETECTORS = [QUOTED, HIJACK_CONFIG.version];
 const BAD_SIGNATURE = ['signature_invalid', 'keyid_mismatch', 'content_digest_mismatch', 'key_not_found', 'unknown_key'];
 const DEAD_KEY = ['key_revoked', 'key_expired', 'key_not_yet_valid', 'key_rotated_out', 'key_not_active'];
 /** Policy refusals whose paid counterparty is compared with the signed list too (U25); of another agent's mandate the list says nothing here. */
@@ -141,7 +142,7 @@ function refusalConfirmed({ mandate, doc, request, codes, amountCents, currency 
 function manipulationOf(verification) {
   const h = verification?.hijack;
   const unusualIntent = INTENT_SIGNALS.some(s => h?.signals?.includes(s));
-  const answer = (hijackSignal, hijackGap = null) => ({ hijackSignal, hijackGap, unusualIntent });
+  const answer = (hijackSignal, hijackGap = null) => ({ hijackSignal, hijackGap, unusualIntent, ...(DETECTORS.includes(h?.version) && h.version !== QUOTED ? { detector: h.version } : {}) });
   if (verification?.result !== 'verified' || !h) return answer(null, 'not_checked');
   if (!DETECTORS.includes(h.version) || !Number.isInteger(h.level) || h.level < 0) return answer(null, 'incomplete');
   if (h.level >= HIJACK_LEVEL_MIN) return answer(true);

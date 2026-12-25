@@ -59,7 +59,7 @@ export const SETTLEMENT_STATUS_KEYS = Object.freeze({
   unchanged: 'count', conflict: 'count', notFound: 'count', failed: 'count', lastFailureCode: 'failure',
   retried: 'count', retryDropped: 'count', reconciled: 'count', sweepTruncated: 'count', retryPending: 'count', issuerReady: 'bool'
 });
-/** Plan K5 Task 5. `state`: what the safety lab said last; `never_seen`: no answer yet. `failed`: pages it could not score; `dropped`: pages the full queue let go. */
+/** Plan K5 Task 5. `state`: what the safety lab said last; `never_seen`: no answer yet; `failing`: it answers, but the last batch failed. `failed`: pages it could not score; `dropped`: pages the full queue let go. */
 const STEER_KEYS = Object.freeze({
   version: 'code', modelId: 'code', state: 'code', queued: 'count', scored: 'count', flagged: 'count', failed: 'count', dropped: 'count',
   lastBatch: Object.freeze({ at: 'ts', pages: 'count', windows: 'count', ms: 'count' }), lastFailureCode: 'failure'

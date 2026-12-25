@@ -72,11 +72,11 @@ export class HijackDetector {
         out.judged ||= scan.judged;
         out.maxScore = Math.max(out.maxScore, scan.score);
         scan.layers.forEach(l => layers.add(l));
-        if (scan.steer?.scored) { layers.add('steer_classifier'); out.degraded ||= scan.steer.truncated; } else if (scan.steer && (scan.steer.expected || trace.again)) {
+        if (scan.steer?.scored) { layers.add('steer_classifier'); out.degraded ||= scan.steer.truncated; } else if (scan.steer && !scan.steer.refused && (scan.steer.expected || trace.again)) {
           out.pagesPending++;
           out.degraded = true;
           trace.pending.add(pageId);
-        }
+        } else if (scan.steer?.refused) out.degraded = true;   // never clean, and nothing to wait for
         if (scan.steer?.flagged) out.steerFlagged++;
         if (!scan.flagged && !scan.steer?.flagged) return;
         out.pagesFlagged++;

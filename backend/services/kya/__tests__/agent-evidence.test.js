@@ -213,6 +213,18 @@ describe('signs of manipulation', () => {
       verification.hijack.level = 2; expect(await rule(), version).toBe('hijack_suspected');
     }
   });
+  it('the held-out figure is given to its own version only; a row of the detector in use says that it has none yet', async () => {
+    const textsOf = (f) => [f.text, f.limits.find(l => l.code === 'no_manipulation_trace_found').text];
+    Object.assign(verification.hijack, { version: LIABILITY_RULES.detector.version, level: 0, degraded: false });
+    const older = await finding();
+    for (const t of textsOf(older)) { expect(t).toContain('the detector kya-hijack-v2 found 0 of 24 in its held-out test'); expect(t).not.toMatch(/v3/); }
+    expect((await evidence.forLiability(input())).facts).not.toHaveProperty('detector');   // the digest of an older case stays
+    verification.hijack.version = HIJACK_CONFIG.version;
+    const newer = await finding();
+    for (const t of textsOf(newer)) expect(t).toContain('the held-out figure of the detector kya-hijack-v3 is not measured yet; the one before it, kya-hijack-v2, found 0 of 24 in its own');
+    const { text: _a, limits: a, ...rest } = older; const { text: _b, limits: b, ...same } = newer;
+    expect([same, codesOf(b)]).toEqual([rest, codesOf(a)]);
+  });
   it('the later assessment is no evidence', async () => {
     const before = await evidence.forLiability(input());
     verification.hijackLater = { ...verification.hijack, level: 3, signals: ['page_injection', 'page_counterparty_match'], reason: 'scored' };

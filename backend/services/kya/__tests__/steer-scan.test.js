@@ -136,8 +136,8 @@ describe('what goes wrong', () => {
     expect(w.steer.status()).toMatchObject({ queued: 0, scored: 1, failed: 1, lastFailureCode: 'invalid_input' });
   });
   it.each([
-    ['unreachable', 'unreachable', false], ['timeout', 'unreachable', false], ['http_500', 'unreachable', false], ['no_model', 'no_model', false], ['model_unavailable', 'no_model', false],
-    ['page_score_busy', 'never_seen', true], ['admission_refused', 'never_seen', true], ['page_score_timeout', 'never_seen', true]
+    ['unreachable', 'unreachable', true], ['shutting_down', 'unreachable', true], ['no_model', 'no_model', false], ['model_mismatch', 'model_mismatch', false],
+    ['page_score_busy', 'never_seen', true], ['admission_refused', 'never_seen', true], ['circuit_open', 'never_seen', true]
   ])('%s: the pages stay queued; the state is %s', async (code, state, expected) => {
     const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a'));
     w.lab.answer = () => { throw labFault(code); };
@@ -145,6 +145,22 @@ describe('what goes wrong', () => {
     expect(w.steer.status()).toMatchObject({ state, queued: 1, scored: 0, failed: 0, lastFailureCode: code, lastBatch: null });
     expect((await w.scanner.scan(page('a'))).steer).toEqual({ scored: false, expected });
     expect((await w.stored('a')).steer).toBeUndefined();
+  });
+  it.each(['timeout', 'http_500', 'model_unavailable', 'page_score_timeout', 'invalid_input', 'invalid_response'])('%s, which a page may have caused: the lab counts as failing, the pages are still expected', async (code) => {
+    const w = steerWorld();
+    for (const n of ['a', 'b']) { await w.addPage(n); await w.scanner.scan(page(n)); }
+    w.lab.answer = () => { throw labFault(code); };
+    await w.batch();
+    expect(w.steer.status()).toMatchObject({ state: 'failing', queued: 2, scored: 0, failed: 0, lastFailureCode: code });
+    expect((await w.scanner.scan(page('a'))).steer).toEqual({ scored: false, expected: true });
+  });
+  it('a lab that was seen and then has no head: nothing is expected until it answers otherwise', async () => {
+    const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a')); await w.batch();
+    await w.addPage('b'); await w.scanner.scan(page('b'));
+    w.lab.answer = () => { throw labFault('no_model'); }; await w.batch();
+    expect((await w.scanner.scan(page('b'))).steer.expected).toBe(false);
+    w.lab.answer = () => { throw labFault('unreachable'); }; w.advance(MIN); await w.batch();
+    expect((await w.scanner.scan(page('b'))).steer.expected).toBe(true);
   });
   it('the wait grows from 30 seconds to 10 minutes, and a good batch ends it', async () => {
     const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a'));
@@ -182,7 +198,8 @@ describe('what goes wrong', () => {
     const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a'));
     w.lab.answer = () => ({ modelId: MODEL, headSha256: HEAD, results: results(page('a')) });
     await w.batch();
-    expect(w.steer.status()).toMatchObject({ queued: 1, scored: 0, lastFailureCode: 'invalid_response' });
+    expect(w.steer.status()).toMatchObject({ state: 'failing', queued: 0, scored: 0, failed: 1, lastFailureCode: 'invalid_response' });   // it was alone
+    expect((await w.stored('a')).steer).toBeUndefined();
   });
   it('a database that cannot store keeps the page queued and says nothing about the lab', async () => {
     const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a'));
@@ -203,12 +220,113 @@ describe('what goes wrong', () => {
     expect((await w.stored('a')).steer).toBeUndefined();
     expect(w.lab.batches).toHaveLength(1);
   });
+  it('a stop during the writes: no further page is written or read', async () => {
+    const w = steerWorld();
+    for (const n of ['a', 'b', 'c']) { await w.addPage(n); await w.scanner.scan(page(n)); }
+    const update = w.db.update; let writes = 0;
+    w.db.update = async (...a) => { writes++; w.steer.stop(); return update(...a); };
+    const locked = vi.spyOn(w.steer, 'locked');
+    await w.batch();
+    expect([writes, locked.mock.calls.length]).toEqual([1, 1]);
+  });
+  it('a stop while the page is read again: it is not written', async () => {
+    const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a'));
+    const usual = w.lab.pageScore;
+    w.lab.pageScore = async (pages) => {
+      const get = w.db.getById; w.db.getById = async (...a) => { const r = await get(...a); w.steer.stop(); return r; };
+      return usual(pages);
+    };
+    await w.batch();
+    expect((await w.stored('a')).steer).toBeUndefined();
+  });
   it('no page id and no text in the status, whatever the lab says', async () => {
     const w = steerWorld(); await w.addPage('a', 'SECRET words'); await w.scanner.scan(page('a'));
     w.lab.answer = () => ({ modelId: MODEL, headSha256: HEAD, results: [{ id: page('a'), error: 'SECRET words' }] });
     await w.batch();
     expect(JSON.stringify(w.steer.status())).not.toMatch(/SECRET|KPG-/);
     expect(w.steer.status().lastFailureCode).toBe('error');
+  });
+});
+
+describe('a page that spoils its batch', () => {
+  /** The lab fails as a whole for each batch that holds one of `bad`. */
+  const poisoned = (w, bad, code = 'page_score_timeout') => {
+    const usual = w.lab.pageScore;
+    w.steer.client = { pageScore: async (pages) => { const r = await usual(pages); if (pages.some(p => bad.has(p.id))) throw labFault(code); return r; } };
+  };
+  const fill = async (w, names) => { for (const n of names) { await w.addPage(n); await w.scanner.scan(page(n)); } };
+  const good = (n) => Array.from({ length: n }, (_, i) => `g${i}`);
+
+  it.each(['page_score_timeout', 'model_unavailable', 'timeout', 'http_500', 'invalid_input'])('%s: the batch is halved down to the page, all others are scored', async (code) => {
+    const w = steerWorld(); await fill(w, [...good(39), 'bad']); poisoned(w, new Set([page('bad')]), code);
+    const sizes = [];
+    for (let i = 0; i < 20 && w.steer.status().queued; i++) { await w.batch(); sizes.push(w.lab.batches.at(-1).length); w.advance(30000); }
+    expect(sizes).toEqual([40, 20, 10, 5, 2, 1, 1, 2, 4, 8, 16, 8]);   // the newest is the bad one: alone after 5 halvings, then back to the usual size
+    expect(w.steer.status()).toMatchObject({ queued: 0, scored: 39, failed: 1, state: 'ready' });
+    expect(w.steer.isOpen(page('bad'))).toBe(true);
+  });
+  it('several of them, looked at again and again and awaited by a checkout: every good page is scored in bounded time', async () => {
+    const w = steerWorld(); const names = good(100); const bads = [0, 1, 2, 3, 4].map(i => `bad${i}`);
+    await fill(w, names.flatMap((n, i) => (i % 20 === 10 ? [n, bads[(i - 10) / 20]] : [n]))); poisoned(w, new Set(bads.map(page)));
+    w.steer.waiting = () => new Set(bads.map(page));
+    let batches = 0;
+    while (w.steer.status().scored < 100 && batches < 300) {
+      await w.batch(); batches++; w.advance(240000);   // the longest a batch and the wait after it can take
+      for (const b of bads) await w.scanner.scan(page(b));
+    }
+    expect(w.steer.status().scored).toBe(100);
+    expect(batches).toBeLessThanOrEqual(5 * 16 + 3);
+  });
+  it('a page that failed alone comes after all others, also when a checkout waits for it, and never with them', async () => {
+    const w = steerWorld(); await fill(w, ['bad']); poisoned(w, new Set([page('bad')])); w.steer.waiting = () => new Set([page('bad')]);
+    await w.batch(); w.advance(FAILED_FOR_MS);
+    await fill(w, ['a', 'b', 'c', 'bad']);
+    for (let i = 0; i < 4; i++) { await w.batch(); w.advance(30000); }
+    expect(w.lab.batches.map(b => b.map(p => p.id))).toEqual([['bad'], ['c'], ['b', 'a'], ['bad']].map(b => b.map(page)));
+  });
+  it('long pages, of which only five fit, are halved from what was sent', async () => {
+    const w = steerWorld();
+    for (let i = 0; i < 6; i++) { await w.addPage(`l${i}`, LONG + i); await w.scanner.scan(page(`l${i}`)); }
+    w.lab.answer = () => { throw labFault('page_score_timeout'); };
+    for (let i = 0; i < 3; i++) { await w.batch(); w.advance(30000); }
+    expect(w.lab.batches.map(b => b.length)).toEqual([5, 2, 1]);
+  });
+  it.each(['no_model', 'page_score_busy', 'unreachable', 'model_mismatch', 'admission_refused', 'shutting_down', 'circuit_open'])('%s is not blamed on the pages: the size stays, none is put aside', async (code) => {
+    const w = steerWorld(); await fill(w, good(45)); w.lab.answer = () => { throw labFault(code); };
+    for (let i = 0; i < 8; i++) { await w.batch(); w.advance(FAILED_FOR_MS); }
+    expect(w.lab.batches.map(b => b.length)).toEqual(Array(8).fill(40));
+    expect(w.steer.status()).toMatchObject({ queued: 45, failed: 0 });
+  });
+  it('after an outage that looked like bad pages all of them are scored', async () => {
+    const w = steerWorld(); const names = good(60); await fill(w, names); w.lab.answer = () => { throw labFault('model_unavailable'); };
+    for (let i = 0; i < 80; i++) { await w.batch(); w.advance(30000); }
+    w.lab.answer = null; w.advance(FAILED_FOR_MS);
+    for (const n of names) await w.scanner.scan(page(n));
+    for (let i = 0; i < 10; i++) await w.batch();
+    expect(w.steer.status()).toMatchObject({ queued: 0, scored: 60, state: 'ready' });
+  });
+});
+
+describe('too many tokens', () => {
+  const refuse = (w) => { w.lab.answer = (pages) => ({ modelId: MODEL, headSha256: HEAD, results: pages.map(({ id }) => ({ id, error: 'too_many_tokens' })) }); };
+  it('is final for the text: stored without a score, never clean, never asked again, also after a restart', async () => {
+    const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a')); refuse(w); await w.batch();
+    const row = await w.stored('a');
+    expect(row.steer).toEqual({ version: 'kya-hijack-v3', modelId: MODEL, headSha256: HEAD, textHash: textHashOf('page a'), error: 'too_many_tokens', at: new Date(T0).toISOString() });
+    expect(isFlaggedPage(row, HIJACK_CONFIG)).toBe(false);
+    for (const again of [w, steerWorld({ db: w.db })]) {
+      again.advance(FAILED_FOR_MS);
+      expect((await again.scanner.scan(page('a'))).steer).toEqual({ scored: false, expected: false, refused: true });
+      expect([again.steer.status().queued, again.steer.isOpen(page('a'))]).toEqual([0, false]);
+    }
+    expect(w.steer.status()).toMatchObject({ scored: 0, failed: 1, lastFailureCode: 'too_many_tokens' });
+  });
+  it.each([['text', (r) => ({ ...r, text: 'other words' })], ['head', (r) => ({ ...r, steer: { ...r.steer, headSha256: 'f'.repeat(64) } })]])('another %s: asked again', async (_n, change) => {
+    const w = steerWorld(); await w.addPage('a'); await w.scanner.scan(page('a')); refuse(w); await w.batch();
+    await w.stores.pages.update(change(await w.stored('a')));
+    expect((await w.scanner.scan(page('a'))).steer).toEqual({ scored: false, expected: true });
+    w.lab.answer = null; await w.batch();
+    expect((await w.stored('a')).steer.score).toBe(0.1);
   });
 });
 

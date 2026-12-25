@@ -1,5 +1,5 @@
 // backend/services/kya/later-assessment.js — the second look at a verified checkout that was assessed while pages were not scored yet (plan
-// K5 Task 5). Once all its pages have a result, or after 30 minutes with what is known, the detector looks at the same pages again, and
+// K5 Task 5). Once all its pages have a result, or after 30 minutes of an answering lab with what is known, the detector looks at the same pages again, and
 // the row gets `hijackLater` beside `hijack`, once. Only the row and the policy action change: no risk event, no observer, nothing Payments
 // or the liability rules read. Waiting checkouts are kept in memory; after a start they are read from the rows of the last 24 hours.
 import { hijackTrace } from './hijack.js';
@@ -9,7 +9,7 @@ import { KYA_POLICY_IDS as P } from './policies/kya-pack.js';
 import { hijackOf } from './verification-service.js';
 import { withTimeout } from './timeouts.js';
 
-/** With pages still open the checkout waits this long, counted from its verification. */
+/** With pages still open the checkout waits this long, counted from its verification, or from when the lab answers (again). */
 export const WAIT_MS = 30 * 60000;
 /** An older checkout is left as it is. */
 export const LATER_WINDOW_MS = 24 * 3600 * 1000;
@@ -26,7 +26,7 @@ export class LaterAssessments {
   constructor({ stores, hijack, steer, executor, config, withLock, clock = Date.now }) {
     Object.assign(this, { stores, hijack, steer, executor, config, withLock, clock });
     this.stats = { scored: 0, waited: 0, raised: 0, expired: 0, dropped: 0, truncated: 0, failed: 0, lastFailureCode: null };
-    this.waiting = new Map();   // verification id -> { ts, madeAt, pages: Set of page ids, or null while not known, busy }
+    this.waiting = new Map();   // verification id -> { ts, madeAt, pages: Set of page ids, or null while not known, busy, triedAt }
     this.loaded = false;
     steer.waiting = () => new Set([...this.waiting.values()].flatMap(e => [...(e.pages ?? [])]));
   }
@@ -34,30 +34,32 @@ export class LaterAssessments {
   /** A stored verification; it waits when pages were pending. `pages`: their ids. */
   add(v, pages = null) {
     if (!(v.hijack?.pagesPending > 0) || v.hijackLater || this.waiting.has(v.verificationId)) return;
-    this.waiting.set(v.verificationId, { ts: Date.parse(v.ts), madeAt: Date.parse(v.createdAt), pages, busy: false });
+    this.waiting.set(v.verificationId, { ts: Date.parse(v.ts), madeAt: Date.parse(v.createdAt), pages, busy: false, triedAt: 0 });
     if (this.waiting.size <= MAX_LATER) return;
     this.waiting.delete(this.waiting.keys().next().value);
     this.stats.dropped++;
   }
 
-  /** Assesses the checkouts that are due, the longest wait first. Never throws. */
+  /** Assesses the checkouts that are due, the longest wait first; those that were tried in vain come last, so that they do not use up
+   *  the time of all others. Never throws. */
   async sweep({ stopped = () => false } = {}) {
     const started = this.clock();
     if (!this.loaded) await this._load(started);
-    for (const [id, entry] of [...this.waiting].sort(([, a], [, b]) => a.madeAt - b.madeAt)) {
+    for (const [id, entry] of [...this.waiting].sort(([, a], [, b]) => a.triedAt - b.triedAt || a.madeAt - b.madeAt)) {
       if (stopped() || this.clock() - started >= SWEEP_BUDGET_MS) return;
       if (entry.busy) continue;   // outlived its timeout
       if (started - entry.ts > LATER_WINDOW_MS) { this.waiting.delete(id); this.stats.expired++; continue; }
-      const waited = started - entry.madeAt >= WAIT_MS;
+      const waited = started - Math.max(entry.madeAt, this.steer.answeringSince) >= WAIT_MS;
       if (!waited && entry.pages && [...entry.pages].some(p => this.steer.isOpen(p))) continue;
       entry.busy = true;
+      entry.triedAt = started;
       const work = this._assess(id, entry, waited).finally(() => { entry.busy = false; });
       try { await withTimeout(work, ONE_TIMEOUT_MS, 'verification_timeout'); } catch (err) { this._failed(err); }
     }
   }
   async _load(now) {
     try {
-      const { rows, truncated } = await this.stores.verifications.listDegradedSince(new Date(now - LATER_WINDOW_MS).toISOString(), LATER_SCAN);
+      const { rows, truncated } = await this.stores.verifications.listPendingSince(new Date(now - LATER_WINDOW_MS).toISOString(), LATER_SCAN);
       if (truncated) this.stats.truncated++;
       for (const v of rows.reverse()) this.add(v);
       this.loaded = true;

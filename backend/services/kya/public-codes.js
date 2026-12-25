@@ -29,7 +29,7 @@ export const KYA_CODES = Object.freeze([
   // page scan and hijack signals
   'scan_unavailable', 'scan_result_invalid', 'hijack_config_invalid',
   // page classifier (the safety lab's own codes and those of its client)
-  'no_model', 'model_mismatch', 'model_unavailable', 'page_score_busy', 'page_score_timeout', 'admission_refused', 'invalid_input', 'added_token_in_data', 'non_finite', 'unreachable', 'invalid_response', 'circuit_open',
+  'no_model', 'model_mismatch', 'model_unavailable', 'page_score_busy', 'page_score_timeout', 'admission_refused', 'invalid_input', 'added_token_in_data', 'too_many_tokens', 'non_finite', 'shutting_down', 'unreachable', 'invalid_response', 'circuit_open',
   // behaviour and reputation
   'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'event_out_of_time', 'stream_catching_up', 'waiting_for_traffic', 'observer_stuck', 'skipped_no_budget', 'run_before_k3',
   'counts_invalid', 'facts_invalid', 'overloaded', 'timeout', 'ts_invalid', 'behaviour_config_invalid', 'reputation_config_invalid', 'reputation_code_unknown',

@@ -188,14 +188,17 @@ export class KyaStore {
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }
-  /** The verifications since a time whose first hijack assessment was degraded, the newest `limit`. The time is indexed, the flag is
-   *  not: the database reads all rows of the window and returns the degraded ones. */
-  async listDegradedSince(sinceIso, limit, { timeoutMs = this.readTimeoutMs } = {}) {
+  /** The verifications since a time that wait for a later assessment (pages were pending, no later result), the newest `limit`. The time
+   *  is indexed, the rest is not: the database reads all rows of the window. Finished rows do not count towards the limit. */
+  async listPendingSince(sinceIso, limit, { timeoutMs = this.readTimeoutMs } = {}) {
     if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);
-    const rows = await this._read(this.getDb().query(this.table, "data->>'ts' >= ? AND data->'hijack'->>'degraded' = ?", [sinceIso, 'true'], limit + 1), timeoutMs);
-    const data = rows.map(rowData).filter(r => r?.hijack?.degraded === true && String(r.ts) >= sinceIso);
-    return { rows: data.slice(0, limit), truncated: rows.length > limit };
+    const db = this.getDb();
+    const isPending = (r) => String(r?.ts) >= sinceIso && r.hijack?.pagesPending > 0 && !r.hijackLater;
+    const rows = typeof db.raw === 'function'
+      ? (await this._read(db.raw(`SELECT data FROM ${this.table} WHERE data->>'ts' >= ? AND data->'hijack'->>'pagesPending' <> '0' AND data->>'hijackLater' IS NULL ORDER BY created_at DESC LIMIT ?`, [sinceIso, limit + 1]), timeoutMs)).map(rowData).filter(isPending)
+      : await this._read(queryAllWhere(db, this.table, "data->>'ts' >= ?", [sinceIso], isPending), timeoutMs);
+    return { rows: rows.slice(0, limit), truncated: rows.length > limit };
   }
   /** One subject's rows since a time (and `before` another one): one query, at most `limit` rows, the newest. `where` (FILTER_FIELDS) is part of the
    *  query, so the limit counts matching rows only. */

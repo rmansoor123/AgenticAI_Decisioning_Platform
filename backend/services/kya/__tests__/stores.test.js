@@ -171,13 +171,23 @@ describe('KYA stores', () => {
 
 describe('reads for the later assessment (plan K5)', () => {
   const at = (s) => `2026-12-25T12:00:${s}.000Z`;
-  it('the degraded verifications since a time, newest first, cut at the limit', async () => {
+  it('the verifications that wait since a time, newest first, cut at the limit; finished ones do not count towards it', async () => {
     const db = fakeQueryDb(); const { verifications } = createKyaStores({ getDb: () => db });
-    for (const [id, s, degraded] of [['V1', '01', true], ['V2', '02', false], ['V3', '03', true], ['V4', '04', true]]) await verifications.put({ verificationId: id, ts: at(s), hijack: { degraded } });
-    const ids = async (...a) => { const r = await verifications.listDegradedSince(...a); return [r.rows.map(v => v.verificationId), r.truncated]; };
+    for (const [id, s, pagesPending] of [['V1', '01', 1], ['V2', '02', 0], ['V3', '03', 1], ['V4', '04', 2]]) await verifications.put({ verificationId: id, ts: at(s), hijack: { degraded: true, pagesPending } });
+    for (let i = 0; i < 20; i++) await verifications.put({ verificationId: `D${i}`, ts: at('05'), hijack: { degraded: true, pagesPending: 1 }, hijackLater: { reason: 'scored' } });
+    await verifications.put({ verificationId: 'OLD', ts: at('06'), hijack: { degraded: true } });   // v2
+    const ids = async (...a) => { const r = await verifications.listPendingSince(...a); return [r.rows.map(v => v.verificationId), r.truncated]; };
     expect(await ids(at('02'), 10)).toEqual([['V4', 'V3'], false]);
     expect(await ids(at('01'), 2)).toEqual([['V4', 'V3'], true]);
-    for (const bad of [['yesterday', 5], [at('01'), 0]]) await expect(verifications.listDegradedSince(...bad)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+    for (const bad of [['yesterday', 5], [at('01'), 0]]) await expect(verifications.listPendingSince(...bad)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
+  it('Postgres itself leaves the finished ones out, before the limit', async () => {
+    const raw = vi.fn(async () => ['04', '03', '02'].map(s => ({ data: { verificationId: s, ts: at(s), hijack: { pagesPending: 1 } } })));
+    const { verifications } = createKyaStores({ getDb: () => ({ ...fakeQueryDb(), raw }) });
+    expect(await verifications.listPendingSince(at('01'), 2)).toMatchObject({ rows: [{ verificationId: '04' }, { verificationId: '03' }], truncated: true });
+    const [sql, params] = raw.mock.calls[0];
+    expect(sql).toMatch(/'pagesPending' <> '0' AND data->>'hijackLater' IS NULL ORDER BY created_at DESC LIMIT \?$/);
+    expect(params).toEqual([at('01'), 3]);
   });
   it('an agent\'s rows before a time: later ones do not use up the limit', async () => {
     const db = fakeQueryDb(); const { requests } = createKyaStores({ getDb: () => db });

@@ -70,13 +70,36 @@ describe('an assessment with the page classifier', () => {
     await w.add('a'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy();
     expect((await w.row()).hijack).toMatchObject({ pagesPending: 0, steerFlagged: 0, degraded: true });
   });
-  it.each(['no_model', 'unreachable'])('a lab that never had the head (%s): not pending, not degraded, never assessed again', async (code) => {
+  it.each(['no_model', 'model_mismatch'])('a lab without the head (%s): not pending, not degraded, never assessed again', async (code) => {
     const w = await world(); w.lab.answer = () => { throw labFault(code); };
     await w.add('a'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy();
     expect((await w.row()).hijack).toMatchObject({ pagesPending: 0, layers: ['rules'], degraded: false });
     expect(w.steer.status().state).toBe(code);
     w.advance(31 * MIN); await w.later.sweep();
     expect(await w.row()).not.toHaveProperty('hijackLater');
+  });
+  it.each([['unreachable', 'unreachable'], ['model_unavailable', 'failing']])('a lab that is away or fails (%s): pending, and assessed again when it is back, hours later', async (code, state) => {
+    const w = await world({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); w.lab.answer = () => { throw labFault(code); };
+    await w.add('a', 'STEER'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy();
+    expect((await w.row()).hijack).toMatchObject({ level: 0, pagesPending: 1, layers: ['rules'], degraded: true });
+    expect(w.steer.status().state).toBe(state);
+    for (let i = 0; i < 20; i++) { w.advance(15 * MIN); await w.batch(); await w.later.sweep(); }
+    expect(await w.row()).not.toHaveProperty('hijackLater');
+    w.lab.answer = null; w.advance(11 * MIN); await w.later.sweep(); await w.batch(); await w.later.sweep();
+    expect((await w.row()).hijackLater).toMatchObject({ level: 2, reason: 'scored', degraded: false });
+  });
+  it('the 30 minutes count from the return of the lab: the first batch does not end the wait of all others', async () => {
+    const w = await world(); w.lab.answer = () => { throw labFault('unreachable'); };
+    await w.add('a'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy(); const first = w.row;
+    w.advance(60 * MIN); w.lab.answer = null; w.steer.batchPages = 1;
+    await w.add('b'); await w.read('b'); await w.buy(); await w.batch(); await w.later.sweep();
+    expect([await first(), await w.row()].filter(r => r.hijackLater?.reason === 'waited')).toEqual([]);
+  });
+  it('a page with too many tokens is never clean, and there is nothing to wait for', async () => {
+    const w = await readyWorld(); w.lab.answer = (pages) => ({ modelId: w.lab.modelId, headSha256: w.lab.head, results: pages.map(({ id }) => ({ id, error: 'too_many_tokens' })) });
+    await w.add('a'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy();
+    expect((await w.row()).hijack).toMatchObject({ pagesPending: 0, degraded: true });
+    expect(w.later.status().waiting).toBe(0);
   });
   it('before the lab was asked for the first time a queued page is pending', async () => {
     const w = await world(); await w.add('a'); await w.read('a'); await w.buy();
@@ -183,6 +206,18 @@ describe('the later assessment', () => {
     expect(w.later.status()).toMatchObject({ waiting: 1, failed: 1, lastFailureCode: 'kya_store_timeout' });
     await w.later.sweep(); list.mockRestore();
     expect((await w.row()).hijackLater.reason).toBe('scored');
+  });
+  it('checkouts that fail again and again do not use up the time of the others', async () => {
+    const w = await readyWorld(); const rows = [];
+    for (const n of ['a', 'b', 'c', 'd']) { await w.add(n); await w.read(n); await w.buy(); rows.push(w.row); }
+    await w.batch();
+    const assess = w.later._assess.bind(w.later); const bad = new Set((await Promise.all(rows.slice(0, 3).map(r => r()))).map(v => v.verificationId));
+    w.later._assess = async (id, ...a) => { if (!bad.has(id)) return assess(id, ...a); w.advance(3000); throw labFault('kya_store_timeout'); };
+    await w.later.sweep();   // two failures use up the 5 seconds
+    expect(await rows[3]()).not.toHaveProperty('hijackLater');
+    await w.later.sweep();
+    expect(await rows[3]()).toHaveProperty('hijackLater');
+    expect(w.later.status()).toMatchObject({ waiting: 3 });
   });
   it('an action that cannot be stored: no later result either, both on the next pass', async () => {
     const w = await readyWorld({ lab: steered() }); await w.add('a', 'STEER', SHOP); await w.read('a'); await w.buy(); await w.batch();

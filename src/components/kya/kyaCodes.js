@@ -105,6 +105,8 @@ const VERIFICATION = {
   page_score_timeout: 'The page classifier did not finish in time.',
   admission_refused: 'The page classifier did not run: not enough memory was free.',
   invalid_input: 'The page classifier refused a page.',
+  too_many_tokens: 'The page has too much text for the page classifier. It is never scored and never counts as clean.',
+  shutting_down: 'The safety lab was shutting down. The pages are tried again.',
   added_token_in_data: 'The page classifier refused a page that holds control text of the model.',
   non_finite: 'The page classifier gave no usable number for a page.',
   unreachable: 'The safety lab cannot be reached.',
