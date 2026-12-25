@@ -38,6 +38,12 @@ export const AGENT_TRUST_TIMEOUT_MS = 250;
 export const AGENT_TRUST_GUARD = Object.freeze({ failuresToOpen: 3, cooldownMs: 30000, maxPending: 2 });
 /** The resolver compares cents of this currency only. */
 const AGENT_TRUST_CURRENCY = 'USD';
+/** What KYA observes of an agent checkout (plan K3 ruling S1): hashes, the issuer range and item facts. No token, last4, IP,
+ *  account or billing data. */
+const purchaseOf = (e) => ({
+  ts: e.ts ?? null, instrument: e.card?.fingerprint ?? null, issuerRange: e.card?.bin ?? null, device: e.deviceKey ?? null, destination: e.shipping?.hash ?? null,
+  units: e.items?.count ?? null, resale: e.items?.resaleClass === 'high'
+});
 const TOPICS = Object.freeze([CHECKOUT_TOPIC, ISSUER_TOPIC]);
 
 function parseValue(raw) {
@@ -171,7 +177,7 @@ export class PaymentsIngestion {
    *  reference is worth nothing at another one. */
   async _agentTrust(e) {
     if (!this.getAgentTrust || !e.merchantId || e.currency !== AGENT_TRUST_CURRENCY) return null;
-    const query = { requestRef: e.agentRequestRef, checkoutId: e.checkoutId, amountCents: Math.round(e.amount * 100), runId: e.runId, merchantId: e.merchantId };
+    const query = { requestRef: e.agentRequestRef, checkoutId: e.checkoutId, amountCents: Math.round(e.amount * 100), runId: e.runId, merchantId: e.merchantId, purchase: purchaseOf(e) };
     const g = this.trustGuard;
     if (this._trustCallsRefused()) return null;
     const probe = g.openUntil !== null;

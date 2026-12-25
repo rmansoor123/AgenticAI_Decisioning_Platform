@@ -1,0 +1,13 @@
+{
+  "version": "pay-agent-features-v2",
+  "description": "pay-agent-features-v1 plus the two behaviour numbers (plan K3). Present only on checkouts whose trust result carries at least one of them; the others keep v1. Never part of the model's input vector. Signals are 0-1; a null signal adds nothing.",
+  "features": [
+    { "id": "kya_present", "description": "1 when the checkout carries an agent request reference" },
+    { "id": "kya_result", "description": "Trust result of the request: verified 0, unverified (also: could not be read) 0.5, invalid 1" },
+    { "id": "kya_mandate_headroom", "description": "Share of the mandate left after this purchase; the signal rises from 0 at 0.1 to 1 at 0; null when unknown" },
+    { "id": "kya_operator_standing", "description": "Standing of the agent's operator: active 0, restricted 0.5, not active 1; null when unknown" },
+    { "id": "kya_hijack_signal", "description": "Hijack level 0-3; the signal is level / 3" },
+    { "id": "kya_behaviour_risk", "description": "How far the agent's recent purchases match a known abuse pattern, 0-1; absent when not observed" },
+    { "id": "kya_operator_reputation", "description": "1 - reputation / 100 of the agent's operator, 0 when it is unrated; absent when not observed" }
+  ]
+}

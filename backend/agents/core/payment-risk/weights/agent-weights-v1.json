@@ -1,0 +1,12 @@
+{
+  "version": "agent-weights-v1",
+  "featuresVersion": "pay-agent-features-v2",
+  "note": "agent-weights-v0 plus the block `behaviour` (plan K3 rulings R7, S2). Used only when the trust result carries a behaviour number. Fixed judgement, not calibrated. The behaviour points together are at most `maxPoints`, come after the others and never lift a checkout out of low.",
+  "weights": { "kya_present": 0, "kya_result": 40, "kya_mandate_headroom": 5, "kya_operator_standing": 10, "kya_hijack_signal": 30 },
+  "floors": [
+    { "feature": "kya_result", "rawGte": 1, "band": "high" },
+    { "feature": "kya_result", "rawGte": 0.5, "band": "grey" },
+    { "feature": "kya_hijack_signal", "rawGte": 2, "band": "grey" }
+  ],
+  "behaviour": { "maxPoints": 15, "weights": { "kya_behaviour_risk": 10, "kya_operator_reputation": 5 } }
+}

@@ -2,6 +2,7 @@
 // ingestion and prevention on the memory db (plan K2 step 5.1). fixtures/non-agent-golden.json holds the exact JSON text of every
 // stored row, written with the code BEFORE the agent-trust overlay existed (commit "test(payments): golden rows ..."). Do not
 // regenerate it to make a test pass: a difference means that checkouts without an agent are scored or stored differently.
+import { createHash } from 'crypto';
 import { fakeQueryDb } from '../../../../evaluation/shared/memory-query-db.js';
 import { createKeyedHasher } from '../../../../agents/core/payment-risk/hashing.js';
 import { planRun } from '../../simulator/plan.js';
@@ -25,8 +26,25 @@ export function goldenEvents() {
   return plan.events.filter(e => ids.has(e.value.checkoutId));
 }
 
+/** The same checkouts as made by an agent (plan K3 Task 4): a reference each, and a fixed trust answer without behaviour numbers
+ *  that depends on the checkout id only (none for every ninth). */
+export function agentGoldenEvents() {
+  const letters = (id) => createHash('sha256').update(id).digest('hex').slice(0, 16).replace(/[0-9a-f]/g, (c) => 'ABCDEFGHIJKLMNOP'[parseInt(c, 16)]);
+  return goldenEvents().map(e => (e.topic === CHECKOUT_TOPIC ? { ...e, value: { ...e.value, agentRequestRef: `KRQ-${letters(e.value.checkoutId)}` } } : e));
+}
+export async function agentGoldenTrust({ checkoutId }) {
+  const [a, b, c, d, n] = createHash('sha256').update(`trust:${checkoutId}`).digest();
+  if (n % 9 === 0) return null;
+  return {
+    version: 'kya-verify-v1', result: ['verified', 'verified', 'unverified', 'invalid'][a % 4], mandateCheck: 'in_scope', headroom: b % 5 === 0 ? null : Math.round(b / 255 * 100) / 1000,
+    operatorStanding: ['active', 'restricted', 'not_active', 'unknown'][c % 4], hijackLevel: d % 4, codes: ['reservation_ok']
+  };
+}
+/** SHA-256 of every table's rows, in their stored order. */
+export const goldenHashes = (rows) => Object.fromEntries(GOLDEN_TABLES.map(t => [t, createHash('sha256').update(rows[t].join('\n')).digest('hex')]));
+
 /** { table: [row as JSON text, ...] } in the order the rows were first written; computedMs (a measured time) is set to 0. */
-export async function goldenRun(over = {}) {
+export async function goldenRun({ events = goldenEvents(), ...over } = {}) {
   const db = fakeQueryDb({ recordCalls: false });
   const getDb = () => db;
   const clock = () => ANCHOR;
@@ -35,7 +53,7 @@ export async function goldenRun(over = {}) {
   const ingestion = createPaymentsIngestion({ getDb, secret: TEST_KEY, clock, log, ...over });
   const prevention = createPaymentsPrevention({ getDb, clock, log, breaker: { slowMs: 60000 } });
   ingestion.setPrevention(prevention);
-  for (const { topic, value } of goldenEvents()) {
+  for (const { topic, value } of events) {
     const r = await ingestion.ingest(topic, JSON.stringify(value));
     if (r.status !== 'ingested' && r.status !== 'pending') throw new Error(`golden event ${r.status}: ${r.reason}`);
     await prevention.drain({ timeoutMs: 60000 });   // one event at a time: the order of the rows never depends on timing

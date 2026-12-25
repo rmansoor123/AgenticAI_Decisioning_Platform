@@ -50,7 +50,7 @@ describe('checkouts with a reference', () => {
   it('the resolver gets reference, checkout, cents, run and merchant; the reference is stored last on the checkout', async () => {
     const getAgentTrust = vi.fn(async () => TRUST);
     const { checkout } = await run({ getAgentTrust, event: agentEvent({ amount: { value: 1.15, currency: 'USD' } }) });
-    expect(getAgentTrust.mock.calls).toEqual([[{ requestRef: REF, checkoutId: ID, amountCents: 115, runId: 'PSIM-TEST', merchantId: 'SLR-TESTONE' }]]);
+    expect(getAgentTrust.mock.calls).toEqual([[{ requestRef: REF, checkoutId: ID, amountCents: 115, runId: 'PSIM-TEST', merchantId: 'SLR-TESTONE', purchase: expect.any(Object) }]]);   // purchase: agent-behaviour.test.js
     expect(Object.entries(checkout).at(-1)).toEqual(['agentRequestRef', REF]);
   });
   it('verified: the same score as without a reference, plus the block', async () => {
