@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { k2World, NOW, RUN, OPERATOR, AGENT, MERCHANT, code } from './helpers/k2-world.js';
 import { verificationIdFor, checkoutIdFor, newRequestId, pageIdFor } from '../ids.js';
 import { KYA_POLICY_IDS as P } from '../policies/kya-pack.js';
-import { SWEEP_MAX, SWEEP_WINDOW_MS } from '../verification-service.js';
+import { SWEEP_MAX, SWEEP_WINDOW_MS, SWEEP_MIN_AGE_MS } from '../verification-service.js';
 
 const never = () => new Promise(() => {});
 const TABLES = ['kya_verifications', 'kya_actions', 'risk_events'];
@@ -100,6 +100,7 @@ describe('the commit order', () => {
   it('the same event twice, at once and later, and the sweep: one row and one action per policy', async () => {
     const w = k2World(); const mandateId = await w.addMandate({ per: 100 });
     const c = await w.checkout({ mandateId, amountCents: 101 });
+    w.advance(SWEEP_MIN_AGE_MS);
     await Promise.all([w.verification.ingest(c.requestId, { event: c.event }), w.verification.ingest(c.requestId, { event: c.event }), w.verification.sweep()]);
     expect((await w.verification.ingest(c.requestId, { event: c.event })).status).toBe('exists');
     expect(writes(w)).toEqual(['kya_actions', 'kya_verifications', 'risk_events']);
@@ -214,11 +215,14 @@ describe('the sweep', () => {
     await w.checkout({ mandateId, row: { route: 'whoami' } });
     const done = await w.checkout({ mandateId }); await w.verification.ingest(done.requestId);
     const ingest = vi.spyOn(w.verification, 'ingest');
-    await w.verification.sweep();
+    expect(SWEEP_MIN_AGE_MS).toBe(45000);
+    w.advance(SWEEP_MIN_AGE_MS - 1); await w.verification.sweep();
+    expect(ingest).not.toHaveBeenCalled();   // their events may still be on the way
+    w.advance(1); await w.verification.sweep();
     expect(ingest.mock.calls.map(c => c[0])).toEqual([late.requestId]);
     expect(await w.verification.byRequest(late.requestId)).toMatchObject({ result: 'verified', amountCents: 100 });
     expect(await w.verification.byRequest(old.requestId)).toBeNull();
-    expect(w.verification.status()).toMatchObject({ swept: 1, sweeps: 1 });
+    expect(w.verification.status()).toMatchObject({ swept: 1, sweeps: 2 });
   });
   it('takes the oldest first, at most 100, a failing one after the others; it stops when told to', async () => {
     const w = k2World({ slow: false }); const mandateId = await w.addMandate({ cap: 100000 });
@@ -226,6 +230,7 @@ describe('the sweep', () => {
     for (let i = 0; i < SWEEP_MAX + 5; i++) all.push(await w.checkout({ mandateId, row: { ts: new Date(NOW - i * 1000).toISOString() } }));
     const oldest = all.at(-1);
     await w.stores.requests.update({ ...oldest.row, reservationId: 'KRS-AAAAAAAAAAAAAAAA' });   // cannot be verified
+    w.advance(SWEEP_MIN_AGE_MS);
     await w.verification.sweep();
     expect(w.rows('kya_verifications')).toHaveLength(SWEEP_MAX - 1);
     expect(await w.verification.byRequest(all[4].requestId)).toBeNull();
@@ -239,6 +244,7 @@ describe('the sweep', () => {
   it('a pass is bounded in time, and one that cannot read never throws', async () => {
     const w = k2World(); const mandateId = await w.addMandate({ cap: 100000 });
     for (let i = 0; i < 4; i++) await w.checkout({ mandateId });
+    w.advance(SWEEP_MIN_AGE_MS);
     const real = w.verification.ingest.bind(w.verification);
     w.verification.ingest = async (...a) => { w.advance(6000); return real(...a); };
     await w.verification.sweep();

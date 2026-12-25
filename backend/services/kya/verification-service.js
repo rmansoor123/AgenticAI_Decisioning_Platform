@@ -14,6 +14,8 @@ import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 export const SWEEP_WINDOW_MS = 15 * 60000;
 /** Most log rows (and verifications) read by one sweep, newest first. */
 export const SWEEP_SCAN = 2000;
+/** Younger requests are left to their event, which carries the signed amount of a refused one. */
+export const SWEEP_MIN_AGE_MS = 45000;
 export const SWEEP_MAX = 100;
 /** A sweep starts no further checkout after this long: the events wait behind it. */
 export const SWEEP_BUDGET_MS = 10000;
@@ -135,17 +137,18 @@ export class VerificationService {
     return requestId ? this.byRequest(requestId) : null;
   }
 
-  /** Scans the pages of a browse request, so that the checkout finds the results. A scan that fails is made again then. */
-  async scanPages(pageIds) {
+  /** Scans pages an agent read, so that its checkout finds the results. What fails or no longer fits into the 5 s of a call is
+   *  scanned by the checkout. */
+  async scanPages(pageIds, { stopped = () => false } = {}) {
     const until = this.clock() + PRESCAN_BUDGET_MS;
     for (const pageId of pageIds ?? []) {
-      if (this.clock() >= until) return;
+      if (stopped() || this.clock() >= until) return;
       try { await this.hijack.scanner.scan(pageId); } catch { /* read again by the checkout */ }
     }
   }
 
-  /** Verifies the checkouts of the last 15 minutes that have no row (a lost event, an earlier failure): oldest first, those that
-   *  failed before after the others, at most SWEEP_MAX and SWEEP_BUDGET_MS a pass. Also writes the pending would-have counts.
+  /** Verifies the checkouts of the last 15 minutes, at least 45 s old, that have no row (a lost event, an earlier failure):
+   *  oldest first, those that failed before after the others, at most SWEEP_MAX and SWEEP_BUDGET_MS a pass. Also writes the pending would-have counts.
    *  Never throws. The monitor calls it inside its serial loop. */
   async sweep({ stopped = () => false } = {}) {
     const started = this.clock();
@@ -161,6 +164,8 @@ export class VerificationService {
     } catch (err) { this._failed(err); return; }
     const ids = new Set(missing.map(r => r.requestId));
     for (const id of this.failing.keys()) if (!ids.has(id)) this.failing.delete(id);
+    const ripe = new Date(started - SWEEP_MIN_AGE_MS).toISOString();
+    missing = missing.filter(r => r.ts <= ripe);
     const last = (r) => (this.failing.has(r.requestId) ? 1 : 0);
     missing.sort((a, b) => last(a) - last(b) || (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
     for (const { requestId } of missing.slice(0, SWEEP_MAX)) {
@@ -172,8 +177,8 @@ export class VerificationService {
   /** The would-have counts that are still pending go to the audit log. */
   stop() { this.executor.flushRollup(); }
 
-  /** `pending`: runs that outlived their timeout. `actionWritePending`: checkouts held up by an action write that never settled;
-   *  only a restart frees them. */
+  /** `pending`: runs that outlived their timeout. `actionWritePending`: checkouts held up by an action write that has not
+   *  settled. When it settles, either way, the next try goes on; one that never does holds them until a restart. */
   status() {
     return { ...this.stats, pending: [...this.flights.values()].filter(f => f.late).length, actionWritePending: [...this.failing.values()].filter(c => c === 'action_write_pending').length };
   }

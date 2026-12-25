@@ -2,11 +2,23 @@
 // checkout service, which holds the card, device and addresses; KYA never does. It waits for the verification row, compares the
 // checkout with what the agent signed, sets the checkout id and the request reference itself and publishes. It fails closed:
 // when anything is missing, late or different, nothing is published. The answer is a status, never a value.
+// A checkout is published once: a claim per request id is taken before the publish. The claims live in this process only and do
+// not survive a restart; Payments still scores a checkout id once.
+import { createHash } from 'crypto';
 import { PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_CURRENCY, REQUEST_ID_RE } from './constants.js';
 import { checkoutIdFor, verificationIdFor } from './ids.js';
+import { withTimeout } from './timeouts.js';
+
+/** Most claims held. A full map gives up only claims whose reservation is final, and refuses when it finds none. */
+export const MAX_CLAIMS = 100000;
+export const PUBLISH_TIMEOUT_MS = 10000;
+/** Claims looked at per call when the map is full. */
+const RELEASE_SCAN = 50;
+const CLAIMS = new Map();   // request id -> { state: 'sending' | 'sent' | 'unknown', print }
 
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const isText = (v) => typeof v === 'string' && v !== '';
+const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** The whole cents of `amount`, or null: a value that is no positive amount in cents is not rounded to one. */
 function centsOf(amount) {
@@ -16,52 +28,101 @@ function centsOf(amount) {
   return Number.isSafeInteger(cents) && Math.abs(cents - value * 100) < 1e-6 ? cents : null;
 }
 
-/** The caller's event as plain data of its own (a change made while waiting is not sent), or null when it cannot be used. */
+/** A hash of the event as it is sent, whatever the order of its keys: the claim must not hold card or device data. */
+function printOf(value) {
+  const sorted = (_k, v) => (isPlain(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+  return createHash('sha256').update(JSON.stringify(value, sorted)).digest('hex');
+}
+
+/** The caller's event as plain data of its own (a change made while waiting is not sent) and its hash, or null when it cannot
+ *  be used. */
 function copyOf(event) {
-  if (event === null || typeof event !== 'object' || Array.isArray(event) || 'agentRequestRef' in event || 'checkoutId' in event) return null;
+  if (!isPlain(event) || 'agentRequestRef' in event || 'checkoutId' in event) return null;
   try {
-    const copy = structuredClone(event);
-    return isText(copy.buyerId) ? copy : null;
+    const value = structuredClone(event);
+    return isText(value.buyerId) && isText(value.eventId) ? { value, print: printOf(value) } : null;
   } catch { return null; }
 }
 
-/** The row, or null once `waitMs` is over. The steps are counted too, so it ends on a clock that stands still. */
-async function verificationWithin({ stores, requestId, waitMs, stepMs, sleep, clock }) {
-  const until = clock() + waitMs;
-  for (let steps = Math.floor(waitMs / stepMs); ; steps--) {
-    let row = null;
-    try { row = await stores.verifications.get(verificationIdFor(requestId)); } catch { /* read again */ }
-    if (clock() > until) return null;
-    if (row) return row;
-    if (steps <= 0) return null;
-    await sleep(stepMs);
+/** Reads until `read` gives a row or the time is over -> { row, failed }: `failed` when the last read failed or came too late.
+ *  With `once` a missing row is an answer; only a failed read is repeated. The steps are counted too, so it ends on a clock that
+ *  stands still. */
+async function readWithin(budget, read, { once = false } = {}) {
+  for (;;) {
+    let row = null; let failed = false;
+    try { row = (await read()) ?? null; } catch { failed = true; }
+    if (budget.clock() > budget.until) return { row: null, failed: true };
+    if (row || (once && !failed) || budget.steps <= 0) return { row, failed };
+    budget.steps--;
+    await budget.sleep(budget.stepMs);
   }
 }
 
-/** `publish(topic, key, value)` is awaited. `event` is a payments.checkout value without `checkoutId` and `agentRequestRef`.
- *  -> { status: 'submitted', checkoutId } or, with nothing published, { status } of event_invalid, verification_missing,
- *  amount_mismatch, run_mismatch, currency_unsupported, not_submitted (with `decision`), reservation_missing, already_final,
- *  merchant_mismatch; publish_failed: the send failed. A refused checkout holds no reservation, so it has no counterparty to
- *  compare, and no amount when its event was lost. */
-export async function handOffCheckout({ stores, publish, requestId, event, waitMs = 15000, stepMs = 200, sleep = wait, clock = Date.now }) {
-  const value = copyOf(event);
-  if (!value || !REQUEST_ID_RE.test(String(requestId))) return { status: 'event_invalid' };
-  const v = await verificationWithin({ stores, requestId, waitMs, stepMs, sleep, clock });
+/** Room for one more claim, or false. A claim whose reservation can still be handed over is never dropped; those looked at move
+ *  to the end, so that the next call looks at others. A refused checkout has no reservation: its claim stays. */
+async function makeRoom({ claims, maxClaims, stores }) {
+  if (claims.size < maxClaims) return true;
+  for (const requestId of [...claims.keys()].slice(0, RELEASE_SCAN)) {
+    let state;
+    try {
+      const v = await stores.verifications.get(verificationIdFor(requestId));
+      state = v?.reservationId ? (await stores.mandates.get(v.mandateId))?.reservations?.[v.reservationId]?.state : undefined;
+    } catch { return false; }
+    const claim = claims.get(requestId);
+    if (!claim) continue;
+    claims.delete(requestId);
+    if (state === undefined) claims.set(requestId, claim);
+    else if (claims.size < maxClaims) return true;
+  }
+  return claims.size < maxClaims;
+}
+
+/** `publish(topic, key, value)` is awaited, at most `publishTimeoutMs`. `event` is a payments.checkout value without
+ *  `checkoutId` and `agentRequestRef`. -> { status: 'submitted', checkoutId }, or { status }:
+ *   - nothing published: event_invalid, verification_missing, amount_mismatch, amount_unknown (KYA never learned the signed
+ *     amount), run_mismatch, currency_unsupported, not_submitted (with `decision`), dependency_unavailable (the mandate could not
+ *     be read), reservation_missing, already_final, merchant_mismatch, claims_full;
+ *   - already_submitted: an earlier or concurrent call published this checkout, or is doing so; this one published nothing;
+ *   - publish_unknown: a send failed or was not acknowledged, so it may have arrived. Only the identical event may be sent again;
+ *     another one gets this answer too, and is not sent.
+ *  A refused checkout holds no reservation, so it has no counterparty to compare. */
+export async function handOffCheckout({ stores, publish, requestId, event, waitMs = 15000, stepMs = 200, publishTimeoutMs = PUBLISH_TIMEOUT_MS, sleep = wait, clock = Date.now, claims = CLAIMS, maxClaims = MAX_CLAIMS }) {
+  const copy = copyOf(event);
+  if (!copy || !REQUEST_ID_RE.test(String(requestId))) return { status: 'event_invalid' };
+  const { value, print } = copy;
+  const budget = { until: clock() + waitMs, steps: Math.floor(waitMs / stepMs), stepMs, sleep, clock };
+  const { row: v } = await readWithin(budget, () => stores.verifications.get(verificationIdFor(requestId)));
   if (!v) return { status: 'verification_missing' };
 
   const cents = centsOf(value.amount);
-  if (cents === null || (v.amountCents !== null && cents !== v.amountCents)) return { status: 'amount_mismatch' };
+  if (cents === null) return { status: 'amount_mismatch' };
+  if (v.amountCents === null) return { status: 'amount_unknown' };
+  if (cents !== v.amountCents) return { status: 'amount_mismatch' };
   if ((value.runId ?? null) !== v.runId || (value.simulated === true) !== v.simulated) return { status: 'run_mismatch' };
   if (value.amount.currency !== PAYMENTS_CURRENCY || (v.currency !== null && v.currency !== PAYMENTS_CURRENCY)) return { status: 'currency_unsupported' };
   if (v.decision !== 'submit') return { status: 'not_submitted', decision: v.decision };
   if (v.reservationId || v.result === 'verified') {
-    let reservation;
-    try { reservation = (await stores.mandates.get(v.mandateId))?.reservations?.[v.reservationId]; } catch { /* answered below */ }
+    const { row: mandate, failed } = await readWithin(budget, () => stores.mandates.get(v.mandateId), { once: true });
+    if (failed) return { status: 'dependency_unavailable' };
+    const reservation = mandate?.reservations?.[v.reservationId];
     if (!reservation) return { status: 'reservation_missing' };
     if (reservation.state !== undefined || v.outcome !== null) return { status: 'already_final' };   // a released one holds no money
     if (!isText(reservation.counterparty) || value.merchantId !== reservation.counterparty) return { status: 'merchant_mismatch' };
   }
+
+  if (!claims.has(requestId) && !(await makeRoom({ claims, maxClaims, stores }))) return { status: 'claims_full' };
+  // From here to the publish nothing is awaited: of two calls at once only one takes the claim.
+  const earlier = claims.get(requestId);
+  if (earlier && earlier.state !== 'unknown') return { status: 'already_submitted' };
+  if (earlier && earlier.print !== print) return { status: 'publish_unknown' };
+  const claim = earlier ?? { state: null, print };
+  claim.state = 'sending';
+  claims.set(requestId, claim);
   const checkoutId = checkoutIdFor(requestId);
-  try { await publish(PAYMENTS_CHECKOUT_TOPIC, value.buyerId, { ...value, checkoutId, agentRequestRef: requestId }); } catch { return { status: 'publish_failed' }; }
+  const sent = (async () => { await publish(PAYMENTS_CHECKOUT_TOPIC, value.buyerId, { ...value, checkoutId, agentRequestRef: requestId }); claim.state = 'sent'; })();
+  try { await withTimeout(sent, publishTimeoutMs, 'publish_timeout'); } catch {
+    if (claim.state !== 'sent') claim.state = 'unknown';   // an acknowledgement that still comes makes it `sent`
+    return { status: 'publish_unknown' };
+  }
   return { status: 'submitted', checkoutId };
 }

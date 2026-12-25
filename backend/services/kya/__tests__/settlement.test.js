@@ -148,3 +148,94 @@ describe('racing', () => {
     expect(before.runId).toBe(RUN);
   });
 });
+
+describe('a settlement that failed is completed later', () => {
+  /** Makes `method` fail for a table while `broken.on`. */
+  const breakable = (w, method, table) => { const broken = { on: true }; const real = w.db[method]; w.db[method] = async (t, ...a) => { if (t === table && broken.on) throw Object.assign(new Error('SECRET'), { code: 'ECONNREFUSED' }); return real(t, ...a); }; return broken; };
+  it.each([['the read of the verification', 'getById', 'kya_verifications'], ['the read of the mandate', 'getById', 'kya_mandates'], ['the write of the mandate', 'update', 'kya_mandates'], ['the write of the outcome', 'update', 'kya_verifications']])('%s fails: kept, and tried again', async (_name, method, table) => {
+    const { w, c, state } = await verified(); const broken = breakable(w, method, table);
+    expect(await w.settlement.onIssuer(w.issuer(c, 'declined'))).toBe('failed');
+    expect(w.settlement.status()).toMatchObject({ retryPending: 1, failed: 1 });
+    expect(JSON.stringify([...w.settlement.kept])).not.toContain('SECRET');   // no account id is kept
+    broken.on = false; await w.settlement.retry();
+    expect(await state()).toEqual([0, 'released', 'released']);
+    expect(w.settlement.status()).toMatchObject({ retryPending: 0, retried: 1, received: 1 });
+  });
+  it('after a retry that fails the next one waits 5 s; the others are not tried in vain', async () => {
+    const { w, mandateId, c } = await verified(); const second = await w.checkout({ mandateId }); await w.verification.ingest(second.requestId);
+    const broken = breakable(w, 'getById', 'kya_verifications');
+    for (const x of [c, second]) await w.settlement.onIssuer(w.issuer(x, 'declined'));
+    await w.settlement.retry(); expect(w.settlement.status().failed).toBe(3);
+    broken.on = false; w.advance(4999); await w.settlement.retry();
+    expect(w.settlement.status().retryPending).toBe(2);
+    w.advance(1); await w.settlement.retry();
+    expect(w.settlement.status()).toMatchObject({ retryPending: 0, released: 2 });
+  });
+  it('a later outcome is applied after the kept one, so the first still stands', async () => {
+    const { w, c, state } = await verified(); const broken = breakable(w, 'update', 'kya_mandates');
+    expect(await w.settlement.onIssuer(w.issuer(c, 'approved'))).toBe('failed');
+    broken.on = false;
+    expect(await w.settlement.onIssuer(w.issuer(c, 'declined'))).toBe('conflict');
+    expect(await state()).toEqual([400, 'settled', 'conflict']);
+    expect(w.settlement.status().retryPending).toBe(0);
+  });
+  it('one that fails only after its wait was over is kept too, and is not tried beside the running one', async () => {
+    const w = k2World({ settlement: { waitMs: 20 } }); const mandateId = await w.addMandate();
+    const c = await w.checkout({ mandateId }); await w.verification.ingest(c.requestId);
+    let fail; const real = w.db.update; w.db.update = () => new Promise((_, r) => { fail = () => r(Object.assign(new Error('x'), { code: 'ECONNRESET' })); });
+    expect(await w.settlement.onIssuer(w.issuer(c, 'declined'))).toBe('failed');
+    expect(w.settlement.status().retryPending).toBe(0);
+    await w.settlement.retry(); await w.settlement.sweep();
+    fail(); w.db.update = real;
+    await vi.waitFor(() => expect(w.settlement.status().retryPending).toBe(1));
+    await w.settlement.retry();
+    expect((await w.stores.mandates.get(mandateId)).spentCents).toBe(0);
+  });
+  it('keeps 500 checkouts; the oldest is dropped and counted', async () => {
+    const w = k2World({ slow: false }); breakable(w, 'getById', 'kya_verifications');
+    const ids = Array.from({ length: 501 }, () => newRequestId());
+    for (const id of ids) await w.settlement.onIssuer(w.issuer({ checkoutId: checkoutIdFor(id) }, 'declined'));
+    expect(w.settlement.status()).toMatchObject({ retryPending: 500, retryDropped: 1 });
+    expect(w.settlement.kept.has(ids[0])).toBe(false);
+  });
+  it('a failure is logged again after a success in between', async () => {
+    const { w, c } = await verified(); const broken = breakable(w, 'getById', 'kya_verifications');
+    for (let i = 0; i < 2; i++) { broken.on = true; await w.settlement.onIssuer(w.issuer(c, 'approved')); await w.settlement.onIssuer(w.issuer(c, 'approved')); broken.on = false; await w.settlement.retry(); }
+    expect(w.logs).toEqual(Array(2).fill('[kya] settlement failed: code=ECONNREFUSED'));
+  });
+  it('the sweep records the state the mandate already has, and never moves money', async () => {
+    for (const [decision, spent, state_] of [['approved', 400, 'settled'], ['declined', 0, 'released']]) {
+      const { w, mandateId, c, state } = await verified(); const held = await w.checkout({ mandateId, amountCents: 50 }); await w.verification.ingest(held.requestId);
+      await w.settlement.onIssuer(w.issuer(c, decision));
+      await w.stores.verifications.update({ ...(await w.verification.byRequest(c.requestId)), outcome: null, outcomeAt: null });   // as after a crash between the two writes
+      const settle = vi.spyOn(w.mandates, 'settle'); const mandate = await w.stores.mandates.get(mandateId);
+      await w.settlement.sweep(); await w.settlement.sweep();
+      expect(await state()).toEqual([spent + 50, state_, state_]);
+      expect((await w.verification.byRequest(held.requestId)).outcome).toBeNull();
+      expect(await w.stores.mandates.get(mandateId)).toEqual(mandate);
+      expect(settle).not.toHaveBeenCalled();
+      expect(w.settlement.status()).toMatchObject({ reconciled: 1 });
+    }
+  });
+  it('the sweep does not take the state of another request\'s reservation, nor overwrite an outcome written since it read the rows', async () => {
+    const { w, mandateId, c } = await verified(); const other = await w.checkout({ mandateId, amountCents: 50 }); await w.verification.ingest(other.requestId);
+    await w.settlement.onIssuer(w.issuer(c, 'approved'));
+    const foreign = { ...(await w.verification.byRequest(other.requestId)), reservationId: c.row.reservationId };
+    await w.stores.verifications.update(foreign); await w.settlement.sweep();
+    expect((await w.verification.byRequest(other.requestId)).outcome).toBeNull();
+    const stale = { ...(await w.verification.byRequest(c.requestId)), outcome: null };
+    await w.settlement.onIssuer(w.issuer(c, 'declined'));
+    w.stores.verifications.listSince = async () => ({ rows: [stale] }); await w.settlement.sweep();
+    expect((await w.verification.byRequest(c.requestId)).outcome).toBe('conflict');
+    expect(w.settlement.status().reconciled).toBe(0);
+  });
+  it('the sweep leaves duplicates alone and never throws', async () => {
+    const { w, mandateId, c } = await verified({ checkout: { ref: 'same_ref_1' } });
+    const again = await w.checkout({ mandateId, amountCents: 400, ref: 'same_ref_1' }); await w.verification.ingest(again.requestId);
+    await w.settlement.onIssuer(w.issuer(c, 'approved')); await w.settlement.sweep();
+    expect((await w.verification.byRequest(again.requestId)).outcome).toBeNull();
+    w.db.query = async () => { throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); };
+    await w.settlement.sweep();
+    expect(w.settlement.status()).toMatchObject({ failed: 1, lastFailureCode: 'ECONNREFUSED' });
+  });
+});

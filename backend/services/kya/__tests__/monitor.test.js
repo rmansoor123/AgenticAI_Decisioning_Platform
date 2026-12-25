@@ -157,7 +157,7 @@ describe('KyaStreamMonitor: the loop', () => {
 describe('KyaStreamMonitor: verification and settlement (plan K2 Task 4)', () => {
   const PAGES = [pageIdFor('a')];
   const checkoutRow = { ...ROW, route: 'checkout', codes: ['reservation_ok'] };
-  const parts = (over = {}) => ({ verification: { ingest: vi.fn(async () => ({ status: 'written' })), scanPages: vi.fn(async () => {}), sweep: vi.fn(async () => {}), ...over.verification }, settlement: { onIssuer: vi.fn(async () => 'settled'), failed: vi.fn(), ...over.settlement } });
+  const parts = (over = {}) => ({ verification: { ingest: vi.fn(async () => ({ status: 'written' })), scanPages: vi.fn(async () => {}), sweep: vi.fn(async () => {}), ...over.verification }, settlement: { onIssuer: vi.fn(async () => 'settled'), failed: vi.fn(), retry: vi.fn(async () => {}), sweep: vi.fn(async () => {}), ...over.settlement } });
   const K1 = ({ received, requestEvents, registryEvents, matched, unmatched, rejected, failed, lastEventAt, lastFailureCode }) => ({ received, requestEvents, registryEvents, matched, unmatched, rejected, failed, lastEventAt, lastFailureCode });
   const once = (values) => ({ poll: (_id, max) => values.splice(0, max).map(value => ({ value })) });
 
@@ -167,11 +167,11 @@ describe('KyaStreamMonitor: verification and settlement (plan K2 Task 4)', () =>
     const e = Object.keys(rows).map(requestId => event({ requestId, route: 'checkout' }));
     await monitorOf({ requests: [...e, event({ verdict: 'invalid' }), event({ requestId: 'KRQ-DDDDDDDDDDDDDDDD' })], get: async (id) => rows[id] ?? null, clock: () => 0, ...p }).tick();
     expect(p.verification.ingest.mock.calls).toEqual([['KRQ-AAAAAAAAAAAAAAAA', { event: e[0] }]]);
-    expect(p.verification.scanPages.mock.calls).toEqual([[PAGES]]);
+    expect(p.verification.scanPages.mock.calls.map(c => c[0])).toEqual([PAGES]);
   });
   it('the K1 counts are the same with and without them, also when every part of K2 fails', async () => {
     const bad = async () => down('ECONNREFUSED');
-    const broken = parts({ verification: { ingest: bad, scanPages: bad, sweep: bad }, settlement: { onIssuer: bad } });
+    const broken = parts({ verification: { ingest: bad, scanPages: bad, sweep: bad }, settlement: { onIssuer: bad, retry: bad, sweep: bad } });
     const run = async (extra) => {
       const mon = monitorOf({ requests: [event(), event({ verdict: 'invalid' }), null], registry: [applied()], get: async () => checkoutRow, clock: () => 5, ...extra });
       if (extra.settlement) mon.groups.issuer = once([{ checkoutId: 'x' }]);
@@ -204,16 +204,65 @@ describe('KyaStreamMonitor: verification and settlement (plan K2 Task 4)', () =>
     await without.tick(); await without.stop();
     expect(p.settlement.failed).toHaveBeenCalledTimes(2);
   });
-  it('sweeps at once and then every 30 s, after the events, also when a poll fails', async () => {
+  it('checkouts come before the scans of the whole batch, which are one call; the settlement retries on every tick', async () => {
+    const other = pageIdFor('b'); const order = []; const p = parts();
+    p.verification.ingest = async () => { order.push('ingest'); }; p.verification.scanPages = async (ids, { stopped }) => { order.push(['scan', ids, stopped()]); };
+    const rows = { 'KRQ-AAAAAAAAAAAAAAAA': { ...ROW, route: 'browse', pageIds: PAGES }, 'KRQ-BBBBBBBBBBBBBBBB': { ...ROW, route: 'browse', pageIds: [other, ...PAGES] }, 'KRQ-CCCCCCCCCCCCCCCC': checkoutRow };
+    const mon = monitorOf({ requests: Object.keys(rows).map(requestId => event({ requestId })), get: async (id) => rows[id], ...p });
+    await mon.tick(); await mon.tick();
+    expect(order).toEqual(['ingest', ['scan', [...PAGES, other], false]]);
+    expect(p.settlement.retry).toHaveBeenCalledTimes(2);
+  });
+  it('51 refused checkouts in batches of 50 all keep their signed amount, also when a sweep is due', async () => {
+    for (const age of [0, 30000]) {
+      const w = k2World({ slow: false }); const mandateId = await w.addMandate({ per: 100 }); const events = [];
+      const mon = new KyaStreamMonitor({ stores: w.stores, streaming: null, verification: w.verification, clock: w.clock, log: () => {} });
+      mon.groups = { requests: once(events), registry: once([]) };
+      if (age) await mon.tick();
+      for (let i = 0; i < 51; i++) events.push((await w.checkout({ mandateId, amountCents: 101 + i })).event);
+      w.advance(age);
+      expect(await mon.tick()).toBe(true); await mon.tick();
+      expect(w.rows('kya_verifications').map(v => v.amountCents).sort((a, b) => a - b)).toEqual(Array.from({ length: 51 }, (_, i) => 101 + i));
+      expect(w.verification.status()).toMatchObject({ swept: 0, sweeps: age ? 1 : 0 });
+    }
+  });
+  it.each([['the verification update fails once', 'update', 'kya_verifications', false], ['the database is down for one tick', 'getById', 'kya_verifications', false], ['... and the event is delivered again', 'getById', 'kya_verifications', true]])('%s: completed on the next tick, released once', async (_name, method, table, redelivered) => {
+    const w = k2World(); const mandateId = await w.addMandate();
+    const c = await w.checkout({ mandateId, amountCents: 400 }); await w.verification.ingest(c.requestId);
+    const settle = vi.spyOn(w.mandates, 'settle'); const issuer = [{ value: w.issuer(c, 'declined') }];
+    const mon = new KyaStreamMonitor({ stores: w.stores, streaming: null, verification: w.verification, settlement: w.settlement, clock: w.clock, log: () => {} });
+    mon.groups = { requests: { poll: async () => [] }, registry: { poll: async () => [] }, issuer: { poll: async () => issuer.splice(0) } };
+    const real = w.db[method]; w.db[method] = async (t, ...a) => { if (t === table) throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); return real(t, ...a); };
+    await mon.tick(); w.db[method] = real;
+    expect(w.settlement.status()).toMatchObject({ failed: 1, retryPending: 1 });
+    if (redelivered) issuer.push({ value: w.issuer(c, 'declined') });
+    await mon.tick(); await mon.tick();
+    const mandate = await w.stores.mandates.get(mandateId); const row = await w.verification.byRequest(c.requestId);
+    expect([mandate.spentCents, mandate.reservations[c.row.reservationId].state, row.outcome]).toEqual([0, 'released', 'released']);
+    expect(w.settlement.status()).toMatchObject({ failed: 1, retryPending: 0 });
+    const results = await Promise.all(settle.mock.results.map(r => r.value));
+    expect(results.filter(r => (r?.status ?? r) === 'released')).toHaveLength(1);
+  });
+  it('the settlement status says whether the issuer consumer is connected', () => {
+    const { settlement } = k2World(); const group = { poll: () => [] };
+    const mon = new KyaStreamMonitor({ stores: {}, streaming: { createConsumerGroup: () => group }, settlement, log: () => {} });
+    expect(settlement.status().issuerReady).toBe(false);
+    mon.start(); expect(settlement.status().issuerReady).toBe(false);
+    group._kafkaConsumer = {}; expect(settlement.status().issuerReady).toBe(true);
+    return mon.stop();
+  });
+  it('sweeps one interval after the start and then every 30 s, after the events, also when a poll fails', async () => {
     let now = 1000; const p = parts(); const order = [];
     p.verification.ingest = async () => { order.push('ingest'); }; p.verification.sweep = async () => { order.push('sweep'); };
     const values = [event()]; let broken = false;
     const mon = monitorOf({ groups: { requests: { poll: () => (broken ? down('POLL_DOWN') : values.splice(0).map(value => ({ value }))) }, registry: once([]) }, get: async () => checkoutRow, clock: () => now, ...p });
     await mon.tick(); now += 29999; await mon.tick();
-    expect(order).toEqual(['ingest', 'sweep']);
-    now += 1; broken = true;
+    expect(order).toEqual(['ingest']);
+    now += 1; await mon.tick();
+    now += 30000; broken = true;
     await expect(mon.tick()).rejects.toMatchObject({ code: 'POLL_DOWN' });
     expect(order).toEqual(['ingest', 'sweep', 'sweep']);
+    expect(p.settlement.sweep).toHaveBeenCalledTimes(2);
   });
   it('a stop during a batch ends after the checkout in progress; the sweep is told to stop as well', async () => {
     let release; const p = parts(); let seen;
@@ -225,7 +274,7 @@ describe('KyaStreamMonitor: verification and settlement (plan K2 Task 4)', () =>
     expect(await tick).toBe(false);
     expect(p.verification.ingest).toHaveBeenCalledTimes(1);
     expect(p.verification.sweep).not.toHaveBeenCalled();
-    const next = monitorOf({ ...p }); p.verification.sweep = async ({ stopped: s }) => { seen = [s()]; next.stopping = true; seen.push(s()); };
+    const next = monitorOf({ ...p }); next.sweptAt = 0; p.verification.sweep = async ({ stopped: s }) => { seen = [s()]; next.stopping = true; seen.push(s()); };
     await next.tick();
     expect(seen).toEqual([false, true]);
   });

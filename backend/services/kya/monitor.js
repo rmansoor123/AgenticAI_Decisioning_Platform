@@ -18,14 +18,14 @@ export class KyaStreamMonitor {
   constructor({ stores, streaming, verification = null, settlement = null, groupId = MONITOR_GROUP, batch = 50, intervalMs = 500, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { stores, streaming, verification, settlement, groupId, batch, intervalMs, clock, log });
     this.stats = { received: 0, requestEvents: 0, registryEvents: 0, matched: 0, unmatched: 0, rejected: 0, failed: 0, rejectedBy: {}, byType: {}, lastEventAt: null, lastFailureCode: null };
-    this.timer = null; this.running = false; this.stopping = false; this.inflight = null; this.backoffMs = 0; this.groups = null; this.sweptAt = null;
+    this.timer = null; this.running = false; this.stopping = false; this.inflight = null; this.backoffMs = 0; this.groups = null; this.sweptAt = null; this.toScan = new Set();
     this.logged = new Set();
   }
   start() {
     if (this.running) return;
     this.groups = { requests: this.streaming.createConsumerGroup(this.groupId, KYA_REQUESTS_TOPIC), registry: this.streaming.createConsumerGroup(this.groupId, KYA_REGISTRY_TOPIC) };
     if (this.settlement) {
-      try { this.groups.issuer = this.streaming.createConsumerGroup(this.groupId, PAYMENTS_ISSUER_TOPIC); } catch (err) { this.settlement.failed(err); }
+      try { this.groups.issuer = this.streaming.createConsumerGroup(this.groupId, PAYMENTS_ISSUER_TOPIC); this.settlement.issuerReady = () => Boolean(this.groups?.issuer?._kafkaConsumer); } catch (err) { this.settlement.failed(err); }
     }
     this.running = true; this.stopping = false;
     this._schedule(this.intervalMs);
@@ -67,7 +67,9 @@ export class KyaStreamMonitor {
         try { await check(m?.value); } catch (err) { this.stats.failed++; this._failure(err); }
       }
     }
+    await this._k2(() => this.settlement?.retry({ stopped: () => this.stopping }));   // before the new events: what fails now waits for a later tick
     if (this.settlement && this.groups.issuer && await this._issuerBatch()) more = true;
+    await this._scanPages();
     if (this.stopping) return false;
     await this._sweep();
     if (failure) throw failure.err;
@@ -80,14 +82,27 @@ export class KyaStreamMonitor {
     try { messages = (await this.groups.issuer.poll(CONSUMER, this.batch)) ?? []; } catch (err) { this.settlement.failed(err); return false; }
     for (const m of messages) {
       if (this.stopping) return false;
-      try { await this.settlement.onIssuer(m?.value); } catch { /* counted there */ }
+      await this._k2(() => this.settlement.onIssuer(m?.value));
     }
     return messages.length >= this.batch;
   }
+  /** A part of K2: its failures are counted there and never change this loop. */
+  async _k2(work) { try { await work(); } catch { /* counted there */ } }
+  /** The pages of this tick's browse requests, after its checkouts: a hand-over is waiting for those. */
+  async _scanPages() {
+    const pageIds = [...this.toScan];
+    this.toScan.clear();
+    if (pageIds.length) await this._k2(() => this.verification.scanPages(pageIds, { stopped: () => this.stopping }));
+  }
+  /** The first sweep comes one interval after the first tick: after a restart the waiting events are read before it. */
   async _sweep() {
-    if (!this.verification || (this.sweptAt !== null && this.clock() - this.sweptAt < SWEEP_EVERY_MS)) return;
-    this.sweptAt = this.clock();
-    try { await this.verification.sweep({ stopped: () => this.stopping }); } catch { /* counted there */ }
+    const now = this.clock();
+    this.sweptAt ??= now;
+    if (now - this.sweptAt < SWEEP_EVERY_MS) return;
+    this.sweptAt = now;
+    const stopped = () => this.stopping;
+    await this._k2(() => this.verification?.sweep({ stopped }));
+    await this._k2(() => this.settlement?.sweep({ stopped }));
   }
   _seen(kind) { this.stats.received++; this.stats[kind]++; this.stats.lastEventAt = new Date(this.clock()).toISOString(); }
   async onRequest(e) {
@@ -98,10 +113,8 @@ export class KyaStreamMonitor {
     if (row?.verdict !== e.verdict) { this.stats.unmatched++; return undefined; }
     this.stats.matched++;
     if (!this.verification) return undefined;
-    try {
-      if (row.route === 'checkout') await this.verification.ingest(e.requestId, { event: e });
-      else if (row.route === 'browse') await this.verification.scanPages(row.pageIds);
-    } catch { /* counted there; the sweep tries a checkout again */ }
+    if (row.route === 'checkout') await this._k2(() => this.verification.ingest(e.requestId, { event: e }));   // the sweep tries it again
+    else if (row.route === 'browse') for (const pageId of row.pageIds ?? []) this.toScan.add(pageId);
     return undefined;
   }
   onRegistry(e) {

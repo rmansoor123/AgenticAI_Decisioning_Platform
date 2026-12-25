@@ -1,7 +1,7 @@
 // plan K2 Task 4: the hand-over fails closed, and a reference is worth nothing on another checkout. Every refusal publishes nothing.
 import { describe, it, expect, vi } from 'vitest';
 import { k2World, RUN, MERCHANT, code } from './helpers/k2-world.js';
-import { handOffCheckout } from '../checkout-handoff.js';
+import { handOffCheckout, MAX_CLAIMS } from '../checkout-handoff.js';
 import { createTrustResolver } from '../trust-resolver.js';
 import { newRequestId, checkoutIdFor } from '../ids.js';
 
@@ -28,7 +28,7 @@ describe('handOffCheckout', () => {
     ['another run', { runId: 'KSIM-3048_20261221T1200' }, 'run_mismatch'], ['no run', { runId: undefined }, 'run_mismatch'], ['not simulated', { simulated: false }, 'run_mismatch'],
     ['another currency', { amount: { value: 12.34, currency: 'EUR' } }, 'currency_unsupported'], ['another merchant', { merchantId: 'SLR-OTHER' }, 'merchant_mismatch'], ['no merchant', { merchantId: undefined }, 'merchant_mismatch'],
     ['a reference set by the caller', { agentRequestRef: 'KRQ-AAAAAAAAAAAAAAAA' }, 'event_invalid'], ['a checkout id set by the caller', { checkoutId: 'CHK-AAAAAAAAAAAAAAAA' }, 'event_invalid'],
-    ['an empty reference', { agentRequestRef: null }, 'event_invalid'], ['no account', { buyerId: undefined }, 'event_invalid'], ['something that cannot be sent', { items: () => 1 }, 'event_invalid']
+    ['an empty reference', { agentRequestRef: null }, 'event_invalid'], ['no account', { buyerId: undefined }, 'event_invalid'], ['no event id', { eventId: undefined }, 'event_invalid'], ['something that cannot be sent', { items: () => 1 }, 'event_invalid']
   ])('%s publishes nothing', async (_name, event, status) => {
     const { publish, hand } = await world({ mandate: BIG });
     const r = await hand(event);
@@ -89,13 +89,69 @@ describe('handOffCheckout', () => {
     expect(await hand()).toEqual({ status: 'already_final' });
     await w.stores.mandates.delete(mandateId);
     expect(await hand()).toEqual({ status: 'reservation_missing' });
-    w.db.getById = ((real) => async (t, ...a) => { if (t === 'kya_mandates') throw code('X'); return real(t, ...a); })(w.db.getById);
-    expect(await hand()).toEqual({ status: 'reservation_missing' });
     expect(publish).not.toHaveBeenCalled();
   });
-  it('a publish that fails is not reported as submitted', async () => {
-    const { hand } = await world({ mandate: BIG });
-    expect(await hand({}, { publish: async () => { throw code('KAFKA_DOWN'); } })).toEqual({ status: 'publish_failed' });
+  it('is published once: two calls at once with different events, and a later one', async () => {
+    const { c, publish, hand } = await world({ mandate: BIG });
+    const results = await Promise.all([hand({ eventId: 'EV-A' }), hand({ eventId: 'EV-B' })]);
+    expect(results).toEqual([{ status: 'submitted', checkoutId: c.checkoutId }, { status: 'already_submitted' }]);
+    expect(await hand({ eventId: 'EV-C' })).toEqual({ status: 'already_submitted' });
+    expect(await hand({ eventId: 'EV-A' })).toEqual({ status: 'already_submitted' });
+    expect(publish).toHaveBeenCalledTimes(1);
+    const slow = await world({ mandate: BIG }); let ack; const sending = vi.fn(() => new Promise((r) => { ack = r; }));
+    const first = slow.hand({}, { publish: sending }); await vi.waitFor(() => expect(sending).toHaveBeenCalled());
+    expect(await slow.hand({ eventId: 'EV-B' })).toEqual({ status: 'already_submitted' });
+    ack(); expect((await first).status).toBe('submitted');
+    expect(slow.publish).not.toHaveBeenCalled();
+  });
+  it.each([['fails', async () => { throw code('KAFKA_DOWN'); }], ['throws at once', () => { throw code('KAFKA_DOWN'); }], ['is never acknowledged', () => new Promise(() => {})]])('a publish that %s: only the identical event may be sent again', async (_name, bad) => {
+    const { c, w, publish, hand } = await world({ mandate: BIG }); const row = await w.verification.byRequest(c.requestId);
+    expect(await hand({ eventId: 'EV-A' }, { publish: bad, publishTimeoutMs: 10 })).toEqual({ status: 'publish_unknown' });
+    for (const other of [{ eventId: 'EV-B' }, { eventId: 'EV-A', ip: '192.0.2.2' }]) expect(await hand(other)).toEqual({ status: 'publish_unknown' });
+    expect(publish).not.toHaveBeenCalled();
+    const reordered = Object.fromEntries(Object.entries(w.payment({ amount: { currency: 'USD', value: 12.34 }, eventId: 'EV-A' })).reverse());
+    expect(await hand({}, { event: reordered })).toEqual({ status: 'submitted', checkoutId: c.checkoutId });
+    expect(await hand({ eventId: 'EV-B' })).toEqual({ status: 'already_submitted' });
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(await w.verification.byRequest(c.requestId)).toEqual(row);
+  });
+  it('an acknowledgement that comes after the timeout counts', async () => {
+    const { publish, hand } = await world({ mandate: BIG }); let ack;
+    expect(await hand({}, { publish: () => new Promise((r) => { ack = r; }), publishTimeoutMs: 10 })).toEqual({ status: 'publish_unknown' });
+    ack(); await new Promise(r => setImmediate(r));
+    expect(await hand()).toEqual({ status: 'already_submitted' });
+    expect(publish).not.toHaveBeenCalled();
+  });
+  it('the claims are bounded: a full map gives up only claims whose reservation is final, else it refuses', async () => {
+    expect(MAX_CLAIMS).toBe(100000);
+    const { w, c, mandateId, publish, hand } = await world({ mandate: BIG }); const claims = new Map();
+    const opts = { claims, maxClaims: 1 };
+    expect((await hand({}, opts)).status).toBe('submitted');
+    const next = await w.checkout({ mandateId, amountCents: 1234 }); await w.verification.ingest(next.requestId);
+    expect(await hand({ eventId: 'EV-2' }, { ...opts, requestId: next.requestId })).toEqual({ status: 'claims_full' });
+    expect(await hand({ eventId: 'EV-3' }, opts)).toEqual({ status: 'already_submitted' });
+    await w.settlement.onIssuer(w.issuer(c, 'approved'));
+    expect((await hand({ eventId: 'EV-2' }, { ...opts, requestId: next.requestId })).status).toBe('submitted');
+    expect([...claims.keys()]).toEqual([next.requestId]);
+    expect(await hand({ eventId: 'EV-3' }, opts)).toEqual({ status: 'already_final' });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+  it('a signed amount that is not known: nothing is published, whether the event\'s amount is right or not', async () => {
+    const { w, mandateId, publish, hand } = await world({ mandate: { ...BIG, per: 100 } });
+    const swept = await w.checkout({ mandateId, amountCents: 1234 }); w.advance(45000); await w.verification.sweep();
+    expect((await w.verification.byRequest(swept.requestId)).amountCents).toBeNull();
+    for (const value of [12.34, 99]) expect(await hand({ amount: { value, currency: 'USD' } }, { requestId: swept.requestId })).toEqual({ status: 'amount_unknown' });
+    expect(publish).not.toHaveBeenCalled();
+  });
+  it('a mandate that cannot be read is read again within the time, then the dependency is unavailable', async () => {
+    const { w, publish, sleep, hand } = await world({ mandate: BIG });
+    const real = w.db.getById; let fails = Infinity;
+    w.db.getById = async (t, ...a) => { if (t === 'kya_mandates' && fails-- > 0) throw code('ECONNREFUSED'); return real(t, ...a); };
+    expect(await hand()).toEqual({ status: 'dependency_unavailable' });
+    expect(sleep).toHaveBeenCalledTimes(75);
+    expect(publish).not.toHaveBeenCalled();
+    fails = 2;
+    expect((await hand()).status).toBe('submitted');
   });
 });
 
@@ -130,7 +186,7 @@ describe('the trust resolver', () => {
     const { w, mandateId, ask } = await setup({ mandate: { ...BIG, per: 100 } });
     expect(await ask()).toMatchObject({ result: 'invalid', mandateCheck: 'out_of_scope', codes: ['over_per_purchase_cap'] });
     expect(await ask({ amountCents: 1 })).toEqual(MISMATCH);
-    const swept = await w.checkout({ mandateId, amountCents: 1234 }); await w.verification.sweep();
+    const swept = await w.checkout({ mandateId, amountCents: 1234 }); w.advance(45000); await w.verification.sweep();
     expect(await ask({ requestRef: swept.requestId, checkoutId: swept.checkoutId, amountCents: 1 })).toMatchObject({ codes: ['over_per_purchase_cap'] });
   });
   it('null while KYA or its verification is off, and for a request without a row', async () => {

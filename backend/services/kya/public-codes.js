@@ -24,7 +24,7 @@ export const KYA_CODES = Object.freeze([
   // action selection and executor
   'kya_actions_config_invalid', 'verification_invalid', 'operator_failures_invalid', 'decide_input_invalid', 'policy_unknown', 'decide_timeout', 'action_write_pending',
   // verification and settlement
-  'reservation_missing', 'verification_timeout', 'verification_pending', 'settlement_timeout', 'announce_timeout',
+  'reservation_missing', 'verification_timeout', 'verification_pending', 'settlement_timeout', 'publish_timeout', 'announce_timeout',
   // page scan and hijack signals
   'scan_unavailable', 'scan_result_invalid', 'hijack_config_invalid',
   // events
