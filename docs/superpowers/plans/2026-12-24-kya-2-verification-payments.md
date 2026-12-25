@@ -411,7 +411,7 @@ export function applyAgentOverlay(score, trust, weights = AGENT_WEIGHTS) {
   const band = hits.reduce((b, f) => maxBand(b, f.band), maxBand(score.band, bandFor(value, score.bands)));
   return {
     ...score, value, band, floors: [...score.floors, ...new Set(hits.map(f => `floor:${f.feature}:${f.band}`))], factors: [...score.factors, ...factors],
-    agent: { ...trust, featuresVersion: AGENT_FEATURES.version, weightsVersion: weights.version, baseValue: score.value, baseBand: score.band }
+    agentTrust: { ...trust, featuresVersion: AGENT_FEATURES.version, weightsVersion: weights.version, baseValue: score.value, baseBand: score.band }
   };
 }
 ```
@@ -421,7 +421,7 @@ export function applyAgentOverlay(score, trust, weights = AGENT_WEIGHTS) {
 - [ ] 5.5 `ingestion.js`: constructor `getAgentTrust = null, agentTrustTimeoutMs = 250`. In `_checkoutOnce`, `const { raw, signal, ...base } = await this.scorer.score(…)`, then `const score = e.agentRequestRef ? applyAgentOverlay(base, await this._agentTrust(e)) : base;`. `_agentTrust` calls the resolver with `{ requestRef, checkoutId, amountCents: Math.round(e.amount * 100), runId }`. When it falls back to `UNAVAILABLE_TRUST`, `inputsUnavailable` gets `agent_trust` on a copy.
 - [ ] 5.6 Gateway: `startPaymentsServices({ …, getAgentTrust: (q) => getKyaRuntime()?.agentTrust?.resolve(q) ?? null })`. KYA starts after Payments, so it is read per call. `boot.js` passes it through to `create(...)` only when given.
 - [ ] 5.7 Check every reader of `factors` (score view, UI, training export, governance card) for a lookup that would fail on a `kya_*` id. Add a fallback label where needed; report what was found.
-- [ ] 5.8 Gateway test with both domains in process: verified, over-cap, forged and reused-ref checkouts → the expected value, band, `agent` block. Unit command. Commit `feat(payments): raise-only agent-trust overlay, non-agent scores byte-identical (K2 task 5)`.
+- [ ] 5.8 Gateway test with both domains in process: verified, over-cap, forged and reused-ref checkouts → the expected value, band, `agentTrust` block. Unit command. Commit `feat(payments): raise-only agent-trust overlay, non-agent scores byte-identical (K2 task 5)`.
 
 ---
 
@@ -508,7 +508,7 @@ A weak result is a valid result: it is reported, not repaired. No threshold, tex
 **Integration suite** `services/kya/__tests__/kya-2.integration.js` (controller only; seed 3048; gateway stopped; pattern `kya-1.integration.js`: prove every precondition and record the start state before the first write). Payments ingestion runs in the same process on its own consumer group, under test-only hash keys. Checks:
 1. 39 policies, the 4 new ones in shadow, all other rows as before.
 2. Every checkout has one verification; no out-of-scope purchase verified; race groups exact on Postgres and Redis.
-3. Agent checkouts in `pay_scores` have the `agent` block; a Payments checkout without a ref has none of the new keys.
+3. Agent checkouts in `pay_scores` have the `agentTrust` block; a Payments checkout without a ref has none of the new keys.
 4. Settlement: `spentCents` equals live reservations on every mandate.
 5. A lost event is recovered by the sweep; a redelivered batch adds no row.
 6. Identity scan over Kafka payloads, logs, risk events and open routes.
@@ -526,7 +526,7 @@ The progress ledger of K1 records the user's approval of 2026-12-24 for migratio
 - [ ] 2 Snapshot. Apply 031 twice (the second run changes nothing). Boot the gateway: 39 policies, 4 added in shadow, 35 unchanged; `/status` shows verification on.
 - [ ] 3 Kept run **3032** (`--profile k2`, speed 10, `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true` in the process environment only). Record: requests, verified benign rate, accepted attacks (must be 0), race groups, hijack precision and recall with similarity, false positives per lookalike, time from answer to verification row p50 / p95, settlement balance, Payments bands of agent checkouts by trust result.
 - [ ] 4 `verifyMs` p50 / p95 against the K1 run after the speed fix and the 10 ms target. Checkouts that waited for a settlement on the same mandate are reported apart if visible.
-- [ ] 5 Byte identity on the live stack: run the Payments simulator on one fresh seed; no score or checkout row carries `agent` or `agentRequestRef`; clean it up.
+- [ ] 5 Byte identity on the live stack: run the Payments simulator on one fresh seed; no score or checkout row carries `agentTrust` or `agentRequestRef`; clean it up.
 - [ ] 6 Failure drills: gateway stopped mid-run (sweep completes the rest after the restart); `KYA_VERIFICATION=false`; the hand-over times out and publishes nothing.
 - [ ] 7 Run **3033**, then both cleanups; 0 rows left; 3030 and 3032 intact. *(cut 4)*
 - [ ] 8 Gateway stopped: integration suite. Then restart with default flags.
@@ -539,7 +539,7 @@ The progress ledger of K1 records the user's approval of 2026-12-24 for migratio
 
 **Tables:** exact fields in Task 1. Ids: `KVR-`, `KAC-`, `KPG-` + 16 letters A–P; `KVR-` is a pure function of the request id. Next free migration: 032.
 
-**Trust payload** (`kyaRuntime.agentTrust.resolve({ requestRef, checkoutId, amountCents, runId })`, also stored as `pay_scores.data.agent` with the overlay's versions):
+**Trust payload** (`kyaRuntime.agentTrust.resolve({ requestRef, checkoutId, amountCents, runId, merchantId })`, also stored as `pay_scores.data.agentTrust` with the overlay's versions):
 
 ```js
 { version: 'kya-verify-v1', result: 'verified'|'unverified'|'invalid', mandateCheck: 'in_scope'|'out_of_scope'|'not_checked',

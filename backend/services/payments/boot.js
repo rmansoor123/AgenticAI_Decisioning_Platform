@@ -23,6 +23,8 @@
  * present (else graphReason graph_backend_not_neo4j / migration_029_missing / db_probe_failed:<code> / config_invalid:<code>),
  * reached only by loadGraph (dynamic). It is started only after ingestion.start succeeded, never touches Neo4j at boot (its
  * first tick is 30 s later) and is stopped after prevention, before disputes.
+ * K2: `getAgentTrust(query)` (optional, injected by the gateway) answers what is known about a checkout's agentRequestRef; this
+ * module knows nothing about where the answer comes from.
  */
 import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable, isMissingIntelligenceTable } from './tables.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, DISPUTES_TOPIC, DISPUTES_GROUP, errorCode } from './constants.js';
@@ -46,7 +48,7 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, loadGraph = defaultLoadGraph, getNeo4jDriver = null, getRedis = null, redisAvailable = null, log = console.log }) {
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, getAgentTrust = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, loadGraph = defaultLoadGraph, getNeo4jDriver = null, getRedis = null, redisAvailable = null, log = console.log }) {
   const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, intelligence: null, campaigns: null, campaignsStatus: { enabled: false, reason: 'not_started', countersEnabled: false, countersReason: 'not_started', graphEnabled: false, graphReason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
   let prepared = null;
   let streamingRef = null;
@@ -69,7 +71,7 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
             const create = await ingestionFactory(createIngestion, loadIngestion);
             const model = await prepareModel(runtime, { env, loadModel, log });
             const intelligence = await prepareIntelligence(runtime, { env, secret: key.secret, getDb, loadIntelligence, loadGraph, getNeo4jDriver, getRedis, redisAvailable, log });
-            ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false', ...(model ? { model } : {}), ...(intelligence ? { intelligence } : {}) });
+            ingestion = create({ getDb, secret: key.secret, riskEventsEnabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false', ...(model ? { model } : {}), ...(intelligence ? { intelligence } : {}), ...(getAgentTrust ? { getAgentTrust } : {}) });
           } catch (err) { off(`weights_invalid:${errorCode(err)}`); }
           if (ingestion) {
             // never fails the ingestion start: an unexpected throw is prevention start_failed:<code>

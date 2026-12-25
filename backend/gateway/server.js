@@ -1250,11 +1250,12 @@ await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, get
 // P2: prevention (PAYMENTS_PACK modes from the registry, real SafetyControls; shadow writes would-have records only;
 // PAYMENTS_PREVENTION=false or migration 027 missing -> OFF). The grey-zone agent runs only with PAYMENTS_AGENT_REVIEW=true.
 // P3: disputes (Kafka payments.disputes, deadline sweep, ledger postings, ATO funds_lost mirror; PAYMENTS_DISPUTES=false or migration 028 missing -> OFF). The representment drafter runs only with PAYMENTS_DISPUTE_DRAFTER=true.
-await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, createIssuerDecider: createSimulatedIssuerDecider });
+// KYA K2: a checkout with an agentRequestRef asks KYA for its trust result (KYA starts after Payments: read per call).
+await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getAgentTrust: (q) => getKyaRuntime()?.agentTrust?.resolve(q) ?? null, createIssuerDecider: createSimulatedIssuerDecider });
 // Know Your Agent K1 (docs/superpowers/specs/2026-12-19-know-your-agent-design.md): operator registry, agent keys, signed
 // agent ingress (RFC 9421-shaped Ed25519, Redis replay store), principal-signed mandates, private kya.* topics and the KYA
 // ingestion monitor. Never blocks boot: KYA_HASH_KEY missing / malformed or migration 030 missing -> KYA OFF with a code on
-// GET /api/kya/status. Registers no policy (K2); does not feed Payments (K2). The ingress is OFF unless KYA_INGRESS_ENABLED=true.
+// GET /api/kya/status. Payments reads its trust results (getAgentTrust above). The ingress is OFF unless KYA_INGRESS_ENABLED=true.
 await startKyaServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime });
 
 // Observability

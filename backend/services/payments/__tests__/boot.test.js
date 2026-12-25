@@ -75,7 +75,7 @@ describe('gateway wiring', () => {
   const server = readFileSync(new URL('../../../gateway/server.js', import.meta.url), 'utf8');
   it('starts after ATO, stops on SIGTERM, and imports only the simulated issuer decider from the payments simulator (injected; label wall)', () => {
     expect(server).toContain("import { startPaymentsServices, stopPaymentsServices } from '../services/payments/boot.js';");
-    expect(server).toMatch(/await startPaymentsServices\(\{ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, createIssuerDecider: createSimulatedIssuerDecider \}\);/);
+    expect(server).toMatch(/await startPaymentsServices\(\{ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getAgentTrust: \(q\) => getKyaRuntime\(\)\?\.agentTrust\?\.resolve\(q\) \?\? null, createIssuerDecider: createSimulatedIssuerDecider \}\);/);
     expect(server.indexOf('await startPaymentsServices(')).toBeGreaterThan(server.indexOf('await startAtoServices('));
     expect(server).toMatch(/await stopPaymentsServices\(\);/);
     expect(server.match(/services\/payments\/simulator[^'"]*/g)).toEqual(['services/payments/simulator/issuer-decision.js']);

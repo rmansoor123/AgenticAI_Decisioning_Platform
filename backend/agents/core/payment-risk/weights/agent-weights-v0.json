@@ -1,0 +1,11 @@
+{
+  "version": "agent-weights-v0",
+  "featuresVersion": "pay-agent-features-v1",
+  "note": "Fixed judgement, not calibrated (plan K2 ruling 5). Raise-only. No floor is critical: only the deterministic Payments score may reach it.",
+  "weights": { "kya_present": 0, "kya_result": 40, "kya_mandate_headroom": 5, "kya_operator_standing": 10, "kya_hijack_signal": 30 },
+  "floors": [
+    { "feature": "kya_result", "rawGte": 1, "band": "high" },
+    { "feature": "kya_result", "rawGte": 0.5, "band": "grey" },
+    { "feature": "kya_hijack_signal", "rawGte": 2, "band": "grey" }
+  ]
+}

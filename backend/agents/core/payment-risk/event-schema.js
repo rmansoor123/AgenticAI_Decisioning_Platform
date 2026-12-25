@@ -8,6 +8,7 @@ import { ENTITY_ID_RE, RUN_ID_RE } from '../account-security/event-schema.js';
 import { assertField } from '../account-security/fields.js';
 import { findPanLike } from './pan-guard.js';
 import { hashRe } from './hashing.js';
+import { AGENT_REQUEST_REF_RE } from './agent-trust.js';
 import { ISSUER_DECISIONS, APPROVAL_CODE, DECLINE_CODES, THREE_DS_OUTCOMES, FAILED_THREE_DS, LIABILITY_SHIFT_OUTCOMES, RESALE_CLASSES, NETWORK_TYPES, CHANNELS, CURRENCY, MAX_AMOUNT } from './vocabulary.js';
 
 export const CHECKOUT_ID_RE = /^CHK-[A-Za-z0-9-]{1,64}$/;
@@ -58,7 +59,7 @@ function common(value, accountField, extraKeys) {
   return null;
 }
 
-const CHECKOUT_KEYS = ['account', 'merchantId', 'card', 'device', 'ip', 'network', 'billing', 'shipping', 'amount', 'items', 'channel'];
+const CHECKOUT_KEYS = ['account', 'merchantId', 'card', 'device', 'ip', 'network', 'billing', 'shipping', 'amount', 'items', 'channel', 'agentRequestRef'];
 
 export function normalizeCheckoutEvent(value, { accountField = 'accountId' } = {}) {
   assertField(accountField);
@@ -84,6 +85,7 @@ export function normalizeCheckoutEvent(value, { accountField = 'accountId' } = {
   const it = value.items;
   if (!isObj(it) || !only(it, ['count', 'resaleClass']) || !Number.isInteger(it.count) || it.count < 1 || it.count > 100 || !RESALE_CLASSES.includes(it.resaleClass)) return fail('items');
   if (!CHANNELS.includes(value.channel)) return fail('channel');
+  if (value.agentRequestRef !== undefined && !str(value.agentRequestRef, AGENT_REQUEST_REF_RE)) return fail('agent_request_ref');
   return {
     ok: true,
     event: {
@@ -92,7 +94,8 @@ export function normalizeCheckoutEvent(value, { accountField = 'accountId' } = {
       card: { token: c.token, fingerprint: c.fingerprint, bin: c.bin, last4: c.last4 },
       network: { ipCountry: n.ipCountry, networkType: n.networkType },
       billing: { hash: value.billing.hash, country: value.billing.country }, shipping: { hash: value.shipping.hash, country: value.shipping.country },
-      amount: m.value, currency: m.currency, items: { count: it.count, resaleClass: it.resaleClass }, channel: value.channel
+      amount: m.value, currency: m.currency, items: { count: it.count, resaleClass: it.resaleClass }, channel: value.channel,
+      ...(value.agentRequestRef === undefined ? {} : { agentRequestRef: value.agentRequestRef })   // only on a checkout made by an agent
     },
     transient: { ip: value.ip, deviceFingerprint: d.fingerprint }
   };

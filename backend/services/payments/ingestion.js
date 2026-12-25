@@ -2,7 +2,7 @@
 /**
  * Kafka payments.checkout + payments.issuer -> pay_cards / pay_scores / pay_checkouts (plan P1 rulings 3, 6, 9, 11, 12).
  * Checkout order: validate (PAN guard first, strict keys) -> BIN table -> duplicate / conflict check -> card upsert ->
- * score (reads earlier rows only) -> pay_scores -> pay_checkouts LAST (the commit marker) -> risk event (high/critical)
+ * score (reads earlier rows only; a checkout with an agentRequestRef gets the raise-only agent-trust overlay, plan K2) -> pay_scores -> pay_checkouts LAST (the commit marker) -> risk event (high/critical)
  * -> prevention pass 1 admitted (P2; ingestion waits for the synchronous admission only, final fix I1; the issuer merge
  * into a committed checkout admits the liability settle the same way).
  * Issuer events merge into the checkout row; one that arrives first creates a stub the checkout merges into. One serial
@@ -12,6 +12,7 @@
  */
 import { normalizeCheckoutEvent, normalizeIssuerEvent, assertNoAddressShape } from '../../agents/core/payment-risk/event-schema.js';
 import { createKeyedHasher } from '../../agents/core/payment-risk/hashing.js';
+import { applyAgentOverlay, normalizeAgentTrust, UNAVAILABLE_TRUST } from '../../agents/core/payment-risk/agent-trust.js';
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { ENTITY_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { createSerialPollLoop, DEFAULT_MAX_BACKOFF_MS } from '../../agents/core/payment-risk/poll-loop.js';
@@ -29,6 +30,10 @@ const LATENCY_WINDOW = 1000;
 /** Plan P4 ruling 12: a backstop only. The hook bounds itself (counters 50 ms); this keeps a misbehaving hook from ever
  *  stalling a checkout. */
 export const INTELLIGENCE_TIMEOUT_MS = 250;
+/** Plan K2 Task 5: how long a checkout with an agent reference waits for its trust result. */
+export const AGENT_TRUST_TIMEOUT_MS = 250;
+/** The resolver compares cents of this currency only. */
+const AGENT_TRUST_CURRENCY = 'USD';
 const TOPICS = Object.freeze([CHECKOUT_TOPIC, ISSUER_TOPIC]);
 
 function parseValue(raw) {
@@ -50,13 +55,13 @@ export function toStoredCheckout(e, issuer, ingestedAt) {
     deviceKey: e.deviceKey, ipKey: e.ipKey, ipCountry: e.network.ipCountry, networkType: e.network.networkType,
     billingHash: e.billing.hash, billingCountry: e.billing.country, shippingHash: e.shipping.hash, shippingCountry: e.shipping.country,
     amount: e.amount, currency: e.currency, itemCount: e.items.count, resaleClass: e.items.resaleClass, channel: e.channel,
-    issuer: issuer ?? null, ingestedAt
+    issuer: issuer ?? null, ingestedAt, ...(e.agentRequestRef === undefined ? {} : { agentRequestRef: e.agentRequestRef })
   };
 }
 
 export class PaymentsIngestion {
-  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, model = null, intelligence = null, intelligenceTimeoutMs = INTELLIGENCE_TIMEOUT_MS, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
-    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, model, intelligence, intelligenceTimeoutMs, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
+  constructor({ stores, history, scorer, hasher, riskEvents, linkage = null, model = null, intelligence = null, intelligenceTimeoutMs = INTELLIGENCE_TIMEOUT_MS, getAgentTrust = null, agentTrustTimeoutMs = AGENT_TRUST_TIMEOUT_MS, groupId = INGESTION_GROUP, consumerId = `payments-ingestion-${process.pid}`, pollMs = 250, batch = 50, clock = Date.now, log = (m) => console.warn(m), preventionTimeoutMs = PREVENTION_TIMEOUT_MS }) {
+    Object.assign(this, { stores, history, scorer, hasher, riskEvents, linkage, model, intelligence, intelligenceTimeoutMs, getAgentTrust, agentTrustTimeoutMs, groupId, consumerId, pollMs, batch, clock, log, preventionTimeoutMs });
     this.prevention = null;
     this.groups = [];
     this.loop = createSerialPollLoop({ tick: () => this._poll(), backoff: { maxMs: DEFAULT_MAX_BACKOFF_MS }, logPrefix: '[payments] ingestion', log: (m) => this.log(m) });
@@ -124,7 +129,8 @@ export class PaymentsIngestion {
     if (existing && !stub) this.stats.issuerMismatchDropped++;
     const e = { ...event, cardInfo: { brand: info.brand, type: info.type, country: info.country }, deviceKey: this.hasher.hash('device', transient.deviceFingerprint), ipKey: this.hasher.hash('ip', transient.ip) };
     await this.stores.cards.upsert({ cardToken: e.card.token, fingerprint: e.card.fingerprint, bin: e.card.bin, last4: e.card.last4, brand: info.brand, type: info.type, country: info.country, ts: e.ts, runId: e.runId, simulated: true });
-    const { raw, signal, ...score } = await this.scorer.score(e, this.history, { ip: transient.ip });
+    const { raw, signal, ...base } = await this.scorer.score(e, this.history, { ip: transient.ip });
+    const score = e.agentRequestRef ? await this._withAgentTrust(base, e) : base;   // `raw` and `signal` stay as scored
     if (score.inputsUnavailable?.includes('ato_linkage')) this.stats.linkageUnavailable++;
     // Plan P4 rulings 9, 12: one bounded, parallel step. The model never throws (fail-open) and is bounded by the scorer's own
     // timeout; the deterministic fields are stored unchanged, the model result is one sibling key. The intelligence hook sees
@@ -145,6 +151,24 @@ export class PaymentsIngestion {
     await this._riskEvent(row, score);
     await this._prevent((p) => p.admitCheckout({ checkout: row, score, raw, model, campaign }), e.eventId);   // pass 1 admitted after the commit marker (ruling 9, I1)
     return { status: 'ingested', eventId: cleanId(e.eventId), checkoutId: e.checkoutId, band: score.band };
+  }
+
+  /** Plan K2 Task 5: the score with the agent-trust overlay. Without a usable trust result it counts as unverified. */
+  async _withAgentTrust(base, e) {
+    const trust = await this._agentTrust(e);
+    if (trust) return applyAgentOverlay(base, trust);
+    return applyAgentOverlay({ ...base, inputsUnavailable: [...(base.inputsUnavailable ?? []), 'agent_trust'] }, UNAVAILABLE_TRUST);
+  }
+
+  /** The normalized trust result behind the checkout's reference, or null: no resolver, no answer within agentTrustTimeoutMs, a
+   *  failure or a malformed answer. Never throws. The merchant is always sent: a valid reference is worth nothing at another one. */
+  async _agentTrust(e) {
+    if (!this.getAgentTrust || !e.merchantId || e.currency !== AGENT_TRUST_CURRENCY) return null;
+    const query = { requestRef: e.agentRequestRef, checkoutId: e.checkoutId, amountCents: Math.round(e.amount * 100), runId: e.runId, merchantId: e.merchantId };
+    let timer;
+    const work = Promise.resolve().then(() => this.getAgentTrust(query)).then(normalizeAgentTrust).catch(() => null);
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), this.agentTrustTimeoutMs); timer.unref?.(); });
+    try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
   }
 
   /** The stored model result: exactly { version, value, band, status, reason, ms } with codes only. A scorer that throws or
@@ -272,7 +296,7 @@ export class PaymentsIngestion {
   }
 }
 
-export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage, preventionTimeoutMs, model = null, intelligence = null, intelligenceTimeoutMs } = {}) {
+export function createPaymentsIngestion({ getDb, secret, scorer = null, weights = null, groupId, pollMs, log, clock, riskEventsEnabled = true, linkage, preventionTimeoutMs, model = null, intelligence = null, intelligenceTimeoutMs, getAgentTrust = null, agentTrustTimeoutMs } = {}) {
   const hasher = createKeyedHasher(secret);   // throws hash_key_invalid
   const stores = { checkouts: new CheckoutStore({ getDb }), scores: new ScoreStore({ getDb }), cards: new CardStore({ getDb }) };
   const atoLinkage = linkage === undefined ? new AtoLinkage({ getDb }) : linkage;
@@ -281,6 +305,7 @@ export function createPaymentsIngestion({ getDb, secret, scorer = null, weights 
     scorer: scorer ?? createPaymentsScorer(weights ? { weights } : {}),
     riskEvents: createRiskEventWriter({ getDb, ...(clock ? { clock } : {}), enabled: riskEventsEnabled }),
     ...(groupId ? { groupId } : {}), ...(pollMs ? { pollMs } : {}), ...(log ? { log } : {}), ...(clock ? { clock } : {}), ...(preventionTimeoutMs ? { preventionTimeoutMs } : {}),
-    ...(model ? { model } : {}), ...(intelligence ? { intelligence } : {}), ...(intelligenceTimeoutMs ? { intelligenceTimeoutMs } : {})
+    ...(model ? { model } : {}), ...(intelligence ? { intelligence } : {}), ...(intelligenceTimeoutMs ? { intelligenceTimeoutMs } : {}),
+    ...(getAgentTrust ? { getAgentTrust } : {}), ...(agentTrustTimeoutMs ? { agentTrustTimeoutMs } : {})
   });
 }
