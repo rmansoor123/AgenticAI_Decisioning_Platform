@@ -19,22 +19,24 @@ export function createK3Facts({ getDb, stores, behaviour, clock = Date.now, ttlM
   const kept = new Map();      // operator -> { at, answers }
   const loading = new Map();   // operator -> the read in progress: concurrent checkouts share it, and one that came too late still fills `kept`
 
-  async function readAnswers(operatorId, runId, ts) {
-    const since = new Date(Date.parse(ts) - DAY_MS).toISOString();
-    const { rows } = await behaviour.listByOperatorSince(operatorId, since, maxRows);
+  async function readAnswers(operatorId, runId, watch) {
+    const since = new Date(clock() - DAY_MS).toISOString();   // not the event's time: what is kept answers the others too
+    const { rows } = await behaviour.listByOperatorSince(operatorId, since, maxRows, { watch });
     const refs = rows.filter(r => (r.runId ?? null) === runId).map(r => r.requestId);
     if (!refs.length) return { answered: 0, declined: 0 };
     // a reference can also stand on a checkout it was not made for: that one's answer is not the operator's
     const own = (c) => c.agentRequestRef && c.checkoutId === checkoutIdFor(c.agentRequestRef);
-    const checkouts = await withTimeout(queryAllWhere(getDb(), 'pay_checkouts', `data->>'agentRequestRef' IN (${refs.map(() => '?').join(', ')})`, refs, own), STORE_TIMEOUT_MS, 'kya_store_timeout');
+    const read = queryAllWhere(getDb(), 'pay_checkouts', `data->>'agentRequestRef' IN (${refs.map(() => '?').join(', ')})`, refs, own);
+    watch?.(read);
+    const checkouts = await withTimeout(read, STORE_TIMEOUT_MS, 'kya_store_timeout');
     const decisions = checkouts.map(c => c.issuer?.decision).filter(d => typeof d === 'string');
     return { answered: decisions.length, declined: decisions.filter(d => d === 'declined').length };
   }
-  function answersOf(operatorId, runId, ts) {
+  function answersOf(operatorId, runId, watch) {
     const hit = kept.get(operatorId);
     if (hit && clock() - hit.at < ttlMs && clock() >= hit.at) return hit.answers;
     if (!loading.has(operatorId)) {
-      loading.set(operatorId, readAnswers(operatorId, runId, ts).then((answers) => {
+      loading.set(operatorId, readAnswers(operatorId, runId, watch).then((answers) => {
         kept.delete(operatorId);
         if (kept.size >= MAX_KEPT) kept.delete(kept.keys().next().value);
         kept.set(operatorId, { at: clock(), answers });
@@ -44,10 +46,11 @@ export function createK3Facts({ getDb, stores, behaviour, clock = Date.now, ttlM
     return loading.get(operatorId);
   }
   return {
-    /** An operator belongs to one run, so its id is enough to keep its answers apart from another run's. */
-    async of({ operatorId, runId, ts }) {
+    /** An operator belongs to one run, so its id is enough to keep its answers apart from another run's. `watch` gets every read this
+     *  call starts: a read runs on when the wait for it is over. */
+    async of({ operatorId, runId }, { watch = undefined } = {}) {
       try {
-        const [answers, operator] = await Promise.all([answersOf(operatorId, runId, ts), stores.operators.get(operatorId)]);
+        const [answers, operator] = await Promise.all([answersOf(operatorId, runId, watch), stores.operators.get(operatorId, { watch })]);
         return { ...answers, operatorReputation: reputationRisk(operator?.reputation), failed: null };
       } catch (err) { return { answered: null, declined: null, operatorReputation: null, failed: safeErrorCode(err) }; }
     }

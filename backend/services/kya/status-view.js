@@ -64,13 +64,13 @@ export const HIJACK_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', pagesUnknown: 'count',
   scanned: 'count', reused: 'count', unavailable: 'count', incomplete: 'count', storeFailed: 'count', lastFailureCode: 'failure'
 });
-/** Plan K3. `available`: the counters' store answers now. `ok`, `partial`, `unavailable`: what the observed checkouts were answered. */
+/** Plan K3. `available`: a checkout would get numbers now; if not, `unavailableReason`. `ok`, `partial`, `unavailable`: what the observed checkouts were answered. */
 export const INTELLIGENCE_STATUS_KEYS = Object.freeze({
-  enabled: 'bool', reason: 'reason', statusError: 'failure', available: 'bool', observed: 'count', ok: 'count', partial: 'count', unavailable: 'count', repeated: 'count', timeouts: 'count',
+  enabled: 'bool', reason: 'reason', statusError: 'failure', available: 'bool', unavailableReason: 'reason', observed: 'count', ok: 'count', partial: 'count', unavailable: 'count', repeated: 'count', timeouts: 'count',
   overloaded: 'count', lateRows: 'count', failed: 'count', pending: 'count', codes: 'counts', lastFailureCode: 'failure', observeMs: 'latency'
 });
 export const REPUTATION_STATUS_KEYS = Object.freeze({
-  statusError: 'failure', recorded: 'count', known: 'count', recomputed: 'count', recommended: 'count', ticks: 'count', truncated: 'count', failed: 'count', due: 'count', lastFailureCode: 'failure'
+  statusError: 'failure', recorded: 'count', known: 'count', recomputed: 'count', recommended: 'count', heldBack: 'count', ticks: 'count', truncated: 'count', failed: 'count', due: 'count', lastFailureCode: 'failure'
 });
 /** The detector and its page scanner as one component, or null without them. */
 export function hijackStatus({ hijack = null, scanner = null } = {}) {

@@ -21,7 +21,7 @@ export function buildKyaIntelligence({ getDb, services, verification, getRedis, 
   const { stores, hasher, registry } = services;
   const config = assertBehaviourConfig(load('kya-behaviour-v1'));
   const { behaviour, campaigns, reputationEvents } = createBehaviourStores(getDb);
-  const counters = createBehaviourCounters({ store: counterStore ?? createRedisBehaviourStore({ getRedis, isAvailable: isRedisAvailable }), config, limits: counterLimits });
+  const counters = createBehaviourCounters({ store: counterStore ?? createRedisBehaviourStore({ getRedis, isAvailable: isRedisAvailable }), config, limits: counterLimits, clock });
   const observer = new BehaviourObserver({
     counters, hasher, stores, behaviour, facts: createK3Facts({ getDb, stores, behaviour, clock }), config, actionsConfig: { ...KYA_ACTIONS_CONFIG, reviewFromLevel },
     countersAvailable: () => (counterStore ? true : isRedisAvailable() === true), ...observerOptions

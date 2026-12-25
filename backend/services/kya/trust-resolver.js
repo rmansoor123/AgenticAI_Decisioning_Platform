@@ -12,12 +12,15 @@ import { requestIdOfCheckout, verificationIdFor } from './ids.js';
 /** How long the behaviour observer may hold up an answer: its own limit, and what is left of the time since the question. */
 export const OBSERVE_WAIT_MS = 80;
 export const ANSWER_BUDGET_MS = 200;
+/** With less left than this nobody is asked: the observer's own reads need it, and a timer that fires late must not be the answer's. */
+export const OBSERVE_MIN_MS = 30;
 
 const mismatch = () => ({ version: VERIFICATION_VERSION, result: 'invalid', mandateCheck: 'not_checked', headroom: null, operatorStanding: 'unknown', hijackLevel: 0, codes: ['agent_ref_mismatch'] });
 
 /** { behaviourRisk, operatorReputation }, or nothing. Never throws. */
 async function numbersOf(observer, input, waitMs) {
   try {
+    if (waitMs < OBSERVE_MIN_MS) { observer.skippedNoBudget(); return {}; }
     const { status, behaviourRisk, operatorReputation } = await observer.observe(input, { waitMs });
     return status === 'ok' ? { behaviourRisk, operatorReputation } : {};
   } catch { return {}; }

@@ -4,7 +4,7 @@
 //  * a dead key: the verifier logs a key ref only after the signature verified, and the request must have been signed after the key
 //    died (a request captured before is not the holder's doing). Such a request is refused before its nonce is claimed, so a copy
 //    of it can be sent again and again: the nonce, not the request, is the source, and one signature counts once;
-//  * a mandate violation or a hijacked purchase: the nonce was claimed, so each is a new request signed by the operator's agent;
+//  * a mandate violation (only what the agent itself did against the mandate, ruling S20) or a hijacked purchase: the nonce was claimed, so each is a new request signed by the operator's agent;
 //  * a lost dispute on a verified agent checkout.
 // Failed signatures, unknown keys, replays and rate limits never get here. The events come from the verification's observers slot;
 // tick() makes up for what was lost there, adds the disputes and recomputes. A low score only recommends: one kya_actions row per
@@ -28,9 +28,14 @@ const DISPUTE_SCAN = 2000;
 const HISTORY_DAYS = 365;
 const EVENT_SCAN = 5000;
 export const RECOMPUTE_MAX = 200;
-/** One bad row must not hold up the rows behind it; a database that is away is not asked thousands of times. */
+/** A database that is away is not asked thousands of times. */
 const ROW_FAILURES_MAX = 5;
+const HELD_MAX = 1000;
 const RESTRICT = KYA_POLICIES.find(p => p.policyId === KYA_POLICY_IDS.RESTRICT);
+/** Not the others of MANDATE_CODES: a credential the principal revoked, a retry or a full reservation list is not the agent's doing. */
+const AGENT_VIOLATIONS = Object.freeze(['over_per_purchase_cap', 'cumulative_cap_exceeded', 'counterparty_out_of_scope', 'category_out_of_scope', 'mandate_expired', 'mandate_revoked']);
+/** A row that can never be recorded as it is; any other failure can pass. */
+const BAD_ROW_CODES = Object.freeze(['field_invalid', 'kya_row_value_invalid', 'id_seed_invalid']);
 const DIED_AT = Object.freeze({ key_revoked: 'revokedAt', key_expired: 'validTo', key_rotated_out: 'overlapUntil' });
 const fault = (code) => Object.assign(new Error(code), { code });
 
@@ -38,9 +43,11 @@ export class ReputationService {
   /** `behaviour`, `events`: the K3 stores; `executor`: KyaExecutor; `reviewFromLevel`: the hijack level that is an incident. */
   constructor({ getDb, stores, behaviour, events, registry, executor, config, reviewFromLevel, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { getDb, stores, behaviour, events, registry, executor, config: assertReputationConfig(config), reviewFromLevel, clock, log });
-    this.stats = { recorded: 0, known: 0, recomputed: 0, recommended: 0, ticks: 0, truncated: 0, failed: 0, lastFailureCode: null };
+    this.stats = { recorded: 0, known: 0, recomputed: 0, recommended: 0, heldBack: 0, ticks: 0, truncated: 0, failed: 0, lastFailureCode: null };
     this.due = new Set();        // operators to recompute
     this.handled = new Set();    // lost disputes of the window that need no further look
+    this.failing = { verification: new Set(), dispute: new Set() };   // ids that failed in the last pass: they come last in the next
+    this.held = new Set();       // restriction rows of the verification that held back a recommendation
     this.scannedTo = null;
     this.timer = null; this.inflight = null; this.running = false; this.stopping = false;
     this.logged = new Set();
@@ -69,7 +76,7 @@ export class ReputationService {
     const event = (operatorId, code, more = {}) => ({ operatorId, code, sourceType: 'verification', sourceId: v.verificationId, ts: v.ts, runId: v.runId ?? null, simulated: v.simulated === true, ...more });
     if (v.result === 'verified') return v.operatorId && v.decision !== 'duplicate' && v.hijack?.level >= this.reviewFromLevel ? [event(v.operatorId, 'rep_hijack_incident')] : [];
     if (v.result !== 'invalid' || !v.keyRef) return [];   // no key ref: the signature did not verify, or it is a replay
-    if (v.mandateCheck === 'out_of_scope') return v.operatorId ? [event(v.operatorId, 'rep_mandate_violation')] : [];
+    if (v.mandateCheck === 'out_of_scope') return v.operatorId && v.codes.some(c => AGENT_VIOLATIONS.includes(c)) ? [event(v.operatorId, 'rep_mandate_violation')] : [];
     const dead = v.codes.find(c => Object.hasOwn(DIED_AT, c));
     if (!dead) return [];
     const request = await requestOf();
@@ -101,7 +108,15 @@ export class ReputationService {
   async _recommend({ operatorId, runId, simulated }, reasonCodes) {
     const nowMs = this.clock();
     const since = this._iso(nowMs - DAY_MS);
-    if ((await this.stores.actions.listWhere('subjectId', operatorId)).some(a => a.policyId === RESTRICT.policyId && a.ts > since)) return;
+    const recent = (await this.stores.actions.listWhere('subjectId', operatorId)).find(a => a.policyId === RESTRICT.policyId && a.ts > since);
+    if (recent) {
+      if (recent.verificationId && !this.held.has(recent.actionId)) {
+        if (this.held.size >= HELD_MAX) this.held.clear();
+        this.held.add(recent.actionId);
+        this.stats.heldBack++;
+      }
+      return;
+    }
     const { failed, actions } = await this.executor.decide({
       verification: { verificationId: null, checkoutId: null, codes: [], ts: this._iso(nowMs), runId, simulated },
       picked: [{ policyId: RESTRICT.policyId, action: RESTRICT.action, subjectKind: 'operator', subjectId: operatorId, reasonCodes }]
@@ -133,16 +148,16 @@ export class ReputationService {
   }
   async _part(work) {
     if (this.stopping) return false;
-    try { await work(); return true; } catch (err) {
-      const code = safeErrorCode(err);
-      this.stats.failed++;
-      this.stats.lastFailureCode = code;
-      if (!this.logged.has(code)) {
-        this.logged.add(code);
-        try { this.log(`[kya] reputation failed: code=${code}`); } catch { /* logging never stops the tick */ }
-      }
-      return false;
-    }
+    try { await work(); return true; } catch (err) { this._count(err); return false; }
+  }
+  /** Logged once per code until a tick without a failure. */
+  _count(err) {
+    const code = safeErrorCode(err);
+    this.stats.failed++;
+    this.stats.lastFailureCode = code;
+    if (this.logged.has(code)) return;
+    this.logged.add(code);
+    try { this.log(`[kya] reputation failed: code=${code}`); } catch { /* logging never stops the tick */ }
   }
 
   /** The verifications since the last scan (events the observers slot lost) and the operators whose checkouts were observed. */
@@ -150,17 +165,26 @@ export class ReputationService {
     const [made, seen] = await Promise.all([this.stores.verifications.listSince(from, SCAN), this.behaviour.listSince(from, SCAN)]);
     if (made.truncated || seen.truncated) this.stats.truncated++;
     for (const r of seen.rows) if (r.operatorId) this.due.add(r.operatorId);
-    await this._each(made.rows, async (v) => {
+    await this._each('verification', made.rows, v => v.verificationId, async (v) => {
       for (const event of await this._eventsOf(v, () => this.stores.requests.get(v.requestId))) await this.record(event);
     });
   }
-  /** `work` for every row; the first failure is thrown after the others had their turn. */
-  async _each(rows, work) {
+  /** `work` for every row, those that failed last time after the others, so that no number of them holds up a good one. A row that can
+   *  never be recorded is counted and passed over (`skip`); the first other failure is thrown at the end. */
+  async _each(kind, rows, idOf, work, skip = () => {}) {
     const failures = [];
-    for (const row of rows) {
-      if (this.stopping || failures.length >= ROW_FAILURES_MAX) break;
-      try { await work(row); } catch (err) { failures.push(err); }
+    const before = this.failing[kind];
+    const next = this.failing[kind] = new Set();
+    const order = [...rows.filter(r => !before.has(idOf(r))), ...rows.filter(r => before.has(idOf(r)))];
+    let at = 0;
+    for (; at < order.length && !this.stopping && failures.length < ROW_FAILURES_MAX; at++) {
+      try { await work(order[at]); } catch (err) {
+        if (BAD_ROW_CODES.includes(err?.code)) { this._count(err); skip(order[at]); continue; }
+        failures.push(err);
+        next.add(idOf(order[at]));
+      }
     }
+    for (const r of order.slice(at)) if (before.has(idOf(r))) next.add(idOf(r));   // not reached this time
     if (failures.length) throw failures[0];
   }
 
@@ -175,13 +199,13 @@ export class ReputationService {
     const lost = rows.slice(0, DISPUTE_SCAN).map(rowData).filter(d => d?.state === 'lost' && d.openedAt >= since && !d.refused && requestIdOfCheckout(d.checkoutId));
     const handled = new Set(lost.filter(d => this.handled.has(d.disputeId)).map(d => d.disputeId));
     this.handled = handled;
-    await this._each(lost.filter(d => !handled.has(d.disputeId)), async (d) => {
+    await this._each('dispute', lost.filter(d => !handled.has(d.disputeId)), d => d.disputeId, async (d) => {
       const requestId = requestIdOfCheckout(d.checkoutId);
       const [checkout, v] = await Promise.all([read(db.getById('pay_checkouts', 'checkout_id', d.checkoutId)).then(rowData), this.stores.verifications.get(verificationIdFor(requestId))]);
       const own = checkout?.agentRequestRef === requestId && v?.result === 'verified' && v.operatorId && (v.runId ?? null) === (d.runId ?? null);
       if (own) await this.record({ operatorId: v.operatorId, code: 'rep_dispute_lost', sourceType: 'dispute', sourceId: d.disputeId, ts: isIsoTs(d.outcome?.at) ? d.outcome.at : this._iso(nowMs), runId: v.runId ?? null, simulated: v.simulated === true });
       handled.add(d.disputeId);
-    });
+    }, d => handled.add(d.disputeId));
   }
 
   /** Summaries older than a day: decay and the 90-day window move them. */

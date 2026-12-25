@@ -5,6 +5,7 @@ import { readFileSync } from 'fs';
 import { k3World } from '../../__tests__/helpers/k3-world.js';
 import { OPERATOR, AGENT, RUN, NOW } from '../../__tests__/helpers/k2-world.js';
 import { KYA_POLICY_IDS } from '../../policies/kya-pack.js';
+import { MANDATE_CODES } from '../../../../agents/core/agent-identity/verification.js';
 import { behaviourIdFor } from '../ids.js';
 import { newRequestId, checkoutIdFor } from '../../ids.js';
 import { findImports, resolveImport } from '../../../../agents/core/account-security/__tests__/helpers/import-scan.js';
@@ -38,6 +39,17 @@ describe('the ledger', () => {
     await w.reputation.onVerification({ verification: await w.verification.byRequest(over.requestId), request: {} });
     expect(events(w).map(e => e.code).sort()).toEqual(['rep_hijack_incident', 'rep_mandate_violation']);
     expect(w.verification.status().observersFailed).toBe(0);
+  });
+  it('of the mandate codes only the six that are the agent\'s own act count (S20)', async () => {
+    const w = await k3World(); const v = await w.verification.byRequest((await w.make({ amountCents: 9999 })).requestId);
+    const counted = [];
+    for (const [i, code] of MANDATE_CODES.entries()) {
+      const n = events(w).length;
+      await w.reputation.onVerification({ verification: { ...v, codes: [code], verificationId: `KVR-${'ABCDEFGHIJKLMNOP'[i].repeat(16)}` }, request: {} });
+      if (events(w).length > n) counted.push(code);
+    }
+    expect(MANDATE_CODES.length).toBeGreaterThan(9);
+    expect(counted.sort()).toEqual(['category_out_of_scope', 'counterparty_out_of_scope', 'cumulative_cap_exceeded', 'mandate_expired', 'mandate_revoked', 'over_per_purchase_cap']);
   });
   it('a lost event is made up for by the tick', async () => {
     const w = await k3World(); const observers = w.verification.observers.splice(0);
@@ -99,6 +111,20 @@ describe('lost disputes', () => {
     expect(events(w)).toMatchObject([{ sourceId: `PDS-${'p'.repeat(20)}` }]);
     expect(w.reputation.status()).toMatchObject({ failed: 1, lastFailureCode: 'field_invalid' });
   });
+  it('any number that cannot be recorded, or not now, does not hold up a later one', async () => {
+    for (const how of ['malformed', 'unreadable']) {
+      const w = await k3World(); const bad = new Set();
+      for (let i = 0; i < 12; i++) {
+        if (i === 6) await put(w, await w.make(), { disputeId: `PDS-${'p'.repeat(20)}` });   // more of the bad ones on either side than a pass bears
+        const c = await w.make(); bad.add(c.checkoutId); await put(w, c, { disputeId: how === 'malformed' ? `PDS-ODD${i}` : `PDS-${'abcdefghijkl'[i].repeat(20)}` });
+      }
+      const getById = w.db.getById.bind(w.db);
+      if (how === 'unreadable') w.db.getById = (t, pk, id, ...a) => (t === 'pay_checkouts' && bad.has(id) ? Promise.reject(Object.assign(new Error('x'), { code: 'ECONNRESET' })) : getById(t, pk, id, ...a));
+      for (let i = 0; i < 4; i++) await w.reputation.tick();
+      expect(events(w).map(e => e.sourceId), how).toEqual([`PDS-${'p'.repeat(20)}`]);
+      if (how === 'malformed') expect(w.reputation.status()).toMatchObject({ failed: 12, lastFailureCode: 'field_invalid' });   // each told once
+    }
+  });
   it.each([
     ['not lost', { state: 'won' }], ['too old', { openedAt: iso(NOW - 91 * DAY) }], ['refused by Payments', { refused: 'x' }], ['of another run', { runId: 'KSIM-9_b' }],
     ['without the reference', {}, { agentRequestRef: undefined }], ['with the reference of another checkout', {}, { agentRequestRef: 'KRQ-PPPPPPPPPPPPPPPP' }]
@@ -144,13 +170,14 @@ describe('the summary', () => {
 
 describe('a low score', () => {
   const recommendations = (w) => w.rows('kya_actions').filter(a => a.policyId === KYA_POLICY_IDS.RESTRICT);
-  it.each(['shadow', 'flag', 'review', 'block'])('in mode %s recommends once in 24 h and changes no standing', async (mode) => {
+  it.each([['shadow', 'would_have'], ['flag', 'flagged'], ['escalate', 'review_queued'], ['block', 'review_queued']])('in mode %s recommends once in 24 h and changes no standing', async (mode, outcome) => {
     const w = await k3World({ mode }); await ruin(w); await observed(w);
     const transitions = ['restrictOperator', '_transition', 'revokeKeyByPlatform', 'revokeKeyByOperator'].map(m => vi.spyOn(w.registry, m));
     const before = await w.stores.operators.get(OPERATOR);
     await w.reputation.tick(); await w.reputation.recompute(OPERATOR);
     w.advance(14 * 3600e3); await w.reputation.recompute(OPERATOR);   // the next UTC day, within 24 h
-    expect(recommendations(w)).toMatchObject([{ subjectKind: 'operator', subjectId: OPERATOR, reasonCodes: ['rep_dispute_lost'], verificationId: null, runId: RUN, simulated: true }]);
+    expect(recommendations(w)).toMatchObject([{ mode, outcome, subjectKind: 'operator', subjectId: OPERATOR, reasonCodes: ['rep_dispute_lost'], verificationId: null, runId: RUN, simulated: true }]);
+    expect(w.reputation.status()).toMatchObject({ recommended: 1, heldBack: 0 });   // its own row is no obstacle worth a number
     w.advance(11 * 3600e3); await w.reputation.recompute(OPERATOR);
     expect(recommendations(w)).toHaveLength(2);
     const after = await w.stores.operators.get(OPERATOR);
@@ -158,6 +185,13 @@ describe('a low score', () => {
     expect(after).toMatchObject({ status: 'active', reputation: { score: expect.any(Number) } });
     for (const t of transitions) expect(t).not.toHaveBeenCalled();
     expect(JSON.stringify(w.audits)).not.toContain('null');
+  });
+  it('one that a restriction row of the verification holds back is counted, once per row', async () => {
+    const w = await k3World(); await ruin(w); await observed(w);
+    await w.stores.actions.put({ actionId: 'KAC-AAAAAAAAAAAAAAAA', verificationId: 'KVR-AAAAAAAAAAAAAAAA', subjectKind: 'operator', subjectId: OPERATOR, policyId: KYA_POLICY_IDS.RESTRICT, reasonCodes: ['operator_failures'], ts: iso(NOW - 3600e3), ...TAGS });
+    await w.reputation.recompute(OPERATOR); await w.reputation.recompute(OPERATOR);
+    expect(recommendations(w)).toHaveLength(1);
+    expect(w.reputation.status()).toMatchObject({ recommended: 0, heldBack: 1 });
   });
   it('nothing for an operator that is no longer active', async () => {
     const w = await k3World(); await ruin(w); await observed(w);

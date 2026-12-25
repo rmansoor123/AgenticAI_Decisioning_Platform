@@ -4,7 +4,7 @@
 //  * It never throws and never waits longer than it is told: a caller gets the two numbers only when everything worked, the row
 //    included, in time; otherwise a code. So the numbers of an answer are always on a stored row.
 //  * Work that was too late goes on and its row says so (`partial`, observer_timeout). At most `maxPending` checkouts are worked on
-//    at any time, one more is not observed; after `lateMs` no row is started any more. stop() takes no new ones and settles when the
+//    at any time, one more is not observed, and one keeps its place until every read it started has settled; after `lateMs` no row is started any more. stop() takes no new ones and settles when the
 //    open ones are done.
 //  * The same checkout again (Payments' retry, a redelivery) shares the work in progress or is answered from its row, as it was
 //    answered the first time: nothing is counted twice.
@@ -33,13 +33,14 @@ function checkPurchase(p) {
 }
 /** The highest family evidence, 0-1. */
 const riskOf = (families) => Number(Math.max(...Object.values(families).map(f => f.value)).toFixed(4));
+const NO_FACTS = Object.freeze({ answered: null, declined: null, operatorReputation: null });
 const unavailable = (reason) => ({ status: 'unavailable', reason });
 
 export class BehaviourObserver {
   /** `actionsConfig`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `config`: the behaviour config. */
   constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
     Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
-    this.flights = new Map();   // behaviour id -> { work, late }
+    this.flights = new Map();   // behaviour id -> { work, late, startedAt, reads }
     this.stopping = false;
     this.latencies = [];
     this.stats = { observed: 0, ok: 0, partial: 0, unavailable: 0, repeated: 0, timeouts: 0, overloaded: 0, lateRows: 0, failed: 0, codes: {}, lastFailureCode: null };
@@ -66,9 +67,10 @@ export class BehaviourObserver {
     if (!flight) {
       if (this.stopping) return unavailable('stopped');
       if (this.flights.size >= this.maxPending) { this.stats.overloaded++; return unavailable('observer_overloaded'); }
-      flight = { late: false };
+      flight = { late: false, startedAt: this.now(), reads: [] };
       this.flights.set(id, flight);
-      flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch(err => this._failed(err)).finally(() => this.flights.delete(id));
+      flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch(err => this._failed(err));
+      flight.work.then(() => Promise.all(flight.reads)).then(() => this.flights.delete(id));
     }
     if (flight.late) return unavailable(LATE);   // as the first caller was answered
     let timer;
@@ -93,14 +95,18 @@ export class BehaviourObserver {
       issuerRangeKey: key('issuer_range', p.issuerRange), promoKey: null, counterpartyKey: key('counterparty', counterparty),
       amountCents: v.amountCents, units: p.units, resale: p.resale, principalNew: null, runId: v.runId ?? null, simulated: v.simulated === true
     };
-    const facts = this.facts.of(row);   // never rejects
-    const [stored, request, credential] = await Promise.all([this.behaviour.get(id), this.stores.requests.get(v.requestId), mandate?.credentialId ? this.stores.credentials.get(mandate.credentialId) : null]);
+    /** Every read belongs to this flight from the moment it starts, whatever becomes of the others. */
+    const watch = (read) => { flight.reads.push(Promise.resolve(read).then(() => {}, () => {})); };
+    const facts = (async () => this.facts.of(row, { watch }))().catch(err => ({ ...NO_FACTS, failed: safeErrorCode(err) }));
+    watch(facts);
+    const [stored, request, credential] = await Promise.all([this.behaviour.get(id, { watch }), this.stores.requests.get(v.requestId, { watch }), mandate?.credentialId ? this.stores.credentials.get(mandate.credentialId, { watch }) : null]);
     if (stored) { this.stats.repeated++; return this._again(stored); }
     row.promoKey = request?.promoKey ?? null;
     if (credential?.enrolledAt) row.principalNew = Date.parse(p.ts) - Date.parse(credential.enrolledAt) < DAY_MS;
     const [counted, known] = await Promise.all([this.counters.observe(row), facts]);
 
-    const { raw, codes } = behaviourFeatures({ counts: counted.counts, facts: { answered: known.answered, declined: known.declined, mandateHeadroom: v.headroom } });
+    const { raw, codes } = behaviourFeatures({ counts: counted.counts, facts: { ...(counted.outOfTime ? NO_FACTS : { answered: known.answered, declined: known.declined }), mandateHeadroom: v.headroom } });   // the answers are those of now
+    if (counted.outOfTime) codes.push('event_out_of_time');
     if (counted.status !== 'ok') { codes.push('counters_unavailable'); this.stats.lastFailureCode = counted.reason; }
     if (known.failed) { codes.push('facts_unavailable'); this.stats.lastFailureCode = known.failed; }
     if (!row.principalKey) codes.push('principal_missing');
@@ -132,12 +138,25 @@ export class BehaviourObserver {
     return { status, reason: null, behaviourRisk: riskOf(families), operatorReputation };
   }
 
+  /** Counts a checkout that is not observed because KYA's own reads left too little time. */
+  skippedNoBudget() { this.stats.codes.skipped_no_budget = (this.stats.codes.skipped_no_budget ?? 0) + 1; }
+
+  /** Why no checkout gets numbers now, or null: the counters' store is away, or every place is held by work that does not end (a
+   *  write that never settles holds its place until a restart). */
+  _unavailableReason() {
+    if (!this.countersAvailable()) return 'redis_unavailable';
+    const old = this.now() - this.lateMs;
+    return this.flights.size >= this.maxPending && [...this.flights.values()].every(f => f.startedAt <= old) ? 'observer_stuck' : null;
+  }
+
   /** No new checkout from now on; settles when the open ones have their row or have failed. Never rejects. */
   async stop() {
     this.stopping = true;
     await Promise.all([...this.flights.values()].map(f => f.work));
   }
 
-  /** `available`: whether the counters' store answers now; without it no checkout gets numbers. */
-  status() { return { ...this.stats, available: this.countersAvailable(), codes: { ...this.stats.codes }, pending: this.flights.size, observeMs: percentiles(this.latencies) }; }
+  status() {
+    const unavailableReason = this._unavailableReason();
+    return { ...this.stats, available: unavailableReason === null, unavailableReason, codes: { ...this.stats.codes }, pending: this.flights.size, observeMs: percentiles(this.latencies) };
+  }
 }

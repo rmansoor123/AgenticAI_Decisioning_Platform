@@ -15,7 +15,7 @@ export const DECISION_ACTIONS = Object.freeze(['allow', 'stepup', 'review', 'ref
 export const CAMPAIGN_STATUSES = Object.freeze(['ACTIVE', 'CLOSED']);
 export const CAMPAIGN_CLOSED_REASONS = Object.freeze(['stale', 'evidence_gone', 'superseded']);
 /** Everything `kya_behaviour.codes` can hold: the first two come from behaviourFeatures, the others from the observer. */
-export const BEHAVIOUR_CODES = Object.freeze(['counts_invalid', 'facts_invalid', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'observer_timeout']);
+export const BEHAVIOUR_CODES = Object.freeze(['counts_invalid', 'facts_invalid', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'observer_timeout', 'event_out_of_time']);
 export const DECISION_REASONS = Object.freeze(['kya_farm_raise', 'kya_farm_would_raise', 'kya_model_raise', 'kya_model_would_raise']);
 /** What a reputation event was made from. */
 export const REPUTATION_SOURCE_TYPES = Object.freeze(['verification', 'dispute', 'campaign']);

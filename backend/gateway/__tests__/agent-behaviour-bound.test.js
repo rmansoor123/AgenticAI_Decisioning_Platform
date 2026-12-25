@@ -18,8 +18,10 @@ describe('the time of a trust answer', () => {
     expect(OBSERVE_WAIT_MS).toBeLessThanOrEqual(80);
     expect(ANSWER_BUDGET_MS).toBeLessThanOrEqual(AGENT_TRUST_TIMEOUT_MS - 50);
   });
-  it.each([[0, 80], [100, 80], [150, 50], [199, 1], [230, 0]])('KYA\'s own reads take %i ms, the counters hang: answered %i ms later, with the K2 trust', async (readMs, waitMs) => {
+  /** Six agent checkouts, twice what opens the guard: KYA's own reads take `readMs`, the counters hang. */
+  async function slowReads(readMs, { observed = true } = {}) {
     const w = await k3World({ slow: false, store: { addAndCount: never, count: never, sets: new Map() }, limits: { timeoutMs: 10000, maxInFlight: 1000, cap: 100, ttlSlackMinutes: 1 } });
+    if (!observed) w.runtime.intelligence = null;
     const checkouts = []; for (let i = 0; i < 6; i++) checkouts.push(await w.make({ amountCents: 1234 }));
     vi.useFakeTimers();
     const took = []; let first = true;
@@ -27,18 +29,30 @@ describe('the time of a trust answer', () => {
     w.db.getById = async (t, ...a) => { if (t === 'kya_verifications' && first) { first = false; await new Promise((r) => { setTimeout(r, readMs); }); } return getById(t, ...a); };
     const db = fakeQueryDb();
     const ingestion = createPaymentsIngestion({ getDb: () => db, secret: TEST_KEY, log: () => {}, getAgentTrust: async (q) => { first = true; const t0 = performance.now(); const r = await w.resolver.resolve(q); took.push(performance.now() - t0); return r; } });
-    for (const [i, c] of checkouts.entries()) {   // twice what opens the guard
+    const trusts = [];
+    for (const [i, c] of checkouts.entries()) {
       const work = ingestion.ingest('payments.checkout', checkoutEvent({ eventId: `PCE-B${i}`, checkoutId: c.checkoutId, agentRequestRef: c.requestId, ts: new Date(w.clock()).toISOString(), runId: RUN, merchantId: MERCHANT, amount: { value: 12.34, currency: 'USD' } }));
-      await vi.advanceTimersByTimeAsync(AGENT_TRUST_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(400);
       expect((await work).status).toBe('ingested');
-      const { agentTrust } = db.tables.get('pay_scores').get(c.checkoutId).data;
-      expect(agentTrust).toMatchObject({ result: 'verified', weightsVersion: 'agent-weights-v0' });
-      expect(agentTrust).not.toHaveProperty('behaviourRisk');
+      trusts.push(db.tables.get('pay_scores').get(c.checkoutId).data.agentTrust);
     }
+    const { agentTrustUnavailable, agentTrustTimeouts, failed, retried } = ingestion.stats;
+    vi.useRealTimers();
+    return { took, trusts, guard: { ...ingestion.trustGuard, openUntil: ingestion.trustGuard.openUntil !== null }, stats: { agentTrustUnavailable, agentTrustTimeouts, failed, retried }, observer: w.observer.status() };
+  }
+  // [KYA's reads, how much longer the observer may hold the answer]
+  it.each([[0, 80], [100, 80], [150, 50], [170, 30], [171, 0], [199, 0], [230, 0], [248, 0], [249, 0]])('KYA\'s own reads take %i ms: answered exactly %i ms later, with the K2 trust', async (readMs, waitMs) => {
+    const { took, trusts, guard, stats, observer } = await slowReads(readMs);
     expect(took).toHaveLength(6);
-    for (const ms of took) expect(Math.abs(ms - readMs - waitMs)).toBeLessThanOrEqual(1);
-    expect(ingestion.trustGuard).toMatchObject({ failures: 0, openUntil: null, pending: 0 });
-    expect(ingestion.stats).toMatchObject({ agentTrustUnavailable: 0, agentTrustTimeouts: 0, failed: 0, retried: 0 });
+    for (const ms of took) expect(ms).toBeCloseTo(readMs + waitMs, 6);
+    for (const t of trusts) { expect(t).toMatchObject({ result: 'verified', weightsVersion: 'agent-weights-v0' }); expect(t).not.toHaveProperty('behaviourRisk'); }
+    expect(guard).toEqual({ failures: 0, openUntil: false, probing: false, pending: 0 });
+    expect(stats).toEqual({ agentTrustUnavailable: 0, agentTrustTimeouts: 0, failed: 0, retried: 0 });
+    expect([observer.observed, observer.codes.skipped_no_budget ?? 0]).toEqual(waitMs ? [6, 0] : [0, 6]);
+  });
+  it('250 ms: Payments gives up by itself, exactly as without an observer', async () => {
+    const [on, off] = [await slowReads(250), await slowReads(250, { observed: false })];
+    expect([on.stats, on.guard, on.trusts]).toEqual([off.stats, off.guard, off.trusts]);
   });
   it('in time: the numbers are in the score', async () => {
     const w = await k3World(); const c = await w.make({ amountCents: 1234 }); const db = fakeQueryDb();

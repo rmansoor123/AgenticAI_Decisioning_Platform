@@ -28,7 +28,7 @@ export const KYA_CODES = Object.freeze([
   // page scan and hijack signals
   'scan_unavailable', 'scan_result_invalid', 'hijack_config_invalid',
   // behaviour and reputation
-  'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing',
+  'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'event_out_of_time', 'observer_stuck', 'skipped_no_budget',
   'counts_invalid', 'facts_invalid', 'overloaded', 'timeout', 'ts_invalid', 'behaviour_config_invalid', 'reputation_config_invalid', 'reputation_code_unknown',
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',

@@ -1,6 +1,6 @@
 // plan K3 Task 4: the observer behind the real resolver. Whatever fails in it, Payments gets the K2 answer; when it works, the
 // numbers of an answer are on a stored row; nothing raw leaves it.
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { k3World, gate, purchaseAt, RAW, HASHER } from '../../__tests__/helpers/k3-world.js';
 import { MERCHANT, OPERATOR, RUN } from '../../__tests__/helpers/k2-world.js';
 import { MemoryCounterStore } from '../../../../evaluation/shared/memory-counter-store.js';
@@ -10,6 +10,8 @@ import { behaviourIdFor } from '../ids.js';
 const K2_KEYS = ['version', 'result', 'mandateCheck', 'headroom', 'operatorStanding', 'hijackLevel', 'codes'];
 const NUMBERS = ['behaviourRisk', 'operatorReputation'];
 const err = (code) => Object.assign(new Error(`SECRET ${RAW.instrument}`), { code });
+const unhandled = []; const onUnhandled = (e) => unhandled.push(String(e?.code ?? e));
+beforeAll(() => process.on('unhandledRejection', onUnhandled)); afterAll(() => process.off('unhandledRejection', onUnhandled));
 const until = (check) => vi.waitFor(() => { if (!check()) throw new Error('not yet'); }, { timeout: 2000, interval: 5 });
 /** The K2 answer to the same question: no `purchase`, so nobody observes. */
 const k2Of = (w, c) => w.ask(c, {}, { purchase: null });
@@ -86,6 +88,8 @@ describe('failure isolation: the K2 answer, a code in the status, nothing thrown
     ['the row cannot be written', {}, failingTable('kya_behaviour', 'insert', async () => { throw err('ECONNREFUSED'); }), 'ECONNREFUSED', null],
     ['the row cannot be looked up', {}, failingTable('kya_behaviour', 'getById', async () => { throw err('ECONNREFUSED'); }), 'ECONNREFUSED', null],
     ['Payments\' table cannot be read', {}, failingTable('pay_checkouts', 'query', async () => { throw err('ECONNREFUSED'); }), 'facts_unavailable', 'partial'],
+    ['the facts reject', {}, (w) => { w.observer.facts = { of: async () => { throw err('ECONNRESET'); } }; }, 'facts_unavailable', 'partial'],
+    ['the facts reject and the row cannot be looked up', {}, (w) => { w.observer.facts = { of: async () => { throw err('ECONNRESET'); } }; failingTable('kya_behaviour', 'getById', async () => { throw err('ECONNREFUSED'); })(w); }, 'ECONNREFUSED', null],
     ['the write never ends', { observer: { timeoutMs: 80 } }, failingTable('kya_behaviour', 'insert', never), 'observer_timeout', null]
   ])('%s', async (_name, options, change, code, status) => {
     const w = await k3World(options);
@@ -102,6 +106,28 @@ describe('failure isolation: the K2 answer, a code in the status, nothing thrown
     expect(row?.status ?? null).toBe(status);
     if (status === 'unavailable') expect([row.features, row.families]).toEqual([null, null]);
     if (status) expect(row.codes).toContain(code);
+    await new Promise((r) => { setTimeout(r, 5); });
+    expect(unhandled.splice(0)).toEqual([]);
+  });
+  it.each([['kya_operators', 'getById'], ['kya_behaviour', 'query']])('a checkout that failed at once keeps its place while a read of %s it started goes on, also after the wait for that read', async (table, op) => {
+    const w = await k3World({ observer: { maxPending: 3 } }); const all = []; for (let i = 0; i < 20; i++) all.push(await w.make());
+    w.stores.operators.readTimeoutMs = 10; w.k3.stores.behaviour.readTimeoutMs = 10;
+    const g = gate(); let open = 0;
+    const real = { getById: w.db.getById.bind(w.db), query: w.db.query.bind(w.db) };
+    const held = (name) => (t, ...a) => {
+      if (name === 'getById' && t === 'kya_behaviour') return Promise.reject(err('ECONNREFUSED'));
+      if (t === table && name === op) { open++; return g.promise.then(() => real[name](t, ...a)); }
+      return real[name](t, ...a);
+    };
+    w.db.getById = held('getById'); w.db.query = held('query');
+    for (const c of all) { expect(Object.keys(await w.ask(c))).toEqual(K2_KEYS); await new Promise((r) => { setTimeout(r, 3); }); }
+    await new Promise((r) => { setTimeout(r, 30); });
+    expect(open).toBeGreaterThan(0);
+    expect(open).toBeLessThanOrEqual(3);
+    expect(w.observer.status().pending).toBe(open);   // whoever shares another's read does not hold it
+    if (open === 3) expect(w.observer.status().overloaded).toBeGreaterThan(5);
+    g.open();
+    await until(() => w.observer.status().pending === 0);
   });
   it('a purchase with a missing or wrong value is not observed', async () => {
     const w = await k3World(); const c = await w.make();
@@ -155,6 +181,18 @@ describe('late work', () => {
     await until(() => w.observer.status().pending === 0);
     expect(w.behaviour()).toHaveLength(2);
   });
+  it('all places held by writes that never end: the status says so', async () => {
+    let now = 0; const w = await k3World({ observer: { maxPending: 2, lateMs: 100, now: () => now } }); const all = []; for (let i = 0; i < 3; i++) all.push(await w.make());
+    expect(w.observer.status()).toMatchObject({ available: true, unavailableReason: null });
+    const g = gate(); const insert = w.db.insert.bind(w.db);
+    w.db.insert = (t, ...a) => (t === 'kya_behaviour' ? g.promise.then(() => insert(t, ...a)) : insert(t, ...a));
+    await w.ask(all[0]); now = 50; await w.ask(all[1]); now = 149;
+    expect(w.observer.status()).toMatchObject({ available: true, unavailableReason: null, pending: 2 });   // busy, not stuck
+    now = 150;
+    expect(w.observer.status()).toMatchObject({ available: false, unavailableReason: 'observer_stuck', pending: 2 });
+    g.open(); await until(() => w.observer.status().pending === 0);
+    expect(w.observer.status()).toMatchObject({ available: true, unavailableReason: null });
+  });
   it('and in time: after its limit no row is started', async () => {
     const w = await slow({ observer: { lateMs: 90 } }); const c = await w.make();
     await w.ask(c);
@@ -172,6 +210,22 @@ describe('late work', () => {
     expect([stopped, w.observer.status().lastFailureCode]).toEqual([false, 'stopped']);
     w.g.open(); await stop;
     expect(w.behaviour()).toHaveLength(1);
+  });
+});
+
+describe('an event out of time order', () => {
+  it('has a partial row without counts and gives no numbers; those in time are not disturbed', async () => {
+    const w = await k3World(); const [late, a, b, future] = [await w.make(), await w.make(), await w.make(), await w.make()];
+    expect(Object.keys(await w.ask(a))).toEqual([...K2_KEYS, ...NUMBERS]);
+    expect(Object.keys(await w.ask(late, { ts: new Date(w.clock() - 6 * 3600e3).toISOString() }))).toEqual(K2_KEYS);
+    expect(Object.keys(await w.ask(future, { ts: new Date(w.clock() + 6 * 3600e3).toISOString() }))).toEqual(K2_KEYS);
+    w.advance(1000);
+    expect(Object.keys(await w.ask(b))).toEqual([...K2_KEYS, ...NUMBERS]);
+    for (const c of [late, future]) {
+      const row = w.behaviour().find(r => r.requestId === c.requestId);
+      expect(row).toMatchObject({ status: 'partial', codes: ['event_out_of_time'] });
+      expect(Object.entries(row.features).filter(([k, v]) => v !== null && k !== 'mandate_headroom')).toEqual([]);
+    }
   });
 });
 

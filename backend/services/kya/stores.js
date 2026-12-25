@@ -97,7 +97,7 @@ export class KyaStore {
   }
   /** `watch` gets the read itself: it runs on after the wait for it has timed out. */
   _read(promise, timeoutMs = this.readTimeoutMs, watch = undefined) { watch?.(promise); return withTimeout(promise, timeoutMs, 'kya_store_timeout'); }
-  async get(id) { return rowData(await this._read(this.getDb().getById(this.table, this.pk, id))); }
+  async get(id, { watch = undefined } = {}) { return rowData(await this._read(this.getDb().getById(this.table, this.pk, id), this.readTimeoutMs, watch)); }
   /** The row as it is written: whitelisted, with an id and well-typed run tags (absent: not part of a run, not simulated). */
   _writable(row) {
     const { runId = null, simulated = false } = row;
@@ -150,12 +150,12 @@ export class KyaStore {
   }
   /** One subject's rows since a time: one query, at most `limit` rows. `where` ({ result }) is part of the query, so the limit
    *  counts matching rows only. */
-  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs, where = {} } = {}) {
+  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs, where = {}, watch = undefined } = {}) {
     const filters = Object.entries(where);
     if (!isText(value) || !isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1 || !filters.every(([f, v]) => FILTER_FIELDS.includes(f) && isText(v))) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);
     const sql = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...filters.map(([f]) => `data->>'${f}' = ?`)].join(' AND ');
-    const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...filters.map(([, v]) => v)], limit + 1), timeoutMs);
+    const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...filters.map(([, v]) => v)], limit + 1), timeoutMs, watch);
     const data = rows.map(rowData).filter(r => r && r[field] === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => r[f] === v));
     return { rows: data.slice(0, limit), truncated: rows.length > limit };
   }
