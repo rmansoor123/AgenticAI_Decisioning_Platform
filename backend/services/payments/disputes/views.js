@@ -3,9 +3,9 @@
 // the ATO victim's seller id (its kind only, with the ATO case reference; amendment A15). Every view is a whitelist: a field
 // a stored row gains later never reaches a response by accident.
 import { deadlineStatus } from '../../../agents/core/payment-risk/disputes.js';
-import { checkPacket, citedFactIds, evidenceStrength } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, citedFactIds, evidenceStrength, hasAgentFacts, agentEvidenceVerdict } from '../../../agents/core/payment-risk/representment.js';
 import { usdOf } from '../../../agents/core/payment-risk/actions.js';
-import { EVIDENCE_WEIGHTS, EVIDENCE_PHRASES } from './evidence-config.js';
+import { EVIDENCE_WEIGHTS, phrasesFor } from './evidence-config.js';
 
 export const disputeListView = (d, { nowMs, escalateDays }) => ({
   disputeId: d.disputeId, checkoutId: d.checkoutId, merchantId: d.merchantId ?? null, network: d.network, reasonCode: d.reasonCode, reasonCategory: d.reasonCategory,
@@ -17,7 +17,7 @@ export const disputeListView = (d, { nowMs, escalateDays }) => ({
 
 export const postingView = (p) => (p ? { status: p.status, amountUsd: usdOf(p.amountCents), code: p.code ?? null, entryId: p.entryId ?? null, at: p.at ?? null } : null);
 
-export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDENCE_WEIGHTS, phrases = EVIDENCE_PHRASES }) {
+export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDENCE_WEIGHTS, phrases = null }) {
   return {
     ...disputeListView(d, { nowMs, escalateDays }),
     stateHistory: (d.stateHistory || []).map(h => ({ from: h.from, to: h.to, action: h.action, actor: h.actor, at: h.at })),
@@ -30,10 +30,12 @@ export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDEN
       facts: (ev.facts || []).map(f => ({ id: f.id, kind: f.kind, value: f.value, available: f.available === true })), manualStrength: ev.manualStrength ?? null,
       packet: { version: ev.packet.version, source: ev.packet.source, sections: ev.packet.sections, approvedBy: ev.packet.approvedBy ?? null, approvedAt: ev.packet.approvedAt ?? null, editedBy: ev.packet.editedBy ?? null, updatedAt: ev.packet.updatedAt ?? null },
       // The same check the service applies to an approval / submission (ruling 6, with the value-phrase table).
-      packetCheck: checkPacket({ sections: ev.packet.sections }, ev.facts || [], { phrases }).codes,
+      packetCheck: checkPacket({ sections: ev.packet.sections }, ev.facts || [], { phrases: phrases ?? phrasesFor(ev.facts) }).codes,
       packetStrength: evidenceStrength({ facts: ev.facts || [], citedIds: citedFactIds(ev.packet), category: d.reasonCategory, weights }),
       draft: { status: ev.draft?.status ?? null, reason: ev.draft?.reason ?? null, codes: [...(ev.draft?.codes || [])], output: ev.draft?.output ?? null, version: ev.draft?.version ?? null, applied: ev.draft?.applied === true, notAppliedReason: ev.draft?.notAppliedReason ?? null, costUsd: ev.draft?.costUsd ?? null, at: ev.draft?.at ?? null },
-      reviews: (ev.reviews || []).map(r => ({ reviewerId: r.reviewerId, action: r.action, packetVersion: r.packetVersion, at: r.at }))
+      reviews: (ev.reviews || []).map(r => ({ reviewerId: r.reviewerId, action: r.action, packetVersion: r.packetVersion, at: r.at })),
+      // agentEvidence 'unavailable': the agent facts could not be read. That is not "there is no agent evidence".
+      ...(hasAgentFacts(ev.facts) ? { agentVerdict: agentEvidenceVerdict(ev.facts), agentEvidence: ev.agentEvidence ?? null } : {})
     } : null
   };
 }

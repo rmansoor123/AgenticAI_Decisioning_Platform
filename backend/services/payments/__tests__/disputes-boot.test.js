@@ -70,6 +70,22 @@ describe('disputes boot', () => {
     expect(comp.stop).toHaveBeenCalledWith({ timeoutMs: 1000 });
     expect(getPaymentsRuntime().disputesStatus).toEqual({ enabled: false, reason: 'stopped' });
   });
+  it('the agent evidence port reaches startDisputes only when the gateway gives one, and startDisputes hands it to the evidence builder', async () => {
+    const agentEvidence = async () => null;
+    const startD = vi.fn(async () => ({ status: { enabled: true, reason: null }, drafterStatus: { enabled: false, reason: 'disabled_by_env' }, component: component() }));
+    await startPaymentsServices(opts({ agentEvidence, loadDisputes: async () => ({ startDisputes: startD }) }));
+    expect(startD.mock.calls[0][0].agentEvidence).toBe(agentEvidence);
+    setPaymentsRuntime(null);
+    await startPaymentsServices(opts({ loadDisputes: async () => ({ startDisputes: startD }) }));
+    expect(startD.mock.calls[1][0]).not.toHaveProperty('agentEvidence');
+    const db = fakeQueryDb();
+    const streaming = { createConsumerGroup: () => ({ addConsumer: vi.fn(), removeConsumer: vi.fn(), poll: vi.fn(async () => []) }) };
+    for (const port of [agentEvidence, undefined]) {
+      const { component: c } = await startDisputes({ env: {}, getDb: () => db, streaming, agentEvidence: port, log: vi.fn() });
+      expect(c.service.evidence.agentEvidence).toBe(port ?? null);
+      await c.stop({ timeoutMs: 1000 });
+    }
+  });
   it('a hung disputes stop is bounded', async () => {
     await startPaymentsServices(opts({ loadDisputes: async () => ({ startDisputes: async () => ({ status: { enabled: true, reason: null }, drafterStatus: { enabled: false, reason: 'disabled_by_env' }, component: component({ stop: () => new Promise(() => {}) }) }) }) }));
     const log = vi.fn();

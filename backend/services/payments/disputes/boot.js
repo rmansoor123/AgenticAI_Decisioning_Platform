@@ -3,13 +3,14 @@
 // PAYMENTS_DISPUTE_DRAFTER is exactly 'true'), the dispute service with the INJECTED simulated issuer decider (A19: built with
 // the same evidence weights object the service and builder use), the payments.disputes consumer, the deadline sweep and the
 // read-only ATO funds_lost mirror (every ATO_LOSS_SYNC_MS). Called by services/payments/boot.js only after ingestion runs and
-// migration 028 was probed; a throw here is reported by the caller as start_failed:<code> (what started is stopped).
+// migration 028 was probed; `agentEvidence` (optional, injected by the gateway) answers for purchases made by an agent;
+// a throw here is reported by the caller as start_failed:<code> (what started is stopped).
 import { errorCode, ATO_LOSS_SYNC_MS } from '../constants.js';
 import { PaymentsLedger } from './ledger-adapter.js';
 import { LossService } from './losses.js';
 import { createDisputeRiskEventWriter } from './risk-events.js';
 import { EvidenceBuilder } from './evidence.js';
-import { EVIDENCE_WEIGHTS, EVIDENCE_PHRASES } from './evidence-config.js';
+import { EVIDENCE_WEIGHTS } from './evidence-config.js';
 import { DisputeService } from './dispute-service.js';
 import { PaymentsDisputeIngestion } from './dispute-ingestion.js';
 import { AtoLossReader } from './ato-loss-reader.js';
@@ -17,7 +18,7 @@ import { createRepresentmentDrafter } from './drafter.js';
 
 const prefixed = (prefix, obj, keys) => Object.fromEntries(keys.filter(k => k in obj).map(k => [`${prefix}${k[0].toUpperCase()}${k.slice(1)}`, obj[k]]));
 
-export async function startDisputes({ env = process.env, getDb, streaming, getSafetyRuntime = null, createIssuerDecider = null, createDrafter = createRepresentmentDrafter, log = console.log, clock = Date.now }) {
+export async function startDisputes({ env = process.env, getDb, streaming, getSafetyRuntime = null, createIssuerDecider = null, agentEvidence = null, createDrafter = createRepresentmentDrafter, log = console.log, clock = Date.now }) {
   const audit = () => { try { return (typeof getSafetyRuntime === 'function' ? getSafetyRuntime()?.audit : null) ?? null; } catch { return null; } };
   const ledger = new PaymentsLedger({ getDb, clock });
   const riskEvents = createDisputeRiskEventWriter({ getDb, clock, enabled: String(env.PAYMENTS_RISK_EVENTS ?? 'true').toLowerCase() !== 'false' });
@@ -29,7 +30,7 @@ export async function startDisputes({ env = process.env, getDb, streaming, getSa
   }
   const weights = EVIDENCE_WEIGHTS;
   const decider = typeof createIssuerDecider === 'function' ? createIssuerDecider({ weights }) : null;
-  const evidence = new EvidenceBuilder({ getDb, weights, phrases: EVIDENCE_PHRASES, clock });
+  const evidence = new EvidenceBuilder({ getDb, weights, agentEvidence, clock });
   const service = new DisputeService({ getDb, ledger, losses, riskEvents, evidence, decider, drafter, getAudit: audit, weights, clock, log });
   const ingestion = new PaymentsDisputeIngestion({ service, log });
   const atoReader = new AtoLossReader({ getDb, clock });

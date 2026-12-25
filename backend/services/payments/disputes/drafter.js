@@ -18,7 +18,7 @@ import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-c
 import { checkPacket, sanitizePacket } from '../../../agents/core/payment-risk/representment.js';
 import { parseDraftOutput } from './drafter-prompt.js';
 import { createDraftClient } from './drafter-client.js';
-import { EVIDENCE_PHRASES } from './evidence-config.js';
+import { phrasesFor } from './evidence-config.js';
 import { toLetters } from '../../../agents/core/payment-risk/hashing.js';
 
 export const DRAFTER_AGENT_ID = 'PAYMENTS_DRAFTER';
@@ -29,7 +29,7 @@ const HOUR = 3600000;
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 export class RepresentmentDrafter {
-  constructor({ createClient, budget, limiter, costProbe = null, enabled = false, config = DRAFTER_DEFAULTS, phrases = EVIDENCE_PHRASES, clock = Date.now, log = (m) => console.warn(m) }) {
+  constructor({ createClient, budget, limiter, costProbe = null, enabled = false, config = DRAFTER_DEFAULTS, phrases = null, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { createClient, budget, limiter, costProbe, phrases, enabled: enabled === true, config: { ...DRAFTER_DEFAULTS, ...config }, clock, log });
     this.queue = [];
     this.busy = false;
@@ -153,7 +153,7 @@ export class RepresentmentDrafter {
         this._settleAttempt(item, { status: 'rejected', reason: 'checks_failed', codes: [parsed.code], output: null, attemptId, costUsd });
       } else {
         let check;
-        try { check = checkPacket(parsed.packet, item.job.facts, { phrases: this.phrases }); } catch { check = { ok: false, codes: ['check_error'] }; }
+        try { check = checkPacket(parsed.packet, item.job.facts, { phrases: this.phrases ?? phrasesFor(item.job.facts) }); } catch { check = { ok: false, codes: ['check_error'] }; }
         this.stats[check.ok ? 'passed' : 'rejected']++;
         this._settleAttempt(item, { status: check.ok ? 'passed' : 'rejected', reason: check.ok ? null : 'checks_failed', codes: check.codes, output: sanitizePacket(parsed.packet), attemptId, costUsd });
       }

@@ -36,6 +36,8 @@ export class DisputeStore {
   listAllPendingFollowUps() {
     return queryAllWhere(this.getDb(), 'pay_disputes', "data->>'followUpsDone' = ?", ['false'], r => r.followUpsDone === false, 1000);
   }
+  /** Every dispute on a purchase made by an agent, exhaustively. */
+  listAgentPurchases() { return queryAllWhere(this.getDb(), 'pay_disputes', "data->>'agentPurchase' = ?", ['true'], r => r.agentPurchase === true, 1000); }
   listByCheckout(checkoutId) { return queryAllWhere(this.getDb(), 'pay_disputes', "data->>'checkoutId' = ?", [checkoutId], r => r.checkoutId === checkoutId, 50); }
   async listByCheckouts(ids) {
     const out = [];

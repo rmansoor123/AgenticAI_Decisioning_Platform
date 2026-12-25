@@ -16,6 +16,10 @@
  *    zip, postal, billing address, AVS, CVV, authenticat*, 3-D Secure, liability, device*, prior / previous / earlier
  *    order*, dispute*, chargeback*) and apply to headings too (against the section's cited facts);
  *  - no identifier, e-mail address, IPv4 / IPv6 address or PAN-like run anywhere.
+ * Agent facts (plan K4 Task 3) exist only on a dispute about a purchase made by a signed agent. With them come one more section
+ * of the fraud packet, their own value phrases and AGENT_TOPIC_RULES; a dispute without them is judged by TOPIC_RULES as before.
+ * They show what the mandate allowed, not what the account holder wanted: a claim that the account holder authorised, approved
+ * or made the purchase is refused whatever it cites (ruling U1).
  * Evidence strength counts the category's weights of cited, available, favorable facts (once per kind) over the total.
  */
 import { findPanLike, PAN_RUN_RE } from './pan-guard.js';
@@ -29,6 +33,15 @@ export const FACT_FIELDS = Object.freeze({
   prior_undisputed: 'history.priorUndisputedOrders', account_age: 'checkout.accountCreatedAt', delivery: 'fulfilment.delivery', item_class: 'checkout.resaleClass',
   refund_processed: 'losses.refundedUsd', amount: 'checkout.amount', order_date: 'checkout.ts'
 });
+/** Facts about a purchase made by a signed agent (plan K4 ruling 16). They exist only on a dispute whose checkout names an agent
+ *  request and are appended after the 13 kinds above, so a dispute without them keeps its facts, ids, packet and strength. */
+export const AGENT_FACT_KINDS = Object.freeze(['agent_signature', 'mandate_signature', 'mandate_scope', 'agent_key', 'mandate_cap', 'mandate_expiry', 'agent_requests']);
+export const AGENT_FACT_FIELDS = Object.freeze({
+  agent_signature: 'agentRequest.signatureVerified', mandate_signature: 'mandate.principalSignature', mandate_scope: 'mandate.scope~checkout', agent_key: 'agentKey.standing',
+  mandate_cap: 'mandate.scope.perPurchaseCap', mandate_expiry: 'mandate.expiresAt', agent_requests: 'agentRequest.log'
+});
+export const isAgentFact = (f) => AGENT_FACT_KINDS.includes(f?.kind);
+export const hasAgentFacts = (facts) => (facts || []).some(isAgentFact);
 const section = (heading, kinds, fallback = null) => Object.freeze({ heading, kinds: Object.freeze(kinds), fallback });
 const HISTORY = ['device_continuity', 'shipping_continuity', 'prior_undisputed', 'account_age'];
 const ORDER = ['amount', 'order_date', 'item_class'];
@@ -38,6 +51,12 @@ export const CATEGORY_TEMPLATES = Object.freeze({
   not_as_described: Object.freeze([section('Order', ['item_class', 'amount', 'order_date']), section('Account history', ['prior_undisputed', 'device_continuity'])]),
   credit_not_processed: Object.freeze([section('Refund', ['refund_processed']), section('Order', ['amount', 'order_date'])])
 });
+const AGENT_SECTION = section('Agent authorization', AGENT_FACT_KINDS);
+/** The template of a dispute: agent facts add one section to a fraud packet; every other packet is as before. */
+export function templateFor(category, facts) {
+  const tpl = CATEGORY_TEMPLATES[category];
+  return tpl && category === 'fraud' && hasAgentFacts(facts) ? [tpl[0], AGENT_SECTION, ...tpl.slice(1)] : tpl;
+}
 export const PACKET_LIMITS = Object.freeze({ sections: 6, claims: 8, text: 300, heading: 80, cites: 6 });
 /** Topic stems (ruling I4). A rule fires on a claim (or a heading) and needs a cited, available fact of one of its kinds. */
 export const TOPIC_RULES = Object.freeze([
@@ -52,25 +71,53 @@ export const TOPIC_RULES = Object.freeze([
   { re: /\b(?:prior|previous|earlier)(?: \w+)? orders?\b/i, kinds: ['prior_undisputed', 'device_continuity', 'shipping_continuity'], code: 'unsupported_history_claim' },
   { re: /\b(?:un)?disput\w*|\bchargeback\w*/i, kinds: ['prior_undisputed'], code: 'unsupported_history_claim' }
 ].map(r => Object.freeze({ ...r, kinds: Object.freeze(r.kinds) })));
+const HOLDER = String.raw`(?:(?:account|card)[ -]?holder|customer|consumer|client|principal|owner|user)`;
+const AGREED = String.raw`(?:approved|agreed|confirmed|intended|instructed|wanted|permitted|allowed|accepted)`;
+/** Someone authorised the purchase, or the account holder approved or made it: no stored fact shows that (ruling U1). */
+const AUTHORIZED_RE = new RegExp([
+  String.raw`\b(?:un)?authori[sz]\w*`, String.raw`\bconsent\w*`, String.raw`\b${HOLDER}\b[^.]{0,40}\b${AGREED}\b(?! orders?\b)`,
+  String.raw`\b${HOLDER}\b[^.]{0,40}\b(?:made|placed) (?:this|that|the|it)\b`, String.raw`\b(?:${AGREED}|made|placed)\b[^.]{0,20}\bby (?:the )?${HOLDER}\b`
+].join('|'), 'i');
+/** The rules of a dispute with agent facts: "signature" may also mean the agent's or the mandate's; mandate and agent claims need
+ *  their facts; nothing licenses an authorisation claim. */
+export const AGENT_TOPIC_RULES = Object.freeze([
+  ...TOPIC_RULES.filter(r => r.code !== 'unsupported_delivery_claim'),
+  ...[
+    { re: /\bdeliver\w*|\bship(?!ping address)\w*|\btrack\w*|\bcarrier\w*|\breceipt\w*/i, kinds: ['delivery'], code: 'unsupported_delivery_claim' },
+    { re: /\bsignature\w*/i, kinds: ['delivery', 'agent_signature', 'mandate_signature'], code: 'unsupported_delivery_claim' },
+    { re: /\bmandate\w*/i, kinds: ['mandate_signature', 'mandate_scope', 'mandate_cap', 'mandate_expiry'], code: 'unsupported_mandate_claim' },
+    { re: /\b(?:agent|agent's|agents) (?:key|request|signature)s?\b|\bsigned (?:agent )?requests?\b|\b(?:shopping|software|ai) agents?\b/i, kinds: ['agent_signature', 'agent_key', 'agent_requests'], code: 'unsupported_agent_claim' },
+    { re: AUTHORIZED_RE, kinds: [], code: 'unsupported_authorization_claim' }
+  ].map(r => Object.freeze({ ...r, kinds: Object.freeze(r.kinds) }))
+]);
+const topicRulesFor = (facts) => (hasAgentFacts(facts) ? AGENT_TOPIC_RULES : TOPIC_RULES);
 /** The enum / boolean fact kinds and the values the value-phrase table must cover (ruling I3). */
 export const VALUE_PHRASE_KINDS = Object.freeze({
   three_ds: THREE_DS_OUTCOMES, liability_shift: Object.freeze(['true', 'false']), cvv_result: Object.freeze(['match']),
   avs_country: Object.freeze(['match', 'mismatch']), delivery: Object.freeze(['digital_goods'])
 });
-const VALUE_KIND_CODE = Object.freeze({ three_ds: 'unsupported_authentication_claim', liability_shift: 'unsupported_liability_claim', cvv_result: 'unsupported_cvv_claim', avs_country: 'unsupported_avs_claim', delivery: 'unsupported_delivery_claim' });
+export const AGENT_VALUE_PHRASE_KINDS = Object.freeze({
+  agent_signature: Object.freeze(['verified', 'not_verified']), mandate_signature: Object.freeze(['valid', 'invalid']),
+  mandate_scope: Object.freeze(['in_scope', 'out_of_scope']), agent_key: Object.freeze(['good', 'suspected', 'compromised'])
+});
+const VALUE_KIND_CODE = Object.freeze({
+  agent_signature: 'unsupported_agent_claim', mandate_signature: 'unsupported_mandate_claim', mandate_scope: 'unsupported_mandate_claim', agent_key: 'unsupported_agent_claim',
+  three_ds: 'unsupported_authentication_claim', liability_shift: 'unsupported_liability_claim', cvv_result: 'unsupported_cvv_claim', avs_country: 'unsupported_avs_claim', delivery: 'unsupported_delivery_claim'
+});
 const IPV6 = String.raw`\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|::[0-9a-f]{1,4}\b`;
-export const IDENTITY_TEXT_RE = /\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE)-|RE-PAY|ctok_|cfp_|adr_|dvk_|ipk_|@|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|::[0-9a-f]{1,4}\b/i;
+export const IDENTITY_TEXT_RE = /\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE|KOP|KAG|KKY|KPC|KMD|KRQ|KRS|KEV|KVR|KAC|KPG|KBV|KFM|KRE|KLB|KLG|KSIM)-|RE-PAY|ctok_|cfp_|adr_|dvk_|ipk_|(?<![a-z])k(?:pr|ln|rg|dm|nc|ip|kh|rv|in|dv|ds|ir|pm|cp)_|@|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|::[0-9a-f]{1,4}\b/i;
 /** Redaction for stored drafts: the WHOLE identifier token (prefix and body), e-mail address, IP address and PAN-like run. */
 const REDACT_RE = new RegExp([
-  String.raw`\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE)-[A-Za-z0-9-]*`, String.raw`RE-PAY[A-Za-z0-9-]*`,
-  String.raw`\b(?:ctok|cfp|adr|dvk|ipk)_\w*`, String.raw`[\w.+-]*@[\w-]*(?:\.[\w-]+)*`, String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`, IPV6, PAN_RUN_RE.source
+  String.raw`\b(?:CHK|BYR|SLR|PSIM|PDS|PDR|PDE|PEV|PLS|PLG|PCE|PIE|PAC|PHD|CASE|KOP|KAG|KKY|KPC|KMD|KRQ|KRS|KEV|KVR|KAC|KPG|KBV|KFM|KRE|KLB|KLG|KSIM)-[A-Za-z0-9-]*`, String.raw`RE-PAY[A-Za-z0-9-]*`,
+  String.raw`\b(?:ctok|cfp|adr|dvk|ipk)_\w*`, String.raw`(?<![a-z])k(?:pr|ln|rg|dm|nc|ip|kh|rv|in|dv|ds|ir|pm|cp)_\w*`, String.raw`[\w.+-]*@[\w-]*(?:\.[\w-]+)*`, String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`, IPV6, PAN_RUN_RE.source
 ].join('|'), 'gi');
 
 /** Manual sentence around the cited value's first phrase (the phrase itself comes from the committed table). */
 const cap = (p) => p.charAt(0).toUpperCase() + p.slice(1);
 const MANUAL_FORMAT = Object.freeze({
   three_ds: (p) => `3-D Secure result: ${p}.`, liability_shift: (p) => `${cap(p)}.`, cvv_result: (p) => `${cap(p)}.`,
-  avs_country: (p) => `AVS (country level): ${p}.`, delivery: (p) => `${cap(p)}: delivered electronically, no physical delivery.`
+  avs_country: (p) => `AVS (country level): ${p}.`, delivery: (p) => `${cap(p)}: delivered electronically, no physical delivery.`,
+  agent_signature: (p) => `${cap(p)}.`, mandate_signature: (p) => `${cap(p)}.`, mandate_scope: (p) => `${cap(p)}.`, agent_key: (p) => `${cap(p)}.`
 });
 const valueKey = (v) => String(v);
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -90,23 +137,29 @@ export function claimTextFor(f, phrases = null) {
     case 'item_class': return `Item category: ${f.value}.`;
     case 'refund_processed': return `Refund already processed: ${money(f.value)}.`;
     case 'amount': return `Order amount: ${money(f.value)}.`;
+    case 'mandate_cap': return `Mandate limit per purchase: ${money(f.value)}.`;
+    case 'mandate_expiry': return `Mandate valid until: ${f.value}.`;
+    case 'agent_requests': return `Signed requests logged for this purchase: ${f.value}.`;
     case 'order_date': return `Order date: ${f.value}.`;
     default: return null;
   }
 }
 
+/** Agent facts without their phrases would skip the value check: refused like a missing table. */
+const lacksPhrases = (facts, phrases) => !isObj(phrases) || (facts || []).some(f => Object.hasOwn(AGENT_VALUE_PHRASE_KINDS, f?.kind) && !Object.hasOwn(phrases, f.kind));
 const phrasesRequired = () => Object.assign(new Error('value_phrases_required'), { code: 'value_phrases_required' });
 
 /** The deterministic packet: one available fact per claim, in the category template's order. A heading whose topic the
  *  section's cited facts do not support (e.g. no 3-D Secure result) falls back to the template's neutral heading. */
 export function manualPacket(facts, category, { phrases } = {}) {
-  if (!isObj(phrases)) throw phrasesRequired();
-  const tpl = CATEGORY_TEMPLATES[category];
+  if (lacksPhrases(facts, phrases)) throw phrasesRequired();
+  const tpl = templateFor(category, facts);
   if (!tpl) throw Object.assign(new Error('unknown_category'), { code: 'unknown_category' });
   const byKind = new Map(facts.map(f => [f.kind, f]));
+  const rules = topicRulesFor(facts);
   const sections = tpl.map(s => {
     const used = s.kinds.map(k => byKind.get(k)).filter(f => f && f.available === true && claimTextFor(f, phrases) !== null).slice(0, PACKET_LIMITS.claims);
-    const heading = headingCodes(s.heading, used, phrases).size ? (s.fallback ?? 'Evidence') : s.heading;
+    const heading = headingCodes(s.heading, used, phrases, rules).size ? (s.fallback ?? 'Evidence') : s.heading;
     return { heading, claims: used.map(f => ({ text: claimTextFor(f, phrases), cites: [f.id] })) };
   }).filter(s => s.claims.length);
   if (sections.length) return { sections };
@@ -138,10 +191,10 @@ function inventedNumber(text, usable) {
 
 /** Topic and value-phrase codes of a text against the usable (cited, available) facts. `stated`: a claim must state the
  *  value of every enum / boolean fact it cites; a heading only must not contradict its section's facts. */
-function topicCodes(text, usable, phrases, { stated }) {
+function topicCodes(text, usable, phrases, rules, { stated }) {
   const out = new Set();
   const kinds = new Set(usable.map(f => f.kind));
-  for (const rule of TOPIC_RULES) if (rule.re.test(text) && !rule.kinds.some(k => kinds.has(k))) out.add(rule.code);
+  for (const rule of rules) if (rule.re.test(text) && !rule.kinds.some(k => kinds.has(k))) out.add(rule.code);
   const lower = text.toLowerCase();
   for (const kind of Object.keys(phrases)) {
     const table = phrases[kind];
@@ -156,18 +209,19 @@ function topicCodes(text, usable, phrases, { stated }) {
   return out;
 }
 
-function headingCodes(heading, usable, phrases) {
+function headingCodes(heading, usable, phrases, rules) {
   const h = normText(heading);
   const out = new Set();
   if (!PRINTABLE_ASCII_RE.test(h)) { out.add('non_ascii_text'); return out; }
   if (/\d/.test(h)) out.add('heading_has_number');
   if (identityIn(h)) out.add('identity_in_text');
-  for (const c of topicCodes(h, usable, phrases, { stated: false })) out.add(c);
+  for (const c of topicCodes(h === AGENT_SECTION.heading ? '' : h, usable, phrases, rules, { stated: false })) out.add(c);
   return out;
 }
 
 export function checkPacket(packet, facts, { phrases } = {}) {
-  if (!isObj(phrases)) throw phrasesRequired();
+  if (lacksPhrases(facts, phrases)) throw phrasesRequired();
+  const rules = topicRulesFor(facts);
   const byId = new Map((facts || []).map(f => [f.id, f]));
   const codes = new Set();
   const claims = [];
@@ -193,14 +247,14 @@ export function checkPacket(packet, facts, { phrases } = {}) {
           own.add('non_ascii_text');   // ruling I1: nothing else is judged on text a rule could be blind to
         } else {
           if (inventedNumber(text, usable)) own.add('invented_number');
-          for (const x of topicCodes(text, usable, phrases, { stated: true })) own.add(x);
+          for (const x of topicCodes(text, usable, phrases, rules, { stated: true })) own.add(x);
           if (identityIn(text)) own.add('identity_in_text');
         }
       }
       for (const x of own) codes.add(x);
       claims.push({ section: si, claim: ci, codes: [...own].sort() });
     });
-    for (const x of headingCodes(s.heading, sectionUsable, phrases)) codes.add(x);
+    for (const x of headingCodes(s.heading, sectionUsable, phrases, rules)) codes.add(x);
   });
   return { ok: codes.size === 0, codes: [...codes].sort(), claims };
 }
@@ -222,6 +276,19 @@ export function isFavorable(f) {
     case 'refund_processed': return Number(f.value) > 0;
     default: return false;
   }
+}
+
+/** What the agent facts say about the purchase: `supports` only when the agent and the mandate were genuine, the purchase was inside
+ *  the mandate and the key was good; `contradicts` when any one is known to fail; else `incomplete`. It says nothing about whether
+ *  the agent was manipulated, and it is never part of evidenceStrength (plan K4 ruling 17). */
+const AGENT_SUPPORT = Object.freeze({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good' });
+const AGENT_AGAINST = Object.freeze({ agent_signature: ['not_verified'], mandate_signature: ['invalid'], mandate_scope: ['out_of_scope'], agent_key: ['compromised'] });
+export function agentEvidenceVerdict(facts, citedIds = null) {
+  const cited = citedIds && new Set(citedIds);
+  const value = new Map((facts || []).filter(f => f.available === true && (!cited || cited.has(f.id))).map(f => [f.kind, f.value]));
+  const kinds = Object.keys(AGENT_SUPPORT);
+  if (kinds.some(k => AGENT_AGAINST[k].includes(value.get(k)))) return 'contradicts';
+  return kinds.every(k => value.get(k) === AGENT_SUPPORT[k]) ? 'supports' : 'incomplete';
 }
 
 export function evidenceStrength({ facts, citedIds, category, weights }) {
@@ -262,15 +329,15 @@ export function validateEvidenceWeights(cfg) {
   return Object.freeze({ version: cfg.version, weights: Object.freeze(Object.fromEntries(Object.entries(cfg.weights).map(([c, w]) => [c, Object.freeze({ ...w })]))) });
 }
 
-/** The committed value-phrase table (ruling I3): exactly the enum / boolean kinds, every value of VALUE_PHRASE_KINDS
+/** The committed value-phrase table (ruling I3): exactly the enum / boolean kinds, every value of `kinds`
  *  covered (extra values, e.g. a CVV mismatch, allowed), phrases printable ASCII without digits, no phrase of one value
  *  inside a phrase of another value of the same kind, and each value's manual sentence free of other values' phrases. */
-export function validateValuePhrases(table) {
+export function validateValuePhrases(table, kinds = VALUE_PHRASE_KINDS) {
   const fail = (m) => { throw Object.assign(new Error(`value phrases invalid: ${m}`), { code: 'value_phrases_invalid' }); };
   if (!isObj(table)) fail('shape');
-  if (Object.keys(table).sort().join() !== Object.keys(VALUE_PHRASE_KINDS).sort().join()) fail('kinds');
+  if (Object.keys(table).sort().join() !== Object.keys(kinds).sort().join()) fail('kinds');
   const out = {};
-  for (const [kind, required] of Object.entries(VALUE_PHRASE_KINDS)) {
+  for (const [kind, required] of Object.entries(kinds)) {
     const t = table[kind];
     if (!isObj(t)) fail(kind);
     const values = Object.keys(t).filter(v => t[v] !== undefined);

@@ -1,0 +1,48 @@
+{
+  "version": "dispute-agent-evidence-v1",
+  "phrases": {
+    "agent_signature": {
+      "verified": [
+        "the agent's request signature was verified",
+        "verified agent signature"
+      ],
+      "not_verified": [
+        "the agent's request signature was not verified",
+        "unverified agent signature"
+      ]
+    },
+    "mandate_signature": {
+      "valid": [
+        "the mandate carries the account holder's valid signature",
+        "mandate signature is valid"
+      ],
+      "invalid": [
+        "the mandate signature does not check out",
+        "mandate signature is invalid"
+      ]
+    },
+    "mandate_scope": {
+      "in_scope": [
+        "the purchase was within the mandate",
+        "inside the mandate's limits"
+      ],
+      "out_of_scope": [
+        "the purchase was outside the mandate",
+        "exceeded the mandate"
+      ]
+    },
+    "agent_key": {
+      "good": [
+        "the agent key was in good standing",
+        "no compromise of the agent key is recorded"
+      ],
+      "suspected": [
+        "compromise of the agent key is suspected"
+      ],
+      "compromised": [
+        "the agent key was later reported compromised",
+        "a compromised agent key"
+      ]
+    }
+  }
+}

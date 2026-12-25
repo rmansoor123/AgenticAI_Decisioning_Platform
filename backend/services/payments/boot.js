@@ -24,7 +24,7 @@
  * reached only by loadGraph (dynamic). It is started only after ingestion.start succeeded, never touches Neo4j at boot (its
  * first tick is 30 s later) and is stopped after prevention, before disputes.
  * K2: `getAgentTrust(query)` (optional, injected by the gateway) answers what is known about a checkout's agentRequestRef; this
- * module knows nothing about where the answer comes from.
+ * module knows nothing about where the answer comes from. K4: `agentEvidence(input)` (optional, likewise) goes to the disputes.
  */
 import { isMissingPaymentsTable, isMissingPreventionTable, isMissingDisputeTable, isMissingIntelligenceTable } from './tables.js';
 import { CHECKOUT_TOPIC, ISSUER_TOPIC, INGESTION_GROUP, DISPUTES_TOPIC, DISPUTES_GROUP, errorCode } from './constants.js';
@@ -48,7 +48,7 @@ async function ingestionFactory(createIngestion, loadIngestion) {
   return create;
 }
 
-async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, getAgentTrust = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, loadGraph = defaultLoadGraph, getNeo4jDriver = null, getRedis = null, redisAvailable = null, log = console.log }) {
+async function start({ env = process.env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, createIngestion = null, loadIngestion = () => import('./ingestion.js'), loadPrevention = () => import('./prevention.js'), loadDisputes = () => import('./disputes/boot.js'), createIssuerDecider = null, getAgentTrust = null, agentEvidence = null, createReviewer = null, loadModel = defaultLoadModel, loadIntelligence = defaultLoadIntelligence, loadGraph = defaultLoadGraph, getNeo4jDriver = null, getRedis = null, redisAvailable = null, log = console.log }) {
   const runtime = { model: null, modelStatus: { enabled: false, reason: 'not_started' }, intelligence: null, campaigns: null, campaignsStatus: { enabled: false, reason: 'not_started', countersEnabled: false, countersReason: 'not_started', graphEnabled: false, graphReason: 'not_started' }, ingestion: null, ingestionStatus: { enabled: false, reason: null }, prevention: null, preventionStatus: { enabled: false, reason: 'not_started' }, reviewStatus: { enabled: false, reason: 'disabled_by_env' }, disputes: null, disputesStatus: { enabled: false, reason: 'not_started' }, drafterStatus: { enabled: false, reason: 'disabled_by_env' } };
   let prepared = null;
   let streamingRef = null;
@@ -101,13 +101,13 @@ async function start({ env = process.env, getDb, getStreaming, getStreamingBacke
   if (!runtime.ingestion) { runtime.intelligence = null; runtime.campaigns = null; if (runtime.campaignsStatus.enabled || runtime.campaignsStatus.reason === 'not_started') runtime.campaignsStatus = { enabled: false, reason: 'ingestion_off', countersEnabled: false, countersReason: 'ingestion_off', graphEnabled: false, graphReason: 'ingestion_off' }; }
   await finishPrevention(runtime, prepared, { env, log });
   startCampaigns(runtime, { log });
-  await startDisputesComponent(runtime, { env, getDb, streaming: streamingRef, getSafetyRuntime, loadDisputes, createIssuerDecider, log });
+  await startDisputesComponent(runtime, { env, getDb, streaming: streamingRef, getSafetyRuntime, loadDisputes, createIssuerDecider, agentEvidence, log });
   setPaymentsRuntime(runtime);
   return runtime;
 }
 
 /** Plan P3 Task 10: disputes start after ingestion (and prevention), never stop either, and report a code for every failure. */
-async function startDisputesComponent(runtime, { env, getDb, streaming, getSafetyRuntime, loadDisputes, createIssuerDecider, log }) {
+async function startDisputesComponent(runtime, { env, getDb, streaming, getSafetyRuntime, loadDisputes, createIssuerDecider, agentEvidence, log }) {
   const off = (reason) => { runtime.disputes = null; runtime.disputesStatus = { enabled: false, reason }; log(`[payments] disputes OFF: ${reason}`); };
   if (!runtime.ingestion) { runtime.disputesStatus = { enabled: false, reason: 'ingestion_off' }; return; }
   if (String(env.PAYMENTS_DISPUTES ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
@@ -118,7 +118,7 @@ async function startDisputesComponent(runtime, { env, getDb, streaming, getSafet
     if (typeof mod?.startDisputes !== 'function') throw Object.assign(new Error('disputes module has no startDisputes'), { code: 'disputes_module_invalid' });
   } catch (err) { return off(`config_invalid:${errorCode(err)}`); }
   try {
-    const r = await mod.startDisputes({ env, getDb, streaming, getSafetyRuntime, createIssuerDecider, log });
+    const r = await mod.startDisputes({ env, getDb, streaming, getSafetyRuntime, createIssuerDecider, ...(agentEvidence ? { agentEvidence } : {}), log });
     runtime.disputes = r.component ?? null;
     runtime.disputesStatus = r.status;
     runtime.drafterStatus = r.drafterStatus ?? runtime.drafterStatus;

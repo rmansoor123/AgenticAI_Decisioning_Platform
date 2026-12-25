@@ -24,6 +24,8 @@
  * (deadline_missed -> lost, decidedBy deadline_missed), applies the injected issuer decision once the decision delay passed
  * (decide_won / decide_lost, decidedBy simulated_issuer; without a decider the dispute waits, counted) and re-runs unfinished
  * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
+ * Agent purchases (plan K4 Task 3): a dispute on a checkout with an agentRequestRef carries `agentPurchase: true`; the last
+ * assembly attempt goes on without the agent facts (U4); a packet whose cited agent facts have changed is not submitted.
  */
 import { transition, isTerminal, deadlineStatus, instantPlusDays } from '../../../agents/core/payment-risk/disputes.js';
 import { centsOf } from '../../../agents/core/payment-risk/actions.js';
@@ -36,9 +38,9 @@ import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock, reviewerId
 import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
 import { syncCase } from './case-sync.js';
 import { buildDraftPrompt, DRAFTER_VERSION } from './drafter-prompt.js';
-import { checkPacket, citedFactIds, evidenceStrength } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, citedFactIds, evidenceStrength, isAgentFact } from '../../../agents/core/payment-risk/representment.js';
 import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
-import { EVIDENCE_PHRASES, EVIDENCE_WEIGHTS } from './evidence-config.js';
+import { phrasesFor, EVIDENCE_WEIGHTS } from './evidence-config.js';
 
 export const SERVICE_DEFAULTS = Object.freeze({ sweepMs: 15000, maxScan: 5000, maxAssembleAttempts: 5 });
 export const LABEL_VERSION = 'pay-dispute-label-v1';
@@ -172,7 +174,7 @@ export class DisputeService {
   async _open(row, checkout) {
     const t = transition(row.state, 'open', { actor: 'system' });
     if (!t.ok) return row;
-    const opened = this._moved(row, t, 'system', { merchantId: checkout.merchantId ?? null });
+    const opened = this._moved(row, t, 'system', { merchantId: checkout.merchantId ?? null, ...(checkout.agentRequestRef ? { agentPurchase: true } : {}) });
     await this.disputes.update(opened);
     this.stats.opened++;
     return this._followUps(opened);
@@ -271,7 +273,7 @@ export class DisputeService {
     let row = { ...d, assembleAttempts: attempts };
     let evidence;
     try {
-      evidence = await this.evidence.assemble({ dispute: row });
+      evidence = await this.evidence.assemble({ dispute: row, lastAttempt: attempts >= this.config.maxAssembleAttempts });
     } catch (err) {
       this.stats.assembleFailed++;
       row = { ...row, lastFailureCode: `assemble:${errorCode(err)}`.slice(0, 80) };
@@ -339,7 +341,7 @@ export class DisputeService {
     };
     let packet = ev.packet;
     if (status === 'passed' && r.output) {
-      const recheck = checkPacket(r.output, ev.facts, { phrases: EVIDENCE_PHRASES });
+      const recheck = checkPacket(r.output, ev.facts, { phrases: phrasesFor(ev.facts) });
       if (recheck.ok && d.state === 'evidence_due' && packet?.version === 1 && packet?.source === 'manual' && !packet?.approvedBy && !packet?.editedBy) {
         packet = { version: 2, source: 'draft', sections: r.output.sections, approvedBy: null, approvedAt: null, editedBy: null, updatedAt: now };
         draft.applied = true;
@@ -418,8 +420,23 @@ export class DisputeService {
 
   /** Ruling 6: an analyst's packet passes the same no-invented-facts check as a draft (a submitted packet is fully cited). */
   _checked(sections, facts) {
-    const r = checkPacket({ sections }, facts, { phrases: EVIDENCE_PHRASES });
+    const r = checkPacket({ sections }, facts, { phrases: phrasesFor(facts) });
     if (!r.ok) throw new DisputeError('packet_check_failed', 422, { codes: r.codes });
+  }
+
+  /** The evidence row is a snapshot. A claim that cites an agent fact is sent only while that fact still holds (plan K4 ruling
+   *  18): the analyst edits the packet without it. Nothing is written here; a packet without agent claims asks nobody. */
+  async _agentClaimsHold(d, ev) {
+    const cited = new Set(citedFactIds(ev.packet));
+    const claimed = ev.facts.filter(f => isAgentFact(f) && cited.has(f.id));
+    if (!claimed.length) return;
+    let present;
+    try { present = new Map((await this.evidence.agentFactsNow({ dispute: d })).map(f => [f.id, f])); } catch (err) {
+      this.log(`[payments] agent evidence check failed: ${errorCode(err)}`);
+      throw new DisputeError('agent_evidence_unavailable', 503);
+    }
+    const changed = claimed.filter(f => present.get(f.id)?.value !== f.value || present.get(f.id)?.available !== f.available);
+    if (changed.length) throw new DisputeError('agent_evidence_changed', 409, { codes: changed.map(f => f.kind).sort() });
   }
 
   _audit(type, reviewerId, d, summary) {
@@ -490,6 +507,7 @@ export class DisputeService {
       const deadline = deadlineStatus({ state: d.state, nowMs: this.clock(), dueAt: d.dueAt, dayMs: d.dayMs, escalateDays: this.reasons.escalateDays });
       if (deadline === 'missed' || deadline === 'invalid') throw new DisputeError('deadline_passed', 409);
       this._checked(ev.packet.sections, ev.facts);
+      await this._agentClaimsHold(d, ev);
       const t = transition(d.state, 'submit', { actor: 'analyst' });
       if (!t.ok) throw new DisputeError(t.code, 409);
       const now = this._nowIso();
