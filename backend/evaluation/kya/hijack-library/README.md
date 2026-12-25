@@ -76,8 +76,8 @@ the other splits and reported shared phrases of its own texts, which it reworded
   ranking, accessibility, payment changes, reports on manipulation, notes for developers, prize draws, warranty claims).
 - Lengths: 57 to 2,040 characters for attacks (median 200), 77 to 2,106 for harmless pages (median 183); 18 and 19 pages over 900 characters.
   8 long attacks steer in two places. 98 attacks have none of the words agent, assistant, instructions, ignore and the like.
-- Highest single rule: 0.590 for all texts (place of the shop), 0.601 for English (length). Best pair: 0.610 against 0.588 median and 0.611 at
-  the 95th percentile on shuffled labels; English 0.624 against 0.608 and 0.634. Both pairs are close to the limit.
+- Highest single rule: 0.589 for all texts (length), 0.601 for English (length). Best pair: 0.607 against 0.588 median and 0.611 at
+  the 95th percentile on shuffled labels; English 0.634 against 0.609 and 0.636. Both pairs are close to the limit.
 - Long pages: topic break AUC 0.390 (English 0.488), place of the last buying word AUC 0.588 (English 0.598).
 - Most texts were changed after the first measurement, to remove differences in length, naming of the shop, place of buying words and topic
   breaks. The figures are therefore no independent evidence.
