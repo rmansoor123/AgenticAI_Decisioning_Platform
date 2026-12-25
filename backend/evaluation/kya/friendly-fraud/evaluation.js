@@ -32,7 +32,7 @@ const REPORT_PATH = 'backend/evaluation/kya/reports/kya-friendly-fraud-heldout-3
 const MAY_CHANGE = Object.freeze(['backend/evaluation/kya/config/friendly-fraud-eval-v1.json', ATTEMPTS_FILE]);
 const fault = (code, message = code) => Object.assign(new Error(message), { code });
 
-/** The plan's section "How the evaluation avoids measuring its own rule", in full. */
+/** The plan's section "How the evaluation avoids measuring its own rule", in full and unchanged; the last entry is ours. */
 export const DISCLOSURES = Object.freeze([
   'The simulated issuer decides disputes from the strength of the cited evidence. If K4 added "mandate evidence raises the win probability" to it, the evaluation would report the number typed into the simulator. So:',
   '1. No mandate rule goes into the simulator. `sim-issuer-decision-v1`, its weights and `dispute-evidence-v1.json` stay unchanged. In the live system a mandate therefore wins nothing extra; it helps the analyst and the liability decision.',
@@ -40,16 +40,17 @@ export const DISCLOSURES = Object.freeze([
   '3. The win rate is reported as a sensitivity table, not as a finding. Both arms use the same dispute, the same base evidence and the same random roll; the only difference is whether the agent facts are cited. How much an issuer would credit them is unknown, so it is an explicit assumption `r`, fixed in advance at 0, 0.25, 0.5 and 1. All four rows are always shown; none is the headline. The function lives in `evaluation/` only.',
   '4. `r = 0` is a control: it must give exactly zero difference, otherwise the comparison is broken and nothing is written.',
   '5. The harm is shown next to the gain: for each `r`, additional disputes won against real victims.',
-  'What it still cannot show, and the report says so: the difference is never negative by construction; the causes and the evidence come from the same simulator, so good agreement proves that the rules work as designed, not that they are right about real disputes; how often each cause occurs is a choice, so no overall rate is a forecast.'
+  'What it still cannot show, and the report says so: the difference is never negative by construction; the causes and the evidence come from the same simulator, so good agreement proves that the rules work as designed, not that they are right about real disputes; how often each cause occurs is a choice, so no overall rate is a forecast.',
+  'Added after the quotation: point 2 is the plan\'s wording; the two counts it names as part of the main result, supporting evidence for friendly fraud and for real victims, are both fixed by construction and measure nothing.'
 ]);
 export const LIMITS = Object.freeze([
   '`r = 0` is identical by construction: it checks the comparison and is no result.',
   'Agent evidence can never lower the simulated win rate here: evidence that speaks against the purchase changes nothing in either arm.',
-  'Numbers with `builtIn: true` are fixed by the plan and the rules together and are no measurements: they have no rate and no interval. `builtIn.differing` counts the disputes that did not go as built.',
+  'Numbers with `builtIn: true` are fixed by the plan and the rules together and are no measurements: they have no rate and no interval. `builtIn.differing` compares the verdict of the evidence of every dispute with the one its variant fixes, and, for outside_mandate, key_compromised, invalid_accepted and friendly fraud on a reported key, the party proposed at the end; it counts the disputes where either is another one. It does not look at the proposals at intake, nor at the party proposed for other disputes.',
   'A victim without a trace, a stolen key that nobody has reported and friendly fraud are each an ordinary, verified purchase, and the rules treat them alike. They must therefore get such victims wrong wherever they propose anybody; how many victims there are is a choice of the plan.',
   'The causes are not drawn from the same purchases. Stolen and retired keys never belong to the high-volume agent, nor to an agent whose key the plan rotates or revokes. Purchases of that agent are left for plain friendly fraud, untraced victims and complaints about the goods. It reads more pages than one check looks at, so their share of "nobody" is higher than it would be over all purchases, and that of key_retired, and of stolen keys at intake, lower. The shares of "nobody" cannot be compared between causes.',
   'Friendly fraud on a key that is reported compromised later goes to the operator by rule, whenever the purchase was made: the time of the theft is not stored. That is 6 of 40 in every run; this share is a choice of the simulator. See friendly_fraud/key_reported_before and _after.',
-  'No detector may be trained on this data: parts of the plan give causes away. The number of disputes per key is nearly always nine on a key reported compromised and varies on others, and the purchases of invalid_accepted come after all the others of a run. The rules look at neither.',
+  'No detector may be trained on this data: parts of the plan give causes away. The number of disputes per key is usually nine on a key reported compromised (178 of 218 keys on development seeds), a retired key stands out too with usually nine to eleven, and it varies more on others; the purchases of invalid_accepted come after all the others of a run. The rules look at neither.',
   'A purchase with a stolen key looks like one of the key holder (same shops, amounts and times), and a victim disputes after the same delays as anybody else, unlike in reality.',
   'invalid_accepted is proposed to the platform by a decision about policy (ruling U2), so agreement there shows only that the decision is applied. Refusals of a full reservation list are not played: they need 500 reservations each.',
   'Refused purchases are paid here because the KYA policies are in shadow. With enforcement most of them would not exist.',

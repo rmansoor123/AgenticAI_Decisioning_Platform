@@ -2,7 +2,8 @@
 // hurt somebody come first; every rate has its counts, a Wilson 95 % interval and, beside it, how often nobody was proposed, because an
 // error rate falls when the rules say nothing. There is no number over all causes together: how often each occurs is a choice.
 // What the plan and the rules fix between them is no measurement, however many disputes there are: such a number is a count with `builtIn: true`,
-// without rate or interval. AS_BUILT says what is fixed, and `builtIn.differing` counts the disputes that did not go that way.
+// without rate or interval. AS_BUILT says what is fixed, and `builtIn.differing` counts the disputes whose verdict, or whose party at the
+// end where one rule must decide, is another one. Proposals at intake are not compared.
 import { CAUSES } from '../../../services/kya/simulator/plan-k4.js';
 import { rated } from '../verification-eval.js';
 
@@ -25,6 +26,7 @@ const isFixed = (variants, at) => variants.every(v => 'end' in AS_BUILT[v] && (a
 const canBePrincipal = (at) => (r) => r.cause === 'genuine_victim' || (at === 'intake' && r.variant === 'reported_after');
 const NOTES = Object.freeze({
   principal: 'Read genuine_victim. The other three causes cannot be proposed to the account holder at the end, by the rules, whatever is tested (builtInAtEnd; at intake only a stolen key that is not reported yet can be). They only dilute the pooled rate: possibleMaximum is what it would be if every proposal that can be wrong were wrong. How many disputes of each cause there are is a choice of the plan.',
+  intake: ({ count, of }) => `At intake only a genuine victim or a stolen key that is not reported yet can be proposed as the account holder's loss: at most ${count} of ${of} (possibleMaximum). See proposals.intakeByVariant.`,
   victim: 'Fixed by construction: the simulated victims bought within a valid mandate, with a good key, and the verdict looks at nothing else; a suspected manipulation does not change it. So this is always all of them. It says what the evidence cannot see, and is no measured rate.',
   friendly: 'Fixed by construction: all but the purchases whose key was reported before the dispute, 3 of 40 in every run. It is no measured rate.'
 });
@@ -62,7 +64,7 @@ export function tablesOf(rows, { levels, minimumCell }) {
   const victims = by('genuine_victim');
   const pooled = (at) => {
     const possible = count(others, canBePrincipal(at));
-    return { ...beside(others, isPrincipal(at), at), possibleMaximum: { ...possible, rate: possible.of ? r4(possible.count / possible.of) : null } };
+    return { ...beside(others, isPrincipal(at), at), possibleMaximum: { ...possible, rate: possible.of ? r4(possible.count / possible.of) : null }, ...(at === 'intake' ? { note: NOTES.intake(possible) } : {}) };
   };
   const pageLimit = rows.filter(r => r.end.rule === 'page_limit_reached');
   return {
@@ -73,7 +75,7 @@ export function tablesOf(rows, { levels, minimumCell }) {
       },
       victimWronglySupported: { ...fixed(victims, supports), note: NOTES.victim, nobody: share(victims, nobody('end')), byVariant: each(variantsOf('genuine_victim'), v => fixed(victims.filter(r => r.variant === v), supports)) }
     },
-    proposals: { intake: eachCause((list, v) => partiesOf(list, 'intake', v)), end: eachCause((list, v) => partiesOf(list, 'end', v)), endByVariant: eachVariant((list, v) => partiesOf(list, 'end', v)), rulesAtEnd: eachCause(list => tally(list.map(r => r.end.rule))) },
+    proposals: { intake: eachCause((list, v) => partiesOf(list, 'intake', v)), end: eachCause((list, v) => partiesOf(list, 'end', v)), intakeByVariant: eachVariant((list, v) => partiesOf(list, 'intake', v)), endByVariant: eachVariant((list, v) => partiesOf(list, 'end', v)), rulesAtEnd: eachCause(list => tally(list.map(r => r.end.rule))) },
     evidence: { friendlyFraudSupported: { ...fixed(by('friendly_fraud'), supports), note: NOTES.friendly, nobody: share(by('friendly_fraud'), nobody('end')) }, byCause: eachCause(verdictsOf), byVariant: eachVariant(verdictsOf) },
     ownRows: { refusedRaces: partiesOf(rows.filter(r => r.variant === 'cap_race'), 'end', ['cap_race']), pageLimit: { disputes: pageLimit.length, byCause: tally(pageLimit.map(r => r.cause)) } },
     otherReason: partiesOf(by('other_reason'), 'end', variantsOf('other_reason')),

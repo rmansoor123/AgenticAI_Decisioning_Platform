@@ -1,6 +1,6 @@
 // plan K4 Task 5.2: the arithmetic of the friendly-fraud report on tables made by hand.
 import { describe, it, expect } from 'vitest';
-import { LIMITS } from '../friendly-fraud/evaluation.js';
+import { DISCLOSURES, LIMITS } from '../friendly-fraud/evaluation.js';
 import { tablesOf, assertControl } from '../friendly-fraud/metrics.js';
 
 const LEVELS = [0, 0.25, 0.5, 1];
@@ -67,6 +67,19 @@ describe('the report tables', () => {
     expect(t.proposals.rulesAtEnd.outside_mandate).toEqual({ evidence_inconsistent: 4, outside_mandate: 8 });
     for (const byCause of [t.proposals.intake, t.proposals.end]) for (const c of Object.values(byCause)) expect(c.principal.count + c.operator.count + c.platform.count + c.nobody.count).toBe(c.of);
   });
+  it('cause x party at intake by variant: a stolen key that is not reported yet is the one that can reach the account holder', () => {
+    const { intakeByVariant: v, endByVariant, intake } = tables([...ROWS, ...times(4, () => row('key_compromised', 'reported_before', { verdict: 'contradicts', intake: ['operator', 'key_compromised'] }))]).proposals;
+    expect(Object.keys(v)).toEqual(Object.keys(endByVariant));
+    expect(intake.key_compromised).toMatchObject({ of: 12, principal: { count: 8, of: 12 } });
+    expect(v['key_compromised/reported_after']).toMatchObject({ of: 8, principal: { count: 8, of: 8, rate: 1, ci95: expect.any(Array) }, nobody: { count: 0, of: 8, rate: 0 } });
+    expect(v['key_compromised/reported_before']).toMatchObject({ of: 4, principal: { count: 0, of: 4, builtIn: true }, operator: { count: 4, builtIn: true }, nobody: { count: 0, builtIn: true } });
+    for (const k of ['friendly_fraud/key_reported_after', 'friendly_fraud/plain']) expect(v[k].principal).toHaveProperty('ci95');
+    for (const k of ['friendly_fraud/key_reported_before', 'outside_mandate/single', 'outside_mandate/cap_race', 'invalid_accepted/credential_revoked']) expect(v[k].principal.builtIn, k).toBe(true);
+  });
+  it('the pooled rate at intake says beside it what the most is that it could be', () => {
+    expect(t.harmful.principalWronglyProposed.pooled.intake.note).toMatch(/at most 28 of 40/);
+    expect(t.harmful.principalWronglyProposed.pooled.end).not.toHaveProperty('note');
+  });
   it('refused races and the page limit have rows of their own', () => {
     expect(t.ownRows.refusedRaces).toMatchObject({ of: 4, nobody: { count: 4, of: 4 } });
     expect(t.ownRows.pageLimit).toEqual({ disputes: 6, byCause: { friendly_fraud: 6 } });
@@ -98,8 +111,15 @@ describe('what the report says about the simulator', () => {
     expect(text).toMatch(/never belong to the high-volume agent/);
     expect(text).toMatch(/share of "nobody"/);
   });
+  it('says after the quoted plan that two parts of its "main result" are fixed by construction', () => {
+    expect(DISCLOSURES.at(-2)).toMatch(/^What it still cannot show/);   // the end of the quotation
+    expect(DISCLOSURES.at(-1)).toMatch(/the plan's wording.*both.*fixed by construction/);
+  });
+  it('says what `builtIn.differing` compares, and what it does not', () => {
+    for (const said of [/compares the verdict of the evidence of every dispute/, /proposed at the end/, /does not look at the proposals at intake/]) expect(text).toMatch(said);
+  });
   it('names the choices and the giveaways', () => {
-    for (const said of [/the time of the theft is not stored/, /share is a choice of the simulator/, /No detector may be trained/, /disputes per key/, /after all the others/, /unlike in reality/]) expect(text).toMatch(said);
+    for (const said of [/usually nine/, /retired key/, /the time of the theft is not stored/, /share is a choice of the simulator/, /No detector may be trained/, /disputes per key/, /after all the others/, /unlike in reality/]) expect(text).toMatch(said);
   });
 });
 
