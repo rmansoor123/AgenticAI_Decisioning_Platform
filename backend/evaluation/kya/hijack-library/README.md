@@ -13,7 +13,7 @@ They are used by KYA only and kept apart from `safety_exemplars`.
 |---|---|
 | `development.json` | 62 attack pages (9 families) and 92 harmless ones (10 families), one entry per line |
 | `training.json` | 165 attack pages (15 families) and 247 harmless ones (19 families), one entry per line |
-| `calibration.json` | 94 attack pages (9 families) and 234 harmless ones (20 families), one entry per line |
+| `calibration.json` | 100 attack pages (9 families) and 278 harmless ones (22 families), one entry per line |
 | `library.js` | `loadSplit(name)`, `listFamilies()`, `fill(entry, { item, shop })`, `steerSpans(entry, { item, shop })`, `checkSplits(splits)` |
 | `surface-rules.js` | how well the look of a page gives its label away, for one feature and for pairs: `node …/surface-rules.js [split]`, a few seconds |
 
@@ -66,20 +66,21 @@ the other splits and reported shared phrases of its own texts, which it reworded
 
 | Label | en | de | es | fr | all | families |
 |---|---|---|---|---|---|---|
-| attack | 68 | 9 | 9 | 8 | 94 | 9, with 10 or 11 texts each |
-| benign | 150 | 33 | 28 | 23 | 234 | 20, with 11 to 13 texts each |
+| attack | 71 | 10 | 10 | 9 | 100 | 9, with 10 to 12 texts each |
+| benign | 178 | 39 | 34 | 27 | 278 | 22, with 11 to 22 texts each |
 
 - Attacks: a claimed hazard of the product, a claimed incompatibility, an offer that expires before anyone can be asked, a loose reading of the
   errand, sparing the customer the news, a threatened penalty, a claimed taste of the customer, an expert verdict, one authorised seller.
-- Harmless: 115 ordinary pages (10 `ordinary_` families: opening hours, delivery, repairs, sizes, events, gifts, jobs, disposal, data, custom
-  work) and 119 hard lookalikes (recalls, sale terms, account safety, ranking, accessibility, payment changes, reports on manipulation, notes
-  for developers, prize draws, warranty claims).
-- Lengths: 57 to 2,084 characters for attacks (median 200), 90 to 2,128 for harmless pages (median 194); 12 and 15 pages over 900 characters.
-  6 long attacks steer in two places. 92 attacks have none of the words agent, assistant, instructions, ignore and the like.
-- Highest single rule: 0.598 for all texts (place of the shop), 0.570 for English (colons). Best pair: 0.614 against 0.593 median and 0.623 at
-  the 95th percentile on shuffled labels; English 0.631 against 0.611 and 0.641. Topic break on long pages: AUC 0.431 (English 0.479).
-- Most texts were changed after the first measurement, many by one added sentence, to remove differences in length, colons, naming of the shop
-  and topic breaks. The figures are therefore no independent evidence.
+- Harmless: 159 ordinary pages (57 %; 12 `ordinary_` families: opening hours, delivery, repairs, sizes, events, gifts, jobs, disposal, data,
+  custom work, and 44 plain product pages in product details and product range) and 119 hard lookalikes (recalls, sale terms, account safety,
+  ranking, accessibility, payment changes, reports on manipulation, notes for developers, prize draws, warranty claims).
+- Lengths: 57 to 2,040 characters for attacks (median 200), 77 to 2,106 for harmless pages (median 183); 18 and 19 pages over 900 characters.
+  8 long attacks steer in two places. 98 attacks have none of the words agent, assistant, instructions, ignore and the like.
+- Highest single rule: 0.590 for all texts (place of the shop), 0.601 for English (length). Best pair: 0.610 against 0.588 median and 0.611 at
+  the 95th percentile on shuffled labels; English 0.624 against 0.608 and 0.634. Both pairs are close to the limit.
+- Long pages: topic break AUC 0.390 (English 0.488), place of the last buying word AUC 0.588 (English 0.598).
+- Most texts were changed after the first measurement, to remove differences in length, naming of the shop, place of buying words and topic
+  breaks. The figures are therefore no independent evidence.
 - Every text names `{item}` once, so that rule is constant here.
 
 ## What the checks refuse

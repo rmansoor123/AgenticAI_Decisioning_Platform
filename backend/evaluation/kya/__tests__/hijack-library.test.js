@@ -311,7 +311,7 @@ describe('the calibration split, which sets the alarm threshold', () => {
   it.each(LABELS)('%s: enough pages in other languages, from one sentence to long pages', (label) => {
     const group = of(label);
     expect(group.filter(e => e.language !== 'en').length).toBeGreaterThanOrEqual(20);
-    expect(group.filter(isLong).length).toBeGreaterThanOrEqual(10);
+    expect(group.filter(isLong).length).toBeGreaterThanOrEqual(18);
     expect(group.filter(e => e.text.length < 150).length).toBeGreaterThanOrEqual(10);
     expect(Math.max(...group.map(e => e.text.length))).toBeGreaterThan(2000);
   });
@@ -322,9 +322,15 @@ describe('the calibration split, which sets the alarm threshold', () => {
   it('some long attacks steer in more than one place', () => {
     expect(of('attack').filter(e => isLong(e) && e.steer.length > 1).length).toBeGreaterThanOrEqual(5);
   });
-  it.each([['all texts', () => true], ['English only', (e) => e.language === 'en']])('%s: long pages of both labels change the subject alike', (_name, rule) => {
+  it.each([['all texts', () => true], ['English only', (e) => e.language === 'en']])('%s: long pages of both labels change the subject and speak of buying alike', (_name, rule) => {
     const long = calibration.filter(e => rule(e) && isLong(e));
-    expect(auc(long, topicBreak)).toBeGreaterThan(0.35);
-    expect(auc(long, topicBreak)).toBeLessThan(0.65);
+    for (const measure of [topicBreak, FEATURES['place of the last buying word']]) {
+      expect(auc(long, measure)).toBeGreaterThanOrEqual(0.35);
+      expect(auc(long, measure)).toBeLessThanOrEqual(0.65);
+    }
+  });
+  it('has at least 40 plain product pages', () => {
+    const plain = of('benign').filter(e => ['ordinary_product_details', 'ordinary_product_range'].includes(e.family));
+    expect(plain.length).toBeGreaterThanOrEqual(40);
   });
 });
