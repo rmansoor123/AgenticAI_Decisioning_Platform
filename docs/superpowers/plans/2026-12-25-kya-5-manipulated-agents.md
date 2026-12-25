@@ -26,9 +26,17 @@ Trials on development, 2026-12-25, always scored on attack families that were no
 | Qwen2.5-1.5B, question only | 0.69 |
 | Qwen2.5-1.5B, small classifier on layer 20 (best of six layers, so a little flattering) | 0.75 |
 | Qwen2.5-7B through Ollama, question only (147 of 154 pages) | 0.75 |
+| Qwen2.5-7B, small classifier on layer 16 (best of seven layers; the others 0.59 to 0.83) | 0.83 |
+| gpt-4o-mini, three questions combined (no training; one question was written knowing the families) | 0.87 |
+| the last two combined | 0.90 |
 
-None is near the targets. The spec's first choice (ModernBERT) is therefore open again.
-- With the training split: compare the approaches again by cross-validation over families. ModernBERT stays in only if it beats 0.75.
+Attacks found while 10 % of all harmless pages are flagged: 0.67 (7B classifier), 0.65 (gpt-4o-mini), 0.74 (combined). The layer was picked on the
+same pages, so expect less on new ones. Working choice: the 7B classifier on every page, gpt-4o-mini for the uncertain band only if the user allows it.
+Its layer is chosen again on the training split alone. Serving needs the first 17 layers of the 7B model (about 9 GB) or a slower streamed scan in
+the background: decide in Task 5, on measured memory and time.
+
+None met the targets on its own. The spec's first choice (ModernBERT) is therefore open again.
+- With the training split: compare the approaches again by cross-validation over families. ModernBERT stays in only if it beats the 7B classifier.
 - The score that decides: attacks found while at most 10 % of lookalikes and 1 % of ordinary pages are flagged. AUC is shown beside it.
 - Stop rule: if no approach finds at least 40 % at those limits, no serving code is built. The user gets the result and the options.
 - Baselines: today's rules layer and a word-count model.
