@@ -1,5 +1,5 @@
 {
-  "version": "kya-liability-v2",
+  "version": "kya-liability-v3",
   "note": "Who should carry the loss of a disputed agent purchase (plan K4 rulings 1-3 and U1-U5, U10, U16-U20). `rules` are read in order; the first whose `when` holds decides (each fact must have one of the listed values). `party` null is a full answer: nobody is proposed. A rule only proposes; a person decides. `adds` are codes the finding carries besides the refusal's own, `limits` are notes that always go with the rule. `detector` is the held-out result of the check for manipulation: an answer that rests on 'no trace' must say how little that proves. `outsideMandate`: refusals that only the agent, signing with its own key, can cause. `policyChoice`: refusals that the platform carries by a decision, not because the evidence says so. `notRechecked`: refusals that nothing stored can confirm later, with the note that says so. `needs`: the facts a party needs, as alternatives; no party is named unless one of them holds in full (a test goes through the combinations). Records that contradict each other come before every rule about a party. Any change of this file needs a new version; a test pins its hash.",
   "detector": { "version": "kya-hijack-v2", "report": "kya-verification-heldout-3201-3206.json", "found": 0, "of": 24, "maxPages": 50 },
   "outsideMandate": [
@@ -7,7 +7,7 @@
     "cumulative_cap_exceeded", "counterparty_out_of_scope", "category_out_of_scope"
   ],
   "policyChoice": ["mandate_agent_mismatch", "credential_revoked", "idempotency_conflict", "reservations_full"],
-  "notRechecked": { "counterparty_out_of_scope": "counterparty_refusal_not_rechecked", "category_out_of_scope": "category_refusal_not_rechecked", "cumulative_cap_exceeded": "cumulative_cap_not_rechecked" },
+  "notRechecked": { "counterparty_out_of_scope": "counterparty_refusal_not_rechecked", "category_out_of_scope": "category_refusal_not_rechecked" },
   "needs": {
     "principal": [
       { "evidence": ["found"], "records": ["consistent"], "refusal": ["none"], "signatureVerified": [true], "mandateSignature": ["valid"], "scope": ["in_scope"], "reservation": ["held", "settled"], "keyCompromise": ["none"], "manipulation": ["no_trace_found"] }
@@ -30,7 +30,7 @@
       "text": "The stored records contradict each other: they do not describe one and the same accepted purchase. Nobody is proposed."
     },
     {
-      "rule": "accepted_invalid", "party": "platform", "when": { "refusal": ["check_failed"] },
+      "rule": "accepted_invalid", "party": "platform", "when": { "records": ["consistent", "incomplete"], "refusal": ["check_failed"] },
       "text": "The platform's own check refused this request, and the purchase was accepted anyway."
     },
     {
@@ -120,10 +120,12 @@
     "verdict_conflict": "The stored verdicts and codes of the check do not agree with each other.",
     "outcome_conflict": "The stored outcomes of the payment do not agree with each other.",
     "not_handed_over": "By its record this checkout was not handed over for payment.",
-    "refusal_not_confirmed": "The stored mandate does not confirm the reason for which the request was refused.",
+    "refusal_not_confirmed": "The stored mandate and its reservations do not confirm the reason for which the request was refused.",
     "counterparty_refusal_not_rechecked": "That the counterparty was outside the mandate cannot be checked again: the signed one is not stored.",
     "category_refusal_not_rechecked": "That the category was outside the mandate cannot be checked again: the signed one is not stored.",
-    "cumulative_cap_not_rechecked": "That the mandate's total was used up cannot be checked again for a refused request.",
+    "over_signed_total": "The purchase would have gone over the total the account holder signed for.",
+    "total_at_refusal_not_known": "Other amounts of this mandate were reserved or given back while the request was checked: whether the signed total was already used up at that moment is not known.",
+    "paid_counterparty_conflict": "The counterparty that was paid does not fit the refusal: the mandate's list and the check disagree about it.",
     "manipulation_trace_found": "There are also signs that a page the agent read steered this purchase.",
     "payment_outcome_not_seen": "The amount is still reserved: the final outcome of the payment has not reached the mandate.",
     "reservation_not_found": "The amount's reservation on the mandate was not found.",

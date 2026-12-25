@@ -7,7 +7,7 @@
  *  No side effects. A failed read is thrown: it is no evidence of anything. */
 import { verify } from 'crypto';
 import { publicKeyObjectOf } from '../../../agents/core/agent-identity/jwk.js';
-import { canonicalMandateBytes, mandateDigest, scopeCodes } from '../../../agents/core/agent-identity/mandate.js';
+import { MANDATE_LIMITS, RESERVATION_OUTCOMES, canonicalMandateBytes, mandateDigest, scopeCodes } from '../../../agents/core/agent-identity/mandate.js';
 import { keyStatusCodes } from '../../../agents/core/agent-identity/key-status.js';
 import { MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { classOf, isKnownCode, trustResultOf } from '../../../agents/core/agent-identity/reason-codes.js';
@@ -72,25 +72,60 @@ function verdictsAgree(request, verification) {
 
 const scopeOf = ({ currency, perPurchaseCapCents, cumulativeCapCents, counterparties, categories }) => ({ currency, perPurchaseCapCents, cumulativeCapCents, ...(counterparties ? { counterparties } : {}), ...(categories ? { categories } : {}) });
 
+/** The mandate's reservations with their times, or null when they cannot be read as a whole: an entry without an amount, a known
+ *  state or a time, or a list that does not add up to the total the mandate service keeps beside it (entries are missing). They
+ *  are a part of the mandate's row, read by its primary key, at most MANDATE_LIMITS.maxReservations of them. */
+function reservationsOf(mandate) {
+  if (!mandate.reservations || typeof mandate.reservations !== 'object') return null;
+  const list = Object.values(mandate.reservations).map(r => ({
+    amountCents: r?.amountCents, known: r?.state === undefined || RESERVATION_OUTCOMES.includes(r.state), from: Date.parse(r?.at), until: r?.state === 'released' ? Date.parse(r.finalAt) : Infinity
+  }));
+  const readable = list.length <= MANDATE_LIMITS.maxReservations && list.every(r => r.known && Number.isSafeInteger(r.amountCents) && r.amountCents > 0 && !Number.isNaN(r.from) && !Number.isNaN(r.until));
+  return readable && totalOf(list.filter(r => r.until === Infinity)) === mandate.spentCents ? list : null;
+}
+const totalOf = (list) => list.reduce((sum, r) => sum + r.amountCents, 0);
+
+/** Start and end of the request: it was judged somewhere between them (it can wait for the mandate). */
+const spanOf = (request) => { const start = Date.parse(request.ts); return { start, end: start + Math.ceil(request.totalMs ?? 0) + 1 }; };
+
+/** Was the signed total used up when this request was judged? 'yes': even with only what was held during the whole request;
+ *  'no': not even with everything that was held at any time of it; 'race': it depends on the moment, which is not stored (the
+ *  same ms included); 'unreadable'. */
+function overTotal({ mandate, doc, request, amountCents }) {
+  const list = reservationsOf(mandate);
+  const { start, end } = spanOf(request);
+  if (!list || Number.isNaN(end)) return 'unreadable';
+  const room = doc.cumulativeCapCents - amountCents;
+  if (totalOf(list.filter(r => r.from < start && r.until > end)) > room) return 'yes';
+  return totalOf(list.filter(r => r.from <= end && r.until >= start)) > room ? 'race' : 'no';
+}
+
+/** The counterparty that was paid against the signed list, and what the check said about it: do they agree? */
+function counterpartyFits({ doc, codes, counterparty }) {
+  const refused = codes.includes('counterparty_out_of_scope');
+  if (!doc.counterparties) return !refused;
+  return (counterparty ?? null) === null || doc.counterparties.includes(counterparty) !== refused;
+}
+
 /** Whether an accepted purchase was inside the signed document when it was reserved, the cumulative cap included. */
 function insideMandate({ mandate, doc, reservation, agentId }) {
   const atMs = Date.parse(reservation.at);
-  const spent = Object.values(mandate.reservations).filter(r => r.state !== 'released' && Date.parse(r.at) <= atMs).reduce((sum, r) => sum + r.amountCents, 0);
-  return spent <= doc.cumulativeCapCents && scopeCodes({ agentId: doc.agentId, status: 'active', issuedAt: doc.issuedAt, expiresAt: doc.expiresAt, scope: scopeOf(doc) }, { ...reservation, agentId, currency: doc.currency, atMs }).length === 0;
+  const list = reservationsOf(mandate);
+  return list !== null && totalOf(list.filter(r => r.until === Infinity && r.from <= atMs)) <= doc.cumulativeCapCents && scopeCodes({ agentId: doc.agentId, status: 'active', issuedAt: doc.issuedAt, expiresAt: doc.expiresAt, scope: scopeOf(doc) }, { ...reservation, agentId, currency: doc.currency, atMs }).length === 0;
 }
 
 /** Whether the signed document gives the same refusals for this charge as the check did, at the start or at the end of the request
- *  (it can wait for the mandate). Counterparty and category of a refused request are not stored, so they are left out. */
+ *  (spanOf). The counterparty and the total have checks of their own; the category of a refused request is not stored. */
 function refusalConfirmed({ mandate, doc, request, codes, amountCents, currency }) {
   const revokedAt = revokedAtMs(mandate);
-  if (Number.isNaN(revokedAt) || (codes.includes('counterparty_out_of_scope') && !doc.counterparties) || (codes.includes('category_out_of_scope') && !doc.categories)) return false;
+  if (Number.isNaN(revokedAt) || (codes.includes('category_out_of_scope') && !doc.categories)) return false;
   const stored = codes.filter(c => RECHECKED.includes(c)).sort().join();
   const at = (atMs) => scopeCodes(
     { agentId: doc.agentId, status: revokedAt <= atMs ? 'revoked' : 'active', issuedAt: doc.issuedAt, expiresAt: doc.expiresAt, scope: { ...scopeOf(doc), counterparties: ['any'], categories: ['any'] } },
     { agentId: request.agentId, amountCents, currency, counterparty: 'any', category: 'any', atMs }
   ).sort().join();
-  const start = Date.parse(request.ts);
-  return at(start) === stored || at(start + Math.ceil(request.totalMs ?? 0) + 1) === stored;
+  const { start, end } = spanOf(request);
+  return at(start) === stored || at(end) === stored;
 }
 
 /** A refused request was never assessed: its row says level 0, which is not "nothing found". Nor does the level of another
@@ -159,27 +194,32 @@ export class AgentEvidence {
       ...(reservation && credential && !(revokedAtMs(credential) >= reservedAt) ? ['credential_record_conflict'] : [])
     ];
     const charge = compared.amount === 'same' && compared.currency === 'same';
-    if (outside && doc && charge && !refusalConfirmed({ mandate, doc, request, codes, ...purchase })) conflicts.push('refusal_not_confirmed');
+    const recheck = outside && doc && charge;
+    const total = recheck && codes.includes('cumulative_cap_exceeded') ? overTotal({ mandate, doc, request, ...purchase }) : null;
+    if (recheck && (['no', 'unreadable'].includes(total) || !refusalConfirmed({ mandate, doc, request, codes, ...purchase }))) conflicts.push('refusal_not_confirmed');
+    if (recheck && !counterpartyFits({ doc, codes, ...purchase })) conflicts.push('paid_counterparty_conflict');
+    const paidUnknown = codes.includes('counterparty_out_of_scope') && (purchase?.counterparty ?? null) === null;
 
     let scope = 'unavailable';
     // Released: KYA believes that the purchase failed (U3). Made by another request: it pays for another checkout.
     if (conflicts.length || Object.values(compared).includes('different') || state === 'released') scope = 'inconsistent';
-    else if (outside) scope = doc && charge ? 'out_of_scope' : 'unavailable';
+    else if (outside) scope = recheck && total !== 'race' && !paidUnknown ? 'out_of_scope' : 'unavailable';
     else if (doc && ['held', 'settled'].includes(state) && charge && compared.counterparty === 'same') scope = insideMandate({ mandate, doc, reservation, agentId: request.agentId }) ? 'in_scope' : 'inconsistent';
 
     return {
       facts: {
-        found: true, codes, signatureVerified: Boolean(request.keyRef) && request.keyRef === key.keyRef, mandateSignature, scope, reservation: state, compared, conflicts,
+        found: true, codes, signatureVerified: Boolean(request.keyRef) && request.keyRef === key.keyRef, mandateSignature, scope, reservation: state, compared, conflicts, totalRace: total === 'race',
         keyCompromise: keyIsFine ? compromiseOf(key) : 'unknown', ...manipulationOf(verification)
       },
       refs, doc, reservationId: request.reservationId ?? null
     };
   }
 
-  /** The Payments port: one value per AGENT_FACT_KINDS (null: unavailable). Values only: no identifier leaves KYA. */
+  /** The Payments port: one value per AGENT_FACT_KINDS (null: unavailable), and beside them `charged_account`: whether the account
+   *  that was charged is the mandate's ('same' | 'different' | 'not_compared'; null: no evidence). Values only: no identifier leaves KYA. */
   async forRepresentment(input) {
     const { facts: f, doc, reservationId } = await this.collect(input);
-    if (!f.found) return { agent_signature: null, mandate_signature: null, mandate_scope: null, agent_key: null, mandate_cap: null, mandate_expiry: null, agent_requests: null };
+    if (!f.found) return { agent_signature: null, mandate_signature: null, mandate_scope: null, agent_key: null, mandate_cap: null, mandate_expiry: null, agent_requests: null, charged_account: null };
     const has = (list) => f.codes.some(c => list.includes(c));
     return {
       agent_signature: f.signatureVerified ? 'verified' : has(BAD_SIGNATURE) ? 'not_verified' : null,
@@ -188,7 +228,8 @@ export class AgentEvidence {
       // without a verified signature the key is only a claim, and one refused for its status was not in good standing
       agent_key: !f.signatureVerified || (f.keyCompromise === 'none' && has(DEAD_KEY)) ? null : { none: 'good', suspected: 'suspected', confirmed: 'compromised' }[f.keyCompromise] ?? null,
       mandate_cap: doc?.currency === 'USD' ? doc.perPurchaseCapCents / 100 : null, mandate_expiry: doc ? doc.expiresAt.slice(0, 10) : null,
-      agent_requests: reservationId ? (await this.stores.requests.listWhere('reservationId', reservationId)).length : null
+      agent_requests: reservationId ? (await this.stores.requests.listWhere('reservationId', reservationId)).length : null,
+      charged_account: f.compared.account
     };
   }
 

@@ -30,7 +30,7 @@ const verificationFor = (requestId, r) => ({
   requestId, checkoutId: checkoutIdFor(requestId), result: trustResultOf(r.codes), codes: r.codes, amountCents: r.amountCents, currency: r.currency, decision: 'submit', outcome: null,
   hijack: { version: HIJACK_CONFIG.version, level: 0, signals: [], pagesRead: 3, degraded: false }
 });
-let stores, mandates, evidence, mandateId, reservationId, credentialId, verification, VERIFIED;
+let stores, mandates, principal, evidence, mandateId, reservationId, credentialId, verification, VERIFIED;
 
 /** One checkout through the real mandate service, and the request row the verifier would log for it. */
 async function checkout(requestId, checkoutRef, body = {}) {
@@ -38,13 +38,16 @@ async function checkout(requestId, checkoutRef, body = {}) {
   await stores.requests.put({ requestId, ts: iso(0), created: NOW / 1000, verdict: trustResultOf(r.codes), codes: r.codes, keyId: 'k1', keyRef: KEY_REF, ...AGENT, mandateId, reservationId: r.reservationId ?? null });
   return r;
 }
+async function newMandate(o = {}) {
+  const doc = { v: 1, credentialId, agentId: AGENT.agentId, currency: 'USD', perPurchaseCapCents: 10000, cumulativeCapCents: 20000, categories: ['electronics'], issuedAt: iso(-1000), expiresAt: iso(7 * 86400e3), nonce: 'A'.repeat(22), ...o };
+  return (await mandates.submit({ agent: AGENT, body: { mandate: doc, principalSignature: signBytes(principal.privateKey, canonicalMandateBytes(doc)) } })).ref;
+}
 beforeEach(async () => {
   const db = fakeQueryDb(); stores = createKyaStores({ getDb: () => db });
-  const principal = testKey('principal-1');
+  principal = testKey('principal-1');
   ({ credentialId } = await new PrincipalService({ stores, hasher, clock: () => NOW }).enroll({ principalId: ACCOUNT, publicJwk: principal.publicJwk }));
   mandates = new MandateService({ stores, hasher, clock: () => NOW });
-  const doc = { v: 1, credentialId, agentId: AGENT.agentId, currency: 'USD', perPurchaseCapCents: 10000, cumulativeCapCents: 20000, categories: ['electronics'], issuedAt: iso(-1000), expiresAt: iso(7 * 86400e3), nonce: 'A'.repeat(22) };
-  mandateId = (await mandates.submit({ agent: AGENT, body: { mandate: doc, principalSignature: signBytes(principal.privateKey, canonicalMandateBytes(doc)) } })).ref;
+  mandateId = await newMandate();
   await stores.keys.put({ keyId: 'k1', keyRef: KEY_REF, role: 'agent', ...AGENT, status: 'active', validFrom: iso(-86400e3), validTo: iso(86400e3) });
   const first = await checkout(REQ, 'chk_ref_0001');
   ({ reservationId } = first);
@@ -62,7 +65,7 @@ const request = async (o) => stores.requests.update({ ...(await stores.requests.
 
 describe('agent evidence', () => {
   it('a clean purchase supports; the values carry no identifier', async () => {
-    expect(await facts()).toEqual({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good', mandate_cap: 100, mandate_expiry: '2026-12-31', agent_requests: 1 });
+    expect(await facts()).toEqual({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good', mandate_cap: 100, mandate_expiry: '2026-12-31', agent_requests: 1, charged_account: 'same' });
     expect(await rule()).toBe('authorised_purchase');
     const { facts: f, refs } = await evidence.forLiability(input());
     expect(JSON.stringify(f)).not.toMatch(/K[A-Z]{2}-|CHK-|SLR-|BYR|kpr_/);
@@ -310,7 +313,7 @@ describe('a refusal is checked again against the signed document', () => {
   });
   it.each([
     ['over_per_purchase_cap', {}], ['currency_mismatch', {}], ['mandate_revoked', {}], ['mandate_expired', {}], ['mandate_not_yet_valid', {}],
-    ['counterparty_out_of_scope', {}], ['category_out_of_scope', { amountCents: 10001 }]   // the document names no counterparties; over the cap as well, which no code says
+    ['category_out_of_scope', { amountCents: 10001 }]   // over the cap as well, which no code says
   ])('%s: the document says otherwise, so nobody', async (code, body) => {
     const i = await refusedWith([code], body);
     const f = await finding(i);
@@ -321,9 +324,106 @@ describe('a refusal is checked again against the signed document', () => {
     await mandate({ status: 'revoked', revokedAt: iso(60000) });
     expect((await finding(await refusedWith(['mandate_revoked']))).party).toBeNull();
   });
-  it.each([['category_out_of_scope', 'category_refusal_not_rechecked'], ['cumulative_cap_exceeded', 'cumulative_cap_not_rechecked']])('%s: nothing stored can confirm it; the finding says so', async (code, note) => {
-    const f = await finding(await refusedWith([code]));
-    expect(f.party).toBe('operator'); expect(codesOf(f.unknown)).toContain(note);
+  it('the category: nothing stored can confirm it; the finding says so', async () => {
+    const f = await finding(await refusedWith(['category_out_of_scope']));
+    expect(f.party).toBe('operator'); expect(codesOf(f.unknown)).toContain('category_refusal_not_rechecked');
+  });
+
+  describe('the total the account holder signed for (20000, the purchase is 4999)', () => {
+    const CODE = ['cumulative_cap_exceeded'];
+    /** The mandate's reservations as [amountCents, at, state, finalAt], with the total the service would keep. */
+    const reserved = (...list) => mandate({
+      reservations: Object.fromEntries(list.map(([amountCents, at, state, finalAt], i) => [`KRS-${'ABCDEFGH'[i].repeat(16)}`, { amountCents, counterparty: 'SLR-A1', category: 'electronics', requestId: REQ, at, ...(state ? { state } : {}), ...(finalAt ? { finalAt } : {}) }])),
+      spentCents: list.filter(r => r[2] !== 'released').reduce((sum, r) => sum + r[0], 0)
+    });
+    it.each([
+      ['used up before', [[9000, iso(-20)], [9000, iso(-10), 'settled', iso(-5)]]],
+      ['used up before; a part was given back only after the refusal', [[9000, iso(-20)], [9000, iso(-10), 'released', iso(60000)]]],
+      ['one cent over', [[9000, iso(-20)], [6002, iso(-10)]]]
+    ])('%s: confirmed, so the operator', async (_n, list) => {
+      await reserved(...list);
+      const i = await refusedWith(CODE); const f = await finding(i);
+      expect(f).toMatchObject({ party: 'operator', rule: 'outside_mandate' });
+      expect(f.limits.find(l => l.code === 'over_signed_total').text).toBe('The purchase would have gone over the total the account holder signed for.');
+      expect(codesOf(f.unknown)).toEqual(['counterparty_not_compared', 'manipulation_not_checked']);
+      expect((await facts(i)).mandate_scope).toBe('out_of_scope');
+    });
+    it.each([
+      ['nothing reserved', []], ['exactly at the total', [[9000, iso(-20)], [6001, iso(-10)]]], ['given back before', [[9000, iso(-20)], [9000, iso(-10), 'released', iso(-5)]]],
+      ['used up only long after', [[9000, iso(-20)], [9000, iso(60000)]]]
+    ])('%s: the reservations refute it, so nobody', async (_n, list) => {
+      await reserved(...list);
+      const i = await refusedWith(CODE); const f = await finding(i);
+      expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('refusal_not_confirmed');
+      expect((await facts(i)).mandate_scope).toBeNull();
+    });
+    it.each([
+      ['reserved while the request ran', [[9000, iso(-20)], [9000, iso(2)]]], ['reserved in the ms the request came', [[9000, iso(-20)], [9000, iso(0)]]],
+      ['given back while the request ran', [[9000, iso(-20)], [9000, iso(-10), 'released', iso(2)]]]
+    ])('%s: a race the times do not settle, so nobody', async (_n, list) => {
+      await reserved(...list);
+      const f = await finding(await refusedWith(CODE));
+      expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.unknown)).toContain('total_at_refusal_not_known'); expect(codesOf(f.limits)).not.toContain('refusal_not_confirmed');
+    });
+    it.each([
+      ['no time', [[9000, iso(-20)], [9000, null]]], ['an unreadable time', [[9000, 'x'], [9000, iso(-20)]]], ['given back at no time', [[9000, iso(-20)], [9000, iso(-10)], [9000, iso(-9), 'released']]],
+      ['an unknown state', [[9000, iso(-20)], [9000, iso(-10), 'lost']]], ['an amount that is no number', [[9000, iso(-20)], ['9000', iso(-10)]]]
+    ])('a reservation with %s: not confirmed, so nobody', async (_n, list) => {
+      await reserved(...list);
+      const f = await finding(await refusedWith(CODE));
+      expect(f.party).toBeNull(); expect(codesOf(f.limits)).toContain('refusal_not_confirmed');
+    });
+    it('a list that was cut does not add up to the stored total: nobody, also for an accepted purchase', async () => {
+      await reserved([9000, iso(-20)], [9000, iso(-10)], [1000, iso(-9)]);
+      const m = await stores.mandates.get(mandateId);
+      const { [Object.keys(m.reservations)[2]]: _cut, ...rest } = m.reservations;
+      await mandate({ reservations: rest });
+      expect((await finding(await refusedWith(CODE))).party).toBeNull();
+      const own = m.reservations[Object.keys(m.reservations)[2]];   // as REQ's own entry
+      verification = { ...structuredClone(VERIFIED), amountCents: own.amountCents };
+      for (const [spentCents, party] of [[19000, 'principal'], [19001, null]]) {
+        await mandate({ reservations: { ...rest, [reservationId]: { ...own, at: iso(0) } }, spentCents });
+        expect((await finding(input({ amountCents: own.amountCents }))).party).toBe(party);
+      }
+      await mandate({ reservations: null });
+      expect((await finding(await refusedWith(CODE))).party).toBeNull();
+    });
+    it('the row names a lower total than the document: nobody', async () => {
+      await reserved([9000, iso(-20)]);
+      await mandate({ scope: { ...(await stores.mandates.get(mandateId)).scope, cumulativeCapCents: 10000 } });
+      expect((await finding(await refusedWith(CODE))).party).toBeNull();
+    });
+    it('through the real mandate service: a later purchase over the total', async () => {
+      for (const n of [2, 3, 4]) await mandates.reserve({ agent: AGENT, requestId: `KRQ-${'CDE'[n - 2].repeat(16)}`, body: { mandateId, checkoutRef: `chk_ref_000${n}`, category: 'electronics', ...signed } });
+      const later = new MandateService({ stores, hasher, clock: () => NOW + 12 });
+      const r = await later.reserve({ agent: AGENT, requestId: REQ2, body: { mandateId, checkoutRef: 'chk_ref_0009', category: 'electronics', ...signed } });
+      expect(r.codes).toEqual(CODE);
+      const i = await refusedWith(CODE);
+      await stores.requests.update({ ...(await stores.requests.get(REQ2)), ts: iso(10) });
+      expect((await finding(i)).party).toBe('operator');
+    });
+  });
+
+  describe('the counterparty that was paid against the signed list', () => {
+    beforeEach(async () => { mandateId = await newMandate({ counterparties: ['SLR-A1', 'SLR-B2'] }); });
+    it('outside, and the code says so: the operator; the signed one is not stored', async () => {
+      const f = await finding(await refusedWith(['counterparty_out_of_scope'], { counterparty: 'SLR-Z9' }));
+      expect(f.party).toBe('operator'); expect(codesOf(f.unknown)).toContain('counterparty_refusal_not_rechecked');
+    });
+    it.each([
+      ['on the list, although the code says outside', ['counterparty_out_of_scope'], {}],
+      ['off the list, and no code says so', ['over_per_purchase_cap'], { amountCents: 10001, counterparty: 'SLR-Z9' }]
+    ])('%s: nobody', async (_n, codes, body) => {
+      const f = await finding(await refusedWith(codes, body));
+      expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('paid_counterparty_conflict');
+    });
+    it('the mandate names no counterparties at all: nobody', async () => {
+      mandateId = await newMandate({ nonce: 'B'.repeat(22) });
+      expect(codesOf((await finding(await refusedWith(['counterparty_out_of_scope']))).limits)).toContain('paid_counterparty_conflict');
+    });
+    it('who was paid is not known: nobody', async () => {
+      expect((await finding(await refusedWith(['counterparty_out_of_scope'], { counterparty: null }))).party).toBeNull();
+    });
   });
   it('a mandate that cannot be verified: nobody (U17), and no value for the dispute', async () => {
     const i = await refusedWith(['over_per_purchase_cap'], { amountCents: 10001 });
@@ -344,6 +444,12 @@ describe('a refusal is checked again against the signed document', () => {
 });
 
 describe('the charged account and the mandate\'s principal (U20)', () => {
+  it('Payments learns the outcome of the comparison, never the account', async () => {
+    expect((await facts()).charged_account).toBe('same');
+    expect((await facts(input({ accountId: 'BYR-ZZZZZZZZZZ' }))).charged_account).toBe('different');
+    expect((await facts(input({ accountId: undefined }))).charged_account).toBe('not_compared');
+    expect(JSON.stringify([await facts(), await evidence.forLiability(input()), await finding()])).not.toContain(ACCOUNT);
+  });
   it('the same', async () => { expect((await evidence.forLiability(input())).facts.compared.account).toBe('same'); expect((await finding()).unknown.map(x => x.code)).toEqual(['payment_outcome_not_seen']); });
   it('another account: nobody', async () => {
     const f = await finding(input({ accountId: 'BYR-ZZZZZZZZZZ' }));

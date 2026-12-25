@@ -65,6 +65,7 @@ function unknownOf(e, f, invalid) {
     ...COMPARED.filter(k => e.compared?.[k] !== 'same' && e.compared?.[k] !== 'different').map(k => `${k}_not_compared`),
     ...(e.reservation === 'held' ? ['payment_outcome_not_seen'] : ['settled', 'released', 'none'].includes(e.reservation) ? [] : ['reservation_not_found']),
     ...invalid.filter(c => Object.hasOwn(LIABILITY_RULES.notRechecked, c)).map(c => LIABILITY_RULES.notRechecked[c]),
+    ...(e.totalRace === true ? ['total_at_refusal_not_known'] : []),
     ...(f.mandateSignature === 'valid' ? [] : [f.mandateSignature === 'invalid' ? 'mandate_signature_invalid' : 'mandate_signature_not_checked']),
     ...(Object.hasOwn(GAP_NOTES, f.manipulation) ? [GAP_NOTES[f.manipulation]] : [])
   ];
@@ -75,6 +76,7 @@ function limitsOf(e, f, r, { invalid, conflicts }) {
     ...conflicts, ...(r.limits ?? []),
     ...(r.party === 'principal' && e.compared?.account !== 'same' ? ['account_not_compared'] : []),
     ...(r.party === 'operator' && invalid.length ? ['platform_accepted_invalid'] : []),
+    ...(r.rule === 'outside_mandate' && invalid.includes('cumulative_cap_exceeded') ? ['over_signed_total'] : []),
     ...(r.party === 'platform' && invalid.some(c => POLICY.has(c)) ? ['platform_by_policy_choice'] : []),
     ...(f.manipulation === 'trace_found' && r.rule !== 'hijack_suspected' ? ['manipulation_trace_found'] : []),
     ...(e.unusualIntent === true ? ['unusual_for_agent'] : [])
@@ -84,17 +86,20 @@ function limitsOf(e, f, r, { invalid, conflicts }) {
 /** e: { found, missing?: 'request'|'key'|'other_checkout'|'record', codes, signatureVerified, mandateSignature: 'valid'|'invalid'|'unavailable',
  *  scope: 'in_scope'|'out_of_scope'|'unavailable'|'inconsistent' (the records contradict each other), keyCompromise,
  *  conflicts?: codes of `notes` for contradictions the caller found,
+ *  totalRace?: true when it is not known whether the signed total was used up at the moment of the refusal,
  *  hijackSignal: true | false | null (not known), hijackGap?: 'page_limit'|'incomplete'|'not_checked', unusualIntent?: boolean,
  *  reservation: 'settled'|'held'|'released'|'none'|'missing', compared: { amount, currency, counterparty, account: 'same'|'different'|'not_compared' } }.
  *  -> { party, rule, version, codes, text, facts: [{ fact, value }] (what the rule looked at), unknown: [{ code, text }],
  *  limits: [{ code, text }] }, frozen. `unknown` and `limits` belong beside the text wherever the finding is shown. */
-export function proposeLiability(e) {
+export const proposeLiability = (e) => proposeWith(LIABILITY_RULES.rules, e);
+/** The same with other rules: only a test takes some away. */
+export function proposeWith(rules, e) {
   const finding = (r, f, codes, unknown, limits) => deepFreeze({
     party: r.party, rule: r.rule, version: LIABILITY_RULES_VERSION, codes: [...new Set([...codes, ...(r.adds ?? [])])].sort(), text: r.text,
     facts: Object.keys(r.when).map(fact => ({ fact, value: f[fact] })),
     ...Object.fromEntries(Object.entries({ unknown, limits }).map(([k, list]) => [k, list.map(code => ({ code, text: LIABILITY_RULES.notes[code] }))]))
   });
-  const decide = (f) => LIABILITY_RULES.rules.find(r => Object.entries(r.when).every(([fact, values]) => values.includes(f[fact])));
+  const decide = (f) => rules.find(r => Object.entries(r.when).every(([fact, values]) => values.includes(f[fact])));
   if (e?.found !== true || !isReadable(e)) {
     const f = { evidence: 'missing' };
     return finding(decide(f), f, [], [e?.found === true ? 'record_unreadable' : MISSING_NOTES[e?.missing] ?? 'request_not_found'], []);
