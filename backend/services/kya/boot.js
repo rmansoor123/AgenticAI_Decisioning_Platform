@@ -7,8 +7,9 @@
 // publisher sends to the private topics only when the streaming factory is Kafka (else kafka_unavailable: events skipped and
 // counted), and the monitor runs unless KYA_STREAM_MONITOR=false. Verification (plan K2) needs the monitor and migration 031 and
 // is off alone: disabled_by_env (KYA_VERIFICATION=false), migration_031_missing, db_probe_failed:<code>, start_failed:<code> or
-// monitor_off. Behaviour and reputation (plan K3) need the verification and migration 032 and are off alone too: disabled_by_env
-// (KYA_INTELLIGENCE=false), verification_off, migration_032_missing, db_probe_failed:<code> or config_invalid:<code>. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
+// monitor_off. Behaviour and reputation (plan K3) need the verification and migration 032 and are off alone too (the farm job with them): disabled_by_env
+// (KYA_INTELLIGENCE=false), verification_off, migration_032_missing, db_probe_failed:<code> or config_invalid:<code>. Farms are found without Neo4j; their graph
+// needs GRAPH_BACKEND=neo4j. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
 import { readFileSync } from 'fs';
 import { resolveKyaHashKey } from './hash-key.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
@@ -72,7 +73,7 @@ async function start(mine, { env = process.env, log = console.log, ...deps }) {
   return runtime;
 }
 
-async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
+async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadNeo4j = () => import('../../graph/neo4j-client.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
   const step = (work) => withTimeout(Promise.resolve().then(work), stepTimeoutMs, 'kya_boot_timeout');
   const key = resolveKyaHashKey(env);
   if (!key.ok) return offRuntime(key.reason);
@@ -105,7 +106,7 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   // the reputation is built after the verification it listens to
   const observers = [(rows) => runtime.intelligence?.reputation.onVerification(rows)];
   const k2 = buildVerification({ off: k2Off, mod, getDb, services: built.services, getSafetyRuntime: safety, clock, observers });
-  const k3 = await buildIntelligence({ off: k3Off ?? (k2.status.enabled ? null : 'verification_off'), step, loadIntelligence, getDb, services: built.services, verification: k2.verification, ...redis, clock });
+  const k3 = await buildIntelligence({ off: k3Off ?? (k2.status.enabled ? null : 'verification_off'), step, env, loadIntelligence, loadNeo4j, getDb, services: built.services, verification: k2.verification, ...redis, clock });
   Object.assign(runtime, { intelligence: k3.intelligence, intelligenceStatus: k3.status });
   Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores, verification: k2.verification, settlement: k2.settlement }));
   runtime.verificationStatus = k2.status;
@@ -115,7 +116,7 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   }
   if (runtime.intelligence) {
     if (!runtime.verificationStatus.enabled) Object.assign(runtime, { intelligence: null, intelligenceStatus: { enabled: false, reason: 'verification_off' } });
-    else if (!mine.cancelled) runtime.intelligence.reputation.start();
+    else if (!mine.cancelled) { runtime.intelligence.reputation.start(); runtime.intelligence.farms.start(); }
   }
   return runtime;
 }
@@ -139,10 +140,18 @@ async function intelligenceOff({ env, getDb, step, k2Off }) {
   try { await step(() => probeTables(getDb(), KYA_K3_TABLES)); } catch (err) { return isMissingK3Table(err) ? 'migration_032_missing' : `db_probe_failed:${safeErrorCode(err)}`; }
   return null;
 }
-async function buildIntelligence({ off, step, loadIntelligence, ...deps }) {
+async function buildIntelligence({ off, step, env, loadIntelligence, loadNeo4j, ...deps }) {
   const none = (reason) => ({ intelligence: null, status: { enabled: false, reason } });
   if (off) return none(off);
-  try { return { intelligence: (await step(loadIntelligence)).buildKyaIntelligence(deps), status: { enabled: true, reason: null } }; } catch (err) { return none(`config_invalid:${safeErrorCode(err)}`); }
+  const graph = await graphAccess({ env, step, loadNeo4j });
+  try { return { intelligence: (await step(loadIntelligence)).buildKyaIntelligence({ ...deps, ...graph }), status: { enabled: true, reason: null } }; } catch (err) { return none(`config_invalid:${safeErrorCode(err)}`); }
+}
+
+/** The shared Neo4j driver, or why there is none. Opens no session. */
+async function graphAccess({ env, step, loadNeo4j }) {
+  if (env.GRAPH_BACKEND !== 'neo4j') return { getNeo4jDriver: null, graphReason: 'graph_backend_not_neo4j' };
+  const getNeo4jDriver = await step(loadNeo4j).then(m => m.getNeo4jDriver, () => null);
+  return typeof getNeo4jDriver === 'function' ? { getNeo4jDriver } : { getNeo4jDriver: null, graphReason: 'graph_module_unavailable' };
 }
 
 /** Redis as the services use it. Any failure reads as "not available", which they answer per request. */
@@ -198,12 +207,12 @@ async function stop(timeoutMs, say) {
   } finally { await Promise.all([flushCounts(until, say), finishIntelligence(until, say)]); }
 }
 
-/** Settles when the open checkouts have their rows and the reputation's step is done; never rejects. */
+/** Settles when the open checkouts have their rows and the steps of the reputation and the farm job are done; never rejects. */
 function stopIntelligence(runtime) {
   if (!runtime?.intelligence) return Promise.resolve();
   if (runtime.intelligenceStatus?.enabled) runtime.intelligenceStatus = { enabled: false, reason: 'stopped' };
-  const { observer, reputation } = runtime.intelligence;
-  return Promise.allSettled([observer.stop(), reputation.stop()]);
+  const { observer, reputation, farms } = runtime.intelligence;
+  return Promise.allSettled([observer.stop(), reputation.stop(), farms.stop()]);
 }
 /** Waits for that in what the stop has left of its limit. Never throws. */
 async function finishIntelligence(until, say) {

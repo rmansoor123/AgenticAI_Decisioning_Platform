@@ -156,11 +156,28 @@ export class KyaStore {
     assertTimeoutMs(timeoutMs);
     const sql = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...filters.map(([f]) => `data->>'${f}' = ?`)].join(' AND ');
     const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...filters.map(([, v]) => v)], limit + 1), timeoutMs, watch);
-    const data = rows.map(rowData).filter(r => r && r[field] === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => r[f] === v));
+    const data = rows.map(rowData).filter(r => r && String(r[field]) === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => r[f] === v));
     return { rows: data.slice(0, limit), truncated: rows.length > limit };
   }
   listByAgentSince(agentId, sinceIso, limit, opts) { return this._listBySince('agentId', agentId, sinceIso, limit, opts); }
   listByOperatorSince(operatorId, sinceIso, limit, opts) { return this._listBySince('operatorId', operatorId, sinceIso, limit, opts); }
+  /** The rows of one run since a time, or with `runId` null the live ones: rows that are not simulated and name no run. */
+  async listByRunSince(runId, sinceIso, limit, opts) {
+    const { rows, truncated } = await (runId === null ? this._listBySince('simulated', 'false', sinceIso, limit, opts) : this._listBySince('runId', runId, sinceIso, limit, opts));
+    return { rows: rows.filter(r => (r.runId ?? null) === runId), truncated };
+  }
+  /** The runs that have rows since a time, sorted. As below, the database does it where it can. */
+  async runIdsSince(sinceIso, { timeoutMs = this.readTimeoutMs } = {}) {
+    if (!isIsoTs(sinceIso)) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const db = this.getDb();
+    const where = "data->>'simulated' = ? AND data->>'ts' >= ?";
+    const params = ['true', sinceIso];
+    const found = typeof db.raw === 'function'
+      ? (await this._read(db.raw(`SELECT DISTINCT data->>'runId' AS run FROM ${this.table} WHERE ${where}`, params), timeoutMs)).map(r => r.run)
+      : (await this._read(queryAllWhere(db, this.table, where, params, () => true), timeoutMs)).map(r => r.runId);
+    return [...new Set(found.filter(isText))].sort();
+  }
   /** How many rows an operator has since a time. Counted by the database; a db without free statements (the test and replay
    *  doubles) gives the rows. */
   async countByOperatorSince(operatorId, sinceIso, { timeoutMs = this.readTimeoutMs } = {}) {

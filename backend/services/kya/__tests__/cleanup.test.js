@@ -174,4 +174,32 @@ describe('KYA cleanup by runId', () => {
     await expect(countPaymentsRows({ getDb: () => db, runId: '%' })).rejects.toMatchObject({ code: 'run_id_invalid' });
     expect(deletes(db)).toBe(0);
   });
+  it('the graph: the run\'s nodes go after the rows; without a graph nothing is said of it', async () => {
+    const runId = 'KSIM-1_20261221T1200'; const db = fakeQueryDb(); await seed(db, runId);
+    const graph = { deleteRun: async (id) => { expect([id, deletes(db)]).toEqual([runId, N]); return 7; } };
+    expect(await cleanupRun({ getDb: () => db, runId, graph })).toMatchObject({ kya_campaigns: 1, graph_nodes: 7 });
+    await seed(db, runId);
+    expect(await cleanupRun({ getDb: () => db, runId })).not.toHaveProperty('graph_nodes');   // GRAPH_BACKEND is not neo4j here
+  });
+  it('Neo4j is down: every row is deleted, and the error says what is left; again later finishes it', async () => {
+    const runId = 'KSIM-1_20261221T1200'; const db = fakeQueryDb(); await seed(db, runId);
+    const down = { deleteRun: async () => { throw Object.assign(new Error('SECRET'), { code: 'neo4j_timeout' }); } };
+    const failed = await cleanupRun({ getDb: () => db, runId, graph: down }).catch(e => e);
+    expect(failed.code).toBe('graph_nodes_left');
+    expect(failed.message).toBe(`the rows of run ${runId} are deleted, its Neo4j nodes are not (neo4j_timeout): run the cleanup again when Neo4j answers`);
+    expect(Object.values(await countRunRows({ getDb: () => db, runId }))).toEqual(Array(N).fill(0));
+    expect(await cleanupRun({ getDb: () => db, runId, graph: { deleteRun: async () => 3 } })).toMatchObject({ kya_operators: 0, graph_nodes: 3 });
+  });
+  it('a run that is refused does not touch the graph', async () => {
+    const db = fakeQueryDb(); let asked = 0; const graph = { deleteRun: async () => { asked++; return 0; } };
+    await seed(db, 'KSIM-3030_20261221T1300'); await seed(db, 'KSIM-2_20261221T1200', false);
+    await expect(cleanupRun({ getDb: () => db, runId: 'KSIM-3030_20261221T1300', graph })).rejects.toMatchObject({ code: 'run_kept' });
+    await expect(cleanupRun({ getDb: () => db, runId: 'KSIM-2_20261221T1200', graph })).rejects.toMatchObject({ code: 'not_simulated' });
+    expect(asked).toBe(0);
+  });
+  it('the rows a farm is found from go first, so that a tick during the cleanup finds nothing new', async () => {
+    const runId = 'KSIM-1_20261221T1200'; const db = fakeQueryDb(); await seed(db, runId);
+    await cleanupRun({ getDb: () => db, runId });
+    expect(db.calls.find(c => c.op === 'delete').table).toBe('kya_behaviour');
+  });
 });

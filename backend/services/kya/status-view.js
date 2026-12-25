@@ -72,6 +72,12 @@ export const INTELLIGENCE_STATUS_KEYS = Object.freeze({
 export const REPUTATION_STATUS_KEYS = Object.freeze({
   statusError: 'failure', recorded: 'count', known: 'count', recomputed: 'count', recommended: 'count', heldBack: 'count', ticks: 'count', truncated: 'count', failed: 'count', due: 'count', lastFailureCode: 'failure'
 });
+/** `active`: farms open now; `members`: principals whose next checkout would carry one; `found`, `structureOnly`: of the last tick. Farms are found
+ *  without the graph too; `graphReason`: why there is none, `graphAvailable`: its last write worked. */
+export const FARM_STATUS_KEYS = Object.freeze({
+  statusError: 'failure', ticks: 'count', lastTickAt: 'ts', active: 'count', members: 'count', found: 'count', structureOnly: 'count', opened: 'count', updated: 'count', closed: 'count', truncated: 'count',
+  riskEvents: 'count', riskEventsCapped: 'count', failed: 'count', lastFailureCode: 'failure', graphEnabled: 'bool', graphReason: 'reason', graphAvailable: 'bool', graphFailed: 'count', graphFailureCode: 'failure'
+});
 /** The detector and its page scanner as one component, or null without them. */
 export function hijackStatus({ hijack = null, scanner = null } = {}) {
   if (!hijack && !scanner) return null;

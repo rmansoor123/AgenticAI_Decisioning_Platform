@@ -12,6 +12,8 @@ export const FACTS_ROWS = 500;
 const MAX_KEPT = 1000;
 const DAY_MS = 24 * 3600e3;
 
+/** A reference can also stand on a checkout it was not made for: that one's answer is not the operator's. */
+export const isOwnCheckout = (c) => Boolean(c.agentRequestRef) && c.checkoutId === checkoutIdFor(c.agentRequestRef);
 /** 0 (good, or not rated yet) to 1. */
 export const reputationRisk = (reputation) => (reputation?.state === 'rated' && Number.isFinite(reputation.score) ? Number((1 - reputation.score / 100).toFixed(4)) : 0);
 
@@ -24,9 +26,7 @@ export function createK3Facts({ getDb, stores, behaviour, clock = Date.now, ttlM
     const { rows } = await behaviour.listByOperatorSince(operatorId, since, maxRows, { watch });
     const refs = rows.filter(r => (r.runId ?? null) === runId).map(r => r.requestId);
     if (!refs.length) return { answered: 0, declined: 0 };
-    // a reference can also stand on a checkout it was not made for: that one's answer is not the operator's
-    const own = (c) => c.agentRequestRef && c.checkoutId === checkoutIdFor(c.agentRequestRef);
-    const read = queryAllWhere(getDb(), 'pay_checkouts', `data->>'agentRequestRef' IN (${refs.map(() => '?').join(', ')})`, refs, own);
+    const read = queryAllWhere(getDb(), 'pay_checkouts', `data->>'agentRequestRef' IN (${refs.map(() => '?').join(', ')})`, refs, isOwnCheckout);
     watch?.(read);
     const checkouts = await withTimeout(read, STORE_TIMEOUT_MS, 'kya_store_timeout');
     const decisions = checkouts.map(c => c.issuer?.decision).filter(d => typeof d === 'string');

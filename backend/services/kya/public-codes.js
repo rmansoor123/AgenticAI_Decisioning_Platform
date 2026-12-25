@@ -6,7 +6,8 @@ import { isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
 /** Why a component is off: a plain reason, or one that carries a cause as `<reason>:<code>`. */
 const REASONS = Object.freeze([
   'hash_key_missing', 'hash_key_invalid', 'migration_030_missing', 'core_off', 'disabled_by_env', 'kafka_unavailable', 'stopped', 'not_started', 'kya_unavailable',
-  'db_probe_failed', 'start_failed', 'config_invalid', 'migration_031_missing', 'verification_off', 'monitor_off', 'migration_032_missing'
+  'db_probe_failed', 'start_failed', 'config_invalid', 'migration_031_missing', 'verification_off', 'monitor_off', 'migration_032_missing',
+  'graph_backend_not_neo4j', 'graph_module_unavailable'
 ]);
 export const KYA_CODES = Object.freeze([
   ...REASONS, 'origin', 'dependency_error',
@@ -30,6 +31,8 @@ export const KYA_CODES = Object.freeze([
   // behaviour and reputation
   'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'event_out_of_time', 'observer_stuck', 'skipped_no_budget',
   'counts_invalid', 'facts_invalid', 'overloaded', 'timeout', 'ts_invalid', 'behaviour_config_invalid', 'reputation_config_invalid', 'reputation_code_unknown',
+  // farms and their graph
+  'farm_config_invalid', 'graph_row_invalid', 'graph_delete_incomplete', 'graph_nodes_left', 'neo4j_unavailable', 'neo4j_timeout', 'neo4j_error',
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',
   // API

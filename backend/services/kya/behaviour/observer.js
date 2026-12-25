@@ -13,6 +13,7 @@ import { percentiles } from '../../../agents/core/account-security/stats.js';
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { BEHAVIOUR_VERSION, behaviourFeatures, familyEvidence } from '../../../agents/core/agent-identity/behaviour-features.js';
 import { baseActionOf, selectKyaActions } from '../actions.js';
+import { blendDecision } from '../model/decision.js';
 import { safeErrorCode } from '../constants.js';
 import { assertTimeoutMs } from '../timeouts.js';
 import { behaviourIdFor } from './ids.js';
@@ -37,9 +38,10 @@ const NO_FACTS = Object.freeze({ answered: null, declined: null, operatorReputat
 const unavailable = (reason) => ({ status: 'unavailable', reason });
 
 export class BehaviourObserver {
-  /** `actionsConfig`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `config`: the behaviour config. */
-  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
-    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
+  /** `actionsConfig`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `config`: the behaviour config. `farmIndex`: { activeFarmOf(row) }, asked
+   *  from memory (FarmService). */
+  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex = null, countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
+    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
     this.flights = new Map();   // behaviour id -> { work, late, startedAt, reads }
     this.stopping = false;
     this.latencies = [];
@@ -115,9 +117,12 @@ export class BehaviourObserver {
     if (counted.capped) codes.push('counter_capped');   // that feature is missing; the others stand
     for (const c of codes) this.stats.codes[c] = (this.stats.codes[c] ?? 0) + 1;
     const base = baseActionOf(selectKyaActions(v, { operatorFailures: 0 }, this.actionsConfig));
+    const farm = this.farmIndex?.activeFarmOf(row) ?? null;
+    const mode = 'shadow';   // no policy raises yet: a farm is a would-raise
+    const { would, raised, reasons } = blendDecision({ base, farm, mode });
     Object.assign(row, {
       features: usable ? raw : null, families: usable ? familyEvidence(raw, this.config) : null, operatorReputation: known.operatorReputation, codes, featuresVersion: BEHAVIOUR_VERSION,
-      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model: null, farmId: null, decision: { base, would: base, raised: false, mode: 'shadow', reasons: [] }
+      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model: null, farmId: farm?.campaignId ?? null, decision: { base, would, raised, mode, reasons }
     });
     return this._store(row, flight, until);
   }

@@ -5,11 +5,14 @@
 // another run in the answer stops it (foreign_row), a non-simulated row carrying the
 // run id stops it (not_simulated), and so does a row whose id does not lead back to a row of this run (row_id_mismatch). A
 // row that survives its delete stops it loudly (cleanup_stuck). Only KYA's own rows of this run are touched: the rows
-// Payments made from the run's checkouts are counted (countPaymentsRows) and left to its own cleanup; kept Payments / ATO runs, other KYA runs and rows without a run survive by construction. Not deleted (documented): audit entries (append-only
+// Payments made from the run's checkouts are counted (countPaymentsRows) and left to its own cleanup; kept Payments / ATO runs, other KYA runs and rows without a run survive by construction. The run's nodes in Neo4j go last (GRAPH_BACKEND=neo4j; plan K3 Task 5); if that fails
+// the rows are gone and graph_nodes_left says what is not: the same cleanup again finishes it. The farm index of a running gateway is in its
+// memory and drops the run's farms with its next tick (5 minutes); a tick that was already under way can write a farm or nodes of the run
+// again, then clean up again. Not deleted (documented): audit entries (append-only
 // by design), Redis nonce and rate keys (TTL <= 70 s / 20 s, the application counter 2 h, keyed hashes only), Kafka events (retention).
 import { queryAllWhere, rowData } from '../../../agents/core/account-security/fields.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaK2Table } from '../tables.js';
-import { SIM_RUN_ID_RE, SIM_RUN_PREFIX, RISK_EVENT_DOMAIN } from '../constants.js';
+import { SIM_RUN_ID_RE, SIM_RUN_PREFIX, RISK_EVENT_DOMAIN, safeErrorCode } from '../constants.js';
 import { withTimeout } from '../timeouts.js';
 import { ID_FIELD as STORE_ID_FIELD } from '../stores.js';
 import { KYA_K3_TABLES, isMissingK3Table } from '../k3-tables.js';
@@ -28,6 +31,7 @@ export const K3_RUN_TABLES = Object.freeze(Object.keys(KYA_K3_TABLES).map(t => O
 const ALL_TABLES = Object.freeze([...RUN_TABLES, ...K2_RUN_TABLES, ...K3_RUN_TABLES]);
 /** A farm names its run in `runIds` as well as in `runId`, and belongs to that one run only (ruling S8). */
 const FARM_TABLE = 'kya_campaigns';
+const FARM_SOURCE_TABLE = 'kya_behaviour';
 const runIdsOf = (r) => (Array.isArray(r?.runIds) ? r.runIds : []);
 const namesAnotherRun = (r, runId) => runIdsOf(r).some(x => x !== runId) || (r.runId !== null && r.runId !== undefined && r.runId !== runId);
 const isOfRun = (table, r, runId) => (table === FARM_TABLE
@@ -88,7 +92,14 @@ export async function countRunRows({ getDb, runId }) {
   const rows = await readRun(getDb, runId);
   return Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.length]));
 }
-export async function cleanupRun({ getDb, runId, includeKept = false }) {
+/** KYA's graph as the gateway writes it, or null where Neo4j is not the graph backend. */
+async function configuredGraph() {
+  if (process.env.GRAPH_BACKEND !== 'neo4j') return null;
+  const [{ Neo4jKyaGraph }, { getNeo4jDriver }] = await Promise.all([import('../farms/graph.js'), import('../../../graph/neo4j-client.js')]);
+  return new Neo4jKyaGraph({ getDriver: getNeo4jDriver });
+}
+/** `graph`: { deleteRun }, or null for none; by default the configured one. -> rows deleted per table, and `graph_nodes` with a graph. */
+export async function cleanupRun({ getDb, runId, includeKept = false, graph = undefined }) {
   assertRun(runId);
   if (isKeptRun(runId) && includeKept !== true) throw fault('run_kept');
   const rows = await readRun(getDb, runId);
@@ -102,13 +113,18 @@ export async function cleanupRun({ getDb, runId, includeKept = false }) {
     }
   }
   const deleted = {};
-  // what refers to a request first, then the request log and the labels, the registry last (operators are the parents)
-  for (const [table, pk, idField] of [...ALL_TABLES].reverse()) {
+  // the rows farms are found from before the farms; what refers to a request, then the request log and the labels, the registry last (operators are the parents)
+  const order = [...ALL_TABLES].reverse();
+  for (const [table, pk, idField] of [...order.filter(([t]) => t === FARM_SOURCE_TABLE), ...order.filter(([t]) => t !== FARM_SOURCE_TABLE)]) {
     for (const r of rows[table]) await getDb().delete(table, pk, r[idField]);
     deleted[table] = rows[table].length;
   }
   for (const [table, left] of Object.entries(await countRunRows({ getDb, runId }))) {
     if (left) throw fault('cleanup_stuck', `cleanup stuck: ${left} ${table} row(s) survived their delete`);
   }
+  try {
+    const nodes = graph === undefined ? await configuredGraph() : graph;
+    if (nodes) deleted.graph_nodes = await nodes.deleteRun(runId);
+  } catch (err) { throw fault('graph_nodes_left', `the rows of run ${runId} are deleted, its Neo4j nodes are not (${safeErrorCode(err)}): run the cleanup again when Neo4j answers`); }
   return deleted;
 }

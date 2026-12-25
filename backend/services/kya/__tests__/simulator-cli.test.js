@@ -1,7 +1,7 @@
 // plan K1 Task 12 (R10, R11, R13): the controller CLI — help and dry-run need nothing; every refusal is a code and happens
 // before any write or request; reserved and floor seeds are refused; secrets never reach the output; a run that cannot be
 // scored does not exit 0.
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -120,6 +120,17 @@ describe('kya:simulate CLI', () => {
     expect(lines[1].deleted.kya_operators).toBe(1);
     expect(db.tables.get('kya_operators').size).toBe(0);
     for (const argv of [['--cleanup', ''], ['--cleanup', 'KSIM-'], ['--cleanup', kept, '--seed', '1'], ['--status', kept, '--include-kept'], ['--seed', '9311', '--dry-run', '--include-kept']]) expect((await run(argv, { deps: d })).code, argv.join(' ')).toBe(1);
+  });
+});
+
+describe('--cleanup with Neo4j as the graph backend', () => {
+  it('Neo4j does not answer: the rows are deleted, exit 1, and the message says what is left', async () => {
+    vi.stubEnv('GRAPH_BACKEND', 'neo4j'); vi.doMock('../../../graph/neo4j-client.js', () => ({ getNeo4jDriver: () => null }));
+    try {
+      const runId = 'KSIM-1_20261221T1200'; const db = fakeQueryDb(); await db.insert('kya_operators', 'operator_id', 'o', { operatorId: 'o', runId, simulated: true });
+      const r = await run(['--cleanup', runId], { deps: deps({ getDbOps: () => db }) });
+      expect([r.code, r.err, db.tables.get('kya_operators').size]).toEqual([1, 'failed: graph_nodes_left', 0]);
+    } finally { vi.unstubAllEnvs(); vi.doUnmock('../../../graph/neo4j-client.js'); }
   });
 });
 

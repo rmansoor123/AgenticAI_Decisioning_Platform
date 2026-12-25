@@ -210,4 +210,17 @@ describe('the K3 stores', () => {
     await expect(s.behaviour.countByOperatorSince(operatorId, '2026-12-02T00:00:00.000Z')).rejects.toMatchObject({ code: 'kya_query_invalid' });
     await expect(s.behaviour.countByOperatorSince('', 'x')).rejects.toMatchObject({ code: 'kya_query_invalid' });
   });
+  it('the rows of one run, or the live ones, since a time; the runs that have any', async () => {
+    const db = fakeQueryDb(); const { behaviour } = createBehaviourStores(() => db);
+    const put = (n, ts, runId) => behaviour.put({ behaviourId: id('KBV-', n), ts, runId, simulated: runId !== null });
+    await put('A', TS, RUN); await put('B', TS, null); await put('C', TS, 'KEVAL-9'); await put('D', '2026-12-01T10:00:00.000Z', 'KSIM-2_20261201T1000'); await put('E', TS, null);
+    const ids = async (runId, limit = 10) => { const { rows, truncated } = await behaviour.listByRunSince(runId, '2026-12-20T00:00:00.000Z', limit); return [rows.map(r => r.behaviourId.at(-1)).sort().join(''), truncated]; };
+    expect([await ids(null), await ids(null, 1), await ids(RUN)]).toEqual([['BE', false], ['E', true], ['A', false]]);
+    expect(await behaviour.runIdsSince('2026-12-20T00:00:00.000Z')).toEqual(['KEVAL-9', RUN]);
+    const asked = []; db.raw = async (sql, params) => { asked.push([sql, params]); return [{ run: RUN }, { run: null }]; };
+    expect(await behaviour.runIdsSince(TS)).toEqual([RUN]);
+    expect(asked).toEqual([["SELECT DISTINCT data->>'runId' AS run FROM kya_behaviour WHERE data->>'simulated' = ? AND data->>'ts' >= ?", ['true', TS]]]);
+    await expect(behaviour.runIdsSince('x')).rejects.toMatchObject({ code: 'kya_query_invalid' });
+    await expect(behaviour.listByRunSince('', TS, 1)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
 });

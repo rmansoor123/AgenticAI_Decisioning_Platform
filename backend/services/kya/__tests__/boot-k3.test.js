@@ -21,7 +21,7 @@ async function expectOnlyK3Off(rt, reason) {
   expect([rt.coreStatus.enabled, rt.monitorStatus.enabled, rt.verificationStatus.enabled]).toEqual([true, true, true]);
   expect(rt.intelligenceStatus).toEqual({ enabled: false, reason });
   expect(rt.intelligence).toBeNull();
-  expect((await status(rt)).reputation).toBeNull();
+  expect([(await status(rt)).reputation, (await status(rt)).farms]).toEqual([null, null]);
 }
 
 describe('K3 at boot', () => {
@@ -31,6 +31,16 @@ describe('K3 at boot', () => {
     expect(rt.intelligence.reputation).toMatchObject({ running: true, stats: { ticks: 0 } });
     expect(lines.at(-1)).toContain('intelligence on');
     expect(await status(rt)).toMatchObject({ intelligence: { enabled: true, reason: null, observed: 0, pending: 0 }, reputation: { ticks: 0, failed: 0 } });
+  });
+  it('the farm job runs with it, also without Neo4j; with it the driver is the shared one and no session is opened at boot', async () => {
+    const rt = await boot({ loadNeo4j: () => { throw new Error('not asked for'); } });
+    expect(rt.intelligence.farms).toMatchObject({ running: true, stats: { ticks: 0 } });
+    expect((await status(rt)).farms).toMatchObject({ ticks: 0, graphEnabled: false, graphReason: 'graph_backend_not_neo4j' });
+    for (const [loadNeo4j, enabled, reason] of [[async () => ({ getNeo4jDriver: () => { throw new Error('a session at boot'); } }), true, null], [async () => { throw new Error('x'); }, false, 'graph_module_unavailable']]) {
+      await stopKyaServices({ timeoutMs: 500, log: () => {} }); setKyaRuntime(null);
+      const on = await boot({ env: { GRAPH_BACKEND: 'neo4j' }, loadNeo4j });
+      expect((await status(on)).farms).toMatchObject({ failed: 0, graphEnabled: enabled, graphReason: reason });
+    }
   });
   it('KYA_INTELLIGENCE=false: disabled_by_env, and its tables are not asked for', async () => {
     const db = fakeQueryDb(); const rt = await boot({ env: { KYA_INTELLIGENCE: 'False' }, getDb: () => db });
@@ -89,9 +99,9 @@ describe('the stop', () => {
   it('waits for the open rows in what is left of the limit, then gives up with a code', async () => {
     for (const [finishes, expected] of [[true, []], [false, ['[kya] last behaviour rows not confirmed: behaviour_rows_pending']]]) {
       const g = gate(); const calls = []; const lines = [];
-      setKyaRuntime({ monitor: null, intelligenceStatus: { enabled: true, reason: null }, intelligence: { observer: { stop: () => { calls.push('observer'); return g.promise; } }, reputation: { stop: async () => { calls.push('reputation'); } } } });
+      setKyaRuntime({ monitor: null, intelligenceStatus: { enabled: true, reason: null }, intelligence: { observer: { stop: () => { calls.push('observer'); return g.promise; } }, reputation: { stop: async () => { calls.push('reputation'); } }, farms: { stop: async () => { calls.push('farms'); } } } });
       const startedAt = performance.now(); const stop = stopKyaServices({ timeoutMs: 60, log: (m) => lines.push(m) });
-      expect(calls).toEqual(['observer', 'reputation']);   // at once, before anything is waited for
+      expect(calls).toEqual(['observer', 'reputation', 'farms']);   // at once, before anything is waited for
       expect(getKyaRuntime().intelligenceStatus).toEqual({ enabled: false, reason: 'stopped' });
       if (finishes) setTimeout(g.open, 10);
       await stop;
@@ -101,7 +111,7 @@ describe('the stop', () => {
   });
   it('stops the tick for good', async () => {
     const rt = await boot(); await stopKyaServices({ timeoutMs: 500, log: () => {} });
-    expect(rt.intelligence.reputation).toMatchObject({ running: false, stopping: true });
+    for (const job of ['reputation', 'farms']) expect(rt.intelligence[job]).toMatchObject({ running: false, stopping: true });
     expect(rt.intelligenceStatus.reason).toBe('stopped');
   });
 });
