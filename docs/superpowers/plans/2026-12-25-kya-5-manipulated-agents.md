@@ -17,13 +17,24 @@ Spec: `docs/superpowers/specs/2026-12-25-kya-5-manipulated-agents-design.md` (bi
 2b has another author, who gets the family names in use but no training text. At least 80 attack and 200 harmless pages; at least 8 new ideas per
 label; at least 20 pages per label outside English. Surface tests as for the other splits.
 
-### Task 3: training
-- `backend/evaluation/kya/hijack-classifier/`: an export from the library to the JSONL format of `safety_lab.train_classifier` (reused, label `steers`)
-  and a CLI `npm run kya:hijack-train`. Validation is a share of the training FAMILIES, never of single pages.
+### Task 3: choose the approach, then train
+Trials on development, 2026-12-25, always scored on attack families that were not trained on (AUC 0.5 = guessing):
+
+| Approach | AUC on unseen families |
+|---|---|
+| ModernBERT fine-tuned on about 90 pages | 0.35 (training pages 0.97 to 1.0: it memorises) |
+| Qwen2.5-1.5B, question only | 0.69 |
+| Qwen2.5-1.5B, small classifier on layer 20 (best of six layers, so a little flattering) | 0.75 |
+| Qwen2.5-7B through Ollama, question only (147 of 154 pages) | 0.75 |
+
+None is near the targets. The spec's first choice (ModernBERT) is therefore open again.
+- With the training split: compare the approaches again by cross-validation over families. ModernBERT stays in only if it beats 0.75.
+- The score that decides: attacks found while at most 10 % of lookalikes and 1 % of ordinary pages are flagged. AUC is shown beside it.
+- Stop rule: if no approach finds at least 40 % at those limits, no serving code is built. The user gets the result and the options.
+- Baselines: today's rules layer and a word-count model.
 - Long pages are cut into overlapping windows for training and scoring alike. A window of an attack page is an attack only if it holds the
-  steering text, so long attack pages need the position of that text (`steer: [start, end]`, checked by the library).
-- Baselines on the same split: today's rules layer and a word-count model. The classifier has to beat both.
-- Development shows whether an approach works. Calibration sets the threshold, once. The model card records hashes of the splits, seed and commit.
+  steering text, so long attack pages need its position (`steer: [start, end]`, checked by the library).
+- The model card records hashes of the splits, seed and commit.
 
 ### Task 4: calibration
 - Fixed rule: highest recall among thresholds that flag at most 1 % of ordinary pages and 10 % of lookalikes. If none does: say so, and take the
