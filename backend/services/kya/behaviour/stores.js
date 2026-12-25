@@ -8,7 +8,7 @@ import { KYA_K3_TABLES } from '../k3-tables.js';
 import {
   ID_PREFIXES, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE, REQUEST_ID_RE, AGENT_CHECKOUT_ID_RE, SIM_RUN_ID_RE
 } from '../constants.js';
-import { isBool, isCode, isTime, isVersion, listOf, matches, numberIn, objectOf, oneOf, recordOf, wholeUpTo } from '../shapes.js';
+import { isBool, isTime, isVersion, listOf, matches, numberIn, objectOf, oneOf, recordOf, wholeUpTo } from '../shapes.js';
 import { HASH_KINDS, HASH_BODY_RE_SOURCE } from '../../../agents/core/agent-identity/hashing.js';
 import { LETTER_ID_BODY, letterIdRe } from '../../../agents/core/agent-identity/ids.js';
 import { FAMILIES, behaviourFeatures } from '../../../agents/core/agent-identity/behaviour-features.js';
@@ -16,14 +16,14 @@ import { REPUTATION_CODES } from '../../../agents/core/agent-identity/reputation
 import { ENFORCING_MODES } from '../../../agents/core/safety/constants.js';
 import {
   K3_ID_PREFIXES, KEY_FIELD_KINDS, INFRA_LINK_KINDS, BEHAVIOUR_STATUSES, MODEL_STATUSES, MODEL_BANDS, DECISION_ACTIONS,
-  CAMPAIGN_STATUSES, CAMPAIGN_CLOSED_REASONS
+  CAMPAIGN_STATUSES, CAMPAIGN_CLOSED_REASONS, BEHAVIOUR_CODES, DECISION_REASONS, REPUTATION_SOURCE_TYPES
 } from './constants.js';
 
 export const K3_STORE_FIELDS = Object.freeze({
   kya_behaviour: [
     'behaviourId', 'requestId', 'checkoutId', 'ts', 'operatorId', 'agentId', 'keyRef',
     'principalKey', 'instrumentKey', 'deviceKey', 'destinationKey', 'issuerRangeKey', 'promoKey', 'counterpartyKey',
-    'amountCents', 'units', 'resale', 'principalNew', 'features', 'families', 'codes', 'featuresVersion', 'status',
+    'amountCents', 'units', 'resale', 'principalNew', 'features', 'families', 'operatorReputation', 'codes', 'featuresVersion', 'status',
     'model', 'farmId', 'decision', 'runId', 'simulated'
   ],
   kya_campaigns: [
@@ -66,10 +66,10 @@ const SHAPES = Object.freeze({
     behaviourId: isBehaviourId, requestId: matches(REQUEST_ID_RE), checkoutId: matches(AGENT_CHECKOUT_ID_RE), ts: isTime,
     operatorId: isOperatorId, agentId: isAgentId, keyRef: matches(KEY_REF_RE), amountCents: isAmount, units: wholeUpTo(100000),
     resale: isBool, principalNew: isBool, features: featureValues(RAW_IDS), families: recordOf(FAMILIES, objectOf({ value: isShare, met: isBool })),
-    codes: listOf(isCode), featuresVersion: isVersion, status: oneOf(BEHAVIOUR_STATUSES),
+    operatorReputation: isShare, codes: listOf(oneOf(BEHAVIOUR_CODES)), featuresVersion: isVersion, status: oneOf(BEHAVIOUR_STATUSES),
     model: objectOf({ status: oneOf(MODEL_STATUSES), score: isShare, band: oneOf(MODEL_BANDS), version: isVersion }),
     farmId: isFarmId,
-    decision: objectOf({ base: oneOf(DECISION_ACTIONS), would: oneOf(DECISION_ACTIONS), raised: isBool, mode: oneOf(ENFORCING_MODES), reasons: listOf(isCode) }),
+    decision: objectOf({ base: oneOf(DECISION_ACTIONS), would: oneOf(DECISION_ACTIONS), raised: isBool, mode: oneOf(ENFORCING_MODES), reasons: listOf(oneOf(DECISION_REASONS)) }),
     runId: isRunId
   },
   kya_campaigns: {
@@ -82,7 +82,7 @@ const SHAPES = Object.freeze({
   },
   kya_reputation_events: {
     eventId: matches(letterIdRe(K3_ID_PREFIXES.reputationEvent)), operatorId: isOperatorId, ts: isTime,
-    code: oneOf(Object.keys(REPUTATION_CODES)), weight: numberIn(0, 100), sourceType: isCode, sourceId: isSourceId,
+    code: oneOf(Object.keys(REPUTATION_CODES)), weight: numberIn(0, 100), sourceType: oneOf(REPUTATION_SOURCE_TYPES), sourceId: isSourceId,
     version: isVersion, runId: isRunId
   }
 });

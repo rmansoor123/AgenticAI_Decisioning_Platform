@@ -8,6 +8,7 @@ import { CODE_RE } from '../constants.js';
 import { getKyaRuntime, setKyaRuntime } from '../runtime.js';
 import { resolveIngressOrigin } from '../origin.js';
 import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
+import { KYA_K3_TABLES } from '../k3-tables.js';
 import { pageIdFor, newRequestId, verificationIdFor, checkoutIdFor } from '../ids.js';
 import { KYA_PACK } from '../policies/kya-pack.js';
 import { normalizePolicy } from '../../../agents/core/safety/policy-registry.js';
@@ -89,8 +90,8 @@ const kafkaBase = (streaming = kafka(), over = {}) => ({ ...base({ streaming, ba
 const expectOff = (rt, reason) => {
   expect(rt.coreStatus).toEqual({ enabled: false, reason });
   expect(rt.coreStatus.reason).toMatch(CODE_RE);
-  expect([rt.ingressStatus, rt.monitorStatus, rt.verificationStatus]).toEqual(Array(3).fill({ enabled: false, reason: 'core_off' }));
-  for (const part of ['agentTrust', 'verifier', 'services', 'monitor', 'publisher', 'nonceStore', 'rateLimiter']) expect(rt[part], part).toBeNull();
+  expect([rt.ingressStatus, rt.monitorStatus, rt.verificationStatus, rt.intelligenceStatus]).toEqual(Array(4).fill({ enabled: false, reason: 'core_off' }));
+  for (const part of ['agentTrust', 'intelligence', 'verifier', 'services', 'monitor', 'publisher', 'nonceStore', 'rateLimiter']) expect(rt[part], part).toBeNull();
   expect(getKyaRuntime()).toBe(rt);
 };
 
@@ -119,8 +120,8 @@ describe('a KYA fault never stops the gateway', () => {
   it('the probe reads at most one row of each table, by its primary key: no count and no scan', async () => {
     const db = fakeQueryDb(); const getById = vi.spyOn(db, 'getById');
     expect((await startKyaServices(base({ getDb: () => db }))).coreStatus.enabled).toBe(true);
-    expect(getById.mock.calls.map(([table, pk]) => [table, pk])).toEqual([...Object.entries(KYA_TABLES), ...Object.entries(KYA_K2_TABLES)]);
-    expect(db.calls.map(c => c.op)).toEqual(Object.keys({ ...KYA_TABLES, ...KYA_K2_TABLES }).map(() => 'getById'));
+    expect(getById.mock.calls.map(([table, pk]) => [table, pk])).toEqual([...Object.entries(KYA_TABLES), ...Object.entries(KYA_K2_TABLES), ...Object.entries(KYA_K3_TABLES)]);
+    expect(db.calls.map(c => c.op)).toEqual(Object.keys({ ...KYA_TABLES, ...KYA_K2_TABLES, ...KYA_K3_TABLES }).map(() => 'getById'));
   });
   it('an error code that is not a code is not repeated', async () => {
     expectOff(await startKyaServices(base({ getDb: () => ({ getById: async () => fail('password=hunter2 x') }) })), 'db_probe_failed:error');

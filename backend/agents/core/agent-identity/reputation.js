@@ -2,16 +2,18 @@
 /** Decayed operator reputation (plan K3 Task 2, rulings R8, R12): 100 minus the weight of each failure, halved every
  *  `halfLifeDays`. Only what the operator itself caused has a code here: a failed signature, a replay or a rate limit can be sent
  *  by anyone in its name. One code costs at most its daily cap per UTC day; a rate code is scaled by failures / checkouts, so a
- *  busy operator is not punished for volume. Too few checkouts is a state of its own, unrated. Pure; it recommends, never acts. */
+ *  busy operator is not punished for volume. Too few checkouts is a state of its own, unrated. Pure; it recommends, never acts.
+ *  It reads no definition file: the operator store of K1 imports the codes from here (ruling R14). */
 import { isIsoTs } from '../account-security/fields.js';
-import { deepFreeze } from './behaviour-features.js';
 
-export const REPUTATION_CODES = deepFreeze({
-  rep_dead_key_used: { weight: 6, dailyCap: 12, type: 'rate' },
-  rep_mandate_violation: { weight: 4, dailyCap: 12, type: 'rate' },
-  rep_dispute_lost: { weight: 8, dailyCap: 24, type: 'event' },
-  rep_hijack_incident: { weight: 3, dailyCap: 6, type: 'event' },
-  rep_farm_active: { weight: 40, dailyCap: 40, type: 'event' }
+const codeOf = (weight, dailyCap, type) => Object.freeze({ weight, dailyCap, type });
+export const REPUTATION_STATES = Object.freeze(['rated', 'unrated']);
+export const REPUTATION_CODES = Object.freeze({
+  rep_dead_key_used: codeOf(6, 12, 'rate'),
+  rep_mandate_violation: codeOf(4, 12, 'rate'),
+  rep_dispute_lost: codeOf(8, 24, 'event'),
+  rep_hijack_incident: codeOf(3, 6, 'event'),
+  rep_farm_active: codeOf(40, 40, 'event')
 });
 const DAY_MS = 24 * 3600e3;
 const NUMBERS = ['halfLifeDays', 'windowDays', 'minAttributable', 'rateFloor', 'recommendBelow'];
@@ -20,7 +22,7 @@ const round4 = (n) => Number(n.toFixed(4));
 
 export function assertReputationConfig(c) {
   if (typeof c?.version !== 'string' || c.version === '' || !NUMBERS.every(k => Number.isFinite(c[k]) && c[k] > 0) || c.recommendBelow > 100) throw fault('reputation_config_invalid');
-  return deepFreeze(c);
+  return Object.freeze(c);   // flat
 }
 
 /** What the events of one code cost now: capped per day, decayed by each event's own age, scaled if the code is a rate. */

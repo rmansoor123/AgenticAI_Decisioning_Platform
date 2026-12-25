@@ -22,7 +22,7 @@ const ID = { behaviour: id('KBV-'), campaigns: id('KFM-'), reputationEvents: id(
 const reputation = JSON.parse(readFileSync(new URL('../../config/kya-reputation-v1.json', import.meta.url), 'utf8'));
 
 const FIELDS = {
-  behaviour: 'behaviourId requestId checkoutId ts operatorId agentId keyRef principalKey instrumentKey deviceKey destinationKey issuerRangeKey promoKey counterpartyKey amountCents units resale principalNew features families codes featuresVersion status model farmId decision runId simulated',
+  behaviour: 'behaviourId requestId checkoutId ts operatorId agentId keyRef principalKey instrumentKey deviceKey destinationKey issuerRangeKey promoKey counterpartyKey amountCents units resale principalNew features families operatorReputation codes featuresVersion status model farmId decision runId simulated',
   campaigns: 'campaignId status operatorId agentIds members infrastructure families evidence crossOperatorLinks checkoutCount firstSeenAt lastSeenAt closedReason supersededBy version keyId runIds runId simulated',
   reputationEvents: 'eventId operatorId ts code weight sourceType sourceId version runId simulated'
 };
@@ -133,6 +133,10 @@ describe('the K3 stores', () => {
     ['behaviour', { decision: { mode: 'jane' } }],
     ['behaviour', { decision: { reasons: ['4111111111111111'] } }],
     ['behaviour', { decision: { who: 'jane' } }],
+    ['behaviour', { decision: { reasons: ['jane'] } }],
+    ['behaviour', { codes: ['jane'] }],
+    ['behaviour', { operatorReputation: 1.1 }],
+    ['reputationEvents', { sourceType: 'jane' }],
     ['campaigns', { members: ['BYR-ABCDEFGHIJ'] }],
     ['campaigns', { members: 'kpr' }],
     ['campaigns', { agentIds: ['jane'] }],
@@ -193,5 +197,17 @@ describe('the K3 stores', () => {
     await s.requests.put({ requestId: 'n', promoKey: null });
     expect((await s.requests.get('n')).promoKey).toBeNull();
     for (const promoKey of ['prm_abcdefghijklmnop', key('device'), `kpm_${'a'.repeat(31)}`, 7]) await expect(s.requests.put({ requestId: 'bad', promoKey }), String(promoKey)).rejects.toMatchObject({ code: 'kya_row_value_invalid' });
+  });
+  it('count an operator\'s rows since a time: by the database where it can, else over the rows', async () => {
+    const { db, s } = make(); const operatorId = id('KOP-');
+    const put = (n, ts, op = operatorId) => s.behaviour.put({ behaviourId: `KBV-${String.fromCharCode(65 + n).repeat(16)}`, operatorId: op, ts });
+    await put(0, '2026-12-01T00:00:00.000Z'); await put(1, '2026-12-02T00:00:00.000Z'); await put(2, '2026-12-03T00:00:00.000Z'); await put(3, '2026-12-03T00:00:00.000Z', 'KOP-PPPPPPPPPPPPPPPP');
+    expect(await s.behaviour.countByOperatorSince(operatorId, '2026-12-02T00:00:00.000Z')).toBe(2);
+    const calls = []; db.raw = async (...a) => { calls.push(a); return [{ n: 7 }]; };
+    expect(await s.behaviour.countByOperatorSince(operatorId, '2026-12-02T00:00:00.000Z')).toBe(7);
+    expect(calls).toEqual([["SELECT COUNT(*)::int AS n FROM kya_behaviour WHERE data->>'operatorId' = ? AND data->>'ts' >= ?", [operatorId, '2026-12-02T00:00:00.000Z']]]);
+    db.raw = async () => [];
+    await expect(s.behaviour.countByOperatorSince(operatorId, '2026-12-02T00:00:00.000Z')).rejects.toMatchObject({ code: 'kya_query_invalid' });
+    await expect(s.behaviour.countByOperatorSince('', 'x')).rejects.toMatchObject({ code: 'kya_query_invalid' });
   });
 });

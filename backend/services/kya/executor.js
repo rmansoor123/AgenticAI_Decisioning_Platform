@@ -159,7 +159,7 @@ export class KyaExecutor {
   _audit(row) {
     if (row.outcome === 'would_have') { this._count(row.policyId); return; }
     const { policyId, policyVersion, mode, action, outcome, reasonCodes } = row;
-    this._emit({ type: AUDIT_TYPE_OF[outcome], actor: ACTOR, subject: { kind: row.subjectKind, id: row.subjectId }, summary: { policyId, policyVersion, mode, action, outcome, reasonCodes: [...reasonCodes] }, refs: [row.actionId, row.verificationId] });
+    this._emit({ type: AUDIT_TYPE_OF[outcome], actor: ACTOR, subject: { kind: row.subjectKind, id: row.subjectId }, summary: { policyId, policyVersion, mode, action, outcome, reasonCodes: [...reasonCodes] }, refs: [row.actionId, row.verificationId].filter(Boolean) });   // a recommendation of the reputation has no verification
   }
 
   _count(policyId) {

@@ -6,7 +6,7 @@ import { isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
 /** Why a component is off: a plain reason, or one that carries a cause as `<reason>:<code>`. */
 const REASONS = Object.freeze([
   'hash_key_missing', 'hash_key_invalid', 'migration_030_missing', 'core_off', 'disabled_by_env', 'kafka_unavailable', 'stopped', 'not_started', 'kya_unavailable',
-  'db_probe_failed', 'start_failed', 'config_invalid', 'migration_031_missing', 'verification_off', 'monitor_off'
+  'db_probe_failed', 'start_failed', 'config_invalid', 'migration_031_missing', 'verification_off', 'monitor_off', 'migration_032_missing'
 ]);
 export const KYA_CODES = Object.freeze([
   ...REASONS, 'origin', 'dependency_error',
@@ -27,6 +27,9 @@ export const KYA_CODES = Object.freeze([
   'reservation_missing', 'verification_timeout', 'verification_pending', 'settlement_timeout', 'publish_timeout', 'announce_timeout',
   // page scan and hijack signals
   'scan_unavailable', 'scan_result_invalid', 'hijack_config_invalid',
+  // behaviour and reputation
+  'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing',
+  'counts_invalid', 'facts_invalid', 'overloaded', 'timeout', 'ts_invalid', 'behaviour_config_invalid', 'reputation_config_invalid', 'reputation_code_unknown',
   // events
   'event_invalid', 'event_key_unknown', 'event_identity_invalid', 'registry_event_type_unknown',
   // API

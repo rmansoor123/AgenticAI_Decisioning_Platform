@@ -38,6 +38,10 @@ export function selectKyaActions(verification, { operatorFailures }, config) {
   return picked;
 }
 
+const BASE_ACTIONS = Object.freeze([[P.REFUSE, 'refuse'], [P.REVIEW, 'review'], [P.STEPUP, 'stepup']]);
+/** The strongest action that fired, whatever the modes make of it (plan K3 ruling S4); `allow` when none did. */
+export const baseActionOf = (picked) => BASE_ACTIONS.find(([policyId]) => picked.some(p => p.policyId === policyId))?.[1] ?? 'allow';
+
 /** The operator's invalid verifications of the same run in the window before this one, this one included (its row is written
  *  after its actions). Reads only for an invalid result that names an operator, and only kya_verifications: a kya_requests row
  *  can be caused by an outsider who replays a principal statement, and a key ref is never resolved to an operator here.

@@ -9,8 +9,7 @@ import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { KYA_TABLES, KYA_K2_TABLES } from './tables.js';
 import { HASH_KINDS, HASH_BODY_RE_SOURCE } from '../../agents/core/agent-identity/hashing.js';
-import { REPUTATION_CODES } from '../../agents/core/agent-identity/reputation.js';
-import { REPUTATION_STATES } from './behaviour/constants.js';
+import { REPUTATION_CODES, REPUTATION_STATES } from '../../agents/core/agent-identity/reputation.js';   // plain code: nothing here may load a K3 definition file (plan K3 R14)
 import { isTime, isVersion, listOf, numberIn, objectOf, oneOf, wholeUpTo } from './shapes.js';
 import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 
@@ -162,6 +161,18 @@ export class KyaStore {
   }
   listByAgentSince(agentId, sinceIso, limit, opts) { return this._listBySince('agentId', agentId, sinceIso, limit, opts); }
   listByOperatorSince(operatorId, sinceIso, limit, opts) { return this._listBySince('operatorId', operatorId, sinceIso, limit, opts); }
+  /** How many rows an operator has since a time. Counted by the database; a db without free statements (the test and replay
+   *  doubles) gives the rows. */
+  async countByOperatorSince(operatorId, sinceIso, { timeoutMs = this.readTimeoutMs } = {}) {
+    if (!isText(operatorId) || !isIsoTs(sinceIso)) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const db = this.getDb();
+    const where = "data->>'operatorId' = ? AND data->>'ts' >= ?";
+    if (typeof db.raw !== 'function') return (await this._read(queryAllWhere(db, this.table, where, [operatorId, sinceIso], () => true), timeoutMs)).length;
+    const rows = await this._read(db.raw(`SELECT COUNT(*)::int AS n FROM ${this.table} WHERE ${where}`, [operatorId, sinceIso]), timeoutMs);
+    if (!Number.isSafeInteger(rows?.[0]?.n)) refuse('kya_query_invalid');
+    return rows[0].n;
+  }
   delete(id) { return this.getDb().delete(this.table, this.pk, id); }
 }
 

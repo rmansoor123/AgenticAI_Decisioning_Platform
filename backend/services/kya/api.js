@@ -18,7 +18,7 @@ import { buildKyaOverview, OVERVIEW_HOURS, REQUEST_SCAN } from './overview.js';
 import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
 import {
   componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
-  VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS
+  VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS, INTELLIGENCE_STATUS_KEYS, REPUTATION_STATUS_KEYS
 } from './status-view.js';
 
 export const OVERVIEW_TTL_MS = 20000;
@@ -68,7 +68,8 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
       verifier: part(rt?.verifier, VERIFIER_STATUS_KEYS), replayStore: part(rt?.nonceStore, NONCE_STATUS_KEYS), rateLimits: part(rt?.rateLimiter, RATE_STATUS_KEYS), events: part(rt?.publisher, PUBLISHER_STATUS_KEYS),
       monitor: componentStatus(rt?.monitorStatus, rt?.monitor ?? null, MONITOR_STATUS_KEYS, report),
       verification: componentStatus(rt?.verificationStatus, rt?.services?.verification ?? null, VERIFICATION_STATUS_KEYS, report), settlement: part(rt?.services?.settlement, SETTLEMENT_STATUS_KEYS),
-      hijack: componentStatus(rt?.verificationStatus, hijackStatus(rt?.services ?? {}), HIJACK_STATUS_KEYS, report)
+      hijack: componentStatus(rt?.verificationStatus, hijackStatus(rt?.services ?? {}), HIJACK_STATUS_KEYS, report),
+      intelligence: componentStatus(rt?.intelligenceStatus, rt?.intelligence?.observer ?? null, INTELLIGENCE_STATUS_KEYS, report), reputation: part(rt?.intelligence?.reputation, REPUTATION_STATUS_KEYS)
     };
   });
 

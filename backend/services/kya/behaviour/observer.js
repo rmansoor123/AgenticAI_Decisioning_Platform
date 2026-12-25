@@ -1,0 +1,143 @@
+// backend/services/kya/behaviour/observer.js — watches a verified agent checkout at the moment Payments scores it (plan K3 Task 4,
+// ruling S1; called by trust-resolver.js only). Every value of the purchase is hashed with KYA's own key and kinds before anything
+// else sees it. Then: the reads and the operator's facts, the counters, the features, and last the kya_behaviour row.
+//  * It never throws and never waits longer than it is told: a caller gets the two numbers only when everything worked, the row
+//    included, in time; otherwise a code. So the numbers of an answer are always on a stored row.
+//  * Work that was too late goes on and its row says so (`partial`, observer_timeout). At most `maxPending` checkouts are worked on
+//    at any time, one more is not observed; after `lateMs` no row is started any more. stop() takes no new ones and settles when the
+//    open ones are done.
+//  * The same checkout again (Payments' retry, a redelivery) shares the work in progress or is answered from its row, as it was
+//    answered the first time: nothing is counted twice.
+// Codes and counts only in the status; no value of a purchase is ever logged.
+import { percentiles } from '../../../agents/core/account-security/stats.js';
+import { isIsoTs } from '../../../agents/core/account-security/fields.js';
+import { BEHAVIOUR_VERSION, behaviourFeatures, familyEvidence } from '../../../agents/core/agent-identity/behaviour-features.js';
+import { baseActionOf, selectKyaActions } from '../actions.js';
+import { safeErrorCode } from '../constants.js';
+import { assertTimeoutMs } from '../timeouts.js';
+import { behaviourIdFor } from './ids.js';
+
+export const OBSERVE_TIMEOUT_MS = 80;
+export const MAX_PENDING = 16;
+export const LATE_MS = 5000;
+const DAY_MS = 24 * 3600e3;
+const LATENCY_WINDOW = 1000;
+const LATE = 'observer_timeout';
+const fault = (code) => Object.assign(new Error(code), { code });
+const isText = (v) => typeof v === 'string' && v !== '' && v.length <= 200;
+
+/** What Payments sent, or a refusal: a missing value would make two checkouts look unrelated. */
+function checkPurchase(p) {
+  if (!isIsoTs(p?.ts) || ![p.instrument, p.issuerRange, p.device, p.destination].every(isText) || !Number.isSafeInteger(p.units) || p.units < 1 || typeof p.resale !== 'boolean') throw fault('purchase_invalid');
+  return p;
+}
+/** The highest family evidence, 0-1. */
+const riskOf = (families) => Number(Math.max(...Object.values(families).map(f => f.value)).toFixed(4));
+const unavailable = (reason) => ({ status: 'unavailable', reason });
+
+export class BehaviourObserver {
+  /** `actionsConfig`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `config`: the behaviour config. */
+  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
+    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
+    this.flights = new Map();   // behaviour id -> { work, late }
+    this.stopping = false;
+    this.latencies = [];
+    this.stats = { observed: 0, ok: 0, partial: 0, unavailable: 0, repeated: 0, timeouts: 0, overloaded: 0, lateRows: 0, failed: 0, codes: {}, lastFailureCode: null };
+  }
+
+  /** `verification`, `mandate`: the rows the trust answer was made from; `counterparty`: who sold, checked against the reservation;
+   *  `purchase`: the block Payments sent. -> { status: 'ok', reason: null, behaviourRisk, operatorReputation } or
+   *  { status: 'partial' | 'unavailable', reason }. */
+  async observe(input, { waitMs = this.timeoutMs } = {}) {
+    const startedAt = this.now();
+    this.stats.observed++;
+    let answer;
+    try { answer = await this._answer(input, waitMs); } catch (err) { answer = this._failed(err); }
+    this.latencies.push(this.now() - startedAt);
+    if (this.latencies.length > LATENCY_WINDOW) this.latencies.shift();
+    this.stats[answer.status]++;
+    if (answer.reason) this.stats.lastFailureCode = answer.reason;
+    return answer;
+  }
+
+  async _answer(input, waitMs) {
+    const id = behaviourIdFor(input.verification.requestId);
+    let flight = this.flights.get(id);
+    if (!flight) {
+      if (this.stopping) return unavailable('stopped');
+      if (this.flights.size >= this.maxPending) { this.stats.overloaded++; return unavailable('observer_overloaded'); }
+      flight = { late: false };
+      this.flights.set(id, flight);
+      flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch(err => this._failed(err)).finally(() => this.flights.delete(id));
+    }
+    if (flight.late) return unavailable(LATE);   // as the first caller was answered
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => { flight.late = true; this.stats.timeouts++; resolve(unavailable(LATE)); }, Math.max(0, waitMs)); });
+    try { return await Promise.race([flight.work, late]); } finally { clearTimeout(timer); }
+  }
+
+  _failed(err) {
+    this.stats.failed++;
+    const code = safeErrorCode(err);
+    this.stats.lastFailureCode = code;   // also of work nobody waits for any more
+    return unavailable(code);
+  }
+
+  async _run(id, flight, { verification: v, mandate, counterparty, purchase }) {
+    const until = this.now() + this.lateMs;
+    const p = checkPurchase(purchase);
+    const key = (kind, value) => this.hasher.hash(kind, value);
+    const row = {
+      behaviourId: id, requestId: v.requestId, checkoutId: v.checkoutId, ts: p.ts, operatorId: v.operatorId, agentId: v.agentId, keyRef: v.keyRef,
+      principalKey: mandate?.principalHash ?? null, instrumentKey: key('instrument', p.instrument), deviceKey: key('device', p.device), destinationKey: key('destination', p.destination),
+      issuerRangeKey: key('issuer_range', p.issuerRange), promoKey: null, counterpartyKey: key('counterparty', counterparty),
+      amountCents: v.amountCents, units: p.units, resale: p.resale, principalNew: null, runId: v.runId ?? null, simulated: v.simulated === true
+    };
+    const facts = this.facts.of(row);   // never rejects
+    const [stored, request, credential] = await Promise.all([this.behaviour.get(id), this.stores.requests.get(v.requestId), mandate?.credentialId ? this.stores.credentials.get(mandate.credentialId) : null]);
+    if (stored) { this.stats.repeated++; return this._again(stored); }
+    row.promoKey = request?.promoKey ?? null;
+    if (credential?.enrolledAt) row.principalNew = Date.parse(p.ts) - Date.parse(credential.enrolledAt) < DAY_MS;
+    const [counted, known] = await Promise.all([this.counters.observe(row), facts]);
+
+    const { raw, codes } = behaviourFeatures({ counts: counted.counts, facts: { answered: known.answered, declined: known.declined, mandateHeadroom: v.headroom } });
+    if (counted.status !== 'ok') { codes.push('counters_unavailable'); this.stats.lastFailureCode = counted.reason; }
+    if (known.failed) { codes.push('facts_unavailable'); this.stats.lastFailureCode = known.failed; }
+    if (!row.principalKey) codes.push('principal_missing');
+    const usable = counted.status === 'ok';
+    const complete = codes.length === 0;
+    if (counted.capped) codes.push('counter_capped');   // that feature is missing; the others stand
+    for (const c of codes) this.stats.codes[c] = (this.stats.codes[c] ?? 0) + 1;
+    const base = baseActionOf(selectKyaActions(v, { operatorFailures: 0 }, this.actionsConfig));
+    Object.assign(row, {
+      features: usable ? raw : null, families: usable ? familyEvidence(raw, this.config) : null, operatorReputation: known.operatorReputation, codes, featuresVersion: BEHAVIOUR_VERSION,
+      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model: null, farmId: null, decision: { base, would: base, raised: false, mode: 'shadow', reasons: [] }
+    });
+    return this._store(row, flight, until);
+  }
+
+  /** The row is what a later call for this checkout is answered from, so it says when nobody waited for it any more, also when that
+   *  happened during the write. */
+  async _store(row, flight, until) {
+    const tooLate = (r) => ({ ...r, status: r.status === 'ok' ? 'partial' : r.status, codes: [...r.codes, LATE] });
+    if (this.now() >= until) throw fault('observer_expired');
+    const wasLate = flight.late;
+    await this.behaviour.put(wasLate ? tooLate(row) : row);
+    if (flight.late) { this.stats.lateRows++; if (!wasLate) await this.behaviour.put(tooLate(row)); }
+    return this._again(flight.late ? tooLate(row) : row);
+  }
+
+  _again({ status, codes, families, operatorReputation }) {
+    if (status !== 'ok') return { status, reason: codes?.find(c => c !== 'counter_capped') ?? null };
+    return { status, reason: null, behaviourRisk: riskOf(families), operatorReputation };
+  }
+
+  /** No new checkout from now on; settles when the open ones have their row or have failed. Never rejects. */
+  async stop() {
+    this.stopping = true;
+    await Promise.all([...this.flights.values()].map(f => f.work));
+  }
+
+  /** `available`: whether the counters' store answers now; without it no checkout gets numbers. */
+  status() { return { ...this.stats, available: this.countersAvailable(), codes: { ...this.stats.codes }, pending: this.flights.size, observeMs: percentiles(this.latencies) }; }
+}

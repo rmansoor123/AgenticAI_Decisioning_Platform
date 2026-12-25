@@ -173,6 +173,18 @@ export class RegistryService {
     });
   }
 
+  // ---- reputation (plan K3 ruling R9) ------------------------------------------------------------------------------------
+
+  /** Writes the operator's reputation summary and nothing else, under the operator's lock, so that an analyst decision made at the
+   *  same time is kept. Status, history, pending approval and updatedAt stay as they are; it can change no standing. The stored
+   *  row, or null when there is no such operator (none is created). */
+  async recordReputation(operatorId, { state, score, reasons, version, computedAt }) {
+    return this.withLock(operatorId, async () => {
+      const op = isId(operatorId, OPERATOR_ID_RE) ? await this.stores.operators.get(operatorId) : null;
+      return op ? this.stores.operators.update({ ...op, reputation: { state, score, reasons, version, computedAt } }) : null;
+    });
+  }
+
   // ---- analyst (admin token + per-reviewer token; one audit entry per call) ----------------------------------------------
 
   _reviewer(reviewer, reasonCode) {
