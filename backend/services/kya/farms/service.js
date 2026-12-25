@@ -422,6 +422,8 @@ export class FarmService {
     }
   }
   _version() { return `${this.config.version}-${this.config.behaviour.version}`; }
+  /** The rule a farm is found by now, for the page that shows a farm's evidence beside its thresholds (plan K3 Task 8a). */
+  rule() { return { version: this._version(), minPrincipals: this.config.minPrincipals, families: this.config.behaviour.families }; }
 
   /** An open farm that closes now. Unless its two events are known to be written, they are owed. */
   _closed(row, t) { return { ...row, status: 'CLOSED', owedUntil: this.announced.has(chargeOf(row)) ? null : t.owedIso }; }

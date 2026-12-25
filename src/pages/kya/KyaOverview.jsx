@@ -38,6 +38,8 @@ export function OverviewBody({ data }) {
         <Counts title="Keys" counts={data.keys} />
         <Counts title="Principal credentials" counts={data.credentials} />
         <Counts title="Mandates" counts={data.mandates} />
+        {data.farms && <Counts title="Agent farms (nothing blocked)" counts={{ open: data.farms.ACTIVE, closed: data.farms.CLOSED }} />}
+        {data.operatorReputation && <Counts title="Operator reputation" counts={{ rated: data.operatorReputation.rated, unrated: data.operatorReputation.unrated, 'not computed': data.operatorReputation.notComputed }} />}
       </div>
     </>
   )

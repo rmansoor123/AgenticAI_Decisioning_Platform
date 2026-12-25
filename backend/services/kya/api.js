@@ -4,8 +4,9 @@
 // (X-Safety-Admin-Token): operators + KYB queue, operator detail, agents & keys, the key directory, mandates (masked
 // principal), the request log (codes); K2: the verifications of agent checkouts (paged by a cursor), one with its actions, and
 // the actions (without migration 031: 503 migration_031_missing, the K1 routes go on). Strict query validation (a repeated parameter arrives as an array: 400), codes-only
-// errors, KYA OFF -> 503 with its reason (migration missing -> migrationRequired). Read-only: the analyst mutations live in
-// analyst-api.js. No WebSocket event.
+// errors, KYA OFF -> 503 with its reason (migration missing -> migrationRequired). K3 (plan Task 8a): farms, one farm, one operator's
+// reputation (farms-api.js) and the committed benchmark reports; 503 migration_032_missing without 032. Read-only: the analyst
+// mutations live in analyst-api.js. No WebSocket event.
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
 import { OPERATOR_STATUSES, OPERATOR_ID_RE, AGENT_ID_RE, VERIFICATION_ID_RE, TS_RE } from './constants.js';
@@ -15,6 +16,9 @@ import { ingressStatus } from './ingress.js';
 import { BadRequest, ApiError, servicesOf, createAnswers, undecodablePath } from './api-answers.js';
 import { createOverviewLoader } from './overview-loader.js';
 import { buildKyaOverview, OVERVIEW_HOURS, REQUEST_SCAN } from './overview.js';
+import { intelligenceOf, listFarms, readFarm, readReputation } from './farms-api.js';
+import { benchmarkReports } from './benchmark-reports.js';
+import { CAMPAIGN_STATUSES, FARM_ID_RE } from './k3-tables.js';
 import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
 import {
   componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
@@ -51,8 +55,10 @@ const newestFirst = (at, id) => (a, b) => String(b[at]).localeCompare(String(a[a
 export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead(), now = Date.now, log = undefined, overviewWaitMs = undefined }) {
   const router = express.Router();
   const { fail, report } = createAnswers({ log });
-  const overview = createOverviewLoader({ load: (hours, stores, reads) => buildKyaOverview({ stores, hours, nowMs: now(), ...reads }), ttlMs: OVERVIEW_TTL_MS, now, report, waitMs: overviewWaitMs });
+  const overview = createOverviewLoader({ load: (hours, stores, reads) => buildKyaOverview({ stores, hours, nowMs: now(), campaigns: campaignsOf(), ...reads }), ttlMs: OVERVIEW_TTL_MS, now, report, waitMs: overviewWaitMs });
   const storesOf = () => servicesOf(getRuntime).stores;
+  /** Not through the overview loader's sources: K3 may be off, and then farms are not counted. */
+  const campaignsOf = () => getRuntime?.()?.intelligence?.stores?.campaigns ?? null;
   /** GET `path`: what `read` returns is the answer's data. */
   const get = (path, guards, read) => router.get(path, ...guards, async (req, res) => {
     try { res.json({ success: true, data: await read(req) }); } catch (err) { fail(res, err); }
@@ -174,6 +180,38 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const w = await storesOf().actions.listSince(sinceIso(hours), REQUEST_SCAN);
     const rows = w.rows.filter(a => !policyId || a.policyId === policyId).sort(newestFirst('ts', 'actionId'));
     return { hours, policyId, truncated: w.truncated, total: rows.length, actions: page(rows).map(actionView) };
+  });
+
+  // K3 (plan Task 8a), read only
+  get('/farms', admin, (req) => {
+    const status = enumQ(req.query, 'status', null, CAMPAIGN_STATUSES);
+    const limit = intQ(req.query, 'limit', 50, 1, PAGE_MAX);
+    return listFarms({ intelligence: intelligenceOf(getRuntime), status, limit });
+  });
+
+  get('/farms/:campaignId', admin, (req) => {
+    const campaignId = pathId(req, 'campaignId', FARM_ID_RE);
+    return readFarm({ intelligence: intelligenceOf(getRuntime), campaignId });
+  });
+
+  get('/operators/:operatorId/reputation', admin, (req) => {
+    const operatorId = operatorIdOf(req);
+    const intelligence = intelligenceOf(getRuntime);
+    return readReputation({ services: servicesOf(getRuntime), intelligence, operatorId, nowMs: now() });
+  });
+
+  // committed files: readable with KYA off, but 503 migrationRequired without 032 like the other K3 routes. The card module
+  // loads the behaviour definitions, so it is imported here (ruling R14); its status is left out: the page reads the policy's mode.
+  get('/benchmark', admin, async () => {
+    if (getRuntime?.()?.intelligenceStatus?.reason === 'migration_032_missing') throw new ApiError('migration_032_missing', 503);
+    let model = { cards: [], unavailable: [{ kind: 'kya_model', reason: 'model card unavailable (model not placed)' }] };
+    try {
+      const { kyaModelCards } = await import('./model/card.js');
+      const found = kyaModelCards();
+      const CARD = ['modelId', 'version', 'type', 'featuresVersion', 'trainedAt', 'label', 'limitations', 'policyId'];
+      model = { cards: found.cards.map(c => Object.fromEntries(CARD.filter(k => c[k] !== undefined).map(k => [k, c[k]]))), unavailable: found.unavailable };
+    } catch (err) { report(err); }
+    return { reports: benchmarkReports(), model };
   });
 
   router.use(undecodablePath(fail));

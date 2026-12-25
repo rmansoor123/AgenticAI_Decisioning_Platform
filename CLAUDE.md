@@ -2284,6 +2284,53 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | Integration suites | K2 8 of 8 on the first run; K1 11 of 11 after its cleanup check learned that a K1 run leaves the K2 tables and risk events empty |
   | Cleanup of 3033, kept runs, final snapshot | 3033 (twice), 3048 and PSIM-5757 left no row; kept runs intact; policies, modes, containment and controls unchanged. The gateway runs with the ingress off. In the browser only the open parts of the pages were seen; the token-protected lists were checked through the API |
 
+## Know Your Agent — behaviour, farms & reputation (K3)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-19-know-your-agent-design.md` · `docs/superpowers/plans/2026-12-24-kya-3-behaviour-reputation.md`. Task briefs, reports and rulings in `.superpowers/sdd/2026-12-24-kya-3-behaviour-reputation/`.
+- **Read this first: everything here only records.** No checkout is refused, held, reviewed or stepped up, and no operator is restricted, because of a farm, the model or a reputation score. `TS-KYA-MODEL` is in shadow, and **promoting it adds no enforcement yet**: it only records that the blend would act. The one live effect is in the Payments score of agent checkouts: behaviour risk and operator reputation add **at most 15 points together**, never enough by themselves to leave band `low`.
+- **Held-out result (seeds 3301–3306, run once, simulator only) missed two of four targets:**
+
+  | Target | Result (95 % interval) | |
+  |---|---|---|
+  | Farm precision, at least 90 % | **84.8 %** (39 of 46; 76.1–95.1 %) | **missed** |
+  | Honest lookalike checkouts raised, at most 0.5 % | **0.58 %** (15 of 2,579; 0.2–1.0 %) | **missed** |
+  | Farm recall, at least 70 % | 81.3 % (39 of 48; 66.7–93.8 %) | met |
+  | Fraud money stopped, not less than the K2 rules | 40.6 % upper estimate (34.1–47.0 %), 4.8 % lower (3.5–6.1 %) | met, but it proves nothing: the rules stop nothing here |
+
+  Without seed 3301, which a test had replayed once in memory (only its row count seen): precision 87.5 % (missed), lookalikes 0.42 %, recall 87.5 %. Of the honest groups, shared kiosks (6.3 % of their checkouts raised) and offices (2.8 %) were flagged most; offices were 6 of the 7 honest groups wrongly found as farms. Full reports and every limit: `backend/evaluation/kya/reports/` and `/kya/benchmark`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent.
+- **Migration 032** (`backend/shared/common/migrations/032-kya-behaviour.pg.sql`): `kya_behaviour`, `kya_campaigns`, `kya_reputation_events`. Without it K3 alone is OFF `migration_032_missing` (K1 and K2 go on) and its routes answer 503 with `migrationRequired`.
+- **Env:** `KYA_INTELLIGENCE` (default on; `false` → OFF `disabled_by_env`; needs verification, else `verification_off`). The model also needs `TRITON_URL` and the placed files; the graph needs `GRAPH_BACKEND=neo4j` (farms are found without it). A broken K3 config switches off K3 alone (`config_invalid:<code>`).
+- **What runs:**
+  - **Behaviour** (`services/kya/behaviour/`): one `kya_behaviour` row per verified checkout that Payments takes: 39 features from Redis counters and stored facts, the abuse families met, and, when the model is served, its score. Checkouts in a currency Payments does not take are not observed.
+  - **Farms** (`services/kya/farms/`, rule `kya-farm-v2` + `kya-behaviour-v2`): every 5 minutes. A farm is one operator's principals linked by a shared card, device or address who meet an abuse family (card testing, scalping, promo abuse, reselling). Rows of different runs are never linked. A farm with no new evidence for 24 h closes.
+  - **Reputation** (`kya-reputation-v1`): every 5 minutes. 0–100 over 90 days, half-life 30 days; under 20 checkouts an operator is **Unrated**; under 40 a restriction is **recommended** (policy `TS-KYA-RESTRICT`, at most one per 24 h).
+  - **Model `kya-risk-v1`** (`services/kya/model/`): trained on simulator data; the committed staging copy is `backend/ml-training/kya/artifacts/kya-risk-v1/`. The gateway serves only the placed copy `backend/ml-training/model-repository/kya-risk-v1/` (copy the folder, restart Triton). Without it rows have no score and `/status` says why. It mostly misses a kind of farm it never trained on (recall 6–30 % when left out).
+- **API** (`/api/kya`): open `/status` and `/overview` add component states and counts only. Admin read token: `GET /farms?status&limit`, `/farms/:id` (each value beside its threshold, members masked, node counts), `/operators/:id/reputation` (state, score, reasons, last 50 events), `/benchmark` (whitelisted fields of the committed reports, model card).
+- **UI:** `/kya/farms` (the reason of each farm in words, "Shadow: nothing was blocked", honest businesses that look the same), `/kya/benchmark` (limits first, misses shown as misses), a reputation card on the operator panel of `/kya/operators`, farm and reputation counts on the overview.
+- **Commands:**
+  - Live run (controller): `npm run kya:simulate -- --seed 3060 --profile k2 --commerce --speed 10 --reviewer-tokens <fileA>,<fileB>`, gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`. Cleanup as for K2, both domains.
+  - Smoke runs (write nothing): `npm run kya:evaluate-farms -- --seeds 1801`, `npm run kya:benchmark -- --seeds 1801 --configs rules,rules_farms`.
+  - Model: `npm run kya:export-training`, then `python3 backend/ml-training/kya/kya_train.py`.
+  - Seeds: live 3060, integration 3063, smoke 9331.
+- **Known limits:**
+  - Farms: the rule assumes people have a device of their own (agents in one shared cloud browser do not); honest IT procurement, charities, schools, student halls, travel desks and dropshippers can look like farms; a farm with one address mostly escapes. On seeds not used for choosing the rule, expect precision about 0.91 and recall about 0.72, less when honest groups share two addresses often (0.78–0.89).
+  - Live, a checkout can be scored before the evidence of earlier ones is there; late events are not counted in the windows.
+  - The run cleanup leaves the run's Redis counter keys to their TTL.
+  - The farm and reputation pages need K3 running; the benchmark reports are readable while it is off, except without migration 032.
+  - A reputation recommendation is held back for 24 h after one from failed checks; the reputation card says so.
+- **Tests:** unit as for K2 (`backend/services/kya`, `backend/agents/core/agent-identity`, `backend/evaluation/kya` and the K2 list). Integration (controller only, gateway stopped, 40 policies, migrations 030–032, Postgres, Kafka, Redis, Neo4j): `npm run test:integration:kya` runs K1, K2 and `backend/gateway/__tests__/kya-3.integration.js` (seed 3063). Its run is compressed and says nothing about accuracy. The registry holds **40 policies** (35 + 5 KYA).
+- **Real results (8b, live):**
+
+  | Measurement | Result |
+  |---|---|
+  | Migration 032 applied twice; boot with 40 policies | <8b: result> |
+  | Run 3060: behaviour rows, farms opened, honest groups in a farm | <8b: counts> |
+  | Time added to the trust answer by the observer, p50 / p95 | <8b: ms> |
+  | Checkouts scored before their evidence was there | <8b: share> |
+  | Model served: latency, rows scored | <8b: ms, counts> |
+  | Integration suites | <8b: result> |
+  | Cleanup, kept runs, policies and modes unchanged | <8b: result> |
+
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)

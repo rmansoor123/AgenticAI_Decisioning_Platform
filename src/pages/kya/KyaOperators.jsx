@@ -8,6 +8,7 @@ import AnalystActionForm from '../../components/kya/AnalystActionForm'
 import KyaActionNotes from '../../components/kya/KyaActionNote'
 import KyaPager from '../../components/kya/KyaPager'
 import KyaLoadError from '../../components/kya/KyaLoadError'
+import ReputationCard from '../../components/kya/ReputationCard'
 import { kyaAdmin, kyaAnalystAction, hasAdminToken } from '../../components/kya/kyaApi'
 import { useKyaLoad } from '../../components/kya/useKyaLoad'
 import { useKyaActions } from '../../components/kya/kyaActions'
@@ -57,6 +58,7 @@ function Detail({ operatorId, version, running, onAction, onClose }) {
       {actions.length > 0 && <AnalystActionForm key={o.status} actions={actions} subject={subject} running={running} disabled={loading} onSubmit={act} />}
       {rootKeys.map(k => <AnalystActionForm key={k.keyRef} actions={['revoke']} subject={`root key ${k.keyRef}`} confirmText={CONFIRM_TEXT.revokeRoot} running={running} disabled={loading} onSubmit={(_action, reason) => revokeRoot(k.keyRef, reason)} />)}
       {data && <OperatorFacts d={data} />}
+      <ReputationCard operatorId={operatorId} version={version} />
     </section>
   )
 }

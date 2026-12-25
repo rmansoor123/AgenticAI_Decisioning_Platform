@@ -48,6 +48,9 @@ export const CODE_TEXT = Object.freeze({
   hash_key_invalid: 'KYA is off: KYA_HASH_KEY is not valid.',
   migration_030_missing: 'KYA is off: apply migration 030.',
   migration_031_missing: 'Verification is off: apply migration 031. The other KYA pages keep working.',
+  migration_032_missing: 'Behaviour, farms and reputation are off: apply migration 032. The other KYA pages keep working.',
+  intelligence_off: 'Behaviour, farms and reputation are off.',
+  farm_not_found: 'Agent farm not found.',
   verification_not_found: 'Verification not found.',
   core_off: 'KYA is off: its core did not start.',
   disabled_by_env: 'KYA is off: disabled by configuration.',
@@ -132,7 +135,7 @@ export function errorText(e) {
   // 503 with adminRequired: no admin token is configured on the server, and its own message says so
   if (e?.adminRequired && e.status !== 503) return 'The admin token is missing or was rejected: save it on the Review Queue page, then retry.'
   if (e?.status === 403) return 'The server refused this request: it is not allowed from here (403).'
-  if (e?.migrationRequired) return CODE_TEXT[e.message === 'migration_031_missing' ? 'migration_031_missing' : 'migration_030_missing']
+  if (e?.migrationRequired) return CODE_TEXT[['migration_031_missing', 'migration_032_missing'].includes(e.message) ? e.message : 'migration_030_missing']
   const code = e?.message
   if (!code) return 'Request failed.'
   if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code]
@@ -140,3 +143,54 @@ export function errorText(e) {
   const head = at > 0 ? code.slice(0, at) : ''
   return Object.hasOwn(CODE_TEXT, head) ? `${CODE_TEXT[head]} (${code})` : code
 }
+
+// ---- agent farms and reputation (plan K3)
+export const FARM_SHADOW = 'Shadow: nothing was blocked.'
+/** What a farm does and does not do; shown with every farm list and reputation score. */
+export const FARM_EFFECT = 'A farm is a finding to check, not a verdict. Finding one blocks no checkout and restricts nobody. It is recorded and it lowers the operator\'s reputation, which can only recommend a restriction to an analyst. The behaviour and reputation numbers can add a few points to a Payments risk score.'
+export const FARM_LOOKALIKES = 'Honest businesses can look like this: offices, IT procurement and charities that deliver to two sites, schools with one card, student halls with a shared PC, travel desks with a corporate code, public kiosks, a dropshipper with repeat customers, and agents that share one cloud browser. Rule these out before you conclude anything about the operator.'
+export const FAMILY_TEXT = Object.freeze({ testing: 'Card testing', scalping: 'Scalping', promo_abuse: 'Promo code abuse', reselling: 'Reselling' })
+export const percentText = (v, digits = 0) => (Number.isFinite(v) ? `${Number((v * 100).toFixed(digits))} %` : '—')
+/** Every condition of the farm rule: its name, whether its value is a share, and the value as a part of a sentence. A share is of
+ *  the linked group's own purchases, not of everything the operator does. */
+export const CONDITIONS = Object.freeze({
+  instruments_per_device: { label: 'Cards tried on one device (24 h)', say: (v) => `${v} cards tried on one device` },
+  declined_share: { label: 'Share of payments declined (24 h)', share: true, say: (v) => `${v} of its payments declined` },
+  principals_per_device: { label: 'Principals on one device (7 days)', say: (v) => `${v} principals on one device` },
+  resale_share: { label: 'Share of purchases easy to resell (24 h)', share: true, say: (v) => `${v} of the linked group's purchases are easy to resell` },
+  counterparty_focus: { label: 'Share of purchases at one counterparty (3 h)', share: true, say: (v) => `${v} of its purchases at one counterparty` },
+  shared_destinations: { label: 'Addresses used by two or more principals (7 days)', say: (v) => `${v} delivery addresses used by more than one of them` },
+  principals_per_instrument: { label: 'Principals on one card (7 days)', say: (v) => `${v} principals on one card` },
+  operator_principals: { label: 'Principals in the linked group (24 h)', say: (v) => `${v} principals in the group` },
+  promo_principals: { label: 'Principals on one promo code (24 h)', say: (v) => `${v} principals on one promo code` },
+  principals_per_destination: { label: 'Principals at one address (7 days)', say: (v) => `${v} principals at one address` }
+})
+export const conditionLabel = (id) => CONDITIONS[id]?.label ?? plain(id)
+export const conditionValue = (id, v) => (!Number.isFinite(v) ? '—' : CONDITIONS[id]?.share ? percentText(v) : String(Number(v.toFixed(2))))
+const sayCondition = (id, v) => (CONDITIONS[id] ? CONDITIONS[id].say(conditionValue(id, v)) : `${plain(id)} ${conditionValue(id, v)}`)
+const some = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+export const NODE_KINDS = Object.freeze([['operator', 'operator'], ['agents', 'agent'], ['principals', 'principal'], ['instrument', 'card'], ['device', 'device'], ['destination', 'delivery address', 'delivery addresses']])
+export const nodeText = (nodes) => NODE_KINDS.map(([key, one, many]) => some(nodes?.[key] ?? (key === 'operator' ? 1 : 0), one, many)).join(', ')
+/** Why this is a farm, in words: what its principals share, and what each abuse family saw when it was met. */
+export function farmReason(farm) {
+  const shared = NODE_KINDS.slice(3).filter(([key]) => farm.shared?.[key] > 0).map(([key, one, many]) => some(farm.shared[key], one, many))
+  const listed = shared.length > 1 ? `${shared.slice(0, -1).join(', ')} and ${shared.at(-1)}` : shared[0]
+  const who = `${farm.memberCount} principals ${listed ? `share ${listed}` : 'are linked to each other'}.`
+  const seen = Object.entries(farm.evidence ?? {}).map(([family, values]) => `${FAMILY_TEXT[family] ?? plain(family)}: ${Object.entries(values).map(([id, v]) => sayCondition(id, v)).join('; ')}.`)
+  return [who, ...seen].join(' ')
+}
+export const CLOSED_TEXT = Object.freeze({ stale: 'no new evidence for 24 h', evidence_gone: 'a later check no longer finds it', superseded: 'merged into another farm' })
+/** Where it comes from, when it was first seen too late, and why it is closed. */
+export function farmNotes(f) {
+  return [
+    f.originId && `continues an earlier group (${f.originId})`,
+    f.foundLate && 'found late: its evidence was already more than 24 h old when first seen, so it is not counted against the operator',
+    f.status === 'CLOSED' && f.closedReason && `closed: ${CLOSED_TEXT[f.closedReason] ?? plain(f.closedReason)}`
+  ].filter(Boolean)
+}
+
+export const REPUTATION_TEXT = Object.freeze({
+  rep_dead_key_used: 'A dead key was used', rep_mandate_violation: 'Purchase against the mandate', rep_dispute_lost: 'Lost dispute on a verified checkout',
+  rep_hijack_incident: 'Hijacked agent purchase', rep_farm_active: 'Active agent farm', operator_failures: 'operator failures'
+})
+export const reasonName = (code) => REPUTATION_TEXT[code] ?? plain(code)

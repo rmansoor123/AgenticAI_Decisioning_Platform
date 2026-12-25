@@ -3,7 +3,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { Neo4jKyaGraph, KYA_GRAPH_LABELS } from '../graph.js';
 import { testingRows, rowOf, RUN, OTHER_RUN, OPERATOR } from './farm-world.js';
 
-const SINCE = '2026-12-17T12:00:00.000Z';
 function fake(answer = () => []) {
   const queries = [];
   const run = async (q, p) => { queries.push({ q, p }); return { records: answer(q, p, queries.length) }; };
@@ -16,7 +15,7 @@ const rows = () => testingRows('a').map(({ declined: _d, ...r }) => r);
 describe('Neo4jKyaGraph', () => {
   it('its own labels, relations and constraints; every value a parameter', async () => {
     const f = fake();
-    await f.graph.ensureSchema(); await f.graph.upsert(rows()); await f.graph.linkedRows({ sinceIso: SINCE }); await f.graph.deleteRun(RUN);
+    await f.graph.ensureSchema(); await f.graph.upsert(rows()); await f.graph.deleteRun(RUN);
     const text = f.queries.map(x => x.q).join('\n');
     expect(KYA_GRAPH_LABELS).toEqual({ operator: 'KyaOperator', agent: 'KyaAgent', key: 'KyaKey', principal: 'KyaPrincipal', infra: 'KyaInfra' });
     const labels = [...text.matchAll(/\((?:\w+)?:(\w+)/g)].map(m => m[1]);
@@ -26,7 +25,7 @@ describe('Neo4jKyaGraph', () => {
     for (const m of text.matchAll(/CREATE (?:CONSTRAINT|INDEX) (\w+)/g)) expect(m[1]).toMatch(/^kya_/);
     expect(text).not.toMatch(/Pay|Ato|PAY_|ATO_|:Entity/);
     expect(text).not.toMatch(/MATCH \(\w*\)/);   // never a node of any label
-    for (const value of [RUN, OPERATOR, SINCE, 'kpr_', 'kdv_', 'KAG-', 'KKY-']) expect(text).not.toContain(value);
+    for (const value of [RUN, OPERATOR, 'kpr_', 'kdv_', 'KAG-', 'KKY-']) expect(text).not.toContain(value);
   });
   it('merges only, in batches; what it writes is hashed or an opaque id; the runs do not share a node', async () => {
     const f = fake(); const many = Array.from({ length: 1201 }, (_, i) => rowOf(`n${i}`, { principal: 'p' }));
@@ -46,14 +45,6 @@ describe('Neo4jKyaGraph', () => {
       await expect(f.graph.upsert([...rows(), { ...rows()[0], ...bad }]), JSON.stringify(bad)).rejects.toMatchObject({ code: 'graph_row_invalid' });
       expect(f.queries).toEqual([]);
     }
-  });
-  it('linkedRows: what at least two principals of one operator share, and whether there was more', async () => {
-    const link = { operatorId: OPERATOR, runId: RUN, kind: 'device', key: `kdv_${'a'.repeat(32)}`, principals: ['kpr_a', 'kpr_b'] };
-    const f = fake(() => [record(link), record(link)]);
-    expect(await f.graph.linkedRows({ sinceIso: SINCE, limit: 1 })).toEqual({ rows: [link], truncated: true });
-    expect(f.session.executeRead).toHaveBeenCalled(); expect(f.session.executeWrite).not.toHaveBeenCalled();
-    expect(f.queries[0].p.since).toBe(SINCE); expect(f.queries[0].p.limit.toNumber()).toBe(2);
-    await expect(f.graph.linkedRows({ sinceIso: 'x' })).rejects.toMatchObject({ code: 'graph_row_invalid' });
   });
   it('deleteRun: nodes of that run only, until none is left; never without a run', async () => {
     let left = 10003; const f = fake((q) => { if (!q.includes('KyaPrincipal')) return [record({ n: 1 })]; const n = Math.min(10000, left); left -= n; return [record({ n })]; });

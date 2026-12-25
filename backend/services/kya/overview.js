@@ -9,6 +9,8 @@ import { MANDATE_VIEW_STATUSES, mandateStatus } from './views.js';
 import { openApproval } from './approvals.js';
 import { isMissingKyaK2Table } from './tables.js';
 import { KYA_POLICY_IDS } from './policies/kya-pack.js';
+import { CAMPAIGN_STATUSES, isMissingK3Table } from './k3-tables.js';
+import { REPUTATION_STATES } from '../../agents/core/agent-identity/reputation.js';
 
 export const OVERVIEW_HOURS = Object.freeze([1, 6, 24, 168, 720]);
 export const REQUEST_SCAN = 20000;
@@ -87,14 +89,23 @@ const actionCounts = ({ rows, truncated }) => ({
 });
 
 /** `watch` is told of every database read (it may outlive the wait for it); `signal` stops new ones. */
-export async function buildKyaOverview({ stores, hours, nowMs, signal = undefined, watch = undefined }) {
+export async function buildKyaOverview({ stores, hours, nowMs, campaigns = null, signal = undefined, watch = undefined }) {
   const sinceMs = nowMs - hours * 3600e3;
   const sinceIso = new Date(sinceMs).toISOString();
   const tables = [[stores.operators, OPERATOR_STATUSES], [stores.agents, AGENT_STATUSES], [stores.keys, KEY_STATUSES], [stores.credentials, CREDENTIAL_STATUSES], [stores.mandates, MANDATE_STATUSES]];
   const jobs = tables.flatMap(([store, statuses], table) => statuses.map(s => async () => ({ table, rows: await store.listWhere('status', s, { watch }) })));
   // the K2 tables can be missing (migration 031): that takes away their counts only
   const optional = (store) => async () => { try { return await store.listSince(sinceIso, REQUEST_SCAN, { watch }); } catch (err) { if (isMissingKyaK2Table(err)) return null; throw err; } };
-  const [window, verified, acted, ...lists] = await runLimited([() => stores.requests.listSince(sinceIso, REQUEST_SCAN, { watch }), optional(stores.verifications), optional(stores.actions), ...jobs], READS_AT_ONCE, signal);
+  // without K3 (or migration 032) the farms are not counted: null, never zero
+  const farmsOf = async () => {
+    if (!campaigns) return null;
+    try {
+      const out = {};
+      for (const status of CAMPAIGN_STATUSES) out[status] = (await campaigns.listWhere('status', status, { watch })).length;
+      return out;
+    } catch (err) { if (isMissingK3Table(err)) return null; throw err; }
+  };
+  const [window, verified, acted, farms, ...lists] = await runLimited([() => stores.requests.listSince(sinceIso, REQUEST_SCAN, { watch }), optional(stores.verifications), optional(stores.actions), farmsOf, ...jobs], READS_AT_ONCE, signal);
   const [operators, agents, keys, credentials, mandates] = tables.map((_t, table) => lists.filter(l => l.table === table).flatMap(l => l.rows));
   const byStatus = (rows, statuses) => countOf(rows.map(r => r.status), statuses);
   const pending = operators.filter(o => o.status === 'pending');
@@ -102,6 +113,7 @@ export async function buildKyaOverview({ stores, hours, nowMs, signal = undefine
   const { rows } = window;
   return {
     hours, since: sinceIso,
+    farms, operatorReputation: { ...countOf(operators.map(o => o.reputation?.state), REPUTATION_STATES), notComputed: operators.filter(o => !o.reputation).length },
     operators: byStatus(operators, OPERATOR_STATUSES), agents: byStatus(agents, AGENT_STATUSES), keys: byStatus(keys, KEY_STATUSES), credentials: byStatus(credentials, CREDENTIAL_STATUSES),
     mandates: countOf(mandates.map(m => mandateStatus(m, nowMs)), MANDATE_VIEW_STATUSES),
     kybQueue: { pending: pending.length, ...countOf(pending.map(o => o.kyb?.recommendation), RECOMMENDATIONS), awaitingSecondReviewer: awaitingSecond(pending, 'activate') },

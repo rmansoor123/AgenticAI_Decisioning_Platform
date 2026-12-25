@@ -59,3 +59,35 @@ export const keyDirectoryView = (keys, nowMs) => ({
   keys: keys.filter(k => k.role === 'agent' && k.publicJwk && keyStatusCodes(k, { createdMs: nowMs }).length === 0).map(k => ({ kty: k.publicJwk.kty, crv: k.publicJwk.crv, x: k.publicJwk.x, kid: k.keyId })),
   shape: 'web-bot-auth-draft', verification: 'unverified'
 });
+
+// ---- farms and reputation (plan K3 Task 8a) -------------------------------------------------------------------------------
+/** A principal is shown by the last letters of its keyed hash only: enough to tell two apart, not to look one up. */
+const maskKey = (key) => `…${String(key).slice(-4)}`;
+const count = (items, kind) => list(items).filter(i => i.kind === kind).length;
+const valuesOf = (farm) => Object.fromEntries(Object.entries(farm.evidence?.families ?? {}).map(([family, e]) => [family, { ...e.values }]));
+/** `foundLate`: its evidence was already more than a day old when it was first seen; it was stored as stale and not charged. */
+export const farmView = (c) => ({
+  campaignId: c.campaignId, status: c.status, operatorId: c.operatorId, families: list(c.families), memberCount: c.evidence?.memberCount ?? list(c.members).length, checkoutCount: c.checkoutCount ?? 0,
+  firstSeenAt: c.firstSeenAt, lastSeenAt: c.lastSeenAt, closedReason: c.closedReason ?? null, originId: c.originId ?? null, supersededBy: c.supersededBy ?? null,
+  foundLate: c.closedReason === 'stale' && c.charged === false,
+  shared: { instrument: count(c.infrastructure, 'instrument'), device: count(c.infrastructure, 'device'), destination: count(c.infrastructure, 'destination') },
+  evidence: valuesOf(c), simulated: c.simulated === true
+});
+/** `rule`: FarmService.rule(). A farm found under another version of the rule has no thresholds here: they were others. The
+ *  members are cut to `membersShown`; those the farm no longer has, its key id and the shared values themselves are left out. */
+export function farmDetailView(c, rule, membersShown) {
+  const comparable = c.version === rule.version;
+  const view = farmView(c);
+  const conditions = Object.entries(c.evidence?.families ?? {}).map(([family, e]) => {
+    const pattern = comparable ? rule.families[family]?.[e.pattern] : undefined;
+    return {
+      family, known: e.groupUnknown !== true,
+      conditions: Object.keys(pattern ?? e.values ?? {}).map(id => ({ id, value: e.values?.[id] ?? null, threshold: pattern?.[id] ?? null }))
+    };
+  });
+  return {
+    ...view, conditions, rule: { version: c.version, comparable, minPrincipals: comparable ? rule.minPrincipals : null },
+    highest: { ...c.evidence?.features }, members: list(c.members).slice(0, membersShown).map(maskKey), agentIds: list(c.agentIds),
+    nodes: { operator: 1, agents: list(c.agentIds).length, principals: view.memberCount, ...view.shared }, crossOperatorLinks: c.crossOperatorLinks ?? 0
+  };
+}

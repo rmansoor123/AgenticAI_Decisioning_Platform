@@ -64,7 +64,7 @@
     "test:integration:safety": "vitest run --config vitest.integration.config.js backend/agents/core/safety backend/services/trust-safety",
     "test:integration:ato": "vitest run --config vitest.integration.config.js backend/services/ato",
     "test:integration:payments": "vitest run --config vitest.integration.config.js backend/services/payments",
-    "test:integration:kya": "vitest run --config vitest.integration.config.js backend/services/kya backend/gateway/__tests__/kya-2"
+    "test:integration:kya": "vitest run --config vitest.integration.config.js backend/services/kya backend/gateway/__tests__/kya-"
   },
   "dependencies": {
     "@opentelemetry/auto-instrumentations-node": "^0.72.0",

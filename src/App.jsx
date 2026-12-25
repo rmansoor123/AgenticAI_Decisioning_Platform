@@ -25,6 +25,8 @@ import KyaOperators from './pages/kya/KyaOperators'
 import KyaAgents from './pages/kya/KyaAgents'
 import KyaMandates from './pages/kya/KyaMandates'
 import KyaVerifications from './pages/kya/KyaVerifications'
+import AgentFarms from './pages/kya/AgentFarms'
+import KyaBenchmark from './pages/kya/KyaBenchmark'
 import Shipping from './pages/Shipping'
 import AgenticAI from './pages/AgenticAI'
 import Onboarding from './pages/Onboarding'
@@ -238,6 +240,8 @@ function App() {
           <Route path="/kya/agents" element={<KyaAgents />} />
           <Route path="/kya/mandates" element={<KyaMandates />} />
           <Route path="/kya/verifications" element={<KyaVerifications />} />
+          <Route path="/kya/farms" element={<AgentFarms />} />
+          <Route path="/kya/benchmark" element={<KyaBenchmark />} />
           <Route path="/shipping" element={<Shipping />} />
           <Route path="/shipping/live" element={<ShippingLive />} />
           <Route path="/agents" element={<AgenticAI />} />

@@ -1,5 +1,6 @@
 // backend/services/kya/farms/graph.js — operators, agents, keys, principals and what they share, in Neo4j (plan K3 Task 5). It is for
-// looking at: the farm job decides from Postgres and only writes here (service.js).
+// looking at with Neo4j's own tools: the farm job decides from Postgres and only writes here (service.js), and the farm page draws
+// from the farm's row.
 //  * Neo4j is shared with Payments and ATO: labels, relations, constraints and indexes here are KYA's own, and no statement matches
 //    a node without a label. Statements are constants; every value is a parameter.
 //  * A node belongs to one run: its `id` is the run (or `live`) and its key, so the same principal in two runs is two nodes, and
@@ -21,8 +22,7 @@ const LABELS = Object.values(KYA_GRAPH_LABELS);
 const snake = (label) => label.replace(/(?!^)[A-Z]/g, c => `_${c}`).toLowerCase();
 const SCHEMA = [
   ...LABELS.map(l => `CREATE CONSTRAINT ${snake(l)}_id IF NOT EXISTS FOR (n:${l}) REQUIRE n.id IS UNIQUE`),
-  ...LABELS.map(l => `CREATE INDEX ${snake(l)}_run IF NOT EXISTS FOR (n:${l}) ON (n.runId)`),
-  'CREATE INDEX kya_used_last IF NOT EXISTS FOR ()-[u:KYA_USED]-() ON (u.lastTs)'
+  ...LABELS.map(l => `CREATE INDEX ${snake(l)}_run IF NOT EXISTS FOR (n:${l}) ON (n.runId)`)
 ];
 const node = (name, label, value) => `MERGE (${name}:${label} {id: ${value}.id}) ON CREATE SET ${name}.key = ${value}.key, ${name}.runId = r.runId, ${name}.simulated = r.simulated`;
 const UPSERT = `UNWIND $rows AS r
@@ -38,10 +38,6 @@ ${node('i', 'KyaInfra', 'x')}, i.kind = x.kind
 MERGE (p)-[u:KYA_USED {operatorId: r.operatorId}]->(i)
   ON CREATE SET u.firstTs = r.ts, u.lastTs = r.ts
   ON MATCH SET u.firstTs = CASE WHEN r.ts < u.firstTs THEN r.ts ELSE u.firstTs END, u.lastTs = CASE WHEN r.ts > u.lastTs THEN r.ts ELSE u.lastTs END`;
-const LINKED = `MATCH (p:KyaPrincipal)-[u:KYA_USED]->(i:KyaInfra) WHERE u.lastTs >= $since
-WITH i, u.operatorId AS operatorId, collect(DISTINCT p.key) AS principals WHERE size(principals) >= 2
-RETURN operatorId, i.runId AS runId, i.kind AS kind, i.key AS key, principals ORDER BY operatorId, runId, key LIMIT $limit`;
-const LINK_COLUMNS = ['operatorId', 'runId', 'kind', 'key', 'principals'];
 const DELETE_BATCH = 10000;
 const DELETE_ROUNDS = 100;
 const deleteOf = (label) => `MATCH (n:${label} {runId: $runId}) WITH n LIMIT ${DELETE_BATCH} DETACH DELETE n RETURN count(*) AS n`;
@@ -88,15 +84,6 @@ export class Neo4jKyaGraph {
   async upsert(rows, { batch = 500 } = {}) {
     const checked = rows.map(graphRow);
     for (let i = 0; i < checked.length; i += batch) await this._tx('write', UPSERT, { rows: checked.slice(i, i + batch) });
-  }
-
-  /** What at least two principals of one operator (and run) used since then: { rows: [{ operatorId, runId, kind, key, principals }],
-   *  truncated }. */
-  async linkedRows({ sinceIso, limit = 5000 }) {
-    if (!isIsoTs(sinceIso) || !Number.isSafeInteger(limit) || limit < 1) refuse();
-    const { records } = await this._tx('read', LINKED, { since: sinceIso, limit: neo4j.int(limit + 1) });
-    const rows = records.map(r => Object.fromEntries(LINK_COLUMNS.map(c => [c, r.get(c)])));
-    return { rows: rows.slice(0, limit), truncated: rows.length > limit };
   }
 
   /** Deletes the run's nodes with their relations. -> how many nodes. */

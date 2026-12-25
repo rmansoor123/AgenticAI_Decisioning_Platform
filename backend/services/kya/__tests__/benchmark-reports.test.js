@@ -1,0 +1,55 @@
+// plan K3 Task 8a: only known, committed reports are read, and only whitelisted fields of them are served.
+import { describe, it, expect } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { pathToFileURL } from 'url';
+import { REPORTS, REPORTS_DIR, readReport, reportView, benchmarkReports } from '../benchmark-reports.js';
+import { KYA_K3_HELD_OUT_SEEDS, KYA_K3_BENCHMARK_SEEDS } from '../../../evaluation/kya/seeds.js';
+
+const temp = () => { const dir = mkdtempSync(path.join(tmpdir(), 'kya-reports-')); return { dir, url: pathToFileURL(`${dir}/`) }; };
+const span = (seeds) => `${seeds[0]}-${seeds.at(-1)}`;
+
+describe('report names', () => {
+  it('are the held-out run and the four benchmark configurations of the frozen seeds, and exist', () => {
+    expect(REPORTS.map(r => r.file)).toEqual([`kya-farm-held-out-${span(KYA_K3_HELD_OUT_SEEDS)}.json`, ...['rules', 'rules_farms', 'rules_model', 'all'].map(c => `benchmark/kya-benchmark-${c}-${span(KYA_K3_BENCHMARK_SEEDS)}.json`)]);
+    for (const r of REPORTS) expect(readReport(r.file, REPORTS_DIR), r.file).not.toBeNull();
+  });
+  it('a path, another name or a link is refused', () => {
+    const { dir, url } = temp();
+    writeFileSync(path.join(dir, 'secret.json'), '{"a":1}');
+    for (const name of ['../secret.json', 'benchmark/../secret.json', '/etc/passwd', 'secret.json', 'kya-farm-held-out-3301-3306.json/..', '']) expect(() => readReport(name, url), name).toThrow('report_name_refused');
+    symlinkSync(path.join(dir, 'secret.json'), path.join(dir, REPORTS[0].file));
+    expect(readReport(REPORTS[0].file, url)).toBeNull();
+  });
+  it('a missing or broken file is said to be unavailable', () => {
+    const { dir, url } = temp();
+    mkdirSync(path.join(dir, 'benchmark'));
+    writeFileSync(path.join(dir, REPORTS[1].file), '{');
+    expect(benchmarkReports(url).map(r => r.available)).toEqual([false, false, false, false, false]);
+  });
+});
+
+describe('the whitelist', () => {
+  const raw = JSON.parse(readFileSync(new URL(REPORTS[0].file, REPORTS_DIR), 'utf8'));
+  it('serves no other field, at any depth', () => {
+    const planted = structuredClone(raw);
+    planted.secretTop = 'PLANTED'; planted.farms.secret = 'PLANTED'; planted.lookalikes.perKind.office.secret = 'PLANTED'; planted.targets[0].secret = 'PLANTED';
+    planted.model.secret = 'PLANTED'; planted.money.fraud.secret = 'PLANTED'; planted.limits = [...planted.limits, { secret: 'PLANTED' }];
+    const view = JSON.stringify(reportView(planted));
+    expect(view).not.toContain('PLANTED');
+    expect(view).not.toMatch(/perSeed|sha256|"scores"/);
+  });
+  it('keeps the results, both money estimates, the intervals, the run without the disclosed seed and every limit in full', () => {
+    const v = reportView(raw);
+    expect(v.targets.map(t => [t.id, t.met])).toEqual(raw.targets.map(t => [t.id, t.met]));
+    expect(v.targets[0].ci95).toEqual(raw.targets[0].ci95);
+    expect(v.limits).toEqual(raw.limits);
+    expect(v.money.fraud.stoppedUpperEstimate.rate).toBe(raw.money.fraud.stoppedUpperEstimate.rate);
+    expect(v.money.fraud.stoppedLowerEstimate.rate).toBe(raw.money.fraud.stoppedLowerEstimate.rate);
+    expect(v.withoutDisclosedSeed.seed).toBe(3301);
+    expect(v.withoutDisclosedSeed.targets).toHaveLength(4);
+    expect(v.lookalikes.perKind.office.raised.rate).toBe(raw.lookalikes.perKind.office.raised.rate);
+    expect(v.model.measured.auc.value).toBe(raw.model.measured.auc.value);
+  });
+});
