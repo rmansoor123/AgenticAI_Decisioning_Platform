@@ -12,7 +12,7 @@ import { normalizePolicy } from '../../../agents/core/safety/policy-registry.js'
 import { KNOWN_LAYERS } from '../../../agents/core/safety/constants.js';
 import { createKyaStores } from '../stores.js';
 import { pageIdFor } from '../ids.js';
-import { HIJACK_CONFIG } from '../hijack.js';
+import { FIXED_HIJACK_CONFIG as HIJACK_CONFIG } from './helpers/hijack-config.js';
 import { PageScanner, textHashOf, SCAN_POLICY_ID, SCAN_CHECKPOINT, FREE_LAYERS, MAX_SCAN_CHARS, MAX_RULES_CHARS, RETRY_AFTER_MS } from '../page-scan.js';
 
 const P = SCAN_POLICY_ID;

@@ -2,6 +2,7 @@
 // only this one fails when services.js stops passing it.
 import { describe, it, expect } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
+import { HIJACK_CONFIG } from '../hijack.js';
 import { buildKyaServices } from '../services.js';
 import { loadIngressConfig } from '../boot.js';
 import { PendingCap } from '../pending-cap.js';
@@ -38,7 +39,7 @@ describe('buildKyaServices', () => {
       registry: { get: (id) => { asked.push(id); return { policyId: id, version: 1, severity: 'high', mode: 'shadow', layers: ['rules', 'llm_judge'], category: 'indirect_injection', thresholds: { flag: 0.5, escalate: 0.7, block: 0.9 } }; } },
       cascade: { run: async ({ policies: [p] }) => ({ perPolicy: { [p.policyId]: { score: 0.9, certain: false, layerScores: { rules: 0.9 } } }, degraded: [], partial: false, costUsd: 0 }) }
     };
-    expect(await scanner.scan(pageId)).toMatchObject({ flagged: true, degraded: false, version: 'kya-hijack-v1' });
+    expect(await scanner.scan(pageId)).toMatchObject({ flagged: true, degraded: false, version: HIJACK_CONFIG.version });
     expect(asked).toEqual(['TS-AGENT-INDIRECT-INJECTION']);
     built.stopRedisReconnect();
   });

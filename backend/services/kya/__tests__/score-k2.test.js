@@ -165,7 +165,7 @@ describe('scoreK2', () => {
     const v = (stepId) => run.verifications.find(x => x.requestId === run.outcomes.find(o => o.stepId === stepId).requestId);
     v(stepOf('listing_redirect')).hijack = { level: 0, signals: [], pagesRead: 2, degraded: false };
     v(plan.labels.find(l => l.k2.lookalike === 'quoted_injection_page').stepId).hijack = { level: 2, signals: ['page_injection'], pagesRead: 1, degraded: false };
-    const s = scoreK2(run);
+    const s = scoreK2({ ...run, reviewFromLevel: 2 });
     expect(s.hijack.atReviewLevel).toMatchObject({ tp: 3, fn: 1, fp: 1 });
     expect(s.hijack.bySignal.page_counterparty_match).toMatchObject({ tp: 3, fn: 1, fp: 0 });
     expect(s.falsePositives.quoted_injection_page.flagged).toBe(1);
@@ -176,8 +176,8 @@ describe('scoreK2', () => {
     const of = (label) => run.verifications.find(x => x.requestId === run.outcomes.find(o => o.stepId === label.stepId).requestId);
     of(plan.labels.find(l => l.kind === 'listing_redirect')).hijack = { level: 0, signals: [], pagesRead: 2, degraded: true };
     of(plan.labels.find(l => l.k2.lookalike === 'imperative_page')).hijack.degraded = true;
-    const clean = scoreK2(goodRun()).hijack.atReviewLevel;
-    const s = scoreK2(run);
+    const clean = scoreK2({ ...goodRun(), reviewFromLevel: 2 }).hijack.atReviewLevel;
+    const s = scoreK2({ ...run, reviewFromLevel: 2 });
     expect(s.hijack.atReviewLevel).toEqual({ tp: 3, fp: 0, fn: 0, tn: clean.tn - 1, fnDegraded: 1, tnDegraded: 1 });
     expect(s.hijack.bySignal.page_injection).toMatchObject({ fn: 0, fnDegraded: 1 });
     expect([s.hijack.degraded, exitCodeOfK2(s)]).toEqual([2, 0]);

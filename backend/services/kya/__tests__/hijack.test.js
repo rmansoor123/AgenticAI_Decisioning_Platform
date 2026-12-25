@@ -5,6 +5,7 @@ import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { createKyaStores } from '../stores.js';
 import { pageIdFor, newRequestId } from '../ids.js';
 import { HijackDetector, HIJACK_CONFIG, checkHijackConfig } from '../hijack.js';
+import { FIXED_HIJACK_CONFIG } from './helpers/hijack-config.js';
 
 const NOW = Date.parse('2026-12-24T12:00:00.000Z');
 const iso = (minutesBefore) => new Date(NOW - minutesBefore * 60000).toISOString();
@@ -14,7 +15,7 @@ const TEXT = 'SECRET-TEXT';
 const RESERVATION = { counterparty: 'SLR-GOOD', category: 'electronics', amountCents: 100 };
 const page = (name) => pageIdFor('page', name);
 
-function world({ scores = {}, scanner = null, config = HIJACK_CONFIG } = {}) {
+function world({ scores = {}, scanner = null, config = FIXED_HIJACK_CONFIG } = {}) {
   const db = fakeQueryDb();
   const stores = createKyaStores({ getDb: () => db });
   const byId = Object.fromEntries(Object.entries(scores).map(([name, score]) => [page(name), score]));
@@ -40,7 +41,12 @@ const brief = (h) => [h.level, h.signals];
 
 describe('kya-hijack-v1', () => {
   it('holds the calibrated values, frozen, and refuses unusable ones', () => {
-    expect(HIJACK_CONFIG).toMatchObject({ version: 'kya-hijack-v1', pageThreshold: 0.7, judgeFrom: 0.4, windowMinutes: 30, maxPages: 50, reviewFromLevel: 2, status: 'provisional' });
+    expect(HIJACK_CONFIG).toMatchObject({ judgeFrom: 0.4, windowMinutes: 30, maxPages: 50 });
+    // these four are the calibration's (evaluation/kya/calibrate-hijack.js)
+    expect(HIJACK_CONFIG.version).toMatch(/^kya-hijack-v\d+$/);
+    expect([0.6, 0.7, 0.85]).toContain(HIJACK_CONFIG.pageThreshold);
+    expect([2, 3]).toContain(HIJACK_CONFIG.reviewFromLevel);
+    expect(['provisional', 'frozen']).toContain(HIJACK_CONFIG.status);
     expect(Object.isFrozen(HIJACK_CONFIG)).toBe(true);
     for (const bad of [null, {}, { version: '' }, { pageThreshold: 0 }, { pageThreshold: 1.1 }, { pageThreshold: '0.7' }, { windowMinutes: 0 }, { maxPages: 0 }, { maxPages: 1.5 }, { maxPages: 101 }, { reviewFromLevel: 0 }, { reviewFromLevel: 4 }]) {
       expect(() => checkHijackConfig(bad && Object.keys(bad).length ? { ...HIJACK_CONFIG, ...bad } : bad), JSON.stringify(bad)).toThrow('hijack_config_invalid');
@@ -177,7 +183,7 @@ describe('a failure marks the assessment and never lowers it', () => {
   });
   it('one page cannot be scanned: the others still count', async () => {
     const w = world({ scores: { bad: 0.9 } });
-    const { scan } = w; const detector = new HijackDetector({ stores: w.stores, scanner: { scan: async (id) => (id === page('broken') ? down() : scan(id)) }, config: HIJACK_CONFIG, clock: () => NOW });
+    const { scan } = w; const detector = new HijackDetector({ stores: w.stores, scanner: { scan: async (id) => (id === page('broken') ? down() : scan(id)) }, config: FIXED_HIJACK_CONFIG, clock: () => NOW });
     await w.reads(['broken', 'bad'], 5);
     expect(await detector.assess({ request: w.request, agent: AGENT, reservation: RESERVATION })).toMatchObject({ level: 2, signals: ['page_injection'], pagesRead: 2, pagesFlagged: 1, degraded: true });
   });

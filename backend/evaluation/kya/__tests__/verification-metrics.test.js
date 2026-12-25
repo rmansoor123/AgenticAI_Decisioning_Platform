@@ -1,6 +1,8 @@
 // plan K2 Task 7: the arithmetic of the verification evaluation, on tables made by hand.
 import { describe, it, expect } from 'vitest';
-import { wilson, rated, measuresOf, precisionAtPrevalence, addCounts } from '../verification-eval.js';
+import { readFileSync } from 'fs';
+import { HIJACK_CONFIG } from '../../../services/kya/hijack.js';
+import { wilson, rated, measuresOf, precisionAtPrevalence, addCounts, sha256Of, CALIBRATION_REPORT } from '../verification-eval.js';
 import { chooseSetting, nextVersion } from '../calibrate-hijack.js';
 import { table } from './helpers/verification-fakes.js';
 
@@ -70,4 +72,11 @@ describe('the choice', () => {
     expect(nextVersion('kya-hijack-v9')).toBe('kya-hijack-v10');
     expect(() => nextVersion('x')).toThrow('hijack_version_invalid');
   });
+});
+
+it('the active hijack config is provisional, or the one its calibration report chose', () => {
+  if (HIJACK_CONFIG.status !== 'frozen') { expect(HIJACK_CONFIG.status).toBe('provisional'); return; }
+  const text = readFileSync(CALIBRATION_REPORT);
+  expect(HIJACK_CONFIG.calibration.sha256).toBe(sha256Of(text));
+  expect(HIJACK_CONFIG).toMatchObject(JSON.parse(text).chosen);
 });

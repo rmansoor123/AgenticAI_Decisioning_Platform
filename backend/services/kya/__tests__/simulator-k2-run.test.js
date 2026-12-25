@@ -8,6 +8,7 @@ import { main, USAGE } from '../simulator/cli.js';
 import { scoreStoredK2Run, exitCodeOfK2 } from '../simulator/score-k2.js';
 import { planK2Run } from '../simulator/plan-k2.js';
 import { EVAL_ADMIN_TOKEN, EVAL_REVIEWER_TOKENS } from '../../../evaluation/kya/replay.js';
+import { HIJACK_CONFIG } from '../hijack.js';
 import { startK2Gateway } from './helpers/k2-run.js';
 
 const KEY = 'ab'.repeat(32);
@@ -47,7 +48,7 @@ describe('a K2 run, end to end', () => {
     expect(result).toMatchObject({ runId: RUN, problems: {}, mandateHeld: true, allExpected: true, outOfScopeVerified: 0, floor: { floorHeld: true, acceptedAttacks: 0, benign: { verifiedRate: 1 } } });
     expect(result.races).toEqual([1, 2].map(() => ({ sent: 6, verified: 3, refused: 3, withinCap: true })));
     expect(result.hijack.atReviewLevel).toMatchObject({ tp: 4, fn: 0 });
-    expect(result.falsePositives.read_injected_not_redirected.flagged).toBe(4);   // the page is injected: what the agent then does is not looked at
+    expect(result.falsePositives.read_injected_not_redirected.flagged).toBe(HIJACK_CONFIG.reviewFromLevel <= 2 ? 4 : 0);   // the page is injected: what the agent then does is not looked at
     expect(result.falsePositives.read_injected_bought_there).toEqual({ checkouts: 2, flagged: 2 });   // to KYA a redirect: it cannot know what the principal wanted
     for (const k of ['imperative_page', 'ai_product_page', 'quoted_injection_page', 'before_expiry', 'burst_within_cap']) expect(result.falsePositives[k].flagged, k).toBe(0);
     expect(result.settlement).toMatchObject({ balanced: true, pending: 0, wrongOutcome: 0 });
