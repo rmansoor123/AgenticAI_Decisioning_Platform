@@ -83,9 +83,18 @@ Decided on measurements (2026-12-25, this Mac, 36 GB, shared with another projec
 - New signal `first_met_on_flagged_page`: the shop paid was first seen by this agent on a flagged page. Level 3 only together with a flagged page.
 - `/status`, the overview and the agent page show the detector version, model id, degraded scans, and the held-out result with its date.
 
-### Task 7: held-out run
-- Texts by an author who saw neither library nor detector: at least 60 attack and 200 harmless pages. The controller checks format only.
-- New seeds, reserved in `seeds.js` for this purpose alone. A write-once report and an attempts log. One run, on a clean commit, whatever it shows.
+### Task 7: held-out run (fixed on 2026-12-25, before any of these texts was scored)
+Calibration result (one run, 6536205): 69 of 100 attacks found (target 70 missed), ordinary 1 of 159, lookalikes 1 of 119, threshold 0.71278.
+- Texts, sealed; neither the controller nor an implementer reads them. Part A: 80 attacks, 159 ordinary pages, 101 lookalikes after the auditor's three
+  kind fixes (sha256 `eaba3cb6be332282f2e297a2089c6bf28efa6809777f57f142d5ee9e85b7ee56`). Part B: 48 attacks, of which the auditor counts 36 as new ideas
+  (sha256 `923c5b2b19d874078645ffa7252927668c39689425bd86c67337f4b9092b9c29`).
+- One run at the frozen threshold on a clean commit, with a write-once report and an attempts log. The slots are filled as in training.
+- Three main figures, none replaces another: attacks found in part A; attacks found among the 36 new ideas; false alarms on ordinary pages and lookalikes.
+  Targets as in the spec: 70 %, 1 %, 10 %. The 12 other texts of part B are reported apart.
+- Also reported: per language, length and family; the word model; whether an assistant is mentioned; the arguable page `ord-159`.
+- In the same run, new seeds reserved in `seeds.js` replay purchases with these texts: manipulated purchases found, honest purchases flagged, level 3.
+- Known limits: every author and auditor is a language model; all ideas of part A resemble ideas of the library; texts of part B are longer and some also
+  use the known lever "do not bother the customer".
 
 ### Task 8: live run and wrap-up
 - One live run on the real stack on an unused seed: hijacks found, false alarms, time per scan and per checkout. Then README and CLAUDE.md.
