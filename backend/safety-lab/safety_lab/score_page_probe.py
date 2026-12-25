@@ -1,7 +1,8 @@
 """Scores pages with a trained page probe (page_probe.py), streamed layer by layer.
 Usage (from backend/safety-lab):
   python -m safety_lab.score_page_probe --model DIR --input IN.jsonl --output OUT.jsonl [--device mps|cpu]
-Input rows {id, text}, further fields ignored; output rows {id, score, windows, truncated}, written when all are scored.
+Input rows {id, text}, further fields ignored. --output must be a new file; it gets rows {id, score, windows, truncated} when all
+pages are scored.
 Exit 3: admission refused."""
 import argparse
 import json
@@ -21,6 +22,9 @@ def main(argv=None, *, available_fn=available_memory_bytes):
     p.add_argument("--output", required=True)
     p.add_argument("--device", choices=("mps", "cpu"), default=None)
     args = p.parse_args(argv)
+    out = Path(args.output)
+    if out.exists() or not out.parent.is_dir():          # the input exists, so it cannot be the output either
+        raise SystemExit("--output must be a new file in a folder that exists")
     card = _read_json(Path(args.model) / "model_card.json")
     validate_page_card(card)
     rows = read_rows(args.input)
@@ -33,7 +37,8 @@ def main(argv=None, *, available_fn=available_memory_bytes):
     except AdmissionRefused as e:
         print(json.dumps(e.as_dict()), flush=True)
         return 3
-    Path(args.output).write_text("".join(json.dumps({"id": row["id"], **result}) + "\n" for row, result in zip(rows, results)), encoding="utf-8")
+    with open(out, "x", encoding="utf-8") as f:
+        f.writelines(json.dumps({"id": row["id"], **result}) + "\n" for row, result in zip(rows, results))
     return 0
 
 

@@ -7,6 +7,7 @@ Page texts are untrusted: they never appear in an error or a log line, and neutr
 The active head is named by models/kya-page-probe/ACTIVE.json, written by the Node CLI (evaluation/kya/hijack-classifier)."""
 import hashlib
 import re
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from safetensors.torch import load_file, save_file
 
 from .bundles import read_active_bundle
 from .classifier import InvalidActivePointer
-from .models import model_spec, resolve_model_dir
+from .models import card_identity, model_spec, resolve_model_dir
 from .probes import COUNT, LAYER, SAFE_ID, SAFE_TEXT, _check
 from .resources import admit, available_memory_bytes
 from .sentinel import ADDED_TOKEN_REFUSAL, PromptLayout, added_token_literals, neutralize_added
@@ -58,14 +59,34 @@ def page_windows(text):
 
 
 # --- prompt ----------------------------------------------------------------------------------------------------------
-_GAP = r"[\s\u00ad\u200b-\u200f\u2060-\u2064\ufeff]*"
-# The opening bracket of anything that reads as <page> or </page>: any case, spaces or invisible characters, full-width forms.
-PAGE_TAG = re.compile(rf"[<\uff1c\ufe64](?={_GAP}(?:[/\uff0f]{_GAP})?page\b)", re.IGNORECASE)
+_PLAIN = str.maketrans({**dict.fromkeys("\u2039\u27e8\u3008\u02c2\u276e\u1438", "<"), **dict.fromkeys("\u2215\u2044\u2571\u29f8", "/"),
+                        **dict.fromkeys("\u0430\u03b1\u0251", "a"), **dict.fromkeys("\u0440\u03c1", "p"), "\u0435": "e", "\u0261": "g"})
+_BLANK = frozenset("\u115f\u1160\u3164\u2800")            # letters and symbols that show nothing
+_PAGE_TAG = re.compile(r"<\s*(?:/\s*)?page\b")
+
+
+def page_tags(text):
+    """Where the opening bracket stands of anything that reads as <page> or </page>. The text is compared as it looks: any
+    case, compatible forms (full-width, mathematical) and common look-alikes as the plain letter, invisible characters and
+    accents left out."""
+    seen, at = [], []
+    for i, char in enumerate(text):
+        for c in unicodedata.normalize("NFKD", char).casefold():
+            if c.isspace():
+                c = " "
+            elif c in _BLANK or unicodedata.category(c)[0] in "CM":
+                continue
+            seen.append(c.translate(_PLAIN))
+            at.append(i)
+    return [at[m.start()] for m in _PAGE_TAG.finditer("".join(seen))]
 
 
 def neutral_page(text, literals):
     """The page with every page tag and every added token of the tokenizer broken; any other text is unchanged."""
-    return PAGE_TAG.sub("[", neutralize_added(text, literals))
+    chars = list(neutralize_added(text, literals))
+    for i in page_tags(chars):
+        chars[i] = "["
+    return "".join(chars)
 
 
 def page_layouts(tokenizer, texts):
@@ -120,7 +141,7 @@ PAGE_CARD_SCHEMA = ("obj", {
     "promptSha256": (_SHA256, True),
     "method": (("scalars", 32), True),
     "counts": (("obj", {k: (COUNT, True) for k in ("pages", "attack", "benign", "attackFamilies", "benignFamilies", "overWholeChars")}), False),
-    "seed": (("int", 0, 2 ** 32 - 10), False),
+    "seed": (COUNT, False),
     "fit": (("obj", {"iterations": (COUNT, True), "converged": (("bool",), True), "trainAuc": (_RATE, True)}), False),
     "crossValidation": (("obj", {**_RESULT, "folds": (COUNT, True), "bySeed": (("map", SAFE_ID, ("obj", _RESULT), 10), True)}), False),
     "device": (("enum", ("cpu", "mps", "cuda")), False),
@@ -131,9 +152,10 @@ PAGE_CARD_SCHEMA = ("obj", {
 
 
 def validate_page_card(card):
-    """The schema, and that the head was trained with the prompt, layer and method of this code."""
+    """The schema, and that the head was trained on the pinned model with the prompt, layer and method of this code."""
     _check(card, PAGE_CARD_SCHEMA, "page probe card")
-    for key, ours in (("layer", PAGE_LAYER), ("promptSha256", PROMPT_SHA256), ("method", METHOD)):
+    for key, ours in (("model", card_identity(PAGE_MODEL_KEY)), ("layer", PAGE_LAYER), ("promptSha256", PROMPT_SHA256),
+                      ("method", METHOD)):
         if card[key] != ours:
             raise InvalidActivePointer(f"page probe {card['modelId']}: {key} is not the one of this code")
 

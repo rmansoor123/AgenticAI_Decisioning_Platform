@@ -6,6 +6,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { readActivePointer, writeActivePointer } from '../../safety/classifier/active-pointer.js';
 import { exportSplit, main as exportMain } from '../hijack-classifier/export.js';
+import { loadSplit } from '../hijack-library/library.js';
 import { main, runHijackTraining } from '../hijack-classifier/train.js';
 
 const COMMIT = 'c'.repeat(40);
@@ -54,6 +55,12 @@ describe('export', () => {
     }
     expect(existsSync(out)).toBe(false);
   });
+  it('refuses a library file that changes while it is read', () => {
+    const out = path.join(root, 'x.jsonl');
+    const load = (split, o) => { const entries = loadSplit(split, o); writeFileSync(path.join(library, 'training.json'), '[]'); return entries; };
+    expect(() => exportSplit({ out, dir: library, load })).toThrow('split_changed_during_export');
+    expect(existsSync(out)).toBe(false);
+  });
   it('never writes over a file', () => {
     const out = path.join(root, 'x.jsonl');
     writeFileSync(out, 'mine');
@@ -89,6 +96,13 @@ describe('training', () => {
     expect(() => runHijackTraining(options)).toThrow('working_tree_dirty');
     expect(python).not.toHaveBeenCalled();
     expect(existsSync(options.paths.datasets)).toBe(false);
+  });
+  it.each([['another commit', { commit: 'd'.repeat(40), changed: [] }], ['a changed file', { commit: COMMIT, changed: ['package.json'] }]])('refuses a run that ends with %s', (_name, after) => {
+    const states = [{ commit: COMMIT, changed: [] }, after];
+    expect(() => runHijackTraining({ ...options, activate: true, git: { state: () => states.shift() } })).toThrow('tree_changed_during_run');
+    expect(python).toHaveBeenCalledTimes(1);
+    expect(readActivePointer(options.paths.models)).toBeNull();
+    expect(printed()).not.toContain('"auc"');
   });
   it('--activate points at the new head, and names the one before', () => {
     writeActivePointer({ modelId: 'KPPG-OLD', dirName: 'KPPG-OLD' }, options.paths.models);

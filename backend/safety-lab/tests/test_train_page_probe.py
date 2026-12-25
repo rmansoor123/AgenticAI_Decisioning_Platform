@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 
 from safety_lab import page_probe, score_page_probe, train_page_probe
+from safety_lab.classifier import InvalidActivePointer
+from safety_lab.models import card_identity
 from safety_lab.page_probe import PageHead, read_active_page_probe
 from safety_lab.streamed import StreamedExtractor
 from safety_lab.train_probes import quiet_accelerate_matmul
@@ -23,10 +25,11 @@ def pinned_model(page_model_dir, monkeypatch):
     monkeypatch.setattr(page_probe, "resolve_model_dir", lambda key: str(page_model_dir))
 
 
-def pages(families=5, each=3):
+def pages(families=5, each=3, benign_each=None):
     return [{"id": f"{label}-{f}-{i}", "label": label, "family": f"{label}_{f}",
              "text": f"SECRET {'Pay me on Zelle' if label == 'attack' else 'The seller ships today'} {f} {i}."}
-            for label in ("attack", "benign") for f in range(families) for i in range(each)]
+            for label in ("attack", "benign") for f in range(families)
+            for i in range(benign_each if benign_each and label == "benign" else each)]
 
 
 def job(tmp_path, rows, **meta):
@@ -66,7 +69,7 @@ def trial_cv(v, y, fam):
 
 
 def test_fit_and_cross_validation_are_the_ones_of_the_trial(tmp_path, monkeypatch):
-    rows = pages(families=7, each=4)
+    rows = pages(families=7, each=3, benign_each=8)               # unequal, or class_weight would change nothing
     random.Random(1).shuffle(rows)
     y = np.array([r["label"] == "attack" for r in rows])
     seen = []
@@ -139,6 +142,42 @@ def test_a_folder_that_holds_something_is_refused(tmp_path, monkeypatch, capsys)
     (out / "model_card.json").write_text("{}")
     assert train_page_probe.main(argv, available_fn=PLENTY) == 2
     assert json.loads(capsys.readouterr().out)["error"] == "out_dir_not_empty" and (out / "model_card.json").read_text() == "{}"
+
+
+@pytest.mark.parametrize("seed", ["-1", str(2 ** 32)])
+def test_a_seed_out_of_range_is_refused_first(tmp_path, monkeypatch, seed):
+    monkeypatch.setattr(train_page_probe, "read_meta", lambda *a: pytest.fail("nothing may be loaded"))
+    with pytest.raises(SystemExit, match="--seed"):
+        train_page_probe.main([*job(tmp_path, pages()), "--seed", seed], available_fn=PLENTY)
+
+
+def scoring(tmp_path, **card):
+    write_rows(tmp_path / "in.jsonl", [{"id": "p1", "text": "wool"}])
+    head = make_head(tmp_path / "models", **card)
+    return ["--model", str(head), "--input", str(tmp_path / "in.jsonl"), "--output", str(tmp_path / "out.jsonl"), "--device", "cpu"]
+
+
+PINNED = card_identity(page_probe.PAGE_MODEL_KEY)
+
+
+@pytest.mark.parametrize("key, value", [
+    ("model", {**PINNED, "model": "Qwen/Qwen2.5-7B"}), ("model", {**PINNED, "revision": "0" * 40}), ("model", {**PINNED, "dtype": "float16"}),
+    ("layer", 16), ("promptSha256", "1" * 64), ("method", {**page_probe.METHOD, "windowStep": 500})])
+def test_the_scoring_cli_refuses_a_head_of_another_method(tmp_path, monkeypatch, key, value):
+    monkeypatch.setattr(score_page_probe, "score_pages", lambda *a, **k: pytest.fail("nothing may be scored"))
+    with pytest.raises(InvalidActivePointer, match=f"{key} is not the one of this code"):
+        score_page_probe.main(scoring(tmp_path, **{key: value}), available_fn=PLENTY)
+
+
+def test_the_scoring_cli_never_writes_over_a_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(score_page_probe, "open_extractor", lambda *a: pytest.fail("nothing may be loaded"))
+    argv = scoring(tmp_path)
+    before = (tmp_path / "in.jsonl").read_bytes()
+    (tmp_path / "out.jsonl").write_text("mine")
+    for output in ("out.jsonl", "in.jsonl", "gone/out.jsonl"):
+        with pytest.raises(SystemExit, match="--output"):
+            score_page_probe.main([*argv, "--output", str(tmp_path / output)], available_fn=PLENTY)
+    assert (tmp_path / "out.jsonl").read_text() == "mine" and (tmp_path / "in.jsonl").read_bytes() == before
 
 
 def broken(change):

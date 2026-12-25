@@ -32,6 +32,7 @@ from .train_probes import quiet_accelerate_matmul
 
 FOLDS = 5
 SHUFFLES = 3
+MAX_SEED = 10 ** 6
 FLAGGED = {"found1": 0.01, "found5": 0.05, "found10": 0.10}
 LABELS = ("attack", "benign")
 
@@ -117,6 +118,8 @@ def cross_validate(x, y, families, seed):
 
 
 def train(args, *, available_fn=available_memory_bytes):
+    if not 0 <= args.seed <= MAX_SEED:
+        raise SystemExit(f"--seed must be from 0 to {MAX_SEED}")
     started = time.time()
     out = prepare_out_dir(args.out, False)
     meta = read_meta(args.meta, args.train)
