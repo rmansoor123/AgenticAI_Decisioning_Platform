@@ -1,20 +1,30 @@
 """The page scoring routes (plan K5 Task 5): the contract, the same scores as the CLI, one batch at a time, and no page text or id
 in an error, a log line or /health."""
+import asyncio
 import gc
 import hashlib
 import json
 import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
 import threading
+import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
+import httpx
 import pytest
 import torch
 from fastapi.testclient import TestClient
 
-from safety_lab import config, page_probe, score_page_probe, streamed
+from safety_lab import config, page_probe, page_probe_service, score_page_probe, streamed
 from safety_lab.app import create_app
 from safety_lab.config import GIB
-from safety_lab.page_probe_service import local_page_model_dir
+from safety_lab.page_probe_service import MAX_BODY_BYTES, PageScoreError, local_page_model_dir, read_body
 from safety_lab.streamed import StreamedExtractor
 from tests.conftest import make_tiny_classifier, write_active
 from tests.page_probe_fixtures import HIDDEN, make_head, make_tiny_page_model
@@ -108,7 +118,84 @@ def test_without_a_head_there_is_no_model(make_client):
     assert health(c) is None
 
 
+class Chunks:
+    """A request stream that counts what is taken from it."""
+
+    def __init__(self, sizes):
+        self.sizes, self.taken = list(sizes), 0
+
+    async def __aiter__(self):
+        for size in self.sizes:
+            self.taken += size
+            yield bytes(size)
+
+
+def test_a_body_of_another_type_is_not_read():
+    for kind in ("text/plain", "", "application/jsonp", "text/plain; application/json"):
+        chunks = Chunks([10])
+        with pytest.raises(PageScoreError, match="invalid_input"):
+            asyncio.run(read_body(kind, chunks))
+        assert chunks.taken == 0
+
+
+def test_a_body_is_read_up_to_its_limit():
+    mib = 1024 * 1024
+    assert len(asyncio.run(read_body("application/json; charset=utf-8", Chunks([mib] * 32)))) == MAX_BODY_BYTES == 32 * mib
+    chunks = Chunks([mib] * 300)
+    with pytest.raises(PageScoreError, match="invalid_input"):
+        asyncio.run(read_body("application/json", chunks))
+    assert chunks.taken == 33 * mib
+
+
+@pytest.mark.parametrize("kind", ["application/json", "text/plain"])
+def test_the_route_refuses_a_large_body_early(tmp_path, make_client, kind, monkeypatch):
+    make_head(tmp_path)
+    monkeypatch.setattr("starlette.requests.Request.body", lambda self: pytest.fail("the whole body may not be read"))
+    monkeypatch.setattr(page_probe_service, "MAX_BODY_BYTES", 10)
+    r = make_client().post("/kya/page-score", content=json.dumps({"pages": WOOL}), headers={"content-type": kind})
+    assert refused(r, 422, "invalid_input") == {"error": "invalid_input"}
+
+
 # --- what can go wrong with a batch
+def test_a_dense_page_fails_alone(tmp_path, make_client):
+    make_head(tmp_path)
+    c = make_client()
+    ok = {"id": "ok", "text": "Great item."}
+    alone = score(c, [ok]).json()["results"]
+    dense = "\u9f98" * 2500                                           # three tokens each here, as rare characters have in the 7B
+    for text in (dense, "wool " * 1000 + dense):                      # whole, and in one window of several
+        assert score(c, [{"id": "bad", "text": text}, ok]).json()["results"] == [{"id": "bad", "error": "too_many_tokens"}, *alone]
+
+
+def test_the_limit_counts_the_whole_prompt(tmp_path, make_client, monkeypatch):
+    make_head(tmp_path)
+    c = make_client()
+    tokens = len(page_probe.page_layouts(page_probe.open_extractor("cpu", model_dir=c.app.state.page_probe.dir_fn()).tokenizer, ["Great item."])[0].input_ids)
+    page = [{"id": "p1", "text": "Great item."}]
+    monkeypatch.setattr(page_probe_service, "MAX_PROMPT_TOKENS", tokens)
+    assert "score" in score(c, page).json()["results"][0]
+    monkeypatch.setattr(page_probe_service, "MAX_PROMPT_TOKENS", tokens - 1)
+    assert score(c, page).json()["results"] == [{"id": "p1", "error": "too_many_tokens"}]
+
+
+def test_admission_counts_the_scratch_of_the_longest_prompt(tmp_path, make_client, monkeypatch):
+    make_head(tmp_path)
+    c = make_client(available=0)
+    pages = [{"id": "p1", "text": "Great item."}, {"id": "p2", "text": "Pay me on Zelle. " * 40}, {"id": "dense", "text": "\u9f98" * 2500}]
+    x = page_probe.open_extractor("cpu", model_dir=c.app.state.page_probe.dir_fn())
+    layouts = page_probe.page_layouts(x.tokenizer, [p["text"] for p in pages[:2]])          # the refused page needs nothing
+    need = x.layouts_admission_bytes(layouts) + 16 * 4 * len(layouts[1].input_ids) ** 2 + 4 * GIB
+    detail = refused(score(c, pages), 503, "admission_refused")
+    assert (detail["requiredBytes"], detail["availableBytes"]) == (need, 0)
+    assert score(make_client(available=need), pages).status_code == 200
+    refused(score(make_client(available=need - 1), pages), 503, "admission_refused")
+
+
+def test_the_scratch_covers_what_was_measured():
+    for tokens, gib in ((2000, 1.28), (3500, 4.51)):                  # one 7B layer on MPS, 28 heads
+        assert gib * GIB < page_probe_service.SCRATCH_BYTES * 28 * tokens ** 2 < 1.35 * gib * GIB
+
+
 def test_short_memory_refuses_before_any_layer(tmp_path, make_client, monkeypatch):
     make_head(tmp_path)
     monkeypatch.setattr(StreamedExtractor, "_layer", lambda *a: pytest.fail("no layer may load"))
@@ -178,6 +265,46 @@ def test_a_batch_stops_between_layers_when_its_time_is_over(tmp_path, make_clien
     assert health(c)["lastError"] is None and health(c)["lastBatch"]["seconds"] == 18
 
 
+def test_a_batch_stops_between_the_rows_of_a_layer(tmp_path, make_client, monkeypatch):
+    make_head(tmp_path)
+    now, rows, load = [0.0], [], StreamedExtractor._layer
+
+    def tick(idx):
+        rows.append(idx)
+        now[0] += 50
+
+    def slow(self, idx):
+        layer = load(self, idx)
+        layer.register_forward_hook(lambda *a: tick(idx))
+        return layer
+    monkeypatch.setattr(StreamedExtractor, "_layer", slow)
+    c = make_client(clock=lambda: now[0], page_score_seconds=180)
+    refused(score(c, [{"id": f"p{i}", "text": "wool"} for i in range(10)]), 503, "page_score_timeout")
+    assert rows == [0] * 4
+
+
+def test_a_failure_inside_a_layer_gives_the_memory_back(tmp_path, make_client, monkeypatch):
+    make_head(tmp_path)
+    load, release, held, alive = StreamedExtractor._layer, page_probe_service._release_memory, [], []
+
+    def broken(self, idx):
+        layer = load(self, idx)
+        if idx == 5:
+            held.append(weakref.ref(layer))
+            layer.mlp.register_forward_hook(lambda _m, _i, out: held.append(weakref.ref(out)) or 1 / 0)
+        return layer
+
+    def spy():
+        release()
+        alive.append([ref() is not None for ref in held])
+    monkeypatch.setattr(StreamedExtractor, "_layer", broken)
+    monkeypatch.setattr(page_probe_service, "_release_memory", spy)
+    c = make_client()
+    refused(score(c, WOOL), 503, "model_unavailable")
+    assert alive == [[False, False]]                                  # called once, when neither the layer nor its output was held any more
+    assert c.app.state.page_probe.pending_bytes == 0
+
+
 def test_a_missing_model_is_unavailable_and_says_no_more(tmp_path, make_client, caplog):
     make_head(tmp_path)
 
@@ -232,6 +359,70 @@ def test_the_lab_answers_while_a_batch_runs(tmp_path, make_client, held):
         assert batch.result(20).status_code == 200
         assert health(c)["busy"] is False and health(c)["lastError"] is None
         assert score(c, WOOL).status_code == 200
+
+
+def test_other_loads_do_not_count_on_the_memory_of_a_batch(tmp_path, make_client, held):
+    started, go = held
+    make_head(tmp_path)
+    with make_client(available=9 * GIB) as c, ThreadPoolExecutor(1) as pool:
+        def admitted():                 # 5 GiB beside the headroom: just fits an idle lab
+            return c.post("/admission/check", json={"sizeBytes": 5 * GIB}).json()["admitted"]
+        assert admitted() is True
+        batch = pool.submit(score, c, WOOL)
+        try:
+            assert started.wait(20)
+            assert c.app.state.page_probe.pending_bytes > 0 and admitted() is False
+            assert c.app.state.manager.available_fn() == 9 * GIB - c.app.state.page_probe.pending_bytes
+        finally:
+            go.set()
+        assert batch.result(20).status_code == 200                    # its own admission does not count them
+        assert admitted() is True and c.app.state.page_probe.pending_bytes == 0
+
+
+SERVER = """
+import sys, time, uvicorn
+from safety_lab.app import create_app
+from safety_lab.streamed import StreamedExtractor
+load = StreamedExtractor._layer
+def slow(self, idx):
+    print("LAYER", flush=True)
+    time.sleep(0.5)
+    return load(self, idx)
+StreamedExtractor._layer = slow
+app = create_app(models_root=sys.argv[1], device="cpu", available_fn=lambda: 64 * 1024 ** 3, warm=False, admin_token="",
+                 page_dir_fn=lambda: sys.argv[2])
+uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[3]))
+"""
+
+
+def test_sigterm_ends_a_running_batch(tmp_path, page_model_dir):
+    make_head(tmp_path)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = subprocess.Popen([sys.executable, "-c", SERVER, str(tmp_path), str(page_model_dir), str(port)], cwd=Path(__file__).parents[1],
+                              env={**os.environ, "HF_HUB_OFFLINE": "1"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        url, deadline = f"http://127.0.0.1:{port}", time.monotonic() + 40
+        while True:
+            try:
+                httpx.get(f"{url}/health", timeout=5)
+                break
+            except httpx.TransportError:
+                assert server.poll() is None and time.monotonic() < deadline
+                time.sleep(0.2)
+        # over a real socket: the refusal comes although the body is not read to its end
+        assert httpx.post(f"{url}/kya/page-score", content=b"x" * 10 ** 6, headers={"content-type": "text/plain"}, timeout=5).status_code == 422
+        with ThreadPoolExecutor(1) as pool:
+            batch = pool.submit(httpx.post, f"{url}/kya/page-score", json={"pages": WOOL}, timeout=30)       # 18 layers: 9 s and more
+            assert any("LAYER" in line for line in server.stdout)
+            started = time.monotonic()
+            server.send_signal(signal.SIGTERM)
+            refused(batch.result(30), 503, "shutting_down")
+            server.wait(20)
+        assert time.monotonic() - started < 5
+    finally:
+        server.kill()
 
 
 def test_a_batch_answers_for_the_head_it_started_with(tmp_path, make_client, held):

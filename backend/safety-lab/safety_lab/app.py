@@ -9,8 +9,10 @@ steering bundles (`/steering/reload`; phase c2a), and the page classifier of Kno
 import asyncio
 import hmac
 import logging
+import signal
+import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -22,7 +24,7 @@ from .config import ADMIN_TOKEN, SENTINEL_SLOT_WAIT_SECONDS, IDLE_UNLOAD_SECONDS
 from .models import resolve_model_dir
 from .native import NATIVE_MAX_NEW_TOKENS, NativeService, mps_cap_bytes
 from .nli import NliInputError, NliService, resolve_nli_dir
-from .page_probe_service import PageProbeService, PageScoreError, local_page_model_dir, read_pages
+from .page_probe_service import PageProbeService, PageScoreError, local_page_model_dir, read_body, read_pages
 from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, AddedTokenInData, NoActiveProbes, WhiteboxService, bounded_reason
 from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
                         available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
@@ -44,6 +46,29 @@ async def sweep_forever(manager, interval):
                 log.info("[safety-lab] unloaded idle model %s", name)
         except Exception:  # noqa: BLE001 - the sweep must outlive any single failure
             log.exception("[safety-lab] idle-unload sweep failed; will retry")
+
+
+@contextmanager
+def on_shutdown_signal(callback):
+    """Calls back at SIGTERM or SIGINT, ahead of the server's own handler: uvicorn ends the lifespan only after the last request is
+    answered, which is too late to stop one. Without effect outside the main thread (tests)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    def handler(signum, frame):
+        callback()
+        before[signum](signum, frame)
+
+    installed = [sig for sig, old in before.items() if callable(old)]      # no server handler: the default must still end the process
+    for sig in installed:
+        signal.signal(sig, handler)
+    try:
+        yield
+    finally:
+        for sig in installed:
+            signal.signal(sig, before[sig])
 
 
 class AdmissionCheckRequest(BaseModel):
@@ -93,7 +118,14 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
                     "set it in the repo-root .env", ", ".join(ADMIN_ROUTES))
     device = device or pick_device()
     applied_fraction = apply_mps_memory_fraction(mps_fraction, device=device)
-    manager = ModelManager(idle_seconds=idle_seconds, available_fn=available_fn, clock=clock)
+    page_probe = PageProbeService(models_root, device, available_fn=available_fn, dir_fn=page_dir_fn,
+                                  budget_seconds=page_score_seconds, clock=clock)
+
+    def free_for_loads():
+        """Free memory without what a running page batch was admitted for. Bytes it already holds count twice: rather one load refused."""
+        return int(available_fn()) - page_probe.pending_bytes
+
+    manager = ModelManager(idle_seconds=idle_seconds, available_fn=free_for_loads, clock=clock)
     classifier = ClassifierService(manager, models_root, device)
     try:
         classifier.reload()
@@ -119,8 +151,6 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         log.warning("[safety-lab] SAE disabled: %s", bounded_reason(e))
     whitebox.attach_sae(sae)
     native = NativeService(manager, whitebox, steering, device, dir_fn=native_dir_fn, mps_cap_fn=mps_cap_fn)
-    page_probe = PageProbeService(models_root, device, available_fn=available_fn, dir_fn=page_dir_fn,
-                                  budget_seconds=page_score_seconds, clock=clock)
     try:
         page_probe.reload()
     except Exception:  # noqa: BLE001 - a bad page probe pointer never stops the lab
@@ -145,7 +175,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
             task = asyncio.create_task(sweep_forever(manager, interval))
         if warm:
             await asyncio.to_thread(warm_models)
-        yield
+        with on_shutdown_signal(page_probe.stop):
+            yield
         if task:
             task.cancel()
 
@@ -185,7 +216,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     def admission_check(req: AdmissionCheckRequest):
         """Dry run of the admission rule (spec §11.2 integration test); loads nothing."""
         try:
-            return {"admitted": True, **admit("dry-run", req.sizeBytes, available_fn=available_fn)}
+            return {"admitted": True, **admit("dry-run", req.sizeBytes, available_fn=free_for_loads)}
         except AdmissionRefused as e:
             return {"admitted": False, **e.as_dict()}
 
@@ -340,9 +371,9 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     @app.post("/kya/page-score")
     async def page_score(request: Request):
         """Scores web shop pages for attempts to steer an AI shopping agent. A batch takes seconds to minutes: outside the event loop."""
-        body, content_type = await request.body(), request.headers.get("content-type", "")
         try:
-            return await run_in_threadpool(lambda: page_probe.score(read_pages(content_type, body)))
+            body = await read_body(request.headers.get("content-type", ""), request.stream())
+            return await run_in_threadpool(lambda: page_probe.score(read_pages(body)))
         except PageScoreError as e:
             raise HTTPException(status_code=e.status, detail=e.detail) from None
 

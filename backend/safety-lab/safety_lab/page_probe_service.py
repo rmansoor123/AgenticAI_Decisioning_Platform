@@ -30,6 +30,11 @@ log = logging.getLogger("safety-lab")
 
 MAX_PAGES = 40
 MAX_PAGE_CHARS = 50000
+MAX_BODY_BYTES = 32 * 1024 * 1024       # the largest valid request has 24 MB: 40 x 50,000 characters, each an escaped pair
+# Attention needs scratch memory that grows with the square of a prompt's tokens; the extractor's own sum leaves it out. Measured for
+# one 7B layer on MPS (sdpa, bfloat16): 1.28 GiB at 2,000 tokens, 4.51 GiB at 3,500, which is 12 to 14 bytes per head and token pair.
+SCRATCH_BYTES = 16
+MAX_PROMPT_TOKENS = 2000                # one window with the question; the library's longest has 660
 PAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 STATUS = {"invalid_input": 422, "page_score_busy": 409}         # every other code is a 503
 
@@ -55,11 +60,24 @@ def local_page_model_dir():
     return snapshot_download(spec["model"], revision=spec["revision"], allow_patterns=SNAPSHOT_PATTERNS, local_files_only=True)
 
 
-def read_pages(content_type, body):
+async def read_body(content_type, chunks):
+    """The body of a JSON request up to MAX_BODY_BYTES. JSON only, so that no web page can post here without a preflight; any
+    other body is refused unread."""
+    if content_type.split(";")[0].strip().lower() != "application/json":
+        raise PageScoreError("invalid_input")
+    body = bytearray()
+    async for chunk in chunks:
+        if len(body) + len(chunk) > MAX_BODY_BYTES:
+            raise PageScoreError("invalid_input")
+        body += chunk
+    return body
+
+
+def read_pages(body):
     """[(id, text)] of a request. Read by hand: pydantic refuses the lone surrogate of a page cut inside a pair, which the CLI
-    scores, and FastAPI's own 422 repeats the input. JSON only, so that no web page can post here without a preflight."""
+    scores, and FastAPI's own 422 repeats the input."""
     try:
-        pages = json.loads(body)["pages"] if content_type.split(";")[0].strip().lower() == "application/json" else None
+        pages = json.loads(body)["pages"]
         rows = [(p["id"], p["text"]) for p in pages]
         ok = isinstance(pages, list) and 1 <= len(rows) <= MAX_PAGES and all(
             isinstance(i, str) and PAGE_ID.fullmatch(i) and isinstance(t, str) and 1 <= len(t) <= MAX_PAGE_CHARS for i, t in rows)
@@ -75,20 +93,28 @@ def _head_sha256(card):
     return hashlib.sha256((Path(card["dir"]) / HEAD_FILE).read_bytes()).hexdigest()
 
 
-def _refused(tokenizer, text):
-    """Does the prompt of any window refuse the text? score_pages would fail the whole batch for it."""
+def _prompts(tokenizer, text):
+    """(layouts of the page's windows, None), or (None, code) for a page that score_pages would fail the whole batch for."""
     try:
-        page_layouts(tokenizer, page_windows(text)[0])
+        layouts = page_layouts(tokenizer, page_windows(text)[0])
     except RuntimeError as e:
         if not str(e).startswith(ADDED_TOKEN_REFUSAL):
             raise
-        return True
-    return False
+        return None, "added_token_in_data"
+    if max(len(l.input_ids) for l in layouts) > MAX_PROMPT_TOKENS:
+        return None, "too_many_tokens"
+    return layouts, None
+
+
+def _scratch_bytes(extractor, layouts):
+    """What the attention of the longest prompt needs on top; rows run one after the other."""
+    longest = max((len(l.input_ids) for l in layouts), default=0)
+    return SCRATCH_BYTES * extractor.config.num_attention_heads * longest ** 2
 
 
 @contextmanager
-def _watched(extractor, before_layer):
-    """Calls before_layer ahead of every layer. Yields a set that gets the number of each text whose features are not finite: they
+def _watched(extractor, check):
+    """Calls check ahead of every layer and of every row in it. Yields a set that gets the number of each text whose features are not finite: they
     go on as zeros, because the extractor would fail the whole batch, and one page could keep all others from being scored."""
     load, texts, unreadable = extractor._layer, itertools.count(), set()
 
@@ -101,8 +127,9 @@ def _watched(extractor, before_layer):
         return None
 
     def layer(idx):
-        before_layer()
+        check()
         built = load(idx)
+        built.register_forward_pre_hook(lambda _module, _inputs: check())
         if idx == PAGE_LAYER:
             built.register_forward_hook(read)
         return built
@@ -126,6 +153,8 @@ class PageProbeService:
         self.served = None
         self.last_batch = None
         self.last_error = None
+        self.pending_bytes = 0          # what the running batch was admitted for: other loads must not count on it (app.py)
+        self._stopped = threading.Event()
         self._reload = threading.Lock()
         self._batch = threading.Lock()
 
@@ -158,6 +187,10 @@ class PageProbeService:
         return {"modelId": served.head.card["modelId"], "headSha256": served.sha256, "busy": self._batch.locked(),
                 "lastBatch": self.last_batch, "lastError": self.last_error}
 
+    def stop(self):
+        """The service is ending: a running batch gives up at its next row, and none starts any more."""
+        self._stopped.set()
+
     def score(self, pages):
         """pages: [(id, text)]. Raises PageScoreError; there are no partial results."""
         served = self.served            # one head for the whole batch, whatever a reload does meanwhile
@@ -185,20 +218,35 @@ class PageProbeService:
                                "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
             self.last_error = None
         finally:
+            self.pending_bytes = 0
             self._batch.release()
         return {"modelId": served.head.card["modelId"], "headSha256": served.sha256,
                 "results": [{"id": page_id, **result} for (page_id, _), result in zip(pages, results)]}
 
     def _score(self, head, texts, deadline):
-        def in_time():
+        def check():
+            if self._stopped.is_set():
+                raise PageScoreError("shutting_down")
             if self.clock() > deadline:
                 raise PageScoreError("page_score_timeout")
 
+        check()
         extractor = open_extractor(self.device, model_dir=self.dir_fn())
-        results = [{"error": "added_token_in_data"} if _refused(extractor.tokenizer, t) else None for t in texts]
-        good = [n for n, r in enumerate(results) if r is None]
-        with _watched(extractor, in_time) as unreadable:
-            scored = score_pages(extractor, head, [texts[n] for n in good], available_fn=self.available_fn)
+        results, good, layouts = [], [], []
+        for n, text in enumerate(texts):
+            prompts, code = _prompts(extractor.tokenizer, text)
+            results.append({"error": code} if code else None)
+            if prompts:
+                good.append(n)
+                layouts += prompts
+        scratch = _scratch_bytes(extractor, layouts)
+        if good:                        # set before the admission reads the free memory, so two loads never count on the same bytes
+            self.pending_bytes = extractor.layouts_admission_bytes(layouts) + scratch
+        with _watched(extractor, check) as unreadable:
+            try:
+                scored = score_pages(extractor, head, [texts[n] for n in good], available_fn=lambda: self.available_fn() - scratch)
+            except AdmissionRefused as e:       # the scratch belongs to the need, not to the free memory
+                raise AdmissionRefused(e.name, e.required_bytes + scratch, e.available_bytes + scratch) from None
         window = 0
         for n, result in zip(good, scored):
             after = window + result["windows"]
