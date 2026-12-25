@@ -156,7 +156,8 @@ export default function Layout({ children, wsConnected }) {
         { name: 'KYA Overview', href: '/kya' },
         { name: 'KYA Operators', href: '/kya/operators' },
         { name: 'KYA Agents & Keys', href: '/kya/agents' },
-        { name: 'KYA Mandates', href: '/kya/mandates' }
+        { name: 'KYA Mandates', href: '/kya/mandates' },
+        { name: 'KYA Verifications', href: '/kya/verifications' }
       ]
     },
     {

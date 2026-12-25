@@ -47,6 +47,8 @@ export const CODE_TEXT = Object.freeze({
   hash_key_missing: 'KYA is off: KYA_HASH_KEY is not set.',
   hash_key_invalid: 'KYA is off: KYA_HASH_KEY is not valid.',
   migration_030_missing: 'KYA is off: apply migration 030.',
+  migration_031_missing: 'Verification is off: apply migration 031. The other KYA pages keep working.',
+  verification_not_found: 'Verification not found.',
   core_off: 'KYA is off: its core did not start.',
   disabled_by_env: 'KYA is off: disabled by configuration.',
   not_started: 'KYA is off: it has not started yet.',
@@ -70,6 +72,31 @@ export function fmtCents(cents, currency) {
 }
 export const spentRatio = (spent, cap) => (cap > 0 && Number.isFinite(spent) ? Math.min(1, Math.max(0, spent / cap)) : 0)
 export const codesText = (codes) => (Array.isArray(codes) && codes.length ? codes.join(', ') : '—')
+
+// ---- verifications (plan K2)
+/** The result of the one held-out evaluation, unsoftened. Change it only with a new evaluation. */
+export const HIJACK_NOTE = 'Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.'
+export const SHADOW_NOTE = 'All four KYA policies only record what they would have done (shadow): no checkout is refused, held or sent to review by them, and no operator is restricted.'
+export const DECISION_TEXT = Object.freeze({ submit: 'submit', refuse: 'refuse', confirm: 'principal confirms', duplicate: 'duplicate' })
+export const OUTCOME_TEXT = Object.freeze({ would_have: 'would have', flagged: 'flagged', review_queued: 'review queued', executed: 'executed' })
+/** No colour of approval at any level. */
+export const HIJACK_CLASS = Object.freeze({ 0: 'text-gray-400', 1: 'text-amber-300', 2: 'text-orange-300', 3: 'text-red-300' })
+export const plain = (code) => (typeof code === 'string' && code ? code.replaceAll('_', ' ') : '—')
+export const headroomText = (h) => (Number.isFinite(h) ? `${Math.round(h * 100)} %` : '—')
+/** Only a verified checkout is checked for hijacking. */
+export function hijackText({ result, hijack }) {
+  if (result !== 'verified' || !hijack) return 'not checked'
+  return `${hijack.level} (${hijack.signals.length ? hijack.signals.join(', ') : 'no signal found'})${hijack.degraded ? ' · check incomplete' : ''}`
+}
+/** `open`: the purchase holds a reservation and the issuer has not decided, or its decision never arrived. */
+export const outcomeText = (v) => v.outcome ?? (v.reservationId ? 'open' : '—')
+export function verificationsPath({ hours, result, minLevel, cursor }) {
+  const q = new URLSearchParams({ hours: String(hours), limit: String(PAGE_SIZE) })
+  if (result !== 'all') q.set('result', result)
+  if (minLevel > 0) q.set('minLevel', String(minLevel))
+  if (cursor) q.set('cursor', cursor)
+  return `/verifications?${q}`
+}
 /** A mandate's lists as the server summarises them: every list it has must match; an empty one does not limit. */
 export function scopeText(scope) {
   const n = scope?.counterpartyCount
@@ -91,7 +118,7 @@ export function errorText(e) {
   // 503 with adminRequired: no admin token is configured on the server, and its own message says so
   if (e?.adminRequired && e.status !== 503) return 'The admin token is missing or was rejected: save it on the Review Queue page, then retry.'
   if (e?.status === 403) return 'The server refused this request: it is not allowed from here (403).'
-  if (e?.migrationRequired) return CODE_TEXT.migration_030_missing
+  if (e?.migrationRequired) return CODE_TEXT[e.message === 'migration_031_missing' ? 'migration_031_missing' : 'migration_030_missing']
   const code = e?.message
   if (!code) return 'Request failed.'
   if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code]

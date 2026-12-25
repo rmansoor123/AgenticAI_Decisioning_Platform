@@ -76,6 +76,18 @@ export function agentText(agent) {
   return agent.escalated ? `${agent.verdict} (escalated, not raised)` : agent.verdict
 }
 
+/** Why an AI agent's checkout was scored as it was: the trust result, and the score before it was raised. null: no agent. */
+export function agentTrustText(t, score) {
+  if (!t) return null
+  const raised = Boolean(score) && (score.value !== t.baseValue || score.band !== t.baseBand)
+  return [
+    t.result === 'verified' ? t.result : `${t.result}${t.codes?.length ? ` (${t.codes.join(', ')})` : ''}`,
+    t.operatorStanding === 'active' ? null : `operator ${String(t.operatorStanding).replaceAll('_', ' ')}`,
+    t.hijackLevel > 0 ? `hijack level ${t.hijackLevel}` : null,
+    raised ? `raised from ${t.baseValue} ${t.baseBand}` : 'score not raised'
+  ].filter(Boolean).join(' · ')
+}
+
 /** The platform-carried (merchant liability) amount: the headline of the Prevention card; '—' when unknown. */
 export function platformAtRisk(byCarrier) {
   return fmtUsd(byCarrier && typeof byCarrier === 'object' ? byCarrier.merchant : null)

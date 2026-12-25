@@ -1,8 +1,9 @@
-// src/pages/kya/KyaOverview.jsx — Know Your Agent Overview (spec §10, K1): open counts only.
+// src/pages/kya/KyaOverview.jsx — Know Your Agent Overview (spec §10; K1, and the K2 counts): open counts only.
 import { useState } from 'react'
 import { Bot } from 'lucide-react'
 import KyaStatusCard from '../../components/kya/KyaStatusCard'
 import KyaLoadError from '../../components/kya/KyaLoadError'
+import VerificationTiles from '../../components/kya/VerificationTiles'
 import { kyaRequest } from '../../components/kya/kyaApi'
 import { useKyaLoad } from '../../components/kya/useKyaLoad'
 import { VERDICT_CLASS } from '../../components/kya/kyaFormat'
@@ -27,6 +28,7 @@ export function OverviewBody({ data }) {
         <div className="flex flex-wrap gap-4 text-sm">{Object.entries(r?.verdicts || {}).map(([v, n]) => <span key={v} className={VERDICT_CLASS[v]}>{v} <span className="tabular-nums text-white">{n}</span></span>)}<span className="text-gray-400">verify p95 {r?.verifyMs?.p95 ?? '—'} ms</span></div>
         <ul className="mt-3 grid gap-1 text-xs text-gray-300 sm:grid-cols-2">{Object.entries(r?.topCodes || {}).map(([c, n]) => <li key={c} className="flex justify-between rounded bg-gray-800/40 px-2 py-1"><span className="font-mono">{c}</span><span className="tabular-nums">{n}</span></li>)}</ul>
       </section>
+      <VerificationTiles data={data} />
       <div className="grid gap-4 md:grid-cols-2">
         <Counts title="Operators" counts={data.operators} />
         <Counts title="KYB queue (pending operators)" counts={queue}>
@@ -52,7 +54,7 @@ export default function KyaOverview() {
           <Bot aria-hidden="true" className="h-7 w-7 text-rose-400" />
           <div>
             <h1 className="text-2xl font-bold text-white">Agents (KYA) — Overview</h1>
-            <p className="text-sm text-gray-400">Simulated AI shopping agents sign every request (Ed25519, RFC 9421 shape); operators are verified (simulated KYB) and activated by analysts; principals sign scoped mandates. K1 verifies and logs only: no policy, nothing reaches Payments. Counts only here; details on the admin pages.</p>
+            <p className="text-sm text-gray-400">Simulated AI shopping agents sign every request (Ed25519, RFC 9421 shape); operators are verified (simulated KYB) and activated by analysts; principals sign scoped mandates. Each agent checkout is verified again and can raise its Payments score; the four KYA policies only record. Counts only here; details on the admin pages.</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1">

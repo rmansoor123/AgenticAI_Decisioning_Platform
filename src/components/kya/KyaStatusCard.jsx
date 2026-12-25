@@ -15,13 +15,17 @@ const Ready = ({ store }) => {
   return store.available ? <span className="text-emerald-300">ready</span> : <span className="text-amber-300">not ready</span>
 }
 const PARTS = [['core', 'core'], ['ingress', 'ingress'], ['verifier', 'verifier'], ['replayStore', 'replay store'], ['rateLimits', 'rate limits'], ['events', 'events'], ['monitor', 'monitor']]
-
-export function StatusGrid({ s }) {
-  const v = s.verifier
-  const problems = PARTS.flatMap(([key, label]) => [
+const K2_PARTS = [['verification', 'verification'], ['settlement', 'settlement'], ['hijack', 'hijack']]
+function Problems({ s, parts }) {
+  const problems = parts.flatMap(([key, label]) => [
     s[key]?.statusError ? `${label}: status error ${s[key].statusError}` : null,
     s[key]?.lastFailureCode ? `${label}: last failure ${s[key].lastFailureCode}` : null
   ]).filter(Boolean)
+  return problems.length > 0 && <p className="col-span-full text-xs text-amber-300">{problems.join(' · ')}</p>
+}
+
+export function StatusGrid({ s }) {
+  const v = s.verifier
   return (
     <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
       <Stat label="KYA core"><OnOff part={s.core} /></Stat>
@@ -32,22 +36,42 @@ export function StatusGrid({ s }) {
       <Stat label="Rate limited">{v?.rateLimited ?? '—'}</Stat>
       <Stat label="Monitor"><OnOff part={s.monitor} />{s.monitor?.enabled ? <span className="ml-1 text-xs text-gray-400">matched {s.monitor.matched ?? '—'} · unmatched {s.monitor.unmatched ?? '—'}</span> : null}</Stat>
       <Stat label="Events published / failed">{s.events?.published ?? '—'} / {s.events?.failed ?? '—'}</Stat>
-      {problems.length > 0 && <p className="col-span-full text-xs text-amber-300">{problems.join(' · ')}</p>}
+      <Stat label="Verification"><OnOff part={s.verification} /></Stat>
+      <Problems s={s} parts={[...PARTS, ...K2_PARTS]} />
     </div>
   )
 }
 
-export default function KyaStatusCard() {
+/** Verification, settlement and the hijack checks (plan K2). Counts since the gateway started. */
+export function VerificationGrid({ s }) {
+  const { verification: v, settlement: p, hijack: h } = s
+  return (
+    <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+      <Stat label="Verification"><OnOff part={v} /></Stat>
+      <Stat label="Written / failed attempts">{v?.written ?? '—'} / {v?.failed ?? '—'}</Stat>
+      <Stat label="Action writes pending">{v?.actionWritePending ?? '—'}</Stat>
+      <Stat label="Sweeps cut short (verification / settlement)">{v?.sweepTruncated ?? '—'} / {p?.sweepTruncated ?? '—'}</Stat>
+      <Stat label="Issuer events">{typeof p?.issuerReady !== 'boolean' ? '—' : p.issuerReady ? <span className="text-emerald-300">ready</span> : <span className="text-amber-300">not ready</span>}</Stat>
+      <Stat label="Issuer events kept for a retry">{p?.retryPending ?? '—'}</Stat>
+      <Stat label="Settled / released / conflicts">{p?.settled ?? '—'} / {p?.released ?? '—'} / {p?.conflict ?? '—'}</Stat>
+      <Stat label="Hijack checks">{h?.assessed ?? '—'}{h?.degraded > 0 && <span className="ml-1 text-xs text-amber-300">{h.degraded} incomplete</span>}</Stat>
+      <Stat label="Page scans incomplete / unavailable">{h?.incomplete ?? '—'} / {h?.unavailable ?? '—'}</Stat>
+      <Problems s={s} parts={K2_PARTS} />
+    </div>
+  )
+}
+
+export default function KyaStatusCard({ title = 'Status', Grid = StatusGrid }) {
   const { data, error, loading, reload } = useKyaLoad('/status', kyaRequest)
   return (
     <section className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><Activity aria-hidden="true" className="h-4 w-4" />Status</h2>
+        <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><Activity aria-hidden="true" className="h-4 w-4" />{title}</h2>
         <button type="button" disabled={loading} onClick={reload} className="rounded-md px-2 py-1 text-xs text-gray-400 hover:text-white disabled:opacity-50">Refresh status</button>
       </div>
       <KyaLoadError error={error} stale={Boolean(data)} busy={loading} onRetry={reload} />
       {!data && !error && <p className="text-xs text-gray-500">Loading…</p>}
-      {data && <StatusGrid s={data} />}
+      {data && <Grid s={data} />}
     </section>
   )
 }

@@ -15,12 +15,17 @@ const { createActionRunner } = await import('../../../../src/components/kya/kyaA
 const { default: KyaActionNotes } = await import('../../../../src/components/kya/KyaActionNote.jsx');
 const { default: KyaPager } = await import('../../../../src/components/kya/KyaPager.jsx');
 const { default: AnalystActionForm } = await import('../../../../src/components/kya/AnalystActionForm.jsx');
-const { StatusGrid } = await import('../../../../src/components/kya/KyaStatusCard.jsx');
+const { StatusGrid, VerificationGrid } = await import('../../../../src/components/kya/KyaStatusCard.jsx');
 const { RequestsTable } = await import('../../../../src/components/kya/KyaRequestsCard.jsx');
 const { OverviewBody } = await import('../../../../src/pages/kya/KyaOverview.jsx');
 const { default: KyaOperators, OperatorFacts } = await import('../../../../src/pages/kya/KyaOperators.jsx');
 const { default: KyaAgents, AgentsTable } = await import('../../../../src/pages/kya/KyaAgents.jsx');
 const { default: KyaMandates, MandatesTable } = await import('../../../../src/pages/kya/KyaMandates.jsx');
+const { default: KyaVerifications } = await import('../../../../src/pages/kya/KyaVerifications.jsx');
+const { default: VerificationTiles } = await import('../../../../src/components/kya/VerificationTiles.jsx');
+const { default: VerificationsTable } = await import('../../../../src/components/kya/VerificationsTable.jsx');
+const { VerificationFacts } = await import('../../../../src/components/kya/VerificationDetail.jsx');
+const { HIJACK_NOTE, SHADOW_NOTE } = await import('../../../../src/components/kya/kyaFormat.js');
 
 const html = (component, props) => renderToStaticMarkup(React.createElement(component, props));
 /** The text a reader gets: tags removed. */
@@ -220,10 +225,69 @@ describe('KYA markup', () => {
     expect(known).not.toContain('claimed');
   });
   it('admin pages without a saved token ask for it and offer no action', () => {
-    for (const Page of [KyaOperators, KyaAgents, KyaMandates]) {
+    for (const Page of [KyaOperators, KyaAgents, KyaMandates, KyaVerifications]) {
       const out = html(Page, {});
       expect(out).toMatch(/need the admin token/);
       expect(out).not.toContain('Reviewer token');
     }
+  });
+});
+
+describe('KYA verifications', () => {
+  const V = (over = {}) => ({ verificationId: 'KVR-A', requestId: 'KRQ-A', checkoutId: 'CHK-A', ts: '2026-12-24T10:00:00.000Z', result: 'verified', codes: ['reservation_ok'], mandateCheck: 'in_scope', headroom: 0.5, operatorStanding: 'active', operatorId: 'KOP-A', agentId: 'KAG-A', mandateId: 'KMD-A', reservationId: 'KRS-A', amountCents: 1250, currency: 'USD', hijack: { level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: false }, decision: 'submit', outcome: 'settled', outcomeAt: null, simulated: true, ...over });
+  const COUNTS = { verifications: { total: 9, truncated: false, results: { verified: 6, unverified: 1, invalid: 2 }, mandateChecks: { in_scope: 6, out_of_scope: 2, not_checked: 1 }, hijackLevels: { 0: 4, 1: 1, 2: 1, 3: 0 }, hijackDegraded: 3, outcomes: { settled: 4, released: 1, open: 1 } }, policyActions: { total: 5, truncated: false, byPolicy: { 'TS-KYA-REFUSE': { would_have: 4, flagged: 0, review_queued: 0, executed: 1 } } } };
+  it('the page always carries both notes, also without a token', () => {
+    const out = text(KyaVerifications, {});
+    expect(out).toContain(HIJACK_NOTE);
+    expect(out).toContain(SHADOW_NOTE);
+  });
+  it('four tiles: results, outside the mandate, hijack signals with the incomplete checks, policy records', () => {
+    const out = text(VerificationTiles, { data: COUNTS });
+    expect(html(VerificationTiles, { data: COUNTS }).match(/data-tile/g)).toHaveLength(4);
+    expect(out).toMatch(/Agent checkouts 9 verified 6 · unverified 1 · invalid 2/);
+    expect(out).toMatch(/Outside the mandate 2/);
+    expect(out).toMatch(/Hijack level 2 or 3 1 of 6 checked · 3 checks incomplete · found 0 of 24 in its evaluation/);
+    expect(out).toMatch(/Policy records 5 would have 4 · flagged 0 · review queued 0 · executed 1/);
+  });
+  it('without migration 031 the tiles say so and show no zero', () => {
+    const out = text(VerificationTiles, { data: { verifications: null, policyActions: null, verificationMigrationRequired: true } });
+    expect(out).toMatch(/migration 031/);
+    expect(out).not.toMatch(/\d+ of|Agent checkouts/);
+  });
+  it('the table: every column; an unassessed hijack column does not read as clear; the note stands beside it', () => {
+    const out = text(VerificationsTable, { rows: [V(), V({ verificationId: 'KVR-B', result: 'invalid', codes: ['over_per_purchase_cap'], mandateCheck: 'out_of_scope', headroom: null, reservationId: null, outcome: null })], onOpen: () => {} });
+    for (const h of ['Time', 'Result', 'Reasons', 'Mandate check', 'Headroom', 'Operator', 'Hijack level and signals', 'Decision', 'Outcome']) expect(out, h).toContain(h);
+    expect(out).toContain('over_per_purchase_cap');
+    expect(out).toContain('out of scope');
+    expect(out).toContain('50 %');
+    expect(out).toMatch(/not checked/);
+    expect(out).toContain('not proof of safety');
+    expect(html(VerificationsTable, { rows: [V()], onOpen: () => {} })).toContain('aria-label="Details of verification KVR-A"');
+    expect(text(VerificationsTable, { rows: [], onOpen: () => {} })).toMatch(/No agent checkouts/);
+  });
+  it('the detail: ids, amount and the actions with their mode', () => {
+    const out = text(VerificationFacts, { d: { verification: V(), actions: [{ actionId: 'KAC-A', policyId: 'TS-KYA-REFUSE', policyVersion: 1, mode: 'shadow', fallback: null, outcome: 'would_have', reasonCodes: ['replay'], ts: '2026-12-24T10:00:00.000Z', subjectKind: 'checkout' }] } });
+    expect(out).toContain('12.50 USD');
+    expect(out).toMatch(/TS-KYA-REFUSE would have \(shadow\) replay/);
+    expect(text(VerificationFacts, { d: { verification: V(), actions: [] } })).toMatch(/No policy fired/);
+  });
+  it('status: what waits, what was cut and what was incomplete; a part that is off shows its reason', () => {
+    const s = { verification: { enabled: true, reason: null, written: 7, failed: 1, pending: 0, actionWritePending: 2, sweepTruncated: 3 }, settlement: { settled: 4, released: 1, conflict: 0, retryPending: 5, issuerReady: false, sweepTruncated: 6 }, hijack: { enabled: true, assessed: 6, degraded: 4, incomplete: 3, unavailable: 2, lastFailureCode: 'scan_unavailable' } };
+    const out = text(VerificationGrid, { s });
+    expect(out).toMatch(/Action writes pending 2/);
+    expect(out).toMatch(/Issuer events not ready/);
+    expect(out).toMatch(/Issuer events kept for a retry 5/);
+    expect(out).toMatch(/Sweeps cut short \(verification \/ settlement\) 3 \/ 6/);
+    expect(out).toMatch(/Hijack checks 6 4 incomplete/);
+    expect(out).toMatch(/Page scans incomplete \/ unavailable 3 \/ 2/);
+    expect(out).toContain('hijack: last failure scan_unavailable');
+    const off = text(VerificationGrid, { s: { verification: { enabled: false, reason: 'migration_031_missing' }, settlement: null, hijack: null } });
+    expect(off).toContain('migration_031_missing');
+    expect(off).not.toMatch(/\b0\b/);
+  });
+  it('the overview shows the K2 counts, and stays whole without them', () => {
+    const base = { hours: 24, operators: { active: 1 }, requests: { verdicts: {} } };
+    expect(text(OverviewBody, { data: { ...base, ...COUNTS } })).toMatch(/Agent checkouts 9/);
+    expect(text(OverviewBody, { data: base })).not.toMatch(/Agent checkouts/);
   });
 });

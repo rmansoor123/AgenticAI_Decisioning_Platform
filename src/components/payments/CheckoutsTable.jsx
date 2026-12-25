@@ -3,10 +3,17 @@ import { useEffect, useState } from 'react'
 import { useResetOnChange } from '../../hooks/useResetOnChange'
 import { ListChecks, Lock } from 'lucide-react'
 import { paymentsRequest, hasAdminToken } from './paymentsApi'
-import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, errorText, THREE_DS_LABELS, actionsText, agentText } from './paymentsFormat'
+import { BAND_CLASS, fmtTime, fmtUsd, issuerText, shippingText, checkoutsQuery, factorsText, errorText, THREE_DS_LABELS, actionsText, agentText, agentTrustText } from './paymentsFormat'
 
 const PAGE = 50
 const WINDOWS = [[24, '24 h'], [168, '7 d'], [720, '30 d']]
+
+/** The review agent's verdict and, on a checkout made by an AI shopping agent, one line on its trust result. */
+export function AgentCell({ c }) {
+  const trust = agentTrustText(c.agentTrust, c.score)
+  if (!trust) return agentText(c.agent)
+  return <>{agentText(c.agent)}<div className="text-gray-400">AI agent: {trust}</div></>
+}
 
 export default function CheckoutsTable() {
   const [hours, setHours] = useState(24)
@@ -56,7 +63,7 @@ export default function CheckoutsTable() {
                   <td>{c.issuer ? (THREE_DS_LABELS[c.issuer.threeDS] ?? c.issuer.threeDS) : '—'}</td>
                   <td>{c.issuer ? (c.issuer.liabilityShift ? 'issuer' : 'merchant') : '—'}</td>
                   <td className="max-w-xs">{actionsText(c.actions)}</td>
-                  <td>{agentText(c.agent)}</td>
+                  <td className="max-w-xs"><AgentCell c={c} /></td>
                 </tr>
               ))}
             </tbody>

@@ -2,14 +2,15 @@
 // kyaApi, no page padding, the reviewer token only as a header, reasons pinned to the backend list).
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge } from '../../../../src/components/kya/kyaFormat.js';
+import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge, headroomText, hijackText, outcomeText, verificationsPath, DECISION_TEXT, HIJACK_NOTE, SHADOW_NOTE } from '../../../../src/components/kya/kyaFormat.js';
 import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
 import { KYA_CODES } from '../public-codes.js';
 import { MANDATE_VIEW_STATUSES } from '../views.js';
 import { KEY_STATUSES } from '../../../agents/core/agent-identity/key-status.js';
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
-const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'components/kya/KyaPager.jsx', 'components/kya/kyaActions.js', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx'];
+const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'components/kya/KyaPager.jsx', 'components/kya/kyaActions.js', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx',
+  'components/kya/VerificationTiles.jsx', 'components/kya/VerificationsTable.jsx', 'components/kya/VerificationDetail.jsx', 'pages/kya/KyaVerifications.jsx'];
 
 describe('KYA UI helpers', () => {
   it('colour every operator, key and mandate status and every verdict', () => {
@@ -84,6 +85,29 @@ describe('KYA UI helpers', () => {
     expect(keyBadge({ status: 'active', expired: true })).toEqual({ className: STATUS_CLASS.expired, note: 'expired' });
     expect(errorText({ message: 'Forbidden', status: 403 })).toBe('The server refused this request: it is not allowed from here (403).');
   });
+  it('a missing migration 031 is named, and is not migration 030', () => {
+    expect(errorText({ message: 'migration_031_missing', migrationRequired: true, status: 503 })).toMatch(/migration 031/);
+    expect(errorText({ message: 'migration_030_missing', migrationRequired: true, status: 503 })).toMatch(/migration 030/);
+    expect(errorText({ message: 'verification_not_found', status: 404 })).toBe('Verification not found.');
+  });
+  it('a verification in words: a check that did not run or was incomplete never reads as clear', () => {
+    const v = (over, result = 'verified') => ({ result, hijack: { level: 0, signals: [], degraded: false, ...over } });
+    expect(hijackText(v())).toBe('0 (no signal found)');
+    expect(hijackText(v({ degraded: true }))).toBe('0 (no signal found) · check incomplete');
+    expect(hijackText(v({ level: 3, signals: ['page_injection', 'page_counterparty_match'] }))).toBe('3 (page_injection, page_counterparty_match)');
+    expect([hijackText(v({}, 'invalid')), hijackText({ result: 'verified', hijack: null })]).toEqual(['not checked', 'not checked']);
+    expect([headroomText(0.256), headroomText(0), headroomText(null)]).toEqual(['26 %', '0 %', '—']);
+    expect([outcomeText({ outcome: 'settled' }), outcomeText({ outcome: null, reservationId: 'KRS-A' }), outcomeText({ outcome: null, reservationId: null })]).toEqual(['settled', 'open', '—']);
+    expect(Object.keys(DECISION_TEXT)).toEqual(['submit', 'refuse', 'confirm', 'duplicate']);
+  });
+  it('says what the evaluation found, and that the policies only record', () => {
+    expect(HIJACK_NOTE).toBe('Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.');
+    expect(SHADOW_NOTE).toMatch(/four KYA policies only record/);
+  });
+  it('builds only the documented query', () => {
+    expect(verificationsPath({ hours: 24, result: 'all', minLevel: 0, cursor: null })).toBe('/verifications?hours=24&limit=50');
+    expect(verificationsPath({ hours: 6, result: 'invalid', minLevel: 2, cursor: '2026-12-24T12:00:00.000Z_KVR-A' })).toBe('/verifications?hours=6&limit=50&result=invalid&minLevel=2&cursor=2026-12-24T12%3A00%3A00.000Z_KVR-A');
+  });
   it('pages: React children only, requests through kyaApi, no page padding, tokens only via the helpers', () => {
     for (const f of FILES) {
       const s = read(f);
@@ -93,7 +117,9 @@ describe('KYA UI helpers', () => {
     }
     expect(read('components/kya/kyaApi.js')).toMatch(/reviewerHeaders\(\)/);
     expect(read('App.jsx')).toMatch(/path="\/kya\/mandates"/);
-    for (const href of ['/kya/operators', '/kya/agents', '/kya/mandates']) expect(read('components/Layout.jsx')).toContain(`href: '${href}' }`);
+    for (const href of ['/kya/operators', '/kya/agents', '/kya/mandates', '/kya/verifications']) expect(read('components/Layout.jsx')).toContain(`href: '${href}' }`);
+    expect(read('components/Layout.jsx')).toMatch(/KYA Mandates', href: '\/kya\/mandates' \},\s*\{ name: 'KYA Verifications'/);
+    expect(read('App.jsx')).toContain('<Route path="/kya/verifications" element={<KyaVerifications />} />');
     expect(read('components/Layout.jsx')).toMatch(/\{ name: 'KYA Overview', href: '\/kya' \}/);
   });
 });
