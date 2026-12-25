@@ -54,7 +54,6 @@ export class BehaviourObserver {
   async observe(input, { waitMs = this.timeoutMs } = {}) {
     const startedAt = this.now();
     this.stats.observed++;
-    this.counters.arrived?.(input?.purchase?.ts);   // also when it is not worked on
     let answer;
     try { answer = await this._answer(input, waitMs); } catch (err) { answer = this._failed(err); }
     this.latencies.push(this.now() - startedAt);
@@ -68,11 +67,12 @@ export class BehaviourObserver {
     const id = behaviourIdFor(input.verification.requestId);
     let flight = this.flights.get(id);
     if (!flight) {
-      if (this.stopping) return unavailable('stopped');
-      if (this.flights.size >= this.maxPending) { this.stats.overloaded++; return unavailable('observer_overloaded'); }
-      flight = { late: false, startedAt: this.now(), reads: [] };
+      const tell = () => this.counters.arrived?.(input.purchase?.ts);   // of a late one, also when it is not worked on
+      if (this.stopping) { tell(); return unavailable('stopped'); }
+      if (this.flights.size >= this.maxPending) { tell(); this.stats.overloaded++; return unavailable('observer_overloaded'); }
+      flight = { late: false, told: false, startedAt: this.now(), reads: [] };
       this.flights.set(id, flight);
-      flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch(err => this._failed(err));
+      flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch((err) => { if (!flight.told) tell(); return this._failed(err); });
       flight.work.then(() => this._readsDone(flight)).then(() => this.flights.delete(id));
     }
     if (flight.late) return unavailable(LATE);   // as the first caller was answered
@@ -108,6 +108,7 @@ export class BehaviourObserver {
     const facts = (async () => this.facts.of(row, { watch }))().catch(err => ({ ...NO_FACTS, failed: safeErrorCode(err) }));
     watch(facts);
     const [stored, request, credential] = await Promise.all([this.behaviour.get(id, { watch }), this.stores.requests.get(v.requestId, { watch }), mandate?.credentialId ? this.stores.credentials.get(mandate.credentialId, { watch }) : null]);
+    flight.told = true;   // by its first delivery, or by counting it below
     if (stored) { this.stats.repeated++; return this._again(stored); }
     row.promoKey = request?.promoKey ?? null;
     if (credential?.enrolledAt) row.principalNew = Date.parse(p.ts) - Date.parse(credential.enrolledAt) < DAY_MS;
@@ -149,18 +150,20 @@ export class BehaviourObserver {
     return { status, reason: null, behaviourRisk: riskOf(families), operatorReputation };
   }
 
-  /** Counts a checkout that is not observed because KYA's own reads left too little time. `ts`: its time. */
+  /** Counts a checkout that is not observed because KYA's own reads left too little time. `ts`: its time. Nobody has looked whether it
+   *  has a row, so a late one counts as new. */
   skippedNoBudget(ts) {
     this.counters.arrived?.(ts);
     this.stats.codes.skipped_no_budget = (this.stats.codes.skipped_no_budget ?? 0) + 1;
   }
 
   /** Why no checkout gets numbers now, or null: the counters' store is away, or every place is held by work that does not end (a
-   *  write that never settles holds its place until a restart), or the stream is catching up. */
+   *  write that never settles holds its place until a restart), or no checkout has come since the start, or the stream is catching up. */
   _unavailableReason() {
     if (!this.countersAvailable()) return 'redis_unavailable';
     const old = this.now() - this.lateMs;
     if (this.flights.size >= this.maxPending && [...this.flights.values()].every(f => f.startedAt <= old)) return 'observer_stuck';
+    if (this.counters.waiting?.()) return 'waiting_for_traffic';
     return this.counters.catchingUp?.() ? 'stream_catching_up' : null;
   }
 
@@ -172,6 +175,6 @@ export class BehaviourObserver {
 
   status() {
     const unavailableReason = this._unavailableReason();
-    return { ...this.stats, available: unavailableReason === null, unavailableReason, codes: { ...this.stats.codes }, pending: this.flights.size, observeMs: percentiles(this.latencies) };
+    return { ...this.stats, lateEvents: this.counters.lateEvents?.() ?? 0, available: unavailableReason === null, unavailableReason, codes: { ...this.stats.codes }, pending: this.flights.size, observeMs: percentiles(this.latencies) };
   }
 }

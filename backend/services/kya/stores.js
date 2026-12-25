@@ -134,6 +134,18 @@ export class KyaStore {
     assertTimeoutMs(timeoutMs);
     return this._read(queryAllWhere(this.getDb(), this.table, `data->>'${field}' = ?`, [value], (r) => r[field] === value), timeoutMs, watch);
   }
+  /** The rows with one of the values: `chunk` values per query, one query after the other; `timeoutMs` is for each. */
+  async listWhereIn(field, values, { timeoutMs = this.readTimeoutMs, chunk = 500 } = {}) {
+    assertField(field);
+    if (!Array.isArray(values) || !values.every(isText) || !Number.isSafeInteger(chunk) || chunk < 1) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const out = [];
+    for (let i = 0; i < values.length; i += chunk) {
+      const some = values.slice(i, i + chunk);
+      out.push(await this._read(queryAllWhere(this.getDb(), this.table, `data->>'${field}' IN (${some.map(() => '?').join(', ')})`, some, (r) => some.includes(r[field])), timeoutMs));
+    }
+    return out.flat();
+  }
   /** How many rows have this value, counted up to `max` (one query with that limit, unlike the exhaustive lists). */
   async countUpTo(field, value, max, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
     assertField(field);

@@ -64,19 +64,21 @@ export const HIJACK_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', pagesUnknown: 'count',
   scanned: 'count', reused: 'count', unavailable: 'count', incomplete: 'count', storeFailed: 'count', lastFailureCode: 'failure'
 });
-/** Plan K3. `available`: a checkout would get numbers now; if not, `unavailableReason`. `ok`, `partial`, `unavailable`: what the observed checkouts were answered. */
+/** Plan K3. `available`: a checkout would get numbers now; if not, `unavailableReason`. `lateEvents`: events more than a minute old when they came; if it keeps
+ *  growing while the stream catches up, a partition lags or a producer's clock is behind. `ok`, `partial`, `unavailable`: what the observed checkouts were answered. */
 export const INTELLIGENCE_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'reason', statusError: 'failure', available: 'bool', unavailableReason: 'reason', observed: 'count', ok: 'count', partial: 'count', unavailable: 'count', repeated: 'count', timeouts: 'count',
-  overloaded: 'count', lateRows: 'count', failed: 'count', pending: 'count', codes: 'counts', lastFailureCode: 'failure', observeMs: 'latency'
+  overloaded: 'count', lateRows: 'count', lateEvents: 'count', failed: 'count', pending: 'count', codes: 'counts', lastFailureCode: 'failure', observeMs: 'latency'
 });
 export const REPUTATION_STATUS_KEYS = Object.freeze({
   statusError: 'failure', recorded: 'count', known: 'count', recomputed: 'count', recommended: 'count', heldBack: 'count', ticks: 'count', truncated: 'count', failed: 'count', due: 'count', lastFailureCode: 'failure'
 });
-/** `active`: farms open now; `members`: principals whose next checkout would carry one; `found`, `structureOnly`: of the last tick. Farms are found
+/** `active`: farms open now; `members`: principals whose next checkout would carry one; `found`, `structureOnly`: of the last tick; `foundLate`: farms whose evidence
+ *  was older than a day when they were first found (stored as stale, not charged); `graphSkipped`: ticks whose rows were not written because the write before was still open. Farms are found
  *  without the graph too; `graphReason`: why there is none, `graphAvailable`: its last write worked. */
 export const FARM_STATUS_KEYS = Object.freeze({
-  statusError: 'failure', ticks: 'count', lastTickAt: 'ts', active: 'count', members: 'count', found: 'count', structureOnly: 'count', opened: 'count', updated: 'count', closed: 'count', truncated: 'count',
-  riskEvents: 'count', riskEventsCapped: 'count', failed: 'count', lastFailureCode: 'failure', graphEnabled: 'bool', graphReason: 'reason', graphAvailable: 'bool', graphFailed: 'count', graphFailureCode: 'failure'
+  statusError: 'failure', ticks: 'count', lastTickAt: 'ts', active: 'count', members: 'count', found: 'count', structureOnly: 'count', opened: 'count', updated: 'count', closed: 'count', foundLate: 'count', truncated: 'count',
+  riskEvents: 'count', riskEventsCapped: 'count', failed: 'count', lastFailureCode: 'failure', graphEnabled: 'bool', graphReason: 'reason', graphAvailable: 'bool', graphFailed: 'count', graphSkipped: 'count', graphFailureCode: 'failure'
 });
 /** The detector and its page scanner as one component, or null without them. */
 export function hijackStatus({ hijack = null, scanner = null } = {}) {

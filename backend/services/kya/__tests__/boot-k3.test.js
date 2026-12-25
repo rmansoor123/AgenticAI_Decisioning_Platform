@@ -42,6 +42,20 @@ describe('K3 at boot', () => {
       expect((await status(on)).farms).toMatchObject({ failed: 0, graphEnabled: enabled, graphReason: reason });
     }
   });
+  it('a Neo4j module that never loads holds up the boot no longer than a step', async () => {
+    const startedAt = performance.now(); const rt = await boot({ env: { GRAPH_BACKEND: 'neo4j' }, loadNeo4j: () => new Promise(() => {}), stepTimeoutMs: 150 });
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect((await status(rt)).farms).toMatchObject({ graphEnabled: false, graphReason: 'graph_module_unavailable' });
+  });
+  it('a core that has seen no checkout waits for traffic, and the open status says so', async () => {
+    const rt = await boot(); rt.intelligence.observer.countersAvailable = () => true;
+    expect((await status(rt)).intelligence).toMatchObject({ available: false, unavailableReason: 'waiting_for_traffic', lateEvents: 0 });
+  });
+  it('the status shows KYA\'s own graph codes and no driver code', async () => {
+    const rt = await boot(); const shown = async (code) => { rt.intelligence.farms.stats.graphFailureCode = code; return (await status(rt)).farms.graphFailureCode; };
+    for (const code of ['neo4j_unavailable', 'neo4j_timeout', 'neo4j_error', 'graph_nodes_left', 'graph_row_invalid']) expect(await shown(code)).toBe(code);
+    expect(await shown('Neo.ClientError.Security.Unauthorized')).toBe('dependency_error');
+  });
   it('KYA_INTELLIGENCE=false: disabled_by_env, and its tables are not asked for', async () => {
     const db = fakeQueryDb(); const rt = await boot({ env: { KYA_INTELLIGENCE: 'False' }, getDb: () => db });
     await expectOnlyK3Off(rt, 'disabled_by_env');

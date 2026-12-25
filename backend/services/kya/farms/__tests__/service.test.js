@@ -132,6 +132,23 @@ describe('the life of a farm', () => {
     expect(w.campaigns()[0].evidence.memberCount).toBe(5);
     expect(Date.parse(w.campaigns()[0].lastSeenAt)).toBeGreaterThan(NOW);
   });
+  it('rows that the core refuses make the read incomplete for their operator', async () => {
+    const w = await farmWorld(); await w.store(testingRows('a')); await w.farms.tick(); await w.remove(testingRows('a').slice(0, 10));
+    const bad = { ...rowOf('bad', { principal: 'q' }), deviceKey: 'not a hash' }; await w.db.insert('kya_behaviour', 'behaviour_id', bad.behaviourId, bad);
+    await w.farms.tick();
+    expect(w.campaigns()).toMatchObject([{ status: 'ACTIVE' }]);
+    expect(w.farms.status().truncated).toBe(1);
+  });
+  it('lists at most maxMembers after a truncated read too, counts them all, and a split of the others is still known', async () => {
+    const w = await farmWorld(); w.farms.config = farmConfigOf({ ...rawConfig('kya-farm-v2'), maxMembers: 5 }, rawConfig('kya-behaviour-v2'));
+    await w.store(testingRows('a', { people: 4 })); await w.farms.tick(); await w.remove(testingRows('a'));
+    await w.store(testingRows('a', { people: 6, at: 100, from: NOW - 14 * MIN }).map((r, i) => ({ ...r, principalKey: principal(`a-q${i % 6}`) })));
+    w.farms.readLimit = 11; w.advance(20 * MIN); await w.farms.tick();
+    expect(w.campaigns()).toHaveLength(1);
+    expect(w.campaigns()[0].members).toHaveLength(5);
+    expect(w.campaigns()[0].evidence.memberCount).toBeGreaterThan(5);
+    expect(w.campaigns()[0].members.length + w.campaigns()[0].pastMembers.length).toBeGreaterThanOrEqual(w.campaigns()[0].evidence.memberCount);
+  });
   it('two farms that turn out to be one: the older goes on, the other is superseded', async () => {
     const w = await farmWorld(); await w.store([...testingRows('a', { from: NOW - 50 * MIN }), ...testingRows('b')]); await w.farms.tick();
     const before = new Map(w.campaigns().map(c => [c.campaignId, c]));
@@ -207,6 +224,154 @@ describe('the life of a farm', () => {
     expect(w.campaigns()).toMatchObject([{ campaignId, status: 'ACTIVE' }]);
     expect(w.campaigns()[0].version).not.toBe(version);
     expect(w.riskEvents()).toHaveLength(1);
+  });
+});
+
+describe('one charge for what the operator did', () => {
+  const DAY = 24 * HOUR;
+  /** One old checkout that links the two groups, ten minutes before it leaves the window. */
+  const link = { ...rowOf('link', { principal: 'a-p0', device: 'b-device' }, { ms: NOW - 7 * DAY + 10 * MIN }), declined: false };
+  const charges = (w) => [w.riskEvents().length, w.reputationEvents().length];
+  const active = (w) => w.campaigns().filter(c => c.status === 'ACTIVE');
+  const scoreOf = async (w) => { await w.reputation.tick(); return (await w.stores.operators.get(OPERATOR)).reputation.score; };
+  it('a farm that falls apart because the row that linked it left the window: two farms, one charge, no recommendation', async () => {
+    const w = await farmWorld(); await w.store([link, ...testingRows('a'), ...testingRows('b')]); await w.farms.tick();
+    const [whole] = w.campaigns(); expect([w.campaigns().length, whole.members.length, whole.originId]).toEqual([1, 8, null]);
+    const before = await scoreOf(w);
+    w.advance(11 * MIN); await w.farms.tick();
+    expect(active(w)).toHaveLength(2);
+    expect(active(w).map(c => c.originId).sort()).toEqual([whole.campaignId, null].sort());
+    expect(charges(w)).toEqual([1, 1]);
+    expect(await scoreOf(w)).toBeCloseTo(before, 1);
+    expect(w.rows('kya_actions')).toEqual([]);
+    for (const name of ['a-p1', 'b-p1']) expect(w.farms.activeFarmOf(askFor(name)), name).not.toBeNull();
+    for (let i = 0; i < 3; i++) { w.farms.announced.clear(); await w.farms.tick(); }
+    expect(charges(w)).toEqual([1, 1]);
+  });
+  it('also when the second part can only be stored by a later tick', async () => {
+    const w = await farmWorld(); await w.store([link, ...testingRows('a'), ...testingRows('b')]); await w.farms.tick(); const [whole] = w.campaigns();
+    w.advance(11 * MIN); const heal = failing(w, 'insert', 'kya_campaigns'); await w.farms.tick();
+    expect(w.campaigns()).toHaveLength(1); expect(w.campaigns()[0].members).toHaveLength(4);
+    heal(); await w.farms.tick();
+    expect(active(w).map(c => c.originId).sort()).toEqual([whole.campaignId, null].sort());
+    expect(charges(w)).toEqual([1, 1]);
+  });
+  it('two farms that merge and fall apart again: still one charge each', async () => {
+    const w = await farmWorld(); await w.store([...testingRows('a'), ...testingRows('b')]); await w.farms.tick();
+    await w.store([link]); await w.farms.tick();
+    expect(w.campaigns().map(c => c.closedReason).sort()).toEqual([null, 'superseded'].sort());
+    const other = w.campaigns().find(c => c.closedReason === 'superseded').members.includes(principal('a-p1')) ? 'a' : 'b';   // the one that was superseded comes back with another core id
+    await w.store(testingRows(other, { at: 50, from: NOW - 10 * MIN }).slice(0, 5).map(r => ({ ...r, destinationKey: HASHER.hash('destination', 'shared') })));
+    w.advance(11 * MIN); await w.farms.tick();
+    expect(active(w)).toHaveLength(2);
+    expect(charges(w)).toEqual([2, 2]);
+  });
+  it('a closed farm\'s member in a farm on new keys, months later: known; a farm without any known member is charged', async () => {
+    const w = await farmWorld(); await w.store(testingRows('a')); await w.farms.tick(); const [first] = w.campaigns();
+    w.advance(60 * DAY); await w.farms.tick();
+    await w.store([...testingRows('n', { from: w.clock() - 40 * MIN }).map((r, i) => (i % 4 ? r : { ...r, principalKey: principal('a-p0') })), ...testingRows('z', { from: w.clock() - 40 * MIN })]);
+    await w.farms.tick();
+    const [known] = active(w).filter(c => c.members.includes(principal('a-p0'))); const [fresh] = active(w).filter(c => c.members.includes(principal('z-p0')));
+    expect([known.originId, fresh.originId]).toEqual([first.campaignId, null]);
+    expect(w.reputationEvents().map(e => e.sourceId).sort()).toEqual([first.campaignId, fresh.campaignId].sort());
+    expect(w.riskEvents()).toHaveLength(2);
+  });
+  it('a part of a part is charged to the first farm; what was last seen more than a year ago is forgotten', async () => {
+    const w = await farmWorld(); const put = (c, name, over = {}) => w.k3.stores.campaigns.put({ campaignId: `KFM-${c.repeat(16)}`, status: 'CLOSED', closedReason: 'stale', operatorId: OPERATOR, agentIds: [], members: [principal(name)], infrastructure: [], families: ['testing'], evidence: { memberCount: 1, families: {}, features: {} }, firstSeenAt: new Date(NOW - 30 * DAY).toISOString(), lastSeenAt: new Date(NOW - 30 * DAY).toISOString(), runIds: [RUN], runId: RUN, simulated: true, ...over });
+    await put('A', 'x'); await put('B', 'a-p0', { originId: `KFM-${'A'.repeat(16)}` });
+    await put('C', 'b-p0', { firstSeenAt: new Date(NOW - 366 * DAY).toISOString(), lastSeenAt: new Date(NOW - 366 * DAY).toISOString() });
+    await w.store([...testingRows('a'), ...testingRows('b')]); await w.farms.tick();
+    const originFor = (name) => active(w).find(c => c.members.includes(principal(name))).originId;
+    expect([originFor('a-p0'), originFor('b-p0')]).toEqual([`KFM-${'A'.repeat(16)}`, null]);
+  });
+  it('a farm with more members than it lists: another part of it on the same device is known by the device', async () => {
+    const w = await farmWorld(); const at = new Date(NOW - 30 * DAY).toISOString(); const [device] = testingRows('a').map(r => r.deviceKey);
+    const old = { campaignId: `KFM-${'A'.repeat(16)}`, status: 'CLOSED', closedReason: 'stale', operatorId: OPERATOR, agentIds: [], members: [principal('x')], infrastructure: [{ kind: 'device', key: device }], families: ['testing'], evidence: { memberCount: 1, families: {}, features: {} }, firstSeenAt: at, lastSeenAt: at, runIds: [RUN], runId: RUN, simulated: true };
+    for (const [memberCount, expected] of [[1, null], [2, old.campaignId]]) {
+      w.db.tables.get('kya_campaigns')?.clear(); await w.k3.stores.campaigns.put({ ...old, evidence: { ...old.evidence, memberCount } }); await w.store(testingRows('a')); await w.farms.tick();
+      expect(active(w).map(c => c.originId), String(memberCount)).toEqual([expected]);
+    }
+  });
+  it('first seen with evidence older than a day: stored as stale and counted, no charge; when it goes on it is charged once', async () => {
+    const w = await farmWorld(); await w.store(testingRows('a')); w.advance(30 * HOUR); await w.farms.tick(); await w.farms.tick();
+    expect(w.campaigns()).toMatchObject([{ status: 'CLOSED', closedReason: 'stale' }]);
+    expect(charges(w)).toEqual([0, 0]);
+    expect(w.farms.status()).toMatchObject({ foundLate: 1, opened: 0, closed: 0 });
+    await w.store(testingRows('a', { at: 60, from: w.clock() - 40 * MIN })); await w.farms.tick();
+    expect([w.campaigns().length, active(w).length, ...charges(w)]).toEqual([1, 1, 1, 1]);
+  });
+});
+
+describe('the event loop (ruling S25)', () => {
+  it('no stretch without a turn handles more than 5,000 rows; an operator gives its newest ones', async () => {
+    const touched = new Set(); let most = 0; let running = true;
+    const loop = () => { most = Math.max(most, touched.size); touched.clear(); if (running) setImmediate(loop); };
+    const graph = { ensureSchema: async () => {}, upsert: vi.fn(async (rows) => { for (const r of rows) touched.add(r); }) };
+    const w = await farmWorld({ farms: { graph } }); const turn = () => new Promise(r => { setImmediate(r); });
+    const sizes = [[OPERATOR, 7000], [OTHER_OPERATOR, 3000], ['KOP-CCCCCCCCCCCCCCCC', 2500]];
+    const rows = sizes.flatMap(([operatorId, n]) => Array.from({ length: n }, (_, i) => rowOf(`${i}`, { principal: `p${i}` }, { operatorId, runId: null, ms: NOW - i * 1000 })))
+      .map((r) => { const { principalKey } = r; const o = { ...r }; Object.defineProperty(o, 'principalKey', { enumerable: true, get() { touched.add(o); return principalKey; } }); return o; });
+    w.k3.stores.behaviour.listByRunSince = async (runId) => { await turn(); return { rows: runId === null ? rows : [], truncated: false }; };
+    let asked = 0; w.db.query = async (t, _where, params) => { if (t === 'pay_checkouts') asked += params.length; return []; };
+    setImmediate(loop); await w.farms.tick(); running = false; await turn();
+    expect(most).toBeGreaterThan(2000);
+    expect(most).toBeLessThanOrEqual(5000);
+    expect(asked).toBe(5000 + 3000 + 2500);
+    expect(w.farms.status()).toMatchObject({ failed: 0, truncated: 1 });
+  });
+  it('an operator that is cut off keeps its farms; another one\'s are closed', async () => {
+    const w = await farmWorld({ farms: { operatorRows: 20 } }); const other = { operatorId: OTHER_OPERATOR };
+    await w.store([...testingRows('a'), ...testingRows('b', other)]); await w.farms.tick(); expect(w.campaigns()).toHaveLength(2);
+    await w.remove([...testingRows('a').slice(0, 10), ...testingRows('b', other).slice(0, 10)]);
+    await w.store(Array.from({ length: 21 }, (_, i) => ({ ...rowOf(`more-${i}`, { principal: `m${i}` }), declined: false })));
+    await w.farms.tick();
+    expect(Object.fromEntries(w.campaigns().map(c => [c.operatorId, c.status]))).toEqual({ [OPERATOR]: 'ACTIVE', [OTHER_OPERATOR]: 'CLOSED' });
+    expect(w.farms.status().truncated).toBe(1);
+  });
+  it('detection per operator still sees what another operator shares', async () => {
+    const w = await farmWorld(); await w.store([...testingRows('a'), { ...rowOf('else', { principal: 'q', device: 'a-device' }, { operatorId: OTHER_OPERATOR }), declined: false }]); await w.farms.tick();
+    expect(w.campaigns()[0].crossOperatorLinks).toBe(1);
+  });
+});
+
+describe('live first', () => {
+  it('live farms answer before the runs are even known; without the list of runs those with open farms go on', async () => {
+    const w = await farmWorld(); await w.store([...testingRows('a', { runId: null }), ...testingRows('b')]); const g = gate();
+    const real = w.k3.stores.behaviour.runIdsSince.bind(w.k3.stores.behaviour); w.k3.stores.behaviour.runIdsSince = async (...a) => { await g.promise; return real(...a); };
+    const tick = w.farms.tick(); await vi.waitFor(() => expect(w.farms.activeFarmOf(askFor('a-p0', { runId: null }))).not.toBeNull());
+    expect(w.farms.activeFarmOf(askFor('b-p0'))).toBeNull();
+    g.open(); await tick; expect(w.farms.activeFarmOf(askFor('b-p0'))).not.toBeNull();
+    w.k3.stores.behaviour.runIdsSince = async () => { throw err('ECONNREFUSED'); };
+    await w.remove([...testingRows('a', { runId: null }), ...testingRows('b')]); await w.farms.tick();
+    expect(w.campaigns().map(c => c.closedReason)).toEqual(['evidence_gone', 'evidence_gone']);
+    expect(w.farms.status().lastFailureCode).toBe('ECONNREFUSED');
+  });
+  it('a Neo4j that takes its time holds up neither the index nor the next decision; one write at a time', async () => {
+    const g = gate(); const graph = { ensureSchema: async () => {}, upsert: vi.fn(() => g.promise) }; const w = await farmWorld({ farms: { graph } });
+    await w.store(testingRows('a')); await w.farms.decide();
+    expect(w.farms.activeFarmOf(askFor('a-p0'))).not.toBeNull();
+    await vi.waitFor(() => expect(graph.upsert).toHaveBeenCalledTimes(1));
+    await w.store(testingRows('b')); await w.farms.decide();
+    expect(w.farms.activeFarmOf(askFor('b-p0'))).not.toBeNull();
+    expect(graph.upsert).toHaveBeenCalledTimes(1);
+    expect(w.farms.status()).toMatchObject({ ticks: 2, graphSkipped: 1 });
+    g.open(); await w.farms.graphing;
+  });
+  it('an open farm without recent evidence does not hide a fresh one with the same member', async () => {
+    for (const order of [[0, 30], [30, 0]]) {
+      const w = await farmWorld(); let n = 0;
+      for (const hoursOld of order) await w.k3.stores.campaigns.put({ campaignId: `KFM-${'AB'[n++].repeat(16)}`, status: 'ACTIVE', operatorId: OPERATOR, members: [principal('m')], lastSeenAt: new Date(NOW - hoursOld * HOUR).toISOString(), runIds: [RUN], runId: RUN, simulated: true });
+      await w.farms.refreshIndex();
+      expect(w.farms.activeFarmOf(askFor('m')), String(order)).not.toBeNull();
+    }
+  });
+  it('the stored farms of many operators are read in chunks, one query after the other', async () => {
+    const w = await farmWorld({ farms: { chunk: 2 } }); const ops = ['A', 'B', 'C', 'D', 'E'].map(c => `KOP-${c.repeat(16)}`);
+    for (const operatorId of ops) await w.store(testingRows('a', { operatorId }));
+    const query = w.db.query.bind(w.db); let open = 0; let most = 0; const sizes = [];
+    w.db.query = async (t, where, params, ...a) => { if (t !== 'kya_campaigns' || !where.includes('operatorId')) return query(t, where, params, ...a); sizes.push(params.length); most = Math.max(most, ++open); await new Promise(r => { setImmediate(r); }); open--; return query(t, where, params, ...a); };
+    await w.farms.tick();
+    expect([sizes, most, w.campaigns().length]).toEqual([[2, 2, 1], 1, 5]);
   });
 });
 
@@ -315,13 +480,46 @@ describe('the index and the timer', () => {
       await vi.advanceTimersByTimeAsync(900000); expect(ticks).toBe(2);
     } finally { vi.useRealTimers(); }
   });
+  it('a graph write that does not end holds up no tick', async () => {
+    const w = await farmWorld(); let ticks = 0; w.farms._tick = async () => { ticks++; w.farms.graphing = new Promise(() => {}); };
+    vi.useFakeTimers();
+    try { w.farms.start(); await vi.advanceTimersByTimeAsync(330000); expect(ticks).toBe(2); } finally { vi.useRealTimers(); }
+  });
   it('a stop during the reads: the tick ends without a decision', async () => {
     const w = await farmWorld(); await w.store(testingRows('a')); const g = gate(); const query = w.db.query.bind(w.db);
     w.db.query = async (t, ...a) => { if (t === 'pay_checkouts') await g.promise; return query(t, ...a); };
-    const tick = w.farms.tick(); expect(w.farms.tick()).toBe(tick);
+    const tick = w.farms.decide(); expect(w.farms.decide()).toBe(tick);
     await new Promise(r => { setTimeout(r, 10); });
     const stop = w.farms.stop(); g.open(); await stop;
     expect([w.campaigns(), w.riskEvents(), w.reputationEvents()]).toEqual([[], [], []]);
+  });
+});
+
+describe('after a stop', () => {
+  it('during the decision: no graph write follows', async () => {
+    const graph = { ensureSchema: vi.fn(async () => {}), upsert: vi.fn(async () => {}) }; const w = await farmWorld({ farms: { graph } }); await w.store(testingRows('a'));
+    const g = gate(); const list = w.k3.stores.campaigns.listWhereIn.bind(w.k3.stores.campaigns); w.k3.stores.campaigns.listWhereIn = async (...a) => { await g.promise; return list(...a); };
+    const tick = w.farms.tick(); await new Promise(r => { setTimeout(r, 20); });
+    const stop = w.farms.stop(); g.open(); await Promise.all([tick, stop]);
+    expect([graph.ensureSchema.mock.calls.length, graph.upsert.mock.calls.length, w.campaigns()]).toEqual([0, 0, []]);
+  });
+  it('during the graph\'s schema: no row is written', async () => {
+    const g = gate(); const graph = { ensureSchema: vi.fn(() => g.promise), upsert: vi.fn(async () => {}) }; const w = await farmWorld({ farms: { graph } }); await w.store(testingRows('a'));
+    await w.farms.decide(); await vi.waitFor(() => expect(graph.ensureSchema).toHaveBeenCalled());
+    const stop = w.farms.stop(); g.open(); await stop;
+    expect(graph.upsert).not.toHaveBeenCalled();
+  });
+  it('during a scheduled tick: it is not scheduled again; the stop waits for a graph write', async () => {
+    const w = await farmWorld(); const g = gate(); let ticks = 0; w.farms._tick = async () => { ticks++; await g.promise; };
+    vi.useFakeTimers();
+    try {
+      w.farms.start(); await vi.advanceTimersByTimeAsync(30000); expect(ticks).toBe(1);
+      const stop = w.farms.stop(); g.open(); await stop;
+      await vi.advanceTimersByTimeAsync(900000); expect([ticks, vi.getTimerCount()]).toEqual([1, 0]);
+    } finally { vi.useRealTimers(); }
+    const h = gate(); const other = await farmWorld(); other.farms.graphing = h.promise; let done = false;
+    const stop = other.farms.stop().then(() => { done = true; }); await new Promise(r => { setTimeout(r, 5); });
+    expect(done).toBe(false); h.open(); await stop;
   });
 });
 

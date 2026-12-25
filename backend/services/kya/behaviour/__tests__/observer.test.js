@@ -249,8 +249,9 @@ describe('late work', () => {
 describe('while the stream catches up', () => {
   it('rows are partial with a code of their own and give no numbers; the status says so; late ones that were not observed count too', async () => {
     const w = await k3World({ settled: false }); const all = []; for (let i = 0; i < 5; i++) all.push(await w.make());
-    expect(w.observer.status()).toMatchObject({ available: false, unavailableReason: 'stream_catching_up' });
+    expect(w.observer.status()).toMatchObject({ available: false, unavailableReason: 'waiting_for_traffic', lateEvents: 0 });
     expect(Object.keys(await w.ask(all[0]))).toEqual(K2_KEYS);
+    expect(w.observer.status()).toMatchObject({ available: false, unavailableReason: 'stream_catching_up' });
     expect(w.behaviour()).toMatchObject([{ status: 'partial', codes: ['stream_catching_up'], decision: { base: 'allow' } }]);
     w.advance(60000);
     expect(w.observer.status()).toMatchObject({ available: true, unavailableReason: null });
@@ -262,6 +263,28 @@ describe('while the stream catches up', () => {
     w.advance(60000); expect(w.observer.status().available).toBe(true);
     w.observer.skippedNoBudget(new Date(w.clock() - 90000).toISOString());
     expect(Object.keys(await w.ask(all[4]))).toEqual(K2_KEYS);
+    expect(w.observer.status().lateEvents).toBe(2);
+  });
+  it('a late event tells of itself once: a redelivery that its row answers, or one that shares the work, withholds nobody\'s counts', async () => {
+    const w = await k3World(); const [late, ...others] = [await w.make(), await w.make(), await w.make()]; const ts = new Date(w.clock() - 90000).toISOString();
+    await Promise.all([w.ask(late, { ts }), w.ask(late, { ts })]);
+    expect(w.observer.status()).toMatchObject({ lateEvents: 1, unavailableReason: 'stream_catching_up' });
+    w.advance(60000); expect(w.observer.status().available).toBe(true);
+    await w.ask(late, { ts });
+    expect(w.observer.status()).toMatchObject({ lateEvents: 1, repeated: 1, available: true });
+    expect(Object.keys(await w.ask(others[0]))).toEqual([...K2_KEYS, ...NUMBERS]);
+    // when nobody can tell whether it has a row, it counts as new
+    const get = w.k3.stores.behaviour.get; w.k3.stores.behaviour.get = async () => { throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); };
+    await w.ask(others[1], { ts }); w.k3.stores.behaviour.get = get;
+    expect(w.observer.status()).toMatchObject({ lateEvents: 2, available: false });
+    const put = w.k3.stores.behaviour.put; w.k3.stores.behaviour.put = async () => { throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); };
+    await w.ask(await w.make(), { ts }); w.k3.stores.behaviour.put = put;   // counted, and then its row fails
+    expect(w.observer.status().lateEvents).toBe(3);
+  });
+  it('only late events since the start: catching up, not waiting; the counter shows a producer whose clock is behind', async () => {
+    const w = await k3World({ settled: false });
+    for (let i = 0; i < 3; i++) { await w.ask(await w.make(), { ts: new Date(w.clock() - 61000).toISOString() }); w.advance(120000); }
+    expect(w.observer.status()).toMatchObject({ available: false, unavailableReason: 'stream_catching_up', lateEvents: 3 });
   });
 });
 

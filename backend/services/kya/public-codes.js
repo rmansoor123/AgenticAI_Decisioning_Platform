@@ -29,7 +29,7 @@ export const KYA_CODES = Object.freeze([
   // page scan and hijack signals
   'scan_unavailable', 'scan_result_invalid', 'hijack_config_invalid',
   // behaviour and reputation
-  'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'event_out_of_time', 'stream_catching_up', 'observer_stuck', 'skipped_no_budget',
+  'purchase_invalid', 'observer_timeout', 'observer_overloaded', 'observer_expired', 'behaviour_rows_pending', 'counters_unavailable', 'counter_capped', 'facts_unavailable', 'principal_missing', 'event_out_of_time', 'stream_catching_up', 'waiting_for_traffic', 'observer_stuck', 'skipped_no_budget',
   'counts_invalid', 'facts_invalid', 'overloaded', 'timeout', 'ts_invalid', 'behaviour_config_invalid', 'reputation_config_invalid', 'reputation_code_unknown',
   // farms and their graph
   'farm_config_invalid', 'graph_row_invalid', 'graph_delete_incomplete', 'graph_nodes_left', 'neo4j_unavailable', 'neo4j_timeout', 'neo4j_error',

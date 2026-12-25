@@ -130,7 +130,10 @@ describe('events out of time order', () => {
     let now = NOW; const { counters } = world({ clock: () => now, settled: false }); let n = 0;
     const ask = (lagMs = 0, over = {}) => counters.observe(row(0, { checkoutId: `CHK-S${n++}`, ts: new Date(now - lagMs).toISOString(), ...over }));
     const state = async (...a) => { const r = await ask(...a); return r.catchingUp ? 'withheld' : r.outOfTime ? 'late' : 'given'; };
+    expect([counters.waiting(), counters.lateEvents()]).toEqual([true, 0]);
+    counters.arrived('no time'); expect(counters.waiting()).toBe(true);
     expect(await state(70000)).toBe('late');
+    expect([counters.waiting(), counters.lateEvents()]).toEqual([false, 1]);
     expect(await state(-70000)).toBe('late');   // one from the future does not start the minute
     now += 3600e3; expect(await state()).toBe('withheld');   // the first on time, however long after the late one
     now += 59999; expect(await state()).toBe('withheld');
