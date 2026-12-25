@@ -8,6 +8,7 @@ import { registryEvent, KyaPublisher } from '../events.js';
 import { ingressStatus } from '../ingress.js';
 import { RedisNonceStore } from '../nonce-store.js';
 import { RateLimiter } from '../rate-limit.js';
+import { LiabilityService } from '../liability/service.js';
 import { KyaVerifier } from '../verifier.js';
 import * as view from '../status-view.js';
 import { k3World } from './helpers/k3-world.js';
@@ -285,7 +286,7 @@ describe('the open status', () => {
   const LISTS = Object.entries(view).filter(([k]) => k.endsWith('_STATUS_KEYS'));
   const throwing = (code) => ({ status: () => { throw Object.assign(new Error('x'), { code }); } });
   it('a component whose status() fails says so, whichever it is; the message or a non-code is not repeated', () => {
-    expect(LISTS).toHaveLength(14);
+    expect(LISTS).toHaveLength(15);
     for (const [name, keys] of LISTS) {
       expect(componentStatus({ enabled: true, reason: null }, throwing('boom'), keys), name).toMatchObject({ statusError: 'dependency_error' });
       expect(componentStatus({ enabled: true, reason: null }, throwing('BYR-X secret'), keys), name).toMatchObject({ statusError: 'dependency_error' });
@@ -299,7 +300,8 @@ describe('the open status', () => {
       [new KyaVerifier({}).status(), view.VERIFIER_STATUS_KEYS], [new RedisNonceStore({}).status(), view.NONCE_STATUS_KEYS], [new RateLimiter({ limits }).status(), view.RATE_STATUS_KEYS],
       [new KyaPublisher().status(), view.PUBLISHER_STATUS_KEYS], [new KyaStreamMonitor({}).status(), view.MONITOR_STATUS_KEYS], [{ enabled: true, reason: null, ...ingressStatus() }, view.INGRESS_STATUS_KEYS],
       [k2World().verification.status(), view.VERIFICATION_STATUS_KEYS], [k2World().settlement.status(), view.SETTLEMENT_STATUS_KEYS],
-      [{ enabled: true, reason: null, ...k3.observer.status() }, view.INTELLIGENCE_STATUS_KEYS], [k3.reputation.status(), view.REPUTATION_STATUS_KEYS], [{ ...k3.k3.farms.status(), lastTickAt: '2026-12-24T12:00:00.000Z' }, view.FARM_STATUS_KEYS]
+      [{ enabled: true, reason: null, ...k3.observer.status() }, view.INTELLIGENCE_STATUS_KEYS], [k3.reputation.status(), view.REPUTATION_STATUS_KEYS], [{ ...k3.k3.farms.status(), lastTickAt: '2026-12-24T12:00:00.000Z' }, view.FARM_STATUS_KEYS],
+      [{ enabled: true, reason: null, ...new LiabilityService({}).status(), lastFailureCode: 'kya_store_timeout' }, view.LIABILITY_STATUS_KEYS]
     ];
     for (const [status, keys] of real) expect(Object.keys(whitelist(status, keys)).sort()).toEqual(Object.keys(status).sort());
     expect(whitelist({ dropped: 3 }, view.PUBLISHER_STATUS_KEYS)).toEqual({ dropped: 3 });

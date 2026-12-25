@@ -27,7 +27,7 @@ const STEPS = {
   analystApi: /^app\.use\('\/api\/kya', createKyaAnalystRouter\(\{ getRuntime: getKyaRuntime, getReviewerStore: \(\) => governanceFor\(getSafetyRuntime\(\)\)\?\.reviewers \?\? null \}\)\);/m,
   api: /^app\.use\('\/api\/kya', createKyaRouter\(\{ getRuntime: getKyaRuntime \}\)\);/m,
   paymentsBoot: /^await startPaymentsServices\(\{/m,
-  boot: /^await startKyaServices\(\{ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime \}\);/m,
+  boot: /^await startKyaServices\(\{ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, disputeReader: createAgentDisputeReader\(\{ getDb: getDbOps \}\) \}\);/m,
   notFound: /^app\.use\(\(req, res\) => \{\n {2}res\.status\(404\)/m,
   sigterm: /^process\.on\('SIGTERM', async \(\) => \{/m,
   stop: /^ {2}await stopKyaServices\(\);/m,
@@ -71,7 +71,7 @@ describe('gateway KYA wiring', () => {
       expect(misplaced(`${without(step)}\n${line(step)}`).length, step).toBeGreaterThan(0);
       expect(misplaced(`${server}\n${line(step)}`), step).toContain(step);
     }
-    for (const arg of ['getStreaming: getStreamingBackend, ', 'getStreamingBackendType, ', ', getSafetyRuntime']) expect(misplaced(without('boot', line('boot').replace(arg, ''))), arg).toContain('boot');
+    for (const arg of ['getStreaming: getStreamingBackend, ', 'getStreamingBackendType, ', ', getSafetyRuntime', ', disputeReader: createAgentDisputeReader({ getDb: getDbOps })']) expect(misplaced(without('boot', line('boot').replace(arg, ''))), arg).toContain('boot');
   });
   it('no parser or router comes between the CORS policy and the parsers', () => {
     const mounts = [...server.matchAll(/^(?:app\.(?:use|get|post|put|patch|delete|all)|mountJsonParsers)\(.*$/gm)].map(m => m[0]);

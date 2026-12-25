@@ -2,20 +2,22 @@
 // stops it before the first delete.
 import { describe, it, expect } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
-import { cleanupRun, countRunRows, countPaymentsRows, RUN_TABLES, K2_RUN_TABLES, K3_RUN_TABLES } from '../simulator/cleanup.js';
+import { cleanupRun, countRunRows, countPaymentsRows, RUN_TABLES, K2_RUN_TABLES, K3_RUN_TABLES, K4_RUN_TABLES } from '../simulator/cleanup.js';
 import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
 import { KYA_K3_TABLES } from '../k3-tables.js';
+import { KYA_K4_TABLES } from '../k4-tables.js';
 
-const ALL = [...RUN_TABLES, ...K2_RUN_TABLES, ...K3_RUN_TABLES];
+const ALL = [...RUN_TABLES, ...K2_RUN_TABLES, ...K3_RUN_TABLES, ...K4_RUN_TABLES];
 const N = ALL.length;
 const seed = (db, runId, simulated = true, tag = runId) => Promise.all(ALL.map(([t, pk, idf], i) => db.insert(t, pk, `${tag}-${i}`, { [idf]: `${tag}-${i}`, runId, simulated, ...(t === 'risk_events' ? { domain: 'kya' } : {}), ...(t === 'kya_campaigns' ? { runIds: [runId] } : {}) })));
 const rowsIn = (db) => ALL.map(([t]) => db.tables.get(t)?.size ?? 0);
 const deletes = (db) => db.calls.filter(c => c.op === 'delete').length;
 describe('KYA cleanup by runId', () => {
-  it('covers the seven K1 tables, the three K2 and three K3 tables and the risk events, and only the run', async () => {
+  it('covers the seven K1 tables, the three K2 and three K3 tables, the K4 one and the risk events, and only the run', async () => {
     expect(RUN_TABLES.map(r => r[0]).sort()).toEqual(Object.keys(KYA_TABLES).sort());
     expect(K2_RUN_TABLES.map(r => r[0]).sort()).toEqual([...Object.keys(KYA_K2_TABLES), 'risk_events'].sort());
     expect(K3_RUN_TABLES.map(r => r[0]).sort()).toEqual(Object.keys(KYA_K3_TABLES).sort());
+    expect(K4_RUN_TABLES.map(r => r[0])).toEqual(Object.keys(KYA_K4_TABLES));
     const db = fakeQueryDb();
     await seed(db, 'KSIM-1_20261221T1200'); await seed(db, 'KSIM-3030_20261221T1300');
     await db.insert('pay_checkouts', 'checkout_id', 'CHK-1', { checkoutId: 'CHK-1', runId: 'KSIM-1_20261221T1200', simulated: true });
@@ -200,6 +202,6 @@ describe('KYA cleanup by runId', () => {
   it('the rows a farm is found from go first, so that a tick during the cleanup finds nothing new', async () => {
     const runId = 'KSIM-1_20261221T1200'; const db = fakeQueryDb(); await seed(db, runId);
     await cleanupRun({ getDb: () => db, runId });
-    expect(db.calls.find(c => c.op === 'delete').table).toBe('kya_behaviour');
+    expect(db.calls.filter(c => c.op === 'delete').slice(0, 2).map(c => c.table)).toEqual(['kya_liability', 'kya_behaviour']);   // a farm is not found from a case
   });
 });

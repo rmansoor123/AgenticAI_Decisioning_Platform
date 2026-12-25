@@ -151,6 +151,6 @@ describe('gateway wiring (text only; the gateway is never started)', () => {
   const src = readFileSync(new URL('../../../gateway/server.js', import.meta.url), 'utf8');
   it('imports the simulated issuer decider and injects it into startPaymentsServices', () => {
     expect(src).toContain("import { createSimulatedIssuerDecider } from '../services/payments/simulator/issuer-decision.js';");
-    expect(src).toMatch(/await startPaymentsServices\(\{[^}]*createIssuerDecider: createSimulatedIssuerDecider \}\);/);
+    expect(src).toMatch(/await startPaymentsServices\(\{.*createIssuerDecider: createSimulatedIssuerDecider \}\);/);
   });
 });

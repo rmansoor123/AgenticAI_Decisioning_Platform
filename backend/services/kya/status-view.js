@@ -88,6 +88,12 @@ export const FARM_STATUS_KEYS = Object.freeze({
 export const MODEL_STATUS_KEYS = Object.freeze({
   statusError: 'failure', enabled: 'bool', reason: 'reason', version: 'code', scored: 'count', unavailable: 'count', abandoned: 'count', codes: 'counts', lastFailureCode: 'failure', breaker: 'code', scoreMs: 'latency'
 });
+/** Plan K4. `proposed`, `refreshed`: cases made, and proposals that followed new evidence; `adopted`: postings that had landed and that the sweep entered;
+ *  `attention`: flags set. */
+export const LIABILITY_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'reason', statusError: 'failure', proposed: 'count', refreshed: 'count', confirmed: 'count', recovered: 'count', reversed: 'count', reopened: 'count', adopted: 'count', attention: 'count',
+  riskEventsFailed: 'count', sweeps: 'count', sweepFailed: 'count', lastFailureCode: 'failure'
+});
 /** The detector and its page scanner as one component, or null without them. */
 export function hijackStatus({ hijack = null, scanner = null } = {}) {
   if (!hijack && !scanner) return null;

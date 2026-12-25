@@ -331,7 +331,7 @@ async function removeRun() {
     await sleep(LOG_SETTLE_MS);
     let stuck = null;
     try {
-      for (const [t, n] of Object.entries(await cleanupRun({ getDb: getDbOps, runId: RUN_ID }))) deleted[t] = (deleted[t] ?? 0) + n;
+      for (const [t, n] of Object.entries(await cleanupRun({ getDb: getDbOps, runId: RUN_ID, hasher }))) deleted[t] = (deleted[t] ?? 0) + n;
     } catch (err) {
       if (err?.code !== 'cleanup_stuck') throw err;
       stuck = err;

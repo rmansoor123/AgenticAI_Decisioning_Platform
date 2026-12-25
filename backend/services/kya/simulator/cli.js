@@ -49,7 +49,7 @@ export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens 
                       into the run's minutes, so every principal is new; the output says commerce.compressed
   --reviewer-tokens   two files, each holding one per-reviewer token (npm run safety:reviewers); the analyst steps need two reviewers
   --dry-run           plan and print the counts; no DB, no HTTP
-  --cleanup RUN       count, then delete the run's rows from the kya_* tables and its kya risk events; rows Payments made of the
+  --cleanup RUN       count, then delete the run's rows from the kya_* tables, its kya risk events and the reserve postings of its operators; rows Payments made of the
                       run are only counted: exit 3 and the command that removes them
   --include-kept      allow --cleanup of a kept run (seeds ${KEPT_SEEDS.join(', ')})
   --status RUN        print the run's row counts per table
@@ -144,7 +144,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
       const left = Object.keys(paymentsRows).length > 0;
       out(JSON.stringify({ runId, rows, ...(left ? { paymentsRows } : {}) }));
       if (opts.mode !== 'cleanup') return 0;
-      out(JSON.stringify({ runId, deleted: await cleanupRun({ getDb, runId, includeKept: opts.includeKept }) }));
+      out(JSON.stringify({ runId, deleted: await cleanupRun({ getDb, runId, hasher: createKeyedHasher(key.secret), includeKept: opts.includeKept }) }));
       if (!left) return 0;
       err(`payments_rows_left: ${counted(paymentsRows)}; run: npm run payments:simulate -- --cleanup ${runId}`);
       return 3;

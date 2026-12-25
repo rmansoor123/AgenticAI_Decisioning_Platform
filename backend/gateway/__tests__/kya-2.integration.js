@@ -62,6 +62,7 @@ import { awaitSettlement, failureOfK2, floorOfK2, scoreStoredK2Run, summaryOfK2 
 import { problemCounts, LOG_SETTLE_MS } from '../../services/kya/simulator/score.js';
 import { KEPT_SEEDS } from '../../services/kya/simulator/seed-rules.js';
 import { cleanupRun as cleanupKya, countRunRows as countKya, countPaymentsRows, RUN_TABLES, K2_RUN_TABLES } from '../../services/kya/simulator/cleanup.js';
+import { createKeyedHasher } from '../../agents/core/agent-identity/hashing.js';
 import { assertKyaPortClosed, assertKyaGatewayStopped, kafkaGroupOf } from '../../services/kya/__tests__/helpers/gateway-guard.js';
 import { createPaymentsIngestion } from '../../services/payments/ingestion.js';
 import { createPaymentsRiskRouter } from '../../services/payments/api.js';
@@ -370,7 +371,7 @@ async function removeRun() {
     let stuck = null;
     for (const clean of [cleanupPayments, cleanupKya]) {   // Payments first: its cleanup is the one that finds rows by checkout
       try {
-        for (const [t, n] of Object.entries(await clean({ getDb: getDbOps, runId: RUN_ID }))) deleted[t] = (deleted[t] ?? 0) + n;
+        for (const [t, n] of Object.entries(await clean({ getDb: getDbOps, runId: RUN_ID, hasher: createKeyedHasher(KYA_KEY) }))) deleted[t] = (deleted[t] ?? 0) + n;
       } catch (err) {
         if (err?.code !== 'cleanup_stuck') throw err;
         stuck = err;

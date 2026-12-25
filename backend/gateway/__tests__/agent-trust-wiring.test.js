@@ -11,7 +11,7 @@ import { createTrustResolver } from '../../services/kya/trust-resolver.js';
 import { newRequestId, checkoutIdFor } from '../../services/kya/ids.js';
 
 const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
-const LINE = /^await startPaymentsServices\(\{.* getAgentTrust: (\(q\) => .+? \?\? null), createIssuerDecider: /m;
+const LINE = /^await startPaymentsServices\(\{.* getAgentTrust: (\(q\) => .+? \?\? null), agentEvidence: /m;
 /** The resolver exactly as server.js writes it. */
 const gatewayResolver = (getKyaRuntime) => new Function('getKyaRuntime', `return ${LINE.exec(server)[1]};`)(getKyaRuntime);
 

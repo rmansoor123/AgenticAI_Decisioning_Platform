@@ -5,11 +5,13 @@ import { safeErrorCode } from './constants.js';
 import { publicReason } from './public-codes.js';
 import { isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
 import { isMissingK3Table } from './k3-tables.js';
+import { isMissingKyaK4Table } from './k4-tables.js';
 
 const LOG_EVERY_MS = 60000;
 const MIGRATION = 'migration_030_missing';
 const MIGRATION_K2 = 'migration_031_missing';
 const MIGRATION_K3 = 'migration_032_missing';
+const MIGRATION_K4 = 'migration_033_missing';
 
 /** Its message is the answer: fixed texts only, never the refused value. */
 export class BadRequest extends Error {}
@@ -40,6 +42,7 @@ export function createAnswers({ log = (m) => console.warn(m) } = {}) {
     if (isMissingKyaTable(err) || (err instanceof ApiError && err.code === MIGRATION)) return answer(503, MIGRATION, { migrationRequired: true });
     if (isMissingKyaK2Table(err)) return answer(503, MIGRATION_K2, { code: MIGRATION_K2, migrationRequired: true });   // K2 routes only: K1 has no such table
     if (isMissingK3Table(err) || (err instanceof ApiError && err.code === MIGRATION_K3)) return answer(503, MIGRATION_K3, { code: MIGRATION_K3, migrationRequired: true });
+    if (isMissingKyaK4Table(err) || (err instanceof ApiError && err.code === MIGRATION_K4)) return answer(503, MIGRATION_K4, { code: MIGRATION_K4, migrationRequired: true });
     if (err instanceof ApiError) return answer(err.status, err.code);
     report(err);
     return err?.code === 'kya_store_timeout' ? answer(503, 'kya_store_timeout') : answer(500, 'kya_error');

@@ -384,6 +384,8 @@ import { startPaymentsServices, stopPaymentsServices } from '../services/payment
 import { createPaymentsRiskRouter } from '../services/payments/api.js';
 import { createPaymentsIntelligenceRouter } from '../services/payments/intelligence/api.js';
 import { getPaymentsRuntime } from '../services/payments/runtime.js';
+import { createAgentDisputeReader } from '../services/payments/disputes/agent-dispute-view.js';
+import { createAgentEvidencePort } from './agent-evidence-port.js';
 import { startKyaServices, stopKyaServices } from '../services/kya/boot.js';
 import { registerKyaPack } from '../services/kya/policies/register-pack.js';
 import { getKyaRuntime } from '../services/kya/runtime.js';
@@ -1251,12 +1253,14 @@ await startAtoServices({ getDb: getDbOps, getStreaming: getStreamingBackend, get
 // PAYMENTS_PREVENTION=false or migration 027 missing -> OFF). The grey-zone agent runs only with PAYMENTS_AGENT_REVIEW=true.
 // P3: disputes (Kafka payments.disputes, deadline sweep, ledger postings, ATO funds_lost mirror; PAYMENTS_DISPUTES=false or migration 028 missing -> OFF). The representment drafter runs only with PAYMENTS_DISPUTE_DRAFTER=true.
 // KYA K2: a checkout with an agentRequestRef asks KYA for its trust result (KYA starts after Payments: read per call).
-await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getAgentTrust: (q) => getKyaRuntime()?.agentTrust?.resolve(q) ?? null, createIssuerDecider: createSimulatedIssuerDecider });
+// K4: a dispute on an agent's purchase asks KYA for its evidence; while KYA is off or starting the port throws, and Payments tries again.
+await startPaymentsServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, getAgentTrust: (q) => getKyaRuntime()?.agentTrust?.resolve(q) ?? null, agentEvidence: createAgentEvidencePort({ getRuntime: getKyaRuntime }), createIssuerDecider: createSimulatedIssuerDecider });
 // Know Your Agent K1 (docs/superpowers/specs/2026-12-19-know-your-agent-design.md): operator registry, agent keys, signed
 // agent ingress (RFC 9421-shaped Ed25519, Redis replay store), principal-signed mandates, private kya.* topics and the KYA
 // ingestion monitor. Never blocks boot: KYA_HASH_KEY missing / malformed or migration 030 missing -> KYA OFF with a code on
 // GET /api/kya/status. Payments reads its trust results (getAgentTrust above). The ingress is OFF unless KYA_INGRESS_ENABLED=true.
-await startKyaServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime });
+// K4: its liability cases read Payments' disputes through the reader (KYA_LIABILITY=false or migration 033 missing -> only they are OFF).
+await startKyaServices({ getDb: getDbOps, getStreaming: getStreamingBackend, getStreamingBackendType, getSafetyRuntime, disputeReader: createAgentDisputeReader({ getDb: getDbOps }) });
 
 // Observability
 app.use('/api/observability', observabilityRouter);

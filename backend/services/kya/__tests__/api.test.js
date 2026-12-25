@@ -383,7 +383,12 @@ describe('open routes show KYA codes only', () => {
   });
   it('the list holds every code the KYA modules raise', () => {
     const dir = new URL('../', import.meta.url);
-    const source = readdirSync(dir).filter(f => f.endsWith('.js')).map(f => readFileSync(new URL(f, dir), 'utf8')).join('\n');
+    const read = (at) => readdirSync(at).filter(f => f.endsWith('.js')).map(f => readFileSync(new URL(f, at), 'utf8')).join('\n');
+    const source = read(dir);
+    // every refusal and flag of the liability part, whatever it ends in
+    const liability = [...read(new URL('liability/', dir)).matchAll(/\b(?:fault|refuse|off|KyaError|_flag|ApiError)\((?:row, )?'([a-z0-9_]+)'/g)].map(m => m[1]);
+    expect(new Set(liability).size).toBeGreaterThan(30);
+    expect([...new Set(liability)].filter(c => publicCode(c) !== c)).toEqual([]);
     const raised = [...source.matchAll(/(?:\b(?:fault|refuse|_unavailable)\(|\bcode: |, )'([a-z]+(?:_[a-z0-9]+)*_(?:invalid|unknown|missing|incomplete|timeout|unavailable|reply|error|synthetic))'/g)].map(m => m[1]);
     expect(new Set(raised).size).toBeGreaterThan(20);
     expect([...new Set(raised)].filter(c => publicCode(c) !== c)).toEqual([]);

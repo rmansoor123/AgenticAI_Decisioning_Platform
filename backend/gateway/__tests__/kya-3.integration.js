@@ -62,6 +62,7 @@ import { awaitSettlement } from '../../services/kya/simulator/score-k2.js';
 import { LOG_SETTLE_MS } from '../../services/kya/simulator/score.js';
 import { KEPT_SEEDS } from '../../services/kya/simulator/seed-rules.js';
 import { cleanupRun as cleanupKya, countRunRows as countKya, RUN_TABLES, K2_RUN_TABLES, K3_RUN_TABLES } from '../../services/kya/simulator/cleanup.js';
+import { createKeyedHasher } from '../../agents/core/agent-identity/hashing.js';
 import { assertKyaPortClosed, assertKyaGatewayStopped, kafkaGroupOf } from '../../services/kya/__tests__/helpers/gateway-guard.js';
 import { createPaymentsIngestion } from '../../services/payments/ingestion.js';
 import { PAYMENTS_TABLES, PREVENTION_TABLES, DISPUTE_TABLES, INTELLIGENCE_TABLES } from '../../services/payments/tables.js';
@@ -318,7 +319,7 @@ async function removeRun() {
     await sleep(LOG_SETTLE_MS);
     let stuck = null;
     for (const clean of [cleanupPayments, cleanupKya]) {
-      try { for (const [t, n] of Object.entries(await clean({ getDb: getDbOps, runId: RUN_ID }))) deleted[t] = (deleted[t] ?? 0) + n; } catch (err) { if (err?.code !== 'cleanup_stuck') throw err; stuck = err; }
+      try { for (const [t, n] of Object.entries(await clean({ getDb: getDbOps, runId: RUN_ID, hasher: createKeyedHasher(KYA_KEY) }))) deleted[t] = (deleted[t] ?? 0) + n; } catch (err) { if (err?.code !== 'cleanup_stuck') throw err; stuck = err; }
     }
     // the KYA cleanup leaves the counters to their TTL; this suite removes its own
     const keys = await counterKeys();

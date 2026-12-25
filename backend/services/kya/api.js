@@ -5,7 +5,8 @@
 // principal), the request log (codes); K2: the verifications of agent checkouts (paged by a cursor), one with its actions, and
 // the actions (without migration 031: 503 migration_031_missing, the K1 routes go on). Strict query validation (a repeated parameter arrives as an array: 400), codes-only
 // errors, KYA OFF -> 503 with its reason (migration missing -> migrationRequired). K3 (plan Task 8a): farms, one farm, one operator's
-// reputation (farms-api.js) and the committed benchmark reports; 503 migration_032_missing without 032. Read-only: the analyst
+// reputation (farms-api.js) and the committed benchmark reports; 503 migration_032_missing without 032. K4 (plan Task 4): the liability cases, one
+// case and their sums (liability/views.js); 503 migration_033_missing without 033. Read-only: the analyst
 // mutations live in analyst-api.js. No WebSocket event.
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
@@ -19,10 +20,12 @@ import { buildKyaOverview, OVERVIEW_HOURS, REQUEST_SCAN } from './overview.js';
 import { intelligenceOf, listFarms, readFarm, readReputation } from './farms-api.js';
 import { benchmarkReports } from './benchmark-reports.js';
 import { CAMPAIGN_STATUSES, FARM_ID_RE } from './k3-tables.js';
+import { LIABILITY_STATUSES, LIABILITY_ID_RE } from './k4-tables.js';
+import { CASES_PER_PAGE, liabilityOf, listCases, readCase, summarise } from './liability/views.js';
 import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
 import {
   componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
-  VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS, INTELLIGENCE_STATUS_KEYS, REPUTATION_STATUS_KEYS, FARM_STATUS_KEYS, MODEL_STATUS_KEYS
+  VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS, INTELLIGENCE_STATUS_KEYS, REPUTATION_STATUS_KEYS, FARM_STATUS_KEYS, MODEL_STATUS_KEYS, LIABILITY_STATUS_KEYS
 } from './status-view.js';
 
 export const OVERVIEW_TTL_MS = 20000;
@@ -44,9 +47,9 @@ const pathId = (req, name, re) => { const id = req.params[name]; if (typeof id !
 const operatorIdOf = (req) => pathId(req, 'operatorId', OPERATOR_ID_RE);
 /** Where a page of verifications ended: `<ts>_<verificationId>` of its last row. New rows do not move the pages after it. */
 const cursorOf = (v) => `${v.ts}_${v.verificationId}`;
-const cursorQ = (q) => param(q, 'cursor', null, '', (s) => {
-  const at = s.indexOf('_'); const c = { ts: s.slice(0, at), verificationId: s.slice(at + 1) };
-  return at > 0 && TS_RE.test(c.ts) && Number.isFinite(Date.parse(c.ts)) && VERIFICATION_ID_RE.test(c.verificationId) ? c : undefined;
+const cursorQ = (q, time, id, re) => param(q, 'cursor', null, '', (s) => {
+  const at = s.indexOf('_'); const c = { [time]: s.slice(0, at), [id]: s.slice(at + 1) };
+  return at > 0 && TS_RE.test(c[time]) && Number.isFinite(Date.parse(c[time])) && re.test(c[id]) ? c : undefined;
 });
 
 /** Newest first by `at`, ties by id. */
@@ -75,7 +78,8 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
       monitor: componentStatus(rt?.monitorStatus, rt?.monitor ?? null, MONITOR_STATUS_KEYS, report),
       verification: componentStatus(rt?.verificationStatus, rt?.services?.verification ?? null, VERIFICATION_STATUS_KEYS, report), settlement: part(rt?.services?.settlement, SETTLEMENT_STATUS_KEYS),
       hijack: componentStatus(rt?.verificationStatus, hijackStatus(rt?.services ?? {}), HIJACK_STATUS_KEYS, report),
-      intelligence: componentStatus(rt?.intelligenceStatus, rt?.intelligence?.observer ?? null, INTELLIGENCE_STATUS_KEYS, report), reputation: part(rt?.intelligence?.reputation, REPUTATION_STATUS_KEYS), farms: part(rt?.intelligence?.farms, FARM_STATUS_KEYS), model: part(rt?.intelligence?.model, MODEL_STATUS_KEYS)
+      intelligence: componentStatus(rt?.intelligenceStatus, rt?.intelligence?.observer ?? null, INTELLIGENCE_STATUS_KEYS, report), reputation: part(rt?.intelligence?.reputation, REPUTATION_STATUS_KEYS), farms: part(rt?.intelligence?.farms, FARM_STATUS_KEYS), model: part(rt?.intelligence?.model, MODEL_STATUS_KEYS),
+      liability: componentStatus(rt?.liabilityStatus, rt?.liability?.service ?? null, LIABILITY_STATUS_KEYS, report)
     };
   });
 
@@ -155,7 +159,7 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const hours = intQ(req.query, 'hours', 24, 1, OVERVIEW_HOURS.at(-1));
     const result = enumQ(req.query, 'result', null, TRUST_RESULTS);
     const minLevel = intQ(req.query, 'minLevel', 0, 0, 3);
-    const cursor = cursorQ(req.query);
+    const cursor = cursorQ(req.query, 'ts', 'verificationId', VERIFICATION_ID_RE);
     const limit = intQ(req.query, 'limit', 50, 1, PAGE_MAX);
     const byTime = newestFirst('ts', 'verificationId');
     const w = await storesOf().verifications.listSince(sinceIso(hours), REQUEST_SCAN);
@@ -212,6 +216,22 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
       model = { cards: found.cards.map(c => Object.fromEntries(CARD.filter(k => c[k] !== undefined).map(k => [k, c[k]]))), unavailable: found.unavailable };
     } catch (err) { report(err); }
     return { reports: benchmarkReports(), model };
+  });
+
+  // K4 (plan Task 4), read only
+  get('/liability', admin, (req) => {
+    const status = enumQ(req.query, 'status', null, LIABILITY_STATUSES);
+    const attention = enumQ(req.query, 'attention', null, ['true', 'false']);
+    const after = cursorQ(req.query, 'createdAt', 'liabilityId', LIABILITY_ID_RE);
+    const limit = intQ(req.query, 'limit', CASES_PER_PAGE, 1, CASES_PER_PAGE);
+    return listCases({ ...liabilityOf(getRuntime), status, attention: attention === null ? null : attention === 'true', after, limit });
+  });
+
+  get('/liability/summary', admin, () => summarise(liabilityOf(getRuntime)));
+
+  get('/liability/:liabilityId', admin, (req) => {
+    const liabilityId = pathId(req, 'liabilityId', LIABILITY_ID_RE);
+    return readCase({ ...liabilityOf(getRuntime), liabilityId, nowMs: now() });
   });
 
   router.use(undecodablePath(fail));

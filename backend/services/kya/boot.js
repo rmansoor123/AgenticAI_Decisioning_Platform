@@ -9,7 +9,9 @@
 // is off alone: disabled_by_env (KYA_VERIFICATION=false), migration_031_missing, db_probe_failed:<code>, start_failed:<code> or
 // monitor_off. Behaviour and reputation (plan K3) need the verification and migration 032 and are off alone too (the farm job with them): disabled_by_env
 // (KYA_INTELLIGENCE=false), verification_off, migration_032_missing, db_probe_failed:<code> or config_invalid:<code>. Farms are found without Neo4j; their graph
-// needs GRAPH_BACKEND=neo4j. The model kya-risk-v1 needs TRITON_URL and its placed file; without them the rows have no score and nothing else changes. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
+// needs GRAPH_BACKEND=neo4j. Liability (plan K4) needs only the core, migration 033 and a reader of Payments' disputes (`disputeReader`, passed in by the gateway) and is
+// off alone: disabled_by_env (KYA_LIABILITY=false), dispute_reader_missing, migration_033_missing, db_probe_failed:<code> or config_invalid:<code>; the agent evidence for Payments
+// (runtime.liability.evidence) is there in the first four cases too. The model kya-risk-v1 needs TRITON_URL and its placed file; without them the rows have no score and nothing else changes. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
 import { readFileSync } from 'fs';
 import { resolveKyaHashKey } from './hash-key.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
@@ -42,7 +44,7 @@ async function probeTables(db, tables) { for (const [table, pk] of Object.entrie
 
 function offRuntime(reason) {
   const coreOff = () => ({ enabled: false, reason: 'core_off' });
-  return { coreStatus: { enabled: false, reason }, ingressStatus: coreOff(), monitorStatus: coreOff(), verificationStatus: coreOff(), intelligenceStatus: coreOff(), intelligence: null, agentTrust: null, verifier: null, services: null, monitor: null, publisher: null, nonceStore: null, rateLimiter: null };
+  return { coreStatus: { enabled: false, reason }, ingressStatus: coreOff(), monitorStatus: coreOff(), verificationStatus: coreOff(), intelligenceStatus: coreOff(), intelligence: null, liabilityStatus: coreOff(), liability: null, agentTrust: null, verifier: null, services: null, monitor: null, publisher: null, nonceStore: null, rateLimiter: null };
 }
 
 /** The start in flight: { promise, cancelled }. A stop cancels it, so that it no longer starts the monitor. */
@@ -67,9 +69,9 @@ const redisReady = (runtime) => { try { return runtime.nonceStore.status().avail
 async function start(mine, { env = process.env, log = console.log, ...deps }) {
   const say = quiet(log);
   const runtime = await compose(mine, { env, ...deps }).catch((err) => offRuntime(`start_failed:${safeErrorCode(err)}`));
-  const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor, verificationStatus: verification, intelligenceStatus: intelligence } = runtime;
+  const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor, verificationStatus: verification, intelligenceStatus: intelligence, liabilityStatus: liability } = runtime;
   if (!core.enabled) say(`[kya] OFF: ${core.reason}`);
-  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`}; verification ${verification.enabled ? 'on' : `OFF: ${verification.reason}`}; intelligence ${intelligence.enabled ? `on${modelNote(runtime)}` : `OFF: ${intelligence.reason}`})`);
+  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`}; verification ${verification.enabled ? 'on' : `OFF: ${verification.reason}`}; intelligence ${intelligence.enabled ? `on${modelNote(runtime)}` : `OFF: ${intelligence.reason}`}; liability ${liability.enabled ? 'on' : `OFF: ${liability.reason}`})`);
   return runtime;
 }
 /** Of a running K3: whether checkouts are scored, or why not. */
@@ -78,7 +80,7 @@ function modelNote({ intelligence }) {
   return model ? `, model ${model.enabled ? 'on' : `OFF: ${model.reason}`}` : '';
 }
 
-async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadNeo4j = () => import('../../graph/neo4j-client.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
+async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadLiability = () => import('./liability/boot.js'), disputeReader = null, loadNeo4j = () => import('../../graph/neo4j-client.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
   const step = (work) => withTimeout(Promise.resolve().then(work), stepTimeoutMs, 'kya_boot_timeout');
   const key = resolveKyaHashKey(env);
   if (!key.ok) return offRuntime(key.reason);
@@ -115,6 +117,8 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   Object.assign(runtime, { intelligence: k3.intelligence, intelligenceStatus: k3.status });
   Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores, verification: k2.verification, settlement: k2.settlement }));
   runtime.verificationStatus = k2.status;
+  const k4 = await buildLiability({ step, loadLiability, env, getDb, services: built.services, k2Off, disputeReader, getAudit: () => safety()?.audit ?? null, clock });
+  Object.assign(runtime, { liability: k4.liability, liabilityStatus: k4.status });
   if (k2.status.enabled) {   // without the monitor nothing would ever be verified
     if (runtime.monitor) runtime.services = { ...built.services, verification: k2.verification, settlement: k2.settlement };
     else runtime.verificationStatus = { enabled: false, reason: 'monitor_off' };
@@ -123,7 +127,16 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
     if (!runtime.verificationStatus.enabled) Object.assign(runtime, { intelligence: null, intelligenceStatus: { enabled: false, reason: 'verification_off' } });
     else if (!mine.cancelled) { runtime.intelligence.reputation.start(); runtime.intelligence.farms.start(); }
   }
+  if (runtime.liability?.service && !mine.cancelled) runtime.liability.service.start();
   return runtime;
+}
+
+/** Without migration 031 there are no verifications to read: the evidence then says that nobody looked for manipulation. */
+async function buildLiability({ step, loadLiability, k2Off, ...deps }) {
+  try {
+    const { startLiability } = await step(loadLiability);
+    return await startLiability({ ...deps, step, ...(k2Off === 'migration_031_missing' ? { verificationOf: async () => null } : {}) });
+  } catch (err) { return { liability: null, status: { enabled: false, reason: `config_invalid:${safeErrorCode(err)}` } }; }
 }
 
 /** Why verification cannot run (a reason), or null. Migration 031 is its own: K1 runs without it. */
@@ -192,6 +205,7 @@ export function stopKyaServices({ timeoutMs = STOP_TIMEOUT_MS, log = console.log
 async function stop(timeoutMs, say) {
   const until = performance.now() + timeoutMs;
   stopIntelligence(getKyaRuntime());   // takes no new checkout from here on; what is open is waited for at the end
+  stopLiability(getKyaRuntime());   // begins no further case
   getKyaRuntime()?.stopRedisReconnect?.();   // first, and without waiting: the gateway may close Redis next
   const work = async () => {
     if (job) { job.cancelled = true; await job.promise; }
@@ -209,7 +223,7 @@ async function stop(timeoutMs, say) {
     const code = safeErrorCode(err);
     say(`[kya] monitor stop failed: ${code}`);
     return code === 'stop_timeout' ? 'timeout' : 'failed';
-  } finally { await Promise.all([flushCounts(until, say), finishIntelligence(until, say)]); }
+  } finally { await Promise.all([flushCounts(until, say), finishIntelligence(until, say), finishLiability(until, say)]); }
 }
 
 /** Settles when the open checkouts have their rows and the steps of the reputation and the farm job are done; never rejects. */
@@ -226,6 +240,22 @@ async function finishIntelligence(until, say) {
     const leftMs = until - performance.now();
     if (leftMs >= 1) await withTimeout(done, leftMs, 'behaviour_rows_pending');
   } catch (err) { say(`[kya] last behaviour rows not confirmed: ${safeErrorCode(err)}`); }
+}
+
+/** Settles when the case the sweep is at is done; never rejects. The evidence can still be read. */
+function stopLiability(runtime) {
+  const service = runtime?.liability?.service;
+  if (!service) return Promise.resolve();
+  if (runtime.liabilityStatus?.enabled) runtime.liabilityStatus = { enabled: false, reason: 'stopped' };
+  return service.stop();
+}
+/** Waits for that in what the stop has left of its limit. Never throws. */
+async function finishLiability(until, say) {
+  try {
+    const done = stopLiability(getKyaRuntime());   // also that of a start that was still running
+    const leftMs = until - performance.now();
+    if (leftMs >= 1) await withTimeout(done, leftMs, 'liability_sweep_pending');
+  } catch (err) { say(`[kya] last liability case not confirmed: ${safeErrorCode(err)}`); }
 }
 
 /** Writes the last would-have counts and waits for them in what the stop has left of its limit. Never throws. */

@@ -1,11 +1,13 @@
 // backend/services/kya/simulator/cleanup.js — --cleanup <runId> (plan K1 R9, ruling 21): deletes a run's rows from the seven
-// K1 tables, the three K2 and three K3 tables (without migration 031 / 032 they hold nothing; a farm that also names another
-// run stops it) and risk_events (domain `kya` only) exhaustively (queryAllWhere). Everything is read and checked before the first delete: only a full simulator run
+// K1 tables, the three K2 and three K3 tables and the K4 one (without migration 031 / 032 / 033 they hold nothing; a farm that also names another
+// run stops it), the reserve postings of the run's operators in financial_ledger (found by the keyed hash of the operator's id, so
+// `hasher` must be KYA's; any other row under that hash stops it: foreign_row) and risk_events (domain `kya` only) exhaustively (queryAllWhere). Everything is read and checked before the first delete: only a full simulator run
 // id is accepted (never a prefix or an empty value), the kept runs need `includeKept`, a row of
 // another run in the answer stops it (foreign_row), a non-simulated row carrying the
 // run id stops it (not_simulated), and so does a row whose id does not lead back to a row of this run (row_id_mismatch). A
 // row that survives its delete stops it loudly (cleanup_stuck). Only KYA's own rows of this run are touched: the rows
-// Payments made from the run's checkouts are counted (countPaymentsRows) and left to its own cleanup; kept Payments / ATO runs, other KYA runs and rows without a run survive by construction. The run's nodes in Neo4j go last (GRAPH_BACKEND=neo4j; plan K3 Task 5); if that fails
+// Payments made from the run's checkouts are counted (countPaymentsRows) and left to its own cleanup, which goes second: a running gateway can
+// write a liability case again while the run's requests are still there (cleanup_stuck: the same cleanup again), and none after that; kept Payments / ATO runs, other KYA runs and rows without a run survive by construction. The run's nodes in Neo4j go last (GRAPH_BACKEND=neo4j; plan K3 Task 5); if that fails
 // the rows are gone and graph_nodes_left says what is not: the same cleanup again finishes it. The farm index of a running gateway is in its
 // memory and drops the run's farms with its next tick (5 minutes); a tick that was already under way can write a farm or nodes of the run
 // again, then clean up again. Not deleted (documented): audit entries (append-only
@@ -17,6 +19,8 @@ import { withTimeout } from '../timeouts.js';
 import { ID_FIELD as STORE_ID_FIELD } from '../stores.js';
 import { KYA_K3_TABLES, isMissingK3Table } from '../k3-tables.js';
 import { K3_ID_FIELD } from '../behaviour/stores.js';
+import { KYA_K4_TABLES, isMissingKyaK4Table } from '../k4-tables.js';
+import { LEDGER_SOURCE, POSTING_KINDS } from '../liability/reserve-ledger.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 import { KEPT_SEEDS } from './seed-rules.js';
 
@@ -28,7 +32,14 @@ export const RUN_TABLES = Object.freeze(Object.keys(KYA_TABLES).map(t => Object.
 export const K2_RUN_TABLES = Object.freeze([...Object.keys(KYA_K2_TABLES).map(t => Object.freeze([t, KYA_K2_TABLES[t], ID_FIELD[t]])), Object.freeze(['risk_events', 'event_id', 'eventId'])]);
 /** What K3 adds. */
 export const K3_RUN_TABLES = Object.freeze(Object.keys(KYA_K3_TABLES).map(t => Object.freeze([t, KYA_K3_TABLES[t], ID_FIELD[t]])));
-const ALL_TABLES = Object.freeze([...RUN_TABLES, ...K2_RUN_TABLES, ...K3_RUN_TABLES]);
+/** What K4 adds. Its postings are not here: a ledger row names no run (reserveRows). */
+export const K4_RUN_TABLES = Object.freeze(Object.keys(KYA_K4_TABLES).map(t => Object.freeze([t, KYA_K4_TABLES[t], ID_FIELD[t]])));
+const ALL_TABLES = Object.freeze([...RUN_TABLES, ...K2_RUN_TABLES, ...K3_RUN_TABLES, ...K4_RUN_TABLES]);
+const LEDGER_TABLE = 'financial_ledger';
+const OPERATOR_TABLE = 'kya_operators';
+const LIABILITY_TABLE = 'kya_liability';
+/** The migration whose table is missing: then it holds nothing. */
+const isMissing = (table, err) => (Object.hasOwn(KYA_K4_TABLES, table) ? isMissingKyaK4Table : Object.hasOwn(KYA_K3_TABLES, table) ? isMissingK3Table : isMissingKyaK2Table)(err);
 /** A farm names its run in `runIds` as well as in `runId`, and belongs to that one run only (ruling S8). */
 const FARM_TABLE = 'kya_campaigns';
 const FARM_SOURCE_TABLE = 'kya_behaviour';
@@ -51,7 +62,7 @@ async function readRun(getDb, runId) {
   const rows = {};
   for (const [table] of ALL_TABLES) {
     try { rows[table] = await (table === FARM_TABLE ? farmRows(getDb, runId) : tableRows(getDb, table, runId)); } catch (err) {
-      if (!(Object.hasOwn(KYA_K3_TABLES, table) ? isMissingK3Table(err) : isMissingKyaK2Table(err))) throw err;
+      if (!isMissing(table, err)) throw err;
       rows[table] = [];
     }
   }
@@ -62,6 +73,29 @@ async function tableRows(getDb, table, runId) {
   const rows = await read(queryAllWhere(getDb(), table, "data->>'runId' = ?", [runId], () => true));
   if (rows.some(r => r.runId !== runId)) throw fault('foreign_row', `the ${table} rows read for run ${runId} include another run's`);
   return rows;
+}
+/** The postings on the reserves of these operators. Every row under an operator's hash must be a simulated one of KYA's own types;
+ *  anything else is somebody else's money and stops the caller. Without a hasher they cannot be found: refused as soon as there is
+ *  any reserve posting at all, so that none is ever left behind in silence. */
+async function reserveRows(getDb, operators, hasher) {
+  try {
+    if (!hasher) {
+      if ((await read(getDb().query(LEDGER_TABLE, "data->>'accountType' = ?", ['OPERATOR_RESERVE'], 1))).length) throw fault('hasher_missing', 'the ledger holds reserve postings, and without the hash key those of the run cannot be told from others; nothing was deleted');
+      return [];
+    }
+    const rows = [];
+    for (const { operatorId } of operators) {
+      const subject = hasher.hash('reserve', operatorId);
+      rows.push(...await read(queryAllWhere(getDb(), LEDGER_TABLE, "data->>'sellerId' = ?", [subject], () => true)).then(found => found.map(r => ({ ...r, ownSubject: r.sellerId === subject }))));
+    }
+    const types = Object.values(POSTING_KINDS);
+    const foreign = rows.filter(r => !r.ownSubject || r.metadata?.source !== LEDGER_SOURCE || r.metadata.simulated !== true || !types.includes(r.transactionType) || typeof r.entryId !== 'string').length;
+    if (foreign) throw fault('foreign_row', `${foreign} row(s) on the reserves of the run's operators are not simulated postings of KYA; nothing was deleted`);
+    return rows;
+  } catch (err) {
+    if (err?.code === '42P01' && String(err.message).includes(LEDGER_TABLE)) return [];
+    throw err;
+  }
 }
 /** The farms that list the run, and any tagged with it. One that also names another run stops the caller. */
 async function farmRows(getDb, runId) {
@@ -98,8 +132,9 @@ async function configuredGraph() {
   const [{ Neo4jKyaGraph }, { getNeo4jDriver }] = await Promise.all([import('../farms/graph.js'), import('../../../graph/neo4j-client.js')]);
   return new Neo4jKyaGraph({ getDriver: getNeo4jDriver });
 }
-/** `graph`: { deleteRun }, or null for none; by default the configured one. -> rows deleted per table, and `graph_nodes` with a graph. */
-export async function cleanupRun({ getDb, runId, includeKept = false, graph = undefined }) {
+/** `hasher`: KYA's keyed hasher, which finds the run's reserve postings. `graph`: { deleteRun }, or null for none; by default the configured one.
+ *  -> rows deleted per table, `financial_ledger` when there were postings, and `graph_nodes` with a graph. */
+export async function cleanupRun({ getDb, runId, hasher = null, includeKept = false, graph = undefined }) {
   assertRun(runId);
   if (isKeptRun(runId) && includeKept !== true) throw fault('run_kept');
   const rows = await readRun(getDb, runId);
@@ -112,10 +147,20 @@ export async function cleanupRun({ getDb, runId, includeKept = false, graph = un
       if (!isOfRun(table, target, runId) || target.simulated !== true) throw fault('row_id_mismatch', `a ${table} row of run ${runId} does not name itself; nothing was deleted`);
     }
   }
+  const operators = rows[OPERATOR_TABLE];
+  const postings = await reserveRows(getDb, operators, hasher);
   const deleted = {};
-  // the rows farms are found from before the farms; what refers to a request, then the request log and the labels, the registry last (operators are the parents)
+  // the operators name the postings, so these go before anything else: a cleanup that stops half way finds them again
+  for (const r of postings) await getDb().delete(LEDGER_TABLE, 'entry_id', r.entryId);
+  if (postings.length) {
+    deleted[LEDGER_TABLE] = postings.length;
+    const left = await reserveRows(getDb, operators, hasher);
+    if (left.length) throw fault('cleanup_stuck', `cleanup stuck: ${left.length} ${LEDGER_TABLE} row(s) survived their delete`);
+  }
+  // the liability cases, then the rows farms are found from before the farms; what refers to a request, then the request log and the labels, the registry last (operators are the parents)
   const order = [...ALL_TABLES].reverse();
-  for (const [table, pk, idField] of [...order.filter(([t]) => t === FARM_SOURCE_TABLE), ...order.filter(([t]) => t !== FARM_SOURCE_TABLE)]) {
+  const first = [LIABILITY_TABLE, FARM_SOURCE_TABLE];
+  for (const [table, pk, idField] of [...order.filter(([t]) => first.includes(t)), ...order.filter(([t]) => !first.includes(t))]) {
     for (const r of rows[table]) await getDb().delete(table, pk, r[idField]);
     deleted[table] = rows[table].length;
   }
