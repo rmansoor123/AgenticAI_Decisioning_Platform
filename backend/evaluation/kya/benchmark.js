@@ -4,13 +4,12 @@
 // so nothing here can cost money.
 // Each configuration is scored on the replay that has just its services: Payments' score changes with the K3 numbers it is given.
 // Seeds below 1900 are a smoke run: they print and write nothing.
-import { existsSync } from 'fs';
 import path from 'path';
 import { CONFIGURATIONS, KYA_BENCHMARK } from './benchmark-config.js';
 import { assertSeeds } from './farm-eval.js';
 import { reportOf } from './farm-report.js';
-import { assertSealed, attempt, benchmarkFile, defaults, makeWritable, playAll } from './farm-seal.js';
-import { KYA_K3_BENCHMARK_SEEDS, assertK3Seed } from './seeds.js';
+import { assertSealed, attempt, benchmarkFile, defaults, isSpent, makeWritable, modelOf, playAll } from './farm-seal.js';
+import { KYA_K3_BENCHMARK_SEEDS } from './seeds.js';
 import { fault } from './verification-eval.js';
 
 /** -> { reports: configuration -> report, files }. */
@@ -28,17 +27,17 @@ export async function runKyaBenchmark({ configs = CONFIGURATIONS, seeds, write =
   if (!write) {
     assertSeeds(seeds, 'smoke');
     d.simulator();
-    const model = needsModel ? d.openModel() : null;
-    const episodes = await playAll(d, { seeds, replays, model, incomplete: 'benchmark_incomplete' });
+    const model = needsModel ? modelOf(d) : null;
+    const episodes = await playAll(d, { seeds, purpose: 'smoke', replays, model, incomplete: 'benchmark_incomplete' });
     return { reports: reportsOf({ kind: 'smoke', used: seeds, episodes, model }), files: [] };
   }
-  const used = KYA_K3_BENCHMARK_SEEDS.map(s => assertK3Seed(s, 'benchmark'));
-  if (configs.some(c => existsSync(path.join(d.dir, benchmarkFile(c))))) throw fault('benchmark_spent');
+  const used = [...KYA_K3_BENCHMARK_SEEDS];
+  if (configs.some(c => isSpent(d, benchmarkFile(c)))) throw fault('benchmark_spent');
   const { state, model, calibration } = assertSealed(d, { needsModel });
   makeWritable(path.join(d.dir, path.dirname(benchmarkFile('all'))));
   let reports;
   const work = async (attempts) => {
-    const episodes = await playAll(d, { seeds: used, replays, model, incomplete: 'benchmark_incomplete' });
+    const episodes = await playAll(d, { seeds: used, purpose: 'benchmark', replays, model, incomplete: 'benchmark_incomplete' });
     reports = reportsOf({ kind: 'benchmark', used, episodes, model, sealed: { commit: state.commit, attempts, calibration } });
     return Object.fromEntries(Object.entries(reports).map(([c, report]) => [benchmarkFile(c), report]));
   };

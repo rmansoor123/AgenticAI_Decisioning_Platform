@@ -5,31 +5,25 @@
 //   held-out     seeds 3301-3306, once: farm-seal.js says what is refused. Its four targets are findings, not gates.
 //   smoke        seeds below 1900: prints, writes nothing, needs no model.
 // farm-metrics.js says what is counted, farm-episode.js how a seed is played.
-import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { bandCheck, farmRuleCheck, scoredPairs, weightsCheck } from './farm-calibration.js';
-import { loadRuleConfigs } from './farm-dev.js';
+import { assertPlayable } from './farm-episode.js';
 import { LIMITS, reportOf } from './farm-report.js';
-import { HELD_OUT_FILE, REPORT_DIR, assertSealed, attempt, calibrationFile, defaults, playAll, readCalibration, sameConfigs } from './farm-seal.js';
-import { KYA_CALIBRATION_SEEDS, KYA_K3_HELD_OUT_SEEDS, assertK3Seed } from './seeds.js';
+import { HELD_OUT_FILE, REPORT_DIR, assertProposedChange, assertSealed, attempt, calibrationFile, defaults, isSpent, modelOf, playAll, readCalibration } from './farm-seal.js';
+import { KYA_CALIBRATION_SEEDS, KYA_K3_HELD_OUT_SEEDS } from './seeds.js';
 import { cleanState, fault, writeOnce } from './verification-eval.js';
 
 export { LIMITS };
-/** Seeds below this belong to no set. */
-const SMOKE_BELOW = 1900;
-const ACTIVE_WEIGHTS = new URL('../../agents/core/payment-risk/weights/agent-weights-v1.json', import.meta.url);
-
 export function assertSeeds(seeds, purpose) {
   if (!Array.isArray(seeds) || !seeds.length || new Set(seeds).size !== seeds.length || !seeds.every(s => Number.isInteger(s) && s >= 0 && s <= 9999)) throw fault('seeds_invalid');
-  if (purpose === 'smoke') { if (!seeds.every(s => s < SMOKE_BELOW)) throw fault('seed_reserved'); return seeds; }
+  if (purpose === 'smoke') { for (const s of seeds) assertPlayable(s, purpose); return seeds; }
   const set = purpose === 'held_out' ? KYA_K3_HELD_OUT_SEEDS : KYA_CALIBRATION_SEEDS;
   if (seeds.length !== set.length || !set.every(s => seeds.includes(s))) throw fault(`seeds_not_the_${purpose}_set`);
-  for (const s of seeds) assertK3Seed(s, purpose);
   return [...set];
 }
 /** A model when there is one; a smoke run does without. */
 export function modelIfAny(d) {
-  try { return d.openModel(); } catch (err) { if (err.code === 'model_meta_missing') return null; throw err; }
+  try { return modelOf(d); } catch (err) { if (err.code === 'model_meta_missing') return null; throw err; }
 }
 
 /** The report under its name, once. */
@@ -39,29 +33,30 @@ export function writeFarmReport(report, { heldOut, round = 1, dir = REPORT_DIR }
 
 const CHECKS = Object.freeze({
   band: bandCheck,
-  rule: (episodes, metrics) => farmRuleCheck(episodes, metrics, loadRuleConfigs()),
-  weights: (episodes) => weightsCheck(scoredPairs(episodes), JSON.parse(readFileSync(ACTIVE_WEIGHTS, 'utf8')).behaviour)
+  rule: (episodes, metrics, { farm, behaviour }) => farmRuleCheck(episodes, metrics, { farm, behaviour }),
+  weights: (episodes, { weights }) => {
+    if (episodes.some(e => e.runs.farms.weightsVersions.join() !== weights.version)) throw fault('weights_version_mismatch');
+    return weightsCheck(scoredPairs(episodes), weights.behaviour);
+  }
 });
 
 async function calibrate(d, { seeds, round, check }) {
   if (![1, 2].includes(round)) throw fault('round_invalid');
-  if (existsSync(path.join(d.dir, HELD_OUT_FILE))) throw fault('held_out_spent');
-  if (existsSync(path.join(d.dir, calibrationFile(round)))) throw fault('calibration_exists');
-  const configs = d.configHashes();
+  if (isSpent(d, HELD_OUT_FILE)) throw fault('held_out_spent');
+  if (isSpent(d, calibrationFile(round))) throw fault('calibration_exists');
+  const first = round === 2 ? readCalibration(d.dir, 1) : null;
   if (round === 2) {
-    const first = readCalibration(d.dir, 1);
     if (!first) throw fault('calibration_missing');
     if (first.report.changeProposed !== true) throw fault('calibration_round_not_needed');
-    if (sameConfigs(first, configs)) throw fault('nothing_changed_since_round_1');
   }
-  const simulator = d.simulator();
-  const model = d.openModel();
+  const [configs, simulator, model, inUse] = [d.configHashes(), d.simulator(), modelOf(d), d.inUse()];
+  if (first) assertProposedChange(d, first.report, { configs, simulator, model, inUse });
   const state = cleanState(d.git);
   const work = async (attempts) => {
-    const episodes = await playAll(d, { seeds, replays: ['k2', 'farms'], model, incomplete: 'calibration_incomplete', labelled: true });
-    const sealed = { round, commit: state.commit, attempts, configs, simulator };
+    const episodes = await playAll(d, { seeds, purpose: 'calibration', replays: ['k2', 'farms'], model, incomplete: 'calibration_incomplete', labelled: true });
+    const sealed = { round, commit: state.commit, attempts, configs, simulator, inUse };
     const report = reportOf({ kind: 'calibration', configuration: 'all', seeds, episodes, model, sealed, card: d.modelCard() });
-    const [band, farmRule, paymentsWeights] = [check.band(episodes, model), check.rule(episodes, report), check.weights(episodes)];
+    const [band, farmRule, paymentsWeights] = [check.band(episodes, model), check.rule(episodes, report, inUse), check.weights(episodes, inUse)];
     return { [calibrationFile(round)]: { ...report, changeProposed: [farmRule, paymentsWeights].some(c => c.decision === 'change_proposed'), band, farmRule, paymentsWeights } };
   };
   const written = await attempt(d, { purpose: 'calibration', state, incomplete: 'calibration_incomplete', spent: 'calibration_exists', detail: { round }, work });
@@ -69,10 +64,10 @@ async function calibrate(d, { seeds, round, check }) {
 }
 
 async function evaluateHeldOut(d, { seeds }) {
-  if (existsSync(path.join(d.dir, HELD_OUT_FILE))) throw fault('held_out_spent');
+  if (isSpent(d, HELD_OUT_FILE)) throw fault('held_out_spent');
   const { state, model, calibration } = assertSealed(d, { needsModel: true });
   const work = async (attempts) => {
-    const episodes = await playAll(d, { seeds, replays: ['farms'], model, incomplete: 'held_out_incomplete' });
+    const episodes = await playAll(d, { seeds, replays: ['farms'], model, purpose: 'held_out', incomplete: 'held_out_incomplete' });
     return { [HELD_OUT_FILE]: reportOf({ kind: 'held_out', configuration: 'all', seeds, episodes, model, sealed: { commit: state.commit, attempts, calibration }, card: d.modelCard() }) };
   };
   return (await attempt(d, { purpose: 'held_out', state, incomplete: 'held_out_incomplete', spent: 'held_out_spent', work }))[HELD_OUT_FILE];
@@ -98,6 +93,6 @@ export async function runFarmEvaluation({ seeds, heldOut = false, write = false,
   if (write) throw fault('smoke_writes_nothing');
   d.simulator();
   const model = modelIfAny(d);
-  const episodes = await playAll(d, { seeds, replays: ['farms'], model, incomplete: 'smoke_incomplete' });
+  const episodes = await playAll(d, { seeds, replays: ['farms'], model, purpose: 'smoke', incomplete: 'smoke_incomplete' });
   return reportOf({ kind: 'smoke', configuration: model ? 'all' : 'rules_farms', seeds, episodes, model, card: d.modelCard() });
 }

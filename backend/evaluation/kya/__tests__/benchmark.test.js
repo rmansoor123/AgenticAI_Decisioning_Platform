@@ -1,6 +1,6 @@
 // plan K3 Task 7: what the benchmark refuses and writes. Planning and replaying throw here: the reserved seeds must never run.
 import { describe, it, expect, vi } from 'vitest';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import path from 'path';
 
 const planned = vi.hoisted(() => []);
@@ -10,8 +10,8 @@ const { runKyaBenchmark } = await import('../benchmark.js');
 const { main } = await import('../benchmark-cli.js');
 const { KYA_BENCHMARK, checkBenchmarkConfig } = await import('../benchmark-config.js');
 const { KYA_K3_BENCHMARK_SEEDS } = await import('../seeds.js');
-const { gitFake, COMMIT } = await import('./helpers/verification-fakes.js');
-const { attemptsOf, calibrated, CONFIGS, fakes, filesOf, META } = await import('./helpers/farm-run-fakes.js');
+const { COMMIT } = await import('./helpers/verification-fakes.js');
+const { attemptsOf, calibrated, CONFIGS, fakes, filesOf, gitFake, META } = await import('./helpers/farm-run-fakes.js');
 const { goodEpisode } = await import('./helpers/farm-episodes.js');
 
 const SEEDS = [...KYA_K3_BENCHMARK_SEEDS];
@@ -60,6 +60,17 @@ describe('refusals', () => {
   });
 });
 
+it('a configuration stays spent when its report is gone; the others can still run', async () => {
+  const f = calibrated(fakes());
+  await run(f, { configs: ['rules'] });
+  rmSync(path.join(f.dir, fileOf('rules')));
+  await expect(run(f)).rejects.toMatchObject({ code: 'benchmark_spent' });
+  await run(f, { configs: ['rules_farms'] });
+  const g = calibrated(fakes({ git: gitFake({ everHad: (p) => p === `backend/evaluation/kya/reports/${fileOf('all')}` }) }));
+  await expect(run(g, { configs: ['all'] })).rejects.toMatchObject({ code: 'benchmark_spent' });
+  expect(g.played).toEqual([]);
+});
+
 describe('the run', () => {
   it('writes one report per configuration, all from the same replays', async () => {
     const f = calibrated(fakes());
@@ -68,12 +79,12 @@ describe('the run', () => {
     expect(replays).toEqual(SEEDS.map(() => ['k2', 'farms', 'no_farms']));
     expect(Object.keys(reports)).toEqual(NAMES);
     for (const name of NAMES) expect(read(f, name)).toEqual(reports[name]);
-    expect(reports.rules).toMatchObject({ configuration: 'rules', seeds: SEEDS, farms: null, model: null, reputation: null, money: { fraud: { stopped: { rate: 0 } } } });
+    expect(reports.rules).toMatchObject({ configuration: 'rules', seeds: SEEDS, farms: null, model: null, reputation: null, money: { fraud: { stoppedUpperEstimate: { rate: 0 } } } });
     expect(reports.rules_farms).toMatchObject({ model: null, farms: { precision: { rate: 1 } } });
     expect(reports.rules_model).toMatchObject({ farms: null, model: { measured: { recall: { rate: 1 } } } });
     expect(reports.all.targets.every(t => t.met)).toBe(true);
     expect(reports.rules.targets).toBeUndefined();
-    expect(attemptsOf(f.dir).map(a => [a.purpose, a.outcome])).toEqual([['benchmark', 'started'], ['benchmark', 'report_written']]);
+    expect(attemptsOf(f.dir).map(a => [a.purpose, a.outcome])).toEqual([['benchmark', 'started'], ...NAMES.map(() => ['benchmark', 'report_written'])]);
     await expect(run(f)).rejects.toMatchObject({ code: 'benchmark_spent' });
   });
   it('one skipped checkout: benchmark_incomplete, no report, an attempt', async () => {

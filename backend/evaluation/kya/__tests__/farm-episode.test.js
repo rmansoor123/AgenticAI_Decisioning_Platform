@@ -9,18 +9,21 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { BEHAVIOUR_FEATURE_IDS, toVector } from '../../../agents/core/agent-identity/behaviour-features.js';
 import { scoreFromProbability } from '../../../services/kya/model/model-scorer.js';
 
+// no plan of a reserved seed is made in this file, whatever the code under test does
+vi.mock('../../../services/kya/simulator/plan-k2.js', async (original) => { const real = await original(); return { ...real, planK2Run: (o) => { if (!(o.seed < 1900)) throw new Error('planned'); return real.planK2Run(o); } }; });
 const llm = vi.hoisted(() => ({ calls: 0 }));
 vi.stubGlobal('fetch', new Proxy(globalThis.fetch, { apply(target, self, args) { const url = String(args[0]?.url ?? args[0]); if (!url.startsWith('http://127.0.0.1:')) { llm.calls++; throw new Error('a paid or remote call'); } return Reflect.apply(target, self, args); } }));
 const { farmFollower, playSeed } = await import('../farm-episode.js');
 const { farmMetrics } = await import('../farm-metrics.js');
 const { openStagedModel, scoreVectors } = await import('../kya-onnx.js');
 const { extraPoints, rescored } = await import('../farm-calibration.js');
+const { rulesInUse } = await import('../farm-seal.js');
 const { replayKyaPlan } = await import('../replay.js');
 const SEED = 1801;
 
 describe('one seed', () => {
   let e;
-  beforeAll(async () => { e = await playSeed({ seed: SEED, replays: ['k2', 'no_farms', 'farms'] }); }, 120000);
+  beforeAll(async () => { e = await playSeed({ seed: SEED, purpose: 'smoke', replays: ['k2', 'no_farms', 'farms'] }); }, 120000);
 
   it('has the same checkouts under every replay, with what the rules, the issuer and the plan say of them', () => {
     const { k2, no_farms: noFarms, farms } = e.runs;
@@ -55,6 +58,11 @@ describe('one seed', () => {
     expect(charged(e.runs.farms)).toBeGreaterThan(0);
     expect(charged(e.runs.no_farms)).toBe(0);
   });
+  it('Payments scored with the weights that the calibration calls the ones in use', () => {
+    const { weights, farm, behaviour } = rulesInUse();
+    expect(e.runs.farms.weightsVersions).toEqual([weights.version]);
+    expect([farm.version, behaviour.version]).toEqual(['kya-farm-v2', 'kya-behaviour-v2']);
+  });
   it('gives metrics for a configuration without a model, and none of it names a person, an operator or a key', () => {
     for (const config of ['rules', 'rules_farms']) {
       const text = JSON.stringify(farmMetrics([e], { config }));
@@ -76,6 +84,14 @@ describe('one seed', () => {
   });
 });
 
+describe('a seed is played only for what it is for (nothing is played here)', () => {
+  const replay = vi.fn(async () => { throw new Error('played'); });
+  it.each([[3301, undefined], [3301, 'smoke'], [3301, 'calibration'], [3301, 'benchmark'], [3701, 'held_out'], [3101, 'held_out'], [1801, 'held_out'], [4001, 'smoke'], [3501, 'smoke'], [1900, 'smoke'], [1801, undefined], [1801, 'training'], ['1801', 'smoke'], [-1, 'smoke']])('%j for %j', async (seed, purpose) => {
+    await expect(playSeed({ seed, purpose, replays: ['farms'], replay })).rejects.toMatchObject({ code: expect.stringMatching(/^(seed_reserved|seeds_invalid|purpose_unknown|seed_purpose_mismatch)$/) });
+    expect(replay).not.toHaveBeenCalled();
+  });
+});
+
 describe('farms from tick to tick', () => {
   const row = (members, over = {}) => ({ status: 'ACTIVE', operatorId: 'A', members, families: ['testing'], ...over });
   it('whoever was named counts, from the first tick that did; a farm that joins two is one; another operator\'s is not', () => {
@@ -92,7 +108,7 @@ describe('farms from tick to tick', () => {
 
 describe('what makes a seed incomplete', () => {
   const broken = (change) => async (plan, options) => { const r = await replayKyaPlan(plan, options); change(r); return r; };
-  const play = (change) => playSeed({ seed: SEED, replays: ['k2'], replay: broken(change) });
+  const play = (change) => playSeed({ seed: SEED, purpose: 'smoke', replays: ['k2'], replay: broken(change) });
   it.each([
     ['an event Payments refused', (r) => { r.payProblems.push('event_invalid'); }, 'payments_event_invalid'],
     ['a checkout that was never handed over', (r) => { const id = [...r.handoffs].find(([, h]) => h.status === 'submitted')[0]; r.handoffs.set(id, { status: 'publish_unknown', issuer: null }); }, 'handoff_publish_unknown'],
@@ -103,7 +119,7 @@ describe('what makes a seed incomplete', () => {
     await expect(play(change)).rejects.toMatchObject({ code: 'seed_incomplete', reasons: [reason] });
   }, 60000);
   it('a behaviour row that is partial, or missing', async () => {
-    const played = (change) => playSeed({ seed: SEED, replays: ['no_farms'], replay: broken(change) });
+    const played = (change) => playSeed({ seed: SEED, purpose: 'smoke', replays: ['no_farms'], replay: broken(change) });
     await expect(played((r) => { r.behaviour[0].status = 'partial'; })).rejects.toMatchObject({ reasons: ['behaviour_incomplete'] });
     await expect(played((r) => { r.behaviour.pop(); })).rejects.toMatchObject({ reasons: ['behaviour_missing'] });
   }, 60000);

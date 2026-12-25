@@ -14,6 +14,8 @@ import { failureLine, parseSeeds } from './verification-eval-cli.js';
 const USAGE = 'Usage: npm run kya:evaluate-farms -- --calibrate --write [--round 2] | --held-out --write | --seeds a[,b]';
 const share = (r) => (r === null ? 'not in this configuration' : `${r.rate ?? 'nothing to measure'} (${r.count} of ${r.of}${r.ci95 ? `, 95 % ${r.ci95.join('-')}` : ''})`);
 
+const ranked = ({ value, ci95 }) => `${value}${ci95 ? ` (95 % ${ci95.join('-')})` : ''}`;
+
 /** The lines that a person reads first; the report has the rest. */
 export function linesOf(r) {
   const { fraud } = r.money;
@@ -22,10 +24,12 @@ export function linesOf(r) {
     ...(r.farms ? [`  farm precision ${share(r.farms.precision)}, recall ${share(r.farms.recall)}`, `  wrong farms ${JSON.stringify(r.farms.wrong)}, minutes to detection ${JSON.stringify(r.farms.minutesToDetection)}`] : []),
     `  lookalike checkouts raised ${share(r.lookalikes.all.raised)}; by the farm ${share(r.lookalikes.all.raisedByFarm)}; by the model ${share(r.lookalikes.all.raisedByModel)}`,
     `  lookalike checkouts of people in a farm ${share(r.lookalikes.all.ofFlaggedPeople)}, of touched groups ${share(r.lookalikes.all.ofTouchedGroups)}`,
-    ...(r.model ? [`  model AUC ${r.model.measured.auc}, average precision ${r.model.measured.averagePrecision}, recall at ${r.model.greyFrom}: ${share(r.model.measured.recall)}`] : []),
-    ...(r.reputation ? [`  wrong recommendations ${share(r.reputation.wrongRecommendations)}`] : []),
-    `  fraud USD ${fraud.approvedUsd}: refused ${fraud.refused.usd}, reviewed ${fraud.reviewed.usd}, stepped up ${fraud.steppedUp.usd}, untouched ${fraud.untouched.usd}; stopped (simulated) ${share(fraud.stopped)}`,
-    ...(r.targets ?? []).map(t => `  target ${t.id}: ${t.value} (${t.atLeast ? 'at least' : 'at most'} ${t.target}) ${t.met ? 'met' : 'NOT met'}`)
+    ...(r.model ? [`  model AUC ${ranked(r.model.measured.auc)}, average precision ${ranked(r.model.measured.averagePrecision)}, recall at ${r.model.greyFrom}: ${share(r.model.measured.recall)}`] : []),
+    ...(r.reputation ? [`  honest operators wrongly recommended for restriction ${share(r.reputation.wrongRecommendations)}`] : []),
+    `  fraud USD ${fraud.approvedUsd}: refused ${fraud.refused.usd}, reviewed ${fraud.reviewed.usd}, stepped up ${fraud.steppedUp.usd}, untouched ${fraud.untouched.usd}`,
+    `  of it stopped (simulated): upper estimate ${share(fraud.stoppedUpperEstimate)}, lower estimate ${share(fraud.stoppedLowerEstimate)}`,
+    ...(r.targets ?? []).map(t => `  target ${t.id}: ${t.value} (${t.atLeast ? 'at least' : 'at most'} ${t.target}) ${t.met ? 'met' : 'NOT met'}${t.trivial ? `; it says nothing: ${t.reason}` : ''}`),
+    ...(r.withoutDisclosedSeed ? r.withoutDisclosedSeed.targets.map(t => `  without seed ${r.withoutDisclosedSeed.seed}, ${t.id}: ${t.value} ${t.met ? 'met' : 'NOT met'}`) : [])
   ];
 }
 

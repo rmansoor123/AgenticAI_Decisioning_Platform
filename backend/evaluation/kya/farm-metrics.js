@@ -25,45 +25,55 @@ const tally = (values) => { const out = {}; for (const v of values) out[v] = (ou
 const quantile = (sorted, q) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : null);
 
 // ---- rates
-/** `n` seeds -> ([[count, of] per seed]) -> [low, high] of count / of over the same resamples of the seeds every time, or null. */
-export function intervals(n, { samples, key } = KYA_BENCHMARK.bootstrap) {
+/** `n` seeds -> (statistic) -> [low, high] of it over the same resamples of the seeds every time, or null. `statistic`: the numbers of the drawn
+ *  seeds, some of them more than once -> a number, or null when there is nothing to measure. */
+export function resampler(n, { samples, key } = KYA_BENCHMARK.bootstrap) {
   if (n < 2) return () => null;
   const rng = createRng(`${key}:${n}`);
   const drawn = Array.from({ length: samples }, () => Array.from({ length: n }, () => rng.int(0, n - 1)));
-  return (counts) => {
-    const values = [];
-    for (const seeds of drawn) {
-      let count = 0; let of = 0;
-      for (const i of seeds) { count += counts[i][0]; of += counts[i][1]; }
-      if (of > 0) values.push(count / of);
-    }
-    values.sort((a, b) => a - b);
+  return (statistic) => {
+    const values = drawn.map(statistic).filter(v => v !== null).sort((a, b) => a - b);
     return values.length ? [r4(quantile(values, 0.025)), r4(quantile(values, 0.975))] : null;
   };
 }
-/** Mann-Whitney; ties count one half. */
-export function aucOf(positive, negative) {
-  if (!positive.length || !negative.length) return null;
-  const all = [...positive.map(v => [v, 1]), ...negative.map(v => [v, 0])].sort((a, b) => a[0] - b[0]);
-  let ranks = 0;
-  for (let i = 0, j; i < all.length; i = j) {
-    for (j = i; j < all.length && all[j][0] === all[i][0];) j++;
-    for (let k = i; k < j; k++) if (all[k][1]) ranks += (i + 1 + j) / 2;
-  }
-  return r4((ranks - (positive.length * (positive.length + 1)) / 2) / (positive.length * negative.length));
+/** `n` seeds -> ([[count, of] per seed]) -> the interval of count / of. */
+export function intervals(n, bootstrap) {
+  const over = resampler(n, bootstrap);
+  return counts => over((seeds) => {
+    let count = 0; let of = 0;
+    for (const i of seeds) { count += counts[i][0]; of += counts[i][1]; }
+    return of > 0 ? count / of : null;
+  });
 }
-/** Over distinct scores from the highest, tied ones together, as scikit-learn. */
-export function averagePrecisionOf(positive, negative) {
-  if (!positive.length || !negative.length) return null;
-  const all = [...positive.map(v => [v, 1]), ...negative.map(v => [v, 0])].sort((a, b) => b[0] - a[0]);
-  let hits = 0; let area = 0;
-  for (let i = 0, j; i < all.length; i = j) {
-    const before = hits;
-    for (j = i; j < all.length && all[j][0] === all[i][0]; j++) hits += all[j][1];
-    area += ((hits - before) / positive.length) * (hits / j);
+/** `positive`, `negative`: how many scores of each side at each distinct score, ascending -> { auc, averagePrecision }, or null without both
+ *  sides. AUC: Mann-Whitney, ties count one half. Average precision: from the highest score, tied ones together, as scikit-learn. */
+function rankMeasures(positive, negative) {
+  let below = 0; let pairs = 0; let p = 0;
+  for (let i = 0; i < positive.length; i++) { pairs += positive[i] * (below + negative[i] / 2); below += negative[i]; p += positive[i]; }
+  if (!p || !below) return null;
+  let hits = 0; let seen = 0; let area = 0;
+  for (let i = positive.length - 1; i >= 0; i--) {
+    hits += positive[i]; seen += positive[i] + negative[i];
+    if (positive[i]) area += (positive[i] / p) * (hits / seen);
   }
-  return r4(area);
+  return { auc: pairs / (p * below), averagePrecision: area };
 }
+/** `sides`: per seed [positive scores, negative scores] -> both measures as { value, ci95 }. `over`: of resampler. */
+export function rankingOf(sides, over) {
+  const levels = [...new Set(sides.flat(2))].sort((a, b) => a - b);
+  const at = new Map(levels.map((v, i) => [v, i]));
+  const counted = sides.map(side => side.map((scores) => { const n = new Float64Array(levels.length); for (const v of scores) n[at.get(v)]++; return n; }));
+  const of = (seeds) => {
+    const total = [new Float64Array(levels.length), new Float64Array(levels.length)];
+    for (const s of seeds) for (const k of [0, 1]) for (let i = 0; i < levels.length; i++) total[k][i] += counted[s][k][i];
+    return rankMeasures(...total);
+  };
+  const value = of(sides.keys());
+  return Object.fromEntries(['auc', 'averagePrecision'].map(m => [m, { value: r4(value?.[m]), ci95: over(seeds => of(seeds)?.[m] ?? null) }]));
+}
+const noInterval = () => null;
+export const aucOf = (positive, negative) => rankingOf([[positive, negative]], noInterval).auc.value;
+export const averagePrecisionOf = (positive, negative) => rankingOf([[positive, negative]], noInterval).averagePrecision.value;
 /** The trainer's band rule (kya_train.py, pick_grey) on the scores of honest checkouts and of the lookalikes among them. */
 export function pickGrey(honest, lookalikes, { from, lookalikesMax, honestMax } = KYA_BENCHMARK.band) {
   const share = (scores, t) => scores.filter(s => s >= t).length / scores.length;
@@ -101,8 +111,14 @@ function decided(run, setup) {
 const isFarm = (c) => c.y === 1;
 const isHonest = (c) => c.y === 0;
 const isLookalike = (c) => COMMERCE_LOOKALIKES.includes(c.kind);
+/** The share of a kind's confirmations that fail. `upper`: every farm buyer is an impostor, as in P4. `lower`: only card testing uses stolen
+ *  cards; the buyers of the other kinds pass like the owner of a card. */
+const FAILS = Object.freeze({
+  upper: () => KYA_BENCHMARK.confirmation.impostorFails,
+  lower: (kind) => (KYA_BENCHMARK.confirmation.ownCardKinds.includes(kind) ? KYA_BENCHMARK.confirmation.ownerFails : KYA_BENCHMARK.confirmation.impostorFails)
+});
 /** Of the money of farms, what the actions stop. */
-const stoppedCents = (rows) => sum(rows.filter(c => isFarm(c) && c.approved), c => (c.action === 'refuse' ? c.cents : c.action === 'stepup' ? c.cents * KYA_BENCHMARK.confirmation.impostorFails : 0));
+const stoppedCents = (rows, fails) => sum(rows.filter(c => isFarm(c) && c.approved), c => (c.action === 'refuse' ? c.cents : c.action === 'stepup' ? c.cents * fails(c.kind) : 0));
 
 // ---- the parts of a report. `seeds`: [{ seed, run, rows, groups, farms }]
 function farmPart(seeds, rated) {
@@ -150,12 +166,12 @@ function lookalikePart(seeds, rated, setup) {
   };
 }
 
-function modelPart(seeds, rated) {
+function modelPart(seeds, rated, over) {
   const scored = (s) => s.rows.filter(c => c.score !== null);
-  const scores = (test) => seeds.flatMap(s => scored(s).filter(test).map(c => c.score));
+  const sides = seeds.map(s => [isFarm, isHonest].map(test => scored(s).filter(test).map(c => c.score)));
   const grey = (test) => rated((s) => { const rows = scored(s).filter(test); return [rows.filter(c => c.band === 'grey').length, rows.length]; });
   return {
-    auc: aucOf(scores(isFarm), scores(isHonest)), averagePrecision: averagePrecisionOf(scores(isFarm), scores(isHonest)), recall: grey(isFarm),
+    ...rankingOf(sides, over), recall: grey(isFarm),
     precision: rated((s) => { const rows = scored(s).filter(c => c.y !== null && c.band === 'grey'); return [rows.filter(isFarm).length, rows.length]; }),
     perFarmKind: Object.fromEntries(FARM_KINDS.map(k => [k, grey(c => c.kind === k)])), honestGrey: grey(isHonest), lookalikesGrey: grey(isLookalike)
   };
@@ -172,8 +188,10 @@ function reputationPart(seeds, rated) {
     for (const o of own) for (const [code, n] of Object.entries(o.charges)) events[code] = (events[code] ?? 0) + n;
     return [name, { operators: own.length, rated: scores.length, unrated: own.length - scores.length, scores, median: quantile(scores, 0.5), recommended: own.filter(o => o.recommended).length, events }];
   }));
+  const recommended = (name) => rated((s) => { const own = s.run.operators.filter(o => o.class === name); return [own.filter(o => o.recommended).length, own.length]; });
   return {
-    perClass, wrongRecommendations: rated((s) => { const own = s.run.operators.filter(o => !isMalicious(o)); return [own.filter(o => o.recommended).length, own.length]; }),
+    // of the commerce plan's honest operators; those of the plan below sell little and are hardly rated, so they would only lower the rate
+    perClass, wrongRecommendations: recommended('benign'), recommendationsBeside: { benign_base: recommended('benign_base'), sloppy: recommended('sloppy') },
     farmCharges: { events: charges(all), onMalicious: charges(all.filter(isMalicious)), onOthers: charges(all.filter(o => !isMalicious(o))) }
   };
 }
@@ -187,11 +205,15 @@ function moneyPart(seeds, rated) {
     const approved = rows.filter(c => test(c) && c.approved);
     return { approvedUsd: amount(approved).usd, declinedByIssuer: amount(rows.filter(c => test(c) && !c.approved)), ...acted(approved) };
   };
-  const stopped = rated(s => [stoppedCents(s.rows), sum(s.rows.filter(c => isFarm(c) && c.approved), c => c.cents)]);
+  const estimates = (wanted) => Object.fromEntries(Object.entries(FAILS).map(([name, fails]) => {
+    const own = (s) => s.rows.filter(c => isFarm(c) && c.approved && wanted(c));
+    const stopped = rated(s => [stoppedCents(own(s), fails), sum(own(s), c => c.cents)]);
+    return [name === 'upper' ? 'stoppedUpperEstimate' : 'stoppedLowerEstimate', { ...stopped, count: usd(stopped.count), of: usd(stopped.of) }];
+  }));
   const honest = side(isHonest);
   return {
-    basis: `simulated: a refusal stops the whole amount, a step-up ${impostorFails * 100} % of it, a review nothing by itself. ${note}`,
-    fraud: { ...side(isFarm), stopped: { ...stopped, count: usd(stopped.count), of: usd(stopped.of) } }, honest: { ...honest, lostToStepUpUsd: usd(honest.steppedUp.usd * 100 * ownerFails) }
+    basis: `simulated: a refusal stops the whole amount, a step-up a share of it, a review nothing by itself. Upper estimate: ${impostorFails * 100} % for every kind. Lower estimate: ${impostorFails * 100} % for card testing, ${ownerFails * 100} % for the other kinds. ${note}`,
+    fraud: { ...side(isFarm), ...estimates(() => true), perKind: Object.fromEntries(FARM_KINDS.map(kind => [kind, { ...side(c => c.kind === kind), ...estimates(c => c.kind === kind) }])) }, honest: { ...honest, lostToStepUpUsd: usd(honest.steppedUp.usd * 100 * ownerFails) }
   };
 }
 
@@ -210,6 +232,7 @@ function basePart(seeds) {
 /** `config`: one of the four configurations. */
 export function farmMetrics(episodes, { config = 'all' } = {}) {
   const setup = KYA_BENCHMARK.configurations[config];
+  const over = resampler(episodes.length);
   const ci = intervals(episodes.length);
   const seeds = episodes.map(({ seed, runs }) => { const run = runs[setup.replay]; return { seed, run, rows: decided(run, setup), ...judgedOf(run) }; });
   /** `countOf`: seed -> [count, of]. */
@@ -221,12 +244,12 @@ export function farmMetrics(episodes, { config = 'all' } = {}) {
   const lookalikes = (s) => s.rows.filter(c => isHonest(c) && isLookalike(c));
   const rulesOnly = seeds.map(s => decided(s.run, KYA_BENCHMARK.configurations.rules));
   return {
-    config, farms: setup.farm ? farmPart(seeds, rated) : null, lookalikes: lookalikePart(seeds, rated, setup), money: moneyPart(seeds, rated), rulesStoppedUsd: usd(sum(rulesOnly, stoppedCents)),
-    model: setup.model ? modelPart(seeds, rated) : null, reputation: setup.replay === 'k2' ? null : reputationPart(seeds, rated), payments: paymentsPart(seeds), base: basePart(seeds),
+    config, farms: setup.farm ? farmPart(seeds, rated) : null, lookalikes: lookalikePart(seeds, rated, setup), money: moneyPart(seeds, rated), rulesStoppedUsd: usd(sum(rulesOnly, rows => stoppedCents(rows, FAILS.upper))),
+    model: setup.model ? modelPart(seeds, rated, over) : null, reputation: setup.replay === 'k2' ? null : reputationPart(seeds, rated), payments: paymentsPart(seeds), base: basePart(seeds),
     notObserved: sum(seeds, s => s.run.notObserved.foreign_currency),
     perSeed: seeds.map(s => ({
       seed: s.seed, farms: s.farms.filter(f => f.kind !== BASE).length, right: s.farms.filter(f => f.right).length, maliciousGroups: s.groups.filter(g => g.farm).length, found: s.groups.filter(g => g.found).length,
-      lookalikeCheckouts: lookalikes(s).length, lookalikesRaised: lookalikes(s).filter(c => c.raised).length, fraudUsd: usd(sum(s.rows.filter(c => isFarm(c) && c.approved), c => c.cents)), stoppedUsd: usd(stoppedCents(s.rows))
+      lookalikeCheckouts: lookalikes(s).length, lookalikesRaised: lookalikes(s).filter(c => c.raised).length, fraudUsd: usd(sum(s.rows.filter(c => isFarm(c) && c.approved), c => c.cents)), stoppedUpperUsd: usd(stoppedCents(s.rows, FAILS.upper)), stoppedLowerUsd: usd(stoppedCents(s.rows, FAILS.lower))
     }))
   };
 }
@@ -235,10 +258,11 @@ export function farmMetrics(episodes, { config = 'all' } = {}) {
 export function targetsOf({ farms, lookalikes, money, rulesStoppedUsd }, { farmPrecision, farmRecall, lookalikesRaisedMax } = KYA_BENCHMARK.targets) {
   const least = (id, r, target) => ({ id, value: r.rate, target, atLeast: true, met: r.rate !== null && r.count >= target * r.of, ci95: r.ci95 });
   const { raised } = lookalikes.all;
-  const { stopped } = money.fraud;
+  const { stoppedUpperEstimate: stopped, stoppedLowerEstimate: lower } = money.fraud;
+  const trivial = rulesStoppedUsd === 0;
   return [
     least('farm_precision', farms.precision, farmPrecision), least('farm_recall', farms.recall, farmRecall),
     { id: 'lookalikes_raised', value: raised.rate, target: lookalikesRaisedMax, atLeast: false, met: raised.rate !== null && raised.count <= lookalikesRaisedMax * raised.of, ci95: raised.ci95 },
-    { id: 'fraud_money_stopped', value: stopped.count, target: rulesStoppedUsd, atLeast: true, comparedWith: 'rules', met: stopped.count >= rulesStoppedUsd }
+    { id: 'fraud_money_stopped', value: stopped.count, target: rulesStoppedUsd, atLeast: true, comparedWith: 'rules', estimate: 'upper', lowerEstimate: lower.count, met: stopped.count >= rulesStoppedUsd, trivial, ...(trivial ? { reason: 'the rules alone stop nothing here, so any result meets it' } : {}) }
   ];
 }

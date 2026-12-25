@@ -16,11 +16,21 @@ import { HIJACK_CONFIG } from '../../services/kya/hijack.js';
 import { labelOf } from './farm-dev.js';
 import { scoreVectors } from './kya-onnx.js';
 import { replayKyaPlan } from './replay.js';
-import { KYA_EVAL_ANCHOR } from './seeds.js';
+import { KYA_EVAL_ANCHOR, assertK3Seed } from './seeds.js';
 import { targetOf } from './training-export.js';
 
 const ANCHOR_MS = Date.parse(KYA_EVAL_ANCHOR);
 const NOT_TAKEN = 'currency_unsupported';
+/** Seeds below this belong to no set. */
+const SMOKE_BELOW = 1900;
+const PURPOSES = Object.freeze(['calibration', 'held_out', 'benchmark']);
+const refuse = (code) => { throw Object.assign(new Error(code), { code }); };
+/** The seed, when it may be played for `purpose`: `smoke`, or the one set that a seed was reserved for. */
+export function assertPlayable(seed, purpose) {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 9999) refuse('seeds_invalid');
+  if (purpose === 'smoke') return seed < SMOKE_BELOW ? seed : refuse('seed_reserved');
+  return PURPOSES.includes(purpose) ? assertK3Seed(seed, purpose) : refuse('purpose_unknown');
+}
 const incomplete = (reasons) => Object.assign(new Error('seed_incomplete'), { code: 'seed_incomplete', reasons: [...new Set(reasons)].sort() });
 
 /** Follows the active farms from tick to tick; those of one operator that share a member are one farm. */
@@ -72,7 +82,7 @@ function checkoutsOf(plan, r, { observer }) {
     return {
       step, principalKey: b?.principalKey ?? buyerOf.get(step), operatorId: v.operatorId, kind: y === null ? 'base' : label.kind, groupId: label.groupId ?? null, y, ts: v.ts, cents: v.amountCents,
       approved: observed ? pay?.issuer?.decision === 'approved' : null, observed, base: baseActionOf(selectKyaActions(v, { operatorFailures: 0 }, actions)), farm: Boolean(b?.farmId), score: null, band: null, vector: b ? toVector(b.features) : null,
-      pay: score ? { value: score.value, band: score.band, bands: score.bands, behaviourRisk: score.agentTrust?.behaviourRisk ?? 0, operatorReputation: score.agentTrust?.operatorReputation ?? 0 } : null
+      pay: score ? { value: score.value, band: score.band, bands: score.bands, behaviourRisk: score.agentTrust?.behaviourRisk ?? 0, operatorReputation: score.agentTrust?.operatorReputation ?? 0, weightsVersion: score.agentTrust?.weightsVersion ?? null } : null
     };
   });
   if (!checkouts.length) reasons.push('no_checkouts');
@@ -110,10 +120,10 @@ async function operatorsOf(plan, r, checkouts) {
   });
 }
 
-/** Plays a seed once per name in `replays` -> { seed, runs: { name: { checkouts, farms, campaigns, operators, notObserved, jobTicks } } }, and with
- *  `labelled` the behaviour rows of the last replay with an observer as the farm rule reads them. The caller has checked that the
- *  seed may be played. */
-export async function playSeed({ seed, replays, labelled = false, replay = replayKyaPlan }) {
+/** Plays a seed once per name in `replays` -> { seed, runs: { name: { checkouts, farms, campaigns, operators, notObserved, jobTicks, weightsVersions } } }, and with
+ *  `labelled` the behaviour rows of the last replay with an observer as the farm rule reads them. `purpose`: assertPlayable. */
+export async function playSeed({ seed, purpose, replays, labelled = false, replay = replayKyaPlan }) {
+  assertPlayable(seed, purpose);
   const plan = planK2Run({ runId: simRunIdFor(seed, ANCHOR_MS), seed, minutes: 10, commerce: {} });
   const episode = { seed, runs: {} };
   for (const name of replays) {
@@ -126,7 +136,8 @@ export async function playSeed({ seed, replays, labelled = false, replay = repla
     const checkouts = checkoutsOf(plan, r, { observer });
     episode.runs[name] = {
       checkouts, farms: follower.farms, campaigns: name === 'farms' ? (await r.intelligence.stores.campaigns.listByRun(plan.runId)).length : 0, operators: await operatorsOf(plan, r, checkouts),
-      notObserved: { foreign_currency: checkouts.filter(c => !c.observed).length }, jobTicks: r.jobTicks ?? 0
+      notObserved: { foreign_currency: checkouts.filter(c => !c.observed).length }, jobTicks: r.jobTicks ?? 0,
+      weightsVersions: [...new Set(checkouts.flatMap(c => (c.pay ? [c.pay.weightsVersion] : [])))].sort()
     };
     if (labelled && observer) episode.labelled = labelOf(plan, r);
   }

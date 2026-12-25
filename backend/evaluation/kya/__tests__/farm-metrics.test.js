@@ -65,20 +65,40 @@ describe('money', () => {
   it('fraud is refused, reviewed, stepped up or untouched; what the issuer declined is apart; a step-up stops the simulated share', () => {
     const m = of(episode(1, [...mixed, ...buys('office', 'g2', 4, i => ({ farm: i === 0 }))])).money;
     expect(m.fraud).toMatchObject({ approvedUsd: 40, declinedByIssuer: { checkouts: 1, usd: 10 }, refused: { checkouts: 1, usd: 10 }, reviewed: { checkouts: 1, usd: 10 }, steppedUp: { checkouts: 1, usd: 10 }, untouched: { checkouts: 1, usd: 10 } });
-    expect(m.fraud.stopped).toMatchObject({ count: 18, of: 40, rate: 0.45 });
+    expect(m.fraud.stoppedUpperEstimate).toMatchObject({ count: 18, of: 40, rate: 0.45 });
     expect(m.honest).toMatchObject({ approvedUsd: 40, steppedUp: { checkouts: 1, usd: 10 }, lostToStepUpUsd: 0.5 });
     expect(m.basis).toContain('simulated');
   });
   it('without the farm and the model only the rules act', () => {
-    expect(of(episode(1, mixed), 'rules').money.fraud).toMatchObject({ steppedUp: { checkouts: 0 }, stopped: { count: 10, of: 40 } });
+    expect(of(episode(1, mixed), 'rules').money.fraud).toMatchObject({ steppedUp: { checkouts: 0 }, stoppedUpperEstimate: { count: 10, of: 40 }, stoppedLowerEstimate: { count: 10, of: 40 } });
+  });
+});
+
+describe('two estimates of what a step-up stops', () => {
+  it('a buyer with a card of their own passes most confirmations; only card testing uses stolen cards; split by kind', () => {
+    const rows = [...buys('farm_card_testing', 'g1', 2, { farm: true }), ...buys('farm_reselling', 'g2', 2, { farm: true }), ...buys('farm_scalping', 'g3', 1, { base: 'refuse' }), ...buys('farm_promo_abuse', 'g4', 1)];
+    const { fraud } = of(episode(1, rows)).money;
+    expect(fraud.stoppedUpperEstimate).toMatchObject({ count: 42, of: 60 });       // 4 x 8 + 10
+    expect(fraud.stoppedLowerEstimate).toMatchObject({ count: 27, of: 60 });       // 2 x 8 + 2 x 0.5 + 10
+    expect(fraud.perKind.farm_card_testing).toMatchObject({ stoppedUpperEstimate: { count: 16, of: 20 }, stoppedLowerEstimate: { count: 16, of: 20 } });
+    expect(fraud.perKind.farm_reselling).toMatchObject({ stoppedUpperEstimate: { count: 16, of: 20 }, stoppedLowerEstimate: { count: 1, of: 20 } });
+    expect(fraud.perKind.farm_scalping).toMatchObject({ stoppedUpperEstimate: { count: 10 }, stoppedLowerEstimate: { count: 10 } });
+    expect(fraud.perKind.farm_promo_abuse.stoppedUpperEstimate).toMatchObject({ count: 0, of: 10 });
   });
 });
 
 describe('the model', () => {
   it('is measured per checkout and per kind; a configuration without it has none', () => {
     const e = episode(1, [...buys('farm_reselling', 'g1', 4, i => ({ score: 0.6 + i / 10, band: i > 1 ? 'grey' : 'low' })), ...buys('office', 'g2', 4, { score: 0.2 })]);
-    expect(of(e).model).toMatchObject({ auc: 1, averagePrecision: 1, recall: { count: 2, of: 4 }, precision: { count: 2, of: 2 }, perFarmKind: { farm_reselling: { count: 2, of: 4 } } });
+    expect(of(e).model).toMatchObject({ auc: { value: 1, ci95: null }, averagePrecision: { value: 1, ci95: null }, recall: { count: 2, of: 4 }, precision: { count: 2, of: 2 }, perFarmKind: { farm_reselling: { count: 2, of: 4 } } });
     expect(of(e, 'rules_farms').model).toBeNull();
+  });
+  it('AUC and average precision have intervals by seed, the same every time', () => {
+    const e = (seed, good) => episode(seed, [...buys('farm_reselling', 'g1', 4, i => ({ score: i < good ? 0.9 : 0.1 })), ...buys('office', 'g2', 6, i => ({ score: i / 10 }))]);
+    const { auc, averagePrecision } = of([e(1, 4), e(2, 2), e(3, 3)]).model;
+    for (const m of [auc, averagePrecision]) { expect(m.ci95[0]).toBeLessThan(m.value); expect(m.ci95[1]).toBeGreaterThan(m.value); }
+    expect(auc.value).toBe(aucOf([...Array(9).fill(0.9), ...Array(3).fill(0.1)], [1, 2, 3].flatMap(() => [0, 0.1, 0.2, 0.3, 0.4, 0.5])));
+    expect(of([e(1, 4), e(2, 2), e(3, 3)]).model.auc).toEqual(auc);
   });
   it('AUC and average precision with ties, and none without both classes', () => {
     expect([aucOf([1, 2], [0, 1]), aucOf([1], [])]).toEqual([0.875, null]);
@@ -99,7 +119,8 @@ describe('reputation', () => {
     expect(r.perClass.benign).toMatchObject({ operators: 1, rated: 1, scores: [30], recommended: 1 });
     expect(r.perClass.sloppy).toMatchObject({ operators: 1, rated: 0, unrated: 1, scores: [], recommended: 0 });
     expect(Object.keys(r.perClass)).toEqual(expect.arrayContaining(['malicious_farm_only', 'malicious_farm_and_honest', 'malicious_base']));
-    expect(r.wrongRecommendations).toMatchObject({ count: 1, of: 2 });
+    expect(r.wrongRecommendations).toMatchObject({ count: 1, of: 1 });   // class benign alone: the others would water it down
+    expect(r.recommendationsBeside).toMatchObject({ benign_base: { count: 0, of: 0, rate: null }, sloppy: { count: 0, of: 1 } });
     expect(r.farmCharges).toEqual({ events: 3, onMalicious: 1, onOthers: 2 });
   });
 });
@@ -118,14 +139,16 @@ describe('intervals and targets', () => {
   it('four targets, each against the point value; a missing value is not met', () => {
     const good = of([goodEpisode(1), goodEpisode(2)]);
     expect(targetsOf(good).map(t => [t.id, t.met])).toEqual([['farm_precision', true], ['farm_recall', true], ['lookalikes_raised', true], ['fraud_money_stopped', true]]);
-    expect(targetsOf(good)[3]).toMatchObject({ value: good.money.fraud.stopped.count, target: 0, comparedWith: 'rules' });
+    expect(targetsOf(good)[3]).toMatchObject({ value: good.money.fraud.stoppedUpperEstimate.count, target: 0, comparedWith: 'rules', estimate: 'upper', trivial: true, reason: expect.stringContaining('nothing') });
+    const refused = of(episode(1, buys('farm_scalping', 'g1', 5, { base: 'refuse' })));
+    expect(targetsOf(refused)[3]).toMatchObject({ value: 50, target: 50, met: true, trivial: false });
     const none = targetsOf(of(episode(1, HOME)));
     expect(none.map(t => t.met)).toEqual([false, false, true, true]);
     expect(targetsOf(of(episode(1, [...FARM, ...HOME], { farms: [farm(people('g1', 5)), farm(people('g2', 4))] })))[0]).toMatchObject({ value: 0.5, target: 0.9, met: false });
   });
   it('every seed is listed with its counts, and no key of a person or an operator is in the result', () => {
     const m = of([goodEpisode(1), goodEpisode(2)]);
-    expect(m.perSeed).toEqual([1, 2].map(seed => ({ seed, farms: 1, right: 1, maliciousGroups: 1, found: 1, lookalikeCheckouts: 6, lookalikesRaised: 0, fraudUsd: 50, stoppedUsd: 40 })));
+    expect(m.perSeed).toEqual([1, 2].map(seed => ({ seed, farms: 1, right: 1, maliciousGroups: 1, found: 1, lookalikeCheckouts: 6, lookalikesRaised: 0, fraudUsd: 50, stoppedUpperUsd: 40, stoppedLowerUsd: 40 })));
     expect(JSON.stringify(m)).not.toMatch(/g1-|KOP-/);
   });
 });

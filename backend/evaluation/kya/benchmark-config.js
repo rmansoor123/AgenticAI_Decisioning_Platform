@@ -4,6 +4,7 @@ import { readFileSync } from 'fs';
 import { isDeepStrictEqual } from 'util';
 import { deepFreeze } from '../../agents/core/agent-identity/behaviour-features.js';
 import { TICK_EVERY_MS } from '../../services/kya/farms/service.js';
+import { FARM_KINDS } from '../../services/kya/simulator/commerce-world.js';
 import { KYA_CALIBRATION_SEEDS, KYA_K3_BENCHMARK_SEEDS, KYA_K3_HELD_OUT_SEEDS } from './seeds.js';
 
 export const KYA_BENCHMARK_FILE = new URL('./config/kya-benchmark-v1.json', import.meta.url);
@@ -18,6 +19,7 @@ export function checkBenchmarkConfig(c) {
   need(isDeepStrictEqual(Object.keys(c.configurations), [...CONFIGURATIONS]) && Object.values(c.configurations).every(x => ['k2', 'no_farms', 'farms'].includes(x.replay) && x.farm === (x.replay === 'farms') && typeof x.model === 'boolean'), 'configurations');
   need(Object.values(c.targets).every(isShare) && Number.isSafeInteger(c.bootstrap.samples) && c.bootstrap.samples >= 100 && typeof c.bootstrap.key === 'string', 'targets');
   need([c.confirmation.impostorFails, c.confirmation.ownerFails, c.band.from, c.band.lookalikesMax, c.band.honestMax, c.paymentsWeights.honestMax, c.paymentsWeights.minGain].every(isShare), 'shares');
+  need(c.confirmation.ownCardKinds.every(k => FARM_KINDS.includes(k)), 'own_card_kinds');
   return deepFreeze(c);
 }
 export const KYA_BENCHMARK = checkBenchmarkConfig(JSON.parse(readFileSync(KYA_BENCHMARK_FILE, 'utf8')));

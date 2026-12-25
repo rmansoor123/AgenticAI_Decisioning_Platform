@@ -14,7 +14,8 @@
   "confirmation": {
     "impostorFails": 0.8,
     "ownerFails": 0.05,
-    "note": "The simulated confirmation of the Payments benchmark (P4): the issuer's 3-D Secure tables, chosen by the ground truth. An impostor abandons or fails 80 of 100 challenges, the owner of the card 5 of 100. Money is counted at these shares, not drawn per checkout."
+    "note": "The simulated confirmation of the Payments benchmark (P4): the issuer's 3-D Secure tables, chosen by the ground truth. An impostor abandons or fails 80 of 100 challenges, the owner of the card 5 of 100. Money is counted at these shares, not drawn per checkout. The upper estimate treats every farm buyer as an impostor; the lower one gives the kinds of `ownCardKinds`, whose buyers mostly pay with cards of their own, the owner's share.",
+    "ownCardKinds": ["farm_scalping", "farm_promo_abuse", "farm_reselling"]
   },
   "band": { "from": 0.1, "lookalikesMax": 0.01, "honestMax": 0.005 },
   "farmRule": {
@@ -29,7 +30,7 @@
     ]
   },
   "paymentsWeights": {
-    "note": "Pairs of points for kya_behaviour_risk and kya_operator_reputation whose sum is within maxPoints. Chosen: the most fraud money lifted from below `high` to `high`, among the pairs that lift at most honestMax of the honest checkouts. The active pair stays unless it breaks that limit or another one lifts at least minGain more of the fraud money.",
+    "note": "Pairs of points for kya_behaviour_risk and kya_operator_reputation whose sum is within maxPoints. Chosen: the most fraud money lifted from below `high` to `high`, among the pairs that lift at most honestMax of the honest checkouts. The active pair stays (ruling S32) unless the chosen one lifts at least minGain more of the fraud money and the 95 % interval by seed of that gain lies above 0, or the 95 % interval of the honest checkouts that the active pair lifts lies above honestMax.",
     "points": [0, 5, 10, 15],
     "honestMax": 0.005,
     "minGain": 0.01
