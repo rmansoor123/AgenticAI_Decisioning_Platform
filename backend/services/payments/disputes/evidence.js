@@ -6,9 +6,9 @@
  * packet (it always passes the check) and its strength. Facts carry no identifier, hash, BIN, last 4 or address: counts,
  * outcomes, countries compared, amounts and a date; an unavailable fact carries no value it never observed (null; delivery
  * proof for physical goods is the named value 'unavailable'). Assembly is idempotent per dispute (one evidence row).
- * Agent purchases (plan K4 Task 3): a checkout with an agentRequestRef always gets seven more facts, from the injected
+ * Agent purchases (plan K4 Task 3): a checkout with an agentRequestRef always gets eight more facts, from the injected
  * `agentEvidence` port ({ requestRef, checkoutId, purchase } -> one value per AGENT_FACT_KINDS). This module does not know who
- * answers. No port, no usable answer or no answer in time is never "there is no agent evidence": the facts are then unavailable.
+ * answers. No port, no usable answer (one in which nothing is known included) or no answer in time is never "there is no agent evidence": the facts are then unavailable.
  */
 import { FACT_KINDS, FACT_FIELDS, AGENT_FACT_KINDS, AGENT_FACT_FIELDS, AGENT_VALUE_PHRASE_KINDS, manualPacket, checkPacket, evidenceStrength, citedFactIds } from '../../../agents/core/payment-risk/representment.js';
 import { accountAgeDays } from '../../../agents/core/payment-risk/features.js';
@@ -21,10 +21,14 @@ import { EVIDENCE_WEIGHTS, EVIDENCE_WEIGHTS_VERSION, phrasesFor } from './eviden
 export const EVIDENCE_VERSION = 'pay-dispute-evidence-v1';
 export const HISTORY_DAYS = 180;
 export const HISTORY_CAP = 200;
-/** The port is asked while the dispute is locked, so it may not take long. After a timeout nobody asks again for a moment (less
- *  than one sweep interval): many waiting disputes cost one timeout per sweep, not one each. */
+/** The port is asked while the dispute is locked, so it may not take long. After two timeouts in a
+ *  row the port counts as silent and first attempts wait for a moment (less than one sweep interval): many waiting disputes cost
+ *  one timeout per sweep, not one each, and one slow purchase does not hold up the others. A dispute that waited has not tried
+ *  (AGENT_EVIDENCE_PAUSED). Before a dispute gives up, and for an analyst, the port is asked whether it is silent or not. */
 export const AGENT_EVIDENCE_TIMEOUT_MS = 1000;
 export const AGENT_EVIDENCE_PAUSE_MS = 10000;
+export const AGENT_EVIDENCE_PAUSED = 'agent_evidence_paused';
+const SILENT_AFTER = 2;
 const failure = (code) => Object.assign(new Error(code), { code });
 const DAY = 86400000;
 
@@ -51,14 +55,15 @@ export function buildFacts({ checkout, prior, disputedIds, refundedCents }) {
   return FACT_KINDS.map((kind, i) => ({ id: `F${i + 1}`, kind, field: FACT_FIELDS[kind], value: values[kind].value, available: values[kind].available }));
 }
 
-/** What was charged, as Payments stored it. */
-export const purchaseOf = (checkout) => ({ amountCents: centsOf(checkout.amount), currency: checkout.currency ?? null, counterparty: checkout.merchantId ?? null });
+/** What was charged, as Payments stored it. `accountId` is only for the comparison with the mandate (ruling U23): it is in no fact,
+ *  row, view, prompt or log. */
+export const purchaseOf = (checkout) => ({ amountCents: centsOf(checkout.amount), currency: checkout.currency ?? null, counterparty: checkout.merchantId ?? null, accountId: checkout.buyerId ?? null });
 
 const AGENT_VALUE_OK = Object.freeze({
   mandate_cap: (v) => Number.isFinite(v) && v > 0, mandate_expiry: (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v), agent_requests: (v) => Number.isInteger(v) && v >= 0
 });
 const agentValueOk = (kind, v) => (Object.hasOwn(AGENT_VALUE_OK, kind) ? AGENT_VALUE_OK[kind](v) : AGENT_VALUE_PHRASE_KINDS[kind].includes(v));
-/** F14-F20. `agent` holds one value per AGENT_FACT_KINDS; null, or a value outside the kind's vocabulary, is unavailable (so no
+/** F14-F21. `agent` holds one value per AGENT_FACT_KINDS; null, or a value outside the kind's vocabulary, is unavailable (so no
  *  identifier can pass through to a packet or a prompt). `agent` null: not an agent purchase, no facts. */
 export const buildAgentFacts = (agent) => (agent ? AGENT_FACT_KINDS.map((kind, i) => {
   const available = agentValueOk(kind, agent[kind]);
@@ -72,7 +77,7 @@ export class EvidenceBuilder {
   /** phrases: only to replace the committed table; by default each dispute's facts choose theirs (phrasesFor). */
   constructor({ getDb, weights = EVIDENCE_WEIGHTS, phrases = null, agentEvidence = null, agentEvidenceTimeoutMs = AGENT_EVIDENCE_TIMEOUT_MS, clock = Date.now }) {
     Object.assign(this, { getDb, weights, phrases, agentEvidence, agentEvidenceTimeoutMs, clock });
-    this.agentPortSilentAt = null;
+    Object.assign(this, { agentPortTimeouts: 0, agentPortSilentAt: null });
     this.checkouts = new CheckoutStore({ getDb });
     this.disputes = new DisputeStore({ getDb });
     this.evidenceStore = new EvidenceStore({ getDb });
@@ -86,19 +91,30 @@ export class EvidenceBuilder {
     return this._askAgentPort(checkout);
   }
 
-  /** The charged account goes to the port only; it appears in no fact, row or view. A late answer is ignored. */
+  _agentPortPaused() {
+    const silentFor = this.agentPortTimeouts >= SILENT_AFTER ? this.clock() - this.agentPortSilentAt : Infinity;
+    return silentFor >= 0 && silentFor < AGENT_EVIDENCE_PAUSE_MS;
+  }
+
+  /** A late answer is ignored. */
   async _askAgentPort(checkout) {
     if (typeof this.agentEvidence !== 'function') throw failure('agent_evidence_off');
-    const silentFor = this.agentPortSilentAt === null ? Infinity : this.clock() - this.agentPortSilentAt;
-    if (silentFor >= 0 && silentFor < AGENT_EVIDENCE_PAUSE_MS) throw failure('agent_evidence_timeout');
-    const input = { requestRef: checkout.agentRequestRef, checkoutId: checkout.checkoutId, purchase: { ...purchaseOf(checkout), accountId: checkout.buyerId ?? null } };
+    const input = { requestRef: checkout.agentRequestRef, checkoutId: checkout.checkoutId, purchase: purchaseOf(checkout) };
     let timer;
-    const late = new Promise((_, reject) => { timer = setTimeout(() => { this.agentPortSilentAt = this.clock(); reject(failure('agent_evidence_timeout')); }, this.agentEvidenceTimeoutMs); timer.unref?.(); });
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => { this.agentPortTimeouts++; this.agentPortSilentAt = this.clock(); reject(failure('agent_evidence_timeout')); }, this.agentEvidenceTimeoutMs);
+      timer.unref?.();
+    });
     let answer;
-    try { answer = await Promise.race([Promise.resolve().then(() => this.agentEvidence(input)), late]); } finally { clearTimeout(timer); }
-    this.agentPortSilentAt = null;
+    try { answer = await Promise.race([Promise.resolve().then(() => this.agentEvidence(input)), late]); } catch (err) {
+      if (err?.code !== 'agent_evidence_timeout') this.agentPortTimeouts = 0;   // it failed, but it is not silent
+      throw err;
+    } finally { clearTimeout(timer); }
+    this.agentPortTimeouts = 0;
     if (!usableAnswer(answer)) throw failure('agent_evidence_invalid');
-    return buildAgentFacts(answer);
+    const facts = buildAgentFacts(answer);
+    if (!facts.some(f => f.available)) throw failure('agent_evidence_empty');
+    return facts;
   }
 
   /** One evidence row is written per dispute, so an outage of the port must neither freeze a packet without the agent facts nor
@@ -106,8 +122,11 @@ export class EvidenceBuilder {
    *  repeated failure after a quarter of the response window (ruling 19). Then the facts are stated as unavailable; at once when no
    *  port is wired, which no retry can change. */
   _giveUpOnAgentPort(dispute, lastAttempt) {
+    return lastAttempt || typeof this.agentEvidence !== 'function' || (dispute.assembleAttempts > 1 && this._pastQuarter(dispute));
+  }
+  _pastQuarter(dispute) {
     const [opened, due] = [Date.parse(dispute.openedAt), Date.parse(dispute.dueAt)];
-    return lastAttempt || typeof this.agentEvidence !== 'function' || (dispute.assembleAttempts > 1 && this.clock() >= opened + (due - opened) / 4);
+    return this.clock() >= opened + (due - opened) / 4;
   }
 
   async gather(opts) { return (await this._collect(opts)).facts; }
@@ -123,6 +142,7 @@ export class EvidenceBuilder {
     const refundedCents = (await this.losses.listByCheckout(checkout.checkoutId)).filter(l => l.source === 'refund' && l.posting?.status === 'posted').reduce((s, l) => s + (l.amountCents || 0), 0);
     const facts = buildFacts({ checkout, prior, disputedIds, refundedCents });
     if (!checkout.agentRequestRef) return { facts, agentEvidence: null };
+    if (typeof this.agentEvidence === 'function' && !mustAnswer && !lastAttempt && !this._pastQuarter(dispute) && this._agentPortPaused()) throw failure(AGENT_EVIDENCE_PAUSED);
     try {
       return { facts: [...facts, ...await this._askAgentPort(checkout)], agentEvidence: 'read' };
     } catch (err) {

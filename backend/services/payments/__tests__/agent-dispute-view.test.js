@@ -18,10 +18,10 @@ beforeEach(async () => {
 });
 
 describe('agent dispute reader', () => {
-  it('shows an open dispute with what was charged, and nothing of the account or the card', async () => {
+  it('shows an open dispute with what was charged, the account only for comparison, and nothing of the card', async () => {
     await put('a');
     expect(await reader.get('PDS-a')).toEqual({
-      disputeId: 'PDS-a', checkoutId: 'CHK-TEST-000001', requestRef: REF, reasonCategory: 'fraud', purchase: { amountCents: 4999, currency: 'USD', counterparty: 'SLR-TESTONE' },
+      disputeId: 'PDS-a', checkoutId: 'CHK-TEST-000001', requestRef: REF, reasonCategory: 'fraud', purchase: { amountCents: 4999, currency: 'USD', counterparty: 'SLR-TESTONE', accountId: 'BYR-ABCDEFGHIJ' },
       state: 'evidence_due', settled: true, attention: null, amountCents: 4000, currency: 'USD', loss: null, runId: 'KSIM-1', simulated: true
     });
   });

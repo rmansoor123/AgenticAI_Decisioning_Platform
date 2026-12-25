@@ -19,8 +19,9 @@
  * Agent facts (plan K4 Task 3) exist only on a dispute about a purchase made by a signed agent. With them the check is positive
  * (ruling U21): every claim is an approved sentence of the one fact it cites (the manual sentence or a fixed variant from the
  * phrase table) and every heading is a template heading over its own kinds of fact. The facts show what the mandate allowed, not
- * what the account holder knew or wanted, and no list of forbidden words is complete. A dispute without agent facts is judged by
- * the rules above, as before.
+ * what the account holder knew or wanted, and no list of forbidden words is complete. A packet that states an agent fact which
+ * does not speak against the purchase also states every one that is known to (ruling U24, `adverse_fact_omitted`). A dispute
+ * without agent facts is judged by the rules above, as before.
  * Evidence strength counts the category's weights of cited, available, favorable facts (once per kind) over the total.
  */
 import { findPanLike, PAN_RUN_RE } from './pan-guard.js';
@@ -36,10 +37,10 @@ export const FACT_FIELDS = Object.freeze({
 });
 /** Facts about a purchase made by a signed agent (plan K4 ruling 16). They exist only on a dispute whose checkout names an agent
  *  request and are appended after the 13 kinds above, so a dispute without them keeps its facts, ids, packet and strength. */
-export const AGENT_FACT_KINDS = Object.freeze(['agent_signature', 'mandate_signature', 'mandate_scope', 'agent_key', 'mandate_cap', 'mandate_expiry', 'agent_requests']);
+export const AGENT_FACT_KINDS = Object.freeze(['agent_signature', 'mandate_signature', 'mandate_scope', 'agent_key', 'mandate_cap', 'mandate_expiry', 'agent_requests', 'charged_account']);
 export const AGENT_FACT_FIELDS = Object.freeze({
   agent_signature: 'agentRequest.signatureVerified', mandate_signature: 'mandate.principalSignature', mandate_scope: 'mandate.scope~checkout', agent_key: 'agentKey.standing',
-  mandate_cap: 'mandate.scope.perPurchaseCap', mandate_expiry: 'mandate.expiresAt', agent_requests: 'agentRequest.log'
+  mandate_cap: 'mandate.scope.perPurchaseCap', mandate_expiry: 'mandate.expiresAt', agent_requests: 'agentRequest.log', charged_account: 'mandate.principal~checkout.account'
 });
 export const isAgentFact = (f) => AGENT_FACT_KINDS.includes(f?.kind);
 export const hasAgentFacts = (facts) => (facts || []).some(isAgentFact);
@@ -79,7 +80,8 @@ export const VALUE_PHRASE_KINDS = Object.freeze({
 });
 export const AGENT_VALUE_PHRASE_KINDS = Object.freeze({
   agent_signature: Object.freeze(['verified', 'not_verified']), mandate_signature: Object.freeze(['valid', 'invalid']),
-  mandate_scope: Object.freeze(['in_scope', 'out_of_scope']), agent_key: Object.freeze(['good', 'suspected', 'compromised'])
+  mandate_scope: Object.freeze(['in_scope', 'out_of_scope']), agent_key: Object.freeze(['good', 'suspected', 'compromised']),
+  charged_account: Object.freeze(['same', 'different'])
 });
 const VALUE_KIND_CODE = Object.freeze({ three_ds: 'unsupported_authentication_claim', liability_shift: 'unsupported_liability_claim', cvv_result: 'unsupported_cvv_claim', avs_country: 'unsupported_avs_claim', delivery: 'unsupported_delivery_claim' });
 const IPV6 = String.raw`\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|::[0-9a-f]{1,4}\b`;
@@ -101,7 +103,7 @@ const cap = (p) => p.charAt(0).toUpperCase() + p.slice(1);
 const MANUAL_FORMAT = Object.freeze({
   three_ds: (p) => `3-D Secure result: ${p}.`, liability_shift: (p) => `${cap(p)}.`, cvv_result: (p) => `${cap(p)}.`,
   avs_country: (p) => `AVS (country level): ${p}.`, delivery: (p) => `${cap(p)}: delivered electronically, no physical delivery.`,
-  agent_signature: (p) => `${cap(p)}.`, mandate_signature: (p) => `${cap(p)}.`, mandate_scope: (p) => `${cap(p)}.`, agent_key: (p) => `${cap(p)}.`
+  agent_signature: (p) => `${cap(p)}.`, mandate_signature: (p) => `${cap(p)}.`, mandate_scope: (p) => `${cap(p)}.`, agent_key: (p) => `${cap(p)}.`, charged_account: (p) => `${cap(p)}.`
 });
 const valueKey = (v) => String(v);
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -121,9 +123,9 @@ export function claimTextFor(f, phrases = null) {
     case 'item_class': return `Item category: ${f.value}.`;
     case 'refund_processed': return `Refund already processed: ${money(f.value)}.`;
     case 'amount': return `Order amount: ${money(f.value)}.`;
-    case 'mandate_cap': return `Mandate limit per purchase: ${money(f.value)}.`;
-    case 'mandate_expiry': return `Mandate valid until: ${f.value}.`;
-    case 'agent_requests': return `Signed requests logged for this purchase: ${f.value}.`;
+    case 'mandate_cap': return `Limit per purchase stated in the mandate: ${money(f.value)}.`;
+    case 'mandate_expiry': return `Expiry date stated in the mandate: ${f.value}.`;
+    case 'agent_requests': return `Agent requests logged for this purchase: ${f.value}.`;
     case 'order_date': return `Order date: ${f.value}.`;
     default: return null;
   }
@@ -213,20 +215,36 @@ function headingCodes(heading, usable, phrases) {
 
 /** Ruling U21: text is compared without regard to case, spacing or Unicode compatibility form. */
 const sameText = (t) => normText(t).trim().replace(/\s+/g, ' ').toLowerCase();
-/** Template heading -> the fact kinds that may stand under it. `Evidence` is manualPacket's neutral fallback. */
-const HEADING_KINDS = new Map([[sameText('Evidence'), new Set([...FACT_KINDS, ...AGENT_FACT_KINDS])]]);
-for (const s of [...Object.values(CATEGORY_TEMPLATES).flat(), AGENT_SECTION]) for (const h of [s.heading, s.fallback]) {
-  if (h) HEADING_KINDS.set(sameText(h), new Set([...(HEADING_KINDS.get(sameText(h)) ?? []), ...s.kinds]));
+/** Template heading -> its spelling and the fact kinds that may stand under it. `Evidence` is manualPacket's neutral fallback. */
+const TEMPLATE_HEADINGS = new Map([[sameText('Evidence'), { heading: 'Evidence', kinds: new Set([...FACT_KINDS, ...AGENT_FACT_KINDS]) }]]);
+for (const s of [...Object.values(CATEGORY_TEMPLATES).flat(), AGENT_SECTION]) for (const heading of [s.heading, s.fallback]) {
+  if (heading) TEMPLATE_HEADINGS.set(sameText(heading), { heading, kinds: new Set([...(TEMPLATE_HEADINGS.get(sameText(heading))?.kinds ?? []), ...s.kinds]) });
 }
+const approvedForm = (text, f, phrases) => approvedSentences(f, phrases).find(s => sameText(s) === sameText(text));
 /** The positive check of a dispute with agent facts. A further cited fact would be one that the sentence does not state. */
 function approvedClaimCodes(text, usable, phrases) {
-  const approved = usable.length === 1 && approvedSentences(usable[0], phrases).some(s => sameText(s) === sameText(text));
+  const approved = usable.length === 1 && approvedForm(text, usable[0], phrases) !== undefined;
   return [...(approved ? [] : ['not_approved_sentence']), ...(identityIn(text) ? ['identity_in_text'] : [])];
 }
-function approvedHeadingCodes(heading, usable) {
-  if (!PRINTABLE_ASCII_RE.test(normText(heading))) return ['non_ascii_text'];
-  const kinds = HEADING_KINDS.get(sameText(heading));
-  return [...(kinds && usable.every(f => kinds.has(f.kind)) ? [] : ['heading_not_in_template']), ...(identityIn(normText(heading)) ? ['identity_in_text'] : [])];
+/** A template heading also needs the cited fact its topic claims, as on every dispute ("Cardholder authentication": 3-D Secure). */
+function approvedHeadingCodes(heading, usable, phrases) {
+  const h = normText(heading);
+  if (!PRINTABLE_ASCII_RE.test(h)) return ['non_ascii_text'];
+  const known = TEMPLATE_HEADINGS.get(sameText(h));
+  return [
+    ...(known && usable.every(f => known.kinds.has(f.kind)) ? [] : ['heading_not_in_template']),
+    ...(known ? topicCodes(h, usable, phrases, { stated: false }) : []), ...(identityIn(h) ? ['identity_in_text'] : [])
+  ];
+}
+/** An accepted packet as it is stored: on a dispute with agent facts the approved sentences and template headings themselves, not
+ *  the form that was typed or drafted. Only for a packet that checkPacket accepts; any other dispute's packet is returned as is. */
+export function approvedPacket(packet, facts, { phrases } = {}) {
+  if (!hasAgentFacts(facts)) return packet;
+  const byId = new Map(facts.map(f => [f.id, f]));
+  return { sections: packet.sections.map(s => ({
+    heading: TEMPLATE_HEADINGS.get(sameText(s.heading)).heading,
+    claims: s.claims.map(c => ({ text: approvedForm(c.text, byId.get(c.cites[0]), phrases), cites: [c.cites[0]] }))
+  })) };
 }
 
 export function checkPacket(packet, facts, { phrases } = {}) {
@@ -235,6 +253,7 @@ export function checkPacket(packet, facts, { phrases } = {}) {
   const byId = new Map((facts || []).map(f => [f.id, f]));
   const codes = new Set();
   const claims = [];
+  const stated = new Set();
   if (!isObj(packet) || !onlyKeys(packet, ['sections']) || !Array.isArray(packet.sections) || packet.sections.length < 1 || packet.sections.length > PACKET_LIMITS.sections) return { ok: false, codes: ['schema_invalid'], claims };
   packet.sections.forEach((s, si) => {
     if (!isObj(s) || !onlyKeys(s, ['heading', 'claims']) || typeof s.heading !== 'string' || s.heading.length < 1 || s.heading.length > PACKET_LIMITS.heading
@@ -252,6 +271,7 @@ export function checkPacket(packet, facts, { phrases } = {}) {
         if (cited.some(f => f && f.available !== true)) own.add('cites_unavailable_fact');
         const usable = cited.filter(f => f && f.available === true);
         sectionUsable.push(...usable);
+        for (const f of usable) stated.add(f);
         const text = normText(c.text);
         if (!PRINTABLE_ASCII_RE.test(text)) {
           own.add('non_ascii_text');   // ruling I1: nothing else is judged on text a rule could be blind to
@@ -266,8 +286,10 @@ export function checkPacket(packet, facts, { phrases } = {}) {
       for (const x of own) codes.add(x);
       claims.push({ section: si, claim: ci, codes: [...own].sort() });
     });
-    for (const x of positive ? approvedHeadingCodes(s.heading, sectionUsable) : headingCodes(s.heading, sectionUsable, phrases)) codes.add(x);
+    for (const x of positive ? approvedHeadingCodes(s.heading, sectionUsable, phrases) : headingCodes(s.heading, sectionUsable, phrases)) codes.add(x);
   });
+  // Ruling U24. The mandate's limit, date and the request count speak for the purchase as well.
+  if ([...stated].some(f => isAgentFact(f) && !isAdverse(f)) && facts.some(f => isAdverse(f) && !stated.has(f))) codes.add('adverse_fact_omitted');
   return { ok: codes.size === 0, codes: [...codes].sort(), claims };
 }
 
@@ -291,10 +313,12 @@ export function isFavorable(f) {
 }
 
 /** What the agent facts say about the purchase: `supports` only when the agent and the mandate were genuine, the purchase was inside
- *  the mandate and the key was good; `contradicts` when any one is known to fail; else `incomplete`. It says nothing about whether
+ *  the mandate, the key was good and the mandate belongs to the charged account; `contradicts` when any one is known to fail; else `incomplete`. It says nothing about whether
  *  the agent was manipulated, and it is never part of evidenceStrength (plan K4 ruling 17). */
-const AGENT_SUPPORT = Object.freeze({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good' });
-const AGENT_AGAINST = Object.freeze({ agent_signature: ['not_verified'], mandate_signature: ['invalid'], mandate_scope: ['out_of_scope'], agent_key: ['compromised'] });
+const AGENT_SUPPORT = Object.freeze({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good', charged_account: 'same' });
+const AGENT_AGAINST = Object.freeze({ agent_signature: ['not_verified'], mandate_signature: ['invalid'], mandate_scope: ['out_of_scope'], agent_key: ['compromised'], charged_account: ['different'] });
+/** Known to speak against the purchase, a suspicion included (ruling U24). An unknown value is not adverse. */
+export const isAdverse = (f) => f?.available === true && Object.hasOwn(AGENT_SUPPORT, f.kind) && f.value !== AGENT_SUPPORT[f.kind];
 export function agentEvidenceVerdict(facts, citedIds = null) {
   const cited = citedIds && new Set(citedIds);
   const value = new Map((facts || []).filter(f => f.available === true && (!cited || cited.has(f.id))).map(f => [f.kind, f.value]));
@@ -308,7 +332,7 @@ export function agentEvidenceVerdict(facts, citedIds = null) {
 const badness = (kind, f) => (f?.available !== true ? 1 : f.value === AGENT_SUPPORT[kind] ? 0 : AGENT_AGAINST[kind].includes(f.value) ? 3 : 2);
 export function agentFactsWorse(stored, present) {
   const of = (facts, kind) => facts.find(f => f.kind === kind);
-  return Object.keys(AGENT_SUPPORT).filter(k => of(stored, k) && badness(k, of(present, k)) > badness(k, of(stored, k))).sort();
+  return Object.keys(AGENT_SUPPORT).filter(k => badness(k, of(present, k)) > badness(k, of(stored, k))).sort();
 }
 
 export function evidenceStrength({ facts, citedIds, category, weights }) {

@@ -26,6 +26,7 @@
  * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
  * Agent purchases (plan K4 Task 3): a dispute on a checkout with an agentRequestRef carries `agentPurchase: true`; the last
  * assembly attempt goes on without the agent facts (U4); a packet whose agent facts have changed is not submitted, but reassembled.
+ * The same holds for an agent purchase whose stored evidence has no agent facts at all (assembled before they existed).
  */
 import { transition, isTerminal, deadlineStatus, instantPlusDays } from '../../../agents/core/payment-risk/disputes.js';
 import { centsOf } from '../../../agents/core/payment-risk/actions.js';
@@ -38,9 +39,10 @@ import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock, reviewerId
 import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
 import { syncCase } from './case-sync.js';
 import { buildDraftPrompt, DRAFTER_VERSION } from './drafter-prompt.js';
-import { checkPacket, citedFactIds, evidenceStrength, isAgentFact, hasAgentFacts, agentFactsWorse } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, citedFactIds, evidenceStrength, isAgentFact, hasAgentFacts, agentFactsWorse, approvedPacket } from '../../../agents/core/payment-risk/representment.js';
 import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
 import { phrasesFor, EVIDENCE_WEIGHTS } from './evidence-config.js';
+import { AGENT_EVIDENCE_PAUSED } from './evidence.js';
 
 export const SERVICE_DEFAULTS = Object.freeze({ sweepMs: 15000, maxScan: 5000, maxAssembleAttempts: 5 });
 export const LABEL_VERSION = 'pay-dispute-label-v1';
@@ -275,6 +277,11 @@ export class DisputeService {
     try {
       evidence = await this.evidence.assemble({ dispute: row, lastAttempt: attempts >= this.config.maxAssembleAttempts });
     } catch (err) {
+      if (err?.code === AGENT_EVIDENCE_PAUSED) {   // nothing was tried: not an attempt, not a failure
+        row = { ...d, assembleAttempts: attempts - 1, lastFailureCode: `assemble:${err.code}` };
+        await this.disputes.update(row);
+        return row;
+      }
       this.stats.assembleFailed++;
       row = { ...row, lastFailureCode: `assemble:${errorCode(err)}`.slice(0, 80) };
       if (attempts >= this.config.maxAssembleAttempts) row = withAttention(row, 'assemble_failed');
@@ -343,7 +350,8 @@ export class DisputeService {
     if (status === 'passed' && r.output) {
       const recheck = checkPacket(r.output, ev.facts, { phrases: phrasesFor(ev.facts) });
       if (recheck.ok && d.state === 'evidence_due' && packet?.version === 1 && packet?.source === 'manual' && !packet?.approvedBy && !packet?.editedBy) {
-        packet = { version: 2, source: 'draft', sections: r.output.sections, approvedBy: null, approvedAt: null, editedBy: null, updatedAt: now };
+        draft.output = approvedPacket(r.output, ev.facts, { phrases: phrasesFor(ev.facts) });
+        packet = { version: 2, source: 'draft', sections: draft.output.sections, approvedBy: null, approvedAt: null, editedBy: null, updatedAt: now };
         draft.applied = true;
       } else draft.notAppliedReason = recheck.ok ? 'analyst_already_acted' : 'checks_failed_after_sanitize';
     }
@@ -428,6 +436,11 @@ export class DisputeService {
    *  agent fact, cited or not, has become worse (U22); the number of logged requests alone never stops it. The analyst then
    *  reassembles the evidence. Nothing is written here. Without an answer nothing worse is known: only a packet that cites
    *  agent facts has to wait. */
+  async _isAgentPurchase(d) { return Boolean((await this.checkouts.get(d.checkoutId))?.agentRequestRef); }
+  /** An agent purchase without agent facts would be judged by the rules of ordinary disputes: reassemble first. */
+  async _agentFactsStored(d, ev) {
+    if (!hasAgentFacts(ev.facts) && await this._isAgentPurchase(d)) throw new DisputeError('agent_evidence_missing', 409);
+  }
   async _agentFactsHold(d, ev) {
     if (!hasAgentFacts(ev.facts)) return;
     const cited = new Set(citedFactIds(ev.packet));
@@ -462,6 +475,7 @@ export class DisputeService {
       const { d, ev } = await this._forAction(disputeId);
       this._packetAction(d, ev, packetVersion);
       if (ev.packet.approvedBy) throw new DisputeError('packet_already_approved', 409);
+      await this._agentFactsStored(d, ev);
       this._checked(ev.packet.sections, ev.facts);
       const now = this._nowIso();
       await this.evidenceStore.update({ ...ev, packet: { ...ev.packet, approvedBy: reviewerId, approvedAt: now }, reviews: [...(ev.reviews || []), { reviewerId, action: 'approve', packetVersion, at: now }] });
@@ -476,9 +490,10 @@ export class DisputeService {
     return this.withLock(disputeId, async () => {
       const { d, ev } = await this._forAction(disputeId);
       this._packetAction(d, ev, packetVersion);
+      await this._agentFactsStored(d, ev);
       this._checked(sections, ev.facts);   // an edit passes the same check as a draft (ruling 6)
       const now = this._nowIso();
-      const packet = { version: ev.packet.version + 1, source: 'edit', sections: JSON.parse(JSON.stringify(sections)), approvedBy: null, approvedAt: null, editedBy: reviewerId, updatedAt: now };
+      const packet = { version: ev.packet.version + 1, source: 'edit', sections: JSON.parse(JSON.stringify(approvedPacket({ sections }, ev.facts, { phrases: phrasesFor(ev.facts) }).sections)), approvedBy: null, approvedAt: null, editedBy: reviewerId, updatedAt: now };
       await this.evidenceStore.update({ ...ev, packet, reviews: [...(ev.reviews || []), { reviewerId, action: 'edit', packetVersion: packet.version, at: now }] });
       await this._reviewed(d);
       this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'edit', packetVersion: packet.version, source: 'edit' });
@@ -508,16 +523,18 @@ export class DisputeService {
     return this.withLock(disputeId, async () => {
       const { d, ev } = await this._forAction(disputeId);
       this._packetAction(d, ev, packetVersion);
-      if (d.agentPurchase !== true) throw new DisputeError('not_an_agent_dispute', 409);
+      if (!await this._isAgentPurchase(d)) throw new DisputeError('not_an_agent_dispute', 409);
       let next;
       try { next = await this.evidence.reassembled({ dispute: d, evidence: ev }); } catch (err) {
         this.log(`[payments] reassembly failed: ${errorCode(err)}`);
         throw new DisputeError('agent_evidence_unavailable', 503);
       }
       const { version } = next.packet;
-      await this.evidenceStore.update({ ...next, reviews: [...(ev.reviews || []), { reviewerId, action: 'reassemble', packetVersion: version, at: this._nowIso() }] });
+      const before = new Map((ev.facts || []).map(f => [f.kind, f.value]));
+      const changed = next.facts.map(f => ({ kind: f.kind, from: before.get(f.kind) ?? null, to: f.value ?? null })).filter(c => c.from !== c.to);
+      await this.evidenceStore.update({ ...next, reviews: [...(ev.reviews || []), { reviewerId, action: 'reassemble', packetVersion: version, changed, at: this._nowIso() }] });
       await this._reviewed(d);
-      this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'reassemble', packetVersion: version, source: 'manual' });
+      this._audit('payments.dispute_packet_reviewed', reviewerId, d, { action: 'reassemble', packetVersion: version, source: 'manual', changed: changed.map(c => `${c.kind}: ${c.from ?? 'unknown'} -> ${c.to ?? 'unknown'}`) });   // the audit log keeps no objects
       return { packetVersion: version };
     });
   }
@@ -535,6 +552,7 @@ export class DisputeService {
         if (deadline === 'missed' || deadline === 'invalid') throw new DisputeError('deadline_passed', 409);
       };
       inTime();
+      await this._agentFactsStored(d, ev);
       this._checked(ev.packet.sections, ev.facts);
       await this._agentFactsHold(d, ev);
       inTime();   // the answer about the agent took time

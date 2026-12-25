@@ -34,7 +34,7 @@ export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDEN
       packetCheck: checkPacket({ sections: ev.packet.sections }, ev.facts || [], { phrases: phrases ?? phrasesFor(ev.facts) }).codes,
       packetStrength: evidenceStrength({ facts: ev.facts || [], citedIds: citedFactIds(ev.packet), category: d.reasonCategory, weights }),
       draft: { status: ev.draft?.status ?? null, reason: ev.draft?.reason ?? null, codes: [...(ev.draft?.codes || [])], output: ev.draft?.output ?? null, version: ev.draft?.version ?? null, applied: ev.draft?.applied === true, notAppliedReason: ev.draft?.notAppliedReason ?? null, costUsd: ev.draft?.costUsd ?? null, at: ev.draft?.at ?? null },
-      reviews: (ev.reviews || []).map(r => ({ reviewerId: r.reviewerId, action: r.action, packetVersion: r.packetVersion, at: r.at })),
+      reviews: (ev.reviews || []).map(r => ({ reviewerId: r.reviewerId, action: r.action, packetVersion: r.packetVersion, at: r.at, ...(r.changed ? { changed: r.changed } : {}) })),
       // The verdict is about the stored facts, as of agentVerdictAsOf; submit asks again. agentEvidence 'unavailable': the agent
       // facts could not be read, which is not "there is no agent evidence". `sentences`: the only claims a packet may make (U21).
       ...(agent ? { agentVerdict: agentEvidenceVerdict(ev.facts), agentVerdictAsOf: ev.assembledAt ?? null, agentEvidence: ev.agentEvidence ?? null } : {})

@@ -7,7 +7,7 @@
 // and the bounds. A draft that breaks any rule is stored as rejected with its codes and the manual packet stands.
 // A dispute with agent facts has its own instructions (plan K4 ruling U21): the model selects and orders approved sentences,
 // which the prompt lists by fact. Every other prompt is unchanged.
-import { templateFor, hasAgentFacts, approvedSentences, PACKET_LIMITS } from '../../../agents/core/payment-risk/representment.js';
+import { templateFor, hasAgentFacts, approvedSentences, isAdverse, PACKET_LIMITS } from '../../../agents/core/payment-risk/representment.js';
 import { phrasesFor } from './evidence-config.js';
 
 export const DRAFTER_VERSION = 'pay-representment-drafter-v1';
@@ -31,7 +31,7 @@ const AGENT_SYSTEM_PROMPT = [
   'A software agent made this purchase under a mandate. The facts show what was verified and what the mandate allowed. They do not show what the account holder knew, wanted or approved, and nothing may suggest that they do.',
   'You select and order; you do not write. The text of every claim must be copied exactly from the "sentences" of one fact, and the claim must cite exactly one fact id: the id of that fact. A fact without sentences cannot be used.',
   'Every heading must be copied exactly from "sections", and only facts of the "factKinds" of that section may stand under it. Use a heading only when it has at least one claim.',
-  'Put the facts that help the merchant most first. Do not leave out a fact because it is unfavorable when it is about the agent, its key or the mandate.',
+  'Put the facts that help the merchant most first. A packet that states any fact about the agent, its key, the mandate or the charged account must also state every fact marked "adverse", or it is refused.',
   `Answer with JSON only, no prose: {"sections":[{"heading":"...","claims":[{"text":"...","cites":["F1"]}]}]}. At most ${PACKET_LIMITS.sections} sections and ${PACKET_LIMITS.claims} claims per section.`
 ].join('\n');
 
@@ -62,7 +62,7 @@ export function buildDraftPrompt({ category, facts, phrases = phrasesFor(facts) 
   const user = JSON.stringify({
     task: 'representment_packet', reasonCategory: category,
     sections: template.map(s => ({ heading: s.heading, factKinds: [...s.kinds] })),
-    facts: facts.map(f => ({ id: f.id, kind: f.kind, value: f.value ?? null, available: f.available === true, ...(agent ? { sentences: approvedSentences(f, phrases) } : {}) }))
+    facts: facts.map(f => ({ id: f.id, kind: f.kind, value: f.value ?? null, available: f.available === true, ...(agent ? { sentences: approvedSentences(f, phrases), ...(isAdverse(f) ? { adverse: true } : {}) } : {}) }))
   });
   return { system: agent ? AGENT_SYSTEM_PROMPT : systemPrompt(phrases), user };
 }

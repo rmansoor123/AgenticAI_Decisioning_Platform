@@ -13,14 +13,15 @@ import { disputeDetailView } from '../disputes/views.js';
 import { createSimulatedIssuerDecider } from '../simulator/issuer-decision.js';
 import { disputeIdFor, evidenceIdFor } from '../disputes/ids.js';
 import { disputeEvent } from './helpers/dispute-events.js';
+import { sanitizeAuditEvent } from '../../../agents/core/safety/governance/audit-log.js';
 import { seedCheckout, buildDisputeService } from './helpers/dispute-world.js';
 
 const ANA = { reviewerId: 'ana' };
 const D = disputeIdFor('PDR-TEST-000001');
 const REF = 'KRQ-ABCDEFGHIJKLMNOP';
-const GOOD = { agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good', mandate_cap: 100, mandate_expiry: '2027-01-15', agent_requests: 1 };
+const GOOD = { agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good', mandate_cap: 100, mandate_expiry: '2027-01-15', agent_requests: 1, charged_account: 'same' };
 const down = async () => { throw Object.assign(new Error('kya_unavailable'), { code: 'kya_unavailable' }); };
-let db, clock, port, service;
+let db, clock, port, service, audit;
 const at = (iso) => { clock.t = Date.parse(iso); };
 const dispute = () => db.tables.get('pay_disputes').get(D).data;
 const evidence = () => db.tables.get('pay_dispute_evidence')?.get(evidenceIdFor(D))?.data ?? null;
@@ -30,12 +31,13 @@ const view = () => disputeDetailView(dispute(), evidence(), { nowMs: clock.t, es
 async function open({ ref = REF, drafter = null, event = {}, wired = true } = {}) {
   await seedCheckout(db, ref ? { agentRequestRef: ref } : {});
   const builder = new EvidenceBuilder({ getDb: () => db, agentEvidence: wired ? (input) => port(input) : null, agentEvidenceTimeoutMs: 20, clock: () => clock.t });
-  ({ service } = buildDisputeService({ db, clock: () => clock.t, evidence: builder, decider: createSimulatedIssuerDecider(), drafter }));
+  ({ service } = buildDisputeService({ db, clock: () => clock.t, evidence: builder, decider: createSimulatedIssuerDecider(), drafter, audit }));
   return service.intake(normalizeDisputeEvent(disputeEvent(event), { isKnownReason }).event);
 }
 beforeEach(() => {
   db = fakeQueryDb();
   dbRef.current = db;
+  audit = { record: vi.fn(async () => {}) };
   clock = { t: Date.parse('2026-12-20T12:00:00.000Z') };   // response window 12:00 - 12:20, so a quarter ends at 12:05
   port = vi.fn(async () => ({ ...GOOD }));
 });
@@ -67,11 +69,12 @@ describe('assembly', () => {
     expect(port).toHaveBeenCalledTimes(5);
     expectStatedUnavailable();
   });
-  it('an answer in which nothing is known is an answer', async () => {
-    port = vi.fn(async () => Object.fromEntries(AGENT_FACT_KINDS.map(k => [k, null])));
+  it('an answer in which nothing is known is not `read`: tried again, then stated as unavailable', async () => {
+    port = vi.fn(async () => ({ ...Object.fromEntries(AGENT_FACT_KINDS.map(k => [k, null])), charged_account: 'not_compared' }));
     await open();
-    expect(evidence().agentEvidence).toBe('read');
-    expect(agentFacts().some(f => f.available)).toBe(false);
+    expect([evidence(), dispute().lastFailureCode]).toEqual([null, 'assemble:agent_evidence_empty']);
+    for (let i = 1; i < 5; i++) { clock.t += 15000; await service.sweep(); }
+    expectStatedUnavailable();
   });
   it('a port that is not wired states the facts as unavailable at once, and the agent rules apply', async () => {
     await open({ wired: false });
@@ -147,6 +150,18 @@ describe('the drafter', () => {
     budget: { canSpend: async () => true, record: async () => {} }, limiter: { tryAcquire: () => true }, enabled: true, config: { ...DRAFTER_DEFAULTS, lateReconcileMs: 0 }, log: () => {}
   });
   const drafted = () => vi.waitFor(() => { if (!['passed', 'rejected'].includes(evidence()?.draft?.status)) throw new Error('waiting'); });
+  it('a draft in another case is stored in the approved form', async () => {
+    await open({ drafter: drafterWith([{ text: 'THE PURCHASE WAS WITHIN THE MANDATE.', cites: ['F16'] }]) });
+    await drafted();
+    for (const p of [evidence().packet, evidence().draft.output]) expect(p.sections).toEqual([{ heading: 'Evidence', claims: [{ text: 'The purchase was within the mandate.', cites: ['F16'] }] }]);
+  });
+  it('a draft that omits an adverse fact is rejected and the manual packet states it', async () => {
+    port = vi.fn(async () => ({ ...GOOD, charged_account: 'different' }));
+    await open({ drafter: drafterWith([{ text: 'The purchase was within the mandate.', cites: ['F16'] }]) });
+    await drafted();
+    expect(evidence()).toMatchObject({ draft: { status: 'rejected', codes: ['adverse_fact_omitted'] }, packet: { version: 1, source: 'manual' } });
+    expect(JSON.stringify(evidence().packet.sections)).toContain('is not the account the mandate belongs to');
+  });
   it('sees no identifier; a supported draft is applied', async () => {
     const seen = {};
     await open({ drafter: drafterWith([{ text: 'The purchase was within the mandate.', cites: ['F16'] }], seen) });
@@ -187,6 +202,11 @@ describe('submit', () => {
     expect(await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).toEqual({ packetVersion: 2 });
     for (const [k, v] of Object.entries(change)) expect(evidence().facts.find(f => f.kind === k)).toMatchObject({ value: v, available: v !== null });
     expect(evidence()).toMatchObject({ evidenceId: old.evidenceId, createdAt: old.createdAt, packet: { version: 2, source: 'manual', approvedBy: null }, reviews: [{ action: 'approve' }, { action: 'reassemble', reviewerId: 'ana', packetVersion: 2 }] });
+    const changed = Object.entries(change).map(([kind, to]) => ({ kind, from: GOOD[kind], to }));
+    expect(evidence().reviews[1].changed).toEqual(changed);
+    expect(view().evidence.reviews[1].changed).toEqual(changed);
+    expect(view().evidence.reviews[0]).not.toHaveProperty('changed');
+    expect(sanitizeAuditEvent(audit.record.mock.calls.at(-1)[0]).summary).toEqual({ action: 'reassemble', packetVersion: 2, source: 'manual', changed: changed.map(c => `${c.kind}: ${c.from} -> ${c.to ?? 'unknown'}`) });   // as the audit log stores it
     expect(view().evidence.agentVerdictAsOf).toBe('2026-12-20T12:01:00.000Z');
     await expect(submit(2)).rejects.toMatchObject({ code: 'packet_not_approved' });
     await approve(2);
@@ -209,15 +229,49 @@ describe('submit', () => {
     await expect(again({ reviewer: null })).rejects.toMatchObject({ code: 'reviewer_required', status: 401 });
     await expect(again({ packetVersion: 2 })).rejects.toMatchObject({ code: 'packet_version_mismatch' });
     const before = everything();
-    for (const p of [down, async () => null, () => new Promise(() => {})]) { port = vi.fn(p); await expect(again()).rejects.toMatchObject({ code: 'agent_evidence_unavailable', status: 503 }); clock.t += 15000; }
+    for (const p of [down, async () => null, async () => Object.fromEntries(AGENT_FACT_KINDS.map(k => [k, null])), () => new Promise(() => {})]) { port = vi.fn(p); await expect(again()).rejects.toMatchObject({ code: 'agent_evidence_unavailable', status: 503 }); clock.t += 15000; }
     expect(everything()).toBe(before);
     port = vi.fn(async () => GOOD);
     await submit();
     await expect(again()).rejects.toMatchObject({ code: 'invalid_state' });
   });
-  it('reassembly is refused for a dispute without an agent', async () => {
-    db.tables.get('pay_disputes').get(D).data = { ...dispute(), agentPurchase: undefined };
+  it('reassembly is refused for a dispute whose checkout names no agent request', async () => {
+    delete db.tables.get('pay_checkouts').get('CHK-TEST-000001').data.agentRequestRef;
     await expect(service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).rejects.toMatchObject({ code: 'not_an_agent_dispute', status: 409 });
+  });
+  it('N4: an agent purchase whose stored evidence has no agent facts is not edited, approved or sent, but reassembled, also without the flag', async () => {
+    const strip = () => {
+      const [row, ev] = [db.tables.get('pay_disputes').get(D), db.tables.get('pay_dispute_evidence').get(evidenceIdFor(D))];
+      delete row.data.agentPurchase; delete ev.data.agentEvidence;
+      ev.data = { ...ev.data, facts: ev.data.facts.slice(0, 13), packet: { ...ev.data.packet, sections: ev.data.packet.sections.filter(s => s.heading !== 'Agent authorization') } };
+    };
+    strip();
+    const before = everything();
+    const sections = [{ heading: 'Order', claims: [{ text: 'Order amount: $49.99.', cites: ['F12'] }] }];
+    const missing = { code: 'agent_evidence_missing', status: 409 };
+    await expect(submit()).rejects.toMatchObject(missing);
+    await expect(service.editPacket({ disputeId: D, packetVersion: 1, sections, reviewer: ANA })).rejects.toMatchObject(missing);
+    evidence().packet.approvedBy = null;
+    await expect(approve()).rejects.toMatchObject(missing);
+    evidence().packet.approvedBy = 'ana';
+    expect(everything()).toBe(before);
+    expect(await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).toEqual({ packetVersion: 2 });
+    expect(agentFacts()).toHaveLength(AGENT_FACT_KINDS.length);
+    expect(evidence().reviews.at(-1).changed).toEqual(AGENT_FACT_KINDS.map(kind => ({ kind, from: null, to: GOOD[kind] })));
+    expect(sanitizeAuditEvent(audit.record.mock.calls.at(-1)[0]).summary.changed).toEqual(AGENT_FACT_KINDS.map(kind => `${kind}: unknown -> ${GOOD[kind]}`));
+    expect(dispute()).not.toHaveProperty('agentPurchase');   // an older run does not join the liability process this way
+    await approve(2);
+    expect(await submit(2)).toMatchObject({ state: 'submitted' });
+  });
+  it('N5: the stored packet holds the approved text, not the typed one', async () => {
+    await service.editPacket({ disputeId: D, packetVersion: 1, sections: [{ heading: 'agent  AUTHORIZATION', claims: [{ text: 'the purchase was WITHIN  the mandate.', cites: ['F16'] }] }], reviewer: ANA });
+    expect(evidence().packet.sections).toEqual([{ heading: 'Agent authorization', claims: [{ text: 'The purchase was within the mandate.', cites: ['F16'] }] }]);
+  });
+  it('U24: a packet that leaves out a stolen key is refused as an edit; the reassembled packet states it', async () => {
+    port = vi.fn(async () => ({ ...GOOD, agent_key: 'compromised' }));
+    await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA });
+    expect(JSON.stringify(evidence().packet.sections)).toContain('The agent key was reported compromised.');
+    await expect(service.editPacket({ disputeId: D, packetVersion: 2, sections: [{ heading: 'Agent authorization', claims: [{ text: 'The purchase was within the mandate.', cites: ['F16'] }] }], reviewer: ANA })).rejects.toMatchObject({ code: 'packet_check_failed', codes: ['adverse_fact_omitted'] });
   });
   it('the deadline is checked again after the answer', async () => {
     port = vi.fn(async () => { at('2026-12-20T12:20:01.000Z'); return GOOD; });
@@ -275,20 +329,86 @@ describe('a port that never answers', () => {
     for (let i = 1; i < 5; i++) { clock.t += 15000; await service.sweep(); }
     expect(await service.accept({ disputeId: D, reasonCode: 'not_worth_contesting', reviewer: ANA })).toMatchObject({ state: 'accepted', postingStatus: 'posted' });
   });
-  it('many waiting disputes cost one timeout per pass, not one each', async () => {
-    port = vi.fn(() => new Promise(() => {}));
+  const intakeAgent = async (i) => {
+    await seedCheckout(db, { checkoutId: `CHK-TEST-0000${i}`, eventId: `PCE-TEST-0000${i}`, agentRequestRef: REF });
+    await service.intake(normalizeDisputeEvent(disputeEvent({ eventId: `PDE-TEST-0000${i}`, disputeRef: `PDR-TEST-0000${i}`, checkoutId: `CHK-TEST-0000${i}` }), { isKnownReason }).event);
+  };
+  const all = () => [...db.tables.get('pay_disputes').values()].map(r => r.data);
+  const statuses = () => [...(db.tables.get('pay_dispute_evidence')?.values() ?? [])].map(r => r.data.agentEvidence);
+  const silent = () => new Promise(() => {});
+  it('N1: an 8 s gap with six disputes costs nobody the agent evidence; a call that was not made is not an attempt', async () => {
+    port = vi.fn(silent);
     await open();
-    for (let i = 10; i < 20; i++) {
-      await seedCheckout(db, { checkoutId: `CHK-TEST-0000${i}`, eventId: `PCE-TEST-0000${i}`, agentRequestRef: REF });
-      await service.intake(normalizeDisputeEvent(disputeEvent({ eventId: `PDE-TEST-0000${i}`, disputeRef: `PDR-TEST-0000${i}`, checkoutId: `CHK-TEST-0000${i}` }), { isKnownReason }).event);
-    }
-    expect(port).toHaveBeenCalledTimes(1);
-    clock.t += 15000;
-    await service.sweep();
-    expect(port).toHaveBeenCalledTimes(2);
+    for (let i = 10; i < 15; i++) { clock.t += 1500; await intakeAgent(i); }
+    expect(port).toHaveBeenCalledTimes(2);   // two silent calls in a row start the pause
+    expect(all().map(d => d.assembleAttempts)).toEqual([1, 1, 0, 0, 0, 0]);
+    expect(all().map(d => d.lastFailureCode)).toEqual([...Array(2).fill('assemble:agent_evidence_timeout'), ...Array(4).fill('assemble:agent_evidence_paused')]);
     port = vi.fn(async () => GOOD);
     clock.t += 15000;
     await service.sweep();
-    expect([...db.tables.get('pay_disputes').values()].map(r => r.data.state)).toEqual(Array(11).fill('evidence_due'));
+    expect(statuses()).toEqual(Array(6).fill('read'));
+  });
+  it('N1: one slow checkout among healthy ones never holds them up', async () => {
+    port = vi.fn(async ({ checkoutId }) => (checkoutId === 'CHK-TEST-000001' ? silent() : GOOD));
+    await open();
+    for (let i = 10; i < 15; i++) await intakeAgent(i);
+    expect(statuses()).toEqual(Array(5).fill('read'));
+    for (let i = 1; i < 5; i++) { clock.t += 15000; await service.sweep(); }
+    expect(evidence().agentEvidence).toBe('unavailable');
+    expect(port.mock.calls.filter(([x]) => x.checkoutId === 'CHK-TEST-000001')).toHaveLength(5);
+  });
+  it('N1: a long silence costs one call per sweep; from a quarter of the window every dispute asks for itself and then gives up', async () => {
+    port = vi.fn(silent);
+    await open();
+    for (let i = 10; i < 16; i++) await intakeAgent(i);
+    const before = port.mock.calls.length;
+    clock.t += 15000;
+    await service.sweep();
+    expect(port.mock.calls.length - before).toBe(1);
+    expect(statuses()).toEqual([]);
+    at('2026-12-20T12:05:00.000Z');
+    await service.sweep();
+    clock.t += 15000;
+    await service.sweep();
+    expect(statuses()).toEqual(Array(7).fill('unavailable'));
+    for (const d of all()) expect(port.mock.calls.filter(([x]) => x.checkoutId === d.checkoutId).length).toBeGreaterThan(0);
+  });
+  it('N1: submit and reassemble always ask', async () => {
+    await open();
+    await service.approvePacket({ disputeId: D, packetVersion: 1, reviewer: ANA });
+    port = vi.fn(silent);
+    for (let i = 10; i < 13; i++) await intakeAgent(i);
+    expect(port).toHaveBeenCalledTimes(2);
+    port = vi.fn(async () => GOOD);
+    expect(await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).toEqual({ packetVersion: 2 });
+    port = vi.fn(silent);
+    clock.t += 15000;
+    await intakeAgent(13); await intakeAgent(14); await intakeAgent(15);
+    port = vi.fn(async () => GOOD);
+    await service.approvePacket({ disputeId: D, packetVersion: 2, reviewer: ANA });
+    expect(await service.submit({ disputeId: D, packetVersion: 2, reviewer: ANA })).toMatchObject({ state: 'submitted' });
+    expect(port).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the charged account (U23)', () => {
+  it('reaches the port and nothing else: no row but the checkout, view, prompt, audit entry or log holds it', async () => {
+    const planted = 'BYR-ABCDEFGHIJ';   // the seeded checkout's account
+    const seen = {};
+    const drafter = { enqueue: (job) => { seen.job = job; } };
+    const logged = [];
+    await open({ drafter });
+    service.log = (m) => logged.push(m);
+    port = vi.fn(async () => ({ ...GOOD, charged_account: 'different' }));
+    await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA });
+    port = vi.fn(async (input) => { throw new Error(`failed for ${input.purchase.accountId}`); });
+    await service.approvePacket({ disputeId: D, packetVersion: 2, reviewer: ANA });
+    await expect(service.submit({ disputeId: D, packetVersion: 2, reviewer: ANA })).rejects.toMatchObject({ code: 'agent_evidence_unavailable' });
+    expect(port.mock.calls[0][0].purchase.accountId).toBe(planted);
+    expect(JSON.stringify([...db.tables.get('pay_checkouts').values()])).toContain(planted);   // the scan can find it
+    const rest = JSON.stringify([...db.tables].filter(([t]) => t !== 'pay_checkouts').map(([t, rows]) => [t, [...rows]]));
+    expect(rest).toContain('"different"');
+    expect(logged.length).toBeGreaterThan(0);
+    for (const text of [rest, JSON.stringify([seen.job, view(), audit.record.mock.calls, logged])]) expect(text).not.toContain(planted);
   });
 });

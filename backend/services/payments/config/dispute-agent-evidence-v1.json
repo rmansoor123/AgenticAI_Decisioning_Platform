@@ -13,12 +13,10 @@
     },
     "mandate_signature": {
       "valid": [
-        "the mandate carries the account holder's valid signature",
-        "mandate signature is valid"
+        "the mandate signature was verified"
       ],
       "invalid": [
-        "the mandate signature does not check out",
-        "mandate signature is invalid"
+        "the mandate signature could not be verified"
       ]
     },
     "mandate_scope": {
@@ -27,21 +25,26 @@
         "inside the mandate's limits"
       ],
       "out_of_scope": [
-        "the purchase was outside the mandate",
-        "exceeded the mandate"
+        "the request was outside the mandate"
       ]
     },
     "agent_key": {
       "good": [
-        "the agent key was in good standing",
         "no compromise of the agent key is recorded"
       ],
       "suspected": [
         "compromise of the agent key is suspected"
       ],
       "compromised": [
-        "the agent key was later reported compromised",
-        "a compromised agent key"
+        "the agent key was reported compromised"
+      ]
+    },
+    "charged_account": {
+      "same": [
+        "the charged account is the account the mandate belongs to"
+      ],
+      "different": [
+        "the charged account is not the account the mandate belongs to"
       ]
     }
   }

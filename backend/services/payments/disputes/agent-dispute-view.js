@@ -1,6 +1,6 @@
 // backend/services/payments/disputes/agent-dispute-view.js
 /** Read-only view of disputes on purchases made by an agent (plan K4 Task 3): the only thing the gateway hands out about them.
- *  Plain data, in process only: `purchase.counterparty` never leaves through a route. A failed read is thrown. */
+ *  Plain data, in process only: `purchase` (its `accountId` is there for a comparison only, ruling U23) never leaves through a route. A failed read is thrown. */
 import { CheckoutStore } from '../stores.js';
 import { DisputeStore, LossStore } from './stores.js';
 import { purchaseOf } from './evidence.js';
