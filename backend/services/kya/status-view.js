@@ -74,11 +74,13 @@ export const REPUTATION_STATUS_KEYS = Object.freeze({
   statusError: 'failure', recorded: 'count', known: 'count', recomputed: 'count', recommended: 'count', heldBack: 'count', ticks: 'count', truncated: 'count', failed: 'count', due: 'count', lastFailureCode: 'failure'
 });
 /** `active`: farms open now; `members`: principals whose next checkout would carry one; `found`, `structureOnly`: of the last tick; `foundLate`: farms whose evidence
- *  was older than a day when they were first found (stored as stale, not charged); `graphSkipped`: ticks whose rows were not written because the write before was still open. Farms are found
+ *  was older than a day when they were first found (stored as stale, not charged); `truncated`: reads of one operator that were
+ *  incomplete; `operatorsLeft`: operators the last tick had no time for (the next goes on with them); `operatorListCut`: lists of operators that were longer than one tick takes; `graphTruncated`: ticks with
+ *  more rows than the graph gets; `graphSkipped`: ticks whose rows were not written because the write before was still open. Farms are found
  *  without the graph too; `graphReason`: why there is none, `graphAvailable`: its last write worked. */
 export const FARM_STATUS_KEYS = Object.freeze({
-  statusError: 'failure', ticks: 'count', lastTickAt: 'ts', active: 'count', members: 'count', found: 'count', structureOnly: 'count', opened: 'count', updated: 'count', closed: 'count', foundLate: 'count', truncated: 'count',
-  riskEvents: 'count', riskEventsCapped: 'count', failed: 'count', lastFailureCode: 'failure', graphEnabled: 'bool', graphReason: 'reason', graphAvailable: 'bool', graphFailed: 'count', graphSkipped: 'count', graphFailureCode: 'failure'
+  statusError: 'failure', ticks: 'count', lastTickAt: 'ts', active: 'count', members: 'count', found: 'count', structureOnly: 'count', opened: 'count', updated: 'count', closed: 'count', foundLate: 'count', truncated: 'count', operatorsLeft: 'count', operatorListCut: 'count',
+  riskEvents: 'count', riskEventsCapped: 'count', failed: 'count', lastFailureCode: 'failure', graphEnabled: 'bool', graphReason: 'reason', graphAvailable: 'bool', graphFailed: 'count', graphSkipped: 'count', graphTruncated: 'count', graphFailureCode: 'failure'
 });
 /** The detector and its page scanner as one component, or null without them. */
 export function hijackStatus({ hijack = null, scanner = null } = {}) {

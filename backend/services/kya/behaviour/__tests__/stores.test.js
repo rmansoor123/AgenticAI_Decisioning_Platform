@@ -23,7 +23,7 @@ const reputation = JSON.parse(readFileSync(new URL('../../config/kya-reputation-
 
 const FIELDS = {
   behaviour: 'behaviourId requestId checkoutId ts operatorId agentId keyRef principalKey instrumentKey deviceKey destinationKey issuerRangeKey promoKey counterpartyKey amountCents units resale principalNew features families operatorReputation codes featuresVersion status model farmId decision runId simulated',
-  campaigns: 'campaignId status operatorId agentIds members infrastructure families evidence crossOperatorLinks checkoutCount firstSeenAt lastSeenAt closedReason supersededBy originId pastMembers version keyId runIds runId simulated',
+  campaigns: 'campaignId status operatorId agentIds members infrastructure families evidence crossOperatorLinks checkoutCount firstSeenAt lastSeenAt closedReason supersededBy originId pastMembers owedUntil version keyId runIds runId simulated',
   reputationEvents: 'eventId operatorId ts code weight sourceType sourceId version runId simulated'
 };
 const TABLE = { behaviour: 'kya_behaviour', campaigns: 'kya_campaigns', reputationEvents: 'kya_reputation_events' };
@@ -212,11 +212,12 @@ describe('the K3 stores', () => {
   });
   it('the rows of one run, or the live ones, since a time; the runs that have any', async () => {
     const db = fakeQueryDb(); const { behaviour } = createBehaviourStores(() => db);
-    const put = (n, ts, runId) => behaviour.put({ behaviourId: id('KBV-', n), ts, runId, simulated: runId !== null });
+    const put = (n, ts, runId) => behaviour.put({ behaviourId: id('KBV-', n), operatorId: op, ts, runId, simulated: runId !== null });
+    const [op, OTHER] = [`KOP-${'A'.repeat(16)}`, `KOP-${'B'.repeat(16)}`];
     await put('A', TS, RUN); await put('B', TS, null); await put('C', TS, 'KEVAL-9'); await put('D', '2026-12-01T10:00:00.000Z', 'KSIM-2_20261201T1000'); await put('E', TS, null);
-    const ids = async (runId, limit = 10) => { const { rows, truncated } = await behaviour.listByRunSince(runId, '2026-12-20T00:00:00.000Z', limit); return [rows.map(r => r.behaviourId.at(-1)).sort().join(''), truncated]; };
+    const ids = async (runId, limit = 10) => { const { rows, truncated } = await behaviour.listByOperatorInRun(op, runId, '2026-12-20T00:00:00.000Z', limit); return [rows.map(r => r.behaviourId.at(-1)).sort().join(''), truncated]; };
     expect([await ids(null), await ids(null, 1), await ids(RUN)]).toEqual([['BE', false], ['E', true], ['A', false]]);
-    await db.insert('kya_behaviour', 'behaviour_id', 'x', { behaviourId: 'x', ts: TS, runId: RUN, simulated: false });   // a run's row that says it is real is nobody's live row
+    await db.insert('kya_behaviour', 'behaviour_id', 'x', { behaviourId: 'x', operatorId: op, ts: TS, runId: RUN, simulated: false });   // a run's row that says it is real is nobody's live row
     expect(await ids(null)).toEqual(['BE', false]);
     db.tables.get('kya_behaviour').delete('x');
     expect(await behaviour.runIdsSince('2026-12-20T00:00:00.000Z')).toEqual(['KEVAL-9', RUN]);
@@ -224,7 +225,26 @@ describe('the K3 stores', () => {
     expect(await behaviour.runIdsSince(TS)).toEqual([RUN]);
     expect(asked).toEqual([["SELECT DISTINCT data->>'runId' AS run FROM kya_behaviour WHERE data->>'simulated' = ? AND data->>'ts' >= ?", ['true', TS]]]);
     await expect(behaviour.runIdsSince('x')).rejects.toMatchObject({ code: 'kya_query_invalid' });
-    await expect(behaviour.listByRunSince('', TS, 1)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+    expect((await behaviour.listByOperatorInRun(OTHER, RUN, '2026-12-20T00:00:00.000Z', 10)).rows).toEqual([]);
+    for (const [o, r] of [['', RUN], [op, '']]) await expect(behaviour.listByOperatorInRun(o, r, TS, 1)).rejects.toMatchObject({ code: 'kya_query_invalid' });
+  });
+  it('operatorIdsSince: the operators of a run (or live) in pages, from an id on', async () => {
+    const db = fakeQueryDb(); const { behaviour } = createBehaviourStores(() => db); const op = (c) => `KOP-${c.repeat(16)}`; const since = '2026-12-20T00:00:00.000Z';
+    const rows = [['A', RUN], ['B', RUN], ['B', RUN], ['C', RUN], ['D', null], ['E', RUN, '2026-12-01T10:00:00.000Z']];
+    for (const [i, [c, runId, ts = TS]] of rows.entries()) await db.insert('kya_behaviour', 'behaviour_id', String(i), { operatorId: op(c), ts, runId, simulated: runId !== null });
+    await db.insert('kya_behaviour', 'behaviour_id', 'odd', { operatorId: op('F'), ts: TS, runId: RUN, simulated: false });
+    expect(await behaviour.operatorIdsSince(RUN, since)).toEqual({ ids: [op('A'), op('B'), op('C'), op('F')], next: null });
+    expect(await behaviour.operatorIdsSince(null, since)).toEqual({ ids: [op('D')], next: null });
+    expect(await behaviour.operatorIdsSince(RUN, since, { max: 2 })).toEqual({ ids: [op('A'), op('B')], next: op('C') });
+    expect(await behaviour.operatorIdsSince(RUN, since, { from: op('B'), max: 2 })).toEqual({ ids: [op('B'), op('C')], next: op('F') });
+    const asked = []; db.raw = async (sql, params) => { asked.push([sql, params]); return [{ operator: op('B') }, { operator: op('C') }]; };
+    expect(await behaviour.operatorIdsSince(null, TS, { from: op('B'), max: 1 })).toEqual({ ids: [op('B')], next: op('C') });
+    await behaviour.operatorIdsSince(RUN, TS);
+    expect(asked).toEqual([
+      ["SELECT DISTINCT data->>'operatorId' AS operator FROM kya_behaviour WHERE data->>'simulated' = ? AND data->>'ts' >= ? AND data->>'operatorId' >= ? AND data->>'runId' IS NULL ORDER BY 1 LIMIT ?", ['false', TS, op('B'), 2]],
+      ["SELECT DISTINCT data->>'operatorId' AS operator FROM kya_behaviour WHERE data->>'runId' = ? AND data->>'ts' >= ? ORDER BY 1 LIMIT ?", [RUN, TS, 2001]]
+    ]);
+    await expect(behaviour.operatorIdsSince('', TS)).rejects.toMatchObject({ code: 'kya_query_invalid' });
   });
   it('listWhereIn: the rows with one of the values, a chunk per query', async () => {
     const db = fakeQueryDb(); const { campaigns } = createBehaviourStores(() => db); const op = (c) => `KOP-${c.repeat(16)}`;

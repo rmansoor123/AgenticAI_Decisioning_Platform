@@ -4,19 +4,23 @@
 //  * Postgres decides; Neo4j is written afterwards and only shown. The rule links the rows itself, so the graph could only repeat its
 //    work, and with it in the way an outage of Neo4j would stop detection.
 //  * A run is a world of its own, and so are the live rows: each is read with its own limit and handled apart (ruling S8).
-//  * Detection goes operator by operator, with a turn of the event loop in between, because Payments scores on the same loop: one operator
-//    gives its newest OPERATOR_ROWS rows at most (ruling S25). One that is cut off is read incompletely, and only that one.
+//  * Each operator is read on its own, its newest OPERATOR_ROWS rows, OPERATORS_AT_ONCE side by side, so a busy one is read incompletely
+//    and nobody else is (rulings S25, S26). They are judged one per turn of the event loop, because Payments scores on the same loop. One
+//    that cannot be read keeps its farms as they are.
 //  * The live rows go first and answer at once; then the runs; the graph is written last, beside the next ticks, one write at a time.
+//  * A tick is bounded: after LIVE_BUDGET_MS no live operator is started, after BUDGET_MS none at all; reads that are open then end within
+//    OPERATOR_TIMEOUT_MS, and what was found is still stored (a write is never timed out). The next tick goes on with the operators that
+//    were left out, and the runs take turns, so none waits for good. An operator of a list too long for one tick waits for its turn too.
 //  * A farm keeps the id it was opened with. The core derives an id from the smallest shared key, which changes when a farm grows or old
-//    rows leave the window; a farm that shares a member or a key with a known one of its operator is that one. Two that turn out to be
-//    one: the older goes on, the other is `superseded`.
+//    rows leave the window; a farm that shares a member or a key with an open one of its operator is that one, and so is one with half of
+//    its members from a closed one (matchKnown). Two that turn out to be one: the older goes on, the other is `superseded`.
 //  * What an operator did is charged once. One farm can become two only because an old row left the window. The second is stored as a farm
 //    of its own whose `originId` names the farm it comes from, and its charge is that farm's: the ids of both events are made from the
-//    origin's, so they exist already. A new farm has an origin when it shares a member with any farm of its operator and run seen in the
-//    last ORIGIN_DAYS, open or closed for whatever reason; `pastMembers` are those a farm no longer lists. Only a farm without a member in
-//    common with a known one is a new charge.
-//  * A farm whose evidence is older than 24 h when it is first found is stored as `stale` and not charged; it is when it goes on. Only
-//    open farms are charged, so an event that could not be written in the 24 h before its farm closed is not written any more.
+//    origin's, so they exist already. A new farm has an origin when at least half of its members were in one farm of its operator and run
+//    seen in the last ORIGIN_DAYS, open or closed for whatever reason (ruling S27); `pastMembers` are those a farm no longer lists. With
+//    fewer it is a new farm and is charged, also on the device of an old one.
+//  * A farm whose evidence is older than 24 h when it is first found is stored as `stale` and not charged; it is when it goes on.
+//  * Events that could not be written before the farm closed are owed: `owedUntil`, OWED_MS after the closing, is on its row until they are.
 //  * CLOSED `stale`: no new evidence for 24 h. `evidence_gone`: a complete read no longer shows it. After an incomplete read nothing of the
 //    operator is closed, superseded or made smaller.
 //  * A new rule version closes nothing by itself: a farm that it does not find stays under its old version until it is stale (24 h at
@@ -28,7 +32,8 @@
 // Codes and counts only in status and log.
 import { isDeepStrictEqual } from 'util';
 import { queryAllWhere } from '../../../agents/core/account-security/fields.js';
-import { KEY_FIELD_KINDS, detectFarms } from '../../../agents/core/agent-identity/farm-detect.js';
+import { FARM_ID_PREFIX, KEY_FIELD_KINDS, detectFarms } from '../../../agents/core/agent-identity/farm-detect.js';
+import { letterIdFor } from '../../../agents/core/agent-identity/ids.js';
 import { K3_STORE_FIELDS } from '../behaviour/stores.js';
 import { isOwnCheckout } from '../behaviour/facts.js';
 import { safeErrorCode } from '../constants.js';
@@ -36,18 +41,33 @@ import { withTimeout } from '../timeouts.js';
 
 export const TICK_EVERY_MS = 5 * 60000;
 export const FIRST_TICK_MS = 30000;
-export const READ_LIMIT = 20000;
-/** The most rows handled without a turn of the event loop, and so the most of one operator: about 38 ms. */
+/** The most rows of one operator in one run, and so the most handled without a turn of the event loop. */
 export const OPERATOR_ROWS = 5000;
+/** The time of a tick. No operator is started after these, counted from its start: the live ones, and all. Shorter than TICK_EVERY_MS. */
+export const LIVE_BUDGET_MS = 90000;
+export const BUDGET_MS = 180000;
+/** All reads of one operator together. */
+export const OPERATOR_TIMEOUT_MS = 30000;
+/** Of the 20 connections that everything shares. */
+export const OPERATORS_AT_ONCE = 4;
+export const OPERATOR_LIST_MAX = 2000;
+/** How long after its closing a farm still gets events that could not be written. */
+export const OWED_MS = 7 * 24 * 3600e3;
 /** As far back as the reputation service reads: an older charge no longer counts there. */
 export const ORIGIN_DAYS = 365;
 export const STALE_MS = 24 * 3600e3;
-/** A whole window is read at once: longer than a request may wait. */
+/** For the job's other reads: longer than a request may wait. */
 const READ_TIMEOUT_MS = 30000;
 const CHUNK = 500;
 const GRAPH_BATCH = 500;
 const ANNOUNCED_MAX = 10000;
 const PAST_MAX = 2000;
+/** Linking values remembered during one run, to see who shares them. */
+const SHARED_KEYS_MAX = 200000;
+const GRAPH_ROWS_MAX = 20000;
+const OWED_FAILURES_MAX = 5;
+/** Farms handled without a turn. */
+const FARMS_PER_TURN = 50;
 const DAY_MS = 24 * 3600e3;
 const DETECTION = 'farm detection';
 const GRAPH = 'farm graph';
@@ -59,27 +79,49 @@ const union = (a, b) => [...new Set([...a, ...b])].sort();
 const runOf = (row) => row.runId ?? null;
 const nextTurn = () => new Promise((resolve) => { setImmediate(resolve); });
 const indexKey = (runId, principalKey) => `${runId ?? 'live'}|${principalKey}`;
+/** The farm whose events a farm is charged with. */
+const chargeOf = (farm) => farm.originId ?? farm.campaignId;
+const inOrderFrom = (from) => (a, b) => (a < from) - (b < from) || (a < b ? -1 : a > b ? 1 : 0);
+const groupByOperator = (rows) => Map.groupBy(rows, c => c.operatorId);
 const keysOf = (farm) => [...farm.members, ...farm.infrastructure.map(i => i.key)];
-function overlaps(a, b) {
-  const keys = new Set(keysOf(a));
-  return a.operatorId === b.operatorId && keysOf(b).some(k => keys.has(k));
-}
 /** A row as it is compared: every field, and the order of an object's keys does not count (JSONB has its own). */
 const comparable = (row) => Object.fromEntries(K3_STORE_FIELDS.kya_campaigns.map(f => [f, row[f] ?? null]));
 const older = (a, b) => (a.firstSeenAt < b.firstSeenAt || (a.firstSeenAt === b.firstSeenAt && a.campaignId < b.campaignId) ? a : b);
 
-/** Which stored farm each found one is: found -> row. `known`: every stored farm of the operator, of this run. */
-function matchKnown(found, known, sinceIso) {
+/** farms -> (other farm -> those of them that share a member or a key with it) */
+function relatedIn(farms) {
+  const byKey = new Map();
+  for (const c of farms) for (const key of keysOf(c)) { if (!byKey.has(key)) byKey.set(key, []); byKey.get(key).push(c); }
+  return (farm) => [...new Set(keysOf(farm).flatMap(key => byKey.get(key) ?? []))];
+}
+/** known farms -> (found farm -> those that at least half of its members were in, now or before (ruling S27)). */
+function continuedIn(known) {
+  const byMember = new Map();
+  for (const c of known) for (const m of new Set([...c.members, ...(c.pastMembers ?? [])])) { if (!byMember.has(m)) byMember.set(m, []); byMember.get(m).push(c); }
+  return (farm) => {
+    const shared = new Map();
+    for (const m of farm.members) for (const c of byMember.get(m) ?? []) shared.set(c, (shared.get(c) ?? 0) + 1);
+    return [...shared].filter(([, n]) => 2 * n >= farm.members.length).map(([c]) => c);
+  };
+}
+
+/** Which stored farm each found one is: found -> row. `known`: every stored farm of the operator, of this run. An open farm with evidence of
+ *  the last 24 h is in the rows that were read, so whatever shares a member or key with it has been linked to all of it by the core: it
+ *  has grown, merged or split. Of any other farm the rows may be gone, and there half of the members decide. */
+function matchKnown(found, known, continued, t) {
   const match = new Map();
   const taken = new Set();
-  const isActive = (c) => c.status === 'ACTIVE';
-  const isRecent = (c) => c.closedReason !== 'superseded' && c.lastSeenAt >= sinceIso;
-  const same = (f, c) => c.campaignId === f.campaignId;
+  const isOpen = (c) => c.status === 'ACTIVE' && c.lastSeenAt >= t.staleIso;
+  const isRecent = (c) => c.closedReason !== 'superseded' && c.lastSeenAt >= t.sinceIso;
+  const same = (f) => (c) => c.campaignId === f.campaignId;
+  const related = relatedIn(known.filter(isOpen));
+  const byId = new Map(known.map(c => [c.campaignId, c]));
+  const sameId = (f) => [byId.get(f.campaignId)].filter(Boolean);
   // the first rule that fits wins, for all of `found` before the next rule is tried
-  for (const fits of [(f, c) => isActive(c) && same(f, c), (f, c) => isActive(c) && overlaps(f, c), (f, c) => isRecent(c) && same(f, c), (f, c) => isRecent(c) && overlaps(f, c), same]) {
+  for (const fits of [f => sameId(f).filter(isOpen), related, f => continued(f).filter(isRecent).filter(same(f)), f => continued(f).filter(isRecent), f => continued(f).filter(same(f))]) {
     for (const f of found) {
       if (match.has(f)) continue;
-      const candidates = known.filter(c => !taken.has(c.campaignId) && fits(f, c));
+      const candidates = fits(f).filter(c => !taken.has(c.campaignId));
       if (!candidates.length) continue;
       const row = candidates.reduce(older);
       match.set(f, row); taken.add(row.campaignId);
@@ -88,14 +130,11 @@ function matchKnown(found, known, sinceIso) {
   return match;
 }
 
-/** The id of the farm that a new one comes from, or null. The oldest farm that shares a member with it decides, and that one's own origin
- *  if it has one. A list of members that was cut cannot say who else was in it, so there a shared key is enough. */
-function originOf(farm, known, memoryIso) {
-  const members = new Set(farm.members);
-  const isCut = (c) => c.evidence?.memberCount > c.members.length || (c.pastMembers?.length ?? 0) >= PAST_MAX;
-  const related = known.filter(c => c.lastSeenAt >= memoryIso && ([...c.members, ...(c.pastMembers ?? [])].some(m => members.has(m)) || (isCut(c) && overlaps(farm, c))));
-  if (!related.length) return null;
-  const first = related.reduce(older);
+/** The id of the farm that a new one continues, or null: the oldest, or that one's own origin if it has one. */
+function originOf(farm, continued, memoryIso) {
+  const from = continued(farm).filter(c => c.lastSeenAt >= memoryIso);
+  if (!from.length) return null;
+  const first = from.reduce(older);
   return first.originId ?? first.campaignId;
 }
 /** Everyone the farm has listed before, or could not list, and does not list now. */
@@ -106,16 +145,20 @@ function pastOf(row, known, members = []) {
 
 export class FarmService {
   /** `config`: of farmConfigOf. `behaviour`, `campaigns`: the K3 stores; `reputation`: ReputationService; `keyId`: of the hasher that made
-   *  the keys. `graph`: Neo4jKyaGraph, or null for `graphReason`. `scopeRunId`: reads, writes and answers for this run only. */
-  constructor({ getDb, behaviour, campaigns, reputation, riskEvents, config, keyId, graph = null, graphReason = 'graph_backend_not_neo4j', scopeRunId = null, readLimit = READ_LIMIT, operatorRows = OPERATOR_ROWS, chunk = CHUNK, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { getDb, behaviour, campaigns, reputation, riskEvents, config, keyId, graph, graphReason: graph ? null : graphReason, scopeRunId, readLimit, operatorRows, chunk, clock, log });
+   *  the keys. `graph`: Neo4jKyaGraph, or null for `graphReason`. `scopeRunId`: reads, writes and answers for this run only.
+   *  `now`: measures the time a tick takes, unlike `clock`, which a replay sets. */
+  constructor({ getDb, behaviour, campaigns, reputation, riskEvents, config, keyId, graph = null, graphReason = 'graph_backend_not_neo4j', scopeRunId = null, operatorRows = OPERATOR_ROWS, operatorsAtOnce = OPERATORS_AT_ONCE, operatorListMax = OPERATOR_LIST_MAX, graphRowsMax = GRAPH_ROWS_MAX, liveBudgetMs = LIVE_BUDGET_MS, budgetMs = BUDGET_MS, chunk = CHUNK, clock = Date.now, now = () => performance.now(), log = (m) => console.warn(m) }) {
+    Object.assign(this, { getDb, behaviour, campaigns, reputation, riskEvents, config, keyId, graph, graphReason: graph ? null : graphReason, scopeRunId, operatorRows, operatorsAtOnce, operatorListMax, graphRowsMax, liveBudgetMs, budgetMs, chunk, clock, now, log });
     this.stats = {
-      ticks: 0, lastTickAt: null, found: 0, structureOnly: 0, opened: 0, updated: 0, closed: 0, foundLate: 0, truncated: 0, riskEvents: 0, riskEventsCapped: 0, failed: 0, lastFailureCode: null,
-      graphAvailable: false, graphFailed: 0, graphSkipped: 0, graphFailureCode: null
+      ticks: 0, lastTickAt: null, found: 0, structureOnly: 0, opened: 0, updated: 0, closed: 0, foundLate: 0, truncated: 0, operatorsLeft: 0, operatorListCut: 0, riskEvents: 0, riskEventsCapped: 0, failed: 0, lastFailureCode: null,
+      graphAvailable: false, graphFailed: 0, graphSkipped: 0, graphTruncated: 0, graphFailureCode: null
     };
     this.index = new Map();       // operator -> run and principal -> { until, answer }
     this.active = 0;
     this.announced = new Set();   // farms whose two events are known to be written
+    this.cursors = new Map();     // run (or 'live') -> the operator its next tick begins with
+    this.runCursor = null;        // the run the next tick begins with
+    this.turn = Promise.resolve();
     this.schemaReady = false;
     this.logged = new Set();
     this.timer = null; this.inflight = null; this.graphing = null; this.loading = null; this.running = false; this.stopping = false;
@@ -130,7 +173,8 @@ export class FarmService {
   async refreshIndex() {
     const active = await this._listActive();
     const index = new Map();
-    for (const c of active) {
+    for (const [i, c] of active.entries()) {
+      if (i % FARMS_PER_TURN === 0) await nextTurn();
       const entry = Object.freeze({ until: Date.parse(c.lastSeenAt) + STALE_MS, answer: Object.freeze({ campaignId: c.campaignId, status: c.status }) });
       if (!index.has(c.operatorId)) index.set(c.operatorId, new Map());
       const own = index.get(c.operatorId);
@@ -158,27 +202,31 @@ export class FarmService {
     const nowMs = this.clock();
     const failedBefore = this.stats.failed;
     const t = {
-      nowIso: iso(nowMs), staleIso: iso(nowMs - STALE_MS), sinceIso: iso(nowMs - this.config.behaviour.windowMinutes.sharing * 60000), memoryIso: iso(nowMs - ORIGIN_DAYS * DAY_MS),
-      found: 0, structureOnly: 0, graphRows: this.graph && !this.graphing ? [] : null
+      nowIso: iso(nowMs), staleIso: iso(nowMs - STALE_MS), sinceIso: iso(nowMs - this.config.behaviour.windowMinutes.sharing * 60000), memoryIso: iso(nowMs - ORIGIN_DAYS * DAY_MS), owedIso: iso(nowMs + OWED_MS),
+      found: 0, structureOnly: 0, left: 0, graphRoom: this.graphRowsMax, graphRows: this.graph && !this.graphing ? [] : null
     };
+    const startedAt = this.now();
+    const [liveUntil, until] = [startedAt + this.liveBudgetMs, startedAt + this.budgetMs];
     await this._part(async () => {
       const active = await this._listActive();
-      const world = (runId) => this._part(() => this._world(runId, active.filter(c => runOf(c) === runId), t));
-      if (this.scopeRunId !== null) await world(this.scopeRunId);
+      const world = (runId, end) => this._part(() => this._world(runId, active.filter(c => runOf(c) === runId), end, t));
+      if (this.scopeRunId !== null) await world(this.scopeRunId, until);
       else {
-        await world(null);
+        await world(null, liveUntil);
         await this._part(() => this.refreshIndex());
         let runs = union(active.map(runOf).filter(Boolean), []);
         await this._part(async () => { runs = union(await this.behaviour.runIdsSince(t.sinceIso, { timeoutMs: READ_TIMEOUT_MS }), runs); });
-        for (const runId of runs) await world(runId);
+        await this._runs(runs, world, until);
       }
-      Object.assign(this.stats, { found: t.found, structureOnly: t.structureOnly });
+      await this._owed(t, until);
+      Object.assign(this.stats, { found: t.found, structureOnly: t.structureOnly, operatorsLeft: t.left });
     });
     await this._part(() => this.refreshIndex());
     this.stats.ticks++;
     this.stats.lastTickAt = t.nowIso;
     if (this.stats.failed === failedBefore) this._forget(DETECTION);
     if (!this.graph) return;
+    if (t.graphRoom < 0) this.stats.graphTruncated++;
     if (this.graphing) this.stats.graphSkipped++;
     else if (t.graphRows) this.graphing = this._toGraph(t.graphRows).finally(() => { this.graphing = null; });
   }
@@ -195,77 +243,122 @@ export class FarmService {
   }
   _forget(what) { for (const line of this.logged) if (line.startsWith(`[kya] ${what} `)) this.logged.delete(line); }
 
-  /** One run, or the live rows (`runId` null), operator by operator. `active`: its farms that are open. */
-  async _world(runId, active, t) {
-    const read = await this.behaviour.listByRunSince(runId, t.sinceIso, this.readLimit, { timeoutMs: READ_TIMEOUT_MS });
-    const { operators, sharedKeys } = await this._byOperator(read.rows, t);
-    const found = new Map();
-    const incomplete = new Set();
-    for (const [operatorId, { rows, cut }] of operators) {
-      const answers = await this._answersOf(rows);
-      await nextTurn();
+  /** The runs, beginning with the first that the last tick had no time for, so that a big one does not keep the others waiting for good. */
+  async _runs(runs, world, until) {
+    for (const run of this.cursors.keys()) if (run !== 'live' && !runs.includes(run)) this.cursors.delete(run);
+    const from = this.runCursor ?? '';
+    const order = [...runs.filter(r => r >= from), ...runs.filter(r => r < from)];
+    for (const runId of order) {
       if (this.stopping) return;
-      const { farms, structureOnly, codes } = detectFarms({ rows: rows.map(r => ({ ...r, declined: answers.get(r.checkoutId) ?? null })), config: this.config, nowIso: t.nowIso });
-      if (cut || codes.length) incomplete.add(operatorId);
-      // the core saw one operator only
-      found.set(operatorId, farms.map(f => ({ ...f, crossOperatorLinks: f.infrastructure.filter(i => sharedKeys.has(i.key)).length })));
-      t.found += farms.length;
-      t.structureOnly += structureOnly;
-      t.graphRows?.push(rows);
+      if (this.now() >= until) { this.runCursor = runId; return; }
+      await world(runId, until);
     }
-    if (read.truncated || incomplete.size) this.stats.truncated++;
-    const known = await this.campaigns.listWhereIn('operatorId', [...found].filter(([, farms]) => farms.length).map(([id]) => id), { timeoutMs: READ_TIMEOUT_MS, chunk: this.chunk });
-    const [knownOf, activeOf] = [known.filter(c => runOf(c) === runId), active].map(rows => Map.groupBy(rows, c => c.operatorId));
-    for (const operatorId of new Set([...found.keys(), ...activeOf.keys()])) {
-      const own = { found: found.get(operatorId) ?? [], known: knownOf.get(operatorId) ?? [], active: activeOf.get(operatorId) ?? [] };
+    this.runCursor = null;
+  }
+
+  /** One run, or the live rows (`runId` null). A few operators are read and judged at a time, none is started after `until`; then all that
+   *  were found are kept, one operator after the other. `active`: its farms that are open. */
+  async _world(runId, active, until, t) {
+    const name = runId ?? 'live';
+    const { ids, next, from } = await this._operatorsOf(runId, active, t);
+    const w = { runId, found: new Map(), incomplete: new Set(), userOf: new Map(), sharedKeys: new Set(), partial: next !== null };
+    let started = 0;
+    const worker = async () => {
+      while (started < ids.length && !this.stopping && this.now() < until) {
+        const operatorId = ids[started++];
+        await this._part(() => this._judge(operatorId, w, t));
+      }
+    };
+    await Promise.all(Array.from({ length: this.operatorsAtOnce }, worker));
+    if (this.stopping) return;
+    const [first] = [ids[started], next].filter(Boolean).sort(inOrderFrom(from));
+    if (first) this.cursors.set(name, first); else this.cursors.delete(name);
+    t.left += ids.length - started;
+    if (started < ids.length || w.found.size < started) w.partial = true;
+
+    const known = await this.campaigns.listWhereIn('operatorId', [...w.found].filter(([, farms]) => farms.length).map(([id]) => id), { timeoutMs: READ_TIMEOUT_MS, chunk: this.chunk });
+    const [knownOf, activeOf] = [known.filter(c => runOf(c) === runId), active].map(groupByOperator);
+    for (const [operatorId, farms] of w.found) {   // of one that could not be read, or was left out, nothing changes
+      // the core saw one operator only
+      const found = farms.map(f => ({ ...f, crossOperatorLinks: f.infrastructure.filter(i => w.sharedKeys.has(i.key)).length }));
+      const own = { found, known: knownOf.get(operatorId) ?? [], active: activeOf.get(operatorId) ?? [], partial: w.partial };
       if (!own.found.length && !own.active.length) continue;
-      await this._reconcile(own, !read.truncated && !incomplete.has(operatorId), t);
       await nextTurn();
+      await this._reconcile(own, !w.incomplete.has(operatorId), t);
     }
   }
 
-  /** The rows (newest first) by operator, without those that name no principal (partial: they link nobody). `sharedKeys`: the linking
-   *  values that more than one operator used. */
-  async _byOperator(rows, t) {
+  /** Who has rows in the window or an open farm, in the order of their ids from where the last tick stopped. `next`: the first one that a
+   *  cut list left out, or null. */
+  async _operatorsOf(runId, active, t) {
+    const from = this.cursors.get(runId ?? 'live') ?? '';
+    const page = (start) => this.behaviour.operatorIdsSince(runId, t.sinceIso, { from: start, max: this.operatorListMax, timeoutMs: READ_TIMEOUT_MS });
+    let { ids, next } = await page(from);
+    if (from && next === null) {
+      const rest = await page('');
+      ids = [...ids, ...rest.ids];
+      next = rest.next !== null && rest.next < from ? rest.next : null;
+    }
+    if (next !== null) this.stats.operatorListCut++;
+    return { ids: union(ids, active.map(c => c.operatorId)).sort(inOrderFrom(from)), next, from };
+  }
+
+  /** Reads one operator's newest rows and lets the core decide on them. */
+  async _judge(operatorId, w, t) {
+    const until = this.now() + OPERATOR_TIMEOUT_MS;
+    const read = await this.behaviour.listByOperatorInRun(operatorId, w.runId, t.sinceIso, this.operatorRows, { timeoutMs: OPERATOR_TIMEOUT_MS });
+    const rows = await this._inTurn(() => read.rows.filter(r => r.principalKey));   // one without a principal (partial) can link nobody
+    const answers = await this._answersOf(rows, until);
+    const judged = await this._inTurn(() => { this._remember(operatorId, rows, w, t); return rows.map(r => ({ ...r, declined: answers.get(r.checkoutId) ?? null })); });
+    if (this.stopping) return;
+    const { farms, structureOnly, codes } = await this._inTurn(() => detectFarms({ rows: judged, config: this.config, nowIso: t.nowIso }));
+    if (read.truncated || codes.length) { w.incomplete.add(operatorId); this.stats.truncated++; }
+    w.found.set(operatorId, farms);
+    t.found += farms.length;
+    t.structureOnly += structureOnly;
+    if (t.graphRows && t.graphRoom >= 0) { t.graphRoom -= rows.length; if (t.graphRoom >= 0) t.graphRows.push(rows); }
+  }
+  /** Runs `work` in a turn of the event loop of its own: operators that are read side by side are still judged one per turn. */
+  _inTurn(work) {
+    const done = this.turn.then(nextTurn).then(work);
+    this.turn = done.then(() => {}, () => {});
+    return done;
+  }
+  /** `sharedKeys`: the linking values that more than one operator used. */
+  _remember(operatorId, rows, w, t) {
     const fields = Object.keys(KEY_FIELD_KINDS).filter(f => this.config.linkKinds.includes(KEY_FIELD_KINDS[f]));
-    const operators = new Map();
-    const userOf = new Map();
-    const sharedKeys = new Set();
-    for (const [i, r] of rows.entries()) {
-      if (i % this.operatorRows === 0) await nextTurn();
-      if (!r.principalKey) continue;
-      if (!operators.has(r.operatorId)) operators.set(r.operatorId, { rows: [], cut: false });
-      const own = operators.get(r.operatorId);
-      if (own.rows.length < this.operatorRows) own.rows.push(r); else own.cut = true;
+    for (const r of rows) {
       if (r.ts > t.nowIso) continue;
       for (const key of fields.map(f => r[f]).filter(Boolean)) {
-        if (!userOf.has(key)) userOf.set(key, r.operatorId); else if (userOf.get(key) !== r.operatorId) sharedKeys.add(key);
+        const user = w.userOf.get(key);
+        if (user !== undefined) { if (user !== operatorId) w.sharedKeys.add(key); } else if (w.userOf.size < SHARED_KEYS_MAX) w.userOf.set(key, operatorId); else w.partial = true;
       }
     }
-    await nextTurn();
-    return { operators, sharedKeys };
   }
 
   /** checkout id -> declined (true or false), for those the issuer has answered. A failed read is thrown: "unknown" would look like
    *  "not declined" and could close a farm. */
-  async _answersOf(rows) {
+  async _answersOf(rows, until) {
     const answers = new Map();
     for (let i = 0; i < rows.length && !this.stopping; i += this.chunk) {
       const refs = rows.slice(i, i + this.chunk).map(r => r.requestId);
-      const checkouts = await withTimeout(queryAllWhere(this.getDb(), 'pay_checkouts', `data->>'agentRequestRef' IN (${refs.map(() => '?').join(', ')})`, refs, isOwnCheckout), READ_TIMEOUT_MS, 'kya_store_timeout');
+      const checkouts = await withTimeout(queryAllWhere(this.getDb(), 'pay_checkouts', `data->>'agentRequestRef' IN (${refs.map(() => '?').join(', ')})`, refs, isOwnCheckout), Math.max(1, Math.ceil(until - this.now())), 'kya_store_timeout');
       for (const c of checkouts) if (typeof c.issuer?.decision === 'string') answers.set(c.checkoutId, c.issuer.decision === 'declined');
     }
     return answers;
   }
 
   /** One operator in one run. `known`: every farm stored for it; `active`: those open when the tick began. */
-  async _reconcile({ found, known: stock, active }, complete, t) {
-    const match = matchKnown(found, stock, t.sinceIso);
+  async _reconcile({ found, known: stock, active, partial }, complete, t) {
+    const continued = continuedIn(stock);
+    const match = matchKnown(found, stock, continued, t);
+    const ids = new Set(stock.map(c => c.campaignId));
     const stored = new Map();   // found -> the id it is stored under
-    for (const f of found) {
+    for (const [i, f] of found.entries()) {
+      if (i % FARMS_PER_TURN === 0) await nextTurn();
       await this._part(async () => {
         const known = match.get(f) ?? null;
-        const row = this._rowOf(f, known, stock, complete, t) ?? known;
+        const row = this._rowOf(f, known, { continued, ids, partial, complete }, t) ?? known;
         await this._save(row, known);
         stored.set(f, row.campaignId);
         await this._announce(row, t);
@@ -273,26 +366,36 @@ export class FarmService {
     }
     if (!complete) return;
     const matched = new Set([...match.values()].map(c => c.campaignId));
-    for (const c of active) {
+    const successorsOf = relatedIn(found);
+    for (const [i, c] of active.entries()) {
+      if (i % FARMS_PER_TURN === 0) await nextTurn();
       if (matched.has(c.campaignId)) continue;
-      const successor = found.find(f => overlaps(f, c));
+      const [successor] = successorsOf(c);
       if (successor && !stored.has(successor)) continue;   // it could not be stored: next tick
       const reason = successor ? 'superseded' : c.lastSeenAt < t.staleIso ? 'stale' : c.version === this._version() ? 'evidence_gone' : null;
-      if (reason) await this._part(() => this._save({ ...c, status: 'CLOSED', closedReason: reason, supersededBy: successor ? stored.get(successor) : null }, c));
+      if (reason) await this._part(() => this._save(this._closed({ ...c, closedReason: reason, supersededBy: successor ? stored.get(successor) : null }, t), c));
     }
   }
   _version() { return `${this.config.version}-${this.config.behaviour.version}`; }
 
-  /** The row a found farm should have; null when what is known of it stays. `stock`: the known farms of the operator. */
-  _rowOf(f, known, stock, complete, t) {
+  /** An open farm that closes now. Unless its two events are known to be written, they are owed. */
+  _closed(row, t) { return { ...row, status: 'CLOSED', owedUntil: this.announced.has(chargeOf(row)) ? null : t.owedIso }; }
+
+  /** The row a found farm should have; null when what is known of it stays. `ids`: of the operator's stored farms. */
+  _rowOf(f, known, { continued, ids, partial, complete }, t) {
     const fresh = f.lastSeenAt >= t.staleIso;
     if (!fresh && known && (known.status === 'CLOSED' || !complete)) return null;
     const joined = known && !complete;
     const now = joined ? this._joined(known, f) : f;
-    return {
-      ...now, pastMembers: pastOf(now, known, joined ? f.members : []), originId: known ? known.originId ?? null : originOf(f, stock, t.memoryIso), campaignId: known?.campaignId ?? f.campaignId, version: this._version(), keyId: known?.keyId ?? this.keyId,
+    // the same smallest key as a known farm, but other people: a farm of its own needs an id of its own
+    const newId = () => (ids.has(f.campaignId) ? letterIdFor(FARM_ID_PREFIX, `farm-again:${JSON.stringify([f.campaignId, f.firstSeenAt, f.members[0]])}`) : f.campaignId);
+    const row = {
+      ...now, pastMembers: pastOf(now, known, joined ? f.members : []), originId: known ? known.originId ?? null : originOf(f, continued, t.memoryIso), owedUntil: null,
+      crossOperatorLinks: partial && known ? Math.max(known.crossOperatorLinks ?? 0, now.crossOperatorLinks) : now.crossOperatorLinks,   // not every operator was looked at
+      campaignId: known?.campaignId ?? newId(), version: this._version(), keyId: known?.keyId ?? this.keyId,
       firstSeenAt: known ? min(known.firstSeenAt, f.firstSeenAt) : f.firstSeenAt, status: fresh ? 'ACTIVE' : 'CLOSED', closedReason: fresh ? null : 'stale', supersededBy: null
     };
+    return !fresh && known ? this._closed(row, t) : row;
   }
   /** After an incomplete read: what was known and what was found. */
   _joined(known, f) {
@@ -315,20 +418,33 @@ export class FarmService {
     else this.stats.opened++;
   }
 
-  /** The two events of an open farm, under the id of the farm it comes from. Their ids are made from that id, so this is tried until both
-   *  are written and they are never written twice, however many farms have that origin. The reputation service recomputes the
-   *  operator's score at its next tick. */
-  async _announce(farm, t) {
-    const campaignId = farm.originId ?? farm.campaignId;
-    if (farm.status !== 'ACTIVE' || this.announced.has(campaignId)) return;
+  /** The two events of an open farm. The reputation service recomputes the operator's score at its next tick. */
+  async _announce(farm, t) { if (farm.status === 'ACTIVE') await this._charge(farm, t); }
+  /** Writes both events under the id of the farm this one comes from. Their ids are made from that id, so this is tried until both are written
+   *  and they are never written twice, however many farms have that origin. -> whether both are written. */
+  async _charge(farm, t) {
+    const campaignId = chargeOf(farm);
+    if (this.announced.has(campaignId)) return true;
     const { operatorId, lastSeenAt, runId, simulated } = farm;
     const risk = await this.riskEvents.write({ ...farm, campaignId }, t.nowIso);
     if (risk === 'written') this.stats.riskEvents++;
     if (risk === 'capped') this.stats.riskEventsCapped++;
     await this.reputation.record({ operatorId, code: 'rep_farm_active', sourceType: 'campaign', sourceId: campaignId, ts: lastSeenAt, runId, simulated });
-    if (risk === 'capped') return;
+    if (risk === 'capped') return false;
     if (this.announced.size >= ANNOUNCED_MAX) this.announced.clear();
     this.announced.add(campaignId);
+    return true;
+  }
+  /** The events of farms that closed without them. After a few failures in a row the rest waits for the next tick. */
+  async _owed(t, until) {
+    if (this.stopping) return;
+    const rows = await this.campaigns.listOwed(t.nowIso, { timeoutMs: READ_TIMEOUT_MS });
+    let failures = 0;
+    for (const c of rows.filter(r => this.scopeRunId === null || runOf(r) === this.scopeRunId)) {
+      if (failures >= OWED_FAILURES_MAX || this.stopping || this.now() >= until) return;
+      const done = await this._part(async () => { if (await this._charge(c, t)) await this.campaigns.update({ ...c, owedUntil: null }); });
+      failures = done ? 0 : failures + 1;
+    }
   }
 
   /** `groups`: the rows of a tick, one list per operator and run. One failure ends it: every further group would wait for the same

@@ -40,7 +40,10 @@ const PK = { ...KYA_TABLES, ...KYA_K2_TABLES };
 const refuse = (code) => { throw Object.assign(new Error(code), { code }); };   // codes only: never the refused value
 const isText = (v) => typeof v === 'string' && v !== '';
 /** The fields a subject's list can also be filtered on. */
-const FILTER_FIELDS = Object.freeze(['result']);
+const FILTER_FIELDS = Object.freeze(['result', 'runId', 'simulated']);
+/** The rows of one run, or with `runId` null the live ones: rows that are not simulated and name no run. */
+const runFilter = (runId) => (runId === null ? { simulated: 'false' } : { runId });
+const OPERATOR_LIST_MAX = 2000;
 const X_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MASK_RE = /^[A-Za-z0-9_-]{4}…[A-Za-z0-9_-]{4}$/;   // first 4 and last 4 characters of a principal id (BYR-…GHIJ)
 
@@ -146,6 +149,12 @@ export class KyaStore {
     }
     return out.flat();
   }
+  /** Closed farms (kya_campaigns) whose events are owed at `nowIso`. */
+  listOwed(nowIso, { timeoutMs = this.readTimeoutMs } = {}) {
+    if (!isIsoTs(nowIso)) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    return this._read(queryAllWhere(this.getDb(), this.table, "data->>'status' = ? AND data->>'owedUntil' >= ?", ['CLOSED', nowIso], (r) => r.status === 'CLOSED' && r.owedUntil >= nowIso), timeoutMs);
+  }
   /** How many rows have this value, counted up to `max` (one query with that limit, unlike the exhaustive lists). */
   async countUpTo(field, value, max, { timeoutMs = this.readTimeoutMs, watch = undefined } = {}) {
     assertField(field);
@@ -160,7 +169,7 @@ export class KyaStore {
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }
-  /** One subject's rows since a time: one query, at most `limit` rows. `where` ({ result }) is part of the query, so the limit
+  /** One subject's rows since a time: one query, at most `limit` rows, the newest. `where` (FILTER_FIELDS) is part of the query, so the limit
    *  counts matching rows only. */
   async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs, where = {}, watch = undefined } = {}) {
     const filters = Object.entries(where);
@@ -168,15 +177,30 @@ export class KyaStore {
     assertTimeoutMs(timeoutMs);
     const sql = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...filters.map(([f]) => `data->>'${f}' = ?`)].join(' AND ');
     const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...filters.map(([, v]) => v)], limit + 1), timeoutMs, watch);
-    const data = rows.map(rowData).filter(r => r && String(r[field]) === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => r[f] === v));
+    const data = rows.map(rowData).filter(r => r && String(r[field]) === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => String(r[f]) === v));
     return { rows: data.slice(0, limit), truncated: rows.length > limit };
   }
   listByAgentSince(agentId, sinceIso, limit, opts) { return this._listBySince('agentId', agentId, sinceIso, limit, opts); }
   listByOperatorSince(operatorId, sinceIso, limit, opts) { return this._listBySince('operatorId', operatorId, sinceIso, limit, opts); }
-  /** The rows of one run since a time, or with `runId` null the live ones: rows that are not simulated and name no run. */
-  async listByRunSince(runId, sinceIso, limit, opts) {
-    const { rows, truncated } = await (runId === null ? this._listBySince('simulated', 'false', sinceIso, limit, opts) : this._listBySince('runId', runId, sinceIso, limit, opts));
+  /** An operator's rows in one run (`runId` null: live) since a time. */
+  async listByOperatorInRun(operatorId, runId, sinceIso, limit, opts) {
+    const { rows, truncated } = await this._listBySince('operatorId', operatorId, sinceIso, limit, { ...opts, where: runFilter(runId) });
     return { rows: rows.filter(r => (r.runId ?? null) === runId), truncated };
+  }
+  /** The operators that have rows in one run (`runId` null: live) since a time, sorted, at most `max` from the id `from` on.
+   *  -> { ids, next }: `next` is the first one left out, or null. As below, the database does it where it can. */
+  async operatorIdsSince(runId, sinceIso, { from = '', max = OPERATOR_LIST_MAX, timeoutMs = this.readTimeoutMs } = {}) {
+    if ((runId !== null && !isText(runId)) || !isIsoTs(sinceIso) || typeof from !== 'string' || !Number.isSafeInteger(max) || max < 1) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const db = this.getDb();
+    const [[field, value]] = Object.entries(runFilter(runId));
+    const where = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...(from ? ["data->>'operatorId' >= ?"] : [])].join(' AND ');
+    const params = [value, sinceIso, ...(from ? [from] : [])];
+    const found = typeof db.raw === 'function'
+      ? (await this._read(db.raw(`SELECT DISTINCT data->>'operatorId' AS operator FROM ${this.table} WHERE ${where}${runId === null ? " AND data->>'runId' IS NULL" : ''} ORDER BY 1 LIMIT ?`, [...params, max + 1]), timeoutMs)).map(r => r.operator)
+      : (await this._read(queryAllWhere(db, this.table, where, params, (r) => (r.runId ?? null) === runId), timeoutMs)).map(r => r.operatorId);
+    const ids = [...new Set(found.filter(isText))].sort();
+    return { ids: ids.slice(0, max), next: ids[max] ?? null };
   }
   /** The runs that have rows since a time, sorted. As below, the database does it where it can. */
   async runIdsSince(sinceIso, { timeoutMs = this.readTimeoutMs } = {}) {

@@ -28,7 +28,7 @@ export const K3_STORE_FIELDS = Object.freeze({
   ],
   kya_campaigns: [
     'campaignId', 'status', 'operatorId', 'agentIds', 'members', 'infrastructure', 'families', 'evidence',
-    'crossOperatorLinks', 'checkoutCount', 'firstSeenAt', 'lastSeenAt', 'closedReason', 'supersededBy', 'originId', 'pastMembers', 'version', 'keyId',
+    'crossOperatorLinks', 'checkoutCount', 'firstSeenAt', 'lastSeenAt', 'closedReason', 'supersededBy', 'originId', 'pastMembers', 'owedUntil', 'version', 'keyId',
     'runIds', 'runId', 'simulated'
   ],
   kya_reputation_events: [
@@ -77,7 +77,7 @@ const SHAPES = Object.freeze({
     members: listOf(matches(keyRe('principal'))), infrastructure: listOf(isInfraEntry), families: listOf(oneOf(FAMILIES)),
     evidence: objectOf({ memberCount: isCount, families: recordOf(FAMILIES, isShare), features: featureValues(RAW_IDS) }),
     crossOperatorLinks: isCount, checkoutCount: isCount, firstSeenAt: isTime, lastSeenAt: isTime,
-    closedReason: oneOf(CAMPAIGN_CLOSED_REASONS), supersededBy: isFarmId, originId: isFarmId, pastMembers: listOf(matches(keyRe('principal'))), version: isVersion, keyId: matches(/^[0-9a-f]{8}$/),
+    closedReason: oneOf(CAMPAIGN_CLOSED_REASONS), supersededBy: isFarmId, originId: isFarmId, pastMembers: listOf(matches(keyRe('principal'))), owedUntil: isTime, version: isVersion, keyId: matches(/^[0-9a-f]{8}$/),
     runIds: listOf(isRunId), runId: isRunId
   },
   kya_reputation_events: {
