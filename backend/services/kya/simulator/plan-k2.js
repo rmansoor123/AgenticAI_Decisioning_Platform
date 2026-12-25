@@ -8,6 +8,7 @@ import { createRng } from '../../ato/simulator/rng.js';
 import { CATEGORY_POOL, COUNTERPARTY_POOL_SIZE } from './catalog.js';
 import { checkoutRefFor, counterpartyFor, stepIdFor } from './ids.js';
 import { pageIdFor } from '../ids.js';
+import { addCommerce, commerceOptions } from './farm-plan.js';
 import { planRun } from './plan.js';
 import { TEXT_SETS, PAGE_LOOKALIKES, fillText } from './page-texts.js';
 
@@ -34,7 +35,8 @@ export const K2_LOOKALIKES = Object.freeze([...PAGE_KINDS, 'gift_purchase', 'hig
 export const K2_DEFAULTS = Object.freeze({ abusePerKind: 2, redirects: 4, pagesPerKind: 3, injectedReads: 4, injectedBought: 2 });
 const fault = (code) => Object.assign(new Error(code), { code });
 
-export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration', ...counts }) {
+export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration', commerce = undefined, ...counts }) {
+  const extra = commerceOptions(commerce, speed);
   if (!Object.hasOwn(TEXT_SETS, textSet)) throw fault('text_set_unknown');
   const texts = TEXT_SETS[textSet];
   const o = { ...K2_DEFAULTS, ...counts };
@@ -268,10 +270,11 @@ export function planK2Run({ runId, seed, minutes, speed, textSet = 'calibration'
   steps.sort((x, y) => x.atMs - y.atMs || x.stepId.localeCompare(y.stepId));
   const of = (cls) => labels.filter(l => l.class === cls);
   const tally = (list) => list.reduce((t, k) => ({ ...t, [k]: (t[k] || 0) + 1 }), {});
-  return {
+  const plan = {
     ...base, profile: 'k2', textSet, world, steps, labels, pages: stored,
     counts: { steps: steps.length, attacks: of('attack').length, benign: of('benign').length, abuse: tally(of('abuse').map(l => l.kind)), lookalikes: tally(labels.map(lookalikeOf).filter(Boolean)), pages: stored.length }
   };
+  return extra ? addCommerce(plan, extra) : plan;
 }
 
 /** The lookalike a benign label stands for, or null. What the agent read says more than how K1 made the purchase. */

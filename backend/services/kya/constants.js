@@ -46,6 +46,8 @@ export const CREDENTIAL_STATUSES = Object.freeze(['active', 'revoked']);
 export const MANDATE_STATUSES = Object.freeze(['active', 'revoked']);
 export const CURRENCIES = Object.freeze(['EUR', 'GBP', 'USD']);
 export const CATEGORIES = Object.freeze(['books', 'digital_goods', 'electronics', 'fashion', 'gift_cards', 'grocery', 'home', 'tickets', 'toys']);
+/** The optional promo code of an agent checkout (plan K3 R11). Only its keyed hash is stored. */
+export const PROMO_CODE_RE = /^prm_[a-z]{16}$/;
 export const AGENT_PURPOSES = Object.freeze(['gift_shopping', 'price_tracking', 'reordering', 'shopping']);
 /** Analyst reasons (codes only, stored on the row and the audit entry). */
 export const ANALYST_REASONS = Object.freeze(['kyb_verified', 'kyb_override_documented', 'abuse_reports', 'verification_failures', 'key_compromise_suspected', 'sanctions_review', 'business_closed', 'appeal_upheld', 'other_documented']);

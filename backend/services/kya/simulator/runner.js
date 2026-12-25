@@ -98,7 +98,7 @@ export function requestFor(step, ctx, { origin, nowMs, toTime }) {
       if (step.kind === 'whoami') return signed({ method: 'GET', path: '/api/kya/agent/whoami', operatorId: agentOp(step.agent), signer, claimed, skewSec: step.skewSec ?? 0, variant: step.variant ?? null, swapTo });
       const mandateId = ctx.mandateIds.get(step.mandate);
       if (!mandateId) return { skipped: 'mandate_missing' };
-      const body = { mandateId, checkoutRef: step.checkoutRef, amountCents: step.amountCents, currency: step.currency, counterparty: step.counterparty, category: step.category,
+      const body = { mandateId, checkoutRef: step.checkoutRef, amountCents: step.amountCents, currency: step.currency, counterparty: step.counterparty, category: step.category, ...(step.promoCode ? { promoCode: step.promoCode } : {}),
         ...(step.variant === 'oversize_body' ? { pad: 'x'.repeat(20000) } : {}) };
       return signed({ method: 'POST', path: '/api/kya/agent/checkout', body, operatorId: agentOp(step.agent), signer, claimed, skewSec: step.skewSec ?? 0, variant: step.variant ?? null, swapTo });
     }

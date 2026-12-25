@@ -34,3 +34,5 @@ export const APPLICATIONS = Object.freeze({
 /** Benign shopping vocabulary (amounts in cents). */
 export const CATEGORY_POOL = Object.freeze(['books', 'electronics', 'fashion', 'grocery', 'home', 'toys']);
 export const COUNTERPARTY_POOL_SIZE = 30;
+/** How easily goods of a category are sold on, in Payments' words. */
+export const RESALE_CLASS = Object.freeze({ books: 'low', grocery: 'low', fashion: 'medium', home: 'medium', toys: 'medium', electronics: 'high', tickets: 'high', digital_goods: 'digital', gift_cards: 'digital' });

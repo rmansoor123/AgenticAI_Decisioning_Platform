@@ -97,7 +97,7 @@ export class KyaVerifier {
     const headerRun = this.simRunTags && typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
     const ctx = {
       route, requestId, address, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null, signer: null,
-      ref: null, mandateId: null, reservationId: null, pageIds: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
+      ref: null, mandateId: null, reservationId: null, pageIds: null, promoKey: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
     };
     try {
       const body = receivedBody(request);
@@ -120,7 +120,7 @@ export class KyaVerifier {
       requestId, ts: new Date(nowMs).toISOString(), route, verdict, codes, keyId: ctx.parsed?.keyid ?? null, keyRef: ctx.keyRef,
       nonceHash: ctx.parsed ? this._nonceHash(ctx.parsed) : null, created: ctx.parsed?.created ?? null, expires: ctx.parsed?.expires ?? null,
       components: ctx.parsed?.components ?? null, operatorId: ctx.operator?.operatorId ?? ctx.signer?.operatorId ?? null, agentId: ctx.agent?.agentId ?? ctx.signer?.agentId ?? null, mandateId: ctx.mandateId, reservationId: ctx.reservationId,
-      ref: ctx.ref, pageIds: ctx.pageIds ?? undefined, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
+      ref: ctx.ref, pageIds: ctx.pageIds ?? undefined, promoKey: ctx.promoKey ?? undefined, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
     };
     // Only the wait is bounded: a write that is still running may be stored after it was counted as failed.
     try { await withTimeout(this.stores.requests.put({ ...row, totalMs: Math.round((performance.now() - t0) * 1000) / 1000 }), this.logTimeoutMs, 'kya_log_timeout'); } catch (err) {
@@ -251,6 +251,7 @@ export class KyaVerifier {
     if (r.mandateId) ctx.mandateId = r.mandateId;
     if (r.reservationId) ctx.reservationId = r.reservationId;
     if (r.pageIds) ctx.pageIds = r.pageIds;   // on the row only: requestEvent does not list them
+    if (r.promoKey) ctx.promoKey = r.promoKey;   // likewise
     if (Number.isSafeInteger(r.amountCents)) ctx.amountCents = r.amountCents;
     if (typeof r.currency === 'string') ctx.currency = r.currency;
   }

@@ -7,6 +7,7 @@
 // may name an attack: attacks and benign steps share the arrival jitter, the mix of routes and one way to build a purchase.
 // Real time is simulated time / speed, while `created` is a whole real second: every margin next to a key's end is kept in both.
 import { createRng } from '../../ato/simulator/rng.js';
+import { addCommerce, commerceOptions } from './farm-plan.js';
 import { APPLICATIONS, CATEGORY_POOL, COUNTERPARTY_POOL_SIZE } from './catalog.js';
 import { principalIdFor, agentRefFor, checkoutRefFor, counterpartyFor, stepIdFor } from './ids.js';
 
@@ -99,7 +100,10 @@ export function buildWorld({ runId, seed, benign, sloppy, maliciousPass, malicio
   return { operators, agents, principals: people };
 }
 
-export function planRun({ runId, seed, ...opts }) {
+/** `commerce` (plan K3 Task 3, farm-plan.js): also agent farms and the honest shoppers that resemble them. Without it the plan is
+ *  the K1 plan. */
+export function planRun({ runId, seed, commerce = undefined, ...opts }) {
+  const extra = commerceOptions(commerce, opts.speed);
   const o = { ...PLAN_DEFAULTS, ...opts };
   if (!Number.isInteger(o.minutes) || o.minutes < 10 || o.minutes > 120) throw fault('minutes_out_of_range');
   if (!Number.isInteger(o.speed) || o.speed < 1 || o.speed > SPEED_MAX) throw fault('speed_out_of_range');
@@ -269,5 +273,6 @@ export function planRun({ runId, seed, ...opts }) {
     rawAttack('oversize_body');
   }
   steps.sort((x, y) => x.atMs - y.atMs || x.stepId.localeCompare(y.stepId));
-  return { runId, seed, minutes: o.minutes, speed: o.speed, windowMs, world, steps, labels, counts: { steps: steps.length, attacks: labels.filter(l => l.class === 'attack').length, benign: labels.filter(l => l.class === 'benign').length } };
+  const plan = { runId, seed, minutes: o.minutes, speed: o.speed, windowMs, world, steps, labels, counts: { steps: steps.length, attacks: labels.filter(l => l.class === 'attack').length, benign: labels.filter(l => l.class === 'benign').length } };
+  return extra ? addCommerce(plan, extra) : plan;
 }

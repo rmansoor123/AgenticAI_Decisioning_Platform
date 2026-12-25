@@ -22,6 +22,9 @@ export const principalIdFor = (runId, ordinal) => `BYR-${letters(seedOf('princip
 export const agentRefFor = (runId, ordinal) => `ar_${letters(seedOf('agent', runId, ordinal), 16).toLowerCase()}`;
 export const checkoutRefFor = (runId, n) => `cr_${letters(seedOf('checkout', runId, n), 16).toLowerCase()}`;
 export const counterpartyFor = (ordinal) => `SLR-${letters(seedOf('counterparty', ordinal), 8)}`;
+export const promoCodeFor = (runId, n) => `prm_${letters(seedOf('promo', runId, n), 16).toLowerCase()}`;
+/** Names a farm or a group of lookalikes; written to kya_ground_truth only. */
+export const groupIdFor = (runId, n) => `KGG-${letters(seedOf('group', runId, n), 16)}`;
 export const nonceFor = (runId, n, salt = '') => createHash('sha256').update(`${seedOf('nonce', runId, n)}:${salt}`).digest().subarray(0, 18).toString('base64url');
 export function stepIdFor(n) {
   if (!Number.isSafeInteger(n) || n < 0) throw fault('id_seed_invalid');

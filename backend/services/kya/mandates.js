@@ -19,10 +19,14 @@ import { mandateIdFor, reservationIdFor, CLIENT_REF_RE } from './ids.js';
 import { registryEvent } from './events.js';
 import { createKeyedLock } from './keyed-lock.js';
 import { exactKeys } from './registry.js';
-import { CURRENCIES, CATEGORIES, MANDATE_ID_RE, REQUEST_ID_RE } from './constants.js';
+import { CURRENCIES, CATEGORIES, MANDATE_ID_RE, PROMO_CODE_RE, REQUEST_ID_RE } from './constants.js';
 
 const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
 const fault = (code) => Object.assign(new Error(code), { code });   // a caller's mistake, not the agent's: thrown, so never an approval
+const CHECKOUT_KEYS = ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId'];
+/** The checkout's fields and nothing else; a promo code is the one that may be missing. */
+const isCheckoutBody = (body) => exactKeys(body, CHECKOUT_KEYS)
+  || (exactKeys(body, [...CHECKOUT_KEYS, 'promoCode']) && typeof body.promoCode === 'string' && PROMO_CODE_RE.test(body.promoCode));
 const principalSigOk = (bytes, sig, jwk) => { try { return verify(null, bytes, publicKeyObjectOf(jwk), Buffer.from(sig, 'base64url')); } catch { return false; } };
 
 export class MandateService {
@@ -89,7 +93,8 @@ export class MandateService {
     });
   }
 
-  /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category } (strict).
+  /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category, promoCode? } (strict).
+   *  Of a promo code only the keyed hash leaves this method (`promoKey`, on every answer to a well-formed body).
    *  `read` (optional, async) gives { mandate, ... } for the mandate id; it runs once, inside the mandate lock.
    *  `recheck` (optional, async) returns the caller's current refusal codes (key, agent and operator standing), judged on what
    *  `read` gave. It is followed only by the credential's status and the reservation; any code refuses, before anything is said
@@ -103,21 +108,22 @@ export class MandateService {
       if (!Array.isArray(refusals) || (refusals.length && trustResultOf(refusals) === 'verified')) throw fault('recheck_invalid');
       return refusals;
     };
-    if (!exactKeys(body, ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId']) || (typeof body.mandateId !== 'string' || !MANDATE_ID_RE.test(body.mandateId))
+    if (!isCheckoutBody(body) || (typeof body.mandateId !== 'string' || !MANDATE_ID_RE.test(body.mandateId))
       || (typeof body.checkoutRef !== 'string' || !CLIENT_REF_RE.test(body.checkoutRef)) || !Number.isSafeInteger(body.amountCents) || body.amountCents < 1 || body.amountCents > MANDATE_LIMITS.maxCapCents
       || (typeof body.currency !== 'string' || !CURRENCY_RE.test(body.currency)) || (typeof body.counterparty !== 'string' || !SCOPE_ENTRY_RE.test(body.counterparty)) || !CATEGORIES.includes(body.category)) {
       const refusals = await standing(null);
       return { codes: refusals.length ? refusals : ['body_invalid'] };
     }
     const reservationId = reservationIdFor(body.mandateId, body.checkoutRef);
+    const promo = body.promoCode === undefined ? {} : { promoKey: this.hasher.hash('promo', body.promoCode) };
     return this.withLock(body.mandateId, async () => {
       const rows = await read(body.mandateId);
       const refusals = await standing(rows);
-      if (refusals.length) return { codes: refusals, mandateId: body.mandateId, amountCents: body.amountCents, currency: body.currency };
+      if (refusals.length) return { codes: refusals, mandateId: body.mandateId, amountCents: body.amountCents, currency: body.currency, ...promo };
       const m = rows.mandate;
-      if (!m) return { codes: ['mandate_not_found'], mandateId: body.mandateId };
+      if (!m) return { codes: ['mandate_not_found'], mandateId: body.mandateId, ...promo };
       const nowMs = this.clock();
-      const out = { mandateId: m.mandateId, amountCents: body.amountCents, currency: body.currency };
+      const out = { mandateId: m.mandateId, amountCents: body.amountCents, currency: body.currency, ...promo };
       if (typeof m.operatorId !== 'string' || m.operatorId !== agent.operatorId) return { codes: ['mandate_agent_mismatch'], ...out };
       const codes = scopeCodes(m, { agentId: agent.agentId, amountCents: body.amountCents, currency: body.currency, counterparty: body.counterparty, category: body.category, atMs: nowMs });
       if (codes.length) return { codes, ...out };

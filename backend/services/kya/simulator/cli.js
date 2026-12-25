@@ -3,7 +3,8 @@
  * Controller CLI (plan K1 R10, ruling 19): npm run kya:simulate -- --seed N [--minutes 20] [--speed 10] --reviewer-tokens <fileA>,<fileB>
  *   [--dry-run] | --cleanup <runId> [--include-kept] | --status <runId>
  * --profile k2 (plan K2 Task 6) adds mandate abuse, listing pages and what follows a checkout: the hand-over to Payments and the
- * issuer's decision, both produced to Kafka from here (score-k2.js scores it).
+ * issuer's decision, both produced to Kafka from here (score-k2.js scores it). --commerce (plan K3 Task 3) adds agent farms and
+ * their benign lookalikes, their 48 hours pressed into the run (farm-plan.js: such a run says nothing about accuracy).
  * Free (no LLM). A run plays the seeded plan through the REAL gateway ingress (KYA_INGRESS_ORIGIN, which must answer
  * ingress enabled), enrols principals in process (the simulated account system) on Postgres, acts as the analyst through the
  * analyst API (SAFETY_ADMIN_TOKEN + two reviewer token files: never printed), and writes the run's labels to kya_ground_truth
@@ -37,13 +38,15 @@ import { FLOOR_SEEDS, KEPT_SEEDS, K3_NOT_LIVE_SEEDS, isReservedSeed } from './se
 
 const DEFAULT_SPEED = 10;
 const PROFILES = ['k1', 'k2'];
-export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed ${DEFAULT_SPEED}] [--profile k1|k2] [--dry-run]
+export const USAGE = `Usage: npm run kya:simulate -- --seed N --reviewer-tokens <fileA>,<fileB> [--minutes ${PLAN_DEFAULTS.minutes}] [--speed ${DEFAULT_SPEED}] [--profile k1|k2] [--commerce] [--dry-run]
        npm run kya:simulate -- --cleanup <runId> [--include-kept] | --status <runId>
   --seed N            0-${MAX_SEED}; not 3011-3016 (offline floor seeds) nor 3101-3106 / 3201-3999 (K2-K4), nor ${K3_NOT_LIVE_SEEDS.join(' / ')} (K3, not live)
   --minutes M         simulated minutes (10-120)
   --speed S           simulated seconds per real second (1-${SPEED_MAX}, default ${DEFAULT_SPEED}): 20 simulated minutes take two real minutes at ${DEFAULT_SPEED}
   --profile P         k1 (default): cryptographic attacks and benign shopping; k2: also mandate abuse, listing injection, payments
                       (needs migration 031, Kafka and a gateway with verification on)
+  --commerce          with --profile k2: also agent farms and the honest shoppers that resemble them. 48 simulated hours are pressed
+                      into the run's minutes, so every principal is new; the output says commerce.compressed
   --reviewer-tokens   two files, each holding one per-reviewer token (npm run safety:reviewers); the analyst steps need two reviewers
   --dry-run           plan and print the counts; no DB, no HTTP
   --cleanup RUN       count, then delete the run's rows from the kya_* tables and its kya risk events; rows Payments made of the
@@ -55,7 +58,7 @@ run is complete but not that; 1 refused, failed or run_incomplete (its labels ar
 still holds rows of the run. A k2 run also needs every abuse refused for its own reason, each race within its cap with a winner, and balanced mandates for 0.
 Free: no LLM. Needs KYA_HASH_KEY, DB_BACKEND=postgres, migration 030; a run also needs SAFETY_ADMIN_TOKEN and the gateway running with KYA_INGRESS_ENABLED=true and
 KYA_SIM_RUN_TAGS=true (run_tags_off otherwise).`;
-const FLAGS = Object.freeze({ seed: 'value', minutes: 'value', speed: 'value', profile: 'value', 'reviewer-tokens': 'value', 'dry-run': 'boolean', cleanup: 'value', 'include-kept': 'boolean', status: 'value' });
+const FLAGS = Object.freeze({ seed: 'value', minutes: 'value', speed: 'value', profile: 'value', commerce: 'boolean', 'reviewer-tokens': 'value', 'dry-run': 'boolean', cleanup: 'value', 'include-kept': 'boolean', status: 'value' });
 /** What a reviewer token looks like (reviewer-store.js resolves 20-200 characters), and what a header can carry. */
 const TOKEN_RE = /^[\x21-\x7e]{20,200}$/;
 const STATUS_TIMEOUT_MS = 10000;
@@ -82,10 +85,12 @@ export function parseOptions(values) {
   if (K3_NOT_LIVE_SEEDS.includes(seed)) throw fault('seed_purpose_mismatch');
   const profile = values.profile ?? PROFILES[0];
   if (!PROFILES.includes(profile)) throw new Error('--profile must be k1 or k2');
+  const commerce = values.commerce === true;
+  if (commerce && profile !== 'k2') throw new Error('--commerce needs --profile k2');
   const dryRun = values['dry-run'] === true;
   const tokens = values['reviewer-tokens'] === undefined ? [] : values['reviewer-tokens'].split(',').map(f => f.trim()).filter(Boolean);
   if (!dryRun && (tokens.length !== 2 || tokens[0] === tokens[1])) throw new Error('--reviewer-tokens needs two files');
-  return { mode: 'run', seed, minutes: int(values.minutes, 'minutes', 10, 120, PLAN_DEFAULTS.minutes), speed: int(values.speed, 'speed', 1, SPEED_MAX, DEFAULT_SPEED), profile, tokenFiles: tokens, dryRun };
+  return { mode: 'run', seed, minutes: int(values.minutes, 'minutes', 10, 120, PLAN_DEFAULTS.minutes), speed: int(values.speed, 'speed', 1, SPEED_MAX, DEFAULT_SPEED), profile, commerce, tokenFiles: tokens, dryRun };
 }
 
 /** A usage error without what was typed: a stray argument may be a token. */
@@ -116,11 +121,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
   } catch (e) { err(usageError(e)); return 1; }
   const refuse = (reason) => { err(`refused: ${reason}`); return 1; };
   const k2 = opts.profile === 'k2';
-  const planOf = (anchorMs) => (k2 ? planK2Run : planRun)({ runId: simRunIdFor(opts.seed, anchorMs), seed: opts.seed, minutes: opts.minutes, speed: opts.speed });
+  const planOf = (anchorMs) => (k2 ? planK2Run : planRun)({ runId: simRunIdFor(opts.seed, anchorMs), seed: opts.seed, minutes: opts.minutes, speed: opts.speed, ...(opts.commerce ? { commerce: { compressed: true } } : {}) });
   const minute = () => Math.floor(now() / 60000) * 60000;
   if (opts.mode === 'run' && opts.dryRun) {
     const plan = planOf(minute());
-    out(JSON.stringify({ runId: plan.runId, dryRun: true, counts: plan.counts }));
+    out(JSON.stringify({ runId: plan.runId, dryRun: true, ...(plan.commerce ? { commerce: plan.commerce } : {}), counts: plan.counts }));
     return 0;
   }
   const key = resolveKyaHashKey(env);
@@ -181,7 +186,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     if (k2) await awaitSettlement({ getDb, runId: plan.runId, requestIds: outcomes.filter(o => handoffs.get(o.stepId)?.issuer).map(o => o.requestId), pause: () => d.sleep(LOG_SETTLE_MS) });
     const score = await (k2 ? scoreStoredK2Run : scoreStoredRun)({ getDb, runId: plan.runId, settle: () => d.sleep(LOG_SETTLE_MS) });
     out(JSON.stringify({
-      runId: plan.runId, requests: outcomes.length, verdicts: tally(outcomes.map(o => (o.skipped ? `skipped:${o.skipped}` : answerClass(o) ?? `http_${o.status}`))),
+      runId: plan.runId, ...(plan.commerce ? { commerce: plan.commerce } : {}), requests: outcomes.length, verdicts: tally(outcomes.map(o => (o.skipped ? `skipped:${o.skipped}` : answerClass(o) ?? `http_${o.status}`))),
       labels, analyst: analyst.stats, maxLagMs: outcomes.reduce((m, o) => Math.max(m, o.lagMs ?? 0), 0), ...(k2 ? { ...summaryOfK2(score), verifyMs: score.verifyMs } : summaryOf(score))
     }));
     const failure = k2 ? failureOfK2(score) : failureOf(score, 'run_incomplete');

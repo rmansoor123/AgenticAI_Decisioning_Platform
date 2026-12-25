@@ -6,6 +6,7 @@
 // request id, HTTP status, verdict, codes, lag and lag limit, null without one; problem: why the outcome cannot be scored, or null; runLabels and runProblems, the same on every row: how many labels the whole run has, and its problems
 // by name and count (null: not given), so a reader can tell that something is missing). A row of a K2 run also has `k2`: what plan-k2.js says about the step
 // (lookalike, page group, text style, burst) and `handoff`, what became of its hand-over to Payments (null: none recorded).
+// A commerce label (farm-plan.js) has `groupId`: the farm or the group of lookalikes its step belongs to, null for neither.
 import { createHash } from 'crypto';
 import { toUpperLetters } from '../../../agents/core/agent-identity/ids.js';
 import { queryAllByRun } from '../../../agents/core/account-security/fields.js';
@@ -31,7 +32,7 @@ export class GroundTruthStore {
     for (const l of labels) {
       const o = byStep.get(l.stepId);
       const labelId = labelIdFor(runId, l.stepId);
-      await this.getDb().insert(GROUND_TRUTH_TABLE, GROUND_TRUTH_PK, labelId, { labelId, runId, simulated: true, stepId: l.stepId, class: l.class, kind: l.kind, expectedCode: l.expectedCode ?? null, afterStep: l.afterStep ?? null, requestId: o?.requestId ?? null, status: o?.status ?? null, verdict: o?.verdict ?? null, codes: o?.codes ?? null, problem: outcomeProblem(o), lagMs: o?.lagMs ?? null, lagLimitMs: o?.lagLimitMs ?? null, runLabels: labels.length, runProblems: problems, ...(l.k2 ? { k2: { ...l.k2, handoff: handoffs.get(l.stepId) ?? null } } : {}) });
+      await this.getDb().insert(GROUND_TRUTH_TABLE, GROUND_TRUTH_PK, labelId, { labelId, runId, simulated: true, stepId: l.stepId, class: l.class, kind: l.kind, expectedCode: l.expectedCode ?? null, afterStep: l.afterStep ?? null, requestId: o?.requestId ?? null, status: o?.status ?? null, verdict: o?.verdict ?? null, codes: o?.codes ?? null, problem: outcomeProblem(o), lagMs: o?.lagMs ?? null, lagLimitMs: o?.lagLimitMs ?? null, runLabels: labels.length, runProblems: problems, ...(l.groupId !== undefined ? { groupId: l.groupId } : {}), ...(l.k2 ? { k2: { ...l.k2, handoff: handoffs.get(l.stepId) ?? null } } : {}) });
       n++;
     }
     return n;
