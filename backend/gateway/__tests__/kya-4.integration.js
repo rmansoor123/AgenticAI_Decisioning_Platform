@@ -9,7 +9,7 @@
  * Free: the dispute service is built with `drafter: null`, whatever PAYMENTS_DISPUTE_DRAFTER says, and the page scan has the rules layer
  * alone. No other part of this suite can reach a model.
  *
- * A small world made by hand under the run id of seed 3073, no simulator plan: five operators, 23 agent purchases, one ordinary one, a
+ * A small world made by hand under the run id of seed 3073, no simulator plan: five operators, 25 agent purchases, one ordinary one, a
  * dispute on each. They go through the real ingress, monitor, verification, hand-over, checkout and dispute consumers, in this process,
  * on consumer groups of its own and under TEST-ONLY hash keys. Purchases above the mandate's cap are refused in shadow, so they are paid
  * and their proposal names the operator. No timer runs: the sweeps are called by hand, and the one of Payments sees this run only.
@@ -19,9 +19,11 @@
  * row, the whole ledger); afterAll removes the run, its reserve postings and its three reviewers, also after a failure. Policies, modes,
  * containment and controls are only read; audit entries go to an array. No FLUSH, no KEYS.
  *
- * IF THE PROCESS DIES, the reserve postings can only be found with this file's KYA_KEY: run the cleanups with KYA_HASH_KEY set to it
- * (with the key of .env they refuse with reserve_key_mismatch), and delete the reviewers kya4-it-*.
- * AFTERWARDS the restarted gateway reads this run's Payments events again (known since P1): once `lastIngestedAt` settles, run
+ * IF THE PROCESS DIES, the reserve postings can only be found with this file's KYA_KEY. ALWAYS set KYA_HASH_KEY to it for the KYA cleanup:
+ * with the key of .env it refuses with reserve_key_mismatch when a recovery was posted, but a deposit alone is not noticed and stays behind.
+ * The start of the run prints the commands, the consumer groups and the SQL that removes the reviewers.
+ * Kept runs, other KYA runs and the Payments runs that hold disputes are compared row by row; other Payments runs are only counted.
+ * AFTERWARDS the restarted gateway (PAYMENTS_DISPUTE_DRAFTER must not be true: it would draft these disputes with a paid model) reads this run's Payments events again (known since P1): once `lastIngestedAt` settles, run
  * npm run kya:simulate -- --cleanup <run id>, then the same with payments:simulate.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -56,7 +58,8 @@ import { operatorIdFor, keyRefFor } from '../../services/kya/ids.js';
 import { LIABILITY_STATUSES } from '../../services/kya/k4-tables.js';
 import { startLiability } from '../../services/kya/liability/boot.js';
 import { LiabilityService, liabilityIdFor } from '../../services/kya/liability/service.js';
-import { ReserveLedger, postingKeyFor } from '../../services/kya/liability/reserve-ledger.js';
+import { AgentEvidence } from '../../services/kya/liability/agent-evidence.js';
+import { LEDGER_SOURCE, ReserveLedger, postingKeyFor } from '../../services/kya/liability/reserve-ledger.js';
 import { KYA_MODEL_POLICY_ID, KYA_POLICY_IDS } from '../../services/kya/policies/kya-pack.js';
 import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_ISSUER_TOPIC, PAYMENTS_CHECKOUT_TOPIC, SIM_RUN_ID_RE } from '../../services/kya/constants.js';
 import { APPLICATIONS } from '../../services/kya/simulator/catalog.js';
@@ -124,6 +127,11 @@ const iso = (ms) => new Date(ms).toISOString();
 const usd = (cents) => cents / 100;
 const allZero = (counts) => Object.values(counts).every(n => n === 0);
 const hasher = createKeyedHasher(KYA_KEY);
+/** What removes this run when no hook does. Names where the key stands, never the key. */
+const BY_HAND = Object.freeze([
+  `KYA_HASH_KEY=<value of the constant KYA_KEY in backend/gateway/__tests__/kya-4.integration.js> npm run kya:simulate -- --cleanup ${RUN_ID}`, `npm run payments:simulate -- --cleanup ${RUN_ID}`,
+  `DELETE FROM safety_reviewers WHERE reviewer_id IN (${Object.values(REVIEWER_IDS).map(id => `'${id}'`).join(', ')});`
+]);
 const digest = (rows) => `${rows.length}:${createHash('sha256').update(rows.map(stable).sort().join('\n')).digest('hex').slice(0, 16)}`;
 
 /** The purchases, by operator. Amounts are odd on purpose: a sum in floating dollars would show. */
@@ -133,13 +141,14 @@ const BOUGHT = Object.freeze({
   ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`crowd${i}`, { op: 'B', amountCents: 6117 }])),
   beforeLedger: { op: 'C', amountCents: 5101 }, afterFirstLeg: { op: 'C', amountCents: 5203 }, afterPair: { op: 'C', amountCents: 5309 }, afterRow: { op: 'C', amountCents: 5417 },
   adopted: { op: 'C', amountCents: 5519 }, twins: { op: 'C', amountCents: 5623 }, restarted: { op: 'C', amountCents: 5701 },
-  over1: { op: 'D', amountCents: 6421 }, over2: { op: 'D', amountCents: 6421 }
+  over1: { op: 'D', amountCents: 6421 }, over2: { op: 'D', amountCents: 6421 }, landed: { op: 'C', amountCents: 5807 }, changed: { op: 'D', agent: 'second', amountCents: 6007 }
 });
 const CROWD = Object.keys(BOUGHT).filter(k => k.startsWith('crowd'));
 const PLAIN_CENTS = 1234;
 
 const audits = [];
 const servers = [];
+const instances = [];            // liability services beside the main one, to be stopped
 const owned = [];                // consumer groups to delete
 const operators = {};            // name -> { operatorId, root, agents: { name -> a function that signs one checkout } }
 const operatorIds = [];          // also of an operator whose registration failed later
@@ -196,9 +205,10 @@ async function fingerprint(runId) {
   for (const table of CAMPAIGN_TABLES) out[`${table}.runIds`] = digest(await queryAllWhere(db(), table, "data->'runIds' @> ?::jsonb", [JSON.stringify([runId])], () => true));
   return out;
 }
+const runsIn = async (table, keep = () => true) => (await queryAllWhere(db(), table, '', [], keep)).map(row => row.runId).filter(Boolean);
 async function otherRuns() {
   const rows = await queryAllWhere(db(), 'kya_operators', '', [], (o) => typeof o.runId === 'string' && o.runId !== RUN_ID);
-  const runs = [...new Set([...rows.map(o => o.runId), ...PAYMENTS_KEPT_RUNS])].sort();
+  const runs = [...new Set([...rows.map(o => o.runId), ...PAYMENTS_KEPT_RUNS, ...await runsIn('pay_disputes'), ...await runsIn('kya_liability')])].filter(run => run !== RUN_ID).sort();
   const out = {};
   for (const run of runs) out[run] = await fingerprint(run);
   return out;
@@ -340,7 +350,9 @@ function buildDisputes() {
 /** Another instance of the liability service over the same database: its own locks, as a second process has. */
 function another({ ledger = null, store = main.store, reserve = new ReserveLedger({ getDb: getDbOps, hasher, ledger }) } = {}) {
   const { operators: ops, requests, evidence, disputes: reader, riskEvents, reviewRule, getAudit } = main;
-  return new LiabilityService({ store, operators: ops, requests, evidence, disputes: reader, ledger: reserve, riskEvents, reviewRule, getAudit });
+  const service = new LiabilityService({ store, operators: ops, requests, evidence, disputes: reader, ledger: reserve, riskEvents, reviewRule, getAudit });
+  instances.push(service);
+  return service;
 }
 
 async function setUp() {
@@ -352,7 +364,8 @@ async function setUp() {
   need(empty.length === 0, `kept Payments run(s) without a pay_checkouts row: ${empty.join(', ')}. Is this the right database? Comparing nothing with nothing would prove nothing`);
   need(Object.keys(state.runs).some(run => KEPT_SEEDS.some(s => run.startsWith(`KSIM-${s}_`))), 'no kept KYA run in kya_operators. Is this the right database?');
   before = state;
-  say(`start: run ${RUN_ID} (if this process dies: see IF THE PROCESS DIES in this file; reviewers ${Object.values(REVIEWER_IDS).join(', ')}); other runs ${Object.keys(before.runs).join(',')}; ledger ${JSON.stringify(before.ledger)}`);
+  say(`start: run ${RUN_ID}; Kafka groups ${GROUP}, ${PAYMENTS_GROUP}, ${DISPUTES_GROUP}; if this process dies, run:\n  ${BY_HAND.join('\n  ')}`);
+  say(`other runs ${Object.keys(before.runs).join(',')}; ledger ${JSON.stringify(before.ledger)}`);
   goOn();
 
   const safety = safetyFrom(state);
@@ -368,6 +381,8 @@ async function setUp() {
   main = liability.service;
   await main.noteEarlierRuns();   // before the first row: this run is a new one, every other an earlier one
   need(main.earlierRuns !== null && !main.earlierRuns.has(RUN_ID), 'the runs that exist could not be read');
+  const followed = [...await runsIn('kya_liability'), ...await runsIn('pay_disputes', d => d.agentPurchase === true)].filter(run => !main.earlierRuns.has(run));
+  need(followed.length === 0, `the sweep of this suite would follow the disputes of ${[...new Set(followed)].join(', ')}: these runs are not known as earlier ones`);
 
   ingestion = createPaymentsIngestion({ getDb: getDbOps, secret: PAYMENTS_KEY, groupId: PAYMENTS_GROUP, getAgentTrust: (q) => runtime.agentTrust.resolve(q) });   // no prevention, model or campaigns
   disputes = buildDisputes();
@@ -426,7 +441,7 @@ async function addAgent(name, agentName, ordinal) {
   const mandate = { v: 1, credentialId, agentId, currency: 'USD', perPurchaseCapCents: CAP_CENTS, cumulativeCapCents: 100000, categories: ['books'], issuedAt: iso(nowMs), expiresAt: iso(nowMs + 86400000), nonce: nonceFor(RUN_ID, nonceN++, 'mandate') };
   const asAgent = { operatorId, signer: key };
   const { ref: mandateId } = await verified(signed({ ...asAgent, path: '/api/kya/agent/mandates', body: { mandate, principalSignature: signMandate(mandate, holder) } }), 'mandate_created');
-  agents[agentName] = { principal, key, sign: (checkout, n) => signed({ ...asAgent, path: '/api/kya/agent/checkout', body: { mandateId, checkoutRef: checkoutRefFor(RUN_ID, n), ...checkout } }) };
+  agents[agentName] = { principal, key, sign: (checkout, n, extra = {}) => signed({ ...asAgent, path: '/api/kya/agent/checkout', body: { mandateId, checkoutRef: checkoutRefFor(RUN_ID, n), ...checkout }, ...extra }) };
 }
 /** The issuer's answer, always approved: only a paid purchase can be disputed. */
 const approve = ({ principalId, checkoutId, n }) => publish(PAYMENTS_ISSUER_TOPIC, principalId, { ...issuerEventFor({ runId: RUN_ID, principalId, checkoutId, n, nowMs: Date.now() }), decision: 'approved', responseCode: '00' });
@@ -464,6 +479,7 @@ async function dispute(c, dayMs) {
 async function makeWorld() {
   for (const [i, name] of ['A', 'M', 'B', 'C', 'D'].entries()) { await register(name, i); await addAgent(name, 'first', EXTRA + 100 + i); }
   await addAgent('A', 'second', EXTRA + 110);
+  await addAgent('D', 'second', EXTRA + 111);
   await Promise.all(Object.keys(BOUGHT).map(buy));
   await buyWithoutAgent();
   const expected = Object.keys(BOUGHT).length + 1;
@@ -491,6 +507,11 @@ async function readyToRecover(c) {
   await lose(c);
   expect(await confirm(c, 'a')).toMatchObject({ status: 200, data: { status: 'confirmed', pendingSecondReview: false } });
 }
+/** The operator reports a key of its agent stolen. */
+async function reportStolen(name, agentName) {
+  const { operatorId, root, agents } = operators[name];
+  await verified(signed({ path: `/api/kya/agent/operators/${operatorId}/keys/${keyRefFor(agents[agentName].key.keyid)}/revoke`, body: { reasonCode: 'key_compromised' }, operatorId, signer: root }), 'key_revoked_now');
+}
 const reviewerC = () => reviewers.resolve(tokens.c);
 /** The balance is given only when `parties` instances have asked for it, so that each decides on the same one. */
 function meetingPoint(parties) {
@@ -513,11 +534,25 @@ async function stopConsumers() {
   await disputeIngestion?.stop();
   await disputes?.service.stop();
   await main?.stop();
+  for (const service of instances) await service.stop();   // none of them starts a posting after this
 }
 async function removeStrays() { while (strayEntries.length) { await db().delete('financial_ledger', 'entry_id', strayEntries[0]); strayEntries.shift(); } }
 async function removeReviewers() {
   for (const id of Object.values(REVIEWER_IDS)) await db().delete('safety_reviewers', 'reviewer_id', id);
   for (const id of Object.values(REVIEWER_IDS)) need(!await db().getById('safety_reviewers', 'reviewer_id', id), 'a reviewer of this suite survived its delete');
+}
+/** What reached a reserve after its operator was deleted: the cleanup finds postings by the operators, this by the hash of their ids. */
+async function removeLateReserve() {
+  const rows = await ownReserveRows();
+  const foreign = rows.filter(r => r.metadata?.source !== LEDGER_SOURCE || r.metadata.simulated !== true || r.metadata.keyId !== hasher.keyId);
+  need(foreign.length === 0, `${foreign.length} row(s) on the reserves of this suite are not its own; none was deleted`);
+  for (const { entryId } of rows) await db().delete('financial_ledger', 'entry_id', entryId);
+  return rows.length;
+}
+/** Everything somebody needs who finishes a cleanup by hand; ids in full. */
+async function sayWhatIsLeft() {
+  const ids = (await ownReserveRows()).map(r => `'${r.entryId}'`);
+  say(`the cleanup did not finish. By hand:\n  ${BY_HAND.join('\n  ')}${ids.length ? `\n  and, if these ${ids.length} reserve postings are still there afterwards:\n  DELETE FROM financial_ledger WHERE entry_id IN (${ids.join(', ')});` : ''}`);
 }
 const leftOver = async () => ({ kya: await countKya({ getDb: getDbOps, runId: RUN_ID }), payments: await countPayments({ getDb: getDbOps, runId: RUN_ID }), reserve: { rows: (await ownReserveRows()).length } });
 const isGone = (left) => Object.values(left).every(allZero);
@@ -537,6 +572,8 @@ async function removeRun() {
       } catch (err) { if (err?.code === 'cleanup_stuck') stuck = err; else failed ??= err; }
     }
     if (failed) throw failed;
+    const late = await removeLateReserve();
+    if (late) deleted.financial_ledger = (deleted.financial_ledger ?? 0) + late;
     await sleep(PAUSE.settleMs);
     const left = await leftOver();
     if (isGone(left)) return deleted;
@@ -563,19 +600,21 @@ afterAll(async () => {
   await attempt('server close', closeServers);
   await attempt('consumer stop', stopConsumers);
   if (writing && !cleaned) {
-    await attempt(`cleanup of ${RUN_ID} (by hand: see IF THE PROCESS DIES in this file)`, async () => { say(`cleanup after a failure: deleted ${JSON.stringify(await removeRun())}`); });
+    await attempt(`cleanup of ${RUN_ID}`, async () => { say(`cleanup after a failure: deleted ${JSON.stringify(await removeRun())}`); });
     await attempt('removal of the reviewers', removeReviewers);
     await attempt('comparison with the start state', assertAsAtStart);
   }
   await attempt(`Kafka groups ${GROUP}, ${PAYMENTS_GROUP}, ${DISPUTES_GROUP}`, deleteOwnGroups);
   if (writing) {
+    const failed = failures.length;
     await attempt('last look for late rows', async () => {
       await sleep(PAUSE.lateMs);
       if (isGone(await leftOver())) return;
       say(`rows written after the cleanup: deleted ${JSON.stringify(await removeRun())}`);
       await assertAsAtStart();
     });
-    say(`NEXT: after the gateway has restarted and settled, run npm run kya:simulate -- --cleanup ${RUN_ID} and then npm run payments:simulate -- --cleanup ${RUN_ID} (its Payments consumers read this run's events again)`);
+    if (failures.length > failed || failures.some(f => f.startsWith('cleanup of') || f.startsWith('removal of'))) await attempt('list of what is left', sayWhatIsLeft);
+    say(`NEXT: after the gateway has restarted (PAYMENTS_DISPUTE_DRAFTER not true) and settled, run npm run kya:simulate -- --cleanup ${RUN_ID} and then npm run payments:simulate -- --cleanup ${RUN_ID} (its Payments consumers read this run's events again)`);
   }
   await attempt('Kafka disconnect', async () => { await streaming?.producer?.disconnect(); await streaming?.admin?.disconnect(); });
   await attempt('Redis close', closeRedis);
@@ -595,13 +634,21 @@ describe('KYA K4 on the production stack', () => {
     expect(ev.draft.status).toBe('skipped');   // no drafter: no model was asked
     const row = await caseOf(c);
     expect(row).toMatchObject({ status: 'proposed', proposal: { party: 'principal', rule: 'authorised_purchase' }, operatorId: operators.A.operatorId });
+    // the finding rests on two signatures: the agent's is checked when it asks, the principal's again with every reading of the evidence
+    const forged = await send(operators.A.agents.first.sign({ amountCents: 100, currency: 'USD', counterparty: counterpartyFor(0), category: 'books' }, EXTRA + 600, { variant: 'forged_signature' }));
+    expect(forged).toMatchObject({ status: 401, json: { verdict: 'invalid', codes: ['signature_invalid'] } });
+    const { stores, hasher: keyed, verificationOf } = main.evidence;
+    const resigned = { get: async (id) => { const m = await stores.mandates.get(id); return { ...m, principalSignature: Buffer.alloc(64, 7).toString('base64url') }; } };
+    const view = await main.disputes.get(c.disputeId);
+    expect((await main.evidence.forLiability(view)).facts.mandateSignature).toBe('valid');
+    expect((await new AgentEvidence({ stores: { ...stores, mandates: resigned }, hasher: keyed, verificationOf }).forLiability(view)).facts.mandateSignature).toBe('invalid');
     const read = await call('GET', `/api/kya/liability/${c.liabilityId}`);
     expect(read).toMatchObject({ status: 200, data: { evidence: 'same' } });
   });
 
   it('2. every purchase above its mandate is proposed to its operator, and to nobody else', async () => {
     const outside = Object.values(bought).filter(c => c.amountCents > CAP_CENTS);
-    expect(outside).toHaveLength(20);
+    expect(outside).toHaveLength(22);
     for (const c of outside) expect(await caseOf(c), c.name).toMatchObject({ proposal: { party: 'operator', rule: 'outside_mandate' }, operatorId: operators[BOUGHT[c.name].op].operatorId });
   });
 
@@ -618,7 +665,11 @@ describe('KYA K4 on the production stack', () => {
 
   it('4. the account holder is confirmed by two different reviewers only (U32), and nothing can be recovered from them', async () => {
     const c = bought.inside;
-    expect(await confirm(c, 'a', 'principal')).toMatchObject({ status: 200, data: { status: 'proposed', pendingSecondReview: true } });
+    const seen = await versionOf(c);
+    expect(await confirm(c, 'a', 'principal')).toMatchObject({ status: 200, data: { status: 'proposed', pendingSecondReview: true, version: seen + 1 } });
+    // b looked at the case before a approved: that screen said that one more approval confirms nothing
+    expect(await act(c, 'confirm', 'b', { version: seen, party: 'principal', reasonCode: 'evidence_reviewed' })).toEqual(refusal(409, 'version_conflict'));
+    expect(await caseOf(c)).toMatchObject({ status: 'proposed', version: seen + 1, pendingApproval: { reviewerId: REVIEWER_IDS.a } });
     expect(await confirm(c, 'a', 'principal')).toEqual(refusal(409, 'second_reviewer_required'));
     expect(await confirm(c, 'b', 'principal')).toMatchObject({ status: 200, data: { status: 'confirmed', pendingSecondReview: false } });
     expect((await caseOf(c)).confirmed).toMatchObject({ party: 'principal', override: false, firstReviewerId: REVIEWER_IDS.a, reviewerId: REVIEWER_IDS.b });
@@ -648,6 +699,7 @@ describe('KYA K4 on the production stack', () => {
     await disputes.service.sweep();
     expect(await disputes.service.disputes.get(c.disputeId)).toMatchObject({ state: 'lost', outcome: { decidedBy: 'deadline_missed' }, followUpsDone: true });
     expect(await confirm(c, 'a')).toMatchObject({ status: 200, data: { status: 'confirmed' } });
+    expect((await rowsOf('risk_events')).filter(e => e.metadata?.liabilityId === c.liabilityId)).toMatchObject([{ domain: 'kya', eventType: 'LIABILITY_ASSIGNED', metadata: { party: 'operator' } }]);
     expect(await recover(c, 'a')).toEqual(refusal(409, 'second_reviewer_required'));
     expect(await recover(c, 'c')).toEqual(refusal(422, 'reserve_insufficient'));   // nothing was paid in
     expect(await caseOf(c)).toMatchObject({ status: 'confirmed', recovery: null });
@@ -680,16 +732,26 @@ describe('KYA K4 on the production stack', () => {
 
   it('7. another party than the proposed one needs two reviewers, and the money a third (U28)', async () => {
     const c = bought.overridden;
-    await lose(c);
     expect((await caseOf(c)).proposal.party).toBe('principal');
     expect(await confirm(c, 'a', 'operator')).toEqual(refusal(400, 'override_reason_required'));
     expect(await confirm(c, 'a', 'operator', 'override_documented')).toMatchObject({ status: 200, data: { pendingSecondReview: true } });
     expect(await confirm(c, 'b', 'operator', 'override_documented')).toMatchObject({ status: 200, data: { status: 'confirmed' } });
+    expect(await recover(c, 'c')).toEqual(refusal(409, 'no_settled_loss'));   // the dispute is still open
+    await lose(c);
     expect(await deposit('A', c.amountCents, 'a')).toMatchObject({ status: 200, data: { status: 'posted' } });
     for (const who of ['a', 'b']) expect(await recover(c, who), who).toEqual(refusal(409, 'second_reviewer_required'));
     expect(await legsOf(c)).toEqual([]);
     expect(await recover(c, 'c')).toMatchObject({ status: 200, data: { status: 'recovered', amountCents: c.amountCents } });
     await expectOnePair(c);
+  });
+
+  it('7b. no money moves on evidence that changed after the confirmation', async () => {
+    const c = bought.changed;
+    await readyToRecover(c);
+    await reportStolen('D', 'second');
+    expect(await recover(c, 'c')).toEqual(refusal(409, 'inputs_changed'));
+    expect(await caseOf(c)).toMatchObject({ status: 'confirmed', recovery: null, attentionCodes: ['inputs_changed'] });
+    expect(await legsOf(c)).toEqual([]);
   });
 
   it('8. ten recoveries at once on a reserve that holds three: exactly three, seven `reserve_insufficient`, never below zero', async () => {
@@ -759,23 +821,31 @@ describe('KYA K4 on the production stack', () => {
     expect(await balanceOf('C')).toBe(was);
   });
 
-  it('11. a restart between the stored intent and the posting: still pending, left alone by the new process, finished by the same click', async () => {
-    const c = bought.restarted;
-    await readyToRecover(c);
-    expect(await deposit('C', c.amountCents, 'restart')).toMatchObject({ status: 200, data: { status: 'posted' } });
-    const reviewer = await reviewerC(); const version = await versionOf(c);
-    const dying = another({ ledger: { recordWithId: async () => { throw new Error('injected'); } } });
-    await expect(dying.recover({ liabilityId: c.liabilityId, version, reviewer })).rejects.toThrow('injected');
-    await dying.stop();
+  it('11. a restart in the middle of two recoveries: the new process leaves both alone (U8, U30), one with its pair already in the ledger; the same click finishes them', async () => {
+    const { restarted, landed } = bought;
+    const cases = [restarted, landed];
+    for (const c of cases) await readyToRecover(c);
+    expect(await deposit('C', restarted.amountCents + landed.amountCents, 'restart')).toMatchObject({ status: 200, data: { status: 'posted' } });
+    const reviewer = await reviewerC();
+    const versions = new Map(await Promise.all(cases.map(async c => [c, await versionOf(c)])));
+    const click = (service, c) => service.recover({ liabilityId: c.liabilityId, version: versions.get(c), reviewer });
+    const dying = (write) => another({ ledger: { recordWithId: async (...args) => { await write(...args); throw new Error('injected'); } } });
+    await expect(click(dying(async () => {}), restarted)).rejects.toThrow('injected');                                      // died before the ledger
+    await expect(click(dying((...args) => getLedger().recordWithId(...args)), landed)).rejects.toThrow('injected');        // died after it
+    await expectOnePair(landed);
+
     const { liability: { service: fresh } } = await startLiability({ getDb: getDbOps, services: built.services, disputeReader: createAgentDisputeReader({ getDb: getDbOps }) });
+    instances.push(fresh);
     const was = digest(await rowsOf('kya_liability'));
     await fresh.sweep();
-    expect(fresh.status().sweepFailed).toBe(0);
-    expect(digest(await rowsOf('kya_liability'))).toBe(was);   // for the new process this run is an earlier one (U8, U30)
-    expect(await caseOf(c)).toMatchObject({ status: 'confirmed', recovery: { status: 'pending', entryIds: [] } });
-    expect(await legsOf(c)).toEqual([]);
-    expect(await fresh.recover({ liabilityId: c.liabilityId, version, reviewer })).toMatchObject({ status: 'recovered', amountCents: c.amountCents });
-    await expectOnePair(c);
+    expect(fresh.status()).toMatchObject({ sweeps: 1, sweepFailed: 0, adopted: 0 });
+    for (const c of cases) expect(await caseOf(c), c.name).toMatchObject({ status: 'confirmed', recovery: { status: 'pending', entryIds: [] } });   // a sweep of its own run would finish `landed` (case 9)
+    expect(digest(await rowsOf('kya_liability'))).toBe(was);
+    expect(await legsOf(restarted)).toEqual([]);
+    for (const c of cases) {
+      expect(await click(fresh, c), c.name).toMatchObject({ status: 'recovered', amountCents: c.amountCents });
+      await expectOnePair(c);
+    }
   });
 
   it('12. two instances overdraw a reserve with two different recoveries (the known limit, U29): the sweep flags both cases, a deposit clears them', async () => {
@@ -800,8 +870,7 @@ describe('KYA K4 on the production stack', () => {
     const packetVersion = async () => (await rowsOf('pay_dispute_evidence')).find(e => e.disputeId === c.disputeId).packet.version;
     const version = await packetVersion();
     expect(await onDispute(c, 'packet/approve', 'a', { packetVersion: version })).toMatchObject({ status: 200 });
-    const { operatorId, root, agents } = operators.A;
-    await verified(signed({ path: `/api/kya/agent/operators/${operatorId}/keys/${keyRefFor(agents.second.key.keyid)}/revoke`, body: { reasonCode: 'key_compromised' }, operatorId, signer: root }), 'key_revoked_now');
+    await reportStolen('A', 'second');
     expect(await onDispute(c, 'submit', 'a', { packetVersion: version })).toMatchObject({ status: 409, error: 'agent_evidence_changed' });
     expect((await disputes.service.disputes.get(c.disputeId)).state).toBe('evidence_due');
     expect(await onDispute(c, 'evidence/reassemble', 'a', { packetVersion: version })).toMatchObject({ status: 200 });

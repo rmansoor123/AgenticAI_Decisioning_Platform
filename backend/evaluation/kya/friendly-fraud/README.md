@@ -15,6 +15,7 @@ Held-out seeds 3401–3406, run once on 2026-12-25: 696 simulated disputes. Repo
 | … whose agent had read a page with injected instructions | 49 of 60 |
 | … without any trace | 40 of 60 |
 | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36 |
+| … without the 36 whose key was reported stolen (a rule decides those) | 137 of 204 = 67 % |
 
 **The proposal does not tell a victim from a liar.** It names real victims more often than people who commit friendly fraud. "Proposed
 to the account holder" means: signed, within the mandate, good key, no trace found. It does not mean the person is lying, so naming the
@@ -22,6 +23,18 @@ account holder takes two reviewers (ruling U32).
 
 There is no overall accuracy, on purpose. The report also has a pooled rate (89 of 336 = 26 %). Do not quote it alone: the other three
 causes in it cannot be proposed to the account holder at the end, whatever is tested, so they only dilute it.
+
+## Which code it belongs to
+
+The report belongs to commit `8852103` and lists the hash of every file it used. It stays as it is; the seeds are spent (ruling U33).
+Of those files one has changed since:
+
+| File | Commit | Why |
+|---|---|---|
+| `services/kya/liability/service.js` | `47e4e89` | A first approval raises the case's version, so a reviewer with an older screen cannot give the second approval unknowingly |
+
+No proposal, evidence or evaluation code changed. The command gives the same output (1,392 disputes, all but the time of the run) on
+development seeds 1–12 with the code of `8852103` and of `47e4e89`.
 
 ## Counts that measure nothing
 

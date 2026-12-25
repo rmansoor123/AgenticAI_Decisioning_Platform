@@ -2349,23 +2349,23 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 
 ## Know Your Agent — disputes, liability & operator reserves (K4)
 
-- **Spec / plan:** `docs/superpowers/specs/2026-12-19-know-your-agent-design.md` · `docs/superpowers/plans/2026-12-24-kya-4-disputes-liability.md`. Task briefs, reports and rulings (U1–U32 in `constraints.md`) in `.superpowers/sdd/2026-12-24-kya-4-disputes-liability/`.
+- **Spec / plan:** `docs/superpowers/specs/2026-12-19-know-your-agent-design.md` · `docs/superpowers/plans/2026-12-24-kya-4-disputes-liability.md`. Task briefs, reports and rulings (U1–U33 in `constraints.md`) in `.superpowers/sdd/2026-12-24-kya-4-disputes-liability/`.
 - **Read this first: the system only proposes.** An account holder disputes a purchase their agent made; the rules propose who carries the loss (account holder, operator, platform, or nobody named). Nothing is charged until people confirm it and another person takes the money from the operator's reserve. The reserve is a sandbox ledger account: no real money moves, and nobody ever bills the account holder.
 - **Held-out result (seeds 3401–3406, run once, simulator only): the proposal does not tell a victim from a liar.**
 
   | Measurement | Result (95 % interval) |
   |---|---|
   | **Real victims proposed as the one who pays** | **89 of 120 = 74 % (66–81 %)**; nobody named: 31 |
-  | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36 |
+  | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36. Without the 36 whose key was reported stolen, which a rule decides: 137 of 204 = 67 % |
 
-  "Proposed to the account holder" means signed, in the mandate, good key, no trace of manipulation, and the detector found 0 of 24 manipulations in its own held-out test. In this simulator the packet supports the platform against every real victim (120 of 120, fixed by the setup). Do not quote the pooled rate (26 %) alone: three of its five causes can never be proposed to the account holder at the end. How many more disputes would be won is unknown. All limits: `backend/evaluation/kya/friendly-fraud/README.md`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent.
+  "Proposed to the account holder" means signed, in the mandate, good key, no trace of manipulation, and the detector found 0 of 24 manipulations in its own held-out test. In this simulator the packet supports the platform against every real victim (120 of 120, fixed by the setup). Do not quote the pooled rate (26 %) alone: three of its four causes can never be proposed to the account holder at the end. How many more disputes would be won is unknown. All limits: `backend/evaluation/kya/friendly-fraud/README.md`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent. The report belongs to commit `8852103`. One file it hashed has changed since, `services/kya/liability/service.js` (a first approval now raises the case's version), and the output on development seeds 1–12 is identical before and after (U33).
 - **Migration 033** (`backend/shared/common/migrations/033-kya-liability.pg.sql`): table `kya_liability` (one case per dispute, by a unique index) and lookup indexes. Apply it with the gateway stopped, because building the indexes blocks writes on `financial_ledger`, `pay_disputes` and `kya_requests`. Without it the liability cases alone are OFF `migration_033_missing` (routes 503); Payments' disputes still get the agent evidence.
 - **Env:** `KYA_LIABILITY` (default on; `false` → OFF `disabled_by_env`). `PAYMENTS_DISPUTE_DRAFTER` stays `false` during a K4 run, or it drafts agent disputes with a paid model.
 - **Who is proposed** (`agents/core/agent-identity/liability.js`; the rules in `liability-rules.json` are read in order, the first that fits decides):
   - **Records that contradict each other blame nobody**, whatever else is known, also with a stolen key.
-  - **Operator:** the key was reported stolen (whenever the purchase was made), or the purchase was outside a mandate that verifies. When a request was both outside the mandate and invalid in another way, the operator comes before the platform.
-  - **Platform:** it accepted a request its own check had refused (mandate of another agent, revoked credential, reused request, reservation list full). This comes before a stolen key. It is a policy choice and shown as one.
-  - **Account holder:** signed, in the mandate, good key, all records agree, no trace of manipulation. A reservation still held counts, with a note.
+  - **Operator:** the key was reported stolen (whenever the purchase was made), or the purchase was outside a mandate that verifies. An accepted request that was only outside the mandate goes to the operator, although the platform should have refused it; the finding says so.
+  - **Platform:** it accepted a request its own check had refused (mandate of another agent, revoked credential, reused request, reservation list full), also when it was outside the mandate as well. This comes before a stolen key. It is a policy choice and shown as one.
+  - **Account holder:** signed, in the mandate, good key, all records agree, no trace of manipulation. A reservation still held counts, with a note. So does a charged account that could not be compared with the account holder's (note `account_not_compared`); one that differs names nobody.
   - **Nobody** in every other case: a missing record, more than 50 pages read, a suspected manipulation, a stored mandate that does not verify, a race for the last of a limit, a key only suspected stolen, a paid counterparty that was not on the mandate's list.
 - **Agent evidence in Payments:** a dispute on an agent purchase gets facts F14–F21, written from approved sentences only: no analyst free text, and a model may only choose and order. An answer that uses a favourable agent fact must also cite every adverse one. If a fact turned adverse after assembly (for example a key reported stolen), submitting is refused with 409 until the packet is assembled again. A known adverse fact is never replaced by "unavailable". If KYA is still down at the last attempt, the facts are stored as unavailable and the dispute goes on. Agent facts do not count toward the packet's strength. Ordinary disputes are unchanged.
 - **Who may decide:**
@@ -2373,7 +2373,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **Nobody who confirmed a case may recover its money** (U28), so an override with a recovery needs three people. Who took the money cannot give it back.
   - The system compares reviewer ids. One person with two ids is not noticed (U31).
 - **Money rules** (`services/kya/liability/`):
-  - Whole cents; the full amount or nothing (422 `reserve_insufficient`). The balance is read from the ledger, and an incomplete pair stops the reading.
+  - Whole cents; the full amount or nothing (422 `reserve_insufficient`). The balance is read from the ledger. A debit without its credit counts as taken; a credit without its debit, or a row KYA did not write, stops the reading (`reserve_unreadable`).
   - Only a finished, lost dispute with a posted loss is recovered. `pay_losses` stays gross; the recovery is a posting of its own.
   - Each posting id is derived from the case, its kind and its number, so a repeat finds the same two rows. The intent is stored before the ledger is written.
   - Deposits: one reviewer, at most $100,000, once per `depositRef`. There are no withdrawals.
@@ -2391,12 +2391,12 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | The evidence changed after confirmation | `inputs_changed`; no recovery | Reopen and confirm again |
   | The reserve is below zero | `reserve_negative` on the operator's recovered cases | Deposit, or reverse one |
 
-- **API** (`/api/kya`): `GET /liability`, `/liability/summary`, `/liability/evaluation`, `/liability/:id` (admin read token); `POST /liability/:id/{confirm,recover,reverse,reopen}` and `/operators/:id/reserve-deposits` (admin and reviewer token). Every action names the version it saw; an old one gets 409 `version_conflict`.
+- **API** (`/api/kya`): `GET /liability`, `/liability/summary`, `/liability/evaluation`, `/liability/:id` (admin read token); `POST /liability/:id/{confirm,recover,reverse,reopen}` and `/operators/:id/reserve-deposits` (admin and reviewer token). Every action on a case names the version it saw, and an old one gets 409 `version_conflict`; a first approval raises the version too. Deposits carry no version: `depositRef` keeps them from landing twice.
 - **UI:** `/kya/liability`; agent facts and a link in `/payments/disputes?dispute=<id>`; the rule card, coverage and the fairness selector "Agents (KYA)" under `/trust-safety/governance`.
 - **Nothing enforces:** K4 registers no policy (still **40**) and changes no mode. Coverage lists the five KYA policies and five controls as `partial`.
 - **Commands:**
   - Live run (controller): start the eval service first (`cd backend/evaluation && VECTOR_BACKEND=qdrant uvicorn main:app --host 127.0.0.1 --port 8000`; without it page scans are degraded and the run is incomplete), then the gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`, then `npm run kya:simulate -- --seed 3071 --profile k4 --speed 10 --reviewer-tokens <fileA>,<fileB>`. `--dispute-day-ms` (5000–60000, default 10000) sets how fast dispute days pass. Seed 3070 is the kept run. **Do not restart the gateway during a run** (see limits).
-  - Cleanup, with the gateway running: `npm run kya:simulate -- --cleanup <run>` first, then `npm run payments:simulate -- --cleanup <run>`. It needs the `KYA_HASH_KEY` the run was written with, else it deletes nothing (`reserve_key_mismatch`).
+  - Cleanup, with the gateway running: `npm run kya:simulate -- --cleanup <run>` first, then `npm run payments:simulate -- --cleanup <run>`. **Always set the `KYA_HASH_KEY` the run was written with.** With another one the cleanup deletes nothing when the run has a recovery (`reserve_key_mismatch`), but a deposit alone is not noticed and stays in the ledger.
   - `npm run kya:evaluate-friendly-fraud -- --seeds 9341` (smoke, writes nothing); `npm run kya:fairness`.
   - Seeds: live 3070, disposable 3071, integration 3073, smoke 9341.
 - **Known limits:**
@@ -2409,8 +2409,8 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - A KYA fairness alert does not appear on the policy's card. The page's action flow has not been tried in a browser yet.
 - **Tests:**
   - Unit as for K3, plus `backend/gateway/__tests__` and `backend/evaluation/kya`. `kya-4-rehearsal.test.js` plays the whole integration suite on stand-ins (12 s); it proves nothing about Postgres, Kafka or Redis.
-  - Integration (controller only, gateway stopped, 40 policies, migrations 030–033, Postgres, Kafka, Redis): `npm run test:integration:kya` runs K1 to K4. Only K4: `npx vitest run --config vitest.integration.config.js --reporter=default backend/gateway/__tests__/kya-4.integration.js` (seed 3073, free: built without a drafter). It refuses to start with a gateway up, within 15 minutes of a live run, or when an agent dispute without a run id exists.
-  - It makes three reviewers and removes them. **Afterwards** the restarted gateway reads its Payments events again: once `lastIngestedAt` on `/api/payments/risk/status` settles, run both cleanups with the run id it printed. If the suite was killed, read the head of the file first.
+  - Integration (controller only, gateway stopped, 40 policies, migrations 030–033, Postgres, Kafka, Redis, and Neo4j for K3), from a checkout that has `.env`: `npm run test:integration:kya` runs K1 to K4. Only K4: `npx vitest run --config vitest.integration.config.js --reporter=default backend/gateway/__tests__/kya-4.integration.js` (seed 3073, free: built without a drafter). It refuses to start with a gateway up, while other checkouts of the last 15 minutes are unverified or unsettled, or when an agent dispute or liability case without a run id exists. It compares KYA runs and the Payments runs with disputes row by row; other Payments runs are only counted.
+  - It makes three reviewers and removes them. **Afterwards** the restarted gateway reads its Payments events again, so start it without `PAYMENTS_DISPUTE_DRAFTER=true` (else it drafts those disputes with a paid model): once `lastIngestedAt` on `/api/payments/risk/status` settles, run both cleanups with the run id it printed. If the suite was killed, run the commands and the SQL it printed at its start.
 - **Real results (7b, live):**
 
   | Measurement | Result |
