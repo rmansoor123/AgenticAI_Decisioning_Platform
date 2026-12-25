@@ -8,15 +8,16 @@
 import { RUN_ID_RE } from '../../agents/core/account-security/event-schema.js';
 import { assertField, isIsoTs, rowData, queryAllByRun, queryAllWhere } from '../../agents/core/account-security/fields.js';
 import { KYA_TABLES, KYA_K2_TABLES } from './tables.js';
+import { HASH_KINDS, HASH_BODY_RE_SOURCE } from '../../agents/core/agent-identity/hashing.js';
 import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 
 export const STORE_FIELDS = Object.freeze({
-  kya_operators: ['operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval', 'history', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_operators: ['operatorId', 'status', 'legalNameHash', 'country', 'registryHash', 'domainHash', 'kyb', 'rootKeyRef', 'pendingApproval', 'history', 'reputation', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_agents: ['agentId', 'operatorId', 'agentRef', 'purpose', 'categories', 'status', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_keys: ['keyId', 'keyRef', 'role', 'operatorId', 'agentId', 'publicJwk', 'status', 'validFrom', 'validTo', 'overlapUntil', 'rotatedAt', 'replacedBy', 'revokedAt', 'revokedBy', 'revokedByReviewer', 'revocationReason', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_principal_credentials: ['credentialId', 'thumbprint', 'principalHash', 'principalMask', 'publicJwk', 'status', 'enrolledAt', 'revokedAt', 'updatedAt', 'runId', 'simulated'],
   kya_mandates: ['mandateId', 'credentialId', 'principalHash', 'principalMask', 'agentId', 'operatorId', 'scope', 'issuedAt', 'expiresAt', 'canonical', 'principalSignature', 'status', 'spentCents', 'reservations', 'revokedAt', 'revokedBy', 'createdAt', 'updatedAt', 'runId', 'simulated'],
-  kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'pageIds', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated'],
+  kya_requests: ['requestId', 'ts', 'route', 'verdict', 'codes', 'keyId', 'keyRef', 'nonceHash', 'created', 'expires', 'components', 'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'pageIds', 'promoKey', 'httpStatus', 'verifyMs', 'totalMs', 'runId', 'simulated'],
   kya_verifications: ['verificationId', 'version', 'requestId', 'checkoutId', 'ts', 'result', 'codes', 'mandateCheck', 'headroom', 'operatorStanding', 'operatorId', 'agentId', 'keyRef', 'mandateId', 'reservationId', 'amountCents', 'currency', 'hijack', 'decision', 'outcome', 'outcomeAt', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_actions: ['actionId', 'verificationId', 'checkoutId', 'subjectKind', 'subjectId', 'policyId', 'policyVersion', 'mode', 'fallback', 'action', 'outcome', 'reasonCodes', 'ts', 'createdAt', 'runId', 'simulated'],
   kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'createdAt', 'updatedAt', 'runId', 'simulated']
@@ -46,21 +47,34 @@ function jwkOnly(j) {
   if (j?.kty !== 'OKP' || j.crv !== 'Ed25519' || typeof j.x !== 'string' || !X_RE.test(j.x)) refuse('kya_row_value_invalid');
   return { kty: j.kty, crv: j.crv, x: j.x };
 }
-const FIELD_CHECKS = Object.freeze({ publicJwk: jwkOnly, principalMask: maskOnly });
+const PROMO_KEY_RE = new RegExp(`^${HASH_KINDS.promo}${HASH_BODY_RE_SOURCE}$`);
+/** Only the keyed hash of a promo code is ever stored (plan K3 ruling S3). */
+function promoKeyOnly(v) {
+  if (v !== null && (typeof v !== 'string' || !PROMO_KEY_RE.test(v))) refuse('kya_row_value_invalid');
+  return v;
+}
+const FIELD_CHECKS = Object.freeze({ publicJwk: jwkOnly, principalMask: maskOnly, promoKey: promoKeyOnly });
 /** JSON would write NaN / Infinity as null. */
 const finiteOnly = (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? refuse('kya_row_value_invalid') : v);
 
-export function whitelistRow(table, row) {
+/** What a KyaStore needs of its table: primary key, id field, the whitelist, and optionally a check of the whitelisted row. */
+function specOf(table) {
   if (!Object.hasOwn(STORE_FIELDS, table)) refuse('kya_table_unknown');
+  return { pk: PK[table], idField: ID_FIELD[table], fields: STORE_FIELDS[table] };
+}
+
+export function whitelistRow(table, row, spec = specOf(table)) {
   const out = {};
-  for (const f of STORE_FIELDS[table]) if (row[f] !== undefined) out[f] = Object.hasOwn(FIELD_CHECKS, f) ? FIELD_CHECKS[f](row[f]) : row[f];
-  return JSON.parse(JSON.stringify(out, finiteOnly));
+  for (const f of spec.fields) if (row[f] !== undefined) out[f] = Object.hasOwn(FIELD_CHECKS, f) ? FIELD_CHECKS[f](row[f]) : row[f];
+  const clean = JSON.parse(JSON.stringify(out, finiteOnly));
+  spec.check?.(clean);
+  return clean;
 }
 
 export class KyaStore {
-  constructor({ getDb, table, readTimeoutMs = STORE_TIMEOUT_MS }) {
-    if (!Object.hasOwn(ID_FIELD, table)) refuse('kya_table_unknown');
-    Object.assign(this, { getDb, table, pk: PK[table], idField: ID_FIELD[table], readTimeoutMs: assertTimeoutMs(readTimeoutMs) });
+  /** `spec`: for a table with its own whitelist (the K3 stores). */
+  constructor({ getDb, table, readTimeoutMs = STORE_TIMEOUT_MS, spec = specOf(table) }) {
+    Object.assign(this, { getDb, table, spec, pk: spec.pk, idField: spec.idField, readTimeoutMs: assertTimeoutMs(readTimeoutMs) });
   }
   /** `watch` gets the read itself: it runs on after the wait for it has timed out. */
   _read(promise, timeoutMs = this.readTimeoutMs, watch = undefined) { watch?.(promise); return withTimeout(promise, timeoutMs, 'kya_store_timeout'); }
@@ -69,7 +83,7 @@ export class KyaStore {
   _writable(row) {
     const { runId = null, simulated = false } = row;
     if (typeof simulated !== 'boolean' || (runId !== null && (typeof runId !== 'string' || !RUN_ID_RE.test(runId)))) refuse('kya_row_value_invalid');
-    const clean = { ...whitelistRow(this.table, row), runId, simulated };
+    const clean = { ...whitelistRow(this.table, row, this.spec), runId, simulated };
     if (!isText(clean[this.idField])) refuse('kya_row_id_missing');
     return clean;
   }

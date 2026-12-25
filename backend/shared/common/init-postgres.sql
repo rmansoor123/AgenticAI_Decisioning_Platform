@@ -938,3 +938,33 @@ DO $$ BEGIN
     CREATE INDEX IF NOT EXISTS idx_pay_checkouts_agent_ref ON pay_checkouts ((data->>'agentRequestRef')) WHERE (data->>'agentRequestRef') IS NOT NULL;
   END IF;
 END $$;
+
+-- Know Your Agent K3 (migration 032): agent behaviour, agent farms, operator reputation events
+CREATE TABLE IF NOT EXISTS kya_behaviour (
+    behaviour_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_ts ON kya_behaviour ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator ON kya_behaviour ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_run ON kya_behaviour ((data->>'runId'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_request ON kya_behaviour ((data->>'requestId'));
+CREATE TABLE IF NOT EXISTS kya_campaigns (
+    campaign_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_campaigns_operator ON kya_campaigns ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_campaigns_status ON kya_campaigns ((data->>'status'));
+CREATE INDEX IF NOT EXISTS idx_kya_campaigns_run_ids ON kya_campaigns USING GIN ((data->'runIds'));
+CREATE TABLE IF NOT EXISTS kya_reputation_events (
+    event_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_kya_reputation_events_ts ON kya_reputation_events ((data->>'ts'));
+CREATE INDEX IF NOT EXISTS idx_kya_reputation_events_operator ON kya_reputation_events ((data->>'operatorId'));
+CREATE INDEX IF NOT EXISTS idx_kya_reputation_events_run ON kya_reputation_events ((data->>'runId'));

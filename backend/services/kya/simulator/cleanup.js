@@ -1,5 +1,6 @@
 // backend/services/kya/simulator/cleanup.js — --cleanup <runId> (plan K1 R9, ruling 21): deletes a run's rows from the seven
-// K1 tables, the three K2 tables (without migration 031 they hold nothing) and risk_events (domain `kya` only) exhaustively (queryAllWhere). Everything is read and checked before the first delete: only a full simulator run
+// K1 tables, the three K2 and three K3 tables (without migration 031 / 032 they hold nothing; a farm that another run also
+// fed stays, without this run) and risk_events (domain `kya` only) exhaustively (queryAllWhere). Everything is read and checked before the first delete: only a full simulator run
 // id is accepted (never a prefix or an empty value), the kept runs need `includeKept`, a row of
 // another run in the answer stops it (foreign_row), a non-simulated row carrying the
 // run id stops it (not_simulated), and so does a row whose id does not lead back to a row of this run (row_id_mismatch). A
@@ -11,16 +12,24 @@ import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaK2Table } from '../tables.js';
 import { SIM_RUN_ID_RE, SIM_RUN_PREFIX, RISK_EVENT_DOMAIN } from '../constants.js';
 import { withTimeout } from '../timeouts.js';
 import { ID_FIELD as STORE_ID_FIELD } from '../stores.js';
+import { KYA_K3_TABLES, isMissingK3Table } from '../k3-tables.js';
+import { K3_ID_FIELD } from '../behaviour/stores.js';
 import { GROUND_TRUTH_TABLE } from './ground-truth-store.js';
 import { KEPT_SEEDS } from './seed-rules.js';
 
 /** A whole run is read at once: longer than a request may wait. */
 export const RUN_READ_TIMEOUT_MS = 60000;
-const ID_FIELD = { ...STORE_ID_FIELD, [GROUND_TRUTH_TABLE]: 'labelId' };
+const ID_FIELD = { ...STORE_ID_FIELD, ...K3_ID_FIELD, [GROUND_TRUTH_TABLE]: 'labelId' };
 export const RUN_TABLES = Object.freeze(Object.keys(KYA_TABLES).map(t => Object.freeze([t, KYA_TABLES[t], ID_FIELD[t]])));
 /** What a K2 run adds. */
 export const K2_RUN_TABLES = Object.freeze([...Object.keys(KYA_K2_TABLES).map(t => Object.freeze([t, KYA_K2_TABLES[t], ID_FIELD[t]])), Object.freeze(['risk_events', 'event_id', 'eventId'])]);
-const ALL_TABLES = Object.freeze([...RUN_TABLES, ...K2_RUN_TABLES]);
+/** What K3 adds. */
+export const K3_RUN_TABLES = Object.freeze(Object.keys(KYA_K3_TABLES).map(t => Object.freeze([t, KYA_K3_TABLES[t], ID_FIELD[t]])));
+const ALL_TABLES = Object.freeze([...RUN_TABLES, ...K2_RUN_TABLES, ...K3_RUN_TABLES]);
+/** A farm has no single run: it lists every run that fed it in `runIds`. */
+const FARM_TABLE = 'kya_campaigns';
+const runIdsOf = (r) => (Array.isArray(r?.runIds) ? r.runIds : []);
+const isOfRun = (table, r, runId) => r?.runId === runId || (table === FARM_TABLE && runIdsOf(r).includes(runId));
 /** Where Payments keeps rows with the run's id (names only: KYA does not import Payments). Its ground truth holds none of an
  *  agent run. */
 const PAYMENTS_RUN_TABLES = Object.freeze(['pay_checkouts', 'pay_scores', 'pay_cards', 'pay_actions', 'pay_holds', 'pay_disputes', 'pay_dispute_evidence', 'pay_losses']);
@@ -34,7 +43,10 @@ const read = (promise) => withTimeout(promise, RUN_READ_TIMEOUT_MS, 'kya_store_t
 async function readRun(getDb, runId) {
   const rows = {};
   for (const [table] of ALL_TABLES) {
-    try { rows[table] = await tableRows(getDb, table, runId); } catch (err) { if (!isMissingKyaK2Table(err)) throw err; rows[table] = []; }
+    try { rows[table] = await (table === FARM_TABLE ? farmRows(getDb, runId) : tableRows(getDb, table, runId)); } catch (err) {
+      if (!(Object.hasOwn(KYA_K3_TABLES, table) ? isMissingK3Table(err) : isMissingKyaK2Table(err))) throw err;
+      rows[table] = [];
+    }
   }
   rows.risk_events = rows.risk_events.filter(r => r.domain === RISK_EVENT_DOMAIN);   // other domains tag their events with runs too
   return rows;
@@ -43,6 +55,13 @@ async function tableRows(getDb, table, runId) {
   const rows = await read(queryAllWhere(getDb(), table, "data->>'runId' = ?", [runId], () => true));
   if (rows.some(r => r.runId !== runId)) throw fault('foreign_row', `the ${table} rows read for run ${runId} include another run's`);
   return rows;
+}
+/** The farms that list the run, and any tagged with it. */
+async function farmRows(getDb, runId) {
+  const listed = await read(queryAllWhere(getDb(), FARM_TABLE, "data->'runIds' @> ?::jsonb", [JSON.stringify([runId])], () => true));
+  if (listed.some(r => !runIdsOf(r).includes(runId))) throw fault('foreign_row', `the ${FARM_TABLE} rows read for run ${runId} include another run's`);
+  const tagged = await tableRows(getDb, FARM_TABLE, runId);
+  return [...new Map([...listed, ...tagged].map(r => [r.campaignId, r])).values()];
 }
 /** How many rows of the run Payments holds, per table; tables without any are left out, so {} means none. */
 export async function countPaymentsRows({ getDb, runId }) {
@@ -74,14 +93,18 @@ export async function cleanupRun({ getDb, runId, includeKept = false }) {
     for (const r of rows[table]) {
       const id = r[idField];
       const target = typeof id === 'string' && id !== '' ? rowData(await read(getDb().getById(table, pk, id))) : null;
-      if (target?.runId !== runId || target.simulated !== true) throw fault('row_id_mismatch', `a ${table} row of run ${runId} does not name itself; nothing was deleted`);
+      if (!isOfRun(table, target, runId) || target.simulated !== true) throw fault('row_id_mismatch', `a ${table} row of run ${runId} does not name itself; nothing was deleted`);
     }
   }
   const deleted = {};
   // what refers to a request first, then the request log and the labels, the registry last (operators are the parents)
   for (const [table, pk, idField] of [...ALL_TABLES].reverse()) {
-    for (const r of rows[table]) await getDb().delete(table, pk, r[idField]);
-    deleted[table] = rows[table].length;
+    deleted[table] = 0;
+    for (const r of rows[table]) {
+      const others = table === FARM_TABLE ? runIdsOf(r).filter(x => x !== runId) : [];
+      if (others.length) await getDb().update(table, pk, r[idField], { ...r, runIds: others, runId: others.length === 1 ? others[0] : null });
+      else { await getDb().delete(table, pk, r[idField]); deleted[table]++; }
+    }
   }
   for (const [table, left] of Object.entries(await countRunRows({ getDb, runId }))) {
     if (left) throw fault('cleanup_stuck', `cleanup stuck: ${left} ${table} row(s) survived their delete`);

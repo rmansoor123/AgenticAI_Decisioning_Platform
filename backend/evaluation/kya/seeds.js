@@ -2,6 +2,7 @@
 // cryptographic floor on 3011-3016 (not a held-out set: K1 tunes nothing; the report is write-once anyway). Calibration
 // 3101-3106 and every held-out range 3201+ (3201-3206 K2, 3301-3306 K3, 3401-3406 K4, the rest of the block unassigned)
 // belong to K2-K4 and are refused for every run and evaluation. Kept live run 3030, WS check 3031, integration default 3047.
+// K3 opens its own ranges through assertK3Seed only, by purpose.
 export const KYA_FLOOR_SEEDS = Object.freeze([3011, 3012, 3013, 3014, 3015, 3016]);
 export const KYA_CALIBRATION_SEEDS = Object.freeze([3101, 3102, 3103, 3104, 3105, 3106]);
 export const KYA_KEPT_SEEDS = Object.freeze({ live: 3030, ws: 3031 });
@@ -11,6 +12,18 @@ export const KYA_HELD_OUT_K2_SEEDS = Object.freeze([3201, 3202, 3203, 3204, 3205
 export const KYA_K2_SEEDS = Object.freeze({ live: 3032, disposable: 3033, integration: 3048 });
 export const KYA_IT_DEFAULT_SEED = 3047;
 export const KYA_SMOKE_SEED = 9311;
+const range = (from, to) => Object.freeze(Array.from({ length: to - from + 1 }, (_, i) => from + i));
+/** K3 model: training, validation, test. */
+export const KYA_TRAIN_SEEDS = range(3501, 3540);
+export const KYA_VALIDATION_SEEDS = range(3541, 3550);
+export const KYA_TEST_SEEDS = range(3551, 3560);
+/** K3: each used once. */
+export const KYA_K3_HELD_OUT_SEEDS = range(3301, 3306);
+export const KYA_K3_BENCHMARK_SEEDS = range(3701, 3706);
+/** K3 model-serving parity. */
+export const KYA_PARITY_SEED = 3590;
+/** K3 on the real stack and the CLI smoke: the kept live run, the integration suite, the smoke. */
+export const KYA_K3_SEEDS = Object.freeze({ live: 3060, integration: 3063, smoke: 9331 });
 export const KYA_EVAL_ANCHOR = '2026-12-21T12:00:00.000Z';
 /** K1 refuses calibration and every held-out seed of the KYA block. */
 export const isReservedForLaterPhases = (seed) => (seed >= 3101 && seed <= 3106) || (seed >= 3201 && seed <= 3999);
@@ -30,8 +43,23 @@ export function assertK2EvalSeeds(seeds, purpose) {
     const set = K2_EVAL_SETS[purpose];
     if (seeds.length !== set.length || !set.every(s => seeds.includes(s))) refuse(`seeds_not_the_${purpose}_set`);
   } else if (purpose === 'smoke') {
-    const taken = [...KYA_FLOOR_SEEDS, ...Object.values(KYA_KEPT_SEEDS), ...Object.values(KYA_K2_SEEDS), KYA_IT_DEFAULT_SEED];
+    const taken = [...KYA_FLOOR_SEEDS, ...Object.values(KYA_KEPT_SEEDS), ...Object.values(KYA_K2_SEEDS), ...Object.values(KYA_K3_SEEDS), KYA_IT_DEFAULT_SEED];
     if (seeds.some(s => isReservedForLaterPhases(s) || taken.includes(s))) refuse('seed_reserved');
   } else refuse('purpose_unknown');
   return seeds;
+}
+
+/** Calibration is shared with K2 (spec §11). */
+const K3_SETS = Object.freeze({
+  train: KYA_TRAIN_SEEDS, validation: KYA_VALIDATION_SEEDS, test: KYA_TEST_SEEDS, calibration: KYA_CALIBRATION_SEEDS,
+  held_out: KYA_K3_HELD_OUT_SEEDS, benchmark: KYA_K3_BENCHMARK_SEEDS, parity: Object.freeze([KYA_PARITY_SEED]),
+  live: Object.freeze([KYA_K3_SEEDS.live]), integration: Object.freeze([KYA_K3_SEEDS.integration]), smoke: Object.freeze([KYA_K3_SEEDS.smoke])
+});
+/** The only way into the K3 ranges: a seed is taken for the purpose it is named for, and for no other. */
+export function assertK3Seed(seed, purpose) {
+  const refuse = (code) => { throw Object.assign(new Error(code), { code }); };
+  if (!Number.isInteger(seed) || seed < 0 || seed > 9999) refuse('seed_out_of_range');
+  if (!Object.hasOwn(K3_SETS, purpose)) refuse('purpose_unknown');
+  if (!K3_SETS[purpose].includes(seed)) refuse('seed_purpose_mismatch');
+  return seed;
 }

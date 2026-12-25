@@ -10,7 +10,7 @@ export const KYA_K2_TABLES = Object.freeze({ kya_verifications: 'verification_id
 
 /** Postgres 42P01 naming one of these tables (a message-less 42P01 counts), or SQLite "no such table: kya_x". Anything else is
  *  false, so callers fail loudly instead of answering 503 migrationRequired. Same rules as the payments helper. */
-function missingTableTest(tables) {
+export function missingTableTest(tables) {
   const alt = Object.keys(tables).join('|');
   const names = new RegExp(`\\b(${alt})\\b`);
   const sqliteMissing = new RegExp(`no such table:\\s*(${alt})\\b`, 'i');

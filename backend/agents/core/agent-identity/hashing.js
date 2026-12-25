@@ -6,7 +6,8 @@ import { createHmac } from 'crypto';
 
 export const HASH_SECRET_RE = /^[0-9a-fA-F]{64}$/;
 export const HASH_KINDS = Object.freeze({
-  principal: 'kpr_', legal_name: 'kln_', registry: 'krg_', domain: 'kdm_', nonce: 'knc_', ip: 'kip_', key: 'kkh_'
+  principal: 'kpr_', legal_name: 'kln_', registry: 'krg_', domain: 'kdm_', nonce: 'knc_', ip: 'kip_', key: 'kkh_',
+  instrument: 'kin_', device: 'kdv_', destination: 'kds_', issuer_range: 'kir_', promo: 'kpm_', counterparty: 'kcp_'
 });
 export const HASH_BODY_RE_SOURCE = '[a-p]{32}';
 export const KEYED_HASH_RE = new RegExp(`^(${Object.values(HASH_KINDS).map(p => p.slice(0, -1)).join('|')})_${HASH_BODY_RE_SOURCE}$`);
