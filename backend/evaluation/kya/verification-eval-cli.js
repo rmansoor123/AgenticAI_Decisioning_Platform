@@ -23,9 +23,9 @@ export async function main(argv = process.argv.slice(2), { out = console.log, er
   try {
     const { seeds } = p.values;
     const r = await evaluate({ ...(seeds === undefined ? {} : { seeds: parseSeeds(seeds) }), confirmHeldOut: p.values['confirm-held-out'] === true });
-    const { benignLookalikes, precisionAtOnePercentPrevalence, kind, hijack, mandate, k1Attacks, benign, gates, verifyMs, config, limits } = r;
+    const { benignLookalikes, precisionAtOnePercentPrevalence, detectorLayers, kind, hijack, mandate, k1Attacks, benign, gates, verifyMs, config, limits } = r;
     out(JSON.stringify({ benignLookalikes, precisionAtOnePercentPrevalence }));
-    out(JSON.stringify({ kind, seeds: r.seeds, gates, config: { version: config.version, pageThreshold: config.pageThreshold, reviewFromLevel: config.reviewFromLevel, status: config.status }, hijack, mandate, k1Attacks, benign, verifyMs, limits }));
+    out(JSON.stringify({ kind, seeds: r.seeds, detectorLayers, gates, config: { version: config.version, pageThreshold: config.pageThreshold, reviewFromLevel: config.reviewFromLevel, status: config.status }, hijack, mandate, k1Attacks, benign, verifyMs, limits }));
     return gates.held ? 0 : 2;
   } catch (e) { err(failureLine(e)); return 1; }
 }

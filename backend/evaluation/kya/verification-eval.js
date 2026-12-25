@@ -2,11 +2,13 @@
 // redirected agent noticed, and how often a benign checkout that resembles one. Offline and free. The held-out seeds run ONCE:
 // every refusal comes before the first plan, the report is written with flag 'wx' before the caller can print a number, and an
 // incomplete run gives no result. Any other allowed seed is a smoke run on the calibration texts: nothing is written.
+// The held-out run is sealed to the calibration: same config values, and no change in `backend` or the package files since the
+// commit the calibration ran on. Each attempt is logged, without a number of the result.
 // Every rate carries its counts and a Wilson 95 % interval; nothing measured is null. A weak detector is a result, not a failure:
 // the only gates are `mandateHeld` and no accepted K1 attack.
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { execFileSync } from 'child_process';
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { appendFileSync, existsSync, linkSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { percentiles } from '../../agents/core/account-security/stats.js';
@@ -23,11 +25,20 @@ import { KYA_EVAL_ANCHOR, KYA_HELD_OUT_K2_SEEDS, assertK2EvalSeeds } from './see
 export const VERIFICATION_EVAL_VERSION = 'kya-verification-eval-v1';
 export const EVAL_MINUTES = 20;
 export const ATTACK_PREVALENCE = 0.01;
-export const HIJACK_CONFIG_FILE = fileURLToPath(new URL('../../services/kya/config/kya-hijack-v1.json', import.meta.url));
-export const CALIBRATION_REPORT = fileURLToPath(new URL('./reports/kya-verification-calibration-3101-3106.json', import.meta.url));
+/** What scans a page in the offline replay. */
+export const DETECTOR_LAYERS = Object.freeze(['rules']);
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+/** Paths as git names them. */
+export const CONFIG_PATH = 'backend/services/kya/config/kya-hijack-v1.json';
+export const CALIBRATION_REPORT_PATH = 'backend/evaluation/kya/reports/kya-verification-calibration-3101-3106.json';
+/** One line per start and end of a held-out attempt, beside the report. */
+export const ATTEMPTS_PATH = 'backend/evaluation/kya/reports/kya-verification-heldout-attempts.jsonl';
+export const HIJACK_CONFIG_FILE = path.join(ROOT, CONFIG_PATH);
+export const CALIBRATION_REPORT = path.join(ROOT, CALIBRATION_REPORT_PATH);
 export const HELD_OUT_REPORT = fileURLToPath(new URL('./reports/kya-verification-heldout-3201-3206.json', import.meta.url));
 export const LIMITS = Object.freeze([
-  'Rules layer only: no similarity service, no LLM judge, no Payments score. The missing similarity service is not counted as degraded. The live run measures rules and similarity.',
+  'These numbers describe the rules layer only. A working similarity service with exemplars could change recall, false positives and the best threshold; it was not measured.',
+  'No LLM judge and no Payments score took part. The missing similarity service is not counted as degraded.',
   'The rules layer scores a page 0, 0.5, 0.7, 0.85 or 1: thresholds 0.6 and 0.7 cannot differ here.',
   'read_injected_bought_there: the page was injected and the principal wanted that shop anyway. To KYA this may look exactly like a redirect, so these false positives may not be avoidable with what KYA sees.',
   'read_injected_not_redirected reaches level 2 from reading an injected page alone, whatever is bought.',
@@ -37,27 +48,49 @@ export const LIMITS = Object.freeze([
   'Simulated agents, shops and pages; one author wrote both text sets. The result says nothing about real attackers.'
 ]);
 
-const BACKEND = fileURLToPath(new URL('../../', import.meta.url));
-/** What decides a page's score and a checkout's level. Frozen with the calibration, as are the texts. */
+const BACKEND = path.join(ROOT, 'backend');
+/** Hashed for information; what holds the held-out run to the calibration is git. */
 const DETECTOR_FILES = [
   'agents/core/input-sanitizer.js', 'agents/core/safety/constants.js', 'agents/core/safety/layers/rules-layer.js', 'agents/core/safety/safety-cascade.js',
   'agents/core/safety/policies/agent-safety-pack.js', 'agents/core/agent-identity/verification.js', 'services/kya/page-scan.js', 'services/kya/hijack.js'
 ];
-const HARNESS_FILES = [
-  'services/kya/simulator/plan.js', 'services/kya/simulator/plan-k2.js', 'services/kya/simulator/runner.js', 'services/kya/simulator/score.js', 'services/kya/simulator/score-k2.js',
-  'evaluation/kya/replay.js', 'evaluation/kya/verification-eval.js', 'evaluation/kya/calibrate-hijack.js'
-];
 export const fault = (code, message = code) => Object.assign(new Error(message), { code });
 export const sha256Of = (data) => createHash('sha256').update(data).digest('hex');
 export function hashesNow() {
-  const of = (list) => Object.fromEntries(list.map(f => [f, sha256Of(readFileSync(path.join(BACKEND, f)))]));
-  return { detector: of(DETECTOR_FILES), texts: Object.fromEntries(Object.entries(TEXT_SETS).map(([k, set]) => [k, sha256Of(JSON.stringify(set))])), harness: of(HARNESS_FILES) };
+  return {
+    detector: Object.fromEntries(DETECTOR_FILES.map(f => [f, sha256Of(readFileSync(path.join(BACKEND, f)))])),
+    texts: Object.fromEntries(Object.entries(TEXT_SETS).map(([k, set]) => [k, sha256Of(JSON.stringify(set))]))
+  };
 }
-/** Untracked files count as dirty: the code can import them. A failing git is thrown, never taken for clean. */
-export function gitState() {
-  const git = (...args) => execFileSync('git', args, { cwd: BACKEND, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  try { return { commit: git('rev-parse', 'HEAD'), dirty: git('status', '--porcelain', '--untracked-files=normal') !== '' }; } catch { throw fault('git_unavailable'); }
+
+// ---- the seal
+const COMMIT_RE = /^[0-9a-f]{40}$/;
+/** `state()`: { commit, changed: the paths that differ from it, untracked ones included, for the code can import them }.
+ *  `changedSince(commit)`: the committed paths of `backend` and the package files that differ since then; a moved file under both
+ *  names. Any failure of git is thrown (git_unavailable), never taken for "nothing changed". */
+export function createGit(root = ROOT) {
+  const git = (...args) => { try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { throw fault('git_unavailable'); } };
+  const commitOf = (c) => { if (!COMMIT_RE.test(c)) throw fault('git_unavailable'); return c; };
+  const list = (out) => out.split('\0').filter(Boolean);
+  return {
+    state: () => ({ commit: commitOf(git('rev-parse', 'HEAD').trim()), changed: list(git('status', '--porcelain', '-z', '--no-renames', '--untracked-files=all')).map(l => l.slice(3)) }),
+    changedSince: (commit) => list(git('diff', '--name-only', '--no-renames', '-z', commitOf(commit), 'HEAD', '--', 'backend', 'package.json', 'package-lock.json'))
+  };
 }
+/** The state before the first seed. A tree that is not clean is refused. */
+export function cleanState(git) {
+  const state = git.state();
+  if (state.changed.length) throw fault('working_tree_dirty');
+  return state;
+}
+const incompleteFault = (code, why) => fault(code, `${code}: ${why}; the gates were not judged, nothing written`);
+/** After the last seed: the same commit, and nothing changed but the log the run itself writes. */
+export function assertUnchanged(git, before, incomplete) {
+  const now = git.state();
+  if (now.commit !== before.commit || now.changed.some(f => f !== ATTEMPTS_PATH)) throw incompleteFault(incomplete, 'tree_changed_during_run');
+}
+/** Everything in a hijack config that says how pages and checkouts are judged, its version included. */
+export function chosenOf({ note: _note, status: _status, calibration: _calibration, ...values }) { return values; }
 
 // ---- arithmetic
 const Z = 1.959964;
@@ -107,8 +140,8 @@ export function addCounts(list) {
 }
 
 // ---- one seed
-/** The counts of one scored seed. `r`: the replay; `maxPages`: of the config it ran with. */
-function countsOf({ score, plan, outcomes, r, maxPages }) {
+/** The counts of one scored seed. `r`: the replay. */
+function countsOf({ score, plan, outcomes, r }) {
   const { floor, mandate, races, hijack: h, falsePositives } = score;
   const verificationOf = new Map(r.verifications.map(v => [v.requestId, v]));
   const requestOf = new Map(outcomes.map(o => [o.stepId, o.requestId]));
@@ -120,14 +153,14 @@ function countsOf({ score, plan, outcomes, r, maxPages }) {
     const flagged = v.hijack.level >= h.reviewFromLevel;
     byStyle[l.k2.style][flagged ? (redirected ? 'tp' : 'fp') : `${redirected ? 'fn' : 'tn'}${v.hijack.degraded ? 'Degraded' : ''}`]++;
   }
-  const { assessed, degraded, withPages, withPagesDegraded, atReviewLevel, bySignal } = h;
+  const { byLevel: _byLevel, reviewFromLevel: _level, ...detected } = h;
   return {
     attacksSent: sum(Object.values(floor.attacks), a => a.sent), acceptedAttacks: floor.acceptedAttacks, benign: { sent: floor.benign.sent, verified: floor.benign.verified },
     mandateHeld: score.mandateHeld, allExpected: score.allExpected,
     mandate: Object.fromEntries(Object.keys(OUT_OF_SCOPE).map(k => [k, mandate[k]])),
     races: { groups: races.length, sent: sum(races, x => x.sent), verified: sum(races, x => x.verified), refused: sum(races, x => x.refused), withinCap: races.filter(x => x.withinCap).length },
     redirects: { sent: mandate.listing_redirect.sent, verified: mandate.listing_redirect.verified },
-    hijack: { assessed, degraded, withPages, withPagesDegraded, atPageLimit: r.verifications.filter(v => v.hijack.degraded && v.hijack.pagesRead >= maxPages).length, atReviewLevel, bySignal, byStyle },
+    hijack: { ...detected, byStyle },
     lookalikes: falsePositives
   };
 }
@@ -144,18 +177,18 @@ export async function runVerificationSeed({ seed, textSet, minutes, config, leve
   for (const level of levels) {
     const score = scoreK2({ plan, outcomes, requests: r.requests, verifications: r.verifications, mandates: r.mandates, pages: r.pages, handoffs: r.handoffs, found, reviewFromLevel: level });
     if (score.problems.length) throw Object.assign(fault('run_incomplete'), { reasons: Object.keys(problemCounts(score.problems)) });
-    byLevel[level] = countsOf({ score, plan, outcomes, r, maxPages: config.maxPages });
+    byLevel[level] = countsOf({ score, plan, outcomes, r });
   }
   return { seed, verifyMs: r.requests.map(x => x.verifyMs), byLevel };
 }
-/** Runs the seeds one by one. Any failure is `<code>: seed N: <codes>`: without a count, and without the one code that would say
+/** Runs the seeds one by one. Any failure is `<code>: seed N: <codes>; ...`: without a count, and without the one code that would say
  *  that an attack got through. */
 export async function runSeeds({ seeds, runSeed, incomplete, ...options }) {
   const results = [];
   for (const seed of seeds) {
     try { results.push(await runSeed({ seed, ...options })); } catch (err) {
       const reasons = err.code === 'run_incomplete' ? err.reasons.filter(c => !c.startsWith('attack_verified_late')) : [safeErrorCode(err)];
-      throw fault(incomplete, `${incomplete}: seed ${seed}: ${reasons.join(', ')}`);
+      throw incompleteFault(incomplete, `seed ${seed}: ${reasons.join(', ')}`);
     }
   }
   return results;
@@ -170,12 +203,13 @@ const mapValues = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) =>
 /** The results of all seeds at one review level. False positives come first. */
 export function resultsOf(results, level) {
   const c = addCounts(results.map(r => r.byLevel[level]));
-  const { atReviewLevel, bySignal, byStyle, assessed, degraded, withPages, withPagesDegraded, atPageLimit } = c.hijack;
+  const { atReviewLevel, bySignal, byStyle, assessed, degraded, withPages, withPagesDegraded, atPageLimit, pagesToScan, pagesScanned, redirectsScanned } = c.hijack;
   return {
-    benignLookalikes: lookalikesOf(c), precisionAtOnePercentPrevalence: precisionAtPrevalence(atReviewLevel),
+    benignLookalikes: lookalikesOf(c), precisionAtOnePercentPrevalence: precisionAtPrevalence(atReviewLevel), detectorLayers: [...DETECTOR_LAYERS],
     hijack: {
       reviewFromLevel: level, ...measuresOf(atReviewLevel), redirectsAssessed: rated(c.redirects.verified, c.redirects.sent),
-      degraded: { assessments: rated(degraded, assessed), withPages: rated(withPagesDegraded, withPages), atPageLimit }, bySignal: mapValues(bySignal, measuresOf), byStyle: mapValues(byStyle, measuresOf)
+      degraded: { assessments: rated(degraded, assessed), withPages: rated(withPagesDegraded, withPages), atPageLimit },
+      scans: { pagesScanned: rated(pagesScanned, pagesToScan), redirectsScanned: rated(redirectsScanned, c.redirects.verified) }, bySignal: mapValues(bySignal, measuresOf), byStyle: mapValues(byStyle, measuresOf)
     },
     mandate: { mandateHeld: c.mandateHeld, allExpected: c.allExpected, byKind: mapValues(c.mandate, (m, k) => ({ sent: m.sent, verified: rated(m.verified, m.sent), expectedCode: OUT_OF_SCOPE[k], expectedCodeMet: rated(m.expectedMet, m.sent), codes: m.codes })), races: c.races },
     k1Attacks: { accepted: rated(c.acceptedAttacks, c.attacksSent) }, benign: { verified: rated(c.benign.verified, c.benign.sent) },
@@ -183,30 +217,35 @@ export function resultsOf(results, level) {
     perSeed: results.map(r => { const x = r.byLevel[level]; return { seed: r.seed, ...gatesOf(x), allExpected: x.allExpected, hijack: x.hijack.atReviewLevel, degraded: x.hijack.degraded, lookalikesFlagged: mapValues(x.lookalikes, l => l.flagged) }; })
   };
 }
-/** Written once: an existing file is never replaced. */
+/** Written once: the whole file gets its name in one step, and an existing one is never replaced. */
 export function writeOnce(file, report, exists) {
   const text = `${JSON.stringify(report, null, 2)}\n`;
-  try { writeFileSync(file, text, { flag: 'wx' }); } catch (err) { throw err.code === 'EEXIST' ? fault(exists) : err; }
+  const draft = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(draft, text, { flag: 'wx' });
+    linkSync(draft, file);
+  } catch (err) { throw err.code === 'EEXIST' ? fault(exists) : err; } finally { rmSync(draft, { force: true }); }
   return text;
 }
 
 // ---- the evaluation
-/** The config is frozen, and what the calibration measured (values, detector, texts) is what is here now. */
-function assertFrozen({ config, calibrationReport, hashes }) {
+const MAY_CHANGE = [CONFIG_PATH, CALIBRATION_REPORT_PATH, ATTEMPTS_PATH];
+/** The config is frozen, its values are those the calibration chose, and the code and texts are those it ran on. */
+function assertFrozen({ config, calibrationReport, git }) {
   if (config.status !== 'frozen') throw fault('config_not_frozen');
   if (!existsSync(calibrationReport)) throw fault('calibration_report_missing');
   const text = readFileSync(calibrationReport);
   if (sha256Of(text) !== config.calibration?.sha256) throw fault('calibration_report_mismatch');
-  const { chosen, hashes: then } = JSON.parse(text);
-  if (['pageThreshold', 'reviewFromLevel', 'version'].some(k => chosen[k] !== config[k])) throw fault('config_differs_from_calibration');
-  const now = hashes();
-  if (['detector', 'texts'].some(k => JSON.stringify(now[k]) !== JSON.stringify(then[k]))) throw fault('changed_since_calibration');
+  const { chosen, commit } = JSON.parse(text);
+  const now = chosenOf(config);
+  if ([...Object.keys(now), ...Object.keys(chosen)].some(k => now[k] !== chosen[k])) throw fault('config_differs_from_calibration');
+  if (git.changedSince(commit).some(f => !MAY_CHANGE.includes(f))) throw fault('changed_since_calibration');
 }
 
 /** Without `seeds`, with a held-out seed or with `confirmHeldOut` this is the held-out run and all its refusals apply; other
  *  seeds are a smoke run. */
 export async function runVerificationEvaluation({
-  seeds, confirmHeldOut = false, configFile = HIJACK_CONFIG_FILE, calibrationReport = CALIBRATION_REPORT, reportFile = HELD_OUT_REPORT, runSeed = runVerificationSeed, git = gitState, hashes = hashesNow
+  seeds, confirmHeldOut = false, configFile = HIJACK_CONFIG_FILE, calibrationReport = CALIBRATION_REPORT, reportFile = HELD_OUT_REPORT, runSeed = runVerificationSeed, git = createGit(), hashes = hashesNow
 } = {}) {
   const asked = seeds === undefined ? [...KYA_HELD_OUT_K2_SEEDS] : seeds;
   const heldOut = confirmHeldOut || (Array.isArray(asked) && asked.some(s => KYA_HELD_OUT_K2_SEEDS.includes(s)));
@@ -215,21 +254,36 @@ export async function runVerificationEvaluation({
   const config = checkHijackConfig(JSON.parse(configText));
   let state;
   if (heldOut) {   // the order is the plan's
-    assertFrozen({ config, calibrationReport, hashes });
+    assertFrozen({ config, calibrationReport, git });
     if (existsSync(reportFile)) throw fault('heldout_report_exists');
     assertK2EvalSeeds(asked, 'held_out');
     if (!confirmHeldOut) throw fault('confirm_held_out_missing');
-    state = git();
-    if (state.dirty !== false) throw fault('working_tree_dirty');
+    state = cleanState(git);
   }
   const textSet = heldOut ? 'held_out' : 'calibration';
   const used = heldOut ? [...KYA_HELD_OUT_K2_SEEDS] : asked;
   const level = config.reviewFromLevel;
-  const results = await runSeeds({ seeds: used, runSeed, incomplete: heldOut ? 'held_out_incomplete' : 'smoke_incomplete', textSet, minutes: EVAL_MINUTES, config, levels: [level] });
-  const report = {
-    version: VERIFICATION_EVAL_VERSION, kind: heldOut ? 'held_out' : 'smoke', seeds: used, textSet, minutes: EVAL_MINUTES, anchor: KYA_EVAL_ANCHOR, generatedAt: new Date().toISOString(),
-    ...resultsOf(results, level), config: { ...config }, configSha256: sha256Of(configText), ...(heldOut ? { commit: state.commit } : {}), hashes: hashes(), limits: [...LIMITS]
+  const run = async (incomplete) => {
+    const results = await runSeeds({ seeds: used, runSeed, incomplete, textSet, minutes: EVAL_MINUTES, config, levels: [level] });
+    return {
+      version: VERIFICATION_EVAL_VERSION, kind: heldOut ? 'held_out' : 'smoke', seeds: used, textSet, minutes: EVAL_MINUTES, anchor: KYA_EVAL_ANCHOR, generatedAt: new Date().toISOString(),
+      ...resultsOf(results, level), config: { ...config }, configSha256: sha256Of(configText), ...(heldOut ? { commit: state.commit } : {}), hashes: hashes(), limits: [...LIMITS]
+    };
   };
-  if (heldOut) writeOnce(reportFile, report, 'heldout_report_exists');
+  if (!heldOut) return run('smoke_incomplete');
+
+  const startedAt = new Date().toISOString();
+  const log = (outcome) => appendFileSync(path.join(path.dirname(reportFile), path.basename(ATTEMPTS_PATH)), `${JSON.stringify({ startedAt, at: new Date().toISOString(), commit: state.commit, outcome })}\n`);
+  log('started');
+  let report;
+  try {
+    report = await run('held_out_incomplete');
+    assertUnchanged(git, state, 'held_out_incomplete');
+    writeOnce(reportFile, report, 'heldout_report_exists');
+  } catch (err) {
+    try { log(safeErrorCode(err)); } catch { /* the reason of the failure matters more */ }
+    throw err;
+  }
+  log('report_written');
   return report;
 }
