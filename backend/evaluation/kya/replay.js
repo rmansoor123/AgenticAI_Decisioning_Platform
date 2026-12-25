@@ -6,6 +6,7 @@
 // rules layer alone (no similarity service, no judge).
 // With `payments: true` as well, the real PaymentsIngestion scores the handed-over checkouts on the same db, asks KYA about each and
 // is observed (plan K3 ruling S5): the counters are in memory and every wait is long, so a busy machine changes no result.
+// With `jobs` the farm job and the reputation run as they do live, every 5 minutes of virtual time (plan K3 Task 7).
 import express from 'express';
 import { fakeQueryDb } from '../shared/memory-query-db.js';
 import { loadIngressConfig } from '../../services/kya/boot.js';
@@ -20,7 +21,9 @@ import { MemoryRedis } from './memory-redis.js';
 import { MemoryCounterStore } from '../shared/memory-counter-store.js';
 import { createPaymentsIngestion } from '../../services/payments/ingestion.js';
 import { buildKyaIntelligence } from '../../services/kya/behaviour/compose.js';
+import { TICK_EVERY_MS as REPUTATION_EVERY_MS } from '../../services/kya/behaviour/reputation-service.js';
 import { COUNTER_LIMITS } from '../../services/kya/behaviour/counters.js';
+import { TICK_EVERY_MS } from '../../services/kya/farms/service.js';
 import { createTrustResolver } from '../../services/kya/trust-resolver.js';
 import { PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_ISSUER_TOPIC } from '../../services/kya/constants.js';
 import { buildKyaServices, buildKyaVerification } from '../../services/kya/services.js';
@@ -116,11 +119,31 @@ function startPayments({ db, clock, runtime }) {
   return { ingest, checkoutMs, problems };
 }
 
+/** The K3 jobs of the gateway on the virtual clock: before it moves past a due time, the farm job (`farms`) and the reputation run then.
+ *  -> { until(ms), count() } */
+function startJobs({ k3, farms = true, onTick = null, anchorMs, setClock }) {
+  if (TICK_EVERY_MS !== REPUTATION_EVERY_MS) throw Object.assign(new Error('job_intervals_differ'), { code: 'job_intervals_differ' });
+  let ticks = 0;
+  return {
+    count: () => ticks,
+    until: async (ms) => {
+      for (let at = anchorMs + (ticks + 1) * TICK_EVERY_MS; at <= ms; at += TICK_EVERY_MS) {
+        setClock(at);
+        if (farms) await k3.farms.decide();
+        await k3.reputation.tick();
+        ticks++;
+        await onTick?.({ atMs: at, intelligence: k3 });
+      }
+    }
+  };
+}
+
 /** `k2: true` (a plan of planK2Run): also stores the pages and runs ingestion, hand-over and settlement, and adds the rows of the
  *  run to the result. `payments: true` (with k2) adds payCheckouts, payScores, behaviour (the kya_behaviour rows), payMs (the time
  *  of each checkout), payProblems (codes of events Payments did not take) and the K3 services as `intelligence`;
- *  `intelligence: false` runs Payments without an observer. `hijackConfig`: the values to scan and assess with, in place of the active config. */
-export async function replayKyaPlan(plan, { anchorMs, k2 = false, payments = false, intelligence = true, hijackConfig = null }) {
+ *  `intelligence: false` runs Payments without an observer. `jobs` (with the observer): { farms, onTick, spanMs } runs the farm job, unless
+ *  `farms` is false, and the reputation every 5 minutes until `spanMs` after the start, and adds their number as `jobTicks`. `hijackConfig`: the values to scan and assess with, in place of the active config. */
+export async function replayKyaPlan(plan, { anchorMs, k2 = false, payments = false, intelligence = true, jobs = null, hijackConfig = null }) {
   let virtual = anchorMs;
   const clock = () => virtual;
   const { origin, db, audits, built, close } = await startOfflineGateway({ clock });
@@ -129,15 +152,18 @@ export async function replayKyaPlan(plan, { anchorMs, k2 = false, payments = fal
     const { stores, principals } = built.services;
     const after = k2 ? startK2({ plan, db, built, clock, hijackConfig, payments, intelligence }) : null;
     if (k2) await storePages({ plan, stores, nowMs: anchorMs });
-    const until = async (ms) => { await after?.quiet(); if (ms > virtual) virtual = ms; };
+    const setClock = (ms) => { if (ms > virtual) virtual = ms; };
+    const running = jobs ? startJobs({ ...jobs, k3: after.k3, anchorMs, setClock }) : null;
+    const until = async (ms) => { await after?.quiet(); await running?.until(ms); setClock(ms); };
     const outcomes = await runPlan({ plan, origin, send: httpTransport(origin), clock: { now: clock, until }, toTime: (at) => anchorMs + at / plan.speed, analyst, principals, ...(after ? { onCheckout: after.onCheckout } : {}) });
     const result = { outcomes, audits, analyst: analyst.stats, verifierStatus: built.verifier.status(), stores };
     if (!k2) return result;
+    if (running) await until(anchorMs + jobs.spanMs);
     await after.quiet();
     const [requests, verifications, mandates, pages] = await Promise.all(['requests', 'verifications', 'mandates', 'pages'].map(s => stores[s].listByRun(plan.runId)));
     const full = { ...result, requests, verifications, mandates, pages, handoffs: after.handoffs };
     if (!payments) return full;
     const rowsOf = (table) => [...(db.tables.get(table)?.values() ?? [])].map(r => r.data).filter(r => r.runId === plan.runId);
-    return { ...full, payCheckouts: rowsOf('pay_checkouts'), payScores: rowsOf('pay_scores'), behaviour: after.k3 ? await after.k3.stores.behaviour.listByRun(plan.runId) : [], payMs: after.pay.checkoutMs, payProblems: after.pay.problems, intelligence: after.k3 };
+    return { ...full, payCheckouts: rowsOf('pay_checkouts'), payScores: rowsOf('pay_scores'), behaviour: after.k3 ? await after.k3.stores.behaviour.listByRun(plan.runId) : [], payMs: after.pay.checkoutMs, payProblems: after.pay.problems, intelligence: after.k3, ...(running ? { jobTicks: running.count() } : {}) };
   } finally { await close(); }
 }

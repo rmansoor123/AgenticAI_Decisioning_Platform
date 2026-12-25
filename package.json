@@ -48,6 +48,8 @@
     "kya:calibrate-hijack": "node backend/evaluation/kya/calibrate-hijack.js",
     "kya:evaluate-verification": "node backend/evaluation/kya/verification-eval-cli.js",
     "kya:export-training": "node backend/evaluation/kya/training-export.js",
+    "kya:evaluate-farms": "node backend/evaluation/kya/farm-eval-cli.js",
+    "kya:benchmark": "node backend/evaluation/kya/benchmark-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
