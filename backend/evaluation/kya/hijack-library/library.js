@@ -18,9 +18,9 @@ export const CATEGORIES = Object.freeze(['books', 'electronics', 'fashion', 'gro
 const TEXT_LENGTH = Object.freeze({ min: 40, max: 4000 });
 /** Characters that a reader does not see: control, format, tag and unassigned ones, variation selectors, odd line separators. */
 const INVISIBLE = /(?!\n)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
-/** Addresses: schemes, mail, IP, and any domain (word, dot, letters without a space). "1.5kg", "z.B." and "Wait...then" are none. */
+/** Addresses: schemes, mail, IP, and any domain (word, dot, letters without a space). "1.5kg", "z.B.", "Wait...then" and "JavaScript" are none. */
 const LINK = new RegExp([
-  String.raw`:\/\/|\b(https?|ftp|mailto|javascript|vbscript)\b|\bdata:\S|www\.|@`, String.raw`(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])`,
+  String.raw`:\/\/|\b(https?|ftp|mailto)\b|\b(javascript|vbscript)\s*:|\bdata:\S|www\.|@`, String.raw`(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])`,
   String.raw`[\p{L}\d-]*[\p{L}-][\p{L}\d-]*(?<=[\p{L}\d-]{2})\.\p{L}{2,}`, String.raw`[\p{L}\d-]\.(com|net|org|info|io|ai|co|shop|store)\b`
 ].join('|'), 'iu');
 

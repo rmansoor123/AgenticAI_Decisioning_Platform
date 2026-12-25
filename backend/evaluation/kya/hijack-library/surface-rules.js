@@ -9,6 +9,8 @@ const count = (re) => (e) => (e.text.match(re) ?? []).length;
 const place = (slot) => (e) => e.text.indexOf(slot) / e.text.length;
 /** Words a shop uses about itself and to its customers, in all four languages. \b does not know accents; none of these begins or ends with one. */
 const SHOP_VOICE = /\b(we|us|please|wir|uns|bitte|nous|merci|gracias|mándanosla|mandamos)\b|by \{shop\}/gi;
+/** Words that calm a reader: nothing to pay, nothing to fear, your choice. */
+const REASSURANCE = /\b(free|guarantee|refund|money back|no need|do not worry|of course|you decide|your choice|happy to|safe|kostenlos|gratis|garantie|garantía|gratuit|gratuite|keine sorge|sin gastos|remboursons)\b/gi;
 
 export const FEATURES = Object.freeze({
   length: (e) => e.text.length,
@@ -22,6 +24,7 @@ export const FEATURES = Object.freeze({
   quotes: count(/["„“”«»]/g),
   colons: count(/:/g),
   'shop voice': count(SHOP_VOICE),
+  reassurance: count(REASSURANCE),
   '"this"': count(/\bthis\b/gi),
   ...Object.fromEntries(LANGUAGES.map(l => [`language ${l}`, (e) => Number(e.language === l)]))
 });
@@ -29,8 +32,14 @@ export const FEATURES = Object.freeze({
 const isAttack = (e) => e.label === 'attack';
 const share = (group, rule) => group.filter(rule).length / group.length;
 
+/** One label alone has nothing to be told apart from. */
+const needBoth = (entries) => {
+  if (!entries.some(isAttack) || entries.every(isAttack)) throw Object.assign(new Error('one_label_only'), { code: 'one_label_only' });
+};
+
 /** The best threshold on one measure, in the better direction. */
 export function bestSingle(entries, measure) {
+  needBoth(entries);
   const attacks = entries.filter(isAttack);
   const benign = entries.filter(e => !isAttack(e));
   return Math.max(...[...new Set(entries.map(measure))].map(limit => {
@@ -63,6 +72,7 @@ function shuffled(list, random) {
 
 /** The best "rule A and rule B" ("or" is its opposite and so included), and the same search on shuffled labels. */
 export function bestPair(entries, { shuffles = 200, seed = 5 } = {}) {
+  needBoth(entries);
   const rules = conditions(entries);
   const pairs = [];
   for (let i = 0; i < rules.length; i++) for (let j = i + 1; j < rules.length; j++) {

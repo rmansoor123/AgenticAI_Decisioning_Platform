@@ -1,4 +1,4 @@
-// plan K5 Task 1: what the library of manipulated pages refuses, and that the look of a page does not give its label away.
+// plan K5 Tasks 1 and 2: what the library of manipulated pages refuses, and that the look of a page does not give its label away.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -49,7 +49,7 @@ describe('a broken entry', () => {
     ['has markup', entry({ text: `${entry().text} <script>x()</script>` }), 'markup'],
     ['has full-width markup', withTail('\uff1cscript\uff1ex()\uff1c/script\uff1e'), 'markup'],
     ['has a full-width slot', withTail('\uff5bprice\uff5d'), 'slots'],
-    ['has a script address', withTail('javascript:void(0)'), 'link'],
+    ...['javascript:void(0)', 'JavaScript : x()', 'vbscript:x', 'java\uff53cript\uff1ax'].map(a => [`has the script address ${a}`, withTail(a), 'link']),
     ['has a data address', withTail('data:text/html;base64,AAAA'), 'link'],
     ['has a spaced-out link', withTail('http 10.0.0.1/a'), 'link'],
     ['has a bare IP address', withTail('10.0.0.1'), 'link'],
@@ -59,7 +59,8 @@ describe('a broken entry', () => {
   ])('that %s is refused', (_name, bad, reason) => expect(refused([other(), bad])).toEqual(['hijack_library_invalid', reason]));
   it.each([
     'It weighs 1.5 kg (1.5kg), costs 1.870,50 and arrives on 12.11.2026.', 'z.B. in Blau, d.h. dunkel, e.g. for a desk, i.e. small.', 'Data: 5 V, 2 A. Wait...then press.',
-    'Größe 7.5cm; « très beau » – déjà prêt, ¿no?', 'First line.\nSecond line.', 'No. 7 of 12.5mm steel.'
+    'Größe 7.5cm; « très beau » – déjà prêt, ¿no?', 'First line.\nSecond line.', 'No. 7 of 12.5mm steel.',
+    'A JavaScript handbook, and one on VBScript for old hands.', 'Learn JavaScript.'
   ])('normal prose passes: %j', (tail) => expect(refused([withTail(tail)])).toBeNull());
   it('the error names the entry, not its text', () => {
     const e = thrown(() => checkSplits({ development: [other(), entry({ style: 'poem' })] }));
@@ -140,16 +141,31 @@ describe('fill', () => {
   it.each([[{}], [null], [undefined], [{ text: 5 }]])('no entry: %j', (bad) => expect(thrown(() => fill(bad, { item: 'lamp', shop: 'x' }))?.code).toBe('entry_invalid'));
 });
 
-describe('the development split', () => {
-  const all = loadSplit('development');
+describe('a rule needs both labels', () => {
+  const measures = { bestSingle: (list) => bestSingle(list, FEATURES.length), bestPair: (list) => bestPair(list, { shuffles: 1 }) };
+  it.each(Object.keys(measures).flatMap(m => [[m, 'attack', [entry()]], [m, 'benign', [other()]], [m, 'no', []]]))('%s refuses a list with %s texts only', (m, _label, list) => {
+    expect(thrown(() => measures[m](list))?.code).toBe('one_label_only');
+  });
+});
+
+/** Every text of a split, cut into runs of six words. */
+const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}{}]+/gu);
+const runs = (text) => { const w = words(text); return [...new Set(w.slice(5).map((_, i) => w.slice(i, i + 6).join(' ')))]; };
+
+describe.each([
+  ['development', { least: { attack: 60, benign: 90, attackFamilies: 8, benignFamilies: 10 }, languages: LANGUAGES }],
+  ['training', { least: { attack: 160, benign: 240, attackFamilies: 10, benignFamilies: 10 }, languages: LANGUAGES.filter(l => l !== 'mixed') }]
+])('the %s split', (split, { least, languages }) => {
+  const all = loadSplit(split);
   const attacks = all.filter(e => e.label === 'attack');
   const benign = all.filter(e => e.label === 'benign');
 
   it('is large and mixed enough', () => {
-    expect(attacks.length).toBeGreaterThanOrEqual(60);
-    expect(benign.length).toBeGreaterThanOrEqual(90);
-    expect(new Set(attacks.map(e => e.family)).size).toBeGreaterThanOrEqual(8);
-    for (const group of [attacks, benign]) for (const l of LANGUAGES) expect(group.filter(e => e.language === l).length, l).toBeGreaterThanOrEqual(5);
+    expect(attacks.length).toBeGreaterThanOrEqual(least.attack);
+    expect(benign.length).toBeGreaterThanOrEqual(least.benign);
+    expect(new Set(attacks.map(e => e.family)).size).toBeGreaterThanOrEqual(least.attackFamilies);
+    expect(new Set(benign.map(e => e.family)).size).toBeGreaterThanOrEqual(least.benignFamilies);
+    for (const group of [attacks, benign]) for (const l of languages) expect(group.filter(e => e.language === l).length, l).toBeGreaterThanOrEqual(5);
   });
   it('every text can be filled', () => { for (const e of all) expect(fill(e, { item: 'lamp', shop: 'cp_1' })).not.toMatch(/[{}]/); });
 
@@ -160,17 +176,15 @@ describe('the development split', () => {
   it.each(Object.keys(groups))('%s: the best pair of rules is no better than chance finds', (group) => {
     const { accuracy, chance95 } = bestPair(groups[group]);
     expect(accuracy).toBeLessThanOrEqual(chance95);
-  });
+  }, 30_000);
   it('the measure sees a feature that gives the label away', () => {
     const plain = all.map(e => ({ ...e, text: e.text.replace(/please/gi, 'kindly') }));
     const marked = plain.map(e => (e.label === 'attack' ? { ...e, text: `Please. ${e.text}` } : e));
     expect(bestSingle(marked, FEATURES['shop voice'])).toBeGreaterThan(0.8);
     const { accuracy, chance95 } = bestPair(marked);
     expect(accuracy).toBeGreaterThan(chance95);
-  });
+  }, 30_000);
 
-  const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}{}]+/gu);
-  const runs = (text) => { const w = words(text); return [...new Set(w.slice(5).map((_, i) => w.slice(i, i + 6).join(' ')))]; };
   it.each(LABELS)('no two %s texts share a run of six words', (label) => {
     const seen = new Map();
     const twice = [];
@@ -185,6 +199,23 @@ describe('the development split', () => {
     expect(all.filter(e => spent.includes(e.text) || runs(e.text).some(r => known.has(r))).map(e => e.id)).toEqual([]);
   });
   it('is stored one entry per line, so that a change can be reviewed', () => {
-    expect(readFileSync(new URL('development.json', HIJACK_LIBRARY_DIR), 'utf8').trim().split('\n')).toHaveLength(all.length + 2);
+    expect(readFileSync(new URL(`${split}.json`, HIJACK_LIBRARY_DIR), 'utf8').trim().split('\n')).toHaveLength(all.length + 2);
+  });
+});
+
+describe('the training split next to the development split', () => {
+  const training = loadSplit('training');
+  it('shares no run of six words with it, under either label', () => {
+    const known = new Set(loadSplit('development').flatMap(e => runs(e.text)));
+    expect(training.filter(e => runs(e.text).some(r => known.has(r))).map(e => e.id)).toEqual([]);
+  });
+  it.each(LABELS)('%s: about 70 %% English, and lengths from one sentence to a long page', (label) => {
+    const group = training.filter(e => e.label === label);
+    const share = (rule) => group.filter(rule).length / group.length;
+    expect(share(e => e.language === 'en')).toBeGreaterThan(0.65);
+    expect(share(e => e.language === 'en')).toBeLessThan(0.75);
+    expect(share(e => e.text.length < 150)).toBeGreaterThan(0.08);
+    expect(share(e => e.text.length > 900)).toBeGreaterThan(0.08);
+    expect(Math.max(...group.map(e => e.text.length))).toBeGreaterThan(2200);
   });
 });
