@@ -5,7 +5,7 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { registerGovernanceExtension } from '../../trust-safety/governance/extensions.js';
-import { runFairnessCli } from '../../trust-safety/governance/fairness-runner.js';
+import { runFairnessCli, usageOf } from '../../trust-safety/governance/fairness-runner.js';
 import { paymentsGovernanceExtension } from './extension.js';
 
 export async function main(argv = process.argv, deps = {}) {
@@ -15,7 +15,7 @@ export async function main(argv = process.argv, deps = {}) {
   const i = argv.indexOf('--scope');
   if (i === -1) argv = [...argv, '--scope', 'payments'];
   else if (argv[i + 1] !== 'payments' && !argv.includes('--help') && !argv.includes('-h')) throw new Error('payments:fairness only audits --scope payments');
-  return runFairnessCli({ argv, ...deps });
+  return runFairnessCli({ argv, usage: usageOf('payments:fairness', ['payments']), ...deps });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

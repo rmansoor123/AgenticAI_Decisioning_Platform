@@ -4,8 +4,8 @@
 import AnalystActionForm from './AnalystActionForm'
 import PrincipalNote from './PrincipalNote'
 import {
-  NO_PARTY_TEXT, PARTIES, REOPEN_REASON_TEXT, REVERSAL_REASON_TEXT, approvalsFor, canReopen, confirmReason, confirmResult, confirmSteps, isOverride, partyText,
-  recoverBlocks, recoverResult, recoverSteps, reopenResult, resumes, reverseResult, reverseSteps, usd
+  CHANGED_TEXT, NO_PARTY_TEXT, PARTIES, REOPEN_REASON_TEXT, REVERSAL_REASON_TEXT, approvalsFor, canReopen, confirmBlocks, confirmReason, confirmResult, confirmSteps, debitLanded,
+  isOverride, partyText, recoverBlocks, recoverResult, recoverSteps, reopenResult, reverseResult, reverseSteps, takenFrom, usd
 } from './liabilityFormat'
 
 const LABELS = Object.freeze({ confirm: 'Confirm', recover: 'Recover', reverse: 'Reverse', reopen: 'Reopen' })
@@ -19,19 +19,26 @@ export function ConfirmText({ c, party, evaluation }) {
     </>
   )
 }
-export function RecoverText({ c }) {
-  const started = resumes(c) ? c.recovery : null
-  const amountCents = started?.amountCents ?? c.dispute?.loss?.amountCents
+function ReserveAfter({ c, amountCents, landed }) {
+  if (landed && takenFrom(c) !== c.operatorId) return <>What that reserve holds is not shown here: the records of this case name another operator now.</>
   const balance = c.reserve?.balanceCents
+  if (!Number.isFinite(balance)) return <>What the reserve holds cannot be read now.</>
+  return landed ? <>The reserve holds {usd(balance)} now and stays at that.</> : <>The reserve holds {usd(balance)} now{Number.isFinite(amountCents) ? ` and ${usd(balance - amountCents)} afterwards` : ''}.</>
+}
+export function RecoverText({ c }) {
+  const landed = debitLanded(c)
+  const again = !landed && c.recovery?.status === 'pending'
+  const amountCents = landed || again ? c.recovery.amountCents : c.dispute?.loss?.amountCents
   return (
     <>
-      <p>Take {usd(amountCents)} from the reserve of operator <span className="font-mono">{c.operatorId}</span>?</p>
-      {started
-        ? <p>This recovery was started before. The server finishes what is missing of it; a part that is in the ledger already is not taken again.</p>
-        : <p>The reserve holds {Number.isFinite(balance) ? usd(balance) : 'an amount that cannot be read'} now{Number.isFinite(balance) && Number.isFinite(amountCents) ? ` and ${usd(balance - amountCents)} afterwards` : ''}. The whole loss is taken, or nothing.</p>}
+      <p>{landed ? 'Finish the recovery of' : 'Take'} {usd(amountCents)} from the reserve of operator <span className="font-mono">{landed ? takenFrom(c) : c.operatorId}</span>?</p>
+      {landed && <p>This amount has left the reserve already and is not taken again. The server finishes what is missing, whatever has changed since.</p>}
+      {again && <p>This recovery was started before, but no money has left the reserve for it. Everything is checked again.</p>}
+      <p><ReserveAfter c={c} amountCents={amountCents} landed={landed} />{!landed && ' The whole loss is taken, or nothing.'}</p>
     </>
   )
 }
+export const ReverseText = ({ c }) => <p>Give {usd(c.recovery?.amountCents)} back to the reserve of operator <span className="font-mono">{takenFrom(c)}</span>? The whole recovery is given back, or nothing.</p>
 
 function Step({ title, blocks = [], children }) {
   return (
@@ -43,15 +50,17 @@ function Step({ title, blocks = [], children }) {
   )
 }
 
-function ConfirmStep({ c, evaluation, form, send }) {
+function ConfirmStep({ c, evaluation, form, disabled, send }) {
+  const blocks = confirmBlocks(c)
   const parties = PARTIES.filter(p => p !== 'operator' || c.operatorId)
   const first = c.pendingApproval
   return (
-    <Step title="Confirm who carries the loss">
+    <Step title="Confirm who carries the loss" blocks={blocks}>
+      {c.evidence === 'changed' && <p className="text-amber-300">{CHANGED_TEXT}</p>}
       {!c.proposed.party && <p className="text-amber-300">{NO_PARTY_TEXT}</p>}
       <ul className="list-disc pl-5 text-gray-400">{parties.map(p => { const { people, why } = approvalsFor(c, p); return <li key={p}>{partyText(p)}: {people === 1 ? 'one reviewer' : `two different reviewers (${why.join(', and ')})`}</li> })}{!c.operatorId && <li>The operator cannot be chosen: the records do not name one for this purchase.</li>}</ul>
       {first && <p className="text-amber-300">First approval for {partyText(first.party)} by {first.reviewerId}. Still missing: a second, different reviewer for the same party, within 24 hours of the first.</p>}
-      <AnalystActionForm {...form} actions={['confirm']} choices={parties.map(p => [p, `${partyText(p)}${p === c.proposed.party ? ' (suggested)' : ''}`])} choiceName="Party" placeholder="Choose a party…" missingText="Choose a party."
+      <AnalystActionForm {...form} disabled={disabled || blocks.length > 0} actions={['confirm']} choices={parties.map(p => [p, `${partyText(p)}${p === c.proposed.party ? ' (suggested)' : ''}`])} choiceName="Party" placeholder="Choose a party…" missingText="Choose a party."
         confirm={(_action, party) => <ConfirmText c={c} party={party} evaluation={evaluation} />}
         onSubmit={(_action, party) => send('confirm', { party, reasonCode: confirmReason(c, party) }, r => confirmResult(party, r))} />
     </Step>
@@ -66,7 +75,7 @@ export default function LiabilityActions({ c, evaluation = null, running = null,
   const reasons = (texts) => ({ choices: Object.entries(texts) })
   return (
     <div>
-      {c.status === 'proposed' && <ConfirmStep c={c} evaluation={evaluation} form={form} send={send} />}
+      {c.status === 'proposed' && <ConfirmStep c={c} evaluation={evaluation} form={form} disabled={disabled} send={send} />}
       {c.status === 'confirmed' && (
         <Step title="Recover the loss from the operator's reserve" blocks={blocks}>
           {blocks.length === 0 && <p className="text-gray-400">{recoverSteps(c)}</p>}
@@ -76,7 +85,7 @@ export default function LiabilityActions({ c, evaluation = null, running = null,
       {c.status === 'recovered' && (
         <Step title="Give the recovery back">
           <p className="text-gray-400">{reverseSteps(c)}{c.recovery?.reversal ? ' A reversal was started and is not finished; starting it again completes it.' : ''}</p>
-          <AnalystActionForm {...form} actions={['reverse']} {...reasons(REVERSAL_REASON_TEXT)} confirm={() => <p>Give {usd(c.recovery?.amountCents)} back to the reserve of operator <span className="font-mono">{c.operatorId}</span>? The whole recovery is given back, or nothing.</p>} onSubmit={(_a, reasonCode) => send('reverse', { reasonCode }, reverseResult)} />
+          <AnalystActionForm {...form} actions={['reverse']} {...reasons(REVERSAL_REASON_TEXT)} confirm={() => <ReverseText c={c} />} onSubmit={(_a, reasonCode) => send('reverse', { reasonCode }, reverseResult)} />
         </Step>
       )}
       {canReopen(c) && (

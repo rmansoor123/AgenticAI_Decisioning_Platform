@@ -75,19 +75,22 @@ export function startFairnessAudits({ store, run, scope = 'marketplace', checkEv
   return { tick, stop };
 }
 
-export const USAGE = `Usage: npm run safety:fairness -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--scope marketplace|ato|payments|kya] [--dry-run]
+/** `scopes`: those the command has, its default first. */
+export const usageOf = (command, scopes) => `Usage: npm run ${command} -- [--window-days 7] [--end YYYY-MM-DD] [--actor name] [--scope ${scopes.join('|')}] [--dry-run]
   --window-days N  days in the window (1-90, default 7)
   --end DATE       window end (exclusive, UTC midnight); default today
   --actor NAME     recorded on the audit (default $USER)
-  --scope S        marketplace (default), ato, payments or kya
+  --scope S        ${[`${scopes[0]} (default)`, ...scopes.slice(1)].join(' or ')}
   --dry-run        compute and print; store nothing
   --help, -h       print this and exit (no DB access)
 Free: read-only analytics, no LLM. Requires DB_BACKEND=postgres and migration 021 (unless --dry-run).`;
+export const USAGE = usageOf('safety:fairness', ['marketplace', 'ato']);
 const FLAGS = Object.freeze({ 'window-days': 'value', end: 'value', actor: 'value', scope: 'value', 'dry-run': 'boolean' });
 
-export async function runFairnessCli({ argv = process.argv, scopes = null, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, log = console.log } = {}) {
+/** `usage`: the text of a command that has other scopes than safety:fairness. */
+export async function runFairnessCli({ argv = process.argv, usage = USAGE, scopes = null, initDb = initializeDb, backendType = getDbBackendType, getDb = getDbOps, log = console.log } = {}) {
   const parsed = parseFlags(argv.slice(2), FLAGS);
-  if (parsed.help) { log(USAGE); return 0; }
+  if (parsed.help) { log(usage); return 0; }
   const v = parsed.values;
   const windowDays = v['window-days'] === undefined ? 7 : Number(v['window-days']);
   if (!Number.isInteger(windowDays) || windowDays < 1 || windowDays > 90) throw new Error('--window-days must be an integer 1-90');

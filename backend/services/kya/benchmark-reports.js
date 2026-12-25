@@ -9,17 +9,23 @@ export const REPORTS = Object.freeze([
   Object.freeze({ id: 'held_out', file: 'kya-farm-held-out-3301-3306.json' }),
   benchmark('rules'), benchmark('rules_farms'), benchmark('rules_model'), benchmark('all')
 ]);
+/** The held-out report of the liability rules (liability/evaluation-report.js). */
+export const LIABILITY_REPORT = 'kya-friendly-fraud-heldout-3401-3406.json';
+const COMMITTED = new Set([...REPORTS.map(r => r.file), LIABILITY_REPORT]);
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 4000;
 const MAX_ITEMS = 200;
 
-/** A listed file, parsed; null when it is missing, a link, too large or not JSON. Any other name, a path included, throws. */
+const refuseName = () => { throw Object.assign(new Error('report_name_refused'), { code: 'report_name_refused' }); };
+/** A report of the Benchmark page, parsed; null when it is missing, a link, too large or not JSON. Any other name, a path included, throws. */
 export function readReport(name, dir = REPORTS_DIR) {
-  if (!REPORTS.some(r => r.file === name)) throw Object.assign(new Error('report_name_refused'), { code: 'report_name_refused' });
-  return readCommitted(new URL(name, dir));
+  if (!REPORTS.some(r => r.file === name)) refuseName();
+  return readCommitted(name, dir);
 }
-/** The file at a URL the caller fixed itself, parsed; null when it is missing, a link, too large or not JSON. */
-export function readCommitted(url) {
+/** The same for every committed file that may be shown; label-wall.test.js pins who calls it. */
+export function readCommitted(name, dir = REPORTS_DIR) {
+  if (!COMMITTED.has(name)) refuseName();
+  const url = new URL(name, dir);
   try {
     const file = lstatSync(url);
     return file.isFile() && file.size <= MAX_BYTES ? JSON.parse(readFileSync(url, 'utf8')) : null;

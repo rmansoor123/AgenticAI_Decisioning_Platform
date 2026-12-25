@@ -2,7 +2,7 @@
 // produced (with its codes), reviews, postings, outcome. Every action sends the admin token and the reviewer token; money
 // moves (submit, accept) ask for an in-page confirmation. Nothing here is automatic. On a dispute about an agent purchase the packet is
 // made of approved sentences only, and its facts can be read again (reassemble).
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FileCheck2, Send, Ban, Pencil, CheckCircle2, AlertTriangle, Undo2, RefreshCw } from 'lucide-react'
 import { paymentsRequest } from '../paymentsApi'
 import { reviewerHeaders } from '../../trust-safety/adminToken'
@@ -22,6 +22,17 @@ const Packet = ({ packet }) => (
     ))}
   </div>
 )
+
+/** Said by name, with the focus on Cancel: it replaces an edited packet and its approval. */
+function ReassembleConfirm({ busy, btn, onConfirm, onCancel }) {
+  return (
+    <div role="group" aria-label="Confirm: Reassemble the evidence" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-700/60 bg-amber-900/20 p-2 text-xs text-amber-100">
+      <span>{REASSEMBLE_TEXT}</span>
+      <button type="button" disabled={busy} onClick={onConfirm} className={`${btn} bg-amber-600 text-white hover:bg-amber-500`}>Confirm</button>
+      <button type="button" autoFocus disabled={busy} onClick={onCancel} className={`${btn} border border-gray-700 text-gray-200`}>Cancel</button>
+    </div>
+  )
+}
 
 export default function DisputeDetail({ disputeId, onChanged }) {
   const [d, setD] = useState(null)
@@ -58,8 +69,10 @@ export function DisputeBody({ d, error = null, notice, busy, editing, confirming
   const p = ev?.packet
   const open = d.state === 'opened' || d.state === 'evidence_due'
   const agent = Boolean(ev?.agentVerdict)
-  const outdated = (ev?.adverseSeen?.length ?? 0) > 0   // the server refuses these actions until the evidence is reassembled
-  const canReassemble = d.state === 'evidence_due' && p && (agent || notice?.code === 'agent_evidence_missing')
+  const factsMissing = notice?.code === 'agent_evidence_missing'   // an agent dispute after all: no free text on it either
+  const outdated = factsMissing || (ev?.adverseSeen?.length ?? 0) > 0   // the server refuses these actions until the evidence is reassembled
+  const canReassemble = d.state === 'evidence_due' && p && (agent || factsMissing)
+  const reassembleButton = useRef(null)
   const btn = 'flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium disabled:opacity-50'
   return (
     <section className="space-y-4 rounded-xl border border-gray-800 bg-gray-900/60 p-4">
@@ -98,7 +111,7 @@ export function DisputeBody({ d, error = null, notice, busy, editing, confirming
           <button type="button" disabled={busy || outdated} onClick={() => setEditing(true)} className={`${btn} border border-gray-700 text-gray-200 hover:bg-gray-800`}><Pencil className="h-3 w-3" />Edit</button>
           {p.source === 'draft' && <button type="button" disabled={busy} onClick={() => act('packet/decline', { packetVersion: p.version })} className={`${btn} border border-gray-700 text-gray-200 hover:bg-gray-800`}><Undo2 className="h-3 w-3" />Decline draft</button>}
           {p.approvedBy && <button type="button" disabled={busy || outdated} onClick={() => setConfirming('submit')} className={`${btn} bg-indigo-600 text-white hover:bg-indigo-500`}><Send className="h-3 w-3" />Submit to issuer</button>}
-          {canReassemble && <button type="button" disabled={busy} onClick={() => setConfirming('reassemble')} className={`${btn} border border-amber-700 text-amber-200 hover:bg-amber-900/40`}><RefreshCw className="h-3 w-3" />Reassemble the evidence</button>}
+          {canReassemble && <button type="button" ref={reassembleButton} disabled={busy} onClick={() => setConfirming('reassemble')} className={`${btn} border border-amber-700 text-amber-200 hover:bg-amber-900/40`}><RefreshCw className="h-3 w-3" />Reassemble the evidence</button>}
         </div>
       )}
       {open && (
@@ -107,10 +120,11 @@ export function DisputeBody({ d, error = null, notice, busy, editing, confirming
           <button type="button" disabled={busy} onClick={() => setConfirming('accept')} className={`${btn} border border-red-800 text-red-200 hover:bg-red-900/40`}><Ban className="h-3 w-3" />Accept the chargeback</button>
         </div>
       )}
-      {confirming && (
+      {confirming === 'reassemble' && <ReassembleConfirm busy={busy} btn={btn} onConfirm={() => act('evidence/reassemble', { packetVersion: p.version })} onCancel={() => { setConfirming(null); reassembleButton.current?.focus() }} />}
+      {confirming && confirming !== 'reassemble' && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-700/60 bg-amber-900/20 p-2 text-xs text-amber-100">
-          <span>{confirming === 'reassemble' ? REASSEMBLE_TEXT : confirming === 'submit' ? `Submit packet v${p?.version} to the (simulated) issuer? This cannot be undone.` : `Accept the chargeback (${ACCEPT_REASON_LABELS[reason]})? ${fmtUsd(d.amount)} moves to fraud loss.`}</span>
-          <button type="button" disabled={busy} onClick={() => (confirming === 'reassemble' ? act('evidence/reassemble', { packetVersion: p.version }) : confirming === 'submit' ? act('submit', { packetVersion: p.version }) : act('accept', { reasonCode: reason }))} className={`${btn} bg-amber-600 text-white hover:bg-amber-500`}>Confirm</button>
+          <span>{confirming === 'submit' ? `Submit packet v${p?.version} to the (simulated) issuer? This cannot be undone.` : `Accept the chargeback (${ACCEPT_REASON_LABELS[reason]})? ${fmtUsd(d.amount)} moves to fraud loss.`}</span>
+          <button type="button" disabled={busy} onClick={() => (confirming === 'submit' ? act('submit', { packetVersion: p.version }) : act('accept', { reasonCode: reason }))} className={`${btn} bg-amber-600 text-white hover:bg-amber-500`}>Confirm</button>
           <button type="button" disabled={busy} onClick={() => setConfirming(null)} className={`${btn} border border-gray-700 text-gray-200`}>Cancel</button>
         </div>
       )}

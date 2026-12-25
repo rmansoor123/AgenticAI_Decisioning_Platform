@@ -7,7 +7,7 @@ export const DIM_LABEL = Object.freeze({
 /** Offered while no audit says which it has. */
 export const DEFAULT_DIMENSIONS = Object.freeze(['language', 'country', 'account_age', 'card_type'])
 const RATE_LABEL = Object.freeze({
-  flag: 'Flag', escalate: 'Escalate', block: 'Block', actioned: 'Actioned', three_ds: '3-D Secure', decline: 'Decline', step_up: 'Step-up',
+  flag: 'Flag', escalate: 'Escalate', block: 'Block', actioned: 'Actioned', three_ds: '3-D Secure', decline: 'Decline', step_up: 'Step-up', lock: 'Lock account',
   refuse: 'Refuse', review: 'Review', operator_liability: 'Operator carries the loss'
 })
 const DEFAULT_RATES = ['flag', 'escalate', 'block', 'actioned']
@@ -20,8 +20,9 @@ export function fairnessRates(latest) {
 export const ratioRates = (latest) => fairnessRates(latest).filter(([r]) => !['flag', 'escalate'].includes(r))
 const INTRO = Object.freeze({
   marketplace: 'Seller-attributed checks (scans and seller messages; agent checkpoints carry no seller).',
+  ato: 'One check per scored account event for which a step-up can be asked, counted by seller.',
   payments: 'One check per checkout, counted by buyer.',
   kya: 'One check per agent checkout that KYA verified, counted by operator. Under "would-be", refuse, step-up and review include what a policy in shadow would have done. "Operator carries the loss" counts only cases that were confirmed by a person; what the rules suggest is not counted.'
 })
-export const fairnessIntro = (scope) => (Object.hasOwn(INTRO, scope ?? '') ? INTRO[scope] : INTRO.marketplace)
+export const fairnessIntro = (scope) => (Object.hasOwn(INTRO, scope ?? '') ? INTRO[scope] : 'What one check is depends on the scope.')
 export const SCOPE_LABEL = Object.freeze({ marketplace: 'Marketplace', ato: 'Account takeover', payments: 'Payments', kya: 'Agents (KYA)' })

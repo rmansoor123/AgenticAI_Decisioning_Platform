@@ -149,9 +149,11 @@ export class LiabilityService {
       if (override || row.reopened || this.reviewRule.twoReviewersFor.includes(party)) {
         first = this._firstApproval(row, party);
         if (!first) {
-          await this._save({ ...row, pendingApproval: { party, version: row.version, reviewerId, reasonCode, at: this._now() } }, 'first_approval', reviewerId, { party });
+          // a new version: a screen from before it says that one more approval confirms nothing, so it must not be the one that confirms
+          const version = row.version + 1;
+          row = await this._save({ ...row, version, pendingApproval: { party, version, reviewerId, reasonCode, at: this._now() } }, 'first_approval', reviewerId, { party });
           this._audit(KYA_AUDIT_TYPES.liabilityApprovalRecorded, reviewerId, row, said);
-          return { status: 'proposed', pendingSecondReview: true, version: row.version };
+          return { status: 'proposed', pendingSecondReview: true, version };
         }
         if (first.reviewerId === reviewerId) refuse('second_reviewer_required');
       }

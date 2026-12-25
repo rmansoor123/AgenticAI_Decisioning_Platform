@@ -12,7 +12,7 @@ import { KYA_CODES } from '../public-codes.js';
 import { LIABILITY_STATUSES } from '../k4-tables.js';
 import { AGENT_FACTS, LIABILITY_LIMITS } from '../liability/views.js';
 import { CONFIRM_REASONS, REOPEN_REASONS, REVERSAL_REASONS } from '../liability/service.js';
-import { liabilityEvaluation } from '../liability/evaluation-report.js';
+import { EVALUATION, PROPOSALS, aCase, confirmed, note, recovered, started } from './helpers/liability-case.js';
 
 globalThis.React = React;
 const UI = '../../../../src/';
@@ -22,7 +22,7 @@ const { default: KyaLiability } = await import(`${UI}pages/kya/KyaLiability.jsx`
 const { default: LiabilitySummary } = await import(`${UI}components/kya/LiabilitySummary.jsx`);
 const { default: LiabilityTable } = await import(`${UI}components/kya/LiabilityTable.jsx`);
 const { CaseFacts } = await import(`${UI}components/kya/LiabilityDetail.jsx`);
-const { default: LiabilityActions, ConfirmText, RecoverText } = await import(`${UI}components/kya/LiabilityActions.jsx`);
+const { default: LiabilityActions, ConfirmText, RecoverText, ReverseText } = await import(`${UI}components/kya/LiabilityActions.jsx`);
 const { EvaluationBody } = await import(`${UI}components/kya/LiabilityEvaluation.jsx`);
 
 const read = (rel) => readFileSync(new URL(`${UI}${rel}`, import.meta.url), 'utf8');
@@ -30,27 +30,6 @@ const html = (component, props) => renderToStaticMarkup(React.createElement(Memo
 const text = (component, props) => html(component, props).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/&#x27;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 afterEach(() => vi.unstubAllGlobals());
 
-const EVALUATION = liabilityEvaluation();
-const note = (code) => ({ code, text: LIABILITY_RULES.notes[code] });
-const rule = (name) => LIABILITY_RULES.rules.find(r => r.rule === name);
-const PROPOSALS = {
-  principal: { party: 'principal', rule: 'authorised_purchase', codes: ['no_manipulation_trace_found'], limits: [note('no_manipulation_trace_found')] },
-  operator: { party: 'operator', rule: 'outside_mandate', codes: ['over_per_purchase_cap', 'platform_accepted_invalid'], limits: [note('platform_accepted_invalid')] },
-  platform: { party: 'platform', rule: 'accepted_invalid', codes: ['credential_revoked'], limits: [note('platform_by_policy_choice')] },
-  nobody: { party: null, rule: 'evidence_missing', codes: [], limits: [] }
-};
-function aCase(who = 'operator', over = {}) {
-  const p = PROPOSALS[who];
-  return {
-    liabilityId: 'KLB-AAAAAAAAAAAAAAAA', disputeId: 'PDS-aaaaaaaaaaaaaaaaaaaa', checkoutId: 'CHK-1', operatorId: 'KOP-AAAAAAAAAAAAAAAA', agentId: 'KAG-A', status: 'proposed', version: 3,
-    proposed: { party: p.party, rule: p.rule }, confirmedParty: null, recoveryStatus: null, reopened: false, attention: null, attentionCodes: [], createdAt: '2026-12-24T12:00:00.000Z', updatedAt: null, simulated: true,
-    proposal: { version: LIABILITY_RULES.version, text: rule(p.rule).text, facts: [{ fact: 'evidence', value: 'found' }], unknown: [], at: '2026-12-24T12:00:00.000Z', ...p }, evidence: 'same', pendingApproval: null, confirmed: null, recovery: null,
-    dispute: { state: 'lost', reasonCategory: 'fraud', settled: true, attention: null, amountCents: 4999, currency: 'USD', loss: { amountCents: 4999, posted: true } }, reserve: { balanceCents: 10000 },
-    agentFacts: AGENT_FACTS.map(kind => ({ kind, value: null })), twoReviewersFor: ['principal'], history: [{ action: 'proposed', by: 'system', at: '2026-12-24T12:00:00.000Z' }], limits: [...LIABILITY_LIMITS], ...over
-  };
-}
-const confirmed = (party = 'operator', over = {}) => aCase('operator', { status: 'confirmed', confirmedParty: party, confirmed: { party, override: party !== 'operator', reviewerId: 'ana', firstReviewerId: null, reasonCode: 'evidence_reviewed', at: '2026-12-24T13:00:00.000Z' }, ...over });
-const recovered = (over = {}) => confirmed('operator', { status: 'recovered', recovery: { seq: 1, status: 'posted', amountCents: 4999, reviewerId: 'ben', completedBy: 'ben', at: '2026-12-24T14:00:00.000Z', entryIds: ['a', 'b'], reversal: null, earlier: [] }, ...over });
 const isSentence = (t) => typeof t === 'string' && t.length > 8 && !/[a-z]_[a-z]/.test(t);
 
 describe('everything has words', () => {
@@ -109,6 +88,7 @@ describe('who may do what, before the click', () => {
   it('why a recovery is refused stands beside a disabled button', () => {
     const blocks = (over) => F.recoverBlocks(confirmed('operator', over)).join(' ');
     expect(F.recoverBlocks(confirmed())).toEqual([]);
+    expect(blocks({ reserve: { balanceCents: 4999 } })).toBe('');   // exactly the loss is enough
     expect(blocks({ reserve: { balanceCents: 100 } })).toMatch(/1\.00 USD.*49\.99 USD/);
     expect(blocks({ reserve: { balanceCents: null } })).toMatch(/cannot be read/); expect(blocks({ reserve: { balanceCents: null } })).not.toMatch(/0\.00/);
     expect(blocks({ evidence: 'changed' })).toMatch(/evidence changed after the confirmation/);
@@ -118,16 +98,36 @@ describe('who may do what, before the click', () => {
     const h = html(LiabilityActions, { c: confirmed('operator', { reserve: { balanceCents: 1 } }), running: null, onAction: () => {} });
     expect(h).toMatch(/<button[^>]*aria-label="Recover[^>]*disabled=""/); expect(h).not.toMatch(/<button[^>]*aria-label="Reopen[^>]*disabled=""/);
   });
-  it('a started recovery is never called done, and may be started again although the reserve is short now', () => {
-    const half = confirmed('operator', { recoveryStatus: 'pending', recovery: { ...recovered().recovery, status: 'pending', completedBy: null, entryIds: [] }, reserve: { balanceCents: 0 }, attention: 'recovery_half_posted', attentionCodes: ['recovery_half_posted'] });
-    expect(F.recoverBlocks(half)).toEqual([]);
+  it('a started recovery is never called done; nothing is held against it only when its debit is in the ledger', () => {
+    const half = started({ debitPosted: true, reserve: { balanceCents: 0 }, attention: 'recovery_half_posted', attentionCodes: ['recovery_half_posted'] });
+    for (const c of [half, { ...half, dispute: null, evidence: 'changed' }]) expect(F.recoverBlocks(c)).toEqual([]);
     const t = text(CaseFacts, { c: half, evaluation: EVALUATION }); expect(t).toMatch(/started, not finished/); expect(t).toContain(CODE_TEXT.recovery_half_posted); expect(t).not.toMatch(/was taken from the reserve/);
   });
-  it('a recovery that was given up is a new one again, unless the ledger holds a posting of it', () => {
+  it('a started recovery without its debit is refused for everything a new one is, and for a loss of another amount', () => {
+    const blocks = (over) => F.recoverBlocks(started({ debitPosted: false, ...over })).join(' ');
+    expect(blocks({})).toBe('');
+    expect(blocks({ reserve: { balanceCents: 1 } })).toMatch(/whole loss or nothing/); expect(blocks({ evidence: 'changed' })).toContain(CODE_TEXT.inputs_changed);
+    expect(blocks({ dispute: null })).toMatch(/not found/); expect(blocks({ dispute: { ...aCase().dispute, state: 'won' } })).toMatch(/no settled loss/);
+    expect(blocks({ dispute: { ...aCase().dispute, amountCents: 100, loss: { amountCents: 100, posted: true } } })).toContain(CODE_TEXT.recovery_amount_changed);
+  });
+  it('when the ledger could not be read it says so, for a started recovery only, and hides no other reason', () => {
+    expect(F.recoverBlocks(started({ debitPosted: null })).join()).toMatch(/could not be read whether/i); expect(F.recoverBlocks(started({ debitPosted: null, reserve: { balanceCents: 1 } })).join()).toMatch(/could not be read whether.*whole loss or nothing/is);
+    expect(F.recoverBlocks(confirmed('operator', { debitPosted: false }))).toEqual([]);
+  });
+  it('a recovery that was given up is a new one again, unless its debit is in the ledger', () => {
     const recovery = { ...recovered().recovery, status: 'abandoned', completedBy: null, entryIds: [] };
-    expect(F.recoverBlocks(confirmed('platform', { recovery })).join()).toMatch(/only a loss confirmed for the operator/i); expect(F.recoverBlocks(confirmed('operator', { recovery, reserve: { balanceCents: 1 } })).join()).toMatch(/whole loss or nothing/);
-    const landed = confirmed('platform', { recovery, attention: 'recovery_posting_unexpected', attentionCodes: ['recovery_posting_unexpected'] });
-    expect(F.recoverBlocks(landed)).toEqual([]); expect(text(RecoverText, { c: landed })).toMatch(/started before/);
+    const blocks = (party, over) => F.recoverBlocks(confirmed(party, { recovery, debitPosted: false, ...over })).join();
+    expect(blocks('platform')).toMatch(/only a loss confirmed for the operator/i); expect(blocks('operator', { reserve: { balanceCents: 1 } })).toMatch(/whole loss or nothing/);
+    const flagged = { attention: 'recovery_posting_unexpected', attentionCodes: ['recovery_posting_unexpected'] };
+    expect(blocks('platform', { ...flagged, debitPosted: true })).toBe('');
+    for (const debitPosted of [false, null]) { expect(blocks('operator', { ...flagged, debitPosted })).toContain(CODE_TEXT.recovery_posting_unexpected); expect(blocks('platform', { ...flagged, debitPosted })).toMatch(/only a loss confirmed/i); }
+  });
+  it('why a confirmation would be refused stands beside it; changed evidence is said, but the click is how it is read again', () => {
+    const t = (over) => text(LiabilityActions, { c: aCase('operator', over), running: null, onAction: () => {} }); const off = (over) => /<button[^>]*aria-label="Confirm: case[^>]*disabled=""/.test(html(LiabilityActions, { c: aCase('operator', over), running: null, onAction: () => {} }));
+    expect(t({ dispute: null, evidence: 'not_read' })).toMatch(/Not possible now: .*dispute.*not found/); expect(off({ dispute: null, evidence: 'not_read' })).toBe(true);
+    expect(t({ evidence: 'not_read' })).toMatch(/Not possible now: .*evidence.*could not be read/i); expect(off({ evidence: 'not_read' })).toBe(true);
+    expect(t({ evidence: 'changed' })).toMatch(/will not be recorded/); expect(off({ evidence: 'changed' })).toBe(false); expect(t({})).not.toMatch(/Not possible now|will not be recorded/); expect(off({})).toBe(false);
+    expect(F.recoverBlocks(confirmed('operator', { evidence: 'not_read' })).join()).toMatch(/evidence.*could not be read/i);
   });
   it('before the operator is confirmed it says who a recovery will need', () => {
     expect(F.confirmSteps(aCase(), 'operator')).toMatch(/recovery then needs a second person/); expect(F.confirmSteps(aCase('nobody'), 'operator')).toMatch(/recovery then needs a third person/); expect(F.confirmSteps(aCase('principal'), 'principal')).not.toMatch(/recovery/);
@@ -155,6 +155,10 @@ describe('honest at the point of decision', () => {
   it('without the report it says that the counts are not available, and still warns', () => {
     for (const evaluation of [null, { available: false, reason: 'held_out_report_missing' }]) expect(text(CaseFacts, { c: aCase('principal'), evaluation })).toMatch(/not available.*no proof that the account holder is not a victim/is);
   });
+  it('says to which rules the counts belong, beside every suggestion and in the result', () => {
+    for (const t of [text(CaseFacts, { c: aCase('principal'), evaluation: EVALUATION }), text(LiabilityTable, { rows: [aCase('principal')], disputesRead: true, openId: null, onOpen: () => {}, evaluation: EVALUATION })]) expect(t).toContain(`counted with rules ${EVALUATION.report.inputs.rules}`);
+    expect(text(CaseFacts, { c: aCase('principal'), evaluation: EVALUATION })).not.toMatch(/another version of the rules/);
+  });
   it('counts of other rules are marked as such', () => expect(text(CaseFacts, { c: aCase('principal', { proposal: { ...aCase('principal').proposal, version: 'kya-liability-v9' } }), evaluation: EVALUATION })).toMatch(/measured with another version of the rules/));
   it('a suggestion is never a verdict: "suggested" before a confirmation, a name after it', () => {
     for (const who of Object.keys(PROPOSALS)) { const t = text(CaseFacts, { c: aCase(who), evaluation: EVALUATION }) + text(LiabilityTable, { rows: [aCase(who)], disputesRead: true, openId: null, onOpen: () => {}, evaluation: EVALUATION }); expect(t).toMatch(/suggest/i); expect(t).not.toMatch(/\bliable\b/i); expect(t.replaceAll(F.NO_PARTY_TEXT, '')).not.toMatch(/is responsible/); }
@@ -177,11 +181,20 @@ describe('honest at the point of decision', () => {
     expect(show({ reserve: { balanceCents: null } })).toMatch(/Reserve.*cannot be read \(this is not 0\)/); expect(show({ reserve: { balanceCents: -500 } })).toMatch(/-5\.00 USD.*below zero/s);
     expect(show({ evidence: 'changed' })).toMatch(/evidence has changed since/i); expect(show({ evidence: 'not_read' })).toMatch(/could not be compared/i);
     expect(show({ dispute: null })).toMatch(/dispute could not be found/i);
+    const half = recovered(); half.recovery.reversal = { status: 'pending', reviewerId: 'caz', reasonCode: 'appeal_upheld' }; expect(text(CaseFacts, { c: half, evaluation: EVALUATION })).toMatch(/reversal of 49\.99 USD was started by caz, but it is not finished/);
     for (const code of ['recovery_basis_gone', 'inputs_changed', 'reserve_negative', 'recovery_amount_changed', 'recovery_posting_unexpected', 'recovery_posting_missing', 'reversal_half_posted']) expect(show({ attention: code, attentionCodes: [code] })).toContain(CODE_TEXT[code]);
   });
-  it('the recovery dialog names the amount, the operator and what stays in the reserve', () => {
-    const t = text(RecoverText, { c: confirmed() }); expect(t).toContain('49.99 USD'); expect(t).toContain('KOP-AAAAAAAAAAAAAAAA'); expect(t).toContain('50.01 USD');
-    const again = text(RecoverText, { c: confirmed('operator', { recovery: { ...recovered().recovery, status: 'pending' } }) }); expect(again).toMatch(/started before/); expect(again).not.toContain('50.01 USD');
+  it('the recovery dialog always names the amount, the operator and what the reserve holds now and afterwards', () => {
+    const t = text(RecoverText, { c: confirmed() }); for (const x of ['Take 49.99 USD', 'KOP-AAAAAAAAAAAAAAAA', '100.00 USD now', '50.01 USD afterwards']) expect(t).toContain(x);
+    const again = text(RecoverText, { c: started({ debitPosted: false }) }); for (const x of ['Take 49.99 USD', '100.00 USD now', '50.01 USD afterwards']) expect(again).toContain(x); expect(again).toMatch(/started before.*checked again/s);
+    const landed = text(RecoverText, { c: started({ debitPosted: true, dispute: { ...aCase().dispute, loss: { amountCents: 1, posted: true } }, reserve: { balanceCents: 5001 } }) });
+    expect(landed).toMatch(/Finish the recovery of 49\.99 USD/); expect(landed).toMatch(/holds 50\.01 USD now and stays at that/); expect(landed).not.toMatch(/afterwards/);
+    for (const debitPosted of [true, false]) expect(text(RecoverText, { c: started({ debitPosted, reserve: { balanceCents: null } }) })).toMatch(/cannot be read/);
+  });
+  it('a recovery that is finished or given back names the operator it was taken from, also when the case names another one now', () => {
+    const other = 'KOP-BBBBBBBBBBBBBBBB'; const c = started({ debitPosted: true }); c.recovery.operatorId = other;
+    const t = text(RecoverText, { c }); expect(t).toContain(other); expect(t).not.toContain('KOP-AAAAAAAAAAAAAAAA'); expect(t).not.toContain('100.00 USD'); expect(t).toMatch(/not shown here/);
+    const back = recovered(); back.recovery.operatorId = other; expect(text(ReverseText, { c: back })).toMatch(/49\.99 USD back to the reserve of operator KOP-B/);
   });
 });
 
@@ -191,6 +204,10 @@ describe('summary, list and answers', () => {
     const t = text(LiabilitySummary, { data: SUMMARY });
     for (const n of ['5,000.00 USD', '49.99 USD', '10.00 USD', '4,960.01 USD', 'Waiting for a confirmation 4', 'Waiting for a second reviewer 2', 'Flagged 3']) expect(t).toContain(n);
     expect(t).toMatch(/1 operator.*below zero/); for (const l of LIABILITY_LIMITS) expect(t).toContain(l.text);
+  });
+  it('the sum of suggestions carries the note when it names the account holder', () => {
+    expect(text(LiabilitySummary, { data: SUMMARY, evaluation: EVALUATION })).toContain(EVALUATION.principal.text); expect(text(LiabilitySummary, { data: SUMMARY })).toContain(F.NO_COUNTS_TEXT);
+    expect(text(LiabilitySummary, { data: { ...SUMMARY, byProposedParty: { operator: { cases: 1, lossCents: 1 } } }, evaluation: EVALUATION })).not.toContain(EVALUATION.principal.text);
   });
   it('the list: suggested and confirmed apart, flags in words; an unread dispute is not an empty one', () => {
     const table = (rows, disputesRead = true) => text(LiabilityTable, { rows, disputesRead, openId: null, onOpen: () => {}, evaluation: EVALUATION });
@@ -220,6 +237,7 @@ describe('the held-out result on the page', () => {
     const t = text(EvaluationBody, { evaluation: EVALUATION }); const { harmful, assumedCredit, limits, disclosures } = EVALUATION.report;
     expect(t.indexOf('Real victims for whom the account holder was suggested')).toBeLessThan(t.indexOf('If an issuer gave credit'));
     const v = harmful.principalWronglyProposed.genuine_victim; expect(t).toContain(`${v.count} of ${v.of}`); expect(t).toContain(`${v.nobody.count} of ${v.nobody.of}`);
+    const p = EVALUATION.principal.ordinary; const nobody = EVALUATION.report.proposals.endByVariant['friendly_fraud/plain'].nobody; expect(t).toMatch(new RegExp(`Ordinary friendly fraud for which the account holder was suggested ${p.count} of ${p.of} \\([^)]*\\) ${nobody.count} of ${nobody.of}`));
     expect(t).toMatch(/120 of 120 · fixed by the simulation, not a measured rate/); expect(t).not.toMatch(/120 of 120 \(100/);
     expect(t).toMatch(/won against friendly fraud.*won against real victims/is);
     expect(assumedCredit).toHaveLength(4);

@@ -1,6 +1,7 @@
 // src/components/trust-safety/governance/FairnessCard.jsx
 import { useEffect, useState } from 'react'
 import { Scale } from 'lucide-react'
+import { useResetOnChange } from '../../../hooks/useResetOnChange'
 import { govRequest } from './govApi'
 import { languageDerived, ratioText } from './govFormat'
 import { arr, obj } from '../lab/labUtils'
@@ -16,9 +17,11 @@ export default function FairnessCard() {
   const [dim, setDim] = useState('country')
   const [basis, setBasis] = useState('wouldBe')
   const [scope, setScope] = useState(null)   // null: the newest audit of any scope
+  const [scopes, setScopes] = useState([])   // they stay while another scope loads
+  useResetOnChange(scope, () => { setData(null); setError(null) })
   useEffect(() => {
     let live = true
-    govRequest(scope ? `/fairness?scope=${encodeURIComponent(scope)}` : '/fairness').then(d => { if (live) { setData(d); setError(null) } }).catch(e => { if (live) setError(e.message) })
+    govRequest(scope ? `/fairness?scope=${encodeURIComponent(scope)}` : '/fairness').then(d => { if (live) { setData(d); setScopes(arr(d?.scopes)); setError(null) } }).catch(e => { if (live) setError(e.message) })
     return () => { live = false }
   }, [scope])
   const latest = data?.latest
@@ -34,17 +37,18 @@ export default function FairnessCard() {
     <section id="fairness" className="rounded-xl border border-gray-800 bg-gray-900/60 p-4">
       <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-gray-400"><Scale className="h-4 w-4" />Fairness audits</h2>
       <p className="mb-3 text-[11px] text-gray-500">
-        {fairnessIntro(latest?.scope ?? scope)} Sizes are coarse buckets and rates are rounded to 2 dp, so a ratio shown as 0.80 can still be an alert.
+        {fairnessIntro(latest ? latest.scope ?? 'marketplace' : scope)} Sizes are coarse buckets and rates are rounded to 2 dp, so a ratio shown as 0.80 can still be an alert.
         Groups need at least {cfg.minChecks ?? 20} checks and {cfg.minSellers ?? 5} {subjectLabel}, otherwise they read "insufficient data" with no numbers.
         Alerts are decided by the server (ratio to the reference group below {cfg.low ?? 0.8} or above {cfg.high ?? 1.25} with at least {cfg.minEvents ?? 3} events) and are shown as given. They feed human policy review; nothing changes automatically.
       </p>
-      {arr(data?.scopes).length > 0 && (
+      {scopes.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2 text-xs">
-          {[null, ...arr(data.scopes)].map(s => <button key={s ?? 'newest'} type="button" aria-pressed={scope === s} onClick={() => setScope(s)} className={`rounded border px-2 py-0.5 ${scope === s ? 'border-sky-500 text-sky-200' : 'border-gray-700 text-gray-300'}`}>{s === null ? 'newest audit' : SCOPE_LABEL[s] ?? String(s)}</button>)}
+          {[null, ...scopes].map(s => <button key={s ?? 'newest'} type="button" aria-pressed={scope === s} onClick={() => setScope(s)} className={`rounded border px-2 py-0.5 ${scope === s ? 'border-sky-500 text-sky-200' : 'border-gray-700 text-gray-300'}`}>{s === null ? 'newest audit' : SCOPE_LABEL[s] ?? String(s)}</button>)}
         </div>
       )}
       {error && <p className="text-sm text-red-300">{error}</p>}
-      {!error && !latest && <p className="text-sm text-gray-500">No fairness audit yet. The gateway runs one weekly, or run npm run {scope === 'kya' || scope === 'payments' ? scope : 'safety'}:fairness (controller, free).</p>}
+      {!error && !data && <p className="text-sm text-gray-500">Loading…</p>}
+      {!error && data && !latest && <p className="text-sm text-gray-500">No fairness audit yet. The gateway runs one weekly, or run npm run {scope === 'kya' || scope === 'payments' ? scope : 'safety'}:fairness (controller, free).</p>}
       {latest && (
         <>
           <p className="text-xs text-gray-400">

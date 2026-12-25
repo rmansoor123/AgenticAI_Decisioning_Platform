@@ -74,7 +74,7 @@ export function CaseFacts({ c, evaluation }) {
   )
 }
 
-/** `version`: how many answers this case has had; each one reads the case again, a refusal too. */
+/** A new `version` reads the case again: after every answer to an action, a refusal too, and after a refresh of the page. */
 export default function LiabilityDetail({ liabilityId, version, running, evaluation, onAction, onClose }) {
   const { data: c, error, loading, reload } = useKyaLoad(`/liability/${encodeURIComponent(liabilityId)}`, kyaAdmin, version)
   const panel = useRef(null)

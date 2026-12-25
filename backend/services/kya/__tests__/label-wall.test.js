@@ -60,6 +60,24 @@ describe('KYA label wall', () => {
     expect([...closure(FAIRNESS_CLI)].map(f => path.relative(BACKEND, f)).filter(f => f.startsWith('evaluation/'))).toEqual(['evaluation/safety/classifier/cli-args.js']);
     expect(DETECTION_ENTRIES().filter(f => f !== FAIRNESS_CLI && closure(f).has(FAIRNESS_CLI))).toEqual([]);
   });
+  it('the committed held-out report reaches the page and the rule card, and nothing that scores, drafts, proposes or decides', () => {
+    const NOT_PRODUCTION = ['coverage', 'evaluation'].map(d => path.join(BACKEND, d));
+    const files = listSourceFiles(BACKEND, { exclude: NOT_PRODUCTION }).filter(f => /\.m?js$/.test(f));
+    const importers = new Map();
+    for (const f of files) for (const s of findImports(readFileSync(f, 'utf8'))) { const to = resolveImport(f, s); if (to) { const key = /\.m?js(on)?$/.test(to) ? to : `${to}.js`; importers.set(key, [...(importers.get(key) ?? []), f]); } }
+    const reachedBy = (target) => { const seen = new Set(); const visit = (f) => { for (const by of importers.get(f) ?? []) if (!seen.has(by)) { seen.add(by); visit(by); } }; visit(path.join(BACKEND, target)); return [...seen].map(f => path.relative(BACKEND, f)).sort(); };
+    const CARD = ['gateway/server.js', 'services/kya/governance/extension.js', 'services/kya/governance/fairness-cli.js'];
+    expect(reachedBy('services/kya/governance/rule-card.js')).toEqual(CARD);
+    expect(reachedBy('services/kya/liability/evaluation-report.js')).toEqual([...CARD, 'services/kya/api.js', 'services/kya/governance/rule-card.js'].sort());
+    const naming = (re) => files.filter(f => re.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f));
+    expect(naming(/\breadCommitted\b/)).toEqual(['services/kya/benchmark-reports.js', 'services/kya/liability/evaluation-report.js']);
+    expect(naming(/kya-friendly-fraud/)).toEqual(['services/kya/benchmark-reports.js']);   // nor does anybody read the file by itself
+    // an import whose target is not written there cannot be followed: these two are known (one is a method called import)
+    expect(naming(/\bimport\s*\(\s*(?!['"`])|\bimport\s*\(\s*`[^`]*\$\{/)).toEqual(['agents/core/agent-orchestrator.js', 'agents/core/chain-of-thought.js']);
+  });
+  it('self-test: an import is found in every form it can be written', () => {
+    expect(findImports("import a from './a.js'; import './b.js'; await import(`./c.js`); await import( './d.js'); export * from \"./e.js\"; require('./f.js')")).toEqual(['./a.js', './b.js', './c.js', './d.js', './e.js', './f.js']);
+  });
   it('no KYA file (simulator and evaluation included) reaches Payments or ATO ground truth or names their tables', () => {
     const all = [...listSourceFiles(path.join(BACKEND, 'services/kya')), ...listSourceFiles(path.join(BACKEND, 'evaluation/kya'))];
     for (const f of all) expect([...closure(f)].filter(x => OTHER_GT.some(g => isTarget(x, g))), path.relative(BACKEND, f)).toEqual([]);

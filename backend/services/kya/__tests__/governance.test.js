@@ -1,6 +1,8 @@
 // plan K4 Task 6: KYA in the governance pages. Every policy and control is mapped; the cards are there or say why not; the fairness
 // source counts by operator and publishes no operator; the CLI audits KYA only.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as React from 'react';
+import { mount, stubServer } from '../../../__tests__/helpers/mini-dom.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -19,7 +21,7 @@ import { KYA_FAIRNESS_DIMENSIONS, KYA_FAIRNESS_RATES, loadKyaChecks } from '../g
 import { liabilityRuleCard } from '../governance/rule-card.js';
 import { main } from '../governance/fairness-cli.js';
 import { EVALUATION_FILE, liabilityEvaluation } from '../liability/evaluation-report.js';
-import { REPORTS_DIR } from '../benchmark-reports.js';
+import { REPORTS, REPORTS_DIR, readCommitted } from '../benchmark-reports.js';
 
 const server = readFileSync(new URL('../../../gateway/server.js', import.meta.url), 'utf8');
 
@@ -137,6 +139,11 @@ describe('fairness scope kya', () => {
     expect(['refuse', 'step_up', 'review', 'operator_liability'].map(r => [n('wouldBe', r), n('effective', r)])).toEqual([[12, 0], [12, 12], [12, 0], [2, 2]]);
     expect(source).toMatchObject({ events: 120, sellersMissing: 0, truncated: false });
   });
+  it('only an executed action is effective, and a window that hit its limit is marked', async () => {
+    const db = await seeded(); for (const [, row] of db.tables.get('kya_actions')) if (row.data.policyId === 'TS-KYA-REVIEW') expect(row.data.outcome).toBe('flagged');
+    const { checks } = await loadKyaChecks(() => db, W); expect(checks.filter(c => c.effective.includes('review'))).toEqual([]); expect(checks.filter(c => c.wouldBe.includes('review'))).toHaveLength(12);
+    for (const [limit, truncated] of [[47, true], [48, true], [121, false]]) expect([limit, (await loadKyaChecks(() => db, { ...W, limit })).source.truncated]).toEqual([limit, truncated]);
+  });
   it('publishes no operator, checkout or agent id; the scan finds the planted ids in the unpublished checks first', async () => {
     const db = await seeded(); const SCAN = /KOP-|CHK-|KAG-|PLANTED/;
     const { checks } = await loadKyaChecks(() => db, W);
@@ -189,12 +196,15 @@ describe('kya:fairness', () => {
     const d = deps(); expect(await main(['node', 'cli', '--dry-run'], d)).toBe(0);
     expect(d.logs[0]).toMatch(/^\[kya\].*operators 0/); expect(d.logs.at(-1)).toMatch(/nothing stored/);
   });
+  it('its help names itself and the one scope it has', async () => {
+    const d = deps(); expect(await main(['node', 'cli', '--help'], d)).toBe(0); expect(d.logs[0]).toMatch(/^Usage: npm run kya:fairness -- .*\[--scope kya\]/); expect(d.logs[0]).toMatch(/--scope S +kya \(default\)/); expect(d.logs[0]).not.toMatch(/marketplace|\bato\b|payments|safety:fairness/); expect(d.initDb).not.toHaveBeenCalled();
+  });
   it.each([['marketplace'], ['payments'], ['ato'], [undefined]])('refuses --scope %s before the database is opened', async (scope) => {
     const d = deps(); await expect(main(['node', 'cli', '--scope', ...(scope ? [scope] : [])], d)).rejects.toThrow('kya:fairness only audits --scope kya'); expect(d.initDb).not.toHaveBeenCalled();
   });
   it('is an npm script, is in the usage text, and the gateway registers and schedules it once', () => {
     expect(JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8')).scripts['kya:fairness']).toBe('node backend/services/kya/governance/fairness-cli.js');
-    expect(USAGE).toContain('marketplace|ato|payments|kya');
+    expect(USAGE).toContain('--scope marketplace|ato]'); expect(USAGE).not.toMatch(/kya|payments/);   // what npm run safety:fairness has
     expect(server.match(/^ {2}registerGovernanceExtension\(kyaGovernanceExtension\);/gm)).toHaveLength(1);
     expect(server.match(/^ {2}startFairnessAudits\(\{ store: fairnessStore, scope: 'kya', run: \(\) => runFairnessAudit\(\{ getDb: getDbOps, store: fairnessStore, actor: 'fairness-scheduler', scope: 'kya' \}\) \}\);/gm)).toHaveLength(1);
   });
@@ -206,6 +216,10 @@ describe('the held-out report', () => {
   it('is the committed one of the evaluation', async () => {
     const { REPORT_FILE } = await import('../../../evaluation/kya/friendly-fraud/evaluation.js');
     expect(path.basename(REPORT_FILE)).toBe(EVALUATION_FILE);
+  });
+  it('only the listed committed files can be read, by name', () => {
+    for (const name of [...REPORTS.map(r => r.file), EVALUATION_FILE]) expect([name, readCommitted(name)]).toEqual([name, expect.any(Object)]);
+    for (const name of ['../seeds.js', 'kya-friendly-fraud-dev.json', '', undefined, new URL(EVALUATION_FILE, REPORTS_DIR), `./${EVALUATION_FILE}`]) expect(() => readCommitted(name), String(name)).toThrow('report_name_refused');
   });
   it('says in one sentence that naming the account holder does not separate a victim from a liar, with the counts of the file', () => {
     const e = liabilityEvaluation(); const { harmful, proposals } = real(); const v = harmful.principalWronglyProposed.genuine_victim; const p = proposals.endByVariant['friendly_fraud/plain'].principal;
@@ -231,7 +245,34 @@ describe('the held-out report', () => {
   });
 });
 
+describe('the fairness card as it runs', () => {
+  const audit = (scope, rates, subject) => ({ scope, windowStart: W.windowStart, windowEnd: W.windowEnd, config: { rates, minChecks: 20, minSellers: 5 }, totals: { checks: '100-499', sellers: '1-19', ...(subject ? { [subject]: '1-19' } : {}) }, source: {}, alerts: [], dimensions: { country: { reference: 'US', groups: [{ key: 'US', status: 'ok', size: '50-99', sellerSize: '10-19', rates: { wouldBe: Object.fromEntries(rates.map(r => [r, 0.25])), effective: {} }, ratios: { wouldBe: {}, effective: {} } }, { key: 'DE', status: 'insufficient_data' }] } } });
+  let page; let server; let late;
+  const AUDITS = { kya: audit('kya', KYA_FAIRNESS_RATES, 'operators'), ato: audit('ato', ['step_up', 'lock', 'actioned']) };
+  beforeEach(async () => {
+    const { default: FairnessCard } = await import('../../../../src/components/trust-safety/governance/FairnessCard.jsx'); late = null;
+    server = stubServer((p) => { const scope = new URL(p, 'http://x').searchParams.get('scope'); const answer = { latest: AUDITS[scope ?? 'kya'] ?? null, history: [], scopes: ['marketplace', 'ato', 'kya'] }; return late ? new Promise((r) => { late = () => r(answer); }) : answer; });
+    page = await mount(React.createElement(FairnessCard));
+  });
+  afterEach(async () => { await page.unmount(); server.restore(); });
+  it('asks for the scope that was picked and names its rates; a group with too little data is there', async () => {
+    expect(page.text()).toMatch(/Operator carries the loss/); expect(page.text()).toMatch(/DE insufficient data/); await page.click('Account takeover');
+    expect(server.calls.map(c => c.path)).toEqual(['/api/trust-safety/governance/fairness', '/api/trust-safety/governance/fairness?scope=ato']);
+    expect(page.text()).toMatch(/Step-up Lock account Actioned/); expect(page.text()).not.toMatch(/Operator carries the loss/);
+  });
+  it('while another scope loads, nothing of the last one stands under its name, and it does not say that there is no audit', async () => {
+    late = () => {}; await page.click('Account takeover'); expect(page.text()).not.toMatch(/insufficient data DE|100-499|No fairness audit yet|Operator carries/); expect(page.text()).toMatch(/Loading/); expect(page.button('Agents (KYA)')).toBeTruthy();
+    await page.act(late); expect(page.text()).toMatch(/Lock account/); late = null; await page.click('Marketplace'); expect(page.text()).toMatch(/No fairness audit yet/);
+  });
+});
+
 describe('the governance page', () => {
+  it('every scope there is has its own words, every rate a label; an unknown scope borrows none', async () => {
+    const { fairnessIntro, fairnessRates, SCOPE_LABEL } = await import('../../../../src/components/trust-safety/governance/fairnessView.js');
+    const { ATO_FAIRNESS_RATES } = await import('../../ato/governance/fairness-source.js');
+    expect(new Set(Object.keys(SCOPE_LABEL).map(fairnessIntro)).size).toBe(4); expect(fairnessIntro('ato')).toMatch(/account.*seller/i); expect(fairnessIntro('other')).not.toBe(fairnessIntro('marketplace')); expect(fairnessIntro('constructor')).toBe(fairnessIntro('other'));
+    for (const [rate, label] of fairnessRates({ config: { rates: [...ATO_FAIRNESS_RATES, ...KYA_FAIRNESS_RATES] } })) expect([rate, label]).toEqual([rate, expect.stringMatching(/^[A-Z]/)]);
+  });
   it('shows the rates and dimensions of the audit it got; without a list of its own it stays as before', async () => {
     const { fairnessRates, fairnessIntro, DIM_LABEL } = await import('../../../../src/components/trust-safety/governance/fairnessView.js');
     const { fairnessSubject } = await import('../../../../src/components/payments/intelligence/intelligenceFormat.js');

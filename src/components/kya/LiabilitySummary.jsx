@@ -1,4 +1,5 @@
 // src/components/kya/LiabilitySummary.jsx — the sums and the queues of the Liability page, each sum with what it means.
+import PrincipalNote from './PrincipalNote'
 import { partyText, usd } from './liabilityFormat'
 
 function Tile({ label, value, note, alert = false }) {
@@ -11,7 +12,7 @@ function Tile({ label, value, note, alert = false }) {
   )
 }
 
-export default function LiabilitySummary({ data }) {
+export default function LiabilitySummary({ data, evaluation = null }) {
   const { cases, reservesBelowZero: below } = data
   const suggested = Object.entries(data.byProposedParty ?? {}).map(([party, g]) => `${partyText(party)} ${g.cases}`).join(' · ')
   return (
@@ -29,6 +30,7 @@ export default function LiabilitySummary({ data }) {
       </div>
       {below.cases > 0 && <p role="alert" className="text-sm text-red-300">{below.operators} {below.operators === 1 ? 'operator has' : 'operators have'} a reserve below zero ({below.cases} {below.cases === 1 ? 'case' : 'cases'}).</p>}
       {suggested && <p className="text-xs text-gray-400">Suggested by the rules, all cases: {suggested}. Confirmed: {cases.confirmed + cases.recovered + cases.reversed} of {cases.total}.{cases.simulated > 0 && ` Simulated: ${cases.simulated}.`}</p>}
+      {data.byProposedParty?.principal?.cases > 0 && <PrincipalNote evaluation={evaluation} />}
       <ul className="list-disc space-y-1 pl-5 text-xs text-gray-400">{data.limits.map(l => <li key={l.code}>{l.text}</li>)}</ul>
     </section>
   )

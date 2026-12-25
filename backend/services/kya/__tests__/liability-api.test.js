@@ -81,10 +81,11 @@ describe('one case from proposal to reversal', () => {
     const d = w.dispute(1); await w.svc.sweep(); const path = `/liability/${idOf(d)}/confirm`;
     expect((await w.row(d)).proposal.party).toBe('operator');
     const body = { version: 1, party: 'platform', reasonCode: 'override_documented' };
-    expect((await post(path, body)).body.data).toEqual({ status: 'proposed', pendingSecondReview: true, version: 1 });
-    expect((await get(`/liability/${idOf(d)}`)).body.data.pendingApproval).toMatchObject({ party: 'platform', reviewerId: 'ana' });
-    expect((await post(path, body)).body.error).toBe('second_reviewer_required');
-    expect((await post(path, body, T_BEN)).body.data.status).toBe('confirmed');
+    expect((await post(path, body)).body.data).toEqual({ status: 'proposed', pendingSecondReview: true, version: 2 });
+    expect((await get(`/liability/${idOf(d)}`)).body.data).toMatchObject({ version: 2, pendingApproval: { party: 'platform', reviewerId: 'ana' } });
+    expect(await post(path, body, T_BEN)).toEqual({ status: 409, body: { success: false, error: 'version_conflict' } });   // the screen from before the first approval
+    expect((await post(path, { ...body, version: 2 })).body.error).toBe('second_reviewer_required');
+    expect((await post(path, { ...body, version: 2 }, T_BEN)).body.data.status).toBe('confirmed');
   });
   it('a reserve that is too small, a used reference and an unknown case or operator are answered with their codes', async () => {
     const d = w.dispute(1); await w.svc.sweep(); await w.confirm(d);
@@ -113,6 +114,16 @@ describe('what is shown', () => {
     w.disputes.length = 0;
     expect((await get(`/liability/${idOf(d)}`)).body.data).toMatchObject({ evidence: 'not_read', dispute: null });
     expect(w.writes()).toBe(writes);
+  });
+  it('a started recovery: whether its debit is in the ledger, null when that cannot be read, and the operator it is taken from', async () => {
+    const detail = async (x) => (await get(`/liability/${idOf(x)}`)).body.data;
+    const d = w.dispute(1); await w.svc.sweep(); await w.deposit(100); expect((await detail(d)).debitPosted).toBe(false); await w.confirm(d);
+    const stop = async (when) => { dbRef.current = { ...w.db, insert: async (t, pk, id, r) => { if (t === 'financial_ledger' && when(id)) throw new Error('db down'); return w.db.insert(t, pk, id, r); } }; await expect(w.recover(d)).rejects.toThrow('db down'); dbRef.current = w.db; };
+    await stop(() => true); expect(await detail(d)).toMatchObject({ debitPosted: false, recovery: { status: 'pending', operatorId: OP } });
+    await stop(id => id.endsWith('C')); expect((await detail(d)).debitPosted).toBe(true);
+    const writes = w.writes(); dbRef.current = { ...w.db, getById: async (t, ...a) => { if (t === 'financial_ledger') throw new Error('SECRET'); return w.db.getById(t, ...a); } };
+    expect((await detail(d)).debitPosted).toBeNull(); dbRef.current = w.db; expect(w.writes()).toBe(writes);
+    await w.recover(d); expect(await detail(d)).toMatchObject({ status: 'recovered', debitPosted: true });
   });
   it('a reserve that cannot be summed is null, never 0', async () => {
     const d = w.dispute(1); await w.svc.sweep(); await w.deposit(10);

@@ -86,8 +86,7 @@ describe('what K4 left alone', () => {
     for (const d of [BACKEND, path.join(BACKEND, '../src')]) walk(d);
     expect(files.length).toBeGreaterThan(500);
     expect(files.filter(f => /\brecognition\b/.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f)).sort()).toEqual(['services/growth-platform/agents/ProductAdoptionAgent.js', 'services/kya/liability/evaluation-report.js']);   // "feature recognition": older than KYA, no part of it
-    // it is read for the page and the rule card (Task 6); nothing that scores, drafts, proposes or decides may import the reader
-    expect(files.filter(f => !f.includes('__tests__') && /evaluation-report\.js['"]/.test(readFileSync(f, 'utf8'))).map(f => path.relative(BACKEND, f)).sort()).toEqual(['services/kya/api.js', 'services/kya/governance/rule-card.js']);
+    // it is read for the page and the rule card (Task 6); label-wall.test.js of services/kya pins who can reach the reader
   });
   it('the replay without the K4 option returns what it did: no new key, and an option that does nothing changes no answer', async () => {
     const plan = planRun({ runId: simRunIdFor(SEED, ANCHOR), seed: SEED, minutes: 10 });

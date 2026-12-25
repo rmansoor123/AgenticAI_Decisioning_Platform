@@ -14,6 +14,7 @@ export const POLICY_CHOICE_TEXT = 'That the platform carries a purchase its own 
 export const NOBODY_WHEN_TEXT = 'Nobody is named when records are missing, late or contradict each other.'
 export const NO_COUNTS_TEXT = 'How often the rules suggest a real victim is not available here. A suggestion of the account holder is no proof that the account holder is not a victim.'
 export const OTHER_RULES_TEXT = 'These counts were measured with another version of the rules than the one that made this suggestion.'
+export const rulesOfCounts = (version) => `The simulated disputes were counted with rules ${version ?? 'that the report does not name'}.`
 export const SUPPORTS_NOTE = 'Valid signatures and a purchase inside the mandate say nothing about manipulation: a manipulated agent signs in the same way.'
 export const RACE_NOTE = 'Two purchases raced for the rest of the mandate\'s total and the records do not show which came first. That question is left open.'
 
@@ -101,19 +102,38 @@ const COUNT = ['', 'one person', 'two people', 'three people', 'four people']
 export const recoverSteps = (c) => `The reviewer who recovers must be somebody else: not ${confirmedBy(c).join(' or ')}. With the confirmation that makes ${COUNT[confirmedBy(c).length + 1]}.`
 export const reverseSteps = (c) => `The reviewer who reverses must be somebody else: not ${recoveredBy(c).join(' or ') || 'the one who recovered'}.`
 
-/** A recovery that was started, or was given up although its posting arrived: the server finishes it with what it has stored. */
-export const resumes = (c) => c.recovery?.status === 'pending' || (c.recovery?.status === 'abandoned' && (c.attentionCodes ?? []).includes('recovery_posting_unexpected'))
-/** Why a recovery would be refused now, as far as the page can know. Nothing is held against one that is only to be finished. */
+const NOT_READ = 'The evidence of this case could not be read just now, and nothing is decided on evidence that cannot be compared. Refresh to try again.'
+const NO_DISPUTE = 'The dispute of this case was not found in Payments'
+/** Why a confirmation would be refused now, as far as the page can know. */
+export function confirmBlocks(c) {
+  if (!c.dispute) return [`${NO_DISPUTE}, so nobody can be confirmed for it.`]
+  return c.evidence === 'not_read' ? [NOT_READ] : []
+}
+/** Changed evidence is no block: the click is what makes the suggestion again when nothing else does. */
+export const CHANGED_TEXT = 'The evidence has changed since this suggestion was made. A confirmation will not be recorded: the click makes the suggestion again, and you read it before you decide.'
+
+/** The debit of a started recovery (or of one given up too early) is in the ledger: only then the service finishes it, with the stored
+ *  amount and whatever has changed since. In every other case it checks everything again. */
+export const debitLanded = (c) => c.debitPosted === true && ['pending', 'abandoned'].includes(c.recovery?.status)
+/** The operator whose reserve a stored recovery was taken from. */
+export const takenFrom = (c) => c.recovery?.operatorId ?? c.operatorId
+/** Why a recovery would be refused now, as far as the page can know. */
 export function recoverBlocks(c) {
-  if (resumes(c)) return []
-  if (c.confirmed?.party !== 'operator') return ['Only a loss confirmed for the operator can be recovered from its reserve.']
+  if (debitLanded(c)) return []
+  const { status } = c.recovery ?? {}
+  const unread = ['pending', 'abandoned'].includes(status) && c.debitPosted !== false && 'It could not be read whether the money of the started recovery has left the reserve already. Refresh to ask again.'
+  if (c.confirmed?.party !== 'operator') return [unread, 'Only a loss confirmed for the operator can be recovered from its reserve.'].filter(Boolean)
   const d = c.dispute
-  if (!d) return ['The dispute of this case was not found, so there is no loss to recover.']
+  if (!d) return [unread, `${NO_DISPUTE}, so there is no loss to recover.`].filter(Boolean)
   const settled = ['lost', 'accepted'].includes(d.state) && d.settled && !d.attention && d.loss?.posted && d.loss.amountCents === d.amountCents && d.currency === 'USD'
   const balance = c.reserve?.balanceCents ?? null
   return [
+    unread,
+    status === 'abandoned' && (c.attentionCodes ?? []).includes('recovery_posting_unexpected') && CODE_TEXT.recovery_posting_unexpected,
     !settled && CODE_TEXT.no_settled_loss.replace('There is no settled loss to recover', 'There is no settled loss to recover yet'),
+    settled && status === 'pending' && d.loss.amountCents !== c.recovery.amountCents && CODE_TEXT.recovery_amount_changed,
     c.evidence === 'changed' && CODE_TEXT.inputs_changed,
+    c.evidence === 'not_read' && NOT_READ,
     balance === null && 'The operator\'s reserve cannot be read, so nothing can be taken from it.',
     balance !== null && settled && balance < d.loss.amountCents && `The reserve holds ${usd(balance)} and the loss is ${usd(d.loss.amountCents)}. A recovery takes the whole loss or nothing.`
   ].filter(Boolean)
@@ -158,6 +178,7 @@ export function depositResult(r) {
 }
 
 // ---- requests
+export const DEPOSIT_REFUSALS_TEXT = 'The server can still refuse a deposit for a reason that is not known here: the operator is not active yet, the reference was already used for another amount, or KYA has been stopped. Nothing is booked then.'
 /** Mirrors CLIENT_REF_RE of services/kya/ids.js (pinned by the test). */
 export const DEPOSIT_REF_RE = /^[A-Za-z0-9_-]{8,64}$/
 const MAX_DEPOSIT_USD = 100000

@@ -2,7 +2,7 @@
 // reference is booked once, so a request without an answer can be sent again as it is.
 import { useState } from 'react'
 import AnalystActionForm from './AnalystActionForm'
-import { depositResult, parseDeposit, usd } from './liabilityFormat'
+import { DEPOSIT_REFUSALS_TEXT, depositResult, parseDeposit, usd } from './liabilityFormat'
 
 const field = 'rounded border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-gray-100'
 
@@ -14,7 +14,7 @@ export default function ReserveDepositForm({ operatorId, running = null, disable
   return (
     <div className="border-t border-gray-800 py-2">
       <p className="font-semibold text-gray-200">Book a deposit to this operator&apos;s reserve</p>
-      <p className="text-gray-400">One reviewer is enough. The same reference is booked once: after a request without an answer, send it again unchanged.</p>
+      <p className="text-gray-400">One reviewer is enough. The same reference is booked once: after a request without an answer, send it again unchanged. {DEPOSIT_REFUSALS_TEXT}</p>
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <input aria-label="Deposit in USD" inputMode="decimal" autoComplete="off" placeholder="Amount in USD" value={amount} disabled={off} onChange={e => setAmount(e.target.value)} className={field} />
         <input aria-label="Reference of the deposit" autoComplete="off" placeholder="Reference, 8 to 64 characters" value={reference} disabled={off} onChange={e => setReference(e.target.value)} className={`${field} w-64`} />

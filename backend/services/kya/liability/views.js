@@ -35,7 +35,7 @@ export const caseView = (c) => ({
   attention: c.attention ?? null, createdAt: c.createdAt, updatedAt: c.updatedAt ?? null, simulated: c.simulated === true
 });
 const recoveryView = (r) => ({
-  seq: r.seq, status: r.status, amountCents: r.amountCents, reviewerId: r.reviewerId, completedBy: r.completedBy ?? null, at: r.at, entryIds: [...r.entryIds],
+  seq: r.seq, status: r.status, operatorId: r.operatorId, amountCents: r.amountCents, reviewerId: r.reviewerId, completedBy: r.completedBy ?? null, at: r.at, entryIds: [...r.entryIds],
   reversal: r.reversal ? { status: r.reversal.status, reviewerId: r.reversal.reviewerId, completedBy: r.reversal.completedBy ?? null, reasonCode: r.reversal.reasonCode, at: r.reversal.at, entryIds: [...r.reversal.entryIds] } : null,
   earlier: (r.earlier ?? []).map(({ seq, amountCents, outcome }) => ({ seq, amountCents, outcome }))
 });
@@ -52,6 +52,12 @@ async function agentFactsOf(service, dispute) {
     const facts = await service.evidence.forRepresentment(dispute);
     return AGENT_FACTS.map(kind => ({ kind, value: ['string', 'number'].includes(typeof facts[kind]) ? facts[kind] : null }));
   } catch { return null; }
+}
+/** Whether the reserve is debited already for the recovery of this case: the service then finishes it whatever has changed since, and
+ *  otherwise checks everything again. null: the ledger could not be read. */
+async function debitPosted(service, c) {
+  if (!c.recovery) return false;
+  try { return Boolean((await service.ledger.legs(service._posting(c, 'recovery'))).debit); } catch { return null; }
 }
 const disputeView = (d) => ({
   state: d.state, reasonCategory: d.reasonCategory ?? null, settled: d.settled === true, attention: d.attention ?? null, amountCents: d.amountCents, currency: d.currency,
@@ -85,7 +91,7 @@ export async function readCase({ service, liabilityId, nowMs }) {
     proposal: { ...findingView(live?.digest === c.proposal.digest ? live : c.proposal), at: c.proposal.at }, evidence,
     pendingApproval: pendingView(c, nowMs),
     confirmed: c.confirmed ? { party: c.confirmed.party, override: c.confirmed.override === true, reviewerId: c.confirmed.reviewerId, firstReviewerId: c.confirmed.firstReviewerId ?? null, reasonCode: c.confirmed.reasonCode, at: c.confirmed.at } : null,
-    recovery: c.recovery ? recoveryView(c.recovery) : null, dispute: dispute ? disputeView(dispute) : null,
+    recovery: c.recovery ? recoveryView(c.recovery) : null, debitPosted: await debitPosted(service, c), dispute: dispute ? disputeView(dispute) : null,
     reserve: c.operatorId ? { balanceCents: await service.reserveOf(c.operatorId) } : null,
     history: (c.history ?? []).map(({ action, by, at, party, reasonCode, code }) => ({ action, by, at, ...(party ? { party } : {}), ...(reasonCode ? { reasonCode } : {}), ...(code ? { code } : {}) })),
     agentFacts: dispute ? await agentFactsOf(service, dispute) : null, twoReviewersFor: [...service.reviewRule.twoReviewersFor], limits: limitsOf(service)

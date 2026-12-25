@@ -29,8 +29,10 @@ function Cases() {
   const evaluation = useKyaLoad('/liability/evaluation', kyaAdmin)
   const { data, error, loading, reload } = useKyaLoad(liabilityPath({ status, attention: flagged, cursor: cursors.at(-1) ?? null }), kyaAdmin)
   const { records, run, dismiss } = useKyaActions()
-  const refresh = () => { reload(); summary.reload() }
-  const onAction = async (key, job) => { if (await run(key, job)) refresh() }
+  const [reads, setReads] = useState(0)   // how often the open case was asked for again by hand; an answer to an action does it too
+  const readLists = () => { reload(); summary.reload() }
+  const refresh = () => { readLists(); setReads(n => n + 1) }
+  const onAction = async (key, job) => { if (await run(key, job)) readLists() }
   const mine = Object.values(records).filter(r => r.group === selected)
   const close = () => {
     const opener = document.getElementById(`kya-liability-${selected}`) ?? filters.current?.querySelector('[aria-pressed="true"]')
@@ -42,14 +44,14 @@ function Cases() {
       <KyaReviewerBar needs={TOKEN_NEEDS} rules={TOKEN_RULES} />
       <KyaLoadError error={summary.error} stale={Boolean(summary.data)} busy={summary.loading} onRetry={summary.reload} />
       {!summary.data && !summary.error && <p className="text-sm text-gray-500">Loading the sums…</p>}
-      {summary.data && <LiabilitySummary data={summary.data} />}
+      {summary.data && <LiabilitySummary data={summary.data} evaluation={evaluation.data} />}
       <div ref={filters} className="flex flex-wrap items-center gap-1">
         {FILTERS.map(([value, label]) => <button key={value} type="button" aria-pressed={status === value} onClick={() => { setStatus(value); setCursors([]) }} className={`rounded-md px-2 py-1 text-xs ${status === value ? 'bg-indigo-500/30 text-white' : 'text-gray-400 hover:text-white'}`}>{label}</button>)}
         <label className="ml-2 flex items-center gap-1 text-xs text-gray-300"><input type="checkbox" checked={flagged} onChange={e => { setFlagged(e.target.checked); setCursors([]) }} /> flagged only</label>
         <button type="button" disabled={loading || summary.loading} onClick={refresh} className={`ml-2 ${button}`}>Refresh</button>
       </div>
       <KyaActionNotes records={records} onDismiss={dismiss} />
-      {selected && <LiabilityDetail key={selected} liabilityId={selected} version={mine.reduce((n, r) => n + r.settled, 0)} running={mine.find(r => r.running)?.running ?? null} evaluation={evaluation.data} onAction={onAction} onClose={close} />}
+      {selected && <LiabilityDetail key={selected} liabilityId={selected} version={mine.reduce((n, r) => n + r.settled, reads)} running={mine.find(r => r.running)?.running ?? null} evaluation={evaluation.data} onAction={onAction} onClose={close} />}
       <KyaLoadError error={error} stale={Boolean(data)} busy={loading} onRetry={reload} />
       {!data && !error && <p className="text-sm text-gray-500">Loading cases…</p>}
       {data && <LiabilityTable rows={data.cases} disputesRead={data.disputesRead} openId={selected} onOpen={id => setSelected(id === selected ? null : id)} evaluation={evaluation.data} />}

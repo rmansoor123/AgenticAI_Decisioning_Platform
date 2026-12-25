@@ -3,9 +3,9 @@
 // it computes is the sentence that stands beside every suggestion of the account holder: from the counts of the report, so that the
 // page, the confirmation and the card say the same, and say something else when the numbers do.
 import { lstatSync } from 'fs';
-import { REPORTS_DIR, V, fields, list, map, project, readCommitted } from '../benchmark-reports.js';
+import { LIABILITY_REPORT, REPORTS_DIR, V, fields, list, map, project, readCommitted } from '../benchmark-reports.js';
 
-export const EVALUATION_FILE = 'kya-friendly-fraud-heldout-3401-3406.json';
+export const EVALUATION_FILE = LIABILITY_REPORT;
 
 const RATE = fields('count', 'of', 'rate', 'ci95', 'builtIn', 'note');
 const CELL = { ...RATE, nobody: RATE, possibleMaximum: RATE };
@@ -34,7 +34,7 @@ function principalText(victims, ordinary, separates) {
 }
 
 /** The report's table of assumed credit for agent evidence, gain and harm in one row, so that neither is shown without the other. It is an
- *  assumption of the evaluation: read here to be shown, by nothing that scores, drafts or decides (friendly-fraud-episode.test.js). */
+ *  assumption of the evaluation: read here to be shown, by nothing that scores, drafts or decides (label-wall.test.js). */
 const assumedCreditOf = ({ friendly_fraud: gain = [], genuine_victim: harm = [] } = {}) => gain.flatMap(({ recognition, ...friendlyFraud }) => {
   const victims = harm.find(r => r.recognition === recognition);
   if (!victims) return [];
@@ -44,9 +44,8 @@ const assumedCreditOf = ({ friendly_fraud: gain = [], genuine_victim: harm = [] 
 
 /** `{ available: true, report, principal: { victims, ordinary, separates, text } }` or `{ available: false, reason }`. */
 export function liabilityEvaluation({ dir = REPORTS_DIR } = {}) {
-  const url = new URL(EVALUATION_FILE, dir);
-  const raw = readCommitted(url);
-  if (!raw) return { available: false, reason: missing(url) ? 'held_out_report_missing' : 'held_out_report_unreadable' };
+  const raw = readCommitted(EVALUATION_FILE, dir);
+  if (!raw) return { available: false, reason: missing(new URL(EVALUATION_FILE, dir)) ? 'held_out_report_missing' : 'held_out_report_unreadable' };
   const { winRates, ...report } = project(raw, REPORT) ?? {};
   const victims = report.harmful?.principalWronglyProposed?.genuine_victim;
   const ordinary = report.proposals?.endByVariant?.['friendly_fraud/plain']?.principal;
