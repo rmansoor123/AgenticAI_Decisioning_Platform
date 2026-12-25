@@ -43,7 +43,7 @@ import { loadIngressConfig } from '../boot.js';
 import { createKyaIngressRouter, kyaRawBodyParsers } from '../ingress.js';
 import { createKyaRouter } from '../api.js';
 import { createKyaAnalystRouter } from '../analyst-api.js';
-import { KYA_TABLES } from '../tables.js';
+import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
 import { STORE_FIELDS } from '../stores.js';
 import { REQUEST_EVENT_KEYS, REGISTRY_EVENT_KEYS } from '../events.js';
 import { NONCE_PREFIX } from '../nonce-store.js';
@@ -566,7 +566,10 @@ describe('KYA K1 on the production stack', () => {
 
   it('cleanup by run id: no row of the run is left; tables, kept runs, policies and modes as at the start', async () => {
     const deleted = await removeRun();
-    expect(Object.values(deleted).every(n => n > 0)).toBe(true);
+    // a K1 run has rows in every K1 table and in risk_events, and none in the tables that K2 added
+    const filled = ([table]) => !Object.hasOwn(KYA_K2_TABLES, table);
+    expect(Object.entries(deleted).filter(filled).filter(([, n]) => !(n > 0))).toEqual([]);
+    expect(Object.entries(deleted).filter(e => !filled(e)).map(([, n]) => n)).toEqual([0, 0, 0]);
     expect(await changedSinceStart()).toEqual([]);
     cleaned = true;
     const redis = getRedisClient();
