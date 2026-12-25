@@ -130,10 +130,11 @@ describe('a K4 run that is not whole says why, exit 1', () => {
     const g = await start(options);
     try { const r = await g.run(ARGS); expect(r.code).toBe(1); expect(r.err).toMatch(pattern); return r; } finally { await g.close(); }
   };
-  it('a lost dispute event', () => failing({ dropDispute: (_e, n) => n === 5 }, /disputes_incomplete: .*dispute_missing=1/), 120000);
-  it('a gateway restarted during the run: named, not reported as too few cases', () => failing({ restartAt: (n) => n === 4 }, /gateway_restarted/), 120000);
+  it('a lost dispute event', () => failing({ dropDispute: (_e, n) => n === 5 }, /disputes_incomplete: .*dispute_missing=1[^]*clean up: npm run kya:simulate -- --cleanup KSIM-7_20261221T1200, then npm run payments:simulate -- --cleanup KSIM-7_20261221T1200/), 120000);
+  it('a gateway restarted during the run: named, not reported as too few cases', () => failing({ restartAt: (n) => n === 4 }, /gateway_restarted[^]*--cleanup KSIM-7_20261221T1200/), 120000);
   it('disputes or liability off: refused before anything is sent', async () => {
-    expect((await failing({ liabilityOn: false }, /^refused: liability_off/)).out).toEqual([]);
+    const off = await failing({ liabilityOn: false }, /^refused: liability_off/);
+    expect([off.out, off.err.includes('--cleanup')]).toEqual([[], false]);   // nothing to clean
     expect((await failing({ disputesOn: false }, /^refused: disputes_off/)).out).toEqual([]);
   }, 60000);
 });

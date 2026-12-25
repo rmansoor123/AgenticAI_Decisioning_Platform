@@ -2,8 +2,13 @@
 // proposals are right and wrong when the cause of each dispute is known. Offline and free.
 // Calibration (3101-3106) only shows that every cause occurs and every dispute completes; it prints no result, so nothing can be
 // tuned on it, and it freezes the config: a seal over the config itself, the phrase files, the versions of the rules and weights, and the
-// code that decides. The held-out seeds (3401-3406) run ONCE: every refusal comes before the first plan, the report is written with
-// 'wx' before a number is printed, each attempt is logged without one. Other seeds are a smoke run that writes nothing.
+// code that decides. The list of that code cannot be complete, so after calibration nothing under backend/ may change at all (nor package.json
+// and its lock) but the config it froze and the attempts log: git says so, and otherwise the calibration has to be made again.
+// The held-out seeds (3401-3406) give ONE report: every refusal comes before the first plan, the report is written with 'wx' before a number
+// is printed, each attempt is logged without one. An attempt that failed has printed no number, so another may follow (decided
+// knowingly); the report names them all. Once a report was written it is spent, also when the file or the log is gone: the history has them.
+// Other seeds are a smoke run that writes nothing.
+import { randomUUID } from 'crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -11,8 +16,9 @@ import { canonicalJson } from '../../../agents/core/safety/governance/canonical-
 import { safeErrorCode } from '../../../services/kya/constants.js';
 import { CAUSES } from '../../../services/kya/simulator/plan-k4.js';
 import { SIMULATOR_FREEZE, assertSimulatorFrozen } from '../simulator-freeze.js';
+import { createFarmGit } from '../farm-seal.js';
 import { KYA_K4_SEEDS, assertK4Seed } from '../seeds.js';
-import { cleanState, createGit, sha256Of, writeOnce } from '../verification-eval.js';
+import { cleanState, sha256Of, writeOnce } from '../verification-eval.js';
 import { PHRASE_FILES, readBackendFile, runEpisode, versionsInUse } from './episode.js';
 import { assertControl, tablesOf } from './metrics.js';
 
@@ -21,6 +27,9 @@ export const CONFIG_FILE = fileURLToPath(new URL('../config/friendly-fraud-eval-
 export const REPORT_FILE = fileURLToPath(new URL('../reports/kya-friendly-fraud-heldout-3401-3406.json', import.meta.url));
 /** Beside the report, as git names it. */
 export const ATTEMPTS_FILE = 'backend/evaluation/kya/reports/kya-friendly-fraud-heldout-attempts.jsonl';
+/** As git names them; what may change after the calibration. */
+const REPORT_PATH = 'backend/evaluation/kya/reports/kya-friendly-fraud-heldout-3401-3406.json';
+const MAY_CHANGE = Object.freeze(['backend/evaluation/kya/config/friendly-fraud-eval-v1.json', ATTEMPTS_FILE]);
 const fault = (code, message = code) => Object.assign(new Error(message), { code });
 
 /** The plan's section "How the evaluation avoids measuring its own rule", in full. */
@@ -36,8 +45,12 @@ export const DISCLOSURES = Object.freeze([
 export const LIMITS = Object.freeze([
   '`r = 0` is identical by construction: it checks the comparison and is no result.',
   'Agent evidence can never lower the simulated win rate here: evidence that speaks against the purchase changes nothing in either arm.',
-  'A victim without a trace, a stolen key that nobody has reported and friendly fraud are the same purchase to KYA: the simulator draws them from one pool. The rules must get the victims wrong; how many there are is a choice of the plan.',
-  'Two causes can lie behind one key: friendly fraud on a key that is reported compromised is proposed to the operator, whenever the purchase was made. The rule does not ask when the key was stolen, because nothing stored says so. See friendly_fraud/key_reported_before and _after.',
+  'Numbers with `builtIn: true` are fixed by the plan and the rules together and are no measurements: they have no rate and no interval. `builtIn.differing` counts the disputes that did not go as built.',
+  'A victim without a trace, a stolen key that nobody has reported and friendly fraud are each an ordinary, verified purchase, and the rules treat them alike. They must therefore get such victims wrong wherever they propose anybody; how many victims there are is a choice of the plan.',
+  'The causes are not drawn from the same purchases. Stolen and retired keys never belong to the high-volume agent, nor to an agent whose key the plan rotates or revokes. Purchases of that agent are left for plain friendly fraud, untraced victims and complaints about the goods. It reads more pages than one check looks at, so their share of "nobody" is higher than it would be over all purchases, and that of key_retired, and of stolen keys at intake, lower. The shares of "nobody" cannot be compared between causes.',
+  'Friendly fraud on a key that is reported compromised later goes to the operator by rule, whenever the purchase was made: the time of the theft is not stored. That is 6 of 40 in every run; this share is a choice of the simulator. See friendly_fraud/key_reported_before and _after.',
+  'No detector may be trained on this data: parts of the plan give causes away. The number of disputes per key is nearly always nine on a key reported compromised and varies on others, and the purchases of invalid_accepted come after all the others of a run. The rules look at neither.',
+  'A purchase with a stolen key looks like one of the key holder (same shops, amounts and times), and a victim disputes after the same delays as anybody else, unlike in reality.',
   'invalid_accepted is proposed to the platform by a decision about policy (ruling U2), so agreement there shows only that the decision is applied. Refusals of a full reservation list are not played: they need 500 reservations each.',
   'Refused purchases are paid here because the KYA policies are in shadow. With enforcement most of them would not exist.',
   'A purchase refused in a race for the last of a limit ends with nobody offline: the winning reservations carry the same millisecond as the refusal, so what is stored does not say which came first. Live the times differ; ownRows.refusedRaces does not describe that.',
@@ -59,13 +72,30 @@ export function inputsNow() {
   assertSimulatorFrozen();
   return { ...versionsInUse(), files: { ...SIMULATOR_FREEZE, ...Object.fromEntries([...PHRASE_FILES, ...SEALED_FILES].map(f => [f, sha256Of(readBackendFile(f))])) } };
 }
-export function sealOf({ status: _status, seal: _seal, calibration: _calibration, ...values }, inputs) { return sha256Of(canonicalJson({ values, inputs })); }
+/** Over everything in the config, the commit of the calibration included. */
+export function sealOf({ seal: _seal, ...values }, inputs) { return sha256Of(canonicalJson({ values, inputs })); }
 
 const readConfig = (file) => JSON.parse(readFileSync(file, 'utf8'));
-/** After the last seed: the same commit, and nothing changed but the log of the run itself. */
-function assertUnchanged(git, before, incomplete) {
+/** Every attempt there ever was, from the log and its history -> [{ startedAt, commit, outcome }]; `no_end_recorded`: cut off, or still running. A
+ *  number is printed only after the outcome `report_written`: then there is no other attempt. */
+function earlierAttempts({ git, reportFile }) {
+  const file = path.join(path.dirname(reportFile), path.basename(ATTEMPTS_FILE));
+  const lines = [...git.linesEver(ATTEMPTS_FILE), ...(existsSync(file) ? readFileSync(file, 'utf8').split('\n') : [])].filter(l => l.trim() !== '');
+  const attempts = new Map();
+  for (const line of new Set(lines)) {
+    let a;
+    try { a = JSON.parse(line); } catch { throw fault('attempts_log_invalid'); }
+    if (typeof a?.id !== 'string' || typeof a.outcome !== 'string') throw fault('attempts_log_invalid');
+    if (a.outcome === 'report_written') throw fault('held_out_spent');
+    if (a.outcome !== 'started' || !attempts.has(a.id)) attempts.set(a.id, { startedAt: a.startedAt, commit: a.commit, outcome: a.outcome === 'started' ? 'no_end_recorded' : a.outcome });
+  }
+  if (git.everHad(REPORT_PATH)) throw fault('held_out_spent');
+  return [...attempts.values()].sort((a, b) => (a.startedAt < b.startedAt ? -1 : 1));
+}
+/** After the last seed: the same commit, and nothing changed but what the run itself writes. */
+function assertUnchanged(git, before, incomplete, own = []) {
   const now = git.state();
-  if (now.commit !== before.commit || now.changed.some(f => f !== ATTEMPTS_FILE)) throw fault(incomplete, `${incomplete}: tree_changed_during_run; nothing written`);
+  if (now.commit !== before.commit || now.changed.some(f => !own.includes(f))) throw fault(incomplete, `${incomplete}: tree_changed_during_run; nothing written`);
 }
 /** Every cause as often as planned: a missing one must not look like a table without errors. */
 function missingCause(rows) {
@@ -86,7 +116,7 @@ async function playAll({ seeds, purposeOf, minutes, runSeed, incomplete }) {
 }
 
 /** Without `seeds`, with a held-out seed or with `confirmHeldOut` this is the held-out run and all its refusals apply, in this order. */
-export async function runFriendlyFraudEvaluation({ seeds, confirmHeldOut = false, configFile = CONFIG_FILE, reportFile = REPORT_FILE, runSeed = runEpisode, git = createGit(), inputs = inputsNow } = {}) {
+export async function runFriendlyFraudEvaluation({ seeds, confirmHeldOut = false, configFile = CONFIG_FILE, reportFile = REPORT_FILE, runSeed = runEpisode, git = createFarmGit(), inputs = inputsNow } = {}) {
   const heldOutSeeds = [...KYA_K4_SEEDS.held_out];
   const asked = seeds === undefined ? heldOutSeeds : seeds;
   if (!Array.isArray(asked) || !asked.length || new Set(asked).size !== asked.length) throw fault('seeds_invalid');
@@ -95,10 +125,13 @@ export async function runFriendlyFraudEvaluation({ seeds, confirmHeldOut = false
   const config = readConfig(configFile);
   const used = inputs();
   let state = null;
+  let earlier = [];
   if (heldOut) {
-    if (config.status !== 'frozen') throw fault('config_not_frozen');
+    if (config.status !== 'frozen' || !config.calibration?.commit) throw fault('config_not_frozen');
     if (config.seal !== sealOf(config, used)) throw fault('config_hash_changed');
+    if (git.changedSince(config.calibration.commit).some(f => !MAY_CHANGE.includes(f))) throw fault('changed_since_calibration');
     if (existsSync(reportFile)) throw fault('heldout_report_exists');
+    earlier = earlierAttempts({ git, reportFile });
     if (asked.length !== heldOutSeeds.length || !heldOutSeeds.every(s => asked.includes(s))) throw fault('seeds_not_the_held_out_set');
     if (!confirmHeldOut) throw fault('confirm_held_out_missing');
     state = cleanState(git);
@@ -106,24 +139,25 @@ export async function runFriendlyFraudEvaluation({ seeds, confirmHeldOut = false
   for (const s of asked) assertK4Seed(s, purposeOf(s));
   const order = heldOut ? heldOutSeeds : asked;
   const incomplete = heldOut ? 'held_out_incomplete' : 'smoke_incomplete';
+  const startedAt = new Date().toISOString();
+  const id = randomUUID();   // two attempts of the same moment are two
   const run = async () => {
     const rows = await playAll({ seeds: order, purposeOf, minutes: config.minutes, runSeed, incomplete });
     assertControl(rows);
     return {
       version: REPORT_VERSION, kind: heldOut ? 'held_out' : 'smoke', seeds: order, disputes: rows.length, generatedAt: new Date().toISOString(),
       ...tablesOf(rows, { levels: config.recognitionLevels, minimumCell: config.minimumCell }), control: { recognition: 0, identical: true },
-      disclosures: [...DISCLOSURES], limits: [...LIMITS], causes: CAUSES, config, inputs: used, ...(heldOut ? { commit: state.commit } : {})
+      disclosures: [...DISCLOSURES], limits: [...LIMITS], causes: CAUSES, config, inputs: used, ...(heldOut ? { commit: state.commit, attempts: [...earlier, { startedAt, commit: state.commit, outcome: 'this_report' }] } : {})
     };
   };
   if (!heldOut) return run();
 
-  const startedAt = new Date().toISOString();
-  const log = (outcome) => appendFileSync(path.join(path.dirname(reportFile), path.basename(ATTEMPTS_FILE)), `${JSON.stringify({ startedAt, at: new Date().toISOString(), commit: state.commit, outcome })}\n`);
+  const log = (outcome) => appendFileSync(path.join(path.dirname(reportFile), path.basename(ATTEMPTS_FILE)), `${JSON.stringify({ id, startedAt, at: new Date().toISOString(), commit: state.commit, outcome })}\n`);
   log('started');
   let report;
   try {
     report = await run();
-    assertUnchanged(git, state, incomplete);
+    assertUnchanged(git, state, incomplete, [ATTEMPTS_FILE]);
     writeOnce(reportFile, report, 'heldout_report_exists');
   } catch (err) {
     try { log(safeErrorCode(err)); } catch { /* the reason of the failure matters more */ }
@@ -134,14 +168,17 @@ export async function runFriendlyFraudEvaluation({ seeds, confirmHeldOut = false
 }
 
 /** Plays the calibration seeds; when all of them are whole, freezes the config. -> what may be said: no result. */
-export async function calibrate({ configFile = CONFIG_FILE, runSeed = runEpisode, git = createGit(), inputs = inputsNow } = {}) {
+export async function calibrate({ configFile = CONFIG_FILE, runSeed = runEpisode, git = createFarmGit(), inputs = inputsNow } = {}) {
   const config = readConfig(configFile);
   if (config.status !== 'provisional') throw fault('config_already_frozen');
   const state = cleanState(git);
   const seeds = [...KYA_K4_SEEDS.calibration];
-  const rows = await playAll({ seeds, purposeOf: () => 'calibration', minutes: config.minutes, runSeed, incomplete: 'calibration_incomplete' });
+  const incomplete = 'calibration_incomplete';
+  const rows = await playAll({ seeds, purposeOf: () => 'calibration', minutes: config.minutes, runSeed, incomplete });
   assertControl(rows);
-  const next = { ...config, status: 'frozen', calibration: { seeds, at: new Date().toISOString(), commit: state.commit }, seal: sealOf(config, inputs()) };
+  const values = { ...config, status: 'frozen', calibration: { seeds, at: new Date().toISOString(), commit: state.commit } };
+  const next = { ...values, seal: sealOf(values, inputs()) };
+  assertUnchanged(git, state, incomplete);   // the commit it names is the code that ran
   writeFileSync(configFile, `${JSON.stringify(next, null, 2)}\n`);
   return { calibration: 'complete', seeds, disputes: rows.length, status: next.status, seal: next.seal };
 }

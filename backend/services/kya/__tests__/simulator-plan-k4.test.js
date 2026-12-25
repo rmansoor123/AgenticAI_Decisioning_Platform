@@ -93,6 +93,15 @@ describe('nothing but the ground truth tells a cause', () => {
   it('amount: what was charged, for every cause', () => {
     for (const { plan, d } of ALL.slice(0, 5 * DISPUTES_PER_RUN)) for (const id of d.stepIds) expect(d.amountCents).toBe(stepsOf(plan).get(id).amountCents);
   });
+  it('amount: about the same for every cause; only outside_mandate differs, by its definition (over the cap)', () => {
+    const middle = (list) => list.map(x => x.d.amountCents).sort((a, b) => a - b)[Math.floor(list.length / 2)];
+    const { outside_mandate: outside, ...others } = groups;
+    for (const [cause, list] of Object.entries(others)) {
+      expect(Math.abs(mean(list.map(x => x.d.amountCents)) / 3160 - 1), cause).toBeLessThan(0.05);
+      expect(Math.abs(middle(list) / 3100 - 1), cause).toBeLessThan(0.05);
+    }
+    expect(mean(outside.map(x => x.d.amountCents))).toBeGreaterThan(1.5 * 3160);
+  });
   it('network: that of the account\'s card, about the same share for every cause', () => {
     const share = Object.fromEntries(Object.entries(groups).map(([c, list]) => [c, mean(list.map(x => Number(x.d.network === 'visa')))]));
     for (const [cause, s] of Object.entries(share)) expect(Math.abs(s - 0.6), `${cause} ${s}`).toBeLessThan(0.1);   // three of the five invented BINs

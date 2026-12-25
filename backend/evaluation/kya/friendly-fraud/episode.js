@@ -121,7 +121,8 @@ async function playDisputes({ plan, disputes, getDb, clock, setClock, origin, st
 }
 
 /** -> { seed, rows: [{ seed, cause, variant, verdict, intake, end, paired }], ms }. `verdict`: of the evidence as submitted. Refuses a seed that is
- *  not for `purpose` before anything is planned. `planOf`, `replay` and `inspect` (gets what was stored and sent) are for tests. */
+ *  not for `purpose` before anything is planned. It asks for no --confirm-held-out: a caller that says 'held_out' plays those seeds. That
+ *  they are played once is evaluation.js's to see to; nothing else may call this with that purpose. `planOf`, `replay` and `inspect` (gets what was stored and sent) are for tests. */
 export async function runEpisode({ seed, purpose, minutes = EPISODE_MINUTES, planOf = planK4Run, replay = replayKyaPlan, inspect = () => {} }) {
   assertK4Seed(seed, purpose);
   const startedAt = performance.now();

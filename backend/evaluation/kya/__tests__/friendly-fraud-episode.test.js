@@ -48,6 +48,7 @@ describe('one episode', () => {
     for (const a of answers('untraced')) expect(answers('plain')).toContain(a);
     expect(tablesOf(e.rows, { levels: [0, 0.25, 0.5, 1], minimumCell: 20 }).harmful.victimWronglySupported.count).toBeGreaterThan(0);
   });
+  it('what the report calls built in is what the plan and the rules gave', () => expect(tablesOf(e.rows, { levels: [0, 0.25, 0.5, 1], minimumCell: 20 }).builtIn).toEqual({ checked: DISPUTES_PER_RUN, differing: 0 }));
   it('the control holds', () => expect(() => assertControl(e.rows)).not.toThrow());
   it('a planted cause is found, in a row, an event, a log line and an id', () => {
     expect(leaks(['{"disputeId":"PDS-a","note":"friendly_fraud"}', '{"eventId":"PDE-victim-1"}', 'dispute of S-000123 opened', '{"cause":"x"}'])).toHaveLength(4);

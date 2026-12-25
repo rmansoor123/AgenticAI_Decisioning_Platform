@@ -53,7 +53,7 @@ const RACE_PAID_MIN = 4;
  *  `truth`: disputeRef -> { cause, variant }; for the ground truth and the evaluation only;
  *  `keyEvents`: [{ key, agent, reasonCode, day }]; `credentialEvents`: [{ principal, atMs }]; `approved`: the steps whose payment the issuer approves. */
 export function planK4Run({ runId, seed, purpose, minutes, speed, textSet = 'calibration', ...rest }) {
-  assertK4Seed(seed, purpose);
+  assertK4Seed(seed, purpose);   // the purpose is the caller's word: only evaluation.js asks for a confirmation of the held-out seeds
   if (Object.keys(rest).length) throw fault('k4_option_unknown');   // its counts are fixed
   const base = planK2Run({ runId, seed, textSet, ...(minutes === undefined ? {} : { minutes }), ...(speed === undefined ? {} : { speed }), ...K4_K2_COUNTS });
   const rng = createRng(`kya-plan-k4:${seed}`);

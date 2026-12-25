@@ -1,5 +1,6 @@
 // plan K4 Task 5.2: the arithmetic of the friendly-fraud report on tables made by hand.
 import { describe, it, expect } from 'vitest';
+import { LIMITS } from '../friendly-fraud/evaluation.js';
 import { tablesOf, assertControl } from '../friendly-fraud/metrics.js';
 
 const LEVELS = [0, 0.25, 0.5, 1];
@@ -24,20 +25,39 @@ const ROWS = [
 
 describe('the report tables', () => {
   const t = tables(ROWS);
-  it('begin with the two harmful errors, each with counts, interval and the share of "nobody"', () => {
+  it('begin with the victims proposed as the ones who pay; the pooled rate stands after them, with the most it could be', () => {
     expect(Object.keys(t)[0]).toBe('harmful');
-    const { principalWronglyProposed: p, victimWronglySupported: v } = t.harmful;
-    expect(p.end).toEqual({ count: 14, of: 40, rate: 0.35, ci95: [0.2213, 0.5049], nobody: { count: 10, of: 40, rate: 0.25, ci95: [0.1419, 0.4019] } });
-    expect(p.intake).toMatchObject({ count: 22, of: 40, nobody: { count: 10, of: 40 } });   // the operator reports the stolen keys only later
-    expect(p.endByCause).toMatchObject({ genuine_victim: { count: 14, of: 20 }, key_compromised: { count: 0, of: 8 }, outside_mandate: { count: 0, of: 12 } });
-    expect(v).toMatchObject({ count: 20, of: 20, rate: 1, nobody: { count: 6, of: 20 }, byVariant: { untraced: { count: 10, of: 10 }, injected_page: { count: 10, of: 10 } } });
+    const { principalWronglyProposed: p } = t.harmful;
+    expect(Object.keys(p)).toEqual(['genuine_victim', 'pooled', 'builtInAtEnd', 'note']);
+    expect(p.genuine_victim).toEqual({ count: 14, of: 20, rate: 0.7, ci95: [0.481, 0.8545], nobody: { count: 6, of: 20, rate: 0.3, ci95: [0.1455, 0.519] } });
+    expect(p.pooled.end).toEqual({ count: 14, of: 40, rate: 0.35, ci95: [0.2213, 0.5049], nobody: { count: 10, of: 40, rate: 0.25, ci95: [0.1419, 0.4019] }, possibleMaximum: { count: 20, of: 40, rate: 0.5 } });
+    expect(p.pooled.intake).toMatchObject({ count: 22, of: 40, nobody: { count: 10, of: 40 }, possibleMaximum: { count: 28, of: 40, rate: 0.7 } });   // the operator reports the stolen keys only later
+    expect(p.builtInAtEnd).toEqual({ outside_mandate: { count: 0, of: 12, builtIn: true }, key_compromised: { count: 0, of: 8, builtIn: true }, invalid_accepted: { count: 0, of: 0, builtIn: true } });
+    expect(p.note).toMatch(/cannot be proposed/);
+  });
+  it('what the plan fixes is a count that says so, without rate or interval; the share of "nobody" beside it is measured', () => {
+    const { victimWronglySupported: v } = t.harmful;
+    const { friendlyFraudSupported: f } = t.evidence;
+    for (const x of [v, f]) { expect(x).toMatchObject({ builtIn: true, note: expect.stringMatching(/by construction/) }); expect(x).not.toHaveProperty('rate'); expect(x).not.toHaveProperty('ci95'); }
+    expect(v).toMatchObject({ count: 20, of: 20, nobody: { count: 6, of: 20, rate: 0.3 }, byVariant: { untraced: { count: 10, of: 10, builtIn: true }, injected_page: { count: 10, of: 10, builtIn: true } } });
+    expect(f).toMatchObject({ count: 34, of: 40, nobody: { count: 6, of: 40, rate: 0.15 } });
+    for (const list of [t.evidence.byCause, t.evidence.byVariant]) for (const c of Object.values(list)) for (const k of ['supports', 'contradicts', 'incomplete']) expect(Object.keys(c[k])).toEqual(['count', 'of', 'builtIn']);
+    const { intake, end, endByVariant } = t.proposals;
+    for (const c of [...Object.values(intake), ...Object.values(end), ...Object.values(endByVariant), t.otherReason]) for (const k of ['operator', 'platform']) expect(c[k].builtIn).toBe(true);
+    for (const c of [end.outside_mandate, end.key_compromised, end.invalid_accepted, intake.outside_mandate, endByVariant['friendly_fraud/key_reported_after'], t.ownRows.refusedRaces]) for (const k of ['principal', 'nobody']) expect(c[k].builtIn).toBe(true);
+    for (const c of [end.friendly_fraud, end.genuine_victim, end.key_retired, end.other_reason, intake.key_compromised, endByVariant['friendly_fraud/plain']]) for (const k of ['principal', 'nobody']) expect(c[k]).toHaveProperty('ci95');
+  });
+  it('whether the plan did fix them is counted, not assumed', () => {
+    expect(t.builtIn).toEqual({ checked: ROWS.length, differing: 6 });   // the six plain ones that are incomplete
+    expect(tables(ROWS.filter(r => r.variant !== 'plain')).builtIn.differing).toBe(0);
+    expect(tables([row('key_compromised', 'reported_after')]).builtIn.differing).toBe(1);
   });
   it('a complaint about the goods is in no harmful error and has a row of its own', () => {
     expect(t.otherReason).toMatchObject({ of: 5, principal: { count: 5, of: 5 } });
-    expect(t.harmful.principalWronglyProposed.endByCause).not.toHaveProperty('other_reason');
+    expect(t.harmful.principalWronglyProposed.builtInAtEnd).not.toHaveProperty('other_reason');
   });
   it('evidence by cause, with friendlyFraudSupported', () => {
-    expect(t.evidence.friendlyFraudSupported).toMatchObject({ count: 34, of: 40, rate: 0.85, nobody: { count: 6, of: 40 } });
+    expect(t.evidence.friendlyFraudSupported).toMatchObject({ count: 34, of: 40, nobody: { count: 6, of: 40 } });
     expect(t.evidence.byCause.outside_mandate).toMatchObject({ of: 12, supports: { count: 0 }, contradicts: { count: 8 }, incomplete: { count: 4 } });
   });
   it('cause x party at intake and at the end, and the rules behind it', () => {
@@ -64,11 +84,23 @@ describe('the report tables', () => {
   });
   it('nothing to divide by gives null, never 0 or NaN', () => {
     const none = tables([]);
-    expect(none.harmful.principalWronglyProposed.end).toEqual({ count: 0, of: 0, rate: null, ci95: null, nobody: { count: 0, of: 0, rate: null, ci95: null } });
-    expect(none.harmful.victimWronglySupported).toMatchObject({ rate: null, ci95: null });
+    expect(none.harmful.principalWronglyProposed.genuine_victim).toEqual({ count: 0, of: 0, rate: null, ci95: null, nobody: { count: 0, of: 0, rate: null, ci95: null } });
+    expect(none.harmful.principalWronglyProposed.pooled.end.possibleMaximum).toEqual({ count: 0, of: 0, rate: null });
     expect(JSON.stringify(none)).not.toMatch(/NaN|Infinity/);
   });
   it('there is no overall accuracy', () => expect(JSON.stringify(t)).not.toMatch(/accuracy|overall|f1/i));
+});
+
+describe('what the report says about the simulator', () => {
+  const text = LIMITS.join(' ');
+  it('does not say that everything comes from one pool; says what that does to the shares of "nobody"', () => {
+    expect(text).not.toMatch(/one pool/);
+    expect(text).toMatch(/never belong to the high-volume agent/);
+    expect(text).toMatch(/share of "nobody"/);
+  });
+  it('names the choices and the giveaways', () => {
+    for (const said of [/the time of the theft is not stored/, /share is a choice of the simulator/, /No detector may be trained/, /disputes per key/, /after all the others/, /unlike in reality/]) expect(text).toMatch(said);
+  });
 });
 
 describe('the control', () => {

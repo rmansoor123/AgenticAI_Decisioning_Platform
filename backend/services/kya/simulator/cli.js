@@ -136,6 +136,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
   const refuse = (reason) => { err(`refused: ${reason}`); return 1; };
   const k4 = opts.profile === 'k4';
   const k2 = opts.profile === 'k2' || k4;   // K4 is a K2 run with an aftermath
+  let started = null;   // the K4 run whose rows are in the database
+  /** A K4 run that stopped is worth nothing, and its open disputes go on changing: says how to remove it. */
+  const stopped = () => {
+    if (started) err(`run ${started} is not usable; clean up: npm run kya:simulate -- --cleanup ${started}${isKeptRun(started) ? ' --include-kept' : ''}, then npm run payments:simulate -- --cleanup ${started}`);
+    return 1;
+  };
   const planOf = (anchorMs) => (k4 ? planK4Run : k2 ? planK2Run : planRun)({ ...(k4 ? { purpose: k4PurposeOf(opts.seed) } : {}), runId: simRunIdFor(opts.seed, anchorMs), seed: opts.seed, minutes: opts.minutes, speed: opts.speed, ...(opts.commerce ? { commerce: { compressed: true } } : {}) });
   const minute = () => Math.floor(now() / 60000) * 60000;
   if (opts.mode === 'run' && opts.dryRun) {
@@ -191,6 +197,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     const plan = planOf(minute());
     if (Object.values(await countRunRows({ getDb, runId: plan.runId })).some(n => n > 0)) return refuse('run_exists (a run id is one seed and one minute: wait a minute, or clean it up)');
     const stores = createKyaStores({ getDb });
+    if (k4) started = plan.runId;
     if (k2) await storePages({ plan, stores, nowMs: now() });
     const handOvers = k2 ? createHandOvers({ plan, stores, publish: (topic, k, value) => streaming.produce(topic, k, value), clock: now }) : null;
     const startMs = now() + 1000;
@@ -215,17 +222,18 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     const failure = k2 ? failureOfK2(score) : failureOf(score, 'run_incomplete');
     if (failure) err(failure);
     const code = (k2 ? exitCodeOfK2 : exitCodeOf)(score);
-    if (!k4 || code === 1) return code;   // disputes on a run that cannot be scored would say nothing
-    if (resolved.problems.length) { err(`disputes_incomplete: ${counted(problemCounts(resolved.problems))}`); return 1; }
+    if (code === 1) return stopped();
+    if (!k4) return code;   // disputes on a run that cannot be scored would say nothing
+    if (resolved.problems.length) { err(`disputes_incomplete: ${counted(problemCounts(resolved.problems))}`); return stopped(); }
     const { liability } = createKyaStores({ getDb });
     const disputes = await playAftermath({
       plan, disputes: resolved.disputes, truth: plan.truth, desk, cases: () => liability.listByRun(plan.runId, { timeoutMs: RUN_READ_TIMEOUT_MS }), produce: (topic, k, value) => streaming.produce(topic, k, value),
       revoke: createKeyRevoker(plan, { origin, send: httpTransport(origin), now }), now, sleep: d.sleep, dayMs: opts.dayMs, sweepsBefore: st.data.liability.sweeps ?? 0
     });
     out(JSON.stringify({ runId: plan.runId, disputes }));
-    if (Object.keys(disputes.problems).length) { err(`disputes_incomplete: ${counted(disputes.problems)}`); return 1; }
+    if (Object.keys(disputes.problems).length) { err(`disputes_incomplete: ${counted(disputes.problems)}`); return stopped(); }
     return code;
-  } catch (e) { err(`failed: ${safeErrorCode(e)}`); return 1; }
+  } catch (e) { err(`failed: ${safeErrorCode(e)}`); return stopped(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().then((code) => process.exit(code));
