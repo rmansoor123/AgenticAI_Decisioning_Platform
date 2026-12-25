@@ -64,6 +64,7 @@ export function createKyaIngressRouter({ getRuntime, enabled = () => ingressEnab
   router.post('/mandates', handle('submit_mandate'));
   router.post('/mandates/:mandateId/revoke', handle('revoke_mandate'));
   router.post('/checkout', handle('checkout'));
+  router.post('/browse', handle('browse'));
   router.get('/whoami', handle('whoami'));
   router.use((_req, res) => res.status(404).json({ verdict: 'unverified', codes: ['route_unknown'] }));
   // a path that cannot be decoded: Express's own error page would show the path and a stack

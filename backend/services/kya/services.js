@@ -14,8 +14,10 @@ import { PendingCap } from './pending-cap.js';
 import { KyaVerifier } from './verifier.js';
 import { KyaStreamMonitor } from './monitor.js';
 import { loadKybData } from './kyb.js';
+import { PageScanner, SCAN_POLICY_ID } from './page-scan.js';
+import { HijackDetector, HIJACK_CONFIG } from './hijack.js';
 
-export function buildKyaServices({ getDb, secret, origin, config, getStreaming, getRedis, isRedisAvailable, getAudit, simRunTags = false, clock = Date.now, nonceStore = null }) {
+export function buildKyaServices({ getDb, secret, origin, config, getStreaming, getRedis, isRedisAvailable, getAudit, getSafetyRuntime = () => null, simRunTags = false, clock = Date.now, nonceStore = null }) {
   const hasher = createKeyedHasher(secret);
   const stores = createKyaStores({ getDb });
   const publisher = new KyaPublisher({ getStreaming });
@@ -26,6 +28,9 @@ export function buildKyaServices({ getDb, secret, origin, config, getStreaming, 
   const principals = new PrincipalService({ stores, hasher, publisher, clock });
   const mandates = new MandateService({ stores, hasher, publisher, nonceStore: nonces, clock });
   const verifier = new KyaVerifier({ stores, hasher, nonceStore: nonces, rateLimiter, registry, mandates, checkoutRead: createCheckoutRead({ getDb, stores }), publisher, origin, simRunTags, clock });
-  return { verifier, publisher, nonceStore: nonces, rateLimiter, stopRedisReconnect: redis.stop, services: { stores, hasher, registry, principals, mandates } };
+  // The safety runtime is asked at each scan: it can start after KYA, and without it a scan is degraded.
+  const scanner = new PageScanner({ stores, getCascade: () => getSafetyRuntime?.()?.cascade ?? null, getPolicy: () => getSafetyRuntime?.()?.registry?.get(SCAN_POLICY_ID) ?? null, config: HIJACK_CONFIG, clock });
+  const hijack = new HijackDetector({ stores, scanner, config: HIJACK_CONFIG, clock });
+  return { verifier, publisher, nonceStore: nonces, rateLimiter, stopRedisReconnect: redis.stop, services: { stores, hasher, registry, principals, mandates, scanner, hijack } };
 }
 export const createKyaMonitor = ({ stores, streaming }) => new KyaStreamMonitor({ stores, streaming });

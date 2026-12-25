@@ -27,6 +27,7 @@ import { NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js
 import { percentiles } from '../../agents/core/account-security/stats.js';
 import { operatorIdFor, keyRefFor, newRequestId, signatureAgentFor } from './ids.js';
 import { requestEvent } from './events.js';
+import { recordBrowse } from './browse.js';
 import { rateAddress } from './rate-limit.js';
 import { STORE_TIMEOUT_MS, assertTimeoutMs, withTimeout } from './timeouts.js';
 import { INGRESS_BASE, SIM_RUN_HEADER, SIM_RUN_ID_RE, OPERATOR_ID_RE, AGENT_ID_RE, KEY_REF_RE, MANDATE_ID_RE, CODE_RE, errorCode } from './constants.js';
@@ -41,6 +42,7 @@ export const ROUTES = Object.freeze({
   revoke_key: { signer: 'root', standing: 'manage', done: ['key_revoked_now'] },
   submit_mandate: { signer: 'agent', standing: 'agent', done: ['mandate_created', 'mandate_exists'] },
   checkout: { signer: 'agent', standing: 'agent', done: ['reservation_ok', 'reservation_existing'] },
+  browse: { signer: 'agent', standing: 'agent', done: ['browse_recorded'] },
   whoami: { signer: 'agent', standing: 'agent', done: null },
   revoke_mandate: { signer: 'principal', standing: null, done: ['mandate_revoked_now', 'mandate_already_revoked'] }
 });
@@ -95,7 +97,7 @@ export class KyaVerifier {
     const headerRun = this.simRunTags && typeof runHeader === 'string' && SIM_RUN_ID_RE.test(runHeader) ? runHeader : null;
     const ctx = {
       route, requestId, address, headerRun, codes: [], acted: false, limited: false, parsed: null, key: null, keyRef: null, operator: null, agent: null, signer: null,
-      ref: null, mandateId: null, reservationId: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
+      ref: null, mandateId: null, reservationId: null, pageIds: null, amountCents: null, currency: null, runId: headerRun, simulated: headerRun !== null
     };
     try {
       const body = receivedBody(request);
@@ -118,7 +120,7 @@ export class KyaVerifier {
       requestId, ts: new Date(nowMs).toISOString(), route, verdict, codes, keyId: ctx.parsed?.keyid ?? null, keyRef: ctx.keyRef,
       nonceHash: ctx.parsed ? this._nonceHash(ctx.parsed) : null, created: ctx.parsed?.created ?? null, expires: ctx.parsed?.expires ?? null,
       components: ctx.parsed?.components ?? null, operatorId: ctx.operator?.operatorId ?? ctx.signer?.operatorId ?? null, agentId: ctx.agent?.agentId ?? ctx.signer?.agentId ?? null, mandateId: ctx.mandateId, reservationId: ctx.reservationId,
-      ref: ctx.ref, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
+      ref: ctx.ref, pageIds: ctx.pageIds ?? undefined, httpStatus: HTTP[verdict], verifyMs, runId: ctx.runId, simulated: ctx.simulated
     };
     this._count(verdict, codes, verifyMs);
     // Only the wait is bounded: a write that is still running may be stored after it was counted as failed.
@@ -242,6 +244,7 @@ export class KyaVerifier {
     ctx.ref = r.ref ?? null;
     if (r.mandateId) ctx.mandateId = r.mandateId;
     if (r.reservationId) ctx.reservationId = r.reservationId;
+    if (r.pageIds) ctx.pageIds = r.pageIds;   // on the row only: requestEvent does not list them
     if (Number.isSafeInteger(r.amountCents)) ctx.amountCents = r.amountCents;
     if (typeof r.currency === 'string') ctx.currency = r.currency;
   }
@@ -264,6 +267,7 @@ export class KyaVerifier {
         read: (mandateId) => this.checkoutRead({ keyId: ctx.parsed.keyid, agentId: ctx.key.agentId, operatorId: ctx.key.operatorId, mandateId }),
         recheck: (rows) => this._recheck(ctx, spec, params, ctx.parsed, rows)
       });
+      case 'browse': return recordBrowse({ agent: ctx.agent, body: json });
       case 'whoami': return { codes: [], ref: ctx.agent.agentId };
       default: throw fault('route_unknown');
     }

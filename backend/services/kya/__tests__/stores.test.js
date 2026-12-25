@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { createKyaStores, createCheckoutRead, whitelistRow, STORE_FIELDS, KyaStore } from '../stores.js';
 import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
+import { db_ops_pg } from '../../../shared/common/database-pg.js';
 
 describe('KYA stores', () => {
   it('cover the six K1 registry/log tables and the three K2 tables (ground truth has its own module, simulator only)', () => {
@@ -154,6 +155,9 @@ describe('KYA stores', () => {
 });
 
 describe('the read of a checkout', () => {
+  it('the Postgres db has `raw`: without it every checkout would go back to four reads, and nothing would say so', () => {
+    expect(typeof db_ops_pg.raw).toBe('function');
+  });
   const IDS = { keyId: 'k', agentId: 'KAG-A', operatorId: 'KOP-A', mandateId: 'KMD-A' };
   const EMPTY = { key_row: null, agent_row: null, operator_row: null, mandate_row: null };
   const over = (raw, options = {}) => { const db = { ...fakeQueryDb(), raw }; const getDb = () => db; return createCheckoutRead({ getDb, stores: createKyaStores({ getDb }), ...options }); };

@@ -262,6 +262,17 @@ describe('standing that changes during a request', () => {
     expect(await rowOf(w, forged)).toMatchObject({ agentId: null, operatorId: null, keyRef: null });
     expect(await spent()).toBe(0);
   });
+  it('the same on a route without a lock: whoami with a failing operator read names both, its replay neither', async () => {
+    await fresh();
+    const real = w.db.getById;
+    w.db.getById = async (t, ...rest) => { if (t === 'kya_operators') throw new Error('down'); return real(t, ...rest); };
+    let r; try { r = await whoami(); } finally { w.db.getById = real; }
+    expect(outcome(r)).toEqual(['unverified', ['dependency_unavailable']]);
+    expect(await rowOf(w, r)).toMatchObject({ agentId: a.agentId, operatorId: a.opId, keyRef: a.keyRef });
+    const copy = await w.resend(r.sent);
+    expect(outcome(copy)).toEqual(['invalid', ['replay']]);
+    expect(await rowOf(w, copy)).toMatchObject({ agentId: null, operatorId: null, keyRef: null });
+  });
   it('without a claim of the nonce a checkout names nobody', async () => {
     await fresh();
     atClaim = () => { throw new Error('down'); };
