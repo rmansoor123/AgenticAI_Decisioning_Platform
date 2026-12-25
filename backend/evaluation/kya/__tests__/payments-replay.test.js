@@ -50,7 +50,8 @@ describe('the replay with Payments', () => {
       const row = rows.get(s.checkoutId); const base = plain.get(eventId);
       expect(base).toBeTruthy();
       if (!row) { expect(s.agentTrust).not.toHaveProperty('behaviourRisk'); continue; }
-      expect(s.agentTrust.behaviourRisk).toBe(Number(Math.max(...Object.values(row.families).map(f => f.value)).toFixed(4)));
+      expect(s.agentTrust.behaviourRisk).toBe(Number(row.families.testing.value.toFixed(4)));   // the only family that one checkout can judge (ruling S28)
+      expect(Object.keys(row.families).filter(f => row.families[f].groupUnknown)).toEqual(['scalping', 'promo_abuse', 'reselling']);
       expect(s.agentTrust.operatorReputation).toBe(row.operatorReputation);
       expect(s.value - base.value).toBeGreaterThanOrEqual(0);
       expect(s.value - base.value).toBeLessThanOrEqual(15);

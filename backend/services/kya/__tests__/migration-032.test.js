@@ -5,6 +5,7 @@ import { readFileSync } from 'fs';
 import migration, { TABLES, INDEXES, GIN_INDEXES } from '../../../shared/common/migrations/032-kya-behaviour.js';
 import { TABLES as K1_TABLES } from '../../../shared/common/migrations/030-kya-identity.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaTable, isMissingKyaK2Table } from '../tables.js';
+import { createBehaviourStores } from '../behaviour/stores.js';
 import { KYA_K3_TABLES, isMissingK3Table } from '../k3-tables.js';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -13,21 +14,37 @@ const names = (sql, re) => [...sql.matchAll(re)].map(m => m[1]).sort();
 const TABLE_RE = /CREATE TABLE IF NOT EXISTS (\w+)/g;
 const INDEX_RE = /CREATE INDEX IF NOT EXISTS (\w+)/g;
 
+/** A field of `data`, or the table's own column. */
+const pgColumn = (f) => (f === 'created_at' ? f : `(data->>'${f}')`);
+
 describe('migration 032', () => {
   const pg = read('../../../shared/common/migrations/032-kya-behaviour.pg.sql');
   const jsRun = (step) => { const run = []; migration[step]({ exec: (s) => run.push(s) }); return run.join('\n'); };
   it('the Postgres file holds the DDL of all three tables and every index, idempotent', () => {
     expect(TABLES).toEqual({ kya_behaviour: 'behaviour_id', kya_campaigns: 'campaign_id', kya_reputation_events: 'event_id' });
     for (const [t, pk] of Object.entries(TABLES)) expect(pg).toContain(`CREATE TABLE IF NOT EXISTS ${t} (\n    ${pk} TEXT PRIMARY KEY,\n    data JSONB NOT NULL DEFAULT '{}',\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n    updated_at TIMESTAMPTZ\n);`);
-    for (const [t, s, fs] of INDEXES) expect(pg).toContain(`CREATE INDEX IF NOT EXISTS idx_${t}_${s} ON ${t} (${fs.map(f => `(data->>'${f}')`).join(', ')});`);
+    for (const [t, s, fs] of INDEXES) expect(pg).toContain(`CREATE INDEX IF NOT EXISTS idx_${t}_${s} ON ${t} (${fs.map(pgColumn).join(', ')});`);
     for (const [t, s, f] of GIN_INDEXES) expect(pg).toContain(`CREATE INDEX IF NOT EXISTS idx_${t}_${s} ON ${t} USING GIN ((data->'${f}'));`);
     expect(pg).not.toMatch(/\b(DROP|ALTER|DELETE|TRUNCATE)\b/i);
     expect(pg).not.toMatch(/CREATE (TABLE|INDEX) (?!IF NOT EXISTS)/);
     expect(INDEXES.map(([t, s]) => `${t}.${s}`)).toEqual([
-      ...['ts', 'operator', 'run', 'request'].map(s => `kya_behaviour.${s}`), 'kya_campaigns.operator', 'kya_campaigns.status',
+      ...['ts', 'operator', 'run', 'request', 'operator_created', 'operator_ts'].map(s => `kya_behaviour.${s}`), 'kya_campaigns.operator', 'kya_campaigns.status',
       ...['ts', 'operator', 'run'].map(s => `kya_reputation_events.${s}`)
     ]);
     expect(GIN_INDEXES).toEqual([['kya_campaigns', 'run_ids', 'runIds']]);
+  });
+  it('the farm job\'s two reads of kya_behaviour have an index of just their expressions', async () => {
+    const asked = [];
+    const db = { query: async (_t, where) => { asked.push(where); return []; }, raw: async (sql) => { asked.push(sql); return []; } };
+    const { behaviour } = createBehaviourStores(() => db);
+    await behaviour.listByOperatorInRun('KOP-AAAAAAAAAAAAAAAA', null, '2026-12-24T00:00:00.000Z', 10);
+    await behaviour.operatorIdsSince(null, '2026-12-24T00:00:00.000Z', { from: 'KOP-A' });
+    const [rows, operators] = asked;
+    const order = /ORDER BY (\w+) DESC LIMIT/.exec(read('../../../shared/common/database-pg.js').split('async query(')[1])[1];   // query() has its own order
+    expect(rows).toContain("data->>'operatorId' = ?");
+    expect(pg).toContain(`idx_kya_behaviour_operator_created ON kya_behaviour ((data->>'operatorId'), ${order});`);   // read backwards: the newest first
+    expect(operators).toMatch(/SELECT DISTINCT data->>'operatorId' .* data->>'ts' >= \? AND data->>'operatorId' >= \? .*ORDER BY 1/);
+    expect(pg).toContain("idx_kya_behaviour_operator_ts ON kya_behaviour ((data->>'operatorId'), (data->>'ts'));");
   });
   it('init-postgres.sql holds the same statements, after the 031 block', () => {
     const init = read('../../../shared/common/init-postgres.sql');

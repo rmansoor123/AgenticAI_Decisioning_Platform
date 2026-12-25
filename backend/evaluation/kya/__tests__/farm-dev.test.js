@@ -1,6 +1,6 @@
 // plan K3 Task 2b: what the development measurements count, on hand-made farms, and the seeds they refuse.
 import { describe, it, expect } from 'vitest';
-import { DEVELOPMENT_SEEDS, CONFIRMATION_SEEDS, assertDevelopmentSeeds, farmsOverTime, judge, labelledRowsOf, loadRuleConfigs, main, neighboursOf, summaryOf, tableOf } from '../farm-dev.js';
+import { DEVELOPMENT_SEEDS, CONFIRMATION_SEEDS, assertDevelopmentSeeds, farmsOverTime, judge, labelOf, labelledRowsOf, loadRuleConfigs, main, neighboursOf, summaryOf, tableOf } from '../farm-dev.js';
 import { KYA_EVAL_ANCHOR } from '../seeds.js';
 import { farmConfigOf } from '../../../agents/core/agent-identity/farm-detect.js';
 import { keyOf, rowsOf } from '../../../agents/core/agent-identity/__tests__/behaviour-helpers.js';
@@ -38,7 +38,8 @@ describe('what is counted', () => {
     expect(of(farmOf(...people('g1', 3), ...people('g2', 3)))).toMatchObject({ right: 0, found: 0, memberPrecision: 1 }));
   it('honest groups are charged with all their flagged people, by kind', () => {
     const s = of(farmOf(...people('g1', 5)), farmOf(...people('g3', 3)));
-    expect(s).toMatchObject({ farms: 2, right: 1, precision: 0.5, honestCheckouts: 8, honestFlagged: 3 });
+    expect(s).toMatchObject({ farms: 2, right: 1, precision: 0.5, honestCheckouts: 8, honestFlagged: 3, honestTouched: 6, honestTouchedShare: 0.75 });   // the whole group of a flagged person: its other checkouts are linked to a farm
+    expect(tableOf(s)).toContain('checkouts of touched honest groups 6/8 (0.75)');
     expect(s.perKind.office).toEqual({ groups: 1, touched: 1, checkouts: 6, flaggedCheckouts: 3 });
     expect(tableOf(s)).toContain('| office | 1 | - |');
   });
@@ -63,14 +64,25 @@ describe('the neighbours of a rule', () => {
     const rule = loadRuleConfigs();
     const all = [...neighboursOf(rule)];
     const values = Object.values(rule.behaviour.families).flat().reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(all).toHaveLength(2 * values + 3);
+    expect(all).toHaveLength(2 * values + 5);
     for (const n of all) { expect(n.to, n.name).not.toBe(n.from); expect(() => farmConfigOf(n.farm, n.behaviour)).not.toThrow(); }
     expect(all.filter(n => n.name === 'testing[0].instruments_per_device').map(n => n.to)).toEqual([4, 6]);
     expect(all.filter(n => n.name === 'minPrincipals').map(n => n.to)).toEqual([4]);
+    expect(all.filter(n => n.name === 'minInstrumentsTried').map(n => n.to)).toEqual([1, 3]);
   });
 });
 
 describe('one seed', () => {
+  it('a checkout without an answer of the issuer is neither declined nor approved', () => {
+    const plan = { labels: [{ stepId: 's1', kind: 'office', groupId: 'g1' }, { stepId: 's2', kind: 'x' }] };
+    const outcomes = [{ requestId: 'r1', stepId: 's1' }, { requestId: 'r2', stepId: 's2' }];
+    const stored = (n) => ({ requestId: `r${n}`, checkoutId: `c${n}`, features: {}, families: {}, decision: {} });
+    const of = (payCheckouts) => labelOf(plan, { outcomes, payCheckouts, behaviour: [stored(1), stored(2)] });
+    expect(of([{ checkoutId: 'c1', issuer: { decision: 'declined' } }, { checkoutId: 'c2', issuer: { decision: 'approved' } }])).toEqual([
+      { row: { requestId: 'r1', checkoutId: 'c1', declined: true }, kind: 'office', groupId: 'g1' }, { row: { requestId: 'r2', checkoutId: 'c2', declined: false }, kind: 'base', groupId: null }]);
+    expect(of([{ checkoutId: 'c1' }, { checkoutId: 'c2', issuer: { decision: null } }]).map(l => l.row.declined)).toEqual([null, null]);
+    expect(of([]).map(l => l.row.declined)).toEqual([null, null]);
+  });
   it('gives the stored rows with the issuer\'s answers, and tells the base plan from the commerce plan', async () => {
     const rows = await labelledRowsOf(DEVELOPMENT_SEEDS[0]);
     expect(rows.length).toBeGreaterThan(500);

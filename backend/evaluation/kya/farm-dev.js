@@ -44,11 +44,15 @@ export async function labelledRowsOf(seed) {
   const plan = planK2Run({ runId: simRunIdFor(seed, ANCHOR_MS), seed, minutes: 10, commerce: {} });
   const r = await replayKyaPlan(plan, { anchorMs: ANCHOR_MS, k2: true, payments: true });
   if (r.payProblems.length || r.behaviour.some(b => b.status !== 'ok')) throw fault('replay_incomplete');
+  return labelOf(plan, r);
+}
+/** `declined` is null for a checkout that the issuer has not answered. */
+export function labelOf(plan, r) {
   const stepOf = new Map(r.outcomes.map(o => [o.requestId, o.stepId]));
-  const labelOf = new Map(plan.labels.map(l => [l.stepId, l]));
+  const labels = new Map(plan.labels.map(l => [l.stepId, l]));
   const answerOf = new Map(r.payCheckouts.map(c => [c.checkoutId, c.issuer?.decision]));
   return r.behaviour.map((b) => {
-    const label = labelOf.get(stepOf.get(b.requestId));
+    const label = labels.get(stepOf.get(b.requestId));
     const decision = answerOf.get(b.checkoutId);
     const { features: _f, families: _m, decision: _d, ...stored } = b;   // of the rule that ran in the replay, not of the one measured
     return { row: { ...stored, declined: typeof decision === 'string' ? decision === 'declined' : null }, kind: label.groupId === undefined ? BASE : label.kind, groupId: label.groupId ?? null };
@@ -120,11 +124,13 @@ export function summaryOf(results) {
     }];
   }));
   const bad = groups.filter(g => g.farm); const honest = groups.filter(g => !g.farm && g.kind !== BASE);
+  const touched = honest.filter(g => g.touched);   // groups with at least one flagged person
   return {
     seeds: results.length, farms: commerce.length, right: commerce.filter(f => f.right).length, precision: ratio(commerce.filter(f => f.right).length, commerce.length),
     malicious: bad.length, found: bad.filter(g => g.found).length, recall: ratio(bad.filter(g => g.found).length, bad.length),
     memberPrecision: ratio(sum(commerce, f => f.farmMembers), sum(commerce, f => f.size)), memberRecall: ratio(sum(bad, g => g.named), sum(bad, g => g.members.size)),
     honestCheckouts: sum(honest, g => g.checkouts), honestFlagged: sum(honest, g => g.flaggedCheckouts), honestFlaggedShare: ratio(sum(honest, g => g.flaggedCheckouts), sum(honest, g => g.checkouts)),
+    honestTouched: sum(touched, g => g.checkouts), honestTouchedShare: ratio(sum(touched, g => g.checkouts), sum(honest, g => g.checkouts)),
     baseFarms: farms.length - commerce.length, perKind
   };
 }
@@ -135,7 +141,7 @@ export function tableOf(s) {
   const line = (cells) => `| ${cells.join(' | ')} |`;
   return [
     `farms ${s.farms}, right ${s.right}: precision ${s.precision}; malicious groups ${s.malicious}, found ${s.found}: recall ${s.recall}`,
-    `members: precision ${s.memberPrecision}, recall ${s.memberRecall}; honest checkouts flagged ${s.honestFlagged}/${s.honestCheckouts} (${s.honestFlaggedShare}); farms in base traffic ${s.baseFarms}`,
+    `members: precision ${s.memberPrecision}, recall ${s.memberRecall}; honest checkouts flagged ${s.honestFlagged}/${s.honestCheckouts} (${s.honestFlaggedShare}), checkouts of touched honest groups ${s.honestTouched}/${s.honestCheckouts} (${s.honestTouchedShare}); farms in base traffic ${s.baseFarms}`,
     line(['kind', 'groups', 'found', 'recall', 'member recall', 'hours p50', 'hours p90', 'groups flagged', 'checkouts flagged']), line(Array(9).fill('---')),
     ...Object.entries(s.perKind).map(([kind, k]) => line([kind, k.groups, k.found ?? '-', k.recall ?? '-', k.memberRecall ?? '-', n1(k.hoursP50), n1(k.hoursP90), k.touched, `${k.flaggedCheckouts}/${k.checkouts}`]))
   ].join('\n');
@@ -155,6 +161,7 @@ export function* neighboursOf({ farm, behaviour }) {
     b.windowMinutes.sale = moved(b.windowMinutes.sale, by);
     yield { name: 'windowMinutes.sale', from: behaviour.windowMinutes.sale, to: b.windowMinutes.sale, farm, behaviour: b };
   }
+  for (const by of [0.8, 1.2]) yield { name: 'minInstrumentsTried', from: farm.minInstrumentsTried, to: moved(farm.minInstrumentsTried, by), farm: { ...farm, minInstrumentsTried: moved(farm.minInstrumentsTried, by) }, behaviour };
   yield { name: 'minPrincipals', from: farm.minPrincipals, to: moved(farm.minPrincipals, 1.2), farm: { ...farm, minPrincipals: moved(farm.minPrincipals, 1.2) }, behaviour };
 }
 

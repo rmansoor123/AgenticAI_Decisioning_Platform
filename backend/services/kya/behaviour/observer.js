@@ -32,8 +32,9 @@ function checkPurchase(p) {
   if (!isIsoTs(p?.ts) || ![p.instrument, p.issuerRange, p.device, p.destination].every(isText) || !Number.isSafeInteger(p.units) || p.units < 1 || typeof p.resale !== 'boolean') throw fault('purchase_invalid');
   return p;
 }
-/** The highest family evidence, 0-1. */
-const riskOf = (families) => Number(Math.max(...Object.values(families).map(f => f.value)).toFixed(4));
+/** The highest evidence of the families that one checkout can judge, 0-1. The others are the farm job's (ruling S28): what
+ *  tells a farm from an honest group order is unknown here. */
+const riskOf = (families) => Number(Math.max(0, ...Object.values(families).filter(f => f.groupUnknown !== true).map(f => f.value)).toFixed(4));
 const NO_FACTS = Object.freeze({ answered: null, declined: null, operatorReputation: null });
 const unavailable = (reason) => ({ status: 'unavailable', reason });
 

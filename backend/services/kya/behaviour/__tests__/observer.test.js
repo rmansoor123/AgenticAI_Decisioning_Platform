@@ -31,7 +31,23 @@ describe('a verified checkout', () => {
       counterpartyKey: HASHER.hash('counterparty', MERCHANT), amountCents: 100, units: 2, resale: true, principalNew: true, operatorReputation: 0, codes: [], status: 'ok', model: null, farmId: null,
       decision: { base: 'allow', would: 'allow', raised: false, mode: 'shadow', reasons: [] }, runId: RUN, simulated: true
     });
-    expect(answer.behaviourRisk).toBe(Number(Math.max(...Object.values(row.families).map(f => f.value)).toFixed(4)));
+    expect(answer.behaviourRisk).toBe(Number(row.families.testing.value.toFixed(4)));
+  });
+  it('a family that only the farm job can judge is marked on the row and adds nothing to the number (ruling S28)', async () => {
+    // six people buy what sells on, with one code, on one device: live it looks like three families at full value
+    const w = await k3World();
+    let answer; let first;
+    for (let i = 0; i < 6; i++) {
+      const mandateId = await w.addMandate({ name: `buyer${i}`, cap: 1000000, principalHash: HASHER.hash('principal', `buyer ${i}`) });
+      const c = await w.make({ mandateId, row: { promoKey: HASHER.hash('promo', RAW.promo) } });
+      answer = await w.ask(c, { resale: true });
+      first ??= [c, answer];
+    }
+    const { families } = w.behaviour().at(-1);
+    for (const f of ['scalping', 'promo_abuse', 'reselling']) expect(families[f], f).toMatchObject({ value: 1, groupUnknown: true });
+    expect(families.testing).toEqual({ value: 0, met: false });
+    expect(answer.behaviourRisk).toBe(0);
+    expect(await w.ask(first[0], { resale: true })).toEqual(first[1]);   // answered from the stored row by the same rule
   });
   it('the operator\'s stored reputation is the second number', async () => {
     const w = await k3World();

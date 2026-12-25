@@ -7,7 +7,7 @@
     { "id": "kya_mandate_headroom", "description": "Share of the mandate left after this purchase; the signal rises from 0 at 0.1 to 1 at 0; null when unknown" },
     { "id": "kya_operator_standing", "description": "Standing of the agent's operator: active 0, restricted 0.5, not active 1; null when unknown" },
     { "id": "kya_hijack_signal", "description": "Hijack level 0-3; the signal is level / 3" },
-    { "id": "kya_behaviour_risk", "description": "How far the agent's recent purchases match a known abuse pattern, 0-1; absent when not observed" },
+    { "id": "kya_behaviour_risk", "description": "How far the agent's recent purchases match a known abuse pattern, 0-1; absent when not observed. Only patterns that a single checkout can judge count: today card testing. Scalping, promotion abuse and reselling depend on what a whole group of people shares; they add nothing here and are decided by the farm job" },
     { "id": "kya_operator_reputation", "description": "1 - reputation / 100 of the agent's operator, 0 when it is unrated; absent when not observed" }
   ]
 }

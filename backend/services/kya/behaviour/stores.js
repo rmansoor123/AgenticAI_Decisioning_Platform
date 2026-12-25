@@ -65,7 +65,7 @@ const SHAPES = Object.freeze({
   kya_behaviour: {
     behaviourId: isBehaviourId, requestId: matches(REQUEST_ID_RE), checkoutId: matches(AGENT_CHECKOUT_ID_RE), ts: isTime,
     operatorId: isOperatorId, agentId: isAgentId, keyRef: matches(KEY_REF_RE), amountCents: isAmount, units: wholeUpTo(100000),
-    resale: isBool, principalNew: isBool, features: featureValues(RAW_IDS), families: recordOf(FAMILIES, objectOf({ value: isShare, met: isBool })),
+    resale: isBool, principalNew: isBool, features: featureValues(RAW_IDS), families: recordOf(FAMILIES, objectOf({ value: isShare, met: isBool, groupUnknown: isBool })),
     operatorReputation: isShare, codes: listOf(oneOf(BEHAVIOUR_CODES)), featuresVersion: isVersion, status: oneOf(BEHAVIOUR_STATUSES),
     model: objectOf({ status: oneOf(MODEL_STATUSES), score: isShare, band: oneOf(MODEL_BANDS), version: isVersion }),
     farmId: isFarmId,
@@ -75,7 +75,7 @@ const SHAPES = Object.freeze({
   kya_campaigns: {
     campaignId: isFarmId, status: oneOf(CAMPAIGN_STATUSES), operatorId: isOperatorId, agentIds: listOf(isAgentId),
     members: listOf(matches(keyRe('principal'))), infrastructure: listOf(isInfraEntry), families: listOf(oneOf(FAMILIES)),
-    evidence: objectOf({ memberCount: isCount, families: recordOf(FAMILIES, isShare), features: featureValues(RAW_IDS) }),
+    evidence: objectOf({ memberCount: isCount, families: recordOf(FAMILIES, objectOf({ pattern: wholeUpTo(99), values: featureValues(RAW_IDS) })), features: featureValues(RAW_IDS) }),
     crossOperatorLinks: isCount, checkoutCount: isCount, firstSeenAt: isTime, lastSeenAt: isTime,
     closedReason: oneOf(CAMPAIGN_CLOSED_REASONS), supersededBy: isFarmId, originId: isFarmId, pastMembers: listOf(matches(keyRe('principal'))), owedUntil: isTime, version: isVersion, keyId: matches(/^[0-9a-f]{8}$/),
     runIds: listOf(isRunId), runId: isRunId

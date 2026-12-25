@@ -11,6 +11,8 @@ CREATE INDEX IF NOT EXISTS idx_kya_behaviour_ts ON kya_behaviour ((data->>'ts'))
 CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator ON kya_behaviour ((data->>'operatorId'));
 CREATE INDEX IF NOT EXISTS idx_kya_behaviour_run ON kya_behaviour ((data->>'runId'));
 CREATE INDEX IF NOT EXISTS idx_kya_behaviour_request ON kya_behaviour ((data->>'requestId'));
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator_created ON kya_behaviour ((data->>'operatorId'), created_at);
+CREATE INDEX IF NOT EXISTS idx_kya_behaviour_operator_ts ON kya_behaviour ((data->>'operatorId'), (data->>'ts'));
 CREATE TABLE IF NOT EXISTS kya_campaigns (
     campaign_id TEXT PRIMARY KEY,
     data JSONB NOT NULL DEFAULT '{}',

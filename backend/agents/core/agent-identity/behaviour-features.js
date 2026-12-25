@@ -101,21 +101,26 @@ export function behaviourFeatures(input) {
 
 export const toVector = (raw) => BEHAVIOUR_FEATURE_IDS.map(id => (Number.isFinite(raw?.[id]) ? raw[id] : DEFS.missing));
 
+/** The smallest value / threshold of some conditions. */
+const lowestOf = (raw) => (conditions) => Math.min(...conditions.map(([id, min]) => (Number.isFinite(raw?.[id]) ? raw[id] / min : 0)));
+
 /** How far each abuse family is met at one checkout. A family has one or more patterns; a pattern is met when all its conditions
  *  are, and its value is the smallest of their value / threshold, clipped to 1; the family has the best pattern's. A missing value
  *  counts as 0. Only a missing group count is left out of `value`, and keeps the pattern from being met: a single checkout can
- *  have the value 1 and still not be `met`, because only the farm job sees the group. */
+ *  have the value 1 and still not be `met`, because only the farm job sees the group. A family with such a condition is
+ *  `groupUnknown`, whatever its other patterns say (ruling S28): its value is no evidence, the farm job decides it. */
 export function familyEvidence(raw, config) {
   const { families } = assertBehaviourConfig(config);
-  const ratio = ([id, min]) => (Number.isFinite(raw?.[id]) ? raw[id] / min : 0);
+  const lowest = lowestOf(raw);
   const unknownGroup = ([id]) => GROUP_COUNTS.includes(id) && !Number.isFinite(raw?.[id]);
-  const lowest = (conditions) => Math.min(...conditions.map(ratio));
   return Object.fromEntries(FAMILIES.map((name) => {
     const patterns = families[name].map(Object.entries);
     const value = Math.max(...patterns.map(p => lowest(p.filter(c => !unknownGroup(c)))));
-    return [name, { value: Math.min(1, value), met: patterns.some(p => lowest(p) >= 1) }];
+    return [name, { value: Math.min(1, value), met: metPatternOf(raw, name, config) >= 0, ...(patterns.flat().some(unknownGroup) && { groupUnknown: true }) }];
   }));
 }
+/** The index of the family's first pattern that these values meet, or -1. */
+export const metPatternOf = (raw, family, config) => assertBehaviourConfig(config).families[family].findIndex(p => lowestOf(raw)(Object.entries(p)) >= 1);
 
 /** For every row (sorted by ts) the distinct members under the row's own key in the window that ends at the row; rows of the
  *  same instant see each other. No entry where the row has no key. */

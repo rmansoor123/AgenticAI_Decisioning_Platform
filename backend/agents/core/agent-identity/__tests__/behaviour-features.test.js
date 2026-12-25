@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import {
   BEHAVIOUR_VERSION, BEHAVIOUR_FEATURE_IDS, assertBehaviourConfig, behaviourFeatures, counterInputOf, counterPlan, countsOfRows,
-  factsOfRows, familyEvidence, toVector
+  factsOfRows, familyEvidence, metPatternOf, toVector
 } from '../behaviour-features.js';
 import { MemoryCounterStore } from '../../../../evaluation/shared/memory-counter-store.js';
 import { BEHAVIOUR, rawConfig, rowsOf, shuffled } from './behaviour-helpers.js';
@@ -134,21 +134,35 @@ describe('familyEvidence', () => {
     ]
   };
   const patterns = Object.entries(PATTERNS).flatMap(([family, list]) => list.map((at, i) => [family, i, at]));
+  const needsGroup = (family) => PATTERNS[family].some(p => 'shared_destinations' in p);
   const conditions = patterns.flatMap(([family, i, at]) => Object.keys(at).map(id => [family, i, id, at]));
   it('the config holds these patterns', () => expect(BEHAVIOUR.families).toEqual(PATTERNS));
   it.each(patterns)('%s, pattern %i, is met when every condition is equal to its threshold', (family, _, at) =>
-    expect(familyEvidence(at, BEHAVIOUR)[family]).toEqual({ value: 1, met: true }));
+    expect(familyEvidence({ shared_destinations: 0, ...at }, BEHAVIOUR)[family]).toEqual({ value: 1, met: true }));
   it.each(conditions)('%s, pattern %i, is not met with %s just below, or missing', (family, _, id, at) => {
     const below = familyEvidence({ ...at, [id]: at[id] - 0.001 }, BEHAVIOUR)[family];
     expect(below.met).toBe(false);
     expect(below.value).toBeGreaterThan(0.99);
     expect(below.value).toBeLessThan(1);
-    expect(familyEvidence({ ...at, [id]: null }, BEHAVIOUR)[family]).toEqual({ value: id === 'shared_destinations' ? 1 : 0, met: false });
+    expect(familyEvidence({ ...at, [id]: null }, BEHAVIOUR)[family]).toEqual({ value: id === 'shared_destinations' ? 1 : 0, met: false, ...(needsGroup(family) && !Number.isFinite({ ...at, [id]: null }.shared_destinations) && { groupUnknown: true }) });
   });
   it('a count of the group that is not known is left out of the value, but the family is not met', () => {
     const [pattern] = PATTERNS.promo_abuse;
-    expect(familyEvidence({ ...pattern, promo_principals: 2, shared_destinations: null }, BEHAVIOUR).promo_abuse).toEqual({ value: 0.5, met: false });
+    expect(familyEvidence({ ...pattern, promo_principals: 2, shared_destinations: null }, BEHAVIOUR).promo_abuse).toEqual({ value: 0.5, met: false, groupUnknown: true });
     expect(familyEvidence({ ...pattern, shared_destinations: 0 }, BEHAVIOUR).promo_abuse).toEqual({ value: 0, met: false });
+  });
+  it('a family with a condition on the unknown group says so, also when another of its patterns is met', () => {
+    const live = familyEvidence({ ...PATTERNS.testing[0], ...PATTERNS.scalping[1], shared_destinations: null }, BEHAVIOUR);
+    expect(Object.keys(live).filter(f => live[f].groupUnknown)).toEqual(['scalping', 'promo_abuse', 'reselling']);
+    expect(live.scalping).toEqual({ value: 1, met: true, groupUnknown: true });
+    expect(live.testing).toEqual({ value: 1, met: true });
+    expect(Object.values(familyEvidence({ shared_destinations: 0 }, BEHAVIOUR)).some(f => 'groupUnknown' in f)).toBe(false);
+  });
+  it('names the first pattern that is met', () => {
+    const both = { ...PATTERNS.scalping[0], ...PATTERNS.scalping[1] };
+    expect(metPatternOf(both, 'scalping', BEHAVIOUR)).toBe(0);
+    expect(metPatternOf({ ...both, shared_destinations: null }, 'scalping', BEHAVIOUR)).toBe(1);
+    expect(metPatternOf({ ...both, counterparty_focus: 0.4 }, 'scalping', BEHAVIOUR)).toBe(-1);
   });
   it('conditions of two patterns do not add up', () => {
     const mixed = { ...PATTERNS.scalping[1], principals_per_instrument: 2, principals_per_device: 3, shared_destinations: 1 };
