@@ -24,8 +24,8 @@ export default function VerificationTiles({ data }) {
         <Tile label="Hijack level 2 or 3" value={hijackLevels[2] + hijackLevels[3]}>{`of ${results.verified} checked · ${v.hijackDegraded} checks incomplete · found 0 of 24 in its evaluation`}</Tile>
         <Tile label="Policy records" value={a.total}>{outcomes.join(' · ')}</Tile>
       </div>
-      {settled && <p className="text-xs text-gray-400">{`Payment outcomes: settled ${settled.settled} · released ${settled.released} · conflict ${settled.conflict} · open ${settled.open}`}</p>}
-      {stale?.total > 0 && <p className="text-xs text-amber-300">{`${stale.total} reservations older than 15 minutes have no outcome (all mandates, ended ones included, whatever the window): ${stale.withVerification} with a verification · ${stale.withoutVerification} without one · ${stale.notChecked} made before this window or not checked. Each holds its amount until its mandate ends.`}</p>}
+      {settled && <p className="text-xs text-gray-400">{`Payment outcomes: settled ${settled.settled} · released ${settled.released} · conflict ${settled.conflict} · open ${settled.open} · outcome not recorded ${settled.outcomeMissing} · duplicate ${settled.duplicate}`}</p>}
+      {stale?.total > 0 && <p className="text-xs text-amber-300">{`${stale.total} reservations older than 15 minutes have no outcome (all active mandates, whatever the window): ${stale.withVerification} with a verification · ${stale.withoutVerification} without one · ${stale.notChecked} made before this window or not checked. Each holds its amount until its mandate ends.`}</p>}
       {(v.truncated || a.truncated) && <p className="text-xs text-amber-300">Only the newest 20,000 rows of this window were counted (truncated).</p>}
     </div>
   )

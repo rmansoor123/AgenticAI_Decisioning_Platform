@@ -106,10 +106,16 @@ describe('KYA UI helpers', () => {
     const list = (over = {}) => [{ policyId: 'TS-PAY-3DS', mode: 'block' }, ...KYA_POLICIES.map(policyId => ({ policyId, mode: over[policyId] ?? 'shadow' }))];
     expect(policyModeNote(list())).toBe(SHADOW_NOTE);
     const mixed = policyModeNote(list({ 'TS-KYA-REFUSE': 'block' }));
-    expect(mixed).toContain('TS-KYA-REFUSE block');
-    expect(mixed).toContain('TS-KYA-STEPUP shadow');
-    expect(mixed).not.toContain('All four');
-    for (const unknown of [null, undefined, {}, [], list().slice(0, -1), list().map(({ policyId }) => ({ policyId }))]) expect(policyModeNote(unknown)).toMatch(/modes of the four KYA policies are not known/);
+    expect(mixed).toMatch(/^Not all of the KYA policies only record/);
+    expect(mixed).toContain('TS-KYA-REFUSE is set to block');
+    expect(mixed).toContain('TS-KYA-STEPUP is set to shadow');
+    expect(policyModeNote(list({ 'TS-KYA-REVIEW': 'escalate' }))).toMatch(/^Not all/);
+    for (const mode of ['draft', 'retired', 'flag']) {   // these do not act on a checkout
+      const quiet = policyModeNote(list({ 'TS-KYA-REVIEW': mode }));
+      expect(quiet, mode).toMatch(/^None of the KYA policies is set to act on a checkout/);
+      expect(quiet, mode).toContain(`TS-KYA-REVIEW is set to ${mode}`);
+    }
+    for (const unknown of [null, undefined, {}, [], list().slice(0, -1), list().map(({ policyId }) => ({ policyId })), list({ 'TS-KYA-REFUSE': 'new_mode' })]) expect(policyModeNote(unknown)).toMatch(/modes of the four KYA policies are not known/);
   });
   it('says what the evaluation found, and that the policies only record', () => {
     expect(HIJACK_NOTE).toBe('Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.');

@@ -65,7 +65,7 @@ describe('open routes', () => {
     const { body } = await s.get('/overview?hours=1', false);
     expect(body.data.verifications).toEqual({
       total: 4, truncated: false, results: { verified: 3, unverified: 0, invalid: 1 }, mandateChecks: { in_scope: 3, out_of_scope: 1, not_checked: 0 },
-      hijackLevels: { 0: 2, 1: 0, 2: 0, 3: 1 }, hijackDegraded: 0, outcomes: { settled: 1, released: 1, conflict: 0, open: 1, staleHolds: { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0 } }
+      hijackLevels: { 0: 2, 1: 0, 2: 0, 3: 1 }, hijackDegraded: 0, outcomes: { settled: 1, released: 1, conflict: 0, open: 1, outcomeMissing: 0, duplicate: 0, staleHolds: { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 } }
     });
     expect(body.data.policyActions).toEqual({
       total: 2, truncated: false,
@@ -104,7 +104,7 @@ describe('/overview: holds without an outcome (staleHolds)', () => {
     const retry = await x.checkout({ mandateId, ref: 'ref_answered_error' });
     expect((await x.verification.ingest(retry.requestId)).verification.decision).toBe('duplicate');   // so nobody can finish the purchase
     x.advance(16 * MINUTE);
-    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0 });
+    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 });
   });
   it('(b) a lost first answer: the retry is a duplicate, the hold is counted once', async () => {
     const { x, mandateId } = await world();
@@ -112,20 +112,20 @@ describe('/overview: holds without an outcome (staleHolds)', () => {
     const retry = await x.checkout({ mandateId, ref: 'ref_lost_answer' });
     expect((await x.verification.ingest(retry.requestId)).verification.decision).toBe('duplicate');
     x.advance(16 * MINUTE);
-    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0 });
+    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 });
   });
   it('(c) a lost kya_requests row: no verification can ever be made', async () => {
     const { x, mandateId } = await world();
     const c = await x.checkout({ mandateId, store: false });
     expect((await x.verification.ingest(c.requestId)).status).toBe('row_missing');
     x.advance(16 * MINUTE);
-    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 0, withoutVerification: 1, notChecked: 0 });
+    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 0, withoutVerification: 1, notChecked: 0, onEndedMandates: 0 });
   });
   it('(d) a verified checkout that was never handed over, or whose issuer event was lost', async () => {
     const { x, mandateId } = await world();
     await x.verification.ingest((await x.checkout({ mandateId })).requestId);
     x.advance(16 * MINUTE);
-    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0 });
+    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 });
   });
   it('final reservations and those up to 15 minutes old are not counted', async () => {
     const { x, mandateId } = await world();
@@ -141,15 +141,15 @@ describe('/overview: holds without an outcome (staleHolds)', () => {
     const { x, mandateId } = await world();
     await x.verification.ingest((await x.checkout({ mandateId })).requestId);
     x.advance(120 * MINUTE);
-    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 0, withoutVerification: 0, notChecked: 1 });
-    expect(await staleOf(x, 6)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0 });
+    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 0, withoutVerification: 0, notChecked: 1, onEndedMandates: 0 });
+    expect(await staleOf(x, 6)).toEqual({ total: 1, withVerification: 1, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 });
   });
   it('nor when the verifications of the window were cut off', async () => {
     const { x, mandateId } = await world();
     await x.checkout({ mandateId, store: false });
     x.advance(16 * MINUTE);
     const stores = { ...x.stores, verifications: { listSince: async () => ({ rows: [], truncated: true }) } };
-    expect((await staleOf({ ...x, stores }))).toEqual({ total: 1, withVerification: 0, withoutVerification: 0, notChecked: 1 });
+    expect((await staleOf({ ...x, stores }))).toEqual({ total: 1, withVerification: 0, withoutVerification: 0, notChecked: 1, onEndedMandates: 0 });
   });
   it('reads nothing more than before: every mandate status once, the verifications once', async () => {
     const { x } = await world();
@@ -157,6 +157,37 @@ describe('/overview: holds without an outcome (staleHolds)', () => {
     await overviewOf(x);
     const tables = x.db.calls.map(c => c.table);
     expect([tables.filter(t => t === 'kya_mandates').length, tables.filter(t => t === 'kya_verifications').length]).toEqual([MANDATE_STATUSES.length, 1]);
+  });
+  it('holds on mandates that have expired or been revoked block no room: counted apart, outside the total', async () => {
+    const { x, mandateId } = await world();
+    await x.checkout({ mandateId, store: false });
+    const revoked = await x.addMandate({ name: 'm2' }); await x.checkout({ mandateId: revoked, store: false });
+    await x.stores.mandates.update({ ...(await x.stores.mandates.get(revoked)), status: 'revoked' });
+    x.advance(16 * MINUTE);
+    expect(await staleOf(x)).toEqual({ total: 1, withVerification: 0, withoutVerification: 1, notChecked: 0, onEndedMandates: 1 });
+    x.advance(25 * 60 * MINUTE);   // both have ended
+    expect(await staleOf(x)).toEqual({ total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 2 });
+  });
+  it('a final reservation whose row never got its outcome is not open: outcomeMissing', async () => {
+    const { x, mandateId } = await world();
+    const c = await x.checkout({ mandateId }); await x.verification.ingest(c.requestId);
+    await x.mandates.settle({ mandateId, reservationId: c.row.reservationId, requestId: c.requestId, outcome: 'settled' });
+    x.advance(16 * MINUTE);
+    expect((await overviewOf(x)).verifications.outcomes).toMatchObject({ settled: 0, open: 0, outcomeMissing: 1, duplicate: 0, staleHolds: { total: 0 } });
+  });
+  it('a duplicate retry of a settled purchase is not open: duplicate', async () => {
+    const { x, mandateId } = await world();
+    const c = await x.checkout({ mandateId, ref: 'ref_retried_later' }); await x.verification.ingest(c.requestId);
+    await x.settlement.onIssuer(x.issuer(c, 'approved'));
+    const retry = await x.checkout({ mandateId, ref: 'ref_retried_later' });
+    expect((await x.verification.ingest(retry.requestId)).verification.decision).toBe('duplicate');
+    expect((await overviewOf(x)).verifications.outcomes).toMatchObject({ settled: 1, open: 0, outcomeMissing: 0, duplicate: 1 });
+  });
+  it('a row whose mandate was not read stays open', async () => {
+    const { x, mandateId } = await world();
+    const c = await x.checkout({ mandateId }); await x.verification.ingest(c.requestId);
+    const stores = { ...x.stores, mandates: { listWhere: async () => [] } };
+    expect((await overviewOf({ ...x, stores })).verifications.outcomes).toMatchObject({ open: 1, outcomeMissing: 0 });
   });
   it('a conflicting outcome is an outcome of its own', async () => {
     const { x, mandateId } = await world();

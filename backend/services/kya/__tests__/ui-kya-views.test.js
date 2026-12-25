@@ -250,11 +250,12 @@ describe('KYA verifications', () => {
     expect(fetch.mock.calls[0][0]).toBe('/api/trust-safety/policies');
   });
   it('holds without an outcome are shown, split by verification; none, or no count, shows no warning', () => {
-    const withHolds = (staleHolds) => ({ ...COUNTS, verifications: { ...COUNTS.verifications, outcomes: { settled: 4, released: 1, conflict: 2, open: 1, staleHolds } } });
-    const out = text(VerificationTiles, { data: withHolds({ total: 6, withVerification: 3, withoutVerification: 2, notChecked: 1 }) });
-    expect(out).toMatch(/settled 4 · released 1 · conflict 2 · open 1/);
+    const withHolds = (staleHolds) => ({ ...COUNTS, verifications: { ...COUNTS.verifications, outcomes: { settled: 4, released: 1, conflict: 2, open: 1, outcomeMissing: 3, duplicate: 5, staleHolds } } });
+    const out = text(VerificationTiles, { data: withHolds({ total: 6, withVerification: 3, withoutVerification: 2, notChecked: 1, onEndedMandates: 7 }) });
+    expect(out).toMatch(/settled 4 · released 1 · conflict 2 · open 1 · outcome not recorded 3 · duplicate 5/);
+    expect(out).not.toMatch(/ended/);
     expect(out).toMatch(/6 reservations older than 15 minutes have no outcome .*3 with a verification · 2 without one · 1 made before this window or not checked/);
-    expect(text(VerificationTiles, { data: withHolds({ total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0 }) })).not.toMatch(/older than 15 minutes/);
+    expect(text(VerificationTiles, { data: withHolds({ total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 7 }) })).not.toMatch(/older than 15 minutes/);
   });
   it('four tiles: results, outside the mandate, hijack signals with the incomplete checks, policy records', () => {
     const out = text(VerificationTiles, { data: COUNTS });

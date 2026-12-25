@@ -48,15 +48,18 @@ function tally(values, keep) {
   return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
-/** Live reservations (no final state) older than STALE_HOLD_MS, over all mandates, ended ones included, whatever the window.
- *  Split by whether the request that made them has a verification. Only the window's verifications were read, so for an older
+const isFinal = (reservation) => (reservation?.state ?? null) !== null;
+/** Live reservations (no final state) older than STALE_HOLD_MS, over all mandates, whatever the window. On a mandate that has
+ *  expired or was revoked they block nobody's room: `onEndedMandates`, outside `total`. The others are
+ *  split by whether the request that made them has a verification. Only the window's verifications were read, so for an older
  *  reservation, or when that read was cut off, a missing one proves nothing: `notChecked`. */
 function staleHolds({ mandates, verified, sinceMs, nowMs }) {
   const known = new Set(verified.rows.map(v => v.requestId));
-  const out = { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0 };
-  for (const r of mandates.flatMap(m => Object.values(m.reservations ?? {}))) {
+  const out = { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 };
+  for (const { r, ended } of mandates.flatMap(m => Object.values(m.reservations ?? {}).map(r => ({ r, ended: mandateStatus(m, nowMs) !== 'active' })))) {
     const at = Date.parse(r?.at);
-    if ((r?.state ?? null) !== null || at >= nowMs - STALE_HOLD_MS) continue;   // an unreadable time counts as stale
+    if (isFinal(r) || at >= nowMs - STALE_HOLD_MS) continue;   // an unreadable time counts as stale
+    if (ended) { out.onEndedMandates++; continue; }
     out.total++;
     if (known.has(r?.requestId)) out.withVerification++;
     else if (!verified.truncated && at >= sinceMs + WINDOW_EDGE_MS) out.withoutVerification++;
@@ -65,14 +68,18 @@ function staleHolds({ mandates, verified, sinceMs, nowMs }) {
   return out;
 }
 
-/** The agent checkouts of the window. Only a verified one is assessed for hijacking, so only those have a level; `open` ones hold
- *  a reservation and have no outcome yet. */
-function verificationCounts({ rows, truncated }, stale) {
+/** The agent checkouts of the window. Only a verified one is assessed for hijacking, so only those have a level; of those with a
+ *  reservation and no outcome, a retry of an earlier purchase is a `duplicate` (the first request has the outcome), one whose
+ *  reservation is final lacks only the entry on its row (`outcomeMissing`), and the rest, also when the mandate was not read, is `open`. */
+function verificationCounts({ rows, truncated }, mandates, stale) {
+  const reservationsOf = new Map(mandates.map(m => [m.mandateId, m.reservations ?? {}]));
+  const pending = rows.filter(v => v.reservationId && (v.outcome ?? null) === null && v.decision !== 'duplicate');
+  const outcomeMissing = pending.filter(v => isFinal(reservationsOf.get(v.mandateId)?.[v.reservationId])).length;
   const assessed = rows.filter(v => v.result === 'verified');
   return {
     total: rows.length, truncated, results: countOf(rows.map(v => v.result), TRUST_RESULTS), mandateChecks: countOf(rows.map(v => v.mandateCheck), MANDATE_CHECKS),
     hijackLevels: countOf(assessed.map(v => v.hijack?.level), HIJACK_LEVELS), hijackDegraded: assessed.filter(v => v.hijack?.degraded === true).length,
-    outcomes: { ...countOf(rows.map(v => v.outcome), OUTCOMES), open: rows.filter(v => v.reservationId && (v.outcome ?? null) === null).length, staleHolds: stale }
+    outcomes: { ...countOf(rows.map(v => v.outcome), OUTCOMES), open: pending.length - outcomeMissing, outcomeMissing, duplicate: rows.filter(v => v.decision === 'duplicate').length, staleHolds: stale }
   };
 }
 const actionCounts = ({ rows, truncated }) => ({
@@ -105,6 +112,6 @@ export async function buildKyaOverview({ stores, hours, nowMs, signal = undefine
       topCodes: Object.fromEntries(tally(rows.flatMap(r => (Array.isArray(r.codes) ? r.codes : [])), isKnownCode).slice(0, TOP_CODES)),
       verifyMs: { checkout: percentiles(rows.filter(r => r.route === 'checkout').map(r => r.verifyMs)), allRoutes: percentiles(rows.map(r => r.verifyMs)) }
     },
-    verifications: verified && verificationCounts(verified, staleHolds({ mandates, verified, sinceMs, nowMs })), policyActions: acted && actionCounts(acted), ...(verified && acted ? {} : { verificationMigrationRequired: true })
+    verifications: verified && verificationCounts(verified, mandates, staleHolds({ mandates, verified, sinceMs, nowMs })), policyActions: acted && actionCounts(acted), ...(verified && acted ? {} : { verificationMigrationRequired: true })
   };
 }
