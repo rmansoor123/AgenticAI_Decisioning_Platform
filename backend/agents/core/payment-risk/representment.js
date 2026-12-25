@@ -335,6 +335,13 @@ export function agentFactsWorse(stored, present) {
   return Object.keys(AGENT_SUPPORT).filter(k => badness(k, of(present, k)) > badness(k, of(stored, k))).sort();
 }
 
+/** Ruling U27: a known adverse fact stays when the present answer does not know it, marked with the time since when it is not
+ *  confirmed. `known`: the facts known so far; the first of a kind counts. Any value the answer does know replaces it. */
+export const keepKnownAdverse = (known, present, at) => present.map(f => {
+  const was = f.available === true ? null : known.find(k => k.kind === f.kind);
+  return isAdverse(was) ? { ...f, value: was.value, available: true, notConfirmedSince: was.notConfirmedSince ?? at } : f;
+});
+
 export function evidenceStrength({ facts, citedIds, category, weights }) {
   const w = weights?.[category];
   if (!w) return 0;

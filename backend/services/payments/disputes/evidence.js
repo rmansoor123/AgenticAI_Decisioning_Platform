@@ -10,7 +10,7 @@
  * `agentEvidence` port ({ requestRef, checkoutId, purchase } -> one value per AGENT_FACT_KINDS). This module does not know who
  * answers. No port, no usable answer (one in which nothing is known included) or no answer in time is never "there is no agent evidence": the facts are then unavailable.
  */
-import { FACT_KINDS, FACT_FIELDS, AGENT_FACT_KINDS, AGENT_FACT_FIELDS, AGENT_VALUE_PHRASE_KINDS, manualPacket, checkPacket, evidenceStrength, citedFactIds } from '../../../agents/core/payment-risk/representment.js';
+import { FACT_KINDS, FACT_FIELDS, AGENT_FACT_KINDS, AGENT_FACT_FIELDS, AGENT_VALUE_PHRASE_KINDS, manualPacket, checkPacket, evidenceStrength, citedFactIds, keepKnownAdverse } from '../../../agents/core/payment-risk/representment.js';
 import { accountAgeDays } from '../../../agents/core/payment-risk/features.js';
 import { usdOf, centsOf } from '../../../agents/core/payment-risk/actions.js';
 import { CheckoutStore } from '../stores.js';
@@ -23,13 +23,16 @@ export const HISTORY_DAYS = 180;
 export const HISTORY_CAP = 200;
 /** The port is asked while the dispute is locked, so it may not take long. After two timeouts in a
  *  row the port counts as silent and first attempts wait for a moment (less than one sweep interval): many waiting disputes cost
- *  one timeout per sweep, not one each, and one slow purchase does not hold up the others. A dispute that waited has not tried
- *  (AGENT_EVIDENCE_PAUSED). Before a dispute gives up, and for an analyst, the port is asked whether it is silent or not. */
+ *  one timeout per sweep, not one each. One slow purchase can still delay the others, by 15 to 60 s as measured, but costs them no
+ *  evidence: a dispute that waited has not tried (AGENT_EVIDENCE_PAUSED). Before a dispute gives
+ *  up, and for an analyst, the port is asked whether it is silent or not. */
 export const AGENT_EVIDENCE_TIMEOUT_MS = 1000;
 export const AGENT_EVIDENCE_PAUSE_MS = 10000;
 export const AGENT_EVIDENCE_PAUSED = 'agent_evidence_paused';
 const SILENT_AFTER = 2;
 const failure = (code) => Object.assign(new Error(code), { code });
+/** The only codes that a failure of the port leaves in rows and logs: its own error could carry anything. */
+const PORT_ERROR_CODES = Object.freeze(['kya_unavailable']);
 const DAY = 86400000;
 
 export function buildFacts({ checkout, prior, disputedIds, refundedCents }) {
@@ -101,16 +104,16 @@ export class EvidenceBuilder {
     if (typeof this.agentEvidence !== 'function') throw failure('agent_evidence_off');
     const input = { requestRef: checkout.agentRequestRef, checkoutId: checkout.checkoutId, purchase: purchaseOf(checkout) };
     let timer;
-    const late = new Promise((_, reject) => {
-      timer = setTimeout(() => { this.agentPortTimeouts++; this.agentPortSilentAt = this.clock(); reject(failure('agent_evidence_timeout')); }, this.agentEvidenceTimeoutMs);
-      timer.unref?.();
-    });
-    let answer;
-    try { answer = await Promise.race([Promise.resolve().then(() => this.agentEvidence(input)), late]); } catch (err) {
-      if (err?.code !== 'agent_evidence_timeout') this.agentPortTimeouts = 0;   // it failed, but it is not silent
-      throw err;
-    } finally { clearTimeout(timer); }
-    this.agentPortTimeouts = 0;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ late: true }), this.agentEvidenceTimeoutMs); timer.unref?.(); });
+    const asked = Promise.resolve().then(() => this.agentEvidence(input)).then((answer) => ({ answer }), (err) => ({ code: PORT_ERROR_CODES.includes(err?.code) ? err.code : 'agent_evidence_failed' }));
+    const { late: silent, code, answer } = await Promise.race([asked, late]);
+    clearTimeout(timer);
+    if (silent) {
+      Object.assign(this, { agentPortTimeouts: this.agentPortTimeouts + 1, agentPortSilentAt: this.clock() });
+      throw failure('agent_evidence_timeout');
+    }
+    this.agentPortTimeouts = 0;   // an error is not silence
+    if (code) throw failure(code);
     if (!usableAnswer(answer)) throw failure('agent_evidence_invalid');
     const facts = buildAgentFacts(answer);
     if (!facts.some(f => f.available)) throw failure('agent_evidence_empty');
@@ -170,10 +173,14 @@ export class EvidenceBuilder {
   }
 
   /** The evidence row of an agent dispute with the facts as they are now and a new, unapproved manual packet (ruling U22). Not
-   *  stored here. The port must answer: known facts are never replaced by unavailable ones. */
+   *  stored here. The port must answer, and what it does not know replaces no known adverse fact, whether that one was stored at
+   *  assembly or seen by a refused submit (`adverseSeen`, ruling U27). */
   async reassembled({ dispute, evidence }) {
-    const content = this._content(dispute, await this._collect({ dispute, mustAnswer: true }));
-    return { ...evidence, ...content.evidence, packet: manualVersion(content, evidence.packet.version + 1), ...content.agent };
+    const { facts, agentEvidence } = await this._collect({ dispute, mustAnswer: true });
+    const { adverseSeen = [], ...row } = evidence;
+    const kept = keepKnownAdverse([...adverseSeen, ...(evidence.facts || [])], facts, new Date(this.clock()).toISOString());
+    const content = this._content(dispute, { facts: kept, agentEvidence });
+    return { ...row, ...content.evidence, packet: manualVersion(content, evidence.packet.version + 1), ...content.agent };
   }
 
   _content(dispute, { facts, agentEvidence }) {

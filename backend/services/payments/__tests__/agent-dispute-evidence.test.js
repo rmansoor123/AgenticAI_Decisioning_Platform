@@ -99,6 +99,20 @@ describe('assembly', () => {
     expect(view().evidence).toMatchObject({ agentEvidence: 'unavailable', agentVerdict: 'incomplete' });
     expect(JSON.stringify(evidence().packet.sections)).not.toMatch(/agent|mandate/i);
   };
+  it.each([['an account id', 'BYR-ABCDEFGHIJ'], ['our own code for a wait', 'agent_evidence_paused'], ['nothing', undefined]])('a port error whose code is %s is recorded as agent_evidence_failed and counts as an attempt', async (_, code) => {
+    port = vi.fn(async () => { throw Object.assign(new Error('x'), { code }); });
+    await open();
+    expect(dispute()).toMatchObject({ assembleAttempts: 1, lastFailureCode: 'assemble:agent_evidence_failed' });
+    port = vi.fn(async () => GOOD);
+    clock.t += 15000;
+    await service.sweep();
+    port = vi.fn(async () => { throw Object.assign(new Error('x'), { code }); });
+    const logged = []; service.log = (m) => logged.push(m);
+    await expect(service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).rejects.toMatchObject({ code: 'agent_evidence_unavailable' });
+    await service.approvePacket({ disputeId: D, packetVersion: 1, reviewer: ANA });
+    await expect(service.submit({ disputeId: D, packetVersion: 1, reviewer: ANA })).rejects.toMatchObject({ code: 'agent_evidence_unavailable' });
+    expect(logged).toEqual(['[payments] reassembly failed: agent_evidence_failed', '[payments] agent evidence check failed: agent_evidence_failed']);
+  });
   it('U4: the last of the five attempts states the agent facts as unavailable, and the dispute can still be fought', async () => {
     port = vi.fn(down);
     await open();
@@ -155,6 +169,18 @@ describe('the drafter', () => {
     await drafted();
     for (const p of [evidence().packet, evidence().draft.output]) expect(p.sections).toEqual([{ heading: 'Evidence', claims: [{ text: 'The purchase was within the mandate.', cites: ['F16'] }] }]);
   });
+  it('a passed draft that comes too late to be applied is stored in the approved form too', async () => {
+    let answer;
+    const late = drafterWith([]);
+    late.createClient = () => ({ llm: { enabled: true, complete: () => new Promise(r => { answer = () => r({ content: JSON.stringify({ sections: [{ heading: 'EVIDENCE', claims: [{ text: 'the purchase was WITHIN the mandate.', cites: ['F16'] }] }] }) }); }) }, cap: { refused: 0, spentUsd: 0 } });
+    await open({ drafter: late });
+    await vi.waitFor(() => { if (!answer) throw new Error('waiting'); });
+    port = vi.fn(async () => ({ ...GOOD, agent_key: 'compromised' }));   // the draft no longer passes against these facts
+    await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA });
+    answer();
+    await drafted();
+    expect(evidence().draft).toMatchObject({ status: 'passed', applied: false, output: { sections: [{ heading: 'Evidence', claims: [{ text: 'The purchase was within the mandate.', cites: ['F16'] }] }] } });
+  });
   it('a draft that omits an adverse fact is rejected and the manual packet states it', async () => {
     port = vi.fn(async () => ({ ...GOOD, charged_account: 'different' }));
     await open({ drafter: drafterWith([{ text: 'The purchase was within the mandate.', cites: ['F16'] }]) });
@@ -192,11 +218,12 @@ describe('submit', () => {
     ['key now compromised', { agent_key: 'compromised' }, ['agent_key']],
     ['no longer readable, and more requests', { mandate_signature: null, agent_requests: 2 }, ['mandate_signature']],
     ['cited value differs without being worse', { mandate_cap: 200 }, ['mandate_cap']]
-  ])('%s: 409 with the kinds, nothing written; after a reassembly the present facts are sent', async (_, change, codes) => {
+  ])('%s: 409 with the kinds, only an adverse fact is written; after a reassembly the present facts are sent', async (_, change, codes) => {
     port = vi.fn(async () => ({ ...GOOD, ...change }));
     const before = everything();
     await expect(submit()).rejects.toMatchObject({ code: 'agent_evidence_changed', status: 409, codes });
-    expect(everything()).toBe(before);
+    if (change.agent_key) expect(evidence().adverseSeen).toEqual([{ kind: 'agent_key', value: 'compromised', available: true, at: '2026-12-20T12:00:00.000Z' }]);
+    else expect(everything()).toBe(before);
     const old = structuredClone(evidence());
     clock.t += 60000;
     expect(await service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).toEqual({ packetVersion: 2 });
@@ -216,9 +243,10 @@ describe('submit', () => {
     await service.editPacket({ disputeId: D, packetVersion: 1, sections: [{ heading: 'Agent authorization', claims: [{ text: 'The purchase was within the mandate.', cites: ['F16'] }] }], reviewer: ANA });
     await approve(2);
     port = vi.fn(async () => ({ ...GOOD, agent_key: 'compromised' }));
-    const before = everything();
+    const before = structuredClone(evidence());
     await expect(submit(2)).rejects.toMatchObject({ code: 'agent_evidence_changed', status: 409, codes: ['agent_key'] });
-    expect(everything()).toBe(before);
+    expect({ ...evidence(), adverseSeen: undefined }).toEqual({ ...before, adverseSeen: undefined });
+    expect(dispute().state).toBe('evidence_due');
   });
   it('U22: more logged requests alone do not stop a packet that states their number', async () => {
     port = vi.fn(async () => ({ ...GOOD, agent_requests: 7 }));
@@ -238,6 +266,93 @@ describe('submit', () => {
   it('reassembly is refused for a dispute whose checkout names no agent request', async () => {
     delete db.tables.get('pay_checkouts').get('CHK-TEST-000001').data.agentRequestRef;
     await expect(service.reassemble({ disputeId: D, packetVersion: 1, reviewer: ANA })).rejects.toMatchObject({ code: 'not_an_agent_dispute', status: 409 });
+  });
+  const ADVERSE = [['agent_signature', 'not_verified'], ['mandate_signature', 'invalid'], ['mandate_scope', 'out_of_scope'], ['agent_key', 'suspected'], ['agent_key', 'compromised'], ['charged_account', 'different']];
+  const reassemble = (packetVersion) => service.reassemble({ disputeId: D, packetVersion, reviewer: ANA });
+  const fact = (kind) => evidence().facts.find(f => f.kind === kind);
+  const states = (kind) => evidence().packet.sections.some(s => s.claims.some(c => c.cites.includes(fact(kind).id)));
+  it.each(ADVERSE)('U27: %s = %s, stored, survives an incomplete answer, and goes out with the packet; a good value replaces it', async (kind, value) => {
+    port = vi.fn(async () => ({ ...GOOD, [kind]: value }));
+    await reassemble(1);
+    port = vi.fn(async () => ({ ...GOOD, [kind]: null }));
+    clock.t += 60000;
+    await reassemble(2);
+    expect(fact(kind)).toMatchObject({ value, available: true, notConfirmedSince: '2026-12-20T12:01:00.000Z' });
+    expect(view().evidence.facts.find(f => f.kind === kind)).toMatchObject({ value, notConfirmedSince: '2026-12-20T12:01:00.000Z' });
+    expect(states(kind)).toBe(true);
+    expect(evidence().reviews.at(-1).changed).toEqual([]);
+    clock.t += 60000;
+    await reassemble(3);
+    expect(fact(kind).notConfirmedSince).toBe('2026-12-20T12:01:00.000Z');   // the first time
+    port = vi.fn(async () => GOOD);
+    await reassemble(4);
+    expect(fact(kind)).toMatchObject({ value: GOOD[kind], available: true });
+    expect(fact(kind)).not.toHaveProperty('notConfirmedSince');
+    port = vi.fn(async () => ({ ...GOOD, [kind]: value }));
+    await reassemble(5);
+    await approve(6);
+    port = vi.fn(async () => ({ ...GOOD, [kind]: null }));
+    expect(await submit(6)).toMatchObject({ state: 'submitted' });   // it states the adverse fact: no reason to refuse
+    expect(dispute().submission.citedFactIds).toContain(fact(kind).id);
+  });
+  it.each(ADVERSE)('U27: %s = %s, first seen at a submit, holds the packet whatever the port does next, and is in the reassembled one', async (kind, value) => {
+    await service.editPacket({ disputeId: D, packetVersion: 1, sections: [{ heading: 'Order', claims: [{ text: 'Order amount: $49.99.', cites: ['F12'] }] }], reviewer: ANA });
+    await approve(2);
+    port = vi.fn(async () => ({ ...GOOD, [kind]: value }));
+    const changed = { code: 'agent_evidence_changed', status: 409, codes: [kind] };
+    await expect(submit(2)).rejects.toMatchObject(changed);
+    expect(view().evidence.adverseSeen).toEqual([{ kind, value, at: '2026-12-20T12:00:00.000Z' }]);
+    for (const next of [down, () => new Promise(() => {}), async () => ({ ...GOOD, [kind]: null })]) {
+      port = vi.fn(next);
+      await expect(submit(2)).rejects.toMatchObject(changed);
+    }
+    await expect(service.editPacket({ disputeId: D, packetVersion: 2, sections: evidence().packet.sections, reviewer: ANA })).rejects.toMatchObject(changed);
+    evidence().packet.approvedBy = null;
+    await expect(approve(2)).rejects.toMatchObject(changed);
+    port = vi.fn(down);
+    await expect(reassemble(2)).rejects.toMatchObject({ code: 'agent_evidence_unavailable' });
+    port = vi.fn(async () => ({ ...GOOD, [kind]: null }));
+    await reassemble(2);
+    expect(fact(kind)).toMatchObject({ value, available: true, notConfirmedSince: expect.any(String) });
+    expect(states(kind)).toBe(true);
+    expect(evidence().reviews.at(-1).changed).toEqual([{ kind, from: GOOD[kind], to: value }]);
+    expect(evidence()).not.toHaveProperty('adverseSeen');
+    await approve(3);
+    expect(await submit(3)).toMatchObject({ state: 'submitted' });
+  });
+  it('U27: an adverse fact seen at a submit is gone when the port then gives a good value', async () => {
+    port = vi.fn(async () => ({ ...GOOD, agent_key: 'suspected' }));
+    await expect(submit()).rejects.toMatchObject({ code: 'agent_evidence_changed' });
+    port = vi.fn(async () => GOOD);
+    await reassemble(1);
+    expect(fact('agent_key')).toEqual({ id: 'F17', kind: 'agent_key', field: 'agentKey.standing', value: 'good', available: true });
+    await approve(2);
+    expect(await submit(2)).toMatchObject({ state: 'submitted' });
+  });
+  it('without its checkout row, an agent dispute (by its flag) without agent facts is not edited, approved or sent', async () => {
+    const ev = evidence();
+    ev.facts = ev.facts.slice(0, 13); ev.packet.sections = [{ heading: 'Order', claims: [{ text: 'Order amount: $49.99.', cites: ['F12'] }] }];
+    db.tables.get('pay_checkouts').delete('CHK-TEST-000001');
+    const missing = { code: 'agent_evidence_missing', status: 409 };
+    await expect(submit()).rejects.toMatchObject(missing);
+    await expect(service.editPacket({ disputeId: D, packetVersion: 1, sections: ev.packet.sections, reviewer: ANA })).rejects.toMatchObject(missing);
+    evidence().packet.approvedBy = null;
+    await expect(approve()).rejects.toMatchObject(missing);
+    await expect(reassemble(1)).rejects.toMatchObject({ code: 'agent_evidence_unavailable', status: 503 });
+  });
+  it('a checkout that cannot be read: 503 with a fixed code, nothing written', async () => {
+    const ev = evidence();
+    ev.facts = ev.facts.slice(0, 13); ev.packet.sections = [{ heading: 'Order', claims: [{ text: 'Order amount: $49.99.', cites: ['F12'] }] }];
+    service.checkouts.get = async () => { throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); };
+    const unread = { name: 'DisputeError', code: 'checkout_unavailable', status: 503 };
+    const act = { submit: () => submit(), edit: () => service.editPacket({ disputeId: D, packetVersion: 1, sections: ev.packet.sections, reviewer: ANA }), reassemble: () => reassemble(1) };
+    let before = everything();
+    for (const go of Object.values(act)) await expect(go()).rejects.toMatchObject(unread);
+    expect(everything()).toBe(before);
+    evidence().packet.approvedBy = null;
+    before = everything();
+    await expect(approve()).rejects.toMatchObject(unread);
+    expect(everything()).toBe(before);
   });
   it('N4: an agent purchase whose stored evidence has no agent facts is not edited, approved or sent, but reassembled, also without the flag', async () => {
     const strip = () => {

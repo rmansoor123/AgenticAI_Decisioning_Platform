@@ -26,6 +26,7 @@
  * follow-ups. Every terminal outcome stores a training label. Single gateway: the lock is in-process.
  * Agent purchases (plan K4 Task 3): a dispute on a checkout with an agentRequestRef carries `agentPurchase: true`; the last
  * assembly attempt goes on without the agent facts (U4); a packet whose agent facts have changed is not submitted, but reassembled.
+ * An adverse fact that such a submit saw is stored (`adverseSeen`) and holds the packet until a reassembly (U27).
  * The same holds for an agent purchase whose stored evidence has no agent facts at all (assembled before they existed).
  */
 import { transition, isTerminal, deadlineStatus, instantPlusDays } from '../../../agents/core/payment-risk/disputes.js';
@@ -39,7 +40,7 @@ import { disputeIdFor, evidenceIdFor, postingKeyFor, createKeyedLock, reviewerId
 import { PostingRefused, FINAL_POSTING_STATUSES } from './ledger-adapter.js';
 import { syncCase } from './case-sync.js';
 import { buildDraftPrompt, DRAFTER_VERSION } from './drafter-prompt.js';
-import { checkPacket, citedFactIds, evidenceStrength, isAgentFact, hasAgentFacts, agentFactsWorse, approvedPacket } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, citedFactIds, evidenceStrength, isAgentFact, hasAgentFacts, agentFactsWorse, approvedPacket, isAdverse, keepKnownAdverse } from '../../../agents/core/payment-risk/representment.js';
 import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
 import { phrasesFor, EVIDENCE_WEIGHTS } from './evidence-config.js';
 import { AGENT_EVIDENCE_PAUSED } from './evidence.js';
@@ -349,8 +350,8 @@ export class DisputeService {
     let packet = ev.packet;
     if (status === 'passed' && r.output) {
       const recheck = checkPacket(r.output, ev.facts, { phrases: phrasesFor(ev.facts) });
+      if (recheck.ok) draft.output = approvedPacket(r.output, ev.facts, { phrases: phrasesFor(ev.facts) });
       if (recheck.ok && d.state === 'evidence_due' && packet?.version === 1 && packet?.source === 'manual' && !packet?.approvedBy && !packet?.editedBy) {
-        draft.output = approvedPacket(r.output, ev.facts, { phrases: phrasesFor(ev.facts) });
         packet = { version: 2, source: 'draft', sections: draft.output.sections, approvedBy: null, approvedAt: null, editedBy: null, updatedAt: now };
         draft.applied = true;
       } else draft.notAppliedReason = recheck.ok ? 'analyst_already_acted' : 'checks_failed_after_sanitize';
@@ -432,21 +433,32 @@ export class DisputeService {
     if (!r.ok) throw new DisputeError('packet_check_failed', 422, { codes: r.codes });
   }
 
-  /** The evidence row is a snapshot. Its packet is sent only while every agent fact it cites still holds (plan K4 ruling 18) and no
-   *  agent fact, cited or not, has become worse (U22); the number of logged requests alone never stops it. The analyst then
-   *  reassembles the evidence. Nothing is written here. Without an answer nothing worse is known: only a packet that cites
-   *  agent facts has to wait. */
-  async _isAgentPurchase(d) { return Boolean((await this.checkouts.get(d.checkoutId))?.agentRequestRef); }
-  /** An agent purchase without agent facts would be judged by the rules of ordinary disputes: reassemble first. */
+  /** By the stored checkout; without that row by the flag set at opening. */
+  async _isAgentPurchase(d) {
+    let checkout;
+    try { checkout = await this.checkouts.get(d.checkoutId); } catch (err) {
+      this.log(`[payments] checkout read failed: ${errorCode(err)}`);
+      throw new DisputeError('checkout_unavailable', 503);
+    }
+    return checkout ? Boolean(checkout.agentRequestRef) : d.agentPurchase === true;
+  }
+  /** What an analyst does with a packet needs up-to-date agent facts. An agent purchase without any would be judged by the rules of
+   *  ordinary disputes; one with an adverse fact seen by a refused submit is out of date (U27). Both: reassemble first. */
   async _agentFactsStored(d, ev) {
+    if (ev.adverseSeen?.length) throw new DisputeError('agent_evidence_changed', 409, { codes: ev.adverseSeen.map(f => f.kind).sort() });
     if (!hasAgentFacts(ev.facts) && await this._isAgentPurchase(d)) throw new DisputeError('agent_evidence_missing', 409);
   }
+  /** The evidence row is a snapshot. Its packet is sent only while every agent fact it cites still holds (plan K4 ruling 18) and no
+   *  agent fact, cited or not, has become worse (U22); the number of logged requests alone never stops it, nor does an adverse fact
+   *  that is no longer readable (U27). The analyst then reassembles the evidence. Only new adverse facts are written here. Without
+   *  an answer nothing worse is known: only a packet that cites agent facts has to wait. */
   async _agentFactsHold(d, ev) {
     if (!hasAgentFacts(ev.facts)) return;
     const cited = new Set(citedFactIds(ev.packet));
     const claimed = ev.facts.filter(f => isAgentFact(f) && cited.has(f.id));
+    const at = this._nowIso();
     let present;
-    try { present = await this.evidence.agentFactsNow({ dispute: d }); } catch (err) {
+    try { present = keepKnownAdverse(ev.facts, await this.evidence.agentFactsNow({ dispute: d }), at); } catch (err) {
       this.log(`[payments] agent evidence check failed: ${errorCode(err)}`);
       if (claimed.length) throw new DisputeError('agent_evidence_unavailable', 503);
       return;
@@ -454,7 +466,11 @@ export class DisputeService {
     const now = new Map(present.map(f => [f.id, f]));
     const changed = claimed.filter(f => f.kind !== 'agent_requests' && (now.get(f.id).value !== f.value || now.get(f.id).available !== f.available)).map(f => f.kind);
     const codes = [...new Set([...changed, ...agentFactsWorse(ev.facts, present)])].sort();
-    if (codes.length) throw new DisputeError('agent_evidence_changed', 409, { codes });
+    if (!codes.length) return;
+    const stored = new Map(ev.facts.map(f => [f.kind, f.value]));
+    const adverseSeen = present.filter(f => isAdverse(f) && stored.get(f.kind) !== f.value).map(f => ({ kind: f.kind, value: f.value, available: true, at }));
+    if (adverseSeen.length) await this.evidenceStore.update({ ...ev, adverseSeen });
+    throw new DisputeError('agent_evidence_changed', 409, { codes });
   }
 
   _audit(type, reviewerId, d, summary) {

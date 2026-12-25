@@ -28,7 +28,7 @@ export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDEN
     label: d.label ?? null,
     postings: Object.fromEntries(['opened', 'won', 'lost', 'accepted'].map(k => [k, postingView(d.postings?.[k])])), lossId: d.lossId ?? null,
     evidence: ev ? {
-      facts: (ev.facts || []).map(f => ({ id: f.id, kind: f.kind, value: f.value, available: f.available === true, ...(agent ? { sentences: approvedSentences(f, phrases ?? phrasesFor(ev.facts)) } : {}) })), manualStrength: ev.manualStrength ?? null,
+      facts: (ev.facts || []).map(f => ({ id: f.id, kind: f.kind, value: f.value, available: f.available === true, ...(f.notConfirmedSince ? { notConfirmedSince: f.notConfirmedSince } : {}), ...(agent ? { sentences: approvedSentences(f, phrases ?? phrasesFor(ev.facts)) } : {}) })), manualStrength: ev.manualStrength ?? null,
       packet: { version: ev.packet.version, source: ev.packet.source, sections: ev.packet.sections, approvedBy: ev.packet.approvedBy ?? null, approvedAt: ev.packet.approvedAt ?? null, editedBy: ev.packet.editedBy ?? null, updatedAt: ev.packet.updatedAt ?? null },
       // The same check the service applies to an approval / submission (ruling 6, with the value-phrase table).
       packetCheck: checkPacket({ sections: ev.packet.sections }, ev.facts || [], { phrases: phrases ?? phrasesFor(ev.facts) }).codes,
@@ -36,8 +36,9 @@ export function disputeDetailView(d, ev, { nowMs, escalateDays, weights = EVIDEN
       draft: { status: ev.draft?.status ?? null, reason: ev.draft?.reason ?? null, codes: [...(ev.draft?.codes || [])], output: ev.draft?.output ?? null, version: ev.draft?.version ?? null, applied: ev.draft?.applied === true, notAppliedReason: ev.draft?.notAppliedReason ?? null, costUsd: ev.draft?.costUsd ?? null, at: ev.draft?.at ?? null },
       reviews: (ev.reviews || []).map(r => ({ reviewerId: r.reviewerId, action: r.action, packetVersion: r.packetVersion, at: r.at, ...(r.changed ? { changed: r.changed } : {}) })),
       // The verdict is about the stored facts, as of agentVerdictAsOf; submit asks again. agentEvidence 'unavailable': the agent
-      // facts could not be read, which is not "there is no agent evidence". `sentences`: the only claims a packet may make (U21).
-      ...(agent ? { agentVerdict: agentEvidenceVerdict(ev.facts), agentVerdictAsOf: ev.assembledAt ?? null, agentEvidence: ev.agentEvidence ?? null } : {})
+      // facts could not be read, which is not "there is no agent evidence". `adverseSeen`: found by a refused submit;
+      // reassemble. `sentences`: the only claims a packet may make (U21).
+      ...(agent ? { agentVerdict: agentEvidenceVerdict(ev.facts), agentVerdictAsOf: ev.assembledAt ?? null, agentEvidence: ev.agentEvidence ?? null, ...(ev.adverseSeen ? { adverseSeen: ev.adverseSeen.map(f => ({ kind: f.kind, value: f.value, at: f.at })) } : {}) } : {})
     } : null
   };
 }

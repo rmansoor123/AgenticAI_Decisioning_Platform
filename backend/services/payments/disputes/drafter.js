@@ -15,7 +15,7 @@ import { randomBytes } from 'crypto';
 import { SafetyBudget } from '../../../agents/core/safety/budget.js';
 import { SafetyRateLimiter } from '../../../agents/core/safety/llm-rate-limiter.js';
 import { getRedisClient, isRedisAvailable } from '../../../shared/common/redis-client.js';
-import { checkPacket, sanitizePacket } from '../../../agents/core/payment-risk/representment.js';
+import { checkPacket, sanitizePacket, approvedPacket } from '../../../agents/core/payment-risk/representment.js';
 import { parseDraftOutput } from './drafter-prompt.js';
 import { createDraftClient } from './drafter-client.js';
 import { phrasesFor } from './evidence-config.js';
@@ -153,9 +153,14 @@ export class RepresentmentDrafter {
         this._settleAttempt(item, { status: 'rejected', reason: 'checks_failed', codes: [parsed.code], output: null, attemptId, costUsd });
       } else {
         let check;
-        try { check = checkPacket(parsed.packet, item.job.facts, { phrases: this.phrases ?? phrasesFor(item.job.facts) }); } catch { check = { ok: false, codes: ['check_error'] }; }
+        let { packet } = parsed;
+        try {
+          const phrases = this.phrases ?? phrasesFor(item.job.facts);
+          check = checkPacket(packet, item.job.facts, { phrases });
+          if (check.ok) packet = approvedPacket(packet, item.job.facts, { phrases });
+        } catch { check = { ok: false, codes: ['check_error'] }; }
         this.stats[check.ok ? 'passed' : 'rejected']++;
-        this._settleAttempt(item, { status: check.ok ? 'passed' : 'rejected', reason: check.ok ? null : 'checks_failed', codes: check.codes, output: sanitizePacket(parsed.packet), attemptId, costUsd });
+        this._settleAttempt(item, { status: check.ok ? 'passed' : 'rejected', reason: check.ok ? null : 'checks_failed', codes: check.codes, output: sanitizePacket(packet), attemptId, costUsd });
       }
     }
     await finish;   // the next draft starts only after this call settled and was reconciled
