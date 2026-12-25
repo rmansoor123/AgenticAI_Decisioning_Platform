@@ -136,6 +136,29 @@ describe('handOffCheckout', () => {
     expect(await hand({ eventId: 'EV-3' }, opts)).toEqual({ status: 'already_final' });
     expect(publish).toHaveBeenCalledTimes(2);
   });
+  it('a claim is not dropped while a hand-over of that request is in progress, so it cannot be published twice', async () => {
+    const { w, c, mandateId, publish, hand } = await world({ mandate: BIG }); const opts = { claims: new Map(), maxClaims: 1 };
+    expect((await hand({}, opts)).status).toBe('submitted');
+    const next = await w.checkout({ mandateId, amountCents: 1234 }); await w.verification.ingest(next.requestId);
+    // a second hand-over has read the open reservation and is held up there; then the payment is settled and another call needs room
+    const real = w.stores.mandates.get.bind(w.stores.mandates); let go; let read; const reading = new Promise((r) => { read = r; });
+    const held = { ...w.stores, mandates: { get: async (id) => { const m = await real(id); read(); await new Promise((r) => { go = r; }); return m; } } };
+    const late = hand({ eventId: 'EV-LATE' }, { ...opts, stores: held }); await reading;
+    await w.settlement.onIssuer(w.issuer(c, 'approved'));
+    expect(await hand({ eventId: 'EV-2' }, { ...opts, requestId: next.requestId })).toEqual({ status: 'claims_full' });
+    go(); expect(await late).toEqual({ status: 'already_submitted' });
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect((await hand({ eventId: 'EV-2' }, { ...opts, requestId: next.requestId })).status).toBe('submitted');   // no longer in progress
+  });
+  it('calls at once cannot take more claims than there is room for', async () => {
+    const { w, c, mandateId, publish, hand } = await world({ opts: { slow: false }, mandate: BIG }); const all = [c];
+    for (let i = 0; i < 3; i++) { const x = await w.checkout({ mandateId, amountCents: 1234 }); await w.verification.ingest(x.requestId); all.push(x); }
+    const claims = new Map();
+    const results = await Promise.all(all.map((x, i) => hand({ eventId: `EV-${i}` }, { claims, maxClaims: 2, requestId: x.requestId })));
+    expect(results.map(r => r.status).sort()).toEqual(['claims_full', 'claims_full', 'submitted', 'submitted']);
+    expect(claims.size).toBe(2);
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
   it('a signed amount that is not known: nothing is published, whether the event\'s amount is right or not', async () => {
     const { w, mandateId, publish, hand } = await world({ mandate: { ...BIG, per: 100 } });
     const swept = await w.checkout({ mandateId, amountCents: 1234 }); w.advance(45000); await w.verification.sweep();

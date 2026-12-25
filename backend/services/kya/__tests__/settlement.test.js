@@ -238,4 +238,43 @@ describe('a settlement that failed is completed later', () => {
     await w.settlement.sweep();
     expect(w.settlement.status()).toMatchObject({ failed: 1, lastFailureCode: 'ECONNREFUSED' });
   });
+  it('the sweep needs nothing newer than Node 20 (CI)', async () => {
+    const { w, c } = await verified(); await w.settlement.onIssuer(w.issuer(c, 'approved'));
+    await w.stores.verifications.update({ ...(await w.verification.byRequest(c.requestId)), outcome: null });
+    const native = Map.groupBy; delete Map.groupBy;
+    try { await w.settlement.sweep(); } finally { if (native) Object.defineProperty(Map, 'groupBy', { value: native, configurable: true, writable: true }); }
+    expect(w.settlement.status()).toMatchObject({ reconciled: 1, failed: 0 });
+  });
+  it.each([['the update of the row', 'update', 'kya_verifications', 'verificationId'], ['the read of its mandate', 'getById', 'kya_mandates', 'mandateId']])('%s always fails: the rows behind it are completed, each failure is counted', async (_name, method, table, key) => {
+    const w = k2World(); const all = [];
+    for (const name of ['one', 'two', 'three']) {
+      const mandateId = await w.addMandate({ name }); const c = await w.checkout({ mandateId }); await w.verification.ingest(c.requestId);
+      await w.settlement.onIssuer(w.issuer(c, 'approved')); await w.stores.verifications.update({ ...(await w.verification.byRequest(c.requestId)), outcome: null }); all.push(c);
+    }
+    const bad = all.at(-1); const badId = (await w.verification.byRequest(bad.requestId))[key];   // the newest row comes first
+    const real = w.db[method]; let hits = 0;
+    w.db[method] = async (t, pk, id, ...a) => { if (t === table && id === badId) { hits++; throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); } return real(t, pk, id, ...a); };
+    await w.settlement.sweep();
+    expect(w.settlement.status()).toMatchObject({ reconciled: 2, failed: 1, lastFailureCode: 'ECONNRESET' });
+    await w.settlement.sweep();
+    expect(hits).toBe(2);   // tried again
+    expect(w.settlement.status()).toMatchObject({ reconciled: 2, failed: 2 });
+  });
+  it('a row that failed slowly is tried after the others in the next pass', async () => {
+    const w = k2World(); const all = [];
+    for (const name of ['one', 'two']) {
+      const mandateId = await w.addMandate({ name }); const c = await w.checkout({ mandateId }); await w.verification.ingest(c.requestId);
+      await w.settlement.onIssuer(w.issuer(c, 'approved')); await w.stores.verifications.update({ ...(await w.verification.byRequest(c.requestId)), outcome: null }); all.push(c);
+    }
+    const slow = (await w.verification.byRequest(all[1].requestId)).mandateId; const real = w.db.getById;
+    w.db.getById = async (t, pk, id) => { if (t === 'kya_mandates' && id === slow) { w.advance(5000); throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); } return real(t, pk, id); };
+    await w.settlement.sweep(); expect(w.settlement.status().reconciled).toBe(0);   // the pass was used up
+    await w.settlement.sweep(); expect(w.settlement.status().reconciled).toBe(1);
+  });
+  it('a sweep that could not see all rows says so', async () => {
+    const { w } = await verified(); const real = w.stores.verifications.listSince.bind(w.stores.verifications);
+    await w.settlement.sweep(); expect(w.settlement.status().sweepTruncated).toBe(0);
+    w.stores.verifications.listSince = async (...a) => ({ ...(await real(...a)), truncated: true });
+    await w.settlement.sweep(); expect(w.settlement.status().sweepTruncated).toBe(1);
+  });
 });

@@ -26,12 +26,13 @@ const RECORDED = [...FINAL, 'conflict'];
 export class SettlementService {
   constructor({ stores, mandates, clock = Date.now, log = (m) => console.warn(m), waitMs = SETTLE_TIMEOUT_MS }) {
     Object.assign(this, { stores, mandates, clock, log, waitMs: assertTimeoutMs(waitMs) });
-    this.stats = { received: 0, notAgent: 0, unknown: 0, mismatch: 0, invalid: 0, noReservation: 0, settled: 0, released: 0, unchanged: 0, conflict: 0, notFound: 0, failed: 0, lastFailureCode: null, retried: 0, retryDropped: 0, reconciled: 0 };
+    this.stats = { received: 0, notAgent: 0, unknown: 0, mismatch: 0, invalid: 0, noReservation: 0, settled: 0, released: 0, unchanged: 0, conflict: 0, notFound: 0, failed: 0, lastFailureCode: null, retried: 0, retryDropped: 0, reconciled: 0, sweepTruncated: 0 };
     this.withLock = createKeyedLock();   // per request: one outcome after the other, also one that outlived its wait
     this.logged = new Set();
     this.kept = new Map();       // request id -> its events that were not applied, in the order they came
     this.running = new Set();    // request ids with a settlement in progress
     this.retryAt = 0;
+    this.sweepLast = new Set();  // mandates with a failure in the last sweep: the next one takes them after the others
     this.issuerReady = () => false;   // set by the monitor, which owns the consumer
   }
   _count(name) { this.stats[name]++; return name; }
@@ -86,22 +87,35 @@ export class SettlementService {
   }
 
   /** Recent submitted rows without an outcome whose reservation already has a final state: the row gets it. It only reads the
-   *  mandate and never moves money. Never throws. */
+   *  mandates and never moves money. A row that fails is counted and does not stop those behind it. Never throws.
+   *  `sweepTruncated`: sweeps that saw only the newest SWEEP_SCAN rows. */
   async sweep({ stopped = () => false } = {}) {
     const started = this.clock();
+    const over = () => stopped() || this.clock() - started >= PASS_BUDGET_MS;
+    const open = new Map();   // mandate id -> its rows
     try {
-      const { rows } = await this.stores.verifications.listSince(new Date(started - SWEEP_WINDOW_MS).toISOString(), SWEEP_SCAN);
-      const open = Map.groupBy(rows.filter(v => v.decision === 'submit' && v.outcome === null && v.reservationId), v => v.mandateId);
-      for (const [mandateId, list] of open) {
-        if (stopped() || this.clock() - started >= PASS_BUDGET_MS) return;
-        const reservations = (await this.stores.mandates.get(mandateId))?.reservations ?? {};
-        for (const { requestId, reservationId, verificationId } of list) {
-          const r = Object.hasOwn(reservations, reservationId) ? reservations[reservationId] : null;
-          if (r?.requestId !== requestId || !FINAL.includes(r.state) || this.running.has(requestId)) continue;
-          if (await this._run(requestId, () => this._record(verificationId, r.state, { onlyOpen: true }))) this.stats.reconciled++;
-        }
+      const { rows, truncated } = await this.stores.verifications.listSince(new Date(started - SWEEP_WINDOW_MS).toISOString(), SWEEP_SCAN);
+      if (truncated) this.stats.sweepTruncated++;
+      for (const v of rows) {
+        if (v.decision !== 'submit' || v.outcome !== null || !v.reservationId) continue;
+        if (!open.has(v.mandateId)) open.set(v.mandateId, []);
+        open.get(v.mandateId).push(v);
       }
-    } catch (err) { this.failed(err); }
+    } catch (err) { this.failed(err); return; }
+    const last = this.sweepLast;
+    this.sweepLast = new Set();
+    for (const mandateId of [...open.keys()].sort((a, b) => last.has(a) - last.has(b))) {
+      if (over()) return;
+      const failed = (err) => { this.failed(err); this.sweepLast.add(mandateId); };
+      let reservations;
+      try { reservations = (await this.stores.mandates.get(mandateId))?.reservations ?? {}; } catch (err) { failed(err); continue; }
+      for (const { requestId, reservationId, verificationId } of open.get(mandateId)) {
+        const r = Object.hasOwn(reservations, reservationId) ? reservations[reservationId] : null;
+        if (r?.requestId !== requestId || !FINAL.includes(r.state) || this.running.has(requestId)) continue;
+        if (over()) return;
+        try { if (await this._run(requestId, () => this._record(verificationId, r.state, { onlyOpen: true }))) this.stats.reconciled++; } catch (err) { failed(err); }
+      }
+    }
   }
 
   async _settle(requestId, event) {

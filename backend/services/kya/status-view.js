@@ -55,7 +55,7 @@ export const VERIFICATION_STATUS_KEYS = Object.freeze({
 export const SETTLEMENT_STATUS_KEYS = Object.freeze({
   statusError: 'failure', received: 'count', notAgent: 'count', unknown: 'count', mismatch: 'count', invalid: 'count', noReservation: 'count', settled: 'count', released: 'count',
   unchanged: 'count', conflict: 'count', notFound: 'count', failed: 'count', lastFailureCode: 'failure',
-  retried: 'count', retryDropped: 'count', reconciled: 'count', retryPending: 'count', issuerReady: 'bool'
+  retried: 'count', retryDropped: 'count', reconciled: 'count', sweepTruncated: 'count', retryPending: 'count', issuerReady: 'bool'
 });
 /** Real status() keys withheld from the open route on purpose (a test pins whitelist + withheld = every real key). */
 export const CORE_STATUS_WITHHELD = Object.freeze(['keyId']);

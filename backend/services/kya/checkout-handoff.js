@@ -9,12 +9,18 @@ import { PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_CURRENCY, REQUEST_ID_RE } from './con
 import { checkoutIdFor, verificationIdFor } from './ids.js';
 import { withTimeout } from './timeouts.js';
 
-/** Most claims held. A full map gives up only claims whose reservation is final, and refuses when it finds none. */
+/** Most claims held, those of calls in progress included. A full map gives up only claims whose reservation is final, and refuses when it finds none. */
 export const MAX_CLAIMS = 100000;
 export const PUBLISH_TIMEOUT_MS = 10000;
 /** Claims looked at per call when the map is full. */
 const RELEASE_SCAN = 50;
 const CLAIMS = new Map();   // request id -> { state: 'sending' | 'sent' | 'unknown', print }
+/** claims -> { calls: request id -> hand-overs in progress, booked: calls that found room and have not taken their claim yet }. */
+const FLIGHTS = new WeakMap();
+function flightsOf(claims) {
+  if (!FLIGHTS.has(claims)) FLIGHTS.set(claims, { calls: new Map(), booked: 0 });
+  return FLIGHTS.get(claims);
+}
 
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const isText = (v) => typeof v === 'string' && v !== '';
@@ -58,10 +64,14 @@ async function readWithin(budget, read, { once = false } = {}) {
   }
 }
 
-/** Room for one more claim, or false. A claim whose reservation can still be handed over is never dropped; those looked at move
- *  to the end, so that the next call looks at others. A refused checkout has no reservation: its claim stays. */
+/** Books room for one more claim, or answers false. The booking counts until the caller takes it (`booked--`). A claim is
+ *  dropped only when its reservation is final and no hand-over of that request is in progress: such a call may have read the
+ *  reservation while it was open, and would publish again without the claim. Those looked at move to the end, so that the next
+ *  call looks at others. A refused checkout has no reservation: its claim stays. */
 async function makeRoom({ claims, maxClaims, stores }) {
-  if (claims.size < maxClaims) return true;
+  const flights = flightsOf(claims);
+  const book = () => { if (claims.size + flights.booked >= maxClaims) return false; flights.booked++; return true; };
+  if (book()) return true;
   for (const requestId of [...claims.keys()].slice(0, RELEASE_SCAN)) {
     let state;
     try {
@@ -71,10 +81,10 @@ async function makeRoom({ claims, maxClaims, stores }) {
     const claim = claims.get(requestId);
     if (!claim) continue;
     claims.delete(requestId);
-    if (state === undefined) claims.set(requestId, claim);
-    else if (claims.size < maxClaims) return true;
+    if (state === undefined || flights.calls.has(requestId)) claims.set(requestId, claim);
+    else if (book()) return true;
   }
-  return claims.size < maxClaims;
+  return book();
 }
 
 /** `publish(topic, key, value)` is awaited, at most `publishTimeoutMs`. `event` is a payments.checkout value without
@@ -86,7 +96,16 @@ async function makeRoom({ claims, maxClaims, stores }) {
  *   - publish_unknown: a send failed or was not acknowledged, so it may have arrived. Only the identical event may be sent again;
  *     another one gets this answer too, and is not sent.
  *  A refused checkout holds no reservation, so it has no counterparty to compare. */
-export async function handOffCheckout({ stores, publish, requestId, event, waitMs = 15000, stepMs = 200, publishTimeoutMs = PUBLISH_TIMEOUT_MS, sleep = wait, clock = Date.now, claims = CLAIMS, maxClaims = MAX_CLAIMS }) {
+export async function handOffCheckout({ claims = CLAIMS, ...options }) {
+  const { requestId } = options;
+  const { calls } = flightsOf(claims);
+  calls.set(requestId, (calls.get(requestId) ?? 0) + 1);
+  try { return await handOff({ ...options, claims }); } finally {
+    if (calls.get(requestId) === 1) calls.delete(requestId); else calls.set(requestId, calls.get(requestId) - 1);
+  }
+}
+
+async function handOff({ stores, publish, requestId, event, waitMs = 15000, stepMs = 200, publishTimeoutMs = PUBLISH_TIMEOUT_MS, sleep = wait, clock = Date.now, claims, maxClaims = MAX_CLAIMS }) {
   const copy = copyOf(event);
   if (!copy || !REQUEST_ID_RE.test(String(requestId))) return { status: 'event_invalid' };
   const { value, print } = copy;
@@ -110,7 +129,10 @@ export async function handOffCheckout({ stores, publish, requestId, event, waitM
     if (!isText(reservation.counterparty) || value.merchantId !== reservation.counterparty) return { status: 'merchant_mismatch' };
   }
 
-  if (!claims.has(requestId) && !(await makeRoom({ claims, maxClaims, stores }))) return { status: 'claims_full' };
+  if (!claims.has(requestId)) {
+    if (!(await makeRoom({ claims, maxClaims, stores }))) return { status: 'claims_full' };
+    flightsOf(claims).booked--;   // taken below, before anything else can run
+  }
   // From here to the publish nothing is awaited: of two calls at once only one takes the claim.
   const earlier = claims.get(requestId);
   if (earlier && earlier.state !== 'unknown') return { status: 'already_submitted' };
