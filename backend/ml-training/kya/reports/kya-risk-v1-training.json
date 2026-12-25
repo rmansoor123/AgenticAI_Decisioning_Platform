@@ -1,0 +1,679 @@
+{
+  "model": "kya-risk-v1",
+  "sha256": "e09d27431431356847d6af5629e43baf078c5b2ff8998a064c34a81fb44eb7d7",
+  "sizeBytes": 685192,
+  "sample": false,
+  "featuresVersion": "kya-behaviour-v2",
+  "simulator": {
+    "services/kya/simulator/commerce-world.js": "ebbe15fc738bc4f1d8c0f903ef3c589f3dbc8924a5eba8d69e18b2815a20331e",
+    "services/kya/simulator/farm-plan.js": "211243a4dabb9edda686eff038b1ddb6ebb473fc681a5db37e31feb8f7c989e9",
+    "services/kya/simulator/plan.js": "2fdd5d14052c91e7d97739504ca94a0431cdc6e63af13fd173e2f4101f2370ae",
+    "services/kya/simulator/plan-k2.js": "fabc9ed197816cfc66e711467c7ab893cc45f389d2176164d70c5f66d1655fec",
+    "services/kya/simulator/payment-event.js": "77261e76a3397f9629531741146d56d1d99ef8573db9b4ed9029122de06dde24",
+    "services/kya/simulator/catalog.js": "273c51b3ec0add93739fef86e2edf070bd7645061922292808947351ce0ebe54",
+    "services/kya/simulator/ids.js": "6be27223cc5b2600e4de10ae16da7f1e85a6edf5f7b59b2818df6b3146276923",
+    "services/kya/simulator/runner.js": "48acf1b0a740790a952f4da29da2514a7f6b6bc4adf56b4c711167955204836f"
+  },
+  "exportFiles": {
+    "train": "07c6c81d085a8c280955b2e4c60ca126c36eb893ce7f3f6f080627e66f80cbc6",
+    "validation": "59b1e7c7edba0a26708816752f427a929447ee20ed016b3587a47f71103b6c48",
+    "test": "b77bd00989d9ebee7af24a9c9525b759d40577112169987b7fb408827a6b657d",
+    "calibration": "7c86d4e701de877f043ab979ec13a3c8e5b25df1cdfa55d28fb6c09f0c044fbc"
+  },
+  "params": {
+    "max_iter": 300,
+    "learning_rate": 0.08,
+    "max_leaf_nodes": 31,
+    "min_samples_leaf": 40,
+    "l2_regularization": 1.0,
+    "early_stopping": false,
+    "class_weight": "balanced",
+    "random_state": 4
+  },
+  "onnxParity": 2.26e-07,
+  "mlflow": {
+    "status": "off",
+    "runId": null
+  },
+  "splits": {
+    "train": {
+      "seeds": "3501-3540, 4001-4080",
+      "checkouts": 75135,
+      "positives": 16020,
+      "baseCheckouts": 19089
+    },
+    "validation": {
+      "seeds": "3541-3550",
+      "checkouts": 6177,
+      "positives": 1288,
+      "baseCheckouts": 1571
+    },
+    "test": {
+      "seeds": "3551-3560",
+      "checkouts": 6308,
+      "positives": 1381,
+      "baseCheckouts": 1617
+    },
+    "calibration": {
+      "seeds": "3101-3106",
+      "checkouts": 3722,
+      "positives": 775,
+      "baseCheckouts": 946
+    }
+  },
+  "bands": {
+    "greyFrom": 0.9436
+  },
+  "bandRule": "the smallest score from 0.1 on with at most 1 % of the lookalikes' and at most 0.5 % of all honest calibration checkouts at or above it",
+  "bandDecidedBy": "all honest",
+  "metrics": {
+    "validation": {
+      "checkouts": 6177,
+      "positives": 1288,
+      "auc": 0.9417,
+      "averagePrecision": 0.8621,
+      "recallAtPrecision95": 0.4596,
+      "recallAtPrecision95Note": "its threshold was picked on the rows it is measured on: compare it with the yardstick only, it is not the recall of the model (`recall`, at the band)",
+      "recall": 0.4581,
+      "precision": 0.9501,
+      "benignGreyRate": 0.0063,
+      "lookalikeGreyRate": 0.0072,
+      "perFarmKind": {
+        "farm_card_testing": {
+          "checkouts": 321,
+          "groups": 20,
+          "grey": 219,
+          "recall": 0.6822,
+          "groupsTouched": 20,
+          "aucVsBenign": 0.9537
+        },
+        "farm_scalping": {
+          "checkouts": 313,
+          "groups": 20,
+          "grey": 153,
+          "recall": 0.4888,
+          "groupsTouched": 20,
+          "aucVsBenign": 0.939
+        },
+        "farm_promo_abuse": {
+          "checkouts": 322,
+          "groups": 20,
+          "grey": 105,
+          "recall": 0.3261,
+          "groupsTouched": 17,
+          "aucVsBenign": 0.9344
+        },
+        "farm_reselling": {
+          "checkouts": 332,
+          "groups": 20,
+          "grey": 113,
+          "recall": 0.3404,
+          "groupsTouched": 17,
+          "aucVsBenign": 0.9398
+        }
+      },
+      "perLookalikeKind": {
+        "busy_agent": {
+          "checkouts": 1705,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "household": {
+          "checkouts": 496,
+          "grey": 1,
+          "greyRate": 0.002
+        },
+        "office": {
+          "checkouts": 390,
+          "grey": 27,
+          "greyRate": 0.0692
+        },
+        "gift_buying": {
+          "checkouts": 488,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "public_promo": {
+          "checkouts": 323,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "launch_day": {
+          "checkouts": 271,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "office_group_order": {
+          "checkouts": 206,
+          "grey": 2,
+          "greyRate": 0.0097
+        },
+        "shared_kiosk": {
+          "checkouts": 162,
+          "grey": 1,
+          "greyRate": 0.0062
+        },
+        "resale_household": {
+          "checkouts": 73,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "office_launch": {
+          "checkouts": 167,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "earlier_customer": {
+          "checkouts": 29,
+          "grey": 0,
+          "greyRate": 0.0
+        }
+      },
+      "ordinary": {
+        "checkouts": 579,
+        "grey": 0,
+        "greyRate": 0.0
+      },
+      "benignAtFarmOperators": {
+        "checkouts": 1377,
+        "grey": 16,
+        "greyRate": 0.0116
+      },
+      "benignElsewhere": {
+        "checkouts": 3512,
+        "grey": 15,
+        "greyRate": 0.0043
+      }
+    },
+    "test": {
+      "checkouts": 6308,
+      "positives": 1381,
+      "auc": 0.9546,
+      "averagePrecision": 0.8907,
+      "recallAtPrecision95": 0.5764,
+      "recallAtPrecision95Note": "its threshold was picked on the rows it is measured on: compare it with the yardstick only, it is not the recall of the model (`recall`, at the band)",
+      "recall": 0.5257,
+      "precision": 0.9654,
+      "benignGreyRate": 0.0053,
+      "lookalikeGreyRate": 0.006,
+      "perFarmKind": {
+        "farm_card_testing": {
+          "checkouts": 355,
+          "groups": 20,
+          "grey": 271,
+          "recall": 0.7634,
+          "groupsTouched": 20,
+          "aucVsBenign": 0.9703
+        },
+        "farm_scalping": {
+          "checkouts": 322,
+          "groups": 20,
+          "grey": 183,
+          "recall": 0.5683,
+          "groupsTouched": 20,
+          "aucVsBenign": 0.9591
+        },
+        "farm_promo_abuse": {
+          "checkouts": 357,
+          "groups": 20,
+          "grey": 159,
+          "recall": 0.4454,
+          "groupsTouched": 20,
+          "aucVsBenign": 0.9524
+        },
+        "farm_reselling": {
+          "checkouts": 347,
+          "groups": 20,
+          "grey": 113,
+          "recall": 0.3256,
+          "groupsTouched": 15,
+          "aucVsBenign": 0.9366
+        }
+      },
+      "perLookalikeKind": {
+        "busy_agent": {
+          "checkouts": 1733,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "household": {
+          "checkouts": 528,
+          "grey": 7,
+          "greyRate": 0.0133
+        },
+        "office": {
+          "checkouts": 374,
+          "grey": 18,
+          "greyRate": 0.0481
+        },
+        "gift_buying": {
+          "checkouts": 499,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "public_promo": {
+          "checkouts": 323,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "launch_day": {
+          "checkouts": 275,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "office_group_order": {
+          "checkouts": 198,
+          "grey": 1,
+          "greyRate": 0.0051
+        },
+        "shared_kiosk": {
+          "checkouts": 163,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "resale_household": {
+          "checkouts": 64,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "office_launch": {
+          "checkouts": 161,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "earlier_customer": {
+          "checkouts": 34,
+          "grey": 0,
+          "greyRate": 0.0
+        }
+      },
+      "ordinary": {
+        "checkouts": 575,
+        "grey": 0,
+        "greyRate": 0.0
+      },
+      "benignAtFarmOperators": {
+        "checkouts": 1446,
+        "grey": 11,
+        "greyRate": 0.0076
+      },
+      "benignElsewhere": {
+        "checkouts": 3481,
+        "grey": 15,
+        "greyRate": 0.0043
+      }
+    },
+    "calibration": {
+      "checkouts": 3722,
+      "positives": 775,
+      "auc": 0.9513,
+      "averagePrecision": 0.8779,
+      "recallAtPrecision95": 0.5652,
+      "recallAtPrecision95Note": "its threshold was picked on the rows it is measured on: compare it with the yardstick only, it is not the recall of the model (`recall`, at the band)",
+      "recall": 0.5032,
+      "precision": 0.9653,
+      "benignGreyRate": 0.0048,
+      "lookalikeGreyRate": 0.0054,
+      "perFarmKind": {
+        "farm_card_testing": {
+          "checkouts": 206,
+          "groups": 12,
+          "grey": 152,
+          "recall": 0.7379,
+          "groupsTouched": 12,
+          "aucVsBenign": 0.9776
+        },
+        "farm_scalping": {
+          "checkouts": 204,
+          "groups": 12,
+          "grey": 102,
+          "recall": 0.5,
+          "groupsTouched": 10,
+          "aucVsBenign": 0.9261
+        },
+        "farm_promo_abuse": {
+          "checkouts": 177,
+          "groups": 12,
+          "grey": 67,
+          "recall": 0.3785,
+          "groupsTouched": 10,
+          "aucVsBenign": 0.9352
+        },
+        "farm_reselling": {
+          "checkouts": 188,
+          "groups": 12,
+          "grey": 69,
+          "recall": 0.367,
+          "groupsTouched": 11,
+          "aucVsBenign": 0.965
+        }
+      },
+      "perLookalikeKind": {
+        "busy_agent": {
+          "checkouts": 1041,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "household": {
+          "checkouts": 321,
+          "grey": 3,
+          "greyRate": 0.0093
+        },
+        "office": {
+          "checkouts": 226,
+          "grey": 10,
+          "greyRate": 0.0442
+        },
+        "gift_buying": {
+          "checkouts": 281,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "public_promo": {
+          "checkouts": 195,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "launch_day": {
+          "checkouts": 162,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "office_group_order": {
+          "checkouts": 117,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "shared_kiosk": {
+          "checkouts": 98,
+          "grey": 1,
+          "greyRate": 0.0102
+        },
+        "resale_household": {
+          "checkouts": 43,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "office_launch": {
+          "checkouts": 98,
+          "grey": 0,
+          "greyRate": 0.0
+        },
+        "earlier_customer": {
+          "checkouts": 17,
+          "grey": 0,
+          "greyRate": 0.0
+        }
+      },
+      "ordinary": {
+        "checkouts": 348,
+        "grey": 0,
+        "greyRate": 0.0
+      },
+      "benignAtFarmOperators": {
+        "checkouts": 558,
+        "grey": 5,
+        "greyRate": 0.009
+      },
+      "benignElsewhere": {
+        "checkouts": 2389,
+        "grey": 9,
+        "greyRate": 0.0038
+      },
+      "note": "the band was chosen on these rows: validation and test are the estimates"
+    }
+  },
+  "recallByPosition": {
+    "split": "test",
+    "positions": [
+      {
+        "position": "1",
+        "checkouts": 80,
+        "grey": 0,
+        "recall": 0.0
+      },
+      {
+        "position": "2",
+        "checkouts": 80,
+        "grey": 6,
+        "recall": 0.075
+      },
+      {
+        "position": "3-5",
+        "checkouts": 240,
+        "grey": 74,
+        "recall": 0.3083
+      },
+      {
+        "position": "6-10",
+        "checkouts": 390,
+        "grey": 221,
+        "recall": 0.5667
+      },
+      {
+        "position": "11+",
+        "checkouts": 591,
+        "grey": 425,
+        "recall": 0.7191
+      }
+    ]
+  },
+  "intervals": {
+    "method": "bootstrap over the seeds, 2000 samples, 95 %",
+    "seeds": 10,
+    "recall": [
+      0.4488,
+      0.5949
+    ],
+    "precision": [
+      0.9388,
+      0.987
+    ],
+    "benignGreyRate": [
+      0.002,
+      0.0095
+    ],
+    "lookalikeGreyRate": [
+      0.0023,
+      0.0107
+    ]
+  },
+  "leaveOneFarmKindOut": {
+    "farm_card_testing": {
+      "recall": 0.1549,
+      "recallWithIt": 0.7634,
+      "greyFrom": 0.9536
+    },
+    "farm_scalping": {
+      "recall": 0.3012,
+      "recallWithIt": 0.5683,
+      "greyFrom": 0.9328
+    },
+    "farm_promo_abuse": {
+      "recall": 0.0616,
+      "recallWithIt": 0.4454,
+      "greyFrom": 0.9472
+    },
+    "farm_reselling": {
+      "recall": 0.1643,
+      "recallWithIt": 0.3256,
+      "greyFrom": 0.9372
+    }
+  },
+  "importance": {
+    "split": "calibration",
+    "metric": "average_precision",
+    "repeats": 10,
+    "features": [
+      {
+        "feature": "principals_per_device",
+        "drop": 0.1024,
+        "std": 0.0044,
+        "direction": 0.5856,
+        "missing": 0.0
+      },
+      {
+        "feature": "resale_share",
+        "drop": 0.0702,
+        "std": 0.0047,
+        "direction": 0.385,
+        "missing": 0.0594
+      },
+      {
+        "feature": "principals_per_destination",
+        "drop": 0.0504,
+        "std": 0.0031,
+        "direction": 0.515,
+        "missing": 0.0
+      },
+      {
+        "feature": "instruments_per_principal",
+        "drop": 0.0473,
+        "std": 0.0062,
+        "direction": 0.1315,
+        "missing": 0.0
+      },
+      {
+        "feature": "declined_share",
+        "drop": 0.0403,
+        "std": 0.0027,
+        "direction": 0.1939,
+        "missing": 0.0758
+      },
+      {
+        "feature": "promo_infra_ratio",
+        "drop": 0.0263,
+        "std": 0.0032,
+        "direction": 0.579,
+        "missing": 0.9006
+      },
+      {
+        "feature": "principals_per_instrument",
+        "drop": 0.0235,
+        "std": 0.0017,
+        "direction": 0.3948,
+        "missing": 0.0
+      },
+      {
+        "feature": "instruments_per_device",
+        "drop": 0.0204,
+        "std": 0.0023,
+        "direction": 0.4787,
+        "missing": 0.0
+      },
+      {
+        "feature": "range_instruments",
+        "drop": 0.0194,
+        "std": 0.0023,
+        "direction": 0.2043,
+        "missing": 0.0
+      },
+      {
+        "feature": "mandate_headroom",
+        "drop": 0.0151,
+        "std": 0.0019,
+        "direction": 0.0432,
+        "missing": 0.0
+      },
+      {
+        "feature": "promo_principals",
+        "drop": 0.0138,
+        "std": 0.0018,
+        "direction": -0.3958,
+        "missing": 0.7786
+      },
+      {
+        "feature": "counterparty_focus",
+        "drop": 0.0132,
+        "std": 0.0016,
+        "direction": 0.138,
+        "missing": 0.1392
+      },
+      {
+        "feature": "new_principal_share",
+        "drop": 0.0114,
+        "std": 0.0026,
+        "direction": 0.0943,
+        "missing": 0.0809
+      },
+      {
+        "feature": "agent_burst",
+        "drop": 0.0067,
+        "std": 0.0021,
+        "direction": 0.2599,
+        "missing": 0.1483
+      },
+      {
+        "feature": "small_share",
+        "drop": 0.0049,
+        "std": 0.0011,
+        "direction": -0.1226,
+        "missing": 0.6279
+      }
+    ]
+  },
+  "comparison": {
+    "split": "test",
+    "model": {
+      "flagged": 752,
+      "recall": 0.5257,
+      "precision": 0.9654,
+      "benignRate": 0.0053
+    },
+    "ruleNow": {
+      "flagged": 270,
+      "recall": 0.1941,
+      "precision": 0.9926,
+      "benignRate": 0.0004
+    },
+    "ruleEver": {
+      "flagged": 948,
+      "recall": 0.6597,
+      "precision": 0.961,
+      "benignRate": 0.0075
+    },
+    "ruleOrModel": {
+      "flagged": 805,
+      "recall": 0.5626,
+      "precision": 0.9652,
+      "benignRate": 0.0057
+    },
+    "modelAtRuleRate": {
+      "threshold": 0.9827,
+      "recall": 0.3389,
+      "precision": 0.9957,
+      "benignRate": 0.0004,
+      "note": "threshold picked on these rows, for this comparison only"
+    },
+    "note": "per checkout; model and ruleNow are compared at different false-alarm rates (share of honest checkouts): the model at its band 0.0053, the rule 0.0004. modelAtRuleRate is the model at the rate of the rule.",
+    "yardstick": {
+      "recall": 0.54,
+      "precision": 0.95,
+      "auc": 0.951,
+      "note": "boosted trees on 24 h of what KYA sees, per checkout, on other seeds of the same simulator",
+      "recallAtPrecision95Note": "its threshold was picked on the rows it is measured on: compare it with the yardstick only, it is not the recall of the model (`recall`, at the band)"
+    }
+  },
+  "baseTraffic": {
+    "train": {
+      "checkouts": 19089,
+      "grey": 0,
+      "greyRate": 0.0
+    },
+    "validation": {
+      "checkouts": 1571,
+      "grey": 0,
+      "greyRate": 0.0
+    },
+    "test": {
+      "checkouts": 1617,
+      "grey": 0,
+      "greyRate": 0.0
+    },
+    "calibration": {
+      "checkouts": 946,
+      "grey": 0,
+      "greyRate": 0.0
+    }
+  }
+}
