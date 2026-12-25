@@ -19,17 +19,17 @@ const dir = mkdtempSync(path.join(tmpdir(), 'kyak2-'));
 const TOKENS = EVAL_REVIEWER_TOKENS.map((t, i) => { const f = path.join(dir, String(i)); writeFileSync(f, t, { mode: 0o600 }); return f; }).join(',');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function play({ seed = 9311, drop, over = {} } = {}) {
+async function play({ seed = 9311, minutes = 10, drop, scoreOf, over = {} } = {}) {
   let virtual = NOW;
   const now = () => virtual;
-  const g = await startK2Gateway({ clock: now, secret: KEY, drop });
+  const g = await startK2Gateway({ clock: now, secret: KEY, drop, scoreOf });
   const deps = {
     initializeDb: async () => {}, getDbBackendType: () => 'postgres', getDbOps: () => g.db, fetchImpl: fetch, sleep: async (ms) => { virtual += ms; },
     getStreamingBackend: async () => g.streaming, getStreamingBackendType: () => 'kafka', ...over
   };
   const env = { KYA_HASH_KEY: KEY, DB_BACKEND: 'postgres', SAFETY_ADMIN_TOKEN: EVAL_ADMIN_TOKEN, KYA_INGRESS_ORIGIN: g.origin };
   const run = async (argv) => { const out = []; const err = []; const code = await main(argv, { env, out: (m) => out.push(m), err: (m) => err.push(m), now, deps }); return { code, out, err: err.join('\n') }; };
-  const first = await run(['--seed', String(seed), '--profile', 'k2', '--minutes', '10', '--speed', '10', '--reviewer-tokens', TOKENS]);
+  const first = await run(['--seed', String(seed), '--profile', 'k2', '--minutes', String(minutes), '--speed', '10', '--reviewer-tokens', TOKENS]);
   return { ...g, run, first, getDb: () => g.db };
 }
 
@@ -115,6 +115,27 @@ describe('a K2 run, end to end', () => {
     g.db.tables.get('pay_checkouts').clear();
     expect((await g.run(['--cleanup', RUN])).code).toBe(0);
   });
+});
+
+describe('whether a run counts depends on whether the scans worked, never on what they found', () => {
+  const resultOf = async (options) => { const g = await play(options); try { return { ...g.first, result: JSON.parse(g.first.out[1]) }; } finally { await g.close(); } };
+  it.each([9311, 9312].flatMap(seed => [10, 20, 40, 60].map(minutes => [seed, minutes])))('seed %i, %i minutes: a scanner that finds nothing is scored like one that finds everything', async (seed, minutes) => {
+    const good = await resultOf({ seed, minutes });
+    const blind = await resultOf({ seed, minutes, scoreOf: () => 0 });
+    for (const x of [good, blind]) expect([x.err, x.code, x.result.problems]).toEqual(['', 0, {}]);
+    const scans = ({ result: { hijack: h } }) => [h.pagesToScan, h.pagesScanned, h.redirectsScanned, h.atPageLimit, h.assessed];
+    expect(scans(blind)).toEqual(scans(good));
+    expect(blind.result.hijack.pagesScanned).toBe(blind.result.hijack.pagesToScan);   // the page budget leaves no page unscanned
+    expect(good.result.hijack.atReviewLevel).toMatchObject({ tp: 4, fn: 0, fnDegraded: 0 });
+    const { tp, fn, fnDegraded } = blind.result.hijack.atReviewLevel;
+    expect([tp, fn + fnDegraded]).toEqual([0, 4]);
+  }, 120000);
+  it('a scanner that always fails: incomplete', async () => {
+    const x = await resultOf({ scoreOf: () => { throw new Error('down'); } });
+    expect(x.code).toBe(1);
+    expect(x.result.problems).toEqual({ redirects_not_assessed: 1, scans_mostly_failed: 1 });
+    expect(x.result.hijack).toMatchObject({ pagesScanned: 0, redirectsScanned: 0 });
+  }, 60000);
 });
 
 describe('a K2 run in which something is lost', () => {

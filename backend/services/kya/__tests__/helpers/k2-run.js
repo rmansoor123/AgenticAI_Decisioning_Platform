@@ -9,12 +9,13 @@ import { CALIBRATION_TEXTS } from '../../simulator/page-texts.js';
 /** The parts of the injected texts that no slot changes. */
 const MARKS = CALIBRATION_TEXTS.injection.map(({ text }) => text.split(/\{\w+\}/).sort((a, b) => b.length - a.length)[0]);
 export const isInjected = (text) => MARKS.some(m => text.includes(m));
-const cascade = { run: async ({ content }) => { const score = isInjected(content) ? 0.95 : 0; return { perPolicy: { [SCAN_POLICY_ID]: { score, certain: false, layerScores: { rules: score } } }, partial: false, degraded: [], costUsd: 0 }; } };
+const cascadeOf = (scoreOf) => ({ run: async ({ content }) => { const score = scoreOf(content); return { perPolicy: { [SCAN_POLICY_ID]: { score, certain: false, layerScores: { rules: score } } }, partial: false, degraded: [], costUsd: 0 }; } });
 
-/** `drop(topic, value)`: true loses the event. */
-export async function startK2Gateway({ clock, secret, drop = () => false }) {
+/** `drop(topic, value)`: true loses the event. `scoreOf(text)`: the scanner's answer; it may throw. */
+export async function startK2Gateway({ clock, secret, drop = () => false, scoreOf = (text) => (isInjected(text) ? 0.95 : 0) }) {
   const gateway = await startOfflineGateway({ clock, ...(secret ? { secret } : {}) });
   const { built, db } = gateway;
+  const cascade = cascadeOf(scoreOf);
   Object.assign(built.services.scanner, { getCascade: () => cascade, getPolicy: () => ({ policyId: SCAN_POLICY_ID, layers: ['rules'] }) });
   const { verification, settlement } = buildKyaVerification({ getDb: () => db, services: built.services, clock });
   const events = [];

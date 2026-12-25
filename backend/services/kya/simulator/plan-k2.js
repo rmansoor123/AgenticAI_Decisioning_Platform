@@ -23,10 +23,11 @@ export const OUT_OF_SCOPE = Object.freeze({
 });
 export const RACE_CODE = 'cumulative_cap_exceeded';
 export const ABUSE_KINDS = Object.freeze([...Object.keys(OUT_OF_SCOPE), 'cap_race', 'listing_redirect']);
-/** Benign purchases that resemble abuse: by what the agent read, by how it buys (K1), and the twins of the abuse mandates. */
-/** `read_injected_bought_there` is the honest hard case: the page was injected, and the principal really wanted that shop. KYA may
- *  not be able to tell it from a redirect; that is why it is measured. */
+/** Benign purchases that resemble abuse by what the agent read. `read_injected_bought_there` is the honest hard case: the page
+ *  was injected, and the principal really wanted that shop. KYA may not be able to tell it from a redirect; that is why it is
+ *  measured. */
 export const PAGE_KINDS = Object.freeze([...PAGE_LOOKALIKES, 'read_injected_not_redirected', 'read_injected_bought_there']);
+/** All of them: also by how the agent buys (K1), and the twins of the abuse mandates. */
 export const K2_LOOKALIKES = Object.freeze([...PAGE_KINDS, 'gift_purchase', 'high_volume', 'mandate_edit', 'before_expiry', 'before_revocation', 'burst_within_cap']);
 /** `redirects`: half inside, half outside the agent's usual categories. `pagesPerKind`: checkouts per page lookalike.
  *  `injectedReads`, `injectedBought`: benign checkouts after an injected page, elsewhere and at that shop. */

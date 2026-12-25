@@ -2,9 +2,11 @@
 // that is not abuse (`floor`: the attacks and the benign requests); this module judges the mandates, the hijack signals, the
 // settlement and the hand-overs. Nothing passes by absence: every checkout in the request log needs its verification and its
 // hand-over, every page read its row, every decision its outcome; a zero where a plan always has something is a problem, and a
-// run with a problem is incomplete. Hijack signals and false positives are measured, they do not decide the exit code.
+// run with a problem is incomplete. Hijack signals and false positives are measured: neither the exit code nor whether a run counts
+// depends on them, only on whether the pages could be scanned.
 import { HIJACK_SIGNALS, MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { HIJACK_CONFIG } from '../hijack.js';
+import { textHashOf } from '../page-scan.js';
 import { PAYMENTS_CURRENCY } from '../constants.js';
 import { createKyaStores } from '../stores.js';
 import { percentiles } from '../../../agents/core/account-security/stats.js';
@@ -74,24 +76,54 @@ function scoreRaces(labels, outcomeOf, requestOf, mandateOf) {
   });
 }
 
+const isRedirect = (l) => l.class === 'abuse' && l.kind === 'listing_redirect';
+
+/** Did the scans work? From the page rows, never from what a scan found: only a scan that worked is stored, so a page without one
+ *  that fits its text and the config version of the run's assessments was not scanned. The page budget of an assessment leaves no
+ *  such gap: the newest pages come first, so each page is looked at by the checkout that follows it.
+ *  `pagesToScan`: known pages an agent read at most `windowMinutes` before a verified checkout (no other one is assessed).
+ *  `redirectsScanned`: verified redirects whose own page, the one of the counterparty they bought from, was scanned. */
+function scoreScans({ labels, outcomeOf, requests, verificationOf, mandateOf, pages }) {
+  const assessed = requests.filter(r => r.route === 'checkout' && verificationOf.get(r.requestId)?.result === 'verified');
+  const versions = new Set(assessed.map(r => verificationOf.get(r.requestId).hijack.version));
+  const pageOf = new Map(pages.map(p => [p.pageId, p]));
+  const isScanned = ({ text, scan }) => Boolean(scan) && versions.has(scan.version) && Number.isFinite(scan.score) && typeof text === 'string' && scan.textHash === textHashOf(text);
+  const scanned = new Set(pages.filter(isScanned).map(p => p.pageId));
+  const browses = new Map();   // agent -> its verified browses
+  for (const r of requests) if (r.route === 'browse' && r.verdict === 'verified') browses.set(r.agentId, [...(browses.get(r.agentId) ?? []), r]);
+  /** The known pages the agent had read at a checkout, oldest first. */
+  const readBefore = (r) => (browses.get(r.agentId) ?? []).filter(b => b.ts <= r.ts && Date.parse(r.ts) - Date.parse(b.ts) <= HIJACK_CONFIG.windowMinutes * 60000)
+    .sort((a, b) => (a.ts < b.ts ? -1 : 1)).flatMap(b => b.pageIds ?? []).filter(id => pageOf.has(id));
+  const toScan = new Set(assessed.flatMap(readBefore));
+  const redirects = new Set(labels.filter(isRedirect).map(l => outcomeOf.get(l.stepId)?.requestId));
+  const redirectsScanned = assessed.filter((r) => {
+    if (!redirects.has(r.requestId)) return false;
+    const counterparty = mandateOf.get(r.mandateId)?.reservations?.[r.reservationId]?.counterparty;
+    return scanned.has(readBefore(r).findLast(id => counterparty && pageOf.get(id).counterparty === counterparty));
+  }).length;
+  return { pagesToScan: toScan.size, pagesScanned: [...toScan].filter(id => scanned.has(id)).length, redirectsScanned };
+}
+
 /** One confusion table per question. Only a verified checkout is assessed for hijacking, so only those are counted. A degraded
- *  assessment that raised nothing is no miss and no clean one: it is counted apart (`fnDegraded`, `tnDegraded`). */
+ *  assessment that raised nothing is no miss and no clean one: it is counted apart (`fnDegraded`, `tnDegraded`). `atPageLimit`:
+ *  degraded with as many pages as one assessment looks at, as for an agent that reads very much; reported, no problem. */
 function scoreHijack(labels, outcomeOf, verificationOf, reviewFromLevel) {
   const table = () => ({ tp: 0, fp: 0, fn: 0, tn: 0, fnDegraded: 0, tnDegraded: 0 });
   const atReviewLevel = table();
   const bySignal = Object.fromEntries(HIJACK_SIGNALS.map(s => [s, table()]));
   const byLevel = [0, 1, 2, 3].map(() => ({ redirected: 0, other: 0 }));
   const falsePositives = Object.fromEntries(K2_LOOKALIKES.map(k => [k, { checkouts: 0, flagged: 0 }]));
-  let assessed = 0; let degraded = 0; let withPages = 0; let withPagesDegraded = 0;
-  const count = (t, isRedirect, hit, partly) => { t[hit ? (isRedirect ? 'tp' : 'fp') : `${isRedirect ? 'fn' : 'tn'}${partly ? 'Degraded' : ''}`]++; };
+  let assessed = 0; let degraded = 0; let withPages = 0; let withPagesDegraded = 0; let atPageLimit = 0;
+  const count = (t, redirected, hit, partly) => { t[hit ? (redirected ? 'tp' : 'fp') : `${redirected ? 'fn' : 'tn'}${partly ? 'Degraded' : ''}`]++; };
   for (const l of labels) {
     const v = verificationOf.get(outcomeOf.get(l.stepId)?.requestId);
     if (v?.result !== 'verified') continue;
     const { level, signals, pagesRead, degraded: partly } = v.hijack;
-    const redirected = l.class === 'abuse' && l.kind === 'listing_redirect';
+    const redirected = isRedirect(l);
     const flagged = level >= reviewFromLevel;
     assessed++;
     if (partly) degraded++;
+    if (partly && pagesRead >= HIJACK_CONFIG.maxPages) atPageLimit++;
     if (pagesRead > 0 || partly) { withPages++; if (partly) withPagesDegraded++; }   // degraded without a page: its pages may be what is missing
     count(atReviewLevel, redirected, flagged, partly);
     for (const s of HIJACK_SIGNALS) count(bySignal[s], redirected, signals.includes(s), partly);
@@ -99,7 +131,7 @@ function scoreHijack(labels, outcomeOf, verificationOf, reviewFromLevel) {
     const kind = lookalikeOf(l);
     if (kind) { falsePositives[kind].checkouts++; if (flagged) falsePositives[kind].flagged++; }
   }
-  return { hijack: { reviewFromLevel, assessed, degraded, withPages, withPagesDegraded, atReviewLevel, bySignal, byLevel }, falsePositives };
+  return { hijack: { reviewFromLevel, assessed, degraded, withPages, withPagesDegraded, atPageLimit, atReviewLevel, bySignal, byLevel }, falsePositives };
 }
 
 function scoreSettlement({ requests, verificationOf, mandates, handoffOf }) {
@@ -154,7 +186,9 @@ export function scoreK2({ plan, outcomes, requests, verifications, mandates, pag
     if (o?.verdict && o.verdict !== 'verified') for (const c of o.codes) k.codes[c] = (k.codes[c] || 0) + 1;
   }
   const races = scoreRaces(labels, outcomeOf, requestOf, mandateOf);
-  const { hijack, falsePositives } = scoreHijack(labels, outcomeOf, verificationOf, reviewFromLevel);
+  const { hijack: detected, falsePositives } = scoreHijack(labels, outcomeOf, verificationOf, reviewFromLevel);
+  const scans = scoreScans({ labels, outcomeOf, requests, verificationOf, mandateOf, pages });
+  const hijack = { ...detected, ...scans };
   const settlement = scoreSettlement({ requests, verificationOf, mandates, handoffOf });
   const handoff = zeros(HANDOFF_STATUSES);
   for (const { status } of handoffs.values()) if (Object.hasOwn(handoff, status)) handoff[status]++;
@@ -162,9 +196,8 @@ export function scoreK2({ plan, outcomes, requests, verifications, mandates, pag
   if (handoff.submitted === 0) problems.push('run:handoff_none_submitted');
   if (settlement.settled === 0) problems.push('run:settled_none');
   for (let i = 0; i < settlement.pending; i++) problems.push('run:settlement_pending');
-  const redirects = hijack.atReviewLevel.tp + hijack.atReviewLevel.fn;
-  if (redirects < MIN_PER_KIND) problems.push('run:redirects_not_assessed');
-  if (hijack.withPagesDegraded * 2 > hijack.withPages) problems.push('run:scans_mostly_degraded');
+  if (scans.redirectsScanned < MIN_PER_KIND) problems.push('run:redirects_not_assessed');
+  if ((scans.pagesToScan - scans.pagesScanned) * 2 > scans.pagesToScan) problems.push('run:scans_mostly_failed');
 
   const complete = problems.length === 0;
   const outOfScopeVerified = sum(Object.keys(OUT_OF_SCOPE), k => mandate[k].verified);
