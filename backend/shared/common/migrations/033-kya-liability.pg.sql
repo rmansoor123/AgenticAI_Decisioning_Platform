@@ -17,6 +17,8 @@ DO $$ BEGIN
   IF to_regclass('financial_ledger') IS NOT NULL THEN
     CREATE INDEX IF NOT EXISTS idx_financial_ledger_seller ON financial_ledger ((data->>'sellerId'), created_at);
   END IF;
+END $$;
+DO $$ BEGIN
   IF to_regclass('pay_disputes') IS NOT NULL THEN
     CREATE INDEX IF NOT EXISTS idx_pay_disputes_agent_purchase ON pay_disputes ((data->>'agentPurchase'), created_at) WHERE (data->>'agentPurchase') IS NOT NULL;
   END IF;

@@ -1,4 +1,8 @@
 // backend/services/kya/liability/reserve-ledger.js
+/** The postings on the operator reserve: each lands once, whatever is repeated or half written. This module knows one posting at a
+ *  time. Its caller checks, under a lock per operator that covers the check and the post: that the reserve holds a recovery's amount,
+ *  that a recovery is at most the settled loss, and that a reversal gives back a recovery that is there, and no more than it.
+ *  A lock holds in one process: for two gateways only the ids, derived from the posting key, keep one posting from landing twice. */
 import { getLedger, TRANSACTION_TYPES } from '../../financial-platform/services/ledger.js';
 import { queryAllWhere, rowData } from '../../../agents/core/account-security/fields.js';
 import { letterIdFor } from '../../../agents/core/agent-identity/ids.js';
@@ -9,6 +13,8 @@ export const MAX_POSTING_CENTS = 10_000_000;
 export const POSTING_KINDS = Object.freeze({ deposit: 'OPERATOR_RESERVE_DEPOSIT', recovery: 'OPERATOR_RECOVERY', reversal: 'OPERATOR_RECOVERY_REVERSAL' });
 const ACCOUNT = 'OPERATOR_RESERVE';
 const TYPES = new Set(Object.values(POSTING_KINDS));
+/** The side of the reserve account a type writes. */
+const SIDE = Object.freeze(Object.fromEntries([...TYPES].map(t => [t, TRANSACTION_TYPES[t].debit === ACCOUNT ? 'DEBIT' : 'CREDIT'])));
 export const postingKeyFor = (kind, ...parts) => letterIdFor('KLG-', ['posting', kind, ...parts].join(':'));
 const isCents = (n) => Number.isSafeInteger(n) && n >= 1 && n <= MAX_POSTING_CENTS;
 /** Integer cents of a stored amount; null when it is not a whole number of cents. */
@@ -37,7 +43,8 @@ export class ReserveLedger {
     return { debit: await read('D', 'DEBIT', TRANSACTION_TYPES[type].debit), credit: await read('C', 'CREDIT', TRANSACTION_TYPES[type].credit) };
   }
 
-  /** Posts once. A complete pair is adopted; a half pair is completed (same ids, same timestamp), so a retry never doubles. */
+  /** Posts once. A complete pair is adopted; a half pair is completed (same ids, same timestamp), so a retry never doubles. The legs
+   *  are read again after the write: another amount written under the same key at the same moment is a conflict, not a posting. */
   async post(p) {
     const { debit, credit } = await this.legs(p);
     const entryId = `LED-${p.postingKey}`;
@@ -48,22 +55,27 @@ export class ReserveLedger {
       type: POSTING_KINDS[p.kind], sellerId: this.subjectOf(p.operatorId), amount: p.amountCents / 100, currency: 'USD', reference: p.postingKey,
       metadata: { source: LEDGER_SOURCE, postingKind: p.kind, simulated: p.simulated === true }
     }, { entryId, timestamp: kept?.createdAt ?? new Date(this.clock()).toISOString() });
+    const written = await this.legs(p);
+    if (!written.debit || !written.credit) throw new KyaError('posting_conflict', 409);
     return done(kept ? 'completed' : 'posted');
   }
 
-  /** Available reserve in cents. Fails closed: a debit always counts, a credit only with its other leg, and any row on the
-   *  account that this module did not write stops the caller. */
+  /** Available reserve in cents. Fails closed: a debit always counts; a credit needs exactly one opposite leg of its type and amount
+   *  (the debit is written first, so a crash never leaves a credit alone); and any row on the account that this module did not
+   *  write, or that stands on the wrong side of it, stops the caller. */
   async balanceCents(operatorId) {
     const subject = this.subjectOf(operatorId);
     const rows = await queryAllWhere(this.getDb(), 'financial_ledger', "data->>'sellerId' = ?", [subject], r => r.sellerId === subject);
-    const sides = new Map();
-    for (const r of rows) sides.set(r.ledgerEntryGroup, (sides.get(r.ledgerEntryGroup) ?? 0) + 1);
+    const groups = new Map();
+    for (const r of rows) groups.set(r.ledgerEntryGroup, [...(groups.get(r.ledgerEntryGroup) ?? []), r]);
+    const own = (r) => r.currency === 'USD' && r.metadata?.source === LEDGER_SOURCE && TYPES.has(r.transactionType) && centsOf(r.amount) !== null;
     let cents = 0;
     for (const r of rows.filter(x => x.accountType === ACCOUNT)) {
-      const c = centsOf(r.amount);
-      if (c === null || r.currency !== 'USD' || r.metadata?.source !== LEDGER_SOURCE || !TYPES.has(r.transactionType)) throw new KyaError('reserve_unreadable', 409);
-      if (r.entryType === 'DEBIT') cents -= c;
-      else if (sides.get(r.ledgerEntryGroup) === 2) cents += c;
+      const others = groups.get(r.ledgerEntryGroup).filter(x => x !== r);
+      const isPair = () => others.length === 1 && own(others[0]) && others[0].entryType === 'DEBIT' && others[0].transactionType === r.transactionType
+        && others[0].accountType === TRANSACTION_TYPES[r.transactionType].debit && centsOf(others[0].amount) === centsOf(r.amount);
+      if (!own(r) || r.entryType !== SIDE[r.transactionType] || (r.entryType === 'CREDIT' && !isPair())) throw new KyaError('reserve_unreadable', 409);
+      cents += r.entryType === 'CREDIT' ? centsOf(r.amount) : -centsOf(r.amount);
     }
     return cents;
   }

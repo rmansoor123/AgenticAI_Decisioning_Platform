@@ -70,6 +70,17 @@ describe('post', () => {
     for (const over of [{ amountCents: 5000 }, { operatorId: OTHER }, { simulated: false }]) await expect(reserve.post(posting('deposit', 4999, '1', over)), JSON.stringify(over)).rejects.toMatchObject({ code: 'posting_conflict' });
     expect(rows()).toHaveLength(2);
   });
+  it('the same key with two amounts at once: never two answers that both say posted', async () => {
+    db = fakeQueryDb({ slow: true }); dbRef.current = db;
+    const r = await Promise.allSettled([reserve.post(posting('deposit', 4999)), reserve.post(posting('deposit', 5000))]);
+    expect(r.filter(x => x.status === 'fulfilled').length).toBeLessThan(2);
+    expect(r.filter(x => x.status === 'rejected').map(x => x.reason.code)).toContain('posting_conflict');
+  });
+  it('a leg that is not there after the write is no posting', async () => {
+    const lossy = { ...db, insert: async (t, pk, id, row) => (id.endsWith('-C') ? undefined : db.insert(t, pk, id, row)) };
+    dbRef.current = lossy; reserve.getDb = () => lossy;
+    await expect(reserve.post(posting('deposit'))).rejects.toMatchObject({ code: 'posting_conflict', status: 409 });
+  });
   it('an unknown kind, an amount outside whole cents up to the limit, or no operator is refused before any read', async () => {
     for (const p of [posting('withdrawal'), posting('constructor'), ...[0, -1, 1.5, NaN, '100', MAX_POSTING_CENTS + 1].map(c => posting('deposit', c)), posting('deposit', 1, '1', { operatorId: '' }), posting('deposit', 1, '1', { operatorId: null })]) {
       await expect(reserve.post(p), JSON.stringify(p)).rejects.toMatchObject({ code: 'posting_invalid', status: 422 });
@@ -93,14 +104,30 @@ describe('balanceCents', () => {
     for (const p of [posting('deposit', 10000), posting('recovery', 4999), posting('reversal', 4999), posting('recovery', 1, '2'), posting('deposit', 777, '9', { operatorId: OTHER, postingKey: postingKeyFor('deposit', OTHER, '9') })]) await reserve.post(p);
     expect([await reserve.balanceCents(OP), await reserve.balanceCents(OTHER), await reserve.balanceCents('KOP-CCCCCCCCCCCCCCCC')]).toEqual([9999, 777, 0]);
   });
-  it('a half pair never adds: a deposit or reversal counts 0, a recovery in full', async () => {
+  it('what a crash leaves (the debit is written first): a deposit or reversal does not add yet, a recovery counts in full', async () => {
     await reserve.post(posting('deposit', 10000));
-    for (const [kind, side, expected] of [['deposit', 'D', 10000], ['reversal', 'D', 10000], ['recovery', 'C', 5001]]) {
+    for (const [kind, expected] of [['deposit', 10000], ['reversal', 10000], ['recovery', 5001]]) {
       const p = posting(kind, 4999, 'half');
-      await reserve.post(p); lose(p, side);
+      await reserve.post(p); lose(p, 'C');
       expect(await reserve.balanceCents(OP), kind).toBe(expected);
-      lose(p, 'D'); lose(p, 'C');
+      lose(p, 'D');
     }
+  });
+  it.each(['deposit', 'reversal'])('a credit of a %s needs exactly one opposite leg of its type and amount', async (kind) => {
+    const p = posting(kind);
+    const unreadable = async (name) => { await expect(reserve.balanceCents(OP), name).rejects.toMatchObject({ code: 'reserve_unreadable' }); table().clear(); };
+    await reserve.post(p); lose(p, 'D'); await unreadable('none');
+    for (const change of [{ amount: 1 }, { transactionType: 'OPERATOR_RECOVERY' }, { entryType: 'CREDIT' }, { accountType: 'SUSPENSE' }, { currency: 'EUR' }, { metadata: { source: 'payments' } }]) {
+      await reserve.post(p); Object.assign(table().get(idOf(p, 'D')).data, change); await unreadable(JSON.stringify(change));
+    }
+    for (const side of ['D', 'C']) {   // two credits for one debit, or two debits for one credit
+      await reserve.post(p); await db.insert('financial_ledger', 'entry_id', 'LED-X', { ...table().get(idOf(p, side)).data, entryId: 'LED-X' }); await unreadable(`two ${side}`);
+    }
+  });
+  it.each([['deposit', 'C', 'DEBIT'], ['recovery', 'D', 'CREDIT'], ['reversal', 'C', 'DEBIT'], ['deposit', 'C', 'debit']])('a %s on the wrong side of the account stops the caller', async (kind, side, entryType) => {
+    const p = posting(kind);
+    await reserve.post(p); table().get(idOf(p, side)).data.entryType = entryType;
+    await expect(reserve.balanceCents(OP)).rejects.toMatchObject({ code: 'reserve_unreadable', status: 409 });
   });
   it('a row on the account that this module did not write, or an amount that is no whole cent, stops the caller', async () => {
     const p = posting('deposit', 10000);

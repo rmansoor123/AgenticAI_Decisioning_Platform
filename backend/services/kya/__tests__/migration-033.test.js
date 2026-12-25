@@ -38,7 +38,7 @@ describe('migration 033', () => {
     expect(pg).not.toMatch(/CREATE (TABLE|(UNIQUE )?INDEX) (?!IF NOT EXISTS)/);
   });
   it('the ledger and dispute indexes are made only where their table exists', () => {
-    for (const index of PAYMENTS_INDEXES) expect(pg.replace(/\s+/g, ' ')).toContain(`IF to_regclass('${index[0]}') IS NOT NULL THEN ${statement(index)} END IF;`);
+    for (const index of PAYMENTS_INDEXES) expect(pg.replace(/\s+/g, ' ')).toContain(`DO $$ BEGIN IF to_regclass('${index[0]}') IS NOT NULL THEN ${statement(index)} END IF; END $$;`);   // a block each: one that fails does not undo the other
   });
   it('the indexes serve an equality read in the order db_ops.query answers in', () => {
     const order = /ORDER BY (\w+) DESC LIMIT/.exec(read('../../../shared/common/database-pg.js').split('async query(')[1])[1];
