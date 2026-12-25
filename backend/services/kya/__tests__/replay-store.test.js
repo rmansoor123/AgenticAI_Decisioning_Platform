@@ -135,3 +135,44 @@ describe('RateLimiter', () => {
     await expect(new RateLimiter({ limits, clock: () => NaN }).hit('ip', 'a')).rejects.toThrow(/rate_hit_invalid/);
   });
 });
+
+describe('claim and count in one step', () => {
+  // What the script does, on a map: the real script runs in the integration suite.
+  const scripted = () => {
+    const nonces = new Set(); const counts = new Map(); const calls = [];
+    return { calls, counts, eval: async (script, n, nonceKey, rateKey, ttl, windowMs) => {
+      calls.push([n, nonceKey, rateKey, ttl, windowMs]);
+      if (nonces.has(nonceKey)) return 0;
+      nonces.add(nonceKey); counts.set(rateKey, (counts.get(rateKey) ?? 0) + 1); return counts.get(rateKey);
+    } };
+  };
+  const limits = { key: { limit: 2, windowSec: 10 }, ip: { limit: 5, windowSec: 10 }, apply: { limit: 5, windowSec: 10 } };
+  const on = (client) => ({ store: new RedisNonceStore({ getRedis: () => client, isAvailable: () => true, log: () => {} }), limiter: new RateLimiter({ getRedis: () => client, isAvailable: () => true, limits, clock: () => 20000 }) });
+
+  it('counts a new nonce, never a copy, and refuses over the limit', async () => {
+    const client = scripted(); const { store, limiter } = on(client);
+    const go = async (hash) => { const c = limiter.counterFor('key', 'kkh_x'); const claim = await store.claim(hash, 70000, c); return [claim, c.count === undefined ? null : limiter.countedHit(c).allowed]; };
+    expect(await go('n1')).toEqual(['claimed', true]);
+    for (let i = 0; i < 5; i++) expect(await go('n1')).toEqual(['seen', null]);
+    expect(await go('n2')).toEqual(['claimed', true]);
+    expect(await go('n3')).toEqual(['claimed', false]);
+    expect(client.calls[0]).toEqual([2, 'kya:nonce:v1:n1', 'kya:rl:v1:key:kkh_x:2', 70000, 20000]);
+    expect(limiter.status()).toMatchObject({ redis: 3, limited: 1 });
+  });
+  it('an unexpected reply, an error or a hanging script is unavailable, never claimed', async () => {
+    for (const reply of [null, undefined, 'OK', '1', -1, 1.5, true, {}]) {
+      const { store, limiter } = on({ eval: async () => reply }); const c = limiter.counterFor('key', 'kkh_x');
+      expect(await store.claim('n', 1000, c), String(reply)).toBe('unavailable');
+      expect(c.count).toBeUndefined();
+    }
+    for (const evalFn of [async () => { throw new Error('x'); }, () => new Promise(() => {})]) {
+      const { store, limiter } = on({ eval: evalFn });
+      expect(await store.claim('n', 1000, limiter.counterFor('key', 'kkh_x'))).toBe('unavailable');
+    }
+  });
+  it('a count that is not one is refused by the limiter', () => {
+    const { limiter } = on({});
+    for (const count of [undefined, 0, -1, NaN, '1']) expect(() => limiter.countedHit({ kind: 'key', count })).toThrow('rate_hit_invalid');
+    expect(() => limiter.counterFor('nope', 'x')).toThrow('rate_hit_invalid');
+  });
+});

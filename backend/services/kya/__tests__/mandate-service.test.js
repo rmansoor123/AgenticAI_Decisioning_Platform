@@ -282,11 +282,13 @@ describe('reservation: amendments', () => {
     expect((await queued).codes).toEqual(['credential_revoked']);
     expect(await w.row()).toMatchObject(UNSPENT);
   });
-  it('an agent that does not hold the mandate learns only that, whatever the credential or the recheck says', async () => {
+  it('an agent that does not hold the mandate learns only that, whatever the credential says; its own standing comes first', async () => {
     const w = await world();
     await w.principals.revoke({ credentialId: w.credentialId });
-    const r = await w.reserve(w.ref, { amountCents: 501 }, { agent: { ...AGENT, agentId: 'KAG-BBBBBBBBBBBBBBBB' }, recheck: async () => ['key_revoked'] });
+    const r = await w.reserve(w.ref, { amountCents: 501 }, { agent: { ...AGENT, agentId: 'KAG-BBBBBBBBBBBBBBBB' }, recheck: async () => [] });
     expect(r.codes).toEqual(['mandate_agent_mismatch']);
+    const revoked = await w.reserve(w.ref, { amountCents: 501 }, { agent: { ...AGENT, agentId: 'KAG-BBBBBBBBBBBBBBBB' }, recheck: async () => ['key_revoked'] });
+    expect(revoked.codes).toEqual(['key_revoked']);
   });
   it('N10 + N13: a credential revoked while recheck runs refuses the checkout', async () => {
     const w = await world();

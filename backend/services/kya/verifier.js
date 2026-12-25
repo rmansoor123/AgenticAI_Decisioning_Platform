@@ -1,8 +1,8 @@
 // backend/services/kya/verifier.js — the ingress verifier (spec §5, plan K1 R2-R5, rulings 3-10, 15-16). One handle() per
 // HTTP request, in this order (amended 2026-12-23): IP rate limit -> raw body rules -> structure (core parseSignedRequest)
 // and window -> key lookup (proof of possession for `apply`) -> Ed25519 -> key role and status at `created` -> nonce (Redis
-// SET NX) -> key rate limit -> window again -> key, agent and operator read again (standing, Signature-Agent) -> the route's
-// action (registry / mandates; a checkout reads the standing once more inside the mandate lock).
+// SET NX) and key rate limit in one step -> window again -> key, agent and operator read again (standing, Signature-Agent) ->
+// the route's action (registry / mandates). A checkout reads the standing once, inside the mandate lock beside the mandate.
 //  * Nothing about a key is answered before its signature verified. A signature proves who signed, not who sends: anyone can
 //    resend a captured request. So the key's limit is charged only once the nonce was claimed as new, and a request whose
 //    nonce was not is logged with the key as a claim only (keyId; no keyRef, agent, operator or run of the key). A refusal
@@ -164,15 +164,19 @@ export class KyaVerifier {
       const ks = this._keyCodes(key, spec, parsed);
       if (ks.length) { own(); return no(...ks); }
     }
-    const claim = await this.nonceStore.claim(this._nonceHash(parsed), NONCE_TTL_MS);
+    const counter = this.rateLimiter.counterFor('key', this.hasher.hash('key', parsed.keyid));
+    const claim = await this.nonceStore.claim(this._nonceHash(parsed), NONCE_TTL_MS, counter);
     if (claim === 'seen') return no('replay');
     if (claim !== 'claimed') return no('replay_check_unavailable');
     own();
-    if (!(await this._within('key', 'key', parsed.keyid))) { ctx.limited = true; return undefined; }
+    // A store that does not count (memory) leaves `count` unset.
+    const within = counter.count === undefined ? await this._within('key', 'key', parsed.keyid) : this.rateLimiter.countedHit(counter).allowed === true;
+    if (!within) { ctx.limited = true; return undefined; }
     // Again after the claim: a copy that waited longer than the nonce is remembered would otherwise be a second first sight.
     const late = windowCodes(parsed, Math.floor(this.clock() / 1000));
     if (late.length) return no(...late);
     if (body?.length && !json) return no('body_invalid');
+    if (ctx.route === 'checkout') return this._settle(ctx, spec, await this._dispatch(ctx, spec, params, json));   // reads its standing in the lock
     ctx.codes.push(...(spec.signer === 'proof' ? await this._applicant(ctx, parsed) : await this._standing(ctx, spec, params, parsed)));
     if (trustResultOf(ctx.codes) !== 'verified') return undefined;
     return this._settle(ctx, spec, await this._dispatch(ctx, spec, params, json));
@@ -250,13 +254,13 @@ export class KyaVerifier {
       case 'rotate_key': return this.registry.rotateKey({ operator: ctx.operator, keyRef: params.keyRef, body: json });
       case 'revoke_key': return this.registry.revokeKeyByOperator({ operator: ctx.operator, keyRef: params.keyRef, body: json });
       case 'submit_mandate': { const r = await this.mandates.submit({ agent: ctx.agent, body: json }); return { ...r, mandateId: r?.ref }; }
-      case 'checkout': return this.mandates.reserve({ agent: ctx.agent, body: json, requestId: ctx.requestId, recheck: () => this._recheck(ctx, spec, params, ctx.parsed) });
+      case 'checkout': return this.mandates.reserve({ agent: { agentId: ctx.key.agentId, operatorId: ctx.key.operatorId }, body: json, requestId: ctx.requestId, recheck: () => this._recheck(ctx, spec, params, ctx.parsed) });
       case 'whoami': return { codes: [], ref: ctx.agent.agentId };
       default: throw fault('route_unknown');
     }
   }
 
-  /** The standing once more, for `reserve` inside the mandate lock (a checkout can wait there): refusal codes only, info codes
+  /** A checkout's standing, for `reserve` inside the mandate lock (a checkout can wait there): refusal codes only, info codes
    *  go straight to the verdict. Store reads only: calling MandateService here would wait for its own lock forever. */
   async _recheck(ctx, spec, params, parsed) {
     const codes = await this._standing(ctx, spec, params, parsed);

@@ -245,6 +245,24 @@ describe('standing that changes during a request', () => {
       expect(await spent()).toBe(0);
     }
   });
+  it('a checkout of a caller in bad standing is refused for that, whatever its body or mandate', async () => {
+    await fresh();
+    const send = (body) => w.send('POST', CHECKOUT, { key: a.agentKey, opId: a.opId, body });
+    const bodies = () => [{ nonsense: 1 }, purchase('KMD-AAAAAAAAAAAAAAAA'), { ...purchase(m.mandateId), amountCents: 99999999 }];
+    expect(outcome(await send(bodies()[0]))[1]).toEqual(['body_invalid']);
+    expect(outcome(await send(bodies()[1]))[1]).toEqual(['mandate_not_found']);
+    await suspend();
+    for (const body of bodies()) expect(outcome(await send(body))).toEqual(['unverified', ['operator_suspended']]);
+    expect(await spent()).toBe(0);
+  });
+  it('a checkout reads key, agent and operator once after the claim, beside the mandate', async () => {
+    await fresh();
+    const real = w.db.getById; const reads = [];
+    w.db.getById = (t, ...rest) => { reads.push(t); return real(t, ...rest); };
+    try { expect(outcome(await checkout())[1]).toEqual(['reservation_ok']); } finally { w.db.getById = real; }
+    expect(reads.filter(t => t !== 'kya_principal_credentials').sort()).toEqual(['kya_agents', 'kya_keys', 'kya_keys', 'kya_mandates', 'kya_operators']);
+    expect(reads.at(-1)).toBe('kya_principal_credentials');
+  });
   it('a restricted operator keeps buying: the info code stays on the verdict and never reaches reserve as a refusal', async () => {
     await fresh();
     atLock = () => w.registry.restrictOperator({ operatorId: a.opId, reasonCode: 'verification_failures', reviewer: REVIEWER });

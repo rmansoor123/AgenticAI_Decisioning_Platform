@@ -90,27 +90,34 @@ export class MandateService {
 
   /** One agent checkout. Body { mandateId, checkoutRef, amountCents, currency, counterparty, category } (strict).
    *  `recheck` (optional, async) returns the caller's current refusal codes (key, agent and operator standing). It runs inside
-   *  the mandate lock, followed only by the credential's status and the reservation, and any code refuses. It must not call
+   *  the mandate lock, beside the read of the mandate and followed only by the credential's status and the reservation; any code
+   *  refuses, before anything is said about the mandate. A malformed body is answered after it too. It must not call
    *  this service for the same mandate: the lock is not re-entrant, so that would wait forever. Info codes are not refusals and would read as
    *  `verified` with nothing reserved, so a recheck that returns only those (or no list) is an error. */
   async reserve({ agent, body, requestId, recheck = null }) {
     if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) throw fault('request_id_invalid');
+    const standing = async () => {
+      const refusals = recheck === null ? [] : await recheck();
+      if (!Array.isArray(refusals) || (refusals.length && trustResultOf(refusals) === 'verified')) throw fault('recheck_invalid');
+      return refusals;
+    };
     if (!exactKeys(body, ['amountCents', 'category', 'checkoutRef', 'counterparty', 'currency', 'mandateId']) || (typeof body.mandateId !== 'string' || !MANDATE_ID_RE.test(body.mandateId))
       || (typeof body.checkoutRef !== 'string' || !CLIENT_REF_RE.test(body.checkoutRef)) || !Number.isSafeInteger(body.amountCents) || body.amountCents < 1 || body.amountCents > MANDATE_LIMITS.maxCapCents
-      || (typeof body.currency !== 'string' || !CURRENCY_RE.test(body.currency)) || (typeof body.counterparty !== 'string' || !SCOPE_ENTRY_RE.test(body.counterparty)) || !CATEGORIES.includes(body.category)) return { codes: ['body_invalid'] };
+      || (typeof body.currency !== 'string' || !CURRENCY_RE.test(body.currency)) || (typeof body.counterparty !== 'string' || !SCOPE_ENTRY_RE.test(body.counterparty)) || !CATEGORIES.includes(body.category)) {
+      const refusals = await standing();
+      return { codes: refusals.length ? refusals : ['body_invalid'] };
+    }
     const reservationId = reservationIdFor(body.mandateId, body.checkoutRef);
     return this.withLock(body.mandateId, async () => {
-      const m = await this.stores.mandates.get(body.mandateId);
+      const [m, refusals] = await Promise.all([this.stores.mandates.get(body.mandateId), standing()]);
+      if (refusals.length) return { codes: refusals, mandateId: body.mandateId, amountCents: body.amountCents, currency: body.currency };
       if (!m) return { codes: ['mandate_not_found'], mandateId: body.mandateId };
       const nowMs = this.clock();
       const out = { mandateId: m.mandateId, amountCents: body.amountCents, currency: body.currency };
       if (typeof m.operatorId !== 'string' || m.operatorId !== agent.operatorId) return { codes: ['mandate_agent_mismatch'], ...out };
       const codes = scopeCodes(m, { agentId: agent.agentId, amountCents: body.amountCents, currency: body.currency, counterparty: body.counterparty, category: body.category, atMs: nowMs });
       if (codes.length) return { codes, ...out };
-      // Both checks come before the idempotency answer: a repeated checkout is not confirmed on a revoked key or credential.
-      const refusals = recheck === null ? [] : await recheck();
-      if (!Array.isArray(refusals) || (refusals.length && trustResultOf(refusals) === 'verified')) throw fault('recheck_invalid');
-      if (refusals.length) return { codes: refusals, ...out };
+      // Standing and credential come before the idempotency answer: a repeated checkout is not confirmed on a revoked key or credential.
       const cred = await this.stores.credentials.get(m.credentialId);   // the last read: a revocation during recheck counts
       if (cred?.status !== 'active') return { codes: ['credential_revoked'], ...out };
       const at = new Date(nowMs).toISOString();

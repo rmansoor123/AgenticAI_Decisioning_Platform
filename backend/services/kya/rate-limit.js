@@ -44,10 +44,27 @@ export class RateLimiter {
     m.counts.set(hash, n);
     return n;
   }
+  _key(kind, hash, bucket) { return `${this.prefix}:${kind}:${hash}:${bucket}`; }
+  /** The Redis counter of this window, for whoever counts it in a step of its own (nonce-store.js claim), then countedHit(). */
+  counterFor(kind, hash) {
+    const bucket = KINDS.includes(kind) ? this._bucket(kind) : NaN;
+    if (!Number.isFinite(bucket) || typeof hash !== 'string' || hash === '') throw fault('rate_hit_invalid');
+    return { kind, key: this._key(kind, hash, bucket), ttlMs: this.limits[kind].windowSec * 2000 };
+  }
+  countedHit({ kind, count }) {
+    if (!KINDS.includes(kind) || !isCount(count)) throw fault('rate_hit_invalid');
+    return this._decide(kind, count, 'redis');
+  }
+  _decide(kind, n, backend) {
+    this.stats[backend]++;
+    const allowed = n <= this.limits[kind].limit;
+    if (!allowed) this.stats.limited++;
+    return { allowed, backend };
+  }
   async _redisHit(kind, hash, bucket) {
     const client = this.isAvailable?.() ? this.getRedis?.() : null;
     if (!client) return null;
-    const key = `${this.prefix}:${kind}:${hash}:${bucket}`;
+    const key = this._key(kind, hash, bucket);
     const res = await withTimeout(client.multi().incr(key).pexpire(key, this.limits[kind].windowSec * 2000).exec(), this.timeoutMs);
     if (!Array.isArray(res) || res.some(r => !Array.isArray(r) || r[0]) || !isCount(res[0]?.[1])) throw fault('redis_error');
     return res[0][1];
@@ -60,10 +77,7 @@ export class RateLimiter {
     if (n === null && REDIS_ONLY.includes(kind)) throw fault('redis_unavailable');
     const backend = n === null ? 'memory' : 'redis';
     if (n === null) n = this._memoryHit(kind, hash);
-    this.stats[backend]++;
-    const allowed = n <= this.limits[kind].limit;
-    if (!allowed) this.stats.limited++;
-    return { allowed, backend };
+    return this._decide(kind, n, backend);
   }
   status() { return { ...this.stats, memoryKeys: KINDS.reduce((sum, k) => sum + this.memory[k].counts.size, 0) }; }
 }
