@@ -2193,6 +2193,92 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - End snapshots equal Task 0: 35 policies, modes, controls, manifests, 28 tables, graph counts. The audit log grew by 39 entries (2 `reviewer.added` for `kya1-a` / `kya1-b`, 37 `kya.*`). `kya_*` holds run 3030 and 2 untagged unsigned requests from the smoke check.
   - Not measured: recovery after a real Redis restart (unit tests and a loopback probe with the real client only).
 
+## Know Your Agent — verification into Payments (K2)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-19-know-your-agent-design.md` · `docs/superpowers/plans/2026-12-24-kya-2-verification-payments.md`. Task briefs, reports and the controller ledger (`progress.md`, with every ruling) in `.superpowers/sdd/2026-12-24-kya-2-verification-payments/`.
+- **Read this first: hijack detection does not work yet.** The held-out evaluation found **0 of 24** simulated hijacked purchases. A checkout without a hijack signal is not a safe checkout. What does work is the mandate check (numbers below).
+- **Scope:** every agent checkout is verified again after it was answered; the result can raise its Payments score, never lower it. Four policies record what they would have done. Nothing is refused, held, reviewed or restricted. No LLM and no paid call in KYA.
+- **Changed since the K1 section above:** the registry holds 39 policies (35 + 4), KYA now feeds Payments, reservations are settled or released by the issuer's decision, and both integration suites expect 39 policies (boot the gateway once on this branch first).
+- **Migration 031** (`backend/shared/common/migrations/031-kya-verification.pg.sql`): `kya_verifications`, `kya_actions`, `kya_pages`. Without it verification is OFF `migration_031_missing`; K1 routes and pages keep working, `/overview` answers `verifications: null` with `verificationMigrationRequired`, and the K2 routes answer 503 `migration_031_missing`. Next free migration: 032.
+- **Verification** (`verification-service.js`):
+  - Made from the stored `kya_requests` row, one per request (`KVR-` id derived from the request id). Order: actions, then the verification row, then the risk event. The row is the commit marker.
+  - Holds result, codes, mandate check (`in_scope`, `out_of_scope`, `not_checked`), headroom, operator standing, hijack level 0–3 with signals, and the decision (`submit`, `refuse`, `confirm`, `duplicate`).
+  - A sweep every 30 s verifies checkouts between 45 s and 15 minutes old that have no row.
+- **Hand-over** (`checkout-handoff.js`): the platform's checkout service calls `handOffCheckout`. It waits up to 15 s for the verification, compares amount, currency, run and merchant with what was signed, sets `checkoutId` (`CHK-` + the letters of the `KRQ-` id) and `agentRequestRef`, and publishes to `payments.checkout`. It fails closed: anything missing, late or different publishes nothing. USD only. Refused checkouts are still handed over while `TS-KYA-REFUSE` is in shadow.
+- **Payments overlay** (`agents/core/payment-risk/agent-trust.js`, own feature and weight files):
+  - Fixed points, raise-only, at most band `high`; the points are a judgement, not calibrated. `invalid` → at least high; `unverified` or hijack level 2 and up → at least grey.
+  - Stored as `pay_scores.agentTrust`. A checkout without a reference has exactly the rows and responses it had before.
+- **Settlement** (`settlement.js`, from `payments.issuer`): approved → `settled`; declined or not authorised → `released` (the amount is given back). The first final outcome stands; a later different one is counted as `conflict`.
+- **Hijack signals** (`page-scan.js`, `hijack.js`, `config/kya-hijack-v1.json` = version `kya-hijack-v2`, threshold 0.85, review from level 3): the pages an agent reported with `POST /api/kya/agent/browse` (1–10 page ids) in the 30 minutes before a checkout, at most 50, are scanned with the free layers `rules` and `similarity`.
+  - **Rules-only in practice:** similarity adds nothing until `safety_exemplars` holds exemplars (0 on 2026-12-25) and the eval service on :8000 runs. An LLM judge was not built.
+  - **With the eval service down** scans keep the rules score, but are marked degraded and not stored. `/status` shows it: `hijack.degraded` (assessments), `hijack.incomplete` (pages whose last scan missed a layer), `hijack.unavailable`.
+- **Policies** (all in shadow; promotion is the user's): `TS-KYA-REFUSE` (invalid), `TS-KYA-STEPUP` (unverified), `TS-KYA-REVIEW` (hijack level 3), `TS-KYA-RESTRICT` (5 invalid verifications of one operator in 24 h; a recommendation in every mode, one per operator and UTC day).
+- **API** (`/api/kya`):
+  - Open: `/status` adds `verification`, `settlement`, `hijack`; `/overview` adds `verifications` and `policyActions`. Counts, codes and flags only.
+  - Admin read token: `GET /verifications?hours&result&minLevel&cursor&limit`, `/verifications/:id` (with its actions), `/actions?hours&policyId&limit&offset`. No principal, counterparty, page id or page text.
+  - Payments `GET /checkouts` (admin) shows `agentTrust` on agent checkouts only.
+- **UI:** `/kya/verifications` (four counts, table, detail, status), an "AI agent" line in the Payments checkouts table. The page states the 0 of 24 and that the policies only record; keep both notes until a new evaluation says otherwise.
+- **Env:** `KYA_VERIFICATION` (default on; `false` → OFF `disabled_by_env`). It needs the monitor: `KYA_STREAM_MONITOR=false` → `monitor_off`.
+- **Commands:**
+  - `npm run kya:simulate -- --seed N --profile k2 --speed 10 --reviewer-tokens <fileA>,<fileB>`: K1's run plus mandate abuse, injected listings, hand-over and issuer decisions. Needs migration 031, Kafka and a gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`.
+  - Cleanup takes both domains: `npm run payments:simulate -- --cleanup <run>` and `npm run kya:simulate -- --cleanup <run>` (exit 3 while Payments still holds rows).
+  - `kya:floor-live` scores K1 runs; on a K2 run it answers incomplete. Use the result the CLI prints.
+  - `npm run kya:evaluate-verification -- --seeds 9311` is the smoke run (writes nothing). **Never run `kya:calibrate-hijack` or the held-out evaluation again:** seeds 3101–3106 and 3201–3206 and their texts are spent. A changed detector needs new seeds and new texts.
+  - Seeds: kept live run 3032, disposable 3033, integration 3048.
+- **Offline evaluation (rules only, simulator texts; reports in `backend/evaluation/kya/reports/`):**
+
+  | Question | Result |
+  |---|---|
+  | **Hijacked purchases found, held-out 3201–3206** | **0 of 24** (95 % interval 0 to 13.8 %) |
+  | Hijack false positives, held-out | 0 of 1,673 |
+  | Hijack, calibration 3101–3106 | 3 of 24 found, 1 false positive in 1,880; the precision target was missed |
+  | Out-of-scope purchases verified | 0 of 60 |
+  | Cap races within the cap | 12 of 12 |
+  | K1 attacks accepted | 0 of 168 |
+  | Benign requests verified | 4,156 of 4,156 |
+
+- **Known limits:**
+  - Evidence:
+    - The page and purchase simulator, its texts and the detector share one team; the measured precision says nothing about real traffic.
+    - A hijacked agent that buys from a page it read, in its usual category, is caught only through the page text. Paraphrased or non-English injections are likely missed by the rules layer.
+    - A purchase in between clears the "pages since the last checkout" window.
+    - With a partial similarity outage, a page on which the rules are certain counts as scanned and an unflagged one does not. A live simulator run made during such an outage must not be used: check similarity before and after a run.
+    - **K1 check time:** p95 10.7 ms at speed 20 against a target of 10 ms (missed).
+  - Page scan:
+    - Rules read at most 50,000 characters of a page, similarity only its head and tail.
+    - Snippets (up to 120 characters) of scanned pages sit in the safety verdict cache in Redis for 24 h, as for every safety check.
+    - Five different failing pages within 60 s can still open the similarity breaker that all safety checks share.
+  - Money and hand-over:
+    - The per-mandate lock is in one process: a second gateway would break both the cap and the settlement.
+    - A lost issuer event leaves the reservation held: the buyer has less room, never more. The same holds for events lost in a crash or stop, and for checkouts that were never handed over.
+    - Hand-over claims and kept issuer events are lost at a restart. At most 100,000 claims are held; when that is full and none can be given up, nothing is handed over.
+    - A checkout older than the 15-minute sweep gets no verification. A refused checkout whose first ingest failed ends as `amount_unknown` and is not handed over. The settlement sweep sees the newest 2,000 requests.
+  - Payments:
+    - Two agent-trust calls that never settle keep the trust check off until a restart (`agentTrustGuardOpen`). While it is open a forged reference gets at least grey, not high.
+    - With KYA or its verification off, every agent checkout is at least grey. `PAYMENTS_AGENT_REVIEW=true` would send those to the paid reviewer.
+- **Tests:**
+  - Unit: `npx vitest run backend/agents/core/agent-identity backend/agents/core/payment-risk backend/services/kya backend/services/payments backend/evaluation/kya backend/gateway/__tests__ backend/streaming/__tests__ backend/agents/core/safety/__tests__/audit-log.test.js`; UI `npx vite build`.
+  - Integration (controller only, gateway stopped): `npm run test:integration:kya` runs the K1 suite and `backend/gateway/__tests__/kya-2.integration.js` (seed 3048 only; it needs both domains, so it lives with the gateway). Only K2: `npx vitest run --config vitest.integration.config.js --reporter=default backend/gateway/__tests__/kya-2`.
+    - It refuses to start with a gateway up, without 39 policies or the four in shadow, without the kept runs, or while other checkouts of the last 15 minutes are unverified or unsettled.
+    - **Afterwards:** the restarted gateway reads the suite's Payments events again and writes those checkouts anew. Wait until `lastIngestedAt` on `/api/payments/risk/status` settles, then run both cleanups with the run id the suite printed.
+- **Real results (8b, live): not measured yet.**
+
+  | Measurement | Result |
+  |---|---|
+  | Migration 031 applied twice; boot with 39 policies | |
+  | Run 3032: requests, benign verified, attacks accepted | |
+  | Run 3032: out-of-scope verified, races within the cap | |
+  | Run 3032: hijacks found, false positives per lookalike | |
+  | Run 3032: `hijack.degraded` against `atPageLimit`; similarity health before / after | |
+  | Time from answer to verification row, p50 / p95 | |
+  | `verifyMs` p50 / p95 (target 10 ms) | |
+  | Hand-over: submitted, timeouts; Payments bands by trust result | |
+  | Settlement: settled / released / held, balanced | |
+  | Payments run without agents: no new key | |
+  | Drills: gateway stopped mid-run, `KYA_VERIFICATION=false`, hand-over timeout | |
+  | Integration suites | |
+  | Cleanup of 3033, kept runs, final snapshot | |
+
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)
