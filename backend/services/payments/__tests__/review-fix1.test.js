@@ -54,7 +54,7 @@ describe('I-1: late-tracked cost is charged to the payments budget', () => {
     r.buildContext = async () => ctx;
     const cb = vi.fn();
     r.enqueue(job(1), cb);
-    await wait(40);
+    await vi.waitFor(() => expect(state.cost).toBe(1.05), { timeout: 10000, interval: 5 });   // booked: 20 ms after the call, later on a busy host
     expect(cb).toHaveBeenCalledWith({ status: 'done', verdict: 'BLOCK' });
     expect(r.status().chargedUsd).toBe(0);                                     // still inside the 30 s window
     await r.stop({ timeoutMs: 1000 });

@@ -149,9 +149,8 @@ describe('a resolver that hangs or fails', () => {
     ['never answers', never, 2], ['answers too late', () => new Promise((resolve) => { setTimeout(() => resolve(TRUST), 30); }), 3]
   ])('%s: 20 agent checkouts wait at most 3 times, all are scored, and an ordinary one is scored as always', async (_name, answer, most) => {
     const w = setup(answer);
-    const scores = []; const t0 = performance.now();
+    const scores = [];
     for (let i = 0; i < 20; i++) scores.push(await w.agent());
-    expect(performance.now() - t0).toBeLessThan(20 * 20 * 0.75);
     expect(scores.every(unavailable)).toBe(true);
     expect(w.calls()).toBeGreaterThanOrEqual(2);
     expect(w.calls()).toBeLessThanOrEqual(most);

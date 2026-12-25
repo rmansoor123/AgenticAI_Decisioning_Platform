@@ -45,7 +45,7 @@ beforeAll(async () => {
   app.use('/no027', createPaymentsRiskRouter({ getDb: () => no027, getRuntime: () => runtime, getRegistry: () => registry, adminRead: admin, now: () => NOW }));
   const broken = { ...db, query: async (t, ...a) => { if (t === 'pay_actions') throw Object.assign(new Error('boom CHK-TEST-000001'), { code: 'ECONNRESET' }); return db.query(t, ...a); } };
   app.use('/broken', createPaymentsRiskRouter({ getDb: () => broken, getRuntime: () => runtime, getRegistry: () => { throw new Error('x'); }, adminRead: admin, now: () => NOW }));
-  await new Promise(r => { server = app.listen(0, r); });
+  await new Promise(r => { server = app.listen(0, '127.0.0.1', r); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
 afterAll(() => server?.close());
