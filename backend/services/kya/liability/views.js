@@ -14,7 +14,7 @@ export const LIABILITY_LIMITS = Object.freeze([
   { code: 'reputation_counts_every_lost_dispute', text: 'A lost dispute on a verified agent purchase lowers the reputation of its operator whoever caused it, friendly fraud included. What is confirmed here adds nothing to that and takes nothing back.' },
   { code: 'reviewer_ids_are_not_people', text: 'Two or three different reviewers means different reviewer ids. If one person holds two of them, this cannot be seen here: give each person one token.' }
 ].map(Object.freeze));
-const ACCOUNT_HOLDER_LIMIT = Object.freeze({ code: 'account_holder_needs_two_reviewers', text: 'A proposal that names the account holder needs two different reviewers within 24 hours. The system cannot tell a manipulated agent from an honest one, so an account holder whose agent was deceived can be named here.' });
+const ACCOUNT_HOLDER_LIMIT = Object.freeze({ code: 'account_holder_needs_two_reviewers', text: 'The rules do not suggest the account holder: they cannot tell a real victim from somebody who denies their own purchase, and the system cannot tell a manipulated agent from an honest one. A person can still choose the account holder; that needs two different reviewers within 24 hours.' });
 /** With the reason for the second reviewer while that rule is on (ruling U32). */
 const limitsOf = (service) => [...LIABILITY_LIMITS, ...(service.reviewRule.twoReviewersFor.includes('principal') ? [ACCOUNT_HOLDER_LIMIT] : [])];
 
@@ -28,10 +28,13 @@ export function liabilityOf(getRuntime) {
 
 const notes = (list) => (list ?? []).map(({ code, text }) => ({ code, text }));
 const findingView = (p) => ({ party: p.party, rule: p.rule, version: p.version, codes: [...p.codes], text: p.text, facts: p.facts.map(({ fact, value }) => ({ fact, value })), unknown: notes(p.unknown), limits: notes(p.limits) });
+/** Until kya-liability-v3 the rules named the account holder; none does now (U34). An open case stored by them is not suggested against
+ *  the account holder any more, also when no sweep reaches it (U8). A decided case keeps what its reviewers saw. */
+const suggestedParty = (c) => (c.status === 'proposed' && c.proposal.party === 'principal' ? null : c.proposal.party);
 /** One row of the list: what was suggested, what was decided and what needs a look. */
 export const caseView = (c) => ({
   liabilityId: c.liabilityId, disputeId: c.disputeId, checkoutId: c.checkoutId, operatorId: c.operatorId ?? null, agentId: c.agentId ?? null, status: c.status, version: c.version,
-  proposed: { party: c.proposal.party, rule: c.proposal.rule }, confirmedParty: c.confirmed?.party ?? null, recoveryStatus: c.recovery?.status ?? null, reopened: c.reopened === true,
+  proposed: { party: suggestedParty(c), rule: c.proposal.rule }, confirmedParty: c.confirmed?.party ?? null, recoveryStatus: c.recovery?.status ?? null, reopened: c.reopened === true,
   attention: c.attention ?? null, createdAt: c.createdAt, updatedAt: c.updatedAt ?? null, simulated: c.simulated === true
 });
 const recoveryView = (r) => ({
@@ -101,9 +104,12 @@ export async function readCase({ service, liabilityId, nowMs }) {
   const dispute = await service.disputes.get(c.disputeId);
   const live = dispute ? await service.evaluate(dispute).then(r => r.proposal, () => null) : null;
   const evidence = live === null ? 'not_read' : live.factsDigest === c.proposal.factsDigest ? 'same' : 'changed';
+  // the same evidence under newer rules: an open case shows what they say, which is also what a confirmation is checked against
+  const current = live?.digest === c.proposal.digest || (c.status === 'proposed' && evidence === 'same');
+  const shown = current ? live : { ...c.proposal, party: suggestedParty(c) };
   return {
-    ...caseView(c), requestId: c.requestId ?? null, mandateId: c.mandateId ?? null, keyRef: c.keyRef ?? null, attentionCodes: [...(c.attentionCodes ?? [])],
-    proposal: { ...findingView(live?.digest === c.proposal.digest ? live : c.proposal), at: c.proposal.at }, evidence,
+    ...caseView(c), proposed: { party: shown.party, rule: shown.rule }, requestId: c.requestId ?? null, mandateId: c.mandateId ?? null, keyRef: c.keyRef ?? null, attentionCodes: [...(c.attentionCodes ?? [])],
+    proposal: { ...findingView(shown), at: c.proposal.at }, evidence,
     pendingApproval: pendingView(c, nowMs), futureApproval: futureView(c, nowMs),
     confirmed: c.confirmed ? { party: c.confirmed.party, override: c.confirmed.override === true, reviewerId: c.confirmed.reviewerId, firstReviewerId: c.confirmed.firstReviewerId ?? null, reasonCode: c.confirmed.reasonCode, at: c.confirmed.at, lossCents: c.confirmed.lossCents ?? null } : null,
     recovery: c.recovery ? recoveryView(c.recovery) : null, debitPosted: await debitPosted(service, c), dispute: dispute ? disputeView(dispute) : null,
@@ -134,7 +140,7 @@ export async function summarise({ service, nowMs }) {
     attention: cases.filter(c => c.attention).length, waitingForSecondReviewer: cases.filter(c => c.status === 'proposed' && pendingView(c, nowMs)).length,
     reservesBelowZero: { operators: new Set(overdrawn.map(c => c.recovery.operatorId)).size, cases: overdrawn.length },
     grossCents, recoveredCents, reversedCents, netCents: grossCents - recoveredCents + reversedCents,
-    byParty: group(cases.filter(c => c.confirmed), c => c.confirmed.party), byProposedParty: group(cases, c => c.proposal.party ?? 'nobody'), byRule: group(cases, c => c.proposal.rule),
+    byParty: group(cases.filter(c => c.confirmed), c => c.confirmed.party), byProposedParty: group(cases, c => suggestedParty(c) ?? 'nobody'), byRule: group(cases, c => c.proposal.rule),
     limits: limitsOf(service)
   };
 }

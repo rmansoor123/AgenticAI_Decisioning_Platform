@@ -170,7 +170,7 @@ describe('honest at the point of decision', () => {
   it('beside a suggested account holder: victim and liar look the same, with both counts; the detector; nobody when records are missing', () => {
     for (const t of [text(CaseFacts, { c: aCase('principal'), evaluation: EVALUATION }), text(ConfirmText, { c: aCase('principal'), party: 'principal', evaluation: EVALUATION }), text(LiabilityTable, { rows: [aCase('principal')], disputesRead: true, openId: null, onOpen: () => {}, evaluation: EVALUATION })]) {
       for (const n of COUNTS()) expect(t).toContain(n);
-      expect(t).toMatch(/does not tell a real victim from somebody who is not telling the truth/); expect(t).toContain(HIJACK_NOTE); expect(t).toMatch(/missing, late or contradict/);
+      expect(t).toMatch(/cannot tell a real victim from somebody who is not telling the truth/); expect(t).toContain(HIJACK_NOTE); expect(t).toMatch(/missing, late or contradict/);
     }
     expect(text(LiabilityTable, { rows: [aCase()], disputesRead: true, openId: null, onOpen: () => {}, evaluation: EVALUATION })).not.toContain(COUNTS()[0]);
   });
@@ -180,6 +180,14 @@ describe('honest at the point of decision', () => {
   it('says to which rules the counts belong, beside every suggestion and in the result', () => {
     for (const t of [text(CaseFacts, { c: aCase('principal'), evaluation: EVALUATION }), text(LiabilityTable, { rows: [aCase('principal')], disputesRead: true, openId: null, onOpen: () => {}, evaluation: EVALUATION })]) expect(t).toContain(`counted with rules ${EVALUATION.report.inputs.rules}`);
     expect(text(CaseFacts, { c: aCase('principal'), evaluation: EVALUATION })).not.toMatch(/another version of the rules/);
+  });
+  it('U34: no fault found is no suggestion against the account holder, and the result says why the rules stopped', () => {
+    const t = text(CaseFacts, { c: aCase('noFault'), evaluation: EVALUATION });
+    expect(t).toContain(F.NO_PARTY_TEXT); expect(t).toMatch(/no fault of the agent's operator or of the platform was found/i); expect(t).not.toMatch(/Suggested: the account holder/);
+    const chosen = text(ConfirmText, { c: aCase('noFault'), party: 'principal', evaluation: EVALUATION });
+    expect(chosen).toMatch(/cannot tell a real victim/); expect(chosen).not.toMatch(/made this suggestion/);
+    expect(F.approvalsFor(aCase('noFault'), 'principal').people).toBe(2); expect(F.confirmReason(aCase('noFault'), 'principal')).toBe(F.CONFIRM_REASON_OVERRIDE);
+    expect(EVALUATION.report.inputs.rules).toBe(F.LAST_RULES_NAMING_HOLDER); expect(text(EvaluationBody, { evaluation: EVALUATION })).toContain(F.NOT_SUGGESTED_TEXT);
   });
   it('counts of other rules are marked as such', () => expect(text(CaseFacts, { c: aCase('principal', { proposal: { ...aCase('principal').proposal, version: 'kya-liability-v9' } }), evaluation: EVALUATION })).toMatch(/measured with another version of the rules/));
   it('a suggestion is never a verdict: "suggested" before a confirmation, a name after it', () => {

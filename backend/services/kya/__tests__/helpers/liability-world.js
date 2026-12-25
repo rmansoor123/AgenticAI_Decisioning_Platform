@@ -38,7 +38,7 @@ export function liabilityWorld({ dbRef, db = fakeQueryDb(), runs = [], reader = 
   w.operator = (over = {}) => stores.operators.put({ operatorId: OP, status: 'active', simulated: true, runId: null, ...over });
   w.row = (d) => stores.liability.get(liabilityIdFor(d.disputeId));
   w.at = async (d) => ({ liabilityId: liabilityIdFor(d.disputeId), version: (await w.row(d)).version });
-  w.confirm = async (d, reviewer = ANA, party = 'operator') => w.svc.confirm({ ...(await w.at(d)), party, reasonCode: 'evidence_reviewed', reviewer });
+  w.confirm = async (d, reviewer = ANA, party = 'operator', reasonCode = 'evidence_reviewed') => w.svc.confirm({ ...(await w.at(d)), party, reasonCode, reviewer });
   w.recover = async (d, reviewer = BEN) => w.svc.recover({ ...(await w.at(d)), reviewer });
   w.reverse = async (d, reviewer = CAZ) => w.svc.reverse({ ...(await w.at(d)), reasonCode: 'assigned_in_error', reviewer });
   w.deposit = (amountUsd = 1000, depositRef = 'deposit-0001', operatorId = OP) => w.svc.deposit({ operatorId, amountUsd, depositRef, reviewer: ANA });

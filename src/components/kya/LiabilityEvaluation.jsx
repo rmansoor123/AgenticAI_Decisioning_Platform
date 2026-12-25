@@ -2,7 +2,7 @@
 // each rate; counts that the simulation fixes stay counts; gain and harm of the evidence in one table; every limit in full. No overall score.
 import KyaLoadError from './KyaLoadError'
 import { codeText } from './kyaCodes'
-import { countText } from './liabilityFormat'
+import { LAST_RULES_NAMING_HOLDER, NOT_SUGGESTED_TEXT, countText } from './liabilityFormat'
 
 function Row({ label, cell }) {
   return <tr className="border-t border-gray-800 align-top"><th scope="row" className="py-2 pr-3 font-normal">{label}</th><td className="py-2 pr-3 tabular-nums">{countText(cell)}</td><td className="py-2 tabular-nums">{countText(cell?.nobody)}</td></tr>
@@ -17,6 +17,7 @@ export function EvaluationBody({ evaluation }) {
   return (
     <div className="space-y-4 text-xs text-gray-300">
       <p className="font-semibold text-amber-200">{principal.text}</p>
+      {r.inputs?.rules === LAST_RULES_NAMING_HOLDER && <p className="text-gray-300">{NOT_SUGGESTED_TEXT}</p>}
       <p className="text-gray-500">{r.disputes} simulated disputes on reserved seeds · rules {r.inputs?.rules ?? 'not named'} · commit {String(r.commit ?? '—').slice(0, 12)} · run {Array.isArray(r.attempts) ? r.attempts.length : r.attempts ?? '—'}</p>
       <div className="overflow-x-auto">
         <table className="min-w-full text-left">

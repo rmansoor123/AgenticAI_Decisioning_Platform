@@ -1,6 +1,6 @@
 {
-  "version": "kya-liability-v3",
-  "note": "Who should carry the loss of a disputed agent purchase (plan K4 rulings 1-3 and U1-U5, U10, U16-U20). `rules` are read in order; the first whose `when` holds decides (each fact must have one of the listed values). `party` null is a full answer: nobody is proposed. A rule only proposes; a person decides. `adds` are codes the finding carries besides the refusal's own, `limits` are notes that always go with the rule. `detector` is the held-out result of the check for manipulation: an answer that rests on 'no trace' must say how little that proves. `outsideMandate`: refusals that only the agent, signing with its own key, can cause. `policyChoice`: refusals that the platform carries by a decision, not because the evidence says so. `notRechecked`: refusals that nothing stored can confirm later, with the note that says so. `needs`: the facts a party needs, as alternatives; no party is named unless one of them holds in full (a test goes through the combinations). Records that contradict each other come before every rule about a party. Any change of this file needs a new version; a test pins its hash.",
+  "version": "kya-liability-v4",
+  "note": "Who should carry the loss of a disputed agent purchase (plan K4 rulings 1-3 and U1-U5, U10, U16-U20, U34). `rules` are read in order; the first whose `when` holds decides (each fact must have one of the listed values). `party` null is a full answer: nobody is proposed. A rule only proposes; a person decides. `adds` are codes the finding carries besides the refusal's own, `limits` are notes that always go with the rule. `detector` is the held-out result of the check for manipulation: an answer that rests on 'no trace' must say how little that proves. `outsideMandate`: refusals that only the agent, signing with its own key, can cause. `policyChoice`: refusals that the platform carries by a decision, not because the evidence says so. `notRechecked`: refusals that nothing stored can confirm later, with the note that says so. `needs`: the facts a party needs, as alternatives; no party is named unless one of them holds in full (a test goes through the combinations). Records that contradict each other come before every rule about a party. Any change of this file needs a new version; a test pins its hash.",
   "detector": { "version": "kya-hijack-v2", "report": "kya-verification-heldout-3201-3206.json", "found": 0, "of": 24, "maxPages": 50 },
   "outsideMandate": [
     "mandate_expired", "mandate_revoked", "mandate_not_yet_valid", "currency_mismatch", "over_per_purchase_cap",
@@ -9,9 +9,7 @@
   "policyChoice": ["mandate_agent_mismatch", "credential_revoked", "idempotency_conflict", "reservations_full"],
   "notRechecked": { "counterparty_out_of_scope": "counterparty_refusal_not_rechecked", "category_out_of_scope": "category_refusal_not_rechecked" },
   "needs": {
-    "principal": [
-      { "evidence": ["found"], "records": ["consistent"], "refusal": ["none"], "signatureVerified": [true], "mandateSignature": ["valid"], "scope": ["in_scope"], "reservation": ["held", "settled"], "keyCompromise": ["none"], "manipulation": ["no_trace_found"] }
-    ],
+    "principal": [],
     "operator": [
       { "evidence": ["found"], "records": ["consistent"], "signatureVerified": [true], "keyCompromise": ["confirmed"] },
       { "evidence": ["found"], "records": ["consistent"], "refusal": ["outside_mandate"], "signatureVerified": [true], "mandateSignature": ["valid"], "scope": ["out_of_scope"], "keyCompromise": ["none"] }
@@ -89,10 +87,10 @@
       "text": "The purchase was accepted, but the records do not show now that it was inside the mandate. Nobody is proposed."
     },
     {
-      "rule": "authorised_purchase", "party": "principal",
+      "rule": "authorised_purchase", "party": null,
       "when": { "records": ["consistent"], "refusal": ["none"], "signatureVerified": [true], "mandateSignature": ["valid"], "scope": ["in_scope"], "reservation": ["held", "settled"], "keyCompromise": ["none"], "manipulation": ["no_trace_found"] },
       "adds": ["no_manipulation_trace_found"], "limits": ["no_manipulation_trace_found"],
-      "text": "The agent's signature and the account holder's signature are valid and the purchase was inside the mandate. No trace of manipulation found; the detector found {found} of {of} in its held-out test."
+      "text": "The agent's signature and the account holder's signature are valid and the purchase was inside the mandate: no fault of the agent's operator or of the platform was found. That is no finding against the account holder, whose agent may have been deceived. No trace of manipulation found; the detector found {found} of {of} in its held-out test. Nobody is proposed."
     },
     {
       "rule": "evidence_missing", "party": null, "when": {},

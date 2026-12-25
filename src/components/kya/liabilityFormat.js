@@ -14,6 +14,9 @@ export const POLICY_CHOICE_TEXT = 'That the platform carries a purchase its own 
 export const NOBODY_WHEN_TEXT = 'Nobody is named when records are missing, late or contradict each other.'
 export const NO_COUNTS_TEXT = 'How often the rules suggest a real victim is not available here. A suggestion of the account holder is no proof that the account holder is not a victim.'
 export const OTHER_RULES_TEXT = 'These counts were measured with another version of the rules than the one that made this suggestion.'
+/** Shown with counts of the rules that still suggested the account holder (ruling U34). */
+export const NOT_SUGGESTED_TEXT = 'Because of this result the rules do not suggest the account holder any more. The counts are those of the version before.'
+export const LAST_RULES_NAMING_HOLDER = 'kya-liability-v3'
 export const rulesOfCounts = (version) => `The simulated disputes were counted with rules ${version ?? 'that the report does not name'}.`
 export const SUPPORTS_NOTE = 'Valid signatures and a purchase inside the mandate say nothing about manipulation: a manipulated agent signs in the same way.'
 export const RACE_NOTE = 'Two purchases raced for the rest of the mandate\'s total and the records do not show which came first. That question is left open.'
@@ -29,7 +32,7 @@ export const RULE_TEXT = Object.freeze({
   outside_mandate: 'The purchase was outside what the account holder had signed for.',
   hijack_suspected: 'There are signs that a page steered the agent.',
   page_limit_reached: 'The agent read more pages than the check for manipulation looks at.',
-  authorised_purchase: 'Both signatures are valid and the purchase was inside the mandate.'
+  authorised_purchase: 'Both signatures are valid and the purchase was inside the mandate: no fault found with the agent\'s operator or the platform.'
 })
 export const STATUS_TEXT = Object.freeze({ proposed: 'waiting for a confirmation', confirmed: 'confirmed', recovered: 'recovered', reversed: 'recovery reversed' })
 export const LIABILITY_STATUS_CLASS = Object.freeze({ proposed: 'bg-amber-500/15 text-amber-300', confirmed: 'bg-sky-500/15 text-sky-300', recovered: 'bg-indigo-500/15 text-indigo-300', reversed: 'bg-gray-700/60 text-gray-300' })
@@ -167,7 +170,7 @@ export function reserveText(reserve) {
   return `${usd(reserve.balanceCents)}${reserve.balanceCents < 0 ? ', below zero' : ''}`
 }
 const STEP = Object.freeze({
-  proposed: 'suggestion made', proposal_changed: 'evidence changed, suggestion made again', first_approval: 'first approval', confirmed: 'confirmed', recovery_started: 'recovery started', recovery_resumed: 'recovery taken up again',
+  proposed: 'suggestion made', proposal_changed: 'evidence or rules changed, suggestion made again', first_approval: 'first approval', confirmed: 'confirmed', recovery_started: 'recovery started', recovery_resumed: 'recovery taken up again',
   recovered: 'recovery finished', reversal_started: 'reversal started', reversed: 'reversal finished', reopened: 'reopened', attention: 'flag raised', attention_cleared: 'flag cleared'
 })
 export function historyText(h) {

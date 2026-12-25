@@ -30,7 +30,7 @@ const share = ({ count, of }) => `${count} of ${of} (${Math.round((count / of) *
 
 function principalText(victims, ordinary, separates) {
   const counts = `In the held-out test with simulated disputes, the rules suggested the account holder for ${share(victims)} real victims and for ${share(ordinary)} people who had made an ordinary purchase and denied it.`;
-  return `${counts} ${separates ? 'The suggestion is still not proof that the account holder is not a victim.' : 'So this suggestion does not tell a real victim from somebody who is not telling the truth.'}`;
+  return `${counts} ${separates ? 'That is still no proof that the account holder is not a victim.' : 'So the rules cannot tell a real victim from somebody who is not telling the truth.'}`;
 }
 
 /** The report's table of assumed credit for agent evidence, gain and harm in one row, so that neither is shown without the other. It is an

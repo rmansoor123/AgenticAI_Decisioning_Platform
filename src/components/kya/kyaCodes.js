@@ -172,7 +172,7 @@ const REQUESTS = {
 const LIABILITY = {
   liability_not_found: 'Liability case not found.',
   version_conflict: 'This case has changed since you opened it (perhaps by your own earlier click). It has been loaded again: read it before you decide.',
-  proposal_changed: 'The evidence changed since you opened this case, so the suggestion was made again. It has been loaded again: read it before you decide.',
+  proposal_changed: 'The evidence or the rules changed since you opened this case, so the suggestion was made again. It has been loaded again: read it before you decide.',
   reviewer_required: 'A valid reviewer token is required for this action.',
   invalid_reason: 'The reason does not fit this action.',
   invalid_party: 'Choose the account holder, the operator or the platform.',

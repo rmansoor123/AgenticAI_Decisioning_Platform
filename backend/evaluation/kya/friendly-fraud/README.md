@@ -2,6 +2,11 @@
 
 An account holder disputes a purchase that their agent made. Who carries the loss: the account holder, the agent's operator, the
 platform, or can nobody be named? The rules (`backend/agents/core/agent-identity/liability.js`) propose an answer, and a person decides.
+
+**All results below are those of rules `kya-liability-v3`. Because of them the rules do not propose the account holder any more** (ruling U34,
+`kya-liability-v4`): where v3 named the account holder, v4 names nobody and says that no fault of the operator or the platform was found.
+Nothing else in the rules changed. v4 was not measured again: its count is 0 by construction.
+
 This folder measures the proposals against simulated disputes whose true cause is known.
 
 ## The result, harm first
@@ -17,7 +22,7 @@ Held-out seeds 3401–3406, run once on 2026-12-25: 696 simulated disputes. Repo
 | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36 |
 | … without the 36 whose key was reported stolen (a rule decides those) | 137 of 204 = 67 % (60–73 %) |
 
-**The proposal does not tell a victim from a liar.** It names real victims more often than people who commit friendly fraud. "Proposed
+**The proposal of v3 did not tell a victim from a liar.** It named real victims more often than people who commit friendly fraud. "Proposed
 to the account holder" means: signed, within the mandate, good key, no trace found. It does not mean the person is lying, so naming the
 account holder takes two reviewers (ruling U32).
 
@@ -27,7 +32,7 @@ causes in it cannot be proposed to the account holder at the end, whatever is te
 ## Which code it belongs to
 
 The report belongs to commit `8852103` and lists the hash of every file it used. It stays as it is; the seeds are spent (ruling U33).
-Of those files three have changed since:
+Of those files these have changed since:
 
 | File | Commit | Why |
 |---|---|---|
@@ -36,8 +41,9 @@ Of those files three have changed since:
 | `services/kya/liability/service.js` | "fix(kya): the last corrections of the liability page, list and sweep" | Sweep bookkeeping only: a case deleted during a sweep is skipped instead of counted as a failure |
 | `services/payments/disputes/dispute-service.js` | "fix(payments): a failed write cannot hide an adverse agent fact" | Submit only: an adverse fact whose write fails is kept in memory; a checkout that cannot be read answers 503 |
 | `services/payments/disputes/evidence.js` | the same commit | The check before a submit names a failed checkout read by its own code |
+| `agents/core/agent-identity/liability-rules.json`, `liability.js` | "feat(kya): never suggest the account holder" | Rules v4 (U34), see the top |
 
-No rule for proposals, no assembly of evidence and no evaluation code changed. The command gives the same output (2,784 disputes, all but
+Up to the change to rules v4, no rule for proposals, no assembly of evidence and no evaluation code changed. The command gives the same output (2,784 disputes, all but
 the time of the run) on development seeds 1–24 with the code of `8852103` and with all of these changes.
 
 ## Counts that measure nothing

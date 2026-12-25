@@ -15,7 +15,7 @@ export function ConfirmText({ c, party, evaluation }) {
   return (
     <>
       <p>Confirm that {partyText(party)} carries the loss of case {c.liabilityId}? {isOverride(c, party) ? `This is not what the rules suggest (${partyText(c.proposed.party)}); it is recorded as an override.` : 'This is what the rules suggest; the decision is yours, and your reviewer id is stored with it.'}</p>
-      {party === 'principal' && <PrincipalNote evaluation={evaluation} rulesVersion={c.proposal.version} />}
+      {party === 'principal' && <PrincipalNote evaluation={evaluation} rulesVersion={c.proposed.party === 'principal' ? c.proposal.version : null} />}
       <p>{confirmSteps(c, party)} No money moves with a confirmation.</p>
     </>
   )

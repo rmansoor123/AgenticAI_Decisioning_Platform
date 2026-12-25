@@ -110,12 +110,12 @@ describe('the reservation (U3)', () => {
   it('held: in scope, with a note', async () => {
     expect((await facts()).mandate_scope).toBe('in_scope');
     const f = await finding();
-    expect(f.party).toBe('principal'); expect(codesOf(f.unknown)).toEqual(['payment_outcome_not_seen']);
+    expect(f.rule).toBe('authorised_purchase'); expect(codesOf(f.unknown)).toEqual(['payment_outcome_not_seen']);
   });
   it('settled: in scope, nothing open', async () => {
     expect(await mandates.settle({ mandateId, reservationId, requestId: REQ, outcome: 'settled' })).toBe('settled');
     const f = await finding();
-    expect(f.party).toBe('principal'); expect(f.unknown).toEqual([]);
+    expect(f.rule).toBe('authorised_purchase'); expect(f.unknown).toEqual([]);
   });
   it('released: KYA believes the purchase failed, so nobody is proposed and nothing supports it', async () => {
     expect(await mandates.settle({ mandateId, reservationId, requestId: REQ, outcome: 'released' })).toBe('released');
@@ -276,7 +276,7 @@ describe('records that are late, unreadable or contradict each other name nobody
   it('the same records changed after the purchase change nothing', async () => {
     await credential({ status: 'revoked', revokedAt: iso(1000) });
     await key({ status: 'rotated', rotatedAt: iso(500), overlapUntil: iso(500) });
-    expect((await finding()).party).toBe('principal');
+    expect(await rule()).toBe('authorised_purchase');
   });
   it('a row without codes cannot be read', async () => {
     await request({ codes: null });
@@ -287,9 +287,9 @@ describe('records that are late, unreadable or contradict each other name nobody
   });
   it('the outcome is ahead of nothing: a settled reservation whose row is not updated yet is fine', async () => {
     await mandates.settle({ mandateId, reservationId, requestId: REQ, outcome: 'settled' });
-    expect((await finding()).party).toBe('principal');
+    expect(await rule()).toBe('authorised_purchase');
     verification.outcome = 'settled';
-    expect((await finding()).party).toBe('principal');
+    expect(await rule()).toBe('authorised_purchase');
   });
   it('a compromised key: nobody while the mandate or the reservation is gone, or the currency differs', async () => {
     await compromised(iso(1000));
@@ -387,9 +387,9 @@ describe('a refusal is checked again against the signed document', () => {
       expect((await finding(await refusedWith(CODE))).party).toBeNull();
       const own = m.reservations[Object.keys(m.reservations)[2]];   // as REQ's own entry
       verification = { ...structuredClone(VERIFIED), amountCents: own.amountCents };
-      for (const [spentCents, party] of [[19000, 'principal'], [19001, null]]) {
+      for (const [spentCents, fits] of [[19000, true], [19001, false]]) {
         await mandate({ reservations: { ...rest, [reservationId]: { ...own, at: iso(0) } }, spentCents });
-        expect((await finding(input({ amountCents: own.amountCents }))).party).toBe(party);
+        expect((await finding(input({ amountCents: own.amountCents }))).rule === 'authorised_purchase').toBe(fits);
       }
       await mandate({ reservations: null });
       expect((await finding(await refusedWith(CODE))).party).toBeNull();
@@ -492,6 +492,6 @@ describe('the charged account and the mandate\'s principal (U20)', () => {
     const found = [await finding(input({ accountId: undefined }))];
     evidence = new AgentEvidence({ stores, verificationOf: async () => verification });
     found.push(await finding());
-    for (const f of found) { expect(f.party).toBe('principal'); expect(codesOf(f.unknown)).toContain('account_not_compared'); expect(codesOf(f.limits)).toContain('account_not_compared'); }
+    for (const f of found) { expect(f.rule).toBe('authorised_purchase'); expect(codesOf(f.unknown)).toContain('account_not_compared'); expect(codesOf(f.limits)).toContain('account_not_compared'); }
   });
 });

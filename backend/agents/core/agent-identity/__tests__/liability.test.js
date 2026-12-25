@@ -16,7 +16,7 @@ const codesOf = (list) => list.map(x => x.code);
 
 describe('proposeLiability', () => {
   it.each([
-    ['clean purchase', {}, 'principal', 'authorised_purchase'],
+    ['clean purchase: no fault found, and nobody is blamed for that (U34)', {}, null, 'authorised_purchase'],
     ['outside the mandate', { ...refused, codes: ['over_per_purchase_cap'] }, 'operator', 'outside_mandate'],
     ['revoked mandate', { ...refused, codes: ['mandate_revoked'] }, 'operator', 'outside_mandate'],
     ['outside the mandate, says the check; inside, say the records', { codes: ['mandate_revoked'] }, null, 'evidence_inconsistent'],
@@ -85,21 +85,23 @@ describe('proposeLiability', () => {
     for (const v of ['not_compared', undefined]) for (const keyCompromise of ['none', 'confirmed']) expect(propose({ keyCompromise, compared: { ...ok.compared, [k]: v } })).toMatchObject({ party: null, rule: 'evidence_missing' });
     if (k !== 'counterparty') expect(propose({ ...refused, codes: ['mandate_expired'], compared: { ...refused.compared, [k]: 'not_compared' } }).party).toBeNull();
   });
-  it('the principal is proposed for one combination of facts only', () => {
+  it('the principal is proposed for no combination of facts (U34); "no fault found" is said for one only', () => {
     const values = { signatureVerified: [true, false], mandateSignature: ['valid', 'invalid', 'unavailable'], scope: ['in_scope', 'out_of_scope', 'unavailable', 'inconsistent'], keyCompromise: ['none', 'suspected', 'confirmed'], hijackSignal: [false, true, null] };
     const all = Object.entries(values).reduce((list, [k, vs]) => list.flatMap(e => vs.map(v => ({ ...e, [k]: v }))), [{}]);
     expect(all).toHaveLength(216);
-    expect(all.filter(e => propose(e).party === 'principal')).toEqual([{ signatureVerified: true, mandateSignature: 'valid', scope: 'in_scope', keyCompromise: 'none', hijackSignal: false }]);
+    expect(all.filter(e => propose(e).party === 'principal')).toEqual([]);
+    expect(all.filter(e => propose(e).rule === 'authorised_purchase')).toEqual([{ signatureVerified: true, mandateSignature: 'valid', scope: 'in_scope', keyCompromise: 'none', hijackSignal: false }]);
   });
 });
 
 describe('what a finding says', () => {
-  it('a principal proposal carries the code, the words and the number of the held-out test', () => {
+  it('"no fault found" carries the code, the words and the number of the held-out test', () => {
     const f = propose({});
     expect(f.codes).toContain('no_manipulation_trace_found');
+    expect(f.text).toMatch(/no fault of the agent's operator or of the platform was found.*no finding against the account holder.*Nobody is proposed\./);
     expect(f.text.toLowerCase()).toContain(NO_TRACE);
     expect(f.limits.find(l => l.code === 'no_manipulation_trace_found').text.toLowerCase()).toContain(NO_TRACE);
-    expect(LIABILITY_RULES.rules.find(r => r.party === 'principal').text.toLowerCase()).toContain(NO_TRACE);   // the rule card reads this one
+    expect(LIABILITY_RULES.rules.find(r => r.rule === 'authorised_purchase').text.toLowerCase()).toContain(NO_TRACE);   // the rule card reads this one
   });
   it('it names the facts the rule used, with their values', () => {
     expect(propose({}).facts).toEqual([
@@ -131,7 +133,7 @@ describe('what a finding says', () => {
   });
   it('a held reservation is noted, the answer stays (U3)', () => {
     const f = propose({ reservation: 'held' });
-    expect(f.party).toBe('principal');
+    expect(f.rule).toBe('authorised_purchase');
     expect(codesOf(f.unknown)).toEqual(['payment_outcome_not_seen']);
   });
   it('comparisons the caller does not know about are unknown, and nobody is proposed', () => {
@@ -140,9 +142,9 @@ describe('what a finding says', () => {
     expect(f.party).toBeNull();
     expect(codesOf(f.unknown)).toEqual(['amount_not_compared', 'currency_not_compared', 'counterparty_not_compared', 'account_not_compared', 'reservation_not_found']);
   });
-  it('an account that could not be compared is unknown, and a limit of a principal proposal (U20)', () => {
+  it('an account that could not be compared is unknown, and a limit of "no fault found" (U20)', () => {
     const f = propose({ compared: { ...ok.compared, account: 'not_compared' } });
-    expect(f.party).toBe('principal'); expect(codesOf(f.unknown)).toEqual(['account_not_compared']); expect(codesOf(f.limits)).toContain('account_not_compared');
+    expect(f.rule).toBe('authorised_purchase'); expect(codesOf(f.unknown)).toEqual(['account_not_compared']); expect(codesOf(f.limits)).toContain('account_not_compared');
     expect(codesOf(propose({}).limits)).not.toContain('account_not_compared');
   });
   it('what cannot be checked again for a refused request is said', () => {
@@ -171,7 +173,7 @@ describe('what a finding says', () => {
   it('a contradiction is named', () => {
     expect(codesOf(propose({ reservation: 'released', conflicts: ['key_record_conflict'] }).limits)).toEqual(['reservation_released', 'key_record_conflict']);
   });
-  it('a purchase that is unusual for the agent is said beside a principal proposal', () => { expect(codesOf(propose({ unusualIntent: true }).limits)).toContain('unusual_for_agent'); });
+  it('a purchase that is unusual for the agent is said beside "no fault found"', () => { expect(codesOf(propose({ unusualIntent: true }).limits)).toContain('unusual_for_agent'); });
   it('nobody is a full answer: words, facts and what is not known', () => {
     const limit = propose({ hijackSignal: null, hijackGap: 'page_limit' });
     expect(limit).toMatchObject({ party: null, facts: [{ fact: 'manipulation', value: 'page_limit' }] });
@@ -209,7 +211,7 @@ describe('the definition file', () => {
     for (const t of texts) { expect(t.length).toBeGreaterThan(20); expect(t).not.toMatch(/[{}]/); }
   });
   it('its content belongs to its version: change both together', () => {
-    const PINNED = { version: 'kya-liability-v3', sha256: '769d45e05a27b7262fa771512ed7286d18012949ca803887b2e51a459446a9e9' };
+    const PINNED = { version: 'kya-liability-v4', sha256: '286bb161200823c6cb054938c67b0d1c612af3885104974cdeee185cda668fc6' };
     const sha256 = createHash('sha256').update(readFileSync(new URL('../liability-rules.json', import.meta.url))).digest('hex');
     expect({ version: LIABILITY_RULES_VERSION, sha256 }).toEqual(PINNED);
   });
@@ -261,7 +263,8 @@ describe('no party without the facts it needs', () => {
   it('over every combination of values; every rule is reached, in this order', () => {
     const { named, wrong, fired } = walkAll(VALUES, LIABILITY_RULES.rules);
     expect(wrong).toEqual([]);
-    for (const party of LIABILITY_PARTIES) expect(named[party], party).toBeGreaterThan(0);
+    for (const party of LIABILITY_PARTIES.filter(p => p !== 'principal')) expect(named[party], party).toBeGreaterThan(0);
+    expect(named.principal).toBe(0);   // U34
     expect(LIABILITY_RULES.rules.filter(r => !fired.has(r.text)).map(r => r.rule)).toEqual([]);
     expect(LIABILITY_RULES.rules.map(r => r.rule)).toEqual([
       'evidence_missing', 'evidence_inconsistent', 'accepted_invalid', 'key_compromised', 'accepted_unverified', 'key_compromise_suspected', 'evidence_missing', 'evidence_missing', 'mandate_unverifiable',
@@ -274,7 +277,7 @@ describe('no party without the facts it needs', () => {
       keyCompromise: ['none', 'suspected', 'confirmed', 'unknown'], hijackGap: [null], reservation: ['settled', 'released', 'missing', 'none'], compared: VALUES.compared.filter(c => c === undefined || !Object.values(c).includes('not_compared') || c.currency === 'not_compared')
     };
     const nobody = LIABILITY_RULES.rules.slice(0, -1).filter(r => r.party === null);
-    expect(nobody).toHaveLength(13);
+    expect(nobody).toHaveLength(14);
     for (const removed of nobody) expect(walkAll(FEWER, LIABILITY_RULES.rules.filter(r => r !== removed)).wrong, removed.text).toEqual([]);
   });
   it('every rule that names a party asks for at least what the party needs', () => {

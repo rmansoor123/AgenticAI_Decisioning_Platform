@@ -54,7 +54,8 @@ describe('cards', () => {
     expect(card.details.rules.map(r => [r.rule, r.names])).toEqual(LIABILITY_RULES.rules.map(r => [r.rule, r.party ?? 'nobody']));
     const { count, of } = harmful.principalWronglyProposed.genuine_victim; const ordinary = proposals.endByVariant['friendly_fraud/plain'].principal;
     expect(card.limitations[0]).toContain(`${count} of ${of}`); expect(card.limitations[0]).toContain(`${ordinary.count} of ${ordinary.of}`);
-    expect(card.metrics).toMatchObject({ status: 'available', namedTheAccountHolder: { realVictims: { count, of }, ordinaryFriendlyFraud: { count: ordinary.count, of: ordinary.of } } });
+    expect(real().inputs.rules).not.toBe(LIABILITY_RULES_VERSION); expect(card.limitations[1]).toMatch(/do not suggest the account holder any more/);
+    expect(card.metrics).toMatchObject({ status: 'available', measuredWith: real().inputs.rules, namedTheAccountHolder: { realVictims: { count, of }, ordinaryFriendlyFraud: { count: ordinary.count, of: ordinary.of } } });
     expect(card.metrics.assumedCredit.every(r => Object.hasOwn(r, 'moreWonAgainstFriendlyFraud') && Object.hasOwn(r, 'moreWonAgainstRealVictims'))).toBe(true);
     const said = card.limitations.join(' ');
     for (const re of [/operator's own report/i, /policy choice/i, /records are missing, late or contradict/i, /order/, /reputation/i, /manipulat/i]) expect(said).toMatch(re);
@@ -226,7 +227,7 @@ describe('the held-out report', () => {
     expect(e.available).toBe(true);
     expect(e.principal).toMatchObject({ victims: { count: v.count, of: v.of }, ordinary: { count: p.count, of: p.of }, separates: false });
     expect(e.principal.text).toContain(`${v.count} of ${v.of}`); expect(e.principal.text).toContain(`${p.count} of ${p.of}`);
-    expect(e.principal.text).toMatch(/does not tell a real victim from somebody who is not telling the truth/);
+    expect(e.principal.text).toMatch(/cannot tell a real victim from somebody who is not telling the truth/);
   });
   it('the conclusion follows the numbers: other numbers, other sentence', () => {
     const r = real(); Object.assign(r.harmful.principalWronglyProposed.genuine_victim, { count: 2, rate: 0.0167, ci95: [0.005, 0.06] });

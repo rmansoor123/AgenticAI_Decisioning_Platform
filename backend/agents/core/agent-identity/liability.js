@@ -1,7 +1,8 @@
 // backend/agents/core/agent-identity/liability.js
-/** Who should carry the loss of a disputed agent purchase (spec §7, plan K4 rulings 1-3, U1-U5, U10, U16-U20). liability-rules.json is the
+/** Who should carry the loss of a disputed agent purchase (spec §7, plan K4 rulings 1-3, U1-U5, U10, U16-U20, U34). liability-rules.json is the
  *  one definition: the order of the rules, their conditions and every word a finding uses. Pure and deterministic; it only
- *  PROPOSES: a person decides. Everything unclear proposes nobody (party null), never the principal by default,
+ *  PROPOSES: a person decides. Everything unclear proposes nobody (party null). The principal is never proposed (U34): the
+ *  rules named real victims as often as people who denied their own purchase. A person can still choose the principal,
  *  and records that contradict each other blame nobody, whatever else is known. What it is not
  *  told about in the list below (behaviour, farms, reputation) it does not read: that is context, not proof. */
 import { readFileSync } from 'fs';
@@ -74,7 +75,7 @@ function unknownOf(e, f, invalid) {
 function limitsOf(e, f, r, { invalid, conflicts }) {
   return [...new Set([
     ...conflicts, ...(r.limits ?? []),
-    ...(r.party === 'principal' && e.compared?.account !== 'same' ? ['account_not_compared'] : []),
+    ...(r.rule === 'authorised_purchase' && e.compared?.account !== 'same' ? ['account_not_compared'] : []),
     ...(r.party === 'operator' && invalid.length ? ['platform_accepted_invalid'] : []),
     ...(r.rule === 'outside_mandate' && invalid.includes('cumulative_cap_exceeded') ? ['over_signed_total'] : []),
     ...(r.party === 'platform' && invalid.some(c => POLICY.has(c)) ? ['platform_by_policy_choice'] : []),

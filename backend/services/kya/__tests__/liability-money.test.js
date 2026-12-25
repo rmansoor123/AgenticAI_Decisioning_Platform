@@ -306,9 +306,9 @@ describe('a proposal follows the evidence until a person confirms it', () => {
   });
   it('the payment settles: no change, for a proposal and for a confirmed case (U18); released is one', async () => {
     facts = { ...facts, codes: ['reservation_ok'], scope: 'in_scope', reservation: 'held', compared: { ...facts.compared, counterparty: 'same' } };
-    await svc.sweep(); expect((await row()).proposal.party).toBe('principal'); const v = await at();
+    await svc.sweep(); expect((await row()).proposal.rule).toBe('authorised_purchase'); const v = await at();
     facts = { ...facts, reservation: 'settled' }; await svc.sweep(); expect(await at()).toEqual(v);
-    for (const reviewer of [ANA, BEN]) await svc.confirm({ ...(await at()), party: 'principal', reasonCode: 'evidence_reviewed', reviewer });
+    for (const reviewer of [ANA, BEN]) await svc.confirm({ ...(await at()), party: 'principal', reasonCode: 'override_documented', reviewer });
     facts = { ...facts, reservation: 'held' }; await svc.sweep(); expect((await row()).attention).toBeNull();
     facts = { ...facts, reservation: 'released' }; await svc.sweep(); expect((await row()).attention).toBe('inputs_changed');
   });

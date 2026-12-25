@@ -625,7 +625,7 @@ afterAll(async () => {
 // ---- cases ----------------------------------------------------------------------------------------------------------------
 
 describe('KYA K4 on the production stack', () => {
-  it('1. an agent purchase within its mandate: verified, paid, disputed, answered with F14 to F21, proposal `principal`', async () => {
+  it('1. an agent purchase within its mandate: verified, paid, disputed, answered with F14 to F21; no fault found, so nobody is proposed (U34)', async () => {
     const c = bought.inside;
     expect(await built.services.stores.verifications.listByRun(RUN_ID).then(rows => rows.find(v => v.requestId === c.requestId))).toMatchObject({ result: 'verified', decision: 'submit', checkoutId: c.checkoutId });
     const d = await disputes.service.disputes.get(c.disputeId);
@@ -634,7 +634,7 @@ describe('KYA K4 on the production stack', () => {
     expect(ev.facts.filter(f => AGENT_FACT_IDS.includes(f.id)).map(f => [f.id, f.available])).toEqual(AGENT_FACT_IDS.map(id => [id, true]));
     expect(ev.draft.status).toBe('skipped');   // no drafter: no model was asked
     const row = await caseOf(c);
-    expect(row).toMatchObject({ status: 'proposed', proposal: { party: 'principal', rule: 'authorised_purchase' }, operatorId: operators.A.operatorId });
+    expect(row).toMatchObject({ status: 'proposed', proposal: { party: null, rule: 'authorised_purchase' }, operatorId: operators.A.operatorId });
     // the finding rests on two signatures: the agent's is checked when it asks, the principal's again with every reading of the evidence
     const forged = await send(operators.A.agents.first.sign({ amountCents: 100, currency: 'USD', counterparty: counterpartyFor(0), category: 'books' }, EXTRA + 600, { variant: 'forged_signature' }));
     expect(forged).toMatchObject({ status: 401, json: { verdict: 'invalid', codes: ['signature_invalid'] } });
@@ -664,16 +664,16 @@ describe('KYA K4 on the production stack', () => {
     await expect(db().insert('kya_liability', 'liability_id', second.liabilityId, second)).rejects.toMatchObject({ code: '23505' });   // the unique index of migration 033
   });
 
-  it('4. the account holder is confirmed by two different reviewers only (U32), and nothing can be recovered from them', async () => {
+  it('4. the account holder, whom no rule suggests, is confirmed by two different reviewers only (U32, U34), and nothing can be recovered from them', async () => {
     const c = bought.inside;
     const seen = await versionOf(c);
-    expect(await confirm(c, 'a', 'principal')).toMatchObject({ status: 200, data: { status: 'proposed', pendingSecondReview: true, version: seen + 1 } });
+    expect(await confirm(c, 'a', 'principal', 'override_documented')).toMatchObject({ status: 200, data: { status: 'proposed', pendingSecondReview: true, version: seen + 1 } });
     // b looked at the case before a approved: that screen said that one more approval confirms nothing
-    expect(await act(c, 'confirm', 'b', { version: seen, party: 'principal', reasonCode: 'evidence_reviewed' })).toEqual(refusal(409, 'version_conflict'));
+    expect(await act(c, 'confirm', 'b', { version: seen, party: 'principal', reasonCode: 'override_documented' })).toEqual(refusal(409, 'version_conflict'));
     expect(await caseOf(c)).toMatchObject({ status: 'proposed', version: seen + 1, pendingApproval: { reviewerId: REVIEWER_IDS.a } });
-    expect(await confirm(c, 'a', 'principal')).toEqual(refusal(409, 'second_reviewer_required'));
-    expect(await confirm(c, 'b', 'principal')).toMatchObject({ status: 200, data: { status: 'confirmed', pendingSecondReview: false } });
-    expect((await caseOf(c)).confirmed).toMatchObject({ party: 'principal', override: false, firstReviewerId: REVIEWER_IDS.a, reviewerId: REVIEWER_IDS.b });
+    expect(await confirm(c, 'a', 'principal', 'override_documented')).toEqual(refusal(409, 'second_reviewer_required'));
+    expect(await confirm(c, 'b', 'principal', 'override_documented')).toMatchObject({ status: 200, data: { status: 'confirmed', pendingSecondReview: false } });
+    expect((await caseOf(c)).confirmed).toMatchObject({ party: 'principal', override: true, firstReviewerId: REVIEWER_IDS.a, reviewerId: REVIEWER_IDS.b });
     expect(await recover(c, 'c')).toEqual(refusal(409, 'not_recoverable'));
     expect(await legsOf(c)).toEqual([]);
   });
@@ -733,7 +733,7 @@ describe('KYA K4 on the production stack', () => {
 
   it('7. another party than the proposed one needs two reviewers, and the money a third (U28)', async () => {
     const c = bought.overridden;
-    expect((await caseOf(c)).proposal.party).toBe('principal');
+    expect((await caseOf(c)).proposal).toMatchObject({ party: null, rule: 'authorised_purchase' });
     expect(await confirm(c, 'a', 'operator')).toEqual(refusal(400, 'override_reason_required'));
     expect(await confirm(c, 'a', 'operator', 'override_documented')).toMatchObject({ status: 200, data: { pendingSecondReview: true } });
     expect(await confirm(c, 'b', 'operator', 'override_documented')).toMatchObject({ status: 200, data: { status: 'confirmed' } });
@@ -877,10 +877,10 @@ describe('KYA K4 on the production stack', () => {
     expect(await onDispute(c, 'evidence/reassemble', 'a', { packetVersion: version })).toMatchObject({ status: 200 });
     expect(await packetVersion()).toBeGreaterThan(version);
     const was = await caseOf(c);
-    expect(was.proposal.party).toBe('principal');
+    expect(was.proposal).toMatchObject({ party: null, rule: 'authorised_purchase' });
     await main.sweep();
     expect(await caseOf(c)).toMatchObject({ status: 'proposed', version: was.version + 1, proposal: { party: 'operator', rule: 'key_compromised' } });
-    expect(await act(c, 'confirm', 'b', { version: was.version, party: 'principal', reasonCode: 'evidence_reviewed' })).toEqual(refusal(409, 'version_conflict'));
+    expect(await act(c, 'confirm', 'b', { version: was.version, party: 'principal', reasonCode: 'override_documented' })).toEqual(refusal(409, 'version_conflict'));
   });
 
   it('14. the open ledger routes write nothing on a reserve, whatever they are told', async () => {

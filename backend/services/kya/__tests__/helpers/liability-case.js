@@ -7,9 +7,11 @@ export const EVALUATION = liabilityEvaluation();
 export const note = (code) => ({ code, text: LIABILITY_RULES.notes[code] });
 const rule = (name) => LIABILITY_RULES.rules.find(r => r.rule === name);
 export const PROPOSALS = {
-  principal: { party: 'principal', rule: 'authorised_purchase', codes: ['no_manipulation_trace_found'], limits: [note('no_manipulation_trace_found')] },
+  /** As kya-liability-v3 made it: no rule names the account holder since (U34), but such cases are stored. */
+  principal: { version: 'kya-liability-v3', party: 'principal', rule: 'authorised_purchase', codes: ['no_manipulation_trace_found'], limits: [note('no_manipulation_trace_found')] },
   operator: { party: 'operator', rule: 'outside_mandate', codes: ['over_per_purchase_cap', 'platform_accepted_invalid'], limits: [note('platform_accepted_invalid')] },
   platform: { party: 'platform', rule: 'accepted_invalid', codes: ['credential_revoked'], limits: [note('platform_by_policy_choice')] },
+  noFault: { party: null, rule: 'authorised_purchase', codes: ['no_manipulation_trace_found'], limits: [note('no_manipulation_trace_found')] },
   nobody: { party: null, rule: 'evidence_missing', codes: [], limits: [] }
 };
 export function aCase(who = 'operator', over = {}) {

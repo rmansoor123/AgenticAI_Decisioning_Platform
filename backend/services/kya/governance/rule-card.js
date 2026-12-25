@@ -7,13 +7,16 @@ import { liabilityEvaluation } from '../liability/evaluation-report.js';
 const { rules, detector } = LIABILITY_RULES;
 const cell = ({ count, of, rate, ci95, builtIn, note, nobody }) => ({ count, of, ...(builtIn ? { fixedByTheSimulation: true } : { rate, ci95 }), ...(nobody ? { nobodyNamed: cell(nobody) } : {}), ...(note ? { note } : {}) });
 
+/** The held-out run judged these rules. The version after them differs in one rule only: it names nobody where they named the account holder (U34). */
+const MEASURED = 'kya-liability-v3';
+
 function results(evaluation) {
   if (!evaluation.available) return { status: 'not_available', reason: evaluation.reason };
   const { report, principal } = evaluation;
-  if (report.inputs?.rules !== LIABILITY_RULES_VERSION) return { status: 'not_available', reason: `held_out_report_is_for_${report.inputs?.rules ?? 'unknown_rules'}` };
+  if (![LIABILITY_RULES_VERSION, MEASURED].includes(report.inputs?.rules)) return { status: 'not_available', reason: `held_out_report_is_for_${report.inputs?.rules ?? 'unknown_rules'}` };
   const more = (r) => r.with.won - r.without.won;
   return {
-    status: 'available', report: 'held-out, simulated disputes', disputes: report.disputes, generatedAt: report.generatedAt, commit: report.commit,
+    status: 'available', report: 'held-out, simulated disputes', measuredWith: report.inputs.rules, disputes: report.disputes, generatedAt: report.generatedAt, commit: report.commit,
     namedTheAccountHolder: { realVictims: cell(principal.victims), ordinaryFriendlyFraud: cell(principal.ordinary) },
     evidenceSupportsThePlatformAgainstRealVictims: cell(report.harmful.victimWronglySupported ?? {}),
     // gain and harm in one row, never the gain alone; every row is an assumption, none a finding
@@ -27,12 +30,14 @@ export function liabilityRuleCard({ dir } = {}) {
   return {
     kind: 'kya_rules', modelId: LIABILITY_RULES_VERSION, name: 'Suggested loss carrier for disputed agent purchases',
     status: 'SUGGESTS ONLY (a person confirms, reverses or reopens)',
-    purpose: 'Suggests who should carry the loss of a disputed purchase that an AI agent made: the account holder, the agent operator, the platform, or nobody. No money moves and no person or agent is restricted because of a suggestion.',
+    purpose: 'Suggests who should carry the loss of a disputed purchase that an AI agent made: the agent operator, the platform, or nobody. It never suggests the account holder; only two reviewers together can choose that. No money moves and no person or agent is restricted because of a suggestion.',
     data: 'Stored records of the purchase: signed request, mandate, reservation, key and credential records, and the page check. No learned weights. The held-out disputes are simulated.',
     metrics,
     details: { rules: rules.map((r, i) => ({ order: i + 1, rule: r.rule, names: r.party ?? 'nobody', text: r.text })) },
     limitations: [
-      ...(metrics.status === 'available' ? [evaluation.principal.text] : ['How often the rules name a real victim is not available here. A suggestion of the account holder is no proof that they are not a victim.']),
+      ...(metrics.status === 'available'
+        ? [evaluation.principal.text, 'Because of that result the rules do not suggest the account holder any more. The counts are those of the version before.']
+        : ['The rules do not suggest the account holder: they cannot tell a real victim from somebody who denies their own purchase. The counts of the reserved test are not available here.']),
       `The rules cannot tell a manipulated agent from one that was not: the check for manipulation found ${detector.found} of ${detector.of} manipulated purchases in its reserved test.`,
       'Nobody is named when records are missing, late or contradict each other. That is a result, not a failure, and it is no finding in favour of anybody.',
       'Evidence that supports the purchase says that the signatures and the mandate fit. It says nothing about manipulation.',
