@@ -5,8 +5,12 @@
 // too low, so it is missing (null), never wrong. The hits of VelocityCounters are not used. Never throws: { status, reason, counts }.
 // Events of several partitions arrive out of order. A count ends at the event's own time, as in the core's countsOfRows; where the set
 // can no longer tell (boundedCount), it is missing. Of an event that comes late, older ones may be on their way too, which no
-// set can show: it is counted, for those after it, and gets no counts. What stays possible is a count without an event that is
-// itself less than `lateEventMs` behind.
+// set can show: it is counted, for those after it, and gets no counts. A late event also says that the stream is catching up, and then
+// an event that is on time may be ahead of older ones: for LATE_EVENT_MS after any late event, and after a start until events have been
+// on time for that long, nobody gets counts.
+// What stays possible, without any mark: a count that is too low because a partition lags and none of its events came in the last
+// minute, or because a checkout was never observed or is from the future. Too low a count of all checkouts can make a share, and so
+// the behaviour risk, too HIGH; what that adds to a score is bounded by the points of the overlay. A count is never too high.
 import { VelocityCounters } from '../../../agents/core/payment-risk/velocity-counters.js';
 import { counterInputOf, counterPlan } from '../../../agents/core/agent-identity/behaviour-features.js';
 import { RedisCounterStore } from '../../ato/campaigns/redis-counter-store.js';
@@ -14,14 +18,15 @@ import { RedisCounterStore } from '../../ato/campaigns/redis-counter-store.js';
 export const KYA_COUNTER_PREFIX = 'kya:beh:v1';
 /** `cap` is far above the checkouts one operator makes in a day; `timeoutMs` leaves room for the row inside the observer's 80 ms. */
 export const COUNTER_LIMITS = Object.freeze({ timeoutMs: 50, maxInFlight: 32, cap: 50000, ttlSlackMinutes: 60 });
-/** An event further than this from now, either way, gets no counts. */
+/** An event further than this from now, either way, gets no counts. One that is late by more withholds those of all others for as long. */
 export const LATE_EVENT_MS = 60000;
 const KEY = 'key:';
 
 export const scopeOf = (runId) => (runId ? `sim:${runId}` : 'live');
 export const createRedisBehaviourStore = ({ getRedis, isAvailable }) => new RedisCounterStore({ getRedis, isAvailable, prefix: KYA_COUNTER_PREFIX });
 
-export function createBehaviourCounters({ store, config, limits = COUNTER_LIMITS, clock = Date.now, lateEventMs = LATE_EVENT_MS }) {
+/** `settled`: the stream is known to have nothing older on its way at the start (the offline replay, tests). */
+export function createBehaviourCounters({ store, config, limits = COUNTER_LIMITS, clock = Date.now, lateEventMs = LATE_EVENT_MS, settled = false }) {
   const plan = counterPlan(config);
   // the members that are the checkout itself: they occur once
   const once = new Set(Object.entries(counterInputOf({ checkoutId: 'c', resale: true }, config).keys).filter(([, v]) => v === 'c').map(([k]) => k));
@@ -34,17 +39,32 @@ export function createBehaviourCounters({ store, config, limits = COUNTER_LIMITS
   // a value can be both a key (scoped) and a member (as it is), so the keys get names of their own
   const seeds = Object.fromEntries(Object.entries(plan).map(([id, c]) => [id, { ...c, key: `${KEY}${c.key}`, minDistinct: 1 }]));
   const velocity = new VelocityCounters({ store: bounded, config: { counters: limits, seeds } });
+  /** From when on counts are given; null before the first event that is on time. One state for all operators and runs: they share the
+   *  partitions. */
+  let trustedFrom = settled ? -Infinity : null;
+  const catchingUp = () => trustedFrom === null || clock() < trustedFrom;
+  function arrived(ts) {
+    const lagMs = clock() - Date.parse(ts);
+    if (lagMs > lateEventMs) { if (trustedFrom !== null) trustedFrom = clock() + lateEventMs; } else if (lagMs >= -lateEventMs) trustedFrom ??= clock() + lateEventMs;
+  }
   return {
+    /** Tells of an event, also of one that is not counted. Once more for the same event changes nothing. */
+    arrived,
+    /** Whether an event that is on time gets no counts now. */
+    catchingUp,
     /** Counts one checkout (a kya_behaviour row); the same one twice counts once. `outOfTime`: counts are missing because of when it
-     *  came. One from the future is not even counted: every later checkout would seem to come late. */
+     *  came; `catchingUp`: because of the state of the stream, not of its own time. One from the future is not even counted: every
+     *  later checkout would seem to come late. */
     async observe(row) {
+      arrived(row.ts);
       const lagMs = clock() - Date.parse(row.ts);
+      const behind = lagMs <= lateEventMs && catchingUp();
       if (lagMs < -lateEventMs) return { status: 'ok', reason: null, capped: false, outOfTime: true, counts: {} };
       const { keys, small } = counterInputOf(row, config);
       const scoped = Object.fromEntries(Object.values(plan).filter(c => keys[c.key]).map(c => [`${KEY}${c.key}`, `${scopeOf(row.runId)}|${keys[c.key]}`]));
       const { status, reason, counts } = await velocity.observe({ ts: row.ts, small, keys: { ...keys, ...scoped } });
       const isCapped = (n) => n >= limits.cap;
-      if (status === 'ok' && lagMs > lateEventMs) return { status, reason, capped: false, outOfTime: true, counts: {} };
+      if (status === 'ok' && (behind || lagMs > lateEventMs)) return { status, reason, capped: false, outOfTime: true, ...(behind ? { catchingUp: true } : {}), counts: {} };
       return { status, reason, capped: Object.values(counts).some(isCapped), outOfTime: Object.values(counts).some(n => n === null || n === undefined), counts: Object.fromEntries(Object.entries(counts).map(([id, n]) => [id, isCapped(n) ? null : n])) };
     }
   };

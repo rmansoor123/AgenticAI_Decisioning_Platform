@@ -80,7 +80,7 @@ function startK2({ plan, db, built, clock, hijackConfig, payments, intelligence 
   let k3 = null;
   const observers = [(rows) => k3?.reputation.onVerification(rows)];
   const { verification, settlement } = buildKyaVerification({ getDb: () => db, services: built.services, clock, observers });
-  if (payments && intelligence) k3 = buildKyaIntelligence({ getDb: () => db, services: built.services, verification, clock, counterStore: new MemoryCounterStore(), counterLimits: { ...COUNTER_LIMITS, timeoutMs: PATIENT_MS }, observerOptions: { lateMs: PATIENT_MS } });
+  if (payments && intelligence) k3 = buildKyaIntelligence({ getDb: () => db, services: built.services, verification, clock, streamSettled: true, counterStore: new MemoryCounterStore(), counterLimits: { ...COUNTER_LIMITS, timeoutMs: PATIENT_MS }, observerOptions: { lateMs: PATIENT_MS } });
   const pay = payments ? startPayments({ db, clock, runtime: { services: { ...built.services, verification }, intelligence: k3 } }) : null;
   const open = new Set();
   const track = (work) => { const p = work().finally(() => open.delete(p)); open.add(p); return p; };

@@ -20,7 +20,7 @@ const mismatch = () => ({ version: VERIFICATION_VERSION, result: 'invalid', mand
 /** { behaviourRisk, operatorReputation }, or nothing. Never throws. */
 async function numbersOf(observer, input, waitMs) {
   try {
-    if (waitMs < OBSERVE_MIN_MS) { observer.skippedNoBudget(); return {}; }
+    if (waitMs < OBSERVE_MIN_MS) { observer.skippedNoBudget(input.purchase.ts); return {}; }
     const { status, behaviourRisk, operatorReputation } = await observer.observe(input, { waitMs });
     return status === 'ok' ? { behaviourRisk, operatorReputation } : {};
   } catch { return {}; }

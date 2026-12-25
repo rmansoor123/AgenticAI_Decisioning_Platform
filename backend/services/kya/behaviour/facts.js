@@ -50,7 +50,9 @@ export function createK3Facts({ getDb, stores, behaviour, clock = Date.now, ttlM
      *  call starts: a read runs on when the wait for it is over. */
     async of({ operatorId, runId }, { watch = undefined } = {}) {
       try {
-        const [answers, operator] = await Promise.all([answersOf(operatorId, runId, watch), stores.operators.get(operatorId, { watch })]);
+        const answersRead = answersOf(operatorId, runId, watch);
+        watch?.(answersRead);   // a read after its first one can start when this call has failed already
+        const [answers, operator] = await Promise.all([answersRead, stores.operators.get(operatorId, { watch })]);
         return { ...answers, operatorReputation: reputationRisk(operator?.reputation), failed: null };
       } catch (err) { return { answered: null, declined: null, operatorReputation: null, failed: safeErrorCode(err) }; }
     }

@@ -22,7 +22,7 @@ const row = (n, over = {}) => ({
   checkoutId: `CHK-${n}`, ts: new Date(Date.parse('2026-12-24T12:00:00.000Z') + n * 1000).toISOString(), operatorId: 'KOP-A', agentId: 'KAG-A', principalKey: `kpr_${n}`, instrumentKey: 'kin_a', deviceKey: 'kdv_a',
   destinationKey: 'kds_a', issuerRangeKey: 'kir_a', promoKey: 'kpm_a', counterpartyKey: 'kcp_a', amountCents: 100, resale: true, principalNew: true, runId: 'KSIM-1_a', ...over
 });
-const world = (over = {}) => { const store = new MemoryCounterStore(); return { store, counters: createBehaviourCounters({ store, config: BEHAVIOUR, clock: CLOCK, ...over }) }; };
+const world = (over = {}) => { const store = new MemoryCounterStore(); return { store, counters: createBehaviourCounters({ store, config: BEHAVIOUR, settled: true, clock: CLOCK, ...over }) }; };
 
 describe('the behaviour counters', () => {
   it('answer every count of the plan, the same checkout counted once', async () => {
@@ -56,9 +56,9 @@ describe('the behaviour counters', () => {
     expect(COUNTER_LIMITS.timeoutMs).toBeLessThan(80);
   });
   it('a store that throws, hangs or is overloaded answers with a code', async () => {
-    const failing = (f) => createBehaviourCounters({ store: { addAndCount: f, count: f }, config: BEHAVIOUR, clock: CLOCK, limits: { ...COUNTER_LIMITS, timeoutMs: 10, maxInFlight: 1 } });
+    const failing = (f) => createBehaviourCounters({ store: { addAndCount: f, count: f }, config: BEHAVIOUR, settled: true, clock: CLOCK, limits: { ...COUNTER_LIMITS, timeoutMs: 10, maxInFlight: 1 } });
     expect(await failing(async () => { throw Object.assign(new Error('SECRET'), { code: 'redis_error' }); }).observe(row(1))).toEqual({ status: 'unavailable', reason: 'redis_error', capped: false, outOfTime: false, counts: {} });
-    expect(await createBehaviourCounters({ store: { addAndCount: async () => undefined, count: async () => undefined }, config: BEHAVIOUR, clock: CLOCK }).observe(row(1))).toMatchObject({ status: 'ok', outOfTime: true });   // no answer is not a complete one
+    expect(await createBehaviourCounters({ store: { addAndCount: async () => undefined, count: async () => undefined }, config: BEHAVIOUR, settled: true, clock: CLOCK }).observe(row(1))).toMatchObject({ status: 'ok', outOfTime: true });   // no answer is not a complete one
     const hangs = failing(() => new Promise(() => {}));
     expect((await hangs.observe(row(1))).reason).toBe('timeout');
     expect((await hangs.observe(row(2))).reason).toBe('overloaded');
@@ -66,11 +66,11 @@ describe('the behaviour counters', () => {
   it('in Redis: the KYA prefix; without Redis redis_unavailable', async () => {
     const keys = [];
     const { client } = redisDouble({ onKey: (k) => keys.push(k), n: 4 });
-    const r = await createBehaviourCounters({ store: createRedisBehaviourStore({ getRedis: () => client, isAvailable: () => true }), config: BEHAVIOUR, clock: CLOCK }).observe(row(1));
+    const r = await createBehaviourCounters({ store: createRedisBehaviourStore({ getRedis: () => client, isAvailable: () => true }), config: BEHAVIOUR, settled: true, clock: CLOCK }).observe(row(1));
     expect(Object.values(r.counts)).toEqual(PLAN.map(() => 4));
     expect(new Set(keys).size).toBe(PLAN.length);
     expect(keys.every(k => k.startsWith(`${KYA_COUNTER_PREFIX}:`))).toBe(true);
-    const down = createBehaviourCounters({ store: createRedisBehaviourStore({ getRedis: () => null, isAvailable: () => false }), config: BEHAVIOUR });
+    const down = createBehaviourCounters({ store: createRedisBehaviourStore({ getRedis: () => null, isAvailable: () => false }), config: BEHAVIOUR, settled: true, clock: CLOCK });
     expect((await down.observe(row(1))).reason).toBe('redis_unavailable');
   });
 });
@@ -88,17 +88,63 @@ describe('events out of time order', () => {
   /** Every feature is the wanted one or missing; -> how many are missing. */
   const sameOrMissing = (got, want, text) => Object.entries(want).reduce((n, [id, v]) => { if (got[id] === null && v !== null) return n + 1; expect(got[id], `${text} ${id}`).toBe(v); return n; }, 0);
 
-  it.each([1, 3, 6])('a backlog of %i h in four partitions: the features of the right order, or missing ones; afterwards they are complete', async (hours) => {
-    const rows = history(hours * 20, 3 * 60000); const drained = Date.parse(rows.at(-1).ts) + 5 * 60000;
-    const { counters } = world({ clock: () => drained });
-    const want = countsOfRows(rows, BEHAVIOUR);
-    for (const part of [2, 0, 3, 1]) {
-      for (const [i, r] of rows.entries()) if (i % 4 === part) sameOrMissing(featuresOf((await counters.observe(r)).counts), featuresOf(want[i]), r.checkoutId);
+  /** Plays [row, arrival time] on a clock that moves with the arrivals. -> per checkout the answer and whether a count of it is lower or
+   *  higher than the core's over all rows. */
+  async function play(rows, arrivals, over = {}) {
+    let now = 0; const { counters } = world({ clock: () => now, settled: false, ...over });
+    const sorted = [...rows].sort((a, b) => (a.ts < b.ts ? -1 : 1)); const want = countsOfRows(sorted, BEHAVIOUR); const wanted = new Map(sorted.map((r, i) => [r.checkoutId, want[i]]));
+    const out = [];
+    for (const [r, at] of arrivals) {
+      now = at; const got = await counters.observe(r); const w = wanted.get(r.checkoutId);
+      const given = Object.entries(got.counts).filter(([, n]) => n !== null);
+      out.push({ row: r, at, got, numbers: !got.outOfTime, low: given.some(([id, n]) => n < w[id]), high: given.some(([id, n]) => n > (w[id] ?? 0)), late: at - Date.parse(r.ts) > 60000 });
     }
-    const next = row(0, { ...rows.at(-1), checkoutId: 'CHK-NEXT', ts: new Date(drained).toISOString() });
-    const r = await counters.observe(next);
-    expect(r).toMatchObject({ status: 'ok', outOfTime: false });
-    expect(featuresOf(r.counts)).toEqual(featuresOf(countsOfRows([...rows, next], BEHAVIOUR).at(-1)));
+    return out;
+  }
+  it.each([[10, '2163:a'], [30, '2163:b'], [60, '2163:c']])('three hours of backlog after a start, a purchase every %i s, four partitions one after another: no count is wrong, and a minute after the last late one they are back', async (sec, seed) => {
+    const backlog = history(3 * 3600 / sec, sec * 1000, seed); const start = Date.parse(backlog.at(-1).ts) + 1000;
+    const live = history(60, 5000, `${seed}:live`).map((r, i) => ({ ...r, checkoutId: `CHK-LIVE${i}`, ts: new Date(start + 5000 + i * 5000).toISOString() }));
+    let at = start; const arrivals = [];
+    for (const part of [2, 0, 3, 1]) for (const [i, r] of backlog.entries()) if (i % 4 === part) arrivals.push([r, at += 2]);
+    for (const r of live) arrivals.push([r, Math.max(at += 2, Date.parse(r.ts) + 50)]);
+    const played = await play([...backlog, ...live], arrivals);
+    expect(played.filter(p => p.high || p.low).map(p => p.row.checkoutId)).toEqual([]);
+    const onTime = played.filter(p => !p.late && !p.row.checkoutId.includes('LIVE'));
+    expect(onTime.length).toBeGreaterThanOrEqual(1);   // these would be too low without the rule
+    expect(onTime.filter(p => p.numbers)).toEqual([]);
+    expect(onTime.map(p => p.got.catchingUp)).toEqual(onTime.map(() => true));
+    const lastLate = Math.max(...played.filter(p => p.late).map(p => p.at));
+    for (const p of played.filter(q => q.row.checkoutId.includes('LIVE'))) expect(p.numbers, p.row.checkoutId).toBe(p.at - lastLate >= 60000);
+    expect(played.filter(p => p.numbers).length).toBeGreaterThan(40);
+  });
+  it('one partition ten minutes behind: nearly all counts are withheld; the rest can be too low and carry no mark (a known limit), never too high', async () => {
+    const rows = history(1500, 10000, '2164:lag'); const rng = createRng('2164:part');
+    const arrivals = rows.map(r => [r, Date.parse(r.ts) + (rng.chance(0.25) ? 600000 : 50)]).sort((a, b) => a[1] - b[1]);
+    const played = await play(rows, arrivals);
+    expect(played.filter(p => p.high)).toEqual([]);
+    const low = played.filter(p => p.numbers && p.low).length;
+    expect(low).toBeGreaterThan(0);
+    expect(low).toBeLessThan(played.length / 4);
+  });
+  it('after a start: from a minute after the first event that is on time, whatever the operator; a late one of anybody starts the minute again', async () => {
+    let now = NOW; const { counters } = world({ clock: () => now, settled: false }); let n = 0;
+    const ask = (lagMs = 0, over = {}) => counters.observe(row(0, { checkoutId: `CHK-S${n++}`, ts: new Date(now - lagMs).toISOString(), ...over }));
+    const state = async (...a) => { const r = await ask(...a); return r.catchingUp ? 'withheld' : r.outOfTime ? 'late' : 'given'; };
+    expect(await state(70000)).toBe('late');
+    expect(await state(-70000)).toBe('late');   // one from the future does not start the minute
+    now += 3600e3; expect(await state()).toBe('withheld');   // the first on time, however long after the late one
+    now += 59999; expect(await state()).toBe('withheld');
+    now += 1; expect(await state()).toBe('given');
+    expect(await state(60001, { operatorId: 'KOP-B', runId: 'KSIM-2_b' })).toBe('late');
+    now += 59999; expect(await state()).toBe('withheld');
+    now += 1; expect(await state()).toBe('given');
+    now += 1000; expect(await state(-70000)).toBe('late');   // from the future: says nothing about the stream
+    expect(await state()).toBe('given');
+    counters.arrived(new Date(now - 90000).toISOString());   // one that was not observed
+    expect([await state(), counters.catchingUp()]).toEqual(['withheld', true]);
+    now += 60000; expect(counters.catchingUp()).toBe(false);
+    // what was withheld is counted all the same
+    const r = await ask(); expect(Math.max(...Object.values(r.counts))).toBeGreaterThan(3);
   });
   it('a small disorder: what the core counts of the events that have arrived, or missing; never more', async () => {
     const rng = createRng('2161:order'); let missing = 0; let checked = 0;

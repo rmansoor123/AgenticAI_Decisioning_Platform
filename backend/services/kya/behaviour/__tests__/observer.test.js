@@ -109,6 +109,39 @@ describe('failure isolation: the K2 answer, a code in the status, nothing thrown
     await new Promise((r) => { setTimeout(r, 5); });
     expect(unhandled.splice(0)).toEqual([]);
   });
+  it('a read that outlives the wait for it, started after the checkout had failed, still holds the place', async () => {
+    const w = await k3World(); const c = await w.make(); const g = gate(); let waited = false;
+    w.db.getById = ((real) => (t, ...a) => (t === 'kya_behaviour' ? Promise.reject(err('ECONNREFUSED')) : real(t, ...a)))(w.db.getById.bind(w.db));
+    w.observer.facts = { of: async (row, { watch }) => {
+      const answers = (async () => { await new Promise((r) => { setTimeout(r, 15); }); watch(g.promise); await new Promise((r) => { setTimeout(r, 15); }); waited = true; throw err('kya_store_timeout'); })();
+      watch(answers); return answers;
+    } };
+    expect(Object.keys(await w.ask(c))).toEqual(K2_KEYS);
+    await until(() => waited); await new Promise((r) => { setTimeout(r, 20); });
+    expect(w.observer.status().pending).toBe(1);
+    g.open(); await until(() => w.observer.status().pending === 0);
+  });
+  it('a read that starts only after the checkout has failed belongs to it as well', async () => {
+    const w = await k3World({ observer: { maxPending: 3 } }); await w.ask(await w.make()); w.advance(61000);
+    const base = w.behaviour()[0]; const all = []; for (let i = 0; i < 20; i++) all.push(await w.make());
+    const g = gate(); let open = 0; let i = 0;
+    const real = { getById: w.db.getById.bind(w.db), query: w.db.query.bind(w.db) }; const verification = w.stores.verifications.get.bind(w.stores.verifications);
+    w.stores.verifications.get = async (id) => ({ ...(await verification(id)), operatorId: `KOP-${'ABCDEFGHIJKLMNOPABCD'[i]}${i++ < 16 ? 'A' : 'B'}${'A'.repeat(14)}` });   // everybody loads for themselves
+    w.db.getById = (t, ...a) => (['kya_behaviour', 'kya_operators'].includes(t) ? Promise.reject(err('ECONNREFUSED')) : real.getById(t, ...a));
+    w.db.query = async (t, sql, p, ...a) => {
+      if (t === 'pay_checkouts') { open++; return g.promise.then(() => []); }
+      if (t !== 'kya_behaviour') return real.query(t, sql, p, ...a);
+      await new Promise((r) => { setTimeout(r, 20); });
+      return [{ data: { ...base, operatorId: p[0], ts: new Date(w.clock() - 1000).toISOString() } }];
+    };
+    for (const c of all) { expect(Object.keys(await w.ask(c))).toEqual(K2_KEYS); await new Promise((r) => { setTimeout(r, 8); }); }
+    await new Promise((r) => { setTimeout(r, 60); });
+    expect(open).toBeGreaterThan(0);
+    expect(open).toBeLessThanOrEqual(3);
+    expect(w.observer.status().pending).toBe(open);
+    g.open(); await until(() => w.observer.status().pending === 0);
+    expect(unhandled.splice(0)).toEqual([]);
+  });
   it.each([['kya_operators', 'getById'], ['kya_behaviour', 'query']])('a checkout that failed at once keeps its place while a read of %s it started goes on, also after the wait for that read', async (table, op) => {
     const w = await k3World({ observer: { maxPending: 3 } }); const all = []; for (let i = 0; i < 20; i++) all.push(await w.make());
     w.stores.operators.readTimeoutMs = 10; w.k3.stores.behaviour.readTimeoutMs = 10;
@@ -213,13 +246,32 @@ describe('late work', () => {
   });
 });
 
+describe('while the stream catches up', () => {
+  it('rows are partial with a code of their own and give no numbers; the status says so; late ones that were not observed count too', async () => {
+    const w = await k3World({ settled: false }); const all = []; for (let i = 0; i < 5; i++) all.push(await w.make());
+    expect(w.observer.status()).toMatchObject({ available: false, unavailableReason: 'stream_catching_up' });
+    expect(Object.keys(await w.ask(all[0]))).toEqual(K2_KEYS);
+    expect(w.behaviour()).toMatchObject([{ status: 'partial', codes: ['stream_catching_up'], decision: { base: 'allow' } }]);
+    w.advance(60000);
+    expect(w.observer.status()).toMatchObject({ available: true, unavailableReason: null });
+    expect(Object.keys(await w.ask(all[1]))).toEqual([...K2_KEYS, ...NUMBERS]);
+    w.observer.maxPending = 0;   // overloaded: nothing is worked on
+    await w.ask(all[2], { ts: new Date(w.clock() - 90000).toISOString() });
+    w.observer.maxPending = 16;
+    expect(Object.keys(await w.ask(all[3]))).toEqual(K2_KEYS);
+    w.advance(60000); expect(w.observer.status().available).toBe(true);
+    w.observer.skippedNoBudget(new Date(w.clock() - 90000).toISOString());
+    expect(Object.keys(await w.ask(all[4]))).toEqual(K2_KEYS);
+  });
+});
+
 describe('an event out of time order', () => {
-  it('has a partial row without counts and gives no numbers; those in time are not disturbed', async () => {
+  it('has a partial row without counts and gives no numbers; a minute later those in time get theirs', async () => {
     const w = await k3World(); const [late, a, b, future] = [await w.make(), await w.make(), await w.make(), await w.make()];
     expect(Object.keys(await w.ask(a))).toEqual([...K2_KEYS, ...NUMBERS]);
     expect(Object.keys(await w.ask(late, { ts: new Date(w.clock() - 6 * 3600e3).toISOString() }))).toEqual(K2_KEYS);
     expect(Object.keys(await w.ask(future, { ts: new Date(w.clock() + 6 * 3600e3).toISOString() }))).toEqual(K2_KEYS);
-    w.advance(1000);
+    w.advance(60000);
     expect(Object.keys(await w.ask(b))).toEqual([...K2_KEYS, ...NUMBERS]);
     for (const c of [late, future]) {
       const row = w.behaviour().find(r => r.requestId === c.requestId);

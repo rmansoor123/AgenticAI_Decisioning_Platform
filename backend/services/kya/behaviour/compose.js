@@ -19,14 +19,14 @@ import { createBehaviourStores } from './stores.js';
 const load = (name) => JSON.parse(readFileSync(new URL(`../config/${name}.json`, import.meta.url), 'utf8'));
 
 /** `services`: those of buildKyaServices; `verification`: the running VerificationService, whose executor writes the recommendations.
- *  `getNeo4jDriver`: null without a graph, for `graphReason`. `counterStore`, `counterLimits`, `observerOptions`, `farmOptions`: for the
+ *  `getNeo4jDriver`: null without a graph, for `graphReason`. `counterStore`, `counterLimits`, `streamSettled`, `observerOptions`, `farmOptions`: for the
  *  replay and tests; live, the counters are in Redis. */
-export function buildKyaIntelligence({ getDb, services, verification, getRedis, isRedisAvailable, getNeo4jDriver = null, graphReason = undefined, clock = Date.now, counterStore = null, counterLimits = undefined, observerOptions = {}, farmOptions = {}, log = undefined }) {
+export function buildKyaIntelligence({ getDb, services, verification, getRedis, isRedisAvailable, getNeo4jDriver = null, graphReason = undefined, clock = Date.now, counterStore = null, counterLimits = undefined, streamSettled = false, observerOptions = {}, farmOptions = {}, log = undefined }) {
   const { reviewFromLevel } = HIJACK_CONFIG;
   const { stores, hasher, registry } = services;
   const config = assertBehaviourConfig(load('kya-behaviour-v1'));
   const { behaviour, campaigns, reputationEvents } = createBehaviourStores(getDb);
-  const counters = createBehaviourCounters({ store: counterStore ?? createRedisBehaviourStore({ getRedis, isAvailable: isRedisAvailable }), config, limits: counterLimits, clock });
+  const counters = createBehaviourCounters({ store: counterStore ?? createRedisBehaviourStore({ getRedis, isAvailable: isRedisAvailable }), config, limits: counterLimits, clock, settled: streamSettled });
   const reputation = new ReputationService({ getDb, stores, behaviour, events: reputationEvents, registry, executor: verification.executor, config: assertReputationConfig(load('kya-reputation-v1')), reviewFromLevel, clock, ...(log ? { log } : {}) });
   const farms = new FarmService({
     getDb, behaviour, campaigns, reputation, riskEvents: createFarmRiskEvents({ getDb, clock }), config: farmConfigOf(load('kya-farm-v1'), config), keyId: hasher.keyId,

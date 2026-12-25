@@ -54,6 +54,7 @@ export class BehaviourObserver {
   async observe(input, { waitMs = this.timeoutMs } = {}) {
     const startedAt = this.now();
     this.stats.observed++;
+    this.counters.arrived?.(input?.purchase?.ts);   // also when it is not worked on
     let answer;
     try { answer = await this._answer(input, waitMs); } catch (err) { answer = this._failed(err); }
     this.latencies.push(this.now() - startedAt);
@@ -72,12 +73,17 @@ export class BehaviourObserver {
       flight = { late: false, startedAt: this.now(), reads: [] };
       this.flights.set(id, flight);
       flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch(err => this._failed(err));
-      flight.work.then(() => Promise.all(flight.reads)).then(() => this.flights.delete(id));
+      flight.work.then(() => this._readsDone(flight)).then(() => this.flights.delete(id));
     }
     if (flight.late) return unavailable(LATE);   // as the first caller was answered
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => { flight.late = true; this.stats.timeouts++; resolve(unavailable(LATE)); }, Math.max(0, waitMs)); });
     try { return await Promise.race([flight.work, late]); } finally { clearTimeout(timer); }
+  }
+
+  /** Settles when no read of the flight is open. One that settles can have started another. */
+  async _readsDone({ reads }) {
+    for (let n = -1; n < reads.length;) { n = reads.length; await Promise.all(reads); }
   }
 
   _failed(err) {
@@ -108,7 +114,7 @@ export class BehaviourObserver {
     const [counted, known] = await Promise.all([this.counters.observe(row), facts]);
 
     const { raw, codes } = behaviourFeatures({ counts: counted.counts, facts: { ...(counted.outOfTime ? NO_FACTS : { answered: known.answered, declined: known.declined }), mandateHeadroom: v.headroom } });   // the answers are those of now
-    if (counted.outOfTime) codes.push('event_out_of_time');
+    if (counted.outOfTime) codes.push(counted.catchingUp ? 'stream_catching_up' : 'event_out_of_time');
     if (counted.status !== 'ok') { codes.push('counters_unavailable'); this.stats.lastFailureCode = counted.reason; }
     if (known.failed) { codes.push('facts_unavailable'); this.stats.lastFailureCode = known.failed; }
     if (!row.principalKey) codes.push('principal_missing');
@@ -143,15 +149,19 @@ export class BehaviourObserver {
     return { status, reason: null, behaviourRisk: riskOf(families), operatorReputation };
   }
 
-  /** Counts a checkout that is not observed because KYA's own reads left too little time. */
-  skippedNoBudget() { this.stats.codes.skipped_no_budget = (this.stats.codes.skipped_no_budget ?? 0) + 1; }
+  /** Counts a checkout that is not observed because KYA's own reads left too little time. `ts`: its time. */
+  skippedNoBudget(ts) {
+    this.counters.arrived?.(ts);
+    this.stats.codes.skipped_no_budget = (this.stats.codes.skipped_no_budget ?? 0) + 1;
+  }
 
   /** Why no checkout gets numbers now, or null: the counters' store is away, or every place is held by work that does not end (a
-   *  write that never settles holds its place until a restart). */
+   *  write that never settles holds its place until a restart), or the stream is catching up. */
   _unavailableReason() {
     if (!this.countersAvailable()) return 'redis_unavailable';
     const old = this.now() - this.lateMs;
-    return this.flights.size >= this.maxPending && [...this.flights.values()].every(f => f.startedAt <= old) ? 'observer_stuck' : null;
+    if (this.flights.size >= this.maxPending && [...this.flights.values()].every(f => f.startedAt <= old)) return 'observer_stuck';
+    return this.counters.catchingUp?.() ? 'stream_catching_up' : null;
   }
 
   /** No new checkout from now on; settles when the open ones have their row or have failed. Never rejects. */
