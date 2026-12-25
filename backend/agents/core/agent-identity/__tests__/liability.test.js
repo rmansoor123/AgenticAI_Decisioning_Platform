@@ -1,13 +1,15 @@
-// backend/agents/core/agent-identity/__tests__/liability.test.js — plan K4 Task 2, rulings 1-3 and U1, U2, U3, U5, U10.
+// backend/agents/core/agent-identity/__tests__/liability.test.js — plan K4 Task 2, rulings 1-3 and U1-U5, U10, U16-U20.
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'crypto';
+import { readFileSync } from 'fs';
 import { proposeLiability, LIABILITY_RULES, LIABILITY_RULES_VERSION, LIABILITY_PARTIES, OUTSIDE_MANDATE_CODES, POLICY_CHOICE_CODES } from '../liability.js';
 import { INVALID_CODES, UNVERIFIED_CODES } from '../reason-codes.js';
 
 const ok = {
   found: true, codes: [], signatureVerified: true, mandateSignature: 'valid', scope: 'in_scope', keyCompromise: 'none', hijackSignal: false,
-  reservation: 'settled', compared: { amount: 'same', currency: 'same', counterparty: 'same' }
+  reservation: 'settled', compared: { amount: 'same', currency: 'same', counterparty: 'same', account: 'same' }
 };
-const refused = { scope: 'out_of_scope', reservation: 'none', compared: { amount: 'same', currency: 'same', counterparty: 'not_compared' }, hijackSignal: null, hijackGap: 'not_checked' };
+const refused = { scope: 'out_of_scope', reservation: 'none', compared: { amount: 'same', currency: 'same', counterparty: 'not_compared', account: 'same' }, hijackSignal: null, hijackGap: 'not_checked' };
 const NO_TRACE = 'no trace of manipulation found; the detector found 0 of 24 in its held-out test';
 const propose = (change) => proposeLiability({ ...ok, ...change });
 const codesOf = (list) => list.map(x => x.code);
@@ -15,13 +17,28 @@ const codesOf = (list) => list.map(x => x.code);
 describe('proposeLiability', () => {
   it.each([
     ['clean purchase', {}, 'principal', 'authorised_purchase'],
-    ['outside the mandate', { codes: ['over_per_purchase_cap'], scope: 'out_of_scope' }, 'operator', 'outside_mandate'],
-    ['revoked mandate', { codes: ['mandate_revoked'] }, 'operator', 'outside_mandate'],
+    ['outside the mandate', { ...refused, codes: ['over_per_purchase_cap'] }, 'operator', 'outside_mandate'],
+    ['revoked mandate', { ...refused, codes: ['mandate_revoked'] }, 'operator', 'outside_mandate'],
+    ['outside the mandate, says the check; inside, say the records', { codes: ['mandate_revoked'] }, null, 'evidence_inconsistent'],
+    ['outside the mandate, not confirmed by the records', { ...refused, codes: ['mandate_revoked'], scope: 'unavailable' }, null, 'evidence_inconsistent'],
+    ['outside a mandate whose signature is invalid (U17)', { ...refused, codes: ['mandate_revoked'], mandateSignature: 'invalid' }, null, 'mandate_unverifiable'],
+    ['outside a mandate whose signature could not be checked (U17)', { ...refused, codes: ['mandate_revoked'], mandateSignature: 'unavailable' }, null, 'mandate_unverifiable'],
+    ['outside a mandate nobody says anything about (U17)', { ...refused, codes: ['mandate_revoked'], mandateSignature: undefined }, null, 'mandate_unverifiable'],
+    ['outside the mandate with a suspected key (U19)', { ...refused, codes: ['mandate_expired'], keyCompromise: 'suspected' }, null, 'key_compromise_suspected'],
+    ['outside the mandate with a key record that is no good', { ...refused, codes: ['mandate_expired'], keyCompromise: 'unknown' }, null, 'evidence_missing'],
+    ['outside the mandate, and a part of the check did not run', { ...refused, codes: ['mandate_expired', 'dependency_unavailable'] }, null, 'accepted_unverified'],
+    ['released, whatever else is said (U16)', { reservation: 'released' }, null, 'evidence_inconsistent'],
+    ['released and a compromised key (U16)', { reservation: 'released', keyCompromise: 'confirmed' }, null, 'evidence_inconsistent'],
+    ['a conflict the reader found', { conflicts: ['verdict_conflict'] }, null, 'evidence_inconsistent'],
+    ['a conflict beside a failed check', { ...refused, codes: ['credential_revoked'], conflicts: ['verdict_conflict'] }, null, 'evidence_inconsistent'],
+    ['a compromised key, but the reservation is gone', { reservation: 'missing', keyCompromise: 'confirmed' }, null, 'evidence_missing'],
+    ['the reservation is gone', { reservation: 'missing' }, null, 'evidence_missing'],
+    ['no reservation, but no refusal either', { reservation: 'none' }, null, 'evidence_missing'],
     ['bad signature accepted', { codes: ['signature_invalid'], signatureVerified: false }, 'platform', 'accepted_invalid'],
     ['bad signature and outside the mandate', { codes: ['signature_invalid', 'mandate_expired'], signatureVerified: false }, 'platform', 'accepted_invalid'],
     ['outside the mandate, but nobody knows who signed', { codes: ['mandate_expired'], signatureVerified: false }, 'platform', 'accepted_invalid'],
     ['key confirmed compromised', { keyCompromise: 'confirmed' }, 'operator', 'key_compromised'],
-    ['compromised key and outside the mandate', { keyCompromise: 'confirmed', codes: ['mandate_expired'], scope: 'out_of_scope' }, 'operator', 'key_compromised'],
+    ['compromised key and outside the mandate', { ...refused, keyCompromise: 'confirmed', codes: ['mandate_expired'] }, 'operator', 'key_compromised'],
     ['the compromised key is only the one the request claimed', { keyCompromise: 'confirmed', signatureVerified: false }, null, 'accepted_unverified'],
     ['key only suspected', { keyCompromise: 'suspected' }, null, 'key_compromise_suspected'],
     ['hijack signal', { hijackSignal: true }, null, 'hijack_suspected'],
@@ -37,7 +54,7 @@ describe('proposeLiability', () => {
     ['no request found', { found: false }, null, 'evidence_missing'],
     ['a field is missing', { hijackSignal: undefined }, null, 'evidence_missing'],
     ['an unreadable scope', { scope: 'whatever' }, null, 'evidence_missing'],
-    ['an unreadable mandate check', { mandateSignature: undefined }, null, 'evidence_missing']
+    ['an unreadable mandate check', { mandateSignature: undefined }, null, 'evidence_inconsistent']
   ])('%s', (_n, change, party, rule) => { expect(propose(change)).toMatchObject({ party, rule, version: LIABILITY_RULES_VERSION }); });
 
   it('nothing at all proposes nobody', () => {
@@ -47,7 +64,7 @@ describe('proposeLiability', () => {
   it('every failing code: the platform or the operator for invalid ones, nobody for unverified ones, never the principal', () => {
     for (const code of INVALID_CODES) {
       const outside = OUTSIDE_MANDATE_CODES.includes(code);
-      expect(propose({ codes: [code], signatureVerified: outside }).party, code).toBe(outside ? 'operator' : 'platform');
+      expect(propose({ ...refused, codes: [code], signatureVerified: outside }).party, code).toBe(outside ? 'operator' : 'platform');
     }
     for (const code of UNVERIFIED_CODES) expect(propose({ codes: [code], signatureVerified: false }).party, code).toBeNull();
     for (const code of [...INVALID_CODES, ...UNVERIFIED_CODES]) {
@@ -57,6 +74,17 @@ describe('proposeLiability', () => {
     }
   });
 
+  it.each(['amount', 'currency', 'counterparty', 'account'])('another %s: the records contradict each other, first (U16, U20)', (k) => {
+    for (const e of [{}, { keyCompromise: 'confirmed' }, { ...refused, codes: ['mandate_expired'] }, { ...refused, codes: ['credential_revoked'] }]) {
+      const f = propose({ ...e, compared: { ...(e.compared ?? ok.compared), [k]: 'different' } });
+      expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' });
+      expect(codesOf(f.limits)).toContain(`${k}_differs`);
+    }
+  });
+  it.each(['amount', 'currency', 'counterparty'])('%s not compared: no principal and no operator', (k) => {
+    for (const v of ['not_compared', undefined]) for (const keyCompromise of ['none', 'confirmed']) expect(propose({ keyCompromise, compared: { ...ok.compared, [k]: v } })).toMatchObject({ party: null, rule: 'evidence_missing' });
+    if (k !== 'counterparty') expect(propose({ ...refused, codes: ['mandate_expired'], compared: { ...refused.compared, [k]: 'not_compared' } }).party).toBeNull();
+  });
   it('the principal is proposed for one combination of facts only', () => {
     const values = { signatureVerified: [true, false], mandateSignature: ['valid', 'invalid', 'unavailable'], scope: ['in_scope', 'out_of_scope', 'unavailable', 'inconsistent'], keyCompromise: ['none', 'suspected', 'confirmed'], hijackSignal: [false, true, null] };
     const all = Object.entries(values).reduce((list, [k, vs]) => list.flatMap(e => vs.map(v => ({ ...e, [k]: v }))), [{}]);
@@ -75,8 +103,8 @@ describe('what a finding says', () => {
   });
   it('it names the facts the rule used, with their values', () => {
     expect(propose({}).facts).toEqual([
-      { fact: 'refusal', value: 'none' }, { fact: 'signatureVerified', value: true }, { fact: 'mandateSignature', value: 'valid' }, { fact: 'scope', value: 'in_scope' },
-      { fact: 'keyCompromise', value: 'none' }, { fact: 'manipulation', value: 'no_trace_found' }
+      { fact: 'records', value: 'consistent' }, { fact: 'refusal', value: 'none' }, { fact: 'signatureVerified', value: true }, { fact: 'mandateSignature', value: 'valid' }, { fact: 'scope', value: 'in_scope' },
+      { fact: 'reservation', value: 'settled' }, { fact: 'keyCompromise', value: 'none' }, { fact: 'manipulation', value: 'no_trace_found' }
     ]);
     expect(propose({ keyCompromise: 'suspected' }).facts).toEqual([{ fact: 'keyCompromise', value: 'suspected' }]);
   });
@@ -106,9 +134,34 @@ describe('what a finding says', () => {
     expect(f.party).toBe('principal');
     expect(codesOf(f.unknown)).toEqual(['payment_outcome_not_seen']);
   });
-  it('comparisons the caller does not know about are unknown, not passed', () => {
+  it('comparisons the caller does not know about are unknown, and nobody is proposed', () => {
     const { compared: _c, reservation: _r, ...older } = ok;
-    expect(codesOf(proposeLiability(older).unknown)).toEqual(['amount_not_compared', 'currency_not_compared', 'counterparty_not_compared', 'reservation_not_found']);
+    const f = proposeLiability(older);
+    expect(f.party).toBeNull();
+    expect(codesOf(f.unknown)).toEqual(['amount_not_compared', 'currency_not_compared', 'counterparty_not_compared', 'account_not_compared', 'reservation_not_found']);
+  });
+  it('an account that could not be compared is unknown, and a limit of a principal proposal (U20)', () => {
+    const f = propose({ compared: { ...ok.compared, account: 'not_compared' } });
+    expect(f.party).toBe('principal'); expect(codesOf(f.unknown)).toEqual(['account_not_compared']); expect(codesOf(f.limits)).toContain('account_not_compared');
+    expect(codesOf(propose({}).limits)).not.toContain('account_not_compared');
+  });
+  it('what cannot be checked again for a refused request is said', () => {
+    for (const [code, note] of [['counterparty_out_of_scope', 'counterparty_refusal_not_rechecked'], ['category_out_of_scope', 'category_refusal_not_rechecked'], ['cumulative_cap_exceeded', 'cumulative_cap_not_rechecked']]) {
+      expect(codesOf(propose({ ...refused, codes: [code] }).unknown), code).toContain(note);
+      expect(codesOf(propose({ ...refused, codes: ['over_per_purchase_cap'] }).unknown), code).not.toContain(note);
+    }
+  });
+  it('outside the mandate: signed with the agent\'s key, not more (U19)', () => {
+    const { text } = propose({ ...refused, codes: ['mandate_expired'] });
+    expect(text).toMatch(/signed with the agent's key/); expect(text).not.toMatch(/own key/);
+  });
+  it('a compromised key: a trace of manipulation and the refusal are mentioned too', () => {
+    expect(codesOf(propose({ keyCompromise: 'confirmed', hijackSignal: true }).limits)).toEqual(['key_report_is_the_operators_own', 'manipulation_trace_found']);
+    const f = propose({ ...refused, keyCompromise: 'confirmed', codes: ['mandate_expired'] });
+    expect(f.codes).toEqual(['key_compromised', 'mandate_expired']); expect(codesOf(f.limits)).toContain('platform_accepted_invalid');
+  });
+  it('a contradiction is named', () => {
+    expect(codesOf(propose({ reservation: 'released', conflicts: ['key_record_conflict'] }).limits)).toEqual(['reservation_released', 'key_record_conflict']);
   });
   it('a purchase that is unusual for the agent is said beside a principal proposal', () => { expect(codesOf(propose({ unusualIntent: true }).limits)).toContain('unusual_for_agent'); });
   it('nobody is a full answer: words, facts and what is not known', () => {
@@ -122,6 +175,10 @@ describe('what a finding says', () => {
   it('context of other systems changes nothing (a farm, behaviour or a reputation is no proof)', () => {
     const context = { farm: 'active', behaviourRisk: 1, operatorReputation: 0, campaignId: 'x' };
     for (const e of [{}, { ...refused, codes: ['mandate_expired'] }, { hijackSignal: true }]) expect(propose({ ...e, ...context })).toEqual(propose(e));
+  });
+  it('the order of the codes changes nothing', () => {
+    const codes = ['counterparty_out_of_scope', 'category_out_of_scope', 'mandate_expired'];
+    expect(propose({ ...refused, codes })).toEqual(propose({ ...refused, codes: [...codes].reverse() }));
   });
   it('pure: the same facts give the same frozen finding', () => {
     const e = Object.freeze({ ...ok, codes: Object.freeze(['reservation_ok']) });
@@ -142,5 +199,59 @@ describe('the definition file', () => {
   it('every text is there and filled in', () => {
     const texts = [...LIABILITY_RULES.rules.map(r => r.text), ...Object.values(LIABILITY_RULES.notes)];
     for (const t of texts) { expect(t.length).toBeGreaterThan(20); expect(t).not.toMatch(/[{}]/); }
+  });
+  it('its content belongs to its version: change both together', () => {
+    const PINNED = { version: 'kya-liability-v2', sha256: '9d49871adf66cd616f5151ed7cd41e87d6feb2edb3c3e684669f0af1aa728aeb' };
+    const sha256 = createHash('sha256').update(readFileSync(new URL('../liability-rules.json', import.meta.url))).digest('hex');
+    expect({ version: LIABILITY_RULES_VERSION, sha256 }).toEqual(PINNED);
+  });
+});
+
+describe('no party without the facts it needs', () => {
+  // What each needed fact means in the raw input, written without the module's own derivation.
+  const all = (e, keys, v) => keys.every(k => e.compared?.[k] === v);
+  const failing = (e) => e.codes.filter(c => INVALID_CODES.includes(c) || UNVERIFIED_CODES.includes(c));
+  const RAW = {
+    evidence: { found: e => Array.isArray(e.codes) && !e.codes.includes('made_up') && typeof e.signatureVerified === 'boolean' },
+    refusal: {
+      none: e => failing(e).length === 0 && e.signatureVerified, outside_mandate: e => failing(e).length > 0 && failing(e).every(c => OUTSIDE_MANDATE_CODES.includes(c)) && e.signatureVerified,
+      check_failed: e => failing(e).some(c => INVALID_CODES.includes(c) && (!OUTSIDE_MANDATE_CODES.includes(c) || !e.signatureVerified))
+    },
+    signatureVerified: { true: e => e.signatureVerified === true }, mandateSignature: { valid: e => e.mandateSignature === 'valid' },
+    scope: { in_scope: e => e.scope === 'in_scope', out_of_scope: e => e.scope === 'out_of_scope' },
+    keyCompromise: { none: e => e.keyCompromise === 'none', confirmed: e => e.keyCompromise === 'confirmed' },
+    manipulation: { no_trace_found: e => e.hijackSignal === false }, reservation: { held: e => e.reservation === 'held', settled: e => e.reservation === 'settled' },
+    records: {
+      consistent: e => all(e, ['amount', 'currency'], 'same') && e.compared.account !== 'different' && !e.conflicts?.length && e.scope !== 'inconsistent'
+        && (e.reservation === 'none' ? e.compared.counterparty !== 'different' : ['held', 'settled'].includes(e.reservation) && e.compared.counterparty === 'same'),
+      incomplete: e => !Object.values(e.compared ?? {}).includes('different') && e.reservation !== 'released' && !e.conflicts?.length && e.scope !== 'inconsistent'
+    }
+  };
+  const holds = (e, needs) => Object.entries(needs).every(([fact, values]) => values.some(v => RAW[fact][v](e)));
+  const SAME = ok.compared;
+  const VALUES = {
+    codes: [['reservation_ok'], ['mandate_expired'], ['over_per_purchase_cap', 'dependency_unavailable'], ['mandate_expired', 'replay'], ['credential_revoked'], ['operator_suspended'], ['made_up'], undefined],
+    signatureVerified: [true, false, undefined], mandateSignature: ['valid', 'invalid', undefined], scope: ['in_scope', 'out_of_scope', 'unavailable', 'inconsistent', undefined],
+    keyCompromise: ['none', 'suspected', 'confirmed', 'unknown', undefined], hijackSignal: [true, false, null], reservation: ['settled', 'held', 'released', 'missing', 'none', undefined],
+    compared: [SAME, undefined, ...['amount', 'counterparty', 'account'].flatMap(k => ['different', 'not_compared'].map(v => ({ ...SAME, [k]: v })))], conflicts: [undefined, ['verdict_conflict']]
+  };
+  it('over every combination of values', () => {
+    const named = { principal: 0, operator: 0, platform: 0 }; const wrong = [];
+    const keys = Object.keys(VALUES);
+    const walk = (i, e) => {
+      if (i < keys.length) { for (const v of VALUES[keys[i]]) walk(i + 1, { ...e, [keys[i]]: v }); return; }
+      const f = proposeLiability(e);
+      if (f.party === null) return;
+      named[f.party]++;
+      if (!LIABILITY_RULES.needs[f.party].some(n => holds(e, n))) wrong.push(e);
+    };
+    walk(0, { found: true });
+    expect(wrong.slice(0, 3)).toEqual([]);
+    for (const party of LIABILITY_PARTIES) expect(named[party], party).toBeGreaterThan(0);
+  });
+  it('every rule that names a party asks for at least what the party needs', () => {
+    for (const r of LIABILITY_RULES.rules.filter(x => x.party && x.party !== 'platform')) {
+      expect(LIABILITY_RULES.needs[r.party].some(n => Object.entries(n).every(([k, vs]) => k === 'evidence' || r.when[k]?.every(v => vs.includes(v)))), r.rule).toBe(true);
+    }
   });
 });

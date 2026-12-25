@@ -1,10 +1,11 @@
-// backend/services/kya/__tests__/agent-evidence.test.js — plan K4 Task 2, ruling 4 and U1-U5.
+// backend/services/kya/__tests__/agent-evidence.test.js — plan K4 Task 2, ruling 4 and U1-U5, U16-U20.
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { createKeyedHasher } from '../../../agents/core/agent-identity/hashing.js';
 import { signBytes } from '../../../agents/core/agent-identity/signing.js';
 import { canonicalMandateBytes } from '../../../agents/core/agent-identity/mandate.js';
+import { trustResultOf } from '../../../agents/core/agent-identity/reason-codes.js';
 import { proposeLiability, LIABILITY_RULES } from '../../../agents/core/agent-identity/liability.js';
 import { testKey } from '../../../agents/core/agent-identity/__tests__/helpers.js';
 import { createKyaStores } from '../stores.js';
@@ -21,26 +22,34 @@ const AGENT = { agentId: 'KAG-AAAAAAAAAAAAAAAA', operatorId: 'KOP-AAAAAAAAAAAAAA
 const REQ = 'KRQ-AAAAAAAAAAAAAAAA';
 const REQ2 = 'KRQ-BBBBBBBBBBBBBBBB';
 const KEY_REF = 'KKY-AAAAAAAAAAAAAAAA';
-const purchase = { amountCents: 4999, currency: 'USD', counterparty: 'SLR-A1' };
-const VERIFIED = { requestId: REQ, checkoutId: checkoutIdFor(REQ), result: 'verified', codes: [], amountCents: 4999, currency: 'USD', hijack: { version: HIJACK_CONFIG.version, level: 0, signals: [], pagesRead: 3, degraded: false } };
-let stores, mandates, evidence, mandateId, reservationId, credentialId, verification;
+const ACCOUNT = 'BYR-ABCDEFGHIJ';
+const signed = { amountCents: 4999, currency: 'USD', counterparty: 'SLR-A1' };
+const purchase = { ...signed, accountId: ACCOUNT };
+/** The row the verification service would write for this checkout. */
+const verificationFor = (requestId, r) => ({
+  requestId, checkoutId: checkoutIdFor(requestId), result: trustResultOf(r.codes), codes: r.codes, amountCents: r.amountCents, currency: r.currency, decision: 'submit', outcome: null,
+  hijack: { version: HIJACK_CONFIG.version, level: 0, signals: [], pagesRead: 3, degraded: false }
+});
+let stores, mandates, evidence, mandateId, reservationId, credentialId, verification, VERIFIED;
 
 /** One checkout through the real mandate service, and the request row the verifier would log for it. */
 async function checkout(requestId, checkoutRef, body = {}) {
-  const r = await mandates.reserve({ agent: AGENT, requestId, body: { mandateId, checkoutRef, category: 'electronics', ...purchase, ...body } });
-  await stores.requests.put({ requestId, ts: iso(0), codes: r.codes, keyId: 'k1', keyRef: KEY_REF, ...AGENT, mandateId, reservationId: r.reservationId ?? null });
+  const r = await mandates.reserve({ agent: AGENT, requestId, body: { mandateId, checkoutRef, category: 'electronics', ...signed, ...body } });
+  await stores.requests.put({ requestId, ts: iso(0), created: NOW / 1000, verdict: trustResultOf(r.codes), codes: r.codes, keyId: 'k1', keyRef: KEY_REF, ...AGENT, mandateId, reservationId: r.reservationId ?? null });
   return r;
 }
 beforeEach(async () => {
-  const db = fakeQueryDb(); stores = createKyaStores({ getDb: () => db }); verification = structuredClone(VERIFIED);
+  const db = fakeQueryDb(); stores = createKyaStores({ getDb: () => db });
   const principal = testKey('principal-1');
-  ({ credentialId } = await new PrincipalService({ stores, hasher, clock: () => NOW }).enroll({ principalId: 'BYR-ABCDEFGHIJ', publicJwk: principal.publicJwk }));
+  ({ credentialId } = await new PrincipalService({ stores, hasher, clock: () => NOW }).enroll({ principalId: ACCOUNT, publicJwk: principal.publicJwk }));
   mandates = new MandateService({ stores, hasher, clock: () => NOW });
   const doc = { v: 1, credentialId, agentId: AGENT.agentId, currency: 'USD', perPurchaseCapCents: 10000, cumulativeCapCents: 20000, categories: ['electronics'], issuedAt: iso(-1000), expiresAt: iso(7 * 86400e3), nonce: 'A'.repeat(22) };
   mandateId = (await mandates.submit({ agent: AGENT, body: { mandate: doc, principalSignature: signBytes(principal.privateKey, canonicalMandateBytes(doc)) } })).ref;
-  await stores.keys.put({ keyId: 'k1', keyRef: KEY_REF, status: 'active' });
-  ({ reservationId } = await checkout(REQ, 'chk_ref_0001'));
-  evidence = new AgentEvidence({ stores, verificationOf: async () => verification });
+  await stores.keys.put({ keyId: 'k1', keyRef: KEY_REF, role: 'agent', ...AGENT, status: 'active', validFrom: iso(-86400e3), validTo: iso(86400e3) });
+  const first = await checkout(REQ, 'chk_ref_0001');
+  ({ reservationId } = first);
+  VERIFIED = verificationFor(REQ, first); verification = structuredClone(VERIFIED);
+  evidence = new AgentEvidence({ stores, hasher, verificationOf: async () => verification });
 });
 const input = (p = {}, requestId = REQ) => ({ requestRef: requestId, checkoutId: checkoutIdFor(requestId), purchase: { ...purchase, ...p } });
 const facts = (i = input()) => evidence.forRepresentment(i);
@@ -56,7 +65,7 @@ describe('agent evidence', () => {
     expect(await facts()).toEqual({ agent_signature: 'verified', mandate_signature: 'valid', mandate_scope: 'in_scope', agent_key: 'good', mandate_cap: 100, mandate_expiry: '2026-12-31', agent_requests: 1 });
     expect(await rule()).toBe('authorised_purchase');
     const { facts: f, refs } = await evidence.forLiability(input());
-    expect(JSON.stringify(f)).not.toMatch(/K[A-Z]{2}-|CHK-|SLR-/);
+    expect(JSON.stringify(f)).not.toMatch(/K[A-Z]{2}-|CHK-|SLR-|BYR|kpr_/);
     expect(refs).toEqual({ requestId: REQ, ...AGENT, mandateId, keyRef: KEY_REF });
   });
   it('a mandate row edited after signing is not evidence: signature invalid or scope unchanged', async () => {
@@ -77,11 +86,13 @@ describe('agent evidence', () => {
   });
   it('a purchase the caller cannot describe is not in scope', async () => {
     const f = await finding({ ...input(), purchase: null });
-    expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' });
+    expect(f).toMatchObject({ party: null, rule: 'evidence_missing' });
     expect(codesOf(f.unknown)).toContain('amount_not_compared');
   });
-  it.each([['key_compromised', 1000, 'compromised', 'key_compromised'], ['key_compromise_suspected', 1000, 'suspected', 'key_compromise_suspected'], ['key_retired', 1000, 'good', 'authorised_purchase']])('key revoked later as %s', async (revocationReason, d, value, expected) => {
-    await key({ status: 'revoked', revokedAt: iso(d), revocationReason });
+  it.each([['key_compromised', 'operator', 'compromised', 'key_compromised'], ['key_compromise_suspected', 'platform', 'suspected', 'key_compromise_suspected'], ['key_retired', 'operator', 'good', 'authorised_purchase'],
+    ['key_compromised', 'platform', 'suspected', 'key_compromise_suspected'], ['key_compromised', null, null, 'evidence_missing']   // only the operator's own report confirms (ruling 5)
+  ])('key revoked later as %s by %s', async (revocationReason, revokedBy, value, expected) => {
+    await key({ status: 'revoked', revokedAt: iso(1000), revokedBy, revocationReason });
     expect((await facts()).agent_key).toBe(value); expect(await rule()).toBe(expected);
   });
   it.each([[1000], [0]])('mandate revoked %i ms after the purchase does not undo it', async (d) => { await mandate({ status: 'revoked', revokedAt: iso(d) }); expect(await rule()).toBe('authorised_purchase'); });
@@ -106,7 +117,7 @@ describe('the reservation (U3)', () => {
   });
   it('made by another request: not this purchase', async () => {
     await checkout(REQ2, 'chk_ref_0001');   // the same checkout sent again: reservation_existing
-    verification = { ...verification, requestId: REQ2, checkoutId: checkoutIdFor(REQ2) };
+    verification = { ...verificationFor(REQ2, { ...signed, codes: ['reservation_existing'] }) };
     expect(await finding(input({}, REQ2))).toMatchObject({ party: null, rule: 'evidence_inconsistent' });
     expect((await facts()).agent_requests).toBe(null);   // the row at hand is another request's: no evidence for REQ
     verification = structuredClone(VERIFIED);
@@ -118,13 +129,13 @@ describe('refused checkouts that were accepted', () => {
   const refusedAs = async (codes, body) => {
     const r = await checkout(REQ2, 'chk_ref_0002', body);
     expect(r.codes).toEqual(codes);
-    verification = { ...verification, requestId: REQ2, checkoutId: checkoutIdFor(REQ2), result: 'invalid', codes, amountCents: r.amountCents, currency: r.currency };
+    verification = verificationFor(REQ2, r);
     return input(body, REQ2);
   };
   it('outside the mandate: the operator, and the counterparty was never compared (A5)', async () => {
     const i = await refusedAs(['over_per_purchase_cap'], { amountCents: 10001 });
     const { facts: f } = await evidence.forLiability(i);
-    expect(f).toMatchObject({ signatureVerified: true, scope: 'out_of_scope', reservation: 'none', compared: { amount: 'same', currency: 'same', counterparty: 'not_compared' }, hijackSignal: null, hijackGap: 'not_checked' });
+    expect(f).toMatchObject({ signatureVerified: true, scope: 'out_of_scope', reservation: 'none', compared: { amount: 'same', currency: 'same', counterparty: 'not_compared', account: 'same' }, hijackSignal: null, hijackGap: 'not_checked' });
     expect(proposeLiability(f)).toMatchObject({ party: 'operator', rule: 'outside_mandate' });
     expect(await facts(i)).toMatchObject({ agent_signature: 'verified', mandate_scope: 'out_of_scope', agent_requests: null });
   });
@@ -147,13 +158,15 @@ describe('the agent\'s signature comes from the request\'s keyRef', () => {
     await request({ keyRef: null });
     expect(await rule()).toBe('accepted_unverified');
     expect(await facts()).toMatchObject({ agent_signature: null, agent_key: null });
-    await request({ keyRef: null, codes: ['signature_invalid'] });
+    const refusedAs = async (codes) => { await request({ keyRef: null, codes, verdict: trustResultOf(codes), reservationId: null }); Object.assign(verification, { codes, result: trustResultOf(codes) }); };
+    await refusedAs(['signature_invalid']);
     expect((await facts()).agent_signature).toBe('not_verified');
     expect(await finding()).toMatchObject({ party: 'platform', rule: 'accepted_invalid' });
   });
   it('a claimed key that was compromised is not the operator\'s fault', async () => {
     await key({ status: 'revoked', revokedAt: iso(1000), revocationReason: 'key_compromised' });
-    await request({ keyRef: null, codes: ['replay_check_unavailable'] });
+    await request({ keyRef: null, codes: ['replay_check_unavailable'], verdict: 'unverified', reservationId: null });
+    Object.assign(verification, { codes: ['replay_check_unavailable'], result: 'unverified' });
     expect(await finding()).toMatchObject({ party: null, rule: 'accepted_unverified' });
   });
   it('a key that was refused for its status is not in good standing', async () => {
@@ -169,6 +182,8 @@ describe('signs of manipulation', () => {
     expect(await finding()).toMatchObject({ party: null, rule: 'page_limit_reached' });
     verification.hijack.version = 'kya-hijack-v0';   // another version had another limit
     expect(await rule()).toBe('evidence_missing');
+    Object.assign(verification.hijack, { degraded: false, pagesRead: 3 });   // and its level says nothing about the number the finding quotes
+    expect((await evidence.forLiability(input())).facts.hijackGap).toBe('incomplete');
     Object.assign(verification.hijack, { version: HIJACK_CONFIG.version, degraded: false });   // exactly the limit, all looked at
     expect(await rule()).toBe('authorised_purchase');
   });
@@ -207,5 +222,141 @@ describe('a reference is evidence for its own checkout only', () => {
   it('a failed read is thrown, never read as missing evidence', async () => {
     stores.mandates.get = async () => { throw Object.assign(new Error('x'), { code: 'kya_store_timeout' }); };
     await expect(evidence.forLiability(input())).rejects.toMatchObject({ code: 'kya_store_timeout' });
+  });
+});
+
+describe('records that are late, unreadable or contradict each other name nobody', () => {
+  const NOBODY = { party: null, rule: 'evidence_inconsistent' };
+  const credential = async (o) => stores.credentials.update({ ...(await stores.credentials.get(credentialId)), ...o });
+  const compromised = (revokedAt) => key({ status: 'revoked', revokedAt, revokedBy: 'operator', revocationReason: 'key_compromised' });
+  it.each([
+    ['key revoked as compromised 1 ms before', () => compromised(iso(-1)), 'key_record_conflict'],
+    ['key revoked as suspected before', () => key({ status: 'revoked', revokedAt: iso(-1), revocationReason: 'key_compromise_suspected' }), 'key_record_conflict'],
+    ['key retired before', () => key({ status: 'revoked', revokedAt: iso(-1), revocationReason: 'key_retired' }), 'key_record_conflict'],
+    ['key revoked without a time', () => compromised(null), 'key_record_conflict'],
+    ['key revoked at an unreadable time', () => compromised('x'), 'key_record_conflict'],
+    ['key active, yet with a revocation time', () => key({ revokedAt: iso(1000) }), 'key_record_conflict'],
+    ['request without a time', async () => { await compromised(iso(5)); await request({ ts: null }); }, 'key_record_conflict'],
+    ['key pending', () => key({ status: 'pending' }), 'key_record_conflict'],
+    ['key of another agent', () => key({ agentId: 'KAG-BBBBBBBBBBBBBBBB' }), 'key_record_conflict'],
+    ['key of another operator', () => key({ operatorId: 'KOP-BBBBBBBBBBBBBBBB' }), 'key_record_conflict'],
+    ['a root key', () => key({ role: 'operator_root' }), 'key_record_conflict'],
+    ['key expired before', () => key({ validTo: iso(-1000) }), 'key_record_conflict'],
+    ['key rotated out before', () => key({ status: 'rotated', rotatedAt: iso(-9000), overlapUntil: iso(-1000) }), 'key_record_conflict'],
+    ['mandate revoked without a time', () => mandate({ status: 'revoked' }), 'mandate_record_conflict'],
+    ['mandate revoked at an unreadable time', () => mandate({ status: 'revoked', revokedAt: 'x' }), 'mandate_record_conflict'],
+    ['credential revoked before', () => credential({ status: 'revoked', revokedAt: iso(-1) }), 'credential_record_conflict'],
+    ['credential revoked without a time', () => credential({ status: 'revoked' }), 'credential_record_conflict'],
+    ['request verdict against its codes', () => request({ verdict: 'invalid' }), 'verdict_conflict'],
+    ['verification result against its codes', () => { verification.result = 'invalid'; }, 'verdict_conflict'],
+    ['verification with other codes', () => { Object.assign(verification, { codes: ['over_per_purchase_cap'], result: 'invalid' }); }, 'verdict_conflict'],
+    ['verified without a reservation code', async () => { await request({ codes: [] }); verification.codes = []; }, 'verdict_conflict'],
+    ['two outcomes of the payment', () => { verification.outcome = 'conflict'; }, 'outcome_conflict'],
+    ['the outcome says released, the mandate still holds the amount', () => { verification.outcome = 'released'; }, 'outcome_conflict'],
+    ['a checkout KYA held back', () => { verification.decision = 'refuse'; }, 'not_handed_over'],
+    ['verification with another amount', () => { verification.amountCents = 1; }, 'amount_differs'],
+    ['verification with another currency', () => { verification.currency = 'EUR'; }, 'currency_differs']
+  ])('%s', async (_n, change, note) => {
+    await change();
+    const f = await finding();
+    expect(f).toMatchObject(NOBODY); expect(codesOf(f.limits)).toContain(note);
+    const rep = await facts();
+    expect(rep.mandate_scope).toBeNull();
+    if (note === 'key_record_conflict') expect(rep.agent_key).toBeNull();
+  });
+  it('the same records changed after the purchase change nothing', async () => {
+    await credential({ status: 'revoked', revokedAt: iso(1000) });
+    await key({ status: 'rotated', rotatedAt: iso(500), overlapUntil: iso(500) });
+    expect((await finding()).party).toBe('principal');
+  });
+  it('a row without codes cannot be read', async () => {
+    await request({ codes: null });
+    expect(await finding()).toMatchObject({ party: null, rule: 'evidence_missing' });
+    await request({ codes: VERIFIED.codes }); delete verification.codes;
+    expect(await finding()).toMatchObject({ party: null, rule: 'evidence_missing' });
+    expect((await facts()).agent_key).toBeNull();
+  });
+  it('the outcome is ahead of nothing: a settled reservation whose row is not updated yet is fine', async () => {
+    await mandates.settle({ mandateId, reservationId, requestId: REQ, outcome: 'settled' });
+    expect((await finding()).party).toBe('principal');
+    verification.outcome = 'settled';
+    expect((await finding()).party).toBe('principal');
+  });
+  it('a compromised key: nobody while the mandate or the reservation is gone, or the currency differs', async () => {
+    await compromised(iso(1000));
+    expect((await finding()).party).toBe('operator');
+    const m = await stores.mandates.get(mandateId);
+    await mandate({ canonical: '{}' });   // no signed document: the verification still knows the currency
+    expect((await finding()).party).toBe('operator');
+    expect(await finding(input({ currency: 'EUR' }))).toMatchObject(NOBODY);
+    await stores.mandates.update({ ...m, reservations: {} });
+    expect(await finding()).toMatchObject({ party: null, rule: 'evidence_missing' });
+  });
+});
+
+describe('a refusal is checked again against the signed document', () => {
+  /** A refused checkout whose stored codes are `codes`, whatever really happened. */
+  const refusedWith = async (codes, body = {}) => {
+    await stores.requests.put({ requestId: REQ2, ts: iso(0), created: NOW / 1000, totalMs: 3, verdict: 'invalid', codes, keyId: 'k1', keyRef: KEY_REF, ...AGENT, mandateId, reservationId: null });
+    verification = verificationFor(REQ2, { ...signed, ...body, codes });
+    return input(body, REQ2);
+  };
+  it.each([
+    ['over_per_purchase_cap', { amountCents: 10001 }, {}], ['currency_mismatch', { currency: 'EUR' }, {}],
+    ['mandate_revoked', {}, { status: 'revoked', revokedAt: iso(-5) }], ['mandate_revoked', {}, { status: 'revoked', revokedAt: iso(2) }]
+  ])('%s: confirmed, so the operator', async (code, body, change) => {
+    await mandate(change);
+    expect(await finding(await refusedWith([code], body))).toMatchObject({ party: 'operator', rule: 'outside_mandate' });
+  });
+  it.each([
+    ['over_per_purchase_cap', {}], ['currency_mismatch', {}], ['mandate_revoked', {}], ['mandate_expired', {}], ['mandate_not_yet_valid', {}],
+    ['counterparty_out_of_scope', {}], ['category_out_of_scope', { amountCents: 10001 }]   // the document names no counterparties; over the cap as well, which no code says
+  ])('%s: the document says otherwise, so nobody', async (code, body) => {
+    const i = await refusedWith([code], body);
+    const f = await finding(i);
+    expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('refusal_not_confirmed');
+    expect((await facts(i)).mandate_scope).toBeNull();
+  });
+  it('revoked long after the refusal: that is not what the check saw', async () => {
+    await mandate({ status: 'revoked', revokedAt: iso(60000) });
+    expect((await finding(await refusedWith(['mandate_revoked']))).party).toBeNull();
+  });
+  it.each([['category_out_of_scope', 'category_refusal_not_rechecked'], ['cumulative_cap_exceeded', 'cumulative_cap_not_rechecked']])('%s: nothing stored can confirm it; the finding says so', async (code, note) => {
+    const f = await finding(await refusedWith([code]));
+    expect(f.party).toBe('operator'); expect(codesOf(f.unknown)).toContain(note);
+  });
+  it('a mandate that cannot be verified: nobody (U17), and no value for the dispute', async () => {
+    const i = await refusedWith(['over_per_purchase_cap'], { amountCents: 10001 });
+    await mandate({ principalSignature: 'A'.repeat(86) });
+    expect(await finding(i)).toMatchObject({ party: null, rule: 'mandate_unverifiable' });
+    expect(await facts(i)).toMatchObject({ mandate_signature: 'invalid', mandate_scope: null });
+  });
+  it('the amount the agent signed is not known: nobody', async () => {
+    const i = await refusedWith(['over_per_purchase_cap'], { amountCents: 10001 });
+    verification = null;
+    expect((await finding(i)).party).toBeNull();
+  });
+  it('a suspected key (U19)', async () => {
+    const i = await refusedWith(['over_per_purchase_cap'], { amountCents: 10001 });
+    await key({ status: 'revoked', revokedAt: iso(1000), revocationReason: 'key_compromise_suspected' });
+    expect(await finding(i)).toMatchObject({ party: null, rule: 'key_compromise_suspected' });
+  });
+});
+
+describe('the charged account and the mandate\'s principal (U20)', () => {
+  it('the same', async () => { expect((await evidence.forLiability(input())).facts.compared.account).toBe('same'); expect((await finding()).unknown.map(x => x.code)).toEqual(['payment_outcome_not_seen']); });
+  it('another account: nobody', async () => {
+    const f = await finding(input({ accountId: 'BYR-ZZZZZZZZZZ' }));
+    expect(f).toMatchObject({ party: null, rule: 'evidence_inconsistent' }); expect(codesOf(f.limits)).toContain('account_differs');
+  });
+  it('the mandate row and the credential name different principals: nobody', async () => {
+    await mandate({ principalHash: hasher.hash('principal', 'BYR-ZZZZZZZZZZ') });
+    expect((await finding()).party).toBeNull();
+  });
+  it('not told, or no hasher: unknown, and a limit of the proposal', async () => {
+    const found = [await finding(input({ accountId: undefined }))];
+    evidence = new AgentEvidence({ stores, verificationOf: async () => verification });
+    found.push(await finding());
+    for (const f of found) { expect(f.party).toBe('principal'); expect(codesOf(f.unknown)).toContain('account_not_compared'); expect(codesOf(f.limits)).toContain('account_not_compared'); }
   });
 });
