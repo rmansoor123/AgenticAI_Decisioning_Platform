@@ -2266,23 +2266,23 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Integration (controller only, gateway stopped): `npm run test:integration:kya` runs the K1 suite and `backend/gateway/__tests__/kya-2.integration.js` (seed 3048 only; it needs both domains, so it lives with the gateway). Only K2: `npx vitest run --config vitest.integration.config.js --reporter=default backend/gateway/__tests__/kya-2`.
     - It refuses to start with a gateway up, without 39 policies or the four in shadow, without the kept runs, or while other checkouts of the last 15 minutes are unverified or unsettled.
     - **Afterwards:** the restarted gateway reads the suite's Payments events again and writes those checkouts anew. Wait until `lastIngestedAt` on `/api/payments/risk/status` settles, then run both cleanups with the run id the suite printed.
-- **Real results (8b, live): not measured yet.**
+- **Real results (8b, live, 2026-12-25, commit 035b046):**
 
   | Measurement | Result |
   |---|---|
-  | Migration 031 applied twice; boot with 39 policies | |
-  | Run 3032: requests, benign verified, attacks accepted | |
-  | Run 3032: out-of-scope verified, races within the cap | |
-  | Run 3032: hijacks found, false positives per lookalike | |
-  | Run 3032: `hijack.degraded` against `atPageLimit`; similarity health before / after | |
-  | Time from answer to verification row, p50 / p95 | |
-  | `verifyMs` p50 / p95: checkouts (target 10 ms) / all routes | |
-  | Hand-over: submitted, timeouts; Payments bands by trust result | |
-  | Settlement: settled / released / held, balanced | |
-  | Payments run without agents: no new key | |
-  | Drills: gateway stopped mid-run, `KYA_VERIFICATION=false`, hand-over timeout | |
-  | Integration suites | |
-  | Cleanup of 3033, kept runs, final snapshot | |
+  | Migration 031 applied twice; boot with 39 policies | Yes, the second run changed nothing; 39 policies, the four new ones in shadow, the other 35 unchanged |
+  | Run 3032: requests, benign verified, attacks accepted | 783 requests; 681 of 681 benign verified; 0 attacks accepted |
+  | Run 3032: out-of-scope verified, races within the cap | 0 out of scope; two races, each exactly 3 of 6 |
+  | Run 3032: hijacks found, false positives per lookalike | 2 of 4 (run 3033: 0 of 4); no false positive on any lookalike. The live runs use the calibration texts, so the held-out 0 of 24 stays the result |
+  | Run 3032: `hijack.degraded` against `atPageLimit`; similarity health before / after | 25 and 25; healthy, 0 unavailable (its example collection is empty, so it finds nothing) |
+  | Time from answer to verification row, p50 / p95 | 355 / 2,077 ms (longest 4,268 ms), 321 checkouts |
+  | `verifyMs` p50 / p95: checkouts (target 10 ms) / all routes | 5.9 / 11.5 ms (**target missed**) / 4.4 / 9.8 ms |
+  | Hand-over: submitted, timeouts; Payments bands by trust result | 262 submitted, 20 `amount_unknown`, 39 not in USD, 0 timeouts. Invalid: 16 of 16 low to high. Verified: 244 low, 2 low to grey (hijack level 3). 58 values raised, 0 lowered |
+  | Settlement: settled / released / held, balanced | 226 / 20 / 39 (held: not in USD), balanced |
+  | Payments run without agents: no new key | 352 checkouts, 0 with a new key; the same fields as a run from before K2 |
+  | Drills: gateway stopped mid-run, `KYA_VERIFICATION=false`, hand-over timeout | Stop: every checkout verified after the restart (271 of 271), no cap exceeded; 4 hand-overs timed out and published nothing. Switched off: the simulator refuses to run. **A revocation sent while the gateway is down never arrives and must be sent again;** the simulator's score does not know this and reports such purchases as accepted |
+  | Integration suites | K2 8 of 8 on the first run; K1 11 of 11 after its cleanup check learned that a K1 run leaves the K2 tables and risk events empty |
+  | Cleanup of 3033, kept runs, final snapshot | 3033 (twice), 3048 and PSIM-5757 left no row; kept runs intact; policies, modes, containment and controls unchanged. The gateway runs with the ingress off. In the browser only the open parts of the pages were seen; the token-protected lists were checked through the API |
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
