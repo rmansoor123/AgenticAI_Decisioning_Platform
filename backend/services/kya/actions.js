@@ -42,7 +42,8 @@ export function selectKyaActions(verification, { operatorFailures }, config) {
  *  after its actions). Reads only for an invalid result that names an operator, and only kya_verifications: a kya_requests row
  *  can be caused by an outsider who replays a principal statement, and a key ref is never resolved to an operator here.
  *  Verifications can be written out of order, so later ones count too. With more than OPERATOR_SCAN failures in the window
- *  the number is too low (`truncated`), but far over any threshold. A failed read is thrown: the caller retries. */
+ *  the number is too low (`truncated`); it is still above any threshold only because an operator's rows all belong to one run.
+ *  A failed read is thrown: the caller retries. */
 export async function countOperatorFailures({ stores, verification, config }) {
   const { verificationId, result, operatorId, ts, runId = null } = verification;
   if (result !== 'invalid' || !operatorId) return { operatorFailures: 0, truncated: false };

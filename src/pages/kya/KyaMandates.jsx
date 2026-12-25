@@ -43,7 +43,7 @@ export default function KyaMandates() {
         <FileSignature aria-hidden="true" className="h-7 w-7 text-rose-400" />
         <div>
           <h1 className="text-2xl font-bold text-white">Agents (KYA) — Mandates</h1>
-          <p className="text-sm text-gray-400">Principal-signed spending mandates (simulated passkeys). Principals are shown masked; a scope lists categories, a number of counterparties, or both (every list must match). Reservations are never released in K1 (no checkout outcome yet).</p>
+          <p className="text-sm text-gray-400">Principal-signed spending mandates (simulated passkeys). Principals are shown masked; a scope lists categories, a number of counterparties, or both (every list must match). A reservation counts as spent until its checkout is declined or not authorised; then it is released. One without an outcome stays held.</p>
         </div>
       </div>
       {!admin ? <p className="text-sm text-gray-500">Mandates need the admin token. Save it on the Review Queue page first.</p> : (

@@ -11,6 +11,8 @@ import { RateLimiter } from '../rate-limit.js';
 import { KyaVerifier } from '../verifier.js';
 import * as view from '../status-view.js';
 import { whitelist, componentStatus, MONITOR_STATUS_KEYS, VERIFIER_STATUS_KEYS } from '../status-view.js';
+import { k2World } from './helpers/k2-world.js';
+import { pageIdFor } from '../ids.js';
 
 function streamingWith(messages) {
   const groups = {};
@@ -152,11 +154,88 @@ describe('KyaStreamMonitor: the loop', () => {
   });
 });
 
+describe('KyaStreamMonitor: verification and settlement (plan K2 Task 4)', () => {
+  const PAGES = [pageIdFor('a')];
+  const checkoutRow = { ...ROW, route: 'checkout', codes: ['reservation_ok'] };
+  const parts = (over = {}) => ({ verification: { ingest: vi.fn(async () => ({ status: 'written' })), scanPages: vi.fn(async () => {}), sweep: vi.fn(async () => {}), ...over.verification }, settlement: { onIssuer: vi.fn(async () => 'settled'), failed: vi.fn(), ...over.settlement } });
+  const K1 = ({ received, requestEvents, registryEvents, matched, unmatched, rejected, failed, lastEventAt, lastFailureCode }) => ({ received, requestEvents, registryEvents, matched, unmatched, rejected, failed, lastEventAt, lastFailureCode });
+  const once = (values) => ({ poll: (_id, max) => values.splice(0, max).map(value => ({ value })) });
+
+  it('a matched checkout is verified, a matched browse has its pages scanned; the route is the row\'s, not the event\'s', async () => {
+    const rows = { 'KRQ-AAAAAAAAAAAAAAAA': checkoutRow, 'KRQ-BBBBBBBBBBBBBBBB': { ...ROW, route: 'browse', pageIds: PAGES }, 'KRQ-CCCCCCCCCCCCCCCC': ROW };
+    const p = parts();
+    const e = Object.keys(rows).map(requestId => event({ requestId, route: 'checkout' }));
+    await monitorOf({ requests: [...e, event({ verdict: 'invalid' }), event({ requestId: 'KRQ-DDDDDDDDDDDDDDDD' })], get: async (id) => rows[id] ?? null, clock: () => 0, ...p }).tick();
+    expect(p.verification.ingest.mock.calls).toEqual([['KRQ-AAAAAAAAAAAAAAAA', { event: e[0] }]]);
+    expect(p.verification.scanPages.mock.calls).toEqual([[PAGES]]);
+  });
+  it('the K1 counts are the same with and without them, also when every part of K2 fails', async () => {
+    const bad = async () => down('ECONNREFUSED');
+    const broken = parts({ verification: { ingest: bad, scanPages: bad, sweep: bad }, settlement: { onIssuer: bad } });
+    const run = async (extra) => {
+      const mon = monitorOf({ requests: [event(), event({ verdict: 'invalid' }), null], registry: [applied()], get: async () => checkoutRow, clock: () => 5, ...extra });
+      if (extra.settlement) mon.groups.issuer = once([{ checkoutId: 'x' }]);
+      expect(await mon.tick()).toBe(false);
+      return mon.status();
+    };
+    const alone = await run({});
+    expect(await run(parts())).toEqual(alone);
+    expect(await run(broken)).toEqual(alone);
+    expect(K1(alone)).toMatchObject({ received: 4, matched: 1, unmatched: 1, rejected: 1, failed: 0, lastFailureCode: null });
+  });
+  it('issuer events are read only with a settlement, in the group of the monitor; that topic failing stops nothing', async () => {
+    const topics = []; const polls = { 'payments.issuer': () => down('POLL_DOWN'), 'kya.requests': () => [], 'kya.registry': () => [{ value: applied() }] };
+    const streaming = { createConsumerGroup: (g, t) => { topics.push(`${g}:${t}`); return { poll: () => polls[t]() }; } };
+    const started = async (extra) => { const mon = new KyaStreamMonitor({ stores: {}, streaming, log: () => {}, ...extra }); mon.start(); await mon.stop(); mon.stopping = false; return mon; };
+    await started({});
+    expect(topics.splice(0)).toEqual(['kya-ingestion:kya.requests', 'kya-ingestion:kya.registry']);
+    const p = parts(); const mon = await started({ settlement: p.settlement });
+    expect(topics).toEqual(['kya-ingestion:kya.requests', 'kya-ingestion:kya.registry', 'kya-ingestion:payments.issuer']);
+    await mon.tick();
+    expect(mon.status()).toMatchObject({ registryEvents: 1, failed: 0 });
+    expect(p.settlement.failed).toHaveBeenCalledTimes(1);
+    polls['payments.issuer'] = () => [{ value: { checkoutId: 'x' } }, null];
+    await mon.tick();
+    expect(p.settlement.onIssuer.mock.calls).toEqual([[{ checkoutId: 'x' }], [undefined]]);
+    const noTopic = { createConsumerGroup: (g, t) => (t === 'payments.issuer' ? down('NO_TOPIC') : { poll: () => [] }) };
+    const without = new KyaStreamMonitor({ stores: {}, streaming: noTopic, settlement: p.settlement, log: () => {} });
+    without.start();
+    expect(without.status().enabled).toBe(true);
+    await without.tick(); await without.stop();
+    expect(p.settlement.failed).toHaveBeenCalledTimes(2);
+  });
+  it('sweeps at once and then every 30 s, after the events, also when a poll fails', async () => {
+    let now = 1000; const p = parts(); const order = [];
+    p.verification.ingest = async () => { order.push('ingest'); }; p.verification.sweep = async () => { order.push('sweep'); };
+    const values = [event()]; let broken = false;
+    const mon = monitorOf({ groups: { requests: { poll: () => (broken ? down('POLL_DOWN') : values.splice(0).map(value => ({ value }))) }, registry: once([]) }, get: async () => checkoutRow, clock: () => now, ...p });
+    await mon.tick(); now += 29999; await mon.tick();
+    expect(order).toEqual(['ingest', 'sweep']);
+    now += 1; broken = true;
+    await expect(mon.tick()).rejects.toMatchObject({ code: 'POLL_DOWN' });
+    expect(order).toEqual(['ingest', 'sweep', 'sweep']);
+  });
+  it('a stop during a batch ends after the checkout in progress; the sweep is told to stop as well', async () => {
+    let release; const p = parts(); let seen;
+    p.verification.ingest = vi.fn(() => new Promise((r) => { release = r; }));
+    const mon = monitorOf({ requests: [event(), event()], get: async () => checkoutRow, ...p });
+    const tick = mon.tick();
+    await vi.waitFor(() => expect(p.verification.ingest).toHaveBeenCalled());
+    const stopped = mon.stop(); release(); await stopped;
+    expect(await tick).toBe(false);
+    expect(p.verification.ingest).toHaveBeenCalledTimes(1);
+    expect(p.verification.sweep).not.toHaveBeenCalled();
+    const next = monitorOf({ ...p }); p.verification.sweep = async ({ stopped: s }) => { seen = [s()]; next.stopping = true; seen.push(s()); };
+    await next.tick();
+    expect(seen).toEqual([false, true]);
+  });
+});
+
 describe('the open status', () => {
   const LISTS = Object.entries(view).filter(([k]) => k.endsWith('_STATUS_KEYS'));
   const throwing = (code) => ({ status: () => { throw Object.assign(new Error('x'), { code }); } });
   it('a component whose status() fails says so, whichever it is; the message or a non-code is not repeated', () => {
-    expect(LISTS).toHaveLength(7);
+    expect(LISTS).toHaveLength(9);
     for (const [name, keys] of LISTS) {
       expect(componentStatus({ enabled: true, reason: null }, throwing('boom'), keys), name).toMatchObject({ statusError: 'dependency_error' });
       expect(componentStatus({ enabled: true, reason: null }, throwing('BYR-X secret'), keys), name).toMatchObject({ statusError: 'dependency_error' });
@@ -167,7 +246,8 @@ describe('the open status', () => {
     const limits = { key: { limit: 1, windowSec: 1 }, ip: { limit: 1, windowSec: 1 }, apply: { limit: 1, windowSec: 1 } };
     const real = [
       [new KyaVerifier({}).status(), view.VERIFIER_STATUS_KEYS], [new RedisNonceStore({}).status(), view.NONCE_STATUS_KEYS], [new RateLimiter({ limits }).status(), view.RATE_STATUS_KEYS],
-      [new KyaPublisher().status(), view.PUBLISHER_STATUS_KEYS], [new KyaStreamMonitor({}).status(), view.MONITOR_STATUS_KEYS], [{ enabled: true, reason: null, ...ingressStatus() }, view.INGRESS_STATUS_KEYS]
+      [new KyaPublisher().status(), view.PUBLISHER_STATUS_KEYS], [new KyaStreamMonitor({}).status(), view.MONITOR_STATUS_KEYS], [{ enabled: true, reason: null, ...ingressStatus() }, view.INGRESS_STATUS_KEYS],
+      [k2World().verification.status(), view.VERIFICATION_STATUS_KEYS], [k2World().settlement.status(), view.SETTLEMENT_STATUS_KEYS]
     ];
     for (const [status, keys] of real) expect(Object.keys(whitelist(status, keys)).sort()).toEqual(Object.keys(status).sort());
     expect(whitelist({ dropped: 3 }, view.PUBLISHER_STATUS_KEYS)).toEqual({ dropped: 3 });

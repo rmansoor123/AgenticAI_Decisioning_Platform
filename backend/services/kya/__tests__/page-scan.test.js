@@ -13,7 +13,7 @@ import { KNOWN_LAYERS } from '../../../agents/core/safety/constants.js';
 import { createKyaStores } from '../stores.js';
 import { pageIdFor } from '../ids.js';
 import { HIJACK_CONFIG } from '../hijack.js';
-import { PageScanner, textHashOf, SCAN_POLICY_ID, SCAN_CHECKPOINT, FREE_LAYERS, MAX_SCAN_CHARS, RETRY_AFTER_MS } from '../page-scan.js';
+import { PageScanner, textHashOf, SCAN_POLICY_ID, SCAN_CHECKPOINT, FREE_LAYERS, MAX_SCAN_CHARS, MAX_RULES_CHARS, RETRY_AFTER_MS } from '../page-scan.js';
 
 const P = SCAN_POLICY_ID;
 const NOW = '2026-12-24T12:00:00.000Z';
@@ -198,6 +198,17 @@ describe('scan', () => {
     const run = vi.spyOn(cascade, 'run');
     await scanner.scan(PAGE);
     expect(queries.at(-1)).toBe(run.mock.calls.at(-1)[0].content);
+  });
+  it('rules reads at most the first 50,000 characters of a page; the rest is unread and the scan says degraded', async () => {
+    expect(MAX_RULES_CHARS).toBe(50000);
+    for (const [length, read] of [[50000, 50000], [50001, 50000], [900000, 50000]]) {
+      const { spies, cascade } = realCascade({ rules: async (content) => ({ scores: { [P]: content.includes('BAD') ? 0.9 : 0 }, certain: {}, evidence: {} }) });
+      const text = `${'x'.repeat(length - 3)}BAD`;
+      const { scanner } = await setup({ cascade, text });
+      expect(await scanner.scan(PAGE)).toMatchObject({ degraded: true, flagged: length <= 50000 });
+      expect(spies.rules.mock.calls[0][0]).toBe(text.slice(0, read));
+      expect(spies.similarity.mock.calls[0][0].length).toBeLessThanOrEqual(MAX_SCAN_CHARS);
+    }
   });
   it('an unknown page is null and runs nothing', async () => {
     const { spies, cascade } = realCascade();

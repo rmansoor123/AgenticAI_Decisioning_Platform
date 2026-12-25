@@ -5,15 +5,17 @@
 // core on: the verifier is built (Redis nonce store + rate limiter; Redis not configured or not ready -> every signed request
 // is unverified replay_check_unavailable), the ingress is served only when KYA_INGRESS_ENABLED=true (else disabled_by_env), the
 // publisher sends to the private topics only when the streaming factory is Kafka (else kafka_unavailable: events skipped and
-// counted), and the monitor runs unless KYA_STREAM_MONITOR=false. Reasons are codes; the hash key, its id, messages and
-// payloads are never logged. Payments, ATO and the safety runtime are untouched.
+// counted), and the monitor runs unless KYA_STREAM_MONITOR=false. Verification (plan K2) needs the monitor and migration 031 and
+// is off alone: disabled_by_env (KYA_VERIFICATION=false), migration_031_missing, db_probe_failed:<code>, start_failed:<code> or
+// monitor_off. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
 import { readFileSync } from 'fs';
 import { resolveKyaHashKey } from './hash-key.js';
-import { KYA_TABLES, isMissingKyaTable } from './tables.js';
+import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
 import { safeErrorCode } from './constants.js';
 import { ingressEnabled, runTagsEnabled } from './ingress.js';
 import { withTimeout } from './timeouts.js';
 import { resolveIngressOrigin } from './origin.js';
+import { createTrustResolver } from './trust-resolver.js';
 import { getKyaRuntime, setKyaRuntime } from './runtime.js';
 
 export const STOP_TIMEOUT_MS = 5000;
@@ -31,13 +33,13 @@ export function checkIngressConfig(c) {
 }
 export const loadIngressConfig = () => checkIngressConfig(JSON.parse(readFileSync(new URL('./config/kya-ingress-v1.json', import.meta.url), 'utf8')));
 
-/** Every 030 table exists and has its primary key: one lookup by key each, however large the table is (query() and getAll()
- *  sort the whole table by created_at, which has no index). */
-async function probeTables(db) { for (const [table, pk] of Object.entries(KYA_TABLES)) await db.getById(table, pk, 'boot-probe'); }
+/** Every one of these tables exists and has its primary key: one lookup by key each, however large the table is (query() and
+ *  getAll() sort the whole table by created_at, which has no index). */
+async function probeTables(db, tables) { for (const [table, pk] of Object.entries(tables)) await db.getById(table, pk, 'boot-probe'); }
 
 function offRuntime(reason) {
   const coreOff = () => ({ enabled: false, reason: 'core_off' });
-  return { coreStatus: { enabled: false, reason }, ingressStatus: coreOff(), monitorStatus: coreOff(), verifier: null, services: null, monitor: null, publisher: null, nonceStore: null, rateLimiter: null };
+  return { coreStatus: { enabled: false, reason }, ingressStatus: coreOff(), monitorStatus: coreOff(), verificationStatus: coreOff(), agentTrust: null, verifier: null, services: null, monitor: null, publisher: null, nonceStore: null, rateLimiter: null };
 }
 
 /** The start in flight: { promise, cancelled }. A stop cancels it, so that it no longer starts the monitor. */
@@ -62,9 +64,9 @@ const redisReady = (runtime) => { try { return runtime.nonceStore.status().avail
 async function start(mine, { env = process.env, log = console.log, ...deps }) {
   const say = quiet(log);
   const runtime = await compose(mine, { env, ...deps }).catch((err) => offRuntime(`start_failed:${safeErrorCode(err)}`));
-  const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor } = runtime;
+  const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor, verificationStatus: verification } = runtime;
   if (!core.enabled) say(`[kya] OFF: ${core.reason}`);
-  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`})`);
+  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`}; verification ${verification.enabled ? 'on' : `OFF: ${verification.reason}`})`);
   return runtime;
 }
 
@@ -72,20 +74,21 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   const step = (work) => withTimeout(Promise.resolve().then(work), stepTimeoutMs, 'kya_boot_timeout');
   const key = resolveKyaHashKey(env);
   if (!key.ok) return offRuntime(key.reason);
-  try { await step(() => probeTables(getDb())); } catch (err) { return offRuntime(isMissingKyaTable(err) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(err)}`); }
+  try { await step(() => probeTables(getDb(), KYA_TABLES)); } catch (err) { return offRuntime(isMissingKyaTable(err) ? 'migration_030_missing' : `db_probe_failed:${safeErrorCode(err)}`); }
+  const k2Off = await verificationOff({ env, getDb, step });
   const origin = resolveIngressOrigin(env);
   if (!origin) return offRuntime('config_invalid:origin');
 
   // the backend type is known only once the factory has resolved
   const streaming = await step(async () => { const s = await getStreaming(); return getStreamingBackendType() === 'kafka' ? s ?? null : null; }).catch(() => null);
   const redis = await redisAccess({ getRedis, isRedisAvailable, loadRedis, step });
-  const getAudit = () => { try { return getSafetyRuntime?.()?.audit ?? null; } catch { return null; } };
+  const safety = () => { try { return getSafetyRuntime?.() ?? null; } catch { return null; } };   // read at call time: it can start later
   let mod; let built;
   try {
     const config = await step(loadConfig);
     mod = await step(loadServices);
     if (typeof mod?.buildKyaServices !== 'function') throw fault('services_module_invalid');
-    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit, simRunTags: runTagsEnabled(env), clock });
+    built = mod.buildKyaServices({ getDb, secret: key.secret, origin, config, getStreaming: () => streaming, ...redis, getAudit: () => safety()?.audit ?? null, getSafetyRuntime: safety, simRunTags: runTagsEnabled(env), clock });
     if (!built?.verifier || !built.services?.stores || !built.nonceStore) throw fault('services_module_invalid');
   } catch (err) { return offRuntime(`config_invalid:${safeErrorCode(err)}`); }
 
@@ -95,7 +98,27 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
     ...built, monitor: null, coreStatus: { enabled: true, reason: null, keyId: key.keyId },   // keyId: withheld from the open status
     ingressStatus: ingressEnabled(env) ? { enabled: true, reason: null } : { enabled: false, reason: 'disabled_by_env' }
   };
-  return Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores }));
+  runtime.agentTrust = createTrustResolver({ getRuntime: () => runtime });
+  const k2 = buildVerification({ off: k2Off, mod, getDb, services: built.services, getSafetyRuntime: safety, clock });
+  Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores, verification: k2.verification, settlement: k2.settlement }));
+  runtime.verificationStatus = k2.status;
+  if (k2.status.enabled) {   // without the monitor nothing would ever be verified
+    if (runtime.monitor) runtime.services = { ...built.services, verification: k2.verification, settlement: k2.settlement };
+    else runtime.verificationStatus = { enabled: false, reason: 'monitor_off' };
+  }
+  return runtime;
+}
+
+/** Why verification cannot run (a reason), or null. Migration 031 is its own: K1 runs without it. */
+async function verificationOff({ env, getDb, step }) {
+  if (String(env.KYA_VERIFICATION ?? 'true').toLowerCase() === 'false') return 'disabled_by_env';
+  try { await step(() => probeTables(getDb(), KYA_K2_TABLES)); } catch (err) { return isMissingKyaK2Table(err) ? 'migration_031_missing' : `db_probe_failed:${safeErrorCode(err)}`; }
+  return null;
+}
+function buildVerification({ off, mod, ...deps }) {
+  const none = (reason) => ({ verification: null, settlement: null, status: { enabled: false, reason } });
+  if (off) return none(off);
+  try { return { ...mod.buildKyaVerification(deps), status: { enabled: true, reason: null } }; } catch (err) { return none(`start_failed:${safeErrorCode(err)}`); }
 }
 
 /** Redis as the services use it. Any failure reads as "not available", which they answer per request. */
@@ -110,13 +133,13 @@ async function redisAccess({ getRedis, isRedisAvailable, loadRedis, step }) {
   return { getRedis, isRedisAvailable };
 }
 
-function startMonitor(mine, { env, streaming, mod, stores }) {
+function startMonitor(mine, { env, streaming, mod, stores, verification, settlement }) {
   const off = (reason) => ({ monitor: null, monitorStatus: { enabled: false, reason } });
   if (!streaming) return off('kafka_unavailable');
   if (String(env.KYA_STREAM_MONITOR ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
   if (mine.cancelled) return off('stopped');
   try {
-    const monitor = mod.createKyaMonitor({ stores, streaming });
+    const monitor = mod.createKyaMonitor({ stores, streaming, verification, settlement });
     monitor.start();
     return { monitor, monitorStatus: { enabled: true, reason: null } };
   } catch (err) { return off(`start_failed:${safeErrorCode(err)}`); }
@@ -138,6 +161,7 @@ async function stop(timeoutMs, say) {
     if (!monitor) return 'idle';
     runtime.monitor = null;
     runtime.monitorStatus = { enabled: false, reason: 'stopped' };
+    if (runtime.verificationStatus?.enabled) runtime.verificationStatus = { enabled: false, reason: 'stopped' };   // its rows can still be read
     await monitor.stop();
     return 'stopped';
   };
@@ -145,5 +169,7 @@ async function stop(timeoutMs, say) {
     const code = safeErrorCode(err);
     say(`[kya] monitor stop failed: ${code}`);
     return code === 'stop_timeout' ? 'timeout' : 'failed';
+  } finally {
+    try { getKyaRuntime()?.services?.verification?.stop(); } catch { /* the stop goes on */ }
   }
 }

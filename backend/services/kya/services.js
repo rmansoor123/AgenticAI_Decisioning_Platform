@@ -1,4 +1,4 @@
-// backend/services/kya/services.js — the one composition of the KYA K1 services (plan K1 ruling 17), used by boot (live
+// backend/services/kya/services.js — the one composition of the KYA services (plan K1 ruling 17), used by boot (live
 // stack) and by the integration test (production stack, in process). Reached by boot only through a dynamic import, so a
 // bad module or data file is config_invalid:<code>, never a gateway crash.
 import { createKeyedHasher } from '../../agents/core/agent-identity/hashing.js';
@@ -16,6 +16,11 @@ import { KyaStreamMonitor } from './monitor.js';
 import { loadKybData } from './kyb.js';
 import { PageScanner, SCAN_POLICY_ID } from './page-scan.js';
 import { HijackDetector, HIJACK_CONFIG } from './hijack.js';
+import { KYA_ACTIONS_CONFIG } from './actions.js';
+import { KyaExecutor } from './executor.js';
+import { createKyaRiskEvents } from './risk-events.js';
+import { VerificationService } from './verification-service.js';
+import { SettlementService } from './settlement.js';
 
 export function buildKyaServices({ getDb, secret, origin, config, getStreaming, getRedis, isRedisAvailable, getAudit, getSafetyRuntime = () => null, simRunTags = false, clock = Date.now, nonceStore = null }) {
   const hasher = createKeyedHasher(secret);
@@ -33,4 +38,15 @@ export function buildKyaServices({ getDb, secret, origin, config, getStreaming, 
   const hijack = new HijackDetector({ stores, scanner, config: HIJACK_CONFIG, clock });
   return { verifier, publisher, nonceStore: nonces, rateLimiter, stopRedisReconnect: redis.stop, services: { stores, hasher, registry, principals, mandates, scanner, hijack } };
 }
-export const createKyaMonitor = ({ stores, streaming }) => new KyaStreamMonitor({ stores, streaming });
+/** What needs migration 031, built apart so that K1 runs without it. `services` are those of buildKyaServices: the settlement
+ *  must use the same MandateService (its lock). The safety runtime is asked at each decision; without it every action is shadow. */
+export function buildKyaVerification({ getDb, services, getSafetyRuntime = () => null, clock = Date.now, observers = [] }) {
+  const { stores, hijack, mandates } = services;
+  const { reviewFromLevel } = HIJACK_CONFIG;
+  const safety = (part) => () => getSafetyRuntime?.()?.[part] ?? null;
+  const executor = new KyaExecutor({ stores, getRegistry: safety('registry'), getControls: safety('controls'), getAudit: safety('audit'), clock });
+  const riskEvents = createKyaRiskEvents({ getDb, reviewFromLevel, clock });
+  const verification = new VerificationService({ stores, hijack, executor, riskEvents, config: { ...KYA_ACTIONS_CONFIG, reviewFromLevel }, clock, observers });
+  return { verification, settlement: new SettlementService({ stores, mandates, clock }) };
+}
+export const createKyaMonitor = ({ stores, streaming, verification = null, settlement = null }) => new KyaStreamMonitor({ stores, streaming, verification, settlement });

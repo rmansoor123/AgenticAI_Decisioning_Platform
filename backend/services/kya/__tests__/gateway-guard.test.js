@@ -6,12 +6,12 @@ const refused = async () => { throw Object.assign(new TypeError('fetch failed'),
 const kafka = (members = {}) => ({ admin: { describeGroups: vi.fn(async (ids) => ({ groups: ids.map(groupId => ({ groupId, members: Array(members[groupId] ?? 0).fill({}) })) })) } });
 
 describe('KYA gateway guard', () => {
-  it('asks the open status route on 127.0.0.1 and both groups of the monitor', async () => {
+  it('asks the open status route on 127.0.0.1 and the three groups of the monitor', async () => {
     const fetchImpl = vi.fn(refused);
     const streaming = kafka();
     await expect(assertKyaGatewayStopped({ streaming, suite: 'kya-1', port: 4999, fetchImpl })).resolves.toBeUndefined();
     expect(fetchImpl.mock.calls[0][0]).toBe('http://127.0.0.1:4999/api/kya/status');
-    expect(GATEWAY_KYA_GROUPS).toEqual(['kya-ingestion-kya-requests', 'kya-ingestion-kya-registry']);
+    expect(GATEWAY_KYA_GROUPS).toEqual(['kya-ingestion-kya-requests', 'kya-ingestion-kya-registry', 'kya-ingestion-payments-issuer']);
     expect(streaming.admin.describeGroups).toHaveBeenCalledWith(GATEWAY_KYA_GROUPS);
   });
   it('any HTTP answer fails, before Kafka is asked', async () => {

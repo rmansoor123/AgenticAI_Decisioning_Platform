@@ -7,7 +7,11 @@ import * as services from '../services.js';
 import { CODE_RE } from '../constants.js';
 import { getKyaRuntime, setKyaRuntime } from '../runtime.js';
 import { resolveIngressOrigin } from '../origin.js';
-import { KYA_TABLES } from '../tables.js';
+import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
+import { pageIdFor, newRequestId, verificationIdFor, checkoutIdFor } from '../ids.js';
+import { KYA_PACK } from '../policies/kya-pack.js';
+import { normalizePolicy } from '../../../agents/core/safety/policy-registry.js';
+import { AGENT_SAFETY_POLICIES } from '../../../agents/core/safety/policies/agent-safety-pack.js';
 import { createKeyedHasher } from '../../../agents/core/agent-identity/hashing.js';
 import { ingressStatus } from '../ingress.js';
 import { whitelist, componentStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, MONITOR_STATUS_KEYS, CORE_STATUS_WITHHELD } from '../status-view.js';
@@ -58,7 +62,7 @@ describe('startKyaServices', () => {
     const streaming = { createConsumerGroup: (g, t) => { groups.push(`${g}:${t}`); return { poll: () => [] }; }, produce: async () => {} };
     const rt = await startKyaServices(base({ streaming, backend: 'kafka' }));
     expect(rt.monitorStatus).toEqual({ enabled: true, reason: null });
-    expect(groups).toEqual(['kya-ingestion:kya.requests', 'kya-ingestion:kya.registry']);
+    expect(groups).toEqual(['kya-ingestion:kya.requests', 'kya-ingestion:kya.registry', 'kya-ingestion:payments.issuer']);
     expect(await stopKyaServices({ timeoutMs: 500 })).toBe('stopped');
     setKyaRuntime(null);
     expect((await startKyaServices({ ...base({ streaming, backend: 'kafka' }), env: { KYA_HASH_KEY: KEY, KYA_STREAM_MONITOR: 'false' } })).monitorStatus.reason).toBe('disabled_by_env');
@@ -85,8 +89,8 @@ const kafkaBase = (streaming = kafka(), over = {}) => ({ ...base({ streaming, ba
 const expectOff = (rt, reason) => {
   expect(rt.coreStatus).toEqual({ enabled: false, reason });
   expect(rt.coreStatus.reason).toMatch(CODE_RE);
-  expect([rt.ingressStatus, rt.monitorStatus]).toEqual([{ enabled: false, reason: 'core_off' }, { enabled: false, reason: 'core_off' }]);
-  for (const part of ['verifier', 'services', 'monitor', 'publisher', 'nonceStore', 'rateLimiter']) expect(rt[part], part).toBeNull();
+  expect([rt.ingressStatus, rt.monitorStatus, rt.verificationStatus]).toEqual(Array(3).fill({ enabled: false, reason: 'core_off' }));
+  for (const part of ['agentTrust', 'verifier', 'services', 'monitor', 'publisher', 'nonceStore', 'rateLimiter']) expect(rt[part], part).toBeNull();
   expect(getKyaRuntime()).toBe(rt);
 };
 
@@ -115,8 +119,8 @@ describe('a KYA fault never stops the gateway', () => {
   it('the probe reads at most one row of each table, by its primary key: no count and no scan', async () => {
     const db = fakeQueryDb(); const getById = vi.spyOn(db, 'getById');
     expect((await startKyaServices(base({ getDb: () => db }))).coreStatus.enabled).toBe(true);
-    expect(getById.mock.calls.map(([table, pk]) => [table, pk])).toEqual(Object.entries(KYA_TABLES));
-    expect(db.calls.map(c => c.op)).toEqual(Object.keys(KYA_TABLES).map(() => 'getById'));
+    expect(getById.mock.calls.map(([table, pk]) => [table, pk])).toEqual([...Object.entries(KYA_TABLES), ...Object.entries(KYA_K2_TABLES)]);
+    expect(db.calls.map(c => c.op)).toEqual(Object.keys({ ...KYA_TABLES, ...KYA_K2_TABLES }).map(() => 'getById'));
   });
   it('an error code that is not a code is not repeated', async () => {
     expectOff(await startKyaServices(base({ getDb: () => ({ getById: async () => fail('password=hunter2 x') }) })), 'db_probe_failed:error');
@@ -272,5 +276,84 @@ describe('stopKyaServices', () => {
     resolve(kafka({ createConsumerGroup }));
     await starting;
     expect(createConsumerGroup).not.toHaveBeenCalled();
+  });
+});
+
+describe('verification (K2)', () => {
+  const RUN = 'KSIM-3047_20261221T1200';
+  const missing031 = () => { const db = fakeQueryDb(); const get = db.getById; db.getById = async (t, ...a) => { if (Object.hasOwn(KYA_K2_TABLES, t)) throw Object.assign(new Error(`relation "${t}" does not exist`), { code: '42P01' }); return get(t, ...a); }; return db; };
+  const start = (over = {}) => { setKyaRuntime(null); return startKyaServices(kafkaBase(over.streaming ?? kafka(), { env: { KYA_HASH_KEY: KEY, ...over.env }, ...(over.db ? { getDb: () => over.db } : {}), ...over.opts })); };
+  const at = () => new Date().toISOString();
+  /** A streaming double: `push` gives an event to the consumer of a topic. */
+  const bus = () => { const q = {}; return { push: (t, value) => (q[t] ??= []).push({ value }), ...kafka({ createConsumerGroup: (_g, t) => ({ poll: () => (q[t] ?? []).splice(0) }) }) }; };
+
+  it('on with Kafka, the tables and a monitor', async () => {
+    const lines = []; const rt = await start({ opts: { log: (m) => lines.push(m) } });
+    expect(rt.verificationStatus).toEqual({ enabled: true, reason: null });
+    expect([rt.services.verification, rt.services.settlement].every(Boolean)).toBe(true);
+    expect(rt.services.settlement.mandates).toBe(rt.services.mandates);   // one lock for reserving and settling
+    expect(rt.monitor.verification).toBe(rt.services.verification);
+    expect(lines[0]).toContain('verification on');
+    expect(await stopKyaServices()).toBe('stopped');
+    expect(rt.verificationStatus).toEqual({ enabled: false, reason: 'stopped' });
+  });
+  it.each([
+    ['migration_031_missing', () => ({ db: missing031() }), true], ['disabled_by_env', () => ({ env: { KYA_VERIFICATION: 'FALSE' } }), true],
+    ['monitor_off', () => ({ env: { KYA_STREAM_MONITOR: 'false' } }), false], ['monitor_off', () => ({ opts: { getStreamingBackendType: () => 'memory' } }), false],
+    ['db_probe_failed:ECONNREFUSED', () => { const db = missing031(); const get = db.getById; db.getById = (t, ...a) => get(t, ...a).catch(() => fail('ECONNREFUSED')); return { db }; }, true],
+    ['start_failed:BAD', () => ({ opts: { loadServices: async () => ({ ...services, buildKyaVerification: () => fail('BAD') }) } }), true]
+  ])('%s: only the verification is off', async (reason, over, monitorOn) => {
+    const topics = []; const streaming = kafka({ createConsumerGroup: (_g, t) => { topics.push(t); return quietGroup(); } });
+    const rt = await start({ streaming, ...over() });
+    expect(rt.verificationStatus).toEqual({ enabled: false, reason });
+    expect([rt.coreStatus.enabled, Boolean(rt.verifier), rt.monitorStatus.enabled]).toEqual([true, true, monitorOn]);
+    expect(topics).toEqual(monitorOn ? ['kya.requests', 'kya.registry'] : []);
+    expect(rt.services.verification ?? null).toBeNull();
+    expect(await rt.agentTrust.resolve({ requestRef: newRequestId() })).toBeNull();
+    await stopKyaServices();
+  });
+  it('KYA_VERIFICATION=false probes no 031 table', async () => {
+    const db = missing031(); const get = vi.spyOn(db, 'getById');
+    await start({ db, env: { KYA_VERIFICATION: 'false' } });
+    expect(get.mock.calls.map(c => c[0])).toEqual(Object.keys(KYA_TABLES));
+    await stopKyaServices();
+  });
+  it('without 031 the monitor answers and counts as before', async () => {
+    const run = async (over) => {
+      const db = over.db ?? fakeQueryDb(); const streaming = bus();
+      const row = { requestId: newRequestId(), ts: at(), route: 'checkout', verdict: 'invalid', codes: ['mandate_not_found'], runId: RUN, simulated: true };
+      const rt = await start({ streaming, ...over, db });
+      await rt.services.stores.requests.put(row);
+      streaming.push('kya.requests', { v: 1, requestId: row.requestId, verdict: 'invalid', codes: ['mandate_not_found'], route: 'checkout' });
+      streaming.push('payments.issuer', { checkoutId: checkoutIdFor(row.requestId) });
+      await vi.waitFor(() => expect(rt.monitor.status().received).toBe(1), { timeout: 3000 });
+      const { monitor } = rt; await stopKyaServices();
+      return { ...monitor.status(), lastEventAt: null };
+    };
+    expect(await run({ db: missing031() })).toEqual(await run({ env: { KYA_VERIFICATION: 'false' } }));
+    expect(await run({})).toEqual(await run({ env: { KYA_VERIFICATION: 'false' } }));
+  });
+  it('the whole path as booted: a page scan reaches the cascade of the safety runtime, read when needed; the checkout is verified and resolved', async () => {
+    let safety = null; const run = vi.fn(async ({ policies: [p] }) => ({ perPolicy: { [p.policyId]: { score: 0.9, certain: false, layerScores: { rules: 0.9 } } }, degraded: [], partial: false, costUsd: 0 }));
+    const policies = [...KYA_PACK.policies, ...AGENT_SAFETY_POLICIES].map(p => normalizePolicy(p));
+    const records = []; const streaming = bus();
+    const rt = await start({ streaming, db: fakeQueryDb(), opts: { getSafetyRuntime: () => safety } });
+    safety = { cascade: { run }, registry: { get: (id) => policies.find(p => p.policyId === id) ?? null }, controls: { isKillSwitchOn: () => false }, audit: { record: async (e) => { records.push(e); } } };
+    const { stores } = rt.services; const tags = { runId: RUN, simulated: true };
+    const pageId = pageIdFor('p'); const browse = newRequestId(); const buy = newRequestId();
+    await stores.pages.put({ pageId, counterparty: 'SLR-X', text: 'words', ...tags });
+    const agentId = 'KAG-AAAAAAAAAAAAAAAA'; const mandateId = 'KMD-AAAAAAAAAAAAAAAA'; const reservationId = 'KRS-AAAAAAAAAAAAAAAA';
+    await stores.mandates.put({ mandateId, scope: { currency: 'USD', cumulativeCapCents: 1000 }, spentCents: 100, reservations: { [reservationId]: { amountCents: 100, counterparty: 'SLR-X', category: 'electronics', requestId: buy } }, ...tags });
+    const row = async (requestId, route, codes, over) => { await stores.requests.put({ requestId, ts: at(), route, verdict: 'verified', codes, agentId, ...tags, ...over }); streaming.push('kya.requests', { v: 1, requestId, verdict: 'verified', codes, route }); };
+    await row(browse, 'browse', ['browse_recorded'], { pageIds: [pageId] });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce(), { timeout: 3000 });
+    await row(buy, 'checkout', ['reservation_ok'], { mandateId, reservationId });
+    await vi.waitFor(async () => expect(await stores.verifications.get(verificationIdFor(buy))).toMatchObject({ result: 'verified', decision: 'submit', hijack: { level: 3, pagesFlagged: 1, degraded: true } }), { timeout: 3000 });
+    expect(await rt.agentTrust.resolve({ requestRef: buy, checkoutId: checkoutIdFor(buy), amountCents: 100, runId: RUN })).toMatchObject({ result: 'verified', hijackLevel: 3 });
+    streaming.push('payments.issuer', { checkoutId: checkoutIdFor(buy), decision: 'declined', runId: RUN, simulated: true });
+    await vi.waitFor(async () => expect((await stores.mandates.get(mandateId)).spentCents).toBe(0), { timeout: 3000 });
+    expect(records).toEqual([]);
+    await stopKyaServices();
+    expect(records.map(r => r.type)).toEqual(['kya.would_have_rollup']);   // the pending counts are written at stop
   });
 });

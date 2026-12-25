@@ -48,5 +48,13 @@ export const MONITOR_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'reason', statusError: 'failure', consumerReady: 'bool', received: 'count', requestEvents: 'count', registryEvents: 'count',
   matched: 'count', unmatched: 'count', rejected: 'count', failed: 'count', rejectedBy: 'counts', byType: 'counts', lastEventAt: 'ts', lastFailureCode: 'failure'
 });
+export const VERIFICATION_STATUS_KEYS = Object.freeze({
+  enabled: 'bool', reason: 'reason', statusError: 'failure', written: 'count', exists: 'count', rowMissing: 'count', notCheckout: 'count', failed: 'count', lastFailureCode: 'failure',
+  sweeps: 'count', swept: 'count', sweepTruncated: 'count', riskEvents: 'count', riskEventsCapped: 'count', riskEventsFailed: 'count', observersFailed: 'count', pending: 'count', actionWritePending: 'count'
+});
+export const SETTLEMENT_STATUS_KEYS = Object.freeze({
+  statusError: 'failure', received: 'count', notAgent: 'count', unknown: 'count', mismatch: 'count', invalid: 'count', noReservation: 'count', settled: 'count', released: 'count',
+  unchanged: 'count', conflict: 'count', notFound: 'count', failed: 'count', lastFailureCode: 'failure'
+});
 /** Real status() keys withheld from the open route on purpose (a test pins whitelist + withheld = every real key). */
 export const CORE_STATUS_WITHHELD = Object.freeze(['keyId']);

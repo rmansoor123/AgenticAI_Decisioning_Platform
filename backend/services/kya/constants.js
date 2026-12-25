@@ -27,6 +27,8 @@ export const PAGE_ID_RE = letterIdRe(ID_PREFIXES.page);
 /** An agent checkout's id is its request's id under this prefix (plan K2 ruling 2, ids.js). Not a KYA prefix: Payments' own ids share it. */
 export const AGENT_CHECKOUT_PREFIX = 'CHK-';
 export const AGENT_CHECKOUT_ID_RE = letterIdRe(AGENT_CHECKOUT_PREFIX);
+/** The only currency Payments takes (plan K2 ruling 18). */
+export const PAYMENTS_CURRENCY = 'USD';
 /** The domain of KYA's risk events. */
 export const RISK_EVENT_DOMAIN = 'kya';
 

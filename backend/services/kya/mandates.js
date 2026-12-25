@@ -5,14 +5,14 @@
 // exceed the cumulative cap and a reservation queued behind a revocation sees `mandate_revoked`. Reservations are idempotent
 // per (mandate, checkoutRef). A write that commits but reports an error publishes no event; the caller gets the error, and a
 // retried revocation then answers from the stored state: `statement_replay` (same statement) or `mandate_already_revoked`
-// (a new one). This service only makes reservations; a checkout's final outcome settles or
-// releases one (settleReservation in the core).
+// (a new one). reserve() makes a reservation; settle() applies the
+// final outcome of its checkout under the same lock (plan K2 ruling 8).
 import { verify } from 'crypto';
 import { publicKeyObjectOf } from '../../agents/core/agent-identity/jwk.js';
 import { WINDOW, NONCE_TTL_MS } from '../../agents/core/agent-identity/signature-base.js';
 import {
   validateMandateDocument, canonicalMandateBytes, mandateDigest, mandateCanonical, validateRevocation, canonicalRevocationBytes,
-  scopeCodes, reserveSpend, MANDATE_LIMITS, SCOPE_ENTRY_RE, CURRENCY_RE
+  scopeCodes, reserveSpend, settleReservation, MANDATE_LIMITS, SCOPE_ENTRY_RE, CURRENCY_RE
 } from '../../agents/core/agent-identity/mandate.js';
 import { trustResultOf } from '../../agents/core/agent-identity/reason-codes.js';
 import { mandateIdFor, reservationIdFor, CLIENT_REF_RE } from './ids.js';
@@ -128,6 +128,21 @@ export class MandateService {
       const r = reserveSpend({ spentCents: m.spentCents, reservations: m.reservations, cumulativeCapCents: m.scope.cumulativeCapCents }, { reservationId, amountCents: body.amountCents, counterparty: body.counterparty, category: body.category, checkoutRef: body.checkoutRef, requestId, at });
       if (r.next) await this.stores.mandates.update({ ...m, ...r.next, updatedAt: at });
       return { codes: r.codes, ref: m.mandateId, ...(r.reservation ? { reservationId } : {}), ...out };
+    });
+  }
+
+  /** A checkout's final outcome ('settled' | 'released') for the reservation that `requestId` made -> settleReservation's status:
+   *  the outcome itself, 'unchanged', 'conflict', 'not_found' or 'invalid'. Written only when something changes. A revoked or
+   *  expired mandate is settled too: its money was committed before. */
+  async settle({ mandateId, reservationId, requestId, outcome }) {
+    if (typeof mandateId !== 'string' || !MANDATE_ID_RE.test(mandateId)) return 'invalid';
+    return this.withLock(mandateId, async () => {
+      const m = await this.stores.mandates.get(mandateId);
+      if (!m) return 'not_found';
+      const at = new Date(this.clock()).toISOString();
+      const { status, next } = settleReservation({ spentCents: m.spentCents, reservations: m.reservations }, { reservationId, requestId, outcome, at });
+      if (next) await this.stores.mandates.update({ ...m, ...next, updatedAt: at });
+      return status;
     });
   }
 }

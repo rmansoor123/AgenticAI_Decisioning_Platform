@@ -1,26 +1,32 @@
 // backend/services/kya/monitor.js — the K1 KYA ingestion (spec §2 K1 "Kafka ingestion", plan K1 ruling 16): one serial poll
-// loop over the two private topics (group kya-ingestion). It writes nothing: a kya.requests event is checked against its
-// kya_requests row (matched / unmatched), and both topics' payloads against their whitelists and value rules (rejectedBy
-// unknown_field / unknown_type / value_invalid). K2 extends this consumer to forward verified checkouts to Payments; K1 never
-// does (R2). poll() empties the engine's buffer, so an event that cannot be checked (the store fails) is counted as failed and
-// the batch goes on; a poll that fails backs the loop off (doubling, capped at 10 s). Nothing here stops the gateway.
-import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, MONITOR_GROUP, safeErrorCode } from './constants.js';
+// loop over the two private topics (group kya-ingestion). By itself it writes nothing: a kya.requests event is checked against
+// its kya_requests row (matched / unmatched), and both topics' payloads against their whitelists and value rules (rejectedBy
+// unknown_field / unknown_type / value_invalid). With `verification` (plan K2 Task 4) a matched checkout is then verified, the
+// pages of a matched browse are scanned, and lost checkouts are swept every SWEEP_EVERY_MS; with `settlement` payments.issuer is
+// read too. These count their own failures: the counts here stay those of K1, and none of them backs the loop off. poll()
+// empties the engine's buffer, so an event that cannot be checked (the store fails) is counted as failed and the batch goes on;
+// a poll that fails backs the loop off (doubling, capped at 10 s). Nothing here stops the gateway.
+import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_ISSUER_TOPIC, MONITOR_GROUP, safeErrorCode } from './constants.js';
 import { REQUEST_EVENT_KEYS, REGISTRY_EVENT_KEYS, REGISTRY_EVENT_TYPES, isRequestEvent, isRegistryEvent } from './events.js';
 
 export const MONITOR_MAX_BACKOFF_MS = 10000;
+export const SWEEP_EVERY_MS = 30000;
 const CONSUMER = 'kya-monitor';
 const hasOnly = (e, keys) => e !== null && typeof e === 'object' && !Array.isArray(e) && Object.keys(e).every(k => keys.includes(k));
 
 export class KyaStreamMonitor {
-  constructor({ stores, streaming, groupId = MONITOR_GROUP, batch = 50, intervalMs = 500, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { stores, streaming, groupId, batch, intervalMs, clock, log });
+  constructor({ stores, streaming, verification = null, settlement = null, groupId = MONITOR_GROUP, batch = 50, intervalMs = 500, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { stores, streaming, verification, settlement, groupId, batch, intervalMs, clock, log });
     this.stats = { received: 0, requestEvents: 0, registryEvents: 0, matched: 0, unmatched: 0, rejected: 0, failed: 0, rejectedBy: {}, byType: {}, lastEventAt: null, lastFailureCode: null };
-    this.timer = null; this.running = false; this.stopping = false; this.inflight = null; this.backoffMs = 0; this.groups = null;
+    this.timer = null; this.running = false; this.stopping = false; this.inflight = null; this.backoffMs = 0; this.groups = null; this.sweptAt = null;
     this.logged = new Set();
   }
   start() {
     if (this.running) return;
     this.groups = { requests: this.streaming.createConsumerGroup(this.groupId, KYA_REQUESTS_TOPIC), registry: this.streaming.createConsumerGroup(this.groupId, KYA_REGISTRY_TOPIC) };
+    if (this.settlement) {
+      try { this.groups.issuer = this.streaming.createConsumerGroup(this.groupId, PAYMENTS_ISSUER_TOPIC); } catch (err) { this.settlement.failed(err); }
+    }
     this.running = true; this.stopping = false;
     this._schedule(this.intervalMs);
   }
@@ -61,9 +67,27 @@ export class KyaStreamMonitor {
         try { await check(m?.value); } catch (err) { this.stats.failed++; this._failure(err); }
       }
     }
+    if (this.settlement && this.groups.issuer && await this._issuerBatch()) more = true;
+    if (this.stopping) return false;
+    await this._sweep();
     if (failure) throw failure.err;
     if (this.stats.failed === failedBefore) this.logged.clear();
     return more;
+  }
+  /** Resolves true when the batch was full. A failure is the settlement's, not this loop's. */
+  async _issuerBatch() {
+    let messages;
+    try { messages = (await this.groups.issuer.poll(CONSUMER, this.batch)) ?? []; } catch (err) { this.settlement.failed(err); return false; }
+    for (const m of messages) {
+      if (this.stopping) return false;
+      try { await this.settlement.onIssuer(m?.value); } catch { /* counted there */ }
+    }
+    return messages.length >= this.batch;
+  }
+  async _sweep() {
+    if (!this.verification || (this.sweptAt !== null && this.clock() - this.sweptAt < SWEEP_EVERY_MS)) return;
+    this.sweptAt = this.clock();
+    try { await this.verification.sweep({ stopped: () => this.stopping }); } catch { /* counted there */ }
   }
   _seen(kind) { this.stats.received++; this.stats[kind]++; this.stats.lastEventAt = new Date(this.clock()).toISOString(); }
   async onRequest(e) {
@@ -71,7 +95,14 @@ export class KyaStreamMonitor {
     if (!hasOnly(e, REQUEST_EVENT_KEYS)) return this._reject('unknown_field');
     if (!isRequestEvent(e)) return this._reject('value_invalid');
     const row = await this.stores.requests.get(e.requestId);
-    if (row?.verdict === e.verdict) this.stats.matched++; else this.stats.unmatched++;
+    if (row?.verdict !== e.verdict) { this.stats.unmatched++; return undefined; }
+    this.stats.matched++;
+    if (!this.verification) return undefined;
+    try {
+      if (row.route === 'checkout') await this.verification.ingest(e.requestId, { event: e });
+      else if (row.route === 'browse') await this.verification.scanPages(row.pageIds);
+    } catch { /* counted there; the sweep tries a checkout again */ }
+    return undefined;
   }
   onRegistry(e) {
     this._seen('registryEvents');

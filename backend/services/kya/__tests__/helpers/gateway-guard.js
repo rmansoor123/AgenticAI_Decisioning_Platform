@@ -4,11 +4,11 @@
 // assertKyaPortClosed() needs no client, so a suite can ask it before it opens any connection; assertKyaGatewayStopped() asks
 // it again and adds the production consumer groups, which also show a gateway on another port (while its monitor runs) and one
 // that stopped less than a Kafka session timeout ago.
-import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, MONITOR_GROUP } from '../../constants.js';
+import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_ISSUER_TOPIC, MONITOR_GROUP } from '../../constants.js';
 
 /** KafkaJS group ids as kafka-stream-engine.js names them. */
 export const kafkaGroupOf = (groupId, topic) => `${groupId}-${topic.replace(/\./g, '-')}`;
-export const GATEWAY_KYA_GROUPS = Object.freeze([kafkaGroupOf(MONITOR_GROUP, KYA_REQUESTS_TOPIC), kafkaGroupOf(MONITOR_GROUP, KYA_REGISTRY_TOPIC)]);
+export const GATEWAY_KYA_GROUPS = Object.freeze([KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_ISSUER_TOPIC].map(topic => kafkaGroupOf(MONITOR_GROUP, topic)));
 export const GATEWAY_STATUS_PATH = '/api/kya/status';
 
 const causeCodes = (err) => [err?.code, err?.cause?.code, ...(Array.isArray(err?.cause?.errors) ? err.cause.errors.map(e => e?.code) : [])].filter(Boolean);

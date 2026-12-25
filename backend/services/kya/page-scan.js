@@ -9,8 +9,11 @@ import { safeErrorCode } from './constants.js';
 export const SCAN_POLICY_ID = 'TS-AGENT-INDIRECT-INJECTION';
 export const SCAN_CHECKPOINT = 'kya_page';
 export const FREE_LAYERS = Object.freeze(['rules', 'similarity']);
-/** Longer pages are read in two passes: rules (local) reads all of it, similarity a head and a tail of together less than this. */
+/** Longer pages are read in two passes: rules (local) reads the first MAX_RULES_CHARS, similarity a head and a tail of together
+ *  less than this. */
 export const MAX_SCAN_CHARS = 4000;
+/** Most of a page that rules reads: it runs on the main thread. The rest is unread (and the scan degraded, like every long page). */
+export const MAX_RULES_CHARS = 50000;
 /** A page in whose scan a layer failed is not scanned again for this long. */
 export const RETRY_AFTER_MS = 60000;
 /** Most such pages remembered; over it the oldest is forgotten. */
@@ -40,7 +43,7 @@ async function runLayers({ cascade, policy, text, layers, budgetMs, version }) {
 async function runFreeLayers({ text, ...rest }) {
   const run = (layers, part) => runLayers({ ...rest, layers, text: part.toWellFormed(), budgetMs: SCAN_BUDGET_MS });
   if (text.length <= MAX_SCAN_CHARS) return run(FREE_LAYERS, text);
-  const passes = [await run(['rules'], text), await run(['similarity'], headTail(text, MAX_SCAN_CHARS - 2))];
+  const passes = [await run(['rules'], text.slice(0, MAX_RULES_CHARS)), await run(['similarity'], headTail(text, MAX_SCAN_CHARS - 2))];
   return {
     score: Math.max(...passes.map(p => p.score)), certain: passes.some(p => p.certain),
     layers: passes.flatMap(p => p.layers), degraded: passes.some(p => p.degraded)
