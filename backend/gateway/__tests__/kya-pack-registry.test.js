@@ -9,7 +9,7 @@ import { registerPaymentsPack } from '../../services/payments/policies/register-
 import { registerKyaPack } from '../../services/kya/policies/register-pack.js';
 
 describe('KYA_PACK beside the other packs', () => {
-  it('35 rows become 39; the 35 stay as they were, and the Payments pack is refused by the KYA registration', async () => {
+  it('35 rows become 40; the 35 stay as they were, and the Payments pack is refused by the KYA registration', async () => {
     const rows = new Map();
     const store = { loadAll: async () => [...rows.values()].map(r => structuredClone(r)), load: async (id) => structuredClone(rows.get(id) ?? null), save: async (p) => { rows.set(p.policyId, structuredClone(p)); } };
     const registry = new PolicyRegistry({ store });
@@ -19,8 +19,8 @@ describe('KYA_PACK beside the other packs', () => {
     expect((await registerPaymentsPack({ registry, log })).total).toBe(35);
     const before = JSON.stringify([...rows.values()]);
     await expect(registerKyaPack({ registry, pack: PAYMENTS_PACK, log })).rejects.toMatchObject({ code: 'pack_invalid' });
-    expect(await registerKyaPack({ registry, log })).toEqual({ registered: 4, total: 39 });
+    expect(await registerKyaPack({ registry, log })).toEqual({ registered: 5, total: 40 });
     expect(JSON.stringify([...rows.values()].filter(p => !p.policyId.startsWith('TS-KYA-')))).toBe(before);
-    expect([...rows.values()].filter(p => p.policyId.startsWith('TS-KYA-')).map(p => p.mode)).toEqual(['shadow', 'shadow', 'shadow', 'shadow']);
+    expect([...rows.values()].filter(p => p.policyId.startsWith('TS-KYA-')).map(p => p.mode)).toEqual(Array(5).fill('shadow'));
   });
 });

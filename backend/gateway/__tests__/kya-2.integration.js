@@ -4,7 +4,7 @@
  * Lives here because it needs KYA and Payments, which import nothing from each other.
  *
  * Prerequisites: Postgres with migrations 030 and 031, Kafka and Redis up; DB_BACKEND=postgres, STREAMING_BACKEND=kafka,
- * CACHE_BACKEND=redis; the gateway booted once on this branch (39 policies), then STOPPED (checked). Free: no LLM, no paid call.
+ * CACHE_BACKEND=redis; the gateway booted once on this branch (40 policies), then STOPPED (checked). Free: no LLM, no paid call.
  *
  * One simulator run (seed 3048 and no other; 10 simulated minutes at speed 10 = 60 real seconds) goes through the real ingress,
  * the real monitor with verification and settlement, the real hand-over and the real Payments ingestion, all in this process, on
@@ -47,7 +47,7 @@ import { createKyaAnalystRouter } from '../../services/kya/analyst-api.js';
 import { KYA_TABLES, KYA_K2_TABLES } from '../../services/kya/tables.js';
 import { createKyaStores } from '../../services/kya/stores.js';
 import { SCAN_POLICY_ID } from '../../services/kya/page-scan.js';
-import { KYA_POLICY_IDS } from '../../services/kya/policies/kya-pack.js';
+import { KYA_MODEL_POLICY_ID, KYA_POLICY_IDS } from '../../services/kya/policies/kya-pack.js';
 import { checkoutIdFor, verificationIdFor } from '../../services/kya/ids.js';
 import { KYA_REQUESTS_TOPIC, KYA_REGISTRY_TOPIC, PAYMENTS_CHECKOUT_TOPIC, PAYMENTS_ISSUER_TOPIC, SIM_RUN_ID_RE } from '../../services/kya/constants.js';
 import { planK2Run, RACE } from '../../services/kya/simulator/plan-k2.js';
@@ -85,8 +85,8 @@ const PROBE_TYPE = `kya2-it:probe-${tag}`;
 const ADMIN = `kya2-it-admin-${randomBytes(12).toString('hex')}`;
 const REVIEWER_TOKENS = ['a', 'b'].map(x => `kya2-it-reviewer-${x}-${randomBytes(12).toString('hex')}`);
 const REVIEWERS = new Map(REVIEWER_TOKENS.map((t, i) => [t, { reviewerId: `kya2-it-${'ab'[i]}`, active: true }]));
-const POLICY_COUNT = 39;
-const KYA_POLICIES = Object.freeze(Object.values(KYA_POLICY_IDS).sort());
+const POLICY_COUNT = 40;
+const KYA_POLICIES = Object.freeze([...Object.values(KYA_POLICY_IDS), KYA_MODEL_POLICY_ID].sort());
 const KYA_TABLE_NAMES = Object.freeze([...Object.keys(KYA_TABLES), ...Object.keys(KYA_K2_TABLES)]);
 const PAY_TABLE_NAMES = Object.freeze(Object.keys({ ...PAYMENTS_TABLES, ...PREVENTION_TABLES, ...DISPUTE_TABLES, ...INTELLIGENCE_TABLES }));
 const COUNTED_TABLES = Object.freeze([...KYA_TABLE_NAMES, ...PAY_TABLE_NAMES, 'financial_ledger', 'risk_events', 'cases', 'auth_events', 'ato_actions', 'ato_campaigns', 'sellers', 'safety_verdicts', 'safety_audit_log']);
@@ -275,7 +275,7 @@ async function setUp() {
   await checkPreconditions();
   const state = await takeState();
   need(Object.keys(state.policies).length === POLICY_COUNT, `expected ${POLICY_COUNT} policies, found ${Object.keys(state.policies).length}: boot the gateway once on this branch, then stop it`);
-  need(KYA_POLICIES.every(id => state.policies[id] && JSON.parse(state.policies[id]).mode === 'shadow'), 'the four TS-KYA policies must be stored in shadow');
+  need(KYA_POLICIES.every(id => state.policies[id] && JSON.parse(state.policies[id]).mode === 'shadow'), 'the five TS-KYA policies must be stored in shadow');
   need(Boolean(state.policies[SCAN_POLICY_ID]), `${SCAN_POLICY_ID} is not stored: no page could be scanned`);
   const empty = PAYMENTS_KEPT_RUNS.filter(run => state.runs[run].pay_checkouts.startsWith('0:'));
   need(empty.length === 0, `kept Payments run(s) without a pay_checkouts row: ${empty.join(', ')}. Is this the right database? Comparing nothing with nothing would prove nothing`);
@@ -455,7 +455,7 @@ const unbalanced = (mandates) => mandates.filter(m => m.spentCents !== sumOf(Obj
 // ---- cases ----------------------------------------------------------------------------------------------------------------
 
 describe('KYA K2 on the production stack', () => {
-  it('1. 39 policies: the four of KYA in shadow, every row, mode, manifest and control as at the start; what fired was only recorded', async () => {
+  it('1. 40 policies: the five of KYA in shadow, every row, mode, manifest and control as at the start; what fired was only recorded', async () => {
     const now = await snapshotSafety(db());
     expect(Object.keys(now.policies)).toHaveLength(POLICY_COUNT);
     expect(Object.keys(now.policies).filter(id => id.startsWith('TS-KYA-')).sort()).toEqual(KYA_POLICIES);

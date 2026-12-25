@@ -82,6 +82,11 @@ export const FARM_STATUS_KEYS = Object.freeze({
   statusError: 'failure', ticks: 'count', lastTickAt: 'ts', active: 'count', members: 'count', found: 'count', structureOnly: 'count', opened: 'count', updated: 'count', closed: 'count', foundLate: 'count', truncated: 'count', operatorsLeft: 'count', operatorListCut: 'count',
   riskEvents: 'count', riskEventsCapped: 'count', failed: 'count', lastFailureCode: 'failure', graphEnabled: 'bool', graphReason: 'reason', graphAvailable: 'bool', graphFailed: 'count', graphSkipped: 'count', graphTruncated: 'count', graphFailureCode: 'failure'
 });
+/** `scored`, `unavailable`: checkouts with and without a score; `codes`: why without; `breaker`: open while the model server is left alone after
+ *  repeated failures. `enabled` false: no model is used, `reason` says why, and the rows have no score. */
+export const MODEL_STATUS_KEYS = Object.freeze({
+  statusError: 'failure', enabled: 'bool', reason: 'reason', version: 'code', scored: 'count', unavailable: 'count', codes: 'counts', lastFailureCode: 'failure', breaker: 'code', scoreMs: 'latency'
+});
 /** The detector and its page scanner as one component, or null without them. */
 export function hijackStatus({ hijack = null, scanner = null } = {}) {
   if (!hijack && !scanner) return null;

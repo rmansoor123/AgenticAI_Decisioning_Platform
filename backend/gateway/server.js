@@ -506,7 +506,7 @@ try {
     // TS-PAY-MODEL; registry 35) through the bootstrap's pack path (mergePacks + registry.register; never overwrites a mode).
     // A failure leaves payments prevention in its shadow fallback.
     try { await registerPaymentsPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[payments] PAYMENTS_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
-    // KYA K2: KYA_PACK (4 policies, all shadow; registry 39). A failure leaves the KYA executor in its shadow fallback.
+    // KYA K2/K3: KYA_PACK (5 policies, all shadow: 4 action policies and the scoring policy TS-KYA-MODEL; registry 40). A failure leaves the KYA executor in its shadow fallback.
     try { await registerKyaPack({ registry: safetyRuntime.registry }); } catch (err) { console.warn(`[kya] KYA_PACK registration failed: ${err?.code || err?.name || 'error'}`); }
     registerApprovalCaseSubscriber({ eventBus: getSafetyEventBus(), getDb: getDbOps });
     const autoDemoter = new AutoDemoter({

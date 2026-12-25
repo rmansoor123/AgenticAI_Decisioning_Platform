@@ -13,12 +13,12 @@ export const HASHER = createKeyedHasher('ab'.repeat(32));
 export const RAW = Object.freeze({ instrument: `cfp_${'k'.repeat(32)}`, issuerRange: '990001', device: `dvk_${'m'.repeat(24)}`, destination: `adr_${'q'.repeat(32)}`, promo: 'SECRETPROMO20', principal: 'BYR-SECRETPERSON' });
 export const purchaseAt = (ms, over = {}) => ({ ts: new Date(ms).toISOString(), instrument: RAW.instrument, issuerRange: RAW.issuerRange, device: RAW.device, destination: RAW.destination, units: 1, resale: false, ...over });
 
-export async function k3World({ store = new MemoryCounterStore(), hasher = HASHER, observer = {}, farms = {}, limits = undefined, settled = true, redis = null, ...k2 } = {}) {
+export async function k3World({ store = new MemoryCounterStore(), hasher = HASHER, observer = {}, farms = {}, limits = undefined, settled = true, redis = null, getSafetyRuntime = undefined, ...k2 } = {}) {
   let k3 = null;
   const w = k2World({ observers: [(rows) => k3?.reputation.onVerification(rows)], ...k2 });
   const registry = new RegistryService({ stores: w.stores, hasher: HASHER, publisher: { registry: async () => {}, request: async () => {} }, getAudit: () => null, kybData: {}, pendingCap: null, clock: w.clock });
   k3 = buildKyaIntelligence({
-    getDb: w.getDb, services: { stores: w.stores, hasher, registry }, verification: w.verification, clock: w.clock, counterLimits: limits, streamSettled: settled, observerOptions: observer, farmOptions: farms, log: (m) => w.logs.push(m),
+    getDb: w.getDb, services: { stores: w.stores, hasher, registry }, verification: w.verification, clock: w.clock, counterLimits: limits, streamSettled: settled, observerOptions: observer, farmOptions: farms, getSafetyRuntime, log: (m) => w.logs.push(m),
     ...(redis ?? { counterStore: store })
   });
   const runtime = { services: { stores: w.stores, verification: w.verification }, intelligence: k3 };

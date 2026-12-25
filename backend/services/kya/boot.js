@@ -9,7 +9,7 @@
 // is off alone: disabled_by_env (KYA_VERIFICATION=false), migration_031_missing, db_probe_failed:<code>, start_failed:<code> or
 // monitor_off. Behaviour and reputation (plan K3) need the verification and migration 032 and are off alone too (the farm job with them): disabled_by_env
 // (KYA_INTELLIGENCE=false), verification_off, migration_032_missing, db_probe_failed:<code> or config_invalid:<code>. Farms are found without Neo4j; their graph
-// needs GRAPH_BACKEND=neo4j. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
+// needs GRAPH_BACKEND=neo4j. The model kya-risk-v1 needs TRITON_URL and its placed file; without them the rows have no score and nothing else changes. Reasons are codes; the hash key, its id, messages and payloads are never logged. Payments, ATO and the safety runtime are untouched.
 import { readFileSync } from 'fs';
 import { resolveKyaHashKey } from './hash-key.js';
 import { KYA_TABLES, KYA_K2_TABLES, isMissingKyaTable, isMissingKyaK2Table } from './tables.js';
@@ -69,8 +69,13 @@ async function start(mine, { env = process.env, log = console.log, ...deps }) {
   const runtime = await compose(mine, { env, ...deps }).catch((err) => offRuntime(`start_failed:${safeErrorCode(err)}`));
   const { coreStatus: core, ingressStatus: ingress, monitorStatus: monitor, verificationStatus: verification, intelligenceStatus: intelligence } = runtime;
   if (!core.enabled) say(`[kya] OFF: ${core.reason}`);
-  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`}; verification ${verification.enabled ? 'on' : `OFF: ${verification.reason}`}; intelligence ${intelligence.enabled ? 'on' : `OFF: ${intelligence.reason}`})`);
+  else say(`[kya] core on (ingress ${ingress.enabled ? 'on' : `OFF: ${ingress.reason}`}; simulator run tags ${runtime.verifier.simRunTags === true ? 'ON: callers may mark their rows as simulated' : 'off'}; replay store ${redisReady(runtime) ? 'redis ready' : 'redis not ready: signed requests answer unverified replay_check_unavailable until it is'}; monitor ${monitor.enabled ? 'on' : `OFF: ${monitor.reason}`}; verification ${verification.enabled ? 'on' : `OFF: ${verification.reason}`}; intelligence ${intelligence.enabled ? `on${modelNote(runtime)}` : `OFF: ${intelligence.reason}`})`);
   return runtime;
+}
+/** Of a running K3: whether checkouts are scored, or why not. */
+function modelNote({ intelligence }) {
+  const model = intelligence?.model?.status();
+  return model ? `, model ${model.enabled ? 'on' : `OFF: ${model.reason}`}` : '';
 }
 
 async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType, getSafetyRuntime = null, getRedis = null, isRedisAvailable = null, loadRedis = () => import('../../shared/common/redis-client.js'), loadServices = () => import('./services.js'), loadIntelligence = () => import('./behaviour/compose.js'), loadNeo4j = () => import('../../graph/neo4j-client.js'), loadConfig = loadIngressConfig, clock = Date.now, stepTimeoutMs = BOOT_STEP_TIMEOUT_MS }) {
@@ -106,7 +111,7 @@ async function compose(mine, { env, getDb, getStreaming, getStreamingBackendType
   // the reputation is built after the verification it listens to
   const observers = [(rows) => runtime.intelligence?.reputation.onVerification(rows)];
   const k2 = buildVerification({ off: k2Off, mod, getDb, services: built.services, getSafetyRuntime: safety, clock, observers });
-  const k3 = await buildIntelligence({ off: k3Off ?? (k2.status.enabled ? null : 'verification_off'), step, env, loadIntelligence, loadNeo4j, getDb, services: built.services, verification: k2.verification, ...redis, clock });
+  const k3 = await buildIntelligence({ off: k3Off ?? (k2.status.enabled ? null : 'verification_off'), step, env, loadIntelligence, loadNeo4j, getDb, services: built.services, verification: k2.verification, ...redis, getSafetyRuntime: safety, clock });
   Object.assign(runtime, { intelligence: k3.intelligence, intelligenceStatus: k3.status });
   Object.assign(runtime, startMonitor(mine, { env, streaming, mod, stores: built.services.stores, verification: k2.verification, settlement: k2.settlement }));
   runtime.verificationStatus = k2.status;
@@ -144,7 +149,7 @@ async function buildIntelligence({ off, step, env, loadIntelligence, loadNeo4j, 
   const none = (reason) => ({ intelligence: null, status: { enabled: false, reason } });
   if (off) return none(off);
   const graph = await graphAccess({ env, step, loadNeo4j });
-  try { return { intelligence: (await step(loadIntelligence)).buildKyaIntelligence({ ...deps, ...graph }), status: { enabled: true, reason: null } }; } catch (err) { return none(`config_invalid:${safeErrorCode(err)}`); }
+  try { return { intelligence: (await step(loadIntelligence)).buildKyaIntelligence({ ...deps, ...graph, env }), status: { enabled: true, reason: null } }; } catch (err) { return none(`config_invalid:${safeErrorCode(err)}`); }
 }
 
 /** The shared Neo4j driver, or why there is none. Opens no session. */

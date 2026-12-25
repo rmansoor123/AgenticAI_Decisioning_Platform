@@ -8,10 +8,13 @@
 //    open ones are done.
 //  * The same checkout again (Payments' retry, a redelivery) shares the work in progress or is answered from its row, as it was
 //    answered the first time: nothing is counted twice.
+//  * The model (plan K3 Task 6) is asked last before the row, only for a row with all its features, and only in the time the answer has
+//    left without MODEL_ROW_MS for the row: it cannot make an answer late. Its request is a read like the others: the checkout
+//    keeps its place until it has ended. Whatever it says or fails to say is on the row and nowhere in the answer.
 // Codes and counts only in the status; no value of a purchase is ever logged.
 import { percentiles } from '../../../agents/core/account-security/stats.js';
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
-import { BEHAVIOUR_VERSION, behaviourFeatures, familyEvidence } from '../../../agents/core/agent-identity/behaviour-features.js';
+import { BEHAVIOUR_VERSION, behaviourFeatures, familyEvidence, toVector } from '../../../agents/core/agent-identity/behaviour-features.js';
 import { baseActionOf, selectKyaActions } from '../actions.js';
 import { blendDecision } from '../model/decision.js';
 import { safeErrorCode } from '../constants.js';
@@ -21,6 +24,8 @@ import { behaviourIdFor } from './ids.js';
 export const OBSERVE_TIMEOUT_MS = 80;
 export const MAX_PENDING = 16;
 export const LATE_MS = 5000;
+/** What the write of the row needs of the answer's time. */
+export const MODEL_ROW_MS = 20;
 const DAY_MS = 24 * 3600e3;
 const LATENCY_WINDOW = 1000;
 const LATE = 'observer_timeout';
@@ -40,10 +45,10 @@ const unavailable = (reason) => ({ status: 'unavailable', reason });
 
 export class BehaviourObserver {
   /** `actionsConfig`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `config`: the behaviour config. `farmIndex`: { activeFarmOf(row) }, asked
-   *  from memory (FarmService). */
-  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex = null, countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
-    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
-    this.flights = new Map();   // behaviour id -> { work, late, startedAt, reads }
+   *  from memory (FarmService). `scorer`: createKyaModelScorer's, or null; `policyMode`: () => the mode of TS-KYA-MODEL. */
+  constructor({ counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex = null, scorer = null, policyMode = () => 'shadow', countersAvailable = () => true, timeoutMs = OBSERVE_TIMEOUT_MS, maxPending = MAX_PENDING, lateMs = LATE_MS, now = () => performance.now() }) {
+    Object.assign(this, { counters, hasher, stores, behaviour, facts, config, actionsConfig, farmIndex, scorer, policyMode, countersAvailable, timeoutMs: assertTimeoutMs(timeoutMs), maxPending, lateMs, now });
+    this.flights = new Map();   // behaviour id -> { work, late, startedAt, answerBy, reads }
     this.stopping = false;
     this.latencies = [];
     this.stats = { observed: 0, ok: 0, partial: 0, unavailable: 0, repeated: 0, timeouts: 0, overloaded: 0, lateRows: 0, failed: 0, codes: {}, lastFailureCode: null };
@@ -71,7 +76,8 @@ export class BehaviourObserver {
       const tell = () => this.counters.arrived?.(input.purchase?.ts);   // of a late one, also when it is not worked on
       if (this.stopping) { tell(); return unavailable('stopped'); }
       if (this.flights.size >= this.maxPending) { tell(); this.stats.overloaded++; return unavailable('observer_overloaded'); }
-      flight = { late: false, told: false, startedAt: this.now(), reads: [] };
+      const startedAt = this.now();
+      flight = { late: false, told: false, startedAt, answerBy: startedAt + waitMs, reads: [] };
       this.flights.set(id, flight);
       flight.work = Promise.resolve().then(() => this._run(id, flight, input)).catch((err) => { if (!flight.told) tell(); return this._failed(err); });
       flight.work.then(() => this._readsDone(flight)).then(() => this.flights.delete(id));
@@ -125,14 +131,26 @@ export class BehaviourObserver {
     if (counted.capped) codes.push('counter_capped');   // that feature is missing; the others stand
     for (const c of codes) this.stats.codes[c] = (this.stats.codes[c] ?? 0) + 1;
     const base = baseActionOf(selectKyaActions(v, { operatorFailures: 0 }, this.actionsConfig));
+    const model = await this._modelOf(raw, codes.length === 0, flight, watch);
     const farm = this.farmIndex?.activeFarmOf(row) ?? null;
-    const mode = 'shadow';   // no policy raises yet: a farm is a would-raise
-    const { would, raised, reasons } = blendDecision({ base, farm, mode });
+    const mode = this.policyMode();
+    const { would, raised, reasons } = blendDecision({ base, model, farm, mode });   // recorded in every mode; the answer does not hold it (ruling S4)
     Object.assign(row, {
       features: usable ? raw : null, families: usable ? familyEvidence(raw, this.config) : null, operatorReputation: known.operatorReputation, codes, featuresVersion: BEHAVIOUR_VERSION,
-      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model: null, farmId: farm?.campaignId ?? null, decision: { base, would, raised, mode, reasons }
+      status: !usable ? 'unavailable' : complete ? 'ok' : 'partial', model, farmId: farm?.campaignId ?? null, decision: { base, would, raised, mode, reasons }
     });
     return this._store(row, flight, until);
+  }
+
+  /** The model's part of the row, or null without a model. `whole`: no feature is missing for a reason the model has not learned from: a count that is
+   *  withheld, failed or capped looks like nothing it was trained on. Never throws. */
+  async _modelOf(raw, whole, flight, watch) {
+    if (!this.scorer) return null;
+    let a;
+    try {
+      a = whole ? await this.scorer.score(toVector(raw), { timeoutMs: flight.answerBy - this.now() - MODEL_ROW_MS, watch }) : this.scorer.skipped('features_incomplete');
+    } catch (err) { this.stats.lastFailureCode = safeErrorCode(err); }
+    return a?.status === 'ok' ? { status: 'ok', score: a.score, band: a.band, version: a.version } : { status: 'unavailable', score: null, band: null, version: this.scorer.version };
   }
 
   /** The row is what a later call for this checkout is answered from, so it says when nobody waited for it any more, also when that

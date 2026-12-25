@@ -1,6 +1,10 @@
 // plan K3 Task 4 (rulings R14, note 9): whatever is wrong with K3 switches off K3 alone, with a code; K1 and K2 go on.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { readFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { pathToFileURL } from 'url';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { findImports, resolveImport } from '../../../agents/core/account-security/__tests__/helpers/import-scan.js';
 import { startKyaServices, stopKyaServices } from '../boot.js';
@@ -8,6 +12,7 @@ import { getKyaRuntime, setKyaRuntime } from '../runtime.js';
 import { KYA_K3_TABLES } from '../k3-tables.js';
 import { createKyaRouter } from '../api.js';
 import { gate, k3World } from './helpers/k3-world.js';
+import { metaOf } from '../model/__tests__/model-helpers.js';
 
 const KEY = 'ab'.repeat(32);
 const streaming = { createConsumerGroup: () => ({ poll: () => [] }), produce: async () => {} };
@@ -21,7 +26,7 @@ async function expectOnlyK3Off(rt, reason) {
   expect([rt.coreStatus.enabled, rt.monitorStatus.enabled, rt.verificationStatus.enabled]).toEqual([true, true, true]);
   expect(rt.intelligenceStatus).toEqual({ enabled: false, reason });
   expect(rt.intelligence).toBeNull();
-  expect([(await status(rt)).reputation, (await status(rt)).farms]).toEqual([null, null]);
+  expect([(await status(rt)).reputation, (await status(rt)).farms, (await status(rt)).model]).toEqual([null, null, null]);
 }
 
 describe('K3 at boot', () => {
@@ -41,6 +46,23 @@ describe('K3 at boot', () => {
       const on = await boot({ env: { GRAPH_BACKEND: 'neo4j' }, loadNeo4j });
       expect((await status(on)).farms).toMatchObject({ failed: 0, graphEnabled: enabled, graphReason: reason });
     }
+  });
+  it('the model: without its file or its address only the status says so; with both it is on, and the policy is read from the safety runtime at call time', async () => {
+    const model = async (env) => { await stopKyaServices({ timeoutMs: 500, log: () => {} }); setKyaRuntime(null); const lines = []; const rt = await boot({ env, log: (m) => lines.push(m) }); return { rt, line: lines.at(-1), shown: (await status(rt)).model }; };
+    const off = await model({});
+    expect([off.rt.intelligenceStatus.enabled, off.rt.intelligence.observer.scorer, off.shown]).toEqual([true, null, { enabled: false, reason: 'triton_url_missing' }]);
+    expect(off.line).toContain('model OFF: triton_url_missing');
+    const dir = mkdtempSync(path.join(tmpdir(), 'kya-boot-model-')); mkdirSync(path.join(dir, '1'));
+    writeFileSync(path.join(dir, '1/model.onnx'), 'onnx'); writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ ...metaOf(), sha256: createHash('sha256').update('onnx').digest('hex') }));
+    let mode = 'shadow'; let build;
+    await stopKyaServices({ timeoutMs: 500, log: () => {} }); setKyaRuntime(null);
+    const rt = await boot({ env: { TRITON_URL: 'http://localhost:8010' }, getSafetyRuntime: () => ({ registry: { get: () => ({ mode }) }, controls: { isKillSwitchOn: () => false } }),
+      loadIntelligence: async () => { const m = await import('../behaviour/compose.js'); return { buildKyaIntelligence: (o) => { build = o; return m.buildKyaIntelligence({ ...o, modelOptions: { dir: pathToFileURL(`${dir}/`) } }); } }; } });
+    expect(build.env.TRITON_URL).toBe('http://localhost:8010');
+    expect((await status(rt)).model).toMatchObject({ enabled: true, reason: null, version: 'kya-risk-v1', scored: 0, breaker: 'closed' });
+    expect(rt.intelligence.observer.policyMode()).toBe('shadow');
+    mode = 'flag'; expect(rt.intelligence.observer.policyMode()).toBe('flag');
+    rmSync(dir, { recursive: true });
   });
   it('a Neo4j module that never loads holds up the boot no longer than a step', async () => {
     const startedAt = performance.now(); const rt = await boot({ env: { GRAPH_BACKEND: 'neo4j' }, loadNeo4j: () => new Promise(() => {}), stepTimeoutMs: 150 });

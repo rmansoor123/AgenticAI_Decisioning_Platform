@@ -22,6 +22,8 @@ export const KYA_K3_HELD_OUT_SEEDS = range(3301, 3306);
 export const KYA_K3_BENCHMARK_SEEDS = range(3701, 3706);
 /** K3 model-serving parity. */
 export const KYA_PARITY_SEED = 3590;
+/** Seen while the simulator and the farm rule were made (K3 Tasks 2b and 3): good for no training, calibration or evaluation. */
+export const KYA_K3_SEEN_SEEDS = Object.freeze([...range(1900, 1959), ...range(2000, 2099), ...range(2180, 2199), ...range(2200, 2239), ...range(2300, 2339)]);
 /** K3 on the real stack and the CLI smoke: the kept live run, the integration suite, the smoke. */
 export const KYA_K3_SEEDS = Object.freeze({ live: 3060, integration: 3063, smoke: 9331 });
 export const KYA_EVAL_ANCHOR = '2026-12-21T12:00:00.000Z';

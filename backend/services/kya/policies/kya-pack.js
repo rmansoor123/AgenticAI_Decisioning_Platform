@@ -5,6 +5,7 @@
  * content policies: no engine.check() call uses their checkpoint ('kya_action') or content type ('agent_checkout'), so no
  * detector, verdict or paid call runs for them. The registry serves their mode, version history, promotion gates and audit;
  * the executor (services/kya/executor.js) does what the mode says. Promotions are the user's.
+ * K3 adds a fifth row, TS-KYA-MODEL: a policy of the scoring, not an action, so it is in none of the lists the executor uses.
  */
 export const KYA_ACTION_CHECKPOINT = 'kya_action';
 export const KYA_CONTENT_TYPE = 'agent_checkout';
@@ -35,4 +36,12 @@ export const KYA_POLICIES = Object.freeze([
   }
 ].map(p => Object.freeze(p)));
 
-export const KYA_PACK = Object.freeze({ name: 'kya', policies: KYA_POLICIES, detectors: Object.freeze({}) });
+/** Plan K3 (rulings R6, S4): its mode decides what the blend of farm and model writes on a behaviour row (model/decision.js). */
+export const KYA_MODEL_POLICY_ID = 'TS-KYA-MODEL';
+export const KYA_MODEL_POLICY = Object.freeze({
+  ...base, policyId: KYA_MODEL_POLICY_ID, name: 'KYA farm and model blend (kya-risk-v1)', action: 'model_blend', automaticAtBlock: false, scope: scope(),
+  description: 'Record that an allowed agent checkout should be confirmed by its principal, because it belongs to an active farm or kya-risk-v1 scores it grey. Promoting it adds no enforcement yet: the result is only recorded.',
+  constitution: 'Scoring policy (neither a content policy nor an action). A farm or a grey model score can turn allow into step-up and changes nothing else: it never lowers an action and never causes a review or a refusal. In shadow, draft or retired, with the kill switch on or an unreadable mode, the behaviour row says what would have been raised; at flag, escalate or block it says that it was raised. In every mode this is a record made after the checkout was handed over, so a promotion adds no enforcement and no checkout is stepped up. Without a model the farm alone counts.'
+});
+
+export const KYA_PACK = Object.freeze({ name: 'kya', policies: Object.freeze([...KYA_POLICIES, KYA_MODEL_POLICY]), detectors: Object.freeze({}) });
