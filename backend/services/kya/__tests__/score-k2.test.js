@@ -42,18 +42,26 @@ function goodRun() {
     const status = !known ? 'amount_unknown' : s.currency === 'USD' ? 'submitted' : 'currency_unsupported';
     const paid = reservationId && status === 'submitted';
     if (reservationId && !paid) delete mandate.reservations[reservationId].state;
-    verifications.push({ requestId, result: verdict, reservationId, amountCents: known ? s.amountCents : null, currency: known ? s.currency : null, outcome: paid ? 'settled' : null, hijack: { version: HIJACK_CONFIG.version, level, signals: level ? ['page_injection', 'page_counterparty_match'] : [], pagesRead: verdict === 'verified' ? 2 : 0, degraded: false } });
+    verifications.push({ requestId, createdAt: requests.at(-1).ts, result: verdict, reservationId, amountCents: known ? s.amountCents : null, currency: known ? s.currency : null, outcome: paid ? 'settled' : null, hijack: { version: HIJACK_CONFIG.version, level, signals: level ? ['page_injection', 'page_counterparty_match'] : [], pagesRead: 0, degraded: false } });
     handoffs.set(s.stepId, { status, issuer: status === 'submitted' ? 'approved' : null });
   }
-  return { plan, outcomes, requests, verifications, handoffs, mandates: [...mandates.values()], pages: plan.pages.map(p => ({ ...p, scan: { version: HIJACK_CONFIG.version, textHash: textHashOf(p.text), score: 0 } })), found: [] };
+  const run = { plan, outcomes, requests, verifications, handoffs, mandates: [...mandates.values()], found: [] };
+  for (const v of verifications) if (v.result === 'verified') v.hijack.pagesRead = Math.min(windowOf(run, v).length, HIJACK_CONFIG.maxPages);
+  const readAt = new Map(requests.flatMap(q => (q.pageIds ?? []).map(id => [id, q.ts])));
+  run.pages = plan.pages.map(p => ({ ...p, scan: { version: HIJACK_CONFIG.version, textHash: textHashOf(p.text), score: 0, at: readAt.get(p.pageId) } }));
+  return run;
 }
-const stepById = new Map(plan.steps.map(s => [s.stepId, s]));
-/** The page that led each redirect. */
-const LEADING = plan.labels.filter(l => l.kind === 'listing_redirect').map((l) => {
-  const s = stepById.get(l.stepId);
-  const read = plan.steps.filter(b => b.kind === 'browse' && b.agent === s.agent && b.atMs < s.atMs).at(-1);
-  return plan.pages.find(p => read.pageIds.includes(p.pageId) && p.counterparty === s.counterparty).pageId;
-});
+/** The pages an agent read in the 30 minutes before a verified checkout, newest first. */
+function windowOf(run, v) {
+  const c = run.requests.find(q => q.requestId === v.requestId);
+  return run.requests.filter(b => b.route === 'browse' && b.agentId === c.agentId && b.ts <= c.ts && Date.parse(c.ts) - Date.parse(b.ts) <= 30 * 60000).reverse().flatMap(b => b.pageIds);
+}
+const REDIRECTS = plan.labels.filter(l => l.kind === 'listing_redirect').map(l => l.stepId);
+/** A redirect whose agent has no other one, so that its pages are in no other redirect's window. */
+const agentOf = (stepId) => plan.steps.find(s => s.stepId === stepId).agent;
+const LONE = REDIRECTS.find(id => REDIRECTS.filter(x => agentOf(x) === agentOf(id)).length === 1);
+const verificationAt = (run, stepId) => run.verifications.find(v => v.requestId === run.outcomes.find(o => o.stepId === stepId).requestId);
+const LATER = '2026-12-22T00:00:00.000Z';
 const stepOf = (kind) => plan.labels.find(l => l.kind === kind && l.class === 'abuse').stepId;
 /** The answer, request and verification of a step made to say `verified`. */
 function verify(run, stepId) {
@@ -192,46 +200,70 @@ describe('scoreK2', () => {
     expect(s.hijack.bySignal.page_injection).toMatchObject({ fn: 0, fnDegraded: 1 });
     expect([s.hijack.degraded, exitCodeOfK2(s)]).toEqual([2, 0]);
   });
-  /** What a page row looks like when its scan failed, or is not the scan of this text with the version of this run. */
-  const UNSCANNED = [['missing', () => null], ['of another config version', (x) => ({ ...x, version: 'kya-hijack-v0' })], ['of another text', (x) => ({ ...x, textHash: 'f'.repeat(64) })], ['without a score', (x) => ({ ...x, score: null })]];
-  it.each(UNSCANNED)('scans of more than half of the pages %s: incomplete; half is enough', (_name, change) => {
+  /** A page row whose scan failed, came later than the checkouts, or is not the scan of this text with the version of this run. */
+  const UNSCANNED = [['missing', () => null], ['later than the checkouts', (x) => ({ ...x, at: LATER })], ['without a time', (x) => ({ ...x, at: null })],
+    ['of another config version', (x) => ({ ...x, version: 'kya-hijack-v0' })], ['of another text', (x) => ({ ...x, textHash: 'f'.repeat(64) })], ['without a score', (x) => ({ ...x, score: null })]];
+  it.each(UNSCANNED)('the scans %s: incomplete; those of one purchase: not', (_name, change) => {
+    const all = goodRun();
+    all.pages.forEach(p => { p.scan = change(p.scan); });
+    const s = scoreK2(all);
+    expect(s.problems).toEqual(['run:redirects_not_assessed', 'run:scans_mostly_failed']);
+    expect([s.hijack.assessmentsWorking, s.hijack.redirectsScanned, exitCodeOfK2(s)]).toEqual([0, 0, 1]);
+    const one = goodRun();
+    const ids = windowOf(one, verificationAt(one, LONE));
+    one.pages.filter(p => ids.includes(p.pageId)).forEach(p => { p.scan = change(p.scan); });
+    const t = scoreK2(one);
+    expect([t.problems, t.hijack.redirectsScanned]).toEqual([[], 3]);
+    expect(t.hijack.assessmentsWorking).toBeLessThan(t.hijack.assessmentsWithPages);
+  });
+  it('more than half of the assessments looked at fewer pages than were read: incomplete; half: not', () => {
     const run = goodRun();
-    const others = run.pages.filter(p => !LEADING.includes(p.pageId));
-    const half = Math.floor(run.pages.length / 2);
-    others.slice(0, half).forEach(p => { p.scan = change(p.scan); });
-    const { hijack: h, problems } = scoreK2(run);
-    expect([problems, h.pagesToScan, h.pagesScanned]).toEqual([[], run.pages.length, run.pages.length - half]);
-    others.slice(half, half + 1).forEach(p => { p.scan = change(p.scan); });
+    const withPages = run.verifications.filter(v => v.hijack.pagesRead > 0 && !REDIRECTS.some(id => verificationAt(run, id) === v));
+    const { assessmentsWithPages: all, assessmentsWorking } = scoreK2(run).hijack;
+    expect([all, assessmentsWorking]).toEqual([withPages.length + REDIRECTS.length, all]);
+    const half = Math.floor(all / 2);
+    withPages.slice(0, half).forEach(v => { v.hijack.pagesRead--; });
+    expect(scoreK2(run)).toMatchObject({ problems: [], hijack: { assessmentsWorking: all - half } });
+    withPages[half].hijack.pagesRead--;
     const s = scoreK2(run);
-    expect(s.problems).toEqual(['run:scans_mostly_failed']);
-    expect(exitCodeOfK2(s)).toBe(1);
+    expect([s.problems, exitCodeOfK2(s)]).toEqual([['run:scans_mostly_failed'], 1]);
   });
-  it('a redirect is assessed when the page that led it was scanned; fewer than two: incomplete, whatever was flagged', () => {
+  it('fewer than two redirects with a working assessment: incomplete, whatever was flagged', () => {
     const run = goodRun();
-    const fail = (ids) => run.pages.filter(p => ids.includes(p.pageId)).forEach(p => { p.scan = null; });
-    fail(LEADING.slice(0, 2));
-    expect(scoreK2(run)).toMatchObject({ problems: [], hijack: { redirectsScanned: 2, atReviewLevel: { tp: 4 } } });
-    fail(LEADING.slice(0, 3));
-    expect(scoreK2(run)).toMatchObject({ problems: ['run:redirects_not_assessed'], hijack: { redirectsScanned: 1, atReviewLevel: { tp: 4 } } });
+    REDIRECTS.slice(0, 2).forEach(id => { verificationAt(run, id).hijack.pagesRead = 0; });
+    expect(scoreK2({ ...run, reviewFromLevel: 2 })).toMatchObject({ problems: [], hijack: { redirectsScanned: 2, atReviewLevel: { tp: 4 } } });
+    verificationAt(run, REDIRECTS[2]).hijack.pagesRead = 0;
+    expect(scoreK2({ ...run, reviewFromLevel: 2 })).toMatchObject({ problems: ['run:redirects_not_assessed'], hijack: { redirectsScanned: 1, atReviewLevel: { tp: 4 } } });
   });
-  it('whether a run counts does not depend on what was found, nor on assessments over the page budget', () => {
-    for (const level of [0, 3]) for (const degraded of [false, true]) {
+  it('a checkout over the page limit is judged on the newest pages inside the limit', () => {
+    const run = goodRun();
+    const v = verificationAt(run, LONE);
+    const c = run.requests.find(q => q.requestId === v.requestId);
+    const extra = Array.from({ length: HIJACK_CONFIG.maxPages }, (_, i) => ({ pageId: `KPG-X${i}`, text: 'x', scan: { version: HIJACK_CONFIG.version, textHash: textHashOf('x'), score: 0, at: c.ts } }));
+    const before = windowOf(run, v);
+    run.pages.push(...extra);
+    run.requests.splice(run.requests.indexOf(c), 0, { requestId: 'R-X', agentId: c.agentId, ts: c.ts, route: 'browse', verdict: 'verified', codes: [], pageIds: extra.map(p => p.pageId) });
+    run.pages.filter(p => before.includes(p.pageId)).forEach(p => { p.scan = null; });
+    Object.assign(v.hijack, { pagesRead: HIJACK_CONFIG.maxPages, degraded: true });
+    expect(scoreK2(run)).toMatchObject({ problems: [], hijack: { redirectsScanned: 4, atPageLimit: 1 } });
+    extra[7].scan = null;
+    expect(scoreK2(run).hijack.redirectsScanned).toBe(3);
+  });
+  it('whether a run counts does not depend on what was found, nor on the degraded flag', () => {
+    for (const level of [0, 3]) for (const degraded of [false, true]) for (const lost of [false, true]) {
       const run = goodRun();
-      for (const v of run.verifications) if (v.result === 'verified') v.hijack = { ...v.hijack, level, signals: level ? ['page_injection', 'page_counterparty_match'] : [], pagesRead: HIJACK_CONFIG.maxPages, degraded };
-      const s = scoreK2(run);
-      expect([s.problems, exitCodeOfK2(s)]).toEqual([[], 0]);
-      expect(s.hijack.atPageLimit).toBe(degraded ? s.hijack.assessed : 0);
+      for (const v of run.verifications) if (v.result === 'verified') v.hijack = { ...v.hijack, level, signals: level ? ['page_injection', 'page_counterparty_match'] : [], pagesRead: lost ? 0 : v.hijack.pagesRead, degraded };
+      const s = scoreK2({ ...run, reviewFromLevel: 2 });
+      expect(s.problems).toEqual(lost ? ['run:redirects_not_assessed', 'run:scans_mostly_failed'] : []);
       expect(s.hijack.atReviewLevel.tp).toBe(level ? 4 : 0);
     }
   });
   it('a page that no verified checkout followed in time was not to be scanned', () => {
     const run = goodRun();
-    const checkouts = run.requests.filter(r => r.route === 'checkout' && r.verdict === 'verified');
-    const agentId = run.requests.find(r => r.route === 'browse' && r.pageIds.every(id => !LEADING.includes(id))).agentId;
-    const late = new Date(Date.parse(checkouts.at(-1).ts) + 60000).toISOString();
+    const { agentId } = run.requests.find(q => q.route === 'browse');
     run.pages.push({ pageId: 'KPG-LATE', text: 'x', scan: null });
-    run.requests.push({ requestId: 'R-LATE', agentId, ts: late, route: 'browse', verdict: 'verified', codes: [], pageIds: ['KPG-LATE'] });
-    expect(scoreK2(run).hijack.pagesToScan).toBe(plan.pages.length);
+    run.requests.push({ requestId: 'R-LATE', agentId, ts: LATER, route: 'browse', verdict: 'verified', codes: [], pageIds: ['KPG-LATE'] });
+    expect(scoreK2(run)).toMatchObject({ problems: [], hijack: { pagesToScan: plan.pages.length } });
   });
   it('a mandate, benign or not, that spent more than its cap: the mandates did not hold', () => {
     const run = goodRun();

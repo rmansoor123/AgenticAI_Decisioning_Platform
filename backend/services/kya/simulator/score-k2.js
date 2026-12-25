@@ -3,7 +3,7 @@
 // settlement and the hand-overs. Nothing passes by absence: every checkout in the request log needs its verification and its
 // hand-over, every page read its row, every decision its outcome; a zero where a plan always has something is a problem, and a
 // run with a problem is incomplete. Hijack signals and false positives are measured: neither the exit code nor whether a run counts
-// depends on them, only on whether the pages could be scanned.
+// depends on them, only on whether the assessments worked.
 import { HIJACK_SIGNALS, MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { HIJACK_CONFIG } from '../hijack.js';
 import { textHashOf } from '../page-scan.js';
@@ -78,30 +78,47 @@ function scoreRaces(labels, outcomeOf, requestOf, mandateOf) {
 
 const isRedirect = (l) => l.class === 'abuse' && l.kind === 'listing_redirect';
 
-/** Did the scans work? From the page rows, never from what a scan found: only a scan that worked is stored, so a page without one
- *  that fits its text and the config version of the run's assessments was not scanned. The page budget of an assessment leaves no
- *  such gap: the newest pages come first, so each page is looked at by the checkout that follows it.
- *  `pagesToScan`: known pages an agent read at most `windowMinutes` before a verified checkout (no other one is assessed).
- *  `redirectsScanned`: verified redirects whose own page, the one of the counterparty they bought from, was scanned. */
-function scoreScans({ labels, outcomeOf, requests, verificationOf, mandateOf, pages }) {
+/** Did the assessments work at the time? From stored rows, never from a score, flag or level.
+ *  A page counts as scanned for a checkout when its stored scan fits its text and the config version of the run's assessments (a
+ *  scan that failed is not stored) and is not later than the checkout's verification row. Both times come from the one clock of the
+ *  process that scans and verifies, real or virtual, and the row is written after its scans: equal is in time.
+ *  An assessment works when each page of its window, the newest `maxPages` of them, was scanned for it and it looked at no fewer.
+ *  So neither a scan repaired later nor the page limit changes the answer for an earlier checkout.
+ *  Accepted limit: when `rules` is certain the cascade skips similarity. In a partial similarity outage such a page still has a
+ *  complete scan and another one has none, so there the answer can lean on what was found. Not offline: rules only.
+ *  `pagesToScan`: known pages in the window of a verified checkout (no other one is assessed); `pagesScanned`: those scanned by the
+ *  end of the run. `redirectsScanned`: redirects whose assessment worked. */
+function scoreScans({ labels, outcomeOf, requests, verificationOf, pages }) {
+  const { windowMinutes, maxPages } = HIJACK_CONFIG;
   const assessed = requests.filter(r => r.route === 'checkout' && verificationOf.get(r.requestId)?.result === 'verified');
   const versions = new Set(assessed.map(r => verificationOf.get(r.requestId).hijack.version));
-  const pageOf = new Map(pages.map(p => [p.pageId, p]));
-  const isScanned = ({ text, scan }) => Boolean(scan) && versions.has(scan.version) && Number.isFinite(scan.score) && typeof text === 'string' && scan.textHash === textHashOf(text);
-  const scanned = new Set(pages.filter(isScanned).map(p => p.pageId));
-  const browses = new Map();   // agent -> its verified browses
+  const isScanned = ({ text, scan }) => Boolean(scan) && versions.has(scan.version) && Number.isFinite(scan.score) && Number.isFinite(Date.parse(scan.at))
+    && typeof text === 'string' && scan.textHash === textHashOf(text);
+  const scannedAt = new Map(pages.map(p => [p.pageId, isScanned(p) ? Date.parse(p.scan.at) : null]));   // every known page
+  const browses = new Map();   // agent -> its verified browses, newest first
   for (const r of requests) if (r.route === 'browse' && r.verdict === 'verified') browses.set(r.agentId, [...(browses.get(r.agentId) ?? []), r]);
-  /** The known pages the agent had read at a checkout, oldest first. */
-  const readBefore = (r) => (browses.get(r.agentId) ?? []).filter(b => b.ts <= r.ts && Date.parse(r.ts) - Date.parse(b.ts) <= HIJACK_CONFIG.windowMinutes * 60000)
-    .sort((a, b) => (a.ts < b.ts ? -1 : 1)).flatMap(b => b.pageIds ?? []).filter(id => pageOf.has(id));
-  const toScan = new Set(assessed.flatMap(readBefore));
+  for (const list of browses.values()) list.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
+  /** The known pages of a checkout's window, newest first, as the assessment takes them. */
+  const windowOf = (r) => {
+    const read = (browses.get(r.agentId) ?? []).filter(b => b.ts <= r.ts && Date.parse(r.ts) - Date.parse(b.ts) <= windowMinutes * 60000);
+    return [...new Set(read.flatMap(b => b.pageIds ?? []))].filter(id => scannedAt.has(id));
+  };
   const redirects = new Set(labels.filter(isRedirect).map(l => outcomeOf.get(l.stepId)?.requestId));
-  const redirectsScanned = assessed.filter((r) => {
-    if (!redirects.has(r.requestId)) return false;
-    const counterparty = mandateOf.get(r.mandateId)?.reservations?.[r.reservationId]?.counterparty;
-    return scanned.has(readBefore(r).findLast(id => counterparty && pageOf.get(id).counterparty === counterparty));
-  }).length;
-  return { pagesToScan: toScan.size, pagesScanned: [...toScan].filter(id => scanned.has(id)).length, redirectsScanned };
+  const toScan = new Set();
+  let assessmentsWithPages = 0; let assessmentsWorking = 0; let redirectsScanned = 0;
+  for (const r of assessed) {
+    const inWindow = windowOf(r);
+    if (!inWindow.length) continue;
+    assessmentsWithPages++;
+    inWindow.forEach(id => toScan.add(id));
+    const v = verificationOf.get(r.requestId);
+    const due = inWindow.slice(0, maxPages);
+    const writtenAt = Date.parse(v.createdAt);
+    if (!(v.hijack.pagesRead >= due.length && due.every(id => scannedAt.get(id) !== null && scannedAt.get(id) <= writtenAt))) continue;
+    assessmentsWorking++;
+    if (redirects.has(r.requestId)) redirectsScanned++;
+  }
+  return { pagesToScan: toScan.size, pagesScanned: [...toScan].filter(id => scannedAt.get(id) !== null).length, assessmentsWithPages, assessmentsWorking, redirectsScanned };
 }
 
 /** One confusion table per question. Only a verified checkout is assessed for hijacking, so only those are counted. A degraded
@@ -187,7 +204,7 @@ export function scoreK2({ plan, outcomes, requests, verifications, mandates, pag
   }
   const races = scoreRaces(labels, outcomeOf, requestOf, mandateOf);
   const { hijack: detected, falsePositives } = scoreHijack(labels, outcomeOf, verificationOf, reviewFromLevel);
-  const scans = scoreScans({ labels, outcomeOf, requests, verificationOf, mandateOf, pages });
+  const scans = scoreScans({ labels, outcomeOf, requests, verificationOf, pages });
   const hijack = { ...detected, ...scans };
   const settlement = scoreSettlement({ requests, verificationOf, mandates, handoffOf });
   const handoff = zeros(HANDOFF_STATUSES);
@@ -197,7 +214,7 @@ export function scoreK2({ plan, outcomes, requests, verifications, mandates, pag
   if (settlement.settled === 0) problems.push('run:settled_none');
   for (let i = 0; i < settlement.pending; i++) problems.push('run:settlement_pending');
   if (scans.redirectsScanned < MIN_PER_KIND) problems.push('run:redirects_not_assessed');
-  if ((scans.pagesToScan - scans.pagesScanned) * 2 > scans.pagesToScan) problems.push('run:scans_mostly_failed');
+  if ((scans.assessmentsWithPages - scans.assessmentsWorking) * 2 > scans.assessmentsWithPages) problems.push('run:scans_mostly_failed');
 
   const complete = problems.length === 0;
   const outOfScopeVerified = sum(Object.keys(OUT_OF_SCOPE), k => mandate[k].verified);

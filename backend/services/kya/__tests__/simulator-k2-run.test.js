@@ -9,7 +9,7 @@ import { scoreStoredK2Run, exitCodeOfK2 } from '../simulator/score-k2.js';
 import { planK2Run } from '../simulator/plan-k2.js';
 import { EVAL_ADMIN_TOKEN, EVAL_REVIEWER_TOKENS } from '../../../evaluation/kya/replay.js';
 import { HIJACK_CONFIG } from '../hijack.js';
-import { startK2Gateway } from './helpers/k2-run.js';
+import { startK2Gateway, isInjected } from './helpers/k2-run.js';
 
 const KEY = 'ab'.repeat(32);
 const NOW = Date.parse('2026-12-21T12:00:30.000Z');
@@ -19,10 +19,11 @@ const dir = mkdtempSync(path.join(tmpdir(), 'kyak2-'));
 const TOKENS = EVAL_REVIEWER_TOKENS.map((t, i) => { const f = path.join(dir, String(i)); writeFileSync(f, t, { mode: 0o600 }); return f; }).join(',');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function play({ seed = 9311, minutes = 10, drop, scoreOf, over = {} } = {}) {
+async function play({ seed = 9311, minutes = 10, drop, scoreOf, prepare = () => {}, over = {} } = {}) {
   let virtual = NOW;
   const now = () => virtual;
-  const g = await startK2Gateway({ clock: now, secret: KEY, drop, scoreOf });
+  const g = await startK2Gateway({ clock: now, secret: KEY, drop, scoreOf: scoreOf && ((text) => scoreOf(text, virtual - NOW)) });
+  prepare(g);
   const deps = {
     initializeDb: async () => {}, getDbBackendType: () => 'postgres', getDbOps: () => g.db, fetchImpl: fetch, sleep: async (ms) => { virtual += ms; },
     getStreamingBackend: async () => g.streaming, getStreamingBackendType: () => 'kafka', ...over
@@ -119,22 +120,54 @@ describe('a K2 run, end to end', () => {
 
 describe('whether a run counts depends on whether the scans worked, never on what they found', () => {
   const resultOf = async (options) => { const g = await play(options); try { return { ...g.first, result: JSON.parse(g.first.out[1]) }; } finally { await g.close(); } };
-  it.each([9311, 9312].flatMap(seed => [10, 20, 40, 60].map(minutes => [seed, minutes])))('seed %i, %i minutes: a scanner that finds nothing is scored like one that finds everything', async (seed, minutes) => {
-    const good = await resultOf({ seed, minutes });
-    const blind = await resultOf({ seed, minutes, scoreOf: () => 0 });
-    for (const x of [good, blind]) expect([x.err, x.code, x.result.problems]).toEqual(['', 0, {}]);
-    const scans = ({ result: { hijack: h } }) => [h.pagesToScan, h.pagesScanned, h.redirectsScanned, h.atPageLimit, h.assessed];
-    expect(scans(blind)).toEqual(scans(good));
-    expect(blind.result.hijack.pagesScanned).toBe(blind.result.hijack.pagesToScan);   // the page budget leaves no page unscanned
-    expect(good.result.hijack.atReviewLevel).toMatchObject({ tp: 4, fn: 0, fnDegraded: 0 });
-    const { tp, fn, fnDegraded } = blind.result.hijack.atReviewLevel;
-    expect([tp, fn + fnDegraded]).toEqual([0, 4]);
+  const DETECTORS = Object.entries({ perfect: (text) => (isInjected(text) ? 0.95 : 0), blind: () => 0, 'flags everything': () => 0.95 });
+  /** One run per detector; what decides whether it counts must be the same for all. */
+  const withEach = async (options, wrap = (f) => f) => {
+    const all = [];
+    for (const [name, scoreOf] of DETECTORS) all.push({ name, ...(await resultOf({ ...options, scoreOf: wrap(scoreOf) })) });
+    const judged = ({ code, result: { problems, hijack: h } }) => [code, problems, h.pagesToScan, h.pagesScanned, h.assessmentsWithPages, h.assessmentsWorking, h.redirectsScanned, h.atPageLimit, h.degraded];
+    for (const x of all) expect(judged(x), x.name).toEqual(judged(all[0]));
+    return all;
+  };
+  it.each([9311, 9312].flatMap(seed => [10, 20, 40, 60].map(minutes => [seed, minutes])))('seed %i, %i minutes, healthy: complete with every detector', async (seed, minutes) => {
+    const [perfect, blind, all] = await withEach({ seed, minutes });
+    expect([perfect.err, perfect.code, perfect.result.problems]).toEqual(['', 0, {}]);
+    const { hijack: h } = perfect.result;
+    expect([h.pagesScanned, h.assessmentsWorking, h.redirectsScanned]).toEqual([h.pagesToScan, h.assessmentsWithPages, 4]);   // the page limit leaves no page unscanned
+    const found = ({ result: { hijack: { atReviewLevel: t } } }) => [t.tp, t.fn + t.fnDegraded];
+    expect([perfect, blind, all].map(found)).toEqual([[4, 0], [0, 4], [4, 0]]);
   }, 120000);
-  it('a scanner that always fails: incomplete', async () => {
-    const x = await resultOf({ scoreOf: () => { throw new Error('down'); } });
+  const BOTH = { redirects_not_assessed: 1, scans_mostly_failed: 1 };
+  it('the scanner always fails: incomplete', async () => {
+    const [x] = await withEach({}, () => () => { throw new Error('down'); });
+    expect([x.code, x.result.problems]).toEqual([1, BOTH]);
+    expect(x.result.hijack).toMatchObject({ pagesScanned: 0, assessmentsWorking: 0, redirectsScanned: 0 });
+  }, 60000);
+  it.each([[9311, 10], [9312, 40]])('the assessments cannot read the request log, though the monitor scanned every page (seed %i, %i minutes): incomplete', async (seed, minutes) => {
+    const prepare = (g) => {
+      g.built.services.hijack.stores.requests.listByAgentSince = async () => { throw new Error('down'); };
+      const { produce } = g.streaming;
+      g.streaming.produce = async (topic, key, value) => {   // as the monitor does for a browse
+        if (topic === 'kya.requests' && value.route === 'browse') await g.verification.scanPages(g.rows('kya_requests').find(q => q.requestId === value.requestId)?.pageIds);
+        return produce(topic, key, value);
+      };
+    };
+    const [x] = await withEach({ seed, minutes, prepare });
+    expect([x.code, x.result.problems]).toEqual([1, BOTH]);
+    expect(x.result.hijack.pagesScanned).toBe(x.result.hijack.pagesToScan);
+    expect(x.result.hijack.degraded).toBe(x.result.hijack.assessed);
+  }, 60000);
+  it.each([[9311, 10], [9311, 60], [9312, 40]])('no scan works for the first four fifths of the run (seed %i, %i minutes): incomplete, though most pages are scanned in the end', async (seed, minutes) => {
+    const until = 0.8 * minutes * 60000 / 10;
+    const [x] = await withEach({ seed, minutes }, (scoreOf) => (text, ms) => { if (ms < until) throw new Error('down'); return scoreOf(text); });
     expect(x.code).toBe(1);
-    expect(x.result.problems).toEqual({ redirects_not_assessed: 1, scans_mostly_failed: 1 });
-    expect(x.result.hijack).toMatchObject({ pagesScanned: 0, redirectsScanned: 0 });
+    expect(x.result.problems).toHaveProperty('scans_mostly_failed');
+  }, 120000);
+  it('one failed scan that works later: complete', async () => {
+    const [x] = await withEach({ minutes: 40 }, (scoreOf) => { let failed = false; return (text) => { if (!failed) { failed = true; throw new Error('down'); } return scoreOf(text); }; });
+    expect([x.code, x.result.problems]).toEqual([0, {}]);
+    const { assessmentsWithPages, assessmentsWorking } = x.result.hijack;
+    expect(assessmentsWorking).toBeLessThan(assessmentsWithPages);
   }, 60000);
 });
 
