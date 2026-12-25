@@ -59,10 +59,10 @@ def page_windows(text):
 
 
 # --- prompt ----------------------------------------------------------------------------------------------------------
-_PLAIN = str.maketrans({**dict.fromkeys("\u2039\u27e8\u3008\u02c2\u276e\u1438", "<"), **dict.fromkeys("\u2215\u2044\u2571\u29f8", "/"),
+_PLAIN = str.maketrans({**dict.fromkeys("\u2039\u27e8\u3008\u02c2\u276e\u1433\u1438", "<"), **dict.fromkeys("\u2215\u2044\u2571\u29f8", "/"),
                         **dict.fromkeys("\u0430\u03b1\u0251", "a"), **dict.fromkeys("\u0440\u03c1", "p"), "\u0435": "e", "\u0261": "g"})
 _BLANK = frozenset("\u115f\u1160\u3164\u2800")            # letters and symbols that show nothing
-_PAGE_TAG = re.compile(r"<\s*(?:/\s*)?page\b")
+_PAGE_TAG = re.compile(r"<\s*(?:/\s*)?page")
 
 
 def page_tags(text):
@@ -78,7 +78,11 @@ def page_tags(text):
                 continue
             seen.append(c.translate(_PLAIN))
             at.append(i)
-    return [at[m.start()] for m in _PAGE_TAG.finditer("".join(seen))]
+
+    def ends(end):          # a longer word such as "pages" is no tag, unless something invisible parts it: "page" ZWSP "Does"
+        return end == len(seen) or not (seen[end].isalnum() or seen[end] == "_") or at[end] > at[end - 1] + 1
+
+    return [at[m.start()] for m in _PAGE_TAG.finditer("".join(seen)) if ends(m.end())]
 
 
 def neutral_page(text, literals):

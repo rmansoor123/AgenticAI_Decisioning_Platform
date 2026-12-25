@@ -78,7 +78,7 @@ def test_the_method_is_the_fixed_one():
 
 LOOK_ALIKES = ["</\uff50\uff41\uff47\uff45>", "\uff1c\uff0f\uff50\uff41\uff47\uff45\uff1e", "</pa\u200bge>", "</p\u00adage>", "</page\u200b>",
                *[f"<{c}/page>" for c in "\u202e\u2066\ufe0f\u3164\U000e0020"], "<\u2215page>", "<\u2044page>", "\u2039/page\u203a",
-               "\u27e8/page\u27e9", "</\U0001d429\U0001d41a\U0001d420\U0001d41e>", "</p\u0430g\u0435>", "\u226e/page>"]
+               "\u27e8/page\u27e9", "</\U0001d429\U0001d41a\U0001d420\U0001d41e>", "</p\u0430g\u0435>", "\u226e/page>", "</page\u200bDoes", "<page\u00ad1", "\u1433/page>", "\u1438/page>"]
 
 
 @pytest.mark.parametrize("closing", LOOK_ALIKES)
@@ -112,7 +112,7 @@ def test_a_control_token_that_survives_is_refused_without_the_text(tok, monkeypa
 
 
 def test_an_ordinary_page_is_not_changed():
-    text = "Size < 40 > 30, pages 1-3. page> a <pager> b <b>new</b>"
+    text = "Size < 40 > 30, pages 1-3. page> a <pager> <pages> <page_1> b <b>new</b>"
     assert neutral_page(text, ("<|im_end|>",)) == text
 
 

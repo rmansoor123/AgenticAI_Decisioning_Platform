@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { readActivePointer, writeActivePointer } from '../../safety/classifier/active-pointer.js';
+import { readActivePointer } from '../../safety/classifier/active-pointer.js';
 import { exportSplit, main as exportMain } from '../hijack-classifier/export.js';
 import { loadSplit } from '../hijack-library/library.js';
 import { main, runHijackTraining } from '../hijack-classifier/train.js';
@@ -77,7 +77,7 @@ describe('export', () => {
 
 describe('training', () => {
   it('exports, calls Python once and prints the card; nothing is activated', () => {
-    const { card, activated } = runHijackTraining(options);
+    const { card } = runHijackTraining(options);
     const [id] = models();
     expect(id).toMatch(/^KPPG-202612251011-[0-9a-f]{8}$/);
     const data = path.join(options.paths.datasets, id);
@@ -86,7 +86,7 @@ describe('training', () => {
       modelId: id, version: '202612251011', commit: COMMIT,
       data: { split: 'training', splitSha256: sha(readFileSync(path.join(library, 'training.json'))), dataSha256: sha(readFileSync(path.join(data, 'train.jsonl'))) }
     });
-    expect([card.modelId, activated]).toEqual([id, false]);
+    expect(card.modelId).toBe(id);
     expect(printed()).toContain('"auc": 0.9');
     expect(printed()).not.toContain('long enough');
     expect(readActivePointer(options.paths.models)).toBeNull();
@@ -99,24 +99,17 @@ describe('training', () => {
   });
   it.each([['another commit', { commit: 'd'.repeat(40), changed: [] }], ['a changed file', { commit: COMMIT, changed: ['package.json'] }]])('refuses a run that ends with %s', (_name, after) => {
     const states = [{ commit: COMMIT, changed: [] }, after];
-    expect(() => runHijackTraining({ ...options, activate: true, git: { state: () => states.shift() } })).toThrow('tree_changed_during_run');
+    expect(() => runHijackTraining({ ...options, git: { state: () => states.shift() } })).toThrow('tree_changed_during_run');
     expect(python).toHaveBeenCalledTimes(1);
     expect(readActivePointer(options.paths.models)).toBeNull();
     expect(printed()).not.toContain('"auc"');
-  });
-  it('--activate points at the new head, and names the one before', () => {
-    writeActivePointer({ modelId: 'KPPG-OLD', dirName: 'KPPG-OLD' }, options.paths.models);
-    const { card, activated } = runHijackTraining({ ...options, activate: true });
-    expect(activated).toBe(true);
-    expect(readActivePointer(options.paths.models)).toMatchObject({ modelId: card.modelId, dir: card.modelId });
-    expect(printed()).toContain('KPPG-OLD');
   });
   it.each([
     ['Python fails', () => { throw new Error('python safety_lab.train_page_probe exited with 3 (admission refused)'); }, 'admission refused'],
     ['the card belongs to another run', (args) => { const out = args.at(-1); mkdirSync(out, { recursive: true }); writeFileSync(path.join(out, 'model_card.json'), '{"modelId":"KPPG-X"}'); }, 'card_not_of_this_run'],
     ['there is no card', () => {}, 'ENOENT']
-  ])('activates nothing when %s', (_name, run, message) => {
-    expect(() => runHijackTraining({ ...options, activate: true, python: run })).toThrow(message);
+  ])('fails when %s', (_name, run, message) => {
+    expect(() => runHijackTraining({ ...options, python: run })).toThrow(message);
     expect(readActivePointer(options.paths.models)).toBeNull();
   });
   it('the CLI passes the flags on, prints its usage, and takes no other split', () => {
@@ -124,10 +117,8 @@ describe('training', () => {
     expect(main(['--help'], { run, log })).toBe(0);
     expect(run).not.toHaveBeenCalled();
     expect(main([], { run, log })).toBe(0);
-    expect(run.mock.calls[0][0]).toMatchObject({ activate: false });
-    main(['--activate'], { run, log });
-    expect(run.mock.calls[1][0]).toMatchObject({ activate: true });
-    for (const argv of [['--split', 'development'], ['--Activate'], ['now']]) expect(() => main(argv, { run, log }), argv.join(' ')).toThrow();
-    expect(run).toHaveBeenCalledTimes(2);
+    // An untested head cannot be made the active one from here.
+    for (const argv of [['--split', 'development'], ['--activate'], ['now']]) expect(() => main(argv, { run, log }), argv.join(' ')).toThrow();
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });
