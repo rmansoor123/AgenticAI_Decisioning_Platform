@@ -125,6 +125,15 @@ describe('what is shown', () => {
     expect((await detail(d)).debitPosted).toBeNull(); dbRef.current = w.db; expect(w.writes()).toBe(writes);
     await w.recover(d); expect(await detail(d)).toMatchObject({ status: 'recovered', debitPosted: true });
   });
+  it('a reserve that is not answered in time is null too, and the rest of the case is shown', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); w.svc.ledger.balanceCents = async () => { throw Object.assign(new Error('SECRET'), { code: 'kya_store_timeout' }); };
+    expect(await get(`/liability/${idOf(d)}`)).toMatchObject({ status: 200, body: { data: { reserve: { balanceCents: null }, evidence: 'same', dispute: { state: 'lost' } } } });
+  });
+  it('the list row carries the flag, and the open status the risk events that were left out', async () => {
+    const [d, e] = [w.dispute(1), w.dispute(2)]; await w.svc.sweep(); await w.deposit(); w.svc.riskEvents = { liabilityAssigned: async () => 'capped' }; await w.confirm(d); await w.recover(d); d.state = 'won'; await w.svc.sweep();
+    expect(Object.fromEntries((await get('/liability')).body.data.cases.map(c => [c.liabilityId, c.attention]))).toEqual({ [idOf(d)]: 'recovery_basis_gone', [idOf(e)]: null });
+    expect((await get('/status', { admin: null })).body.data.liability).toMatchObject({ riskEventsCapped: 1, riskEventsFailed: 0 });
+  });
   it('a reserve that cannot be summed is null, never 0', async () => {
     const d = w.dispute(1); await w.svc.sweep(); await w.deposit(10);
     const debit = w.rows('financial_ledger').find(r => r.accountType === 'OPERATOR_RESERVE'); debit.amount = 'x';

@@ -23,7 +23,7 @@ import { CLIENT_REF_RE } from '../ids.js';
 import { LIABILITY_ID_PREFIX, LIABILITY_STATUSES } from '../k4-tables.js';
 import { KYA_AUDIT_TYPES, OPERATOR_ID_RE, SECOND_REVIEW_TTL_MS, safeErrorCode } from '../constants.js';
 import { centsOf, postingKeyFor } from './reserve-ledger.js';
-import { LIABILITY_REVIEW } from './review-rule.js';
+import { loadLiabilityReview } from './review-rule.js';
 
 export const SWEEP_EVERY_MS = 60000;
 export const FIRST_SWEEP_MS = 30000;
@@ -48,11 +48,19 @@ function without(row, ...codes) {
 }
 /** Money is taken, or may be: the reserve of its operator is looked at. */
 const holdsMoney = (row) => row.status === 'recovered' || (row.status === 'confirmed' && row.recovery?.status === 'pending');
+/** Recoveries before the last one that were given up: the write of one can still arrive. */
+const gaveUpEarlier = (row) => (row.recovery?.earlier ?? []).some(e => e.outcome === 'abandoned');
+/** The loss a dispute really caused: terminal, settled, posted and equal to the disputed amount; else null: nothing to recover. */
+function settledLossOf(d) {
+  const ok = d && ['lost', 'accepted'].includes(d.state) && d.settled === true && !d.attention && d.loss?.posted === true
+    && Number.isSafeInteger(d.loss.amountCents) && d.loss.amountCents === d.amountCents && d.currency === 'USD';
+  return ok ? { ...d.loss, dispute: d } : null;
+}
 
 export class LiabilityService {
   /** evidence.forLiability(dispute) -> { facts, refs }; disputes.get(id) / .listAgentDisputes(): the injected Payments reader;
    *  requests: KYA's request log, which knows every run there was; without it no case of a run is swept. */
-  constructor({ store, operators, requests = null, evidence, disputes, ledger, riskEvents = null, reviewRule = LIABILITY_REVIEW, getAudit = () => null, clock = Date.now, log = (m) => console.warn(m) }) {
+  constructor({ store, operators, requests = null, evidence, disputes, ledger, riskEvents = null, reviewRule = loadLiabilityReview(), getAudit = () => null, clock = Date.now, log = (m) => console.warn(m) }) {
     Object.assign(this, { store, operators, requests, evidence, disputes, ledger, riskEvents, reviewRule, getAudit, clock, log });
     this.withLock = createKeyedLock();
     this.stats = { proposed: 0, refreshed: 0, confirmed: 0, recovered: 0, reversed: 0, reopened: 0, adopted: 0, attention: 0, reserveNegative: 0, riskEventsFailed: 0, riskEventsCapped: 0, sweeps: 0, sweepFailed: 0, lastFailureCode: null };
@@ -135,9 +143,10 @@ export class LiabilityService {
       let row = await this._row(liabilityId, version);
       if (row.status !== 'proposed') refuse('not_proposed');
       const dispute = await this.disputes.get(row.disputeId);
-      if (!dispute) refuse('dispute_not_found', 404);
-      const found = await this.evaluate(dispute);
-      if (found.proposal.digest !== row.proposal.digest) {   // a key was revoked as compromised, ... since the reviewer looked
+      // without its dispute there is nothing to compare; only a debit that landed after the reopening leaves something to decide
+      if (!dispute && !(row.reopened && await this._debitLanded(row))) refuse('dispute_not_found', 404);
+      const found = dispute ? await this.evaluate(dispute) : null;
+      if (found && found.proposal.digest !== row.proposal.digest) {   // a key was revoked as compromised, ... since the reviewer looked
         await this._refresh(row, found);
         refuse('proposal_changed');
       }
@@ -159,7 +168,7 @@ export class LiabilityService {
       }
       row = await this._save({
         ...row, status: 'confirmed', version: row.version + 1, pendingApproval: null,
-        confirmed: { party, override, reviewerId, firstReviewerId: first?.reviewerId ?? null, reasonCode, at: this._now(), factsDigest: row.proposal.factsDigest }
+        confirmed: { party, override, reviewerId, firstReviewerId: first?.reviewerId ?? null, reasonCode, at: this._now(), factsDigest: row.proposal.factsDigest, lossCents: settledLossOf(dispute)?.amountCents ?? null }
       }, 'confirmed', reviewerId, { party });
       this.stats.confirmed++;
       this._audit(KYA_AUDIT_TYPES.liabilityConfirmed, reviewerId, row, { ...said, override, firstReviewer: first?.reviewerId ?? null });
@@ -174,16 +183,10 @@ export class LiabilityService {
     return p && p.party === party && p.version === row.version && age >= 0 && age < SECOND_REVIEW_TTL_MS ? p : null;
   }
 
-  /** The loss this dispute really caused: terminal, settled, posted and equal to the disputed amount; else there is nothing to recover. */
-  async _settledLoss(row) {
-    const d = await this.disputes.get(row.disputeId);
-    const ok = d && ['lost', 'accepted'].includes(d.state) && d.settled === true && !d.attention && d.loss?.posted === true
-      && Number.isSafeInteger(d.loss.amountCents) && d.loss.amountCents === d.amountCents && d.currency === 'USD';
-    return ok ? { ...d.loss, dispute: d } : null;
-  }
-  _posting(row, kind) {
-    const r = row.recovery;
-    return { kind, postingKey: postingKeyFor(kind, row.liabilityId, String(r.seq)), operatorId: r.operatorId, amountCents: r.amountCents, simulated: row.simulated === true, reviewerId: (kind === 'reversal' ? r.reversal : r)?.reviewerId ?? null };
+  async _settledLoss(row) { return settledLossOf(await this.disputes.get(row.disputeId)); }
+  /** `r`: the recovery of the case, or one of its earlier ones. */
+  _posting(row, kind, r = row.recovery) {
+    return { kind, postingKey: postingKeyFor(kind, row.liabilityId, String(r.seq)), operatorId: r.operatorId, amountCents: r.amountCents, simulated: row.simulated === true, runId: r.runId ?? null, reviewerId: (kind === 'reversal' ? r.reversal : r)?.reviewerId ?? null };
   }
   /** Whether the debit of a recovery that is not finished is in the ledger; also of one that was given up before its write arrived. */
   async _debitLanded(row) {
@@ -194,6 +197,26 @@ export class LiabilityService {
     const { status } = row.recovery;
     const { debit, credit } = await this.ledger.legs(this._posting(row, status === 'abandoned' ? 'recovery' : 'reversal'));
     if (status === 'abandoned' ? debit || credit : !debit || !credit) { await this._flag(row, 'recovery_posting_unexpected'); refuse('recovery_posting_unexpected'); }
+  }
+  /** Reads the earlier recoveries that were given up again: `late` says that the write of one arrived after all ('taken'), or that its
+   *  reversal is whole in the ledger too ('given_back'). While one is taken the case is flagged. Nothing here gives it back: that is a
+   *  step by hand (CLAUDE.md, K4). -> the row as stored. */
+  async _followEarlier(row) {
+    if (!gaveUpEarlier(row)) return row;
+    const earlier = [];
+    for (const { late: _late, ...e } of row.recovery.earlier) {
+      const pair = e.outcome === 'abandoned' ? await this.ledger.legs(this._posting(row, 'recovery', e)) : {};
+      const back = pair.debit && pair.credit ? await this.ledger.legs(this._posting(row, 'reversal', e)) : {};
+      earlier.push({ ...e, ...(pair.debit || pair.credit ? { late: back.debit && back.credit ? 'given_back' : 'taken' } : {}) });
+    }
+    const code = 'earlier_recovery_posted';
+    const taken = earlier.some(e => e.late === 'taken');
+    const isFlagged = (row.attentionCodes ?? []).includes(code);
+    if (taken === isFlagged && earlier.every((e, i) => e.late === row.recovery.earlier[i].late)) return row;
+    const next = { ...without(row, code), recovery: { ...row.recovery, earlier } };
+    if (!taken) return this._save(next, 'attention_cleared', 'system', { code });
+    if (!isFlagged) this.stats.attention++;
+    return this._save({ ...next, attention: row.attention ?? code, attentionCodes: isFlagged ? row.attentionCodes : [...(row.attentionCodes ?? []), code] }, 'attention', 'system', { code });
   }
 
   /** Takes the whole settled loss from the operator's reserve, or nothing. One whose debit landed is finished instead. */
@@ -231,11 +254,15 @@ export class LiabilityService {
       const loss = await this._settledLoss(row);
       if (!loss) refuse('no_settled_loss');
       const pending = row.recovery?.status === 'pending';
-      if (pending && row.recovery.amountCents !== loss.amountCents) { await this._flag(row, 'recovery_amount_changed'); refuse('recovery_amount_changed'); }
+      // the amount the reviewers saw; null: the loss was not settled when they confirmed
+      const agreed = pending ? row.recovery.amountCents : row.confirmed.lossCents ?? loss.amountCents;
+      if (agreed !== loss.amountCents) { await this._flag(row, 'recovery_amount_changed'); refuse('recovery_amount_changed'); }
       // money never moves on evidence that changed after the confirmation, an intent stored before that included: reopen and confirm again
       if ((await this.evaluate(loss.dispute)).proposal.factsDigest !== row.confirmed.factsDigest) { await this._flag(row, 'inputs_changed'); refuse('inputs_changed'); }
       if (row.recovery && !pending) await this._previousIsClosed(row);
-      const recovery = pending ? row.recovery : this._newRecovery(row, loss, reviewerId);
+      row = await this._followEarlier(row);
+      if (row.recovery?.earlier?.some(e => e.late === 'taken')) refuse('earlier_recovery_posted');   // this loss would be taken twice
+      const recovery = pending ? row.recovery : this._newRecovery(row, loss, reviewerId, operator);
       if ((await this.ledger.balanceCents(row.operatorId)) < recovery.amountCents) refuse('reserve_insufficient', 422);   // nothing is written
       row = without({ ...row, recovery }, 'inputs_changed', 'recovery_amount_changed');
       if (!pending) row = await this._save(row, 'recovery_started', reviewerId);   // before the ledger
@@ -244,10 +271,10 @@ export class LiabilityService {
     });
   }
   /** `seq` is never used twice, so neither is a posting key. */
-  _newRecovery(row, loss, reviewerId) {
+  _newRecovery(row, loss, reviewerId, operator) {
     const last = row.recovery;
-    const earlier = last ? [...(last.earlier ?? []), { seq: last.seq, amountCents: last.amountCents, outcome: last.status === 'abandoned' ? 'abandoned' : 'reversed' }] : [];
-    return { seq: (last?.seq ?? 0) + 1, status: 'pending', operatorId: row.operatorId, amountCents: loss.amountCents, lossId: loss.lossId, reviewerId, at: this._now(), entryIds: [], completedBy: null, reversal: null, earlier };
+    const earlier = last ? [...(last.earlier ?? []), { seq: last.seq, operatorId: last.operatorId, runId: last.runId ?? null, amountCents: last.amountCents, outcome: last.status === 'abandoned' ? 'abandoned' : 'reversed' }] : [];
+    return { seq: (last?.seq ?? 0) + 1, status: 'pending', operatorId: row.operatorId, runId: operator.runId ?? null, amountCents: loss.amountCents, lossId: loss.lossId, reviewerId, at: this._now(), entryIds: [], completedBy: null, reversal: null, earlier };
   }
   /** The only place a recovery becomes final, so one that the sweep adopts is audited too (`completedBy: 'system'`). */
   async _recovered(row, entryIds, by) {
@@ -318,7 +345,7 @@ export class LiabilityService {
     this._mayPost();
     return this.withLock(`reserve:${operatorId}`, async () => {
       this._mayPost();
-      const posting = { kind: 'deposit', postingKey: postingKeyFor('deposit', operatorId, depositRef), operatorId, amountCents, simulated: op.simulated === true, reviewerId };
+      const posting = { kind: 'deposit', postingKey: postingKeyFor('deposit', operatorId, depositRef), operatorId, amountCents, simulated: op.simulated === true, runId: op.runId ?? null, reviewerId };
       const { status, reviewerId: depositedBy } = await this.ledger.post(posting);   // the ledger pair is the record: there is no second row to disagree with it
       // also when it was there already: the call that made it may have failed after its write, and then nobody was told
       notifyAudit(this.getAudit(), { type: KYA_AUDIT_TYPES.reserveDeposited, actor: reviewerId, subject: { kind: 'kya_operator', id: operatorId }, summary: { amountUsd: amountCents / 100, postingRef: posting.postingKey, ...(status === 'exists' ? { repeated: true, depositedBy } : {}) }, refs: [operatorId] });
@@ -353,11 +380,12 @@ export class LiabilityService {
     await this._guard(() => this.noteEarlierRuns());
     await this._guard(async () => { for (const d of await this.disputes.listAgentDisputes()) if (this._maySweep(d)) await this._guard(() => this.propose(d)); });
     const reserves = new Map();   // operatorId -> its cases with money taken
-    for (const status of ['proposed', 'confirmed', 'recovered']) {
+    for (const status of ['proposed', 'confirmed', 'recovered', 'reversed']) {
       await this._guard(async () => {
         for (const found of this._due(status, (await this.store.listWhere('status', status)).filter(r => this._maySweep(r)))) {
           if (holdsMoney(found)) reserves.set(found.recovery.operatorId, [...(reserves.get(found.recovery.operatorId) ?? []), found]);
           await this._guard(() => this.withLock(`liability:${found.liabilityId}`, async () => { const row = await this.store.get(found.liabilityId); if (row?.status === status) await this._settle(row); }));
+          if (gaveUpEarlier(found)) await this._guard(() => this.withLock(`liability:${found.liabilityId}`, async () => this._followEarlier(await this.store.get(found.liabilityId))));
         }
       });
     }
@@ -366,11 +394,11 @@ export class LiabilityService {
     if (this.stats.sweepFailed === failedBefore) this.logged.clear();
   }
   /** The cases of a status this sweep looks at: those with money to follow every time; those confirmed for another party, which can only be
-   *  flagged, a few in turn; proposals (propose() follows those) only when a recovery was given up before. */
+   *  flagged, a few in turn; proposals (propose() follows those) and reversed cases only when a recovery was given up before. */
   _due(status, rows) {
     if (status === 'recovered') return rows;
-    if (status === 'proposed') return rows.filter(r => r.recovery?.status === 'abandoned');
-    const isSlow = (r) => r.confirmed.party !== 'operator' && !['pending', 'abandoned'].includes(r.recovery?.status);
+    if (['proposed', 'reversed'].includes(status)) return rows.filter(r => r.recovery?.status === 'abandoned' || gaveUpEarlier(r));
+    const isSlow = (r) => r.confirmed.party !== 'operator' && !['pending', 'abandoned'].includes(r.recovery?.status) && !gaveUpEarlier(r);
     const slow = rows.filter(isSlow).sort((a, b) => (a.liabilityId < b.liabilityId ? -1 : 1));
     const at = slow.findIndex(r => r.liabilityId > this.slowAfter);
     const turn = [...slow.slice(Math.max(at, 0)), ...slow.slice(0, Math.max(at, 0))].slice(0, SLOW_PER_SWEEP);
@@ -411,7 +439,7 @@ export class LiabilityService {
       const { debit, credit } = await this.ledger.legs(this._posting(row, 'recovery'));
       if (debit || credit) row = await this._flag(row, 'recovery_posting_unexpected');
     }
-    if (row.status === 'proposed') return;
+    if (['proposed', 'reversed'].includes(row.status)) return;
     if (row.status === 'confirmed' && row.recovery?.status === 'pending') {
       const { debit, credit } = await this.ledger.legs(this._posting(row, 'recovery'));
       if (debit && credit) { this.stats.adopted++; row = await this._recovered(row, [debit.entryId, credit.entryId], 'system'); }

@@ -10,4 +10,5 @@ export function checkLiabilityReview(c) {
   if (!ok) throw Object.assign(new Error('liability_review_invalid'), { code: 'liability_review_invalid' });
   return Object.freeze({ ...c, twoReviewersFor: Object.freeze([...parties]) });
 }
-export const LIABILITY_REVIEW = checkLiabilityReview(JSON.parse(readFileSync(new URL('../config/kya-liability-review-v1.json', import.meta.url), 'utf8')));
+/** Read when the cases start, not when this module is loaded: a broken file must not take the agent evidence of Payments with it. */
+export const loadLiabilityReview = () => checkLiabilityReview(JSON.parse(readFileSync(new URL('../config/kya-liability-review-v1.json', import.meta.url), 'utf8')));

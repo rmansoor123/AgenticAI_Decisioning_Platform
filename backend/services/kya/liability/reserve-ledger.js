@@ -50,12 +50,13 @@ export class ReserveLedger {
 
   /** Posts once. A complete pair is adopted; a half pair is completed (same ids, same timestamp), so a retry never doubles. The legs
    *  are read again after the write: another amount written under the same key at the same moment is a conflict, not a posting.
-   *  Its metadata names the reviewer and the id of the hash key (the cleanup needs it); a completed pair keeps those of its first leg. */
+   *  Its metadata names the reviewer, the id of the hash key and the simulator run of the operator (the cleanup needs these two); a
+   *  completed pair keeps those of its first leg. */
   async post(p) {
     const { debit, credit } = await this.legs(p);
     const entryId = `LED-${p.postingKey}`;
     const kept = debit ?? credit;
-    const metadata = kept?.metadata ?? { source: LEDGER_SOURCE, postingKind: p.kind, simulated: p.simulated === true, keyId: this.hasher.keyId ?? null, reviewerId: p.reviewerId ?? null };
+    const metadata = kept?.metadata ?? { source: LEDGER_SOURCE, postingKind: p.kind, simulated: p.simulated === true, runId: p.simulated === true ? p.runId ?? null : null, keyId: this.hasher.keyId ?? null, reviewerId: p.reviewerId ?? null };
     const done = (status) => ({ status, entryIds: [`${entryId}-D`, `${entryId}-C`], reviewerId: metadata.reviewerId ?? null });
     if (debit && credit) return done('exists');
     await (this.ledger ??= getLedger()).recordWithId({

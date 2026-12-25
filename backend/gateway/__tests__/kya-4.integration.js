@@ -541,7 +541,8 @@ async function removeReviewers() {
   for (const id of Object.values(REVIEWER_IDS)) await db().delete('safety_reviewers', 'reviewer_id', id);
   for (const id of Object.values(REVIEWER_IDS)) need(!await db().getById('safety_reviewers', 'reviewer_id', id), 'a reviewer of this suite survived its delete');
 }
-/** What reached a reserve after its operator was deleted: the cleanup finds postings by the operators, this by the hash of their ids. */
+/** What reached a reserve after its operator was deleted: the cleanup finds postings by the operators and refuses when the run has others; this
+ *  finds them by the hash of their ids. */
 async function removeLateReserve() {
   const rows = await ownReserveRows();
   const foreign = rows.filter(r => r.metadata?.source !== LEDGER_SOURCE || r.metadata.simulated !== true || r.metadata.keyId !== hasher.keyId);
@@ -552,7 +553,7 @@ async function removeLateReserve() {
 /** Everything somebody needs who finishes a cleanup by hand; ids in full. */
 async function sayWhatIsLeft() {
   const ids = (await ownReserveRows()).map(r => `'${r.entryId}'`);
-  say(`the cleanup did not finish. By hand:\n  ${BY_HAND.join('\n  ')}${ids.length ? `\n  and, if these ${ids.length} reserve postings are still there afterwards:\n  DELETE FROM financial_ledger WHERE entry_id IN (${ids.join(', ')});` : ''}`);
+  say(`the cleanup did not finish. By hand:\n  ${BY_HAND.join('\n  ')}${ids.length ? `\n  and, if these ${ids.length} reserve postings are still there afterwards, or the first command answers reserve_key_mismatch, delete them and run it again:\n  DELETE FROM financial_ledger WHERE entry_id IN (${ids.join(', ')});` : ''}`);
 }
 const leftOver = async () => ({ kya: await countKya({ getDb: getDbOps, runId: RUN_ID }), payments: await countPayments({ getDb: getDbOps, runId: RUN_ID }), reserve: { rows: (await ownReserveRows()).length } });
 const isGone = (left) => Object.values(left).every(allZero);
@@ -569,7 +570,7 @@ async function removeRun() {
     for (const clean of [(o) => cleanupPayments(o), (o) => cleanupKya({ ...o, hasher, graph: null })]) {   // Payments first: its postings are found by its disputes. No node was written
       try {
         for (const [t, n] of Object.entries(await clean({ getDb: getDbOps, runId: RUN_ID }))) deleted[t] = (deleted[t] ?? 0) + n;
-      } catch (err) { if (err?.code === 'cleanup_stuck') stuck = err; else failed ??= err; }
+      } catch (err) { if (['cleanup_stuck', 'reserve_key_mismatch'].includes(err?.code)) stuck = err; else failed ??= err; }   // the second: a posting arrived after its operator was deleted; removeLateReserve takes it
     }
     if (failed) throw failed;
     const late = await removeLateReserve();

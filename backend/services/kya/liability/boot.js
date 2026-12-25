@@ -10,6 +10,7 @@ import { createKyaRiskEvents } from '../risk-events.js';
 import { AgentEvidence } from './agent-evidence.js';
 import { ReserveLedger } from './reserve-ledger.js';
 import { LiabilityService } from './service.js';
+import { loadLiabilityReview } from './review-rule.js';
 
 /** The K2 row of a checkout from KYA's own store; null for a checkout that is not an agent's. */
 export const verificationReader = (stores) => async (checkoutId) => {
@@ -31,9 +32,11 @@ export async function startLiability({ env = {}, getDb, services, verificationOf
   const off = (reason) => ({ liability: { evidence, service: null }, status: { enabled: false, reason } });
   if (String(env.KYA_LIABILITY ?? 'true').toLowerCase() === 'false') return off('disabled_by_env');
   if (typeof disputeReader?.get !== 'function' || typeof disputeReader.listAgentDisputes !== 'function') return off('dispute_reader_missing');
+  let reviewRule;
+  try { reviewRule = loadLiabilityReview(); } catch (err) { return off(`config_invalid:${safeErrorCode(err)}`); }
   try { await step(async () => { for (const [table, pk] of Object.entries(KYA_K4_TABLES)) await getDb().getById(table, pk, 'boot-probe'); }); } catch (err) { return off(isMissingKyaK4Table(err) ? 'migration_033_missing' : `db_probe_failed:${safeErrorCode(err)}`); }
   const service = new LiabilityService({
-    store: stores.liability, operators: stores.operators, requests: stores.requests, evidence, disputes: bounded(disputeReader), ledger: new ReserveLedger({ getDb, hasher, clock }), riskEvents: createKyaRiskEvents({ getDb, clock }), getAudit, clock, ...(log ? { log } : {})
+    store: stores.liability, operators: stores.operators, requests: stores.requests, evidence, disputes: bounded(disputeReader), ledger: new ReserveLedger({ getDb, hasher, clock }), riskEvents: createKyaRiskEvents({ getDb, clock }), reviewRule, getAudit, clock, ...(log ? { log } : {})
   });
   return { liability: { evidence, service }, status: { enabled: true, reason: null } };
 }

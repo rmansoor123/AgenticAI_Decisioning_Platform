@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const dbRef = vi.hoisted(() => ({ current: null }));
 vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => dbRef.current }));
 const { liabilityWorld, OUTSIDE, ANA, BEN, CAZ } = await import('./helpers/liability-world.js');
-const { LIABILITY_REVIEW, checkLiabilityReview } = await import('../liability/review-rule.js');
+const { loadLiabilityReview, checkLiabilityReview } = await import('../liability/review-rule.js');
 
 const AUTHORISED = { ...OUTSIDE, codes: ['reservation_ok'], scope: 'in_scope', reservation: 'settled', compared: { ...OUTSIDE.compared, counterparty: 'same' } };
 let w; let d;
@@ -57,7 +57,7 @@ describe('a screen from before the first approval says "nothing is confirmed unt
 
 describe('the switch', () => {
   it('names the principal only, and is the one thing that decides', async () => {
-    expect(LIABILITY_REVIEW).toMatchObject({ version: 'kya-liability-review-v1', twoReviewersFor: ['principal'] }); expect(Object.isFrozen(LIABILITY_REVIEW.twoReviewersFor)).toBe(true);
+    const rule = loadLiabilityReview(); expect(rule).toMatchObject({ version: 'kya-liability-review-v1', twoReviewersFor: ['principal'] }); expect(Object.isFrozen(rule.twoReviewersFor)).toBe(true);
     await world({ reviewRule: { twoReviewersFor: [] } }); expect((await confirm(ANA)).status).toBe('confirmed');
     await world({ reviewRule: { twoReviewersFor: ['operator'] } }); const o = w.dispute(2); await w.svc.sweep(); expect((await w.confirm(o)).pendingSecondReview).toBe(true);
   });

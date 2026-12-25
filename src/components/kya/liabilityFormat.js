@@ -106,7 +106,7 @@ const NOT_READ = 'The evidence of this case could not be read just now, and noth
 const NO_DISPUTE = 'The dispute of this case was not found in Payments'
 /** Why a confirmation would be refused now, as far as the page can know. */
 export function confirmBlocks(c) {
-  if (!c.dispute) return [`${NO_DISPUTE}, so nobody can be confirmed for it.`]
+  if (!c.dispute) return c.reopened && debitLanded(c) ? [] : [`${NO_DISPUTE}, so nobody can be confirmed for it.`]
   return c.evidence === 'not_read' ? [NOT_READ] : []
 }
 /** Changed evidence is no block: the click is what makes the suggestion again when nothing else does. */
@@ -130,8 +130,9 @@ export function recoverBlocks(c) {
   return [
     unread,
     status === 'abandoned' && (c.attentionCodes ?? []).includes('recovery_posting_unexpected') && CODE_TEXT.recovery_posting_unexpected,
+    (c.attentionCodes ?? []).includes('earlier_recovery_posted') && CODE_TEXT.earlier_recovery_posted,
     !settled && CODE_TEXT.no_settled_loss.replace('There is no settled loss to recover', 'There is no settled loss to recover yet'),
-    settled && status === 'pending' && d.loss.amountCents !== c.recovery.amountCents && CODE_TEXT.recovery_amount_changed,
+    settled && d.loss.amountCents !== (status === 'pending' ? c.recovery.amountCents : c.confirmed.lossCents ?? d.loss.amountCents) && CODE_TEXT.recovery_amount_changed,
     c.evidence === 'changed' && CODE_TEXT.inputs_changed,
     c.evidence === 'not_read' && NOT_READ,
     balance === null && 'The operator\'s reserve cannot be read, so nothing can be taken from it.',
@@ -149,6 +150,13 @@ export function recoveryText(r) {
   if (r.status === 'posted') return `${amount} was taken from the reserve (started by ${r.reviewerId}${r.completedBy && r.completedBy !== r.reviewerId ? `, finished by ${r.completedBy === 'system' ? 'the system' : r.completedBy}` : ''}).`
   if (r.status === 'abandoned') return `A recovery of ${amount} was started by ${r.reviewerId} and given up. No money of it should be in the ledger.`
   return `A recovery of ${amount} was started by ${r.reviewerId}: started, not finished. Do not count this money as taken.`
+}
+/** `late`: what the last sweep found of a recovery that had been given up. */
+export function earlierText(e) {
+  const how = e.outcome === 'reversed' ? 'taken and given back'
+    : e.late === 'taken' ? `given up, but it reached the ledger later: the amount was taken from the reserve of operator ${e.operatorId} and has not been given back`
+      : e.late === 'given_back' ? `given up; it reached the ledger later (reserve of operator ${e.operatorId}) and has been given back since` : 'given up, not taken'
+  return `Earlier recovery ${e.seq}: ${usd(e.amountCents)}, ${how}.`
 }
 export function reserveText(reserve) {
   if (!reserve) return 'no operator is named in the records'

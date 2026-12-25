@@ -11,7 +11,7 @@ import { codeText } from './kyaCodes'
 import { useKyaLoad } from './useKyaLoad'
 import { fmtCents, plain } from './kyaFormat'
 import {
-  LIABILITY_STATUS_CLASS, NO_PARTY_TEXT, POLICY_CHOICE_TEXT, RACE_NOTE, STATUS_TEXT, SUPPORTS_NOTE, agentFact, disputeHref, findingFact, flagText, hasOpenRace, historyText,
+  LIABILITY_STATUS_CLASS, NO_PARTY_TEXT, POLICY_CHOICE_TEXT, RACE_NOTE, STATUS_TEXT, SUPPORTS_NOTE, agentFact, disputeHref, earlierText, findingFact, flagText, hasOpenRace, historyText,
   partyText, recoveryText, reserveText
 } from './liabilityFormat'
 import { fmtTime } from '../ato/atoFormat'
@@ -61,7 +61,7 @@ export function CaseFacts({ c, evaluation }) {
           : <p className="text-amber-300">The dispute could not be found in Payments, so its state and amount are not shown.</p>}
         <p><Link to={disputeHref(c.disputeId)} className="text-indigo-300 underline hover:text-indigo-200">Open dispute {c.disputeId}</Link></p>
         <p>{recoveryText(c.recovery)}</p>
-        {(c.recovery?.earlier ?? []).map(e => <p key={e.seq} className="text-gray-400">Earlier recovery {e.seq}: {fmtCents(e.amountCents, 'USD')}, {e.outcome === 'reversed' ? 'taken and given back' : 'given up, not taken'}.</p>)}
+        {(c.recovery?.earlier ?? []).map(e => <p key={e.seq} className={e.late === 'taken' ? 'text-amber-300' : 'text-gray-400'}>{earlierText(e)}</p>)}
         <p className={Number.isFinite(c.reserve?.balanceCents) && c.reserve.balanceCents >= 0 ? '' : 'text-amber-300'}>Reserve of operator <span className="font-mono">{c.operatorId ?? '—'}</span>: {reserveText(c.reserve)}</p>
       </Block>
       <Block title="Agent evidence as Payments gets it">

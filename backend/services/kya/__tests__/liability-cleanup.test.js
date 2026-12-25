@@ -92,6 +92,21 @@ describe('cleanup of a run with liability cases', () => {
   it('I3: a posting of ours whose metadata names another key stops it', async () => {
     of(OP)[0].metadata.keyId = 'ffffffff'; await expect(clean()).rejects.toMatchObject({ code: 'reserve_key_mismatch' }); expect(deletes()).toEqual([]);
   });
+  it.each([['deposit', 'its key id', () => {}], ['deposit without a key id', 'only its run', (r) => { delete r.metadata.keyId; }]])('a run with a %s only, written with another key, is refused by %s; the right key then finishes', async (_n, _by, change) => {
+    const LONE = 'KSIM-43_20261224T1200'; const op = 'KOP-DDDDDDDDDDDDDDDD'; await w.operator({ operatorId: op, runId: LONE }); await w.deposit(7, 'deposit-0007', op);
+    const own = of(op); expect(own.map(r => r.metadata.runId)).toEqual([LONE, LONE]); own.forEach(change);
+    for (const call of [clean, (o) => countRunRows({ getDb: () => w.db, ...o })]) await expect(call({ runId: LONE, hasher: createKeyedHasher('cd'.repeat(32)) })).rejects.toMatchObject({ code: 'reserve_key_mismatch' });
+    expect(deletes()).toEqual([]); expect(await clean({ runId: LONE })).toMatchObject({ financial_ledger: 2, kya_operators: 1 });
+  });
+  it('a posting of the run that arrives when its operator is gone already is not left behind in silence', async () => {
+    const late = of(OP).slice(0, 2); await clean(); for (const r of late) await w.db.insert('financial_ledger', 'entry_id', r.entryId, r);
+    await expect(clean()).rejects.toMatchObject({ code: 'reserve_key_mismatch' });
+  });
+  it('every simulated posting carries the run of its operator, not of the dispute; a real one names none', async () => {
+    expect([...new Set(of(OP).map(r => `${r.metadata.postingKind}:${r.metadata.runId}`))]).toEqual(['deposit', 'recovery', 'reversal'].map(k => `${k}:${RUN}`)); expect([...new Set(of(REAL).map(r => r.metadata.runId))]).toEqual([null]);
+    const d = w.dispute(4, { runId: OTHER }); await w.svc.propose(d); await w.confirm(d); await w.recover(d); expect(of(OP).filter(r => r.metadata.postingKind === 'recovery').map(r => r.metadata.runId)).toEqual([RUN, RUN, RUN, RUN]);
+    await w.operator({ operatorId: REAL, simulated: false, runId: RUN }); await w.deposit(9, 'deposit-0009', REAL); expect(of(REAL).filter(r => r.amount === 9).map(r => r.metadata.runId)).toEqual([null, null]);
+  });
   it('through the CLI: --status names the reserve postings, --cleanup removes them with the configured key and refuses another', async () => {
     const run = async (argv, key = 'ab') => { const out = []; const err = []; const code = await main(argv, { env: { KYA_HASH_KEY: key.repeat(32), DB_BACKEND: 'postgres' }, out: (m) => out.push(m), err: (m) => err.push(m), deps: { initializeDb: async () => {}, getDbBackendType: () => 'postgres', getDbOps: () => w.db } }); return { code, out: out.map(x => JSON.parse(x)), err }; };
     expect((await run(['--status', RUN])).out).toMatchObject([{ rows: { financial_ledger: 6, kya_liability: 1 } }]);

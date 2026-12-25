@@ -122,6 +122,26 @@ describe('who may do what, before the click', () => {
     expect(blocks('platform', { ...flagged, debitPosted: true })).toBe('');
     for (const debitPosted of [false, null]) { expect(blocks('operator', { ...flagged, debitPosted })).toContain(CODE_TEXT.recovery_posting_unexpected); expect(blocks('platform', { ...flagged, debitPosted })).toMatch(/only a loss confirmed/i); }
   });
+  it('a late posting of a recovery that was given up: named with its operator and state, and it stops a recovery until its debit is dealt with', () => {
+    const late = { attention: 'earlier_recovery_posted', attentionCodes: ['earlier_recovery_posted'] }; const entry = { seq: 1, operatorId: 'KOP-BBBBBBBBBBBBBBBB', amountCents: 4999, outcome: 'abandoned' };
+    expect(F.recoverBlocks(confirmed('operator', late))).toEqual([CODE_TEXT.earlier_recovery_posted]); expect(F.recoverBlocks(started({ ...late, debitPosted: true }))).toEqual([]);
+    const show = (e) => text(CaseFacts, { c: recovered({ ...late, recovery: { ...recovered().recovery, seq: 2, earlier: [e] } }), evaluation: EVALUATION });
+    expect(show({ ...entry, late: 'taken' })).toMatch(/Earlier recovery 1: 49\.99 USD.*given up, but it reached the ledger later.*KOP-BBBBBBBBBBBBBBBB.*not been given back/s); expect(show({ ...entry, late: 'taken' })).toContain(CODE_TEXT.earlier_recovery_posted);
+    expect(show({ ...entry, late: 'given_back' })).toMatch(/reached the ledger later.*given back since/s); expect(show({ ...entry, late: null })).toMatch(/given up, not taken/); expect(show({ ...entry, outcome: 'reversed', late: null })).toMatch(/taken and given back/);
+  });
+  it('N1: without its dispute a reopened case can be confirmed when the debit of its recovery is in the ledger, and only then', () => {
+    const c = (over) => aCase('operator', { reopened: true, dispute: null, evidence: 'not_read', recovery: { ...recovered().recovery, status: 'abandoned' }, debitPosted: true, ...over });
+    expect(F.confirmBlocks(c())).toEqual([]); for (const over of [{ debitPosted: false }, { debitPosted: null }, { reopened: false }]) expect(F.confirmBlocks(c(over)).join()).toMatch(/not found/);
+    expect(F.confirmBlocks(c({ dispute: aCase().dispute })).join()).toMatch(/could not be read/);
+  });
+  it('a loss that is not the confirmed amount is refused before the click', () => {
+    const c = (lossCents) => confirmed('operator', { confirmed: { ...confirmed().confirmed, lossCents } });
+    expect(F.recoverBlocks(c(4999))).toEqual([]); expect(F.recoverBlocks(c(null))).toEqual([]); expect(F.recoverBlocks(c(5000))).toEqual([CODE_TEXT.recovery_amount_changed]);
+  });
+  it('an approval dated in the future is shown and said not to count', () => {
+    const t = text(LiabilityActions, { c: aCase('principal', { futureApproval: { party: 'principal', reviewerId: 'ana', reasonCode: 'evidence_reviewed', at: '2026-12-24T12:30:00.000Z' } }), running: null, onAction: () => {} });
+    expect(t).toMatch(/by ana.*dated in the future.*does not count/s); expect(t).not.toMatch(/Still missing/);
+  });
   it('why a confirmation would be refused stands beside it; changed evidence is said, but the click is how it is read again', () => {
     const t = (over) => text(LiabilityActions, { c: aCase('operator', over), running: null, onAction: () => {} }); const off = (over) => /<button[^>]*aria-label="Confirm: case[^>]*disabled=""/.test(html(LiabilityActions, { c: aCase('operator', over), running: null, onAction: () => {} }));
     expect(t({ dispute: null, evidence: 'not_read' })).toMatch(/Not possible now: .*dispute.*not found/); expect(off({ dispute: null, evidence: 'not_read' })).toBe(true);

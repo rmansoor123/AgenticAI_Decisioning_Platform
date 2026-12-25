@@ -37,7 +37,7 @@ await db.insert('kya_liability', 'liability_id', 'KLB-KEPT', { liabilityId: 'KLB
 const contents = () => JSON.stringify([...db.tables].map(([t, rows]) => [t, [...rows].map(([id, r]) => [id, r.data])]).filter(([, rows]) => rows.length).sort());
 const start = contents();
 
-// a posting on a reserve that arrives when its operator is already deleted: no cleanup by the run id can find it any more
+// a posting on a reserve that arrives when its operator is already deleted: the cleanup refuses, and the suite has to remove it
 const late = { rows: [], arrived: 0 };
 const { delete: remove } = db;
 db.delete = async (table, pk, id) => {

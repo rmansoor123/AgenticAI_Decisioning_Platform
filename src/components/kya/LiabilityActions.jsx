@@ -3,6 +3,7 @@
 // action asks once more, with what it will do. The page sends the request.
 import AnalystActionForm from './AnalystActionForm'
 import PrincipalNote from './PrincipalNote'
+import { fmtTime } from '../ato/atoFormat'
 import {
   CHANGED_TEXT, NO_PARTY_TEXT, PARTIES, REOPEN_REASON_TEXT, REVERSAL_REASON_TEXT, approvalsFor, canReopen, confirmBlocks, confirmReason, confirmResult, confirmSteps, debitLanded,
   isOverride, partyText, recoverBlocks, recoverResult, recoverSteps, reopenResult, reverseResult, reverseSteps, takenFrom, usd
@@ -60,6 +61,7 @@ function ConfirmStep({ c, evaluation, form, disabled, send }) {
       {!c.proposed.party && <p className="text-amber-300">{NO_PARTY_TEXT}</p>}
       <ul className="list-disc pl-5 text-gray-400">{parties.map(p => { const { people, why } = approvalsFor(c, p); return <li key={p}>{partyText(p)}: {people === 1 ? 'one reviewer' : `two different reviewers (${why.join(', and ')})`}</li> })}{!c.operatorId && <li>The operator cannot be chosen: the records do not name one for this purchase.</li>}</ul>
       {first && <p className="text-amber-300">First approval for {partyText(first.party)} by {first.reviewerId}. Still missing: a second, different reviewer for the same party, within 24 hours of the first.</p>}
+      {c.futureApproval && <p className="text-amber-300">An approval for {partyText(c.futureApproval.party)} by {c.futureApproval.reviewerId} is dated in the future ({fmtTime(c.futureApproval.at)}), so it does not count. A confirmation now is a first approval and replaces it.</p>}
       <AnalystActionForm {...form} disabled={disabled || blocks.length > 0} actions={['confirm']} choices={parties.map(p => [p, `${partyText(p)}${p === c.proposed.party ? ' (suggested)' : ''}`])} choiceName="Party" placeholder="Choose a party…" missingText="Choose a party."
         confirm={(_action, party) => <ConfirmText c={c} party={party} evaluation={evaluation} />}
         onSubmit={(_action, party) => send('confirm', { party, reasonCode: confirmReason(c, party) }, r => confirmResult(party, r))} />

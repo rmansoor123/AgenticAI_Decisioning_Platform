@@ -9,6 +9,7 @@ const CLAUSES = [
   [new RegExp(`^${FIELD} = \\?$`), (m) => ({ fields: [m[1]], op: 'eq', arity: 1 })],
   [new RegExp(`^${FIELD} >= \\?$`), (m) => ({ fields: [m[1]], op: 'gte', arity: 1 })],
   [new RegExp(`^${FIELD} < \\?$`), (m) => ({ fields: [m[1]], op: 'lt', arity: 1 })],
+  [/^data->'(\w+)'->>'(\w+)' = \?$/, (m) => ({ fields: [m[1], m[2]], op: 'nested', arity: 1 })],
   [/^data->'(\w+)' @> \?::jsonb$/, (m) => ({ fields: [m[1]], op: 'contains', arity: 1 })],
   [new RegExp(`^${FIELD} IN \\(((?:\\?, )*\\?)\\)$`), (m) => ({ fields: [m[1]], op: 'in', arity: m[2].split(',').length })],
   [new RegExp(`^COALESCE\\(${FIELD}, ${FIELD}\\) <= \\?$`), (m) => ({ fields: [m[1], m[2]], op: 'lte', arity: 1 })],
@@ -73,6 +74,7 @@ export function fakeQueryDb({ slow = false, unique = {}, appendOnly = [], record
           const args = params.slice(i, i + c.arity);
           i += c.arity;
           if (c.op === 'contains') { const arr = data[c.fields[0]]; const want = JSON.parse(String(args[0])); return Array.isArray(arr) && want.every(x => arr.includes(x)); }
+          if (c.op === 'nested') { const x = data[c.fields[0]]?.[c.fields[1]]; return x !== null && x !== undefined && String(x) === String(args[0]); }
           const v = c.fields.map(f => data[f]).find(x => x !== null && x !== undefined);
           const s = v === null || v === undefined ? null : String(v);
           if (c.op === 'eq') return s === String(args[0]);

@@ -37,12 +37,19 @@ export const caseView = (c) => ({
 const recoveryView = (r) => ({
   seq: r.seq, status: r.status, operatorId: r.operatorId, amountCents: r.amountCents, reviewerId: r.reviewerId, completedBy: r.completedBy ?? null, at: r.at, entryIds: [...r.entryIds],
   reversal: r.reversal ? { status: r.reversal.status, reviewerId: r.reversal.reviewerId, completedBy: r.reversal.completedBy ?? null, reasonCode: r.reversal.reasonCode, at: r.reversal.at, entryIds: [...r.reversal.entryIds] } : null,
-  earlier: (r.earlier ?? []).map(({ seq, amountCents, outcome }) => ({ seq, amountCents, outcome }))
+  // `late`: given up, and its posting is in the ledger all the same: 'taken', or 'given_back' since
+  earlier: (r.earlier ?? []).map(({ seq, operatorId, amountCents, outcome, late }) => ({ seq, operatorId: operatorId ?? null, amountCents, outcome, late: late ?? null }))
 });
 function pendingView(c, nowMs) {
   const p = c.pendingApproval;
   const age = p ? nowMs - Date.parse(p.at) : NaN;
   return p && p.version === c.version && age >= 0 && age < SECOND_REVIEW_TTL_MS ? { party: p.party, reviewerId: p.reviewerId, reasonCode: p.reasonCode, at: p.at } : null;
+}
+/** A first approval that a clock dated later than now. The service does not count it, so it is shown apart, or the next reviewer would
+ *  see nobody and take their own approval for the only one. */
+function futureView(c, nowMs) {
+  const p = c.pendingApproval;
+  return p && p.version === c.version && Date.parse(p.at) > nowMs ? { party: p.party, reviewerId: p.reviewerId, reasonCode: p.reasonCode, at: p.at } : null;
 }
 /** The agent facts as Payments gets them, for the page: these kinds only. */
 export const AGENT_FACTS = Object.freeze(['agent_signature', 'mandate_signature', 'mandate_scope', 'agent_key', 'mandate_cap', 'mandate_expiry', 'agent_requests', 'charged_account']);
@@ -89,24 +96,24 @@ export async function readCase({ service, liabilityId, nowMs }) {
   return {
     ...caseView(c), requestId: c.requestId ?? null, mandateId: c.mandateId ?? null, keyRef: c.keyRef ?? null, attentionCodes: [...(c.attentionCodes ?? [])],
     proposal: { ...findingView(live?.digest === c.proposal.digest ? live : c.proposal), at: c.proposal.at }, evidence,
-    pendingApproval: pendingView(c, nowMs),
-    confirmed: c.confirmed ? { party: c.confirmed.party, override: c.confirmed.override === true, reviewerId: c.confirmed.reviewerId, firstReviewerId: c.confirmed.firstReviewerId ?? null, reasonCode: c.confirmed.reasonCode, at: c.confirmed.at } : null,
+    pendingApproval: pendingView(c, nowMs), futureApproval: futureView(c, nowMs),
+    confirmed: c.confirmed ? { party: c.confirmed.party, override: c.confirmed.override === true, reviewerId: c.confirmed.reviewerId, firstReviewerId: c.confirmed.firstReviewerId ?? null, reasonCode: c.confirmed.reasonCode, at: c.confirmed.at, lossCents: c.confirmed.lossCents ?? null } : null,
     recovery: c.recovery ? recoveryView(c.recovery) : null, debitPosted: await debitPosted(service, c), dispute: dispute ? disputeView(dispute) : null,
-    reserve: c.operatorId ? { balanceCents: await service.reserveOf(c.operatorId) } : null,
+    reserve: c.operatorId ? { balanceCents: await service.reserveOf(c.operatorId).catch(() => null) } : null,
     history: (c.history ?? []).map(({ action, by, at, party, reasonCode, code }) => ({ action, by, at, ...(party ? { party } : {}), ...(reasonCode ? { reasonCode } : {}), ...(code ? { code } : {}) })),
     agentFacts: dispute ? await agentFactsOf(service, dispute) : null, twoReviewersFor: [...service.reviewRule.twoReviewersFor], limits: limitsOf(service)
   };
 }
 
 /** Money in cents. `gross`: the posted losses of lost and accepted disputes on agent purchases, as Payments books them; `net`: what is
- *  left of them after what was taken from reserves and not given back. By party: the confirmed cases; by rule: every case. */
+ *  left of them after what was taken from reserves (late postings of given-up recoveries included) and not given back. By party: the confirmed cases; by rule: every case. */
 export async function summarise({ service, nowMs }) {
   const [cases, disputes] = await Promise.all([casesOf(service), service.disputes.listAgentDisputes()]);
   const lossOf = new Map(disputes.filter(d => ['lost', 'accepted'].includes(d.state) && d.loss?.posted === true).map(d => [d.disputeId, d.loss.amountCents]));
   const sum = (list) => list.reduce((a, b) => a + b, 0);
   const given = (list) => sum(list.map(r => r.amountCents));
-  const taken = cases.flatMap(({ recovery: r }) => (r ? [...(r.earlier ?? []).filter(e => e.outcome === 'reversed'), ...(r.status === 'posted' ? [r] : [])] : []));
-  const back = cases.flatMap(({ recovery: r }) => (r ? [...(r.earlier ?? []).filter(e => e.outcome === 'reversed'), ...(r.reversal?.status === 'posted' ? [r] : [])] : []));
+  const taken = cases.flatMap(({ recovery: r }) => (r ? [...(r.earlier ?? []).filter(e => e.outcome === 'reversed' || e.late), ...(r.status === 'posted' ? [r] : [])] : []));
+  const back = cases.flatMap(({ recovery: r }) => (r ? [...(r.earlier ?? []).filter(e => e.outcome === 'reversed' || e.late === 'given_back'), ...(r.reversal?.status === 'posted' ? [r] : [])] : []));
   const grossCents = sum([...lossOf.values()]); const recoveredCents = given(taken); const reversedCents = given(back);
   const overdrawn = cases.filter(c => (c.attentionCodes ?? []).includes('reserve_negative'));   // as the last sweep found them
   const group = (list, keyOf) => {

@@ -2386,17 +2386,31 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | After the first of the two rows | The sweep flags `recovery_half_posted`; reopening is refused | Same click completes the pair |
   | After both rows, before the case | The sweep finishes the case, `completedBy: system` | Nothing |
   | A reversal, at the same places | As above, with `reversal_half_posted` | Same click |
-  | The loss changed while pending | `recovery_amount_changed`, nothing posted | Reopen |
+  | The loss is not the amount that was confirmed, or changed while pending | `recovery_amount_changed`, nothing posted | Reopen |
+  | A recovery was given up, and its posting lands before a new one starts | `recovery_posting_unexpected` | Confirm again (two reviewers, also when the dispute is gone); Recover then finishes that same posting |
+  | The same, but it lands after a later recovery | `earlier_recovery_posted`; the case shows it as taken; no further recovery starts | Give it back by hand, see below |
   | The dispute was won after a recovery | `recovery_basis_gone`; money does not move by itself | A person reverses it |
   | The evidence changed after confirmation | `inputs_changed`; no recovery | Reopen and confirm again |
   | The reserve is below zero | `reserve_negative` on the operator's recovered cases | Deposit, or reverse one |
+
+  **Giving back a late posting by hand.** No route does this. Take `liabilityId` and the entry with `late: "taken"` from `recovery.earlier` of the stored case (`seq`, `operatorId`, `runId`, `amountCents`), then run this from the repo root with the gateway's `.env` (same `KYA_HASH_KEY`). It finishes the late pair if one row is missing and posts its reversal; run twice it adds nothing. The next sweep shows `given_back` and clears the flag. It writes no audit entry; the rows carry your reviewer id.
+
+  ```js
+  // node --input-type=module, with import 'dotenv/config' first
+  const { initializeDb, getDbOps } = await import('./backend/shared/common/database-factory.js'); await initializeDb();
+  const { resolveKyaHashKey } = await import('./backend/services/kya/hash-key.js');
+  const { createKeyedHasher } = await import('./backend/agents/core/agent-identity/hashing.js');
+  const { ReserveLedger, postingKeyFor } = await import('./backend/services/kya/liability/reserve-ledger.js');
+  const reserve = new ReserveLedger({ getDb: getDbOps, hasher: createKeyedHasher(resolveKyaHashKey(process.env).secret) });
+  for (const kind of ['recovery', 'reversal']) await reserve.post({ kind, postingKey: postingKeyFor(kind, liabilityId, String(seq)), operatorId, runId, amountCents, simulated, reviewerId: '<your reviewer id>' });
+  ```
 
 - **API** (`/api/kya`): `GET /liability`, `/liability/summary`, `/liability/evaluation`, `/liability/:id` (admin read token); `POST /liability/:id/{confirm,recover,reverse,reopen}` and `/operators/:id/reserve-deposits` (admin and reviewer token). Every action on a case names the version it saw, and an old one gets 409 `version_conflict`; a first approval raises the version too. Deposits carry no version: `depositRef` keeps them from landing twice.
 - **UI:** `/kya/liability`; agent facts and a link in `/payments/disputes?dispute=<id>`; the rule card, coverage and the fairness selector "Agents (KYA)" under `/trust-safety/governance`.
 - **Nothing enforces:** K4 registers no policy (still **40**) and changes no mode. Coverage lists the five KYA policies and five controls as `partial`.
 - **Commands:**
   - Live run (controller): start the eval service first (`cd backend/evaluation && VECTOR_BACKEND=qdrant uvicorn main:app --host 127.0.0.1 --port 8000`; without it page scans are degraded and the run is incomplete), then the gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`, then `npm run kya:simulate -- --seed 3071 --profile k4 --speed 10 --reviewer-tokens <fileA>,<fileB>`. `--dispute-day-ms` (5000–60000, default 10000) sets how fast dispute days pass. Seed 3070 is the kept run. **Do not restart the gateway during a run** (see limits).
-  - Cleanup, with the gateway running: `npm run kya:simulate -- --cleanup <run>` first, then `npm run payments:simulate -- --cleanup <run>`. **Always set the `KYA_HASH_KEY` the run was written with.** With another one the cleanup deletes nothing when the run has a recovery (`reserve_key_mismatch`), but a deposit alone is not noticed and stays in the ledger.
+  - Cleanup, with the gateway running: `npm run kya:simulate -- --cleanup <run>` first, then `npm run payments:simulate -- --cleanup <run>`. **Always set the `KYA_HASH_KEY` the run was written with.** With another one the cleanup deletes nothing (`reserve_key_mismatch`); since every simulated posting names its run, this also covers a run with deposits only. The same answer means that a posting arrived after its operator was deleted: remove that posting by its `entry_id`.
   - `npm run kya:evaluate-friendly-fraud -- --seeds 9341` (smoke, writes nothing); `npm run kya:fairness`.
   - Seeds: live 3070, disposable 3071, integration 3073, smoke 9341.
 - **Known limits:**
