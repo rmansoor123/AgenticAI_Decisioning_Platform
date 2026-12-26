@@ -16,7 +16,7 @@ export function rememberBlock(current, next, { lifted = false } = {}) {
 
 /** What only the platform writes. The rules above, the policies and the review of a person rely on these, so a caller cannot send them with POST or PUT.
  *  `status` is set by a run and by PATCH /status. Statements of the seller (kycVerified, idVerification, _preQualified) are no part of it. */
-const PLATFORM_ONLY = ['status', 'statusHistory', 'blockedBefore', 'onboardingRiskAssessment', 'policyViolations', 'honestAssessment', 'safety', 'riskTier', 'riskScore'];
+const PLATFORM_ONLY = ['status', 'statusHistory', 'blockedBefore', 'onboardingRiskAssessment', 'policyViolations', 'honestAssessment', 'linkAssessment', 'simulated', 'safety', 'riskTier', 'riskScore'];
 export const fromCaller = (body) => Object.fromEntries(Object.entries(body ?? {}).filter(([key]) => !PLATFORM_ONLY.includes(key)));
 
 const historyOf = (row) => (Array.isArray(row?.statusHistory) ? row.statusHistory : []);

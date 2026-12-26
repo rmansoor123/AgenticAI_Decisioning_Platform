@@ -75,6 +75,7 @@ const SQL = {
   different: `SELECT f.kind, CAST(COUNT(*) AS INTEGER) AS different FROM ${TABLE} f WHERE f.seller_id = ? GROUP BY f.kind LIMIT ?`,
   counts: (n) => `SELECT f.kind, f.fingerprint, CAST(COUNT(s.seller_id) AS INTEGER) AS sellers FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id
     WHERE ${HAVE(n)} GROUP BY f.kind, f.fingerprint LIMIT ?`,
+  status: (n) => `SELECT s.seller_id, s.data->>'status' AS status, s.data->'blockedBefore' AS blocked_before FROM sellers s WHERE s.seller_id IN (${marks(n, '?')}) LIMIT ?`,
   missing: (n) => `SELECT CAST(COUNT(DISTINCT f.seller_id) AS INTEGER) AS missing FROM ${TABLE} f WHERE ${HAVE(n)} AND NOT ${LIVE('f')} LIMIT ?`,
   // wasBlocked in SQL, because a crowd is not loaded; the test compares the two
   blocked: (n) => `SELECT f.kind, f.fingerprint,
@@ -264,5 +265,19 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
     return { links, missing, partial: rows.length < known.length || useful.length < telling.length };
   }
 
-  return { saveFingerprints, deleteFingerprints, ownOf, countsOf, othersSharing, neighbours };
+  /** The block status now, for whoever shows a stored assessment: a seller may have been blocked, or activated by a person, since.
+   *  @returns {Promise<{ sellers: { sellerId: string, status: string|null, blocked: boolean }[], missing: number }>} missing: gone since */
+  async function blockStatusOf(ids) {
+    if (!Array.isArray(ids) || !Array.from(ids).every(isText) || ids.length > MAX_SELLERS) refuse('input_invalid');
+    const wanted = new Set(ids);
+    const count = wanted.size;
+    if (count === 0) return { sellers: [], missing: 0 };
+    const rows = await rowsOf(SQL.status(count), [...wanted], count, r => hasAll(r, ['seller_id', 'status', 'blocked_before']) && wanted.delete(r.seller_id));
+    return {
+      sellers: rows.map(r => ({ sellerId: r.seller_id, status: r.status, blocked: wasBlocked({ status: r.status, blockedBefore: r.blocked_before }) })).sort((a, b) => byText(a.sellerId, b.sellerId)),
+      missing: count - rows.length,
+    };
+  }
+
+  return { saveFingerprints, deleteFingerprints, ownOf, countsOf, othersSharing, neighbours, blockStatusOf };
 }

@@ -3,7 +3,7 @@
 // honest decision is made again from the stored checks; an assessment with one wrong part is told to be unreadable as a whole.
 import { isIsoTs } from '../../agents/core/account-security/fields.js';
 import { checkResult } from './checks/result.js';
-import { VERSION, describeDecision, honestDecision } from './decision.js';
+import { VERSION, VERSION_2, describeDecision, honestDecision, honestDecisionV2 } from './decision.js';
 
 export const SELLER_STATUSES = Object.freeze(['PENDING', 'EVALUATING', 'EVALUATION_FAILED', 'ACTIVE', 'UNDER_REVIEW', 'SUSPENDED', 'BLOCKED']);
 const DECISIONS = ['APPROVE', 'REVIEW', 'REJECT'];
@@ -49,8 +49,9 @@ function duplicatesView({ status, count, more, sellers }) {
 
 /** What is stored must be what the rules make of the stored checks. Whether the seller is a company is stored with the claims. */
 function decisionView(a, checks, isCompany) {
-  must(a.version === VERSION);
-  const { action, reasons, missing, contradicted, notes, simulated } = honestDecision({ checks, isCompany });
+  must([VERSION, VERSION_2].includes(a.version));
+  const { action, reasons, missing, contradicted, notes, simulated, links } = a.version === VERSION ? honestDecision({ checks, isCompany }) : honestDecisionV2({ checks, isCompany, links: a.links });
+  must(a.version === VERSION || (a.links?.blocked === links.blocked && a.links.groupPartial === links.groupPartial));
   must(a.action === action && a.simulated === simulated);
   const same = (stored, made) => must(JSON.stringify(stored) === JSON.stringify(made));
   same(listOf(a.reasons, r => r), reasons);
@@ -58,7 +59,7 @@ function decisionView(a, checks, isCompany) {
   same(entries(a.missing), missing);
   same(entries(a.contradicted), contradicted);
   same(entries(a.notes), notes);
-  return { action, reasons, missing, contradicted, notes, simulated };
+  return { action, reasons, missing, contradicted, notes, simulated, links };
 }
 
 function honestView(a) {
@@ -66,12 +67,12 @@ function honestView(a) {
   // the constructor refuses what no check can have said; its facts are not shown
   const checks = a.checks.map(c => checkResult(c));
   const claims = claimsView(a.claims);
-  const { action, simulated, reasons, missing, contradicted, notes } = decisionView(a, checks, claims.isCompany);
+  const { action, simulated, reasons, missing, contradicted, notes, links } = decisionView(a, checks, claims.isCompany);
   return {
-    action, at: a.at, version: VERSION, simulated, reasons, missing, contradicted, notes,
+    action, at: a.at, version: a.version, simulated, reasons, missing, contradicted, notes,
     sentences: describeDecision({ reasons, missing, contradicted, notes }),
     checks: checks.map(({ check, outcome, reason, basis, source, simulated: s, checkedAt }) => ({ check, outcome, reason, basis, source, simulated: s, checkedAt })),
-    claims, duplicates: duplicatesView(a.duplicates),
+    claims, duplicates: duplicatesView(a.duplicates), ...(links && { links }),
   };
 }
 

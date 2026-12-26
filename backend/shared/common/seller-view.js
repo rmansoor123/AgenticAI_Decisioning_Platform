@@ -1,11 +1,11 @@
-// backend/shared/common/seller-view.js — a stored seller as the agents may see it. A row can carry `honestAssessment` (seller-risk),
-// which is recorded beside the decisions of the agents and must not enter them.
+// backend/shared/common/seller-view.js — a stored seller as the agents may see it. A row can carry `honestAssessment` and `linkAssessment`
+// (seller-risk), which are recorded beside the decisions of the agents and must not enter them.
+const RECORDED_ONLY = ['honestAssessment', 'linkAssessment'];
 
-/** The seller without the field; the same object when it has none. */
+/** The seller without the two assessments; the same object when it has none. */
 export function withoutHonestAssessment(seller) {
-  if (seller === null || typeof seller !== 'object' || !Object.hasOwn(seller, 'honestAssessment')) return seller;
-  const { honestAssessment: _honestAssessment, ...rest } = seller;
-  return rest;
+  if (seller === null || typeof seller !== 'object' || !RECORDED_ONLY.some(f => Object.hasOwn(seller, f))) return seller;
+  return Object.fromEntries(Object.entries(seller).filter(([field]) => !RECORDED_ONLY.includes(field)));
 }
 
 /** The same for a row of a query, whatever the column with the seller is called. */

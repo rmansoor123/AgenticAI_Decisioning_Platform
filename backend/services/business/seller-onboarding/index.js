@@ -9,6 +9,7 @@ import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
 import { recordHonestAssessment } from '../../seller-risk/record.js';
+import { recordLinkAssessment } from '../../seller-risk/links/record.js';
 import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
 import { honestAssessmentView } from '../../seller-risk/view.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
@@ -272,9 +273,10 @@ router.post('/sellers', async (req, res) => {
           } catch (_) { /* best-effort */ }
         }
 
-        // Beside the decision, which is stored and announced by now: nobody waits for this and it never throws.
+        // Beside the decision, which is stored and announced by now: nobody waits for these two and they never throw.
+        const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId });
         void recordHonestAssessment({
-          db: db_ops, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
+          db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
           resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });
@@ -300,6 +302,8 @@ router.post('/sellers', async (req, res) => {
             });
           }).catch(() => {});
         } catch { /* ignored: best effort */ }
+        // the details are known also when the evaluation failed
+        recordLinkAssessment({ db: db_ops, sellerId });
       });
   } catch (error) {
     console.error('Onboarding error:', error);
@@ -320,6 +324,8 @@ router.put('/sellers/:sellerId', async (req, res) => {
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });
+    // beside the process, and only when a compared detail was altered
+    recordLinkAssessment({ db: db_ops, sellerId: req.params.sellerId, before: existing.data, after: updated });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

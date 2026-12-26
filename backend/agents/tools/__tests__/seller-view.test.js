@@ -1,7 +1,7 @@
 // seller plan S1 Task 3: tools that give a model stored sellers leave the honest assessment out.
 import { describe, it, expect, vi } from 'vitest';
 
-const ROW = vi.hoisted(() => ({ sellerId: 'SLR-1', status: 'ACTIVE', riskScore: 5, honestAssessment: { action: 'HONESTMARK' } }));
+const ROW = vi.hoisted(() => ({ sellerId: 'SLR-1', status: 'ACTIVE', riskScore: 5, honestAssessment: { action: 'HONESTMARK' }, linkAssessment: { blocked: 'HONESTMARK' } }));
 const state = vi.hoisted(() => ({ raw: null }));
 vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: {
   getById: async () => ({ seller_id: 'SLR-1', data: ROW }), getAll: async (t) => (t === 'sellers' ? [{ seller_id: 'SLR-1', data: ROW }] : []), count: async () => 1,
@@ -11,12 +11,13 @@ const { withoutHonestAssessment, rowWithoutHonestAssessment } = await import('..
 const { executeSafeSQL } = await import('../data-tools.js');
 const { getDataPlaygroundAgent } = await import('../../specialized/data-playground-agent.js');
 const { getFeatureEngineeringAgent } = await import('../../specialized/feature-engineering-agent.js');
-const { honestAssessment: _mark, ...CLEAN } = ROW;
+const { honestAssessment: _mark, linkAssessment: _links, ...CLEAN } = ROW;
 
 describe('the honest assessment is left out', () => {
   it('of a seller, which is copied only when it has one', () => {
     expect(withoutHonestAssessment(ROW)).toEqual(CLEAN);
     expect(ROW.honestAssessment).toEqual({ action: 'HONESTMARK' });
+    for (const field of ['honestAssessment', 'linkAssessment']) expect(withoutHonestAssessment({ ...CLEAN, [field]: 1 })).toEqual(CLEAN);
     for (const v of [CLEAN, null, undefined, 'x', 7]) expect(withoutHonestAssessment(v)).toBe(v);
     expect(rowWithoutHonestAssessment({ seller_id: 'SLR-1', d: ROW, n: null, t: 'x' })).toEqual({ seller_id: 'SLR-1', d: CLEAN, n: null, t: 'x' });
     expect(rowWithoutHonestAssessment(ROW)).toEqual(CLEAN);
@@ -42,6 +43,6 @@ describe('the honest assessment is left out', () => {
       said.push(JSON.stringify(await tool.handler({ entity: 'seller', tableName: 'sellers', column: 'riskScore', targetColumn: 'riskScore' })));
     }
     expect(said.some(t => t.includes('SLR-1'))).toBe(true);
-    expect(said.filter(t => /HONESTMARK|honestAssessment/.test(t))).toEqual([]);
+    expect(said.filter(t => /HONESTMARK|honestAssessment|linkAssessment/.test(t))).toEqual([]);
   });
 });

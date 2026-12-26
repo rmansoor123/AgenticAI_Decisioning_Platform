@@ -14,6 +14,7 @@ vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => (
 vi.mock('../../../streaming/streaming-factory.js', () => ({ getStreamingBackend: async () => ({ produce: () => {} }) }));
 vi.mock('../../risk-profile/emit-event.js', () => ({ emitRiskEvent: (e) => { state.risk.push(e); } }));
 vi.mock('../../seller-risk/record.js', () => ({ recordHonestAssessment: async () => {} }));
+vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}) })); // see link-assessment-route.test.js
 vi.mock('../seller-onboarding/id-verification.js', () => ({ verifyIdWorkflow: async () => ({}) }));
 vi.mock('../../../agents/core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: (_n, entries) => { state.kept.push(...entries.map(e => ['knowledge', e.text, e.outcome])); }, searchKnowledge: () => [] }), default: {} }));
 vi.mock('../../../agents/core/vector-backend.js', () => ({ vectorIngest: async () => {}, vectorSearch: async () => [] }));
@@ -430,7 +431,7 @@ describe('a changed decision of the onboarding agent', () => {
       });
 
       it('no other field of the platform is taken from POST or PUT; claims are', async () => {
-        const forged = { honestAssessment: 'F', blockedBefore: true, onboardingRiskAssessment: { decision: 'APPROVE', policyViolations: [] }, policyViolations: ['F'], safety: { documentFailed: true }, riskTier: 'LOW', riskScore: 0 };
+        const forged = { honestAssessment: 'F', linkAssessment: 'F', simulated: true, blockedBefore: true, onboardingRiskAssessment: { decision: 'APPROVE', policyViolations: [] }, policyViolations: ['F'], safety: { documentFailed: true }, riskTier: 'LOW', riskScore: 0 };
         let seen;
         await during(() => { seen = structuredClone(row()); }, { decision: APPROVE }, { ...forged, kycVerified: true });
         for (const f of Object.keys(forged)) expect([f, seen[f]]).toEqual([f, undefined]);
