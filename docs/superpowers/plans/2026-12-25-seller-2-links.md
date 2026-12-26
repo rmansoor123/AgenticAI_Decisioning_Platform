@@ -17,7 +17,8 @@ Postgres only through `db_ops`, every call awaited. Record only: no decision, st
 Tasks 1 and 3 may run in parallel (3 works on plain objects), then 2, then 4; 5 beside 4; 6 last. Each task: tests first, own review.
 
 ## Interfaces
-- `fingerprintsOf(seller, { key }) -> [{ kind, fingerprint }]`, sorted, no duplicates; `[]` without a key
+- `fingerprintsOf(seller, { key }) -> [{ kind, fingerprint }]`, sorted, no duplicates; `null` without a usable key (the caller reports "off"), `[]` only when nothing is comparable
+- As built, Tasks 2 and 3 changed the details below; `rules.js`, `groups.js` and `store.js` are the reference (`simulated` is required, links carry `reasons`, `blockedLinkOf({ links, crowds, group })`)
 - `linksOf({ sellerId, own, others, counts }) -> { links: [{ sellerId, strength: 'strong'|'possible', kinds, blocked }], crowds: [{ kind, count }] }`
 - `groupOf({ sellerId, neighbours }) -> { members, steps, tooLarge }`, `neighbours(ids) -> strong links` (async)
 - `assessLinks(...) -> { version: 'seller-links-v1', at, status: 'done'|'unavailable', links, crowds, group, blocked: 'linked_to_blocked'|'near_blocked'|null, simulated }`
