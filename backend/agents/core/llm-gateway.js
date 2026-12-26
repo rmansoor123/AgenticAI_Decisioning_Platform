@@ -8,7 +8,12 @@
  *   const result = await gateway.complete({ model: 'gpt-4o-mini', messages: [...] });
  *   const result = await gateway.complete({ model: 'claude-haiku-4-5-20251001', messages: [...] });
  *   const result = await gateway.complete({ model: 'mistral-small', messages: [...] });
+ *
+ * In the running platform an OpenAI call without credit is answered by the local model (llm-fallback.js); the result then names that
+ * model and the provider `ollama`. Other providers have no fallback.
  */
+
+import { answeredBy, localFallback } from './llm-fallback.js';
 
 const PROVIDER_CONFIGS = {
   openai: {
@@ -49,7 +54,7 @@ const PROVIDER_CONFIGS = {
   }
 };
 
-class LLMGateway {
+export class LLMGateway {
   constructor() {
     this.stats = { calls: 0, byProvider: {}, byModel: {}, totalTokens: 0, errors: 0 };
     this.defaultModel = process.env.LLM_MODEL || 'gpt-4o-mini';
@@ -75,8 +80,7 @@ class LLMGateway {
 
     const startTime = Date.now();
     this.stats.calls++;
-    this.stats.byProvider[providerName] = (this.stats.byProvider[providerName] || 0) + 1;
-    this.stats.byModel[effectiveModel] = (this.stats.byModel[effectiveModel] || 0) + 1;
+    let answered = { provider: providerName, model: effectiveModel };
 
     try {
       const body = {
@@ -93,36 +97,46 @@ class LLMGateway {
       }
 
       // All others use OpenAI-compatible API
-      const response = await fetch(`${config.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30000)
-      });
-
-      if (!response.ok) {
-        const error = await response.text();
-        this.stats.errors++;
-        throw new Error(`${providerName} API error ${response.status}: ${error.substring(0, 200)}`);
-      }
-
-      const data = await response.json();
+      const remote = () => this._post(config, body, apiKey, providerName);
+      const platform = localFallback();
+      let data;
+      if (platform && providerName === 'openai') data = await platform.run({ remote, params: body });
+      else if (platform?.local.usable && providerName === 'ollama') data = await platform.local.chat.completions.create(body);
+      else data = await remote();
+      if (data.localModel) answered = { provider: 'ollama', model: answeredBy(data, effectiveModel) };
       const content = data.choices?.[0]?.message?.content || '';
       const tokens = data.usage?.total_tokens || 0;
       this.stats.totalTokens += tokens;
 
       return {
-        content, provider: providerName, model: effectiveModel,
+        content, provider: answered.provider, model: answered.model,
         tokens, latencyMs: Date.now() - startTime,
         finishReason: data.choices?.[0]?.finish_reason
       };
     } catch (err) {
       this.stats.errors++;
       throw err;
+    } finally {
+      this.stats.byProvider[answered.provider] = (this.stats.byProvider[answered.provider] || 0) + 1;
+      this.stats.byModel[answered.model] = (this.stats.byModel[answered.model] || 0) + 1;
     }
+  }
+
+  async _post(config, body, apiKey, providerName) {
+    const response = await fetch(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000)
+    });
+    if (response.ok) return response.json();
+    const text = await response.text();
+    let error = null;
+    try { error = JSON.parse(text)?.error; } catch { /* no JSON: the status is all there is */ }
+    throw Object.assign(new Error(`${providerName} API error ${response.status}${error?.code ? ` (${error.code})` : ''}`), { status: response.status, code: error?.code, type: error?.type });
   }
 
   async _callAnthropic(config, body, startTime) {
