@@ -72,6 +72,25 @@ describe('a local call', () => {
     it('no counts at all: not believed', async () => {
       expect(await run(32768, { prompt_eval_count: undefined })).toBe('local_context_unknown');
     });
+    describe('a server that cuts silently', () => {
+      const send = (content, count, context = 32768) => codeOf(client(server(async () => reply('ok', { prompt_eval_count: count, eval_count: 5 }), context)).chat.completions.create({ model: 'gpt-4o-mini', max_tokens: 50, messages: [{ role: 'user', content }] }));
+      it('a count far too low for the text sent is not believed, whatever the context', async () => {
+        for (const context of [32768, 4096, null]) expect(await send('word '.repeat(9000), 1100, context)).toBe('local_prompt_cut');
+        expect(await send('身份验证失败'.repeat(1500), 1500)).toBe('local_prompt_cut');
+      });
+      it.each([
+        ['prose, 5.5 letters a token', 'The seller has shipped every order on time. '.repeat(300), 13200 / 5.5],
+        ['Russian, 5 letters a token', 'Продавец отправил все заказы вовремя. '.repeat(300), 11400 / 5],
+        ['Chinese, 2 signs a token', '该卖家按时发货没有纠纷'.repeat(500), 5500 / 2],
+        ['Thai, 3 signs a token', 'ผู้ขายส่งสินค้าตรงเวลา'.repeat(300), 6300 / 3],
+        ['Emoji', '😀'.repeat(500), 500],
+        ['indented JSON', JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ a: { b: { c: i } } })), null, 16), 5000],
+        ['lines and gaps, up to 100 signs a token', `${'-'.repeat(400)}\n${' '.repeat(400)}\n`.repeat(20), 200],
+        ['a short prompt', 'hi', 12]
+      ])('no false refusal: %s', async (_n, text, tokens) => {
+        expect(await send(text, Math.floor(tokens))).toBeNull();
+      });
+    });
     it('Ollama itself refuses it', async () => {
       const f = server(async () => ({ ok: false, status: 400, json: async () => ({ error: 'the input length exceeds the context length SECRET' }) }));
       const err = await ask(client(f)).catch(e => e);
@@ -255,6 +274,14 @@ describe('LocalLine', () => {
     expect(await late).toBe('local_busy');
     g.open();
     await running;
+  }));
+  it('a model that answers, if only with something unusable, does not hang: no pause', () => fake(async () => {
+    const line = new LocalLine({ concurrency: 2 });
+    const end = (code, ms) => line.run(async () => { await sleep(ms); throw new LocalModelError(code); }).catch(e => e.code);
+    const all = [end('local_timeout', 1000), end('local_malformed', 500)];
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(await Promise.all(all)).toEqual(['local_timeout', 'local_malformed']);
+    expect(line.stats().paused).toBe(false);
   }));
   it('goes on after a call that failed', async () => {
     const line = new LocalLine({ concurrency: 1 });

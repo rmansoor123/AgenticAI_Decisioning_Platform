@@ -146,7 +146,10 @@ export class LocalLine {
     }, (err) => {
       free();
       if (err?.code === 'local_timeout') { if (this.answers === before) this._pause(); }
-      else if (this.trial === job) this.pausedUntil = null;   // it answered, if only with an error
+      else {
+        if (err?.code !== 'local_unreachable') this.answers++;   // it answered, if only with something unusable
+        if (this.trial === job) this.pausedUntil = null;
+      }
       this._end(job, job.reject, err);
       this._next();
     });
@@ -167,6 +170,19 @@ const SMALLEST_CONTEXT = 2048;
 const hasImage = (messages) => messages.some(m => Array.isArray(m?.content) && m.content.some(p => p?.type === 'image_url'));
 const textOf = (content) => (Array.isArray(content) ? content.map(p => p?.text ?? '').join('\n') : String(content ?? ''));
 
+/** Signs whose UTF-8 form has three bytes and that take about a token for every one or two of them. */
+const DENSE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+/** Fewer tokens than this for these messages means that the server cut them without saying so. Ordinary text has 3 to 6 letters a token;
+ *  8 leaves room. Runs of one sign and gaps are single tokens, so they count little. */
+function fewestTokens(messages) {
+  let units = 0;
+  for (const { content } of messages) {
+    const text = content.replace(/\s+/g, ' ').replace(/(.)\1{3,}/gsu, '$1');
+    units += text.length + 2 * (text.match(DENSE) || []).length;
+  }
+  return Math.floor(units / 8);
+}
+
 export function createLocalModelClient({ baseUrl = DEFAULT_OLLAMA_URL, model = DEFAULT_LOCAL_MODEL, line = new LocalLine(), fetchFn = (...a) => fetch(...a), timeoutMs = 120000, contextTokens = null } = {}) {
   const usable = isLocalAddress(baseUrl);
   const api = `${String(baseUrl).replace(/\/+$/, '').replace(/\/v1$/, '')}/api`;
@@ -185,9 +201,10 @@ export function createLocalModelClient({ baseUrl = DEFAULT_OLLAMA_URL, model = D
   }
 
   /** Throws unless the counts prove that the model saw the whole prompt and had room for its answer. */
-  async function assertFits(name, data) {
+  async function assertFits(name, data, messages) {
     const used = data.prompt_eval_count > 0 ? data.prompt_eval_count + (data.eval_count || 0) : null;
     if (used === null) throw new LocalModelError('local_context_unknown');
+    if (data.prompt_eval_count < fewestTokens(messages)) throw new LocalModelError('local_prompt_cut');
     const context = await loadedContext(name);
     if (used >= (context ?? SMALLEST_CONTEXT)) throw new LocalModelError(context ? 'local_cut_off' : 'local_context_unknown');
   }
@@ -218,7 +235,7 @@ export function createLocalModelClient({ baseUrl = DEFAULT_OLLAMA_URL, model = D
       try { parsed = JSON.parse(content); } catch { throw new LocalModelError('local_malformed'); }
       if (!matchesSchema(parsed, schema)) throw new LocalModelError('local_malformed');
     }
-    await assertFits(body.model, data);
+    await assertFits(body.model, data, body.messages);
     return { content, finish: cut ? 'length' : 'stop', input: data.prompt_eval_count, output: data.eval_count || 0 };
   }
 

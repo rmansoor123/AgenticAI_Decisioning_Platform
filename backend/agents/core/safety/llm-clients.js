@@ -33,7 +33,7 @@ export function createSafetyLlm({ env = process.env, makeOpenAI = createOpenAI, 
 }
 
 /** What the local model cannot do, or has no room for now, is a skip like an exhausted budget, not a fault that opens the breaker. */
-const SKIPS = new Set(['local_busy', 'local_paused', 'local_no_vision', 'local_too_long', 'local_context_unknown']);
+const SKIPS = new Set(['local_busy', 'local_paused', 'local_no_vision', 'local_too_long', 'local_prompt_cut', 'local_context_unknown']);
 export const layerError = (layer, err) => (err?.local && SKIPS.has(err.code) ? new LayerSkippedError(layer, err.code) : err);
 
 /** For the verdict-cache key: the model that would answer now; null for a client that cannot change its model. */
