@@ -40,6 +40,8 @@ import { createSelfCorrection } from '../core/self-correction.js';
 import { createToolExecutor } from '../core/tool-executor.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { createGraphTools } from '../tools/graph-tools.js';
+import { changeDecision } from '../core/decision-shape.js';
+import { aboutSeller, approvalHold, askAboutEach, BLOCKED_BEFORE, canAskProvider, duplicateType, isTooLong, NOT_SCREENED, screeningFactor } from './onboarding-checks.js';
 
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
@@ -89,6 +91,9 @@ export class SellerOnboardingAgent extends BaseAgent {
     // Dynamic autonomy thresholds from threshold manager
     this._thresholdManager = getThresholdManager();
   }
+
+  // seller-onboarding/index.js reads the decision as an object, also after a change
+  get decisionActions() { return ['APPROVE', 'REVIEW', 'REJECT']; }
 
   get autonomyThresholds() {
     return this._thresholdManager.getThresholds(this.agentId);
@@ -237,10 +242,12 @@ export class SellerOnboardingAgent extends BaseAgent {
     // Tool: Screen against watchlists
     this.registerTool('screen_watchlist', 'Screen against sanctions, PEP, and watchlists', async (params) => {
       const { name, country, businessName } = params;
+      if (isTooLong(params)) return { success: false, error: 'Name too long to screen' };
 
-      if (API_MODE === 'real') {
+      // without a person the provider would screen nobody and answer "clear"; the local list says that there was none
+      if (API_MODE === 'real' && canAskProvider(params)) {
         try {
-          return await screenWatchlistReal(params);
+          return await askAboutEach(params, screenWatchlistReal);
         } catch (e) {
           console.warn("Real API failed, trying free: ", e.message);
         }
@@ -475,17 +482,14 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Check for duplicate sellers
     this.registerTool('check_duplicates', 'Check for duplicate or related seller accounts', async (params) => {
-      const { email, phone, businessName, taxId } = params;
+      const { ownSellerId } = params;
 
-      // Check database for similar sellers
-      const allSellers = (await db_ops.getAll('sellers', 10000, 0) || []).map(s => s.data);
+      // Check database for similar sellers. The seller's own row is stored before the evaluation and is no duplicate; the key of the
+      // row counts before the id inside it, which the seller sent.
+      const isOwn = (row) => ownSellerId !== undefined && ownSellerId !== null && String(row.seller_id ?? row.data?.sellerId) === String(ownSellerId);
+      const allSellers = (await db_ops.getAll('sellers', 10000, 0) || []).filter(row => !isOwn(row)).map(s => s.data);
 
-      const duplicates = allSellers.filter(s => {
-        return s.email === email ||
-          s.phone === phone ||
-          s.businessName === businessName ||
-          (taxId && s.taxId === taxId);
-      });
+      const duplicates = allSellers.filter(s => duplicateType(params, s) !== null);
 
       return {
         success: true,
@@ -494,9 +498,7 @@ export class SellerOnboardingAgent extends BaseAgent {
           duplicates: duplicates.map(s => ({
             sellerId: s.sellerId,
             businessName: s.businessName,
-            matchType: s.email === email ? 'EMAIL' :
-              s.phone === phone ? 'PHONE' :
-                s.businessName === businessName ? 'BUSINESS_NAME' : 'TAX_ID',
+            matchType: duplicateType(params, s),
             status: s.status,
             riskTier: s.riskTier
           })),
@@ -841,7 +843,9 @@ export class SellerOnboardingAgent extends BaseAgent {
     // Try LLM-enhanced planning
     const llmPlan = await super.plan(analysis, context);
     if (llmPlan.llmEnhanced && llmPlan.actions.length > 0) {
-      return llmPlan;
+      // the rules below always screen; the parameters are filled in act()
+      if (llmPlan.actions.some(a => a.type === 'screen_watchlist')) return llmPlan;
+      return { ...llmPlan, actions: [...llmPlan.actions, { type: 'screen_watchlist', params: {}, rationale: 'Every seller is screened' }] };
     }
 
     // Fallback: rule-based planning
@@ -914,10 +918,25 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
-  // Override act: from here on the provenance of a result is hidden from everything that takes the whole result
+  // Override act: every call of every round passes here, before the safety hooks, and is made about this seller. The planned action itself
+  // is not changed, so events and traces do not get more personal data. From here on the provenance of a result is hidden from everything
+  // that takes the whole result.
   async act(action) {
-    const result = await super.act(action);
+    const result = await super.act(aboutSeller(action, this._runInput));
     return withHiddenProvenance(result, result?.provenance);
+  }
+
+  // Override reflect: the critique cannot approve what only a person may approve
+  async reflect(observation, actions, input, context) {
+    const answer = await super.reflect(observation, actions, input, context);
+    // the steps after this one join the concerns; a model may answer a text or an object instead of a list
+    const { concerns: raised } = answer;
+    const reflection = Array.isArray(raised) ? answer : { ...answer, concerns: typeof raised === 'string' ? [raised] : [] };
+    const hold = approvalHold(observation?.riskFactors);
+    if (!hold || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
+    const concerns = [...reflection.concerns, hold.reason];
+    if (observation.decision?.action === 'REVIEW') return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
+    return { ...reflection, revisedAction: 'REVIEW', revisedConfidence: null, concerns };
   }
 
   // Override observe to generate onboarding decision
@@ -933,6 +952,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Analyze evidence (pass sellerData to include ID verification results)
     const riskFactors = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);
+    if (!evidence.some(e => e.source === 'screen_watchlist')) riskFactors.push({ ...NOT_SCREENED });
     const overallRisk = this.calculateOnboardingRisk(riskFactors);
     const decision = await this.generateOnboardingDecision(overallRisk, riskFactors);
 
@@ -1084,6 +1104,12 @@ export class SellerOnboardingAgent extends BaseAgent {
       }
     }
 
+    // Watchlist screening: also one that failed says something
+    const screening = screeningFactor(evidence);
+    if (screening) factors.push(screening);
+
+    if (sellerData?.blockedBefore === true) factors.push({ ...BLOCKED_BEFORE });
+
     evidence.forEach(e => {
       if (!e.success || !e.data) return;
 
@@ -1119,15 +1145,6 @@ export class SellerOnboardingAgent extends BaseAgent {
         }
         if (!e.data.isDeliverable) {
           factors.push({ factor: 'INVALID_EMAIL', severity: 'MEDIUM', score: 20 });
-        }
-      }
-
-      // Watchlist screening
-      if (e.source === 'screen_watchlist') {
-        if (e.data.sanctionsMatch || e.data.pepMatch) {
-          factors.push({ factor: 'WATCHLIST_MATCH', severity: 'CRITICAL', score: 50 });
-        } else {
-          factors.push({ factor: 'WATCHLIST_CLEAR', severity: 'POSITIVE', score: -10 });
         }
       }
 
@@ -1246,7 +1263,14 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
+  /** The decision of the model or, without one, of the rules; a screening that is not clear, or a seller that was blocked before, is never approved. 0.75 is what the rules give a REVIEW. */
   async generateOnboardingDecision(risk, factors) {
+    const decision = await this.proposeOnboardingDecision(risk, factors);
+    const hold = approvalHold(factors);
+    return hold && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', { ...hold, confidence: 0.75 }) : decision;
+  }
+
+  async proposeOnboardingDecision(risk, factors) {
     // Try LLM-enhanced decision
     if (this.llmClient?.enabled) {
       try {

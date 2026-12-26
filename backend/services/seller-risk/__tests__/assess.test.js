@@ -307,3 +307,15 @@ describe('failing dependencies', () => {
     }
   });
 });
+
+it('a placeholder in the field for the person is nobody, for the agent and here, and the row stays readable', async () => {
+  for (const accountHolderName of ['N/A', 'unknown', 'x']) {
+    const sellerData = { ...SELLER, accountHolderName };
+    const a = await assess({ sellerData, evidence: [await screened({ name: accountHolderName })] });
+    expect(of(a, 'sanctions')).toEqual(['unknown/not_provided']);
+    expect(a.missing).toContainEqual({ check: 'sanctions', reason: 'not_provided' });
+    const view = honestAssessmentView(JSON.parse(JSON.stringify({ honestAssessment: a, onboardingRiskAssessment: { decision: 'REVIEW', evaluatedAt: a.at } })));
+    expect(view.honest?.action).toBe('REVIEW');
+  }
+  expect(of(await assess({ sellerData: { ...SELLER, accountHolderName: 'Li Wu' }, evidence: [await screened({ name: 'Li Wu' })] }), 'sanctions')).toEqual(['confirmed/not_listed']);
+});
