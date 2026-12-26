@@ -8,6 +8,7 @@ const TEST_ANSWER = 'This is a test answer. It proves nothing.'
 const TEST_WAITING = 'It was asked with test keys, so it will be a test answer that proves nothing.'
 const NO_PROOF_OF_FRAUD = 'This is no proof of fraud; a person should look at it.'
 const NOT_YET = 'This answer is not in the assessment yet.'
+const STILL_NOT_RUN = 'Only an answer that counts for or against the seller enters the assessment. So it still says that this check has not been run.'
 
 const SERVICE = { stripe: 'Stripe', plaid: 'Plaid' }
 export const serviceText = (provider) => SERVICE[provider] ?? 'an outside service'
@@ -62,6 +63,9 @@ function timeText({ state, asked, until, isOver, answered }) {
 
 /** Whether the assessment has this finding; one without an assessment lacks nothing. */
 const isInAssessment = (honest, check, { outcome, at }) => !honest || honest.checks.some(c => c.check === check && c.outcome === outcome && c.checkedAt === at)
+const saysNotRun = (honest, check) => Boolean(honest?.checks.some(c => c.check === check && c.reason === 'not_run'))
+/** The states of a newest request that is finished. */
+const FINISHED = ['answered', 'ended']
 const isFinding = (answer) => answer !== null && answer.outcome !== 'unknown'
 
 /** Everything that is said about one check: { text, isWarning } in order. honest: of the assessment on the page, or null */
@@ -76,7 +80,8 @@ export function checkLines(c, honest) {
     ...(c.notCounted ? [line(notCountedText(c.notCounted), true)] : []),
     ...(c.counted ? [line(`An earlier answer of ${fmtTime(c.counted.at)} UTC counts. ${answerText(c.check, c.counted)}`, against(c.counted))] : []),
     ...c.setAside.map(a => line(setAsideText(a), true)),
-    ...(counting && !isInAssessment(honest, c.check, counting) ? [line(NOT_YET, true)] : [])
+    ...(counting && !isInAssessment(honest, c.check, counting) ? [line(NOT_YET, true)] : []),
+    ...(!counting && FINISHED.includes(c.state) && saysNotRun(honest, c.check) ? [line(STILL_NOT_RUN)] : [])
   ]
 }
 

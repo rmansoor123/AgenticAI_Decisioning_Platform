@@ -64,7 +64,7 @@ describe('what stands on the page', () => {
   });
   it('a test answer proves nothing, and one that is waited for is marked too', async () => {
     await show('test-answers');
-    for (const check of ['Identity', 'Bank account']) expect(card(check)).toMatch(/Answered Test .*This is a test answer\. It proves nothing\.$/);
+    for (const check of ['Identity', 'Bank account']) expect(card(check)).toMatch(/Answered Test .*This is a test answer\. It proves nothing\./);
     await show('waiting-with-test-keys');
     expect(card('Identity')).toMatch(/Test .*will be a test answer/);
     await show('both-confirmed');
@@ -125,6 +125,40 @@ describe('what stands on the page', () => {
       expect([name, heads('h5').every(h => ['Identity', 'Bank account'].includes(h))]).toEqual([name, true]);
     }
   });
+});
+
+describe('why the assessment still says that a check has not been run', () => {
+  const STILL_NOT_RUN = 'Only an answer that counts for or against the seller enters the assessment. So it still says that this check has not been run.';
+  it.each([
+    ['ended-without-an-answer', ['Identity', 'Bank account']], ['cannot-be-handled', ['Identity', 'Bank account']], ['test-answers', ['Identity', 'Bank account']], ['key-just-changed', ['Identity', 'Bank account']],
+    ['document-with-a-short-form', ['Identity']], ['account-with-a-doubtful-owner', ['Bank account']], ['details-changed-since', ['Bank account']], ['full-stop-after-a-contradiction', ['Bank account']],
+    ['set-aside-behind-a-newer-answer', ['Identity']], ['answer-unreadable', ['Identity']], ['marked-as-simulated', ['Identity']],
+    ['never-asked', []], ['one-not-set-up', []], ['waiting-for-the-seller', []], ['time-is-over', []], ['being-started', []], ['both-confirmed', []], ['both-against', []],
+    ['earlier-finding-counts', []], ['not-in-the-assessment-yet', []], ['no-assessment', []],
+  ])('%s: said of %j', async (name, checks) => {
+    await show(name);
+    expect(['Identity', 'Bank account'].filter(c => card(c)?.includes(STILL_NOT_RUN))).toEqual(checks);
+  });
+
+  /** The state in which it is said, with one thing changed. */
+  async function saidWith({ check = {}, honest = (h) => h } = {}) {
+    const data = await answerOf(STATES['ended-without-an-answer']);
+    const identity = data.verification.checks.find(c => c.check === 'identity');
+    return f.checkLines({ ...identity, ...check }, honest(data.honest)).filter(l => l.text === STILL_NOT_RUN);
+  }
+  const withReason = (reason) => (h) => ({ ...h, checks: h.checks.map(c => (c.check === 'identity' ? { ...c, reason } : c)) });
+  it('once, and not as a warning', async () => expect(await saidWith()).toEqual([{ text: STILL_NOT_RUN, isWarning: false }]));
+  it.each([
+    ['without an assessment', { honest: () => null }],
+    ['when the assessment has another reason', { honest: withReason('not_provided') }],
+    ['when only another check has not been run', { honest: (h) => ({ ...h, checks: h.checks.filter(c => c.check !== 'identity') }) }],
+    ['while a request is waiting', { check: { state: 'waiting', answer: null } }],
+    ['while a request is being started', { check: { state: 'starting', answer: null } }],
+    ['for a check that was never asked', { check: { state: 'never_asked', answer: null, asked: null } }],
+    ['for a check that is not set up', { check: { state: 'not_set_up', answer: null, asked: null } }],
+    ['when an earlier finding counts', { check: { counted: { outcome: 'confirmed', reason: 'verified', at: '2026-12-24T21:00:00.000Z', doubt: null } } }],
+    ['when the newest answer is a finding that counts', { check: { state: 'answered', answer: { outcome: 'contradicted', reason: 'mismatch', at: '2026-12-24T21:00:00.000Z', doubt: null } } }],
+  ])('not %s', async (_name, change) => expect(await saidWith(change)).toEqual([]));
 });
 
 describe('the words', () => {
