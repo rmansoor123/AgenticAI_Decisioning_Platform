@@ -1,7 +1,8 @@
 import express from 'express';
 import { getDbOps } from '../../../shared/common/database-factory.js';
 import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
-import { amountOf, bodyOf, changeRow, handle, readRows, RequestError, rowData, textOf } from '../buyer-requests.js';
+import { differsInCase, sameId } from '../../../agents/specialized/buyer-checks.js';
+import { amountOf, bodyOf, changeRow, handle, oneAtATime, readRows, RequestError, rowData, textOf } from '../buyer-requests.js';
 
 const router = express.Router();
 
@@ -307,16 +308,13 @@ router.post('/:paymentId/capture', async (req, res) => {
 
 const REFUNDABLE = ['CAPTURED', 'HELD', 'RELEASED'];
 const cents = (v) => Math.round(v * 100);
-const sumCents = (values) => values.filter(Number.isFinite).reduce((sum, v) => sum + cents(v), 0);
-
-/** One refund of a payment after the other, so that two requests never see the same rest. */
-const running = new Map();
-async function oneAtATime(key, work) {
-  const mine = (running.get(key) ?? Promise.resolve()).then(work);
-  const settled = mine.catch(() => {});
-  running.set(key, settled);
-  try { return await mine; } finally { if (running.get(key) === settled) running.delete(key); }
+const isGiven = (v) => v !== undefined && v !== null;
+/** Cents of an amount that was already refunded. What is no number could be any amount, so nothing more is refunded. */
+function refundedCents(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RequestError('The amount of an earlier refund cannot be read, so nothing can be refunded', 409);
+  return cents(value);
 }
+const currencyWord = (v) => String(v).trim().toUpperCase();
 
 async function refund(db_ops, paymentId, body) {
   const found = await db_ops.getById('workflow_payments', 'payment_id', paymentId);
@@ -325,10 +323,17 @@ async function refund(db_ops, paymentId, body) {
   if (!REFUNDABLE.includes(payment.status)) throw new RequestError(`A payment in status ${payment.status} cannot be refunded. It must be ${REFUNDABLE.join(', ')}.`, 409);
   if (!Number.isFinite(payment.amount) || payment.amount <= 0) throw new RequestError('The amount paid is not known, so nothing can be refunded', 409);
 
+  const currency = textOf(body, 'currency');
+  if (currency !== undefined && (!isGiven(payment.currency) || currencyWord(currency) !== currencyWord(payment.currency))) throw new RequestError(`The refund must be in the currency of the payment (${payment.currency ?? 'not known'})`);
+
   const { rows, complete } = await readRows(db_ops, 'refunds');
   if (!complete) throw new RequestError('The earlier refunds could not all be read, so nothing can be refunded', 503);
+  if (rows.some(r => differsInCase(r.paymentId, paymentId))) throw new RequestError('There is an earlier refund whose payment number differs only in upper and lower case, so nothing can be refunded', 409);
+  const earlier = rows.filter(r => sameId(r.paymentId, paymentId));
+  if (earlier.some(r => isGiven(r.currency) && currencyWord(r.currency) !== currencyWord(payment.currency))) throw new RequestError('An earlier refund is in another currency than the payment, so nothing can be refunded', 409);
   // the payment and the refund records can differ when a write failed in between: the higher sum counts
-  const before = Math.max(sumCents(rows.filter(r => r.paymentId === paymentId).map(r => r.refundAmount)), sumCents([payment.refundedTotal ?? payment.refundAmount]));
+  const noted = payment.refundedTotal ?? payment.refundAmount;
+  const before = Math.max(earlier.reduce((sum, r) => sum + refundedCents(r.refundAmount), 0), isGiven(noted) ? refundedCents(noted) : 0);
   const rest = cents(payment.amount) - before;
   if (rest <= 0) throw new RequestError('This payment was already refunded in full', 409);
   // a request that was sent twice does not know of the first refund
@@ -352,7 +357,7 @@ async function refund(db_ops, paymentId, body) {
 router.post('/:paymentId/refund', requireSafetyAdmin(), handle(async (req, res) => {
   const body = req.body === undefined ? {} : bodyOf(req);
   const { paymentId } = req.params;
-  res.json({ success: true, data: await oneAtATime(paymentId, () => refund(getDbOps(), paymentId, body)) });
+  res.json({ success: true, data: await oneAtATime(`workflow_payments:${paymentId}`, () => refund(getDbOps(), paymentId, body)) });
 }));
 
 export default router;

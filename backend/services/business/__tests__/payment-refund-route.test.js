@@ -90,4 +90,37 @@ describe('POST /:paymentId/refund', () => {
     payment(); state.asText = true;
     expect((await refund({})).status).toBe(200);
   });
+
+  it.each([['60'], ['much'], [null], [undefined], [-60], [{}]])('an earlier refund with the amount %j is unreadable: nothing is refunded (review)', async (refundAmount) => {
+    table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount });
+    expect(await refund({ amount: 50 })).toMatchObject({ status: 409, error: expect.stringMatching(/earlier refund/) });
+    expect(table('refunds').size).toBe(1);
+  });
+  it.each([[{ refundedTotal: '60' }], [{ refundedTotal: 'x' }], [{ refundAmount: '60' }], [{ refundedTotal: -1 }]])('nor when the payment says %j (review)', async (fields) => {
+    payment(fields);
+    expect((await refund({ amount: 50 })).status).toBe(409);
+    expect(table('refunds').size).toBe(0);
+  });
+  it('a differing currency is refused, in the request and in earlier refunds (review)', async () => {
+    expect(await refund({ amount: 5, currency: 'EUR' })).toMatchObject({ status: 400, error: expect.stringMatching(/USD/) });
+    expect((await refund({ amount: 5, currency: 7 })).status).toBe(400);
+    table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount: 10, currency: 'EUR' });
+    expect((await refund({ amount: 5, alreadyRefunded: 10 })).status).toBe(409);
+    table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount: 10, currency: 'usd' });
+    expect((await refund({ amount: 5, alreadyRefunded: 10, currency: 'USD' })).status).toBe(200);
+  });
+  it('an earlier refund under the same number in another spelling is unclear (review)', async () => {
+    table('refunds').set('REF-0', { paymentId: 'pay-1', refundAmount: 10 });
+    expect((await refund({ amount: 5 })).status).toBe(409);
+  });
+  it('the higher of the two sums counts, whichever it is (B-9)', async () => {
+    payment({ refundedTotal: 90 }); table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount: 20 });
+    expect((await refund({ amount: 11, alreadyRefunded: 90 })).status).toBe(400);
+    payment({ refundedTotal: 20 }); table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount: 90 });
+    expect((await refund({ amount: 11, alreadyRefunded: 90 })).status).toBe(400);
+  });
+  it('when there may be more refunds than were read, nothing is refunded (B-9)', async () => {
+    const spy = vi.spyOn(db, 'getAll').mockImplementation(async (_t, limit) => Array(limit).fill({ data: { paymentId: 'PAY-2', refundAmount: 1 } }));
+    try { expect((await refund({ amount: 5 })).status).toBe(503); } finally { spy.mockRestore(); }
+  });
 });
