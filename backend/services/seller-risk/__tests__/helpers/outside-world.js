@@ -27,6 +27,9 @@ const finding = (check, outcome, reason, at) => checkResult({ check, outcome, re
 export const confirmed = (check, hour = 30, over) => row(check, hour, { result: finding(check, 'confirmed', 'verified', time(hour - 1)), ...over });
 export const against = (check, hour = 30, reason = 'mismatch', over) => row(check, hour, { result: finding(check, 'contradicted', reason, time(hour - 1)), ...over });
 export const nothing = (check, hour = 30, reason = 'not_answered', over) => row(check, hour, { result: unknownResult(check, reason, { source: SOURCE[check], checkedAt: time(hour - 1) }), ...over });
+/** The provider answered and only the comparison is in doubt; the facts are those of the adapters. */
+export const doubtful = (check, reason, facts) => row(check, 30, { result: unknownResult(check, reason, { source: SOURCE[check], checkedAt: time(29), facts }) });
+const DOCUMENT_ONLY = { documentVerified: true, nameMatch: null };
 export const testAnswer = (check, hour = 30) => nothing(check, hour, 'simulated_source', { live: false });
 export const waiting = (check, hour = 5, over) => row(check, hour, { state: 'open', answeredAt: null, ...over });
 const withOtherKey = (request) => ({ ...request, bound: bindingOf(SELLER, request.check, OTHER_KEY) });
@@ -79,6 +82,10 @@ export const STATES = {
   'document-did-not-pass': { requests: [against('identity', 30, 'not_verified')], renewedAt },
   'ended-without-an-answer': { requests: [nothing('identity'), nothing('bank', 30, 'unavailable')], renewedAt },
   'cannot-be-handled': { requests: [nothing('identity', 30, 'not_supported'), nothing('bank', 30, 'not_provided')], renewedAt },
+  'document-with-a-short-form': { requests: [doubtful('identity', 'not_supported', DOCUMENT_ONLY)], renewedAt },
+  'document-in-another-script': { requests: [doubtful('identity', 'not_supported', DOCUMENT_ONLY)], renewedAt },
+  'account-with-a-doubtful-owner': { requests: [doubtful('bank', 'not_answered', { accountFound: true })], renewedAt },
+  'account-under-another-code': { requests: [doubtful('bank', 'not_answered', { accountFound: null })], renewedAt },
   'details-changed-while-asked': { requests: [nothing('bank', 30, 'not_run')], renewedAt },
   'test-answers': { requests: [testAnswer('identity'), testAnswer('bank')], renewedAt },
   'earlier-finding-counts': { requests: [against('identity', 40), nothing('identity', 20), confirmed('bank', 40), waiting('bank')], renewedAt },

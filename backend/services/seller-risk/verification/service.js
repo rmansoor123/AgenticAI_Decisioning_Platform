@@ -16,13 +16,13 @@ import { hashOfRef, isKey, openToken, sealToken } from './token-box.js';
 
 const MINUTE = 60_000;
 /** A start that never came back; a call to a provider ends after seconds. */
-export const RESERVED_MS = 10 * MINUTE;
+const RESERVED_MS = 10 * MINUTE;
 /** Longer than the deadline of one read (READ_LIMIT_MS) and a close before it. */
-export const CLAIM_MS = 2 * MINUTE;
+const CLAIM_MS = 2 * MINUTE;
 /** After its end a request gets this long for a last answer. */
-export const GRACE_MS = 24 * 60 * MINUTE;
+const GRACE_MS = 24 * 60 * MINUTE;
 /** A public token of Plaid opens an item for this long. */
-export const CLEANUP_MS = 30 * MINUTE;
+const CLEANUP_MS = 30 * MINUTE;
 const SAVE_TRIES = 3;
 const TELL_LIMIT_MS = 10_000;
 /** A provider gives up on a delivery after some seconds. */
@@ -336,8 +336,5 @@ export function createVerificationService({ store, adapters, config, readSeller,
     return { results: answers.map(a => a.result), setAside: answers.flatMap(a => a.setAside) };
   }
 
-  /** The results alone; never rejects: what could not be read is unavailable. */
-  const resultsFor = (seller) => answersFor(seller).then(a => a.results, () => CHECK_NAMES.map(c => unknownResult(c, 'unavailable')));
-
-  return { preview, start, handleWebhook, refresh, answersFor, resultsFor };
+  return { preview, start, handleWebhook, refresh, answersFor };
 }

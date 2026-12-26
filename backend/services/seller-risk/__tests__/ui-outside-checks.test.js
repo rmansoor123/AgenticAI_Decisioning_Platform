@@ -18,6 +18,7 @@ async function show(name) {
   page = await mount(React.createElement(MemoryRouter, { initialEntries: ['/risk-profiles'] }, React.createElement(HonestAssessment, { sellerId: 'SLR-1' })));
   return page.text();
 }
+const NOT_YET = 'This answer is not in the assessment yet.';
 const TITLE = 'Checks by an outside service';
 const heads = (level) => page.root.all(n => n.localName === level).map(words);
 /** The part of one check: the list item with this heading. */
@@ -50,7 +51,16 @@ describe('what stands on the page', () => {
   });
   it('ended without an answer counts neither for nor against', async () => {
     await show('ended-without-an-answer');
-    for (const check of ['Identity', 'Bank account']) expect(card(check)).toMatch(/Ended without an answer .*neither for nor against the seller/);
+    for (const check of ['Identity', 'Bank account']) expect(card(check)).toMatch(/Ended without a usable answer .*neither for nor against the seller/);
+  });
+  it.each([
+    ['document-with-a-short-form', 'Identity', 'the document passed, but the names could not be compared'], ['document-in-another-script', 'Identity', 'the document passed, but the names could not be compared'],
+    ['account-with-a-doubtful-owner', 'Bank account', 'the account was found, but it is not clear that it belongs to the stated name'], ['account-under-another-code', 'Bank account', 'the bank gave its accounts, but it is not clear that the stated one is among them'],
+  ])('%s: the seller finished, only the comparison is in doubt', async (name, check, words_) => {
+    await show(name);
+    expect(card(check)).toMatch(/^(Identity|Bank account) Answered Service: /);
+    expect(card(check)).toContain(`In doubt: ${words_}. That counts neither for nor against the seller.`);
+    expect(card(check)).not.toMatch(/did not finish|cannot check|No answer|No result|Against/);
   });
   it('a test answer proves nothing, and one that is waited for is marked too', async () => {
     await show('test-answers');
@@ -90,16 +100,16 @@ describe('what stands on the page', () => {
   });
   it('that the assessment was renewed, and that an answer is not in it yet', async () => {
     expect(await show('both-confirmed')).toMatch(/Made again 2026-12-26 09:00:00 UTC, after an outside check/);
-    expect(card('Identity')).not.toContain(f.NOT_YET);
+    expect(card('Identity')).not.toContain(NOT_YET);
     expect(await show('not-in-the-assessment-yet')).not.toMatch(/Made again/);
-    expect(card('Identity')).toContain(f.NOT_YET);
+    expect(card('Identity')).toContain(NOT_YET);
   });
   it('a failed read, or no assessment, leaves the rest of the page', async () => {
     expect(await show('could-not-be-read')).toContain(f.NOT_READ);
     expect(heads('h4')).toContain('Checks');
     expect(await show('no-assessment')).toContain('No honest assessment is recorded.');
     expect(card('Identity')).toMatch(/Confirmed/);
-    expect(card('Identity')).not.toContain(f.NOT_YET);
+    expect(card('Identity')).not.toContain(NOT_YET);
   });
   it('the table names the service in words too', async () => {
     await show('both-confirmed');
@@ -130,8 +140,9 @@ describe('the words', () => {
     expect(f.answerText('bank', { outcome: 'contradicted', reason: 'new_code' })).toMatch(/^Against the seller: /);
     expect([f.stateText('new_state'), f.serviceText('new_provider'), f.notCountedText('new_why')].join()).not.toMatch(/new_|undefined/);
   });
-  it('the fixed sentences', () => {
-    expect(f.NO_PROOF_OF_FRAUD).toBe('This is no proof of fraud; a person should look at it.');
-    expect(f.TEST_ANSWER).toBe('This is a test answer. It proves nothing.');
+  it('of an answer without facts is true for every way to it', () => {
+    // a cancelled check, one that ran out, more banks than are read
+    for (const check of ['identity', 'bank']) expect(f.answerText(check, { outcome: 'unknown', reason: 'not_answered' })).toBe('No answer: the check ended without one that can be used. That counts neither for nor against the seller.');
+    for (const doubt of ['names_not_compared', 'owner_unclear', 'account_unclear', 'new_doubt']) expect(f.answerText('bank', { outcome: 'unknown', reason: 'not_answered', doubt })).toMatch(/^In doubt: [a-z ,]+\. That counts neither/);
   });
 });

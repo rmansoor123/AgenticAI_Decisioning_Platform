@@ -406,7 +406,7 @@ describe('refresh without the right key', () => {
     expect(await s.service.refresh()).toMatchObject({ answered: 1 });
     expect(JSON.parse(s.rows()[0].result).outcome).toBe('confirmed');
     // an answer of the old key cannot be compared: that is not "not run"
-    expect((await renewed(NOW).resultsFor(SELLER))[0]).toMatchObject({ outcome: 'unknown', reason: 'unavailable' });
+    expect((await renewed(NOW).answersFor(SELLER)).results[0]).toMatchObject({ outcome: 'unknown', reason: 'unavailable' });
   });
   it('when it is over it ends with that code', async () => {
     const s = setup();
@@ -555,16 +555,16 @@ describe('assessments that lack an answer', () => {
   });
 });
 
-describe('resultsFor', () => {
-  const reasons = (list) => list.map(r => `${r.check}/${r.outcome}/${r.reason}`);
+describe('answersFor', () => {
+  const reasons = ({ results }) => results.map(r => `${r.check}/${r.outcome}/${r.reason}`);
   it('nothing asked is not run', async () => {
-    expect(reasons(await setup().service.resultsFor(SELLER))).toEqual(['identity/unknown/not_run', 'bank/unknown/not_run']);
+    expect(reasons(await setup().service.answersFor(SELLER))).toEqual(['identity/unknown/not_run', 'bank/unknown/not_run']);
   });
   it('gives the answer while it is about the same details', async () => {
     const s = setup();
     await s.service.start(bank); await s.hook('plaid', TOKEN);
-    expect(reasons(await s.service.resultsFor(SELLER))).toEqual(['identity/unknown/not_run', 'bank/confirmed/verified']);
-    for (const change of [{ accountNumber: '9999888877' }, { name: 'Berta Fictional' }, { simulated: true }]) expect(reasons(await s.service.resultsFor({ ...SELLER, ...change }))[1]).toBe('bank/unknown/not_run');
+    expect(reasons(await s.service.answersFor(SELLER))).toEqual(['identity/unknown/not_run', 'bank/confirmed/verified']);
+    for (const change of [{ accountNumber: '9999888877' }, { name: 'Berta Fictional' }, { simulated: true }]) expect(reasons(await s.service.answersFor({ ...SELLER, ...change }))[1]).toBe('bank/unknown/not_run');
   });
   it('the newest one counts; one that never reached the provider does not', async () => {
     const s = setup();
@@ -572,12 +572,12 @@ describe('resultsFor', () => {
     s.clock.now += MIN;
     s.adapters.bank.start.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'timeout' }));
     await s.service.start(bank);
-    expect(reasons(await s.service.resultsFor(SELLER))[1]).toBe('bank/confirmed/verified');
+    expect(reasons(await s.service.answersFor(SELLER))[1]).toBe('bank/confirmed/verified');
     s.clock.now += MIN;
     await s.service.start(bank);
     s.adapters.bank.fetchResult.mockResolvedValueOnce(mismatch('bank'));
     await s.service.refresh();
-    expect(reasons(await s.service.resultsFor(SELLER))[1]).toBe('bank/contradicted/mismatch');
+    expect(reasons(await s.service.answersFor(SELLER))[1]).toBe('bank/contradicted/mismatch');
   });
   /** One bank check after the other, a minute apart, with these answers. */
   async function answers(s, ...list) {
@@ -587,7 +587,7 @@ describe('resultsFor', () => {
       s.adapters.bank.fetchResult.mockResolvedValueOnce(one);
       await s.service.refresh();
     }
-    return reasons(await s.service.resultsFor(SELLER))[1];
+    return reasons(await s.service.answersFor(SELLER))[1];
   }
   const nothing = (live = true) => answered('bank', { outcome: 'unknown', reason: 'not_answered', live });
   const YES = 'bank/confirmed/verified', NO = 'bank/contradicted/mismatch';
@@ -607,9 +607,9 @@ describe('resultsFor', () => {
     await answers(s, mismatch('bank'));
     s.clock.now += MIN;
     await s.service.start(bank);
-    expect(reasons(await s.service.resultsFor(SELLER))[1]).toBe(NO);
+    expect(reasons(await s.service.answersFor(SELLER))[1]).toBe(NO);
     s.sellers['SLR-1'] = { ...SELLER, accountNumber: '9999888877' };
-    expect(reasons(await s.service.resultsFor(s.sellers['SLR-1']))[1]).toBe('bank/unknown/not_run');
+    expect(reasons(await s.service.answersFor(s.sellers['SLR-1']))[1]).toBe('bank/unknown/not_run');
   });
   it('a finding is not lost behind more answers than are looked at', async () => {
     const s = setup({ config: { dailyLimit: 1000 } });
@@ -622,11 +622,11 @@ describe('resultsFor', () => {
     await s.hook('plaid', TOKEN);
     const set = (result) => s.sqlite.prepare('UPDATE seller_verifications SET result = ?').run(JSON.stringify(result));
     const good = { check: 'bank', outcome: 'confirmed', reason: 'verified', basis: 'provider', source: 'plaid', simulated: false, checkedAt: '2026-12-26T12:00:00.000Z', facts: { ownershipMatch: true } };
-    for (const result of [good, { ...good, check: 'identity' }, { ...good, facts: {} }, { outcome: 'confirmed' }]) { set(result); expect(reasons(await s.service.resultsFor(SELLER))[1]).toBe('bank/unknown/unavailable'); }
+    for (const result of [good, { ...good, check: 'identity' }, { ...good, facts: {} }, { outcome: 'confirmed' }]) { set(result); expect(reasons(await s.service.answersFor(SELLER))[1]).toBe('bank/unknown/unavailable'); }
   });
-  it('a database or key that is missing is unavailable, never "not run"', async () => {
+  it('a database or key that is missing is an error, never "not run"', async () => {
     const s = setup(); s.state.down = true;
-    expect(reasons(await s.service.resultsFor(SELLER))).toEqual(['identity/unknown/unavailable', 'bank/unknown/unavailable']);
-    expect(reasons(await setup({ key: null }).service.resultsFor(SELLER))[0]).toBe('identity/unknown/unavailable');
+    await expect(s.service.answersFor(SELLER)).rejects.toMatchObject({ code: 'query_failed' });
+    await expect(setup({ key: null }).service.answersFor(SELLER)).rejects.toMatchObject({ code: 'hash_key_missing' });
   });
 });

@@ -156,7 +156,7 @@ export function runOf(agentResult) {
  *   other sellers; now: clock in ms; resolveRefs(data): a copy of the data with the references of the safety hooks resolved;
  *   runFailed: then a check without evidence is unavailable, because nobody knows whether it ran; links: the link assessment or a promise
  *   of it, then the decision is v2. It is waited for beside the other two and no longer than they are; later it counts as unavailable;
- *   verified: answers of outside checks (answersFor or resultsFor in verification/service.js) or a promise of them, waited for in the same way, later none;
+ *   verified: answers of outside checks (answersFor in verification/service.js) or a promise of them, waited for in the same way, later none;
  *   hashKey: `secret` of resolvePaymentsHashKey, marks what they were about; without it the page does not count them.
  */
 export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, runFailed = false, resolveRefs = (data) => data, links, verified, hashKey, limitMs = LIMIT_MS }) {

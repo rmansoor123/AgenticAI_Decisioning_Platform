@@ -1,6 +1,9 @@
 // seller verification Task 4: what the seller page gets about outside checks: an explicit list of fields, and nothing of the rest of a row.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { against, answerOf, confirmed, CONFIG, nothing, SELLER, STATES } from '../../__tests__/helpers/outside-world.js';
+import { against, answerOf, confirmed, CONFIG, doubtful, nothing, SELLER, STATES } from '../../__tests__/helpers/outside-world.js';
+import { toCheckResult } from '../contract.js';
+import { ach, AUTH, auth, flow, LINK, link, makePlaid, MATCH, match, plaidError, REF as PLAID_REF, STATED } from './helpers/plaid-harness.js';
+import { makeStripe, READ, REF as STRIPE_REF, session, verified } from './helpers/stripe-harness.js';
 import { createGatewayPart } from '../boot.js';
 import { createVerificationStore } from '../store.js';
 import { sellerDb } from './helpers/seller-db.js';
@@ -10,6 +13,12 @@ beforeEach(() => { warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 afterEach(() => vi.restoreAllMocks());
 const of = async (state) => (await answerOf(state)).verification;
 const one = async (check, state) => (await of(state)).checks.find(c => c.check === check);
+/** What the real adapters make of these replies of the providers. */
+async function fromAdapter(check, table, stated) {
+  const { adapter } = check === 'bank' ? makePlaid({ table: flow(table) }) : makeStripe({ table: { [READ]: table } });
+  const said = await adapter.fetchResult(check === 'bank' ? PLAID_REF : STRIPE_REF, { ...STATED, ...stated });
+  return toCheckResult(said, { check, source: adapter.name, checkedAt: '2026-12-25T07:00:00.000Z' });
+}
 const EMPTY = { asked: null, until: null, isOver: false, answered: null, isTest: false, answer: null, notCounted: null, counted: null, setAside: [] };
 
 describe('verificationView', () => {
@@ -18,8 +27,8 @@ describe('verificationView', () => {
       const data = await answerOf(state);
       expect([name, JSON.stringify(data)]).toEqual([name, expect.not.stringMatching(/secret|slv_|11111111|link-|Ann|P94837201|1111222233|claimId|"bound"|"about"/)]);
       for (const c of data.verification?.checks ?? []) {
-        expect(Object.keys(c)).toEqual(['check', 'provider', 'isSetUp', 'state', ...Object.keys(EMPTY)]);
-        for (const said of [c.answer, c.counted]) if (said) expect(Object.keys(said)).toEqual(['outcome', 'reason', 'at']);
+        expect(Object.keys(c)).toEqual(['check', 'provider', 'state', ...Object.keys(EMPTY)]);
+        for (const said of [c.answer, c.counted]) if (said) expect(Object.keys(said)).toEqual(['outcome', 'reason', 'at', 'doubt']);
         for (const aside of c.setAside) expect(Object.keys(aside)).toEqual(['reason', 'finding']);
       }
     }
@@ -28,14 +37,14 @@ describe('verificationView', () => {
     for (const failing of [false, true]) expect(await answerOf({ config: CONFIG.off, failing })).not.toHaveProperty('verification');
   });
   it('off, but asked before: the old requests stay to be seen', async () => {
-    expect(await of(STATES['off-with-old-answers'])).toMatchObject({ state: 'off', checks: [{ check: 'identity', provider: 'stripe', isSetUp: false, state: 'answered', notCounted: null }, { check: 'bank', state: 'not_set_up' }] });
+    expect(await of(STATES['off-with-old-answers'])).toMatchObject({ state: 'off', checks: [{ check: 'identity', provider: 'stripe', state: 'answered', notCounted: null }, { check: 'bank', state: 'not_set_up' }] });
   });
   it('never asked, and not set up; without the hash key no check can be started', async () => {
-    expect(await of(STATES['one-not-set-up'])).toEqual({ state: 'on', checks: [{ check: 'identity', provider: 'stripe', isSetUp: true, state: 'never_asked', ...EMPTY }, { check: 'bank', provider: null, isSetUp: false, state: 'not_set_up', ...EMPTY }] });
-    expect(await one('bank', STATES['key-is-missing'])).toMatchObject({ isSetUp: false, state: 'not_set_up' });
+    expect(await of(STATES['one-not-set-up'])).toEqual({ state: 'on', checks: [{ check: 'identity', provider: 'stripe', state: 'never_asked', ...EMPTY }, { check: 'bank', provider: null, state: 'not_set_up', ...EMPTY }] });
+    expect(await one('bank', STATES['key-is-missing'])).toMatchObject({ state: 'not_set_up' });
   });
   it('waiting, over and being started', async () => {
-    expect(await one('identity', STATES['waiting-for-the-seller'])).toEqual({ check: 'identity', provider: 'stripe', isSetUp: true, state: 'waiting', ...EMPTY, asked: '2026-12-26T07:00:00.000Z', until: '2026-12-28T07:00:00.000Z' });
+    expect(await one('identity', STATES['waiting-for-the-seller'])).toEqual({ check: 'identity', provider: 'stripe', state: 'waiting', ...EMPTY, asked: '2026-12-26T07:00:00.000Z', until: '2026-12-28T07:00:00.000Z' });
     expect(await one('identity', STATES['time-is-over'])).toMatchObject({ state: 'waiting', isOver: true });
     expect(await one('identity', STATES['waiting-with-test-keys'])).toMatchObject({ state: 'waiting', isTest: true });
     expect(await one('bank', STATES['being-started'])).toMatchObject({ state: 'starting', until: null, isOver: false });
@@ -73,6 +82,40 @@ describe('verificationView', () => {
     const { verification, ...rest } = await answerOf(STATES['could-not-be-read']), { verification: _v, ...same } = await answerOf(STATES['never-asked']);
     expect(verification).toEqual({ state: 'unavailable', checks: [] });
     expect(rest).toEqual(same);
+  });
+});
+
+describe('an answer that leaves the comparison in doubt', () => {
+  const CASES = [
+    ['a short form of the name', 'identity', verified('Bob', 'Invented'), { personName: 'Robert Invented' }, 'answered', 'names_not_compared', 'document-with-a-short-form'],
+    ['a name in another script', 'identity', verified('安', '李'), {}, 'answered', 'names_not_compared', 'document-in-another-script'],
+    ['an owner score of 78', 'bank', { [MATCH]: match(78) }, {}, 'answered', 'owner_unclear', 'account-with-a-doubtful-owner'],
+    ['the number under another code', 'bank', { [AUTH]: auth(ach({ routing: '888888888' })) }, {}, 'answered', 'account_unclear', 'account-under-another-code'],
+    ['names that are no longer there', 'identity', verified(null, null), {}, 'answered', 'names_not_compared'],
+    ['the name of a company', 'identity', verified('Berta', 'Fictional'), { personName: 'Invented Crates Ltd' }, 'answered', 'names_not_compared'],
+    ['a stated name that Plaid cannot read', 'bank', { [MATCH]: match(5) }, { personName: '李 安' }, 'answered', 'owner_unclear'],
+    ['no stated name', 'bank', {}, { personName: 'N/A', businessName: null }, 'answered', 'owner_unclear'],
+    ['a substitute number', 'bank', { [AUTH]: auth(ach({ is_tokenized_account_number: true })) }, {}, 'answered', 'account_unclear'],
+    // here nothing says more than the code
+    ['more banks than are read', 'bank', { [LINK]: link(...Array.from({ length: 6 }, (_, i) => `public-${i}`)), [AUTH]: auth(ach({ account: '9999888877' })) }, {}, 'ended', null],
+    ['no US account', 'bank', { [AUTH]: plaidError('NO_AUTH_ACCOUNTS') }, {}, 'answered', null],
+    ['a cancelled session', 'identity', session({ status: 'canceled', last_error: { code: 'consent_declined' } }), {}, 'ended', null],
+    ['an unsupported document', 'identity', session({ status: 'canceled', last_error: { code: 'document_type_not_supported' } }), {}, 'answered', null],
+  ];
+  it.each(CASES)('%s', async (_name, check, table, stated, state, doubt, fixture) => {
+    const result = await fromAdapter(check, table, stated);
+    expect(result.outcome).toBe('unknown');
+    if (fixture) expect(STATES[fixture].requests[0].result).toEqual({ ...result, checkedAt: STATES[fixture].requests[0].result.checkedAt });
+    const data = await answerOf({ requests: [nothing(check, 30, 'not_answered', { result })] });
+    expect(data.verification.checks.find(c => c.check === check)).toMatchObject({ state, answer: { outcome: 'unknown', reason: result.reason, doubt }, notCounted: null, counted: null });
+    expect(JSON.stringify(data.verification)).not.toMatch(/facts|accountFound|nameMatch|documentVerified|nameScore/);
+    // neither for nor against, in the assessment too
+    expect(data.honest).toMatchObject({ action: 'REVIEW', contradicted: [] });
+  });
+  it('a finding has none, whatever its facts', async () => {
+    expect((await one('identity', STATES['both-confirmed'])).answer.doubt).toBeNull();
+    expect((await one('bank', STATES['both-against'])).answer.doubt).toBeNull();
+    expect((await one('bank', { requests: [doubtful('bank', 'not_answered', {})] })).answer.doubt).toBeNull();
   });
 });
 

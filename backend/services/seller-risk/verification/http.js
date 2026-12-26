@@ -1,7 +1,7 @@
 // backend/services/seller-risk/verification/http.js — the one way out to a verification provider (seller verification Task 1): fixed
 // hosts, a time limit over the whole call, a size limit, no redirects. An error is a code and nothing else: an answer, an address or
 // the message of a failed fetch can carry a name, a reference or a key. There is no default fetch, so no test can reach the network.
-export const HOSTS = Object.freeze(['https://api.stripe.com', 'https://sandbox.plaid.com', 'https://production.plaid.com']);
+const HOSTS = Object.freeze(['https://api.stripe.com', 'https://sandbox.plaid.com', 'https://production.plaid.com']);
 const MAX_BYTES = 1024 * 1024;
 
 export const coded = (code) => Object.assign(new Error(code), { code });

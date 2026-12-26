@@ -8,7 +8,7 @@ import express from 'express';
 import { sellerVerification } from './boot.js';
 
 export const WEBHOOK_BASE = '/api/seller-verification/webhook';
-export const WEBHOOK_LIMIT = '64kb';
+const WEBHOOK_LIMIT = '64kb';
 
 /** What the outside may know; every other code is about the inside and becomes "unavailable". */
 const PUBLIC_CODES = ['off', 'signature_invalid', 'not_about_a_request', 'unknown_reference', 'already_answered', 'answered', 'pending', 'busy', 'still_reading'];

@@ -2,11 +2,10 @@
 // so the table holds it only encrypted: AES-256-GCM, bound to its row, with a key of its own that is derived from the payments hash key.
 // The reference by which a webhook finds the row is a keyed hash. Errors are a code only.
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
-import { HASH_BODY_RE_SOURCE, HASH_SECRET_RE, toLetters } from '../../../agents/core/payment-risk/hashing.js';
+import { HASH_SECRET_RE, toLetters } from '../../../agents/core/payment-risk/hashing.js';
 import { coded } from './http.js';
 
 const PREFIX = 'slv_';
-export const KEYED_RE = new RegExp(`^${PREFIX}${HASH_BODY_RE_SOURCE}$`);
 const VERSION = 'v1.';
 const LABEL = 'seller-verify:link-box:v1';
 const IV = 12, TAG = 16;

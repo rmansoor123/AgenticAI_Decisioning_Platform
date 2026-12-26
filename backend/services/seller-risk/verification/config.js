@@ -4,7 +4,7 @@
 // theirs from verificationSecrets, where they are non-enumerable as in services/payments/hash-key.js.
 import { isHttps } from './contract.js';
 
-export const DAILY_LIMIT = 20;
+const DAILY_LIMIT = 20;
 
 const text = (v) => (v === undefined || v === null ? '' : String(v).trim());
 const STRIPE_KEY = /^(?:sk|rk)_(live|test)_\w{8,250}$/;

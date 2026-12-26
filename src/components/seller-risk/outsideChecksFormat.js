@@ -4,16 +4,16 @@ import { fmtTime } from '../ato/atoFormat'
 
 export const SWITCHED_OFF = 'Outside checks are switched off. Earlier requests stay to be seen.'
 export const NOT_READ = 'The requests to outside services could not be read now. That says nothing for or against the seller.'
-export const TEST_ANSWER = 'This is a test answer. It proves nothing.'
+const TEST_ANSWER = 'This is a test answer. It proves nothing.'
 const TEST_WAITING = 'It was asked with test keys, so it will be a test answer that proves nothing.'
-export const NO_PROOF_OF_FRAUD = 'This is no proof of fraud; a person should look at it.'
-export const NOT_YET = 'This answer is not in the assessment yet.'
+const NO_PROOF_OF_FRAUD = 'This is no proof of fraud; a person should look at it.'
+const NOT_YET = 'This answer is not in the assessment yet.'
 
 const SERVICE = { stripe: 'Stripe', plaid: 'Plaid' }
 export const serviceText = (provider) => SERVICE[provider] ?? 'an outside service'
 
 const STATE = {
-  not_set_up: 'Not set up', never_asked: 'Never asked', starting: 'Being started', waiting: 'Waiting for the seller', answered: 'Answered', ended: 'Ended without an answer'
+  not_set_up: 'Not set up', never_asked: 'Never asked', starting: 'Being started', waiting: 'Waiting for the seller', answered: 'Answered', ended: 'Ended without a usable answer'
 }
 export const stateText = (state) => STATE[state] ?? 'Not known'
 
@@ -23,16 +23,25 @@ const AGAINST = {
   bank: { mismatch: 'the account does not fit the one that was stated, or it belongs to another name', not_verified: 'the account did not pass', malformed: 'the number is not written as such numbers are' }
 }
 const NEITHER = 'That counts neither for nor against the seller.'
-const UNKNOWN = {
-  not_answered: 'No answer: the seller did not finish the check.', unavailable: 'No answer: the service gave none that can be used.',
-  not_run: 'No answer that can be used: the details of the seller changed while the check was running.', not_supported: 'No result: the service cannot check this document, account or country.',
-  not_provided: 'No result: a detail that is needed for the comparison was not stated.', simulated_source: 'It says nothing about the seller.'
+/** The service answered; the comparison with what was stated is open. */
+const DOUBT = {
+  names_not_compared: 'the document passed, but the names could not be compared', owner_unclear: 'the account was found, but it is not clear that it belongs to the stated name',
+  account_unclear: 'the bank gave its accounts, but it is not clear that the stated one is among them'
 }
+/** One code can have several causes that cannot be told apart, so each sentence is true for all of them. */
+const UNKNOWN = {
+  not_answered: 'No answer: the check ended without one that can be used.', unavailable: 'No answer: none could be read that can be used.',
+  not_run: 'No answer that can be used: what is stored of the seller changed while the check was running.',
+  not_provided: 'No result: a detail that is needed for the comparison was not stated, or not in a form that can be compared.', simulated_source: 'It says nothing about the seller.'
+}
+const NOT_SUPPORTED = { identity: 'No result: the service does not support this document, this country or the age of the person.', bank: 'No result: the account or its bank cannot be checked by this service.' }
 /** The answer in plain words. */
-export function answerText(check, { outcome, reason }) {
+export function answerText(check, { outcome, reason, doubt = null }) {
   if (outcome === 'confirmed') return `Confirmed: ${CONFIRMED[check] ?? 'the details fit'}.`
   if (outcome === 'contradicted') return `Against the seller: ${AGAINST[check]?.[reason] ?? 'something does not fit'}. ${NO_PROOF_OF_FRAUD}`
-  return reason === 'simulated_source' ? UNKNOWN.simulated_source : `${UNKNOWN[reason] ?? 'No result.'} ${NEITHER}`
+  if (reason === 'simulated_source') return UNKNOWN.simulated_source
+  if (doubt) return `In doubt: ${DOUBT[doubt] ?? 'the answer could not be compared with what was stated'}. ${NEITHER}`
+  return `${(reason === 'not_supported' ? NOT_SUPPORTED[check] : UNKNOWN[reason]) ?? 'No result.'} ${NEITHER}`
 }
 
 const NOT_COUNTED = {
@@ -41,7 +50,7 @@ const NOT_COUNTED = {
 }
 export const notCountedText = (why) => `Not counted: ${NOT_COUNTED[why] ?? 'it cannot be compared with the details stated now'}.`
 const SAID = { confirmed: ' confirmed the seller', contradicted: ' spoke against the seller' }
-export const setAsideText = ({ reason, finding }) => (SAID[finding] ? `An earlier answer${SAID[finding]}. ${notCountedText(reason)}` : `There is an earlier answer. ${notCountedText(reason)}`)
+const setAsideText = ({ reason, finding }) => (SAID[finding] ? `An earlier answer${SAID[finding]}. ${notCountedText(reason)}` : `There is an earlier answer. ${notCountedText(reason)}`)
 
 function timeText({ state, asked, until, isOver, answered }) {
   if (state === 'not_set_up') return 'This check is not set up, so nobody can be asked.'
