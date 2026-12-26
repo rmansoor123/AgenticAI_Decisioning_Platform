@@ -61,7 +61,7 @@ describe('numbers', () => {
   const NUMBER_FIELDS = [['taxId', 'taxId'], ['document', 'documentNumber'], ['register', 'registrationNumber'], ['register', 'businessRegistrationNumber']];
   it('placeholders, test values and quarantine references are nothing, and are not reported', () => {
     for (const [kind, field] of NUMBER_FIELDS) silent(kind, ...PLACEHOLDERS.map(v => ({ country: 'US', [field]: v })));
-    silent('bankAccount', ...PLACEHOLDERS.map(v => ({ country: 'US', routingNumber: '021000021', accountNumber: v })));
+    silent('bankAccount', ...PLACEHOLDERS.flatMap(v => [{ country: 'US', routingNumber: v, accountNumber: v }, { country: 'US', accountNumber: v }, { country: 'US', routingNumber: v }]));
     silent('taxId', ...as('taxId', 'XAXX010101000', 'EIN', 'Tax ID:'));
   });
   it('what is stated and cannot be read is reported by its kind', () => {
@@ -134,7 +134,6 @@ describe('bank account', () => {
     same('bankAccount', bank('99-48-12', '4837 2019'), bank('994812', '48372019'), bank('Sort code 99-48-12', 'A/C 48372019'), bank('994812', 'Account no. 48372019'));
     different('bankAccount', bank('994812', '48372019'), bank('994813', '48372019'), bank('994812', '48372018'), bank('9948124', '8372019'), bank('994812', '048372019'));
     unreadable('bankAccount', bank(undefined, '48372019'), bank('', '48372019'), bank('Chase Bank', '48372019'), bank('BARCLAYS', '48372019'), bank('BARCGB22', '48372019'), bank('994812', '4837'), bank('994812', '48372'), bank('341', '48372019'), bank('994812US', '48372019'), bank('', '021000021 4837201955'), bank('021000021', '021000021 4837201955'));
-    silent('bankAccount', bank('994812', undefined), bank('994812', ' '), bank('$U-0a1b2c3d', '48372019'), bank('994812', '$U-0a1b2c3d'));
   });
   it('a US code is known by its check digit, whatever country is stated', () => {
     same('bankAccount', us('021000021'), us('ABA 021000021'), us('021000021', '4837201955', 'NG'), us('0210-0002-1', 4837201955, undefined), us(21000021), us('21000021'));
@@ -172,6 +171,57 @@ describe('bank account', () => {
     unreadable('bankAccount', bank('', 'NL92ABNA0417164300'), bank('', 'NL91ABNA******4300'));
     silent('bankAccount', bank('', 'DE89370400440532013000'));
   });
+});
+
+describe('details of several parts', () => {
+  const MISSING = { 'not there': undefined, null: null, empty: '', blank: '  ', zero: 0, zeros: '0000000000', 'a reference': '$U-0a1b2c3d', none: 'none', 'N/A': 'N/A', 'a test value': '123456789', 'an empty object': {} };
+  const ADDRESS = { street: '700 Commerce St', city: 'Austin', zip: '73301' };
+  const DETAILS = {
+    bankAccount: { real: { routingNumber: '021000021', accountNumber: '4837201955' }, wrap: v => ({ country: 'US', ...v }) },
+    address: { real: ADDRESS, wrap: address => ({ country: 'US', address }) },
+  };
+  const isMissing = (kind, name) => kind !== 'address' || name !== 'a test value';   // an address has no test numbers
+  for (const [kind, { real, wrap }] of Object.entries(DETAILS)) {
+    it(`${kind}: one real part is enough to be stated, whatever is missing beside it`, () => {
+      expect(unreadableKinds(wrap(real))).toEqual([]);
+      expect(valuesOf(wrap(real), kind)).toHaveLength(1);
+      for (const stated of Object.keys(real)) for (const [name, missing] of Object.entries(MISSING)) {
+        if (!isMissing(kind, name)) continue;
+        const only = Object.fromEntries(Object.keys(real).map(part => [part, part === stated ? real[part] : missing]));
+        expect([stated, name, valuesOf(wrap(only), kind), unreadableKinds(wrap(only))]).toEqual([stated, name, [], [kind]]);
+      }
+    });
+    it(`${kind}: with no real part it is not stated`, () => {
+      for (const [a, one] of Object.entries(MISSING)) for (const [b, two] of Object.entries(MISSING)) {
+        if (!isMissing(kind, a) || !isMissing(kind, b)) continue;
+        const parts = Object.keys(real);
+        const s = wrap(Object.fromEntries(parts.map((p, i) => [p, i % 2 ? one : two])));
+        expect([a, b, valuesOf(s, kind), unreadableKinds(s)]).toEqual([a, b, [], []]);
+      }
+    });
+    it(`${kind}: a part that is stated and cannot be read makes it unreadable, alone or beside others`, () => {
+      for (const part of Object.keys(real)) for (const odd of ['48****', true, ['x'], '$U-0a1b2c3d 48372']) {
+        unreadable(kind, wrap({ ...real, [part]: odd }), wrap({ [part]: odd }));
+      }
+    });
+  }
+  it('address: a part that may be missing is no part when it is a placeholder, and unclear when it is a reference', () => {
+    const at = (more) => ({ country: 'US', address: { ...ADDRESS, ...more } });
+    same('address', at({}), at({ line2: 'N/A' }), at({ line2: 'none', state: '' }), at({ floor: null }), at({ floor: 'n/a' }));
+    unreadable('address', at({ line2: '$U-0a1b2c3d' }), at({ floor: '$U-0a1b2c3d' }), at({ floor: '3' }));
+  });
+  it('the country is no part of a detail: alone it states nothing', () => {
+    for (const field of ['registrationNumber', 'documentNumber', 'taxId', 'phone']) for (const missing of Object.values(MISSING)) if (field !== 'phone' || missing !== '123456789') expect([field, missing, unreadableKinds({ country: 'US', [field]: missing })]).toEqual([field, missing, []]);
+    expect(unreadableKinds({ country: 'US', address: { country: 'US' } })).toEqual([]);
+  });
+});
+
+it('a label written together with the number goes only when the whole is no number itself', () => {
+  different('taxId', ...as('taxId', 'PAN850101123', 'TAX850101123', '850101123', 'PAN8501011A3'));
+  same('taxId', ...as('taxId', 'PAN-948372019', 'PAN948372019', '948372019', '948372019EIN'));
+  same('taxId', ...as('taxId', 'TAX 850101123', '850101123', 'EIN: 85-0101123'));
+  const at = (routingNumber) => ({ routingNumber, accountNumber: '30048372019' });
+  different('bankAccount', at('BANK0123987'), at('SORT0123987'));
 });
 
 describe('e-mail and phone', () => {
@@ -224,7 +274,7 @@ describe('weak details', () => {
   });
   it('address: parts that are not understood are reported, examples and references are not', () => {
     unreadable('address', at({ ...parts, floor: '3' }), at({ street: '700 Commerce Street' }), at([parts]), at('7** Commerce St, Austin'));
-    silent('address', at({}), at([]), at({ street: '', city: '' }), at('123 Main St, City, State, ZIP'), at({ ...parts, street: '$U-0a1b2c3d' }));
+    silent('address', at({}), at([]), at({ street: '', city: '' }), at('123 Main St, City, State, ZIP'));
   });
   it('website: the host', () => {
     same('website', ...as('website', 'https://shop-one.example', 'HTTP://www.Shop-One.example/about?x=1', 'shop-one.example', 'shop-one.example:8080/'));

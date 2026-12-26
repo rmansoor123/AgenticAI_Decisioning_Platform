@@ -98,18 +98,22 @@ const PUBLISHED = new Set(['XAXX010101000', 'XEXX010101000', '078051120', '21909
 
 // ---- numbers ----
 const MAX_NUMBER_TEXT = 64;
-/** Words that people write beside a number. Not in the lists: what is also the beginning of real numbers (DL, ID, RC, SC). */
-const labels = (words, { glued = 3 } = {}) => {
+/** Words that people write beside a number. One that is written together with it goes only when the whole is no number itself (isWhole). Not in the lists: what is also the beginning of real numbers (DL, ID, RC, SC). */
+const labels = (words, { glued = 3, isWhole = () => false } = {}) => {
   const list = words.split(' ');
   const word = `(?:${words.replaceAll(' ', '|')})`;
   const more = `(?:${words.replaceAll(' ', '|')}|ID|NO|NR|NUM|NUMBER|NUMERO|CODE|CARD)`;
   const alone = `(?:${list.filter(w => /^\w+$/.test(w) && w.length >= glued).join('|')})`;
-  return { apart: new RegExp(`(?<![\\p{L}\\p{N}])(?:${word}|NUMBER)(?:[^\\p{L}\\p{N}]+${more})*(?![\\p{L}\\p{N}])`, 'gu'), glued: new RegExp(`^${alone}(?=\\d+$)|(?<=^\\d+)${alone}$|^IBAN(?=[A-Z]{2}\\d{2})`) };
+  return { isWhole, apart: new RegExp(`(?<![\\p{L}\\p{N}])(?:${word}|NUMBER)(?:[^\\p{L}\\p{N}]+${more})*(?![\\p{L}\\p{N}])`, 'gu'), glued: new RegExp(`^${alone}(?=\\d+$)|(?<=^\\d+)${alone}$|^IBAN(?=[A-Z]{2}\\d{2})`) };
 };
-const TAX = labels('EIN FEIN SSN ITIN TIN TAX TAXID VAT GST GSTIN ABN TFN PAN RFC CPF CNPJ UTR SIN SIREN SIRET NIF TVA UST USTID USTIDNR STEUERNUMMER STEUERNR STEUER STNR INSURANCE NATIONAL FEDERAL EMPLOYER');
+/** SBIN0001234: bank, 0, branch; the branches of a bank count from 1. */
+const isIfsc = (code) => /^[A-Z]{4}0(?!0{6})[A-Z0-9]{6}$/.test(code);
+/** PAN850101123: a Mexican tax id, initials, date and three more; the initials may look like a label. */
+const isRfc = (number) => /^\p{L}{3,4}\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[A-Z0-9]{3}$/u.test(number);
+const TAX = labels('EIN FEIN SSN ITIN TIN TAX TAXID VAT GST GSTIN ABN TFN PAN RFC CPF CNPJ UTR SIN SIREN SIRET NIF TVA UST USTID USTIDNR STEUERNUMMER STEUERNR STEUER STNR INSURANCE NATIONAL FEDERAL EMPLOYER', { isWhole: isRfc });
 const DOCUMENT = labels('PASSPORT REISEPASS PASSEPORT PASAPORTE PASSAPORTE LICENSE LICENCE DRIVER DRIVERS DRIVING DOCUMENT IDENTITY NATIONAL PERSONALAUSWEIS AADHAAR CURP', { glued: 6 });   // three letters and digits are a Mexican licence
 const REGISTER = labels('REG REGISTER REGISTRATION REGISTERED COMPANY BUSINESS CRN ACN ABN CIN SIREN SIRET CNPJ HANDELSREGISTER HANDELSREGISTERNUMMER AMTSGERICHT');
-const BANK_CODE = labels('ABA RTN ROUTING SORT SORTCODE BLZ BANKLEITZAHL IFSC IFS BSB BANK BRANCH TRANSIT AGENCIA');
+const BANK_CODE = labels('ABA RTN ROUTING SORT SORTCODE BLZ BANKLEITZAHL IFSC IFS BSB BANK BRANCH TRANSIT AGENCIA', { isWhole: isIfsc });
 const ACCOUNT = labels('ACCOUNT ACCT ACC A/C IBAN KONTO KONTONUMMER KONTONR KTO CLABE CUENTA CONTA COMPTE CHECKING SAVINGS');
 
 /** A mathematical or other variant of a Latin letter. */
@@ -124,7 +128,8 @@ function numberOf(value, { label, min, max, digits, isTest = isTestNumber, isRea
   return read(value, MAX_NUMBER_TEXT, (text) => {
     if (/([\p{Pd}._#])\1{2}/u.test(text) || IS_PART.test(text)) return UNREADABLE;
     const named = text.replace(/(?<=\d)\p{M}+/gu, '').replace(label.apart, ' ').trim();
-    const bare = named.replace(/[\p{P}\p{S}\p{Z}\p{Cc}]/gu, '').replace(/(?![A-Z])\p{L}/gu, plainLetter).replace(label.glued, '');
+    const whole = named.replace(/[\p{P}\p{S}\p{Z}\p{Cc}]/gu, '').replace(/(?![A-Z])\p{L}/gu, plainLetter);
+    const bare = label.isWhole(whole) ? whole : whole.replace(label.glued, '');
     if (bare === '' || PUBLISHED.has(bare)) return null;
     const figures = bare.replace(/\D/g, '');
     if (HAS_PLACEHOLDER.test(text)) return figures.length >= 6 && !isTest(figures) ? UNREADABLE : null;
@@ -172,17 +177,15 @@ function isIban(text) {
 const weigh = (digits, each) => [...digits].reduce((sum, d, i) => sum + each(Number(d) * [3, 7, 1][i % 3]), 0) % 10;
 const isUsCode = (code) => /^\d{9}$/.test(code) && !/^0+$/.test(code) && weigh(code, n => n) === 0;
 const isClabe = (number) => /^\d{18}$/.test(number) && (10 - weigh(number.slice(0, 17), n => n % 10)) % 10 === Number(number[17]);
-/** SBIN0001234: bank, 0, branch; the branches of a bank count from 1. */
-const isIfsc = (code) => /^[A-Z]{4}0(?!0{6})[A-Z0-9]{6}$/.test(code);
 const CODE_LENGTHS = { US: [9], GB: [6], CA: [8, 9], DE: [8], FR: [10], AU: [6], NG: [6, 9], BR: [7], MX: [6], JP: [7], ZA: [6] };
 
-/** The code within its country, or within each one it can belong to. */
+/** The code within its country, or within each one it can belong to; null or UNREADABLE as for a number. */
 function bankCodesOf(value, country) {
   // A BIC names no branch, so the account beside it would not be unique.
   const code = numberOf(value, { label: BANK_CODE, min: 4, max: 11, digits: 4, isTest: isTestCode, isReal: isIfsc });
-  if (typeof code !== 'string') return [];
+  if (typeof code !== 'string') return code;
   if (isIfsc(code)) return [`IN|${code}`];
-  if (!/^\d+$/.test(code)) return [];
+  if (!/^\d+$/.test(code)) return UNREADABLE;
   if (isUsCode(code)) return [`US|${code}`];
   const lengths = Object.hasOwn(CODE_LENGTHS, country ?? '') ? CODE_LENGTHS[country] : [];
   // a lost zero comes back where all codes of the country have one length; the check digit has to agree if there is one
@@ -194,17 +197,20 @@ function bankCodesOf(value, country) {
   if (lengths.includes(code.length)) return [`${country}|${code}`];
   const possible = Object.keys(CODE_LENGTHS).filter(c => CODE_LENGTHS[c].includes(code.length));
   // the stated country has no such codes, or we do not know them: then it is one more possibility
-  return (OTHER_COUNTRIES.has(country) ? [...possible, country] : possible).map(c => `${c}|${code}`);
+  const all = OTHER_COUNTRIES.has(country) ? [...possible, country] : possible;
+  return all.length > 0 ? all.map(c => `${c}|${code}`) : UNREADABLE;
 }
+/** One stated part is a stated detail: without the other it cannot be compared. */
 function bankAccountsOf(code, number, country) {
   const account = numberOf(number, { label: ACCOUNT, min: 6, max: 34, digits: 4 });
-  if (typeof account !== 'string') return [account];
+  const read = bankCodesOf(code, country);
+  if (typeof account !== 'string') return [account === null && read === null ? null : UNREADABLE];
   if (isIban(account)) return [`IBAN|${account}`];
-  const codes = bankCodesOf(code, country);
+  const codes = Array.isArray(read) ? read : [];
   if (isClabe(account) && !codes.some(c => c.startsWith('IN|') || isUsCode(c.slice(3)))) return [`MX|${account.slice(0, 6)}|${account.slice(6, 17)}`];
-  if (codes.some(c => account.includes(c.slice(3)))) return [UNREADABLE];   // the code once more in the field for the number
-  if (codes.length > 0) return codes.map(c => `${c}|${account}`);
-  return [isWholeReference(code) ? null : UNREADABLE];
+  // or the code stands in the field for the number once more
+  if (codes.length === 0 || codes.some(c => account.includes(c.slice(3)))) return [UNREADABLE];
+  return codes.map(c => `${c}|${account}`);
 }
 
 // ---- country: only says where a number or an address counts, never compared itself ----
@@ -302,22 +308,25 @@ const ADDRESS_PARTS = [['street', 'street1', 'line1', 'addressLine1'], ['street2
 const PART_NAMES = new Set(ADDRESS_PARTS.flat());
 const NOT_IN_TEXT = new Set(['country', 'countryCode', 'type', 'label', 'lat', 'lng', 'latitude', 'longitude']);
 
-/** The parts in the order in which they are written. A part that is not understood may be the flat that makes the difference, so the address cannot be compared. */
+/** The parts in the order in which they are written; placeholders are no parts. UNREADABLE when a part is stated and a needed one is
+ *  missing, or when one is not understood: it may be the flat that makes the difference. */
 function addressText(parts) {
   if (Array.isArray(parts)) return isNothing(parts) ? null : UNREADABLE;
   const texts = {};
+  let isUnclear = false;
   for (const field in parts) {
     if (!Object.hasOwn(parts, field) || NOT_IN_TEXT.has(field)) continue;
     const value = own(parts, field);
-    if (isNothing(value) || value === '') continue;
-    const text = Number.isSafeInteger(value) ? String(value) : value;
-    if (!PART_NAMES.has(field) || typeof text !== 'string' || text.length > MAX_ADDRESS) return UNREADABLE;
-    if (tidy(text, MAX_ADDRESS) === null && isReference(text)) return null;
+    const text = tidy(Number.isSafeInteger(value) ? String(value) : value, MAX_ADDRESS);
+    if (text === UNREADABLE) return UNREADABLE;
+    if (isWholeReference(value)) isUnclear = true;
+    if (text === null || /^0+$/.test(text)) continue;
+    if (!PART_NAMES.has(field)) return UNREADABLE;
     texts[field] = text;
   }
   const [street, second, city, state, zip] = ADDRESS_PARTS.map(names => names.map(n => texts[n]).filter(v => v !== undefined).join(', '));
   if (street + second + city + state + zip === '') return null;
-  return street !== '' && (city !== '' || zip !== '') ? [street, second, city, state, zip].filter(p => p !== '').join(', ') : UNREADABLE;
+  return !isUnclear && street !== '' && (city !== '' || zip !== '') ? [street, second, city, state, zip].filter(p => p !== '').join(', ') : UNREADABLE;
 }
 
 function addressOf(value, sellerCountry) {
