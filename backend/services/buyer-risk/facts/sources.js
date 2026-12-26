@@ -14,18 +14,20 @@ export const MAX_OPEN = 10;
 let open = 0;
 export const openReads = () => open;
 
-/** Without `key` the key of the table is asked. spelled: other spellings of the number are asked for too. index: what the query needs to be quick; 037 makes those that no earlier migration has. */
+/** Without `key` the key of the table is asked. spelled: other spellings of the number are asked for too. apart: each in a statement of its
+ *  own, because only `=` reads a long list in the order of the index and stops at the limit (not for checkouts: their index is by `ts`).
+ *  index: what the query needs to be quick; 037 makes those that no earlier migration has. */
 export const QUERIES = Object.freeze({
   transactions: { table: 'transactions', spelled: true, limit: 50, index: 'transactions_pkey' },
   transactionsOfOrder: { table: 'transactions', key: 'orderId', spelled: true, limit: 50, index: 'idx_transactions_order' },
   transactionsAbout: { table: 'transactions', key: 'originalTransactionId', spelled: true, limit: 50, index: 'idx_transactions_original' },
-  transactionsOfBuyer: { table: 'transactions', key: 'buyerId', spelled: true, limit: 500, index: 'idx_transactions_buyer' },
+  transactionsOfBuyer: { table: 'transactions', key: 'buyerId', spelled: true, apart: true, limit: 500, index: 'idx_transactions_buyer' },
   shipmentsOfOrder: { table: 'shipments', key: 'orderId', spelled: true, limit: 50, index: 'idx_shipments_order' },
   shipmentsOfTransaction: { table: 'shipments', key: 'transactionId', spelled: true, limit: 50, index: 'idx_shipments_transaction' },
   returnsOfOrder: { table: 'returns', key: 'orderId', spelled: true, limit: 50, index: 'idx_returns_order' },
   returnsOfTransaction: { table: 'returns', key: 'transactionId', spelled: true, limit: 50, index: 'idx_returns_transaction' },
-  returnsOfBuyer: { table: 'returns', key: 'buyerId', spelled: true, limit: 500, index: 'idx_returns_buyer' },
-  checkoutsOfBuyer: { table: 'pay_checkouts', key: 'buyerId', spelled: true, limit: 200, index: 'idx_pay_checkouts_buyer_ts' },
+  returnsOfBuyer: { table: 'returns', key: 'buyerId', spelled: true, apart: true, limit: 500, index: 'idx_returns_buyer' },
+  checkoutsOfBuyer: { table: 'pay_checkouts', key: 'buyerId', spelled: true, apart: true, limit: 200, index: 'idx_pay_checkouts_buyer_ts' },
   disputesOfCheckouts: { table: 'pay_disputes', key: 'checkoutId', limit: 1000, index: 'idx_pay_disputes_checkout' },
   lossesOfCheckouts: { table: 'pay_losses', key: 'checkoutId', limit: 1000, index: 'idx_pay_losses_checkout' },
 });
@@ -54,7 +56,7 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
   async function inTime(ask) {
     const left = end - performance.now();
     let timer;
-    const late = new Promise((resolve) => { timer = setTimeout(() => { over ||= left <= timeoutMs; resolve(LATE); }, Math.min(timeoutMs, left)); });
+    const late = new Promise((resolve) => { timer = setTimeout(() => { over ||= left <= timeoutMs; resolve(LATE); }, Math.max(0, Math.min(timeoutMs, left))); });
     open++;
     const asked = Promise.resolve().then(ask).finally(() => { open--; });
     try { return await Promise.race([asked, late]); } finally { clearTimeout(timer); }
@@ -65,32 +67,46 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
     return { table, id: row[TABLES[table].pk], data, at: pastTimeOf(TABLES[table].at(data), now()), simulated: isSimulated(table, data) };
   };
 
+  /** One statement -> its rows, or the reason why there are none. */
+  async function ask(table, key, values, limit) {
+    if (over || performance.now() >= end) return 'out_of_time';
+    if (open >= MAX_OPEN) return 'busy';
+    try {
+      const column = key ? `data->>'${key}'` : TABLES[table].pk;
+      const where = values.length === 1 ? `${column} = ?` : `${column} IN (${values.map(() => '?').join(', ')})`;
+      const found = await inTime(() => db.query(table, where, values, limit));
+      if (found === LATE) return 'source_timeout';
+      const asked = new Set(values.map(idOf));
+      const rows = found.map(r => rowOf(table, r)).map(r => ({ row: r, number: idOf(key ? r.data[key] : r.id) }));
+      // A row that was not asked for means that the filter did not work: then nothing of the answer can be trusted.
+      return rows.every(r => asked.has(r.number)) ? rows : 'source_failed';
+    } catch {
+      return 'source_failed';   // the error itself could hold values
+    }
+  }
+
+  /** What to ask for: [values, limit]. A cut-off list is seen by one row more than the limit. */
+  function statementsOf({ limit, spelled, apart }, ids) {
+    const spellings = spelled ? [...new Set(ids.flatMap(spellingsOf))] : ids;
+    // that rows with other capital letters exist is all that is wanted of them
+    return apart ? spellings.map(s => [[s], ids.includes(idOf(s)) ? limit + 1 : 1]) : [[spellings, limit + 1]];
+  }
+
   /** -> { ok: true, rows, otherSpelling, cutOff } or missing(...). `ids`: a list.
    *  otherSpelling: rows whose number differs from every one asked for in capital letters; they are not among `rows`. */
   async function read(name, ids) {
-    const { table, key, limit, spelled = false } = QUERIES[name];
-    const fail = (reason) => missing('unavailable', reason, table);
-    if (!ids.length) return { ok: true, rows: [], otherSpelling: [], cutOff: false, source: table };
-    if (!isPostgres()) return fail('not_postgres');
-    if (over || performance.now() >= end) return fail('out_of_time');
-    if (open >= MAX_OPEN) return fail('busy');
-    try {
-      const values = spelled ? [...new Set(ids.flatMap(spellingsOf))] : ids;
-      const column = key ? `data->>'${key}'` : TABLES[table].pk;
-      const where = `${column} IN (${values.map(() => '?').join(', ')})`;
-      const found = await inTime(() => db.query(table, where, values, limit + 1));
-      if (found === LATE) return fail('source_timeout');
-      const rows = found.map(r => rowOf(table, r));
-      const idIn = (r) => idOf(key ? r.data[key] : r.id);
-      const asked = new Set(values);
-      // A row that was not asked for means that the filter did not work: then nothing of the answer can be trusted.
-      if (!rows.every(r => asked.has(idIn(r)))) return fail('source_failed');
-      const exact = new Set(ids);
-      const read = rows.slice(0, limit);
-      return { ok: true, rows: read.filter(r => exact.has(idIn(r))), otherSpelling: read.filter(r => !exact.has(idIn(r))), cutOff: rows.length > limit, source: table };
-    } catch {
-      return fail('source_failed');   // the error itself could hold values
+    const { table, key, limit } = QUERIES[name];
+    const answer = { ok: true, rows: [], otherSpelling: [], cutOff: false, source: table };
+    if (!ids.length) return answer;
+    if (!isPostgres()) return missing('unavailable', 'not_postgres', table);
+    // one after the other, so that a read never holds more than one connection
+    for (const [values, most] of statementsOf(QUERIES[name], ids)) {
+      const found = await ask(table, key, values, most);
+      if (typeof found === 'string') return missing('unavailable', found, table);
+      if (found.length > limit) answer.cutOff = true;
+      for (const { row, number } of found.slice(0, limit)) answer[ids.includes(number) ? 'rows' : 'otherSpelling'].push(row);
     }
+    return answer;
   }
   return { read };
 }

@@ -172,6 +172,22 @@ describe('buyerFacts: returns and refunds', () => {
     dispute(c); ret({ status: 'REFUNDED' });
     for (const code of ['disputes', 'returns', 'refunds', 'return_rate']) { const x = (await facts())[code]; expect(x.answer).toBe('yes'); expect(x.text, code).toMatch(/other capital letters/); }
   });
+  it('everything on record is under the id in small letters: it is not said that there is no record', async () => {
+    tx({ buyerId: 'b1' }); ret({ buyerId: 'b1' }); checkout({ buyerId: 'b1' });
+    for (const f of Object.values(await facts())) expect(f, f.code).toMatchObject({ answer: 'unknown', reason: 'differs_in_case' });
+  });
+  it('orders under the other spelling only, returns under this one', async () => {
+    tx({ buyerId: 'b1' }); ret();
+    expect((await facts()).return_rate.reason).toBe('differs_in_case');
+  });
+  it('a refused purchase under this id and an order under the other', async () => {
+    tx({ decision: 'BLOCKED' }); tx({ buyerId: 'b1' });
+    for (const code of ['orders', 'orders_contested', 'returns', 'return_rate']) expect((await facts())[code].reason, code).toBe('differs_in_case');
+  });
+  it('many rows under another spelling take no place from those under this one', async () => {
+    tx(); for (let i = 0; i < 505; i++) tx({ buyerId: 'b1' });
+    expect((await facts()).orders).toMatchObject({ answer: 'yes', cutOff: false, value: { orders: 1 } });
+  });
   it('no returns, and the orders cannot be read', async () => {
     db.broken.set('transactions', 'fail');
     expect((await facts()).returns).toMatchObject({ answer: 'unavailable', source: 'transactions' });

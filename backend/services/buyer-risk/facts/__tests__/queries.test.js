@@ -38,13 +38,19 @@ describe('queries of the facts', () => {
     const evil = "x' OR '1'='1";
     const sources = createSources({ db: { query: async (...a) => { seen.push(a); return []; } }, now: Date.now, isPostgres: () => true });
     for (const name of Object.keys(QUERIES)) await sources.read(name, [evil, 'y']);
-    expect(seen).toHaveLength(Object.keys(QUERIES).length);
+    expect(new Set(seen.map(s => s[0]))).toEqual(new Set(Object.values(QUERIES).map(q => q.table)));
     for (const [, where, params, limit] of seen) {
       expect(where).not.toContain('OR');
-      expect(limit).toBeGreaterThan(1);
-      expect(params).toContain(evil);
-      expect(where).toMatch(/^(data->>'\w+'|transaction_id) IN \(\?(, \?)+\)$/);
+      expect(limit).toBeGreaterThan(0);
+      expect(params.some(p => ['y', evil.toLowerCase()].includes(p.trim().toLowerCase()))).toBe(true);
+      expect(where).toMatch(/^(data->>'\w+'|transaction_id) (= \?|IN \(\?(, \?)+\))$/);
     }
+  });
+  it('the lists of a buyer: each spelling by "=", in the order of the index, and of other capital letters one row is enough', async () => {
+    const seen = [];
+    const sources = createSources({ db: { query: async (_t, where, params, limit) => { seen.push([where, params, limit]); return []; } }, now: Date.now, isPostgres: () => true });
+    await sources.read('transactionsOfBuyer', ['Ab']);
+    expect(seen).toEqual([['Ab', 501], ['ab', 1], ['AB', 1], [' Ab', 501], ['Ab ', 501]].map(([id, limit]) => ["data->>'buyerId' = ?", [id], limit]));
   });
   it('the module writes nothing and names no table of labels', () => {
     const files = readdirSync(new URL('../', import.meta.url)).filter(f => f.endsWith('.js'));
@@ -92,6 +98,11 @@ describe('time limit and connections', () => {
     expect(f.approved_amount).toMatchObject({ answer: 'yes', unread: 'transactions' });
     await vi.advanceTimersByTimeAsync(5000);
     expect(openReads()).toBe(0);
+  });
+  it('a quick answer leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    await createSources({ db: { query: async () => [] }, now: Date.now, isPostgres: () => true }).read('returnsOfOrder', ['A']);
+    expect(vi.getTimerCount()).toBe(0);
   });
   it('after the time is over nothing more is asked', async () => {
     let asked = 0;

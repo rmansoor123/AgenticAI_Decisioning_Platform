@@ -1,7 +1,7 @@
 // backend/services/buyer-risk/facts/order.js — which order a return is about. An order has several numbers (transaction id, order id, those
 // of its shipments and of later rows about it); records count under every one of them, as in agents/specialized/return-order.js (B1). An order
 // number is no unique key, so records that belong to more than one approved transaction or seller give no order at all: none is picked.
-import { decisionOf, idOf, isOrder } from './read.js';
+import { decisionOf, differsInCase, idOf, isOrder } from './read.js';
 import { cutShort, missing } from './sources.js';
 
 /** Order number -> shipment -> transaction -> rows about it -> nothing new are four rounds; one is spare. */
@@ -81,7 +81,8 @@ export async function findOrder({ orderId, transactionId }, { read }) {
   const { numbers, rows, failed, cutOff, otherSpelling, ended } = await collect(stated, read);
   if (!ended) return all(unknown('too_many_records', 'transactions'));
   if (otherSpelling) return all(unknown('differs_in_case', 'transactions'));
-  if (!rows.length) return all(failed[0] ?? unknown('no_record', 'transactions'));
+  const lost = () => ({ ...all(failed[0]), numbers: [...numbers], gaps: failed });
+  if (!rows.length) return failed.length ? lost() : all(unknown('no_record', 'transactions'));
   const against = stated.length === 2 ? contradicts(orderId, transactionId, rows) : null;
   if (against) return all(unknown('numbers_do_not_match', against));
 
@@ -89,11 +90,13 @@ export async function findOrder({ orderId, transactionId }, { read }) {
   const tx = pickOrder(ordersIn(rows), stated);
   const named = distinct(shipments, 'transactionId');
   if (tx === undefined || distinct(rows, 'sellerId').size > 1 || new Set([...named, ...(tx ? [tx.id] : [])]).size > 1) return all(unknown('several_orders', 'transactions'));
-  if (!tx && payments.some(p => !shipments.length || named.has(p.id) || stated.includes(p.id))) return all(unknown('not_a_purchase', 'transactions'));
+  if (!tx && payments.some(p => !shipments.length || named.has(p.id) || stated.includes(p.id))) return failed.length ? lost() : all(unknown('not_a_purchase', 'transactions'));
 
-  if (distinct(rows, 'buyerId').size > 1) return all(unknown('several_buyers', 'transactions'));
+  const buyers = [...distinct(rows, 'buyerId')];
+  if (buyers.length > 1) return all(unknown(buyers.every(b => b === buyers[0] || differsInCase(b, buyers[0])) ? 'differs_in_case' : 'several_buyers', 'transactions'));
 
   const failedIn = (table) => failed.find(f => f.source === table);
+  if (!tx && failedIn('shipments')) return lost();   // no complete list and no transaction: nothing to rest on
   const own = tx ? numbersOf(tx) : [];
   return {
     known: true,

@@ -10,6 +10,8 @@ const OUTCOMES = ['won', 'lost', 'accepted'];
 const LOSS_SOURCES = ['chargeback_lost', 'chargeback_accepted', 'write_off', 'refund'];
 
 const unknown = (reason, source) => missing('unknown', reason, source);
+/** Nothing was found under this id: `reason`, unless there are rows under the same id in other capital letters. */
+const nothing = (reason, source, ...reads) => unknown(reads.some(r => r.otherSpelling?.length) ? 'differs_in_case' : reason, source);
 const share = (part, all) => Math.round(part / all * 1000) / 1000;
 const known = (list, word, otherwise) => (list.includes(word) ? word : otherwise);
 
@@ -17,7 +19,7 @@ function knownSinceFact(txs, now) {
   const code = 'known_since';
   if (!txs.ok) return unanswered(code, txs);
   const base = { source: 'transactions', rows: txs.rows, reads: [txs] };
-  if (!txs.rows.length) return unanswered(code, unknown('no_record', 'transactions'));
+  if (!txs.rows.length) return unanswered(code, nothing('no_record', 'transactions', txs));
   const times = txs.rows.map(r => r.at).filter(t => t !== null);
   if (!times.length) return fact(code, { ...base, answer: 'unknown', reason: 'date_unreadable' });
   const at = Math.min(...times);
@@ -27,7 +29,7 @@ function knownSinceFact(txs, now) {
 function accountCreatedFact(checkouts, now) {
   const code = 'account_created';
   if (!checkouts.ok) return unanswered(code, checkouts);
-  if (!checkouts.rows.length) return unanswered(code, unknown('no_record', 'pay_checkouts'));
+  if (!checkouts.rows.length) return unanswered(code, nothing('no_record', 'pay_checkouts', checkouts));
   // an account that is younger than its own checkout is not read
   const dated = checkouts.rows.map(r => ({ row: r, at: timeOf(r.data.accountCreatedAt) })).filter(({ row, at }) => at !== null && at <= (row.at ?? now));
   const base = { source: 'pay_checkouts', rows: dated.map(d => d.row), reads: [checkouts] };
@@ -56,12 +58,14 @@ function ordersOf(txs) {
   return { ok: true, cutOff: txs.cutOff, otherSpelling: txs.otherSpelling, source: txs.source, read: txs.rows.length, purchases, approved, contested, disputed, chargedBack, refunded, loose, placed: [...approved, ...contested] };
 }
 
+const noOrders = (orders, ...reads) => nothing(orders.read ? 'no_purchases' : 'no_record', 'transactions', orders, ...reads);
+
 function ordersFact(orders) {
   const code = 'orders';
   if (!orders.ok) return unanswered(code, orders);
   const { purchases, approved, contested, cutOff } = orders;
   if (!approved.length && cutOff) return unanswered(code, cutShort('transactions'));
-  if (!purchases.length) return unanswered(code, unknown(orders.read ? 'no_purchases' : 'no_record', 'transactions'));
+  if (!purchases.length) return unanswered(code, noOrders(orders));
   const refused = purchases.filter(r => decisionOf(r.data) === 'refused').length;
   const undecided = purchases.length - approved.length - contested.length - refused;
   const base = { source: 'transactions', rows: purchases, reads: [orders], value: { orders: approved.length, contested: contested.length, refused, undecided, ...sumMoney(approved.map(r => r.data)) } };
@@ -79,7 +83,7 @@ function contestedFact(orders) {
   if (rows.length) return fact(code, { answer: 'yes', source: 'transactions', rows, value, reads: [orders] });
   if (cutOff) return unanswered(code, cutShort('transactions'));
   if (loose.length) return fact(code, { answer: 'unknown', reason: 'contested_order_unknown', source: 'transactions', rows: loose, value });
-  if (!placed.length) return unanswered(code, unknown(orders.read ? 'no_purchases' : 'no_record', 'transactions'));
+  if (!placed.length) return unanswered(code, noOrders(orders));
   return fact(code, { answer: 'no', source: 'transactions', rows: placed, reads: [orders], value });
 }
 
@@ -90,7 +94,7 @@ function withSellerFact(orders, sellerId) {
   const own = orders.approved.filter(r => idOf(r.data.sellerId) === sellerId);
   if (own.length) return fact(code, { answer: 'yes', source: 'transactions', rows: own, reads: [orders], value: { orders: own.length } });
   if (orders.cutOff) return unanswered(code, cutShort('transactions'));
-  if (!orders.purchases.length) return unanswered(code, unknown(orders.read ? 'no_purchases' : 'no_record', 'transactions'));
+  if (!orders.purchases.length) return unanswered(code, noOrders(orders));
   if (orders.contested.some(r => idOf(r.data.sellerId) === sellerId)) return unanswered(code, unknown('all_contested', 'transactions'));
   if (orders.placed.some(r => differsInCase(idOf(r.data.sellerId) ?? '', sellerId))) return unanswered(code, unknown('differs_in_case', 'transactions'));
   return fact(code, { answer: 'no', source: 'transactions', rows: orders.purchases, reads: [orders], value: { orders: 0 } });
@@ -110,7 +114,7 @@ const orderOfReturn = (ret, byId) => byId.get(idOf(ret.transactionId) ?? idOf(re
 function noneBeside(code, returns, orders) {
   if (!orders.ok) return unanswered(code, orders);
   const source = 'returns';
-  if (!orders.placed.length) return unanswered(code, unknown(orders.read ? 'no_purchases' : 'no_record', source));
+  if (!orders.placed.length) return unanswered(code, { ...noOrders(orders, returns), source });
   return fact(code, { answer: 'no', source, alsoOn: orders.placed, reads: [returns, orders], value: { orders: orders.placed.length } });
 }
 
@@ -136,7 +140,7 @@ function rateFact(returns, orders, byId) {
   const code = 'return_rate';
   const gap = gapIn([orders, returns]);
   if (gap) return unanswered(code, gap);
-  if (!orders.placed.length) return unanswered(code, unknown('no_purchases', 'transactions'));
+  if (!orders.placed.length) return unanswered(code, nothing('no_purchases', 'transactions', orders));
   const named = returns.rows.map(r => ({ order: orderOfReturn(r.data, byId), reason: reasonOf(r.data.reason) }));
   const linked = named.filter(n => n.order);
   const ordersWith = (keep) => new Set(linked.filter(n => keep(n.reason)).map(n => n.order.id)).size;
@@ -153,7 +157,7 @@ function rateFact(returns, orders, byId) {
 /** What disputes and losses have in common: they hang on the checkouts of the buyer. */
 function onCheckouts(code, checkouts, list, { count, reasonIfNone }) {
   if (!checkouts.ok) return unanswered(code, checkouts);
-  if (!checkouts.rows.length) return unanswered(code, unknown('no_record', 'pay_checkouts'));
+  if (!checkouts.rows.length) return unanswered(code, nothing('no_record', 'pay_checkouts', checkouts));
   if (!list.ok) return unanswered(code, list);
   const reads = [checkouts, list];
   const { rows, value } = count(list.rows);

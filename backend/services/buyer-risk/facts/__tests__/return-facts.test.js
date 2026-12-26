@@ -343,6 +343,12 @@ describe('returnFacts: numbers of an order in transactions', () => {
     for (const code of ['order_known', 'order_of_buyer', 'order_contested']) expect(f[code]).toMatchObject({ answer: 'unknown', reason: 'several_buyers' });
     expect(JSON.stringify(f)).not.toContain('B2');
   });
+  it('a record whose buyer differs only in capital letters', async () => {
+    tx(); ship({ buyerId: 'b1' });
+    expect((await facts()).order_known).toMatchObject({ answer: 'unknown', reason: 'differs_in_case' });
+    ship({ shipmentId: 'P2', buyerId: 'B2' });
+    expect((await facts()).order_known.reason).toBe('several_buyers');
+  });
   it('stated numbers that do not match: the source is the table that shows it, and the text names no table', async () => {
     tx({ orderId: 'O2' }); tx({ transactionId: 'T2', orderId: 'O1' });
     expect((await facts()).order_known).toMatchObject({ reason: 'numbers_do_not_match', source: 'transactions' });
@@ -601,6 +607,10 @@ describe('returnFacts: other refunds on the order', () => {
     tx(); ret({ status: 'REFUNDED' });
     expect((await facts({ returnId: 'undefined' })).other_refund_on_order.reason).toBe('return_id_missing');
   });
+  it('the same with an approved return', async () => {
+    tx(); ret({ status: 'APPROVED' });
+    expect((await facts({ returnId: undefined })).other_refund_on_order).toMatchObject({ answer: 'unknown', reason: 'return_id_missing', rows: 1 });
+  });
   it('an unknown order and no other return: unknown, not "no"', async () => {
     expect((await facts()).other_refund_on_order).toMatchObject({ answer: 'unknown', reason: 'no_record' });
   });
@@ -701,7 +711,8 @@ describe('returnFacts: other spellings of a number', () => {
   });
   it.each([
     ['a shipment', () => ship({ shipmentId: 'P2', orderId: 'o1' })], ['a chargeback', () => tx({ transactionId: 'X1', type: 'CHARGEBACK', originalTransactionId: 't1' })],
-    ['a transaction', () => tx({ transactionId: 't1' })],
+    ['a transaction', () => tx({ transactionId: 't1' })], ['a transaction with the order number', () => tx({ transactionId: 'X1', type: 'REFUND', orderId: 'o1' })],
+    ['a shipment of the transaction', () => ship({ shipmentId: 'P2', orderId: undefined, transactionId: 't1' })],
   ])('%s under another spelling: nobody knows whether it is this order', async (_name, fill) => {
     tx(); ship(); fill();
     const f = await facts();
@@ -730,6 +741,26 @@ describe('returnFacts: a "no" needs every read', () => {
     const f = await facts();
     expect(f.order_of_buyer.text).toMatch(/were not searched/);
     expect(f.order_of_seller.text).not.toMatch(/were not searched/);
+  });
+  it('a shipment was found first, then transactions and shipments fail: nothing to rest on, and no error', async () => {
+    tx(); ship(); ret({ returnId: 'R2', status: 'REFUNDED' });
+    let asked = 0;
+    const d = { db: { ...db, query: async (table, ...rest) => { if (table !== 'returns' && ++asked > 5) throw new Error('gone'); return db.query(table, ...rest); } } };
+    const f = await facts({ transactionId: undefined }, d);
+    for (const code of ['order_known', 'order_of_buyer', 'order_of_seller', 'approved_amount', 'order_contested', 'shipped', 'delivered', 'returned_after_delivery', 'claim_agrees_with_record']) expect(f[code], code).toMatchObject({ answer: 'unavailable', reason: 'source_failed' });
+    expect(f.other_refund_on_order).toMatchObject({ answer: 'yes', unread: 'transactions' });
+  });
+  it('only a refund was found because the sale could not be read: that is a failed read, not "no purchase"', async () => {
+    tx(); tx({ transactionId: 'X1', type: 'REFUND', orderId: undefined, originalTransactionId: 'T1' });
+    const d = { db: { ...db, query: async (table, where, ...rest) => { if (where.startsWith('transaction_id') || where.includes("'orderId'")) throw new Error('gone'); return db.query(table, where, ...rest); } } };
+    expect((await facts({}, d)).order_known).toMatchObject({ answer: 'unavailable', reason: 'source_failed' });
+  });
+  it('the same when the time is over between two searches', async () => {
+    tx(); ship();
+    const d = { totalMs: 60, db: { ...db, query: async (...a) => { await new Promise(r => { setTimeout(r, 40); }); return db.query(...a); } } };
+    const f = await facts({ transactionId: undefined }, d);
+    expect(f.order_known).toMatchObject({ answer: 'unavailable', reason: 'source_timeout' });
+    await new Promise(r => { setTimeout(r, 50); });
   });
   it('claim and moment of the return are unavailable, also where they would say yes', async () => {
     tx(); ship();
