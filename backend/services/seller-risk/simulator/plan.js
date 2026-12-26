@@ -36,13 +36,13 @@ export const runIdFor = (seed, count) => `SIM-SELLER-${seed}-${count}`;
 /** Every seller id carries the mark of its run, for both classes alike. */
 export const sellerIdPrefix = (runId) => `SLR-${runId}-`;
 
-function deepFreeze(value) {
+export function deepFreeze(value) {
   if (value !== null && typeof value === 'object') Object.values(value).forEach(deepFreeze);
   return Object.freeze(value);
 }
 
 /** Seeded makers of values that occur once in a run, so that two sellers have something in common only on purpose. */
-function makers(rng) {
+export function makers(rng) {
   const used = new Set();
   const once = (make) => {
     for (let i = 0; i < 10000; i++) {
@@ -72,7 +72,7 @@ function weak(rng, chances, otherwise) {
 }
 
 /** One seller before anything is shared: { sellerData, truth }, sellerId still empty. */
-function buildSeller({ rng, make, sanctionsList }, kind, { country = rng.pick(COUNTRIES), surname = null, namesake = null } = {}) {
+export function buildSeller({ rng, make, sanctionsList }, kind, { country = rng.pick(COUNTRIES), surname = null, namesake = null } = {}) {
   const cls = FRAUD_KINDS.includes(kind) ? 'fraud' : 'honest';
   const isCompany = kind === 'shell_company' || (kind !== 'new_sole_trader' && rng.chance(SHARES.company[cls]));
   const person = () => make.once(() => `${rng.pick(FIRST_NAMES)} ${surname ?? rng.pick(SURNAMES)}`);
