@@ -112,7 +112,7 @@ export default function Returns() {
                       {r.status}
                     </span>
                     {r.stuck && <div className="text-xs text-orange-400 mt-1">Stuck: the check did not end. A person has to decide.</div>}
-                    {r.caseMissing && <div className="text-xs text-orange-400 mt-1">No case could be opened for this return. A person has to look at it here.</div>}
+                    {r.caseMissing && <div className="text-xs text-orange-400 mt-1">The case for this return could not be confirmed. A person has to look at it here.</div>}
                   </td>
                   <td className="px-4 py-3">
                     <span className={`text-sm font-medium ${r.riskScore == null ? 'text-gray-500' : riskColor(r.riskScore)}`}>
