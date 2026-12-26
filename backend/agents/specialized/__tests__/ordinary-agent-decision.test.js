@@ -88,8 +88,10 @@ describe('what is remembered of a decision', () => {
   });
 
   it('an object: its action', async () => {
-    await run({ action: 'REJECT', confidence: 0.9 });
-    expect(remembered()).toEqual(EXPECTED);
+    const decision = { action: 'REJECT', confidence: 0.9 };
+    await run(decision);
+    // not for the simulated outcome: it feeds the confidence calibration that all agents share, and with it their decisions
+    expect(remembered()).toEqual({ ...EXPECTED, outcomes: [decision] });
     expect(JSON.stringify(kept)).not.toContain('[object Object]');
   });
 });

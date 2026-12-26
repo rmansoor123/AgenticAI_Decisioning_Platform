@@ -1053,7 +1053,8 @@ export class BaseAgent {
       }
 
       // Step 7.5: Schedule simulated outcome for feedback loop
-      const decision = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
+      // An object decision is passed as it is and counts as inconclusive: its action would change the calibration that all agents share.
+      const decision = thought.result?.recommendation?.action || thought.result?.decision;
       if (decision) {
         const decisionId = `DEC-${this.agentId}-${Date.now().toString(36)}`;
         const decisionConfidence = thought.result?.confidence || 0.5;
