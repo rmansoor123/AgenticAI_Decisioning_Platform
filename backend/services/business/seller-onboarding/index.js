@@ -9,6 +9,7 @@ import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
 import { recordHonestAssessment } from '../../seller-risk/record.js';
 import { duplicateFinder } from '../../seller-risk/assess.js';
+import { honestAssessmentView } from '../../seller-risk/view.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
 const router = express.Router();
@@ -56,6 +57,20 @@ router.get('/sellers/:sellerId', async (req, res) => {
     res.json({ success: true, data: seller.data });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// The honest assessment beside the decision that takes effect; for the seller page
+router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
+  try {
+    const seller = await db_ops.getById('sellers', 'seller_id', req.params.sellerId);
+    if (!seller) {
+      return res.status(404).json({ success: false, error: 'Seller not found' });
+    }
+    res.json({ success: true, data: honestAssessmentView(seller.data) });
+  } catch {
+    // a database message can carry values of the seller
+    res.status(500).json({ success: false, error: 'The seller could not be read.' });
   }
 });
 
