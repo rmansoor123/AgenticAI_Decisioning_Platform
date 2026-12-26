@@ -38,13 +38,13 @@ New detection, links between sellers, a new model, changes to the overall score 
 `{ check, outcome: 'confirmed'|'contradicted'|'unknown', reason, basis, source, simulated, checkedAt, facts }`
 - `basis`: `provider` | `public_list` | `format` | `platform_record` | `claim` | `none`.
 - Only `provider`, `public_list` and `platform_record` can confirm. `format` can contradict (a malformed number), never confirm. `claim` and `none` are always unknown.
-- `reason` for unknown: `not_configured`, `unavailable`, `format_only`, `claim_only`, `not_provided`, `not_supported`, `simulated_source`, `not_run` (the agent plans its checks itself and can leave one out).
+- `reason` for unknown: `not_configured`, `unavailable`, `format_only`, `claim_only`, `not_provided`, `not_supported`, `simulated_source`, `weak_match`, `not_answered` (the provider left the field out), `not_run` (the agent plans its checks itself and can leave one out).
 - A frozen constructor refuses any other combination.
 
 **Adapter** (`checks/from-tool-result.js`): turns the present tool results into check results by their `source`. `simulation`, `deterministic-model` and `pre-qualified` give unknown. A source it does not know gives unknown.
 
 **Checks:** identity, business, address, sanctions, fraud lists, bank, credit, e-mail, IP.
-A sanctions screening is confirmed clear only if the list was really loaded. A name match is "contradicted", to be looked at by a person, no proof.
+A sanctions screening is confirmed clear only if the list was really loaded. A name match is "contradicted", to be looked at by a person, no proof. Only a similarity of 0.95 or more counts as a match. From 0.85 (the threshold of the tool) up to 0.95 the result is unknown / `weak_match`: at 0.85, 19 of 100 invented personal names and 6 of 100 invented company names match the list (measured on 2026-12-25; at 0.95 none of either). A better name comparison belongs to S3, with measurements. Names in another script than the list are unknown, and so is a list older than 7 days.
 
 **Honest decision** (`decision.js`, pure, versioned `seller-honest-v1`): required checks identity, sanctions, bank, and business for companies.
 - Contradicted sanctions, identity or bank → REVIEW with the reason; never an automatic rejection by one check.
