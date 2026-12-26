@@ -4,17 +4,18 @@ import express from 'express';
 
 const TOKEN = 'admin-token-for-tests';
 vi.hoisted(() => { process.env.SAFETY_ADMIN_TOKEN = 'admin-token-for-tests'; process.env.BUYER_IP_REQUESTS_PER_MINUTE = '0'; });
-const state = vi.hoisted(() => ({ tables: new Map(), broken: new Set(), risk: [], published: [], learned: [], patterns: [], script: {}, asText: false }));
+const state = vi.hoisted(() => ({ tables: new Map(), broken: new Set(), risk: [], published: [], learned: [], patterns: [], script: {}, asText: false, before: null }));
 const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
 vi.mock('../../../shared/common/database.js', async (original) => {
   const works = (t) => { if (state.broken.has(t)) throw new Error(`${t} is down`); };
+  const writes = async (op, t, data) => { works(t); await state.before?.(op, t, data); if (state.broken.has(`write ${t}`)) throw new Error(`${t} is read only`); };
   const row = (data) => ({ data: state.asText ? JSON.stringify(data) : structuredClone(data) });
   const copy = (data) => JSON.parse(JSON.stringify(data));
   return { ...(await original()), db_ops: {
     getAll: async (t, limit = 100, offset = 0) => { works(t); return [...table(t).values()].slice(offset, offset + limit).map(row); },
     getById: async (t, _k, id) => { works(t); return table(t).has(id) ? row(table(t).get(id)) : null; },
-    insert: async (t, _k, id, data) => { works(t); table(t).set(id, copy(data)); return { changes: 1 }; },
-    update: async (t, _k, id, data) => { works(t); if (!table(t).has(id)) return { changes: 0 }; table(t).set(id, copy(data)); return { changes: 1 }; },
+    insert: async (t, _k, id, data) => { await writes('insert', t, data); table(t).set(id, copy(data)); return { changes: 1 }; },
+    update: async (t, _k, id, data) => { await writes('update', t, data); if (!table(t).has(id)) return { changes: 0 }; table(t).set(id, copy(data)); return { changes: 1 }; },
     query: async () => [], raw: async () => [], run: async () => ({ changes: 0 }), count: async (t) => table(t).size, delete: async () => {},
   } };
 });
@@ -43,6 +44,7 @@ const { default: buyerRouter } = await import('../buyer-trust/index.js');
 const { default: returnsRouter } = await import('../returns/index.js');
 const { default: scanRouter, setReturnsAbuseAgent } = await import('../../autonomous/returns-abuse-router.js');
 const { outcomeOf } = await import('../buyer-requests.js');
+const { buyerHold, idOf, returnHold } = await import('../../../agents/specialized/buyer-checks.js');
 const { getPlatformIntegrator } = await import('../../../agents/core/platform-integrator.js');
 const { getOutcomeSimulator } = await import('../../../agents/core/outcome-simulator.js');
 const { getConfidenceCalibrator } = await import('../../../agents/core/confidence-calibrator.js');
@@ -72,7 +74,7 @@ const APPROVE = { action: 'APPROVE', confidence: 0.9, reason: 'all fine' };
 const says = (recommendation, risk_score = 20) => ({ summary: 's', risk_score, recommendation, confidence: 0.9, reasoning: 'because' });
 const revise = (revisedAction) => ({ shouldRevise: true, revisedAction, revisedConfidence: 0.9, concerns: ['too strict'] });
 beforeEach(() => {
-  state.tables.clear(); state.broken.clear(); state.asText = false;
+  state.tables.clear(); state.broken.clear(); state.asText = false; state.before = null;
   Object.assign(state, { risk: [], published: [], learned: [], patterns: [] });
   state.script = { plan: [{ tool: 'retrieve_memory', params: {} }, { tool: 'get_return_history', params: {} }], decision: APPROVE, assessment: says('APPROVE'), reflection: null, judge: null };
   table('sellers').set('SLR-1', { sellerId: 'SLR-1', businessName: 'Shop' });
@@ -140,7 +142,7 @@ describe('buyer trust: what the agent gets and may decide', () => {
     state.script.reflection = revise('APPROVE');
     const r = await check();
     expect([r.row.status, r.row.riskAssessment.decision, r.announced.decision]).toEqual(['FLAG', 'FLAG', 'FLAG']);
-    expect(r.row.riskAssessment.reasoning).toMatch(/No paid purchase of this buyer is on record.*chargebacks and disputes.*a person has to look at it/);
+    expect(r.row.riskAssessment.reasoning).toMatch(/No approved purchase of this buyer is on record.*chargebacks and disputes.*a person has to look at it/);
     expect(r.row.riskAssessment.missingChecks).toEqual(['check_chargeback_history', 'check_dispute_ratio']);
     expect(r.cases).toHaveLength(1);
   });
@@ -227,16 +229,16 @@ describe('returns: what the agent gets and may decide', () => {
     state.script.reflection = revise('APPROVE');
     const r = await giveBack({ purchaseAmount: 1000 });
     expect([r.row.status, r.row.riskAssessment.decision, r.row.riskAssessment.missingChecks, r.cases.length]).toEqual(['UNDER_INVESTIGATION', 'INVESTIGATE', ['order'], 1]);
-    expect(r.row.riskAssessment.reasoning).toMatch(/The order is not on record as paid.*a person has to look at it/);
+    expect(r.row.riskAssessment.reasoning).toMatch(/No single approved transaction is on record for this order.*a person has to look at it/);
   });
 
   it.each([
     ['no buyer', {}, { buyerId: undefined }, /names no buyer/],
     ['the order of another buyer', { buyerId: 'BUY-2' }, {}, /belongs to another buyer/],
     ['the order of another seller', { sellerId: 'SLR-2' }, {}, /belongs to another seller/],
-    ['a refund above the amount paid', { amount: 39.99 }, {}, /higher than the amount paid/],
+    ['a refund above the amount paid', { amount: 39.99 }, {}, /higher than the approved transaction/],
     ['no refund amount', {}, { refundAmount: undefined }, /could not be compared/],
-    ['an order that was not paid', { status: 'BLOCK' }, {}, /not on record as paid/],
+    ['an order that was not paid', { status: 'BLOCK' }, {}, /No single approved transaction/],
   ])('no approval with %s (2)', async (_name, fields, body, reason) => {
     order(fields);
     const r = await giveBack(body);
@@ -271,12 +273,6 @@ describe('returns: what the agent gets and may decide', () => {
     expect(r.thought.actions.map(a => a.action.type)).toEqual(expect.arrayContaining(['get_return_history', 'check_refund_amount_validity', 'get_buyer_return_profile', 'check_payout_return_timing']));
     expect(r.thought.actions.every(a => returnsAgent.tools.has(a.action.type) && a.result.success)).toBe(true);
     expect([r.row.status, r.row.riskScore, r.cases.length]).toEqual(['UNDER_INVESTIGATION', null, 1]);
-  });
-
-  it('the refund check reads the stored purchaseAmount (3)', async () => {
-    table('returns').set('RET-S', { returnId: 'RET-S', sellerId: 'SLR-1', purchaseAmount: 100, refundAmount: 105 });
-    const { data } = await returnsAgent.tools.get('check_refund_amount_validity').handler({ sellerId: 'SLR-1' });
-    expect([data.anomalousRefunds, data.details]).toEqual([1, [{ returnId: 'RET-S', refundAmount: 105, originalAmount: 100, overage: 5 }]]);
   });
 
   it('returns without a buyer id are no serial returner (1)', async () => {
@@ -348,17 +344,6 @@ describe('the seller is not charged for the buyer (9)', () => {
     await check();
     expect(state.risk).toEqual([]);
     expect([...table('cases').values()].every(c => c.sellerId === null && c.buyerId === 'BUY-1')).toBe(true);
-  });
-
-  it('returns right after a payout are a finding about the seller', async () => {
-    const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
-    for (const h of [5, 6]) table('payouts').set(`P${h}`, { payoutId: `P${h}`, sellerId: 'SLR-1', createdAt: ago(h) });
-    state.script.plan = [{ tool: 'check_payout_return_timing', params: { sellerId: 'SLR-9' } }];
-    table('returns').set('RET-1', { returnId: 'RET-1', sellerId: 'SLR-1', createdAt: ago(1) });
-    await giveBack();
-    expect(state.risk).toEqual([]);                     // two returns, each counted once although two payouts came before
-    const r = await giveBack();
-    expect(state.risk).toEqual([{ sellerId: 'SLR-1', domain: 'returns', eventType: 'RETURNS_AFTER_PAYOUT', riskScore: 40, metadata: { returnId: r.id, returnsNearPayouts: 3 } }]);
   });
 });
 
@@ -467,11 +452,304 @@ describe('requests', () => {
 describe('the scan of the returns agent (3)', () => {
   it('without a model it runs real tools for the sellers of the events, and only findings become detections', async () => {
     state.script = { model: false };
-    table('returns').set('RET-S', { returnId: 'RET-S', sellerId: 'SLR-1', purchaseAmount: 100, refundAmount: 105 });
+    purchase({ orderId: 'ORD-1' }); table('returns').set('RET-S', { returnId: 'RET-S', sellerId: 'SLR-1', orderId: 'ORD-1', status: 'REFUNDED', refundAmount: 105 });
     returnsAgent.detections = [];
     returnsAgent.eventBuffer = [{ data: { sellerId: 'SLR-1', domain: 'returns' } }, { data: { domain: 'returns' } }];
     const thought = await returnsAgent.runOneCycle();
     expect(new Set(thought.actions.map(a => a.action.type).slice(0, 2))).toEqual(new Set(['check_refund_amount_validity', 'check_payout_return_timing']));
     expect(returnsAgent.detections).toEqual([expect.objectContaining({ sellerId: 'SLR-1', type: 'REFUND_ABOVE_PURCHASE' })]);
+  });
+});
+
+// Second round: the findings of the review (B-1 to B-9).
+const until = async (ready) => { for (let i = 0; i < 600 && !ready(); i++) await new Promise(r => setTimeout(r, 5)); expect(ready()).toBe(true); };
+const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+const earlier = (fields = {}) => { const returnId = `RET-E${++n}`; table('returns').set(returnId, { returnId, orderId: 'ORD-1', buyerId: 'BUY-1', sellerId: 'SLR-1', refundAmount: 10, status: 'REFUNDED', createdAt: ago(100), ...fields }); return returnId; };
+const order = (fields) => purchase({ transactionId: 'TXN-A', orderId: 'ORD-1', ...fields });
+
+describe('review: returns beside the order on record', () => {
+  it.each([[undefined, 'REFUNDED'], ['70', 'REFUNDED'], [null, 'APPROVED'], [-5, 'EVALUATING'], ['much', 'REQUESTED'], [undefined, undefined]])('B-1 an earlier return with the amount %j in status %s goes to a person', async (refundAmount, status) => {
+    order(); earlier({ refundAmount, status });
+    const r = await giveBack();
+    expect([r.row.status, r.cases.length]).toEqual(['UNDER_INVESTIGATION', 1]);
+  });
+  it('B-1 a refused one without an amount changes nothing, and `amount` counts where refundAmount is missing', async () => {
+    order(); earlier({ refundAmount: undefined, status: 'rejected' }); earlier({ refundAmount: undefined, amount: 60 });
+    expect((await giveBack()).row.status).toBe('APPROVED');
+    expect((await giveBack({ refundAmount: 1 })).row.riskAssessment.reasoning).toMatch(/with earlier ones, is higher/);
+  });
+
+  it.each([
+    ['disputed', () => order({ status: 'DISPUTED' })], ['charged back', () => order({ status: 'CHARGEBACK' })], ['charged back by a mark', () => order({ chargedBack: true })], ['disputed by a mark', () => order({ disputed: true })],
+    ['refunded in a row of its own', () => { order(); purchase({ orderId: 'ORD-1', type: 'REFUND', amount: 100 }); }],
+    ['refunded in a row that names the transaction', () => { order(); purchase({ type: 'REFUND', originalTransactionId: 'TXN-A' }); }],
+    ['charged back in a row of its own', () => { order(); purchase({ orderId: 'ORD-1', type: 'CHARGEBACK' }); }],
+  ])('B-2 an order that was %s is no basis for a refund', async (_name, rows) => {
+    rows();
+    const r = await giveBack();
+    expect(r.row.status).toBe('UNDER_INVESTIGATION');
+    expect(r.row.riskAssessment.reasoning).toMatch(/already disputed, charged back or refunded/);
+  });
+
+  it('B-3 the same order under its other number is refunded once', async () => {
+    order(); earlier({ orderId: 'TXN-A', refundAmount: 100 });
+    expect((await giveBack()).row.riskAssessment.reasoning).toMatch(/with earlier ones, is higher/);
+    table('returns').clear(); earlier({ refundAmount: 100 });
+    expect((await giveBack({ orderId: ' TXN-A ' })).row.riskAssessment.reasoning).toMatch(/with earlier ones, is higher/);
+    table('returns').clear(); earlier({ orderId: undefined, transactionId: 'TXN-A', refundAmount: 100 });
+    expect((await giveBack()).row.status).toBe('UNDER_INVESTIGATION');
+  });
+  it('B-3 the number of the order may stand only in the shipment', async () => {
+    order({ orderId: undefined }); table('shipments').set('SHP-1', { shipmentId: 'SHP-1', transactionId: 'TXN-A', orderId: 'ORD-1', sellerId: 'SLR-1' });
+    expect((await giveBack({ refundAmount: 100 })).row.status).toBe('APPROVED');
+    expect((await giveBack({ orderId: 'TXN-A' })).row.riskAssessment.reasoning).toMatch(/with earlier ones, is higher/);
+    state.broken.add('shipments'); table('returns').clear();
+    expect((await giveBack()).row.status).toBe('UNDER_INVESTIGATION');
+  });
+  it('B-3 a number that differs only in case is unknown: no approval and no finding', async () => {
+    order(); earlier({ orderId: 'ord-1', refundAmount: 1 });
+    expect((await giveBack()).row).toMatchObject({ status: 'UNDER_INVESTIGATION', riskFactors: [] });
+    table('returns').clear();
+    for (const body of [{ orderId: 'ord-1' }, { buyerId: 'buy-1' }, { sellerId: 'slr-1' }]) expect((await giveBack(body)).row, JSON.stringify(body)).toMatchObject({ status: 'UNDER_INVESTIGATION', riskFactors: [] });
+  });
+
+  it('B-9 two approved payments under one number, or two sellers, give no order', async () => {
+    order(); purchase({ orderId: 'ORD-1', amount: 500 });
+    expect((await giveBack()).row.riskAssessment.missingChecks).toEqual(['order']);
+    state.tables.delete('transactions'); order(); table('shipments').set('S', { transactionId: 'TXN-A', orderId: 'ORD-1', sellerId: 'SLR-7' });
+    expect((await giveBack()).row.status).toBe('UNDER_INVESTIGATION');
+  });
+
+  it('the reason of another buyer names the harmless explanation, and an approval says what it rests on', async () => {
+    order({ buyerId: 'BUY-2' });
+    expect((await giveBack()).row.riskAssessment.reasoning).toMatch(/another buyer.*gift.*family/);
+    state.tables.delete('transactions'); order();
+    expect((await giveBack()).row.riskAssessment.reasoning).toMatch(/approved transaction.*no proof of payment/);
+  });
+});
+
+describe('review: what may restrict a buyer', () => {
+  const velocity = [{ tool: 'check_buyer_velocity', params: {} }];
+  const restrict = () => Object.assign(state.script, { plan: velocity, decision: { action: 'RESTRICT', confidence: 0.9, reason: 'looks bad' }, reflection: revise('RESTRICT') });
+
+  it.each([['DISPUTED'], ['CHARGEBACK']])('B-2 a buyer whose only purchase is %s is not cleared', async (status) => {
+    purchase({ status });
+    const r = await check();
+    expect([r.row.status, r.row.riskAssessment.decision]).toEqual(['FLAG', 'FLAG']);
+    expect(r.row.riskAssessment.reasoning).toMatch(/disputed or charged back/);
+  });
+  it('B-2 nor one whose only purchase was charged back in a row of its own', async () => {
+    purchase({ transactionId: 'TXN-A', orderId: 'ORD-1' }); purchase({ type: 'CHARGEBACK', orderId: 'ORD-1' });
+    expect((await check()).row.status).toBe('FLAG');
+  });
+
+  it('B-4 one purchase of 6000 and five gifts of 20 in an hour never lead to RESTRICT', async () => {
+    restrict(); purchase({ amount: 6000, createdAt: ago(0.1) });
+    const one = await check();
+    expect([one.row.riskAssessment.riskFactors, one.row.riskAssessment.decision]).toEqual([['HIGH_HOURLY_SPEND'], 'FLAG']);
+    state.tables.delete('transactions'); for (let i = 0; i < 5; i++) purchase({ amount: 20, itemId: 'GIFT', createdAt: ago(0.1) });
+    const five = await check();
+    expect([five.row.riskAssessment.riskFactors, five.row.riskAssessment.decision]).toEqual([['RAPID_PURCHASING', 'DUPLICATE_PURCHASES'], 'FLAG']);
+  });
+  it('B-4, B-9 only a listed finding of this agent supports a restriction', () => {
+    const decide = (factor) => buyerAgent._settled({ action: 'RESTRICT', confidence: 0.9, reason: 'r' }, [{ severity: 'CRITICAL', score: 30, ...factor }], null).action;
+    for (const factor of [{ factor: 'ML_HIGH_FRAUD_SCORE (0.900)', source: 'ml-platform' }, { factor: 'RULE_1: x', source: 'decision-engine' }, { factor: 'SERIAL_CHARGEBACK', source: 'decision-engine' }, { factor: 'ANYTHING_NEW' }, { factor: 'ESCALATING_DISPUTES' }]) expect(decide(factor), factor.factor).toBe('FLAG');
+    for (const factor of ['SERIAL_CHARGEBACK', 'HIGH_CHARGEBACK_RATE', 'RECENT_CHARGEBACK_SPIKE', 'EXTREME_DISPUTE_RATIO', 'HIGH_DISPUTE_RATIO']) expect(decide({ factor }), factor).toBe('RESTRICT');
+  });
+
+  it('B-5 the real platform model and a rule on the country of the seller say nothing about the buyer', async () => {
+    table('sellers').set('SLR-1', { sellerId: 'SLR-1', businessName: 'Shop', country: 'NG' });
+    table('rules').set('R1', { ruleId: 'R1', name: 'Country of the seller', status: 'ACTIVE', action: 'BLOCK', conditions: [{ field: 'country', operator: 'EQ', value: 'NG' }] });
+    const spy = vi.spyOn(getPlatformIntegrator(), 'enrich'); spy.mockRestore();
+    try {
+      const real = await getPlatformIntegrator().enrich('BUYER_TRUST', 'buyer-trust', { sellerData: { country: 'NG' } }, {});
+      expect(real.triggeredRules).toHaveLength(1);        // the rule does fire when it is asked
+      expect(real.mlScore?.score).toBeGreaterThan(0);
+      purchase(); order();
+      const [buy, ret] = [await check({ buyerId: 'BUY-1' }), await giveBack()];
+      expect([buy.row.status, buy.row.riskScore, buy.row.riskAssessment.riskFactors]).toEqual(['APPROVE', 0, []]);
+      expect(buy.row.riskAssessment.reasoning).not.toMatch(/ML_|RULE_|Country/);
+      state.tables.delete('transactions');
+      const held = await check();
+      expect([held.cases[0].riskScore, held.cases[0].priority]).toEqual([0, 'MEDIUM']);
+      expect(held.cases[0].reasoning).not.toMatch(/ML_|RULE_|Country/);
+      expect([ret.row.riskScore, ret.row.riskFactors, ret.thought.result._platformSignals]).toEqual([20, [], undefined]);
+    } finally {
+      vi.spyOn(getPlatformIntegrator(), 'enrich').mockImplementation(async () => ({ enrichedRiskFactors: [], triggeredRules: [], mlScore: null, platformLatencyMs: 0 }));
+    }
+  });
+
+  it('neither agent asks the shared tool discovery', () => { expect([buyerAgent.allowToolDiscovery, returnsAgent.allowToolDiscovery]).toEqual([false, false]); });
+
+  it('a chargeback under the same id in another spelling is unknown, not "none"', async () => {
+    purchase(); purchase({ buyerId: 'buy-1', status: 'CHARGEBACK' });
+    const r = await check();
+    expect(r.row.status).toBe('FLAG');
+    expect(r.row.riskAssessment.reasoning).toMatch(/differs only in upper and lower case/);
+  });
+});
+
+describe('review: what is said about the seller', () => {
+  const payout = (h, id = `P${h}`) => table('payouts').set(id, { payoutId: id, sellerId: 'SLR-1', createdAt: ago(h) });
+  it('B-6 invented returns after a payout give the seller no event; the case tells a person that nobody checked who filed them', async () => {
+    payout(5); payout(6); state.script.plan = [{ tool: 'check_payout_return_timing', params: {} }];
+    for (let i = 0; i < 6; i++) await giveBack({ orderId: `INVENTED-${i}`, buyerId: `X-${i}` });
+    const r = await giveBack({ orderId: 'INVENTED-7' });
+    expect([state.risk, state.learned.filter(e => e.sellerId === 'SLR-1')]).toEqual([[], []]);
+    expect(r.cases[0].pattern).toMatch(/^7 returns .*48 hours after a payout.*who filed them was not checked/);
+    expect(r.row.riskAssessment.pattern).toBe(r.cases[0].pattern);
+    expect(r.cases[0].reasoning).not.toMatch(/payout/);
+  });
+  it('B-9 a return is near a payout up to 48 hours after it and never before it', async () => {
+    const timing = async (returnId) => (await returnsAgent.tools.get('check_payout_return_timing').handler({ sellerId: 'SLR-1', returnId })).data;
+    payout(100);
+    const [soon, late, before] = [earlier({ createdAt: ago(53) }), earlier({ createdAt: ago(51) }), earlier({ createdAt: ago(101) })];
+    expect(await timing(soon)).toMatchObject({ returnsNearPayouts: 1, thisReturnNearPayout: true, collusionIndicator: false });
+    expect([(await timing(late)).thisReturnNearPayout, (await timing(before)).thisReturnNearPayout, (await timing(undefined)).thisReturnNearPayout]).toEqual([false, false, false]);
+  });
+  it('B-9 a pattern of older returns is not written to a return that is not part of it', async () => {
+    payout(100); for (let i = 0; i < 3; i++) earlier({ orderId: `O-${i}`, createdAt: ago(90) });
+    state.script.plan = [{ tool: 'check_payout_return_timing', params: {} }];
+    expect((await giveBack()).row.riskAssessment.pattern).toBeNull();
+  });
+
+  it('runs about buyers and returns write no knowledge about the seller and teach no outcome', async () => {
+    order(); await check(); await giveBack();
+    state.script.assessment = says('BLOCK', 90); await giveBack({ refundAmount: 500 });
+    await returnsAgent._postCycle({ findings: [{ sellerId: 'SLR-1', type: 'X', severity: 'MEDIUM' }] });
+    expect(state.learned.filter(e => e.sellerId || /SLR-1/.test(e.text))).toEqual([]);
+    expect(state.learned.filter(e => ['fraud', 'legitimate'].includes(e.outcome))).toEqual([]);
+    expect(state.patterns).toEqual([]);
+    for (const agent of [buyerAgent, returnsAgent]) for (const action of ['APPROVE', 'BLOCK', 'REVIEW']) expect(agent.determineOutcome({ recommendation: { action } })).toBeNull();
+  });
+  it('a scan finds a refund above the order on record, not above a stated amount or for a return nobody granted', async () => {
+    const find = async () => (await returnsAgent.tools.get('check_refund_amount_validity').handler({ sellerId: 'SLR-1' })).data;
+    earlier({ orderId: 'NO-ORDER', purchaseAmount: 1, refundAmount: 1000 });
+    order(); earlier({ refundAmount: 5000, status: 'UNDER_INVESTIGATION' });
+    expect(await find()).toMatchObject({ anomalousRefunds: 0, details: [] });
+    const returnId = earlier({ refundAmount: 105, purchaseAmount: 900 });
+    expect(await find()).toMatchObject({ anomalousRefunds: 1, details: [{ returnId, refundAmount: 105, originalAmount: 100, overage: 5 }] });
+  });
+});
+
+describe('review: a run that cannot be stored, hangs or meets a person', () => {
+  const both = [['returns', 'returns', giveBack, '/returns'], ['buyer trust', 'buyer_checks', check, '/buyer']];
+
+  it.each(both)('B-7 %s: a result that cannot be written opens a case all the same', async (_name, name, send) => {
+    order(); state.before = async (op, t) => { if (op === 'update' && t === name) throw new Error('disk full'); };
+    const r = await send();
+    expect([r.row.status, r.announced.type]).toEqual(['EVALUATING', 'agent:decision:error']);
+    expect(r.cases).toEqual([expect.objectContaining({ status: 'OPEN', entityId: r.id, reasoning: expect.stringMatching(/could not be stored.*disk full/) })]);
+    expect(r.cases[0].decision).not.toBe('APPROVE');
+  });
+
+  it.each(both)('B-7 %s: a run without an end is ended by the time limit', async (_name, _t, send) => {
+    order(); process.env.BUYER_RUN_TIMEOUT_MS = '30';
+    const agent = send === check ? buyerAgent : returnsAgent;
+    const spy = vi.spyOn(agent, 'reason').mockImplementation(() => new Promise(() => {}));
+    try {
+      const r = await send();
+      expect([r.row.status, r.cases.length]).toEqual([send === check ? 'FLAG' : 'UNDER_INVESTIGATION', 1]);
+      expect(r.row.riskAssessment.reasoning).toMatch(/was not finished.*time limit/);
+    } finally { spy.mockRestore(); delete process.env.BUYER_RUN_TIMEOUT_MS; }
+  });
+
+  it.each(both)('B-7 %s: a row that still says EVALUATING after the limit is marked as stuck', async (_name, name, _s, path) => {
+    const row = (id, status, hours) => table(name).set(id, { returnId: id, check_id: id, status, createdAt: hours === null ? undefined : ago(hours) });
+    row('OLD', 'EVALUATING', 5); row('NEW', 'EVALUATING', 0); row('DONE', 'FLAG', 5); row('UNDATED', 'EVALUATING', null);
+    const marks = Object.fromEntries((await call('GET', path)).body.data.map(r => [r.check_id, r.stuck]));
+    expect(marks).toEqual({ OLD: true, NEW: undefined, DONE: undefined, UNDATED: true });
+    expect((await call('GET', `${path}/OLD`)).body.data.stuck).toBe(true);
+    const { stats, data } = (await call('GET', `${path}/stats`)).body;
+    expect((stats ?? data).stuck).toBe(2);
+    expect(table(name).get('OLD')).not.toHaveProperty('stuck');
+  });
+
+  it.each(both)('B-7, B-9 %s: a run that throws ends in a case with the cause', async (_name, _t, send) => {
+    const agent = send === check ? buyerAgent : returnsAgent;
+    const spy = vi.spyOn(agent, 'reason').mockRejectedValue(new Error('model gone'));
+    try {
+      const r = await send();
+      expect(r.cases).toHaveLength(1);
+      expect(r.row.riskAssessment.reasoning).toMatch(/was not finished \(model gone\)/);
+    } finally { spy.mockRestore(); }
+  });
+  it.each(both)('B-9 %s: when neither row nor case can be written, the error is announced and the gateway lives', async (_name, name, send) => {
+    state.before = async (op, t) => { if (op === 'update' || t === 'cases') throw new Error(`no ${t}`); };
+    const r = await send();
+    expect([r.announced.type, r.cases.length, r.row.status]).toEqual(['agent:decision:error', 0, 'EVALUATING']);
+    expect(r.announced.error).toMatch(new RegExp(`no ${name}.*no cases`));
+  });
+
+  it.each(both)('B-8 %s: a person who decides between the read and the write of the run is not overwritten, nor is the result', async (_name, name, send, path) => {
+    order(); let go; const gate = new Promise(r => { go = r; }); let held = false;
+    state.before = async (op, t) => { if (op === 'update' && t === name && !held) { held = true; await gate; } };
+    const going = send();
+    await until(() => held);
+    const id = [...table(name).keys()][0];
+    const status = name === 'returns' ? 'REJECTED' : 'RESTRICT';
+    const patch = call('PATCH', `${path}/${id}/status`, { status }, admin);
+    await new Promise(r => setTimeout(r, 60)); go();
+    expect((await patch).status).toBe(200); await going;
+    expect(table(name).get(id)).toMatchObject({ status, riskAssessment: { decision: 'APPROVE' } });
+  });
+
+  it.each(both)('B-9 %s: no case is opened after a person decided', async (_name, name, send, path) => {
+    const agent = send === check ? buyerAgent : returnsAgent;
+    let go; const gate = new Promise(r => { go = r; });
+    const spy = vi.spyOn(agent, 'reason').mockImplementation(async () => { await gate; throw new Error('late'); });
+    const going = send();
+    await until(() => table(name).size === 1);
+    const id = [...table(name).keys()][0];
+    const status = name === 'returns' ? 'REJECTED' : 'RESTRICT';
+    expect((await call('PATCH', `${path}/${id}/status`, { status }, admin)).status).toBe(200);
+    go(); const r = await going; spy.mockRestore();
+    expect([r.row.status, r.cases]).toEqual([status, []]);
+  });
+
+  it.each(both)('%s: a person cannot set EVALUATING', async (_name, name, _s, path) => {
+    table(name).set('X', { status: 'FLAG' });
+    expect((await call('PATCH', `${path}/X/status`, { status: 'EVALUATING' }, admin)).status).toBe(400);
+  });
+  it('the device fingerprint stands in no case and in no answer', async () => {
+    const r = await check({ deviceFingerprint: 'FP-SECRET', purchaseAmount: 70 });
+    expect(r.cases[0].stated.purchaseAmount).toBe(70);
+    for (const text of [r.cases, (await call('GET', '/buyer')).body, (await call('GET', `/buyer/${r.id}`)).body, (await call('GET', '/buyer/stats')).body]) expect(JSON.stringify(text)).not.toMatch(/FP-SECRET/);
+    expect(r.row.stated.deviceFingerprint).toBe('FP-SECRET');
+  });
+});
+
+describe('review: limits of the rules themselves (B-9)', () => {
+  const did = (type, data, success = true) => ({ action: { type }, result: { success, data } });
+  const buyer = (fields, success) => ['check_chargeback_history', 'check_dispute_ratio'].map(t => did(t, { buyerId: 'BUY-1', complete: true, paidPurchases: 1, ...fields }, success));
+  it('an approval of a buyer needs complete, successful answers about this buyer', () => {
+    expect(buyerHold(buyer({}), 'BUY-1')).toBeNull();
+    for (const bad of [buyer({ buyerId: 'BUY-2' }), buyer({ complete: false }), buyer({}, false), buyer({ paidPurchases: 0 }), buyer({}).slice(1), []]) expect(buyerHold(bad, 'BUY-1')).not.toBeNull();
+  });
+  const amounts = (fields, success) => did('check_refund_amount_validity', { thisReturn: { returnId: 'R', order: 'known', withinAmountPaid: true, sameBuyer: true, sameSeller: true, ...fields } }, success);
+  const profile = (fields, success) => did('get_buyer_return_profile', { thisBuyer: { buyerId: 'BUY-1', complete: true, ...fields } }, success);
+  it('an approval of a return needs complete, successful answers about this return and this buyer', () => {
+    const held = (...actions) => returnHold(actions, { returnId: 'R', buyerId: 'BUY-1' });
+    expect(held(amounts(), profile())).toBeNull();
+    for (const bad of [[amounts({ returnId: 'R2' }), profile()], [amounts({}, false), profile()], [amounts(), profile({ buyerId: 'BUY-2' })], [amounts(), profile({ complete: false })], [amounts(), profile({}, false)],
+      [amounts({ order: 'unknown' }), profile()], [amounts({ withinAmountPaid: null }), profile()], [amounts({ sameBuyer: null }), profile()], [amounts({ sameSeller: null }), profile()]]) expect(held(...bad)).not.toBeNull();
+  });
+  it('a table that was cut off gives no approval', async () => {
+    const { db_ops } = await import('../../../shared/common/database.js');
+    order(); const real = db_ops.getAll;
+    const spy = vi.spyOn(db_ops, 'getAll').mockImplementation(async (t, limit, offset) => (t === 'transactions' ? Array(limit).fill((await real(t, limit, offset))[0]).map((r, i) => (i ? { data: { transactionId: `Z-${i}` } } : r)) : real(t, limit, offset)));
+    try { for (const send of [check, giveBack]) expect((await send()).row.status).not.toMatch(/^APPROVE/); } finally { spy.mockRestore(); }
+  });
+  it('guests and unnamed buyers are many people, so their name is no id', () => {
+    for (const id of ['guest', 'Anonymous', 'none', ' ', 'a\nb', 'x'.repeat(201)]) expect(idOf(id), id).toBeNull();
+    expect([idOf(' BUY-1 '), idOf(7)]).toEqual(['BUY-1', '7']);
+  });
+  it('a list has at most 1000 rows', async () => {
+    for (let i = 0; i < 1100; i++) table('returns').set(`R-${i}`, { returnId: `R-${i}` });
+    expect((await call('GET', '/returns?limit=5000')).body).toMatchObject({ pagination: { total: 1100, limit: 1000 }, data: { length: 1000 } });
+  });
+  it('the score of the platform is not stored for a return', async () => {
+    const spy = vi.spyOn(returnsAgent, 'reason').mockResolvedValue({ result: { success: true, recommendation: { action: 'REVIEW' }, riskScore: 17, overallRisk: { score: 88 } } });
+    try { expect((await giveBack()).row.riskScore).toBe(17); } finally { spy.mockRestore(); }
   });
 });

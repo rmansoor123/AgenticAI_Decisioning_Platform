@@ -10,37 +10,12 @@
 
 import { AutonomousAgent } from '../core/autonomous-agent.js';
 import { db_ops } from '../../shared/common/database.js';
-import { idOf, isObject, isPaid, readRows, RETURN_CHECKS, returnFindings, returnHold, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
+import { idOf, isObject, readRows, RETURN_BASIS, RETURN_CHECKS, returnFindings, returnHold, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
+import { idOfReturn, isGranted, patternOf, readOrderBook, refundOf } from './return-order.js';
 
 const NEAR_PAYOUT_MS = 48 * 3600000;
-const isAmount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
-const firstAmount = (...values) => values.find(isAmount) ?? null;
-const GRANTED = ['APPROVED', 'RECEIVED', 'REFUNDED'];
-const REFUSED = ['REJECTED', 'DENIED'];
-const cents = (v) => Math.round(v * 100);
-const idOfReturn = (r) => idOf(r.returnId) ?? idOf(r.return_id) ?? idOf(r.id);
 const newest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 const returnsOf = async (sellerId) => (await readRows(db_ops, 'returns')).rows.filter(r => sameId(r.sellerId, sellerId));
-
-/** This return beside the order on record. What the caller says about the purchase is not used: it would be compared with itself. */
-async function compareWithOrder({ returnId, orderId, buyerId, sellerId, refundAmount }) {
-  const base = { returnId, order: 'unknown', amountPaid: null, refundedBefore: null, withinAmountPaid: null, sameBuyer: null, sameSeller: null };
-  if (idOf(orderId) === null) return base;
-  const orders = (await readRows(db_ops, 'transactions')).rows.filter(t => (sameId(t.transactionId, orderId) || sameId(t.orderId, orderId)) && isPaid(t));
-  // two different payments under one number cannot tell what was paid for this return
-  if (orders.length !== 1 || !isAmount(orders[0].amount)) return base;
-  const [order] = orders;
-  const { rows, complete } = await readRows(db_ops, 'returns');
-  const others = rows.filter(r => sameId(r.orderId, orderId) && !sameId(idOfReturn(r), returnId));
-  const total = (statuses) => others.filter(r => statuses(r.status)).reduce((sum, r) => sum + cents(firstAmount(r.refundAmount) ?? 0), 0);
-  const refunded = total(status => GRANTED.includes(status));
-  const undecided = total(status => !GRANTED.includes(status) && !REFUSED.includes(status));
-  const paid = cents(order.amount);
-  const same = (a, b) => (idOf(a) === null || idOf(b) === null ? null : sameId(a, b));
-  // with another open return on the order nobody knows yet what is left
-  const within = !isAmount(refundAmount) ? null : cents(refundAmount) + refunded > paid ? false : complete && cents(refundAmount) + refunded + undecided <= paid ? true : null;
-  return { ...base, order: 'known', amountPaid: order.amount, refundedBefore: refunded / 100, withinAmountPaid: within, sameBuyer: same(order.buyerId, buyerId), sameSeller: same(order.sellerId, sellerId) };
-}
 
 // Optional imports
 let getKnowledgeBase = null;
@@ -59,18 +34,6 @@ let getSelfCorrection = null;
 try {
   const mod = await import('../core/self-correction.js');
   getSelfCorrection = mod.createSelfCorrection;
-} catch { /* not available */ }
-
-let getAgentMessenger = null;
-try {
-  const mod = await import('../core/agent-messenger.js');
-  getAgentMessenger = mod.getAgentMessenger;
-} catch { /* not available */ }
-
-let eventBus = null;
-try {
-  const mod = await import('../../gateway/websocket/event-bus.js');
-  eventBus = mod.getEventBus();
 } catch { /* not available */ }
 
 export class ReturnsAbuseAgent extends AutonomousAgent {
@@ -92,8 +55,11 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     this.knowledgeBase = getKnowledgeBase ? getKnowledgeBase() : null;
     this.calibrator = getConfidenceCalibrator ? getConfidenceCalibrator() : null;
     this.selfCorrection = getSelfCorrection ? getSelfCorrection(this.agentId) : null;
-    this.returnsMessenger = getAgentMessenger ? getAgentMessenger() : null;
     this.detections = [];
+
+    // the model score and the rules of the platform look at the seller
+    this.skipPlatformEnrich = true;
+    this.allowToolDiscovery = false;
 
     this._registerTools();
   }
@@ -175,23 +141,17 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
         try {
           const returns = await returnsOf(sellerId);
 
-          let anomalousRefunds = 0;
+          const compare = await readOrderBook(db_ops);
           const details = [];
-
-          for (const ret of returns) {
-            const refundAmount = firstAmount(ret.refundAmount, ret.amount) ?? 0;
-            const originalAmount = firstAmount(ret.purchaseAmount, ret.originalAmount, ret.transactionAmount) ?? 0;
-
-            if (originalAmount > 0 && refundAmount > originalAmount) {
-              anomalousRefunds++;
-              details.push({
-                returnId: idOfReturn(ret),
-                refundAmount,
-                originalAmount,
-                overage: refundAmount - originalAmount
-              });
+          // stated amounts and returns that nobody granted say nothing
+          for (const ret of returns.filter(isGranted)) {
+            const refundAmount = refundOf(ret);
+            const { amountPaid } = compare({ returnId: idOfReturn(ret), orderId: ret.orderId ?? ret.transactionId, refundAmount });
+            if (refundAmount !== null && amountPaid !== null && refundAmount > amountPaid) {
+              details.push({ returnId: idOfReturn(ret), refundAmount, originalAmount: amountPaid, overage: refundAmount - amountPaid });
             }
           }
+          const anomalousRefunds = details.length;
 
           return {
             success: true,
@@ -200,7 +160,7 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
               totalReturns: returns.length,
               anomalousRefunds,
               anomalyRate: returns.length > 0 ? anomalousRefunds / returns.length : 0,
-              ...(idOf(params.returnId) !== null && { thisReturn: await compareWithOrder(params) }),
+              ...(idOf(params.returnId) !== null && { thisReturn: compare(params) }),
               details: details.slice(0, 10)
             }
           };
@@ -319,8 +279,8 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     if (idOf(this._runInput?.returnId) !== null) return { ...result, riskFactors: returnFindings(actions, this._runInput.returnId) };
     const answers = (type) => actions.filter(a => a.action?.type === type && a.result?.success === true).map(a => a.result.data);
     return { ...result, findings: [
-      ...answers('check_payout_return_timing').filter(d => d.collusionIndicator).map(d => ({ sellerId: d.sellerId, type: 'RETURNS_AFTER_PAYOUT', severity: 'MEDIUM', reason: `${d.returnsNearPayouts} returns within 48 hours after a payout` })),
-      ...answers('check_refund_amount_validity').filter(d => d.anomalousRefunds > 0).map(d => ({ sellerId: d.sellerId, type: 'REFUND_ABOVE_PURCHASE', severity: 'MEDIUM', reason: `${d.anomalousRefunds} refunds above the stated purchase amount` })),
+      ...answers('check_payout_return_timing').filter(d => d.collusionIndicator).map(d => ({ sellerId: d.sellerId, type: 'RETURNS_AFTER_PAYOUT', severity: 'MEDIUM', reason: `${d.returnsNearPayouts} returns within 48 hours after a payout; who filed them was not checked` })),
+      ...answers('check_refund_amount_validity').filter(d => d.anomalousRefunds > 0).map(d => ({ sellerId: d.sellerId, type: 'REFUND_ABOVE_PURCHASE', severity: 'MEDIUM', reason: `${d.anomalousRefunds} granted refunds above the approved transaction` })),
     ] };
   }
 
@@ -338,15 +298,18 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
       action = 'INVESTIGATE';
       reason = `Nothing on record speaks against this return, so it cannot be refused: a person has to look at it. The agent said: ${reason || word}`;
     }
+    if (action === 'APPROVE' && !hold) reason = [reason, RETURN_BASIS].filter(Boolean).join('. ');
     if (hold && action === 'APPROVE') { action = 'INVESTIGATE'; reason = hold.reason; } else if (hold && !reason.includes(hold.reason)) reason = [reason, hold.reason].filter(Boolean).join('. ');
     result.decision = action;
     result.recommendation = { ...(isObject(answer) ? answer : {}), action, reason, ...(word !== action && { originalAction: answer?.originalAction ?? word }) };
     result.reasoning = reason;
     result.approvalHold = hold;
-    // about the seller, not about the buyer: the only finding that the service may record for the seller
-    const timing = thought.actions.map(a => (a.action?.type === 'check_payout_return_timing' && a.result?.success === true ? a.result.data : null)).find(d => d?.collusionIndicator && d.thisReturnNearPayout && sameId(d.sellerId, input.sellerId));
-    result.sellerFinding = timing ? { factor: 'RETURNS_AFTER_PAYOUT', returnsNearPayouts: timing.returnsNearPayouts } : null;
+    result.pattern = patternOf(thought.actions, input.sellerId);
   }
+
+  /** The own decision is no knowledge about the seller or the buyer: only a person can say what was fraud. */
+  async writeBackKnowledge() {}
+  determineOutcome() { return null; }
 
   // ============================================================================
   // AUTONOMOUS AGENT OVERRIDES
@@ -379,6 +342,7 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     };
   }
 
+  /** Detections stay with this agent: they rest on returns that anybody can file, so nothing about the seller is sent or stored. */
   async _postCycle(result) {
     if (!Array.isArray(this.detections)) this.detections = [];
 
@@ -396,42 +360,6 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     for (const detection of detections) {
       this.detections.push({ ...detection, detectedAt: new Date().toISOString() });
       detectionsEmitted++;
-
-      try {
-        if (eventBus) {
-          eventBus.emit('returns-abuse:detection', {
-            agentId: this.agentId,
-            sellerId: detection.sellerId,
-            type: detection.type || 'returns_abuse',
-            severity: detection.severity || 'MEDIUM'
-          });
-        }
-      } catch { /* non-fatal */ }
-
-      try {
-        const messenger = this.returnsMessenger || this.messenger;
-        if (messenger && typeof messenger.broadcast === 'function') {
-          messenger.broadcast({
-            from: this.agentId,
-            content: { type: 'returns_abuse_detection', sellerId: detection.sellerId, details: detection },
-            priority: detection.severity === 'CRITICAL' ? 3 : 2
-          });
-        }
-      } catch { /* non-fatal */ }
-
-      try {
-        if (this.knowledgeBase && typeof this.knowledgeBase.addKnowledge === 'function') {
-          this.knowledgeBase.addKnowledge('risk-events', [{
-            _id: `RA-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            text: `Returns abuse detection for seller ${detection.sellerId || 'unknown'}. Type: ${detection.type || 'unknown'}.`,
-            category: 'returns-abuse',
-            sellerId: detection.sellerId,
-            domain: 'returns',
-            riskScore: detection.riskScore || 50,
-            source: this.agentId
-          }]);
-        }
-      } catch { /* non-fatal */ }
     }
 
     if (this.detections.length > 200) {

@@ -13,7 +13,7 @@ version: 2
 - Only answers of the tools count. They come from the records of the platform.
 - What the caller says about the buyer or the return is a statement. It proves nothing, for or against the buyer.
 - "unknown" means that no record says so. It is neither good nor bad: answer REVIEW.
-- APPROVE needs an order on record, a refund within the amount paid, and the same buyer and seller. Otherwise the platform turns it into a review.
+- APPROVE needs one approved order on record that was not disputed, charged back or refunded, a refund within its amount after earlier returns, and the same buyer and seller. Otherwise the platform turns it into a review.
 - A refusal is a proposal. A person decides.
 
 ## Wardrobing (Wear and Return)

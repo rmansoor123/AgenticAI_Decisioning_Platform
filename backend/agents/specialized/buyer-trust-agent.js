@@ -16,22 +16,27 @@ import { getKnowledgeBase } from '../core/knowledge-base.js';
 import { createSelfCorrection } from '../core/self-correction.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { changeDecision } from '../core/decision-shape.js';
-import { answering, BUYER_CHECKS, buyerHold, idOf, isPaid, isPurchase, readRows, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
+import { answering, basisOf, BUYER_CHECKS, buyerHold, differsInCase, idOf, isChargeback, isContested, isDisputed, isPaid, isPurchase, readRows, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
 
 /** The recorded purchases of one buyer. A missing id matches nothing. */
 async function purchasesOf(buyerId) {
   if (idOf(buyerId) === null) throw new Error('No buyer id was given');
   const { rows, complete } = await readRows(db_ops, 'transactions');
+  const otherSpelling = rows.some(t => differsInCase(t.buyerId, buyerId));
   const purchases = rows.filter(t => sameId(t.buyerId, buyerId) && isPurchase(t));
-  return { purchases, complete, paidPurchases: purchases.filter(isPaid).length };
+  const numbersOf = (t) => [t.transactionId, t.orderId, t.originalTransactionId].map(idOf).filter(Boolean);
+  // a chargeback can be a row of its own beside the purchase
+  const contestedNumbers = new Set(purchases.filter(isContested).flatMap(numbersOf));
+  const paidPurchases = purchases.filter(t => isPaid(t) && !numbersOf(t).some(n => contestedNumbers.has(n))).length;
+  return { purchases, complete: complete && !otherSpelling, otherSpelling, paidPurchases, contested: purchases.filter(isContested).length };
 }
-const isChargeback = (t) => t.status === 'CHARGEBACK' || t.type === 'CHARGEBACK' || Boolean(t.chargedBack);
-const isDisputed = (t) => t.status === 'DISPUTED' || Boolean(t.disputed);
 
-/** Things that honest buyers have too: alone or together they give few points and never a restriction. */
+/** Things that honest buyers have too: alone or together they give few points. */
 const PROVES_NOTHING = ['HIGH_RISK_FIRST_PURCHASE', 'HIGH_VALUE_FIRST_PURCHASE', 'NEW_ACCOUNT', 'INCOMPLETE_PROFILE', 'SHARED_DETAILS'];
 const MAX_WEAK_SCORE = 25;
-const supportsRestriction = (f) => !PROVES_NOTHING.includes(f.factor) && f.source !== 'decision-engine' && ['HIGH', 'CRITICAL'].includes(f.severity);
+/** Only these may support a restriction. Speed, spend, a model score and rules of the platform never do. */
+const MAY_RESTRICT = ['SERIAL_CHARGEBACK', 'HIGH_CHARGEBACK_RATE', 'RECENT_CHARGEBACK_SPIKE', 'EXTREME_DISPUTE_RATIO', 'HIGH_DISPUTE_RATIO'];
+const supportsRestriction = (f) => MAY_RESTRICT.includes(f.factor) && !f.source;
 
 export class BuyerTrustAgent extends BaseAgent {
   constructor() {
@@ -53,6 +58,10 @@ export class BuyerTrustAgent extends BaseAgent {
       FLAG: { min: 31, max: 65 },
       RESTRICT: { min: 66 }
     };
+
+    // the model score and the rules of the platform look at the seller
+    this.skipPlatformEnrich = true;
+    this.allowToolDiscovery = false;
 
     this.registerTools();
     this.knowledgeBase = getKnowledgeBase();
@@ -131,7 +140,7 @@ export class BuyerTrustAgent extends BaseAgent {
       const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
-      const { purchases: allTransactions, complete, paidPurchases } = await purchasesOf(buyerId);
+      const { purchases: allTransactions, complete, otherSpelling, paidPurchases, contested } = await purchasesOf(buyerId);
 
       const chargebacks = allTransactions.filter(isChargeback);
       const disputes = allTransactions.filter(isDisputed);
@@ -166,7 +175,9 @@ export class BuyerTrustAgent extends BaseAgent {
         data: {
           buyerId,
           complete,
+          otherSpelling,
           paidPurchases,
+          contested,
           totalTransactions: allTransactions.length,
           chargebacks: chargebacks.length,
           disputes: disputes.length,
@@ -224,7 +235,7 @@ export class BuyerTrustAgent extends BaseAgent {
       const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
-      const { purchases: allTransactions, complete, paidPurchases } = await purchasesOf(buyerId);
+      const { purchases: allTransactions, complete, otherSpelling, paidPurchases, contested } = await purchasesOf(buyerId);
 
       const disputes = allTransactions.filter(t => isDisputed(t) || isChargeback(t));
 
@@ -265,7 +276,9 @@ export class BuyerTrustAgent extends BaseAgent {
         data: {
           buyerId,
           complete,
+          otherSpelling,
           paidPurchases,
+          contested,
           totalPurchases,
           totalDisputes,
           disputeRatio: Math.round(disputeRatio * 1000) / 1000,
@@ -395,7 +408,7 @@ export class BuyerTrustAgent extends BaseAgent {
       { type: 'detect_multi_account_buyer', params: { sellerId: input.sellerId, buyerData: input.buyerData } },
       { type: 'check_dispute_ratio', params: { sellerId: input.sellerId, buyerData: input.buyerData } },
       { type: 'check_buyer_velocity', params: { sellerId: input.sellerId, buyerData: input.buyerData } },
-      { type: 'search_knowledge_base', params: { query: `buyer fraud ${input.buyerData?.buyerId || ''} ${input.sellerId || ''}`, sellerId: input.sellerId } },
+      { type: 'search_knowledge_base', params: { query: `buyer fraud ${input.buyerData?.buyerId || ''}` } },
       { type: 'retrieve_memory', params: { context: `buyer trust ${input.buyerData?.buyerId || ''}` } }
     ];
 
@@ -434,10 +447,10 @@ export class BuyerTrustAgent extends BaseAgent {
     const isAutonomous = overallRisk.score < this.autonomyThresholds.ESCALATE_MIN_RISK;
     const needsHumanReview = !isAutonomous || decision.action !== 'APPROVE';
 
-    if (input?.sellerId) {
+    if (input?.buyerData?.buyerId) {
       this.selfCorrection.logPrediction(
         `BYR-${Date.now().toString(36).toUpperCase()}`,
-        input.sellerId,
+        input.buyerData.buyerId,
         decision.action,
         decision.confidence,
         this.generateReasoning(riskFactors, decision)
@@ -446,8 +459,8 @@ export class BuyerTrustAgent extends BaseAgent {
 
     this.knowledgeBase.addKnowledge('buyer_trust', [{
       _id: `BYR-${Date.now()}`,
-      text: `Buyer trust evaluation for seller ${input?.sellerId || 'unknown'}, buyer ${input?.buyerData?.buyerId || 'unknown'}. No person has confirmed anything. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
-      category: 'buyer_trust', sellerId: input?.sellerId, domain: 'buyer_trust',
+      text: `Buyer trust evaluation for buyer ${input?.buyerData?.buyerId || 'unknown'}. No person has confirmed anything. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
+      category: 'buyer_trust', domain: 'buyer_trust',
       outcome: 'pending',
       riskScore: overallRisk.score, source: this.agentId
     }]);
@@ -465,14 +478,14 @@ export class BuyerTrustAgent extends BaseAgent {
   }
 
   /** The decision within its limits: no approval while a check is missing, no restriction on what proves nothing. */
-  _settled(decision, factors, hold) {
+  _settled(decision, factors, hold, basis = '') {
     const word = wordOf(decision);
     const action = threeWay(decision, { refuse: 'RESTRICT', review: 'FLAG' });
     const { confidence } = decision;
     const now = { ...decision, action, ...(word !== action && { originalAction: decision.originalAction ?? word }) };
-    if (action === 'APPROVE') return hold ? changeDecision(now, 'FLAG', { ...hold, confidence }) : now;
+    if (action === 'APPROVE') return hold ? changeDecision(now, 'FLAG', { ...hold, confidence }) : { ...now, reason: [now.reason, basis].filter(Boolean).join('. ') };
     const settled = action === 'FLAG' || factors.some(supportsRestriction) ? now
-      : changeDecision(now, 'FLAG', { by: 'weak_evidence', confidence, reason: 'Nothing that was found is a sign of fraud by itself (such as a new account or a shared home): a person has to look at it' });
+      : changeDecision(now, 'FLAG', { by: 'weak_evidence', confidence, reason: 'Nothing that was found is a sign of fraud by itself (such as a new account, a shared home or many purchases in a short time): a person has to look at it' });
     return !hold || String(settled.reason).includes(hold.reason) ? settled : { ...settled, reason: [settled.reason, hold.reason].filter(Boolean).join('. ') };
   }
 
@@ -483,7 +496,7 @@ export class BuyerTrustAgent extends BaseAgent {
     if (!result || !result.decision) return;
     const hold = buyerHold(thought.actions, input?.buyerData?.buyerId);
     const factors = Array.isArray(result.riskFactors) ? result.riskFactors : [];
-    const decision = this._settled(typeof result.decision === 'object' ? result.decision : { action: result.decision }, factors, hold);
+    const decision = this._settled(typeof result.decision === 'object' ? result.decision : { action: result.decision }, factors, hold, basisOf(thought.actions, input?.buyerData?.buyerId));
     result.decision = decision;
     if (result.recommendation) result.recommendation = { ...result.recommendation, action: decision.action, reason: decision.reason };
     result.approvalHold = hold;

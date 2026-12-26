@@ -12,7 +12,7 @@ version: 2
 
 - Only answers of the tools count. They come from the records of the platform.
 - `buyerData.stated` is what the caller says. It is not checked and never speaks for the buyer.
-- "unknown" is neither verified nor a gap. A buyer without a paid purchase on record is unknown: answer FLAG.
+- "unknown" is neither verified nor a gap. A buyer without an approved and undisputed purchase on record is unknown: answer FLAG. Many purchases or a high spend in a short time are no reason to restrict.
 - A new account, a first purchase, a shared device, address or connection, and a number of returns prove nothing, alone or together. Never answer RESTRICT because of them.
 - RESTRICT is a proposal. A person decides.
 

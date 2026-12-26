@@ -9,13 +9,18 @@ export const rowData = (row) => {
   return typeof data === 'string' ? JSON.parse(data) : data;
 };
 
-const NO_ID = ['', 'undefined', 'null', 'unknown', 'n/a'];
-/** The id as a text, or null when there is none. Two missing ids are never equal. */
+/** Guests and unnamed buyers are many people under one name. */
+const NO_ID = ['', 'undefined', 'null', 'unknown', 'n/a', 'none', 'guest', 'anonymous'];
+/** The id as a text without outer spaces, or null when there is none. Two missing ids are never equal. */
 export function idOf(value) {
   const id = typeof value === 'string' || Number.isFinite(value) ? String(value).trim() : '';
-  return NO_ID.includes(id.toLowerCase()) ? null : id;
+  return NO_ID.includes(id.toLowerCase()) || id.length > 200 || [...id].some(c => c < ' ') ? null : id;
 }
 export const sameId = (a, b) => idOf(a) !== null && idOf(a) === idOf(b);
+/** Can be a slip of the pen as well as somebody else, so nobody can tell. */
+export const differsInCase = (a, b) => idOf(a) !== null && idOf(b) !== null && !sameId(a, b) && idOf(a).toLowerCase() === idOf(b).toLowerCase();
+/** true, false, or null when one is missing or they differ only in case. */
+export const compareIds = (a, b) => (idOf(a) === null || idOf(b) === null || differsInCase(a, b) ? null : sameId(a, b));
 
 const MAX_ROWS = 50000;
 /** All rows of a table. Throws when the database gives no list; `complete` is false when there may be more rows than were read. */
@@ -31,10 +36,15 @@ export const answering = (handler) => async (params) => {
 };
 
 const NOT_A_PURCHASE = ['REFUND', 'PAYOUT', 'ADJUSTMENT'];
-export const isPurchase = (t) => !NOT_A_PURCHASE.includes(String(t.type ?? '').toUpperCase());
-const PAID = ['APPROVE', 'APPROVED', 'COMPLETED', 'CAPTURED', 'SETTLED', 'DISPUTED', 'CHARGEBACK'];
-/** Blocked, open and unknown ones were not paid as far as the platform knows. */
-export const isPaid = (t) => isPurchase(t) && PAID.includes(String(t.status ?? t.decision ?? '').toUpperCase());
+export const isPurchase = (t) => !NOT_A_PURCHASE.includes(wordOf(t.type));
+const statusOf = (t) => wordOf(t.status ?? t.decision);
+export const isChargeback = (t) => statusOf(t) === 'CHARGEBACK' || wordOf(t.type) === 'CHARGEBACK' || Boolean(t.chargedBack);
+export const isDisputed = (t) => statusOf(t) === 'DISPUTED' || Boolean(t.disputed);
+/** The buyer got the money back or asked the bank for it. */
+export const isContested = (t) => isChargeback(t) || isDisputed(t);
+const PAID = ['APPROVE', 'APPROVED', 'COMPLETED', 'CAPTURED', 'SETTLED'];
+/** An approved purchase that nobody disputes. The platform approved it; that is no proof of payment. */
+export const isPaid = (t) => isPurchase(t) && !isContested(t) && PAID.includes(statusOf(t));
 
 /** One spelling for the word of a model: "approve " is APPROVE, an object or nothing is ''. */
 export const wordOf = (decision) => {
@@ -58,12 +68,25 @@ export const BUYER_CHECKS = Object.freeze({ check_chargeback_history: 'the check
 /** Why this buyer must not be approved without a person; null when both checks answered about a buyer with a paid purchase on record. */
 export function buyerHold(actions, buyerId) {
   if (idOf(buyerId) === null) return hold(['buyerId'], 'The buyer is not named, so nothing could be checked');
-  const about = (type) => evidenceOf(actions, type).filter(d => sameId(d.buyerId, buyerId) && d.complete === true);
+  const given = (type) => evidenceOf(actions, type).filter(d => sameId(d.buyerId, buyerId));
+  const about = (type) => given(type).filter(d => d.complete === true);
   const types = Object.keys(BUYER_CHECKS);
   const silent = types.filter(type => about(type).length === 0);
+  if (types.some(type => given(type).some(d => d.otherSpelling))) return hold(types, 'There are purchases under a buyer id that differs only in upper and lower case, so it is not known whose they are');
   if (silent.length > 0) return hold(silent, `No answer about this buyer from ${silent.map(t => BUYER_CHECKS[t]).join(' and ')}`);
-  if (types.some(type => !about(type).some(d => d.paidPurchases > 0))) return hold(types, 'No paid purchase of this buyer is on record, so the checks of chargebacks and disputes say nothing');
+  if (types.some(type => !about(type).some(d => d.paidPurchases > 0))) {
+    return hold(types, about(types[0]).some(d => d.contested > 0) ? 'Every approved purchase of this buyer was disputed or charged back'
+      : 'No approved purchase of this buyer is on record, so the checks of chargebacks and disputes say nothing');
+  }
   return null;
+}
+
+/** What an approval of a buyer rests on, in plain words. */
+export function basisOf(actions, buyerId) {
+  const [d] = evidenceOf(actions, 'check_chargeback_history').filter(x => sameId(x.buyerId, buyerId));
+  if (!d) return '';
+  const contested = d.contested > 0 ? `; ${d.contested} more disputed or charged back` : '';
+  return `This rests on ${d.paidPurchases} approved transaction${d.paidPurchases === 1 ? '' : 's'}${contested}. An approved transaction is no proof of payment`;
 }
 
 export const RETURN_CHECKS = Object.freeze({ check_refund_amount_validity: 'the comparison of the refund with the order', get_buyer_return_profile: "the check of the buyer's returns" });
@@ -71,9 +94,9 @@ export const RETURN_CHECKS = Object.freeze({ check_refund_amount_validity: 'the 
 export function returnFindings(actions, returnId) {
   const about = evidenceOf(actions, 'check_refund_amount_validity').map(d => d.thisReturn).filter(r => isObject(r) && sameId(r.returnId, returnId));
   const found = [];
-  if (about.some(r => r.sameBuyer === false)) found.push({ factor: 'ORDER_OF_ANOTHER_BUYER', severity: 'HIGH', reason: 'the order on record belongs to another buyer' });
+  if (about.some(r => r.sameBuyer === false)) found.push({ factor: 'ORDER_OF_ANOTHER_BUYER', severity: 'HIGH', reason: 'the order on record belongs to another buyer (it can be a gift or an order of the family)' });
   if (about.some(r => r.sameSeller === false)) found.push({ factor: 'ORDER_OF_ANOTHER_SELLER', severity: 'HIGH', reason: 'the order on record belongs to another seller' });
-  if (about.some(r => r.withinAmountPaid === false)) found.push({ factor: 'REFUND_ABOVE_AMOUNT_PAID', severity: 'HIGH', reason: 'the refund, with earlier ones, is higher than the amount paid' });
+  if (about.some(r => r.withinAmountPaid === false)) found.push({ factor: 'REFUND_ABOVE_AMOUNT_PAID', severity: 'HIGH', reason: 'the refund, with earlier ones, is higher than the approved transaction' });
   return found;
 }
 /** Why this return must not be approved without a person; null when order, amount, seller and buyer agree with the records. */
@@ -85,10 +108,13 @@ export function returnHold(actions, { returnId, buyerId } = {}) {
   const buyers = evidenceOf(actions, 'get_buyer_return_profile').map(d => d.thisBuyer).filter(b => isObject(b) && sameId(b.buyerId, buyerId) && b.complete === true);
   const silent = [['check_refund_amount_validity', amounts], ['get_buyer_return_profile', buyers]].filter(([, list]) => list.length === 0).map(([type]) => type);
   if (silent.length > 0) return hold(silent, `No answer about this return from ${silent.map(t => RETURN_CHECKS[t]).join(' and ')}`);
-  if (!amounts.some(r => r.order === 'known')) return hold(['order'], 'The order is not on record as paid, so the amount and the buyer could not be compared');
+  if (amounts.some(r => r.order === 'contested')) return hold(['order'], 'The order was already disputed, charged back or refunded, so a further refund could pay twice');
+  if (!amounts.some(r => r.order === 'known')) return hold(['order'], 'No single approved transaction is on record for this order, so the amount and the buyer could not be compared');
   if (!amounts.some(r => r.withinAmountPaid === true && r.sameBuyer === true && r.sameSeller === true)) return hold(['check_refund_amount_validity'], 'The refund, the buyer or the seller could not be compared with the order on record');
   return null;
 }
+
+export const RETURN_BASIS = 'This rests on the approved transaction of the order, which is no proof of payment';
 
 /** The plan with the needed checks that a model left out. */
 export const withChecks = (actions, needed) => [...actions, ...Object.keys(needed).filter(type => !actions.some(a => a.type === type)).map(type => ({ type, params: {}, rationale: 'No approval without this check' }))];
