@@ -14,6 +14,17 @@ export function rememberBlock(current, next, { lifted = false } = {}) {
   return wasBlocked(current) && !lifted ? { ...rest, blockedBefore: true } : rest;
 }
 
+const historyOf = (row) => (Array.isArray(row?.statusHistory) ? row.statusHistory : []);
+/** Whether a person activated the seller during the run: only PATCH /status adds to the history. `before`: the row as the run began. */
+const wasActivated = (before, current) => current?.status === 'ACTIVE' && historyOf(current).length > historyOf(before).length && historyOf(current).at(-1)?.to === 'ACTIVE';
+
+/** `next`, the row after a run, with what happened during it: a block is remembered, and the activation by a person stands. */
+export function afterRun(before, current, next) {
+  if (!wasActivated(before, current)) return wasBlocked(before) || wasBlocked(current) ? { ...next, blockedBefore: true } : next;
+  const { blockedBefore: _lifted, ...rest } = next;
+  return { ...rest, status: 'ACTIVE', statusHistory: current.statusHistory };
+}
+
 /** The decision of the run. A missing or unknown action (a failed run, an invented word of the model) is a REVIEW: a person looks.
  *  `blocked`: the seller was blocked before or during the run, so it is not approved. The agent holds the first case itself. */
 export function decisionToStore(agentResult, { blocked = false } = {}) {

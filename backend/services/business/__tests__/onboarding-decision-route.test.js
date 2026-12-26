@@ -327,6 +327,41 @@ describe('a changed decision of the onboarding agent', () => {
       expect((await again()).status).toBe('UNDER_REVIEW');
     });
 
+    it('a person who activates the seller during the run is not overruled, whatever the run decides', async () => {
+      const evaluate = agent.evaluateSeller.bind(agent);
+      const during = async (work, script, before, body) => {
+        state.tables.clear();
+        state.risk = [];
+        if (before) put(before);
+        const spy = vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async (...a) => { const r = script ? await evaluate(...a) : null; await work(); if (!r) throw new Error('down'); return r; });
+        state.published = [];
+        if (script) await again(script, body);
+        else {
+          await fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'B' }) });
+          for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        }
+        spy.mockRestore();
+        return table('sellers').get('SLR-D1');
+      };
+      const patch = (status) => () => human('/status', 'PATCH', { status, reason: 'checked' });
+      const REJECTED = { decision: REJECT, judge: { quality: 0.9, recommendation: 'uphold' } };
+      for (const before of [{ status: 'BLOCKED' }, null]) {
+        for (const script of [{ decision: APPROVE }, { decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' } }, REJECTED, null]) {
+          const row = await during(patch('ACTIVE'), script, before);
+          expect([row.status, row.blockedBefore, row.statusHistory.map(h => [h.to, h.reason])]).toEqual(['ACTIVE', undefined, [['ACTIVE', 'checked']]]);
+          expect(state.risk.map(e => e.eventType)).not.toContain('SELLER_BLOCKED');
+          if (script === REJECTED) expect(row.onboardingRiskAssessment.decision).toBe('REJECT');   // what the run found stays readable
+        }
+      }
+      // another status is no activation, and nor is an ACTIVE that no person set
+      expect((await during(patch('UNDER_REVIEW'), { decision: APPROVE }, { status: 'BLOCKED' })).status).toBe('UNDER_REVIEW');
+      expect((await during(async () => { await patch('ACTIVE')(); await patch('BLOCKED')(); }, { decision: APPROVE })).status).toBe('UNDER_REVIEW');
+      expect((await during(() => put({ status: 'ACTIVE' }), REJECTED)).status).toBe('BLOCKED');
+      const setActive = () => { table('sellers').get('SLR-D1').status = 'ACTIVE'; };
+      expect((await during(async () => { await patch('UNDER_REVIEW')(); setActive(); }, REJECTED)).status).toBe('BLOCKED');
+      expect((await during(setActive, REJECTED, null, { statusHistory: [{ to: 'ACTIVE' }] })).status).toBe('BLOCKED');   // sent by the caller
+    });
+
     it('an edit or another status does not lift it, only a person who activates the seller', async () => {
       for (const [path, method, body] of [['', 'PUT', { status: 'PENDING', blockedBefore: false }], ['/status', 'PATCH', { status: 'UNDER_REVIEW' }]]) {
         put({ status: 'BLOCKED' });

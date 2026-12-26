@@ -176,6 +176,7 @@ describe('what a screening is worth', () => {
 
   const NOBODY = {
     'a company alone': { accountHolderName: undefined }, 'a blank name': { accountHolderName: '  ' }, 'an object': { accountHolderName: { a: 1 } }, 'a list with a listed name': { accountHolderName: ['Zoran Maldovic'] },
+    'a placeholder': { accountHolderName: 'N/A' }, 'a single letter': { accountHolderName: 'x' }, 'placeholders everywhere': { name: 'Unknown', accountHolderName: 'none', idVerification: { isValid: true, extractedData: { firstName: 'Test', lastName: 'Test' } } },
     'a number': { accountHolderName: 12345 }, 'dashes': { accountHolderName: '---' }, 'the company as the person': { accountHolderName: ' BLUEBIRD  Trading. ' }, 'the company as every person': { name: 'Bluebird Trading', accountHolderName: 'Bluebird Trading' },
     'a second name that is unreadable': { name: { a: 1 } }, 'an unreadable name on the document': { idVerification: { isValid: true, extractedData: { firstName: { a: 1 }, lastName: 'Example' } } },
   };
@@ -212,6 +213,7 @@ describe('what a screening is worth', () => {
     expect(names(await run({ ...SELLER, name: 'Bob Other', accountHolderName: WEAK }))).toEqual(['WATCHLIST_POSSIBLE_MATCH']);
     expect(names(await run({ ...SELLER, name: 'Bob Other', accountHolderName: 'Зоран Малдович' }))).toEqual(['WATCHLIST_NOT_SCREENED']);
     expect(names(await run({ ...SELLER, name: 'Bob Other', accountHolderName: 'a'.repeat(5000) }))).toEqual(['WATCHLIST_NOT_SCREENED']);
+    for (const over of [{ name: 'N/A' }, { name: 'Li Wu', accountHolderName: '-' }]) expect(names(await run({ ...SELLER, ...over }))).toEqual([over.accountHolderName ? 'WATCHLIST_NOT_SCREENED' : 'WATCHLIST_CLEAR']);
     // one of the two is the company: the other is the person
     expect(names(await run({ ...SELLER, name: 'Bluebird Trading' }))).toEqual(['WATCHLIST_CLEAR']);
     // the same name twice is one; a document without a name names nobody
@@ -241,8 +243,18 @@ describe('what a screening is worth', () => {
       script.decision = { action: 'REJECT', confidence: 0.6, reason: 'mine' };
       expect((await run(seller)).thought.reflection).toMatchObject({ shouldRevise: true, revisedAction: 'REVIEW' });
     }
-    script.reflection = { shouldRevise: true, revisedAction: 'APPROVE', concerns: {} };
-    expect((await run(seller)).action).toBe('REVIEW');
+  });
+
+  it('concerns that are no list do not stop the run, with and without a hold; a text is one concern', async () => {
+    for (const concerns of [{}, { a: 'b' }, 5, true, 'a text']) {
+      for (const [seller, deepen] of [[SELLER, false], [{ ...SELLER, accountHolderName: WEAK }, false], [SELLER, true]]) {
+        for (const revisedAction of ['APPROVE', 'REJECT']) {
+          script.reflection = { shouldRevise: true, revisedAction, revisedConfidence: 0.6, concerns };
+          const r = await run(seller, { deepen });   // run() expects no error
+          expect(r.thought.reflection.concerns.slice(0, 1)).toEqual(concerns === 'a text' ? ['a text'] : seller === SELLER || revisedAction === 'REJECT' ? [] : [expect.stringContaining('sanctions list')]);
+        }
+      }
+    }
   });
 
   it('a weak match is for a person: not critical, not clear, not approved; the tool answer still says match', async () => {

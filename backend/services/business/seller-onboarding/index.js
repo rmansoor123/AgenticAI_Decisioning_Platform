@@ -4,7 +4,7 @@ import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
 import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
-import { decisionToStore, factorsToStore, policiesToStore, reasoningToStore, rememberBlock, STATUS_OF, wasBlocked } from './decision-to-store.js';
+import { afterRun, decisionToStore, factorsToStore, policiesToStore, reasoningToStore, rememberBlock, STATUS_OF, wasBlocked } from './decision-to-store.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
@@ -175,9 +175,9 @@ router.post('/sellers', async (req, res) => {
     console.log(`[Onboarding Agent] Evaluating seller: ${sellerId} (correlation: ${correlationId})`);
     sellerOnboarding.evaluateSeller(sellerId, sellerData, { _correlationId: correlationId })
       .then(async agentResult => {
-        // A document failure or a block applied meanwhile is kept.
+        // What was applied meanwhile is kept: a document failure, a block, and the activation by a person.
         const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
-        const blocked = sellerData.blockedBefore === true || wasBlocked(current);
+        const blocked = wasBlocked(sellerData) || wasBlocked(current);
         const decision = decisionToStore(agentResult, { blocked });
         const riskAssessment = {
           riskScore: agentResult.result?.overallRisk?.score || 50,
@@ -200,7 +200,7 @@ router.post('/sellers', async (req, res) => {
         };
 
         // Update seller with final decision
-        const updatedData = { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action], ...(blocked ? { blockedBefore: true } : {}) };
+        const updatedData = afterRun(sellerData, current, { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action] });
         await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, updatedData));
 
         // Emit risk events
@@ -215,7 +215,7 @@ router.post('/sellers', async (req, res) => {
         if (!sellerData.bankVerified) {
           emitRiskEvent({ sellerId, domain: 'onboarding', eventType: 'BANK_VERIFICATION_FAILED', riskScore: 30, metadata: {} });
         }
-        if (decision.action === 'REJECT') {
+        if (updatedData.status === 'BLOCKED') {
           emitRiskEvent({ sellerId, domain: 'onboarding', eventType: 'SELLER_BLOCKED', riskScore: 80, metadata: { reason: decision.reason } });
         }
 
@@ -286,7 +286,7 @@ router.post('/sellers', async (req, res) => {
         console.error(`[Onboarding Agent] Error evaluating ${sellerId}:`, error.message);
         // Update seller status to reflect failure
         const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
-        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message, ...(wasBlocked(current) ? { blockedBefore: true } : {}) }));
+        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, afterRun(sellerData, current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message })));
         // Emit error event
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {

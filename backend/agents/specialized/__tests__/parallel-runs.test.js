@@ -49,7 +49,7 @@ describe('parallel runs of one agent', () => {
     const agent = onboarding(async (_name, params) => {
       const i = Number(/\d+/.exec(params?.email ?? '0')[0]);
       await wait((i * 7) % 5);
-      return { success: true, data: { mark: params?.email ?? null, networkRisk: { exists: false } } };
+      return { success: true, data: { mark: params?.email ?? null, verified: true, networkRisk: { exists: false } } };
     });
     const analyze = agent.analyzeOnboardingEvidence.bind(agent);
     agent.analyzeOnboardingEvidence = (evidence, seller) => {
