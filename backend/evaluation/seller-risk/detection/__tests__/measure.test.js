@@ -1,0 +1,122 @@
+// seller plan S3 Task 2: freezing the points and the one held-out run. The held-out seeds are never run here, not even to be refused: every
+// guard is tried with invented seeds and a run that is a stand-in.
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { assertPoints } from '../../../../services/seller-risk/detection/priority.js';
+import { main } from '../cli.js';
+import { CODE_FILES, DEVELOPMENT_REPORT, DEVELOPMENT_SEEDS, HELD_OUT_REPORT, POINTS_FILE, assertTrialSeeds, codeHashes, runDevelopment, runHeldOut, runTrial, targetsOf } from '../measure.js';
+import { linkSellersOf, sellersOf } from '../population.js';
+
+const dir = mkdtempSync(path.join(tmpdir(), 'seller-priority-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const SEEDS = [21, 22];
+const git = (...states) => { let i = 0; return { state: () => states[Math.min(i++, states.length - 1)] }; };
+const clean = { commit: 'a'.repeat(40), changed: [] };
+const dirty = { commit: 'a'.repeat(40), changed: ['x.js'] };
+let made = 0;
+const files = () => { const d = path.join(dir, String(made++)); return { pointsFile: `${d}-points.json`, developmentReport: `${d}-dev.json`, reportFile: `${d}-held.json` }; };
+const cache = new Map();
+const once = (name, f) => async (o) => { const key = `${name}${JSON.stringify(o)}`; if (!cache.has(key)) cache.set(key, await f(o)); return cache.get(key); };
+const load = { sellers: once('s', ({ seed }) => sellersOf({ seed, count: 200 })), links: once('l', linkSellersOf) };
+const freeze = async () => { const at = files(); const report = await runDevelopment({ ...at, seeds: SEEDS, load }); return { at, report }; };
+
+describe('development', () => {
+  let at, report;
+  beforeAll(async () => { ({ at, report } = await freeze()); });
+  it('writes the points with the hashes of the code, and a report beside them; the same again', async () => {
+    const text = readFileSync(at.pointsFile, 'utf8'), frozen = JSON.parse(text);
+    expect(() => assertPoints(frozen)).not.toThrow();
+    expect(frozen).toMatchObject({ version: 'seller-priority-v1', seeds: SEEDS, code: codeHashes() });
+    expect(JSON.parse(readFileSync(at.developmentReport, 'utf8'))).toEqual(JSON.parse(JSON.stringify(report)));
+    await runDevelopment({ ...at, seeds: SEEDS, load });
+    expect(readFileSync(at.pointsFile, 'utf8')).toBe(text);
+  });
+  it('compares four orders in two settings, and leaves each seed out once', () => {
+    for (const setting of ['simulatedProvider', 'noProvider']) expect(Object.keys(report.results[setting])).toEqual(['measured', 'handSet', 'presentScore', 'arrival']);
+    expect(Object.keys(report.targets)).toEqual(['fraudstersInFirstQuarter', 'honestHigh', 'honestHighByCountry']);
+    expect(report.leftOut.seeds.map(s => s.seed)).toEqual(SEEDS);
+    expect(report.leftOut.results.firstQuarter.found.of).toBe(report.results.simulatedProvider.measured.firstQuarter.found.of);
+  });
+  it('no seller and no value of one in what is written', () => {
+    expect(JSON.stringify(report)).not.toMatch(/sellerId|@|SIM-/i);
+  });
+  it('refused once the held-out sellers were measured', async () => {
+    writeFileSync(at.reportFile, '{}');
+    await expect(runDevelopment({ ...at, seeds: SEEDS, load })).rejects.toThrow('held_out_already_measured');
+  });
+});
+
+describe('held out', () => {
+  const NEVER = () => { throw new Error('was run'); };
+  const refused = (at, over, code) => expect(runHeldOut({ ...at, seeds: [23], git: git(clean), sellers: NEVER, ...over })).rejects.toThrow(code);
+  it('runs once, with the frozen points, and writes the report', async () => {
+    const { at } = await freeze();
+    const before = readFileSync(at.pointsFile, 'utf8');
+    const report = await runHeldOut({ ...at, seeds: [23], git: git(clean), sellers: load.sellers });
+    expect(report).toMatchObject({ kind: 'held_out', seeds: [23], commit: clean.commit });
+    expect(report.leftOut).toBeUndefined();
+    expect(readFileSync(at.pointsFile, 'utf8')).toBe(before);
+    expect(existsSync(at.reportFile)).toBe(true);
+    await refused(at, {}, 'held_out_already_measured');
+  });
+  it('refuses a dirty tree, and a tree that changed during the run', async () => {
+    const { at } = await freeze();
+    await refused(at, { git: git(dirty) }, 'working_tree_dirty');
+    await refused(at, { git: git(clean, dirty), sellers: load.sellers }, 'tree_changed_during_run');
+    await refused(at, { git: git(clean, { ...clean, commit: 'b'.repeat(40) }), sellers: load.sellers }, 'tree_changed_during_run');
+    expect(existsSync(at.reportFile)).toBe(false);
+  });
+  it('refuses changed code, changed points or limits, and missing files', async () => {
+    const { at } = await freeze();
+    await refused(at, { code: { ...codeHashes(), [CODE_FILES[0]]: 'other' } }, 'frozen_code_changed');
+    const frozen = JSON.parse(readFileSync(at.pointsFile, 'utf8'));
+    writeFileSync(at.pointsFile, JSON.stringify({ ...frozen, limits: { ...frozen.limits, high: frozen.limits.high + 1 } }));
+    await refused(at, {}, 'frozen_points_changed');
+    rmSync(at.pointsFile);
+    await refused(at, {}, 'points_not_frozen');
+  });
+  it('the files are where they belong, and the frozen ones belong to this code', () => {
+    expect([POINTS_FILE, DEVELOPMENT_REPORT, HELD_OUT_REPORT].map(f => f.split('/backend/')[1])).toEqual(['services/seller-risk/detection/points-v1.json',
+      'evaluation/seller-risk/detection/reports/seller-priority-development-5401-5406.json', 'evaluation/seller-risk/detection/reports/seller-priority-heldout-5201-5206.json']);
+    expect(DEVELOPMENT_SEEDS).toEqual([5401, 5402, 5403, 5404, 5405, 5406]);
+  });
+});
+
+describe('trial', () => {
+  it('seeds under 100 only, and writes nothing', async () => {
+    for (const seeds of [[], [100], [1, 1], [0], [1.5], ['1'], null]) expect(() => assertTrialSeeds(seeds)).toThrow('seed_refused');
+    const report = await runTrial({ seeds: SEEDS, load });
+    expect(report.kind).toBe('trial');
+  });
+});
+
+describe('targets', () => {
+  const rate = (count, of) => ({ count, of, rate: count / of, ci95: [0, 1] });
+  const country = (aboveAverage, isMeasured = true) => ({ aboveAverage, isMeasured, honest: 50, high: rate(1, 50) });
+  const of = (found, high, countries) => targetsOf({ firstQuarter: { found }, honestHigh: { all: high }, countries });
+  it('met at the limit, missed beyond it, by the exact share', () => {
+    const verdicts = (t) => Object.values(t).map(x => x.verdict);
+    expect(verdicts(of(rate(60, 100), rate(15, 100), { US: country(0.1) }))).toEqual(['met', 'met', 'met']);
+    expect(verdicts(of(rate(59999, 100000), rate(15001, 100000), { US: country(0), NG: country(0.1001) }))).toEqual(['missed', 'missed', 'missed']);
+    expect(of(rate(1, 2), rate(0, 2), { US: country(0.02), NG: country(0.5, false) }).honestHighByCountry).toMatchObject({ verdict: 'met', highest: { country: 'US', aboveAverage: 0.02 }, notMeasured: ['NG'] });
+    expect(of(rate(1, 2), rate(0, 2), { NG: country(0.5, false) }).honestHighByCountry.verdict).toBe('not_measured');
+  });
+});
+
+describe('the command', () => {
+  const run = async (argv, over = {}) => { const out = vi.fn(), err = vi.fn(); const code = await main(argv, { out, err, development: vi.fn(), heldOut: vi.fn(), trial: vi.fn(), ...over }); return { code, out: out.mock.calls.join('\n'), err: err.mock.calls.join('\n') }; };
+  it('one of three ways, and never two', async () => {
+    const heldOut = vi.fn();
+    for (const argv of [[], ['--development', '--held-out'], ['--held-out', '--seeds', '1'], ['--seeds', 'x'], ['--what']]) expect((await run(argv, { heldOut })).code).toBe(1);
+    expect(heldOut).not.toHaveBeenCalled();
+  });
+  it('prints the figures, or only a code', async () => {
+    const report = await runTrial({ seeds: SEEDS, load });
+    const good = await run(['--seeds', '21,22'], { trial: async () => report });
+    expect(good.code).toBe(0);
+    expect(good.out).toMatch(/first quarter/);
+    expect(await run(['--held-out'], { heldOut: async () => { throw Object.assign(new Error('x'), { code: 'working_tree_dirty' }); } })).toEqual({ code: 1, out: '', err: 'failed: working_tree_dirty' });
+  });
+});

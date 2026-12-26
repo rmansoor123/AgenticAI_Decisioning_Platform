@@ -1,0 +1,4156 @@
+{
+  "kind": "development",
+  "version": "seller-priority-v1",
+  "seeds": [
+    5401,
+    5402,
+    5403,
+    5404,
+    5405,
+    5406
+  ],
+  "limits": [
+    "Sellers, their fraud and the answers of the provider are simulated; the rates are assumptions. This shows that the method works, not how well it finds real fraud.",
+    "The points have to be estimated again from decided real cases (S4).",
+    "Points for links come from the simulator of S2, where honest sellers are linked to blocked ones too; the sellers scored here are those of S1, where only returning sellers are.",
+    "A finding marked isOneClassOnly was never seen among honest sellers, or never among fraudsters: its points show how the simulator is built. Real honest firms do have inactive register entries.",
+    "Six seeds make few draws: the intervals are rough, and they hold for this simulator only."
+  ],
+  "targets": {
+    "fraudstersInFirstQuarter": {
+      "atLeast": 0.6,
+      "measured": {
+        "count": 314,
+        "of": 443,
+        "rate": 0.7088,
+        "ci95": [
+          0.6637,
+          0.7598
+        ],
+        "groups": 6,
+        "method": "groups_resampled"
+      },
+      "verdict": "met"
+    },
+    "honestHigh": {
+      "atMost": 0.15,
+      "measured": {
+        "count": 262,
+        "of": 1957,
+        "rate": 0.1339,
+        "ci95": [
+          0.1224,
+          0.1446
+        ],
+        "groups": 6,
+        "method": "groups_resampled"
+      },
+      "verdict": "met"
+    },
+    "honestHighByCountry": {
+      "atMostAboveAverage": 0.1,
+      "minHonest": 40,
+      "highest": {
+        "country": "NG",
+        "aboveAverage": 0.021,
+        "high": {
+          "count": 24,
+          "of": 155,
+          "rate": 0.1548,
+          "ci95": [
+            0.1105,
+            0.2083
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        }
+      },
+      "notMeasured": [],
+      "verdict": "met"
+    }
+  },
+  "leftOut": {
+    "results": {
+      "firstQuarter": {
+        "reviewed": 600,
+        "found": {
+          "count": 310,
+          "of": 443,
+          "rate": 0.6998,
+          "ci95": [
+            0.6558,
+            0.7488
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "byKind": {
+          "foreign_bank_account": {
+            "count": 47,
+            "of": 62,
+            "rate": 0.7581,
+            "ci95": [
+              0.6875,
+              0.8406
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "returning_banned_earlier": {
+            "count": 27,
+            "of": 63,
+            "rate": 0.4286,
+            "ci95": [
+              0.3478,
+              0.5345
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "returning_banned_later": {
+            "count": 59,
+            "of": 63,
+            "rate": 0.9365,
+            "ci95": [
+              0.8788,
+              0.9846
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "sanctioned_front": {
+            "count": 26,
+            "of": 61,
+            "rate": 0.4262,
+            "ci95": [
+              0.3768,
+              0.5094
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "shell_company": {
+            "count": 54,
+            "of": 70,
+            "rate": 0.7714,
+            "ci95": [
+              0.6883,
+              0.8533
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "stolen_identity": {
+            "count": 54,
+            "of": 67,
+            "rate": 0.806,
+            "ci95": [
+              0.6923,
+              0.9138
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "synthetic_identity": {
+            "count": 43,
+            "of": 57,
+            "rate": 0.7544,
+            "ci95": [
+              0.6491,
+              0.8276
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        },
+        "tieAtTheBorder": {
+          "sellers": 87,
+          "taken": 52,
+          "fraudsters": 20,
+          "foundIfFraudstersLast": 301,
+          "foundIfFraudstersFirst": 313,
+          "foundOnAverage": 308.18
+        }
+      },
+      "priorities": {
+        "fraud": {
+          "high": {
+            "count": 301,
+            "of": 443,
+            "rate": 0.6795,
+            "ci95": [
+              0.6438,
+              0.7339
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "normal": {
+            "count": 142,
+            "of": 443,
+            "rate": 0.3205,
+            "ci95": [
+              0.2661,
+              0.3562
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "low": {
+            "count": 0,
+            "of": 443,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "honest": {
+          "high": {
+            "count": 283,
+            "of": 1957,
+            "rate": 0.1446,
+            "ci95": [
+              0.1194,
+              0.1681
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "normal": {
+            "count": 1674,
+            "of": 1957,
+            "rate": 0.8554,
+            "ci95": [
+              0.8319,
+              0.8806
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "low": {
+            "count": 0,
+            "of": 1957,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "fraudHighByKind": {
+        "foreign_bank_account": {
+          "count": 46,
+          "of": 62,
+          "rate": 0.7419,
+          "ci95": [
+            0.6607,
+            0.8289
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "returning_banned_earlier": {
+          "count": 24,
+          "of": 63,
+          "rate": 0.381,
+          "ci95": [
+            0.3279,
+            0.4407
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "returning_banned_later": {
+          "count": 59,
+          "of": 63,
+          "rate": 0.9365,
+          "ci95": [
+            0.8788,
+            0.9846
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "sanctioned_front": {
+          "count": 26,
+          "of": 61,
+          "rate": 0.4262,
+          "ci95": [
+            0.3768,
+            0.5094
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "shell_company": {
+          "count": 52,
+          "of": 70,
+          "rate": 0.7429,
+          "ci95": [
+            0.6711,
+            0.8286
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "stolen_identity": {
+          "count": 52,
+          "of": 67,
+          "rate": 0.7761,
+          "ci95": [
+            0.68,
+            0.8571
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "synthetic_identity": {
+          "count": 42,
+          "of": 57,
+          "rate": 0.7368,
+          "ci95": [
+            0.6429,
+            0.8333
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        }
+      },
+      "honestHigh": {
+        "all": {
+          "count": 283,
+          "of": 1957,
+          "rate": 0.1446,
+          "ci95": [
+            0.1194,
+            0.1681
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "byKind": {
+          "family_address": {
+            "count": 11,
+            "of": 60,
+            "rate": 0.1833,
+            "ci95": [
+              0.125,
+              0.2679
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "name_changed": {
+            "count": 27,
+            "of": 59,
+            "rate": 0.4576,
+            "ci95": [
+              0.3226,
+              0.5536
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "new_sole_trader": {
+            "count": 13,
+            "of": 70,
+            "rate": 0.1857,
+            "ci95": [
+              0.0909,
+              0.2609
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "ordinary": {
+            "count": 199,
+            "of": 1568,
+            "rate": 0.1269,
+            "ci95": [
+              0.1048,
+              0.1483
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "shared_office": {
+            "count": 5,
+            "of": 64,
+            "rate": 0.0781,
+            "ci95": [
+              0.0333,
+              0.1143
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "typing_error": {
+            "count": 12,
+            "of": 74,
+            "rate": 0.1622,
+            "ci95": [
+              0.0649,
+              0.2703
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "unusual_document": {
+            "count": 16,
+            "of": 62,
+            "rate": 0.2581,
+            "ci95": [
+              0.1429,
+              0.3667
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        }
+      },
+      "countries": {
+        "AU": {
+          "honest": 165,
+          "high": {
+            "count": 24,
+            "of": 165,
+            "rate": 0.1455,
+            "ci95": [
+              0.1131,
+              0.179
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0008,
+          "isMeasured": true
+        },
+        "BR": {
+          "honest": 166,
+          "high": {
+            "count": 25,
+            "of": 166,
+            "rate": 0.1506,
+            "ci95": [
+              0.0862,
+              0.2078
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.006,
+          "isMeasured": true
+        },
+        "CA": {
+          "honest": 157,
+          "high": {
+            "count": 23,
+            "of": 157,
+            "rate": 0.1465,
+            "ci95": [
+              0.0778,
+              0.2215
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0019,
+          "isMeasured": true
+        },
+        "DE": {
+          "honest": 174,
+          "high": {
+            "count": 26,
+            "of": 174,
+            "rate": 0.1494,
+            "ci95": [
+              0.0769,
+              0.2256
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0048,
+          "isMeasured": true
+        },
+        "FR": {
+          "honest": 166,
+          "high": {
+            "count": 27,
+            "of": 166,
+            "rate": 0.1627,
+            "ci95": [
+              0.1242,
+              0.2013
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.018,
+          "isMeasured": true
+        },
+        "IN": {
+          "honest": 151,
+          "high": {
+            "count": 24,
+            "of": 151,
+            "rate": 0.1589,
+            "ci95": [
+              0.0943,
+              0.2365
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0143,
+          "isMeasured": true
+        },
+        "JP": {
+          "honest": 182,
+          "high": {
+            "count": 28,
+            "of": 182,
+            "rate": 0.1538,
+            "ci95": [
+              0.0795,
+              0.2316
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0092,
+          "isMeasured": true
+        },
+        "MX": {
+          "honest": 177,
+          "high": {
+            "count": 21,
+            "of": 177,
+            "rate": 0.1186,
+            "ci95": [
+              0.071,
+              0.1696
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": -0.026,
+          "isMeasured": true
+        },
+        "NG": {
+          "honest": 155,
+          "high": {
+            "count": 25,
+            "of": 155,
+            "rate": 0.1613,
+            "ci95": [
+              0.1296,
+              0.209
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0167,
+          "isMeasured": true
+        },
+        "UK": {
+          "honest": 162,
+          "high": {
+            "count": 18,
+            "of": 162,
+            "rate": 0.1111,
+            "ci95": [
+              0.0548,
+              0.1585
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": -0.0335,
+          "isMeasured": true
+        },
+        "US": {
+          "honest": 143,
+          "high": {
+            "count": 21,
+            "of": 143,
+            "rate": 0.1469,
+            "ci95": [
+              0.1269,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": 0.0022,
+          "isMeasured": true
+        },
+        "ZA": {
+          "honest": 159,
+          "high": {
+            "count": 21,
+            "of": 159,
+            "rate": 0.1321,
+            "ci95": [
+              0.0802,
+              0.1863
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "aboveAverage": -0.0125,
+          "isMeasured": true
+        }
+      },
+      "tooLittleKnown": {
+        "fraud": {
+          "count": 0,
+          "of": 443,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ],
+          "groups": 6,
+          "method": "wilson_over_groups"
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ],
+          "groups": 6,
+          "method": "wilson_over_groups"
+        }
+      }
+    },
+    "targets": {
+      "fraudstersInFirstQuarter": {
+        "atLeast": 0.6,
+        "measured": {
+          "count": 310,
+          "of": 443,
+          "rate": 0.6998,
+          "ci95": [
+            0.6558,
+            0.7488
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "verdict": "met"
+      },
+      "honestHigh": {
+        "atMost": 0.15,
+        "measured": {
+          "count": 283,
+          "of": 1957,
+          "rate": 0.1446,
+          "ci95": [
+            0.1194,
+            0.1681
+          ],
+          "groups": 6,
+          "method": "groups_resampled"
+        },
+        "verdict": "met"
+      },
+      "honestHighByCountry": {
+        "atMostAboveAverage": 0.1,
+        "minHonest": 40,
+        "highest": {
+          "country": "FR",
+          "aboveAverage": 0.018,
+          "high": {
+            "count": 27,
+            "of": 166,
+            "rate": 0.1627,
+            "ci95": [
+              0.1242,
+              0.2013
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        },
+        "notMeasured": [],
+        "verdict": "met"
+      }
+    },
+    "seeds": [
+      {
+        "seed": 5401,
+        "limits": {
+          "high": 2,
+          "low": null
+        },
+        "found": 0.7727,
+        "honestHigh": 0.1018
+      },
+      {
+        "seed": 5402,
+        "limits": {
+          "high": 1,
+          "low": null
+        },
+        "found": 0.6812,
+        "honestHigh": 0.139
+      },
+      {
+        "seed": 5403,
+        "limits": {
+          "high": 2,
+          "low": null
+        },
+        "found": 0.6761,
+        "honestHigh": 0.1824
+      },
+      {
+        "seed": 5404,
+        "limits": {
+          "high": 2,
+          "low": null
+        },
+        "found": 0.7917,
+        "honestHigh": 0.1646
+      },
+      {
+        "seed": 5405,
+        "limits": {
+          "high": 3,
+          "low": null
+        },
+        "found": 0.6145,
+        "honestHigh": 0.1703
+      },
+      {
+        "seed": 5406,
+        "limits": {
+          "high": 2,
+          "low": null
+        },
+        "found": 0.6829,
+        "honestHigh": 0.1101
+      }
+    ],
+    "pointsBetween": {
+      "identity_malformed": [
+        3,
+        3
+      ],
+      "identity_mismatch": [
+        0,
+        2
+      ],
+      "identity_not_verified": [
+        5,
+        6
+      ],
+      "identity_confirmed": [
+        0,
+        0
+      ],
+      "business_mismatch": [
+        0,
+        0
+      ],
+      "business_not_verified": [
+        8,
+        8
+      ],
+      "business_register_inactive": [
+        20,
+        20
+      ],
+      "business_confirmed": [
+        -1,
+        0
+      ],
+      "address_mismatch": [
+        3,
+        3
+      ],
+      "address_not_verified": [
+        5,
+        7
+      ],
+      "address_confirmed": [
+        0,
+        0
+      ],
+      "sanctions_list_match": [
+        1,
+        3
+      ],
+      "sanctions_confirmed": [
+        0,
+        0
+      ],
+      "fraud_lists_list_match": [
+        0,
+        10
+      ],
+      "fraud_lists_confirmed": [
+        0,
+        0
+      ],
+      "bank_malformed": [
+        2,
+        2
+      ],
+      "bank_mismatch": [
+        9,
+        10
+      ],
+      "bank_not_verified": [
+        0,
+        0
+      ],
+      "bank_confirmed": [
+        -1,
+        -1
+      ],
+      "credit_mismatch": [
+        5,
+        5
+      ],
+      "credit_not_verified": [
+        2,
+        4
+      ],
+      "credit_confirmed": [
+        -1,
+        0
+      ],
+      "email_malformed": [
+        2,
+        2
+      ],
+      "email_disposable": [
+        6,
+        6
+      ],
+      "email_undeliverable": [
+        4,
+        6
+      ],
+      "email_suspicious": [
+        6,
+        8
+      ],
+      "email_confirmed": [
+        -1,
+        0
+      ],
+      "ip_anonymous_network": [
+        5,
+        6
+      ],
+      "ip_hosting_network": [
+        7,
+        8
+      ],
+      "ip_abuse_reports": [
+        6,
+        6
+      ],
+      "ip_confirmed": [
+        -1,
+        -1
+      ],
+      "linked_to_blocked": [
+        17,
+        17
+      ],
+      "near_blocked": [
+        3,
+        3
+      ],
+      "strong_links_several": [
+        5,
+        6
+      ],
+      "shared_contact": [
+        0,
+        0
+      ],
+      "crowd": [
+        0,
+        2
+      ]
+    }
+  },
+  "points": {
+    "limits": {
+      "high": 2,
+      "low": null
+    },
+    "handSetLimits": {
+      "high": -6,
+      "low": -14
+    },
+    "estimates": {
+      "identity_malformed": {
+        "points": 3,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "identity_mismatch": {
+        "points": 1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 6,
+          "of": 443
+        },
+        "honest": {
+          "count": 25,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1.12,
+        "heldAt": null
+      },
+      "identity_not_verified": {
+        "points": 6,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 43,
+          "of": 443
+        },
+        "honest": {
+          "count": 52,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 3.65,
+        "heldAt": null
+      },
+      "identity_confirmed": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 369,
+          "of": 443
+        },
+        "honest": {
+          "count": 1776,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.92,
+        "heldAt": null
+      },
+      "business_mismatch": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 4,
+          "of": 443
+        },
+        "honest": {
+          "count": 33,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.59,
+        "heldAt": "side"
+      },
+      "business_not_verified": {
+        "points": 8,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 13,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": true,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "business_register_inactive": {
+        "points": 20,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 27,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": true,
+        "likelihoodRatio": 242.55,
+        "heldAt": "limit"
+      },
+      "business_confirmed": {
+        "points": -1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 282,
+          "of": 443
+        },
+        "honest": {
+          "count": 1414,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.88,
+        "heldAt": null
+      },
+      "address_mismatch": {
+        "points": 3,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "address_not_verified": {
+        "points": 6,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 25,
+          "of": 443
+        },
+        "honest": {
+          "count": 29,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 3.81,
+        "heldAt": null
+      },
+      "address_confirmed": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 382,
+          "of": 443
+        },
+        "honest": {
+          "count": 1834,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.92,
+        "heldAt": null
+      },
+      "sanctions_list_match": {
+        "points": 2,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 7,
+          "of": 443
+        },
+        "honest": {
+          "count": 20,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1.61,
+        "heldAt": null
+      },
+      "sanctions_confirmed": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 421,
+          "of": 443
+        },
+        "honest": {
+          "count": 1861,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1,
+        "heldAt": null
+      },
+      "fraud_lists_list_match": {
+        "points": 1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 6,
+          "of": 443
+        },
+        "honest": {
+          "count": 20,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1.4,
+        "heldAt": null
+      },
+      "fraud_lists_confirmed": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 422,
+          "of": 443
+        },
+        "honest": {
+          "count": 1872,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1,
+        "heldAt": null
+      },
+      "bank_malformed": {
+        "points": 2,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "bank_mismatch": {
+        "points": 10,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 85,
+          "of": 443
+        },
+        "honest": {
+          "count": 39,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 9.55,
+        "heldAt": null
+      },
+      "bank_not_verified": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 30,
+          "of": 1957
+        },
+        "isOneClassOnly": true,
+        "likelihoodRatio": 0.07,
+        "heldAt": "side"
+      },
+      "bank_confirmed": {
+        "points": -1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 348,
+          "of": 443
+        },
+        "honest": {
+          "count": 1808,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.85,
+        "heldAt": null
+      },
+      "credit_mismatch": {
+        "points": 5,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "credit_not_verified": {
+        "points": 3,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 42,
+          "of": 443
+        },
+        "honest": {
+          "count": 99,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1.88,
+        "heldAt": null
+      },
+      "credit_confirmed": {
+        "points": -1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 330,
+          "of": 443
+        },
+        "honest": {
+          "count": 1653,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.88,
+        "heldAt": null
+      },
+      "email_malformed": {
+        "points": 2,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "email_disposable": {
+        "points": 6,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "email_undeliverable": {
+        "points": 5,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 10,
+          "of": 443
+        },
+        "honest": {
+          "count": 14,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 3.19,
+        "heldAt": null
+      },
+      "email_suspicious": {
+        "points": 7,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 62,
+          "of": 443
+        },
+        "honest": {
+          "count": 52,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 5.25,
+        "heldAt": null
+      },
+      "email_confirmed": {
+        "points": -1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 359,
+          "of": 443
+        },
+        "honest": {
+          "count": 1806,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.88,
+        "heldAt": null
+      },
+      "ip_anonymous_network": {
+        "points": 6,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 89,
+          "of": 443
+        },
+        "honest": {
+          "count": 100,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 3.93,
+        "heldAt": null
+      },
+      "ip_hosting_network": {
+        "points": 7,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 41,
+          "of": 443
+        },
+        "honest": {
+          "count": 35,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 5.16,
+        "heldAt": null
+      },
+      "ip_abuse_reports": {
+        "points": 6,
+        "source": "hand_set",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 0,
+          "of": 443
+        },
+        "honest": {
+          "count": 0,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": null,
+        "heldAt": null
+      },
+      "ip_confirmed": {
+        "points": -1,
+        "source": "measured",
+        "seenOn": "sellers",
+        "fraud": {
+          "count": 298,
+          "of": 443
+        },
+        "honest": {
+          "count": 1726,
+          "of": 1957
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.76,
+        "heldAt": null
+      },
+      "linked_to_blocked": {
+        "points": 17,
+        "source": "measured",
+        "seenOn": "linkSellers",
+        "fraud": {
+          "count": 150,
+          "of": 648
+        },
+        "honest": {
+          "count": 9,
+          "of": 2052
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 50.11,
+        "heldAt": null
+      },
+      "near_blocked": {
+        "points": 3,
+        "source": "measured",
+        "seenOn": "linkSellers",
+        "fraud": {
+          "count": 76,
+          "of": 648
+        },
+        "honest": {
+          "count": 121,
+          "of": 2052
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1.99,
+        "heldAt": null
+      },
+      "strong_links_several": {
+        "points": 6,
+        "source": "measured",
+        "seenOn": "linkSellers",
+        "fraud": {
+          "count": 74,
+          "of": 648
+        },
+        "honest": {
+          "count": 61,
+          "of": 2052
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 3.83,
+        "heldAt": null
+      },
+      "shared_contact": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "linkSellers",
+        "fraud": {
+          "count": 30,
+          "of": 648
+        },
+        "honest": {
+          "count": 180,
+          "of": 2052
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 0.53,
+        "heldAt": "side"
+      },
+      "crowd": {
+        "points": 0,
+        "source": "measured",
+        "seenOn": "linkSellers",
+        "fraud": {
+          "count": 19,
+          "of": 648
+        },
+        "honest": {
+          "count": 60,
+          "of": 2052
+        },
+        "isOneClassOnly": false,
+        "likelihoodRatio": 1.02,
+        "heldAt": null
+      }
+    }
+  },
+  "results": {
+    "simulatedProvider": {
+      "measured": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 314,
+            "of": 443,
+            "rate": 0.7088,
+            "ci95": [
+              0.6637,
+              0.7598
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 47,
+              "of": 62,
+              "rate": 0.7581,
+              "ci95": [
+                0.6875,
+                0.8406
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 28,
+              "of": 63,
+              "rate": 0.4444,
+              "ci95": [
+                0.3651,
+                0.5385
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 59,
+              "of": 63,
+              "rate": 0.9365,
+              "ci95": [
+                0.8788,
+                0.9846
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 26,
+              "of": 61,
+              "rate": 0.4262,
+              "ci95": [
+                0.3768,
+                0.5094
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 53,
+              "of": 70,
+              "rate": 0.7571,
+              "ci95": [
+                0.6716,
+                0.8429
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 54,
+              "of": 67,
+              "rate": 0.806,
+              "ci95": [
+                0.6923,
+                0.9138
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 47,
+              "of": 57,
+              "rate": 0.8246,
+              "ci95": [
+                0.7273,
+                0.9138
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 49,
+            "taken": 28,
+            "fraudsters": 9,
+            "foundIfFraudstersLast": 312,
+            "foundIfFraudstersFirst": 316,
+            "foundOnAverage": 314.36
+          }
+        },
+        "priorities": {
+          "fraud": {
+            "high": {
+              "count": 308,
+              "of": 443,
+              "rate": 0.6953,
+              "ci95": [
+                0.6511,
+                0.7461
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 135,
+              "of": 443,
+              "rate": 0.3047,
+              "ci95": [
+                0.2539,
+                0.3489
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 0,
+              "of": 443,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          },
+          "honest": {
+            "high": {
+              "count": 262,
+              "of": 1957,
+              "rate": 0.1339,
+              "ci95": [
+                0.1224,
+                0.1446
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 1695,
+              "of": 1957,
+              "rate": 0.8661,
+              "ci95": [
+                0.8554,
+                0.8776
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 0,
+              "of": 1957,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          }
+        },
+        "fraudHighByKind": {
+          "foreign_bank_account": {
+            "count": 47,
+            "of": 62,
+            "rate": 0.7581,
+            "ci95": [
+              0.6875,
+              0.8406
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "returning_banned_earlier": {
+            "count": 27,
+            "of": 63,
+            "rate": 0.4286,
+            "ci95": [
+              0.3478,
+              0.5345
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "returning_banned_later": {
+            "count": 59,
+            "of": 63,
+            "rate": 0.9365,
+            "ci95": [
+              0.8788,
+              0.9846
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "sanctioned_front": {
+            "count": 25,
+            "of": 61,
+            "rate": 0.4098,
+            "ci95": [
+              0.3387,
+              0.5
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "shell_company": {
+            "count": 52,
+            "of": 70,
+            "rate": 0.7429,
+            "ci95": [
+              0.6711,
+              0.8286
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "stolen_identity": {
+            "count": 54,
+            "of": 67,
+            "rate": 0.806,
+            "ci95": [
+              0.6923,
+              0.9138
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "synthetic_identity": {
+            "count": 44,
+            "of": 57,
+            "rate": 0.7719,
+            "ci95": [
+              0.6727,
+              0.8644
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        },
+        "honestHigh": {
+          "all": {
+            "count": 262,
+            "of": 1957,
+            "rate": 0.1339,
+            "ci95": [
+              0.1224,
+              0.1446
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "family_address": {
+              "count": 11,
+              "of": 60,
+              "rate": 0.1833,
+              "ci95": [
+                0.125,
+                0.2679
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "name_changed": {
+              "count": 27,
+              "of": 59,
+              "rate": 0.4576,
+              "ci95": [
+                0.3226,
+                0.5536
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "new_sole_trader": {
+              "count": 13,
+              "of": 70,
+              "rate": 0.1857,
+              "ci95": [
+                0.0909,
+                0.2609
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "ordinary": {
+              "count": 188,
+              "of": 1568,
+              "rate": 0.1199,
+              "ci95": [
+                0.1085,
+                0.133
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shared_office": {
+              "count": 4,
+              "of": 64,
+              "rate": 0.0625,
+              "ci95": [
+                0,
+                0.1081
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "typing_error": {
+              "count": 8,
+              "of": 74,
+              "rate": 0.1081,
+              "ci95": [
+                0.0294,
+                0.1948
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "unusual_document": {
+              "count": 11,
+              "of": 62,
+              "rate": 0.1774,
+              "ci95": [
+                0.1379,
+                0.2083
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          }
+        },
+        "countries": {
+          "AU": {
+            "honest": 165,
+            "high": {
+              "count": 22,
+              "of": 165,
+              "rate": 0.1333,
+              "ci95": [
+                0.1006,
+                0.1605
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0005,
+            "isMeasured": true
+          },
+          "BR": {
+            "honest": 166,
+            "high": {
+              "count": 23,
+              "of": 166,
+              "rate": 0.1386,
+              "ci95": [
+                0.0738,
+                0.2013
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0047,
+            "isMeasured": true
+          },
+          "CA": {
+            "honest": 157,
+            "high": {
+              "count": 21,
+              "of": 157,
+              "rate": 0.1338,
+              "ci95": [
+                0.0727,
+                0.2086
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0001,
+            "isMeasured": true
+          },
+          "DE": {
+            "honest": 174,
+            "high": {
+              "count": 23,
+              "of": 174,
+              "rate": 0.1322,
+              "ci95": [
+                0.0795,
+                0.1919
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0017,
+            "isMeasured": true
+          },
+          "FR": {
+            "honest": 166,
+            "high": {
+              "count": 22,
+              "of": 166,
+              "rate": 0.1325,
+              "ci95": [
+                0.0864,
+                0.1847
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0013,
+            "isMeasured": true
+          },
+          "IN": {
+            "honest": 151,
+            "high": {
+              "count": 23,
+              "of": 151,
+              "rate": 0.1523,
+              "ci95": [
+                0.0943,
+                0.2162
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0184,
+            "isMeasured": true
+          },
+          "JP": {
+            "honest": 182,
+            "high": {
+              "count": 28,
+              "of": 182,
+              "rate": 0.1538,
+              "ci95": [
+                0.0852,
+                0.2297
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.02,
+            "isMeasured": true
+          },
+          "MX": {
+            "honest": 177,
+            "high": {
+              "count": 19,
+              "of": 177,
+              "rate": 0.1073,
+              "ci95": [
+                0.0581,
+                0.1579
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0265,
+            "isMeasured": true
+          },
+          "NG": {
+            "honest": 155,
+            "high": {
+              "count": 24,
+              "of": 155,
+              "rate": 0.1548,
+              "ci95": [
+                0.1105,
+                0.2083
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.021,
+            "isMeasured": true
+          },
+          "UK": {
+            "honest": 162,
+            "high": {
+              "count": 16,
+              "of": 162,
+              "rate": 0.0988,
+              "ci95": [
+                0.0504,
+                0.1348
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0351,
+            "isMeasured": true
+          },
+          "US": {
+            "honest": 143,
+            "high": {
+              "count": 20,
+              "of": 143,
+              "rate": 0.1399,
+              "ci95": [
+                0.1141,
+                0.1719
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.006,
+            "isMeasured": true
+          },
+          "ZA": {
+            "honest": 159,
+            "high": {
+              "count": 21,
+              "of": 159,
+              "rate": 0.1321,
+              "ci95": [
+                0.0933,
+                0.1722
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0018,
+            "isMeasured": true
+          }
+        },
+        "tooLittleKnown": {
+          "fraud": {
+            "count": 0,
+            "of": 443,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "honest": {
+            "count": 0,
+            "of": 1957,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "handSet": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 288,
+            "of": 443,
+            "rate": 0.6501,
+            "ci95": [
+              0.6154,
+              0.686
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 45,
+              "of": 62,
+              "rate": 0.7258,
+              "ci95": [
+                0.6429,
+                0.8103
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 22,
+              "of": 63,
+              "rate": 0.3492,
+              "ci95": [
+                0.3167,
+                0.3871
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 58,
+              "of": 63,
+              "rate": 0.9206,
+              "ci95": [
+                0.8667,
+                0.9672
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 15,
+              "of": 61,
+              "rate": 0.2459,
+              "ci95": [
+                0.1692,
+                0.3077
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 52,
+              "of": 70,
+              "rate": 0.7429,
+              "ci95": [
+                0.6974,
+                0.7742
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 51,
+              "of": 67,
+              "rate": 0.7612,
+              "ci95": [
+                0.6197,
+                0.9032
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 45,
+              "of": 57,
+              "rate": 0.7895,
+              "ci95": [
+                0.7115,
+                0.8793
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 71,
+            "taken": 24,
+            "fraudsters": 13,
+            "foundIfFraudstersLast": 283,
+            "foundIfFraudstersFirst": 296,
+            "foundOnAverage": 287.42
+          }
+        },
+        "priorities": {
+          "fraud": {
+            "high": {
+              "count": 279,
+              "of": 443,
+              "rate": 0.6298,
+              "ci95": [
+                0.6018,
+                0.6582
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 124,
+              "of": 443,
+              "rate": 0.2799,
+              "ci95": [
+                0.2517,
+                0.3074
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 40,
+              "of": 443,
+              "rate": 0.0903,
+              "ci95": [
+                0.0645,
+                0.1116
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "honest": {
+            "high": {
+              "count": 268,
+              "of": 1957,
+              "rate": 0.1369,
+              "ci95": [
+                0.1239,
+                0.1504
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 967,
+              "of": 1957,
+              "rate": 0.4941,
+              "ci95": [
+                0.4611,
+                0.527
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 722,
+              "of": 1957,
+              "rate": 0.3689,
+              "ci95": [
+                0.3418,
+                0.3976
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          }
+        },
+        "fraudHighByKind": {
+          "foreign_bank_account": {
+            "count": 43,
+            "of": 62,
+            "rate": 0.6935,
+            "ci95": [
+              0.6061,
+              0.7778
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "returning_banned_earlier": {
+            "count": 21,
+            "of": 63,
+            "rate": 0.3333,
+            "ci95": [
+              0.3103,
+              0.3529
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "returning_banned_later": {
+            "count": 58,
+            "of": 63,
+            "rate": 0.9206,
+            "ci95": [
+              0.8667,
+              0.9672
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "sanctioned_front": {
+            "count": 13,
+            "of": 61,
+            "rate": 0.2131,
+            "ci95": [
+              0.1167,
+              0.2941
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "shell_company": {
+            "count": 52,
+            "of": 70,
+            "rate": 0.7429,
+            "ci95": [
+              0.6974,
+              0.7742
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "stolen_identity": {
+            "count": 48,
+            "of": 67,
+            "rate": 0.7164,
+            "ci95": [
+              0.6053,
+              0.8254
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "synthetic_identity": {
+            "count": 44,
+            "of": 57,
+            "rate": 0.7719,
+            "ci95": [
+              0.6981,
+              0.8679
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        },
+        "honestHigh": {
+          "all": {
+            "count": 268,
+            "of": 1957,
+            "rate": 0.1369,
+            "ci95": [
+              0.1239,
+              0.1504
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "family_address": {
+              "count": 11,
+              "of": 60,
+              "rate": 0.1833,
+              "ci95": [
+                0.0847,
+                0.3091
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "name_changed": {
+              "count": 35,
+              "of": 59,
+              "rate": 0.5932,
+              "ci95": [
+                0.4308,
+                0.74
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "new_sole_trader": {
+              "count": 13,
+              "of": 70,
+              "rate": 0.1857,
+              "ci95": [
+                0.1067,
+                0.2603
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "ordinary": {
+              "count": 127,
+              "of": 1568,
+              "rate": 0.081,
+              "ci95": [
+                0.0693,
+                0.0935
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shared_office": {
+              "count": 9,
+              "of": 64,
+              "rate": 0.1406,
+              "ci95": [
+                0.0877,
+                0.1875
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "typing_error": {
+              "count": 53,
+              "of": 74,
+              "rate": 0.7162,
+              "ci95": [
+                0.6389,
+                0.7945
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "unusual_document": {
+              "count": 20,
+              "of": 62,
+              "rate": 0.3226,
+              "ci95": [
+                0.2419,
+                0.4063
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          }
+        },
+        "countries": {
+          "AU": {
+            "honest": 165,
+            "high": {
+              "count": 27,
+              "of": 165,
+              "rate": 0.1636,
+              "ci95": [
+                0.1226,
+                0.2024
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0267,
+            "isMeasured": true
+          },
+          "BR": {
+            "honest": 166,
+            "high": {
+              "count": 17,
+              "of": 166,
+              "rate": 0.1024,
+              "ci95": [
+                0.0588,
+                0.1436
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0345,
+            "isMeasured": true
+          },
+          "CA": {
+            "honest": 157,
+            "high": {
+              "count": 23,
+              "of": 157,
+              "rate": 0.1465,
+              "ci95": [
+                0.1124,
+                0.1959
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0096,
+            "isMeasured": true
+          },
+          "DE": {
+            "honest": 174,
+            "high": {
+              "count": 28,
+              "of": 174,
+              "rate": 0.1609,
+              "ci95": [
+                0.0824,
+                0.2389
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.024,
+            "isMeasured": true
+          },
+          "FR": {
+            "honest": 166,
+            "high": {
+              "count": 25,
+              "of": 166,
+              "rate": 0.1506,
+              "ci95": [
+                0.125,
+                0.1768
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0137,
+            "isMeasured": true
+          },
+          "IN": {
+            "honest": 151,
+            "high": {
+              "count": 28,
+              "of": 151,
+              "rate": 0.1854,
+              "ci95": [
+                0.121,
+                0.2483
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0485,
+            "isMeasured": true
+          },
+          "JP": {
+            "honest": 182,
+            "high": {
+              "count": 15,
+              "of": 182,
+              "rate": 0.0824,
+              "ci95": [
+                0.0423,
+                0.1186
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0545,
+            "isMeasured": true
+          },
+          "MX": {
+            "honest": 177,
+            "high": {
+              "count": 24,
+              "of": 177,
+              "rate": 0.1356,
+              "ci95": [
+                0.1026,
+                0.1749
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0014,
+            "isMeasured": true
+          },
+          "NG": {
+            "honest": 155,
+            "high": {
+              "count": 21,
+              "of": 155,
+              "rate": 0.1355,
+              "ci95": [
+                0.1013,
+                0.1653
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0015,
+            "isMeasured": true
+          },
+          "UK": {
+            "honest": 162,
+            "high": {
+              "count": 27,
+              "of": 162,
+              "rate": 0.1667,
+              "ci95": [
+                0.1141,
+                0.2206
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0297,
+            "isMeasured": true
+          },
+          "US": {
+            "honest": 143,
+            "high": {
+              "count": 15,
+              "of": 143,
+              "rate": 0.1049,
+              "ci95": [
+                0.0821,
+                0.1286
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.032,
+            "isMeasured": true
+          },
+          "ZA": {
+            "honest": 159,
+            "high": {
+              "count": 18,
+              "of": 159,
+              "rate": 0.1132,
+              "ci95": [
+                0.0659,
+                0.1631
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0237,
+            "isMeasured": true
+          }
+        },
+        "tooLittleKnown": {
+          "fraud": {
+            "count": 0,
+            "of": 443,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "honest": {
+            "count": 0,
+            "of": 1957,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "presentScore": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 112,
+            "of": 443,
+            "rate": 0.2528,
+            "ci95": [
+              0.2287,
+              0.2774
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 18,
+              "of": 62,
+              "rate": 0.2903,
+              "ci95": [
+                0.2,
+                0.3881
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 16,
+              "of": 63,
+              "rate": 0.254,
+              "ci95": [
+                0.1746,
+                0.3559
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 22,
+              "of": 63,
+              "rate": 0.3492,
+              "ci95": [
+                0.2344,
+                0.4412
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 14,
+              "of": 61,
+              "rate": 0.2295,
+              "ci95": [
+                0.1579,
+                0.2958
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 14,
+              "of": 70,
+              "rate": 0.2,
+              "ci95": [
+                0.1316,
+                0.2603
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 16,
+              "of": 67,
+              "rate": 0.2388,
+              "ci95": [
+                0.1552,
+                0.3333
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 12,
+              "of": 57,
+              "rate": 0.2105,
+              "ci95": [
+                0.12,
+                0.2759
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 120,
+            "taken": 72,
+            "fraudsters": 25,
+            "foundIfFraudstersLast": 104,
+            "foundIfFraudstersFirst": 118,
+            "foundOnAverage": 111.83
+          }
+        }
+      },
+      "arrival": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 108,
+            "of": 443,
+            "rate": 0.2438,
+            "ci95": [
+              0.23,
+              0.2593
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 13,
+              "of": 62,
+              "rate": 0.2097,
+              "ci95": [
+                0.1449,
+                0.28
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 28,
+              "of": 63,
+              "rate": 0.4444,
+              "ci95": [
+                0.371,
+                0.5172
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 3,
+              "of": 63,
+              "rate": 0.0476,
+              "ci95": [
+                0.0159,
+                0.0847
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 14,
+              "of": 61,
+              "rate": 0.2295,
+              "ci95": [
+                0.2,
+                0.2609
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 16,
+              "of": 70,
+              "rate": 0.2286,
+              "ci95": [
+                0.1791,
+                0.2787
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 23,
+              "of": 67,
+              "rate": 0.3433,
+              "ci95": [
+                0.2754,
+                0.4127
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 11,
+              "of": 57,
+              "rate": 0.193,
+              "ci95": [
+                0.0984,
+                0.2727
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 2400,
+            "taken": 600,
+            "fraudsters": 443,
+            "foundIfFraudstersLast": 0,
+            "foundIfFraudstersFirst": 443,
+            "foundOnAverage": 110.75
+          }
+        }
+      }
+    },
+    "noProvider": {
+      "measured": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 158,
+            "of": 443,
+            "rate": 0.3567,
+            "ci95": [
+              0.322,
+              0.3848
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 13,
+              "of": 62,
+              "rate": 0.2097,
+              "ci95": [
+                0.1449,
+                0.28
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 27,
+              "of": 63,
+              "rate": 0.4286,
+              "ci95": [
+                0.3276,
+                0.5172
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 60,
+              "of": 63,
+              "rate": 0.9524,
+              "ci95": [
+                0.8833,
+                1
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 14,
+              "of": 61,
+              "rate": 0.2295,
+              "ci95": [
+                0.2,
+                0.2609
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 13,
+              "of": 70,
+              "rate": 0.1857,
+              "ci95": [
+                0.1316,
+                0.254
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 21,
+              "of": 67,
+              "rate": 0.3134,
+              "ci95": [
+                0.2361,
+                0.4035
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 10,
+              "of": 57,
+              "rate": 0.1754,
+              "ci95": [
+                0.0833,
+                0.2623
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 2336,
+            "taken": 536,
+            "fraudsters": 384,
+            "foundIfFraudstersLast": 59,
+            "foundIfFraudstersFirst": 443,
+            "foundOnAverage": 147.06
+          }
+        },
+        "priorities": {
+          "fraud": {
+            "high": {
+              "count": 59,
+              "of": 443,
+              "rate": 0.1332,
+              "ci95": [
+                0.1184,
+                0.1521
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 384,
+              "of": 443,
+              "rate": 0.8668,
+              "ci95": [
+                0.8479,
+                0.8816
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 0,
+              "of": 443,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          },
+          "honest": {
+            "high": {
+              "count": 4,
+              "of": 1957,
+              "rate": 0.002,
+              "ci95": [
+                0.001,
+                0.0031
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 1953,
+              "of": 1957,
+              "rate": 0.998,
+              "ci95": [
+                0.9969,
+                0.999
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 0,
+              "of": 1957,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          }
+        },
+        "fraudHighByKind": {
+          "foreign_bank_account": {
+            "count": 0,
+            "of": 62,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "returning_banned_earlier": {
+            "count": 0,
+            "of": 63,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "returning_banned_later": {
+            "count": 59,
+            "of": 63,
+            "rate": 0.9365,
+            "ci95": [
+              0.871,
+              0.9855
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "sanctioned_front": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "shell_company": {
+            "count": 0,
+            "of": 70,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "stolen_identity": {
+            "count": 0,
+            "of": 67,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "synthetic_identity": {
+            "count": 0,
+            "of": 57,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "honestHigh": {
+          "all": {
+            "count": 4,
+            "of": 1957,
+            "rate": 0.002,
+            "ci95": [
+              0.001,
+              0.0031
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "family_address": {
+              "count": 4,
+              "of": 60,
+              "rate": 0.0667,
+              "ci95": [
+                0.0328,
+                0.1
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "name_changed": {
+              "count": 0,
+              "of": 59,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "new_sole_trader": {
+              "count": 0,
+              "of": 70,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "ordinary": {
+              "count": 0,
+              "of": 1568,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "shared_office": {
+              "count": 0,
+              "of": 64,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "typing_error": {
+              "count": 0,
+              "of": 74,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "unusual_document": {
+              "count": 0,
+              "of": 62,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          }
+        },
+        "countries": {
+          "AU": {
+            "honest": 165,
+            "high": {
+              "count": 0,
+              "of": 165,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "BR": {
+            "honest": 166,
+            "high": {
+              "count": 2,
+              "of": 166,
+              "rate": 0.012,
+              "ci95": [
+                0,
+                0.0233
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.01,
+            "isMeasured": true
+          },
+          "CA": {
+            "honest": 157,
+            "high": {
+              "count": 0,
+              "of": 157,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "DE": {
+            "honest": 174,
+            "high": {
+              "count": 1,
+              "of": 174,
+              "rate": 0.0057,
+              "ci95": [
+                0,
+                0.0188
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0037,
+            "isMeasured": true
+          },
+          "FR": {
+            "honest": 166,
+            "high": {
+              "count": 1,
+              "of": 166,
+              "rate": 0.006,
+              "ci95": [
+                0,
+                0.0195
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.004,
+            "isMeasured": true
+          },
+          "IN": {
+            "honest": 151,
+            "high": {
+              "count": 0,
+              "of": 151,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "JP": {
+            "honest": 182,
+            "high": {
+              "count": 0,
+              "of": 182,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "MX": {
+            "honest": 177,
+            "high": {
+              "count": 0,
+              "of": 177,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "NG": {
+            "honest": 155,
+            "high": {
+              "count": 0,
+              "of": 155,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "UK": {
+            "honest": 162,
+            "high": {
+              "count": 0,
+              "of": 162,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "US": {
+            "honest": 143,
+            "high": {
+              "count": 0,
+              "of": 143,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          },
+          "ZA": {
+            "honest": 159,
+            "high": {
+              "count": 0,
+              "of": 159,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.002,
+            "isMeasured": true
+          }
+        },
+        "tooLittleKnown": {
+          "fraud": {
+            "count": 384,
+            "of": 443,
+            "rate": 0.8668,
+            "ci95": [
+              0.8479,
+              0.8816
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "honest": {
+            "count": 1924,
+            "of": 1957,
+            "rate": 0.9831,
+            "ci95": [
+              0.9793,
+              0.9865
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        }
+      },
+      "handSet": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 153,
+            "of": 443,
+            "rate": 0.3454,
+            "ci95": [
+              0.3166,
+              0.3739
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 11,
+              "of": 62,
+              "rate": 0.1774,
+              "ci95": [
+                0.1167,
+                0.2456
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 26,
+              "of": 63,
+              "rate": 0.4127,
+              "ci95": [
+                0.3175,
+                0.4918
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 60,
+              "of": 63,
+              "rate": 0.9524,
+              "ci95": [
+                0.8833,
+                1
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 14,
+              "of": 61,
+              "rate": 0.2295,
+              "ci95": [
+                0.2,
+                0.2609
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 13,
+              "of": 70,
+              "rate": 0.1857,
+              "ci95": [
+                0.1316,
+                0.254
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 21,
+              "of": 67,
+              "rate": 0.3134,
+              "ci95": [
+                0.2361,
+                0.4035
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 8,
+              "of": 57,
+              "rate": 0.1404,
+              "ci95": [
+                0.0678,
+                0.2
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 2307,
+            "taken": 507,
+            "fraudsters": 384,
+            "foundIfFraudstersLast": 59,
+            "foundIfFraudstersFirst": 443,
+            "foundOnAverage": 143.37
+          }
+        },
+        "priorities": {
+          "fraud": {
+            "high": {
+              "count": 59,
+              "of": 443,
+              "rate": 0.1332,
+              "ci95": [
+                0.1184,
+                0.1521
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 384,
+              "of": 443,
+              "rate": 0.8668,
+              "ci95": [
+                0.8479,
+                0.8816
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 0,
+              "of": 443,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          },
+          "honest": {
+            "high": {
+              "count": 33,
+              "of": 1957,
+              "rate": 0.0169,
+              "ci95": [
+                0.0135,
+                0.0207
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "normal": {
+              "count": 1924,
+              "of": 1957,
+              "rate": 0.9831,
+              "ci95": [
+                0.9793,
+                0.9865
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "low": {
+              "count": 0,
+              "of": 1957,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          }
+        },
+        "fraudHighByKind": {
+          "foreign_bank_account": {
+            "count": 0,
+            "of": 62,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "returning_banned_earlier": {
+            "count": 0,
+            "of": 63,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "returning_banned_later": {
+            "count": 59,
+            "of": 63,
+            "rate": 0.9365,
+            "ci95": [
+              0.871,
+              0.9855
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "sanctioned_front": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "shell_company": {
+            "count": 0,
+            "of": 70,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "stolen_identity": {
+            "count": 0,
+            "of": 67,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "synthetic_identity": {
+            "count": 0,
+            "of": 57,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "honestHigh": {
+          "all": {
+            "count": 33,
+            "of": 1957,
+            "rate": 0.0169,
+            "ci95": [
+              0.0135,
+              0.0207
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "family_address": {
+              "count": 16,
+              "of": 60,
+              "rate": 0.2667,
+              "ci95": [
+                0.1864,
+                0.3443
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "name_changed": {
+              "count": 0,
+              "of": 59,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "new_sole_trader": {
+              "count": 0,
+              "of": 70,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "ordinary": {
+              "count": 0,
+              "of": 1568,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "shared_office": {
+              "count": 17,
+              "of": 64,
+              "rate": 0.2656,
+              "ci95": [
+                0.1282,
+                0.3929
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "typing_error": {
+              "count": 0,
+              "of": 74,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "unusual_document": {
+              "count": 0,
+              "of": 62,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            }
+          }
+        },
+        "countries": {
+          "AU": {
+            "honest": 165,
+            "high": {
+              "count": 1,
+              "of": 165,
+              "rate": 0.0061,
+              "ci95": [
+                0,
+                0.0183
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0108,
+            "isMeasured": true
+          },
+          "BR": {
+            "honest": 166,
+            "high": {
+              "count": 5,
+              "of": 166,
+              "rate": 0.0301,
+              "ci95": [
+                0.0129,
+                0.0464
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0133,
+            "isMeasured": true
+          },
+          "CA": {
+            "honest": 157,
+            "high": {
+              "count": 4,
+              "of": 157,
+              "rate": 0.0255,
+              "ci95": [
+                0.006,
+                0.05
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0086,
+            "isMeasured": true
+          },
+          "DE": {
+            "honest": 174,
+            "high": {
+              "count": 4,
+              "of": 174,
+              "rate": 0.023,
+              "ci95": [
+                0,
+                0.0488
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0061,
+            "isMeasured": true
+          },
+          "FR": {
+            "honest": 166,
+            "high": {
+              "count": 2,
+              "of": 166,
+              "rate": 0.012,
+              "ci95": [
+                0,
+                0.039
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0048,
+            "isMeasured": true
+          },
+          "IN": {
+            "honest": 151,
+            "high": {
+              "count": 0,
+              "of": 151,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3903
+              ],
+              "groups": 6,
+              "method": "wilson_over_groups"
+            },
+            "aboveAverage": -0.0169,
+            "isMeasured": true
+          },
+          "JP": {
+            "honest": 182,
+            "high": {
+              "count": 4,
+              "of": 182,
+              "rate": 0.022,
+              "ci95": [
+                0.0061,
+                0.037
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0051,
+            "isMeasured": true
+          },
+          "MX": {
+            "honest": 177,
+            "high": {
+              "count": 6,
+              "of": 177,
+              "rate": 0.0339,
+              "ci95": [
+                0.0116,
+                0.0609
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.017,
+            "isMeasured": true
+          },
+          "NG": {
+            "honest": 155,
+            "high": {
+              "count": 2,
+              "of": 155,
+              "rate": 0.0129,
+              "ci95": [
+                0,
+                0.0263
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.004,
+            "isMeasured": true
+          },
+          "UK": {
+            "honest": 162,
+            "high": {
+              "count": 1,
+              "of": 162,
+              "rate": 0.0062,
+              "ci95": [
+                0,
+                0.0204
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0107,
+            "isMeasured": true
+          },
+          "US": {
+            "honest": 143,
+            "high": {
+              "count": 3,
+              "of": 143,
+              "rate": 0.021,
+              "ci95": [
+                0,
+                0.049
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": 0.0041,
+            "isMeasured": true
+          },
+          "ZA": {
+            "honest": 159,
+            "high": {
+              "count": 1,
+              "of": 159,
+              "rate": 0.0063,
+              "ci95": [
+                0,
+                0.0172
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "aboveAverage": -0.0106,
+            "isMeasured": true
+          }
+        },
+        "tooLittleKnown": {
+          "fraud": {
+            "count": 384,
+            "of": 443,
+            "rate": 0.8668,
+            "ci95": [
+              0.8479,
+              0.8816
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "honest": {
+            "count": 1924,
+            "of": 1957,
+            "rate": 0.9831,
+            "ci95": [
+              0.9793,
+              0.9865
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        }
+      },
+      "presentScore": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 112,
+            "of": 443,
+            "rate": 0.2528,
+            "ci95": [
+              0.2287,
+              0.2774
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 18,
+              "of": 62,
+              "rate": 0.2903,
+              "ci95": [
+                0.2,
+                0.3881
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 16,
+              "of": 63,
+              "rate": 0.254,
+              "ci95": [
+                0.1746,
+                0.3559
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 22,
+              "of": 63,
+              "rate": 0.3492,
+              "ci95": [
+                0.2344,
+                0.4412
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 14,
+              "of": 61,
+              "rate": 0.2295,
+              "ci95": [
+                0.1579,
+                0.2958
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 14,
+              "of": 70,
+              "rate": 0.2,
+              "ci95": [
+                0.1316,
+                0.2603
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 16,
+              "of": 67,
+              "rate": 0.2388,
+              "ci95": [
+                0.1552,
+                0.3333
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 12,
+              "of": 57,
+              "rate": 0.2105,
+              "ci95": [
+                0.12,
+                0.2759
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 120,
+            "taken": 72,
+            "fraudsters": 25,
+            "foundIfFraudstersLast": 104,
+            "foundIfFraudstersFirst": 118,
+            "foundOnAverage": 111.83
+          }
+        }
+      },
+      "arrival": {
+        "firstQuarter": {
+          "reviewed": 600,
+          "found": {
+            "count": 108,
+            "of": 443,
+            "rate": 0.2438,
+            "ci95": [
+              0.23,
+              0.2593
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "byKind": {
+            "foreign_bank_account": {
+              "count": 13,
+              "of": 62,
+              "rate": 0.2097,
+              "ci95": [
+                0.1449,
+                0.28
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_earlier": {
+              "count": 28,
+              "of": 63,
+              "rate": 0.4444,
+              "ci95": [
+                0.371,
+                0.5172
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "returning_banned_later": {
+              "count": 3,
+              "of": 63,
+              "rate": 0.0476,
+              "ci95": [
+                0.0159,
+                0.0847
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "sanctioned_front": {
+              "count": 14,
+              "of": 61,
+              "rate": 0.2295,
+              "ci95": [
+                0.2,
+                0.2609
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "shell_company": {
+              "count": 16,
+              "of": 70,
+              "rate": 0.2286,
+              "ci95": [
+                0.1791,
+                0.2787
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "stolen_identity": {
+              "count": 23,
+              "of": 67,
+              "rate": 0.3433,
+              "ci95": [
+                0.2754,
+                0.4127
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            },
+            "synthetic_identity": {
+              "count": 11,
+              "of": 57,
+              "rate": 0.193,
+              "ci95": [
+                0.0984,
+                0.2727
+              ],
+              "groups": 6,
+              "method": "groups_resampled"
+            }
+          },
+          "tieAtTheBorder": {
+            "sellers": 2400,
+            "taken": 600,
+            "fraudsters": 443,
+            "foundIfFraudstersLast": 0,
+            "foundIfFraudstersFirst": 443,
+            "foundOnAverage": 110.75
+          }
+        }
+      }
+    }
+  },
+  "pointsHash": "96a300f0cdd14791f1402291f63b89791a38b9ab8a90acf2f19870931887d163"
+}
