@@ -38,6 +38,7 @@ import kyaBehaviour from './032-kya-behaviour.js';
 import kyaLiability from './033-kya-liability.js';
 import sellerFingerprints from './034-seller-fingerprints.js';
 import sellerVerifications from './035-seller-verifications.js';
+import buyerChecks from './036-buyer-checks.js';
 
 const migrations = [
   { version: '001', name: 'initial-schema', migration: initialSchema },
@@ -74,7 +75,8 @@ const migrations = [
   { version: '032', name: 'kya-behaviour', migration: kyaBehaviour },
   { version: '033', name: 'kya-liability', migration: kyaLiability },
   { version: '034', name: 'seller-fingerprints', migration: sellerFingerprints },
-  { version: '035', name: 'seller-verifications', migration: sellerVerifications }
+  { version: '035', name: 'seller-verifications', migration: sellerVerifications },
+  { version: '036', name: 'buyer-checks', migration: buyerChecks }
 ];
 
 /**

@@ -202,6 +202,7 @@ function getIdField(table) {
     pricing_records: 'pricing_id',
     profile_updates: 'update_id',
     returns: 'return_id',
+    buyer_checks: 'check_id',
     agent_calibration: 'calibration_id',
     agent_costs: 'cost_id',
     agent_episodes: 'episode_id',

@@ -1034,3 +1034,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_seller_verifications_open ON seller_verifi
 CREATE UNIQUE INDEX IF NOT EXISTS idx_seller_verifications_day ON seller_verifications (started_day, day_slot);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_seller_verifications_ref ON seller_verifications (provider, provider_ref);
 CREATE INDEX IF NOT EXISTS idx_seller_verifications_seller ON seller_verifications (seller_id, started_at);
+
+-- Buyer risk B1 (migration 036): buyer trust checks
+CREATE TABLE IF NOT EXISTS buyer_checks (
+    check_id TEXT PRIMARY KEY,
+    data JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
+);
