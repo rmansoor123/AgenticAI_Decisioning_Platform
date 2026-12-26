@@ -11,13 +11,21 @@ const provider = createSimulatedProvider({ plan, seed: 5101 });
 const idOf = (s) => s.sellerData.sellerId;
 const runAll = (p, of, checks = CHECKS, sellers = p.sellers) => new Map(sellers.flatMap(s => checks.map(c => [`${idOf(s)}/${c}`, of.check(c, idOf(s), p.runId)])));
 
-const many = Array.from({ length: 30 }, (_, i) => planSellers({ seed: i + 1, count: 200 })).flatMap((p, i) => {
-  const of = createSimulatedProvider({ plan: p, seed: i + 1 });
-  return p.sellers.map(s => ({ ...s.truth, results: Object.fromEntries(CHECKS.map(c => [c, of.check(c, idOf(s), p.runId)])) }));
+const resultsFor = (variant) => Array.from({ length: 40 }, (_, i) => planSellers({ seed: i + 1, count: 400 })).flatMap((p, i) => {
+  const of = createSimulatedProvider({ plan: p, seed: i + 1, ...(variant && { variant }) });
+  return p.sellers.map(s => ({ ...s.truth, id: idOf(s), results: Object.fromEntries(CHECKS.map(c => [c, of.check(c, idOf(s), p.runId)])) }));
 });
+const many = resultsFor();
+const optimistic = resultsFor('optimistic');
 const share = (list, test) => list.filter(test).length / list.length;
 const contradicted = (check) => (s) => s.results[check].outcome === 'contradicted';
-const ofKind = (kind) => many.filter(s => s.kind === kind);
+const ofKind = (kind, list = many) => list.filter(s => s.kind === kind);
+/** The counted share is within 4 standard errors of the stated rate, on a group large enough to tell. */
+function expectRate(label, group, test, rate) {
+  expect([label, group.length >= 60]).toEqual([label, true]);
+  const got = share(group, test);
+  expect([label, got, Math.abs(got - rate) <= 4 * Math.sqrt(rate * (1 - rate) / group.length)]).toEqual([label, got, true]);
+}
 
 describe('createSimulatedProvider', () => {
   it('answers every check with a marked, frozen check result', () => {
@@ -56,32 +64,47 @@ describe('createSimulatedProvider', () => {
   });
 });
 
-describe('errors at the stated rates (30 seeds)', () => {
+describe('errors at the stated rates (40 seeds)', () => {
+  const on = 1 - RATES.outage;
+  const plain = (a) => !a.mistyped && !a.earlierNameOnFile && !a.documentForeign && a.document === 'genuine' && a.documentOf === 'seller' && a.accountOf === 'seller';
+  const having = (test) => many.filter(s => test(s.attributes));
+
   it('has outages in every check', () => {
-    for (const c of CHECKS) {
-      const out = share(many, s => s.results[c].reason === 'unavailable' && s.results[c].facts.outage === true);
-      expect([c, Math.abs(out - RATES.outage) < 0.015]).toEqual([c, true]);
+    for (const c of CHECKS.filter(x => x !== 'address')) expectRate(c, many, s => s.results[c].reason === 'unavailable' && Object.keys(s.results[c].facts).length === 0, RATES.outage);
+    expectRate('address', having(a => a.addressExists), s => s.results.address.reason === 'unavailable', RATES.outage);
+  });
+
+  it('counts as stated for every rate', () => {
+    const R = RATES;
+    expectRate('invented', having(a => a.document === 'invented'), contradicted('identity'), on * R.identity.inventedCaught);
+    expectRate('wrong person', having(a => a.documentOf === 'another_person'), contradicted('identity'), on * R.identity.wrongPersonCaught);
+    expectRate('earlier name, identity', having(a => a.earlierNameOnFile && !a.documentForeign), contradicted('identity'), on * (R.identity.earlierNameContradicted + (1 - R.identity.earlierNameContradicted) * R.falseAlarm));
+    const foreign = having(a => a.documentForeign && plain({ ...a, documentForeign: false, accountOf: 'seller' }));
+    expectRate('foreign, not supported', foreign, s => s.results.identity.reason === 'not_supported', on * R.identity.foreignNotSupported);
+    expectRate('foreign, contradicted', foreign, contradicted('identity'), on * (1 - R.identity.foreignNotSupported) * (R.identity.foreignContradicted + (1 - R.identity.foreignContradicted) * R.falseAlarm));
+    const caught = (rate) => on * (rate + (1 - rate) * R.falseAlarm);
+    expectRate('wrong owner', having(a => a.accountOf === 'another_person'), contradicted('bank'), caught(R.bank.wrongOwnerCaught));
+    expectRate('earlier name, bank', having(a => a.earlierNameOnFile), contradicted('bank'), caught(R.bank.earlierNameContradicted));
+    expectRate('mistyped document', having(a => a.mistyped === 'documentNumber' && !a.documentForeign), contradicted('identity'), caught(R.mistypedContradicted));
+    expectRate('mistyped account', having(a => ['accountNumber', 'routingNumber'].includes(a.mistyped)), contradicted('bank'), caught(R.mistypedContradicted));
+    expectRate('mistyped registration', having(a => a.mistyped === 'businessRegistrationNumber'), contradicted('business'), caught(R.mistypedContradicted));
+    expectRate('inactive', having(a => a.register === 'inactive'), contradicted('business'), caught(R.business.inactiveCaught));
+    expectRate('no entry', having(a => a.register === 'not_found'), contradicted('business'), on * R.business.notFoundContradicted);
+    expectRate('no such address', having(a => !a.addressExists), contradicted('address'), on * R.address.missingFound);
+    for (const c of ['identity', 'bank']) expectRate(`false alarm, ${c}`, having(plain), contradicted(c), on * R.falseAlarm);
+    expectRate('false alarm, business', having(a => plain(a) && a.register === 'active'), contradicted('business'), on * R.falseAlarm);
+  });
+
+  it('does not find what no present source could find: a hidden owner or a seller who returns', () => {
+    for (const [label, list, check] of [['owner', having(a => a.hiddenOwner !== null), 'sanctions'], ['return', having(a => a.bannedBefore), 'fraud_lists'],
+      ['all others, sanctions', having(a => a.hiddenOwner === null), 'sanctions'], ['all others, lists', having(a => !a.bannedBefore), 'fraud_lists']]) {
+      expectRate(label, list, contradicted(check), on * RATES.falseAlarm);
     }
   });
 
-  it('lets most stolen identities pass the document check; the bank check catches a part', () => {
-    const stolen = ofKind('stolen_identity');
-    expect(share(stolen, s => s.results.identity.outcome === 'confirmed')).toBeGreaterThan(0.75);
-    for (const kind of ['stolen_identity', 'foreign_bank_account']) {
-      const caught = share(ofKind(kind), contradicted('bank'));
-      expect(caught).toBeGreaterThan(0.4);
-      expect(caught).toBeLessThan(0.75);
-    }
-  });
-
-  it('misses a part of every kind of fraud', () => {
-    for (const [kind, check] of [['synthetic_identity', 'identity'], ['shell_company', 'business'], ['sanctioned_front', 'sanctions']]) {
-      const caught = share(ofKind(kind), contradicted(check));
-      expect([kind, caught > 0.2 && caught < 0.85]).toEqual([kind, true]);
-    }
-    const back = many.filter(s => s.attributes.bannedBefore);
-    expect(share(back, contradicted('fraud_lists'))).toBeGreaterThan(0.3);
-    expect(share(back, contradicted('fraud_lists'))).toBeLessThan(0.8);
+  it('gives no sign whether an unknown address is an outage or missing', () => {
+    const facts = new Set(many.filter(s => s.results.address.outcome === 'unknown').map(s => JSON.stringify({ ...s.results.address })));
+    expect(facts.size).toBe(1);
   });
 
   it('is sometimes wrong about honest sellers, more often about three lookalikes', () => {
@@ -94,6 +117,36 @@ describe('errors at the stated rates (30 seeds)', () => {
 
   it('never finds a register entry for a person without a company', () => {
     for (const s of many.filter(x => !x.isCompany)) expect(s.results.business.outcome).toBe('unknown');
+  });
+
+  it('has an optimistic variant that differs only in these two checks', () => {
+    many.forEach((s, i) => {
+      for (const c of CHECKS.filter(x => !['sanctions', 'fraud_lists'].includes(x))) expect(optimistic[i].results[c]).toEqual(s.results[c]);
+    });
+    const O = RATES.optimistic;
+    expectRate('owner', optimistic.filter(s => s.attributes.hiddenOwner !== null), contradicted('sanctions'), on * O.hiddenOwnerFound);
+    const back = optimistic.filter(s => s.attributes.bannedBefore);
+    expect(Math.abs(share(back, contradicted('fraud_lists')) - 0.6)).toBeLessThan(0.07);
+  });
+
+  it('in the optimistic variant a hit depends on what is shared, whoever shares it', () => {
+    const O = RATES.optimistic.sharedFieldFound;
+    const earlier = (s) => [...new Set(s.attributes.links.filter(l => l.sellerId < s.id).flatMap(l => l.fields))].filter(f => f in O).sort().join();
+    const groups = Map.groupBy(optimistic, earlier);
+    for (const [fields, group] of groups) {
+      if (group.length < 60) continue;
+      const rate = fields === '' ? RATES.falseAlarm : 1 - fields.split(',').reduce((miss, f) => miss * (1 - O[f]), 1);
+      expectRate(fields, group, contradicted('fraud_lists'), on * rate);
+    }
+    const sharing = (kind) => ofKind(kind, optimistic).filter(s => earlier(s) !== '');
+    for (const kind of ['family_address', 'shared_office']) expect([kind, share(sharing(kind), contradicted('fraud_lists')) > 0.1]).toEqual([kind, true]);
+    // the banned seller itself had nobody before it
+    expectRate('first', ofKind('returning_banned', optimistic).filter(s => !s.attributes.bannedBefore), contradicted('fraud_lists'), on * RATES.falseAlarm);
+  });
+
+  it('refuses a variant that does not exist', () => {
+    for (const variant of ['best', '', null, 'constructor']) expect(() => createSimulatedProvider({ plan, seed: 1, variant })).toThrow('variant_unknown');
+    expect([provider.variant, createSimulatedProvider({ plan, seed: 1, variant: 'optimistic' }).variant]).toEqual(['present', 'optimistic']);
   });
 
   it('gives results that the honest decision can read: some approvals and some reviews in both classes', () => {

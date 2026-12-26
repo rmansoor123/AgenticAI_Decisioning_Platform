@@ -4,11 +4,10 @@
 // has its own random numbers, so the order and number of calls change nothing. Pure: the time in the results is a fixed one unless
 // the caller passes a clock.
 import { createRng } from '../../ato/simulator/rng.js';
-import { CHECKS, checkResult, unknownResult } from '../checks/result.js';
-import { RATES } from './catalog.js';
+import { CHECKS, SIMULATOR_SOURCE, checkResult, unknownResult } from '../checks/result.js';
+import { RATES, VARIANTS } from './catalog.js';
 import { sellerIdPrefix } from './plan.js';
 
-export const SOURCE = 'seller-simulator';
 const FIXED_TIME = Date.parse('2026-01-01T00:00:00.000Z');
 
 const fault = (code) => Object.assign(new Error(code), { code });
@@ -16,7 +15,15 @@ const yes = (reason, facts = {}, basis = 'provider') => ({ outcome: 'confirmed',
 const no = (reason, facts = {}, basis = 'provider') => ({ outcome: 'contradicted', reason, basis, facts });
 const open = (reason, facts = {}) => ({ outcome: 'unknown', reason, facts });
 
-/** One reader per check: (attributes, chance) -> answer. `chance` draws once more each time it is called. */
+/** The variant `optimistic` only: the chance that a look at earlier sellers of the run finds what this one shares with them. It
+ *  does not know why they share it. */
+function sharedFound(a, sellerId) {
+  const fields = new Set(a.links.filter(l => l.sellerId < sellerId).flatMap(l => l.fields));   // ids follow the order of the run
+  const rates = RATES.optimistic.sharedFieldFound;
+  return Math.max(RATES.falseAlarm, 1 - [...fields].reduce((miss, f) => miss * (1 - (rates[f] ?? 0)), 1));
+}
+
+/** One reader per check: (attributes, chance, { sellerId, optimistic }) -> answer. `chance` draws once more each time it is called. */
 const READERS = {
   identity(a, chance) {
     if (a.document === 'invented') return chance(RATES.identity.inventedCaught) ? no('not_verified') : yes('verified');
@@ -41,13 +48,13 @@ const READERS = {
     if (a.earlierNameOnFile && chance(RATES.bank.earlierNameContradicted)) return refused('mismatch');
     return chance(RATES.falseAlarm) ? refused('mismatch') : yes('verified', { ownershipMatch: true });
   },
-  sanctions(a, chance) {
+  sanctions(a, chance, { optimistic }) {
     const facts = { listLoaded: true, personScreened: true };
-    const hit = chance(a.hiddenOwner !== null ? RATES.sanctions.hiddenOwnerFound : RATES.falseAlarm);
+    const hit = chance(optimistic && a.hiddenOwner !== null ? RATES.optimistic.hiddenOwnerFound : RATES.falseAlarm);
     return hit ? no('list_match', facts, 'public_list') : yes('not_listed', facts, 'public_list');
   },
-  fraud_lists(a, chance) {
-    const hit = chance(a.bannedBefore ? RATES.fraudLists.returnFound : RATES.falseAlarm);
+  fraud_lists(a, chance, { sellerId, optimistic }) {
+    const hit = chance(optimistic ? sharedFound(a, sellerId) : RATES.falseAlarm);
     return hit ? no('list_match', {}, 'platform_record') : yes('not_listed', {}, 'platform_record');
   },
   address: (a, chance) => (a.addressExists ? yes('address_exists') : chance(RATES.address.missingFound) ? no('not_verified') : open('unavailable')),
@@ -70,10 +77,11 @@ function attributesOf(plan) {
 }
 
 /**
- * @param {{ plan: object, seed: number, now?: () => number }} options plan: from planSellers; seed: of the provider's own errors;
- *   now: ms, for `checkedAt`.
+ * @param {{ plan: object, seed: number, variant?: 'present'|'optimistic', now?: () => number }} options plan: from planSellers; seed: of the provider's own errors;
+ *   variant: see VARIANTS in the catalog; now: ms, for `checkedAt`. Both variants draw the same random numbers.
  */
-export function createSimulatedProvider({ plan, seed, now = () => FIXED_TIME }) {
+export function createSimulatedProvider({ plan, seed, variant = 'present', now = () => FIXED_TIME }) {
+  if (!VARIANTS.includes(variant)) throw fault('variant_unknown');
   if (!Number.isSafeInteger(seed) || seed < 0) throw fault('seed_invalid');
   const known = attributesOf(plan);
   const runId = plan.runId;
@@ -83,10 +91,11 @@ export function createSimulatedProvider({ plan, seed, now = () => FIXED_TIME }) 
     if (!known.has(sellerId)) throw fault('seller_not_in_run');
     if (!CHECKS.includes(checkName)) throw fault('check_unknown');
     const rng = createRng(`seller-provider:${seed}:${runId}:${sellerId}:${checkName}`);
-    const mark = { source: SOURCE, simulated: true, checkedAt: new Date(now()).toISOString() };
-    const { outcome, reason, basis, facts } = rng.chance(RATES.outage) ? open('unavailable', { outage: true }) : READERS[checkName](known.get(sellerId), rng.chance);
+    const mark = { source: SIMULATOR_SOURCE, simulated: true, checkedAt: new Date(now()).toISOString() };
+    const { outcome, reason, basis, facts } = rng.chance(RATES.outage) ? open('unavailable')
+      : READERS[checkName](known.get(sellerId), rng.chance, { sellerId, optimistic: variant === 'optimistic' });
     if (outcome === 'unknown') return unknownResult(checkName, reason, { ...mark, facts });
     return checkResult({ check: checkName, outcome, reason, basis, facts, ...mark });
   }
-  return Object.freeze({ runId, check });
+  return Object.freeze({ runId, variant, check });
 }

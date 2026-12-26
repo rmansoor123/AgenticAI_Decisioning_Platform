@@ -3,7 +3,9 @@
 // in `truth` only, and `truth.attributes` is what an outside party could know. All sellers are built by one function from the same
 // lists; kind and class change the truth, and what is sent only where the kind is about it:
 //   documentNumber, taxId   the same number on two sellers: only returning_banned (family members share an account, phone or address)
-//   accountHolderName       the same full name on two sellers: only returning_banned
+//   accountHolderName       the same full name on two sellers: often returning_banned, but every run has honest namesakes
+//   email                   mailbox with another name than the holder's: always (if personal) for name_changed, now and
+//                           then for everybody
 //   documentNumber          format of another country: always for unusual_document, now and then for everybody
 //   routingNumber           wrong US checksum: only typing_error (honest)
 //   businessAge             always 0 or 1 for new_sole_trader, which has no registration number; both occur for everybody
@@ -67,12 +69,12 @@ function weak(rng, chances, otherwise) {
 }
 
 /** One seller before anything is shared: { sellerData, truth }, sellerId still empty. */
-function buildSeller({ rng, make, sanctionsList }, kind, { country = rng.pick(COUNTRIES), surname = null } = {}) {
+function buildSeller({ rng, make, sanctionsList }, kind, { country = rng.pick(COUNTRIES), surname = null, namesake = null } = {}) {
   const cls = FRAUD_KINDS.includes(kind) ? 'fraud' : 'honest';
   const isCompany = kind === 'shell_company' || (kind !== 'new_sole_trader' && rng.chance(SHARES.company[cls]));
   const person = () => make.once(() => `${rng.pick(FIRST_NAMES)} ${surname ?? rng.pick(SURNAMES)}`);
-  const holder = person();
-  const mailName = (kind === 'name_changed' ? person() : holder).toLowerCase().replace('-', '').split(' ');   // the mailbox keeps the earlier name
+  const holder = namesake ?? person();
+  const mailName = (kind === 'name_changed' || rng.chance(SHARES.mailboxOfOther[cls]) ? person() : holder).toLowerCase().replace('-', '').split(' ');   // name_changed: the mailbox keeps the earlier name
 
   const words = make.once(() => `${rng.pick(BUSINESS_FIRST)} ${rng.pick(BUSINESS_SECOND)}`);
   const ownDomain = `${words.toLowerCase().replace(' ', '-')}.example`;
@@ -86,7 +88,7 @@ function buildSeller({ rng, make, sanctionsList }, kind, { country = rng.pick(CO
   const documentType = rng.pick(DOCUMENT_TYPES);
   const foreign = kind === 'unusual_document' || rng.chance(SHARES.foreignDocument[cls]);
   const issuer = foreign ? rng.pick(COUNTRIES.filter(c => c.documents[documentType] !== country.documents[documentType])) : country;
-  const businessAge = kind === 'new_sole_trader' ? rng.int(0, 1) : rng.int(0, 20);
+  const businessAge = kind === 'new_sole_trader' ? rng.int(0, 1) : rng.chance(isCompany ? SHARES.young : SHARES.youngTrader[cls]) ? rng.int(0, 1) : rng.int(2, 20);
   const bankCode = make.fill(country.bankCode);
 
   const sellerData = {
@@ -95,7 +97,7 @@ function buildSeller({ rng, make, sanctionsList }, kind, { country = rng.pick(CO
     businessCategory: rng.pick(CATEGORIES),
     businessRegistrationNumber: isCompany ? make.number(`REG-${THIS_YEAR - businessAge}-#####`) : '',
     businessAge: String(businessAge),
-    taxId: make.number('TAX-##-#######'),
+    taxId: make.number('TAX-00-#######'),
     email,
     phone: make.once(() => make.fill(rng.pick(country.phones))),
     country: country.code,
@@ -142,7 +144,6 @@ const COMPANIONS = {
   documentNumber: [['documentType'], ['document', 'documentOf', 'documentForeign']],
   taxId: [[], []],
   ipAddress: [[], ['network']],
-  accountHolderName: [[], []],
 };
 function share(from, to, fields) {
   for (const field of fields) {
@@ -158,9 +159,10 @@ function returningPairs(ctx, n) {
   const main = rng.shuffle(RETURN_SHARES);   // the main thing in common goes round, so that no run knows only one way back
   return Array.from({ length: n }, (_, i) => {
     const country = rng.pick(COUNTRIES);
-    const [first, back] = [0, 1].map(() => buildSeller(ctx, 'returning_banned', { country }));
     const fields = new Set([main[i % main.length], ...some(rng, RETURN_SHARES)]);
-    if (fields.has('documentNumber') || fields.has('accountNumber')) fields.add('accountHolderName');
+    const samePerson = fields.has('documentNumber') || fields.has('accountNumber');
+    const first = buildSeller(ctx, 'returning_banned', { country });
+    const back = buildSeller(ctx, 'returning_banned', { country, namesake: samePerson ? first.sellerData.accountHolderName : null });
     share(first, back, fields);
     back.truth.attributes.bannedBefore = true;
     return [first, back];
@@ -184,10 +186,17 @@ function honestGroups(ctx, kind, n, alsoShared) {
 
 /** Read off the finished sellers, so that it states what they really have in common. */
 function addLinks(sellers) {
-  for (const a of sellers) for (const b of sellers) {
-    if (a === b) continue;
-    const fields = LINK_FIELDS.filter(f => a.sellerData[f] === b.sellerData[f]);
-    if (fields.length > 0) a.truth.attributes.links.push({ sellerId: b.sellerData.sellerId, fields });
+  const holders = new Map();   // field and value -> sellers
+  for (const s of sellers) for (const f of LINK_FIELDS) {
+    const key = `${f}:${s.sellerData[f]}`;
+    holders.set(key, [...(holders.get(key) ?? []), s]);
+  }
+  for (const a of sellers) {
+    const fieldsWith = new Map();
+    for (const f of LINK_FIELDS) for (const b of holders.get(`${f}:${a.sellerData[f]}`)) {
+      if (b !== a) fieldsWith.set(b.sellerData.sellerId, [...(fieldsWith.get(b.sellerData.sellerId) ?? []), f]);
+    }
+    a.truth.attributes.links.push(...[...fieldsWith].sort(([x], [y]) => (x < y ? -1 : 1)).map(([sellerId, fields]) => ({ sellerId, fields })));
   }
 }
 
@@ -210,6 +219,10 @@ export function planSellers({ seed, count, allowHeldOut = false }) {
   sellers.push(...honestGroups(ctx, 'shared_office', howMany(), ['phone', 'ipAddress']));
   const single = [...FRAUD_KINDS, ...LOOKALIKE_KINDS].filter(k => !['returning_banned', 'family_address', 'shared_office'].includes(k));
   for (const kind of single) for (let n = howMany(); n > 0; n--) sellers.push(buildSeller(ctx, kind));
+  for (let n = Math.max(1, Math.round(count * SHARES.namesakes)); n > 0; n--) {
+    const one = buildSeller(ctx, 'ordinary');
+    sellers.push(one, buildSeller(ctx, 'ordinary', { namesake: one.sellerData.accountHolderName }));
+  }
   while (sellers.length < count) sellers.push(buildSeller(ctx, 'ordinary'));
 
   const order = rng.shuffle(sellers);

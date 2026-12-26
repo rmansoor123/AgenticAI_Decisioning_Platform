@@ -1,7 +1,7 @@
 // seller plan S1 Task 4: the seeded plan. Seeds 5101-5106 and seeds under 100 only.
 import { describe, it, expect } from 'vitest';
 import { planSellers, assertSeed, COUNT_LIMITS } from '../plan.js';
-import { FRAUD_KINDS, LOOKALIKE_KINDS, COUNTRIES, CATEGORIES, SANCTIONED_NAMES, SURNAMES } from '../catalog.js';
+import { FRAUD_KINDS, LOOKALIKE_KINDS, COUNTRIES, MAILBOXES, SANCTIONED_NAMES, SURNAMES, SHARES } from '../catalog.js';
 
 const DEV = [5101, 5102, 5103, 5104, 5105, 5106];
 const devPlans = DEV.map(seed => planSellers({ seed, count: 200 }));
@@ -108,11 +108,26 @@ describe('sellers that share something', () => {
     }
   });
 
-  it('shares a document, a tax number or a full name only when a banned seller returns, and nothing by accident', () => {
+  it('shares a document or tax number only when a banned seller returns, and nothing by accident', () => {
     for (const s of byId.values()) for (const l of s.truth.attributes.links) {
-      expect(['returning_banned', 'family_address', 'shared_office']).toContain(s.truth.kind);
       expect(byId.get(l.sellerId).truth.kind).toBe(s.truth.kind);
-      if (l.fields.some(f => ['documentNumber', 'taxId', 'accountHolderName'].includes(f))) expect(s.truth.kind).toBe('returning_banned');
+      if (s.truth.kind === 'ordinary') expect(l.fields).toEqual(['accountHolderName']);
+      else expect(['returning_banned', 'family_address', 'shared_office']).toContain(s.truth.kind);
+      if (l.fields.some(f => ['documentNumber', 'taxId'].includes(f))) expect(s.truth.kind).toBe('returning_banned');
+    }
+  });
+
+  it('has a few honest namesakes in every run', () => {
+    for (const { sellers } of devPlans) {
+      const namesakes = sellers.filter(s => s.truth.kind === 'ordinary' && s.truth.attributes.links.length > 0).length;
+      expect(namesakes >= 2 && namesakes <= 6).toBe(true);
+    }
+  });
+
+  it('uses numbers that were never given out where this is known', () => {
+    for (const { sellerData: d, truth } of wide) {
+      expect(d.taxId).toMatch(/^TAX-00-\d{7}$/);
+      if (d.country === 'US' && d.documentType === 'NATIONAL_ID' && !truth.attributes.documentForeign) expect(d.documentNumber).toMatch(truth.attributes.mistyped ? /^9\d{8}$/ : /^9\d\d00\d{4}$/);
     }
   });
 
@@ -142,43 +157,81 @@ describe('sellers that share something', () => {
   });
 });
 
-describe('fraud and honest sellers look alike (20 seeds)', () => {
-  const [fraud, honest] = [wide.filter(isFraud), wide.filter(s => !isFraud(s))];
+describe('fraud and honest sellers look alike (seeds 1-99)', () => {
   const shape = (v) => v.replace(/\d/g, '9').replace(/[A-Z]/g, 'A').replace(/[a-z]+/g, 'a');
+  const mailbox = (d) => d.email.split('@')[0];
+  /** Whose name the mailbox has, as far as one can tell from what is sent. */
+  const mailboxOwner = (d) => {
+    if (MAILBOXES.includes(mailbox(d))) return 'nobody';
+    const [first, last] = d.accountHolderName.toLowerCase().replace('-', '').split(' ');
+    return [`${first}.${last}`, `${first[0]}.${last}`, first].includes(mailbox(d).replace(/\d+$/, '')) ? 'holder' : 'other';
+  };
   const VIEWS = {
-    country: d => d.country, category: d => d.businessCategory, age: d => d.businessAge, documentType: d => d.documentType, bankName: d => d.bankName,
-    mailDomain: d => (d.website && d.email.endsWith(d.website.slice(8)) ? 'own' : d.email.split('@')[1]), mailShape: d => shape(d.email.split('@')[0]),
+    country: d => d.country, category: d => d.businessCategory, age: d => d.businessAge, registeredIn: d => d.businessRegistrationNumber.slice(4, 8),
+    company: d => String(d.businessRegistrationNumber !== ''), nameEnd: d => d.businessName.split(' ').at(-1), documentType: d => d.documentType,
+    documentShape: d => shape(d.documentNumber), bankName: d => d.bankName, routingShape: d => shape(d.routingNumber), phoneCode: d => d.phone.split('-')[0],
+    mailDomain: d => (d.website && d.email.endsWith(d.website.slice(8)) ? 'own' : d.email.split('@')[1]), mailShape: d => shape(mailbox(d)), mailboxOwner,
     firstName: d => d.accountHolderName.split(' ')[0], surname: d => d.accountHolderName.split(' ')[1], city: d => d.address.split(', ')[1],
-    street: d => d.address.split(', ')[0].replace(/^\d+ /, ''), documentShape: d => shape(d.documentNumber), routingShape: d => shape(d.routingNumber),
-    accountShape: d => shape(d.accountNumber), company: d => d.businessRegistrationNumber !== '', website: d => d.website !== '', phoneCode: d => d.phone.split('-')[0],
-    nameEnd: d => d.businessName.split(' ').at(-1),
+    street: d => d.address.split(', ')[0].replace(/^\d+ /, ''), website: d => String(d.website !== ''), ipRange: d => d.ipAddress.slice(0, 6),
+  };
+  /** What a kind is really about (header of plan.js); only here a single kind may differ. */
+  const ABOUT = {
+    new_sole_trader: ['company', 'nameEnd', 'age', 'registeredIn'], shell_company: ['company', 'nameEnd', 'age', 'registeredIn'],
+    unusual_document: ['documentShape'], name_changed: ['mailboxOwner'],
+  };
+  /** Sellers of these kinds come in groups that share things, so there is more chance in their shares. */
+  const GROUPED = { returning_banned: 1.5, family_address: 1.7, shared_office: 1.7 };
+
+  /** Fraud kinds other than shells are a little less often companies, on purpose, so that all fraud together is not (SHARES.company). */
+  const ON_PURPOSE = { company: SHARES.company.honest - SHARES.company.fraud, registeredIn: SHARES.company.honest - SHARES.company.fraud };
+
+  /** Every value whose share differs from that of the honest sellers by more than 5 standard errors, and by a fifth of the share. */
+  function differences(list, honest, spread, names, onPurpose = {}) {
+    const found = [];
+    for (const name of names) {
+      const [some, base] = [list, honest].map(x => countBy(x, s => s.seen[name]));
+      for (const v of new Set([...some.keys(), ...base.keys()])) {
+        const share = Math.max((base.get(v) ?? 0) / honest.length, 1 / list.length);
+        const limit = Math.max(0.2 * share, 5 * spread * Math.sqrt(share * (1 - share) / list.length)) + (onPurpose[name] ?? 0);
+        if (Math.abs((some.get(v) ?? 0) / list.length - share) > limit) found.push(`${name}:${v}`);
+      }
+    }
+    return found;
+  }
+  function unfair(sellers, names = Object.keys(VIEWS)) {
+    const honest = sellers.filter(s => !isFraud(s));
+    const found = differences(sellers.filter(isFraud), honest, 1, names).map(x => `fraud ${x}`);
+    for (const kind of [...FRAUD_KINDS, ...LOOKALIKE_KINDS]) {
+      const own = differences(sellers.filter(s => s.truth.kind === kind), honest, GROUPED[kind] ?? 1, names, ON_PURPOSE);
+      found.push(...own.filter(x => !(ABOUT[kind] ?? []).includes(x.split(':')[0])).map(x => `${kind} ${x}`));
+    }
+    return found;
+  }
+  const many = Array.from({ length: 99 }, (_, i) => planSellers({ seed: i + 1, count: 400 })).flatMap(p => p.sellers.map((s, position) => (
+    { ...s, position, seen: Object.fromEntries(Object.entries(VIEWS).map(([name, view]) => [name, view(s.sellerData)])) })));
+  /** The same sellers, but every n-th of those chosen (k of n) says it is in one country. */
+  const moved = (chosen, k, n, country) => {
+    let i = 0;
+    return many.map(s => (chosen(s) && i++ % n < k ? { ...s, seen: { ...s.seen, country } } : s));
   };
 
-  for (const [name, view] of Object.entries(VIEWS)) {
-    it(`gives nothing away by ${name}`, () => {
-      const [f, h] = [fraud, honest].map(list => countBy(list, s => view(s.sellerData)));
-      const values = new Set([...f.keys(), ...h.keys()]);
-      for (const v of values) {
-        const [nf, nh] = [f.get(v) ?? 0, h.get(v) ?? 0];
-        expect([v, Math.abs(nf / fraud.length - nh / honest.length) < 0.06]).toEqual([v, true]);
-        if (nf + nh >= 60) expect([v, nf > 0 && nh > nf * 0.8]).toEqual([v, true]);
-      }
-    });
-  }
-
-  it('gives nothing away by the length of a text or the place in the list', () => {
-    const mean = (list, of) => list.reduce((sum, s) => sum + of(s), 0) / list.length;
-    for (const field of FORM_FIELDS.filter(k => typeof wide[0].sellerData[k] === 'string')) {
-      expect([field, Math.abs(mean(fraud, s => s.sellerData[field].length) - mean(honest, s => s.sellerData[field].length)) < 0.8]).toEqual([field, true]);
-    }
-    expect(Math.abs(mean(fraud, s => s.position) - mean(honest, s => s.position))).toBeLessThan(10);
+  it('no value is more common among fraudsters or in one kind', () => {
+    expect(unfair(many)).toEqual([]);
   });
 
-  it('spreads every kind over the countries and categories', () => {
-    for (const kind of [...FRAUD_KINDS, ...LOOKALIKE_KINDS]) {
-      const some = wide.filter(s => s.truth.kind === kind);
-      expect([kind, new Set(some.map(s => s.sellerData.country)).size >= COUNTRIES.length - 2]).toEqual([kind, true]);
-      expect([kind, new Set(some.map(s => s.sellerData.businessCategory)).size >= CATEGORIES.length - 3]).toEqual([kind, true]);
+  it('would notice 40 % of the stolen identities in one country, or 4 % of all fraud', () => {
+    for (const { code } of COUNTRIES) {
+      expect(unfair(moved(s => s.truth.kind === 'stolen_identity', 2, 5, code), ['country'])).toContain(`stolen_identity country:${code}`);
+      expect(unfair(moved(isFraud, 1, 25, code), ['country'])).toContain(`fraud country:${code}`);
     }
+  });
+
+  it('gives nothing away by the length of a text or the place in the list', () => {
+    const [fraud, honest] = [many.filter(isFraud), many.filter(s => !isFraud(s))];
+    const mean = (list, of) => list.reduce((sum, s) => sum + of(s), 0) / list.length;
+    for (const field of FORM_FIELDS.filter(k => typeof many[0].sellerData[k] === 'string')) {
+      expect([field, Math.abs(mean(fraud, s => s.sellerData[field].length) - mean(honest, s => s.sellerData[field].length)) < 0.3]).toEqual([field, true]);
+    }
+    expect(Math.abs(mean(fraud, s => s.position) - mean(honest, s => s.position))).toBeLessThan(7);
   });
 });
