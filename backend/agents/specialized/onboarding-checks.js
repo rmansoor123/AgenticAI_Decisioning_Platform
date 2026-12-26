@@ -47,6 +47,11 @@ const CLAIMS = ['kycVerified', 'bankVerified', '_preQualified', 'idVerification'
 /** The tools call string methods on these. */
 const AS_TEXT = ['accountNumber', 'routingNumber', 'documentNumber'];
 
+/** The bank tool answers with the first four characters, so these have to be real ones: "    12345678" and "--12345678" begin with their
+ *  digits. Only for the call. A reference, a masked number and one without anything else stay as they are. */
+const withoutLead = (account) => (typeof account !== 'string' || isReference(account) || isMasked(account) ? account
+  : account.replace(/^[\s\p{P}\p{S}\p{C}\p{Default_Ignorable_Code_Point}]+/u, '') || account);
+
 /**
  * The planned call with the data of the seller: what the plan left out is filled, what differs is replaced, and what the seller did not
  * state is removed. A lookup of duplicates also gets the id of the seller (ownSellerId), so that it can leave out the seller's own row; an id that the
@@ -69,6 +74,7 @@ export function aboutSeller(action, input) {
     const value = typeof sources === 'function' ? sources(seller) : sources.map(s => seller[s]).find(isStated) ?? seller[key];
     set(key, AS_TEXT.includes(key) && Number.isFinite(value) ? String(value) : value);
   }
+  if (action.type === 'verify_bank_account') set('accountNumber', withoutLead(params.accountNumber));
   for (const claim of CLAIMS) if (Object.hasOwn(params, claim)) set(claim, Object.hasOwn(NEEDED, action.type) ? undefined : seller[claim]);
   return { ...action, params };
 }
@@ -144,9 +150,9 @@ export function screeningFactor(evidence) {
  *  repeats from the call. `verdicts` and `refusal` (of a provider) are the factors of an answer; a provider that was asked by one of `ids`
  *  can refuse without the number. */
 const NEEDED = {
-  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', number: 'documentNumber', details: 'no document number', repeats: ['documentNumber'],
+  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', number: 'documentNumber', details: 'no usable document number', repeats: ['documentNumber'],
     verdicts: ['ID_FORMAT_MISMATCH', 'ID_FORMAT_VALID'], refusal: 'IDENTITY_NOT_VERIFIED', ids: ['applicantId', 'documentId'] },
-  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', number: 'accountNumber', details: 'no bank details with an account number', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'],
+  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', number: 'accountNumber', details: 'no usable account number', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'],
     verdicts: ['BANK_ROUTING_INVALID', 'BANK_ROUTING_VALID'], refusal: 'BANK_ACCOUNT_NOT_VERIFIED', ids: ['accessToken', 'accountId'] },
 };
 const PLANNED = { screen_watchlist: 'Every seller is screened', verify_identity: 'No approval without an identity check', verify_bank_account: 'No approval without a bank check' };
@@ -158,23 +164,26 @@ export function withRequiredChecks(actions, params = {}) {
 
 /** What can be read in a value: no spaces, signs or invisible characters. The Hangul fillers count as letters, but show nothing. */
 const plainValue = (v) => String(v).normalize('NFKC').toUpperCase().replace(/[\s\p{P}\p{S}\p{C}\p{Default_Ignorable_Code_Point}]/gu, '');
+/** "XXXX5678": in a number, X stands for a digit that is not shown. */
+const X_MASK = /^\d*X{2,}\d*$/;
 /** Whether a value in an answer can be the one of this seller; a masked one ("1234****", "****5678") is compared in what it shows at its
  *  start and end, and when it shows nothing, nobody knows whose it is. A reference in the place of the seller's value is compared with
  *  nothing, because the tool got the value itself, unless the answer repeats the reference: then it had expired, and the tool saw no value. */
-function isOfSeller(repeated, stated) {
+function isOfSeller(repeated, stated, key) {
   if (isBlank(repeated)) return true;
   const shown = plainValue(repeated);
   const own = isBlank(stated) ? '' : plainValue(stated);
-  const parts = (/^\d*X{2,}\d*$/.test(shown) ? shown.replace(/X+/, '*') : String(repeated)).split(/[*•●#]+/).map(plainValue);
+  const parts = (key !== 'accountHolderName' && X_MASK.test(shown) ? shown.replace(/X+/, '*') : String(repeated)).split(/[*•●#]+/).map(plainValue);
   const [first, last] = [parts[0], parts.at(-1)];
-  if (first + last === '') return false;
-  const equal = own !== '' && (shown === own || (parts.length > 1 && own.startsWith(first) && own.endsWith(last)));
+  const masked = parts.length > 1;
+  if (masked && first + last === '') return repeated === stated && !isReference(stated);
+  const equal = !isBlank(stated) && (shown === own || (masked && own.startsWith(first) && own.endsWith(last)));
   return isReference(stated) ? !equal : equal;
 }
 /** Statements of the seller and invented results. The weak checks without a provider (format, checksum) count: they are what is there. */
 const NO_CHECK = ['pre-qualified', 'simulation'];
 const answers = ({ success, data }, seller, repeats) => Boolean(success) && typeof data?.verified === 'boolean' && !NO_CHECK.includes(data.source)
-  && repeats.every(key => isOfSeller(data[key], seller?.[key]));
+  && repeats.every(key => isOfSeller(data[key], seller?.[key], key));
 /** The digit after no digit: every script has its ten in a row. */
 const isZero = (digit) => !/\p{Nd}/u.test(String.fromCodePoint(digit.codePointAt(0) - 1));
 /**
@@ -187,10 +196,12 @@ function isGiven(number) {
   if (!isStated(number)) return false;
   if (isReference(number)) return true;
   const plain = plainValue(number);
-  return (plain.match(/\p{Nd}/gu) ?? []).some(d => !isZero(d)) && !PLACEHOLDER_TEXTS.includes(plain.replace(/\d{1,3}$/, ''));
+  return (plain.match(/\p{Nd}/gu) ?? []).some(d => !isZero(d)) && !PLACEHOLDER_TEXTS.includes(plain.replace(/\p{Nd}{1,3}$/u, ''));
 }
+/** An account number that the seller typed with hidden digits ("****5678") is not complete. In a document number a * can be a real sign. */
+const isMasked = (account) => isStated(account) && (/[*•●]|#{2,}/.test(account) || X_MASK.test(plainValue(account)));
 /** Which of the needed numbers the seller stated. Asked before the safety hooks: behind a reference a blank looks like a number. */
-export const numbersGiven = (seller) => Object.fromEntries(Object.values(NEEDED).map(({ number }) => [number, isGiven(seller?.[number])]));
+export const numbersGiven = (seller) => Object.fromEntries(Object.values(NEEDED).map(({ number }) => [number, isGiven(seller?.[number]) && !(number === 'accountNumber' && isMasked(seller[number]))]));
 
 /**
  * The factors of a run, and one more for each needed check that no call answered about this seller. Its 20 points say that something is not
@@ -212,7 +223,7 @@ function uncheckedReason(factors) {
   const absent = open.filter(n => !n.given).map(n => n.details);
   const reasons = [];
   if (silent.length > 0) reasons.push(`${list(silent)} gave no answer about this seller: a person has to do ${silent.length > 1 ? 'them' : 'it'}`);
-  if (absent.length > 0) reasons.push(`${list(absent)} ${absent.join() === NEEDED.verify_identity.details ? 'was given: a person has to ask for it' : 'were given: a person has to ask for them'}`);
+  if (absent.length > 0) reasons.push(`${list(absent)} ${absent.length > 1 ? 'were given: a person has to look at them or ask for them' : 'was given: a person has to look at it or ask for it'}`);
   return reasons.join('. ') || null;
 }
 

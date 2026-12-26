@@ -186,16 +186,16 @@ describe('a seller who gave no details', () => {
       for (const tools of [{}, PROVIDER]) {
         const bank = await run({ seller: { ...SELLER, accountNumber: none }, tools });   // the routing number alone is there
         expect(bank.thought.result.riskFactors).toContainEqual({ factor: NONE[1], ...held });
-        expect(bank.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No bank details with an account number were given: a person has to ask for them' });
+        expect(bank.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No usable account number was given: a person has to look at it or ask for it' });
         const id = await run({ seller: { ...SELLER, documentNumber: none }, tools });
         expect(id.thought.result.riskFactors).toContainEqual({ factor: NONE[0], ...held });
-        expect(id.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No document number was given: a person has to ask for it' });
+        expect(id.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No usable document number was given: a person has to look at it or ask for it' });
       }
     });
   }
 
   // Seen in review: documentNumber "unknown" and accountNumber "none" became ACTIVE through POST /sellers with both real tools.
-  const NOTHING = ['unknown', 'none', 'undefined', 'null', 'N/A', 'TBD', '====', '\u200b\u200b\u200b\u200b', '\u3164', '\u3164\u3164\u3164\u3164', '\u115f\u1160\uffa0\u2800', '\u00ad\ufe0f\u034f\u2060', 0, '0000', '00000', '000-000', '\u0660\u0660\u0660\u0660', '\uff10\uff10\uff10\uff10', 'A0000000', 'n/a 1', 'test123', 'Unknown-1', 'NONE 12', 'NA1', 'not provided 1', true, {}, ['12345678']];
+  const NOTHING = ['unknown', 'none', 'undefined', 'null', 'N/A', 'TBD', '====', '\u200b\u200b\u200b\u200b', '\u3164', '\u3164\u3164\u3164\u3164', '\u115f\u1160\uffa0\u2800', '\u00ad\ufe0f\u034f\u2060', 0, '0000', '00000', '000-000', '\u0660\u0660\u0660\u0660', '\uff10\uff10\uff10\uff10', 'A0000000', 'n/a 1', 'test123', 'Unknown-1', 'NONE 12', 'NA1', 'not provided 1', 'test\u0661\u0662\u0663', 'N/A \u0967', true, {}, ['12345678']];
   it('words, signs, invisible characters and zeros are no number', async () => {
     for (const none of NOTHING) expect([none, numbersGiven({ documentNumber: none, accountNumber: none })]).toEqual([none, { documentNumber: false, accountNumber: false }]);
     for (const none of ['unknown', 'none', '====', '\u3164\u3164\u3164\u3164', 0, '00000', 'test123']) {
@@ -205,8 +205,39 @@ describe('a seller who gave no details', () => {
     }
   });
 
+  // Seen in review: held as "gave no answer about this seller", although the real check ran.
+  it('a detail written with signs, blanks or invisible characters is checked like any other', async () => {
+    const rows = [
+      ...['-', '--', '****'].map(routingNumber => ({ routingNumber })),
+      ...['--', '.', 'Xx', 'XXX', '\u{1f600}', '#', '****', 'Ann Example'].map(accountHolderName => ({ accountHolderName })),
+      ...['    12345678', '----12345678', '\u200b\u200b\u200b\u200b12345678', '\u3164\u3164\u3164\u316412345678', '- - 1 2 3 4 5 6', '# 12345678', '1\u200b\u200b\u200b2345678'].map(accountNumber => ({ accountNumber })),
+    ];
+    for (const row of rows) {
+      const seller = { ...SELLER, ...row };
+      const r = await run({ seller });
+      expect([row, r.open, r.action]).toEqual([row, [], 'APPROVE']);
+      expect(r.thought.input.sellerData).toEqual(seller);   // what the seller wrote is not changed
+    }
+  });
+
+  it('only the bank check gets the account number without what stands before it', async () => {
+    script.plan = [{ tool: 'check_duplicates', params: {} }, { tool: ID, params: {} }];
+    const r = await run({ seller: { ...SELLER, phone: '--555', documentNumber: ' A12345678', accountNumber: ' - 1234 5678', routingNumber: ' 021000021' } });
+    expect(r.params(BANK)).toMatchObject({ accountNumber: '1234 5678', routingNumber: ' 021000021' });
+    expect([r.params('check_duplicates').phone, r.params(ID).documentNumber]).toEqual(['--555', ' A12345678']);
+    for (const accountNumber of ['$U-af7bdfe1', '--', '****5678']) expect((await run({ seller: { ...SELLER, accountNumber } })).params(BANK).accountNumber).toBe(accountNumber);
+  });
+
+  it('an account number that the seller typed masked is not complete', async () => {
+    for (const accountNumber of ['****5678', '*2345678', '1234****', '\u2022\u2022\u2022\u20225678', '####5678', 'XXXX5678']) {
+      const r = await run({ seller: { ...SELLER, accountNumber } });
+      expect([accountNumber, r.open, r.action, r.decision.reason]).toEqual([accountNumber, [NONE[1]], 'REVIEW', 'No usable account number was given: a person has to look at it or ask for it']);
+    }
+    expect(numbersGiven({ documentNumber: 'DOE**MJ501P1' }).documentNumber).toBe(true);
+  });
+
   it('every number that a document or an account can have is given', () => {
-    const NUMBERS = ['A12345678', '123456789', 'C01X00T47', '12AB34567', 'AB123456', 'MORGA657054SM9IJ', '12345678', '1234', 'DOE**MJ501P1', 'B072RRE2I55', '12.345.678', '234567890123', '4512 345678', 'NA123456', 'NA1234567', 'TEST800101AB1', 'NONE123456', 'NULL850101HDFRRN09', 'L00000001', '000000001', 1, 12345678, 'DE89 3704 0044 0532 0130 00', 'GB29NWBK60161331926819', '\u0661\u0662\u0663\u0664', '\uff11\uff12\uff13\uff14', '\u200b12345678'];
+    const NUMBERS = ['A12345678', '123456789', 'C01X00T47', '12AB34567', 'AB123456', 'MORGA657054SM9IJ', '12345678', '1234', 'B072RRE2I55', '12.345.678', '234567890123', '4512 345678', 'NA123456', 'NA1234567', 'TEST800101AB1', 'NONE123456', 'NULL850101HDFRRN09', 'L00000001', '000000001', 1, 12345678, 'DE89 3704 0044 0532 0130 00', 'GB29NWBK60161331926819', '\u0661\u0662\u0663\u0664', '\uff11\uff12\uff13\uff14', '\u200b12345678'];
     for (const number of NUMBERS) expect([number, numbersGiven({ documentNumber: number, accountNumber: number })]).toEqual([number, { documentNumber: true, accountNumber: true }]);
   });
 
@@ -273,9 +304,16 @@ describe('a masked answer', () => {
     for (const other of ['****1234', '9876****', '12****99', '99****76', 'XXXX1234', '12349877']) expect([other, open({ accountNumber: other }, seller)]).toEqual([other, true]);
   });
   it('that shows nothing says not whose it is, also when the value is behind a reference', () => {
-    for (const hidden of ['****', '\u2022\u2022\u2022\u2022', 'XXXXXXXX', '** **', '--', '**34**']) for (const accountNumber of ['12349876', '$U-af7bdfe1']) expect([hidden, open({ accountNumber: hidden }, { ...SELLER, accountNumber })]).toEqual([hidden, true]);
+    for (const hidden of ['****', '\u2022\u2022\u2022\u2022', 'XXXXXXXX', '** **', '**34**']) for (const accountNumber of ['12349876', '$U-af7bdfe1']) expect([hidden, open({ accountNumber: hidden }, { ...SELLER, accountNumber })]).toEqual([hidden, true]);
     expect(open({ accountNumber: '****9876' }, { ...SELLER, accountNumber: '$U-af7bdfe1' })).toBe(false);
+    expect(open({ accountNumber: '--' }, { ...SELLER, accountNumber: '12349876' })).toBe(true);
     expect(open({ accountNumber: null })).toBe(false);   // not repeated
+  });
+  it('X stands for a digit in a number, but not in a name', () => {
+    expect(open({ accountHolderName: 'XX' }, { ...SELLER, accountHolderName: 'Ann Example' })).toBe(true);
+    expect(open({ accountHolderName: '--' }, { ...SELLER, accountHolderName: '.' })).toBe(false);
+    expect(open({ accountHolderName: '--' }, { ...SELLER, accountHolderName: '$U-af7bdfe1' })).toBe(false);   // a long line of signs, given to the tool itself
+    expect(open({ accountHolderName: 'XX' }, { ...SELLER, accountHolderName: '$U-af7bdfe1' })).toBe(false);
     expect(numbersGiven({ accountNumber: '$U-abcdefab' }).accountNumber).toBe(true);   // a run that did not note it before never says 'not given' without knowing
   });
 });
@@ -303,8 +341,8 @@ describe('the reason', () => {
     expect(hold(NONE[0])).toEqual({ by: 'missing_check', reason: 'The identity check gave no answer about this seller: a person has to do it' });
     expect(hold(NONE[1])).toEqual({ by: 'missing_check', reason: 'The bank account check gave no answer about this seller: a person has to do it' });
     expect(hold(...NONE)).toEqual({ by: 'missing_check', reason: 'The identity check and the bank account check gave no answer about this seller: a person has to do them' });
-    expect(hold(...NONE.map(missing)).reason).toBe('No document number and no bank details with an account number were given: a person has to ask for them');
-    expect(hold(NONE[0], missing(NONE[1])).reason).toBe('The identity check gave no answer about this seller: a person has to do it. No bank details with an account number were given: a person has to ask for them');
+    expect(hold(...NONE.map(missing)).reason).toBe('No usable document number and no usable account number were given: a person has to look at them or ask for them');
+    expect(hold(NONE[0], missing(NONE[1])).reason).toBe('The identity check gave no answer about this seller: a person has to do it. No usable account number was given: a person has to look at it or ask for it');
     expect(hold('X')).toBeNull();
   });
   it('the reasons of the screening and of an earlier block come first and stay as they were', () => {
@@ -357,7 +395,7 @@ describe('containment', () => {
       expect([ref, iban.open]).toEqual([ref, []]);
       for (const blank of [' '.repeat(150), '\u200b'.repeat(150), 'none none none none none none']) {
         const r = await run({ seller: { ...SELLER, accountNumber: blank }, tools: { [BANK]: says({ verified: true }) } });
-        expect([r.open, r.decision.reason]).toEqual([[NONE[1]], 'No bank details with an account number were given: a person has to ask for them']);
+        expect([r.open, r.decision.reason]).toEqual([[NONE[1]], 'No usable account number was given: a person has to look at it or ask for it']);
       }
       vi.mocked(RefStore.prototype.put).mockRestore();
     }
