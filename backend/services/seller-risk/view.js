@@ -47,11 +47,14 @@ function duplicatesView({ status, count, more, sellers }) {
   return { status, count, more, sellers: sellers.map(duplicateView) };
 }
 
+/** The first decisions with links did not say yet whether every seller had been read; they are read as they were made. */
+const LINKS_BEFORE = Object.freeze({ notCompared: false, missing: false, at: null });
+
 /** What is stored must be what the rules make of the stored checks. Whether the seller is a company is stored with the claims. */
 function decisionView(a, checks, isCompany) {
   must([VERSION, VERSION_2].includes(a.version));
-  const { action, reasons, missing, contradicted, notes, simulated, links } = a.version === VERSION ? honestDecision({ checks, isCompany }) : honestDecisionV2({ checks, isCompany, links: a.links });
-  must(a.version === VERSION || (a.links?.blocked === links.blocked && a.links.groupPartial === links.groupPartial));
+  const { action, reasons, missing, contradicted, notes, simulated, links } = a.version === VERSION ? honestDecision({ checks, isCompany }) : honestDecisionV2({ checks, isCompany, links: { ...LINKS_BEFORE, ...a.links } });
+  must(a.version === VERSION || (typeof a.links?.blocked === 'string' && Object.keys(links).every(k => (Object.hasOwn(a.links, k) ? a.links[k] === links[k] : Object.hasOwn(LINKS_BEFORE, k)))));
   must(a.action === action && a.simulated === simulated);
   const same = (stored, made) => must(JSON.stringify(stored) === JSON.stringify(made));
   same(listOf(a.reasons, r => r), reasons);

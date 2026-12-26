@@ -17,7 +17,7 @@ const write = async (t, _k, id, data) => {
 vi.mock('../../../shared/common/database.js', () => ({ db_ops: {
   insert: (...a) => write(...a), update: (...a) => write(...a), count: async () => 0, getAll: async () => [],
   getById: async (t, k, id) => (isSellers(t) ? state.t.db.getById(t, k, id) : other.has(`${t}/${id}`) ? { data: other.get(`${t}/${id}`) } : null),
-  raw: async (sql, p) => (sql.includes('seller_fingerprints') ? (state.hang ? forever() : state.t.db.raw(sql, p)) : []),
+  raw: async (sql, p) => (/seller_fingerprints|AS blocked_before FROM sellers/.test(sql) ? (state.hang ? forever() : state.t.db.raw(sql, p)) : []),
   run: async (sql, p) => (/seller_fingerprints|linkAssessment/.test(sql) ? (state.hang ? forever() : state.t.db.run(sql, p)) : { changes: 0 }),
 } }));
 vi.mock('../../../shared/common/database-factory.js', async (original) => ({ ...(await original()), getDbBackendType: () => 'postgres' }));
@@ -51,6 +51,30 @@ const BODY = { businessName: 'Bluebird Toys', email: 'ann@bluebird-toys.co.uk', 
 const signUp = async (sellerId, body = BODY) => { const r = await send('POST', '/sellers', { ...body, sellerId }); await wait(); return r; };
 const links = (id) => state.t.row(id).linkAssessment;
 const block = (id) => send('PATCH', `/sellers/${id}/status`, { status: 'BLOCKED', reason: 'r' });
+
+describe('what the seller page gets', () => {
+  const page = async (id) => (await send('GET', `/sellers/${id}/honest-assessment`)).body.data;
+  it('the linked sellers, with the status they have now', async () => {
+    await signUp('SLR1');
+    await signUp('SLR2');
+    expect((await page('SLR2')).linked).toMatchObject({ state: 'none', now: null, live: true, sellers: [{ sellerId: 'SLR1', status: 'ACTIVE', blocked: false }] });
+    await block('SLR1');
+    const data = await page('SLR2');
+    expect(data.linked).toMatchObject({ state: 'none', now: 'linked_to_blocked', sellers: [{ sellerId: 'SLR1', status: 'BLOCKED', blocked: true, blockedThen: false }] });
+    expect(JSON.stringify(data)).not.toMatch(/918273645|bluebird|slk_/i);
+  });
+  it('when the status cannot be read the page still comes, with the stored one', async () => {
+    await signUp('SLR1'); await block('SLR1'); await signUp('SLR2');
+    state.t.db.raw = async () => { throw new Error('value 918273645'); };
+    const data = await page('SLR2');
+    expect(data).toMatchObject({ honest: { version: 'seller-honest-v2' }, linked: { state: 'linked_to_blocked', live: false, sellers: [{ status: null, blockedThen: true }] } });
+    expect(JSON.stringify(data)).not.toContain('918273645');
+  });
+  it('a seller from before has no linked sellers in the answer', async () => {
+    state.t.put('OLD', {});
+    expect(await page('OLD')).not.toHaveProperty('linked');
+  });
+});
 
 describe('onboarding', () => {
   it('a returning seller is found, and the honest decision v2 sends to a person; the onboarding decision stays', async () => {

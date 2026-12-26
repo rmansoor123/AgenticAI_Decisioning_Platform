@@ -106,6 +106,17 @@ describe('honestAssessmentView', () => {
     for (const over of [{ links: undefined }, { links: { ...a.links, blocked: 'none' } }, { links: { ...a.links, groupPartial: 'x' } }, { links: { blocked: SECRET, groupPartial: true } }, { reasons: v1.reasons }, { version: 'seller-honest-v1' }, { version: 'seller-honest-v3' }]) unreadable(row({ ...a, ...over }));
   });
 
+  it('v2 rows from before the links said whether every seller was read stay readable; one that says so must fit', () => {
+    const claims = { kycVerified: false, bankVerified: false, preQualified: false, idVerification: false, isCompany: true };
+    const duplicates = { status: 'done', count: 0, weakCount: 0, more: false, sellers: [] };
+    const whole = { blocked: 'near_blocked', groupPartial: false, notCompared: false, missing: false, at: AT };
+    const a = { ...honestDecisionV2({ checks: [], isCompany: true, links: whole }), at: AT, claims, checks: [], duplicates };
+    expect(honestAssessmentView(row(a)).honest).toMatchObject({ version: 'seller-honest-v2', links: { blocked: 'near_blocked' } });
+    expect(honestAssessmentView(row({ ...a, links: { blocked: 'near_blocked', groupPartial: false } })).honest).toMatchObject({ links: { blocked: 'near_blocked' } });
+    unreadable(row({ ...a, links: { blocked: 'near_blocked' } }));
+    unreadable(row({ ...a, links: { ...a.links, blocked: 'none' } }));
+  });
+
   it('limits: the lists as long as they are made, a seller id that is too long is left out and said to be', async () => {
     const twins = (n) => Array.from({ length: n }, (_, i) => twin(`SLR-T${i}`));
     for (const [n, count, shown, more] of [[20, 20, 20, false], [21, 21, 20, false], [100, 100, 20, false], [101, 100, 20, true]]) {

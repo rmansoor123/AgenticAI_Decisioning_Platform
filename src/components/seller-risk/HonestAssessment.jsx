@@ -1,11 +1,15 @@
 // src/components/seller-risk/HonestAssessment.jsx — the honest assessment of one seller beside the decision at onboarding and the status now
-// (seller plan S1 Task 6): every outside check with its outcome, what it rests on and why, what was only stated, and other sellers with the same details.
+// (seller plan S1 Task 6): every outside check with its outcome, what it rests on and why, what was only stated, and linked sellers (plan S2 Task 6) or,
+// for rows from before, other sellers with the same details.
 import { useId } from 'react'
 import { Link } from 'react-router-dom'
 import { requestJson } from '../trust-safety/governance/govApi'
 import KyaLoadError from '../kya/KyaLoadError'
 import { useKyaLoad } from '../kya/useKyaLoad'
 import { fmtTime } from '../ato/atoFormat'
+import Block from './Block'
+import LinkedSellers from './LinkedSellers'
+import { hasSellers } from './linkedSellersFormat'
 import {
   ALL_CONFIRMED, CLAIMS_NOTE, EFFECT_NOTE, NOT_STORED, NO_ASSESSMENT, NO_DECISION, NO_PROOF, OUTCOMES_NOTE, OUTCOME_CLASS, OUTCOME_TEXT, SIMULATED_NOTE, UNREADABLE,
   basisText, checkText, claimLines, companyText, duplicatesText, honestText, presentText, sellerHref, sharedText, statusText, whyText
@@ -14,9 +18,6 @@ import {
 /** A seller that is not stored is an answer, not a failure: asking again would not help. */
 const request = (path) => requestJson('/api/onboarding', path).catch(e => { if (e.status === 404) return { notStored: true }; throw e })
 
-function Block({ title, children }) {
-  return <div className="space-y-1"><h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">{title}</h4>{children}</div>
-}
 const Items = ({ list }) => <ul className="list-disc space-y-1 pl-5">{list.map(x => <li key={x}>{x}</li>)}</ul>
 
 function Decision({ title, text, children }) {
@@ -67,7 +68,7 @@ function Duplicates({ d }) {
   )
 }
 
-function Details({ honest }) {
+function Details({ honest, linked }) {
   const claims = claimLines(honest.claims)
   return (
     <>
@@ -77,12 +78,16 @@ function Details({ honest }) {
         {claims.length > 0 ? <><Items list={claims} /><p className="text-gray-400">{CLAIMS_NOTE}</p></> : <p>No verification was stated.</p>}
         <p>{companyText(honest.claims)}</p>
       </Block>
-      <Duplicates d={honest.duplicates} />
+      {/* without an answer about links, what the older search found is still worth showing */}
+      {!hasSellers(linked) && <Duplicates d={honest.duplicates} />}
     </>
   )
 }
 
-function Assessment({ data: { status, present, honest, unreadable } }) {
+/** An assessment by the first rules is from before links were compared. */
+const knowsLinks = (honest, linked) => Boolean(linked) || honest?.version !== 'seller-honest-v1'
+
+function Assessment({ data: { status, present, honest, unreadable, linked } }) {
   const missing = unreadable ? UNREADABLE : present.decision ? NO_ASSESSMENT : NO_DECISION
   return (
     <>
@@ -97,7 +102,8 @@ function Assessment({ data: { status, present, honest, unreadable } }) {
         </Decision>
         <Decision title="Status now" text={statusText(status)} />
       </div>
-      {honest ? <><p className="text-amber-200">{EFFECT_NOTE}</p><Details honest={honest} /></> : <p className={unreadable ? 'text-amber-300' : 'text-gray-400'}>{missing}</p>}
+      {honest ? <><p className="text-amber-200">{EFFECT_NOTE}</p><Details honest={honest} linked={linked} /></> : <p className={unreadable ? 'text-amber-300' : 'text-gray-400'}>{missing}</p>}
+      {knowsLinks(honest, linked) && <LinkedSellers linked={linked} />}
     </>
   )
 }
