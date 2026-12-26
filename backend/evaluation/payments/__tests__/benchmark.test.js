@@ -39,13 +39,13 @@ describe('payments benchmark', () => {
     await expect(runBenchmark({ seeds: [9801], configs: ['rules_agent'], dataset: SMALL, log: () => {} })).rejects.toMatchObject({ code: 'paid_requires_max_usd' });
     await expect(runBenchmark({ seeds: [9801], configs: ['all'], maxUsd: 1.5, dataset: SMALL, log: () => {} })).rejects.toMatchObject({ code: 'run_cap_too_high' });
   });
-  it('a cap breach stops the run (usd_cap_reached): no result, no report, the run marked cap_reached in the durable ledger', async () => {
+  it.each([['cap', 'usd_cap_reached'], ['no_credit', 'openai_no_credit']])('a stop by %s ends the run (%s): no result, no report, the run marked cap_reached in the durable ledger', async (reason, code) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'pay-bench-'));
     const ledgerFile = path.join(dir, 'paid-ledger.json');
     // a reviewer whose capped client refuses on the first review (what capLlmClient does when cap.fits() is false)
-    const createReviewer = async ({ onStop }) => ({ enqueue: (_job, cb) => { onStop('cap'); cb({ status: 'skipped', reason: 'stopped' }); }, status: () => ({ queued: 0, inFlight: 0, done: 0, skipped: 1, capRefused: 1 }), stop: async () => {} });
+    const createReviewer = async ({ onStop }) => ({ enqueue: (_job, cb) => { onStop(reason); cb({ status: 'skipped', reason: 'stopped' }); }, status: () => ({ queued: 0, inFlight: 0, done: 0, skipped: 1, capRefused: 1 }), stop: async () => {} });
     const writeReport = vi.fn();
-    await expect(runBenchmark({ seeds: [9801], configs: ['rules_agent'], maxUsd: 0.5, dataset: SMALL, ledgerFile, runId: 'PBR-CAPTEST', deps: { createReviewer, writeReport, safetyHooks: () => null, capShared: async () => [] }, log: () => {} })).rejects.toMatchObject({ code: 'usd_cap_reached' });
+    await expect(runBenchmark({ seeds: [9801], configs: ['rules_agent'], maxUsd: 0.5, dataset: SMALL, ledgerFile, runId: 'PBR-CAPTEST', deps: { createReviewer, writeReport, safetyHooks: () => null, capShared: async () => [] }, log: () => {} })).rejects.toMatchObject({ code });
     expect(writeReport).not.toHaveBeenCalled();
     expect(readLedger(ledgerFile).runs['PBR-CAPTEST-rules_agent'].status).toBe('cap_reached');
   }, 600000);

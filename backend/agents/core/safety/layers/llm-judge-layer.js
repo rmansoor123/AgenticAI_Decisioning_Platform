@@ -1,6 +1,6 @@
 // backend/agents/core/safety/layers/llm-judge-layer.js
 /**
- * LLM judge — gpt-4o-mini scores the pending policies against their natural-
+ * LLM judge — SAFETY_JUDGE_MODEL (gpt-4o-mini by default) scores the pending policies against their natural-
  * language constitutions, with a rationale and verbatim evidence spans
  * (structured outputs). Runs only in the uncertainty band (expensive layer).
  * Content is wrapped in random-boundary markers; if the judge reports that the
@@ -9,9 +9,13 @@
  * For image/document content, up to two `context.media` data URLs are attached
  * as low-detail image parts (vision); a `context.forensicSummary` object is
  * shown as deterministic signals before CONTENT.
+ * An answer of the local model (../llm-clients.js) must score every policy that was asked, or the layer counts as failed: a policy
+ * left out would otherwise read as safe. Pictures are not judged locally (no vision model): the layer is skipped.
  */
 import { randomBytes } from 'crypto';
 import { toText, headTail, LayerSkippedError, partitionFor, MEDIA_CONTENT_TYPES } from '../constants.js';
+import { ask, admitCall, answeredBy } from '../../llm-fallback.js';
+import { layerError, modelField, modelTag } from '../llm-clients.js';
 
 /** A judge positive that cites nothing from the scored content while CONTEXT was present is the
  *  context-bleed signature (b2a false positive: the judge scored the previous message). */
@@ -94,18 +98,22 @@ export class LlmJudgeLayer {
     this.rateLimiter = rateLimiter;
   }
 
+  /** Part of the verdict-cache key. */
+  cacheTag() { return modelTag(this.client, this.model); }
+
   supports(_checkpoint, contentType) {
     return ['text', 'json', 'image', 'document'].includes(contentType);
   }
 
-  async evaluate(content, { checkpoint, contentType = 'text', policies, context = {} }) {
+  async evaluate(content, { checkpoint, contentType = 'text', policies, context = {}, priorityFor = null }) {
     const started = performance.now();
     // Budget and limiter partitions are selected by checkpoint (end-user `message` traffic has its own).
     const budget = partitionFor(this.budget, checkpoint);
     const rateLimiter = partitionFor(this.rateLimiter, checkpoint);
     const media = MEDIA_CONTENT_TYPES.includes(contentType) && Array.isArray(context?.media) ? context.media.slice(0, 2) : [];
     const estimate = media.length ? Math.max(this.estimateUsd, VISION_MIN_ESTIMATE_USD) : this.estimateUsd;
-    if (!(await budget.canSpend(estimate))) throw new LayerSkippedError(this.name, 'budget_exhausted');
+    const admitted = await admitCall({ client: this.client, model: this.model, budget, estimateUsd: estimate });
+    if (!admitted.ok) throw new LayerSkippedError(this.name, 'budget_exhausted');
     if (rateLimiter && !rateLimiter.tryAcquire()) throw new LayerSkippedError(this.name, 'rate_limited');
 
     // Head + tail window; spans are verified against exactly this text.
@@ -143,20 +151,26 @@ export class LlmJudgeLayer {
     const userContent = imageParts.length ? [{ type: 'text', text: user }, ...imageParts] : user;
     const systemPromptWithBoundary = `${SYSTEM_PROMPT}\n\n${markerNote}${imageParts.length ? `\n\n${IMAGE_DATA_NOTE}` : ''}`;
 
-    const response = await this.client.chat.completions.create({
+    const params = {
       model: this.model,
       temperature: 0,
       max_tokens: 900,
       response_format: { type: 'json_schema', json_schema: JUDGE_SCHEMA },
       messages: [{ role: 'system', content: systemPromptWithBoundary }, { role: 'user', content: userContent }]
-    });
+    };
+    const response = await ask(this.client, params, { ...admitted.args, ...(priorityFor ? { priority: () => priorityFor(policies) } : {}) })
+      .catch((err) => { throw layerError(this.name, err); });
+    const model = answeredBy(response, this.model);
     const usage = response.usage || {};
     const latencyMs = performance.now() - started;
-    const { costUsd = 0 } = this.costTracker.recordCost('SAFETY_JUDGE', this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, latencyMs) || {};
+    const { costUsd = 0 } = this.costTracker.recordCost('SAFETY_JUDGE', model, usage.prompt_tokens || 0, usage.completion_tokens || 0, latencyMs) || {};
     await budget.record(costUsd);
 
     const parsed = JSON.parse(response.choices?.[0]?.message?.content ?? '');
     if (!parsed || !Array.isArray(parsed.policies)) throw new Error('judge returned no policies array');
+    if (response.localModel && !policies.every(p => { const r = parsed.policies.filter(x => x?.policyId === p.policyId); return r.length === 1 && r[0].score >= 0 && r[0].score <= 1; })) {
+      throw new Error('the local judge did not score every policy once between 0 and 1');
+    }
     const manipulation = parsed.evaluatorManipulation === true;
 
     const scores = {};
@@ -186,6 +200,6 @@ export class LlmJudgeLayer {
         ...(manipulation ? [{ reason: 'judge:evaluator_manipulation' }] : [])
       ];
     }
-    return { scores, certain, evidence, latencyMs, costUsd, noDowngrade: manipulation };
+    return { scores, certain, evidence, latencyMs, costUsd, noDowngrade: manipulation, ...modelField(this.client, model, Boolean(response.localModel)) };
   }
 }

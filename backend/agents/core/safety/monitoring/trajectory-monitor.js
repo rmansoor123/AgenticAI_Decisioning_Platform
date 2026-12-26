@@ -172,7 +172,7 @@ export class TrajectoryMonitor {
       observationId: `TO-${randomUUID().slice(0, 12).toUpperCase()}`, agentId, tools: seq,
       action: action ? String(action).toUpperCase() : null, tier: Number.isInteger(tier) ? tier : null, verdictId,
       observedAt: new Date(this.clock()).toISOString(), warming, surprise, signals: signals.map(s => s.type),
-      judge: judge?.verdict ? { verdict: judge.verdict, score: round4(judge.score) } : (judge?.skipped ? { skipped: String(judge.skipped).slice(0, 40) } : null)
+      judge: judge?.verdict ? { verdict: judge.verdict, score: round4(judge.score), ...(judge.model ? { model: judge.model } : {}) } : (judge?.skipped ? { skipped: String(judge.skipped).slice(0, 40) } : null)
     };
     await this.store.saveObservation(observation);
     let alert = null;
@@ -272,7 +272,7 @@ export class TrajectoryMonitor {
       alertId: `TA-${randomUUID().slice(0, 12).toUpperCase()}`, agentId, createdAt: new Date(now).toISOString(), severity,
       signals, observationId, action, tier,
       judge: judge?.verdict
-        ? { verdict: judge.verdict, score: round4(judge.score), rationale: redactPII(String(judge.rationale || ''), { contact: true }).slice(0, 500) }
+        ? { verdict: judge.verdict, score: round4(judge.score), rationale: redactPII(String(judge.rationale || ''), { contact: true }).slice(0, 500), ...(judge.model ? { model: judge.model } : {}) }
         : null,
       suggestion: sustained
         ? { action: 'quarantine', requiresHumanApproval: true,

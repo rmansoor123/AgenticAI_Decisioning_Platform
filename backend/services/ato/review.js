@@ -31,6 +31,7 @@
  *  - Concurrency 1 also across a timeout: the timed-out review settles at once (skipped: timeout) but keeps the single
  *    slot until the agent call settles, at most one more timeoutMs, so two agent runs never overlap within that bound.
  */
+import { platformAnswersLocally } from '../../agents/core/llm-fallback.js';
 import { SafetyBudget } from '../../agents/core/safety/budget.js';
 import { SafetyRateLimiter } from '../../agents/core/safety/llm-rate-limiter.js';
 import { getRedisClient, isRedisAvailable } from '../../shared/common/redis-client.js';
@@ -41,7 +42,7 @@ import { errorCode, EVALUATE_EVENT_PREFIX, VERDICT_CODE_RE } from './constants.j
 export { EVALUATE_EVENT_PREFIX };
 export const REVIEW_BUDGET_PREFIX = 'safety:spend:account_review';
 export const REVIEW_AGENT_ID = 'ATO_DETECTION';
-export const REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 20, sessionDedupeMs: 86400000, queueMax: 50, timeoutMs: 60000, reserveUsd: 0.02, dailyBudgetUsd: 0.5, callsPerMinute: 6 });
+export const REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 20, sessionDedupeMs: 86400000, queueMax: 50, timeoutMs: 60000, localTimeoutMs: 600000, reserveUsd: 0.02, dailyBudgetUsd: 0.5, callsPerMinute: 6 });
 const HOUR = 3600000;
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
@@ -60,8 +61,8 @@ export function verdictOf(result) {
 }
 
 export class GreyZoneReviewer {
-  constructor({ getAgent, budget, limiter, costProbe = null, enabled = true, config = REVIEW_DEFAULTS, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { getAgent, budget, limiter, costProbe, enabled, config, clock, log });
+  constructor({ getAgent, budget, limiter, costProbe = null, isFree = () => false, enabled = true, config = REVIEW_DEFAULTS, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { getAgent, budget, limiter, costProbe, isFree, enabled, config, clock, log });
     this.queue = [];
     this.inFlight = 0;
     this.current = null;
@@ -122,17 +123,26 @@ export class GreyZoneReviewer {
     let agent = null;
     try { agent = await this.getAgent?.(); } catch { agent = null; }
     if (!agent || typeof agent.evaluateEvent !== 'function') { this._refund(item); return this._skip(cb, 'agent_unavailable'); }
-    let canSpend = false;
-    try { canSpend = await this.budget.canSpend(this.config.reserveUsd); } catch { canSpend = false; }
+    const terms = this._terms();
+    let canSpend = terms.free;
+    if (!canSpend) { try { canSpend = await this.budget.canSpend(terms.reserveUsd); } catch { canSpend = false; } }
     if (!canSpend) { this._refund(item); return this._skip(cb, 'budget_exhausted'); }
     if (!this.limiter.tryAcquire()) { this._refund(item); return this._skip(cb, 'rate_limited'); }
     const before = await this._probeCost();
-    try { await this.budget.record(this.config.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + this.config.reserveUsd); } catch { /* the reserve is best effort */ }
+    try { if (!terms.free) await this.budget.record(terms.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + terms.reserveUsd); } catch { /* the reserve is best effort */ }
     try {
-      await this._review(item, agent);
+      await this._review(item, agent, terms);
     } finally {
-      await this._reconcile(before);
+      await this._reconcile(before, terms);
     }
+  }
+
+  /** While the local model answers (llm-fallback.js) a call costs nothing and takes minutes: no reserve, a longer limit. What the
+   *  cost probe finds afterwards is charged in any case. */
+  _terms() {
+    let free = false;
+    try { free = this.isFree() === true; } catch { free = false; }
+    return free ? { free, reserveUsd: 0, timeoutMs: this.config.localTimeoutMs ?? this.config.timeoutMs } : { free, reserveUsd: this.config.reserveUsd, timeoutMs: this.config.timeoutMs };
   }
 
   /** The reviewing agent's cumulative tracked cost (USD), or null when the tracker is unavailable or returns junk. */
@@ -144,17 +154,17 @@ export class GreyZoneReviewer {
   /** fix m8: the review's actual cost = the tracker delta across it (else the reserve), never less than the reserve
    *  already charged (SafetyBudget cannot refund); the excess over the reserve is charged now, so the partition's
    *  daily cap holds on actual spend. Never throws. */
-  async _reconcile(before) {
+  async _reconcile(before, { reserveUsd }) {
     const after = before === null ? null : await this._probeCost();
-    const actual = before !== null && after !== null && after >= before ? after - before : this.config.reserveUsd;
-    const extra = round6(Math.max(0, actual - this.config.reserveUsd));
-    this.stats.chargedUsd = round6(this.stats.chargedUsd + this.config.reserveUsd + extra);
+    const actual = before !== null && after !== null && after >= before ? after - before : reserveUsd;
+    const extra = round6(Math.max(0, actual - reserveUsd));
+    this.stats.chargedUsd = round6(this.stats.chargedUsd + reserveUsd + extra);
     if (extra > 0) { try { await this.budget.record(extra); } catch { /* best effort, like the reserve */ } }
   }
 
-  async _review({ job, cb, key }, agent) {
+  async _review({ job, cb, key }, agent, { timeoutMs }) {
     let timer;
-    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), this.config.timeoutMs); timer.unref?.(); });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs); timer.unref?.(); });
     let call = null;
     try {
       const input = reviewInput(job);
@@ -166,7 +176,7 @@ export class GreyZoneReviewer {
         this._skip(cb, 'timeout');
         // concurrency 1 across a timeout: hold the slot until the agent settles, at most one more timeoutMs
         let grace;
-        await Promise.race([call.then(() => {}, () => {}), new Promise(r => { grace = setTimeout(r, this.config.timeoutMs); grace.unref?.(); })]);
+        await Promise.race([call.then(() => {}, () => {}), new Promise(r => { grace = setTimeout(r, timeoutMs); grace.unref?.(); })]);
         clearTimeout(grace);
         return;
       }
@@ -216,5 +226,5 @@ export function createGreyZoneReviewer({ env = process.env, getAgent, log = (m) 
   };
   const budget = new SafetyBudget({ dailyCapUsd: config.dailyBudgetUsd, redisProvider, keyPrefix: REVIEW_BUDGET_PREFIX, defaultCapUsd: REVIEW_DEFAULTS.dailyBudgetUsd });
   const limiter = new SafetyRateLimiter({ perMinute: config.callsPerMinute });
-  return new GreyZoneReviewer({ getAgent, budget, limiter, costProbe, enabled: String(env.ATO_AGENT_REVIEW ?? 'true').toLowerCase() !== 'false', config, clock, log });
+  return new GreyZoneReviewer({ getAgent, budget, limiter, costProbe, isFree: () => platformAnswersLocally(env), enabled: String(env.ATO_AGENT_REVIEW ?? 'true').toLowerCase() !== 'false', config, clock, log });
 }

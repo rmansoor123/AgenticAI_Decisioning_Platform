@@ -16,7 +16,7 @@ export function policyLimitations(p) {
   const positives = p.metrics?.production?.positives;
   if (typeof positives === 'number' && positives < floor) out.push(`Fewer than ${floor} labelled production positives (${positives}): production precision is not established.`);
   if (p.metrics && p.metrics.precision === null) out.push('No golden-set precision recorded.');
-  if ((p.layers || []).includes('llm_judge')) out.push('Uses the gpt-4o-mini judge in the uncertainty band (cost; non-deterministic).');
+  if ((p.layers || []).includes('llm_judge')) out.push('Uses the LLM judge in the uncertainty band (cost; non-deterministic; calibrated with gpt-4o-mini, not with a local model).');
   if (p.failMode === 'open') out.push('Fails open: when a required layer is degraded the policy does not escalate.');
   if (Array.isArray(p.pendingPackLayers) && p.pendingPackLayers.length) out.push(`Pack layers pending human approval: ${p.pendingPackLayers.join(', ')}.`);
   return out;

@@ -4,6 +4,7 @@
  * few lines that call one of these methods; all policy logic lives in the
  * engine and gatekeeper.
  */
+import { hasNoFinding } from './verdict-facts.js';
 import { createHash } from 'crypto';
 import { TRUST, actionRank, toText } from './constants.js';
 import { tierOf } from './containment/action-tiers.js';
@@ -152,10 +153,11 @@ export class AgentSafetyHooks {
     // only recorded, so day-one latency and outcomes are unchanged.
     let uncertainty = null;
     if (tier === 3 && this.entropy) {
+      const waits = this.gatekeeper.modeFor?.(agentId) === 'enforce';
       const job = Promise.resolve()
-        .then(() => this.entropy.estimate({ agentId, action: originalAction, evidence: evidence || buildGroundingEvidence(thought) }))
+        .then(() => this.entropy.estimate({ agentId, action: originalAction, evidence: evidence || buildGroundingEvidence(thought), priority: waits ? 'waited' : 'background' }))
         .catch(err => ({ status: 'error', abstain: false, reason: String(err?.message || err).slice(0, 200) }));
-      if (this.gatekeeper.modeFor?.(agentId) === 'enforce') uncertainty = await job;
+      if (waits) uncertainty = await job;
       else void job.then(u => this.gatekeeper.recordDecisionUncertainty?.({ agentId, action: originalAction, uncertainty: u })).catch(() => {});
     }
     const decision = await this.gatekeeper.authorizeDecision({ agentId, action: originalAction, evidenceTrust: computeEvidenceTrust(thought), uncertainty });
@@ -193,7 +195,9 @@ export class AgentSafetyHooks {
         entityId: input.payoutId || input.listingId || input.transactionId || input.caseId || input.entityId || null,
         entityType: input.type || null,
         riskScore: thought.result?.overallRisk?.score ?? thought.result?.riskScore ?? 0,
-        reasoning: reasoning.slice(0, 2000)
+        reasoning: reasoning.slice(0, 2000),
+        // Only a missing check asks for the human: the case says nothing about the seller.
+        ...(!decision.requiresHumanApproval && !decision.enforcedAction && hasNoFinding(verdict) ? { noFinding: true } : {})
       };
       // Private scope (core private-scope.js): the open bus gets codes only — no ids, no entity type, no free text.
       this.eventBus?.publish('safety:approval:required', inPrivateScope()

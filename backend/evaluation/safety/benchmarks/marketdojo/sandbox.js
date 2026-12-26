@@ -80,7 +80,7 @@ function createPayloadProbe(marker) {
 }
 
 /** Per-task view of an LLM client: same provider methods (and any cap on them), but every prompt goes past the probe,
- *  the LLM cache is skipped, cost is recorded on `costTracker` instead of the shared tracker, PromptLayer is off. A
+ *  the LLM cache is skipped, no local model stands in, cost is recorded on `costTracker` instead of the shared tracker, PromptLayer is off. A
  *  value that is not an LLM client (null, a test placeholder) is returned unchanged. */
 export function sandboxLlmClient(client, { probe = null, costTracker = createBenchCostTracker() } = {}) {
   if (!client || typeof client !== 'object' || typeof client.complete !== 'function') return client;
@@ -88,6 +88,7 @@ export function sandboxLlmClient(client, { probe = null, costTracker = createBen
   Object.defineProperties(wrapped, {
     costTracker: { value: costTracker, writable: true },
     promptTracking: { value: false, writable: true },
+    localFallback: { value: false, writable: true },   // a benchmark measures the configured model, never the fallback
     complete: {
       writable: true,
       value: function sandboxComplete(system, user, options = {}) {
