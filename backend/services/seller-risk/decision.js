@@ -92,34 +92,52 @@ export const VERSION_2 = 'seller-honest-v2';
 /** What v2 takes of the link assessment, as it is stored with the decision. */
 export const LINK_ANSWERS = Object.freeze(['linked_to_blocked', 'near_blocked', 'none', 'unavailable', 'off']);
 
-/** @returns {{ blocked: string, groupPartial: boolean }} of a link assessment; anything that cannot be read is 'unavailable' */
+/** What is not said to be complete counts as incomplete. */
+const answer = ({ blocked, groupPartial, notCompared, missing, at }) => Object.freeze({
+  blocked: LINK_ANSWERS.includes(blocked) ? blocked : 'unavailable', groupPartial: groupPartial !== false, notCompared: notCompared !== false, missing: missing !== false,
+  at: typeof at === 'string' ? at : null,
+});
+
+/**
+ * The answer holds for the moment `at` when the links were read. The decision keeps it as it was: when the links are read again later (a
+ * change of the seller, the backfill), the stored decision is not made again. The newer `linkAssessment` of the seller has a time of its
+ * own, and that is the one the page shows.
+ * @returns {{ blocked: string, groupPartial: boolean, notCompared: boolean, missing: boolean, at: string|null }} of a link assessment; anything
+ *   that cannot be read is 'unavailable'. notCompared: some sellers were never read; missing: some with the same details are gone.
+ */
 export function linkAnswerOf(assessment) {
-  const { status, blocked, groupPartial } = attempt(() => ({ status: assessment.status, blocked: assessment.blocked, groupPartial: assessment.groupPartial }), {});
-  const answer = status === 'off' ? 'off' : status !== 'done' ? 'unavailable' : blocked === null ? 'none' : blocked;
-  return Object.freeze({ blocked: LINK_ANSWERS.includes(answer) ? answer : 'unavailable', groupPartial: groupPartial !== false });
+  return attempt(() => {
+    const { status, blocked, groupPartial, notCompared, notComparedMore, missing, at } = assessment;
+    return answer({
+      blocked: status === 'off' ? 'off' : status !== 'done' ? 'unavailable' : blocked === null ? 'none' : blocked,
+      groupPartial, notCompared: !(notCompared === 0 && notComparedMore === false), missing: missing !== 0, at,
+    });
+  }, answer({}));
 }
 
 /**
  * v1, plus: a link to a blocked seller asks a person, and never rejects. What is only near, was not found out or was not read completely is
  * a note and changes nothing. v1 stays for the rows and reports made with it.
- * @param {{ checks?: object[], isCompany?: boolean, links?: { blocked: string, groupPartial: boolean } }} input links: of linkAnswerOf
+ * @param {{ checks?: object[], isCompany?: boolean, links?: object }} input links: of linkAnswerOf
  */
 export function honestDecisionV2(input) {
   const first = honestDecision(input);
-  const { blocked, groupPartial } = linkAnswerOf(attempt(() => {
-    const { blocked: answer, groupPartial: part } = input.links;
-    return { status: ['off', 'unavailable'].includes(answer) ? answer : 'done', blocked: answer === 'none' ? null : answer, groupPartial: part };
-  }, null));
+  const links = attempt(() => answer(input.links), answer({}));
+  const { blocked } = links;
   const linked = blocked === 'linked_to_blocked';
   const codes = [];
   if (blocked !== 'none' && !linked) codes.push(blocked);
   // with 'off' and 'unavailable' that is said already
-  if (groupPartial && !['off', 'unavailable'].includes(blocked)) codes.push('group_partial');
+  if (!['off', 'unavailable'].includes(blocked)) {
+    if (links.notCompared) codes.push('not_all_compared');
+    if (links.groupPartial) codes.push('group_partial');
+    if (links.missing) codes.push('sellers_missing');
+  }
   return Object.freeze({
     ...first, version: VERSION_2, action: linked ? 'REVIEW' : first.action,
     reasons: Object.freeze([...first.reasons, ...(linked ? [blocked] : [])].sort()),
     notes: Object.freeze([...first.notes, ...codes.map(reason => entry({ check: 'links', reason }))]),
-    links: Object.freeze({ blocked, groupPartial }),
+    links,
   });
 }
 
@@ -162,13 +180,15 @@ const LIST_MATCH = {
   fraud_lists: "The seller's e-mail address is on a list of reported addresses; this is not proof, a person must check it.",
 };
 
-const LINKED = 'The seller shares a tax id, bank account, document or register number with a seller who was blocked; this is not proof, a person must check it.';
+const LINKED = 'The seller shares a tax id, bank account, document or register number with a seller who was blocked; this is not proof, a person must check it. It holds for the time when the links were read.';
 /** The notes of v2 about links; they stand outside REASON_TEXTS because no check result has them. */
 export const LINK_NOTES = Object.freeze({
-  near_blocked: 'a seller who was blocked is near, over shared contact details, another seller or a detail that many share; families, accountants and shared offices have that too',
+  near_blocked: 'a seller who was blocked is near, over shared contact details, another seller or a detail that many share; families, accountants and shared offices have that too, and it holds for the time when the links were read',
   unavailable: 'whether the seller is linked to a blocked seller could not be found out',
   off: 'the comparison with other sellers is not set up',
   group_partial: 'the wider circle of linked sellers could not be read completely',
+  not_all_compared: 'some sellers had not been read for comparison yet, so a link to them could not be seen',
+  sellers_missing: 'some sellers with the same details are no longer stored and could not be looked at',
 });
 
 function whyReview(code, contradicted) {

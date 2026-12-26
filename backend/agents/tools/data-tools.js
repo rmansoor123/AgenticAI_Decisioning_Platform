@@ -43,6 +43,22 @@ export async function getTableSchemas() {
 
 const MAX_ROWS = 500;
 
+/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and the two fields. */
+const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment/;
+const lettersOf = (text) => text.toLowerCase().replace(/[^a-z]/g, '');
+const COMMENT = /\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|--[^\n]*/g;
+/** Ways to write a name without its letters: \u0041, \x41, \101, U&"..", chr(65). */
+const HIDDEN_LETTERS = /\\u[0-9a-f]|\\x[0-9a-f]|\\[0-7]{3}|\bu&['"]|\bchr\s*\(/i;
+/** Only the letters are compared, so quotes, upper case and 'link' || 'Assessment' change nothing; with and without comments. */
+function isForbiddenFor(sql, params) {
+  const values = Array.isArray(params) ? params.filter(p => typeof p === 'string') : [];
+  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)));
+}
+/** A row can still carry them inside another form (the seller as text, the pairs of a seller): by name or by their versions and values. */
+const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|seller-links-v|seller-honest-v|slk_[a-p]{32}/i;
+const isCarrying = (row) => { try { return IN_ROW.test(JSON.stringify(row)); } catch { return false; } };
+const REFUSED = 'This query asks for data that is not available to agents';
+
 export function executeSafeSQL(sql, params = []) {
   const trimmed = sql.trim();
   const upper = trimmed.toUpperCase();
@@ -60,6 +76,8 @@ export function executeSafeSQL(sql, params = []) {
     }
   }
 
+  if (isForbiddenFor(trimmed, params)) return { success: false, error: REFUSED };
+
   // Enforce LIMIT
   let safeSql = trimmed;
   if (!upper.includes('LIMIT')) {
@@ -73,7 +91,9 @@ export function executeSafeSQL(sql, params = []) {
   try {
     const found = db_ops.raw(safeSql, params);
     const clean = (list) => (Array.isArray(list) ? list.map(rowWithoutHonestAssessment) : list);
-    const rows = typeof found?.then === 'function' ? found.then(clean) : clean(found);
+    // nobody may be waiting for the promise, so it gives no rows instead of an error
+    const rows = typeof found?.then === 'function' ? found.then(clean).then(list => (Array.isArray(list) && list.some(isCarrying) ? [] : list)) : clean(found);
+    if (Array.isArray(rows) && rows.some(isCarrying)) return { success: false, error: REFUSED };
     const executionTimeMs = parseFloat((performance.now() - start).toFixed(3));
     return {
       success: true,

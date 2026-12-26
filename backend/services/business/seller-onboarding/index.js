@@ -277,7 +277,7 @@ router.post('/sellers', async (req, res) => {
         }
 
         // Beside the decision, which is stored and announced by now: nobody waits for these two and they never throw.
-        const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId });
+        const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
         void recordHonestAssessment({
           db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
@@ -306,7 +306,7 @@ router.post('/sellers', async (req, res) => {
           }).catch(() => {});
         } catch { /* ignored: best effort */ }
         // the details are known also when the evaluation failed
-        recordLinkAssessment({ db: db_ops, sellerId });
+        recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
       });
   } catch (error) {
     console.error('Onboarding error:', error);

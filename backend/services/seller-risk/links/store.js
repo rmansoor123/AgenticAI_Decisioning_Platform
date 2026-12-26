@@ -7,7 +7,7 @@ import { wasBlocked } from '../../business/seller-onboarding/decision-to-store.j
 import { onPostgres } from '../assess.js';
 import { FINGERPRINT_RE } from './fingerprint.js';
 import { MAX_SELLERS } from './groups.js';
-import { KINDS } from './kinds.js';
+import { detailsOf, KINDS } from './kinds.js';
 import { byText, CROWD_LIMIT, isCrowd, isKind, isStrongKind, isText, linksOf } from './rules.js';
 
 const TABLE = 'seller_fingerprints';
@@ -17,6 +17,8 @@ export const MAX_SAVED = 50;
 export const MAX_OWN = 1000;
 /** Of one answer about many sellers. */
 export const MAX_ROWS = 20000;
+/** Sellers that were never read are looked at up to this number. */
+export const MAX_UNREAD = 100;
 
 const failed = (code) => Object.assign(new Error(`seller_links_store: ${code}`), { code });
 const refuse = (code) => { throw failed(code); };
@@ -60,7 +62,18 @@ const MISSING = (n) => `(SELECT CAST(COUNT(DISTINCT m.seller_id) AS INTEGER) FRO
       AND (m.kind, m.fingerprint, m.simulated) IN (SELECT o.kind, o.fingerprint, o.simulated FROM ${TABLE} o WHERE o.seller_id IN (${marks(n, '?')}))) AS missing`;
 const HAVE = (n) => `f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')})`;
 
+/** The sellers of one world without any fingerprint and without a finished assessment. Which ones have no fingerprint is found over the two
+ *  keys alone; only those rows are opened (OFFSET 0 keeps the planner from opening all). */
+const UNREAD = `WITH unread AS MATERIALIZED (SELECT s.seller_id FROM sellers s WHERE NOT EXISTS (SELECT 1 FROM ${TABLE} f WHERE f.seller_id = s.seller_id))
+    SELECT x.seller_id, x.data FROM (SELECT u.seller_id, (SELECT g.data FROM sellers g WHERE g.seller_id = u.seller_id) AS data FROM unread u OFFSET 0) x
+    WHERE x.data->'linkAssessment'->>'status' IS DISTINCT FROM 'done' AND CASE WHEN x.data->'simulated' = 'true' THEN 1 ELSE 0 END = ? LIMIT ?`;
+
 const SQL = {
+  unread: UNREAD,
+  current: (n) => `WITH t AS (${lastOf(marks(n, '?'))}) SELECT f.seller_id, f.kind, f.fingerprint, f.simulated, ${IS_CURRENT}
+    FROM ${TABLE} f JOIN t ON t.seller_id = f.seller_id WHERE f.last_seen_at = t.seen AND (t.ended IS NULL OR t.seen > t.ended) LIMIT ?`,
+  // the mark of the platform was changed: all details of the seller go with it, also the old ones
+  move: `UPDATE ${TABLE} SET simulated = ? WHERE seller_id = ? AND simulated <> ? AND last_seen_at <= ?`,
   save: (n) => `INSERT INTO ${TABLE} (seller_id, kind, fingerprint, first_seen_at, last_seen_at, simulated) VALUES ${marks(n, '(?, ?, ?, ?, ?, ?)')}
     ON CONFLICT (seller_id, kind, fingerprint) DO UPDATE SET first_seen_at = LEAST(${TABLE}.first_seen_at, EXCLUDED.first_seen_at),
       last_seen_at = GREATEST(${TABLE}.last_seen_at, EXCLUDED.last_seen_at),
@@ -148,10 +161,33 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
     if (list === null) refuse('key_missing');
     if (!isText(sellerId) || typeof simulated !== 'boolean' || !isIsoTs(at)) refuse('input_invalid');
     const values = valuesOf(list, MAX_SAVED);
+    await change(SQL.move, [simulated, sellerId, simulated, at]);
     if (values.length === 0) return { saved: 0, ended: await change(SQL.end, [at, sellerId, simulated, at]) };
     const changes = await change(SQL.save(values.length), values.flatMap(v => [sellerId, v.kind, v.fingerprint, at, at, simulated]));
-    // fewer: a row of the other world was in the way
+    // fewer: a newer save for the other world was in the way
     return changes === values.length ? { saved: changes } : refuse('not_saved');
+  }
+
+  /** What the last save of each of these sellers stated. @returns {Promise<Map<string, { kind, fingerprint, simulated }[]>>} without those who have none */
+  async function currentOf(ids) {
+    if (!Array.isArray(ids) || !Array.from(ids).every(isText)) refuse('input_invalid');
+    if (ids.length === 0) return new Map();
+    const asked = new Set(ids);
+    const rows = await rowsOf(SQL.current(ids.length), ids, maxRows, r => isHeld(r) && r.is_current && asked.has(r.seller_id));
+    return new Map([...Map.groupBy(rows, r => r.seller_id)].map(([id, held]) => [id, held.map(({ kind, fingerprint, simulated }) => ({ kind, fingerprint, simulated })).sort(byKey)]));
+  }
+
+  /**
+   * How many sellers of this world have details to compare but were never read, so that nobody can find them. To be asked BEFORE looking for
+   * others. Read is who has a fingerprint or a finished assessment; who states nothing comparable does not count.
+   * @returns {Promise<{ count: number, more: boolean }>} more: only MAX_UNREAD candidates were looked at, there may be more
+   */
+  async function unreadSellers({ simulated } = {}) {
+    if (typeof simulated !== 'boolean') refuse('input_invalid');
+    const rows = await ask('raw', SQL.unread, [Number(simulated), MAX_UNREAD + 1]);
+    if (!Array.isArray(rows) || rows.length > MAX_UNREAD + 1 || !Array.from(rows).every(r => isText(r?.seller_id) && r.data !== null && typeof r.data === 'object')) refuse('not_the_query');
+    // only whether there are any: the readable values go nowhere
+    return { count: rows.slice(0, MAX_UNREAD).filter(r => detailsOf(r.data).length > 0).length, more: rows.length > MAX_UNREAD };
   }
 
   /** To be called wherever a seller is deleted. */
@@ -279,5 +315,5 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
     };
   }
 
-  return { saveFingerprints, deleteFingerprints, ownOf, countsOf, othersSharing, neighbours, blockStatusOf };
+  return { saveFingerprints, currentOf, unreadSellers, deleteFingerprints, ownOf, countsOf, othersSharing, neighbours, blockStatusOf };
 }

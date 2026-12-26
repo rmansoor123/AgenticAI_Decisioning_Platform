@@ -3,6 +3,9 @@
 //
 // Two sign-ups at the same moment: each one saves its fingerprints before it looks for others, so the later of the two saves is followed
 // by a look that finds the earlier one. At least one of the two knows the link.
+//
+// Before a change the old details are saved too, with an earlier time, so that they are known but not current: a seller who was never read
+// could otherwise lose the telling one by changing it.
 import { onPostgres, withLimit, LIMIT_MS } from '../assess.js';
 import { resolvePaymentsHashKey } from '../../payments/hash-key.js';
 import { assessLinks, codeOf, unanswered } from './assess.js';
@@ -37,24 +40,30 @@ function isAltered(before, after, key) {
 }
 
 /** `db` that refuses every further statement once `isOver()`: a run that was given up does not go on in the background. */
-function guarded(db, isOver) {
+export function guarded(db, isOver) {
   const pass = (method) => async (...args) => { if (isOver()) throw Object.assign(new Error('timeout'), { code: 'timeout' }); return db[method](...args); };
   return { raw: pass('raw'), run: pass('run'), getById: pass('getById') };
 }
 
-async function saveAndAssess({ db, sellerId, at, key, offReason, isPostgres, groupUntil, seen }) {
+async function saveAndAssess({ db, sellerId, at, key, offReason, isPostgres, groupUntil, seen, before, beforeAt }) {
   // read here and not taken from the request: the newest details, and the mark `simulated` that only the platform sets
   const seller = (await db.getById('sellers', 'seller_id', sellerId))?.data;
   if (!seller) return unanswered('unavailable', 'seller_missing', { at });
   seen.seller = seller;
   const prints = fingerprintsOf(seller, { key });
   const store = createLinkStore({ db, isPostgres });
-  if (prints !== null) await store.saveFingerprints(sellerId, prints, { simulated: seller.simulated === true, at });
+  if (prints !== null) {
+    const simulated = seller.simulated === true;
+    const old = before ? fingerprintsOf(before, { key }) : [];
+    if (old.length > 0 && JSON.stringify(old) !== JSON.stringify(prints)) await store.saveFingerprints(sellerId, old, { simulated, at: beforeAt });
+    await store.saveFingerprints(sellerId, prints, { simulated, at });
+  }
   return assessLinks({ sellerId, seller, prints, at, store, groupUntil, offReason });
 }
 
 /**
- * @param {object} run db: db_ops; before, after: the row before and after a change of the seller; without them (onboarding) it always runs
+ * @param {object} run db: db_ops; before, after: the row before and after a change of the seller; without `after` (onboarding) it
+ *   always runs, and `before` is the row that was replaced, if there was one
  * @returns {{ assessed: Promise<object|null>, stored: Promise<void> }} neither rejects. assessed: the assessment as soon as it is made, before
  *   it is stored; null when nothing compared was changed
  */
@@ -67,11 +76,12 @@ export function recordLinkAssessment({ db, sellerId, before, after, now = Date.n
       await new Promise(resolve => { setImmediate(resolve); });
       const resolved = resolvePaymentsHashKey(env);
       if (before && after && !isAltered(before, after, resolved.secret)) return null;
+      const beforeAt = before ? nextAt(now) : null;
       at = nextAt(now);
       if (!isPostgres()) return unanswered('unavailable', 'not_postgres', { at });
       const groupUntil = performance.now() + limitMs * GROUP_SHARE;
       return await withLimit(() => saveAndAssess({
-        db: guarded(db, () => over), sellerId, at, key: resolved.secret, offReason: resolved.reason, isPostgres, groupUntil, seen,
+        db: guarded(db, () => over), sellerId, at, key: resolved.secret, offReason: resolved.reason, isPostgres, groupUntil, seen, before, beforeAt,
       }), limitMs * ASSESS_SHARE);
     } catch (error) {
       over = true;

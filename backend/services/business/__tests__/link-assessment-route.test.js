@@ -87,6 +87,17 @@ describe('onboarding', () => {
     // the first one was assessed before and is not computed again
     expect(links('SLR1').linkCount).toBe(0);
   });
+  it('a sign-up under the id of a seller who was never read keeps the details of the row it replaces, also when the run fails', async () => {
+    for (const [i, agent] of [state.agent, async () => { throw new Error('llm down'); }].entries()) {
+      state.agent = agent;
+      state.t.put(`OLD${i}`, { ...BODY, taxId: `91827300${i}`, status: 'BLOCKED' });
+      await signUp(`OLD${i}`, { businessName: 'Finch Books', taxId: `55544330${i}` });
+      expect(links(`OLD${i}`).different).toMatchObject({ taxId: 2 });
+      state.agent = agent;
+      await signUp(`NEW${i}`, { businessName: 'Wren Shoes', taxId: `91827300${i}` });
+      expect(links(`NEW${i}`)).toMatchObject({ blocked: 'linked_to_blocked', links: [{ sellerId: `OLD${i}`, current: false }] });
+    }
+  });
   it('also when the agent run failed', async () => {
     state.agent = async () => { throw new Error('llm down'); };
     await signUp('SLR1');

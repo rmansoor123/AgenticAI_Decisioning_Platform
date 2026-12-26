@@ -8,7 +8,7 @@ import { KEY, sqliteDb } from './helpers/sqlite-db.js';
 
 const env = { PAYMENTS_HASH_KEY: KEY };
 const TAX = '918273645', MAIL = 'ann.bluebird@bluebird-toys.co.uk', PHONE = '+442079460958';
-const FIELDS = ['version', 'at', 'status', 'reason', 'links', 'linkCount', 'crowds', 'crowdCount', 'group', 'groupPartial', 'blocked', 'unreadableKinds', 'different', 'missing', 'partial', 'simulated'];
+const FIELDS = ['version', 'at', 'status', 'reason', 'links', 'linkCount', 'crowds', 'crowdCount', 'group', 'groupPartial', 'blocked', 'notCompared', 'notComparedMore', 'unreadableKinds', 'different', 'missing', 'partial', 'simulated'];
 let t, warn;
 beforeEach(() => { t = sqliteDb(); warn = vi.spyOn(console, 'warn').mockImplementation(() => {}); });
 afterEach(() => { t.sqlite.close(); vi.restoreAllMocks(); });
@@ -77,6 +77,22 @@ describe('recordLinkAssessment', () => {
     }
   });
 
+  it('the details before a change are kept as old ones, also of a seller who was never read', async () => {
+    const before = { sellerId: 'OLD', taxId: TAX, status: 'BLOCKED' }, after = { ...before, taxId: '555443322' };
+    await signUp('OLD', after, { before, after });
+    const own = (await createLinkStore({ db: t.db, isPostgres: () => true }).ownOf('OLD')).own;
+    expect(own.filter(p => p.current).map(p => p.fingerprint)).toEqual(fingerprintsOf(after, { key: KEY }).map(p => p.fingerprint));
+    expect(own).toHaveLength(2);
+    expect((await signUp('NEW', { taxId: TAX })).links).toMatchObject([{ sellerId: 'OLD', blocked: true, current: false }]);
+    // all details taken away
+    const none = { sellerId: 'OLD', status: 'BLOCKED' };
+    expect(await signUp('OLD', none, { before: after, after: none })).toMatchObject({ status: 'done', different: { taxId: 2 } });
+    expect((await createLinkStore({ db: t.db, isPostgres: () => true }).ownOf('OLD')).own.map(p => p.current)).toEqual([false, false]);
+    // an onboarding that replaced a row has only `before`
+    await signUp('AGAIN', { taxId: '918273999' }, { before: { taxId: '918273998' } });
+    expect(t.row('AGAIN').linkAssessment.different).toEqual({ taxId: 2 });
+  });
+
   it('without a key nobody can tell whether a detail was altered, so it runs and says off', async () => {
     const before = { sellerId: 'SLR1', taxId: TAX }, after = { ...before, businessCategory: 'TOYS' };
     expect(await signUp('SLR1', after, { before, after, env: {} })).toMatchObject({ status: 'off' });
@@ -94,7 +110,7 @@ describe('recordLinkAssessment', () => {
 });
 
 describe('no answer never reads as "nothing found"', () => {
-  const open = (a) => expect(a).toMatchObject({ groupPartial: true, blocked: null, linkCount: null, crowdCount: null, group: null, missing: null, partial: null });
+  const open = (a) => expect(a).toMatchObject({ groupPartial: true, blocked: null, linkCount: null, crowdCount: null, group: null, missing: null, partial: null, notCompared: null, notComparedMore: null });
 
   it('without a key it is off, and nothing is saved', async () => {
     for (const [value, reason] of [[undefined, 'hash_key_missing'], ['short', 'hash_key_invalid']]) {
@@ -165,6 +181,22 @@ describe('no answer never reads as "nothing found"', () => {
     expect(await run()).toMatchObject({ status: 'unavailable', reason: 'seller_missing' });
   });
 
+  it('a seller who was never read: said until it was read', async () => {
+    t.put('OLD', { taxId: TAX, status: 'BLOCKED' }); t.put('BLANK'); t.put('OTHERWORLD', { taxId: TAX, simulated: true });
+    expect(await signUp('NEW', { taxId: TAX })).toMatchObject({ status: 'done', blocked: null, linkCount: 0, notCompared: 1, notComparedMore: false });
+    await record('OLD');
+    expect(await record('NEW')).toMatchObject({ blocked: 'linked_to_blocked', notCompared: 0, notComparedMore: false });
+    // without a detail there is nothing to compare with
+    t.put('OLD2', { taxId: '555443322' });
+    expect(await signUp('NONE', {})).toMatchObject({ status: 'done', notCompared: 0 });
+  });
+  it('counting them fails or takes too long: unknown, and the links are found all the same', async () => {
+    await signUp('OLD', { taxId: TAX, status: 'BLOCKED' });
+    for (const answer of [() => new Promise(() => {}), async () => { throw new Error('x'); }]) {
+      const db = { ...t.db, raw: (sql, p) => (sql.includes('unread') ? answer() : t.db.raw(sql, p)) };
+      expect(await signUp('NEW', { taxId: TAX }, { db, limitMs: 200 })).toMatchObject({ status: 'done', blocked: 'linked_to_blocked', notCompared: null, notComparedMore: null, groupPartial: false });
+    }
+  });
   it('others that are gone are counted', async () => {
     await signUp('SLR1', { taxId: TAX, status: 'BLOCKED' });
     t.sqlite.exec('DELETE FROM sellers');

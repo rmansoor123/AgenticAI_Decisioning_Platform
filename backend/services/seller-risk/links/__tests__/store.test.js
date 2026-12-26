@@ -30,9 +30,9 @@ beforeEach(() => {
     asked.push({ sql, params });
     return params.map(p => (typeof p === 'boolean' ? Number(p) : p));
   };
-  const back = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, ['simulated', 'is_current'].includes(k) ? v === 1 : k === 'blocked_before' && v !== null ? JSON.parse(v) : v]));
+  const back = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, ['simulated', 'is_current'].includes(k) ? v === 1 : ['data', 'blocked_before'].includes(k) && v !== null ? JSON.parse(v) : v]));
   db = {
-    raw: async (sql, params) => sqlite.prepare(sql).all(...bind(sql, params)).map(back),
+    raw: async (sql, params) => sqlite.prepare(sql.replace('OFFSET 0', 'LIMIT -1 OFFSET 0')).all(...bind(sql, params)).map(back),
     run: async (sql, params) => ({ changes: sqlite.prepare(sql).run(...bind(sql, params)).changes }),
   };
   store = createLinkStore({ db, isPostgres: () => true });
@@ -126,6 +126,7 @@ describe('saveFingerprints', () => {
   });
   it('an empty list ends the details of its own world only', async () => {
     await put('SLR1', ['email:1']);
+    await put('SLR1', ['email:1'], { at: T3 });
     expect(await put('SLR1', [], { at: T2, simulated: true })).toEqual({ saved: 0, ended: 0 });
     expect(await current('SLR1')).toEqual([true]);
   });
@@ -134,11 +135,20 @@ describe('saveFingerprints', () => {
     expect(await codeOf(store.saveFingerprints('SLR1', null, { ...REAL, at: T2 }))).toBe('key_missing');
     expect(await current('SLR1')).toEqual([true]);
   });
-  it('a row of the other world is not taken over', async () => {
-    await put('SLR1', ['email:1']);
-    expect(await codeOf(put('SLR1', ['email:1'], { simulated: true, at: T2 }))).toBe('not_saved');
-    expect(stored()).toMatchObject([{ simulated: 0, last_seen_at: T1 }]);
-    expect(await codeOf(put('SLR1', ['phone:1'], { simulated: true, at: T2 }))).toBe('no error');
+  it('when the mark simulated of a seller was changed, all its details go to the other world with the next save', async () => {
+    await put('SLR1', ['email:1', 'taxId:1']); await put('SLR2', ['email:1']);
+    expect(await put('SLR1', ['email:1', 'phone:1'], { simulated: true, at: T2 })).toEqual({ saved: 2 });
+    expect(stored().map(r => [r.seller_id, r.kind, r.simulated])).toEqual([['SLR1', 'email', 1], ['SLR1', 'phone', 1], ['SLR1', 'taxId', 1], ['SLR2', 'email', 0]]);
+    expect(await current('SLR1')).toEqual([true, true, false]);
+    // a late save from before the change does not bring it back
+    expect(await codeOf(put('SLR1', ['email:1'], { at: T1 }))).toBe('not_saved');
+    expect(await put('SLR1', [], { at: T3 })).toEqual({ saved: 0, ended: 3 });
+  });
+  it('rows of both worlds, from an older save that came late, are no answer', async () => {
+    await put('SLR1', ['email:1'], { simulated: true, at: T2 });
+    expect(await codeOf(put('SLR1', ['email:1'], { at: T1 }))).toBe('not_saved');
+    expect(stored()).toMatchObject([{ simulated: 1, last_seen_at: T2 }]);
+    expect(await codeOf(put('SLR1', ['phone:1'], { at: T1 }))).toBe('no error');
     expect(await codeOf(store.ownOf('SLR1'))).toBe('mixed_worlds');
     expect(await codeOf(store.neighbours(['SLR1']))).toBe('mixed_worlds');
   });
@@ -221,6 +231,28 @@ describe('countsOf and othersSharing', () => {
     seller('SLR1');
     expect(await store.ownOf('SLR1')).toEqual({ own: [], different: {}, partial: false, missing: 0 });
     expect(await sharing('SLR1')).toEqual({ others: [], missing: 0 });
+  });
+});
+
+describe('currentOf and unreadSellers', () => {
+  it('currentOf: what the last save stated', async () => {
+    await put('SLR1', ['email:1', 'taxId:1']); await put('SLR1', ['taxId:2', 'email:1'], { at: T2 }); await put('SLR2', ['ip:1']); await put('SLR2', [], { at: T2 }); await put('SLR3', ['ip:1'], { simulated: true });
+    const map = await store.currentOf(['SLR1', 'SLR2', 'SLR3', 'NONE']);
+    expect([...map]).toEqual([['SLR1', prints('email:1', 'taxId:2').map(p => ({ ...p, simulated: false }))], ['SLR3', prints('ip:1').map(p => ({ ...p, simulated: true }))]]);
+    expect(await store.currentOf([])).toEqual(new Map());
+    for (const ids of [undefined, ['']]) expect(await codeOf(store.currentOf(ids))).toBe('input_invalid');
+  });
+  it('unreadSellers: of this world, with details, without a fingerprint or a finished assessment; up to a limit', async () => {
+    const detail = { taxId: '918273645' }, done = { linkAssessment: { status: 'done' } };
+    seller('A', detail); seller('B', { ...detail, simulated: true }); seller('C', { ...detail, ...done }); seller('D', { ...detail, linkAssessment: { status: 'unavailable' } });
+    seller('E'); seller('F', { businessName: 'N/A' }); await put('G', ['taxId:1'], detail);
+    expect(await store.unreadSellers(REAL)).toEqual({ count: 2, more: false });
+    expect(await store.unreadSellers({ simulated: true })).toEqual({ count: 1, more: false });
+    for (let i = 0; i < 98; i++) seller(`H${i}`, i < 48 ? detail : {});
+    // A, D, E, F and 98 others are more than the 100 that are looked at
+    expect(await store.unreadSellers(REAL)).toMatchObject({ more: true });
+    expect(await codeOf(store.unreadSellers())).toBe('input_invalid');
+    for (const rows of [undefined, [{}], [{ seller_id: 'A', data: '{}' }]]) expect(await codeOf(createLinkStore({ db: { raw: async () => rows }, isPostgres: () => true }).unreadSellers(REAL))).toBe('not_the_query');
   });
 });
 
