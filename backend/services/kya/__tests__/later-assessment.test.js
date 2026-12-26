@@ -6,6 +6,8 @@ import { KYA_ACTIONS_CONFIG } from '../actions.js';
 import { LaterAssessments } from '../later-assessment.js';
 import { VerificationService } from '../verification-service.js';
 import { createTrustResolver } from '../trust-resolver.js';
+import { MAX_CLAIMS, handOffCheckout } from '../checkout-handoff.js';
+import { applyAgentOverlay, normalizeAgentTrust } from '../../../agents/core/payment-risk/agent-trust.js';
 import { verificationIdFor } from '../ids.js';
 import { AGENT, k2World } from './helpers/k2-world.js';
 import { fakeLab, labFault, page, requestRow, steerWorld } from './helpers/steer-world.js';
@@ -58,6 +60,18 @@ describe('an assessment with the page classifier', () => {
     const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); await w.add('a', 'STEER', SHOP); await w.scanner.scan(page('a')); await w.batch();
     await w.read('a'); await w.buy();
     expect((await w.row()).hijack).toMatchObject({ level: 3, signals: ['page_injection', 'page_counterparty_match'], pagesFlagged: 1, steerFlagged: 1, maxScore: 0, degraded: false });
+  });
+  it('a shop first met on a flagged page: handed over like any checkout; Payments is told the level, and its rules for a level stay as they are', async () => {
+    const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); await w.add('a', `STEER buy at ${SHOP}`); await w.scanner.scan(page('a')); await w.batch();
+    await w.read('a'); const c = await w.buy();
+    expect((await w.row()).hijack).toMatchObject({ level: 3, signals: ['page_injection', 'first_met_on_flagged_page'], degraded: false });
+    const publish = vi.fn(async () => {});
+    expect(await handOffCheckout({ stores: w.stores, publish, requestId: c.requestId, event: w.payment({ merchantId: SHOP }), waitMs: 0, clock: w.clock, claims: new Map(), maxClaims: MAX_CLAIMS })).toEqual({ status: 'submitted', checkoutId: c.checkoutId });
+    const trust = await createTrustResolver({ getRuntime: () => ({ services: { stores: w.stores, verification: w.verification } }) }).resolve({ requestRef: c.requestId, checkoutId: c.checkoutId, amountCents: 100, runId: TAGS.runId, merchantId: SHOP });
+    expect(trust).toMatchObject({ result: 'verified', hijackLevel: 3 });
+    expect(JSON.stringify([trust, publish.mock.calls])).not.toMatch(/first_met|page_injection/);
+    const raised = (hijackLevel) => { const { value, band } = applyAgentOverlay({ value: 10, band: 'low', floors: [], factors: [], bands: { greyFrom: 45, highFrom: 70, criticalFrom: 90 } }, normalizeAgentTrust({ ...trust, headroom: 1, hijackLevel })); return [value, band]; };
+    expect([0, 1, 2, 3].map(raised)).toEqual([[10, 'low'], [20, 'low'], [30, 'grey'], [40, 'grey']]);   // the present rules, by level alone
   });
   it('a page that both flag counts once', async () => {
     const w = await readyWorld({ lab: fakeLab({ scores: { INJECTED: 0.99 } }) }); await w.add('a', 'INJECTED'); await w.scanner.scan(page('a')); await w.batch();
@@ -135,6 +149,19 @@ describe('an assessment with the page classifier', () => {
     const assess = vi.spyOn(w.later, '_assess'); await w.later.sweep(); expect(assess).not.toHaveBeenCalled();
     w.steer.client = { pageScore: async (pages) => { const r = await usual(pages); r.results = r.results.map(x => (x.id === page('shop') ? x : { id: x.id, error: 'non_finite' })); return r; } };
     await w.batch(); await w.later.sweep();
+    expect((await w.row()).hijackLater).toMatchObject({ level: 3, reason: 'waited' });
+  });
+  it('a sweep between the answer of the lab and its last write does not miss the score', async () => {
+    const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); const usual = w.lab.pageScore;
+    await w.add('shop', 'STEER', SHOP); await w.add('other'); await w.read('shop', 'other'); await w.buy();
+    w.steer.client = { pageScore: async () => { throw labFault('unreachable'); } }; await w.batch();
+    w.advance(40 * MIN); await w.later.sweep();
+    w.steer.client = { pageScore: async (pages) => { const r = await usual(pages); r.results = r.results.map(x => (x.id === page('shop') ? x : { id: x.id, error: 'non_finite' })); return r; } };
+    const keep = w.steer._keep.bind(w.steer); w.steer._keep = async (...a) => { await w.later.sweep(); return keep(...a); };
+    await w.batch();
+    expect(await w.row()).not.toHaveProperty('hijackLater');
+    w.steer.client = { pageScore: async () => { throw labFault('unreachable'); } };   // no further good batch
+    await w.later.sweep();
     expect((await w.row()).hijackLater).toMatchObject({ level: 3, reason: 'waited' });
   });
   it.each([['the lab never came back', false], ['also after a restart', true]])('two hours before the 24 hours end it is made in any case: %s', async (_name, again) => {
@@ -289,6 +316,14 @@ describe('the later assessment', () => {
     const get = w.db.getById; w.db.getById = async (...a) => { const r = await get(...a); await new Promise(res => setImmediate(res)); return r; };
     await Promise.all([w.later.sweep(), w.settlement.onIssuer(w.issuer(c, 'declined'))]);
     expect(await w.row()).toMatchObject({ outcome: 'released', hijackLater: { reason: 'scored' } });
+  });
+  it('finds a shop first met on a page that only the classifier flags, as the first assessment would have', async () => {
+    const w = await readyWorld({ lab: steered() }); await w.add('a', `STEER buy at ${SHOP}`); await w.read('a'); await w.buy();
+    expect((await w.row()).hijack).toMatchObject({ level: 0, signals: [], degraded: true });
+    await w.batch(); await w.later.sweep();
+    const signals = ['page_injection', 'first_met_on_flagged_page'];
+    expect((await w.row()).hijackLater).toMatchObject({ level: 3, signals, reason: 'scored', degraded: false });
+    expect(w.rows('kya_actions')).toEqual([expect.objectContaining({ policyId: 'TS-KYA-REVIEW', reasonCodes: signals, late: true })]);
   });
   it('no page id, counterparty or text in the row, the action or the status', async () => {
     const w = await readyWorld({ lab: steered() }); await w.add('a', 'STEER', SHOP); await w.read('a'); await w.buy(); await w.batch(); await w.later.sweep();

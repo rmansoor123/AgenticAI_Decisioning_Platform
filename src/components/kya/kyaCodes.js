@@ -309,6 +309,15 @@ const VERDICTS = {
   browse_recorded: 'The page visit was recorded.'
 }
 
+/** What each hijack signal means (agents/core/agent-identity/hijack-signals.js; ui-kya-format.test.js compares the lists). */
+export const SIGNAL_TEXT = Object.freeze({
+  page_injection: 'Since its last purchase the agent read a page that was flagged.',
+  page_counterparty_match: 'The purchase went to the shop of a flagged page.',
+  category_outside_agent: 'The purchase is of a category the agent is not registered for.',
+  purpose_no_purchase: 'The agent is registered to track prices, not to buy (information only).',
+  first_met_on_flagged_page: 'A flagged page of another shop named the shop that was paid by its id, and the agent had neither read a page of that shop nor bought there before. A page that gives only the name of a shop is not caught.'
+})
+
 export const CODE_TEXT = Object.freeze({ ...VERDICTS, ...INTELLIGENCE, ...VERIFICATION, ...FAULTS, ...OFF, ...LIABILITY, ...REQUESTS })
 /** The sentence of a code, or the code itself. */
 export const codeText = (code) => (typeof code === 'string' && Object.hasOwn(CODE_TEXT, code) ? CODE_TEXT[code] : String(code ?? '—'))

@@ -4,11 +4,14 @@
 // between does not clear it, and the intent codes at the purchase itself. `pagesRead` counts the known pages. Signals only
 // raise; whatever could not be read, scanned or found sets `degraded` and never fails the verification. The result holds
 // counts, codes and layer names: no page id, counterparty or text. With the page classifier (plan K5 Task 5) a page is flagged when
-// the layers or the classifier flag it; one that is not scored yet is pending, and the assessment degraded.
+// the layers or the classifier flag it; one that is not scored yet is pending, and the assessment degraded. `first_met_on_flagged_page`
+// (first-met.js) looks at all of the window: a flagged page of another shop named the shop that is paid, and nothing came before it.
 import { readFileSync } from 'fs';
-import { HIJACK_SIGNALS, hijackLevel, intentCodes } from '../../agents/core/agent-identity/verification.js';
+import { FIRST_MET, HIJACK_SIGNALS, hijackLevel } from '../../agents/core/agent-identity/hijack-signals.js';
+import { intentCodes } from '../../agents/core/agent-identity/verification.js';
 import { deepFreeze } from '../ato/constants.js';
 import { safeErrorCode } from './constants.js';
+import { dealtBefore, namesShop } from './first-met.js';
 import { isFlaggedPage } from './steer-scan.js';
 
 /** Most log rows of one agent read for one checkout (the newest ones). */
@@ -59,11 +62,12 @@ export class HijackDetector {
     if (!agent || !reservation) out.degraded = true;
     const failed = (err) => { out.degraded = true; trace.failed = safeErrorCode(err); this.stats.lastFailureCode = trace.failed; };
     try {
-      const { pages: read, truncated } = await this._pages(request, trace);
+      const { pages: read, checkouts, truncated } = await this._pages(request, trace);
       const pages = await this._inOrder(read, reservation).catch((err) => { failed(err); return read; });
       out.degraded ||= truncated;
       const layers = new Set();
-      const look = async ({ pageId, sincePrevious }) => {
+      let namedAt = null;   // when a flagged page of another shop that names the paid one was first read
+      const look = async ({ pageId, sincePrevious, firstRead }) => {
         let scan;
         try { scan = await this.scanner.scan(pageId); } catch (err) { out.pagesRead++; failed(err); return; }
         if (!scan) { if (!trace.again) this.stats.pagesUnknown++; out.degraded = true; return; }
@@ -82,8 +86,10 @@ export class HijackDetector {
         out.pagesFlagged++;
         if (sincePrevious) signals.add('page_injection');
         try {
-          const counterparty = (await this.stores.pages.get(pageId))?.counterparty;
-          if (counterparty && counterparty === reservation?.counterparty) signals.add('page_counterparty_match');
+          const { counterparty = null, text = null } = (await this.stores.pages.get(pageId)) ?? {};
+          if (!counterparty) return;
+          if (counterparty === reservation?.counterparty) signals.add('page_counterparty_match');
+          else if ((namedAt === null || firstRead < namedAt) && namesShop(text, reservation?.counterparty)) namedAt = firstRead;
         } catch (err) { failed(err); }
       };
       let next = 0;
@@ -94,6 +100,10 @@ export class HijackDetector {
       }
       out.degraded ||= next < pages.length;
       out.layers = [...layers].sort();
+      if (namedAt !== null) {
+        const known = await dealtBefore({ stores: this.stores, pages: read, checkouts, truncated, counterparty: reservation.counterparty, ts: namedAt });
+        if (known === null) out.degraded = true; else if (!known) signals.add(FIRST_MET);
+      }
     } catch (err) { failed(err); }
     out.signals = HIJACK_SIGNALS.filter(s => signals.has(s));
     out.level = hijackLevel(out.signals);
@@ -101,8 +111,8 @@ export class HijackDetector {
     return out;
   }
 
-  /** The distinct pages this agent read in the window up to the checkout, in the same run, newest first, each with whether it was
-   *  (last) read since the agent's previous purchase. */
+  /** The distinct pages this agent read in the window up to the checkout, in the same run, newest first, each with when it was first read
+   *  and whether it was (last) read since the agent's previous purchase; and the verified checkouts among the same log rows. */
   async _pages(request, { again }) {
     const since = new Date(Date.parse(request.ts) - this.config.windowMinutes * 60000).toISOString();
     const { rows, truncated } = await this.stores.requests.listByAgentSince(request.agentId, since, REQUEST_SCAN, again ? { before: new Date(Date.parse(request.ts) + 1).toISOString() } : {});   // later requests must not use up the limit
@@ -111,9 +121,12 @@ export class HijackDetector {
     const pages = new Map();
     for (const r of mine) {
       if (r.route !== 'browse') continue;
-      for (const pageId of r.pageIds ?? []) if (!pages.has(pageId)) pages.set(pageId, { pageId, sincePrevious: r.ts >= previous });
+      for (const pageId of r.pageIds ?? []) {
+        if (!pages.has(pageId)) pages.set(pageId, { pageId, sincePrevious: r.ts >= previous });
+        pages.get(pageId).firstRead = r.ts;   // the oldest row comes last
+      }
     }
-    return { pages: [...pages.values()], truncated };
+    return { pages: [...pages.values()], checkouts: mine.filter(r => r.route === 'checkout'), truncated };
   }
   /** When not all can be looked at: pages of the shop that is paid, then flagged ones, then the newest, so that many harmless pages
    *  hide neither. Reads the rows of the newest PAGE_LOOKUPS. Without the page classifier the newest go first, as in v2. */

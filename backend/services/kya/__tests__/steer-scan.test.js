@@ -210,6 +210,14 @@ describe('what goes wrong', () => {
     await w.batch();
     expect(w.lab.batches).toHaveLength(1);
   });
+  it('a batch counts as written after its scores are, also when a later page of it could not be', async () => {
+    const w = steerWorld(); for (const n of ['a', 'b']) { await w.addPage(n); await w.scanner.scan(page(n)); }
+    const update = w.db.update; const during = []; let n = 0;
+    w.db.update = async (...a) => { during.push([w.steer.good, w.steer.written]); if (++n === 2) throw labFault('ECONNREFUSED'); return update(...a); };
+    await w.batch();
+    expect(during).toEqual([[1, 0], [1, 0]]);
+    expect([w.steer.written, w.steer.status().scored]).toEqual([1, 1]);
+  });
   it('after stop nothing is started or stored', async () => {
     const w = steerWorld(); let release;
     w.lab.answer = () => new Promise((r) => { release = r; });
@@ -423,6 +431,14 @@ describe('pages that failed before', () => {
     }
     const gaps = asked.slice(1).map((t, i) => (t - asked[i]) / MIN);
     expect(gaps).toHaveLength(2); expect(gaps[0]).toBeLessThan(20); expect(gaps[1]).toBeGreaterThanOrEqual(60);
+  });
+  it.each([['page_score_busy', 0], ['no_model', 0], ['page_score_timeout', 60]])('their hour of rest needs a failure that they may have caused: %s, %i minutes', async (code, minutes) => {
+    const w = steerWorld(); await w.addPage('blamed'); await w.scanner.scan(page('blamed'));
+    w.lab.answer = () => { throw labFault('model_unavailable'); }; await w.batch();
+    w.advance(FAILED_FOR_MS); await w.scanner.scan(page('blamed'));
+    w.lab.answer = () => { throw labFault(code); }; await w.batch();
+    expect(w.lab.batches).toHaveLength(2);
+    expect(Math.max(0, w.steer.restUntil - w.clock())).toBe(minutes * MIN);
   });
 });
 

@@ -2244,6 +2244,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Evidence:
     - The page and purchase simulator, its texts and the detector share one team; the measured precision says nothing about real traffic.
     - A hijacked agent that buys from a page it read, in its usual category, is caught only through the page text. Paraphrased or non-English injections are likely missed by the rules layer.
+    - Signal `first_met_on_flagged_page` (K5, `first-met.js`): a flagged page of another shop holds the paid shop's counterparty id, and the agent had not dealt with that shop before in the window. A page that names a shop only by its display name is not caught.
     - A purchase in between clears the "pages since the last checkout" window.
     - With a partial similarity outage, a page on which the rules are certain counts as scanned and an unflagged one does not. A live simulator run made during such an outage must not be used: check similarity before and after a run.
     - **K1 check time:** p95 10.7 ms at speed 20 against a target of 10 ms (missed).

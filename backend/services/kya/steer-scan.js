@@ -7,6 +7,7 @@
 //   spoilt  the pages of its smallest failed batch, one of which is bad; a page leaves it when it is scored, put aside or in doubt
 //   lost    how often this lane met `unreachable` since its last result. The first one of a batch of several pages halves nothing
 // good      batches with a result since the start; never reset
+// written   the same, counted once their scores are on the rows: whoever looks for new scores (later-assessment.js) compares this one
 // doubt     on a queued page: `good` when it failed alone and the machine may be the cause. When `good` has grown it is asked again, alone or with
 //           other such pages; a second failure alone puts it aside (`failedPages`, 10 minutes). It goes when the page leaves the queue
 import { textHashOf } from './page-scan.js';
@@ -38,8 +39,8 @@ const MAYBE_A_PAGE = new Set(['admission_refused', 'unreachable']);
 const SILENT_MS = 30 * 60000;
 /** Of the places in a batch one in four goes to a page that no checkout waits for. */
 const OTHERS_EVERY = 4;
-/** One turn in four goes to pages that failed before: one may have been blamed by mistake. After a turn that failed again they have none
- *  for an hour, because really bad ones would take the time of the others. */
+/** One turn in four goes to pages that failed before: one may have been blamed by mistake. After a turn that failed again, by what
+ *  pages may cause, they have none for an hour, because really bad ones would take the time of the others. */
 const FAILED_EVERY = 4;
 const FAILED_REST_MS = 60 * 60000;
 /** A page code that is final for this text and head. It is stored on the row, so that no restart asks again. */
@@ -90,6 +91,7 @@ export class SteerScanner {
     this.lanes = Object.fromEntries(['newest', 'oldest', 'doubted', 'failed'].map(k => [k, { name: k, size: MAX_BATCH_PAGES, spoilt: [], lost: 0 }]));
     this.last = null; this.turned = false; this.turns = 0; this.restUntil = 0; this.picks = 0;
     this.good = 0;                       // batches with a result
+    this.written = 0;                    // batches whose results were stored, as far as that went
     this.failingSince = null;            // the first failure after the last batch with a result
     this.answeringSince = Infinity;      // since when batches get a result, or a plain "no head"; Infinity while the lab is away or fails
     this.waiting = () => new Set();
@@ -158,17 +160,19 @@ export class SteerScanner {
       if (this.stats.failed === failedBefore) this.stats.lastFailureCode = null;
       const at = new Date(this.clock()).toISOString();
       this.stats.lastBatch = { at, pages: pages.length, windows: pages.reduce((n, p) => n + p.windows, 0), ms: this.clock() - startedAt };
-      for (const [i, r] of results.entries()) {
-        if (this.stopped) return;
-        if (r.code) this._fail(pages[i], r.code);
-        if (!r.code || r.code === FINAL) await this._keep(pages[i], r, at);
-      }
+      try {
+        for (const [i, r] of results.entries()) {
+          if (this.stopped) return;
+          if (r.code) this._fail(pages[i], r.code);
+          if (!r.code || r.code === FINAL) await this._keep(pages[i], r, at);
+        }
+      } finally { this.written++; }   // also when one could not be stored: the scores before it are there
       this.waitMs = 0;
     } catch (err) {
       const code = safeErrorCode(err);
       this.stats.lastFailureCode = code;
-      if (err.lab && lane === this.lanes.failed) this.restUntil = this.clock() + FAILED_REST_MS;
       const pagesDidIt = err.lab && !NOT_THE_PAGES.has(code);
+      if (pagesDidIt && lane === this.lanes.failed) this.restUntil = this.clock() + FAILED_REST_MS;
       if (pagesDidIt) this._narrow(lane, pages, code);
       this.waitMs = pagesDidIt && !MAYBE_A_PAGE.has(code) ? 0 : Math.min(this.waitMs ? this.waitMs * 2 : RETRY_MIN_MS, RETRY_MAX_MS);
       this.retryAt = this.clock() + (this.waitMs || RETRY_MIN_MS);

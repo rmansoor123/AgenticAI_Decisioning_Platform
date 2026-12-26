@@ -6,6 +6,8 @@ import { KYA_POLICY_IDS } from '../policies/kya-pack.js';
 import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge, headroomText, hijackText, outcomeText, verificationsPath, DECISION_TEXT, HIJACK_NOTE, SHADOW_NOTE, KYA_POLICIES, policyModeNote } from '../../../../src/components/kya/kyaFormat.js';
 import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
 import { KYA_CODES } from '../public-codes.js';
+import { SIGNAL_TEXT } from '../../../../src/components/kya/kyaCodes.js';
+import { HIJACK_SIGNALS } from '../../../agents/core/agent-identity/hijack-signals.js';
 import { MANDATE_VIEW_STATUSES } from '../views.js';
 import { KEY_STATUSES } from '../../../agents/core/agent-identity/key-status.js';
 
@@ -100,6 +102,10 @@ describe('KYA UI helpers', () => {
     expect([headroomText(0.256), headroomText(0), headroomText(null)]).toEqual(['26 %', '0 %', '—']);
     expect([outcomeText({ outcome: 'settled' }), outcomeText({ outcome: null, reservationId: 'KRS-A' }), outcomeText({ outcome: null, reservationId: null })]).toEqual(['settled', 'open', '—']);
     expect(Object.keys(DECISION_TEXT)).toEqual(['submit', 'refuse', 'confirm', 'duplicate']);
+  });
+  it('every hijack signal has a sentence, and no other', () => {
+    expect(Object.keys(SIGNAL_TEXT)).toEqual([...HIJACK_SIGNALS]);
+    for (const t of Object.values(SIGNAL_TEXT)) expect(t).toMatch(/^[A-Z].{30,}\.$/);
   });
   it('the policy note follows the modes the server gives; without all four it claims nothing', () => {
     expect([...KYA_POLICIES].sort()).toEqual(Object.values(KYA_POLICY_IDS).sort());

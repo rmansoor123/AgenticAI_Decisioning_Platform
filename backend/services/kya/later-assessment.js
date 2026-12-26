@@ -28,7 +28,7 @@ export class LaterAssessments {
   constructor({ stores, hijack, steer, executor, config, withLock, clock = Date.now }) {
     Object.assign(this, { stores, hijack, steer, executor, config, withLock, clock });
     this.stats = { scored: 0, waited: 0, raised: 0, expired: 0, dropped: 0, truncated: 0, failed: 0, lastFailureCode: null };
-    this.waiting = new Map();   // verification id -> { ts, madeAt, pages: Set of page ids, or null while not known, busy, triedAt, seen: `good` of the scanner at the last look }
+    this.waiting = new Map();   // verification id -> { ts, madeAt, pages: Set of page ids, or null while not known, busy, triedAt, seen: `written` of the scanner at the last look }
     this.loaded = false;
     steer.waiting = () => new Set([...this.waiting.values()].flatMap(e => [...(e.pages ?? [])]));
   }
@@ -55,12 +55,12 @@ export class LaterAssessments {
         continue;
       }
       const waited = started - entry.ts >= LAST_CALL_MS || started - Math.max(entry.madeAt, this.steer.answeringSince) >= WAIT_MS;
-      const { good } = this.steer;   // new results since the last look?
-      const early = !waited && started - entry.madeAt >= WAIT_MS && entry.seen !== good;
+      const { written } = this.steer;   // new results since the last look?
+      const early = !waited && started - entry.madeAt >= WAIT_MS && entry.seen !== written;
       if (!waited && !early && entry.pages && [...entry.pages].some(p => this.steer.isOpen(p))) continue;
       entry.busy = true;
       entry.triedAt = started;
-      const work = this._assess(id, entry, { waited, early }).then(() => { if (early) entry.seen = good; }).finally(() => { entry.busy = false; });
+      const work = this._assess(id, entry, { waited, early }).then(() => { if (early) entry.seen = written; }).finally(() => { entry.busy = false; });
       try { await withTimeout(work, ONE_TIMEOUT_MS, 'verification_timeout'); } catch (err) { this._failed(err); }
     }
   }
