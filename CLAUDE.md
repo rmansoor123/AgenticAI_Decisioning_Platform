@@ -2609,5 +2609,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | honest sellers with a note | 5.8 % (3.4-8.4) | - |
 
   **The honest figure follows from an assumption:** 1 in 6 joint-account families has a blocked member; above a share of 34.4 % (28.6-43.3) the target is missed. Every honest seller with a joint account of a blocked relative is linked (10 of 10). The rules cannot tell the two apart, a person has to.
+- **Live run `S5071C_20261226`** (10 invented sellers `SLR-S5071-41..50`, marked `simulated`, agents on the local model `qwen2.5:7b`): all 9 expected link answers and the change of details of #49 came out as planned; the 144 sellers of before were unchanged but for `linkAssessment`. The local model is slow with three at a time (268–445 s a seller).
+- **Older gap seen there, open:** a model plans the checks. It left out `verify_identity` for #42, whose decision then became APPROVE and the seller ACTIVE: POL-002 looks only at a check that ran and failed, not at one that is missing. The honest decision said REVIEW.
 - **Known limits:** missed are the letter O for a zero, the same number stated under another country, and whoever changes everything; a US SSN and an EIN with the same digits count as equal; details behind a crowd give a note only.
 - **Seeds:** 5301–5306 are spent. Never run `--development` again; changed rules need new seeds. 5201–5206 stay held out for S3.
