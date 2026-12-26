@@ -56,7 +56,7 @@ const codeOf = (promise) => promise.then(() => 'no error', e => e.code);
 /** What Task 4 does for one seller. */
 async function linksFor(id, simulated = false) {
   const own = await store.ownOf(id);
-  const counts = await store.countsOf(own, { simulated });
+  const counts = await store.countsOf(own, { simulated, sellerId: id });
   return linksOf({ sellerId: id, simulated, own, counts, others: await store.othersSharing(id, { simulated, own, counts }) });
 }
 
@@ -112,7 +112,7 @@ describe('countsOf and othersSharing', () => {
   it('count the sellers of the same world, this one included', async () => {
     await put('SLR1', ['email:1', 'phone:1']); await put('SLR2', ['email:1']); await put('SLR3', ['email:1'], { simulated: true });
     const own = await store.ownOf('SLR1');
-    expect(await store.countsOf(own, REAL)).toEqual([{ ...print('email:1'), count: 2 }, { ...print('phone:1'), count: 1 }]);
+    expect(await store.countsOf(own, { ...REAL, sellerId: 'SLR1' })).toEqual([{ ...print('email:1'), count: 2 }, { ...print('phone:1'), count: 1 }]);
     expect((await store.othersSharing('SLR1', REAL)).map(o => o.sellerId)).toEqual(['SLR2']);
     expect(await codeOf(store.othersSharing('SLR1', { simulated: true }))).toBe('mixed_worlds');
   });
@@ -124,26 +124,54 @@ describe('countsOf and othersSharing', () => {
   });
   it('load no row of a crowd value, but every value of a seller below the limit', async () => {
     for (let i = 0; i < 12; i++) await put(`SLR${i}`, ['bankAccount:1', ...(i < 6 ? ['ip:1'] : []), ...(i < 2 ? ['email:1', 'phone:1'] : [])]);
-    const load = async (id) => { asked.length = 0; const r = await linksFor(id); return [r, asked.find(a => a.sql.includes('JOIN'))]; };
+    const load = async (id) => { asked.length = 0; const r = await linksFor(id); return [r, asked.find(a => a.sql.includes('AS known'))]; };
     const [r, statement] = await load('SLR0');
-    expect(r.crowds).toEqual([{ kind: 'bankAccount', count: 12 }, { kind: 'ip', count: 6 }]);
+    expect(r.crowds).toEqual([{ kind: 'bankAccount', count: 12, reason: null }, { kind: 'ip', count: 6, reason: null }]);
     expect(r.links).toMatchObject([{ sellerId: 'SLR1', strength: 'strong', kinds: ['email', 'phone'] }]);
     expect(statement.params.filter(p => ['bankAccount', 'ip', 'email', 'phone'].includes(p))).toEqual(['email', 'phone']);
-    expect(await load('SLR11')).toEqual([{ links: [], crowds: [{ kind: 'bankAccount', count: 12 }] }, undefined]);
+    expect(await load('SLR11')).toEqual([{ links: [], crowds: [{ kind: 'bankAccount', count: 12, reason: null }] }, undefined]);
   });
   it('own and counts that were read before are not read again; incomplete ones are refused', async () => {
     await put('SLR1', ['email:1']); await put('SLR2', ['email:1']);
     const own = await store.ownOf('SLR1');
-    const counts = await store.countsOf(own, REAL);
+    const counts = await store.countsOf(own, { ...REAL, sellerId: 'SLR1' });
     asked.length = 0;
     expect(await store.othersSharing('SLR1', { ...REAL, own, counts })).toHaveLength(1);
     expect(asked).toHaveLength(1);
     expect(await codeOf(store.othersSharing('SLR1', { ...REAL, own, counts: [] }))).toBe('input_invalid');
   });
+  it('say for strong kinds whether another seller with the value is blocked, by the rule of the onboarding', async () => {
+    const cases = [[{ status: 'BLOCKED' }, true], [{ blockedBefore: true }, true], [{}, false], [{ status: null }, false], [{ blockedBefore: false }, false], [{ blockedBefore: 'true' }, false], [{ blockedBefore: 1 }, false], [{ status: 'blocked' }, false]];
+    await put('SLR1', ['taxId:1', 'email:1'], { status: 'BLOCKED' });
+    for (const [data, blocked] of cases) {
+      await put('SLR2', ['taxId:1', 'email:1'], data);
+      expect(await store.countsOf(await store.ownOf('SLR1'), { ...REAL, sellerId: 'SLR1' })).toEqual([{ ...print('email:1'), count: 2 }, { ...print('taxId:1'), count: 2, blocked }]);
+      expect((await store.othersSharing('SLR1', REAL))[0].blocked).toBe(blocked);
+    }
+    await put('SLR3', ['taxId:1'], { status: 'BLOCKED', simulated: true });
+    expect((await store.countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' }))[0].blocked).toBe(false);
+  });
+  it('ten junk sign-ups do not hide the blocked seller', async () => {
+    await put('SLR1', ['taxId:1'], { status: 'BLOCKED' });
+    for (let i = 2; i <= 12; i++) await put(`SLR${i}`, ['taxId:1']);
+    const r = await linksFor('SLR2');
+    expect(r).toEqual({ links: [], crowds: [{ kind: 'taxId', count: 12, reason: 'crowd_with_blocked' }] });
+    const group = await groupOf({ sellerId: 'SLR2', ...REAL, neighbours: store.neighbours });
+    expect([group.status, group.members, blockedLinkOf({ ...r, group })]).toEqual(['done', [], 'near_blocked']);
+    expect((await linksFor('SLR1')).crowds).toEqual([{ kind: 'taxId', count: 12, reason: null }]);
+  });
+  it('a crowd with a seller that is gone cannot be judged, unless a blocked one is there anyway', async () => {
+    await put('SLR1', ['taxId:1']); await put('SLR2', ['taxId:1']); await put('SLR3', ['taxId:1'], { status: 'BLOCKED' });
+    const counts = () => store.countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' });
+    sqlite.exec("DELETE FROM sellers WHERE seller_id = 'SLR2'");
+    expect((await counts())[0].blocked).toBe(true);
+    seller('SLR3');
+    expect(await codeOf(counts())).toBe('seller_missing');
+  });
   it('a value that is not stored has no count', async () => {
-    expect(await codeOf(store.countsOf(prints('email:1'), REAL))).toBe('not_the_query');
-    expect(await store.countsOf([], REAL)).toEqual([]);
-    expect(await codeOf(store.countsOf([], {}))).toBe('input_invalid');
+    expect(await codeOf(store.countsOf(prints('email:1'), { ...REAL, sellerId: 'SLR1' }))).toBe('not_the_query');
+    expect(await store.countsOf([], { ...REAL, sellerId: 'SLR1' })).toEqual([]);
+    for (const options of [undefined, {}, REAL, { sellerId: 'SLR1' }]) expect(await codeOf(store.countsOf([], options))).toBe('input_invalid');
   });
   it('a seller without details has no others and costs one statement', async () => {
     expect(await store.othersSharing('SLR1', REAL)).toEqual([]);
@@ -161,7 +189,7 @@ describe('details that were changed since', () => {
     expect(await store.neighbours(['SLR2'])).toEqual([{ from: 'SLR2', ...links[0] }]);
     const group = await groupOf({ sellerId: 'SLR2', ...REAL, neighbours: store.neighbours });
     expect(group.members).toMatchObject([{ sellerId: 'SLR1', via: { current: false } }]);
-    expect(blockedLinkOf({ links, group })).toBe('linked_to_blocked');
+    expect(blockedLinkOf({ links, group, crowds: [] })).toBe('linked_to_blocked');
   });
 });
 
@@ -180,7 +208,7 @@ describe('neighbours', () => {
     for (let i = 0; i < 12; i++) await put(`SLR${i}`, ['bankAccount:1', ...(i < 2 ? ['taxId:1'] : [])]);
     asked.length = 0;
     expect(await store.neighbours(['SLR0', 'SLR5'])).toMatchObject([{ from: 'SLR0', sellerId: 'SLR1', kinds: ['taxId'] }]);
-    expect(asked.find(q => q.sql.includes('JOIN')).params.slice(1, -1)).toEqual(['taxId', print('taxId:1').fingerprint]);
+    expect(asked.find(q => q.sql.includes('AS known')).params.slice(1, -1)).toEqual(['taxId', print('taxId:1').fingerprint]);
   });
 
   it('agrees with the way for one seller, and groups with a walk over all links, on random worlds', async () => {
@@ -215,7 +243,7 @@ describe('answers that are no answer', () => {
     save: (s) => s.saveFingerprints('SLR1', prints('email:1'), { ...REAL, at: T1 }),
     delete: (s) => s.deleteFingerprints('SLR1'),
     own: (s) => s.ownOf('SLR1'),
-    counts: (s) => s.countsOf(prints('email:1'), REAL),
+    counts: (s) => s.countsOf(prints('email:1'), { ...REAL, sellerId: 'SLR1' }),
     others: (s) => s.othersSharing('SLR1', { ...REAL, own: prints('email:1'), counts: [{ ...print('email:1'), count: 2 }] }),
     neighbours: (s) => s.neighbours(['SLR1']),
   };
@@ -244,6 +272,14 @@ describe('answers that are no answer', () => {
     for (const column of ['known', 'status', 'blocked_before']) { const row = held(); delete row[column]; expect(await codeOf(calls.others(answering(async () => [row])))).toBe('not_the_query'); }
     expect(await codeOf(calls.neighbours(answering(async () => [held({ holders: '2' })])))).toBe('not_the_query');
     expect(await codeOf(calls.counts(answering(async () => [{ ...print('email:1'), sellers: '2' }])))).toBe('not_the_query');
+  });
+  it('the answer about blocked sellers in a crowd must be whole', async () => {
+    const count = { ...print('taxId:1'), sellers: 12 };
+    const ask = (second) => codeOf(answering(async (sql) => (sql.includes('JOIN') ? second : [count])).countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' }));
+    const good = { ...print('taxId:1'), blocked: 0, missing: 0 };
+    expect(await ask([good])).toBe('no error');
+    for (const second of [[], null, [{ ...good, blocked: null }], [{ ...good, missing: undefined }], [{ ...good, ...print('taxId:2') }], [count]]) expect(await ask(second)).toBe('not_the_query');
+    expect(await ask([good, good])).toBe('cut_off');
   });
   it('an answer that was cut off is refused; the last whole one is taken', async () => {
     const many = (n, over) => Array.from({ length: n }, (_, i) => held({ ...print(`email:${i}`), ...over }));

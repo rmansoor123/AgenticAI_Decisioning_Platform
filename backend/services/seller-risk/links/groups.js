@@ -1,6 +1,6 @@
 // backend/services/seller-risk/links/groups.js — the sellers around one seller, over strong links only (plan S2 Task 3). Pure but for the
 // `neighbours` function it is given. Whole steps are taken one after the other, so the order of the answers does not matter.
-import { byText, harmlessReasonOf, isKind, isText, orderedKinds, strengthOf } from './rules.js';
+import { byText, harmlessReasonsOf, isKind, isText, orderedKinds, strengthOf } from './rules.js';
 
 export const MAX_STEPS = 3;
 /** The seller itself included. */
@@ -23,18 +23,18 @@ function stepOf(rows, step, visited, simulated) {
     if (strength !== 'strong' || world !== simulated || visited.has(sellerId)) continue;
     const held = found.get(sellerId);
     let via = { from, kinds, current };
-    if (held && from === held.from) via = { from, kinds: [...held.kinds, ...kinds], current: held.current || current };
+    if (held && from === held.from) via = { from, kinds: orderedKinds([...held.kinds, ...kinds]), current: held.current || current };
     else if (held && byText(held.from, from) < 0) via = held;
     found.set(sellerId, { ...via, blocked: blocked || Boolean(held?.blocked) });
   }
   return [...found].sort(([a], [b]) => byText(a, b))
-    .map(([sellerId, { from, kinds, blocked, current }]) => ({ sellerId, step, blocked, via: { sellerId: from, kinds: orderedKinds(kinds), reason: harmlessReasonOf(kinds), current } }));
+    .map(([sellerId, { from, kinds, blocked, current }]) => ({ sellerId, step, blocked, via: { sellerId: from, kinds: orderedKinds(kinds), reasons: harmlessReasonsOf(kinds), current } }));
 }
 
 /**
  * @param {object} input simulated: whether the seller is a simulated one (must be stated); neighbours(ids): the links of these sellers,
  *   each as linksOf makes it plus `from`, the seller of `ids` it starts at. Possible links and the other world are passed over.
- * @returns {Promise<{ status: 'done'|'unavailable', members: { sellerId, step, blocked, via: { sellerId, kinds, reason, current } }[], steps: number,
+ * @returns {Promise<{ status: 'done'|'unavailable', members: { sellerId, step, blocked, via: { sellerId, kinds, reasons, current } }[], steps: number,
  *   tooLarge: boolean, nearestBlocked: number|null }>} members without the seller itself; steps: the furthest step with a member, and at
  *   MAX_STEPS the group may go on; tooLarge: members holds only the whole steps before the limit was passed; nearestBlocked: the step
  *   of the nearest blocked seller, also in the step that was too large. Never rejects.

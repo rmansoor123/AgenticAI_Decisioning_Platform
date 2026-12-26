@@ -2,7 +2,7 @@
 // pair of values and knows the strengths from its own list.
 import { describe, it, expect } from 'vitest';
 import { createRng } from '../../../ato/simulator/rng.js';
-import { linksOf, blockedLinkOf, strengthOf, harmlessReasonOf, HARMLESS_REASONS, CROWD_LIMIT, WEAK_CROWD_LIMIT } from '../rules.js';
+import { linksOf, blockedLinkOf, strengthOf, harmlessReasonsOf, HARMLESS_REASONS, CROWD_LIMIT, WEAK_CROWD_LIMIT } from '../rules.js';
 
 const STRONG = ['taxId', 'bankAccount', 'document', 'register'];
 const MEDIUM = ['email', 'phone'];
@@ -11,9 +11,11 @@ const ALL = [...STRONG, ...MEDIUM, ...WEAK];
 
 const print = (text) => { const [kind, value = 'a'] = text.split(':'); return { kind, fingerprint: `${kind}-${value}` }; };
 const other = (sellerId, prints, over = {}) => ({ sellerId, simulated: false, blocked: false, fingerprints: prints.map(print), ...over });
-/** Counts of 2 for every own value unless stated. */
-const ask = (own, others, { counts = {}, ...over } = {}) => linksOf({
-  sellerId: 'S0', simulated: false, own: own.map(print), others, counts: own.map(t => ({ ...print(t), count: counts[t] ?? 2 })), ...over,
+/** With `blocked` for strong kinds, as the store answers. */
+const countOf = (p, count, blocked = false) => ({ ...p, count, ...(STRONG.includes(p.kind) ? { blocked } : {}) });
+/** Counts of 2 for every own value unless stated; `infamous`: values that a blocked seller has too. */
+const ask = (own, others, { counts = {}, infamous = [], ...over } = {}) => linksOf({
+  sellerId: 'S0', simulated: false, own: own.map(print), others, counts: own.map(t => countOf(print(t), counts[t] ?? 2, infamous.includes(t))), ...over,
 });
 const strengthFor = (kinds) => ask(kinds, [other('S1', kinds)]).links[0]?.strength ?? null;
 
@@ -52,7 +54,7 @@ describe('crowd rule', () => {
     expect([CROWD_LIMIT, WEAK_CROWD_LIMIT]).toEqual([10, 5]);
     for (const k of [...STRONG, ...MEDIUM]) {
       expect(ask([k], [other('S1', [k])], { counts: { [k]: 10 } })).toMatchObject({ links: [{ sellerId: 'S1' }], crowds: [] });
-      expect(ask([k], [other('S1', [k])], { counts: { [k]: 11 } })).toEqual({ links: [], crowds: [{ kind: k, count: 11 }] });
+      expect(ask([k], [other('S1', [k])], { counts: { [k]: 11 } })).toEqual({ links: [], crowds: [{ kind: k, count: 11, reason: null }] });
     }
     for (const k of WEAK) {
       expect(ask([k, 'email'], [other('S1', [k, 'email'])], { counts: { [k]: 5 } })).toMatchObject({ links: [{ kinds: ['email', k] }], crowds: [] });
@@ -72,8 +74,40 @@ describe('crowd rule', () => {
 
   it('a count that is behind the sellers in the list is not believed', () => {
     const many = Array.from({ length: 10 }, (_, i) => other(`S${i + 1}`, ['taxId']));
-    expect(ask(['taxId'], many)).toEqual({ links: [], crowds: [{ kind: 'taxId', count: 11 }] });
+    expect(ask(['taxId'], many)).toEqual({ links: [], crowds: [{ kind: 'taxId', count: 11, reason: null }] });
     expect(ask(['taxId'], many.slice(1)).links).toHaveLength(9);
+  });
+});
+
+describe('a crowd cannot hide a blocked seller', () => {
+  it('a strong crowd with a blocked seller is a note, without a link and without ids', () => {
+    for (const k of STRONG) {
+      const r = ask([k], [], { counts: { [k]: 11 }, infamous: [k] });
+      expect(r).toEqual({ links: [], crowds: [{ kind: k, count: 11, reason: 'crowd_with_blocked' }] });
+    }
+  });
+  it('below the limit it is an ordinary link and no note', () => {
+    expect(ask(['taxId'], [other('S1', ['taxId'], { blocked: true })], { infamous: ['taxId'] })).toMatchObject({ links: [{ blocked: true }], crowds: [] });
+  });
+  it('medium and weak crowds stay without a note', () => {
+    const others = Array.from({ length: 12 }, (_, i) => other(`S${i + 1}`, ['email', 'ip'], { blocked: true }));
+    expect(ask(['email', 'ip'], others).crowds.map(c => [c.kind, c.reason])).toEqual([['email', null], ['ip', null]]);
+  });
+  it('a blocked seller in the list is enough when the count was behind', () => {
+    const many = Array.from({ length: 10 }, (_, i) => other(`S${i + 1}`, ['taxId'], { blocked: i === 4 }));
+    expect(ask(['taxId'], many).crowds).toEqual([{ kind: 'taxId', count: 11, reason: 'crowd_with_blocked' }]);
+  });
+  it('the seller itself and the other world are not that blocked seller', () => {
+    const others = [other('S0', ['taxId'], { blocked: true }), other('S1', ['taxId'], { blocked: true, simulated: true })];
+    expect(ask(['taxId'], others, { counts: { taxId: 11 } }).crowds[0].reason).toBe(null);
+  });
+  it('crowds are in the order of the kinds, the largest first within a kind', () => {
+    const own = ['ip', 'taxId:a', 'email', 'taxId:b', 'taxId:c', 'bankAccount'];
+    const counts = { ip: 90, 'taxId:a': 12, 'taxId:b': 30, 'taxId:c': 20, email: 80, bankAccount: 70 };
+    for (const order of [own, [...own].reverse()]) {
+      expect(ask(order, [], { counts }).crowds.map(c => [c.kind, c.count])).toEqual([['taxId', 30], ['taxId', 20], ['taxId', 12], ['bankAccount', 70], ['email', 80], ['ip', 90]]);
+    }
+    expect(ask(own.slice(1, 2).concat('taxId:b'), [], { counts: { 'taxId:a': 12, 'taxId:b': 12 }, infamous: ['taxId:b'] }).crowds.map(c => c.reason)).toEqual(['crowd_with_blocked', null]);
   });
 });
 
@@ -91,7 +125,7 @@ describe('who is in the list', () => {
 
   it('puts several rows of one seller together; blocked in one of them is blocked', () => {
     const r = ask(['email', 'phone'], [other('S1', ['phone'], { blocked: true }), other('S1', ['email'])]);
-    expect(r.links).toEqual([{ sellerId: 'S1', strength: 'strong', kinds: ['email', 'phone'], reason: 'family_or_adviser', blocked: true, simulated: false, current: true }]);
+    expect(r.links).toEqual([{ sellerId: 'S1', strength: 'strong', kinds: ['email', 'phone'], reasons: ['family_accountant_or_agency'], blocked: true, simulated: false, current: true }]);
   });
 
   it('no details, no links', () => {
@@ -102,7 +136,7 @@ describe('who is in the list', () => {
 
 describe('details that were changed since', () => {
   const old = (text) => ({ ...print(text), current: false });
-  const link = (own, theirs) => linksOf({ sellerId: 'S0', simulated: false, own, others: [other('S1', [], { fingerprints: theirs })], counts: own.map(({ kind, fingerprint }) => ({ kind, fingerprint, count: 2 })) }).links[0];
+  const link = (own, theirs) => linksOf({ sellerId: 'S0', simulated: false, own, others: [other('S1', [], { fingerprints: theirs })], counts: own.map(({ kind, fingerprint }) => countOf({ kind, fingerprint }, 2)) }).links[0];
   it('count as before and are said, whoever of the two changed them', () => {
     expect(link([print('taxId')], [old('taxId')])).toMatchObject({ strength: 'strong', kinds: ['taxId'], current: false });
     expect(link([old('taxId')], [print('taxId')])).toMatchObject({ strength: 'strong', current: false });
@@ -118,17 +152,23 @@ describe('details that were changed since', () => {
   });
 });
 
-describe('harmless reason', () => {
-  it('is a code by the strongest kind, on every link', () => {
-    expect(HARMLESS_REASONS).toEqual({ strong: 'same_owner_two_shops', medium: 'family_or_adviser', weak: 'shared_place_or_provider' });
-    expect(harmlessReasonOf(['email', 'document', 'ip'])).toBe('same_owner_two_shops');
-    expect(harmlessReasonOf(['ip', 'email'])).toBe('family_or_adviser');
-    expect(harmlessReasonOf(['ip', 'address'])).toBe('shared_place_or_provider');
+describe('harmless reasons', () => {
+  it('are codes by kind, one for every kind', () => {
+    expect(HARMLESS_REASONS).toEqual({
+      taxId: 'same_owner', bankAccount: 'joint_account_or_same_owner', document: 'same_owner', register: 'same_owner',
+      email: 'family_accountant_or_agency', phone: 'family_accountant_or_agency',
+      address: 'shared_building', website: 'shared_provider_or_place', ip: 'shared_provider_or_place', businessName: 'common_name',
+    });
+    expect(Object.keys(HARMLESS_REASONS)).toEqual(ALL);
+  });
+  it('each is told once, in the order of the kinds', () => {
+    expect(harmlessReasonsOf(['businessName', 'ip', 'phone', 'website', 'email', 'bankAccount'])).toEqual(['joint_account_or_same_owner', 'family_accountant_or_agency', 'shared_provider_or_place', 'common_name']);
+    expect(harmlessReasonsOf(['document', 'taxId'])).toEqual(['same_owner']);
   });
 });
 
 describe('answers that cannot be read', () => {
-  const good = () => ({ sellerId: 'S0', simulated: false, own: [print('taxId')], others: [other('S1', ['taxId'])], counts: [{ ...print('taxId'), count: 2 }] });
+  const good = () => ({ sellerId: 'S0', simulated: false, own: [print('taxId')], others: [other('S1', ['taxId'])], counts: [countOf(print('taxId'), 2)] });
   const secret = 'DE-SECRET-1';
   const bad = {
     'no input': () => undefined,
@@ -146,7 +186,8 @@ describe('answers that cannot be read', () => {
     'other of whom blocked is not known': () => ({ ...good(), others: [other('S1', ['taxId'], { blocked: undefined })] }),
     'no counts': () => ({ ...good(), counts: undefined }),
     'a count is missing': () => ({ ...good(), counts: [] }),
-    'a count as text': () => ({ ...good(), counts: [{ ...print('taxId'), count: '2' }] }),
+    'a count as text': () => ({ ...good(), counts: [{ ...countOf(print('taxId'), 2), count: '2' }] }),
+    'a strong count that does not say whether somebody is blocked': () => ({ ...good(), counts: [{ ...print('taxId'), count: 2 }] }),
   };
   for (const [name, make] of Object.entries(bad)) {
     it(`refuses: ${name}`, () => {
@@ -160,24 +201,45 @@ describe('answers that cannot be read', () => {
 });
 
 describe('blockedLinkOf', () => {
-  const link = (strength, blocked) => ({ sellerId: 'S1', strength, blocked });
+  const link = (strength, blocked, kinds = strength === 'strong' ? ['taxId'] : ['email']) => ({ sellerId: 'S1', strength, blocked, kinds });
+  const member = (kinds, step = 1) => ({ sellerId: 'S1', step, blocked: true, via: { sellerId: 'S0', kinds } });
+  const crowd = (reason) => ({ kind: 'taxId', count: 11, reason });
   const group = (over = {}) => ({ status: 'done', members: [], steps: 0, tooLarge: false, nearestBlocked: null, ...over });
-  const of = (links, g = group()) => blockedLinkOf({ links, group: g });
+  const of = (links, g = group(), crowds = []) => blockedLinkOf({ links, group: g, crowds });
 
   it('one strong step is linked, a possible link or two steps is near, three steps is nothing', () => {
     expect(of([link('strong', true)])).toBe('linked_to_blocked');
     expect(of([link('possible', true)])).toBe('near_blocked');
     expect(of([link('strong', false), link('possible', false)])).toBe(null);
-    expect(of([], group({ nearestBlocked: 1 }))).toBe('linked_to_blocked');
+    expect(of([], group({ nearestBlocked: 1, members: [member(['taxId'])] }))).toBe('linked_to_blocked');
     expect(of([], group({ nearestBlocked: 2 }))).toBe('near_blocked');
     expect(of([], group({ nearestBlocked: 3 }))).toBe(null);
     expect(of([link('possible', true), link('strong', true)], group({ nearestBlocked: 2 }))).toBe('linked_to_blocked');
   });
 
+  it('needs a shared strong kind: relatives and accountants share e-mail and phone', () => {
+    const family = ['email', 'phone'];
+    expect(of([link('strong', true, family)])).toBe('near_blocked');
+    expect(of([link('strong', true, [...family, 'address', 'ip'])])).toBe('near_blocked');
+    expect(of([link('strong', true, ['bankAccount', ...family])])).toBe('linked_to_blocked');
+    expect(of([], group({ nearestBlocked: 1, members: [member(family)] }))).toBe('near_blocked');
+    expect(of([], group({ nearestBlocked: 1, members: [member(family), member(['taxId'], 2)] }))).toBe('near_blocked');
+    // the first step was too large: its members are not listed, the links decide
+    expect(of([], group({ nearestBlocked: 1, tooLarge: true }))).toBe('near_blocked');
+  });
+
+  it('a strong crowd with a blocked seller is near, never linked', () => {
+    expect(of([], group(), [crowd(null), crowd('crowd_with_blocked')])).toBe('near_blocked');
+    expect(of([], group(), [crowd(null)])).toBe(null);
+    expect(of([], group({ status: 'unavailable' }), [crowd('crowd_with_blocked')])).toBe('near_blocked');
+    expect(of([link('strong', true)], group(), [crowd('crowd_with_blocked')])).toBe('linked_to_blocked');
+  });
+
   it('an unavailable group never reads as "no"', () => {
     const none = group({ status: 'unavailable' });
     expect(of([], none)).toBe('unavailable');
-    expect(blockedLinkOf({ links: [] })).toBe('unavailable');
+    expect(blockedLinkOf({ links: [], crowds: [] })).toBe('unavailable');
+    expect(blockedLinkOf({ links: [], group: group() })).toBe('unavailable'); // the crowds were forgotten
     expect(of([link('strong', true)], none)).toBe('linked_to_blocked');
     expect(of([link('possible', true)], none)).toBe('near_blocked');
   });
@@ -189,6 +251,7 @@ describe('random worlds', () => {
     const mates = world.filter(s => s.simulated === me.simulated);
     const has = (s, kind, v) => s.prints.some(p => p.kind === kind && p.fingerprint === v);
     const owners = (kind, v) => mates.filter(s => has(s, kind, v)).length;
+    const blockedWith = (p) => mates.some(s => s.id !== me.id && s.blocked && has(s, p.kind, p.fingerprint));
     const few = (kind, v) => owners(kind, v) <= (WEAK.includes(kind) ? 5 : 10);
     const links = [];
     for (const s of mates) {
@@ -198,14 +261,17 @@ describe('random worlds', () => {
       const strength = n(STRONG) >= 1 || n(MEDIUM) === 2 ? 'strong' : n(MEDIUM) === 1 || n(WEAK) >= 2 ? 'possible' : null;
       if (strength) links.push(`${s.id}/${strength}/${[...kinds].sort()}/${s.blocked}`);
     }
-    const crowds = me.prints.filter(p => !few(p.kind, p.fingerprint)).map(p => `${p.kind}/${owners(p.kind, p.fingerprint)}`);
-    return { links: links.sort(), crowds: crowds.sort() };
+    const crowds = me.prints.filter(p => !few(p.kind, p.fingerprint)).map(p => `${p.kind}/${owners(p.kind, p.fingerprint)}/${STRONG.includes(p.kind) && blockedWith(p) ? 'crowd_with_blocked' : null}`);
+    const direct = links.filter(l => l.endsWith('/true'));
+    const near = direct.length > 0 || crowds.some(c => c.endsWith('blocked'));
+    const verdict = direct.some(l => STRONG.some(k => l.split('/')[2].split(',').includes(k))) ? 'linked_to_blocked' : near ? 'near_blocked' : null;
+    return { links: links.sort(), crowds: crowds.sort(), verdict };
   }
 
   it('agrees with the slow version, whatever the order of the input', () => {
     const rng = createRng('seller-links-rules-7');
-    const seen = { strong: 0, possible: 0, weakCrowds: 0, otherCrowds: 0 };
-    for (let w = 0; w < 800; w++) {
+    const seen = { strong: 0, possible: 0, weakCrowds: 0, otherCrowds: 0, infamousCrowds: 0 };
+    for (let w = 0; w < 1500; w++) {
       const size = rng.int(2, 40), values = rng.pick([1, 1, 2, 3, 12]);
       const world = Array.from({ length: size }, (_, i) => {
         const prints = new Map();
@@ -216,16 +282,20 @@ describe('random worlds', () => {
       const input = () => ({
         sellerId: me.id, simulated: me.simulated, own: rng.shuffle(me.prints),
         others: rng.shuffle(world).map(s => ({ sellerId: s.id, simulated: s.simulated, blocked: s.blocked, fingerprints: rng.shuffle(s.prints) })),
-        counts: rng.shuffle(me.prints).map(p => ({ ...p, count: world.filter(s => s.simulated === me.simulated && s.prints.some(q => q.fingerprint === p.fingerprint)).length })),
+        counts: rng.shuffle(me.prints).map(p => {
+          const holders = world.filter(s => s.simulated === me.simulated && s.prints.some(q => q.fingerprint === p.fingerprint));
+          return countOf(p, holders.length, holders.some(s => s !== me && s.blocked));
+        }),
       });
       const result = linksOf(input());
       expect({
         links: result.links.map(l => `${l.sellerId}/${l.strength}/${[...l.kinds].sort()}/${l.blocked}`).sort(),
-        crowds: result.crowds.map(c => `${c.kind}/${c.count}`).sort(),
+        crowds: result.crowds.map(c => `${c.kind}/${c.count}/${c.reason}`).sort(),
+        verdict: blockedLinkOf({ ...result, group: { status: 'done', members: [], nearestBlocked: null } }),
       }).toEqual(slow(world, me));
       expect(linksOf(input())).toEqual(result);
-      for (const l of result.links) { expect(Object.values(HARMLESS_REASONS)).toContain(l.reason); seen[l.strength]++; }
-      for (const c of result.crowds) seen[WEAK.includes(c.kind) ? 'weakCrowds' : 'otherCrowds']++;
+      for (const l of result.links) { expect(l.reasons.length).toBeGreaterThan(0); expect(Object.values(HARMLESS_REASONS)).toEqual(expect.arrayContaining(l.reasons)); seen[l.strength]++; }
+      for (const c of result.crowds) seen[c.reason ? 'infamousCrowds' : WEAK.includes(c.kind) ? 'weakCrowds' : 'otherCrowds']++;
     }
     for (const n of Object.values(seen)) expect(n).toBeGreaterThan(50);
   });

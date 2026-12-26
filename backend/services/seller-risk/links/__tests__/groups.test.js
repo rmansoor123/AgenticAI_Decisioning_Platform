@@ -46,15 +46,15 @@ describe('groupOf', () => {
     expect((await group([['S0', 'S1', possible], ['S1', 'S2'], ['S0', 'S3', { simulated: true }]])).members).toEqual([]);
   });
 
-  it('says how each member is linked, with a harmless reason', async () => {
+  it('says how each member is linked, with harmless reasons', async () => {
     const r = await group([['S0', 'S2', { kinds: ['phone', 'email'] }], ['S0', 'S1'], ['S1', 'S9'], ['S2', 'S9'], ['S0', 'S1', { kinds: ['document'] }]], { blocked: ['S9'] });
     expect(r.members).toEqual([
-      { sellerId: 'S1', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['taxId', 'document'], reason: 'same_owner_two_shops', current: true } },
-      { sellerId: 'S2', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['email', 'phone'], reason: 'family_or_adviser', current: true } },
-      { sellerId: 'S9', step: 2, blocked: true, via: { sellerId: 'S1', kinds: ['taxId'], reason: 'same_owner_two_shops', current: true } },
+      { sellerId: 'S1', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['taxId', 'document'], reasons: ['same_owner'], current: true } },
+      { sellerId: 'S2', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['email', 'phone'], reasons: ['family_accountant_or_agency'], current: true } },
+      { sellerId: 'S9', step: 2, blocked: true, via: { sellerId: 'S1', kinds: ['taxId'], reasons: ['same_owner'], current: true } },
     ]);
     expect(r.nearestBlocked).toBe(2);
-    expect(blockedLinkOf({ links: [], group: r })).toBe('near_blocked');
+    expect(blockedLinkOf({ links: [], crowds: [], group: r })).toBe('near_blocked');
   });
 });
 
@@ -70,6 +70,14 @@ it('says when the link of a member rests on changed details', async () => {
   const old = { current: false };
   const r = await group([['S0', 'S1', old], ['S0', 'S2', old], ['S0', 'S2'], ['S1', 'S3', old], ['S2', 'S3']]);
   expect(r.members.map(m => [m.sellerId, m.via.sellerId, m.via.current])).toEqual([['S1', 'S0', false], ['S2', 'S0', true], ['S3', 'S1', false]]);
+});
+
+it('takes the same row very often in reasonable time', async () => {
+  const many = new Array(100000).fill(row('S0', 'S1'));
+  const start = performance.now();
+  const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? many : []) });
+  expect(r.members[0].via.kinds).toEqual(['taxId']);
+  expect(performance.now() - start).toBeLessThan(1500);
 });
 
 describe('too large', () => {
@@ -91,18 +99,23 @@ describe('too large', () => {
 });
 
 describe('an answer that cannot be read is unavailable, never "no links"', () => {
+  // a possible link would be passed over without a word
+  const possible = (over) => [row('S0', 'S1', { strength: 'possible', kinds: ['email'], ...over })];
   const answers = {
-    undefined: undefined, null: null, 'an object': {}, 'a hole': new Array(1), 'an empty row': [null],
+    undefined: undefined, 'a set': new Set(), null: null, 'an object': {}, 'a hole': new Array(1), 'an empty row': [null],
     'from somebody not asked': [row('S7', 'S1')], 'no target': [row('S0', undefined)],
     'unknown strength': [row('S0', 'S1', { strength: 'STRONG' })], 'no strength': [row('S0', 'S1', { strength: undefined })],
-    'no kinds': [row('S0', 'S1', { kinds: [] })], 'kinds as text': [row('S0', 'S1', { kinds: 'taxId' })], 'unknown kind': [row('S0', 'S1', { kinds: ['country'] })],
+    'no kinds': possible({ kinds: [] }), 'kinds as text': possible({ kinds: 'email' }), 'kinds that are no list': possible({ kinds: { 0: 'email', length: 1 } }), 'unknown kind': possible({ kinds: ['email', 'country'] }),
     'strong by a weak kind': [row('S0', 'S1', { kinds: ['ip'] })], 'blocked not known': [row('S0', 'S1', { blocked: undefined })], 'world not known': [row('S0', 'S1', { simulated: undefined })],
     'current not known': [row('S0', 'S1', { current: undefined })],
     'one bad row among good ones': [row('S0', 'S1'), {}],
   };
   for (const [name, answer] of Object.entries(answers)) {
-    it(name, async () => { expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async () => answer })).toEqual(UNAVAILABLE); });
+    it(name, async () => { expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answer : []) })).toEqual(UNAVAILABLE); });
   }
+  it('the row that these are made from is good', async () => {
+    for (const answer of [[row('S0', 'S1')], possible()]) expect((await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answer : []) })).status).toBe('done');
+  });
   it('also when it throws, or fails at a later step', async () => {
     expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: () => { throw new Error('x'); } })).toEqual(UNAVAILABLE);
     expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? [row('S0', 'S1')] : Promise.reject(new Error('x'))) })).toEqual(UNAVAILABLE);

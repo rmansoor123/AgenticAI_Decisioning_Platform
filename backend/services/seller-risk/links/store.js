@@ -7,7 +7,7 @@ import { wasBlocked } from '../../business/seller-onboarding/decision-to-store.j
 import { onPostgres } from '../assess.js';
 import { FINGERPRINT_RE } from './fingerprint.js';
 import { MAX_SELLERS } from './groups.js';
-import { byText, CROWD_LIMIT, isCrowd, isKind, isText, linksOf } from './rules.js';
+import { byText, CROWD_LIMIT, isCrowd, isKind, isStrongKind, isText, linksOf } from './rules.js';
 
 const TABLE = 'seller_fingerprints';
 /** Of one save; a seller has about ten details. */
@@ -49,6 +49,12 @@ const SQL = {
   ownOfMany: (n) => `SELECT ${COLUMNS}, ${HOLDERS} FROM ${TABLE} f WHERE f.seller_id IN (${marks(n, '?')}) LIMIT ?`,
   counts: (n) => `SELECT f.kind, f.fingerprint, CAST(COUNT(*) AS INTEGER) AS sellers FROM ${TABLE} f
     WHERE f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')}) GROUP BY f.kind, f.fingerprint LIMIT ?`,
+  // wasBlocked in SQL, because a crowd is not loaded; the test compares the two
+  blocked: (n) => `SELECT f.kind, f.fingerprint,
+      MAX(CASE WHEN f.seller_id <> ? AND (s.data->>'status' = 'BLOCKED' OR s.data->'blockedBefore' = 'true') THEN 1 ELSE 0 END) AS blocked,
+      MAX(CASE WHEN f.seller_id <> ? AND s.seller_id IS NULL THEN 1 ELSE 0 END) AS missing
+    FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id
+    WHERE f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')}) GROUP BY f.kind, f.fingerprint LIMIT ?`,
   holders: (n) => `SELECT ${COLUMNS}, s.seller_id AS known, s.data->>'status' AS status, s.data->'blockedBefore' AS blocked_before
     FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id
     WHERE f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')}) LIMIT ?`,
@@ -56,6 +62,7 @@ const SQL = {
 
 const hasAll = (row, columns) => row !== null && typeof row === 'object' && columns.every(c => Object.hasOwn(row, c));
 const isHeld = (r) => hasAll(r, HELD) && isText(r.seller_id) && isPrint(r) && typeof r.simulated === 'boolean' && typeof r.is_current === 'boolean';
+const isFlag = (v) => v === 0 || v === 1;
 const isCount = (v) => Number.isSafeInteger(v) && v >= 1;
 const printOf = (r) => ({ kind: r.kind, fingerprint: r.fingerprint, current: r.is_current });
 
@@ -121,14 +128,25 @@ export function createLinkStore({ db, isPostgres = onPostgres }) {
     return rows.map(r => ({ ...printOf(r), simulated: r.simulated })).sort(byKey);
   }
 
-  /** How many sellers of this world have each value, exactly. The values must be stored (ownOf): one that nobody has is a wrong answer. */
-  async function countsOf(own, { simulated } = {}) {
-    const values = valuesOf(own, MAX_OWN);
-    if (typeof simulated !== 'boolean') refuse('input_invalid');
-    if (values.length === 0) return [];
+  /** One row for each of the values, no more and no less. They are stored, so one that nobody has is a wrong answer. */
+  async function rowPerValue(sql, params, values, isRow) {
     const asked = new Set(values.map(keyOf));
-    const rows = await rowsOf(SQL.counts(values.length), [simulated, ...flat(values)], values.length, r => hasAll(r, ['sellers']) && isPrint(r) && isCount(r.sellers) && asked.delete(keyOf(r)));
-    return asked.size > 0 ? refuse('not_the_query') : rows.map(r => ({ kind: r.kind, fingerprint: r.fingerprint, count: r.sellers })).sort(byKey);
+    const rows = await rowsOf(sql, [...params, ...flat(values)], values.length, r => isPrint(r) && isRow(r) && asked.delete(keyOf(r)));
+    return asked.size > 0 ? refuse('not_the_query') : new Map(rows.map(r => [keyOf(r), r]));
+  }
+
+  /** How many sellers of this world have each value, exactly, and for strong kinds whether another one than `sellerId` is blocked. The
+   *  values must be stored (ownOf). */
+  async function countsOf(own, { simulated, sellerId } = {}) {
+    const values = valuesOf(own, MAX_OWN);
+    if (typeof simulated !== 'boolean' || !isText(sellerId)) refuse('input_invalid');
+    if (values.length === 0) return [];
+    const counts = await rowPerValue(SQL.counts(values.length), [simulated], values, r => isCount(r.sellers));
+    const strong = values.filter(v => isStrongKind(v.kind));
+    const blocked = strong.length === 0 ? new Map()
+      : await rowPerValue(SQL.blocked(strong.length), [sellerId, sellerId, simulated], strong, r => isFlag(r.blocked) && isFlag(r.missing));
+    if ([...blocked.values()].some(r => r.missing === 1 && r.blocked === 0)) refuse('seller_missing');
+    return values.map(v => ({ ...v, count: counts.get(keyOf(v)).sellers, ...(isStrongKind(v.kind) ? { blocked: blocked.get(keyOf(v)).blocked === 1 } : {}) }));
   }
 
   /**
@@ -141,7 +159,7 @@ export function createLinkStore({ db, isPostgres = onPostgres }) {
     const mine = own ?? await ownOf(sellerId);
     const values = valuesOf(mine, MAX_OWN);
     if (mine.some(p => p.simulated !== undefined && p.simulated !== simulated)) refuse('mixed_worlds');
-    const counted = new Map((counts ?? await countsOf(values, { simulated })).map(c => [keyOf(c), c.count]));
+    const counted = new Map((counts ?? await countsOf(values, { simulated, sellerId })).map(c => [keyOf(c), c.count]));
     if (!values.every(v => isCount(counted.get(keyOf(v))))) refuse('input_invalid');
     const rows = await holdersOf(values.filter(v => !isCrowd(v.kind, counted.get(keyOf(v)))), simulated);
     const others = new Map();
@@ -162,10 +180,12 @@ export function createLinkStore({ db, isPostgres = onPostgres }) {
     const simulated = worldOf(rows);
     const telling = new Map(rows.filter(r => !isCrowd(r.kind, r.holders)).map(r => [keyOf(r), r]));
     const holders = Map.groupBy(await holdersOf([...telling.values()].sort(byKey), simulated), keyOf);
-    return [...Map.groupBy(rows, r => r.seller_id)].flatMap(([from, own]) => linksOf({
+    // crowd values make no link, so they are left out here
+    const useful = rows.filter(r => telling.has(keyOf(r)));
+    return [...Map.groupBy(useful, r => r.seller_id)].flatMap(([from, own]) => linksOf({
       sellerId: from, simulated, own: own.map(printOf),
       others: own.flatMap(r => holders.get(keyOf(r)) ?? []).map(asOther),
-      counts: own.map(r => ({ kind: r.kind, fingerprint: r.fingerprint, count: r.holders })),
+      counts: own.map(r => ({ kind: r.kind, fingerprint: r.fingerprint, count: r.holders, blocked: (holders.get(keyOf(r)) ?? []).some(o => o.seller_id !== from && o.blocked) })),
     }).links.map(link => ({ from, ...link })));
   }
 
