@@ -7,17 +7,17 @@ const PARALLEL = 10;
 export const EARLIER_LOOKUPS = 100;
 /** What continues an id: SLR-A is not named by SLR-A2 or SLR-A-B. `_` and `-` do so only with a letter or digit behind them (in front of
  *  the id: before them), so that `_SLR-A_` in Markdown or `SLR-A- cheap` still names it. */
-const PART = '[\\p{L}\\p{N}\\p{M}]';
-const JOINED = '[\\p{L}\\p{N}]';
-/** Characters that nobody sees (zero-width ones, soft hyphens). Inside an id they would hide it, so the text is also read without them;
- *  beside an id they part it from the next word, so it is read as it is too. */
-const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/** Characters that nobody sees (zero-width ones, soft hyphens). Any number of them may stand inside an id; one beside it ends it, also
+ *  where it is a letter or a mark to Unicode. */
+const UNSEEN = '[\\p{Cf}\\p{Default_Ignorable_Code_Point}]';
+const PART = `(?!${UNSEEN})[\\p{L}\\p{N}\\p{M}]`;
+const JOINED = `(?!${UNSEEN})[\\p{L}\\p{N}]`;
 
 export function namesShop(text, counterparty) {
-  if (typeof text !== 'string' || typeof counterparty !== 'string' || counterparty === '') return false;
-  const id = counterparty.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
-  const named = new RegExp(`(?<!${PART}|${JOINED}[_-])${id}(?!${PART}|[_-]${JOINED})`, 'iu');
-  return named.test(text) || named.test(text.replace(UNSEEN, ''));
+  if (typeof text !== 'string' || typeof counterparty !== 'string') return false;
+  // without its own unseen characters: two repetitions side by side in the pattern would backtrack
+  const id = [...counterparty.replace(new RegExp(UNSEEN, 'gu'), '')].map(c => c.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&')).join(`${UNSEEN}*`);
+  return id !== '' && new RegExp(`(?<!${PART}|${JOINED}[_-])${id}(?!${PART}|[_-]${JOINED})`, 'iu').test(text);
 }
 
 /** Whether `is` holds for one of `keys`: true, false, or null when a row is missing or there are more than are looked up. */

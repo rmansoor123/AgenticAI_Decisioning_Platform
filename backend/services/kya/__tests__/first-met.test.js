@@ -63,6 +63,16 @@ describe('the name of a shop in a text', () => {
     [`buy at ${PAID} now`, true], [PAID, true], ['slr-paidshop', true], [`(${PAID}).`, true], [`https://shop.example/${PAID}/lamp`, true], [`${PAID}'s offer`, true], [`日本${PAID}`, false],
     [`${PAID}2`, false], [`X${PAID}`, false], [`${PAID}-2`, false], [`my-${PAID}`, false], [`${PAID}_b`, false], [`_${PAID}_`, true], [`-${PAID}- cheap`, true], [`${PAID}-`, true], [`a_${PAID}`, false], ['SLR-\u200bPAID\u00adSHOP', true], [`${PAID}\u200b2`, true], [`${PAID}-\u200b2`, true], [`${PAID}\u200bnow`, true], [`now\u200b${PAID}`, true], [`${PAID}now`, false], [`é${PAID}`, false], ['SLR PAIDSHOP', false], ['PAIDSHOP', false], ['Paid Shop', false], ['', false]
   ])('%s: %s', (text, found) => expect(namesShop(text, PAID)).toBe(found));
+  it.each([
+    ['one inside the id and one behind it', 'SLR-\u200bPAIDSHOP\u200bnow', true], ['between every two characters', [...PAID].join('\u200b'), true], ['many in one place', `SLR-${'\u200b\u00ad'.repeat(50)}PAIDSHOP`, true],
+    ['one that is also a mark, behind the id', `${PAID}\ufe0f now`, true], ['one that is also a letter, on both sides', `a\u3164${PAID}\u3164b`, true],
+    ['a longer id', 'SLR-\u200bPAIDSHOP2', false], ['a longer id with a hyphen', 'SLR-\u200bPAIDSHOP-2', false], ['a longer id in front', 'my-SLR-\u200bPAIDSHOP', false], ['another id', 'SLR-\u200bPAIDSHOW', false]
+  ])('invisible characters: %s', (_, text, found) => expect(namesShop(text, PAID)).toBe(found));
+  it('invisible characters in the id itself do not count', () => expect([namesShop(`at ${PAID} now`, `SLR-\u200b${PAID.slice(4)}`), namesShop('any text', '\u200b')]).toEqual([true, false]));
+  it.each([['invisible characters', '\u200b'.repeat(1e6)], ['the first character of the id and then invisible ones', `S${'\u200b'.repeat(1e6)}`], ['the first character of the id', 'S'.repeat(1e6)]])('a million times %s takes under 100 ms', (_, text) => {
+    const start = performance.now(); const found = namesShop(text, PAID); const ms = performance.now() - start;
+    expect(found).toBe(false); expect(ms).toBeLessThan(100);
+  });
   it('an id with characters of a pattern is taken as it is; nothing readable names nothing', () => {
     expect([namesShop('at a.b(c now', 'a.b(c'), namesShop('at aXb(c now', 'a.b(c'), namesShop('x', ''), namesShop('null', null), namesShop(null, PAID)]).toEqual([true, false, false, false, false]);
   });
