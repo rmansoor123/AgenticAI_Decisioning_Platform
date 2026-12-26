@@ -363,6 +363,7 @@ import safetyChecklistRouter from '../services/safety-checklist/index.js';
 import trustSafetyRouter, { setSafetyInitError, setMessagingService } from '../services/trust-safety/api/index.js';
 import { registerApprovalCaseSubscriber } from '../services/trust-safety/review-queue/approval-cases.js';
 import { initSafety } from '../agents/core/safety/bootstrap.js';
+import { enableLocalFallback, llmHealth } from '../agents/core/llm-fallback.js';
 import { MARKETPLACE_PACK } from '../services/trust-safety/policies/marketplace-pack.js';
 import { ATO_PACK } from '../services/ato/policies/ato-pack.js';
 import { registerPaymentsPack } from '../services/payments/policies/register-pack.js';
@@ -404,7 +405,6 @@ import { createMessagingRouter } from '../services/trust-safety/messaging/api.js
 import { createSafetyReviewCase } from '../services/trust-safety/review-queue/safety-cases.js';
 import { ReviewSampler } from '../services/trust-safety/review-queue/review-sampler.js';
 import { emitRiskEvent as emitMessagingRiskEvent } from '../services/risk-profile/emit-event.js';
-import OpenAI from 'openai';
 import { getCostTracker } from '../agents/core/cost-tracker.js';
 import { getRedisClient, isRedisAvailable } from '../shared/common/redis-client.js';
 import { createEvalServiceVectorClient } from '../agents/core/safety/layers/vector-client.js';
@@ -417,7 +417,7 @@ import { ScanWorker } from '../services/trust-safety/scanners/scan-worker.js';
 import { setScanRequester } from '../services/trust-safety/scanners/scan-hooks.js';
 import { createForensicsClient } from '../services/trust-safety/media-forensics/forensics-client.js';
 import { PhashIndex } from '../services/trust-safety/media-forensics/phash-index.js';
-import { DocumentReader } from '../services/trust-safety/media-forensics/document-reader.js';
+import { createDocumentReader } from '../services/trust-safety/media-forensics/document-reader.js';
 import observabilityRouter from '../services/observability/index.js';
 import analyticsRouter from '../services/analytics/index.js';
 import caseQueueRouter from '../services/case-queue/index.js';
@@ -497,6 +497,9 @@ if (!db_ops) {
   console.error('[server] FATAL: No database backend available');
   process.exit(1);
 }
+
+// Only this process falls back to a local model when OpenAI has no credit (agents/core/llm-fallback.js). Scripts must not call this.
+enableLocalFallback();
 
 // AI Trust & Safety — engine, containment and agent hooks
 // (docs/superpowers/specs/2026-12-05-ai-trust-safety-design.md)
@@ -788,6 +791,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'healthy',
     timestamp: new Date().toISOString(),
+    llm: llmHealth(),   // which model answers now, and why (names and codes only)
     services: {
       'seller-onboarding': 'running',
       'seller-ato': 'running',
@@ -1189,13 +1193,8 @@ if (process.env.SAFETY_SCANNERS_ENABLED !== 'false' && scanSafetyRuntime) {
     const scanStore = new ScanStore({ getDb: getDbOps });
     const scanRequester = new ScanRequester({ store: scanStore, getStreaming: getStreamingBackend });
     const phashIndex = new PhashIndex({ redisProvider: () => (isRedisAvailable() ? getRedisClient() : null) });
-    // No OPENAI_API_KEY: no reader, and documents record mrz { status: 'unavailable' }.
-    const documentReader = process.env.OPENAI_API_KEY
-      ? new DocumentReader({
-        client: new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 20000, maxRetries: 1 }),
-        budget: scanSafetyRuntime.budget, rateLimiter: scanSafetyRuntime.rateLimiter, costTracker: getCostTracker()
-      })
-      : null;
+    // Without a model that sees pictures (no key, no credit, a local judge model) documents record mrz { status: 'unavailable' }.
+    const documentReader = createDocumentReader({ budget: scanSafetyRuntime.budget, rateLimiter: scanSafetyRuntime.rateLimiter, costTracker: getCostTracker() });
     const preparers = createScanPreparers({
       getDb: getDbOps, forensicsClient: createForensicsClient(), phashIndex, documentReader,
       // The runtime's vector client is the 1500 ms similarity-layer client; review duplicate
