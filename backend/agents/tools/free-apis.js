@@ -703,44 +703,23 @@ export async function checkFinancialHistoryDeterministic(params) {
 // 9. IDENTITY VERIFICATION — Document Format Validation (no API)
 // ============================================================================
 
-// The wider rule wins where the sources differ: a refusal sends an honest person to a manual review, and a good format proves nothing.
-// Sources, read 2026-12-26: DVLA leaflet INS57P (British licence); nidirect "The photocard driving licence explained" (Northern Ireland);
-// Microsoft Purview entity definitions (US/UK and German passports). Secondary only: the lengths of Delaware, the * of Washington.
-const DOCUMENT_FORMATS = {
-  PASSPORT: {
-    US: [/^[A-Z]\d{8}$/, /^\d{9}$/],
-    UK: [/^\d{9}$/, /^[A-Z]\d{8}$/],
-    DE: [/^[CFGHJKLMNPRTVWXYZ0-9]{9}\d?D?$/],   // the machine-readable line adds a check digit and a D
-    DEFAULT: [/^[A-Z0-9]{6,12}$/]
-  },
-  DRIVERS_LICENSE: {
-    US: [/^[A-Z0-9]{5,20}$/, /^\d{1,7}$/, /^(?=.*\d)[A-Z][A-Z*]{6}[A-Z0-9*]{5}$/],   // any state; Delaware; Washington before September 2018
-    UK: [/^(?=[A-Z]+9*\d{6})[A-Z9]{5}\d{6}[A-Z][A-Z9][A-Z0-9]{3}(\d{2})?$/, /^\d{8}$/],   // with or without the issue number; Northern Ireland
-    DEFAULT: [/^[A-Z0-9]{5,20}$/]
-  },
-  NATIONAL_ID: {
-    DEFAULT: [/^[A-Z0-9]{5,20}$/]
-  }
-};
-/** The forms, the ID scan and the tools spell type and country differently. Only for picking the rule; unknown types get the loosest one. */
-function documentRule(documentType, country) {
-  const type = String(documentType ?? '').toUpperCase().replace(/[^A-Z]/g, '');
-  const rules = DOCUMENT_FORMATS[type === 'PASSPORT' ? 'PASSPORT' : /^DRIV(ERS?|ING)LICEN[CS]E$/.test(type) ? 'DRIVERS_LICENSE' : 'NATIONAL_ID'];
-  const code = String(country ?? '').trim().toUpperCase();
-  const key = { GB: 'UK', USA: 'US' }[code] ?? code;
-  return Object.hasOwn(rules, key) ? rules[key] : rules.DEFAULT;
-}
+// By type only. The callers send the country of the seller, not the one that issued the document, so no national format can justify a refusal.
+// The licence length covers a British one with its issue number, 18 characters (DVLA leaflet INS57P), and the eight digits of Northern
+// Ireland (nidirect). Numbers under five characters (Delaware) or with a * (Washington before 2018) go to a person: they look like fillers and masks.
+const PASSPORT_NUMBER = /^(?=.*\d)[A-Z0-9]{6,12}$/;
+const OTHER_NUMBER = /^(?=.*\d)[A-Z0-9]{5,20}$/;   // licences, national ids and unknown types
+/** Day, month and year with the same separator, in the usual orders. Without separators a date cannot be told from a number. */
+const DATE = /^(?:(?:0?[1-9]|[12]\d|3[01])([./\p{Pd}])\s*(?:0?[1-9]|[12]\d|3[01])\1\s*(?:19|20)\d{2}|(?:19|20)\d{2}([./\p{Pd}])(?:0?[1-9]|1[0-2])\2(?:0?[1-9]|[12]\d|3[01]))$/u;
 
 export async function verifyIdentityDeterministic(params) {
   const { documentType, documentNumber, country } = params;
 
-  // Document number format validation by type and country. Dots and slashes separate only digits, or "n.a.n.a." would become a number.
-  const patterns = documentRule(documentType, country);
-  const stated = (documentNumber || '').toUpperCase();
-  const normalizedDocNum = stated.replace(/\d/.test(stated) ? /[\s\p{Pd}./]/gu : /[\s-]/g, '');
-  const matching = patterns.find(p => p.test(normalizedDocNum));
-  const formatValid = matching !== undefined;
-  const pattern = matching ?? patterns[0];
+  // the forms and the ID scan spell the type differently ("Passport", "PASSPORT")
+  const isPassport = String(documentType ?? '').trim().toUpperCase() === 'PASSPORT';
+  const pattern = isPassport ? PASSPORT_NUMBER : OTHER_NUMBER;
+  const stated = (documentNumber || '').trim().toUpperCase();
+  const normalizedDocNum = stated.replace(/[\s\p{Pd}./]/gu, '');
+  const formatValid = pattern.test(normalizedDocNum) && !DATE.test(stated);
 
   // Deterministic confidence based on format validity
   const confidence = formatValid ? 0.75 : 0.3;

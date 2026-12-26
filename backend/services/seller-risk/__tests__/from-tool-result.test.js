@@ -103,7 +103,7 @@ describe('format checks', () => {
     expect(await identity('PASSPORT', '123456789', 'US')).toBe('unknown/format/format_only');
     expect(await identity('DRIVERS_LICENSE', 'MORGA657054SM9IJ', 'UK')).toBe('unknown/format/format_only');
     // a number that no pattern of the tool fits is no contradiction
-    expect(await identity('PASSPORT', '1234567890', 'US')).toBe('unknown/none/not_supported');
+    expect(await identity('PASSPORT', '1234567890123', 'US')).toBe('unknown/none/not_supported');
     expect(await identity('NATIONAL_ID', 'АВ123456', 'BG')).toBe('unknown/none/not_supported');
     expect(await identity('PASSPORT', 'A1', 'US')).toBe('contradicted/format/malformed');
     expect(await identity('PASSPORT', undefined, 'US')).toBe('unknown/none/not_provided');
