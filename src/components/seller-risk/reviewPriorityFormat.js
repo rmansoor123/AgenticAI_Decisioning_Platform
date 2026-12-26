@@ -41,7 +41,7 @@ export const REASON_TEXT = Object.freeze({
   bank_not_verified: 'The bank account could not be found. That can be a slip.',
   bank_confirmed: 'The bank account is in the name of the seller.',
   credit_mismatch: 'The credit file belongs to somebody else. Files can also be mixed up.',
-  credit_not_verified: 'The credit history speaks against the seller. Most people with debts are honest.',
+  credit_not_verified: 'The credit check could not confirm the history, or found debts. Most people with debts are honest.',
   credit_confirmed: 'The credit history was confirmed.',
   email_malformed: 'The e-mail address cannot be right as it is written. That can be a slip.',
   email_disposable: 'The e-mail address is a throwaway one. Some people use one against advertising.',
@@ -64,7 +64,7 @@ export const SHORT_REASON = Object.freeze({
   identity_malformed: 'ID number not possible', identity_mismatch: 'ID document of another name', identity_not_verified: 'ID document not known',
   business_mismatch: 'other details in the register', business_not_verified: 'business not in the register', business_register_inactive: 'business closed',
   address_mismatch: 'address in another place', address_not_verified: 'address not known', sanctions_list_match: 'possible match on a sanctions list', fraud_lists_list_match: 'e-mail address reported',
-  bank_malformed: 'bank code not possible', bank_mismatch: 'bank account of another name', bank_not_verified: 'bank account not found', credit_mismatch: 'credit file of somebody else', credit_not_verified: 'credit history',
+  bank_malformed: 'bank code not possible', bank_mismatch: 'bank account of another name', bank_not_verified: 'bank account not found', credit_mismatch: 'credit file of somebody else', credit_not_verified: 'credit history not confirmed',
   email_malformed: 'e-mail address not possible', email_disposable: 'throwaway e-mail address', email_undeliverable: 'e-mail cannot be delivered', email_suspicious: 'unusual mailbox',
   ip_anonymous_network: 'connection hides its origin', ip_hosting_network: 'connection from a data centre', ip_abuse_reports: 'internet address reported',
   linked_to_blocked: 'linked to a blocked seller', near_blocked: 'a blocked seller is near', strong_links_several: 'strong links to several sellers', shared_contact: 'shared contact details', crowd: 'detail that many share'
@@ -109,7 +109,7 @@ export function outdatedText({ renewed }) {
 }
 
 // ── the list of waiting sellers ──
-export const ORDERS = Object.freeze([['arrival', 'Longest waiting first'], ['priority', 'Review priority first']])
+export const ORDERS = Object.freeze([['signup', 'Earliest sign-up first'], ['priority', 'Review priority first']])
 export const GROUP_TITLE = Object.freeze({ high: 'High', normal: 'Normal', none: 'Not assessed', low: 'Low' })
 export const GROUP_NOTE = Object.freeze({ none: 'For these sellers there is no priority. That does not mean that they can wait.' })
 const NO_PRIORITY = { unreadable: 'Priority not readable', unavailable: 'Priority not available' }
@@ -123,13 +123,20 @@ export function whyLine({ reasons, notes, state }) {
   ]
   return why.length > 0 ? `${why[0][0].toUpperCase()}${why.join('; ').slice(1)}` : null
 }
-export const appliedText = ({ appliedAt }) => (appliedAt ? `Signed up ${timeOf(appliedAt)}` : 'Time of the sign-up not known')
+export const signedUpText = ({ signedUpAt }) => (signedUpAt ? `Signed up ${timeOf(signedUpAt)}` : 'Time of the sign-up not known')
+const numberText = (n) => n.toLocaleString('en-US')
 export const countText = ({ sellers, more }) => (more
-  ? `More than ${sellers.length} sellers wait for a review. Only the ${sellers.length} that have waited longest are listed and compared.`
-  : `${sellers.length} ${sellers.length === 1 ? 'seller waits' : 'sellers wait'} for a review.`)
-export const orderText = (order) => (order === 'priority' ? 'Sorted by review priority; within a priority by points, then by waiting time.' : 'Sorted by waiting time.')
+  ? `More than ${numberText(sellers.length)} sellers wait for a review. Only the ${numberText(sellers.length)} that signed up first are listed and compared.`
+  : `${numberText(sellers.length)} ${sellers.length === 1 ? 'seller waits' : 'sellers wait'} for a review.`)
+/** Sellers whose evaluation failed are not under review; null when there are none. */
+export const failedText = ({ evaluationFailed: n }) => (n > 0
+  ? `${numberText(n)} ${n === 1 ? 'seller is' : 'sellers are'} not in this list because the evaluation failed. A person has to look at ${n === 1 ? 'that seller' : 'them'} too.`
+  : null)
+export const orderText = (order) => (order === 'priority'
+  ? 'Sorted by review priority: a possible match on a sanctions list before all others, then by priority and points. Where these are equal, the earliest sign-up is first.'
+  : 'Sorted by time of sign-up.')
 
-/** The first `shown` sellers in groups: one without a title in the order of arrival, else one for each priority, with the number of all in it. */
+/** The first `shown` sellers in groups: one without a title in the order of sign-up, else one for each priority, with the number of all in it. */
 export function groupsOf(sellers, order, shown) {
   if (order !== 'priority') return sellers.length > 0 ? [{ key: 'all', title: null, count: sellers.length, list: sellers.slice(0, shown) }] : []
   const placed = [...sellers].sort((a, b) => a.place - b.place)

@@ -4,17 +4,17 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import express from 'express';
 import { KEY, sqliteDb } from '../../seller-risk/links/__tests__/helpers/sqlite-db.js';
 
-const state = vi.hoisted(() => ({ t: null, log: [], seen: [], agent: null, mode: 'on' }));
+const state = vi.hoisted(() => ({ t: null, log: [], seen: [], agent: null, mode: 'on', honestMs: 0 }));
 const isSellers = (t) => t === 'sellers';
 const write = async (t, _k, id, data) => { state.log.push([t, id, JSON.stringify(data)]); if (isSellers(t)) state.t.put(id, data); return { changes: 1 }; };
 vi.mock('../../../shared/common/database.js', () => ({ db_ops: {
   insert: (...a) => write(...a), update: (...a) => write(...a), count: async () => 0,
   getAll: async (t) => (isSellers(t) ? state.t.sqlite.prepare('SELECT seller_id FROM sellers ORDER BY seller_id').all().map(({ seller_id: id }) => ({ data: state.t.row(id) })) : []),
   getById: async (t, k, id) => (isSellers(t) ? state.t.db.getById(t, k, id) : null),
-  raw: async (sql, p) => (/seller_fingerprints|FROM sellers s/.test(sql) ? state.t.db.raw(sql, p) : []),
+  raw: async (sql, p) => (/seller_fingerprints|FROM sellers /.test(sql) ? state.t.db.raw(sql, p) : []),
   run: async (sql, p) => {
     // the statement of S1 names a field inside another one, in the words of Postgres only
-    if (sql.includes("'{honestAssessment}'")) { state.t.put(p[1], { ...state.t.row(p[1]), honestAssessment: JSON.parse(p[0]) }); return { changes: 1 }; }
+    if (sql.includes("'{honestAssessment}'")) { await new Promise(r => setTimeout(r, state.honestMs)); state.t.put(p[1], { ...state.t.row(p[1]), honestAssessment: JSON.parse(p[0]) }); return { changes: 1 }; }
     if (sql.includes("'{reviewPriority}'") && state.mode === 'fail') throw Object.assign(new Error('value 918273645'), { code: '57P01' });
     return state.t.db.run(sql, p);
   },
@@ -35,7 +35,7 @@ const send = async (method, path, body) => { const r = await nativeFetch(base + 
 beforeAll(() => { const app = express(); app.use(express.json()); app.use(router); server = app.listen(0); base = `http://127.0.0.1:${server.address().port}`; });
 afterAll(() => server.close());
 beforeEach(() => {
-  Object.assign(state, { t: sqliteDb(), log: [], seen: [], mode: 'on', agent: async () => ({ chainOfThought: [], result: { decision: { action: 'REVIEW', confidence: 0.9, reason: 'r' }, overallRisk: { score: 40 }, riskFactors: [], reasoning: 'why', evidence: [] } }) });
+  Object.assign(state, { t: sqliteDb(), log: [], seen: [], mode: 'on', honestMs: 0, agent: async () => ({ chainOfThought: [], result: { decision: { action: 'REVIEW', confidence: 0.9, reason: 'r' }, overallRisk: { score: 40 }, riskFactors: [], reasoning: 'why', evidence: [] } }) });
   state.t.sqlite.exec("ALTER TABLE sellers ADD COLUMN created_at TEXT DEFAULT '2026-12-01T00:00:00.000Z'");
   state.t.put = (id, data = {}) => state.t.sqlite.prepare('INSERT INTO sellers (seller_id, data) VALUES (?, ?) ON CONFLICT (seller_id) DO UPDATE SET data = excluded.data').run(id, JSON.stringify({ sellerId: id, status: 'ACTIVE', ...data }));
   vi.stubEnv('PAYMENTS_HASH_KEY', KEY); vi.stubEnv('EVAL_INTERVAL', '1000000');
@@ -61,6 +61,11 @@ describe('the review priority', () => {
     expect(priorityOf('SLR2')).toMatchObject({ priority: 'high', items: [{ code: 'linked_to_blocked', points: 17 }], madeFrom: { checks: { at: honest.at }, links: { at: links.at } } });
     expect((await page('SLR2')).priority).toMatchObject({ state: 'current', priority: 'high', reasons: [{ code: 'linked_to_blocked', side: 'against', points: 17 }] });
     expect(priorityOf('SLR1')).toMatchObject({ priority: 'normal', notes: ['too_little_known'] });
+  });
+  it('waits for the honest assessment, however long that takes', async () => {
+    state.honestMs = 60;
+    await signUp('SLR1');
+    expect(priorityOf('SLR1').madeFrom.checks.at).toBe(row('SLR1').honestAssessment.at);
   });
   it('is made again after a change of details; other changes leave it', async () => {
     await signUp('SLR1'); await signUp('SLR2', { ...BODY, taxId: '555443322' });
@@ -107,18 +112,20 @@ describe('the review priority', () => {
 });
 
 describe('GET /sellers-to-review', () => {
-  it('gives the waiting sellers in the order of arrival, each with its place by priority, from one question', async () => {
+  it('gives the waiting sellers by time of sign-up, each with its place by priority, from two questions for all of them', async () => {
     await signUp('SLR1'); await send('PATCH', '/sellers/SLR1/status', { status: 'BLOCKED', reason: 'r' });
     await signUp('SLR3', { ...BODY, taxId: '555443322' }); await signUp('SLR4');
     state.t.put('SLR0', { status: 'UNDER_REVIEW', email: 'ann@example.com', businessName: 'Old Shop' });
+    state.t.put('SLR9', { status: 'EVALUATION_FAILED' });
+    for (const [id, day] of [['SLR0', 3], ['SLR3', 2], ['SLR4', 1]]) state.t.sqlite.prepare('UPDATE sellers SET created_at = ? WHERE seller_id = ?').run(`2026-12-0${day}T00:00:00.000Z`, id);
     state.t.log.length = 0;
     const { status, body } = await send('GET', '/sellers-to-review');
     expect(status).toBe(200);
-    expect(body.data.more).toBe(false);
-    expect(body.data.sellers.map(s => [s.sellerId, s.group, s.state, s.place, s.reasons])).toEqual([['SLR0', 'none', 'not_assessed', 3, []], ['SLR3', 'normal', 'current', 2, []], ['SLR4', 'high', 'current', 1, ['linked_to_blocked']]]);
-    expect(Object.keys(body.data.sellers[0]).sort()).toEqual(['appliedAt', 'businessName', 'group', 'notes', 'place', 'reasons', 'sellerId', 'simulated', 'state']);
+    expect([body.data.more, body.data.evaluationFailed]).toEqual([false, 1]);
+    expect(body.data.sellers.map(s => [s.sellerId, s.group, s.state, s.place, s.reasons])).toEqual([['SLR4', 'high', 'current', 1, ['linked_to_blocked']], ['SLR3', 'normal', 'current', 2, []], ['SLR0', 'none', 'not_assessed', 3, []]]);
+    expect(Object.keys(body.data.sellers[0]).sort()).toEqual(['businessName', 'group', 'notes', 'place', 'reasons', 'sellerId', 'signedUpAt', 'simulated', 'state']);
     expect(JSON.stringify(body)).not.toMatch(/ann@|918273645|seller-honest|"sum"/);
-    expect(state.t.log).toHaveLength(1);
+    expect(state.t.log).toHaveLength(2);
   });
   it('a question that failed is an error without the words of the database, not an empty list', async () => {
     state.t.db.raw = async () => { throw new Error('value 918273645'); };

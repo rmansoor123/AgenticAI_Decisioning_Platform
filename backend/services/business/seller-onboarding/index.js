@@ -84,7 +84,7 @@ router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
   }
 });
 
-// The sellers that wait for a person, longest waiting first, each with its review priority; for the list on the onboarding page
+// The sellers that wait for a person, earliest sign-up first, each with its review priority; for the list on the onboarding page
 router.get('/sellers-to-review', async (_req, res) => {
   try {
     res.json({ success: true, data: await sellersToReview({ db: db_ops }) });

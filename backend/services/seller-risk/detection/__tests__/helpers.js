@@ -26,3 +26,6 @@ export function honestOf(results = [], { at = AT, duplicates = { status: 'done',
 }
 export const GOOD = [confirmed('identity', 'verified'), confirmed('bank', 'verified'), confirmed('email', 'deliverable')];
 export const BAD = [contradicted('bank', 'mismatch'), contradicted('email', 'disposable'), confirmed('identity', 'verified')];
+
+/** A db_ops that answers the two questions of review-list.js as Postgres does: a count comes as text. */
+export const waitingDb = (rows, failed = 0) => ({ raw: async (sql, [limit] = []) => (sql.includes('EVALUATION_FAILED') ? [{ failed: String(failed) }] : Array.isArray(rows) ? rows.slice(0, limit) : rows) });

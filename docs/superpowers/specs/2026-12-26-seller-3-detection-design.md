@@ -33,7 +33,7 @@ No approval, rejection, block or status change (S4, the user's decision). No cha
 - **Targets, set now, for the setting with the simulated provider:** (1) reviewing the first quarter of the queue finds at least 60 % of the fraudsters (order of arrival: 25 %); (2) at most 15 % of honest sellers are `high`; (3) no country has a share of honest `high` more than 10 points above the average, where at least 40 honest sellers are there. For the setting without a provider the figures are reported without a target.
 - Intervals of 95 %, resampled by seed. Also by kind of fraud and of honest lookalike, and how many get `too_little_known`. A missed target is reported as missed.
 
-**Page:** the seller page shows the priority with its reasons; the list of sellers to review can be sorted by it.
+**Page:** the seller page shows the priority with its reasons; the list of sellers to review can be sorted by it, a possible match on a sanctions list before all others. Its standard order, and the order of equal ones, is the time of sign-up. Since when a seller waits for a review is not stored: a profile lock, a change of status or a new submission can put a seller of long ago under review today, so the page claims no waiting time. Sellers whose evaluation failed are not in the list; their number is told.
 
 ## Limits to state
 The points come from a simulator whose rates are assumptions; they show that the method works, not how well it finds real fraud. They have to be estimated again from decided real cases (S4).

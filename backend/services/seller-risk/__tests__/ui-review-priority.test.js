@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as React from 'react';
 import { mount, stubServer, stubStorage, words } from '../../../__tests__/helpers/mini-dom.js';
-import { AT, BAD, BLOCKED_LINK, contradicted, GOOD, honestOf, LATER, linksOf } from '../detection/__tests__/helpers.js';
+import { AT, BAD, BLOCKED_LINK, contradicted, GOOD, honestOf, LATER, linksOf, waitingDb } from '../detection/__tests__/helpers.js';
 import { CHECKS } from '../checks/result.js';
 import { FINDINGS } from '../detection/findings.js';
 import { pointsNow } from '../detection/points.js';
@@ -51,6 +51,10 @@ describe('the words', () => {
 });
 
 describe('on the seller page', () => {
+  it('a credit answer is no verdict', () => {
+    expect(f.reasonText('credit_not_verified')).toBe('The credit check could not confirm the history, or found debts. Most people with debts are honest.');
+    expect(JSON.stringify([f.REASON_TEXT, f.SHORT_REASON])).not.toMatch(/speaks against/);
+  });
   it('the priority, reasons in sentences with points, for and against under headings of their own, and that it is a suggestion', async () => {
     await show(sellerOf(honestOf([...GOOD.slice(0, 2), contradicted('email', 'disposable')]), BLOCKED_LINK));
     const t = part();
@@ -86,21 +90,21 @@ describe('on the seller page', () => {
 
 describe('the list of the sellers that wait', () => {
   const rowOf = (id, honest, links = linksOf(), more = {}) => { const s = honest ? sellerOf(honest, links) : {}; return { seller_id: id, created_at: AT, business_name: `Shop ${id}`, simulated_mark: null, honest, links, priority: s.reviewPriority ?? null, ...more }; };
-  const dataOf = (rows) => sellersToReview({ db: { raw: async () => rows }, isPostgres: () => true });
+  const dataOf = (rows, failed) => sellersToReview({ db: waitingDb(rows, failed), isPostgres: () => true });
   const ROWS = [rowOf('OLD', null), rowOf('N1', honestOf(GOOD)), rowOf('H1', honestOf(BAD)), rowOf('H2', honestOf(BAD), BLOCKED_LINK, { simulated_mark: true }), rowOf('X', honestOf([]))];
-  const start = async (rows = ROWS) => open(React.createElement(SellersToReview), await dataOf(rows));
+  const start = async (rows = ROWS, failed = 0) => open(React.createElement(SellersToReview), await dataOf(rows, failed));
   const ids = () => page.root.all(n => n.localName === 'a').map(words);
   const heads = () => page.root.all(n => n.localName === 'h4').map(words);
   const pressed = () => page.buttons().filter(b => b.getAttribute('aria-pressed') === 'true').map(words);
 
-  it('starts in the order of arrival; the reader sorts by priority and back; nothing is asked or sent for that', async () => {
+  it('starts with the earliest sign-up; the reader sorts by priority and back; nothing is asked or sent for that', async () => {
     const t = await start();
-    expect([ids(), heads(), pressed()]).toEqual([['OLD', 'N1', 'H1', 'H2', 'X'], [], ['Longest waiting first']]);
-    expect(t).toContain('5 sellers wait for a review.'); expect(t).toContain(f.SUGGESTION); expect(words(page.find('status')[0])).toBe('Sorted by waiting time.');
+    expect([ids(), heads(), pressed()]).toEqual([['OLD', 'N1', 'H1', 'H2', 'X'], [], ['Earliest sign-up first']]);
+    expect(t).toContain('5 sellers wait for a review.'); expect(t).toContain(f.SUGGESTION); expect(words(page.find('status')[0])).toBe('Sorted by time of sign-up.');
     await page.click('Review priority first');
     expect([ids(), heads(), pressed()]).toEqual([['H2', 'H1', 'X', 'N1', 'OLD'], ['High (2)', 'Normal (2)', 'Not assessed (1)'], ['Review priority first']]);
-    expect(page.text()).toContain(f.GROUP_NOTE.none); expect(words(page.find('status')[0])).toMatch(/^Sorted by review priority/);
-    await page.click('Longest waiting first');
+    expect(page.text()).toContain(f.GROUP_NOTE.none); expect(words(page.find('status')[0])).toBe('Sorted by review priority: a possible match on a sanctions list before all others, then by priority and points. Where these are equal, the earliest sign-up is first.');
+    await page.click('Earliest sign-up first');
     expect(ids()).toEqual(['OLD', 'N1', 'H1', 'H2', 'X']);
     expect(server.calls.map(c => [c.method, c.path])).toEqual([['GET', '/api/onboarding/sellers-to-review']]);
   });
@@ -112,6 +116,26 @@ describe('the list of the sellers that wait', () => {
     expect(items[4]).toContain('Normal priority Shop X Too little known');
     expect(page.root.all(n => n.localName === 'a')[0].getAttribute('href')).toBe('/risk-profiles?seller=OLD');
   });
+  it('says how many are missing because their evaluation failed, also when nobody waits', async () => {
+    expect(await start()).not.toContain('evaluation');
+    expect(await start(ROWS, 1)).toContain('1 seller is not in this list because the evaluation failed. A person has to look at that seller too.');
+    expect(await start([], 1200)).toContain('1,200 sellers are not in this list because the evaluation failed. A person has to look at them too.');
+  });
+  it('claims no waiting time', async () => {
+    const t = await start();
+    await page.click('Review priority first');
+    expect(t + page.text() + f.countText({ sellers: Array(1000), more: true })).not.toMatch(/waited|waiting time|longest/i);
+    expect(f.countText({ sellers: Array(1000), more: true })).toBe('More than 1,000 sellers wait for a review. Only the 1,000 that signed up first are listed and compared.');
+  });
+  it('the keyboard goes on at the first new seller, also when the button is gone', async () => {
+    const at = () => { const node = document.activeElement; return [node.localName, words(node)]; };
+    await start(Array.from({ length: 60 }, (_, i) => rowOf(`N${i}`, honestOf(i < 55 ? GOOD : BAD))));
+    await page.click('Show more (35 not shown)'); expect(at()).toEqual(['a', 'N25']);
+    await page.click('Show more (10 not shown)'); expect(at()).toEqual(['a', 'N50']);
+    await page.click('Review priority first'); expect(at()).toEqual(['button', 'Review priority first']);
+    await page.click('Show more (35 not shown)'); expect(at()).toEqual(['a', 'N20']);
+    await page.click('Refresh the list'); expect(at()).toEqual(['button', 'Refresh the list']);
+  });
   it('more are shown when asked for; the numbers of the groups are those of all', async () => {
     await start([...Array.from({ length: 30 }, (_, i) => rowOf(`N${i}`, honestOf(GOOD))), rowOf('H', honestOf(BAD))]);
     expect(ids()).toHaveLength(25);
@@ -122,7 +146,7 @@ describe('the list of the sellers that wait', () => {
   });
   it('nobody waits, more than are read, loading and an error with a retry', async () => {
     expect(await start([])).toContain('No seller waits for a review.');
-    expect(f.countText({ sellers: ROWS, more: true })).toBe('More than 5 sellers wait for a review. Only the 5 that have waited longest are listed and compared.');
+    expect(f.countText({ sellers: ROWS, more: true })).toBe('More than 5 sellers wait for a review. Only the 5 that signed up first are listed and compared.');
     expect(await open(React.createElement(SellersToReview), { status: 500, error: 'The list could not be read.' })).toContain('The list could not be read.');
     expect(page.text()).not.toContain('No seller waits');
     const data = await dataOf(ROWS); answer = () => data;
