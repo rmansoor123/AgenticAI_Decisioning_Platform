@@ -1,6 +1,6 @@
 // seller plan S2 Task 4: recording the link assessment. The statements run on SQLite (helpers/sqlite-db.js).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { recordLinkAssessment } from '../record.js';
+import { recordLinkAssessment, saveAtSignUp } from '../record.js';
 import { assessLinks, MAX_LISTED } from '../assess.js';
 import { fingerprintsOf } from '../fingerprint.js';
 import { createLinkStore } from '../store.js';
@@ -45,6 +45,46 @@ describe('recordLinkAssessment', () => {
       const both = await Promise.all(['A', 'B'].map(id => record(id, { db: db(id) })));
       expect([slow, both.some(a => a.linkCount === 1)]).toEqual([slow, true]);
     }
+  });
+
+  const start = (id, over) => saveAtSignUp({ db: t.db, sellerId: id, env, isPostgres: () => true, ...over });
+  it('two sign-ups whose runs overlap know each other, whichever ends first', async () => {
+    for (const order of [['A', 'B'], ['B', 'A']]) {
+      t.sqlite.exec('DELETE FROM sellers; DELETE FROM seller_fingerprints');
+      for (const id of ['A', 'B']) { t.put(id, { taxId: TAX, status: 'EVALUATING' }); await start(id); }
+      for (const id of order) expect([order, id, await record(id)]).toMatchObject([order, id, { linkCount: 1, notCompared: 0, notComparedMore: false }]);
+    }
+  });
+  it('a start save that arrives after the end changes nothing; one that never arrives leaves the other counted as unread', async () => {
+    const before = { taxId: '555443322' };
+    t.put('A', { taxId: TAX });
+    let release;
+    const late = new Promise(r => { release = r; });
+    const slow = start('A', { before, db: { ...t.db, run: async (...a) => { await late; return t.db.run(...a); } } });
+    await new Promise(r => setTimeout(r, 5));
+    t.put('B', { taxId: TAX });
+    expect(await record('B')).toMatchObject({ linkCount: 0, notCompared: 1 });
+    const end = await record('A', { before });
+    expect(end).toMatchObject({ linkCount: 1, notCompared: 0 });
+    const prints = t.prints().map(p => [p.seller_id, p.fingerprint, p.last_seen_at, p.ended_at]);
+    release();
+    await slow;
+    expect(t.prints().map(p => [p.seller_id, p.fingerprint, p.last_seen_at, p.ended_at])).toEqual(prints);
+    expect((await createLinkStore({ db: t.db, isPostgres: () => true }).ownOf('A')).own.filter(p => p.current).map(p => p.fingerprint)).toEqual(fingerprintsOf({ taxId: TAX }, { key: KEY }).map(p => p.fingerprint));
+  });
+  it('the start save never rejects, stops at its limit, logs codes only, and does nothing without key or Postgres', async () => {
+    t.put('A', { taxId: TAX });
+    const boom = async () => { throw Object.assign(new Error(TAX), { code: '23505' }); };
+    for (const [over, code] of [[{ db: { ...t.db, run: boom } }, 'query_failed'], [{ db: { ...t.db, run: () => new Promise(() => {}) }, limitMs: 20 }, 'timeout'], [{ db: null }, 'failed'], [{ now: () => NaN }, 'failed']]) {
+      warn.mockClear();
+      await expect(start('A', over)).resolves.toBeUndefined();
+      expect(warn.mock.calls).toEqual([['[LinkAssessment] not saved at sign-up:', code]]);
+    }
+    warn.mockClear();
+    await start('A', { env: {} }); await start('A', { isPostgres: () => false }); await start('GONE');
+    await expect(saveAtSignUp()).resolves.toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+    expect(t.prints()).toEqual([]);
   });
 
   it('does not overwrite a newer answer, and leaves a status that was set meanwhile', async () => {

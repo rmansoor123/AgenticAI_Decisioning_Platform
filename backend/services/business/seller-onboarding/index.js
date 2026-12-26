@@ -9,7 +9,7 @@ import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
 import { recordHonestAssessment } from '../../seller-risk/record.js';
-import { recordLinkAssessment } from '../../seller-risk/links/record.js';
+import { recordLinkAssessment, saveAtSignUp } from '../../seller-risk/links/record.js';
 import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
 import { honestAssessmentView } from '../../seller-risk/view.js';
 import { linkedSellersView } from '../../seller-risk/linked-view.js';
@@ -128,6 +128,8 @@ router.post('/sellers', async (req, res) => {
       Object.assign(sellerData, applyDocumentFailure(sellerData));
     }
     await db_ops.insert('sellers', 'seller_id', sellerId, sellerData);
+    // beside the process: two sign-ups at a time find each other, whichever ends first
+    void saveAtSignUp({ db: db_ops, sellerId, before: existingSeller });
 
     // Update image seller_id references if images were saved with temp ID
     if (sellerData.idVerification?.savedImageIds) {

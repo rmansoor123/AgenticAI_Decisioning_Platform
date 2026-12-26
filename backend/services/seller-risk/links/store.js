@@ -72,8 +72,9 @@ const SQL = {
   unread: UNREAD,
   current: (n) => `WITH t AS (${lastOf(marks(n, '?'))}) SELECT f.seller_id, f.kind, f.fingerprint, f.simulated, ${IS_CURRENT}
     FROM ${TABLE} f JOIN t ON t.seller_id = f.seller_id WHERE f.last_seen_at = t.seen AND (t.ended IS NULL OR t.seen > t.ended) LIMIT ?`,
-  // the mark of the platform was changed: all details of the seller go with it, also the old ones
-  move: `UPDATE ${TABLE} SET simulated = ? WHERE seller_id = ? AND simulated <> ? AND last_seen_at <= ?`,
+  // The mark of the platform was changed: all details of the seller go with it, also the old ones. They are new in that world, so the
+  // backfill assesses those again who share them there.
+  move: `UPDATE ${TABLE} SET simulated = ?, first_seen_at = ? WHERE seller_id = ? AND simulated <> ? AND last_seen_at <= ?`,
   save: (n) => `INSERT INTO ${TABLE} (seller_id, kind, fingerprint, first_seen_at, last_seen_at, simulated) VALUES ${marks(n, '(?, ?, ?, ?, ?, ?)')}
     ON CONFLICT (seller_id, kind, fingerprint) DO UPDATE SET first_seen_at = LEAST(${TABLE}.first_seen_at, EXCLUDED.first_seen_at),
       last_seen_at = GREATEST(${TABLE}.last_seen_at, EXCLUDED.last_seen_at),
@@ -161,7 +162,7 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
     if (list === null) refuse('key_missing');
     if (!isText(sellerId) || typeof simulated !== 'boolean' || !isIsoTs(at)) refuse('input_invalid');
     const values = valuesOf(list, MAX_SAVED);
-    await change(SQL.move, [simulated, sellerId, simulated, at]);
+    await change(SQL.move, [simulated, at, sellerId, simulated, at]);
     if (values.length === 0) return { saved: 0, ended: await change(SQL.end, [at, sellerId, simulated, at]) };
     const changes = await change(SQL.save(values.length), values.flatMap(v => [sellerId, v.kind, v.fingerprint, at, at, simulated]));
     // fewer: a newer save for the other world was in the way

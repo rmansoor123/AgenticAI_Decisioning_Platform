@@ -102,6 +102,31 @@ describe('seller:link-backfill', () => {
     await new Promise(r => setTimeout(r, 5));
     expect(await run(['--apply'])).toBe(0);
     expect(t.row('SLR1').linkAssessment).toMatchObject({ simulated: true, blocked: null });
+    // who was linked to it has lost the link, at the first run or the next
+    await run(['--apply']);
+    expect(['SLR0', 'SLR9'].map(id => t.row(id).linkAssessment.links.map(l => l.sellerId))).toEqual([['SLR9'], ['SLR0']]);
+    await run(['--apply']);
+    expect(lines[1]).toBe('assessments: 0 sellers, failures: none');
+    // and back: they find it again, although its details are old
+    t.put('SLR1', { ...t.row('SLR1'), simulated: false });
+    await new Promise(r => setTimeout(r, 5));
+    await run(['--apply']);
+    expect(['SLR0', 'SLR9'].map(id => t.row(id).linkAssessment.linkCount)).toEqual([2, 2]);
+    await run(['--apply']);
+    expect(lines[1]).toBe('assessments: 0 sellers, failures: none');
+  });
+  it('so was that of a seller with a weaker link, or two steps away', async () => {
+    t.put('A', { email: 'ann@bluebird-toys.co.uk', taxId: '918273645' }); t.put('WEAK', { email: 'ann@bluebird-toys.co.uk' });
+    t.put('B', { taxId: '918273645', phone: '+442079460958', registrationNumber: '00102498', country: 'GB' }); t.put('FAR', { registrationNumber: '00102498', country: 'GB' });
+    await run(['--apply']);
+    const seen = () => [t.row('A').linkAssessment.links.map(l => l.sellerId), t.row('A').linkAssessment.group.members.map(m => m.sellerId)];
+    expect(seen()).toEqual([['B', 'WEAK'], ['B', 'FAR']]);
+    for (const [id, left] of [['WEAK', [['B'], ['B', 'FAR']]], ['FAR', [['B'], ['B']]]]) {
+      t.put(id, { ...t.row(id), simulated: true });
+      await new Promise(r => setTimeout(r, 5));
+      await run(['--apply']); await run(['--apply']);
+      expect([id, seen()]).toEqual([id, left]);
+    }
   });
   it('an assessment made while not everybody was read is made again; many sellers without details end after one run', async () => {
     t.put('OLD', tax(5));

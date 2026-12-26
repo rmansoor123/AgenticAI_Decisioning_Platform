@@ -13,7 +13,8 @@ export function sqliteDb({ migrated = true } = {}) {
   sqlite.function('least', (a, b) => (a < b ? a : b));
   const log = [];
   const known = (sql) => sql.replace("jsonb_set(data, '{linkAssessment}', ?::jsonb, true)", "json_set(data, '$.linkAssessment', json(?))")
-    .replaceAll(' COLLATE "C"', '').replaceAll(/CAST\((s\.data->'linkAssessment'->>'at') AS TIMESTAMPTZ\)/g, '$1').replace('OFFSET 0', 'LIMIT -1 OFFSET 0');
+    .replaceAll(' COLLATE "C"', '').replaceAll(/CAST\((s\.data->'linkAssessment'->>'at') AS TIMESTAMPTZ\)/g, '$1').replace('OFFSET 0', 'LIMIT -1 OFFSET 0')
+    .replaceAll('jsonb_typeof(', 'json_type(').replaceAll(/jsonb_array_elements\((CASE [^\n]*? END)\) l\(e\)/g, '(SELECT value AS e FROM json_each($1)) l');
   const bind = (params) => params.map(p => (typeof p === 'boolean' ? Number(p) : p));
   const FLAGS = ['simulated', 'is_current'], JSONS = ['data', 'blocked_before'];
   const back = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, FLAGS.includes(k) ? v === 1 : JSONS.includes(k) && v !== null ? JSON.parse(v) : v]));

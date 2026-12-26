@@ -5,7 +5,7 @@
 // What is left to do follows from the tables alone, so a run that was stopped is started again with the same command, and a run after a
 // finished one writes nothing. Left are: sellers whose details are not those of their last save (never read, a failed write, a change by
 // hand), sellers without a finished assessment, and those whose assessment is outdated: their own details were saved after it, somebody
-// came with the same detail after it, or not all sellers had been read then.
+// came with the same detail after it, not all sellers had been read then, or a linked seller was marked as simulated (or real) since.
 // The stored honest decisions are not made again: they say when their links were read (decision.js).
 // A new PAYMENTS_HASH_KEY makes all fingerprints differ, so everything is done again; the old ones stay as worthless old details.
 import 'dotenv/config';
@@ -32,9 +32,13 @@ const AT = `CAST(${LINKS}->>'at' AS TIMESTAMPTZ)`;
 const NOT_DONE = `${LINKS}->>'status' IS DISTINCT FROM 'done' OR ${LINKS}->>'version' IS DISTINCT FROM '${VERSION}'`;
 /** The time of the newest fingerprint of each value; the own ones are never newer than an assessment that was stored after them. */
 const NEWEST = 'WITH newest AS (SELECT kind, fingerprint, simulated, MAX(first_seen_at) AS seen FROM seller_fingerprints GROUP BY kind, fingerprint, simulated)';
+/** Whether somebody in this list of the assessment belongs to the other world by now. */
+const inOtherWorld = (list) => `EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} END) l(e)
+      JOIN seller_fingerprints o ON o.seller_id = l.e->>'sellerId' WHERE o.simulated <> CASE WHEN s.data->'simulated' = 'true' THEN TRUE ELSE FALSE END)`;
 const OUTDATED = `${LINKS}->'notCompared' IS DISTINCT FROM '0' OR ${LINKS}->'notComparedMore' IS DISTINCT FROM 'false'
     OR EXISTS (SELECT 1 FROM seller_fingerprints m LEFT JOIN newest n ON n.kind = m.kind AND n.fingerprint = m.fingerprint AND n.simulated = m.simulated
-      WHERE m.seller_id = s.seller_id AND (n.seen > ${AT} OR m.last_seen_at > ${AT} OR m.ended_at > ${AT}))`;
+      WHERE m.seller_id = s.seller_id AND (n.seen > ${AT} OR m.last_seen_at > ${AT} OR m.ended_at > ${AT}))
+    OR ${inOtherWorld(`${LINKS}->'links'`)} OR ${inOtherWorld(`${LINKS}->'group'->'members'`)}`;
 const ALL = 'SELECT s.seller_id, s.data FROM sellers s WHERE s.seller_id > ? ORDER BY s.seller_id LIMIT ?';
 const LEFT = `${NEWEST} SELECT s.seller_id, s.data FROM sellers s WHERE s.seller_id > ? AND (${NOT_DONE} OR ${OUTDATED}) ORDER BY s.seller_id LIMIT ?`;
 

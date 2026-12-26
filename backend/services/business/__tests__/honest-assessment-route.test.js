@@ -36,7 +36,7 @@ vi.mock('../../seller-risk/record.js', async (original) => {
     return recordHonestAssessment(run);
   } };
 });
-vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}) })); // see link-assessment-route.test.js
+vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}), saveAtSignUp: async () => {} })); // see link-assessment-route.test.js
 const { setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
 const { RefStore } = await import('../../../agents/core/safety/containment/quarantined-reader.js');
 const { default: router } = await import('../seller-onboarding/index.js');

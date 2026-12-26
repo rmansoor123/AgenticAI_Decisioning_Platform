@@ -29,7 +29,8 @@ vi.mock('../../risk-profile/emit-event.js', () => ({ emitRiskEvent: (e) => { sta
 vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (...a) => { state.log.push(['publish', JSON.stringify(a)]); } }) }));
 vi.mock('../../seller-risk/record.js', async (original) => { const real = await original(); return { recordHonestAssessment: (run) => real.recordHonestAssessment({ ...run, db: {
   ...run.db, run: async (_sql, [json, id]) => { state.t.put(id, { ...state.t.row(id), honestAssessment: JSON.parse(json) }); return { changes: 1 }; } } }) }; });
-vi.mock('../../seller-risk/links/record.js', async (original) => { const real = await original(); return { ...real, recordLinkAssessment: (run) => (state.off ? {} : real.recordLinkAssessment({ ...run, limitMs: 60 })) }; });
+vi.mock('../../seller-risk/links/record.js', async (original) => { const real = await original(); return { ...real, recordLinkAssessment: (run) => (state.off ? {} : real.recordLinkAssessment({ ...run, limitMs: 60 })),
+  saveAtSignUp: async (run) => { if (!state.off) await real.saveAtSignUp({ ...run, limitMs: 60 }); state.saved = true; } }; });
 const { default: router } = await import('../seller-onboarding/index.js');
 
 let server, base;
@@ -107,6 +108,26 @@ describe('onboarding', () => {
     await Promise.all(['SLR1', 'SLR2'].map(id => send('POST', '/sellers', { ...BODY, sellerId: id })));
     await wait(60);
     expect(links('SLR1').linkCount + links('SLR2').linkCount).toBeGreaterThan(0);
+  });
+  it('the answer of POST does not wait for the save at the start', async () => {
+    state.hang = true; state.saved = false;
+    expect((await send('POST', '/sellers', { ...BODY, sellerId: 'SLR1' })).status).toBe(202);
+    expect(state.saved).toBe(false);
+    await wait(90);
+    expect(state.saved).toBe(true);
+  });
+  it('sign-ups that overlap know each other whichever run ends first, and one that hangs marks nobody as unread', async () => {
+    const decide = state.agent;
+    for (const order of [['A', 'B'], ['B', 'A']]) {
+      state.t.sqlite.exec('DELETE FROM sellers; DELETE FROM seller_fingerprints');
+      const ends = {};
+      state.agent = (id) => new Promise(r => { ends[id] = () => r(decide()); });
+      for (const id of ['A', 'B', 'STUCK']) expect((await send('POST', '/sellers', { ...BODY, taxId: id === 'STUCK' ? '555443322' : TAX.taxId, email: undefined, businessName: `Shop ${id}`, sellerId: id })).status).toBe(202);
+      await wait();
+      for (const id of order) { ends[id](); await wait(); }
+      for (const id of order) expect([order, id, links(id)]).toMatchObject([order, id, { linkCount: 1, notCompared: 0, notComparedMore: false }]);
+      expect(state.t.row('STUCK').status).toBe('EVALUATING');
+    }
   });
   it('neither the mark simulated nor an assessment is taken from the request, and the agent sees none', async () => {
     await signUp('SLR1'); await block('SLR1');

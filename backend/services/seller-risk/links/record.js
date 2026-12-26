@@ -4,6 +4,8 @@
 // Two sign-ups at the same moment: each one saves its fingerprints before it looks for others, so the later of the two saves is followed
 // by a look that finds the earlier one. At least one of the two knows the link.
 //
+// A sign-up saves them when it starts, too: until the run of the agent ends, others would find neither the seller nor a reason why not.
+//
 // Before a change the old details are saved too, with an earlier time, so that they are known but not current: a seller who was never read
 // could otherwise lose the telling one by changing it.
 import { onPostgres, withLimit, LIMIT_MS } from '../assess.js';
@@ -45,6 +47,38 @@ export function guarded(db, isOver) {
   return { raw: pass('raw'), run: pass('run'), getById: pass('getById') };
 }
 
+/** The details of the row, and before them those of the row that it replaced. `prints` null: no key, nothing to save. */
+async function save({ store, sellerId, seller, prints, at, key, before, beforeAt }) {
+  if (prints === null) return;
+  const simulated = seller.simulated === true;
+  const old = before ? fingerprintsOf(before, { key }) : [];
+  if (old.length > 0 && JSON.stringify(old) !== JSON.stringify(prints)) await store.saveFingerprints(sellerId, old, { simulated, at: beforeAt });
+  await store.saveFingerprints(sellerId, prints, { simulated, at });
+}
+
+/**
+ * Right after the row of a sign-up was written; before: the row it replaced, if there was one. The run at the end saves again, with a later
+ * time, so it does not matter when this one arrives or whether it fails. Never rejects, nobody waits for it.
+ */
+export async function saveAtSignUp({ db, sellerId, before, now = Date.now, env = process.env, isPostgres = onPostgres, limitMs = LIMIT_MS } = {}) {
+  let over = false;
+  try {
+    const beforeAt = before ? nextAt(now) : null;
+    const at = nextAt(now);
+    await new Promise(resolve => { setImmediate(resolve); });
+    const key = resolvePaymentsHashKey(env).secret;
+    if (!key || !isPostgres()) return; // the run at the end says so
+    const own = guarded(db, () => over);
+    await withLimit(async () => {
+      const seller = (await own.getById('sellers', 'seller_id', sellerId))?.data;
+      if (seller) await save({ store: createLinkStore({ db: own, isPostgres }), sellerId, seller, prints: fingerprintsOf(seller, { key }), at, key, before, beforeAt });
+    }, limitMs);
+  } catch (error) {
+    over = true;
+    console.warn('[LinkAssessment] not saved at sign-up:', codeOf(error));
+  }
+}
+
 async function saveAndAssess({ db, sellerId, at, key, offReason, isPostgres, groupUntil, seen, before, beforeAt }) {
   // read here and not taken from the request: the newest details, and the mark `simulated` that only the platform sets
   const seller = (await db.getById('sellers', 'seller_id', sellerId))?.data;
@@ -52,12 +86,7 @@ async function saveAndAssess({ db, sellerId, at, key, offReason, isPostgres, gro
   seen.seller = seller;
   const prints = fingerprintsOf(seller, { key });
   const store = createLinkStore({ db, isPostgres });
-  if (prints !== null) {
-    const simulated = seller.simulated === true;
-    const old = before ? fingerprintsOf(before, { key }) : [];
-    if (old.length > 0 && JSON.stringify(old) !== JSON.stringify(prints)) await store.saveFingerprints(sellerId, old, { simulated, at: beforeAt });
-    await store.saveFingerprints(sellerId, prints, { simulated, at });
-  }
+  await save({ store, sellerId, seller, prints, at, key, before, beforeAt });
   return assessLinks({ sellerId, seller, prints, at, store, groupUntil, offReason });
 }
 

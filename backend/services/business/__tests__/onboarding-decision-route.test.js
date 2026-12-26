@@ -14,7 +14,7 @@ vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => (
 vi.mock('../../../streaming/streaming-factory.js', () => ({ getStreamingBackend: async () => ({ produce: () => {} }) }));
 vi.mock('../../risk-profile/emit-event.js', () => ({ emitRiskEvent: (e) => { state.risk.push(e); } }));
 vi.mock('../../seller-risk/record.js', () => ({ recordHonestAssessment: async () => {} }));
-vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}) })); // see link-assessment-route.test.js
+vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}), saveAtSignUp: async () => {} })); // see link-assessment-route.test.js
 vi.mock('../seller-onboarding/id-verification.js', () => ({ verifyIdWorkflow: async () => ({}) }));
 vi.mock('../../../agents/core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: (_n, entries) => { state.kept.push(...entries.map(e => ['knowledge', e.text, e.outcome])); }, searchKnowledge: () => [] }), default: {} }));
 vi.mock('../../../agents/core/vector-backend.js', () => ({ vectorIngest: async () => {}, vectorSearch: async () => [] }));
