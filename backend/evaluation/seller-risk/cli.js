@@ -12,11 +12,15 @@ const fault = (code) => Object.assign(new Error(code), { code });
 const whole = (text, code) => { if (!/^\d{1,4}$/.test(text)) throw fault(code); return Number(text); };
 
 const percent = (r) => (r.rate === null ? '-' : `${(r.rate * 100).toFixed(1)}% (${r.count}/${r.of})`);
-/** One line per setting: what happens to fraud and to honest sellers. */
-export function summary({ about, kind, seeds, present, honest, network }) {
+/** First the approvals, both statements side by side; then what they rest on; then one line per setting. */
+export function summary({ about, approvals, kind, seeds, present, honest, network }) {
+  const cell = (r) => percent(r).padEnd(20);
   const line = (name, t) => `${name.padEnd(36)} ${['fraud', 'honest'].map(c => `${c}: approved ${percent(t.byClass[c].approved)}, to a person ${percent(t.byClass[c].toPerson)}, rejected ${percent(t.byClass[c].rejected)}`).join(' | ')}`;
   return [
-    ...about, '', `${kind}, seeds ${seeds.join(', ')}`,
+    `Approved by the present decision (${kind}, seeds ${seeds.join(', ')})`,
+    `${''.padEnd(24)}${'states nothing'.padEnd(20)}states verified`,
+    ...Object.entries(approvals).flatMap(([setting, by]) => Object.entries(by).map(([c, r]) => `${`${setting}, ${c}`.padEnd(24)}${cell(r.statesNothing)}${percent(r.statesVerified)}`)),
+    '', ...about, '',
     ...Object.entries(present).flatMap(([plan, by]) => Object.entries(by).map(([states, t]) => line(`present, ${plan}, ${states}`, t))),
     ...Object.entries(honest).map(([setting, t]) => line(`honest, ${setting}`, t)),
     '', `Requests tried and refused: ${network.requests}, sockets: ${network.sockets}`,

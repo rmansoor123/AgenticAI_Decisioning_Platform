@@ -33,12 +33,14 @@ describe('decisionTable', () => {
 
 it('presentDetails: what approvals rest on, and what the match with itself changed', () => {
   const d = presentDetails([
-    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', restsOn: ['format_only', 'looked_up'], loweredBy: ['format_only'] },
-    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', restsOn: ['invented'], loweredBy: [] },
-    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', restsOn: ['claim', 'untrained_model'], loweredBy: ['claim'] },
-    { action: 'REVIEW', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', restsOn: ['invented'], loweredBy: ['invented'] },
+    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', intensity: 'COMPREHENSIVE', modelPoints: 10, restsOn: ['format_only', 'looked_up'], loweredBy: ['format_only'] },
+    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', intensity: 'COMPREHENSIVE', modelPoints: 10, restsOn: ['invented'], loweredBy: [] },
+    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', intensity: 'STANDARD', modelPoints: 16, restsOn: ['claim', 'untrained_model'], loweredBy: ['claim'] },
+    { action: 'REVIEW', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', intensity: 'COMPREHENSIVE', modelPoints: 10, restsOn: ['invented'], loweredBy: ['invented'] },
   ]);
   expect(d.approvals).toMatchObject({ restOnInventedOrFormatOnly: { count: 2, of: 3 }, riskLoweredByInventedOrFormatOnly: { count: 1, of: 3 }, notApprovedWithoutThem: { count: 1, of: 3 }, byBasis: { claim: { count: 1 }, untrained_model: { count: 1 } } });
+  expect(d.plansChosen).toEqual({ COMPREHENSIVE: 3, STANDARD: 1 });
+  expect(d.riskModelPoints).toEqual({ lowest: 10, highest: 16 });
   expect(d.selfMatch).toMatchObject({ changed: { count: 1, of: 4 }, withoutItToWithIt: { 'APPROVE -> REVIEW': 1 }, approvedWithoutIt: { count: 4, of: 4 } });
 });
 

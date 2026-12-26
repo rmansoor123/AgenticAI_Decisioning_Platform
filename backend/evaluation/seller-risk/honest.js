@@ -9,7 +9,7 @@ const kept = ({ action, missing, contradicted }) => ({ action, missing: missing.
 /** What the lookup in the database would answer; assessSeller itself compares the values. */
 const rowOf = ({ sellerId, email, phone, taxId, businessName }) => ({ seller_id: sellerId, email, phone, taxId, businessName });
 
-/** `present`: the results of the full present run with their evidence, in the order of the plan. */
+/** `present`: the results of the present run with the chosen plan with their evidence, in the order of the plan. */
 export async function honestWithoutProvider(plan, present, screenPerson) {
   const results = [];
   for (const [i, { sellerData }] of plan.sellers.entries()) {

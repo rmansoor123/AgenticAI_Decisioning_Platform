@@ -8,6 +8,7 @@ import path from 'path';
 import { DEVELOPMENT_SEEDS, REPORT_FILE, assertSeeds, runBaseline, runBoth, runTrial } from '../baseline.js';
 import { main } from '../cli.js';
 import { sealMachine } from '../sealed.js';
+import { rated } from '../../kya/verification-eval.js';
 
 const DATA = path.resolve('backend/data');
 const stateOf = (dir) => (existsSync(dir) ? readdirSync(dir).map(f => [f, statSync(path.join(dir, f)).mtimeMs, statSync(path.join(dir, f)).size]) : null);
@@ -25,9 +26,9 @@ describe('one small run', () => {
   const settings = () => [...Object.values(results.present).flatMap(Object.values), ...Object.values(results.honest)];
 
   it('gives every seller exactly one decision in each setting', () => {
-    expect(Object.keys(results.present)).toEqual(['full', 'basic']);
+    expect(Object.keys(results.present)).toEqual(['chosen', 'full', 'basic']);
     expect(Object.keys(results.honest)).toEqual(['noProvider', 'simulatedProvider_present', 'simulatedProvider_optimistic']);
-    expect(settings()).toHaveLength(7);
+    expect(settings()).toHaveLength(9);
     for (const t of settings()) {
       const groups = [...Object.values(t.byClass), ...Object.values(t.byKind)];
       for (const g of groups) expect(g.approved.count + g.toPerson.count + g.rejected.count).toBe(g.sellers);
@@ -38,9 +39,22 @@ describe('one small run', () => {
 
   it('tried to ask the outside services, and none was reached', () => {
     expect(Object.keys(results.network.byHost).sort()).toEqual(['api.stopforumspam.org', 'ip-api.com', 'nominatim.openstreetmap.org']);
-    // three questions per seller in the full plan: two kinds of sellers' statements, two repetitions
-    expect(results.network.requests).toBe(3 * 100 * 2 * 2);
+    // questions per seller and repetition: three in the full plan, two in the standard plan (no internet address), none in the basic one
+    expect(results.network.requests).toBe(100 * 2 * (3 + 3 + 3 + 2));
     expect(results.network.sockets).toBe(0);
+  });
+
+  it('the chosen plan is the one the rules pick: all checks without a statement, the standard ones for "verified"', () => {
+    const { chosen, full } = results.present;
+    expect(chosen.statesNothing.plansChosen).toEqual({ COMPREHENSIVE: 100 });
+    expect(chosen.statesVerified.plansChosen).toEqual({ STANDARD: 100 });
+    expect(chosen.statesNothing.byKind).toEqual(full.statesNothing.byKind);
+  });
+
+  it('counts the points that the risk model adds', () => {
+    const { statesNothing, statesVerified } = results.present.chosen;
+    expect(statesNothing.riskModelPoints.lowest).toBeGreaterThanOrEqual(10);
+    expect(statesVerified.riskModelPoints.lowest).toBeGreaterThan(statesNothing.riskModelPoints.lowest);
   });
 
   it('the present path used its real tools: made-up results, and every seller finds itself', () => {
@@ -89,7 +103,11 @@ it('sealMachine refuses requests and sockets, counts them, and keeps nothing tha
 
 describe('what may run, and what is written', () => {
   const clean = { state: () => ({ commit: 'a'.repeat(40), changed: [] }) };
-  const run = async () => ({ present: {}, honest: {}, network: { requests: 0, sockets: 0 } });
+  const shares = (approved, of) => ({ approved: rated(approved, of), toPerson: rated(of - approved, of), rejected: rated(0, of) });
+  const table = (approved, changes = 0) => ({ byClass: { fraud: shares(approved, 10), honest: shares(approved + 1, 20) }, spread: { decisionChanges: rated(changes, 30) }, riskModelPoints: { lowest: 10, highest: 16 } });
+  const run = async () => ({
+    present: { chosen: { statesNothing: table(1), statesVerified: table(8) } }, honest: {}, network: { requests: 0, sockets: 0 }, riskModel: { trained: false, distinctScores: 2, lowest: 0.5153, highest: 0.5154 },
+  });
 
   it('trials take seeds under 100 only; the baseline exactly its six', () => {
     for (const s of [100, 5071, 5101, 5106, 5201, 5206]) expect(() => assertSeeds([s], 'trial')).toThrow('seed_refused');
@@ -109,10 +127,35 @@ describe('what may run, and what is written', () => {
     expect(Object.keys(report).slice(0, 2)).toEqual(['version', 'about']);
     expect(report.about[0]).toContain('NOT the whole live behaviour');
     expect(report).toMatchObject({ kind: 'development', commit: 'a'.repeat(40), assumptions: { rates: { outage: expect.any(Number) } } });
+    expect(Object.keys(report)[2]).toBe('approvals');
+    expect(report.approvals.present_chosen).toMatchObject({ fraud: { statesNothing: { count: 1, of: 10 }, statesVerified: { count: 8, of: 10 } }, honest: { statesNothing: { count: 2 }, statesVerified: { count: 9 } } });
     for (const h of Object.values(report.hashes)) expect(h).toMatch(/^[0-9a-f]{64}$/);
     await expect(runBaseline({ reportFile, git: clean, run: asked })).rejects.toThrow('baseline_report_exists');
     expect(asked).toHaveBeenCalledTimes(1);
     expect(readFileSync(reportFile, 'utf8')).toBe(text);
+  });
+
+  it('says in words what the numbers rest on, from the run itself', async () => {
+    const { about } = await runTrial({ seeds: [1], run });
+    const text = about.join('\n');
+    expect(text).toContain('no trained weights');
+    expect(text).toContain('about 0.515');
+    expect(text).toContain('10 to 16 points of risk for a seller who states nothing');
+    expect(text).toContain('No decision changed in 2 repetitions');
+    expect(text).toContain('API_MODE=simulation');
+    expect(text).toContain('no fresh result');
+    const other = await runTrial({ seeds: [1], run: async () => ({ ...await run(), present: { chosen: { statesNothing: table(1, 3), statesVerified: table(8) } }, riskModel: { trained: true, lowest: 0.1, highest: 0.9 } }) });
+    expect(other.about.join('\n')).toContain('3 decisions changed in 2 repetitions');
+    expect(other.about.join('\n')).not.toContain('no trained weights');
+  });
+
+  it('the summary starts with the approvals, both statements side by side', async () => {
+    const out = vi.fn();
+    expect(await main(['--seeds', '1'], { out, err: vi.fn(), trial: (o) => runTrial({ ...o, run }) })).toBe(0);
+    const [title, head, fraud] = out.mock.calls[0][0].split('\n');
+    expect(title).toContain('Approved');
+    expect(head).toMatch(/states nothing.*states verified/);
+    expect(fraud).toMatch(/chosen.*fraud.*10\.0%.*80\.0%/);
   });
 
   it('needs a clean commit before and after', async () => {

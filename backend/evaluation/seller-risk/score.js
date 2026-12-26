@@ -33,7 +33,10 @@ export function presentDetails(results) {
   const doubtful = (list) => list.some(x => ['invented', 'format_only'].includes(x));
   const of = (test) => rated(count(approved, test), approved.length);
   const changes = groupBy(results.filter(r => r.withoutSelf !== r.action), r => `${r.withoutSelf} -> ${r.action}`);
+  const points = results.map(r => r.modelPoints);
   return {
+    plansChosen: Object.fromEntries([...groupBy(results, r => r.intensity)].map(([k, list]) => [k, list.length])),
+    riskModelPoints: { lowest: Math.min(...points), highest: Math.max(...points) },
     approvals: {
       restOnInventedOrFormatOnly: of(r => doubtful(r.restsOn)),
       riskLoweredByInventedOrFormatOnly: of(r => doubtful(r.loweredBy)),
@@ -59,6 +62,10 @@ export function spreadOf(truths, runs) {
     decisionChanges: rated(count(truths, (_, i) => runs.some(r => r[i] !== runs[0][i])), truths.length),
   };
 }
+
+/** Approvals by what the seller states, side by side: { present_<plan>: { fraud|honest: { statesNothing, statesVerified } } }. */
+export const approvalsSideBySide = (present) => Object.fromEntries(Object.entries(present).map(([plan, by]) => [`present_${plan}`,
+  Object.fromEntries(['fraud', 'honest'].map(c => [c, Object.fromEntries(Object.entries(by).map(([states, t]) => [states, t.byClass[c].approved]))]))]));
 
 /** Which checks were missing or contradicted, for an honest decision. */
 export function honestDetails(results) {
