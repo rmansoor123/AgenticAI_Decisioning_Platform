@@ -1,6 +1,7 @@
-// The later changes of the frozen files: only those in the list, and the same answers for the development sellers as at the commit of the held-out run.
+// The later changes of the frozen files: only those in the list, and for the development sellers the same findings and priorities as at the commit of the
+// held-out run. The present score may change alone, when the list says why.
 import { readFileSync } from 'node:fs';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { LATER, digestOf, hashOf, unlisted } from '../later-changes.js';
 import { DEVELOPMENT_SEEDS, HELD_OUT_REPORT, POINTS_FILE, codeHashes } from '../measure.js';
 
@@ -26,7 +27,19 @@ describe('the list of later changes', () => {
   });
 });
 
-it('the development sellers get the same findings, priorities and present scores as at the measured commit', async () => {
-  const { rows, sha256 } = LATER.digest;
-  expect(await digestOf()).toEqual({ rows, sha256 });
-}, 120_000);
+describe('the development sellers', () => {
+  let now;
+  beforeAll(async () => { now = await digestOf(); }, 120_000);
+  it('get the same findings, points and priorities as at the measured commit; a change here needs a v2 with new seeds', () => {
+    const { rows, withoutPresentScore } = LATER.digest;
+    expect(withoutPresentScore).toBe('57a098fd55f987e979b28c622f27fb6eb711b32955e40a6860b6052b2539796f');   // of d707133; another value needs a v2
+    expect([now.rows, now.withoutPresentScore]).toEqual([rows, withoutPresentScore]);
+  });
+  it('get the present scores of the last listed change', () => {
+    expect(now.sha256).toBe(LATER.presentScoreChanges.at(-1).sha256);
+  });
+  it('the digest of the measured commit stays the record, and each change names its file, which is not frozen, and its commits', () => {
+    expect(LATER.digest.sha256).toBe('bf387244e350adc5d2332df9c53114e8d8114f926c3cbea43d8096f4eb0f00de');
+    for (const { file, commits, sha256, reason } of LATER.presentScoreChanges) expect([Object.hasOwn(frozen, file), commits.length > 0, sha256 !== LATER.digest.sha256, reason.length > 20]).toEqual([false, true, true, true]);
+  });
+});

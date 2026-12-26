@@ -703,31 +703,23 @@ export async function checkFinancialHistoryDeterministic(params) {
 // 9. IDENTITY VERIFICATION — Document Format Validation (no API)
 // ============================================================================
 
+// By type only. The callers send the country of the seller, not the one that issued the document, so no national format can justify a refusal.
+// The licence length covers a British one with its issue number, 18 characters (DVLA leaflet INS57P), and the eight digits of Northern
+// Ireland (nidirect). Numbers under five characters (Delaware) or with a * (Washington before 2018) go to a person: they look like fillers and masks.
+const PASSPORT_NUMBER = /^(?=.*\d)[A-Z0-9]{6,12}$/;
+const OTHER_NUMBER = /^(?=.*\d)[A-Z0-9]{5,20}$/;   // licences, national ids and unknown types
+/** Day, month and year with the same separator, in the usual orders. Without separators a date cannot be told from a number. */
+const DATE = /^(?:(?:0?[1-9]|[12]\d|3[01])([./\p{Pd}])\s*(?:0?[1-9]|[12]\d|3[01])\1\s*(?:19|20)\d{2}|(?:19|20)\d{2}([./\p{Pd}])(?:0?[1-9]|1[0-2])\2(?:0?[1-9]|[12]\d|3[01]))$/u;
+
 export async function verifyIdentityDeterministic(params) {
   const { documentType, documentNumber, country } = params;
 
-  // Document number format validation by type and country
-  const formatRules = {
-    PASSPORT: {
-      US: /^[A-Z]\d{8}$/,
-      UK: /^\d{9}$/,
-      DE: /^[CFGHJKLMNPRTVWXYZ0-9]{9}$/,
-      DEFAULT: /^[A-Z0-9]{6,12}$/
-    },
-    DRIVERS_LICENSE: {
-      US: /^[A-Z0-9]{5,20}$/,
-      UK: /^[A-Z]{5}\d{6}[A-Z]{2}\d{2}$/,
-      DEFAULT: /^[A-Z0-9]{5,20}$/
-    },
-    NATIONAL_ID: {
-      DEFAULT: /^[A-Z0-9]{5,20}$/
-    }
-  };
-
-  const typeRules = formatRules[documentType] || formatRules.NATIONAL_ID;
-  const pattern = typeRules[country] || typeRules.DEFAULT;
-  const normalizedDocNum = (documentNumber || '').toUpperCase().replace(/[\s-]/g, '');
-  const formatValid = pattern.test(normalizedDocNum);
+  // the forms and the ID scan spell the type differently ("Passport", "PASSPORT")
+  const isPassport = String(documentType ?? '').trim().toUpperCase() === 'PASSPORT';
+  const pattern = isPassport ? PASSPORT_NUMBER : OTHER_NUMBER;
+  const stated = (documentNumber || '').trim().toUpperCase();
+  const normalizedDocNum = stated.replace(/[\s\p{Pd}./]/gu, '');
+  const formatValid = pattern.test(normalizedDocNum) && !DATE.test(stated);
 
   // Deterministic confidence based on format validity
   const confidence = formatValid ? 0.75 : 0.3;

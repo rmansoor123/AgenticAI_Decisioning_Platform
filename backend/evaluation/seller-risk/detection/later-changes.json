@@ -1,8 +1,9 @@
 {
   "note": [
     "The held-out figures, points-v1.json and measure.js belong to commit d707133. This list says what was changed in the frozen files afterwards.",
-    "For the later code equality is shown on development sellers without answers of outside checks only: 5,100 simulated sellers, the same bytes from both trees. Nothing is shown about sellers with such answers.",
-    "The held-out seeds 5201-5206 are never run again. A changed digest needs a v2 with new seeds."
+    "For the later code equal findings, points and priorities are shown on development sellers without answers of outside checks only: 5,100 simulated sellers, the same bytes from both trees. Nothing is shown about sellers with such answers.",
+    "A change of the present score alone may be listed under presentScoreChanges, with its cause. Any change of the findings, points or priorities still needs a v2 with new seeds. This rule was changed openly on 2026-12-26; before, any changed digest needed a v2.",
+    "The held-out seeds 5201-5206 are never run again, so nothing is shown for them about the later code."
   ],
   "measuredCommit": "d707133",
   "changes": [
@@ -99,6 +100,23 @@
       5406
     ],
     "rows": 5100,
-    "sha256": "bf387244e350adc5d2332df9c53114e8d8114f926c3cbea43d8096f4eb0f00de"
-  }
+    "sha256": "bf387244e350adc5d2332df9c53114e8d8114f926c3cbea43d8096f4eb0f00de",
+    "note": "Of the measured commit; stays the record. withoutPresentScore: the same rows without the present score, equal for the measured commit and for the code of today.",
+    "withoutPresentScore": "57a098fd55f987e979b28c622f27fb6eb711b32955e40a6860b6052b2539796f"
+  },
+  "presentScoreChanges": [
+    {
+      "file": "agents/tools/free-apis.js",
+      "commits": [
+        "173a400",
+        "8b9270e"
+      ],
+      "sha256": "924338ce3495fea7362074c963cb19b1b0c27e4147692d78be8220ad1cd4902c",
+      "reason": "The format check of document numbers goes by the kind of document only, no longer by country. It accepts numbers that it refused before. The file is not in the frozen list: only the present path, which is a comparison, reaches it.",
+      "moved": "The present score of 72 of the 2,400 sellers that have one (5,100 rows in all): 70 are lower by 25, one by 5, one by 50; 57 are honest, 15 are fraudsters.",
+      "notMoved": "Truth, findings, points, sums, notes and priorities of all 5,100 rows.",
+      "shownFor": "The development seeds 5401-5406 only.",
+      "reports": "The presentScore comparison in both reports describes the measured commit, not the code of today."
+    }
+  ]
 }
