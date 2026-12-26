@@ -64,6 +64,7 @@ describe('the SQL tool of the agents refuses what is recorded only', () => {
       "SELECT '--', data->'linkAssessment' FROM sellers", "SELECT '/*', data->'linkAssessment', '*/' FROM sellers",
     ]) expect([sql, ...ask(sql)]).toEqual([sql, REFUSED, 0]);
     expect(ask('SELECT data->? FROM sellers', ['linkAssessment'])).toEqual([REFUSED, 0]);
+    expect(ask('SELECT data->? FROM sellers', ['slv_abc'])).toEqual([REFUSED, 0]);
     for (const parts of [['link', 'Assessment'], ['review', 'Priority']]) expect(ask('SELECT data->(?||?) FROM sellers', parts)).toEqual([REFUSED, 0]);
   });
   it('reviewPriority put together from pieces by a function, an operator or an array', () => {
