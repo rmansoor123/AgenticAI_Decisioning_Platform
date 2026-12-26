@@ -2569,7 +2569,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **The model called `screen_watchlist` without any name for all 20 sellers, and the present process counted each as `WATCHLIST CLEAR` (10 points less).** The honest assessment marks that call as not completed and screens the account holder itself: 12 clear, 8 weak matches, all of them false alarms on invented names.
   - No seller got a stored present decision (the `decision.action` bug below).
   - The first 19 rows were recorded before `2d376fe`, so 10 of them say "lacks information from the seller" for the bank check although the seller gave the details.
-- **Seeds:** 5101–5106 are spent for the baseline, live seed 5071 is used, **5201–5206 are held out for S3 and must not be looked at.**
+- **Seeds:** 5101–5106 are spent for the baseline, live seed 5071 is used, 5201–5206 were held out for S3 and are spent too.
 - **Known bugs of the onboarding process, still open:**
   - Claims in `POST /sellers` count as verified; only US-style bank codes pass the bank check; the country adds risk points.
   - `executeSafeSQL` does not await `db_ops.raw`, so SQL tools give the model no rows on Postgres. `verifyBusinessFree` passes the country as the register's jurisdiction.
@@ -2612,4 +2612,27 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Live run `S5071C_20261226`** (10 invented sellers `SLR-S5071-41..50`, marked `simulated`, agents on the local model `qwen2.5:7b`): all 9 expected link answers and the change of details of #49 came out as planned; the 144 sellers of before were unchanged but for `linkAssessment`. The local model is slow with three at a time (268–445 s a seller).
 - **Older gap seen there, open:** a model plans the checks. It left out `verify_identity` for #42, whose decision then became APPROVE and the seller ACTIVE: POL-002 looks only at a check that ran and failed, not at one that is missing. The honest decision said REVIEW.
 - **Known limits:** missed are the letter O for a zero, the same number stated under another country, and whoever changes everything; a US SSN and an EIN with the same digits count as equal; details behind a crowd give a note only.
-- **Seeds:** 5301–5306 are spent. Never run `--development` again; changed rules need new seeds. 5201–5206 stay held out for S3.
+- **Seeds:** 5301–5306 are spent. Never run `--development` again; changed rules need new seeds. 5201–5206 were held out for S3 and are spent too.
+
+## Seller risk — review priority (S3)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-26-seller-3-detection-design.md` · `docs/superpowers/plans/2026-12-26-seller-3-detection.md`; briefs and reports in `.superpowers/sdd/2026-12-26-seller-3-detection/`.
+- **Recorded and suggested only.** `data.reviewPriority` (`high`, `normal`, `low`, version `seller-priority-v1`) says whom a person should look at first, and why. It changes no status, decision, score, policy or prompt, and it is no likelihood of fraud. Letting it order the real queue by itself needs the user's decision (S4).
+- **How:** contradicted and confirmed checks and links become findings (`services/seller-risk/detection/findings.js`), each with points from `points-v1.json`; the sum gives the priority (`priority.js`, high from 4). A possible sanctions match is always high and stands first. Never a finding: country, nationality, language, kind of name, a check without an answer. **Nobody is `low` today:** at every possible limit more than 10 % of the development fraudsters would have been low, so the limit is null.
+- **Recording** (`record.js`, `review.js`, `points.js`): after sign-up, after `PUT` and in the link backfill, beside the process and never waited for. One statement sets this one field, only while both assessments are still those it was made from. Without an honest assessment there is none ("not assessed", never read as low). `points.js` pins the hash of the points file; another file gives no priority.
+- **Pages** (`view.js`, `review-list.js`; `ReviewPriority.jsx`, `SellersToReview.jsx`): the reasons on `/risk-profiles?seller=<id>`, and "Sellers waiting for review" on `/onboarding`. The list is by earliest sign-up; by priority only when the reader chooses. It reads at most 1,000 sellers, those who signed up first. Failed evaluations are only counted. No "waiting since" is stored, so the page claims no waiting time.
+- **Commands:** `npm run seller:priority-backfill` only looks; `-- --apply` writes, and refuses while a seller is unclear (run `seller:link-backfill` first; numbers only, may be repeated). `npm run seller:priority-measure -- --seeds 1,2,3` is a trial with seeds under 100 that writes nothing. **Never run `--held-out` again.**
+- **Measurement** (report `evaluation/seller-risk/detection/reports/seller-priority-heldout-5201-5206.json`, run once on `d707133`, 2,400 simulated sellers, 435 of them fraudsters, simulated provider):
+
+  | | held out | target |
+  |---|---|---|
+  | fraudsters in the first quarter of the queue | 62.8 % (development: 69.5 %) | at least 60 %, met |
+  | honest sellers `high` | 7.3 % | at most 15 %, met |
+  | highest country above the average (UK) | +4.0 points | at most 10, met |
+  | first quarter without the register and blocked-link findings | 51.3 % | - |
+
+  **Without a provider, as today,** the first quarter holds 33.5 % on average over the ties, against 28.2 % for the present score and 25 % by arrival.
+- **Hit hardest:** honest people with a changed name; 26 of 66 were `high`.
+- **All of it is simulated.** It shows that the method works, not how well it finds real fraud. The points have to be estimated again from decided real cases.
+- **Seeds and versions:** 5201–5206 are spent, 5401–5406 were for development. Changed points, limits or frozen files (list in `evaluation/seller-risk/detection/measure.js`) need a v2 with new seeds.
+- **The SQL filter of the agents** (`agents/tools/data-tools.js`) stops accidents and is no wall: a query that never spells a field, such as `jsonb_each(data)` with `key LIKE 'review%'`, still reads all three recorded fields.
