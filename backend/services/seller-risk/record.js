@@ -1,7 +1,16 @@
 // backend/services/seller-risk/record.js — stores the honest assessment beside the present decision (plan S1 Task 3). Best effort: it
 // never rejects and nobody waits for it. One statement sets this one field, and only while the row still carries the decision of this
 // run. So it cannot bring back an older status, also when it finishes after the limit. `updated_at` stays: the seller did not change.
+//
+// renewHonestAssessment makes it again after the answer of an outside check (seller verification Task 3). It does reject, so that the
+// answer is told again later.
+import { isDeepStrictEqual } from 'node:util';
+import { isIsoTs } from '../../agents/core/account-security/fields.js';
 import { assessSeller, onPostgres, withLimit, LIMIT_MS } from './assess.js';
+import { checkResult } from './checks/result.js';
+import { honestDecision, honestDecisionV2, linkAnswerOf, LINKS_BEFORE } from './decision.js';
+import { coded } from './verification/http.js';
+import { assessedWith } from './verification/outside.js';
 
 const STATEMENT = `UPDATE sellers SET data = jsonb_set(data, '{honestAssessment}', ?::jsonb, true)
   WHERE seller_id = ? AND data->'onboardingRiskAssessment'->>'evaluatedAt' = ?`;
@@ -24,4 +33,56 @@ export async function recordHonestAssessment({ db, sellerId, evaluatedAt, isPost
     // a database message can carry values of the seller: only the code or the kind is logged
     console.warn('[HonestAssessment] not recorded:', error?.code ?? error?.name ?? 'error');
   }
+}
+
+/** Only while the row still has the assessment that was read: of two renewals at once the later one reads again. */
+const RENEW = `UPDATE sellers SET data = jsonb_set(data, '{honestAssessment}', ?::jsonb, true)
+  WHERE seller_id = ? AND data->'honestAssessment' = ?::jsonb`;
+const RENEW_TRIES = 5;
+/** So long after the decision of a run its honest assessment can still be on its way to the row. */
+const ON_ITS_WAY_MS = 60_000;
+
+/** The links as the row has them now; the stored answer when it has none, undefined for a decision without links. */
+function linksNow(seller, stored) {
+  if (seller.linkAssessment) return linkAnswerOf(seller.linkAssessment);
+  return stored.links === undefined ? undefined : { ...LINKS_BEFORE, ...stored.links };
+}
+
+function madeAgain(seller, stored, answers, key) {
+  const { isCompany } = stored.claims;
+  if (typeof isCompany !== 'boolean') throw coded('assessment_unreadable');
+  const { checks, verification } = assessedWith(seller, (stored.verification?.checksBefore ?? stored.checks).map(c => checkResult(c)), answers, key);
+  const now = linksNow(seller, stored);
+  const { version, action, reasons, missing, contradicted, notes, simulated, links } = now === undefined ? honestDecision({ checks, isCompany }) : honestDecisionV2({ checks, isCompany, links: now });
+  // as the database gives it back
+  return JSON.parse(JSON.stringify({ version, at: stored.at, action, reasons, missing, contradicted, notes, simulated, claims: stored.claims, checks, duplicates: stored.duplicates, links, verification }));
+}
+
+/**
+ * Makes the stored honest decision again, with the results of the outside checks and the links as they are now. `at` stays: it is the time
+ * of the other checks. Nothing but this field is written. May be called twice, also at the same moment.
+ * @param {object} run db: db_ops of the factory; resultsFor: of the verification service; key: `secret` of resolvePaymentsHashKey
+ * @returns {Promise<'renewed'|'unchanged'|'no_assessment'|'seller_missing'>} rejects with a code when it has to be tried again
+ */
+export async function renewHonestAssessment({ db, sellerId, resultsFor, key, now = Date.now, isPostgres = onPostgres }) {
+  if (!isPostgres()) throw coded('not_postgres');
+  for (let turn = 0; turn < RENEW_TRIES; turn++) {
+    const seller = (await db.getById('sellers', 'seller_id', sellerId))?.data;
+    if (!seller) return 'seller_missing';
+    const stored = seller.honestAssessment ?? null;
+    if (stored === null) {
+      const age = now() - Date.parse(seller.onboardingRiskAssessment?.evaluatedAt);
+      if (age >= 0 && age < ON_ITS_WAY_MS) throw coded('assessment_running');
+      return 'no_assessment';
+    }
+    const answers = await resultsFor({ ...seller, sellerId });
+    // without a time it is no stored answer: they could not be read, and that must not take back an earlier one
+    if (answers.some(r => r.reason === 'unavailable' && r.checkedAt === null)) throw coded('results_unavailable');
+    const next = madeAgain(seller, stored, answers, key);
+    const { renewedAt, ...held } = stored;
+    if (isIsoTs(renewedAt) && isDeepStrictEqual(next, held)) return 'unchanged';
+    const said = await db.run(RENEW, [JSON.stringify({ ...next, renewedAt: new Date(now()).toISOString() }), sellerId, JSON.stringify(stored)]);
+    if (said?.changes === 1) return 'renewed';
+  }
+  throw coded('assessment_changed');
 }

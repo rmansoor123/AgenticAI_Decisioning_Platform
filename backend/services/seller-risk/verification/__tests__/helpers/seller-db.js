@@ -1,0 +1,38 @@
+// verification-db.js with the table `sellers` beside it. The one statement of the renewal is carried out as Postgres would: jsonb is
+// compared without regard to the order of keys. The real statement runs on Postgres in the controller's script.
+import { isDeepStrictEqual } from 'node:util';
+import { verificationDb } from './verification-db.js';
+
+export const RENEW = "UPDATE sellers SET data = jsonb_set(data, '{honestAssessment}', ?::jsonb, true) WHERE seller_id = ? AND data->'honestAssessment' = ?::jsonb";
+
+export function sellerDb(options) {
+  const v = verificationDb(options);
+  const sellers = new Map();
+  const hooks = { onRead: null, onRenew: null, sellersDown: false };
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  const check = () => { if (hooks.sellersDown) throw Object.assign(new Error('terminated: ann invented'), { code: '57P01' }); };
+  const renewals = [];
+  const db = {
+    raw: v.db.raw,
+    async run(sql, params) {
+      if (!sql.startsWith('UPDATE sellers')) return v.db.run(sql, params);
+      check();
+      const text = sql.replace(/\s+/g, ' ');
+      if (text !== RENEW) throw new Error(`unknown statement: ${text}`);
+      await hooks.onRenew?.();
+      const [next, id, held] = params, row = sellers.get(id);
+      const changes = row?.honestAssessment !== undefined && isDeepStrictEqual(row.honestAssessment, JSON.parse(held)) ? 1 : 0;
+      if (changes) row.honestAssessment = JSON.parse(next);
+      renewals.push(changes);
+      return { changes };
+    },
+    async getById(table, field, id) {
+      check();
+      if (table !== 'sellers' || field !== 'seller_id') throw new Error('unknown read');
+      const row = sellers.has(id) ? { seller_id: id, data: copy(sellers.get(id)) } : null;
+      await hooks.onRead?.();
+      return row;
+    },
+  };
+  return { ...v, db, sellers, hooks, renewals, put: (id, data) => sellers.set(id, copy({ sellerId: id, ...data })) };
+}

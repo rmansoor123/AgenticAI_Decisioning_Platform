@@ -2,6 +2,7 @@
 // and the adapter are the real ones, the database is a stub.
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { assessSeller, duplicateFinder, runOf } from '../assess.js';
+import { unknownResult } from '../checks/result.js';
 import { honestAssessmentView } from '../view.js';
 import { screenWatchlistFree, verifyBankAccountFree, verifyIdentityDeterministic } from '../../../agents/tools/free-apis.js';
 import { initOFACScreening } from '../../../agents/tools/ofac-screening.js';
@@ -22,7 +23,17 @@ const SELLER = Object.freeze({ sellerId: 'SLR-1', businessName: 'Bluebird Tradin
   address: '1 High Street', documentNumber: 'A12345678', routingNumber: '021000021', accountNumber: '12345678', ipAddress: '203.0.113.7' });
 const screenPerson = (name) => screenWatchlistFree({ name });
 const none = async () => [];
-const assess = (over = {}) => assessSeller({ sellerData: SELLER, evidence: [], screenPerson, findDuplicates: none, now: () => NOW, ...over });
+const NOT_RUN = ['identity', 'bank'].map(c => unknownResult(c, 'not_run'));
+/** Every case of this file also with outside checks that were not run: byte for byte the same (seller verification Task 3). */
+const assess = async (over = {}) => {
+  const input = { sellerData: SELLER, evidence: [], screenPerson, findDuplicates: none, now: () => NOW, ...over };
+  // the screening has a clock of its own, so the second run hears the same answer
+  let said;
+  const a = await assessSeller({ ...input, screenPerson: (name) => (said = input.screenPerson(name)) });
+  const b = await assessSeller({ ...input, screenPerson: () => said, verified: NOT_RUN, hashKey: 'ab'.repeat(32) });
+  expect(JSON.stringify(b)).toBe(JSON.stringify(a));
+  return a;
+};
 const ev = (source, result) => ({ source, data: result?.data, success: result?.success !== false, ...(result?.provenance ? { provenance: result.provenance } : {}) });
 const screened = async (over = {}) => ev('screen_watchlist', await screenWatchlistFree({ businessName: SELLER.businessName, country: 'GB', ...over }));
 const of = (a, check) => a.checks.filter(c => c.check === check).map(c => `${c.outcome}/${c.reason}`);

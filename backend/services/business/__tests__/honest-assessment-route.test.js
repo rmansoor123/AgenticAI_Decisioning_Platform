@@ -39,6 +39,8 @@ vi.mock('../../seller-risk/record.js', async (original) => {
 vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}), saveAtSignUp: async () => {} })); // see link-assessment-route.test.js
 const { setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
 const { RefStore } = await import('../../../agents/core/safety/containment/quarantined-reader.js');
+const { sellerVerification } = await import('../../seller-risk/verification/boot.js');
+const { checkResult } = await import('../../seller-risk/checks/result.js');
 const { default: router } = await import('../seller-onboarding/index.js');
 
 let server, base;
@@ -139,6 +141,18 @@ describe('POST /sellers', () => {
     const { honest } = await play('real', { agent: answer('APPROVE', { evidence: screened }) });
     setSafetyRuntime(null);
     expect(honest.contradicted).toContainEqual(expect.objectContaining({ check: 'sanctions' }));
+  });
+
+  it('outside checks: nothing is asked while off; while on, a new run keeps an earlier answer and changes nothing else', async () => {
+    const run = { agent: answer('APPROVE') }, forAssessment = vi.spyOn(sellerVerification, 'forAssessment');
+    const off = await play('real', run);
+    expect(forAssessment.mock.results.map(r => r.value)).toEqual([{}]);
+    expect(off.honest).not.toHaveProperty('verification');
+    const bank = checkResult({ check: 'bank', outcome: 'confirmed', reason: 'verified', basis: 'provider', source: 'plaid', simulated: false, checkedAt: new Date(NOW).toISOString(), facts: { ownershipMatch: true } });
+    forAssessment.mockReturnValue({ verified: Promise.resolve([bank]), hashKey: 'ab'.repeat(32) });
+    const on = await play('real', run);
+    expect(on.visible).toEqual(off.visible);
+    expect(on.honest.checks.filter(c => c.check === 'bank')).toEqual([bank]);
   });
 
   it('drops an assessment sent in the body', async () => {

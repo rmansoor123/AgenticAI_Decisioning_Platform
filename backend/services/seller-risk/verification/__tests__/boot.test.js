@@ -1,0 +1,114 @@
+// seller verification Task 3: the parts put together from the environment, and nothing at all while everything is off.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createGatewayPart, createVerificationRuntime } from '../boot.js';
+import { sellerDb } from './helpers/seller-db.js';
+
+const NOW = Date.parse('2026-12-26T12:00:00.000Z');
+const KEY = 'ab'.repeat(32), STRIPE = 'sk_live_invented0001';
+const ON = Object.freeze({ PAYMENTS_HASH_KEY: KEY, SELLER_VERIFY_IDENTITY: 'stripe', SELLER_VERIFY_STRIPE_KEY: STRIPE, SELLER_VERIFY_STRIPE_WEBHOOK_SECRET: 'whsec_invented0001', SELLER_VERIFY_LIVE: 'true' });
+const SELLER = { name: 'Ann Invented', businessName: 'Invented Crates Ltd', documentNumber: 'P94837201', country: 'US' };
+const session = (over) => ({ id: 'vs_invented0001', livemode: true, url: 'https://verify.stripe.com/start/invented', ...over });
+let warn;
+beforeEach(() => { warn = vi.spyOn(console, 'warn').mockImplementation(() => {}); warn.mockClear(); });
+afterEach(() => vi.restoreAllMocks());
+
+/** The provider: gives a session, then says it is verified. */
+const stripe = (answer = { status: 'verified', verified_outputs: { first_name: 'Ann', last_name: 'Invented' } }) => vi.fn(async (_url, { method, body }) => new Response(JSON.stringify(
+  method === 'POST' ? session({ client_reference_id: new URLSearchParams(body).get('client_reference_id') }) : session(answer))));
+function setup({ env = ON, fetch = stripe(), db: options } = {}) {
+  const t = sellerDb(options);
+  t.put('SLR-1', SELLER);
+  return { ...t, fetch, ...createVerificationRuntime({ env, getDb: () => t.db, fetch, now: () => NOW, isPostgres: () => true }) };
+}
+const identity = { sellerId: 'SLR-1', check: 'identity' };
+
+describe('while everything is off', () => {
+  it.each([[{}], [{ PAYMENTS_HASH_KEY: KEY }], [{ SELLER_VERIFY_IDENTITY: 'stripe' }], [{ ...ON, SELLER_VERIFY_LIVE: '' }], [{ SELLER_VERIFY_BANK: 'other', SELLER_VERIFY_LIVE: 'true' }]])('%#: nothing is created, read or logged', async (env) => {
+    const getDb = vi.fn(), fetch = vi.fn(), part = createGatewayPart({ env, getDb, fetch });
+    expect([part.isOn(), part.service(), part.forAssessment({ sellerId: 'SLR-1' })]).toEqual([false, null, {}]);
+    expect([getDb.mock.calls, fetch.mock.calls, warn.mock.calls]).toEqual([[], [], []]);
+  });
+});
+
+describe('switched on', () => {
+  it('is made once and lazily; the parts of a new assessment carry the results and the key', async () => {
+    const t = sellerDb(), getDb = vi.fn(() => t.db);
+    const part = createGatewayPart({ env: ON, getDb, fetch: vi.fn(), isPostgres: () => true });
+    expect(part.isOn()).toBe(true);
+    expect(part.service()).toBe(part.service());
+    expect(getDb).not.toHaveBeenCalled();
+    const { verified, hashKey } = part.forAssessment({ ...SELLER, sellerId: 'SLR-1' });
+    expect(hashKey).toBe(KEY);
+    expect((await verified).map(r => r.reason)).toEqual(['not_run', 'not_run']);
+  });
+  it('a missing migration, key or database is a code and no crash', async () => {
+    const unmigrated = setup({ db: { migrated: false } });
+    expect(await unmigrated.service.start(identity)).toEqual({ status: 'refused', reason: 'migration_035_missing' });
+    const { PAYMENTS_HASH_KEY: _k, ...keyless } = ON;
+    for (const [env, reason] of [[keyless, 'hash_key_missing'], [{ ...ON, PAYMENTS_HASH_KEY: 'short' }, 'hash_key_invalid']]) {
+      const s = setup({ env });
+      expect(s.keyReason).toBe(reason);
+      expect(await s.service.handleWebhook({ provider: 'stripe', headers: {}, rawBody: Buffer.alloc(0) })).toEqual({ http: 404, code: 'off' });
+      expect((await s.service.start(identity)).status).toBe('refused');
+    }
+    const none = createVerificationRuntime({ env: ON, getDb: () => null, fetch: vi.fn(), isPostgres: () => true });
+    expect((await none.service.start(identity)).reason).toBe('seller_unreadable');
+  });
+  it('an answer goes from the provider through the table into the assessment', async () => {
+    const s = setup();
+    s.put('SLR-1', { ...SELLER, honestAssessment: { version: 'seller-honest-v1', at: '2026-12-25T12:00:00.000Z', claims: { isCompany: true }, checks: [], duplicates: {} } });
+    expect((await s.service.start(identity)).status).toBe('started');
+    expect(await s.service.refresh()).toMatchObject({ answered: 1, untold: 0 });
+    expect(s.sellers.get('SLR-1').honestAssessment.checks).toMatchObject([{ check: 'identity', outcome: 'confirmed', source: 'stripe-identity' }]);
+    expect(s.rows()[0].told_at).not.toBeNull();
+    expect(JSON.stringify([...s.sellers.get('SLR-1').honestAssessment.checks, s.rows()])).not.toMatch(/Ann|P94837201|sk_live/);
+  });
+  it('a renewal that failed is done by the next refresh', async () => {
+    const s = setup();
+    s.put('SLR-1', { ...SELLER, honestAssessment: { version: 'seller-honest-v1', at: '2026-12-25T12:00:00.000Z', claims: { isCompany: true }, checks: [], duplicates: {} } });
+    await s.service.start(identity);
+    let isDown = true;
+    s.hooks.onRenew = () => { if (isDown) throw Object.assign(new Error('Ann Invented'), { code: '57P01' }); };
+    await s.service.refresh();
+    expect(s.rows()[0]).toMatchObject({ state: 'finished', told_at: null });
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Ann/);
+    isDown = false;
+    expect(await s.service.refresh()).toMatchObject({ told: 1, untold: 0 });
+    expect(s.sellers.get('SLR-1').honestAssessment.renewedAt).toBeDefined();
+  });
+  it('when the seller is deleted meanwhile, the answer counts as told', async () => {
+    const s = setup();
+    await s.service.start(identity);
+    s.sellers.delete('SLR-1');
+    expect(await s.service.refresh()).toMatchObject({ answered: 1 });
+    expect(s.rows()[0].told_at).not.toBeNull();
+  });
+});
+
+describe('reading the seller of a request', () => {
+  it('a failure of the database keeps the request and its paid answer; only a seller who is gone ends it', async () => {
+    const s = setup();
+    await s.service.start(identity);
+    const asked = s.fetch.mock.calls.length;
+    s.hooks.sellersDown = true;
+    expect(await s.service.refresh()).toMatchObject({ retry: 1, answered: 0 });
+    expect(s.rows()[0]).toMatchObject({ state: 'open', result: null });
+    expect(s.fetch.mock.calls.length).toBe(asked);
+    s.hooks.sellersDown = false;
+    expect(await s.service.refresh()).toMatchObject({ answered: 1 });
+    expect(JSON.parse(s.rows()[0].result)).toMatchObject({ outcome: 'confirmed' });
+  });
+  it('a database that is not Postgres, whose reads swallow errors, is a failure too', async () => {
+    const t = sellerDb();
+    t.db.getById = async () => null;
+    const { service } = createVerificationRuntime({ env: ON, getDb: () => t.db, fetch: vi.fn(), now: () => NOW, isPostgres: () => false });
+    expect((await service.start(identity)).reason).toBe('seller_unreadable');
+  });
+  it('a row without data is no missing seller', async () => {
+    const s = setup();
+    await s.service.start(identity);
+    s.db.getById = async () => ({ seller_id: 'SLR-1', data: null });
+    expect(await s.service.refresh()).toMatchObject({ retry: 1 });
+    expect(s.rows()[0].state).toBe('open');
+  });
+});

@@ -6,6 +6,7 @@ import { isReference, isSoleTrader } from '../../agents/tools/person-name.js';
 import { fromToolResult } from './checks/from-tool-result.js';
 import { CHECKS, unknownResult } from './checks/result.js';
 import { honestDecision, honestDecisionV2, linkAnswerOf } from './decision.js';
+import { assessedWith } from './verification/outside.js';
 
 export const LIMIT_MS = 5000;
 const CHECK_OF_TOOL = { verify_identity: 'identity', verify_business: 'business', verify_address: 'address', screen_watchlist: 'sanctions', check_fraud_databases: 'fraud_lists', verify_bank_account: 'bank', check_financial_history: 'credit', verify_email: 'email', check_ip_reputation: 'ip' };
@@ -154,9 +155,11 @@ export function runOf(agentResult) {
  *   ({ source: tool, data, success, provenance? }); screenPerson(name): a local screening; findDuplicates(sellerData): rows of
  *   other sellers; now: clock in ms; resolveRefs(data): a copy of the data with the references of the safety hooks resolved;
  *   runFailed: then a check without evidence is unavailable, because nobody knows whether it ran; links: the link assessment or a promise
- *   of it, then the decision is v2. It is waited for beside the other two and no longer than they are; later it counts as unavailable.
+ *   of it, then the decision is v2. It is waited for beside the other two and no longer than they are; later it counts as unavailable;
+ *   verified: results of outside checks (resultsFor in verification/service.js) or a promise of them, waited for in the same way, later none;
+ *   hashKey: `secret` of resolvePaymentsHashKey, marks what they were about; without it the page does not count them.
  */
-export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, runFailed = false, resolveRefs = (data) => data, links, limitMs = LIMIT_MS }) {
+export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, runFailed = false, resolveRefs = (data) => data, links, verified, hashKey, limitMs = LIMIT_MS }) {
   const seller = sellerData ?? {};
   const claims = claimsOf(seller);
   const context = { request: { registrationNumber: registerNumberOf(seller), country: asText(seller.country), businessName: asText(seller.businessName), isCompany: claims.isCompany } };
@@ -178,17 +181,19 @@ export async function assessSeller({ sellerData, evidence, screenPerson, findDup
     else if (subjectsOf(check, data).some(v => isReference(v))) found[check].push({ data, result: unknownResult(check, 'unavailable') });
   }
 
-  const [sanctions, duplicates, linkAnswer] = await Promise.all([
+  const [sanctions, duplicates, linkAnswer, answers] = await Promise.all([
     sanctionsOf(found.sanctions, seller, context, screenPerson, limitMs, noEvidence),
     withLimit(() => findDuplicates(seller), limitMs).then(rows => duplicatesOf(rows, seller)).catch(() => ({ status: 'unavailable', count: 0, weakCount: 0, more: false, sellers: [] })),
     links === undefined ? undefined : withLimit(async () => links, limitMs).then(linkAnswerOf, () => linkAnswerOf(null)),
+    verified === undefined ? undefined : withLimit(async () => verified, limitMs).catch(() => undefined),
   ]);
-  const checks = once(CHECKS.flatMap(c => {
+  const own = once(CHECKS.flatMap(c => {
     if (c === 'sanctions') return sanctions;
     return found[c].length > 0 ? found[c].map(f => f.result) : [unknownResult(c, noEvidence)];
   }));
+  const { checks, verification } = assessedWith(seller, own, answers, hashKey);
 
   const { version, action, reasons, missing, contradicted, notes, simulated } = links === undefined
     ? honestDecision({ checks, isCompany: claims.isCompany }) : honestDecisionV2({ checks, isCompany: claims.isCompany, links: linkAnswer });
-  return freeze({ version, at: new Date(now()).toISOString(), action, reasons, missing, contradicted, notes, simulated, claims, checks, duplicates, ...(links !== undefined && { links: linkAnswer }) });
+  return freeze({ version, at: new Date(now()).toISOString(), action, reasons, missing, contradicted, notes, simulated, claims, checks, duplicates, ...(links !== undefined && { links: linkAnswer }), ...(verification && { verification }) });
 }

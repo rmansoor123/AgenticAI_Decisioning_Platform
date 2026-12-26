@@ -1,0 +1,150 @@
+// seller verification Task 3: the honest assessment made again after an answer.
+import { describe, it, expect, vi } from 'vitest';
+import { assessSeller } from '../../assess.js';
+import { checkResult, unknownResult } from '../../checks/result.js';
+import { renewHonestAssessment } from '../../record.js';
+import { honestAssessmentView } from '../../view.js';
+import { sellerDb } from './helpers/seller-db.js';
+
+const KEY = 'ab'.repeat(32), AT = '2026-12-26T12:00:00.000Z', LATER = Date.parse('2026-12-26T15:00:00.000Z');
+const SELLER = Object.freeze({ sellerId: 'SLR-1', name: 'Ann Invented', businessName: 'Invented Crates Ltd', documentNumber: 'P94837201', routingNumber: '110000000', accountNumber: '1111222233', country: 'US', status: 'BLOCKED', onboardingRiskAssessment: { decision: 'REJECT', riskScore: 80, evaluatedAt: AT } });
+const FACTS = { bank: { ownershipMatch: true }, identity: { nameMatch: true } };
+const confirmed = (check) => checkResult({ check, outcome: 'confirmed', reason: 'verified', basis: 'provider', source: check === 'bank' ? 'plaid' : 'stripe-identity', simulated: false, checkedAt: AT, facts: FACTS[check] });
+const against = (check) => checkResult({ check, outcome: 'contradicted', reason: 'mismatch', basis: 'provider', source: 'plaid', simulated: false, checkedAt: AT, facts: {} });
+const notRun = (check) => unknownResult(check, 'not_run');
+
+async function setup({ results = [confirmed('identity'), notRun('bank')], links, seller = {} } = {}) {
+  const t = sellerDb();
+  const honestAssessment = await assessSeller({ sellerData: SELLER, evidence: [], screenPerson: async () => null, findDuplicates: async () => [], now: () => Date.parse(AT), links });
+  t.put('SLR-1', { ...SELLER, honestAssessment, ...seller });
+  const s = { ...t, results, clock: LATER, resultsFor: vi.fn(async () => s.results), row: () => t.sellers.get('SLR-1') };
+  s.renew = (over = {}) => renewHonestAssessment({ db: s.db, sellerId: 'SLR-1', resultsFor: s.resultsFor, key: KEY, now: () => s.clock, isPostgres: () => true, ...over });
+  s.view = () => honestAssessmentView(s.row(), { key: KEY });
+  return s;
+}
+const codeOf = (promise) => promise.then(v => `resolved ${v}`, e => e.code);
+const checksOf = (a, check) => a.checks.filter(c => c.check === check).map(c => `${c.outcome}/${c.reason}`);
+
+describe('renewHonestAssessment', () => {
+  it('makes the decision again, says when, and changes nothing else of the seller', async () => {
+    const s = await setup();
+    const { honestAssessment: before, ...rest } = structuredClone(s.row());
+    expect(await s.renew()).toBe('renewed');
+    const { honestAssessment: after, ...restAfter } = s.row();
+    expect(restAfter).toEqual(rest);
+    expect(after).toMatchObject({ at: before.at, renewedAt: '2026-12-26T15:00:00.000Z', claims: before.claims, duplicates: before.duplicates });
+    expect(checksOf(after, 'identity')).toEqual(['confirmed/verified']);
+    expect(s.view().honest).toMatchObject({ action: after.action, renewedAt: after.renewedAt, missing: after.missing });
+    expect(s.resultsFor.mock.calls[0][0]).toMatchObject({ sellerId: 'SLR-1', accountNumber: SELLER.accountNumber });
+  });
+  it('twice gives the same, whatever the order of the keys in the database', async () => {
+    const s = await setup();
+    await s.renew();
+    const first = structuredClone(s.row());
+    s.row().honestAssessment = Object.fromEntries(Object.entries(s.row().honestAssessment).reverse());
+    s.clock += 1000;
+    expect(await s.renew()).toBe('unchanged');
+    expect(s.row()).toEqual(first);
+  });
+  it('an answer that found nothing is said to be renewed, with the same decision', async () => {
+    const s = await setup({ results: [unknownResult('identity', 'not_answered', { source: 'stripe-identity', checkedAt: AT }), notRun('bank')] });
+    const before = structuredClone(s.row().honestAssessment);
+    expect(await s.renew()).toBe('renewed');
+    expect(s.row().honestAssessment).toEqual({ ...before, renewedAt: '2026-12-26T15:00:00.000Z' });
+  });
+  it('an answer that does not count any more brings the earlier check back', async () => {
+    const s = await setup();
+    const before = structuredClone(s.row().honestAssessment.checks);
+    await s.renew();
+    s.results = [notRun('identity'), notRun('bank')];
+    expect(await s.renew()).toBe('renewed');
+    expect(s.row().honestAssessment.checks).toEqual(before);
+    expect(s.row().honestAssessment).not.toHaveProperty('verification');
+  });
+  it('takes the links as they are now', async () => {
+    const link = (blocked) => ({ status: 'done', blocked, groupPartial: false, notCompared: 0, notComparedMore: false, missing: 0, at: AT });
+    const s = await setup({ links: link(null), seller: { linkAssessment: link('linked_to_blocked') } });
+    await s.renew();
+    expect(s.row().honestAssessment).toMatchObject({ version: 'seller-honest-v2', links: { blocked: 'linked_to_blocked' } });
+    expect(s.row().honestAssessment.reasons).toContain('linked_to_blocked');
+    expect(s.view().honest.links.blocked).toBe('linked_to_blocked');
+  });
+  it('keeps the stored answer about links when the row has no newer one, and v1 without links', async () => {
+    const s = await setup({ links: { status: 'done', blocked: 'linked_to_blocked', groupPartial: false, notCompared: 0, notComparedMore: false, missing: 0, at: AT } });
+    const { links } = structuredClone(s.row().honestAssessment);
+    await s.renew();
+    expect(s.row().honestAssessment.links).toEqual(links);
+    const old = await setup();
+    await old.renew();
+    expect(old.row().honestAssessment).toMatchObject({ version: 'seller-honest-v1' });
+    expect(old.view().honest).not.toBeNull();
+  });
+  it('is done when the seller is gone, before or during it, or has no honest assessment', async () => {
+    const s = await setup();
+    s.hooks.onRenew = () => s.sellers.delete('SLR-1');
+    expect(await s.renew()).toBe('seller_missing');
+    expect(await s.renew()).toBe('seller_missing');
+    s.put('SLR-1', SELLER);
+    expect(await s.renew()).toBe('no_assessment');
+    expect(s.row()).toEqual(SELLER);
+  });
+  it('waits for the assessment of a run that has just ended', async () => {
+    const s = await setup();
+    s.put('SLR-1', SELLER);
+    s.clock = Date.parse(AT) + 5000;
+    expect(await codeOf(s.renew())).toBe('assessment_running');
+    s.clock = Date.parse(AT) + 60_000;
+    expect(await s.renew()).toBe('no_assessment');
+  });
+  it('rejects with a code when it failed, and leaves the row', async () => {
+    const s = await setup();
+    const before = structuredClone(s.row());
+    s.hooks.sellersDown = true;
+    await expect(s.renew()).rejects.toMatchObject({ code: '57P01' });
+    s.hooks.sellersDown = false;
+    // what resultsFor gives when it could not read: a confirmation must not be taken back for that
+    s.results = [unknownResult('identity', 'unavailable'), notRun('bank')];
+    expect(await codeOf(s.renew())).toBe('results_unavailable');
+    expect(await codeOf(s.renew({ isPostgres: () => false }))).toBe('not_postgres');
+    expect(s.row()).toEqual(before);
+    s.results = [confirmed('identity'), notRun('bank')];
+    s.row().honestAssessment.checks[0].reason = 'invented';
+    expect(await codeOf(s.renew())).toBe('check_result_invalid');
+  });
+  it('a stored answer that failed at the provider is no failure of the renewal', async () => {
+    const s = await setup({ results: [unknownResult('identity', 'unavailable', { checkedAt: AT }), notRun('bank')] });
+    expect(await s.renew()).toBe('renewed');
+  });
+});
+
+describe('two renewals at the same moment', () => {
+  it('the one that read the older results does not write over the other', async () => {
+    const s = await setup();
+    let free;
+    const held = new Promise(resolve => { free = resolve; });
+    s.resultsFor.mockImplementationOnce(async () => { await held; return [confirmed('identity'), confirmed('bank')]; });
+    const slow = s.renew();
+    await vi.waitFor(() => expect(s.resultsFor).toHaveBeenCalledTimes(1));
+    s.results = [confirmed('identity'), against('bank')];
+    expect(await s.renew()).toBe('renewed');
+    const newest = structuredClone(s.row().honestAssessment);
+    s.clock += 1000;
+    free();
+    expect(await slow).toBe('unchanged');
+    expect(s.renewals).toEqual([1, 0]);
+    expect(s.row().honestAssessment).toEqual(newest);
+    expect(s.view().honest.contradicted).toEqual([{ check: 'bank', reason: 'mismatch' }]);
+  });
+  it('both at once end in one record that fits its checks', async () => {
+    const s = await setup();
+    expect((await Promise.all([s.renew(), s.renew()])).toSorted()).toEqual(['renewed', 'unchanged']);
+    expect(s.view()).not.toHaveProperty('unreadable');
+  });
+  it('gives up when the row never holds still', async () => {
+    const s = await setup();
+    let n = 0;
+    s.hooks.onRenew = () => { s.row().honestAssessment.at = new Date(LATER + n++).toISOString(); };
+    expect(await codeOf(s.renew())).toBe('assessment_changed');
+    expect(n).toBeLessThan(10);
+  });
+});

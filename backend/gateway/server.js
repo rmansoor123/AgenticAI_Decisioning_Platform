@@ -393,6 +393,8 @@ import { getKyaRuntime } from '../services/kya/runtime.js';
 import { createKyaIngressRouter } from '../services/kya/ingress.js';
 import { createKyaRouter } from '../services/kya/api.js';
 import { createKyaAnalystRouter } from '../services/kya/analyst-api.js';
+import { sellerVerification } from '../services/seller-risk/verification/boot.js';
+import { createVerificationWebhookRouter, WEBHOOK_BASE } from '../services/seller-risk/verification/ingress.js';
 import { createPaymentsDisputesRouter, createPaymentsLossesRouter } from '../services/payments/disputes/api.js';
 import { getAtoRuntime } from '../services/ato/runtime.js';
 import { createAtoSecurityRouter } from '../services/ato/api.js';
@@ -979,6 +981,7 @@ app.use('/api/payments/risk', createPaymentsRiskRouter({ getDb: getDbOps, getRun
 app.use('/api/kya/agent', createKyaIngressRouter({ getRuntime: getKyaRuntime }));   // KYA K1: signed agent ingress (404 ingress_disabled unless KYA_INGRESS_ENABLED=true; 503 while KYA is OFF)
 app.use('/api/kya', createKyaAnalystRouter({ getRuntime: getKyaRuntime, getReviewerStore: () => governanceFor(getSafetyRuntime())?.reviewers ?? null }));   // KYA K1: analyst actions (admin token + per-reviewer token)
 app.use('/api/kya', createKyaRouter({ getRuntime: getKyaRuntime }));   // KYA K1: open status / overview (counts), admin reads (masked)
+app.use(WEBHOOK_BASE, createVerificationWebhookRouter({ getService: () => sellerVerification.service() }));   // signed webhooks of outside seller checks (404 while SELLER_VERIFY_* is off)
 app.use('/api/ato', sellerATORouter);
 app.use('/api/payout', sellerPayoutRouter);
 app.use('/api/listing', sellerListingRouter);

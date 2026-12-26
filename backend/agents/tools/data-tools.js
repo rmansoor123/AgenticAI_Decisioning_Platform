@@ -43,8 +43,10 @@ export async function getTableSchemas() {
 
 const MAX_ROWS = 500;
 
-/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and the two fields. */
-const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment/;
+/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the two tables and the two fields. */
+const NOT_FOR_AGENTS = /sellerfingerprints|sellerverifications|linkassessment|honestassessment/;
+/** The keyed names of outside verification; compared as written, because without the underscore they are parts of ordinary words. */
+const KEYED_NAME = /(?<![a-z0-9])slv_/i;
 const lettersOf = (text) => text.toLowerCase().replace(/[^a-z]/g, '');
 const COMMENT = /\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|--[^\n]*/g;
 /** Ways to write a name without its letters: \u0041, \x41, \101, U&"..", chr(65). */
@@ -52,10 +54,10 @@ const HIDDEN_LETTERS = /\\u[0-9a-f]|\\x[0-9a-f]|\\[0-7]{3}|\bu&['"]|\bchr\s*\(/i
 /** Only the letters are compared, so quotes, upper case and 'link' || 'Assessment' change nothing; with and without comments. */
 function isForbiddenFor(sql, params) {
   const values = Array.isArray(params) ? params.filter(p => typeof p === 'string') : [];
-  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)));
+  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || KEYED_NAME.test(t));
 }
 /** A row can still carry them inside another form (the seller as text, the pairs of a seller): by name or by their versions and values. */
-const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|seller-links-v|seller-honest-v|slk_[a-p]{32}/i;
+const IN_ROW = /seller_fingerprints|seller_verifications|linkAssessment|honestAssessment|seller-links-v|seller-honest-v|sl[kv]_[a-p]{32}/i;
 const isCarrying = (row) => { try { return IN_ROW.test(JSON.stringify(row)); } catch { return false; } };
 const REFUSED = 'This query asks for data that is not available to agents';
 

@@ -13,6 +13,8 @@ import { recordHonestAssessment } from '../../seller-risk/record.js';
 import { recordLinkAssessment, saveAtSignUp } from '../../seller-risk/links/record.js';
 import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
 import { honestAssessmentView } from '../../seller-risk/view.js';
+import { sellerVerification } from '../../seller-risk/verification/boot.js';
+import { resolvePaymentsHashKey } from '../../payments/hash-key.js';
 import { linkedSellersView } from '../../seller-risk/linked-view.js';
 import { createLinkStore } from '../../seller-risk/links/store.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
@@ -73,7 +75,7 @@ router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
     const linked = await linkedSellersView(seller.data, createLinkStore({ db: db_ops }));
-    res.json({ success: true, data: { ...honestAssessmentView(seller.data), ...(linked && { linked }) } });
+    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key: resolvePaymentsHashKey().secret }), ...(linked && { linked }) } });
   } catch {
     // a database message can carry values of the seller
     res.status(500).json({ success: false, error: 'The seller could not be read.' });
@@ -282,7 +284,7 @@ router.post('/sellers', async (req, res) => {
         // Beside the decision, which is stored and announced by now: nobody waits for these two and they never throw.
         const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
         void recordHonestAssessment({
-          db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
+          ...sellerVerification.forAssessment(sellerData), db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
           resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });
