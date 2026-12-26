@@ -1,6 +1,7 @@
 // seller plan S3 Task 3: what the pages get of a stored review priority.
 import { describe, it, expect } from 'vitest';
 import { confirmed, contradicted, AT, BAD, BLOCKED_LINK, DETAILS, GOOD, KEY, LATER, honestOf, honestWithAnswers, linksOf } from './helpers.js';
+import { honestAssessmentView } from '../../view.js';
 import { stillAbout } from '../../verification/outside.js';
 import { pointsNow } from '../points.js';
 import { reviewOf } from '../review.js';
@@ -40,6 +41,7 @@ describe('reviewPriorityView', () => {
     const of = (seller, options = { key: KEY }) => { const { state, renewed, older } = reviewPriorityView(seller, options); return [state, renewed, older]; };
     it('an outside answer that counts is about the details stated now, or the priority is not current', () => {
       expect(of(outside())).toEqual(['current', [], []]);
+      expect(honestAssessmentView(outside(), { key: KEY }).honest).toMatchObject({ contradicted: [{ check: 'bank', reason: 'mismatch' }] });   // the page of the checks agrees
       for (const change of [{ accountNumber: '9' }, { name: 'Bob Invented' }, { businessName: 'Other Ltd' }, { simulated: true }]) expect([change, ...of(outside(change))]).toEqual([change, 'outdated', [], ['answer_dropped']]);
       expect(of(outside({ documentNumber: 'X1' }))).toEqual(['current', [], []]);   // it was about the bank account
       for (const options of [{}, { key: null }, { key: 'cd'.repeat(32) }]) expect(of(outside(), options)).toEqual(['outdated', [], ['answer_dropped']]);
@@ -51,6 +53,7 @@ describe('reviewPriorityView', () => {
     it('an answer that was set aside is told too', () => {
       const aside = honestWithAnswers([], { setAside: [{ check: 'bank', reason: 'other_details', finding: 'contradicted' }] });
       expect(of(outside({}, aside))).toEqual(['outdated', [], ['answer_set_aside']]);
+      expect(honestAssessmentView(outside({}, aside), { key: KEY }).honest.verificationSetAside).toHaveLength(1);
     });
     it('without outside answers: links that are newer than the checks of a seller who stated different details', () => {
       const seller = (at, different) => sellerOf(honestOf(GOOD), linksOf({ at, different }));

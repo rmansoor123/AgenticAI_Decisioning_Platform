@@ -35,6 +35,6 @@ export const waitingDb = (rows, failed = 0) => ({ raw: async (sql, [limit] = [])
 export const KEY = 'ab'.repeat(32);
 export const DETAILS = Object.freeze({ sellerId: 'ME', name: 'Ann Invented', accountHolderName: 'Ann Invented', businessName: 'Invented Crates Ltd', documentNumber: 'P94837201', country: 'US', routingNumber: '110000000', accountNumber: '1111222233' });
 export function honestWithAnswers(results, { setAside = [], about = DETAILS, ...options } = {}) {
-  const { checks, ...fields } = assessedWith(about, honestOf([], options).checks, { results, setAside }, KEY);
+  const { checks, ...fields } = assessedWith(about, honestOf([], options).checks.map(c => checkResult(c)), { results, setAside }, KEY);
   return honestOf(checks, { ...options, ...copy(fields) });
 }
