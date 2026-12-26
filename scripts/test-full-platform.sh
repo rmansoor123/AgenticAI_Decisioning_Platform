@@ -277,6 +277,7 @@ RESP=$(curl -s -X POST "$BASE/api/returns" \
   -d "{
     \"sellerId\": \"$SELLER_ID\",
     \"orderId\": \"$TXN_ID\",
+    \"buyerId\": \"BUY-ALICE-001\",
     \"reason\": \"Item not as described\",
     \"refundAmount\": 69.99,
     \"serialReturner\": false,
@@ -408,7 +409,7 @@ RESP=$(curl -s -X POST "$BASE/api/buyer-trust" \
     \"buyerId\": \"BUY-ALICE-001\",
     \"purchaseAmount\": 69.99,
     \"isFirstPurchase\": true,
-    \"chargebackHistory\": [],
+    \"chargebackHistory\": 0,
     \"disputeCount\": 0,
     \"deviceFingerprint\": \"fp-buyer-alice-001\"
   }")

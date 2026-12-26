@@ -1,225 +1,121 @@
 import express from 'express';
-import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { getReturnsAbuseAgent } from '../../../agents/specialized/returns-abuse-agent.js';
+import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
+import { amountOf, announce, bodyOf, changeRow, flagOf, handle, idIn, limitPerAddress, openCase, outcomeOf, pageOf, readRows, RequestError, rowData, storeOutcome, textOf } from '../buyer-requests.js';
 
 const router = express.Router();
-const COLLECTION = 'returns';
+const TABLE = 'returns';
 const ID_FIELD = 'return_id';
+const STATUSES = ['REQUESTED', 'EVALUATING', 'UNDER_REVIEW', 'UNDER_INVESTIGATION', 'APPROVED', 'RECEIVED', 'REFUNDED', 'REJECTED', 'DENIED'];
+const CLAIMS = ['serialReturner', 'emptyBox', 'wardrobing', 'refundExceedsPurchase', 'fundsWithdrawn'];
+/** Points for the seller when three or more returns, this one among them, came within 48 hours after a payout. */
+const PAYOUT_TIMING_SCORE = 40;
 
 // GET / — List with filters/pagination
-router.get('/', async (req, res) => {
-  try {
-    const { limit = 50, offset = 0, sellerId, status } = req.query;
-    let records = (await db_ops.getAll(COLLECTION, parseInt(limit), parseInt(offset))).map(r => r.data);
-    if (sellerId) records = records.filter(r => r.sellerId === sellerId);
-    if (status) records = records.filter(r => r.status === status);
-    res.json({
-      success: true,
-      data: records,
-      pagination: {
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        total: await db_ops.count(COLLECTION)
-      }
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
+router.get('/', handle(async (req, res) => {
+  const { rows } = await readRows(db_ops, TABLE);
+  res.json({ success: true, ...pageOf(rows, req.query, ['sellerId', 'status']) });
+}));
 
 // GET /stats — Domain statistics
-router.get('/stats', async (req, res) => {
-  try {
-    const all = (await db_ops.getAll(COLLECTION, 10000, 0)).map(r => r.data);
-    const byStatus = {};
-    const byReason = {};
-    let flagged = 0;
-    let totalRefunds = 0;
-
-    for (const record of all) {
-      byStatus[record.status] = (byStatus[record.status] || 0) + 1;
-      const reason = record.reason || 'unknown';
-      byReason[reason] = (byReason[reason] || 0) + 1;
-      if (record.riskScore > 0) flagged++;
-      totalRefunds += record.refundAmount || 0;
-    }
-
-    res.json({
-      success: true,
-      data: { total: all.length, byStatus, byReason, flagged, totalRefunds }
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+router.get('/stats', handle(async (_req, res) => {
+  const { rows } = await readRows(db_ops, TABLE);
+  const byStatus = {};
+  const byReason = {};
+  let flagged = 0;
+  let totalRefunds = 0;
+  for (const record of rows) {
+    byStatus[record.status] = (byStatus[record.status] || 0) + 1;
+    const reason = record.reason || 'unknown';
+    byReason[reason] = (byReason[reason] || 0) + 1;
+    if (record.riskScore > 0) flagged++;
+    totalRefunds += Number.isFinite(record.refundAmount) ? record.refundAmount : 0;
   }
-});
+  res.json({ success: true, data: { total: rows.length, byStatus, byReason, flagged, totalRefunds } });
+}));
+
+/** By the key of the table: seeded rows carry it as returnId, others as return_id. */
+async function rowOf(id) {
+  const record = await db_ops.getById(TABLE, ID_FIELD, id);
+  if (!record) throw new RequestError('Record not found', 404);
+  return rowData(record);
+}
 
 // GET /:id — Get by ID
-router.get('/:id', async (req, res) => {
+router.get('/:id', handle(async (req, res) => {
+  res.json({ success: true, data: await rowOf(req.params.id) });
+}));
+
+/** Runs the agent and stores its proposal. The claims are not given to it, so they count neither for nor against the buyer. */
+async function evaluate({ record, correlationId }) {
+  const { return_id: id, sellerId, orderId, buyerId, reason, refundAmount, claims } = record;
+  const about = { correlationId, sellerId, buyerId, entityId: id };
+  let run;
   try {
-    const record = (await db_ops.getAll(COLLECTION, 10000, 0)).map(r => r.data)
-      .find(r => r[ID_FIELD] === req.params.id);
-    if (!record) {
-      return res.status(404).json({ success: false, error: 'Record not found' });
-    }
-    res.json({ success: true, data: record });
+    const input = { type: 'returns_abuse_evaluation', returnId: id, sellerId, orderId, buyerId, reason, refundAmount, submittedAt: record.createdAt };
+    run = await getReturnsAbuseAgent().reason(input, { input, entityId: id, evaluationType: 'returns_abuse', _correlationId: correlationId });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    run = { result: { success: false, error: error.message } };
   }
-});
-
-// POST / — Create return request, async fire-and-forget with real-time TPAOR streaming
-router.post('/', async (req, res) => {
   try {
-    const id = `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-    const correlationId = `RET-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-
-    // Store return immediately with EVALUATING status
-    const record = {
-      [ID_FIELD]: id,
-      ...req.body,
-      status: 'EVALUATING',
-      riskScore: 0,
-      riskFactors: [],
-      riskAssessment: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    await db_ops.insert(COLLECTION, ID_FIELD, id, record);
-
-    // Return HTTP 202 immediately
-    res.status(202).json({
-      success: true,
-      correlationId,
-      returnId: id,
-      status: 'EVALUATING',
-      message: 'Agent evaluation started. Watch the Agent Flow panel for real-time progress.'
+    const outcome = { ...outcomeOf({ result: { ...run?.result, overallRisk: undefined } }, { refuse: 'DENY', review: 'INVESTIGATE' }), agentId: 'RETURNS_ABUSE' };
+    const { decision, confidence, riskScore, reasoning, agentId, missingChecks, riskFactors } = outcome;
+    const { decidedByPerson } = await storeOutcome(db_ops, {
+      table: TABLE, idField: ID_FIELD, id, status: outcome.approved ? 'APPROVED' : 'UNDER_INVESTIGATION',
+      fields: { riskScore, riskFactors, riskAssessment: { decision, riskScore, confidence, reasoning, agentId, missingChecks, evaluatedAt: new Date().toISOString() } },
     });
-
-    // Fire-and-forget: run ReturnsAbuseAgent asynchronously
-    console.log(`[ReturnsService] Evaluating return: ${id} (correlation: ${correlationId})`);
-
-    const agent = getReturnsAbuseAgent();
-    agent.reason({
-      type: 'returns_abuse_evaluation',
-      returnId: id,
-      sellerId: req.body.sellerId,
-      orderId: req.body.orderId,
-      reason: req.body.reason,
-      refundAmount: req.body.refundAmount,
-      serialReturner: req.body.serialReturner,
-      emptyBox: req.body.emptyBox,
-      refundExceedsPurchase: req.body.refundExceedsPurchase,
-      wardrobing: req.body.wardrobing,
-      fundsWithdrawn: req.body.fundsWithdrawn,
-      submittedAt: new Date().toISOString()
-    }, {
-      entityId: id,
-      evaluationType: 'returns_abuse',
-      _correlationId: correlationId
-    })
-      .then(async agentResult => {
-        const rec = agentResult.result?.recommendation || agentResult.result?.decision;
-        const decision = rec?.action || 'INVESTIGATE';
-        const riskScore = agentResult.result?.overallRisk?.score ?? 50;
-        const reasoning = agentResult.result?.reasoning || rec?.reason || 'Agent evaluation complete';
-        const agentId = agentResult.result?.agentId || 'RETURNS_ABUSE';
-        const riskFactors = agentResult.result?.riskFactors?.map(f => f.factor) || [];
-
-        // Map decision to status
-        let status;
-        if (decision === 'APPROVE') status = 'APPROVED';
-        else if (decision === 'DENY') status = 'DENIED';
-        else status = 'UNDER_INVESTIGATION';
-
-        // Update record with final decision
-        await db_ops.update(COLLECTION, ID_FIELD, id, {
-          ...record,
-          status,
-          riskScore,
-          riskFactors,
-          riskAssessment: { decision, riskScore, reasoning, agentId, evaluatedAt: new Date().toISOString() },
-          updatedAt: new Date().toISOString()
-        });
-
-        // Emit risk event
-        emitRiskEvent({
-          domain: 'returns',
-          eventType: decision === 'APPROVE' ? 'RETURN_APPROVED' : decision === 'DENY' ? 'RETURN_DENIED' : 'RETURN_INVESTIGATING',
-          entityId: id, sellerId: req.body.sellerId,
-          riskScore: decision === 'APPROVE' ? 0 : riskScore,
-          metadata: { decision, returnId: id }
-        });
-
-        // Create case on INVESTIGATE or DENY
-        if (decision === 'INVESTIGATE' || decision === 'DENY') {
-          const caseId = 'CASE-' + randomUUID().substring(0, 8).toUpperCase();
-          await db_ops.insert('cases', 'case_id', caseId, {
-            caseId, checkpoint: 'RETURNS_REVIEW',
-            priority: riskScore >= 80 ? 'CRITICAL' : riskScore >= 60 ? 'HIGH' : 'MEDIUM',
-            status: 'OPEN', sellerId: req.body.sellerId, entityId: id, entityType: 'RETURN',
-            decision, riskScore, reasoning, agentId, createdAt: new Date().toISOString()
-          });
-        }
-
-        // Emit completion event with correlationId
-        try {
-          import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
-            getEventBus().publish('agent:decision:complete', {
-              correlationId, sellerId: req.body.sellerId, entityId: id,
-              decision, riskScore, reasoning, timestamp: new Date().toISOString()
-            });
-          }).catch(() => {});
-        } catch { /* ignored: best effort */ }
-
-        console.log(`[ReturnsService] Completed: ${id} → ${decision} (risk: ${riskScore})`);
-      })
-      .catch(async error => {
-        console.error(`[ReturnsService] Agent error for ${id}:`, error.message);
-        await db_ops.update(COLLECTION, ID_FIELD, id, {
-          ...record,
-          status: 'UNDER_INVESTIGATION',
-          riskScore: 50,
-          riskAssessment: { decision: 'INVESTIGATE', riskScore: 50, reasoning: `Agent error: ${error.message}`, agentId: 'RETURNS_ABUSE', evaluatedAt: new Date().toISOString() },
-          updatedAt: new Date().toISOString()
-        });
-        try {
-          import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
-            getEventBus().publish('agent:decision:error', {
-              correlationId, sellerId: req.body.sellerId, entityId: id,
-              error: error.message, timestamp: new Date().toISOString()
-            });
-          }).catch(() => {});
-        } catch { /* ignored: best effort */ }
-      });
+    if (!outcome.approved && !decidedByPerson) await openCase(db_ops, { outcome, buyerId, sellerId, claims, checkpoint: 'RETURNS_REVIEW', entityId: id, entityType: 'RETURN' });
+    announce('agent:decision:complete', { ...about, decision, confidence, riskScore, reasoning });
+    const timing = run?.result?.sellerFinding;
+    if (timing && sellerId) void emitRiskEvent({ sellerId, domain: 'returns', eventType: 'RETURNS_AFTER_PAYOUT', riskScore: PAYOUT_TIMING_SCORE, metadata: { returnId: id, returnsNearPayouts: timing.returnsNearPayouts } });
+    console.log(`[ReturnsService] Completed: ${id} → ${decision}`);
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error(`[ReturnsService] ${id} could not be stored:`, error.message);
+    announce('agent:decision:error', { ...about, error: error.message });
   }
-});
+}
 
-// PATCH /:id/status — Update status
-router.patch('/:id/status', async (req, res) => {
-  try {
-    const { status } = req.body;
-    if (!status) {
-      return res.status(400).json({ success: false, error: 'Status is required' });
-    }
+// POST / — Create return request; the agent works after the answer
+router.post('/', limitPerAddress(), handle(async (req, res) => {
+  const body = bodyOf(req);
+  const suffix = () => Math.random().toString(36).slice(2, 8).toUpperCase();
+  const id = `RET-${Date.now().toString(36).toUpperCase()}-${suffix()}`;
+  const correlationId = `RET-${Date.now().toString(36).toUpperCase()}-${suffix()}`;
+  const now = new Date().toISOString();
+  const record = {
+    [ID_FIELD]: id,
+    returnId: id,
+    sellerId: idIn(body, 'sellerId'),
+    orderId: idIn(body, 'orderId'),
+    buyerId: idIn(body, 'buyerId'),
+    reason: textOf(body, 'reason'),
+    refundMethod: textOf(body, 'refundMethod'),
+    returnShippingPaid: textOf(body, 'returnShippingPaid'),
+    purchaseAmount: amountOf(body, 'purchaseAmount'),
+    refundAmount: amountOf(body, 'refundAmount'),
+    claims: Object.fromEntries(CLAIMS.map(c => [c, flagOf(body, c) ?? false])),
+    status: 'EVALUATING',
+    riskScore: null,
+    riskFactors: [],
+    riskAssessment: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db_ops.insert(TABLE, ID_FIELD, id, record);
 
-    const records = await db_ops.getAll(COLLECTION, 10000, 0);
-    const entry = records.find(r => r.data[ID_FIELD] === req.params.id);
-    if (!entry) {
-      return res.status(404).json({ success: false, error: 'Record not found' });
-    }
+  res.status(202).json({ success: true, correlationId, returnId: id, status: 'EVALUATING', message: 'Agent evaluation started. Watch the Agent Flow panel for real-time progress.' });
+  void evaluate({ record, correlationId });
+}));
 
-    const updated = { ...entry.data, status, updatedAt: new Date().toISOString() };
-    await db_ops.update(COLLECTION, ID_FIELD, entry.id, updated);
-
-    res.json({ success: true, data: updated });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
+// PATCH /:id/status — A person decides
+router.patch('/:id/status', requireSafetyAdmin(), handle(async (req, res) => {
+  const { status } = bodyOf(req);
+  if (!STATUSES.includes(status)) throw new RequestError(`Invalid status. Must be one of: ${STATUSES.join(', ')}`);
+  const data = { ...await rowOf(req.params.id), status, updatedAt: new Date().toISOString() };
+  await changeRow(db_ops, TABLE, ID_FIELD, req.params.id, data);
+  res.json({ success: true, data });
+}));
 
 export default router;

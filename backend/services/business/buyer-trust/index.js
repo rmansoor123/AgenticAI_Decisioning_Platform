@@ -1,262 +1,98 @@
 import express from 'express';
-import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
-import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { getBuyerTrustAgent } from '../../../agents/specialized/buyer-trust-agent.js';
+import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
+import { amountOf, announce, bodyOf, byNewest, changeRow, flagOf, handle, idIn, limitPerAddress, openCase, outcomeOf, pageOf, readRows, RequestError, rowData, storeOutcome, textOf } from '../buyer-requests.js';
 
 const router = express.Router();
+const TABLE = 'buyer_checks';
+const ID_FIELD = 'check_id';
+const STATUSES = ['APPROVE', 'FLAG', 'RESTRICT', 'EVALUATING'];
 
-// ---------------------------------------------------------------------------
-// GET / — List buyer trust checks with optional filtering
-// ---------------------------------------------------------------------------
-router.get('/', async (req, res) => {
+// GET / — List buyer trust checks
+router.get('/', handle(async (req, res) => {
+  const { rows } = await readRows(db_ops, TABLE);
+  res.json({ success: true, ...pageOf(rows, req.query, ['sellerId', 'status']) });
+}));
+
+// GET /stats — Aggregate statistics
+router.get('/stats', handle(async (_req, res) => {
+  const { rows } = await readRows(db_ops, TABLE);
+  const byStatus = {};
+  for (const r of rows) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
+  res.json({ success: true, stats: { total: rows.length, byStatus, recent: [...rows].sort(byNewest).slice(0, 5) } });
+}));
+
+async function rowOf(id) {
+  const record = await db_ops.getById(TABLE, ID_FIELD, id);
+  if (!record) throw new RequestError('Buyer check not found', 404);
+  return rowData(record);
+}
+
+// GET /:id — One buyer trust check
+router.get('/:id', handle(async (req, res) => {
+  res.json({ success: true, data: await rowOf(req.params.id) });
+}));
+
+/** Runs the agent and stores its proposal. The seller gets no risk event: the check is about the buyer. */
+async function evaluate({ record, seller, correlationId }) {
+  const { check_id: checkId, sellerId, buyerId } = record;
+  const about = { correlationId, sellerId, buyerId, entityId: checkId };
+  let run;
   try {
-    const { limit = 50, offset = 0, sellerId } = req.query;
-
-    let records = await db_ops.getAll('buyer_checks') || [];
-
-    if (sellerId) {
-      records = records.filter(r => r.sellerId === sellerId);
-    }
-
-    const total = records.length;
-    const paginated = records
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(Number(offset), Number(offset) + Number(limit));
-
-    res.json({
-      success: true,
-      data: paginated,
-      pagination: { total, limit: Number(limit), offset: Number(offset) }
+    const input = { type: 'buyer_trust', sellerId, buyerData: { buyerId, amount: record.purchaseAmount, deviceFingerprint: record.deviceFingerprint, stated: record.stated }, sellerData: rowData(seller), submittedAt: record.createdAt };
+    run = await getBuyerTrustAgent().reason(input, { input, entityId: checkId, evaluationType: 'buyer_trust', _correlationId: correlationId });
+  } catch (error) {
+    run = { result: { success: false, error: error.message } };
+  }
+  try {
+    const outcome = { ...outcomeOf(run, { refuse: 'RESTRICT', review: 'FLAG' }), agentId: 'BUYER_TRUST' };
+    const { decision, confidence, riskScore, reasoning, agentId, missingChecks, riskFactors } = outcome;
+    const { decidedByPerson } = await storeOutcome(db_ops, {
+      table: TABLE, idField: ID_FIELD, id: checkId, status: outcome.approved ? 'APPROVE' : 'FLAG',
+      fields: { riskScore, riskAssessment: { riskScore, decision, confidence, reasoning, agentId, missingChecks, riskFactors, evaluatedAt: new Date().toISOString() } },
     });
+    if (!outcome.approved && !decidedByPerson) await openCase(db_ops, { outcome, buyerId, sellerId, stated: record.stated, checkpoint: 'BUYER_TRUST', entityId: checkId, entityType: 'buyer_check' });
+    announce('agent:decision:complete', { ...about, decision, confidence, riskScore, reasoning });
+    console.log(`[BuyerTrust] Completed: ${checkId} → ${decision}`);
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error(`[BuyerTrust] ${checkId} could not be stored:`, error.message);
+    announce('agent:decision:error', { ...about, error: error.message });
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// GET /stats — Aggregate statistics for buyer trust checks
-// ---------------------------------------------------------------------------
-router.get('/stats', async (req, res) => {
-  try {
-    const records = await db_ops.getAll('buyer_checks') || [];
+// POST / — Create a buyer trust check; the agent works after the answer
+router.post('/', limitPerAddress(), handle(async (req, res) => {
+  const body = bodyOf(req);
+  const sellerId = idIn(body, 'sellerId');
+  const buyerId = idIn(body, 'buyerId');
+  const stated = {
+    purchaseAmount: amountOf(body, 'purchaseAmount'),
+    isFirstPurchase: flagOf(body, 'isFirstPurchase'),
+    chargebackHistory: amountOf(body, 'chargebackHistory', { whole: true }),
+    disputeCount: amountOf(body, 'disputeCount', { whole: true }),
+    deviceFingerprint: textOf(body, 'deviceFingerprint'),
+  };
+  const seller = sellerId && await db_ops.getById('sellers', 'seller_id', sellerId);
+  if (!seller) throw new RequestError('Seller not found', 404);
 
-    const byStatus = records.reduce((acc, r) => {
-      acc[r.status] = (acc[r.status] || 0) + 1;
-      return acc;
-    }, {});
+  const suffix = () => Math.random().toString(36).slice(2, 8).toUpperCase();
+  const checkId = `BTR-${Date.now()}-${suffix()}`;
+  const correlationId = `BTR-${Date.now().toString(36).toUpperCase()}-${suffix()}`;
+  const record = { check_id: checkId, sellerId, buyerId, ...stated, stated, status: 'EVALUATING', riskScore: null, createdAt: new Date().toISOString() };
+  await db_ops.insert(TABLE, ID_FIELD, checkId, record);
 
-    const recent = records
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-      .slice(0, 5);
+  res.status(202).json({ success: true, correlationId, checkId, status: 'EVALUATING', message: 'Agent evaluation started. Watch the Agent Flow panel for real-time progress.' });
+  void evaluate({ record, seller, correlationId });
+}));
 
-    res.json({
-      success: true,
-      stats: {
-        total: records.length,
-        byStatus,
-        recent
-      }
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// GET /:id — Retrieve a single buyer trust check by ID
-// ---------------------------------------------------------------------------
-router.get('/:id', async (req, res) => {
-  try {
-    const record = await db_ops.getById('buyer_checks', 'check_id', req.params.id);
-    if (!record) {
-      return res.status(404).json({ success: false, error: 'Buyer check not found' });
-    }
-    res.json({ success: true, data: record });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// POST / — Create a new buyer trust check and fire-and-forget agent
-// ---------------------------------------------------------------------------
-router.post('/', async (req, res) => {
-  try {
-    const { sellerId, buyerId, purchaseAmount, isFirstPurchase, chargebackHistory, disputeCount, deviceFingerprint } = req.body;
-
-    const seller = await db_ops.getById('sellers', 'seller_id', sellerId);
-    if (!seller) {
-      return res.status(404).json({ success: false, error: 'Seller not found' });
-    }
-
-    const checkId = `BTR-${Date.now()}-${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
-    const correlationId = `BTR-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-
-    const record = {
-      check_id: checkId,
-      sellerId,
-      buyerId,
-      purchaseAmount,
-      isFirstPurchase,
-      chargebackHistory,
-      disputeCount,
-      deviceFingerprint,
-      status: 'EVALUATING',
-      riskScore: null,
-      createdAt: new Date().toISOString()
-    };
-
-    await db_ops.insert('buyer_checks', 'check_id', checkId, record);
-
-    res.status(202).json({
-      success: true,
-      correlationId,
-      checkId,
-      status: 'EVALUATING',
-      message: 'Agent evaluation started. Watch the Agent Flow panel for real-time progress.'
-    });
-
-    // Fire-and-forget: run the buyer trust agent
-    const agent = getBuyerTrustAgent();
-    agent.reason(
-      {
-        type: 'buyer_trust',
-        sellerId,
-        buyerId,
-        purchaseAmount,
-        isFirstPurchase,
-        chargebackHistory,
-        disputeCount,
-        deviceFingerprint,
-        sellerData: seller.data,
-        submittedAt: new Date().toISOString()
-      },
-      {
-        entityId: checkId,
-        evaluationType: 'buyer_trust',
-        _correlationId: correlationId
-      }
-    )
-      .then(async agentResult => {
-        const rec = agentResult.result?.recommendation || agentResult.result?.decision;
-        const decision = rec?.action || 'FLAG';
-        const riskScore = agentResult.result?.overallRisk?.score ?? 75;
-        const reasoning = agentResult.result?.reasoning || rec?.reason || 'Agent evaluation complete';
-        const agentId = agentResult.result?.agentId || 'buyer-trust-agent';
-
-        await db_ops.update('buyer_checks', 'check_id', checkId, {
-          ...record,
-          status: decision,
-          riskScore,
-          riskAssessment: {
-            riskScore,
-            decision,
-            reasoning,
-            agentId,
-            evaluatedAt: new Date().toISOString()
-          }
-        });
-
-        emitRiskEvent({
-          sellerId,
-          domain: 'buyer_trust',
-          eventType: `BUYER_TRUST_${decision}`,
-          riskScore,
-          metadata: { decision, checkId }
-        });
-
-        // Create case for non-APPROVE decisions
-        if (decision !== 'APPROVE') {
-          const caseId = 'CASE-' + randomUUID().substring(0, 8).toUpperCase();
-          await db_ops.insert('cases', 'case_id', caseId, {
-            caseId,
-            checkpoint: 'BUYER_TRUST',
-            priority: riskScore >= 80 ? 'CRITICAL' : riskScore >= 60 ? 'HIGH' : 'MEDIUM',
-            status: 'OPEN',
-            sellerId,
-            entityId: checkId,
-            entityType: 'buyer_check',
-            decision,
-            riskScore,
-            reasoning,
-            agentId,
-            createdAt: new Date().toISOString()
-          });
-        }
-
-        try {
-          import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
-            getEventBus().publish('agent:decision:complete', {
-              correlationId,
-              sellerId,
-              entityId: checkId,
-              decision,
-              riskScore,
-              reasoning,
-              timestamp: new Date().toISOString()
-            });
-          }).catch(() => {});
-        } catch { /* ignored: best effort */ }
-
-        console.log(`[BuyerTrust] Completed: ${checkId} → ${decision} (risk: ${riskScore})`);
-      })
-      .catch(async error => {
-        console.error(`[BuyerTrust] Agent error for ${checkId}:`, error.message);
-
-        await db_ops.update('buyer_checks', 'check_id', checkId, {
-          ...record,
-          status: 'FLAG',
-          riskScore: 75,
-          riskAssessment: {
-            riskScore: 75,
-            decision: 'FLAG',
-            reasoning: `Agent error: ${error.message}`,
-            agentId: 'buyer-trust-agent',
-            evaluatedAt: new Date().toISOString()
-          }
-        });
-
-        try {
-          import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
-            getEventBus().publish('agent:decision:error', {
-              correlationId,
-              sellerId,
-              entityId: checkId,
-              error: error.message,
-              timestamp: new Date().toISOString()
-            });
-          }).catch(() => {});
-        } catch { /* ignored: best effort */ }
-      });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// PATCH /:id/status — Update the status of a buyer trust check
-// ---------------------------------------------------------------------------
-router.patch('/:id/status', async (req, res) => {
-  try {
-    const { status } = req.body;
-    const record = await db_ops.getById('buyer_checks', 'check_id', req.params.id);
-    if (!record) {
-      return res.status(404).json({ success: false, error: 'Buyer check not found' });
-    }
-
-    const validStatuses = ['APPROVE', 'FLAG', 'RESTRICT', 'EVALUATING'];
-    if (!validStatuses.includes(status)) {
-      return res.status(400).json({ success: false, error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
-    }
-
-    const updated = { ...record, status, updatedAt: new Date().toISOString() };
-    await db_ops.update('buyer_checks', 'check_id', req.params.id, updated);
-
-    res.json({ success: true, data: updated });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
+// PATCH /:id/status — A person decides
+router.patch('/:id/status', requireSafetyAdmin(), handle(async (req, res) => {
+  const { status } = bodyOf(req);
+  if (!STATUSES.includes(status)) throw new RequestError(`Invalid status. Must be one of: ${STATUSES.join(', ')}`);
+  const data = { ...await rowOf(req.params.id), status, updatedAt: new Date().toISOString() };
+  await changeRow(db_ops, TABLE, ID_FIELD, req.params.id, data);
+  res.json({ success: true, data });
+}));
 
 export default router;

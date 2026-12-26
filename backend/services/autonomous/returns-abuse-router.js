@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireSafetyAdmin } from '../trust-safety/api/admin-auth.js';
 
 const router = Router();
 let agent = null;
@@ -33,7 +34,7 @@ router.get('/history', (req, res) => {
   } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
-router.post('/scan', async (req, res) => {
+router.post('/scan', requireSafetyAdmin(), async (req, res) => {
   try {
     if (!agent) return res.status(503).json({ success: false, error: 'Agent not initialized' });
     await agent.runOneCycle();
