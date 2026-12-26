@@ -39,6 +39,7 @@ import { getThresholdManager } from './threshold-manager.js';
 import { getPolicyEngine } from './policy-engine.js';
 import { getEvalTracker } from './eval-tracker.js';
 import { inPrivateScope } from './private-scope.js';
+import { withoutHonestAssessment } from '../../shared/common/seller-view.js';
 import { getPromptRegistry } from './prompt-registry.js';
 import { getConfidenceCalibrator } from './confidence-calibrator.js';
 import { getCitationTracker } from './citation-tracker.js';
@@ -92,6 +93,15 @@ const AGENT_PROMPT_MAP = {
   'QUERY_FEDERATION': 'query-federation',
   'FEATURE_ENGINEERING': 'feature-engineering'
 };
+
+/**
+ * A stored seller row can carry the honest assessment (seller-risk). It is recorded beside the decisions of the
+ * agents and must not enter them, so it is taken out of the input. Any other input is passed on untouched.
+ */
+function withCleanSeller(value) {
+  const sellerData = withoutHonestAssessment(value?.sellerData);
+  return sellerData === value?.sellerData ? value : { ...value, sellerData };
+}
 
 export class BaseAgent {
   constructor(config) {
@@ -236,6 +246,12 @@ export class BaseAgent {
   // Core reasoning loop - "Think, Act, Observe"
   // Supports both linear TPAOR flow and graph-based routing.
   async reason(input, context = {}) {
+    // One object stays one object: the quarantine (safety prepareInput) replaces context.input only when it is the input itself.
+    const cleanInput = withCleanSeller(input);
+    const cleanContextInput = context?.input === input ? cleanInput : withCleanSeller(context?.input);
+    if (cleanContextInput !== context?.input) context = { ...context, input: cleanContextInput };
+    input = cleanInput;
+
     // Initialize factory-based services (memory, observability, temporal)
     await this._ensureServicesInit();
 

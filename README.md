@@ -41,3 +41,19 @@ Results on simulated pages and purchases, each measured once (95 % interval):
 - A purchase without a signal is not proven safe.
 
 How to run it, what each missing step does and all limits: section "Know Your Agent — pages that steer an agent (K5)" in `CLAUDE.md`. The test pages are in `backend/evaluation/kya/hijack-library/`, for defensive use only.
+
+## Seller risk: honest signals (S1)
+
+For every new seller the service records which checks were really confirmed, which were contradicted and which are unknown, and what decision would follow from that alone. It is recorded beside the onboarding decision and changes nothing.
+
+Results on 1,200 simulated sellers, measured once, with the rules only (no language model). Share approved:
+
+| Decision | Fraudsters | Honest sellers |
+|---|---|---|
+| Present rules, seller states nothing | 7.1 % | 8.0 % |
+| Present rules, seller states "bank verified" | 80.4 % | 83.1 % |
+| Present rules, seller states identity, bank and a passed ID scan | 99.6 % | 99.6 % |
+| Honest decision, no verification provider | 0 % | 0 % |
+| Honest decision, simulated provider | 50.4 % | 76.7 % |
+
+The present rules cannot tell the two groups apart. Without a provider the honest decision sends everyone to a person. The error rates of the simulated provider are assumptions, and nothing here is a statement about real sellers.

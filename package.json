@@ -56,6 +56,7 @@
     "kya:evaluate-farms": "node backend/evaluation/kya/farm-eval-cli.js",
     "kya:benchmark": "node backend/evaluation/kya/benchmark-cli.js",
     "kya:evaluate-friendly-fraud": "node backend/evaluation/kya/friendly-fraud/cli.js",
+    "seller:baseline": "node backend/evaluation/seller-risk/cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",

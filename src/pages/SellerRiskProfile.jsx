@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Shield, AlertTriangle, TrendingUp, TrendingDown, Clock, Filter,
   ArrowLeft, UserX, CreditCard, Package, Truck, Activity, ShieldAlert,
@@ -8,6 +9,9 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from 'recharts'
 import { safeJson } from '../utils/api'
+import { useResetOnChange } from '../hooks/useResetOnChange'
+import HonestAssessment from '../components/seller-risk/HonestAssessment'
+import KyaLoadError from '../components/kya/KyaLoadError'
 
 const API_BASE = '/api'
 
@@ -207,24 +211,48 @@ function DomainHeatmap({ sellers }) {
 export default function SellerRiskProfile() {
   const [stats, setStats] = useState(null)
   const [highRiskSellers, setHighRiskSellers] = useState([])
-  const [selectedSeller, setSelectedSeller] = useState(null)
+  const [params, setParams] = useSearchParams()   // ?seller=<id>: other sellers are linked to
+  const selectedSeller = params.get('seller') || null
+  const onScreen = useRef(null)   // an answer about another seller is dropped
+  const newest = useRef(0)   // and so is one that a later request replaced
+  const heading = useRef(null)
   const [profile, setProfile] = useState(null)
+  const [detailError, setDetailError] = useState(null)
   const [history, setHistory] = useState([])
   const [events, setEvents] = useState([])
   const [domainFilter, setDomainFilter] = useState('all')
   const [overrideForm, setOverrideForm] = useState({ tier: '', reason: '', overriddenBy: '' })
   const [overrideStatus, setOverrideStatus] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [detailLoading, setDetailLoading] = useState(false)
 
   useEffect(() => {
     fetchOverviewData()
   }, [])
 
+  useResetOnChange(selectedSeller, () => {
+    setProfile(null)
+    setDetailError(null)
+    setHistory([])
+    setEvents([])
+    setDomainFilter('all')
+    setOverrideForm({ tier: '', reason: '', overriddenBy: '' })
+    setOverrideStatus(null)
+  })
+
   useEffect(() => {
-    if (selectedSeller) {
-      fetchSellerDetail(selectedSeller)
-    }
+    const before = onScreen.current
+    onScreen.current = selectedSeller
+    newest.current += 1
+    if (selectedSeller) fetchSellerDetail(selectedSeller)
+    else if (before) (document.getElementById(viewButtonId(before)) ?? heading.current)?.focus()   // back in the list
   }, [selectedSeller])
+
+  // the heading gets the focus once there is something to read, and again when a retry replaced the page
+  const settled = profile ? 'profile' : detailError
+  useEffect(() => {
+    if (selectedSeller && settled) heading.current?.focus()
+  }, [selectedSeller, settled])
 
   const fetchOverviewData = async () => {
     setLoading(true)
@@ -250,18 +278,22 @@ export default function SellerRiskProfile() {
   }
 
   const fetchSellerDetail = async (sellerId) => {
-    setLoading(true)
+    const mine = ++newest.current
+    setDetailLoading(true)
+    const base = `${API_BASE}/risk-profile/${encodeURIComponent(sellerId)}`
     try {
       const [profileRes, historyRes, eventsRes] = await Promise.all([
-        fetch(`${API_BASE}/risk-profile/${sellerId}`),
-        fetch(`${API_BASE}/risk-profile/${sellerId}/history`),
-        fetch(`${API_BASE}/risk-profile/${sellerId}/events`)
+        fetch(base),
+        fetch(`${base}/history`),
+        fetch(`${base}/events`)
       ])
       const [profileData, historyData, eventsData] = await Promise.all([
         profileRes.json(),
         historyRes.json(),
         eventsRes.json()
       ])
+      if (newest.current !== mine) return
+      setDetailError(profileData.success ? null : profileRes.status === 404 ? 'none' : 'failed')
       if (profileData.success) {
         setProfile(profileData.data)
         if (profileData.data.override) {
@@ -283,8 +315,9 @@ export default function SellerRiskProfile() {
       }
     } catch (error) {
       console.error('Error fetching seller detail:', error)
+      if (newest.current === mine) setDetailError('failed')
     } finally {
-      setLoading(false)
+      if (newest.current === mine) setDetailLoading(false)
     }
   }
 
@@ -292,13 +325,13 @@ export default function SellerRiskProfile() {
     e.preventDefault()
     if (!overrideForm.tier || !overrideForm.reason || !overrideForm.overriddenBy) return
     try {
-      const res = await fetch(`${API_BASE}/risk-profile/${selectedSeller}/override`, {
+      const res = await fetch(`${API_BASE}/risk-profile/${encodeURIComponent(selectedSeller)}/override`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(overrideForm)
       })
       const data = await safeJson(res)
-      if (data.success) {
+      if (data.success && onScreen.current === selectedSeller) {
         setOverrideStatus({ ...overrideForm, timestamp: new Date().toISOString() })
         setOverrideForm({ tier: '', reason: '', overriddenBy: '' })
         fetchSellerDetail(selectedSeller)
@@ -308,24 +341,8 @@ export default function SellerRiskProfile() {
     }
   }
 
-  const handleSelectSeller = (sellerId) => {
-    setSelectedSeller(sellerId)
-    setProfile(null)
-    setHistory([])
-    setEvents([])
-    setDomainFilter('all')
-    setOverrideForm({ tier: '', reason: '', overriddenBy: '' })
-    setOverrideStatus(null)
-  }
-
-  const handleBack = () => {
-    setSelectedSeller(null)
-    setProfile(null)
-    setHistory([])
-    setEvents([])
-    setDomainFilter('all')
-    setOverrideStatus(null)
-  }
+  const handleSelectSeller = (sellerId) => setParams({ seller: sellerId })
+  const handleBack = () => setParams({})
 
   const filteredEvents = domainFilter === 'all'
     ? events
@@ -342,13 +359,14 @@ export default function SellerRiskProfile() {
         <div className="flex items-center gap-4">
           <button
             onClick={handleBack}
+            aria-label="Back to the list"
             className="p-2 hover:bg-gray-800 rounded-lg transition-colors"
           >
             <ArrowLeft className="w-5 h-5 text-gray-400" />
           </button>
           <div className="flex-1">
             <div className="flex items-center gap-3">
-              <h1 className="text-2xl font-bold text-white">{profile.businessName || profile.sellerId}</h1>
+              <h1 ref={heading} tabIndex={-1} className="text-2xl font-bold text-white focus:outline-none">{profile.businessName || profile.sellerId}</h1>
               <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${tierColor.bg} ${tierColor.text}`}>
                 {profile.tier}
               </span>
@@ -414,6 +432,9 @@ export default function SellerRiskProfile() {
             })}
           </div>
         </div>
+
+        {/* What is really known about the seller, beside the decision at onboarding */}
+        <HonestAssessment sellerId={selectedSeller} />
 
         {/* Risk Timeline Chart */}
         <div className="bg-[#12121a] rounded-xl border border-gray-800 p-6">
@@ -632,11 +653,29 @@ export default function SellerRiskProfile() {
     )
   }
 
-  // ---------- LOADING STATE FOR DETAIL ----------
+  // ---------- DETAIL WITHOUT A PROFILE: LOADING, NONE STORED, OR FAILED ----------
   if (selectedSeller && !profile) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <RefreshCw className="w-6 h-6 text-gray-400 animate-spin" />
+      <div className="space-y-6">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={handleBack}
+            aria-label="Back to the list"
+            className="p-2 hover:bg-gray-800 rounded-lg transition-colors"
+          >
+            <ArrowLeft className="w-5 h-5 text-gray-400" />
+          </button>
+          <h1 ref={heading} tabIndex={-1} className="font-mono text-lg text-white focus:outline-none">{selectedSeller}</h1>
+        </div>
+        {!detailError && (
+          <div className="flex items-center justify-center h-64">
+            <RefreshCw className="w-6 h-6 text-gray-400 animate-spin" />
+            <span className="sr-only">Loading the seller…</span>
+          </div>
+        )}
+        {detailError === 'none' && <p className="text-sm text-gray-400">No risk profile is stored for this seller.</p>}
+        {detailError === 'failed' && <KyaLoadError error="The risk profile could not be loaded." busy={detailLoading} onRetry={() => fetchSellerDetail(selectedSeller)} />}
+        {detailError && <HonestAssessment sellerId={selectedSeller} />}
       </div>
     )
   }
@@ -647,7 +686,7 @@ export default function SellerRiskProfile() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-3">
+          <h1 ref={heading} tabIndex={-1} className="text-2xl font-bold text-white flex items-center gap-3 focus:outline-none">
             <div className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl">
               <Shield className="w-6 h-6 text-white" />
             </div>
@@ -755,6 +794,7 @@ export default function SellerRiskProfile() {
                     </td>
                     <td className="px-4 py-3">
                       <button
+                        id={viewButtonId(seller.sellerId)}
                         onClick={() => handleSelectSeller(seller.sellerId)}
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/20 text-indigo-400 hover:bg-indigo-500/30 rounded-lg text-xs font-medium transition-colors"
                       >
@@ -788,6 +828,8 @@ export default function SellerRiskProfile() {
     </div>
   )
 }
+
+const viewButtonId = (sellerId) => `risk-profile-view-${sellerId}`
 
 function findTopDomain(domainScores) {
   if (!domainScores || typeof domainScores !== 'object') return null

@@ -2,10 +2,15 @@ import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
 import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
+import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
+import { recordHonestAssessment } from '../../seller-risk/record.js';
+import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
+import { honestAssessmentView } from '../../seller-risk/view.js';
+import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
 const router = express.Router();
 
@@ -55,6 +60,20 @@ router.get('/sellers/:sellerId', async (req, res) => {
   }
 });
 
+// The honest assessment beside the decision that takes effect; for the seller page
+router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
+  try {
+    const seller = await db_ops.getById('sellers', 'seller_id', req.params.sellerId);
+    if (!seller) {
+      return res.status(404).json({ success: false, error: 'Seller not found' });
+    }
+    res.json({ success: true, data: honestAssessmentView(seller.data) });
+  } catch {
+    // a database message can carry values of the seller
+    res.status(500).json({ success: false, error: 'The seller could not be read.' });
+  }
+});
+
 // Create new seller (onboarding) - Now uses Agentic AI
 router.post('/sellers', async (req, res) => {
   try {
@@ -63,6 +82,7 @@ router.post('/sellers', async (req, res) => {
     const sellerData = hasFormData ? { ...req.body } : generateSeller();
     const sellerId = sellerData.sellerId || `SLR-${Date.now().toString(36).toUpperCase()}`;
     sellerData.sellerId = sellerId;
+    delete sellerData.honestAssessment; // written by the platform only
 
     // Map underscore-prefixed pre-qualification flags from frontend
     if (sellerData._kycVerified) sellerData.kycVerified = true;
@@ -253,6 +273,13 @@ router.post('/sellers', async (req, res) => {
           } catch (_) { /* best-effort */ }
         }
 
+        // Beside the decision, which is stored and announced by now: nobody waits for this and it never throws.
+        void recordHonestAssessment({
+          db: db_ops, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
+          screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
+          resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
+        });
+
         console.log(`[Onboarding Agent] Completed: ${sellerId} → ${decision.action} (${(decision.confidence * 100).toFixed(0)}%)`);
       })
       .catch(async error => {
@@ -287,8 +314,9 @@ router.put('/sellers/:sellerId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
 
+    const { honestAssessment: _honestAssessment, ...edits } = req.body ?? {}; // written by the platform only
     // A body-merge edit cannot lift a document failure (only the explicit status PATCH is an override).
-    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() });
+    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...edits, updatedAt: new Date().toISOString() });
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });
@@ -624,7 +652,9 @@ router.post('/tools/execute', async (req, res) => {
     }
 
     // Execute the tool handler
+    // provenance is for the honest assessment inside the platform only
     const result = await tool.handler(params || {});
+    if (result?.provenance) delete result.provenance;
     res.json({ success: true, toolName, result });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

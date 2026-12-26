@@ -7,6 +7,7 @@
 
 import { BaseAgent } from '../core/base-agent.js';
 import { db_ops } from '../../shared/common/database.js';
+import { withoutHonestAssessment } from '../../shared/common/seller-view.js';
 import {
   getTableSchemas,
   executeSafeSQL,
@@ -125,7 +126,7 @@ export class DataPlaygroundAgent extends BaseAgent {
             success: true,
             data: {
               sellerId,
-              profile: seller?.data || null,
+              profile: withoutHonestAssessment(seller?.data) || null,
               transactionSummary: {
                 total: transactions.length,
                 totalAmount: amounts.reduce((s, a) => s + a, 0),
