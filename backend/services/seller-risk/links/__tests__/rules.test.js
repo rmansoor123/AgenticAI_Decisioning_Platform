@@ -204,8 +204,8 @@ describe('blockedLinkOf', () => {
   const link = (strength, blocked, kinds = strength === 'strong' ? ['taxId'] : ['email']) => ({ sellerId: 'S1', strength, blocked, kinds });
   const member = (kinds, step = 1) => ({ sellerId: 'S1', step, blocked: true, via: { sellerId: 'S0', kinds } });
   const crowd = (reason) => ({ kind: 'taxId', count: 11, reason });
-  const group = (over = {}) => ({ status: 'done', members: [], steps: 0, tooLarge: false, nearestBlocked: null, ...over });
-  const of = (links, g = group(), crowds = []) => blockedLinkOf({ links, group: g, crowds });
+  const group = (over = {}) => ({ status: 'done', members: [], steps: 0, tooLarge: false, nearestBlocked: null, missing: 0, partial: false, ...over });
+  const of = (links, g = group(), crowds = [], partial = false) => blockedLinkOf({ links, group: g, crowds, partial });
 
   it('one strong step is linked, a possible link or two steps is near, three steps is nothing', () => {
     expect(of([link('strong', true)])).toBe('linked_to_blocked');
@@ -228,6 +228,15 @@ describe('blockedLinkOf', () => {
     expect(of([], group({ nearestBlocked: 1, tooLarge: true }))).toBe('near_blocked');
   });
 
+  it('details that were read in part never read as "no", but what was found counts', () => {
+    for (const [g, partial] of [[group({ partial: true }), false], [group(), true], [group(), undefined], [group({ partial: undefined }), false]]) {
+      expect(blockedLinkOf({ links: [link('strong', false)], group: g, crowds: [], partial })).toBe('unavailable');
+      expect(blockedLinkOf({ links: [link('strong', true)], group: g, crowds: [], partial })).toBe('linked_to_blocked');
+      expect(blockedLinkOf({ links: [], group: g, crowds: [crowd('crowd_with_blocked')], partial })).toBe('near_blocked');
+    }
+    expect(of([], group({ partial: true, nearestBlocked: 2 }))).toBe('near_blocked');
+  });
+
   it('a strong crowd with a blocked seller is near, never linked', () => {
     expect(of([], group(), [crowd(null), crowd('crowd_with_blocked')])).toBe('near_blocked');
     expect(of([], group(), [crowd(null)])).toBe(null);
@@ -238,8 +247,8 @@ describe('blockedLinkOf', () => {
   it('an unavailable group never reads as "no"', () => {
     const none = group({ status: 'unavailable' });
     expect(of([], none)).toBe('unavailable');
-    expect(blockedLinkOf({ links: [], crowds: [] })).toBe('unavailable');
-    expect(blockedLinkOf({ links: [], group: group() })).toBe('unavailable'); // the crowds were forgotten
+    expect(blockedLinkOf({ links: [], crowds: [], partial: false })).toBe('unavailable');
+    expect(blockedLinkOf({ links: [], group: group(), partial: false })).toBe('unavailable'); // the crowds were forgotten
     expect(of([link('strong', true)], none)).toBe('linked_to_blocked');
     expect(of([link('possible', true)], none)).toBe('near_blocked');
   });
@@ -291,7 +300,7 @@ describe('random worlds', () => {
       expect({
         links: result.links.map(l => `${l.sellerId}/${l.strength}/${[...l.kinds].sort()}/${l.blocked}`).sort(),
         crowds: result.crowds.map(c => `${c.kind}/${c.count}/${c.reason}`).sort(),
-        verdict: blockedLinkOf({ ...result, group: { status: 'done', members: [], nearestBlocked: null } }),
+        verdict: blockedLinkOf({ ...result, partial: false, group: { status: 'done', members: [], nearestBlocked: null, partial: false } }),
       }).toEqual(slow(world, me));
       expect(linksOf(input())).toEqual(result);
       for (const l of result.links) { expect(l.reasons.length).toBeGreaterThan(0); expect(Object.values(HARMLESS_REASONS)).toEqual(expect.arrayContaining(l.reasons)); seen[l.strength]++; }

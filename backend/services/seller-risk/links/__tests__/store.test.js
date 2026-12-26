@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { createRng } from '../../../ato/simulator/rng.js';
 import migration from '../../../../shared/common/migrations/034-seller-fingerprints.js';
-import { createLinkStore, MAX_OWN, MAX_ROWS, MAX_SAVED } from '../store.js';
+import { createLinkStore, MAX_OWN, MAX_SAVED } from '../store.js';
 import { linksOf, blockedLinkOf } from '../rules.js';
 import { groupOf } from '../groups.js';
 
@@ -40,7 +40,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const { sql, params } of asked) {
     expect(sql.split('?').length - 1).toBe(params.length);
-    if (sql.startsWith('SELECT')) expect(sql).toMatch(/LIMIT \?$/);
+    if (/^(SELECT|WITH)/.test(sql)) expect(sql).toMatch(/LIMIT \?$/);
     expect(sql).not.toMatch(/slk_|SLR/);
   }
   sqlite.close();
@@ -55,10 +55,18 @@ const stored = () => sqlite.prepare('SELECT * FROM seller_fingerprints ORDER BY 
 const codeOf = (promise) => promise.then(() => 'no error', e => e.code);
 /** What Task 4 does for one seller. */
 async function linksFor(id, simulated = false) {
-  const own = await store.ownOf(id);
-  const counts = await store.countsOf(own, { simulated, sellerId: id });
-  return linksOf({ sellerId: id, simulated, own, counts, others: await store.othersSharing(id, { simulated, own, counts }) });
+  const { own } = await store.ownOf(id);
+  const { counts } = await store.countsOf(own, { simulated, sellerId: id });
+  return linksOf({ sellerId: id, simulated, own, counts, others: (await store.othersSharing(id, { simulated, own, counts })).others });
 }
+/** othersSharing with everything it needs. */
+async function sharing(id, options = REAL) {
+  const { own } = await store.ownOf(id);
+  const { counts } = await store.countsOf(own, { ...options, sellerId: id });
+  return store.othersSharing(id, { ...options, own, counts });
+}
+const current = async (id) => (await store.ownOf(id)).own.map(p => p.current);
+const gone = (id) => sqlite.prepare('DELETE FROM sellers WHERE seller_id = ?').run(id);
 
 describe('saveFingerprints', () => {
   it('keeps the first time, moves the last one and deletes nothing', async () => {
@@ -67,19 +75,56 @@ describe('saveFingerprints', () => {
     expect(stored().map(r => [r.kind, r.fingerprint, r.first_seen_at, r.last_seen_at])).toEqual([
       ['email', print('email:1').fingerprint, T1, T2], ['phone', print('phone:1').fingerprint, T1, T1], ['phone', print('phone:2').fingerprint, T2, T2],
     ]);
-    expect((await store.ownOf('SLR1')).map(p => p.current)).toEqual([true, false, true]);
+    expect(await current('SLR1')).toEqual([true, false, true]);
   });
   it('a save that arrives late does not make old details current', async () => {
     await put('SLR1', ['email:2'], { at: T2 });
     await put('SLR1', ['email:1', 'email:2'], { at: T1 });
     expect(stored().map(r => [r.first_seen_at, r.last_seen_at])).toEqual([[T1, T1], [T1, T2]]);
-    expect((await store.ownOf('SLR1')).map(p => p.current)).toEqual([false, true]);
+    expect(await current('SLR1')).toEqual([false, true]);
   });
-  it('writes a repeated value once; an empty list changes nothing', async () => {
+  it('writes a repeated value once', async () => {
     expect(await put('SLR1', ['email:1', 'email:1'])).toEqual({ saved: 1 });
-    const before = stored();
-    expect(await put('SLR1', [], { at: T3 })).toEqual({ saved: 0 });
-    expect(stored()).toEqual(before);
+  });
+  it('current is judged by the saves of the seller itself, not of others', async () => {
+    await put('SLR1', ['email:1']); await put('SLR2', ['email:1'], { at: T3 });
+    expect(await current('SLR1')).toEqual([true]);
+    expect((await linksFor('SLR2')).links.concat((await linksFor('SLR1')).links).map(l => l.current)).toEqual([true, true]);
+    expect((await store.neighbours(['SLR1', 'SLR2'])).links.map(l => l.current)).toEqual([true, true]);
+  });
+  it('an empty list ends all details; they still link, and a newer save starts again', async () => {
+    await put('SLR1', ['email:1', 'taxId:1']); await put('SLR2', ['taxId:1']);
+    expect(await put('SLR1', [], { at: T2 })).toEqual({ saved: 0, ended: 2 });
+    expect(await current('SLR1')).toEqual([false, false]);
+    expect((await linksFor('SLR2')).links).toMatchObject([{ sellerId: 'SLR1', strength: 'strong', current: false }]);
+    expect(await put('SLR1', [], { at: T3 })).toEqual({ saved: 0, ended: 0 });
+    expect(stored().filter(r => r.seller_id === 'SLR1').map(r => r.ended_at)).toEqual([T2, T2]);
+    await put('SLR1', ['taxId:1'], { at: T3 });
+    expect(stored().filter(r => r.seller_id === 'SLR1').map(r => [r.kind, r.ended_at])).toEqual([['email', T2], ['taxId', null]]);
+    expect(await current('SLR1')).toEqual([false, true]);
+    expect(await current('SLR2')).toEqual([true]);
+  });
+  it('saves that arrive in another order than they were made end the same way', async () => {
+    const saves = [[['email:1', 'phone:1'], T1], [[], T2], [['email:1', 'taxId:1'], T3]];
+    const after = async (order) => { sqlite.exec('DELETE FROM seller_fingerprints'); for (const [texts, at] of order) await put('SLR1', texts, { at }); return current('SLR1'); };
+    for (const [a, b, c] of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) expect(await after([saves[a], saves[b], saves[c]])).toEqual([true, false, true]);
+    // the late one is older than the end, also with a value that was not there before
+    expect(await after([[['email:1'], T1], [[], T3], [['email:1', 'phone:1'], T2]])).toEqual([false, false]);
+  });
+  it('an empty list that arrives late does not end what was seen after it', async () => {
+    await put('SLR1', ['email:1']); await put('SLR1', ['phone:1'], { at: T3 });
+    expect(await put('SLR1', [], { at: T2 })).toEqual({ saved: 0, ended: 1 });
+    expect(stored().map(r => [r.kind, r.ended_at])).toEqual([['email', T2], ['phone', null]]);
+  });
+  it('an empty list ends the details of its own world only', async () => {
+    await put('SLR1', ['email:1']);
+    expect(await put('SLR1', [], { at: T2, simulated: true })).toEqual({ saved: 0, ended: 0 });
+    expect(await current('SLR1')).toEqual([true]);
+  });
+  it('a missing key is not an empty list', async () => {
+    await put('SLR1', ['email:1']);
+    expect(await codeOf(store.saveFingerprints('SLR1', null, { ...REAL, at: T2 }))).toBe('key_missing');
+    expect(await current('SLR1')).toEqual([true]);
   });
   it('a row of the other world is not taken over', async () => {
     await put('SLR1', ['email:1']);
@@ -91,7 +136,7 @@ describe('saveFingerprints', () => {
   });
   it('refuses a readable value, an unknown kind, too many, and missing options', async () => {
     const good = prints('email:1');
-    for (const list of [null, [{ kind: 'email', fingerprint: 'a@b.example' }], [{ kind: 'country', fingerprint: good[0].fingerprint }], new Array(1), Array.from({ length: MAX_SAVED + 1 }, (_, i) => print(`email:${i}`))]) {
+    for (const list of [undefined, [{ kind: 'email', fingerprint: 'a@b.example' }], [{ kind: 'country', fingerprint: good[0].fingerprint }], new Array(1), Array.from({ length: MAX_SAVED + 1 }, (_, i) => print(`email:${i}`))]) {
       expect(await codeOf(store.saveFingerprints('SLR1', list, { ...REAL, at: T1 }))).toBe('input_invalid');
     }
     for (const options of [undefined, { at: T1 }, REAL, { ...REAL, at: 'yesterday' }]) expect(await codeOf(store.saveFingerprints('SLR1', good, options))).toBe('input_invalid');
@@ -111,45 +156,44 @@ it('deleteFingerprints takes all rows of this seller only', async () => {
 describe('countsOf and othersSharing', () => {
   it('count the sellers of the same world, this one included', async () => {
     await put('SLR1', ['email:1', 'phone:1']); await put('SLR2', ['email:1']); await put('SLR3', ['email:1'], { simulated: true });
-    const own = await store.ownOf('SLR1');
-    expect(await store.countsOf(own, { ...REAL, sellerId: 'SLR1' })).toEqual([{ ...print('email:1'), count: 2 }, { ...print('phone:1'), count: 1 }]);
-    expect((await store.othersSharing('SLR1', REAL)).map(o => o.sellerId)).toEqual(['SLR2']);
-    expect(await codeOf(store.othersSharing('SLR1', { simulated: true }))).toBe('mixed_worlds');
+    const { own } = await store.ownOf('SLR1');
+    expect((await store.countsOf(own, { ...REAL, sellerId: 'SLR1' })).counts).toEqual([{ ...print('email:1'), count: 2 }, { ...print('phone:1'), count: 1 }]);
+    expect((await sharing('SLR1')).others.map(o => o.sellerId)).toEqual(['SLR2']);
+    expect(await codeOf(sharing('SLR1', { simulated: true }))).toBe('not_the_query');
+    expect(await codeOf(store.othersSharing('SLR1', { simulated: true, own, counts: [] }))).toBe('mixed_worlds');
   });
   it('read the block status by the rule of the onboarding, now or before', async () => {
     await put('SLR1', ['taxId:1']);
     await put('SLR2', ['taxId:1'], { status: 'BLOCKED' }); await put('SLR3', ['taxId:1'], { blockedBefore: true });
     await put('SLR4', ['taxId:1'], { blockedBefore: false }); await put('SLR5', ['taxId:1'], { blockedBefore: 'true' }); await put('SLR6', ['taxId:1'], { status: null });
-    expect((await store.othersSharing('SLR1', REAL)).map(o => [o.sellerId, o.blocked])).toEqual([['SLR2', true], ['SLR3', true], ['SLR4', false], ['SLR5', false], ['SLR6', false]]);
+    expect((await sharing('SLR1')).others.map(o => [o.sellerId, o.blocked])).toEqual([['SLR2', true], ['SLR3', true], ['SLR4', false], ['SLR5', false], ['SLR6', false]]);
   });
   it('load no row of a crowd value, but every value of a seller below the limit', async () => {
     for (let i = 0; i < 12; i++) await put(`SLR${i}`, ['bankAccount:1', ...(i < 6 ? ['ip:1'] : []), ...(i < 2 ? ['email:1', 'phone:1'] : [])]);
-    const load = async (id) => { asked.length = 0; const r = await linksFor(id); return [r, asked.find(a => a.sql.includes('AS known'))]; };
+    const load = async (id) => { asked.length = 0; const r = await linksFor(id); return [r, asked.find(a => a.sql.includes('AS blocked_before'))]; };
     const [r, statement] = await load('SLR0');
     expect(r.crowds).toEqual([{ kind: 'bankAccount', count: 12, reason: null }, { kind: 'ip', count: 6, reason: null }]);
     expect(r.links).toMatchObject([{ sellerId: 'SLR1', strength: 'strong', kinds: ['email', 'phone'] }]);
     expect(statement.params.filter(p => ['bankAccount', 'ip', 'email', 'phone'].includes(p))).toEqual(['email', 'phone']);
     expect(await load('SLR11')).toEqual([{ links: [], crowds: [{ kind: 'bankAccount', count: 12, reason: null }] }, undefined]);
   });
-  it('own and counts that were read before are not read again; incomplete ones are refused', async () => {
+  it('own and counts are needed whole', async () => {
     await put('SLR1', ['email:1']); await put('SLR2', ['email:1']);
-    const own = await store.ownOf('SLR1');
-    const counts = await store.countsOf(own, { ...REAL, sellerId: 'SLR1' });
-    asked.length = 0;
-    expect(await store.othersSharing('SLR1', { ...REAL, own, counts })).toHaveLength(1);
-    expect(asked).toHaveLength(1);
-    expect(await codeOf(store.othersSharing('SLR1', { ...REAL, own, counts: [] }))).toBe('input_invalid');
+    const { own } = await store.ownOf('SLR1');
+    const { counts } = await store.countsOf(own, { ...REAL, sellerId: 'SLR1' });
+    expect((await store.othersSharing('SLR1', { ...REAL, own, counts })).others).toHaveLength(1);
+    for (const options of [REAL, { ...REAL, own }, { ...REAL, counts }, { ...REAL, own, counts: [] }, { own, counts }]) expect(await codeOf(store.othersSharing('SLR1', options))).toBe('input_invalid');
   });
   it('say for strong kinds whether another seller with the value is blocked, by the rule of the onboarding', async () => {
     const cases = [[{ status: 'BLOCKED' }, true], [{ blockedBefore: true }, true], [{}, false], [{ status: null }, false], [{ blockedBefore: false }, false], [{ blockedBefore: 'true' }, false], [{ blockedBefore: 1 }, false], [{ status: 'blocked' }, false]];
     await put('SLR1', ['taxId:1', 'email:1'], { status: 'BLOCKED' });
     for (const [data, blocked] of cases) {
       await put('SLR2', ['taxId:1', 'email:1'], data);
-      expect(await store.countsOf(await store.ownOf('SLR1'), { ...REAL, sellerId: 'SLR1' })).toEqual([{ ...print('email:1'), count: 2 }, { ...print('taxId:1'), count: 2, blocked }]);
-      expect((await store.othersSharing('SLR1', REAL))[0].blocked).toBe(blocked);
+      expect((await store.countsOf((await store.ownOf('SLR1')).own, { ...REAL, sellerId: 'SLR1' })).counts).toEqual([{ ...print('email:1'), count: 2 }, { ...print('taxId:1'), count: 2, blocked }]);
+      expect((await sharing('SLR1')).others[0].blocked).toBe(blocked);
     }
     await put('SLR3', ['taxId:1'], { status: 'BLOCKED', simulated: true });
-    expect((await store.countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' }))[0].blocked).toBe(false);
+    expect((await store.countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' })).counts[0].blocked).toBe(false);
   });
   it('ten junk sign-ups do not hide the blocked seller', async () => {
     await put('SLR1', ['taxId:1'], { status: 'BLOCKED' });
@@ -157,25 +201,18 @@ describe('countsOf and othersSharing', () => {
     const r = await linksFor('SLR2');
     expect(r).toEqual({ links: [], crowds: [{ kind: 'taxId', count: 12, reason: 'crowd_with_blocked' }] });
     const group = await groupOf({ sellerId: 'SLR2', ...REAL, neighbours: store.neighbours });
-    expect([group.status, group.members, blockedLinkOf({ ...r, group })]).toEqual(['done', [], 'near_blocked']);
+    expect([group.status, group.members, blockedLinkOf({ ...r, group, partial: false })]).toEqual(['done', [], 'near_blocked']);
     expect((await linksFor('SLR1')).crowds).toEqual([{ kind: 'taxId', count: 12, reason: null }]);
-  });
-  it('a crowd with a seller that is gone cannot be judged, unless a blocked one is there anyway', async () => {
-    await put('SLR1', ['taxId:1']); await put('SLR2', ['taxId:1']); await put('SLR3', ['taxId:1'], { status: 'BLOCKED' });
-    const counts = () => store.countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' });
-    sqlite.exec("DELETE FROM sellers WHERE seller_id = 'SLR2'");
-    expect((await counts())[0].blocked).toBe(true);
-    seller('SLR3');
-    expect(await codeOf(counts())).toBe('seller_missing');
   });
   it('a value that is not stored has no count', async () => {
     expect(await codeOf(store.countsOf(prints('email:1'), { ...REAL, sellerId: 'SLR1' }))).toBe('not_the_query');
-    expect(await store.countsOf([], { ...REAL, sellerId: 'SLR1' })).toEqual([]);
+    expect(await store.countsOf([], { ...REAL, sellerId: 'SLR1' })).toEqual({ counts: [], missing: 0 });
     for (const options of [undefined, {}, REAL, { sellerId: 'SLR1' }]) expect(await codeOf(store.countsOf([], options))).toBe('input_invalid');
   });
-  it('a seller without details has no others and costs one statement', async () => {
-    expect(await store.othersSharing('SLR1', REAL)).toEqual([]);
-    expect(asked).toHaveLength(1);
+  it('a seller without details has no others', async () => {
+    seller('SLR1');
+    expect(await store.ownOf('SLR1')).toEqual({ own: [], different: {}, partial: false, missing: 0 });
+    expect(await sharing('SLR1')).toEqual({ others: [], missing: 0 });
   });
 });
 
@@ -186,10 +223,10 @@ describe('details that were changed since', () => {
     await put('SLR2', ['taxId:1'], { at: T3 });
     const { links } = await linksFor('SLR2');
     expect(links).toMatchObject([{ sellerId: 'SLR1', strength: 'strong', blocked: true, current: false }]);
-    expect(await store.neighbours(['SLR2'])).toEqual([{ from: 'SLR2', ...links[0] }]);
+    expect(await store.neighbours(['SLR2'])).toEqual({ links: [{ from: 'SLR2', ...links[0] }], missing: 0, partial: false });
     const group = await groupOf({ sellerId: 'SLR2', ...REAL, neighbours: store.neighbours });
     expect(group.members).toMatchObject([{ sellerId: 'SLR1', via: { current: false } }]);
-    expect(blockedLinkOf({ links, group, crowds: [] })).toBe('linked_to_blocked');
+    expect(blockedLinkOf({ links, group, crowds: [], partial: false })).toBe('linked_to_blocked');
   });
 });
 
@@ -197,18 +234,17 @@ describe('neighbours', () => {
   it('two statements for many sellers, none for nobody', async () => {
     for (let i = 0; i < 60; i++) await put(`SLR${i}`, [`taxId:${Math.floor(i / 2)}`]);
     asked.length = 0;
-    const rows = await store.neighbours(Array.from({ length: 60 }, (_, i) => `SLR${i}`));
-    expect([rows.length, asked.length]).toEqual([60, 2]);
-    expect(await store.neighbours([])).toEqual([]);
-    expect(await store.neighbours(['SLR-unknown'])).toEqual([]);
+    const { links } = await store.neighbours(Array.from({ length: 60 }, (_, i) => `SLR${i}`));
+    expect([links.length, asked.length]).toEqual([60, 2]);
+    for (const ids of [[], ['SLR-unknown']]) expect(await store.neighbours(ids)).toEqual({ links: [], missing: 0, partial: false });
     for (const ids of [undefined, [''], new Array(1), Array.from({ length: 201 }, (_, i) => `S${i}`)]) expect(await codeOf(store.neighbours(ids))).toBe('input_invalid');
   });
 
   it('asks for the sellers of no crowd value', async () => {
     for (let i = 0; i < 12; i++) await put(`SLR${i}`, ['bankAccount:1', ...(i < 2 ? ['taxId:1'] : [])]);
     asked.length = 0;
-    expect(await store.neighbours(['SLR0', 'SLR5'])).toMatchObject([{ from: 'SLR0', sellerId: 'SLR1', kinds: ['taxId'] }]);
-    expect(asked.find(q => q.sql.includes('AS known')).params.slice(1, -1)).toEqual(['taxId', print('taxId:1').fingerprint]);
+    expect((await store.neighbours(['SLR0', 'SLR5'])).links).toMatchObject([{ from: 'SLR0', sellerId: 'SLR1', kinds: ['taxId'] }]);
+    expect(asked.find(q => q.sql.includes('AS blocked_before')).params.slice(1, -1)).toEqual(['taxId', print('taxId:1').fingerprint]);
   });
 
   it('agrees with the way for one seller, and groups with a walk over all links, on random worlds', async () => {
@@ -228,13 +264,95 @@ describe('neighbours', () => {
       for (const world of [true, false]) {
         const mine = rng.shuffle(ids.filter(id => worlds.get(id) === world));
         const sort = (rows) => rows.map(r => JSON.stringify(r)).sort();
-        expect(sort(await store.neighbours(mine))).toEqual(sort(mine.flatMap(id => single.get(id).map(l => ({ from: id, ...l })))));
+        expect(sort((await store.neighbours(mine)).links)).toEqual(sort(mine.flatMap(id => single.get(id).map(l => ({ from: id, ...l })))));
       }
       const input = { sellerId: ids[0], simulated: worlds.get(ids[0]) };
-      expect(await groupOf({ ...input, neighbours: store.neighbours })).toEqual(await groupOf({ ...input, neighbours: async (list) => list.flatMap(from => single.get(from).map(l => ({ from, ...l }))) }));
+      expect(await groupOf({ ...input, neighbours: store.neighbours })).toEqual(await groupOf({ ...input, neighbours: async (list) => ({ links: list.flatMap(from => single.get(from).map(l => ({ from, ...l }))), missing: 0, partial: false }) }));
       asked.length = 0;
     }
     for (const n of [links, crowds, old]) expect(n).toBeGreaterThan(50);
+  });
+});
+
+describe('sellers that are gone', () => {
+  it('are in no read, and are counted beside it', async () => {
+    await put('SLR1', ['email:1', 'taxId:1']); await put('SLR2', ['email:1', 'taxId:1'], { status: 'BLOCKED' }); await put('SLR3', ['taxId:1']); await put('SLR4', ['taxId:1'], { simulated: true });
+    gone('SLR2'); gone('SLR4');
+    const { own } = await store.ownOf('SLR1');
+    expect(await store.countsOf(own, { ...REAL, sellerId: 'SLR1' })).toEqual({ counts: [{ ...print('email:1'), count: 1 }, { ...print('taxId:1'), count: 2, blocked: false }], missing: 1 });
+    const shared = await sharing('SLR1');
+    expect([shared.others.map(o => o.sellerId), shared.missing]).toEqual([['SLR3'], 1]);
+    const near = await store.neighbours(['SLR1', 'SLR3']);
+    expect([near.links.map(l => [l.from, l.sellerId]), near.missing, near.partial]).toEqual([[['SLR1', 'SLR3'], ['SLR3', 'SLR1']], 1, false]);
+    expect(await groupOf({ sellerId: 'SLR1', ...REAL, neighbours: store.neighbours })).toMatchObject({ status: 'done', members: [{ sellerId: 'SLR3' }], missing: 1 });
+  });
+  it('make no crowd, however many they are', async () => {
+    const small = createLinkStore({ db, isPostgres: () => true, limits: { maxRows: 30 } });
+    await put('SLR1', ['taxId:1']); await put('SLR2', ['taxId:1']);
+    for (let i = 0; i < 40; i++) { await put(`GONE${i}`, ['taxId:1']); gone(`GONE${i}`); }
+    expect(await linksFor('SLR1')).toMatchObject({ links: [{ sellerId: 'SLR2' }], crowds: [] });
+    expect(await small.neighbours(['SLR1'])).toMatchObject({ links: [{ sellerId: 'SLR2' }], missing: 40 });
+  });
+  it('have no details of their own', async () => {
+    await put('SLR1', ['taxId:1']); await put('SLR2', ['taxId:1']); gone('SLR1');
+    expect(await store.ownOf('SLR1')).toEqual({ own: [], different: {}, partial: false, missing: 1 });
+    expect(await store.neighbours(['SLR1'])).toEqual({ links: [], missing: 1, partial: false });
+  });
+});
+
+describe('a seller with very many details', () => {
+  /** Saves one value after the other; `day` 0 is the oldest. */
+  const history = (id, texts, data = {}) => {
+    seller(id, data);
+    const insert = sqlite.prepare('INSERT INTO seller_fingerprints (seller_id, kind, fingerprint, first_seen_at, last_seen_at, simulated) VALUES (?, ?, ?, ?, ?, 0)');
+    texts.forEach((text, day) => { const p = print(text), at = new Date(Date.UTC(2020, 0, 1 + day)).toISOString(); insert.run(id, p.kind, p.fingerprint, at, at); });
+  };
+  const edits = (n, from = 1000) => Array.from({ length: n }, (_, i) => `taxId:${from + i}`);
+
+  it('20 or 900 changed tax ids are read whole, and their number is told', async () => {
+    for (const n of [20, 900]) {
+      history(`SLR${n}`, ['email:1', ...edits(n)]);
+      expect(await store.ownOf(`SLR${n}`)).toMatchObject({ different: { email: 1, taxId: n }, partial: false, missing: 0 });
+    }
+  });
+  it('up to the limit nothing is missing, one more is said', async () => {
+    history('SLR1', edits(MAX_OWN));
+    const whole = await store.ownOf('SLR1');
+    expect([whole.own.length, whole.partial]).toEqual([MAX_OWN, false]);
+    expect((await store.neighbours(['SLR1'])).partial).toBe(false);
+    history('SLR2', edits(MAX_OWN + 1));
+    const cut = await store.ownOf('SLR2');
+    expect([cut.own.length, cut.partial, cut.different]).toEqual([MAX_OWN, true, { taxId: MAX_OWN + 1 }]);
+    expect((await store.neighbours(['SLR2'])).partial).toBe(true);
+  });
+  it('the telling value of the start is not pushed out, and nothing found is no "no"', async () => {
+    history('SLR1', ['taxId:1'], { status: 'BLOCKED' });
+    history('SLR2', ['taxId:7', 'taxId:1', ...edits(MAX_OWN + 500)]);
+    const group = await groupOf({ sellerId: 'SLR2', ...REAL, neighbours: store.neighbours });
+    const { partial } = await store.ownOf('SLR2');
+    expect(partial).toBe(true);
+    expect(blockedLinkOf({ ...await linksFor('SLR2'), group, partial })).toBe('linked_to_blocked');
+    gone('SLR1');
+    const alone = await groupOf({ sellerId: 'SLR2', ...REAL, neighbours: store.neighbours });
+    expect([alone.status, blockedLinkOf({ ...await linksFor('SLR2'), group: alone, partial })]).toEqual(['done', 'unavailable']);
+  });
+  it('reads the current ones, then strong kinds, of each kind the oldest and the newest', async () => {
+    const small = createLinkStore({ db, isPostgres: () => true, limits: { maxOwn: 9 } });
+    const texts = []; for (let i = 1; i <= 10; i++) texts.push(`ip:${i}`, `taxId:${i}`, `document:${i}`);
+    history('SLR1', texts);
+    // a detail of the middle is stated again: it is the current one
+    await put('SLR1', ['ip:5'], { at: T3 });
+    const { own, partial, different } = await small.ownOf('SLR1');
+    const key = (p) => `${p.kind}${p.fingerprint}`;
+    expect(own.map(key)).toEqual(prints('ip:5', 'taxId:1', 'taxId:2', 'taxId:9', 'taxId:10', 'document:1', 'document:2', 'document:9', 'document:10').map(key).sort());
+    expect([partial, different]).toEqual([true, { taxId: 10, document: 10, ip: 10 }]);
+  });
+  it('one of them does not take the place of the others in a group', async () => {
+    const small = createLinkStore({ db, isPostgres: () => true, limits: { maxRows: 12 } });
+    history('SLR1', edits(50)); history('SLR2', ['taxId:1']); history('SLR3', ['taxId:1']);
+    const r = await small.neighbours(['SLR1', 'SLR2', 'SLR3']);
+    expect([r.links.map(l => l.from), r.partial]).toEqual([['SLR2', 'SLR3'], true]);
+    expect((await small.neighbours(['SLR2', 'SLR3'])).partial).toBe(false);
   });
 });
 
@@ -265,36 +383,31 @@ describe('answers that are no answer', () => {
     });
   }
 
-  const held = (over) => ({ seller_id: 'SLR1', ...print('email:1'), simulated: false, is_current: true, holders: 2, known: 'SLR1', status: 'ACTIVE', blocked_before: null, ...over });
+  const held = (over) => ({ seller_id: 'SLR1', ...print('email:1'), simulated: false, is_current: true, holders: 2, missing: 0, place: 1, known: 'SLR1', status: 'ACTIVE', blocked_before: null, ...over });
   it('refuses rows that were not asked for', async () => {
     for (const row of [held({ seller_id: 'SLR9' }), held({ fingerprint: 'readable' }), held({ simulated: null }), held({ is_current: 1 })]) expect(await codeOf(calls.own(answering(async () => [row])))).toBe('not_the_query');
     for (const row of [held(print('phone:1')), held({ simulated: true })]) expect(await codeOf(calls.others(answering(async () => [row])))).toBe('not_the_query');
-    for (const column of ['known', 'status', 'blocked_before']) { const row = held(); delete row[column]; expect(await codeOf(calls.others(answering(async () => [row])))).toBe('not_the_query'); }
-    expect(await codeOf(calls.neighbours(answering(async () => [held({ holders: '2' })])))).toBe('not_the_query');
+    for (const column of ['status', 'blocked_before']) { const row = held(); delete row[column]; expect(await codeOf(calls.others(answering(async () => [row])))).toBe('not_the_query'); }
+    for (const over of [{ holders: '2' }, { missing: '0' }, { place: null }, { known: undefined }, { known: 'SLR9' }]) expect(await codeOf(calls.neighbours(answering(async () => [held(over)])))).toBe('not_the_query');
     expect(await codeOf(calls.counts(answering(async () => [{ ...print('email:1'), sellers: '2' }])))).toBe('not_the_query');
   });
-  it('the answer about blocked sellers in a crowd must be whole', async () => {
-    const count = { ...print('taxId:1'), sellers: 12 };
-    const ask = (second) => codeOf(answering(async (sql) => (sql.includes('JOIN') ? second : [count])).countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' }));
-    const good = { ...print('taxId:1'), blocked: 0, missing: 0 };
-    expect(await ask([good])).toBe('no error');
-    for (const second of [[], null, [{ ...good, blocked: null }], [{ ...good, missing: undefined }], [{ ...good, ...print('taxId:2') }], [count]]) expect(await ask(second)).toBe('not_the_query');
-    expect(await ask([good, good])).toBe('cut_off');
+  it('the answers about blocked and about missing sellers must be whole', async () => {
+    const answers = { counts: [{ ...print('taxId:1'), sellers: 12 }], blocked: [{ ...print('taxId:1'), blocked: 0 }], missing: [{ missing: 0 }] };
+    const ask = (over) => codeOf(answering(async (sql) => ({ ...answers, ...over })[sql.includes('AS blocked') ? 'blocked' : sql.includes('AS missing') ? 'missing' : 'counts'])
+      .countsOf(prints('taxId:1'), { ...REAL, sellerId: 'SLR1' }));
+    expect(await ask({})).toBe('no error');
+    for (const blocked of [[], null, [{ ...print('taxId:1'), blocked: null }], [{ ...print('taxId:2'), blocked: 0 }], answers.counts]) expect(await ask({ blocked })).toBe('not_the_query');
+    expect(await ask({ blocked: [...answers.blocked, ...answers.blocked] })).toBe('cut_off');
+    for (const missing of [[], null, [{}], [{ missing: '0' }]]) expect(await ask({ missing })).toBe('not_the_query');
   });
-  it('an answer that was cut off is refused; the last whole one is taken', async () => {
-    const many = (n, over) => Array.from({ length: n }, (_, i) => held({ ...print(`email:${i}`), ...over }));
-    expect(await calls.own(answering(async () => many(MAX_OWN)))).toHaveLength(MAX_OWN);
-    expect(await codeOf(calls.own(answering(async () => many(MAX_OWN + 1))))).toBe('cut_off');
-    const rows = many(1); rows.length = MAX_ROWS + 1; rows.fill(rows[0]);
-    expect(await codeOf(calls.others(answering(async () => rows)))).toBe('cut_off');
-    expect(await codeOf(calls.neighbours(answering(async () => rows)))).toBe('cut_off');
-  });
-  it('fingerprints of a seller that is gone are no "not blocked"', async () => {
-    await put('SLR1', ['email:1']); await put('SLR2', ['email:1']);
-    sqlite.exec("DELETE FROM sellers WHERE seller_id = 'SLR2'");
-    expect(await codeOf(store.othersSharing('SLR1', REAL))).toBe('seller_missing');
-    expect((await groupOf({ sellerId: 'SLR1', ...REAL, neighbours: store.neighbours })).status).toBe('unavailable');
-    await store.deleteFingerprints('SLR2');
-    expect(await store.othersSharing('SLR1', REAL)).toEqual([]);
+  it('real rows: an answer at the limit is taken, one row more is refused', async () => {
+    for (const id of ['SLR1', 'SLR2', 'SLR3']) await put(id, ['taxId:1', 'email:1']);
+    const { own } = await store.ownOf('SLR1');
+    const { counts } = await store.countsOf(own, { ...REAL, sellerId: 'SLR1' });
+    const upTo = (maxRows) => createLinkStore({ db, isPostgres: () => true, limits: { maxRows } });
+    expect((await upTo(6).othersSharing('SLR1', { ...REAL, own, counts })).others).toHaveLength(2);
+    expect(await codeOf(upTo(5).othersSharing('SLR1', { ...REAL, own, counts }))).toBe('cut_off');
+    expect((await upTo(6).neighbours(['SLR1'])).links).toHaveLength(2);
+    expect(await codeOf(upTo(5).neighbours(['SLR1']))).toBe('cut_off');
   });
 });

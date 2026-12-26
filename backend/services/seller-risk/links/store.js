@@ -7,13 +7,14 @@ import { wasBlocked } from '../../business/seller-onboarding/decision-to-store.j
 import { onPostgres } from '../assess.js';
 import { FINGERPRINT_RE } from './fingerprint.js';
 import { MAX_SELLERS } from './groups.js';
+import { KINDS } from './kinds.js';
 import { byText, CROWD_LIMIT, isCrowd, isKind, isStrongKind, isText, linksOf } from './rules.js';
 
 const TABLE = 'seller_fingerprints';
 /** Of one save; a seller has about ten details. */
 export const MAX_SAVED = 50;
-/** Of one seller, old ones included. */
-export const MAX_OWN = 200;
+/** Of one seller, old ones included. Who has more is read in part. */
+export const MAX_OWN = 1000;
 /** Of one answer about many sellers. */
 export const MAX_ROWS = 20000;
 
@@ -32,38 +33,63 @@ function valuesOf(list, max) {
 const flat = (values) => values.flatMap(v => [v.kind, v.fingerprint]);
 const marks = (n, mark) => Array(n).fill(mark).join(', ');
 
-/** Seen at the last time that details of this seller were saved; the others were changed since. */
-const IS_CURRENT = `(f.last_seen_at = (SELECT MAX(n.last_seen_at) FROM ${TABLE} n WHERE n.seller_id = f.seller_id)) AS is_current`;
-/** Counted up to one more than the limit, so that a value of thousands costs no more than any other. */
-const HOLDERS = `(SELECT CAST(COUNT(*) AS INTEGER) FROM (SELECT 1 FROM ${TABLE} c WHERE c.kind = f.kind AND c.fingerprint = f.fingerprint AND c.simulated = f.simulated LIMIT ${CROWD_LIMIT + 1}) few) AS holders`;
+/** The last save of each seller that `source` names. */
+const lastOf = (source) => `SELECT l.seller_id, MAX(l.last_seen_at) AS seen, MAX(l.ended_at) AS ended FROM ${TABLE} l WHERE l.seller_id IN (${source}) GROUP BY l.seller_id`;
+/** In the newest save of this seller, and not ended since; the others were changed or taken away since. */
+const IS_CURRENT = '(f.last_seen_at = t.seen AND (t.ended IS NULL OR t.seen > t.ended)) AS is_current';
 const HELD = ['seller_id', 'kind', 'fingerprint', 'simulated', 'is_current'];
-const COLUMNS = `f.seller_id, f.kind, f.fingerprint, f.simulated, ${IS_CURRENT}`;
+const LIVE = (alias) => `EXISTS (SELECT 1 FROM sellers g WHERE g.seller_id = ${alias}.seller_id)`;
+const STRONG = Object.keys(KINDS).filter(isStrongKind).map(k => `'${k}'`).join(', ');
+
+/** The values of n sellers, of each seller the first ones by `place`: current ones, then strong kinds, and of each kind the oldest and the
+ *  newest before the middle ones. So neither many new values nor many old ones push a telling one out. */
+const own = (n, more = '') => `WITH t AS (${lastOf(marks(n, '?'))}),
+    r AS (SELECT f.seller_id, f.kind, f.fingerprint, f.simulated, ${IS_CURRENT},
+        LEAST(ROW_NUMBER() OVER (PARTITION BY f.seller_id, f.kind ORDER BY f.first_seen_at, f.fingerprint),
+          ROW_NUMBER() OVER (PARTITION BY f.seller_id, f.kind ORDER BY f.first_seen_at DESC, f.fingerprint DESC)) AS edge
+      FROM ${TABLE} f JOIN t ON t.seller_id = f.seller_id),
+    f AS (SELECT r.*, CAST(ROW_NUMBER() OVER (PARTITION BY r.seller_id
+        ORDER BY r.is_current DESC, CASE WHEN r.kind IN (${STRONG}) THEN 0 ELSE 1 END, r.edge, r.kind, r.fingerprint) AS INTEGER) AS place FROM r)
+    SELECT f.seller_id, f.kind, f.fingerprint, f.simulated, f.is_current, f.place, s.seller_id AS known${more}
+    FROM f LEFT JOIN sellers s ON s.seller_id = f.seller_id WHERE f.place <= ? LIMIT ?`;
+/** Counted up to one more than the limit, so that a value of thousands costs no more than any other. */
+const HOLDERS = `(SELECT CAST(COUNT(*) AS INTEGER) FROM (SELECT 1 FROM ${TABLE} c WHERE c.kind = f.kind AND c.fingerprint = f.fingerprint AND c.simulated = f.simulated
+      AND ${LIVE('c')} LIMIT ${CROWD_LIMIT + 1}) few) AS holders`;
+/** Sellers that are gone, among all that have a value of the n sellers. */
+const MISSING = (n) => `(SELECT CAST(COUNT(DISTINCT m.seller_id) AS INTEGER) FROM ${TABLE} m WHERE NOT ${LIVE('m')}
+      AND (m.kind, m.fingerprint, m.simulated) IN (SELECT o.kind, o.fingerprint, o.simulated FROM ${TABLE} o WHERE o.seller_id IN (${marks(n, '?')}))) AS missing`;
+const HAVE = (n) => `f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')})`;
 
 const SQL = {
   save: (n) => `INSERT INTO ${TABLE} (seller_id, kind, fingerprint, first_seen_at, last_seen_at, simulated) VALUES ${marks(n, '(?, ?, ?, ?, ?, ?)')}
     ON CONFLICT (seller_id, kind, fingerprint) DO UPDATE SET first_seen_at = LEAST(${TABLE}.first_seen_at, EXCLUDED.first_seen_at),
-      last_seen_at = GREATEST(${TABLE}.last_seen_at, EXCLUDED.last_seen_at)
+      last_seen_at = GREATEST(${TABLE}.last_seen_at, EXCLUDED.last_seen_at),
+      ended_at = CASE WHEN EXCLUDED.last_seen_at > ${TABLE}.ended_at THEN NULL ELSE ${TABLE}.ended_at END
     WHERE ${TABLE}.simulated = EXCLUDED.simulated`,
+  // details of a newer save stay open
+  end: `UPDATE ${TABLE} SET ended_at = ? WHERE seller_id = ? AND simulated = ? AND ended_at IS NULL AND last_seen_at <= ?`,
   remove: `DELETE FROM ${TABLE} WHERE seller_id = ?`,
-  own: `SELECT ${COLUMNS} FROM ${TABLE} f WHERE f.seller_id = ? LIMIT ?`,
-  ownOfMany: (n) => `SELECT ${COLUMNS}, ${HOLDERS} FROM ${TABLE} f WHERE f.seller_id IN (${marks(n, '?')}) LIMIT ?`,
-  counts: (n) => `SELECT f.kind, f.fingerprint, CAST(COUNT(*) AS INTEGER) AS sellers FROM ${TABLE} f
-    WHERE f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')}) GROUP BY f.kind, f.fingerprint LIMIT ?`,
+  own: own(1),
+  ownOfMany: (n) => own(n, `, ${HOLDERS}, ${MISSING(n)}`),
+  different: `SELECT f.kind, CAST(COUNT(*) AS INTEGER) AS different FROM ${TABLE} f WHERE f.seller_id = ? GROUP BY f.kind LIMIT ?`,
+  counts: (n) => `SELECT f.kind, f.fingerprint, CAST(COUNT(s.seller_id) AS INTEGER) AS sellers FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id
+    WHERE ${HAVE(n)} GROUP BY f.kind, f.fingerprint LIMIT ?`,
+  missing: (n) => `SELECT CAST(COUNT(DISTINCT f.seller_id) AS INTEGER) AS missing FROM ${TABLE} f WHERE ${HAVE(n)} AND NOT ${LIVE('f')} LIMIT ?`,
   // wasBlocked in SQL, because a crowd is not loaded; the test compares the two
   blocked: (n) => `SELECT f.kind, f.fingerprint,
-      MAX(CASE WHEN f.seller_id <> ? AND (s.data->>'status' = 'BLOCKED' OR s.data->'blockedBefore' = 'true') THEN 1 ELSE 0 END) AS blocked,
-      MAX(CASE WHEN f.seller_id <> ? AND s.seller_id IS NULL THEN 1 ELSE 0 END) AS missing
-    FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id
-    WHERE f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')}) GROUP BY f.kind, f.fingerprint LIMIT ?`,
-  holders: (n) => `SELECT ${COLUMNS}, s.seller_id AS known, s.data->>'status' AS status, s.data->'blockedBefore' AS blocked_before
-    FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id
-    WHERE f.simulated = ? AND (f.kind, f.fingerprint) IN (VALUES ${marks(n, '(?, ?)')}) LIMIT ?`,
+      MAX(CASE WHEN f.seller_id <> ? AND (s.data->>'status' = 'BLOCKED' OR s.data->'blockedBefore' = 'true') THEN 1 ELSE 0 END) AS blocked
+    FROM ${TABLE} f LEFT JOIN sellers s ON s.seller_id = f.seller_id WHERE ${HAVE(n)} GROUP BY f.kind, f.fingerprint LIMIT ?`,
+  holders: (n) => `WITH f AS (SELECT f.* FROM ${TABLE} f WHERE ${HAVE(n)}), t AS (${lastOf('SELECT f.seller_id FROM f')})
+    SELECT f.seller_id, f.kind, f.fingerprint, f.simulated, ${IS_CURRENT}, s.data->>'status' AS status, s.data->'blockedBefore' AS blocked_before
+    FROM f JOIN t ON t.seller_id = f.seller_id JOIN sellers s ON s.seller_id = f.seller_id LIMIT ?`,
 };
 
 const hasAll = (row, columns) => row !== null && typeof row === 'object' && columns.every(c => Object.hasOwn(row, c));
 const isHeld = (r) => hasAll(r, HELD) && isText(r.seller_id) && isPrint(r) && typeof r.simulated === 'boolean' && typeof r.is_current === 'boolean';
+/** Of a seller that exists, or of one that does not (known: null). */
+const isOwn = (r) => isHeld(r) && Number.isSafeInteger(r.place) && r.place >= 1 && (r.known === null || r.known === r.seller_id);
 const isFlag = (v) => v === 0 || v === 1;
-const isCount = (v) => Number.isSafeInteger(v) && v >= 1;
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
 const printOf = (r) => ({ kind: r.kind, fingerprint: r.fingerprint, current: r.is_current });
 
 /** The one world of these rows; a seller that is both simulated and real cannot be judged. */
@@ -72,8 +98,11 @@ function worldOf(rows) {
   return rows[0]?.simulated;
 }
 
-/** @param {{ db: object, isPostgres?: () => boolean }} options db: db_ops */
-export function createLinkStore({ db, isPostgres = onPostgres }) {
+/**
+ * Sellers that do not exist any more count nowhere; every read says how many it met (`missing`).
+ * @param {{ db: object, isPostgres?: () => boolean, limits?: { maxOwn?: number, maxRows?: number } }} options db: db_ops
+ */
+export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn = MAX_OWN, maxRows = MAX_ROWS } = {} }) {
   async function ask(method, sql, params) {
     if (!isPostgres()) refuse('not_postgres');
     try { return await db[method](sql, params); } catch (error) {
@@ -96,19 +125,28 @@ export function createLinkStore({ db, isPostgres = onPostgres }) {
   async function holdersOf(values, simulated) {
     if (values.length === 0) return [];
     const asked = new Set(values.map(keyOf));
-    const rows = await rowsOf(SQL.holders(values.length), [simulated, ...flat(values)], MAX_ROWS,
-      r => isHeld(r) && hasAll(r, ['known', 'status', 'blocked_before']) && r.simulated === simulated && asked.has(keyOf(r)));
-    // fingerprints of a seller that is gone: nobody knows whether it was blocked
-    if (rows.some(r => r.known !== r.seller_id)) refuse('seller_missing');
+    const rows = await rowsOf(SQL.holders(values.length), [simulated, ...flat(values)], maxRows,
+      r => isHeld(r) && hasAll(r, ['status', 'blocked_before']) && r.simulated === simulated && asked.has(keyOf(r)));
     return rows.map(r => ({ ...r, blocked: wasBlocked({ status: r.status, blockedBefore: r.blocked_before }) }));
+  }
+  /** How many sellers with one of the values are gone. */
+  async function missingOf(values, simulated) {
+    if (values.length === 0) return 0;
+    const rows = await rowsOf(SQL.missing(values.length), [simulated, ...flat(values)], 1, r => isCount(r?.missing));
+    return rows.length === 1 ? rows[0].missing : refuse('not_the_query');
   }
   const asOther = (r) => ({ sellerId: r.seller_id, simulated: r.simulated, blocked: r.blocked, fingerprints: [printOf(r)] });
 
-  /** @returns {Promise<{ saved: number }>} An empty list changes nothing: it also comes from a missing key, not only from a seller without details. */
+  /**
+   * list: the answer of fingerprintsOf. [] means that the seller has no details any more and ends all of them; null means that there is no
+   * key, and is refused.
+   * @returns {Promise<{ saved: number, ended?: number }>}
+   */
   async function saveFingerprints(sellerId, list, { simulated, at } = {}) {
+    if (list === null) refuse('key_missing');
     if (!isText(sellerId) || typeof simulated !== 'boolean' || !isIsoTs(at)) refuse('input_invalid');
     const values = valuesOf(list, MAX_SAVED);
-    if (values.length === 0) return { saved: 0 };
+    if (values.length === 0) return { saved: 0, ended: await change(SQL.end, [at, sellerId, simulated, at]) };
     const changes = await change(SQL.save(values.length), values.flatMap(v => [sellerId, v.kind, v.fingerprint, at, at, simulated]));
     // fewer: a row of the other world was in the way
     return changes === values.length ? { saved: changes } : refuse('not_saved');
@@ -120,12 +158,22 @@ export function createLinkStore({ db, isPostgres = onPostgres }) {
     return { deleted: await change(SQL.remove, [sellerId]) };
   }
 
-  /** @returns {Promise<{ kind, fingerprint, current, simulated }[]>} current and old details, sorted */
+  /**
+   * @returns {Promise<{ own: { kind, fingerprint, current, simulated }[], different: object, partial: boolean, missing: number }>} own:
+   *   current and old details, sorted; different: how many values of each kind there ever were; partial: there are more than `own` holds;
+   *   missing: 1 when the seller does not exist
+   */
   async function ownOf(sellerId) {
     if (!isText(sellerId)) refuse('input_invalid');
-    const rows = await rowsOf(SQL.own, [sellerId], MAX_OWN, r => isHeld(r) && r.seller_id === sellerId);
+    const rows = await rowsOf(SQL.own, [sellerId, maxOwn + 1], maxOwn + 1, r => isOwn(r) && r.seller_id === sellerId);
+    if (rows.length === 0 || rows.some(r => r.known === null)) return { own: [], different: {}, partial: false, missing: rows.length === 0 ? 0 : 1 };
     worldOf(rows);
-    return rows.map(r => ({ ...printOf(r), simulated: r.simulated })).sort(byKey);
+    const kinds = await rowsOf(SQL.different, [sellerId], Object.keys(KINDS).length, r => isKind(r?.kind) && isCount(r.different));
+    if (kinds.length === 0) refuse('not_the_query');
+    return {
+      own: rows.filter(r => r.place <= maxOwn).map(r => ({ ...printOf(r), simulated: r.simulated })).sort(byKey),
+      different: Object.fromEntries(kinds.map(r => [r.kind, r.different])), partial: rows.some(r => r.place > maxOwn), missing: 0,
+    };
   }
 
   /** One row for each of the values, no more and no less. They are stored, so one that nobody has is a wrong answer. */
@@ -136,57 +184,68 @@ export function createLinkStore({ db, isPostgres = onPostgres }) {
   }
 
   /** How many sellers of this world have each value, exactly, and for strong kinds whether another one than `sellerId` is blocked. The
-   *  values must be stored (ownOf). */
+   *  values must be stored (`own` of ownOf). @returns {Promise<{ counts: object[], missing: number }>} */
   async function countsOf(own, { simulated, sellerId } = {}) {
-    const values = valuesOf(own, MAX_OWN);
+    const values = valuesOf(own, maxOwn);
     if (typeof simulated !== 'boolean' || !isText(sellerId)) refuse('input_invalid');
-    if (values.length === 0) return [];
+    if (values.length === 0) return { counts: [], missing: 0 };
     const counts = await rowPerValue(SQL.counts(values.length), [simulated], values, r => isCount(r.sellers));
     const strong = values.filter(v => isStrongKind(v.kind));
-    const blocked = strong.length === 0 ? new Map()
-      : await rowPerValue(SQL.blocked(strong.length), [sellerId, sellerId, simulated], strong, r => isFlag(r.blocked) && isFlag(r.missing));
-    if ([...blocked.values()].some(r => r.missing === 1 && r.blocked === 0)) refuse('seller_missing');
-    return values.map(v => ({ ...v, count: counts.get(keyOf(v)).sellers, ...(isStrongKind(v.kind) ? { blocked: blocked.get(keyOf(v)).blocked === 1 } : {}) }));
+    const blocked = strong.length === 0 ? new Map() : await rowPerValue(SQL.blocked(strong.length), [sellerId, simulated], strong, r => isFlag(r.blocked));
+    return {
+      counts: values.map(v => ({ ...v, count: counts.get(keyOf(v)).sellers, ...(isStrongKind(v.kind) ? { blocked: blocked.get(keyOf(v)).blocked === 1 } : {}) })),
+      missing: await missingOf(values, simulated),
+    };
   }
 
   /**
-   * The other sellers with one of the seller's values, as linksOf takes them; values over the crowd limit are left out.
-   * own, counts: the answers of ownOf and countsOf. Give them when linksOf gets them too: with counts read twice a value could be a crowd
-   * here and none there, and its sellers would be missing without a word.
+   * The other sellers with one of the seller's values, as linksOf takes them; values over the crowd limit are left out. own, counts: of ownOf
+   * and countsOf, the same that linksOf gets: with counts read twice a value could be a crowd here and none there, and its sellers would be
+   * missing without a word. @returns {Promise<{ others: object[], missing: number }>}
    */
   async function othersSharing(sellerId, { simulated, own, counts } = {}) {
-    if (!isText(sellerId) || typeof simulated !== 'boolean') refuse('input_invalid');
-    const mine = own ?? await ownOf(sellerId);
-    const values = valuesOf(mine, MAX_OWN);
-    if (mine.some(p => p.simulated !== undefined && p.simulated !== simulated)) refuse('mixed_worlds');
-    const counted = new Map((counts ?? await countsOf(values, { simulated, sellerId })).map(c => [keyOf(c), c.count]));
+    if (!isText(sellerId) || typeof simulated !== 'boolean' || !Array.isArray(counts)) refuse('input_invalid');
+    const values = valuesOf(own, maxOwn);
+    if (own.some(p => p.simulated !== undefined && p.simulated !== simulated)) refuse('mixed_worlds');
+    const counted = new Map(counts.map(c => [keyOf(c), c.count]));
     if (!values.every(v => isCount(counted.get(keyOf(v))))) refuse('input_invalid');
-    const rows = await holdersOf(values.filter(v => !isCrowd(v.kind, counted.get(keyOf(v)))), simulated);
+    const telling = values.filter(v => !isCrowd(v.kind, counted.get(keyOf(v))));
+    const rows = await holdersOf(telling, simulated);
     const others = new Map();
     for (const r of rows.filter(o => o.seller_id !== sellerId)) {
       const held = others.get(r.seller_id);
       if (held) held.fingerprints.push(printOf(r)); else others.set(r.seller_id, asOther(r));
     }
-    return [...others.values()].sort((a, b) => byText(a.sellerId, b.sellerId)).map(o => ({ ...o, fingerprints: o.fingerprints.sort(byKey) }));
+    return {
+      others: [...others.values()].sort((a, b) => byText(a.sellerId, b.sellerId)).map(o => ({ ...o, fingerprints: o.fingerprints.sort(byKey) })),
+      missing: await missingOf(telling, simulated),
+    };
   }
 
-  /** The links of many sellers of one world in two statements, as groupOf asks for them. */
+  /** The links of many sellers of one world in two statements, as groupOf asks for them. The more sellers, the fewer details of each are
+   *  read; `partial` says when that left some out. */
   async function neighbours(ids) {
     if (!Array.isArray(ids) || !Array.from(ids).every(isText) || ids.length > MAX_SELLERS) refuse('input_invalid');
     const sellers = [...new Set(ids)].sort(byText);
-    if (sellers.length === 0) return [];
-    const rows = await rowsOf(SQL.ownOfMany(sellers.length), sellers, MAX_ROWS, r => isHeld(r) && isCount(r.holders) && sellers.includes(r.seller_id));
-    if (rows.length === 0) return [];
+    if (sellers.length === 0) return { links: [], missing: 0, partial: false };
+    const each = Math.max(1, Math.min(maxOwn, Math.floor(maxRows / sellers.length)));
+    const asked = new Set(sellers);
+    const all = await rowsOf(SQL.ownOfMany(sellers.length), [...sellers, ...sellers, each + 1], sellers.length * (each + 1), r => isOwn(r) && isCount(r.holders) && isCount(r.missing) && asked.has(r.seller_id));
+    const missing = all[0]?.missing ?? 0;
+    const known = all.filter(r => r.known !== null);
+    const rows = known.filter(r => r.place <= each);
+    if (rows.length === 0) return { links: [], missing, partial: false };
     const simulated = worldOf(rows);
-    const telling = new Map(rows.filter(r => !isCrowd(r.kind, r.holders)).map(r => [keyOf(r), r]));
-    const holders = Map.groupBy(await holdersOf([...telling.values()].sort(byKey), simulated), keyOf);
     // crowd values make no link, so they are left out here
-    const useful = rows.filter(r => telling.has(keyOf(r)));
-    return [...Map.groupBy(useful, r => r.seller_id)].flatMap(([from, own]) => linksOf({
+    const useful = rows.filter(r => !isCrowd(r.kind, r.holders));
+    const holders = Map.groupBy(await holdersOf([...new Map(useful.map(r => [keyOf(r), r])).values()].sort(byKey), simulated), keyOf);
+    const links = [...Map.groupBy(useful, r => r.seller_id)].flatMap(([from, own]) => linksOf({
       sellerId: from, simulated, own: own.map(printOf),
       others: own.flatMap(r => holders.get(keyOf(r)) ?? []).map(asOther),
-      counts: own.map(r => ({ kind: r.kind, fingerprint: r.fingerprint, count: r.holders, blocked: (holders.get(keyOf(r)) ?? []).some(o => o.seller_id !== from && o.blocked) })),
+      // blocked is only for the notes on crowds, which are not used here
+      counts: own.map(r => ({ kind: r.kind, fingerprint: r.fingerprint, count: r.holders, blocked: false })),
     }).links.map(link => ({ from, ...link })));
+    return { links, missing, partial: rows.length < known.length };
   }
 
   return { saveFingerprints, deleteFingerprints, ownOf, countsOf, othersSharing, neighbours };

@@ -7,7 +7,7 @@ export const MAX_STEPS = 3;
 export const MAX_SELLERS = 200;
 
 const STRENGTHS = ['strong', 'possible'];
-const unavailable = () => ({ status: 'unavailable', members: [], steps: 0, tooLarge: false, nearestBlocked: null });
+const unavailable = () => ({ status: 'unavailable', members: [], steps: 0, tooLarge: false, nearestBlocked: null, missing: 0, partial: false });
 
 function isLink(row, asked) {
   return asked.has(row?.from) && isText(row.sellerId) && STRENGTHS.includes(row.strength) && typeof row.blocked === 'boolean' && typeof row.simulated === 'boolean' && typeof row.current === 'boolean'
@@ -32,25 +32,31 @@ function stepOf(rows, step, visited, simulated) {
 }
 
 /**
- * @param {object} input simulated: whether the seller is a simulated one (must be stated); neighbours(ids): the links of these sellers,
- *   each as linksOf makes it plus `from`, the seller of `ids` it starts at. Possible links and the other world are passed over.
+ * @param {object} input simulated: whether the seller is a simulated one (must be stated); neighbours(ids): { links, missing, partial } of
+ *   these sellers; each link as linksOf makes it plus `from`, the seller of `ids` it starts at. Possible links and the other world are passed over.
  * @returns {Promise<{ status: 'done'|'unavailable', members: { sellerId, step, blocked, via: { sellerId, kinds, reasons, current } }[], steps: number,
- *   tooLarge: boolean, nearestBlocked: number|null }>} members without the seller itself; steps: the furthest step with a member, and at
+ *   tooLarge: boolean, nearestBlocked: number|null, missing: number, partial: boolean }>} members without the seller itself; steps: the furthest step with a member, and at
  *   MAX_STEPS the group may go on; tooLarge: members holds only the whole steps before the limit was passed; nearestBlocked: the step
- *   of the nearest blocked seller, also in the step that was too large. Never rejects.
+ *   of the nearest blocked seller, also in the step that was too large; missing: at least so many sellers with these details exist no more; partial:
+ *   somebody has more details than were read, so links may be missing. Never rejects.
  */
 export async function groupOf(input) {
   const { sellerId, simulated, neighbours } = input ?? {};
   if (!isText(sellerId) || typeof simulated !== 'boolean' || typeof neighbours !== 'function') return unavailable();
   const visited = new Set([sellerId]);
   const members = [];
-  let ids = [sellerId], steps = 0, tooLarge = false, nearestBlocked = null;
+  let ids = [sellerId], steps = 0, tooLarge = false, nearestBlocked = null, missing = 0, partial = false;
   try {
     while (ids.length > 0 && steps < MAX_STEPS) {
       const answer = await neighbours([...ids]);
       const asked = new Set(ids);
-      if (!Array.isArray(answer) || !Array.from(answer).every(r => isLink(r, asked))) return unavailable();
-      const next = stepOf(answer, steps + 1, visited, simulated);
+      const links = answer?.links;
+      if (!Array.isArray(links) || !Array.from(links).every(r => isLink(r, asked))) return unavailable();
+      if (!Number.isSafeInteger(answer.missing) || answer.missing < 0 || typeof answer.partial !== 'boolean') return unavailable();
+      // two steps may have met the same missing seller
+      missing = Math.max(missing, answer.missing);
+      partial ||= answer.partial;
+      const next = stepOf(links, steps + 1, visited, simulated);
       if (next.some(m => m.blocked)) nearestBlocked ??= steps + 1;
       tooLarge = visited.size + next.length > MAX_SELLERS;
       if (tooLarge || next.length === 0) break;
@@ -60,5 +66,5 @@ export async function groupOf(input) {
       ids.forEach(id => visited.add(id));
     }
   } catch { return unavailable(); }
-  return { status: 'done', members, steps, tooLarge, nearestBlocked };
+  return { status: 'done', members, steps, tooLarge, nearestBlocked, missing, partial };
 }

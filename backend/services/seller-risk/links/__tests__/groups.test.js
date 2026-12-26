@@ -6,22 +6,23 @@ import { groupOf, MAX_STEPS, MAX_SELLERS } from '../groups.js';
 import { blockedLinkOf } from '../rules.js';
 
 const row = (from, sellerId, over = {}) => ({ from, sellerId, strength: 'strong', kinds: ['taxId'], blocked: false, simulated: false, current: true, ...over });
+const answerOf = (links, over = {}) => ({ links, missing: 0, partial: false, ...over });
 /** neighbours over a list of edges [a, b, over]; keeps what was asked. */
 function graph(edges, { blocked = [], order = (l) => l } = {}) {
   const asked = [];
   const neighbours = async (ids) => {
     asked.push([...ids]);
-    return order(edges.flatMap(([a, b, over]) => [[a, b], [b, a]].filter(([f]) => ids.includes(f)).map(([f, t]) => row(f, t, { blocked: blocked.includes(t), ...over }))));
+    return answerOf(order(edges.flatMap(([a, b, over]) => [[a, b], [b, a]].filter(([f]) => ids.includes(f)).map(([f, t]) => row(f, t, { blocked: blocked.includes(t), ...over })))));
   };
   return { neighbours, asked };
 }
 const group = (edges, options) => groupOf({ sellerId: 'S0', simulated: false, neighbours: graph(edges, options).neighbours });
 const steps = (g) => Object.fromEntries(g.members.map(m => [m.sellerId, m.step]));
-const UNAVAILABLE = { status: 'unavailable', members: [], steps: 0, tooLarge: false, nearestBlocked: null };
+const UNAVAILABLE = { status: 'unavailable', members: [], steps: 0, tooLarge: false, nearestBlocked: null, missing: 0, partial: false };
 
 describe('groupOf', () => {
   it('nobody linked is a finished, empty group', async () => {
-    expect(await group([])).toEqual({ status: 'done', members: [], steps: 0, tooLarge: false, nearestBlocked: null });
+    expect(await group([])).toEqual({ status: 'done', members: [], steps: 0, tooLarge: false, nearestBlocked: null, missing: 0, partial: false });
   });
 
   it('stops after 3 steps and does not ask about the last ones', async () => {
@@ -54,14 +55,14 @@ describe('groupOf', () => {
       { sellerId: 'S9', step: 2, blocked: true, via: { sellerId: 'S1', kinds: ['taxId'], reasons: ['same_owner'], current: true } },
     ]);
     expect(r.nearestBlocked).toBe(2);
-    expect(blockedLinkOf({ links: [], crowds: [], group: r })).toBe('near_blocked');
+    expect(blockedLinkOf({ links: [], crowds: [], partial: false, group: r })).toBe('near_blocked');
   });
 });
 
 it('blocked in one of two rows for a seller is blocked, in either order', async () => {
   const rows = [row('S0', 'S1', { blocked: true }), row('S0', 'S1')];
   for (const answer of [rows, [...rows].reverse()]) {
-    const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answer : []) });
+    const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf(answer) : answerOf([])) });
     expect([r.members[0].blocked, r.nearestBlocked]).toEqual([true, 1]);
   }
 });
@@ -72,10 +73,19 @@ it('says when the link of a member rests on changed details', async () => {
   expect(r.members.map(m => [m.sellerId, m.via.sellerId, m.via.current])).toEqual([['S1', 'S0', false], ['S2', 'S0', true], ['S3', 'S1', false]]);
 });
 
+it('says how many sellers are gone (at least) and that details were read in part, at whatever step', async () => {
+  const chain = { S0: 'S1', S1: 'S2', S2: 'S3' };
+  const walk = (over) => groupOf({ sellerId: 'S0', simulated: false, neighbours: async ([id]) => answerOf([row(id, chain[id])], over[id]) });
+  expect(await walk({ S0: { missing: 2 }, S1: { missing: 3 }, S2: { missing: 1 } })).toMatchObject({ status: 'done', missing: 3, partial: false });
+  for (const id of ['S0', 'S1', 'S2']) expect(await walk({ [id]: { partial: true } })).toMatchObject({ status: 'done', steps: 3, partial: true });
+  // also when the walk ends there
+  expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async () => answerOf([], { missing: 1, partial: true }) })).toMatchObject({ members: [], missing: 1, partial: true });
+});
+
 it('takes the same row very often in reasonable time', async () => {
   const many = new Array(100000).fill(row('S0', 'S1'));
   const start = performance.now();
-  const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? many : []) });
+  const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf(many) : answerOf([])) });
   expect(r.members[0].via.kinds).toEqual(['taxId']);
   expect(performance.now() - start).toBeLessThan(1500);
 });
@@ -86,7 +96,7 @@ describe('too large', () => {
   it('200 sellers with the seller itself are a group, 201 are too large', async () => {
     const r = await group(star(199));
     expect([r.tooLarge, r.members.length]).toEqual([false, 199]);
-    expect(await group(star(200), { blocked: ['M150'] })).toEqual({ status: 'done', members: [], steps: 0, tooLarge: true, nearestBlocked: 1 });
+    expect(await group(star(200), { blocked: ['M150'] })).toEqual({ status: 'done', members: [], steps: 0, tooLarge: true, nearestBlocked: 1, missing: 0, partial: false });
   });
 
   it('keeps the whole steps before, and does not ask further', async () => {
@@ -111,17 +121,22 @@ describe('an answer that cannot be read is unavailable, never "no links"', () =>
     'one bad row among good ones': [row('S0', 'S1'), {}],
   };
   for (const [name, answer] of Object.entries(answers)) {
-    it(name, async () => { expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answer : []) })).toEqual(UNAVAILABLE); });
+    it(name, async () => { expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf(answer) : answerOf([])) })).toEqual(UNAVAILABLE); });
   }
+  it('also when the answer around the rows is not whole', async () => {
+    for (const answer of [undefined, null, [], [row('S0', 'S1')], { links: [] }, answerOf([], { missing: undefined }), answerOf([], { missing: -1 }), answerOf([], { missing: '1' }), answerOf([], { partial: undefined })]) {
+      expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async () => answer })).toEqual(UNAVAILABLE);
+    }
+  });
   it('the row that these are made from is good', async () => {
-    for (const answer of [[row('S0', 'S1')], possible()]) expect((await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answer : []) })).status).toBe('done');
+    for (const answer of [[row('S0', 'S1')], possible()]) expect((await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf(answer) : answerOf([])) })).status).toBe('done');
   });
   it('also when it throws, or fails at a later step', async () => {
     expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: () => { throw new Error('x'); } })).toEqual(UNAVAILABLE);
-    expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? [row('S0', 'S1')] : Promise.reject(new Error('x'))) })).toEqual(UNAVAILABLE);
+    expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf([row('S0', 'S1')]) : Promise.reject(new Error('x'))) })).toEqual(UNAVAILABLE);
   });
   it('also without a seller, its world or a function', async () => {
-    const neighbours = async () => [];
+    const neighbours = async () => answerOf([]);
     for (const input of [undefined, { simulated: false, neighbours }, { sellerId: 'S0', neighbours }, { sellerId: 'S0', simulated: false }]) expect(await groupOf(input)).toEqual(UNAVAILABLE);
   });
 });

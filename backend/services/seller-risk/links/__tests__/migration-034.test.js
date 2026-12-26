@@ -11,10 +11,11 @@ describe('migration 034', () => {
   const pg = read('migrations/034-seller-fingerprints.pg.sql');
 
   it('the Postgres file holds the table of the spec and its index, and changes nothing that exists', () => {
-    expect(COLUMNS).toEqual(['seller_id', 'kind', 'fingerprint', 'first_seen_at', 'last_seen_at', 'simulated']);
+    expect(COLUMNS).toEqual(['seller_id', 'kind', 'fingerprint', 'first_seen_at', 'last_seen_at', 'ended_at', 'simulated']);
     expect(KEY).toEqual(['seller_id', 'kind', 'fingerprint']);
     expect(names(pg, /CREATE TABLE IF NOT EXISTS (\w+)/g)).toEqual([TABLE]);
-    expect(names(pg, /^ {4}([a-z_]+) (?:TEXT|TIMESTAMPTZ|BOOLEAN) NOT NULL,$/gm)).toEqual(COLUMNS);
+    expect(names(pg, /^ {4}([a-z_]+) (?:TEXT|TIMESTAMPTZ|BOOLEAN)(?: NOT NULL)?,$/gm)).toEqual(COLUMNS);
+    expect(names(pg, /^ {4}([a-z_]+) \w+,$/gm)).toEqual(['ended_at']);
     expect(pg).toContain(`PRIMARY KEY (${KEY.join(', ')})`);
     expect(names(pg, /CREATE INDEX IF NOT EXISTS (.+);/g)).toEqual([`${INDEX.name} ON ${TABLE} (${INDEX.fields.join(', ')})`]);
     expect(INDEX.fields).toEqual(['kind', 'fingerprint', 'simulated']);
@@ -41,9 +42,9 @@ describe('migration 034', () => {
       const before = schema();
       migration.up(db);
       const made = schema();
-      expect(db.prepare(`PRAGMA table_info(${TABLE})`).all().map(c => [c.name, c.notnull])).toEqual(COLUMNS.map(c => [c, 1]));
+      expect(db.prepare(`PRAGMA table_info(${TABLE})`).all().map(c => [c.name, c.notnull])).toEqual(COLUMNS.map(c => [c, c === 'ended_at' ? 0 : 1]));
       expect(db.prepare(`PRAGMA index_info(${INDEX.name})`).all().map(c => c.name)).toEqual(INDEX.fields);
-      const put = () => db.prepare(`INSERT INTO ${TABLE} VALUES ('S1', 'email', 'x', 't', 't', 0)`).run();
+      const put = () => db.prepare(`INSERT INTO ${TABLE} VALUES ('S1', 'email', 'x', 't', 't', NULL, 0)`).run();
       put();
       migration.up(db);
       expect(schema()).toEqual(made);

@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS seller_fingerprints (
     fingerprint TEXT NOT NULL,
     first_seen_at TIMESTAMPTZ NOT NULL,
     last_seen_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
     simulated BOOLEAN NOT NULL,
     PRIMARY KEY (seller_id, kind, fingerprint)
 );
