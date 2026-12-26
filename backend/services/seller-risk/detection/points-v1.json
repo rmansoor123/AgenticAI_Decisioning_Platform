@@ -1,0 +1,676 @@
+{
+  "version": "seller-priority-v1",
+  "note": "Made by npm run seller:priority-measure -- --development. Never change it by hand. 10 points = ten times as likely among fraudsters.",
+  "points": {
+    "identity_malformed": 3,
+    "identity_mismatch": 1,
+    "identity_not_verified": 6,
+    "identity_confirmed": 0,
+    "business_mismatch": 0,
+    "business_not_verified": 8,
+    "business_register_inactive": 8,
+    "business_confirmed": -1,
+    "address_mismatch": 3,
+    "address_not_verified": 6,
+    "address_confirmed": 0,
+    "sanctions_list_match": 2,
+    "sanctions_confirmed": 0,
+    "fraud_lists_list_match": 1,
+    "fraud_lists_confirmed": 0,
+    "bank_malformed": 2,
+    "bank_mismatch": 10,
+    "bank_not_verified": 5,
+    "bank_confirmed": -1,
+    "credit_mismatch": 5,
+    "credit_not_verified": 3,
+    "credit_confirmed": -1,
+    "email_malformed": 2,
+    "email_disposable": 6,
+    "email_undeliverable": 5,
+    "email_suspicious": 7,
+    "email_confirmed": -1,
+    "ip_anonymous_network": 6,
+    "ip_hosting_network": 7,
+    "ip_abuse_reports": 6,
+    "ip_confirmed": -1,
+    "linked_to_blocked": 17,
+    "near_blocked": 3,
+    "strong_links_several": 6,
+    "shared_contact": 0,
+    "crowd": 0
+  },
+  "limits": {
+    "high": 4,
+    "low": null
+  },
+  "handSetLimits": {
+    "high": -5,
+    "low": -14
+  },
+  "rules": {
+    "minSeen": 20,
+    "maxHonestHigh": 0.15,
+    "maxFraudLow": 0.1
+  },
+  "seeds": [
+    5401,
+    5402,
+    5403,
+    5404,
+    5405,
+    5406
+  ],
+  "estimates": {
+    "identity_malformed": {
+      "points": 3,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "identity_mismatch": {
+      "points": 1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 6,
+        "of": 443
+      },
+      "honest": {
+        "count": 25,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1.12,
+      "heldAt": null
+    },
+    "identity_not_verified": {
+      "points": 6,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 43,
+        "of": 443
+      },
+      "honest": {
+        "count": 52,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 3.65,
+      "heldAt": null
+    },
+    "identity_confirmed": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 369,
+        "of": 443
+      },
+      "honest": {
+        "count": 1776,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.92,
+      "heldAt": null
+    },
+    "business_mismatch": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 4,
+        "of": 443
+      },
+      "honest": {
+        "count": 33,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.59,
+      "heldAt": "side"
+    },
+    "business_not_verified": {
+      "points": 8,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 13,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": true,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "business_register_inactive": {
+      "points": 8,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 27,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": true,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "business_confirmed": {
+      "points": -1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 282,
+        "of": 443
+      },
+      "honest": {
+        "count": 1414,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.88,
+      "heldAt": null
+    },
+    "address_mismatch": {
+      "points": 3,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "address_not_verified": {
+      "points": 6,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 25,
+        "of": 443
+      },
+      "honest": {
+        "count": 29,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 3.81,
+      "heldAt": null
+    },
+    "address_confirmed": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 382,
+        "of": 443
+      },
+      "honest": {
+        "count": 1834,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.92,
+      "heldAt": null
+    },
+    "sanctions_list_match": {
+      "points": 2,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 7,
+        "of": 443
+      },
+      "honest": {
+        "count": 20,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1.61,
+      "heldAt": null
+    },
+    "sanctions_confirmed": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 421,
+        "of": 443
+      },
+      "honest": {
+        "count": 1861,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1,
+      "heldAt": null
+    },
+    "fraud_lists_list_match": {
+      "points": 1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 6,
+        "of": 443
+      },
+      "honest": {
+        "count": 20,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1.4,
+      "heldAt": null
+    },
+    "fraud_lists_confirmed": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 422,
+        "of": 443
+      },
+      "honest": {
+        "count": 1872,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1,
+      "heldAt": null
+    },
+    "bank_malformed": {
+      "points": 2,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "bank_mismatch": {
+      "points": 10,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 85,
+        "of": 443
+      },
+      "honest": {
+        "count": 39,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 9.55,
+      "heldAt": null
+    },
+    "bank_not_verified": {
+      "points": 5,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 30,
+        "of": 1957
+      },
+      "isOneClassOnly": true,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "bank_confirmed": {
+      "points": -1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 348,
+        "of": 443
+      },
+      "honest": {
+        "count": 1808,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.85,
+      "heldAt": null
+    },
+    "credit_mismatch": {
+      "points": 5,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "credit_not_verified": {
+      "points": 3,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 42,
+        "of": 443
+      },
+      "honest": {
+        "count": 99,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1.88,
+      "heldAt": null
+    },
+    "credit_confirmed": {
+      "points": -1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 330,
+        "of": 443
+      },
+      "honest": {
+        "count": 1653,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.88,
+      "heldAt": null
+    },
+    "email_malformed": {
+      "points": 2,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "email_disposable": {
+      "points": 6,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "email_undeliverable": {
+      "points": 5,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 10,
+        "of": 443
+      },
+      "honest": {
+        "count": 14,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 3.19,
+      "heldAt": null
+    },
+    "email_suspicious": {
+      "points": 7,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 62,
+        "of": 443
+      },
+      "honest": {
+        "count": 52,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 5.25,
+      "heldAt": null
+    },
+    "email_confirmed": {
+      "points": -1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 359,
+        "of": 443
+      },
+      "honest": {
+        "count": 1806,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.88,
+      "heldAt": null
+    },
+    "ip_anonymous_network": {
+      "points": 6,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 89,
+        "of": 443
+      },
+      "honest": {
+        "count": 100,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 3.93,
+      "heldAt": null
+    },
+    "ip_hosting_network": {
+      "points": 7,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 41,
+        "of": 443
+      },
+      "honest": {
+        "count": 35,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 5.16,
+      "heldAt": null
+    },
+    "ip_abuse_reports": {
+      "points": 6,
+      "source": "hand_set",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 0,
+        "of": 443
+      },
+      "honest": {
+        "count": 0,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": null,
+      "heldAt": null
+    },
+    "ip_confirmed": {
+      "points": -1,
+      "source": "measured",
+      "seenOn": "sellers",
+      "fraud": {
+        "count": 298,
+        "of": 443
+      },
+      "honest": {
+        "count": 1726,
+        "of": 1957
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.76,
+      "heldAt": null
+    },
+    "linked_to_blocked": {
+      "points": 17,
+      "source": "measured",
+      "seenOn": "linkSellers",
+      "fraud": {
+        "count": 150,
+        "of": 648
+      },
+      "honest": {
+        "count": 9,
+        "of": 2052
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 50.11,
+      "heldAt": null
+    },
+    "near_blocked": {
+      "points": 3,
+      "source": "measured",
+      "seenOn": "linkSellers",
+      "fraud": {
+        "count": 76,
+        "of": 648
+      },
+      "honest": {
+        "count": 121,
+        "of": 2052
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1.99,
+      "heldAt": null
+    },
+    "strong_links_several": {
+      "points": 6,
+      "source": "measured",
+      "seenOn": "linkSellers",
+      "fraud": {
+        "count": 74,
+        "of": 648
+      },
+      "honest": {
+        "count": 61,
+        "of": 2052
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 3.83,
+      "heldAt": null
+    },
+    "shared_contact": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "linkSellers",
+      "fraud": {
+        "count": 30,
+        "of": 648
+      },
+      "honest": {
+        "count": 180,
+        "of": 2052
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 0.53,
+      "heldAt": "side"
+    },
+    "crowd": {
+      "points": 0,
+      "source": "measured",
+      "seenOn": "linkSellers",
+      "fraud": {
+        "count": 19,
+        "of": 648
+      },
+      "honest": {
+        "count": 60,
+        "of": 2052
+      },
+      "isOneClassOnly": false,
+      "likelihoodRatio": 1.02,
+      "heldAt": null
+    }
+  },
+  "code": {
+    "services/seller-risk/detection/findings.js": "51a1d3b67754948984d935a14df2b2a744b4b8f43794f660fe3f53a1959cb96e",
+    "services/seller-risk/detection/priority.js": "080551d8c72896cda724c3a752cc30c7bcd893205f6aeeca7fb5c4af0c2e3cd4",
+    "services/seller-risk/simulator/catalog.js": "1d68666ad2472662b2b882d0add8713eb8488fd3ec0a191fa433a8d400fcde40",
+    "services/seller-risk/simulator/plan.js": "56fa1dd8d3ead8def1387157ef3d4e2a23fa99df1075b81d7ed72d8c31ee2359",
+    "services/seller-risk/simulator/links-plan.js": "6e4c267a9eb7a2ee86359cec483da45e62d606c1e4ddd66d764c9012ad835c1a",
+    "services/seller-risk/simulator/provider.js": "b252966e0e1dfd97f7cf2156957e0d9c83d21a4e6a68d06573de473db57d0657",
+    "services/seller-risk/checks/result.js": "026da1fab3b106a92593c915c06cce011ba427f041500f65c085dc430efa5b1a",
+    "services/seller-risk/checks/from-tool-result.js": "b674afdf7137af0206af0aa95c3075916ac8c102db59dbf0d81bce374fc433a0",
+    "services/seller-risk/assess.js": "ed7f35cd058df7084ec3d301b7b90098a7418a7a6d8f48f062e37a21ee6ac752",
+    "services/seller-risk/decision.js": "62c9447a2e632a345a803195859316f6bdb4c8420e1a90116ed7eb25c1575105",
+    "services/seller-risk/links/assess.js": "3a2aa58d17060b378b79cfa2e66fa2a31a4bb290a5e6e11e220656dc32d27d29",
+    "services/seller-risk/links/fingerprint.js": "f0e22cbf9f09ff2e8585e495ad08b23c197d0d8a08b61f71f9663f2ccf8fb9be",
+    "services/seller-risk/links/groups.js": "e3d971513d45276b795c2d31ec3ecde9f07890ce063f7b86011376326d4d34e6",
+    "services/seller-risk/links/kinds.js": "2ae915823f5c31f9872ac1d0ff85662d89274b6f0478815cd0d1dfc6659466a3",
+    "services/seller-risk/links/rules.js": "61ec0a0068a61d59c56e6e28bd97e995bb93088afeec88afa7ccd997974cbca7",
+    "evaluation/seller-risk/detection/estimate.js": "589e91c7f69d2366bbd3c933b9c401fdf565711c780511631bbae2c4a3d3bc59",
+    "evaluation/seller-risk/detection/hand-points.js": "2056bd6eed727e4d10bda7747624a7a90539c71bc6622760026a36a92f005753",
+    "evaluation/seller-risk/detection/measure.js": "a1e2690e5db30da564f4ae8539a9b08a593f96ae2ac02558e2add79dc0d48077",
+    "evaluation/seller-risk/detection/population.js": "c82d511730ef302e6930fa96057bfb39f3ebaf1b1118008a28fcb9d57c1f3ac5",
+    "evaluation/seller-risk/detection/score.js": "f5ca65c9ca953ee970efecf3b39de4b47250f4cd70477e080e2a8259f4c42287",
+    "evaluation/seller-risk/links/memory-store.js": "09ee7313f1ac6964b51cbde2ddff73b74b3692963677c80afa6f2e86af9f108d",
+    "evaluation/seller-risk/links/intervals.js": "6a6df2750a6ebe67188118a03a8c26d5f4aa1ae82aaaf4bfd35cf6eb5242b33d",
+    "evaluation/seller-risk/score.js": "e78dafc420c0ed94635661663e5387fb2664e5a7e85aebc93f6a4389ff7d78af",
+    "evaluation/seller-risk/present.js": "015b8a5270f755ab364c05bfde33acc624cea34c414e4fe66ca4a4e91d3b242f",
+    "evaluation/seller-risk/sealed.js": "5eac4daee291bfeefd402b13f91271276406e2559157f5757ede15f5dcddedf0",
+    "evaluation/kya/verification-eval.js": "2c9950f95cb064c41087f502d33aec546515de5b098f24c62134f44725958e9e",
+    "services/kya/simulator/score.js": "8e41fbfc519e51f8b193b4ad1d41075bdb10c3ade090c93297c5fb318ac4ea56",
+    "services/ato/simulator/rng.js": "310c14c2127a4051dcc7574acf179413294e299e4288c9ab8636da2c2f4bae5f",
+    "evaluation/safety/classifier/augment.js": "d69139434c78df02ebe6b81a3abd72405da9b8c9b3e27b2715def2b43259c172",
+    "agents/core/account-security/fields.js": "28150edbede2b37b9ad52903b90afacfca145725ce2a699072a2d32e19986bde",
+    "agents/core/payment-risk/hashing.js": "98b3ec1fb2faafb9dbe4d3f65ba57a7913ca691f7627011677d0e75dc76461b7",
+    "agents/tools/person-name.js": "6291d85deb27747e0a490eb90801a71edae2dd0a81317f558ec0a6fec3862a55",
+    "services/business/seller-onboarding/simulated-scan.js": "7143733f1a73725cedd4fcdcdfe06ac5eda8e0d10b58f3746c2bfb27d7748c6e"
+  }
+}

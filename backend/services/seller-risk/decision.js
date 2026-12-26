@@ -92,6 +92,9 @@ export const VERSION_2 = 'seller-honest-v2';
 /** What v2 takes of the link assessment, as it is stored with the decision. */
 export const LINK_ANSWERS = Object.freeze(['linked_to_blocked', 'near_blocked', 'none', 'unavailable', 'off']);
 
+/** The first decisions with links did not say yet whether every seller had been read; they are read as they were made. */
+export const LINKS_BEFORE = Object.freeze({ notCompared: false, missing: false, at: null });
+
 /** What is not said to be complete counts as incomplete. */
 const answer = ({ blocked, groupPartial, notCompared, missing, at }) => Object.freeze({
   blocked: LINK_ANSWERS.includes(blocked) ? blocked : 'unavailable', groupPartial: groupPartial !== false, notCompared: notCompared !== false, missing: missing !== false,

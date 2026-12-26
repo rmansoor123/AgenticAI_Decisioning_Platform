@@ -41,7 +41,7 @@ import { createToolExecutor } from '../core/tool-executor.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { changeDecision } from '../core/decision-shape.js';
-import { aboutSeller, approvalHold, askAboutEach, BLOCKED_BEFORE, canAskProvider, duplicateType, isTooLong, NOT_SCREENED, screeningFactor } from './onboarding-checks.js';
+import { aboutSeller, approvalHold, askAboutEach, BLOCKED_BEFORE, canAskProvider, duplicateType, isTooLong, NOT_SCREENED, numbersGiven, screeningFactor, withRequiredChecks, withUnchecked } from './onboarding-checks.js';
 
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
@@ -843,9 +843,8 @@ export class SellerOnboardingAgent extends BaseAgent {
     // Try LLM-enhanced planning
     const llmPlan = await super.plan(analysis, context);
     if (llmPlan.llmEnhanced && llmPlan.actions.length > 0) {
-      // the rules below always screen; the parameters are filled in act()
-      if (llmPlan.actions.some(a => a.type === 'screen_watchlist')) return llmPlan;
-      return { ...llmPlan, actions: [...llmPlan.actions, { type: 'screen_watchlist', params: {}, rationale: 'Every seller is screened' }] };
+      // the model may leave out what an approval needs; the parameters are filled in act()
+      return { ...llmPlan, actions: withRequiredChecks(llmPlan.actions) };
     }
 
     // Fallback: rule-based planning
@@ -913,7 +912,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     return {
       goal: 'Complete comprehensive seller onboarding evaluation',
-      actions,
+      actions: withRequiredChecks(actions, context.input?.sellerData),
       fallback: { type: 'escalate_to_human', reason: 'incomplete_verification' }
     };
   }
@@ -926,16 +925,19 @@ export class SellerOnboardingAgent extends BaseAgent {
     return withHiddenProvenance(result, result?.provenance);
   }
 
-  // Override reflect: the critique cannot approve what only a person may approve
+  // Override reflect: while something needs a person, the critique can only ask for a review or a rejection
   async reflect(observation, actions, input, context) {
     const answer = await super.reflect(observation, actions, input, context);
     // the steps after this one join the concerns; a model may answer a text or an object instead of a list
     const { concerns: raised } = answer;
     const reflection = Array.isArray(raised) ? answer : { ...answer, concerns: typeof raised === 'string' ? [raised] : [] };
     const hold = approvalHold(observation?.riskFactors);
-    if (!hold || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
+    if (!hold || !reflection.revisedAction) return reflection;
+    const wanted = typeof reflection.revisedAction === 'string' ? reflection.revisedAction.trim().toUpperCase() : null;
+    if (wanted === 'REVIEW' || wanted === 'REJECT') return { ...reflection, revisedAction: wanted };
     const concerns = [...reflection.concerns, hold.reason];
-    if (observation.decision?.action === 'REVIEW') return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
+    // a review stays one, and a word that is no action ("APPROVED", an object) does not soften a rejection
+    if (observation.decision?.action === 'REVIEW' || (observation.decision?.action === 'REJECT' && wanted !== 'APPROVE')) return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
     return { ...reflection, revisedAction: 'REVIEW', revisedConfidence: null, concerns };
   }
 
@@ -951,8 +953,9 @@ export class SellerOnboardingAgent extends BaseAgent {
     }, a.result?.provenance));
 
     // Analyze evidence (pass sellerData to include ID verification results)
-    const riskFactors = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);
-    if (!evidence.some(e => e.source === 'screen_watchlist')) riskFactors.push({ ...NOT_SCREENED });
+    const found = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);
+    if (!evidence.some(e => e.source === 'screen_watchlist')) found.push({ ...NOT_SCREENED });
+    const riskFactors = withUnchecked(found, evidence, context.input?.sellerData, context._numbersGiven);
     const overallRisk = this.calculateOnboardingRisk(riskFactors);
     const decision = await this.generateOnboardingDecision(overallRisk, riskFactors);
 
@@ -1263,7 +1266,7 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
-  /** The decision of the model or, without one, of the rules; a screening that is not clear, or a seller that was blocked before, is never approved. 0.75 is what the rules give a REVIEW. */
+  /** The decision of the model or, without one, of the rules; a screening that is not clear, a seller that was blocked before, or a missing identity or bank check is never approved. 0.75 is what the rules give a REVIEW. */
   async generateOnboardingDecision(risk, factors) {
     const decision = await this.proposeOnboardingDecision(risk, factors);
     const hold = approvalHold(factors);
@@ -1360,7 +1363,8 @@ ${factors.length > 0 ? `Total risk score: ${factors.reduce((sum, f) => sum + f.s
     this.currentTask = sellerId;
 
     const input = { sellerId, sellerData };
-    const result = await this.reason(input, { input, ...extraContext });
+    // the safety hooks may put a reference in the place of a number, so what was given is noted before, as true or false
+    const result = await this.reason(input, { input, ...extraContext, _numbersGiven: numbersGiven(sellerData) });
 
     this.status = 'IDLE';
     this.currentTask = null;

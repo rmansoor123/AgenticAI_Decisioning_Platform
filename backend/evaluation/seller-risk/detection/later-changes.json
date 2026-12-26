@@ -1,0 +1,104 @@
+{
+  "note": [
+    "The held-out figures, points-v1.json and measure.js belong to commit d707133. This list says what was changed in the frozen files afterwards.",
+    "For the later code equality is shown on development sellers without answers of outside checks only: 5,100 simulated sellers, the same bytes from both trees. Nothing is shown about sellers with such answers.",
+    "The held-out seeds 5201-5206 are never run again. A changed digest needs a v2 with new seeds."
+  ],
+  "measuredCommit": "d707133",
+  "changes": [
+    {
+      "file": "services/seller-risk/assess.js",
+      "measured": "ed7f35cd058df7084ec3d301b7b90098a7418a7a6d8f48f062e37a21ee6ac752",
+      "now": "4b07771b9aeb25bb4a4047755fbdbb7ea1a24c7839a41fe4675043d68ce2b970",
+      "commits": [
+        "9e6f925",
+        "9258439",
+        "4f3c4fe"
+      ],
+      "reason": "Takes answers of outside checks into the honest assessment. Without them it does what it did."
+    },
+    {
+      "file": "services/seller-risk/decision.js",
+      "measured": "62c9447a2e632a345a803195859316f6bdb4c8420e1a90116ed7eb25c1575105",
+      "now": "b740c0dd2f3b00acadbfebdcb570a0f5f2188602883ec079b51a1a9e477b67c3",
+      "commits": [
+        "9e6f925"
+      ],
+      "reason": "LINKS_BEFORE moved here from the page, for reading older decisions. No rule changed."
+    },
+    {
+      "file": "evaluation/seller-risk/sealed.js",
+      "measured": "5eac4daee291bfeefd402b13f91271276406e2559157f5757ede15f5dcddedf0",
+      "now": "1fd8c2378c222dd6e90186167d9a6567e7b3f3c6a760c859e053d1981b3bc406",
+      "commits": [
+        "9e6f925"
+      ],
+      "reason": "Also removes the switches and keys of the outside checks (SELLER_VERIFY_*) from the environment during a run."
+    },
+    {
+      "file": "agents/tools/person-name.js",
+      "measured": "6291d85deb27747e0a490eb90801a71edae2dd0a81317f558ec0a6fec3862a55",
+      "now": "3c8b87a6fc14d436b487f207e25870bc96e3aa6a1b64809863351fbbf0737fb8",
+      "commits": [
+        "4a80e3e"
+      ],
+      "reason": "Adds one exported list, PLACEHOLDER_TEXTS, for the onboarding agent (a document or account number such as \"N/A\" is none). No function of this file and no code of the findings or the priority reads it, so it cannot change them for any seller, simulated or real."
+    }
+  ],
+  "imports": [
+    {
+      "file": "services/seller-risk/verification/outside.js",
+      "importedBy": "assess.js",
+      "now": "6169cbbe53f4f93ffca080b8329e0763a5b1a0ff157c407c151a5322113b0d60",
+      "commits": [
+        "9e6f925",
+        "9258439",
+        "44cb235"
+      ],
+      "reason": "How answers of outside checks stand in the assessment."
+    },
+    {
+      "file": "services/seller-risk/verification/binding.js",
+      "importedBy": "verification/outside.js",
+      "now": "a8fe0a2962bb69d594dda78e029995cc9a4d67e5c5eccb75cc09ae251e0c486f",
+      "commits": [
+        "ddb4bd0",
+        "843ff71"
+      ],
+      "reason": "What an answer was about."
+    },
+    {
+      "file": "services/seller-risk/verification/token-box.js",
+      "importedBy": "verification/outside.js and verification/binding.js",
+      "now": "1ea2586377eb0eed9d9f0e614318c238b7acb4192b32fce78ea42021237517aa",
+      "commits": [
+        "ddb4bd0",
+        "4f3c4fe"
+      ],
+      "reason": "Keyed hashes."
+    },
+    {
+      "file": "services/seller-risk/verification/http.js",
+      "importedBy": "verification/token-box.js",
+      "now": "59549d2490d964e63fca26e4e381429f073bdc676261b15e93af51bfe0433e2a",
+      "commits": [
+        "da73fdc",
+        "aad652b",
+        "4f3c4fe"
+      ],
+      "reason": "Only its errors with a code are used here."
+    }
+  ],
+  "digest": {
+    "seeds": [
+      5401,
+      5402,
+      5403,
+      5404,
+      5405,
+      5406
+    ],
+    "rows": 5100,
+    "sha256": "bf387244e350adc5d2332df9c53114e8d8114f926c3cbea43d8096f4eb0f00de"
+  }
+}

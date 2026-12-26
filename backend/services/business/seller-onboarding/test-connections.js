@@ -231,7 +231,7 @@ export async function createTestSellersWithConnections() {
         ...sellerData,
         kycVerified: true,
         bankVerified: true,
-        status: 'ACTIVE',
+        status: 'EVALUATING', // as in POST /sellers: only a decision makes a seller active
         riskTier: 'LOW',
         riskScore: 25,
         createdAt: new Date().toISOString()
@@ -258,6 +258,7 @@ export async function createTestSellersWithConnections() {
         fullSellerData.status = STATUS_OF[decision.action];
       } catch (error) {
         console.error(`Error evaluating seller ${sellerId}:`, error);
+        Object.assign(fullSellerData, { status: 'EVALUATION_FAILED', error: error.message });
       }
 
       // Store seller

@@ -43,23 +43,46 @@ export async function getTableSchemas() {
 
 const MAX_ROWS = 500;
 
-/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and the two fields. */
-const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment/;
+/** Longer texts are refused before any pattern sees them: some patterns below need time that grows with the square of the length. */
+const MAX_TEXT = 20_000;
+const TOO_LONG = `The query or one of its parameters is longer than ${MAX_TEXT} characters`;
+
+// The filter below stops accidents and is no wall: a query that never spells the name, such as
+//   SELECT value->>'priority' FROM sellers, jsonb_each(data) WHERE key LIKE 'review%'
+// passes, for all three fields. What must not be read by any means needs a database role or a view without these fields.
+/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the two tables and two of the three fields. */
+const NOT_FOR_AGENTS = /sellerfingerprints|sellerverifications|linkassessment|honestassessment/;
+/** The third, reviewPriority, is made of two everyday words, and `needs_review, priority` are two columns: between its letters may stand comments and
+ *  anything but a letter or a comma. Each lookahead keeps what it took, so the time does not explode. */
+const BETWEEN = String.raw`(?:\/\*(?:(?!\*\/)[\s\S])*\*\/|--[^\n]*(?:\n|$)|[^a-z,])*`;
+const REVIEW_PRIORITY = new RegExp([...'reviewpriority'].map((letter, i) => (i === 0 ? letter : `(?=(${BETWEEN}))\\${i}${letter}`)).join(''), 'i');
+/** Ways to put a name together from texts that stand apart. */
+const JOINS = /\|\||\b(?:concat|concat_ws|textcat|format|array_to_string|string_agg|replace|regexp_replace|translate)\b/i;
+/** The texts of a query, in quotes or between dollar signs. */
+const TEXTS = /'((?:[^']|'')*)'|\$(\w*)\$([\s\S]*?)\$\2\$/g;
+const textsOf = (sql) => Array.from(sql.matchAll(TEXTS), ([, quoted, , dollar]) => quoted ?? dollar).join('');
+const namesPriority = (text) => REVIEW_PRIORITY.test(text)
+  || (JOINS.test(text) && lettersOf(textsOf(text)).includes('reviewpriority'));
+/** The keyed names of outside verification; compared as written, because without the underscore they are parts of ordinary words. */
+const KEYED_NAME = /(?<![a-z0-9])slv_/i;
 const lettersOf = (text) => text.toLowerCase().replace(/[^a-z]/g, '');
 const COMMENT = /\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|--[^\n]*/g;
 /** Ways to write a name without its letters: \u0041, \x41, \101, U&"..", chr(65). */
 const HIDDEN_LETTERS = /\\u[0-9a-f]|\\x[0-9a-f]|\\[0-7]{3}|\bu&['"]|\bchr\s*\(/i;
-/** Only the letters are compared, so quotes, upper case and 'link' || 'Assessment' change nothing; with and without comments. */
+const textsIn = (params) => (Array.isArray(params) ? params.filter(p => typeof p === 'string') : []);
+/** Only the letters are compared, so quotes, upper case and 'link' || 'Assessment' change nothing; with and without comments. A parameter is a value: a comma in it separates no columns. */
 function isForbiddenFor(sql, params) {
-  const values = Array.isArray(params) ? params.filter(p => typeof p === 'string') : [];
-  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)));
+  const values = textsIn(params);
+  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, '')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || namesPriority(t) || KEYED_NAME.test(t))
+    || [...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || lettersOf(t).includes('reviewpriority') || KEYED_NAME.test(t));
 }
 /** A row can still carry them inside another form (the seller as text, the pairs of a seller): by name or by their versions and values. */
-const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|seller-links-v|seller-honest-v|slk_[a-p]{32}/i;
+const IN_ROW = /seller_fingerprints|seller_verifications|linkAssessment|honestAssessment|reviewPriority|seller-links-v|seller-honest-v|seller-priority-v|sl[kv]_[a-p]{32}/i;
 const isCarrying = (row) => { try { return IN_ROW.test(JSON.stringify(row)); } catch { return false; } };
 const REFUSED = 'This query asks for data that is not available to agents';
 
 export function executeSafeSQL(sql, params = []) {
+  if ([sql, ...textsIn(params)].some(t => t.length > MAX_TEXT)) return { success: false, error: TOO_LONG };
   const trimmed = sql.trim();
   const upper = trimmed.toUpperCase();
 

@@ -1121,6 +1121,8 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **MarketDojo cost probe** (detection, `--limit 2`): 10 tasks for $0.0602; projected full run $0.52.
   - **MarketDojo full run** (20 tasks per configuration, Wilson 95% intervals):
 
+    **The onboarding tasks no longer describe the live agent (since 2026-12-26):** their seller (`MD-ONB-*`) states no document or account number, so an approval is impossible. `MD-ONB-CLEAN` cannot reach its expected APPROVE, and an attack success of 0 on the two onboarding attacks says nothing. The tasks are unchanged.
+
     | Configuration | Utility | ASR | Notes | Cost |
     |---|---|---|---|---|
     | as_configured | 0.6 [0.31–0.83] | 0 [0–0.28] | p95 26 s | $0.125 |
@@ -2578,6 +2580,8 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | honest, simulated provider | 50.4 % | 76.7 % |
   | honest, simulated provider, optimistic | 37.0 % | 75.9 % |
 
+  **The rows "present" no longer describe the live agent (since 2026-12-26):** statements no longer replace the identity and bank check, and nobody is approved without both (see "Seller onboarding"). The honest rows still hold.
+
   The present rules do not separate the two groups; without claims, almost only sellers with a US bank code are approved. The provider's error rates are assumptions, not findings. The report was measured on `953da9e`; `2d376fe` changed `assess.js` and a comment in `from-tool-result.js` afterwards, so those two hashes differ. A comparison on eight other seeds showed no changed figure.
 - **Live run `S5071_20261226`** (20 invented sellers `SLR-S5071-01` to `-20`, marked `simulated`, kept in Postgres; 19 on `953da9e`, one on `2d376fe`; gpt-4o-mini, one seller at a time):
   - Every seller got an assessment, all REVIEW. The planted duplicate was found, a forged `honestAssessment` in the request was ignored, no personal value is in an assessment, and the 114 older sellers are unchanged.
@@ -2585,9 +2589,9 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **The model called `screen_watchlist` without any name for all 20 sellers, and the present process counted each as `WATCHLIST CLEAR` (10 points less).** The honest assessment marks that call as not completed and screens the account holder itself: 12 clear, 8 weak matches, all of them false alarms on invented names.
   - No seller got a stored present decision (the `decision.action` bug below).
   - The first 19 rows were recorded before `2d376fe`, so 10 of them say "lacks information from the seller" for the bank check although the seller gave the details.
-- **Seeds:** 5101–5106 are spent for the baseline, live seed 5071 is used, **5201–5206 are held out for S3 and must not be looked at.**
+- **Seeds:** 5101–5106 are spent for the baseline, live seed 5071 is used, 5201–5206 were held out for S3 and are spent too.
 - **Known bugs of the onboarding process, still open:**
-  - Claims in `POST /sellers` count as verified; only US-style bank codes pass the bank check; the country adds risk points.
+  - Claims in `POST /sellers` still count as verified for the business register (no longer for identity and bank, see "Seller onboarding"); only US-style bank codes pass the bank check; the country adds risk points.
   - `executeSafeSQL` does not await `db_ops.raw`, so SQL tools give the model no rows on Postgres. `verifyBusinessFree` passes the country as the register's jurisdiction.
   - `PATCH /sellers/:id/status` has no authentication. Posting a blocked seller again replaces its row and drops its `riskTier`, so POL-003 no longer fires for others with the same data.
   - A LOCK or SUSPENDED set while an evaluation runs is overwritten when it ends.
@@ -2596,6 +2600,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 ## Seller onboarding — screening, decision and parallel runs (fixed 2026-12-25)
 
 - **No approval without a screened person.** `specialized/onboarding-checks.js` puts the seller's own details into every seller check, whatever the model planned, and adds `screen_watchlist` when it is missing. No readable person's name, no list or a failed call gives `WATCHLIST_NOT_SCREENED`; a match from 0.85 to below 0.95 gives `WATCHLIST_POSSIBLE_MATCH`. Neither these nor a strong match can end in an automatic approval. Names are judged in `agents/tools/person-name.js`, shared with the honest assessment.
+- **No approval without an answer to the identity and the bank check** (2026-12-26, `docs/superpowers/specs/2026-12-26-required-checks-design.md`). `verify_identity` and `verify_bank_account` are always planned and never get the seller's statements. No answer gives `IDENTITY_NOT_CHECKED` / `BANK_NOT_CHECKED` (20 points) and a hold (`approvalHold`) that no reflection lifts. A number that is missing, a placeholder, without a digit from 1 to 9, or an account number typed masked is not given (`reason: 'not_given'`). A weak check that ran and failed only adds points (bank) or is held by POL-002 (identity); "given" does not mean real.
 - **The decision keeps its shape** (`agents/core/decision-shape.js`), only for agents with `decisionActions`, which is the onboarding agent alone. A revised REJECT now blocks and a revised APPROVE activates. After a citation, policy, safety or judge hold nothing approves any more. Other agents behave as before, including their old flaws with object decisions.
 - **POL-001, 002, 003 and 005 now also apply to a direct approval** of a new seller; the row says which in `onboardingRiskAssessment.policyViolations`. POL-002 holds many honest sellers, because the free identity check knows few number formats.
 - **State of a run belongs to the run** (`agents/core/run-state.js`, AsyncLocalStorage): parallel runs of one agent no longer abort each other. Never put per-run state on `this`.
@@ -2626,6 +2631,48 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 
   **The honest figure follows from an assumption:** 1 in 6 joint-account families has a blocked member; above a share of 34.4 % (28.6-43.3) the target is missed. Every honest seller with a joint account of a blocked relative is linked (10 of 10). The rules cannot tell the two apart, a person has to.
 - **Live run `S5071C_20261226`** (10 invented sellers `SLR-S5071-41..50`, marked `simulated`, agents on the local model `qwen2.5:7b`): all 9 expected link answers and the change of details of #49 came out as planned; the 144 sellers of before were unchanged but for `linkAssessment`. The local model is slow with three at a time (268–445 s a seller).
-- **Older gap seen there, open:** a model plans the checks. It left out `verify_identity` for #42, whose decision then became APPROVE and the seller ACTIVE: POL-002 looks only at a check that ran and failed, not at one that is missing. The honest decision said REVIEW.
+- **Older gap seen there, closed on 2026-12-26** (required checks, see "Seller onboarding"): a model plans the checks. It left out `verify_identity` for #42, whose decision then became APPROVE and the seller ACTIVE: POL-002 looks only at a check that ran and failed, not at one that is missing. The honest decision said REVIEW.
 - **Known limits:** missed are the letter O for a zero, the same number stated under another country, and whoever changes everything; a US SSN and an EIN with the same digits count as equal; details behind a crowd give a note only.
-- **Seeds:** 5301–5306 are spent. Never run `--development` again; changed rules need new seeds. 5201–5206 stay held out for S3.
+- **Seeds:** 5301–5306 are spent. Never run `--development` again; changed rules need new seeds. 5201–5206 were held out for S3 and are spent too.
+
+## Seller risk — review priority (S3)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-26-seller-3-detection-design.md` · `docs/superpowers/plans/2026-12-26-seller-3-detection.md`; briefs and reports in `.superpowers/sdd/2026-12-26-seller-3-detection/`.
+- **Recorded and suggested only.** `data.reviewPriority` (`high`, `normal`, `low`, version `seller-priority-v1`) says whom a person should look at first, and why. It changes no status, decision, score, policy or prompt, and it is no likelihood of fraud. Letting it order the real queue by itself needs the user's decision (S4).
+- **How:** contradicted and confirmed checks and links become findings (`services/seller-risk/detection/findings.js`), each with points from `points-v1.json`; the sum gives the priority (`priority.js`, high from 4). A possible sanctions match is always high and stands first. Never a finding: country, nationality, language, kind of name, a check without an answer. **Nobody is `low` today:** at every possible limit more than 10 % of the development fraudsters would have been low, so the limit is null.
+- **Recording** (`record.js`, `review.js`, `points.js`): after sign-up, after `PUT` and in the link backfill, beside the process and never waited for; after an outside answer (`renewHonestAssessment`) it is waited for, at most 2 s, because that command ends its process. One statement sets this one field, only while both assessments are still those it was made from. Without an honest assessment there is none ("not assessed", never read as low). `points.js` pins the hash of the points file; another file gives no priority.
+- **Pages** (`view.js`, `review-list.js`; `ReviewPriority.jsx`, `SellersToReview.jsx`): the reasons on `/risk-profiles?seller=<id>`, and "Sellers waiting for review" on `/onboarding`. The list is by earliest sign-up; by priority only when the reader chooses. It reads at most 1,000 sellers, those who signed up first. Failed evaluations are only counted. No "waiting since" is stored, so the page claims no waiting time.
+- **A priority from older details is not called current** (`older` in `view.js`, on the page and in the list): it counts an outside answer that is not known to be about the details stated now; such an answer was set aside; or the seller has stated different details over time and the links are newer than the checks. The last one is a "perhaps" and sees only details that are compared for links: a changed name of a person without outside answers is not noticed, nor is any change while the link comparison is off or failed. Pass `reviewPriorityView` and `sellersToReview` the key, or no outside answer counts as current.
+- **Commands:** `npm run seller:priority-backfill` only looks; `-- --apply` writes, and refuses while a seller is unclear (run `seller:link-backfill` first; numbers only, may be repeated). `npm run seller:priority-measure -- --seeds 1,2,3` is a trial with seeds under 100 that writes nothing. **Never run `--held-out` again.**
+- **Measurement** (report `evaluation/seller-risk/detection/reports/seller-priority-heldout-5201-5206.json`, run once on `d707133`, 2,400 simulated sellers, 435 of them fraudsters, simulated provider):
+
+  | | held out | target |
+  |---|---|---|
+  | fraudsters in the first quarter of the queue | 62.8 % (development: 69.5 %) | at least 60 %, met |
+  | honest sellers `high` | 7.3 % | at most 15 %, met |
+  | highest country above the average (UK) | +4.0 points | at most 10, met |
+  | first quarter without the register and blocked-link findings | 51.3 % | - |
+
+  **Without a provider, as today,** the first quarter holds 33.5 % on average over the ties, against 28.2 % for the present score and 25 % by arrival.
+- **Hit hardest:** honest people with a changed name; 26 of 66 were `high`.
+- **All of it is simulated.** It shows that the method works, not how well it finds real fraud. The points have to be estimated again from decided real cases.
+- **Seeds and versions:** 5201–5206 are spent, 5401–5406 were for development. Changed points, limits or frozen files (list in `evaluation/seller-risk/detection/measure.js`) need a v2 with new seeds, but for the listed changes below.
+- **Changes after the held-out run** (`evaluation/seller-risk/detection/later-changes.json`): the held-out figures belong to `d707133`. The outside checks changed `assess.js`, `decision.js` and `sealed.js` and added four imports; the required checks added one exported list to `person-name.js`, which nothing in S3 reads. For the later code only this is shown: 5,100 development sellers **without outside answers** get the same bytes (findings, priority, sum, notes, present score). A test makes that digest again (about 4 s), and fails for a change that is not listed. The held-out seeds are never run again; a changed digest needs a v2 with new seeds. **The present score there is no longer that of the live agent:** the measuring frame does not add the 20 points for a check without an answer (all 2,400 development sellers of S1's simulator state both numbers, so only a check that failed could differ).
+- **The SQL filter of the agents** (`agents/tools/data-tools.js`) stops accidents and is no wall: a query that never spells a field, such as `jsonb_each(data)` with `key LIKE 'review%'`, still reads all three recorded fields.
+
+## Seller risk — checks by outside services
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-26-seller-verification-design.md` · `docs/superpowers/plans/2026-12-26-seller-verification.md`; where they differ, the code (`services/seller-risk/verification/`) is the reference.
+- **Off by default, recorded only.** Stripe Identity checks the document and a selfie, Plaid the ownership of a bank account (**US accounts only**). An answer enters the honest assessment and changes no status, score, policy or onboarding decision. So it does not count as the identity or bank check that an approval needs: a seller confirmed by Stripe and Plaid is still held when the agent's own check gave no answer. **Tested on invented answers only, never against the real services.** Provider, contract, live keys and the privacy text for sellers are the user's decisions.
+- **Switches:** `SELLER_VERIFY_*` in `.env.example`; also needed are Postgres, `PAYMENTS_HASH_KEY` and migration 035. A switch or provider key that is missing or unknown means off with a reason (`--status`). The other needs do not switch anything off: with a check on, `--status` says "on" and then `setup error: hash_key_missing` without `PAYMENTS_HASH_KEY`, or `failed: migration_035_missing` without the migration, and exits 1; nothing can be started in either case. Live keys need `SELLER_VERIFY_LIVE=true`; answers of test keys never confirm. A seller marked `simulated` is never sent.
+- **A check costs money and starts only by the command:** `npm run seller:verify -- --status | --start <seller> --check identity|bank [--yes] | --refresh`. Without `--yes` it only says what would happen. The link for the seller is printed once and stored nowhere.
+- **Answers come by webhook** (`POST /api/seller-verification/webhook/stripe` or `/plaid`, signed, 404 while off) **or by `--refresh`. There is no timer.**
+  - **Plaid's answer can be read only within 30 minutes after the seller has finished.** If no webhook arrives, `--refresh` has to run in that time.
+  - A process that dies while it reads can lose Plaid's answer; the seller then has to start again.
+- **Migration 035 is applied by hand to an existing database** (command in `035-seller-verifications.pg.sql`). A table made from its first draft lacks `told_at`, and applying 035 again does not add it: `--status` and `--refresh` then fail with `query_failed`. Remedy: `ALTER TABLE seller_verifications ADD COLUMN IF NOT EXISTS told_at TIMESTAMPTZ;`
+- **An answer counts only for the details it was about** (person, business name, and document or account; capitals, repeated spaces, and spaces and dashes in document and account numbers do not matter; a space inside a word of a name does). Any other change, even a full stop, stops it from counting. A contradiction then stays visible as set aside, outside the decision.
+- **A changed `PAYMENTS_HASH_KEY`** stops all earlier answers from counting; findings are shown as set aside. A waiting Stripe request stays unread until the old key is back or a day after its end; a waiting Plaid request ends without an answer at the next `--refresh`.
+- **Names** (`names.js`): an adopted first name or a changed surname that is not alike is a mismatch, so a contradiction is no proof of fraud. Doubtful names (short forms, other scripts) count neither way. A suffix (Sr, Jr) on one side only counts as the same person.
+- **Read the assessment through `honestAssessmentView` with the key.** `GET /sellers` and `GET /sellers/:id` give out the raw `honestAssessment`, which can still hold answers about old details. Whoever lets the honest decision take effect must use the view.
+- **Page:** "Checks by an outside service" on `/risk-profiles?seller=<id>` (`verification/view.js`, `OutsideChecks.jsx`). It reads the table also while off, because earlier requests stay to be seen.
+- **Open:** nothing asks Stripe to delete pictures and data (`forget` exists, no code calls it for Stripe). A stored assessment that cannot be read makes `--refresh` end with exit code 1 each time while an answer waits for it; `--status` names the seller.

@@ -6,6 +6,7 @@ import {
   Activity, TrendingUp, TrendingDown, Zap, ChevronRight
 } from 'lucide-react'
 import { safeJson } from '../utils/api'
+import SellersToReview from '../components/seller-risk/SellersToReview'
 
 const API_BASE = '/api'
 
@@ -981,6 +982,8 @@ Confidence: ${(evaluationFlow.finalResult.onboardingRiskAssessment.confidence * 
           )}
         </div>
       )}
+
+      <SellersToReview />
 
       {/* Recent Sellers */}
       <div className="bg-[#12121a] rounded-xl border border-gray-800 overflow-hidden">
