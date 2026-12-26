@@ -47,6 +47,20 @@ describe('fetchResult', () => {
     expect(await read(verified('Berta', 'Fictional'), undefined)).toMatchObject({ outcome: 'contradicted' });
     expect(await read(verified('Berta', 'Fictional'), null)).toMatchObject({ outcome: 'unknown', reason: 'not_provided' });
   });
+  it.each([
+    ['Invented Crates Ltd', 'Invented Crates Limited'], ['Invented Crates', 'Invented Crates Ltd'], ['Acme Trading LLC', undefined], ['Acme Trading L.L.C.', null], ['INVENTED-CRATES GmbH & Co. KG', 'Other'], ['Invented Crates', 'The Invented Crates, Inc.'], ['Crates S.A.', undefined],
+  ])('the company "%s" (business %s) in the person field is not another person', async (personName, businessName) => {
+    expect(await read(verified('Ann', 'Invented'), { personName, businessName })).toMatchObject({ outcome: 'unknown', reason: 'not_provided', facts: { nameMatch: null } });
+  });
+  it('a company with the name of the person does not confirm the person', async () => {
+    expect(await read(verified('Ann', 'Invented'), { personName: 'Invented Ann LLC' })).toMatchObject({ outcome: 'unknown', reason: 'not_provided' });
+  });
+  it('a surname that looks like a legal form still confirms', async () => {
+    expect(await read(verified('Ann', 'Co'), { personName: 'Ann Co', businessName: 'Invented Crates Ltd' })).toMatchObject({ outcome: 'confirmed' });
+  });
+  it('a person beside a company is still compared', async () => {
+    expect(await read(verified('Berta', 'Fictional'), { personName: 'Ann Invented', businessName: 'Invented Crates Ltd' })).toMatchObject({ outcome: 'contradicted', reason: 'mismatch' });
+  });
   it('a sole trader who trades under their own name is confirmed', async () => {
     expect(await read(verified('Ann', 'Invented'), { personName: 'Ann Invented', businessName: 'Ann Invented' })).toMatchObject({ outcome: 'confirmed' });
   });
@@ -65,8 +79,9 @@ describe('fetchResult', () => {
     ['consent_declined', 'not_answered'], ['under_supported_age', 'not_supported'], ['country_not_supported', 'not_supported'], ['document_type_not_supported', 'not_supported'], ['document_type_not_allowed', 'not_supported'],
     ['selfie_document_missing_photo', 'not_supported'], ['id_number_unverified_other', 'not_answered'], ['id_number_insufficient_document_data', 'not_answered'], ['address_mismatch', 'not_answered'],
     ['a_code_of_tomorrow', 'not_answered'], ['constructor', 'not_answered'], [undefined, 'not_answered'],
-  ])('%s is never a finding', async (code, reason) => {
-    for (const make of [open, closed]) expect(await read(make(code))).toMatchObject({ state: 'done', outcome: 'unknown', reason });
+  ])('%s is never a finding: pending while open, unknown once closed', async (code, reason) => {
+    expect(await read(open(code))).toMatchObject({ state: 'pending', outcome: null });
+    expect(await read(closed(code))).toMatchObject({ state: 'done', outcome: 'unknown', reason });
   });
   it('closed without an attempt is not answered', async () => {
     expect(await read(session({ status: 'canceled' }))).toMatchObject({ state: 'done', outcome: 'unknown', reason: 'not_answered' });

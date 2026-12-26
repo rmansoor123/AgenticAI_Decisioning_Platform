@@ -50,3 +50,13 @@ describe('createCaller', () => {
     expect((await caught(other(get))).code).toBe('request_refused');
   });
 });
+
+describe('until', () => {
+  it('ends a call before its own limit, and makes none when it is over', async () => {
+    let called = 0;
+    const call = createCaller({ host: HOST, fetch: () => { called++; return new Promise(() => {}); }, timeoutMs: 10_000 });
+    expect((await caught(call({ ...get, until: performance.now() + 20 }))).code).toBe('timeout');
+    expect((await caught(call({ ...get, until: performance.now() - 1 }))).code).toBe('timeout');
+    expect(called).toBe(1);
+  });
+});

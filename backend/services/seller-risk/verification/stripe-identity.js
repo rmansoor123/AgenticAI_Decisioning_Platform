@@ -2,8 +2,8 @@
 // Task 1). Stripe says that the document is real and belongs to the person before the camera; whether it is the person who was stated
 // it does not compare, so that is done here. Nothing about the seller is sent, and no name leaves this file.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { namesPerson } from '../../../agents/tools/person-name.js';
-import { answered, attempt, bytesOf, checkedRequest, failed, isFresh, isHttps, parseObject, pending } from './contract.js';
+import { hasLegalForm, statesPerson } from './company-names.js';
+import { answered, attempt, bytesOf, checkedRequest, failed, isFresh, isHttps, parseObject, pending, READ_LIMIT_MS } from './contract.js';
 import { canRetry, coded, createCaller } from './http.js';
 import { samePersonName } from './names.js';
 
@@ -14,7 +14,7 @@ const SESSIONS = '/v1/identity/verification_sessions';
 const LINK_LIFETIME_MS = 48 * 60 * 60 * 1000;
 const isRef = (v) => typeof v === 'string' && /^vs_\w{8,120}$/.test(v);
 
-/** Findings against the seller, but only once the session is closed: until then they may try again. */
+/** Findings against the seller. */
 const NOT_VERIFIED = ['document_unverified_other', 'document_expired', 'selfie_face_mismatch', 'selfie_manipulated', 'selfie_unverified_other', 'id_number_mismatch'];
 /** Never a finding, like every code that is not named here. */
 const NOT_SUPPORTED = ['under_supported_age', 'country_not_supported', 'document_type_not_supported', 'document_type_not_allowed', 'selfie_document_missing_photo'];
@@ -24,23 +24,22 @@ function ofVerified(session, stated) {
   // redacted, or not sent: the document was good, but nobody can say whose it is
   if (!firstName && !lastName) return { outcome: 'unknown', reason: 'unavailable', facts: { documentVerified: true, nameMatch: null } };
   const personName = stated?.personName;
-  const nameMatch = samePersonName(personName, { firstName, lastName });
+  // the name of a company is not another person, and it confirms none
+  const nameMatch = hasLegalForm(personName) ? null : samePersonName(personName, { firstName, lastName });
   const facts = { documentVerified: true, nameMatch };
   if (nameMatch === true) return { outcome: 'confirmed', reason: 'verified', facts };
-  // the name of the company in the field for the person is not another person
-  if (!namesPerson(personName, stated?.businessName)) return { outcome: 'unknown', reason: 'not_provided', facts: { ...facts, nameMatch: null } };
+  if (!statesPerson(personName, stated?.businessName)) return { outcome: 'unknown', reason: 'not_provided', facts: { ...facts, nameMatch: null } };
   return nameMatch === false ? { outcome: 'contradicted', reason: 'mismatch', facts } : { outcome: 'unknown', reason: 'not_supported', facts };
 }
 
-/** The finding of a session, null while the seller can still act. */
+/** The finding of a session, null while it is open: whatever went wrong, the seller may try again until it is closed. */
 function findingOf(session, stated) {
   const { status, last_error: error } = session;
   if (status === 'verified') return ofVerified(session, stated);
-  if (status === 'processing') return null;
-  if (status !== 'requires_input' && status !== 'canceled') throw coded('answer_invalid');
-  if (!error) return status === 'canceled' ? { outcome: 'unknown', reason: 'not_answered' } : null;
-  if (NOT_VERIFIED.includes(error.code)) return status === 'canceled' ? { outcome: 'contradicted', reason: 'not_verified', facts: { documentVerified: false } } : null;
-  return { outcome: 'unknown', reason: NOT_SUPPORTED.includes(error.code) ? 'not_supported' : 'not_answered' };
+  if (status === 'processing' || status === 'requires_input') return null;
+  if (status !== 'canceled') throw coded('answer_invalid');
+  if (NOT_VERIFIED.includes(error?.code)) return { outcome: 'contradicted', reason: 'not_verified', facts: { documentVerified: false } };
+  return { outcome: 'unknown', reason: NOT_SUPPORTED.includes(error?.code) ? 'not_supported' : 'not_answered' };
 }
 
 /** t and the v1 signatures of the header; null when it is not one. v0 is only for tests at Stripe and never counts. */
@@ -52,7 +51,7 @@ function readSignature(header) {
   return times.length === 1 && /^\d{1,12}$/.test(times[0]) && signatures.length > 0 ? { t: times[0], signatures } : null;
 }
 
-export function createStripeIdentity({ secretKey, webhookSecret, fetch, now = Date.now, timeoutMs }) {
+export function createStripeIdentity({ secretKey, webhookSecret, fetch, now = Date.now, timeoutMs, deadlineMs = READ_LIMIT_MS }) {
   const mode = /^(?:sk|rk)_(live|test)_/.exec(secretKey)?.[1];
   if (!mode) throw coded('key_invalid');
   const live = mode === 'live';
@@ -91,7 +90,7 @@ export function createStripeIdentity({ secretKey, webhookSecret, fetch, now = Da
     async fetchResult(providerRef, stated) {
       if (!isRef(providerRef)) return failed('reference_invalid', { live, retry: false });
       try {
-        const session = await call({ method: 'GET', path: `${SESSIONS}/${providerRef}?expand[]=verified_outputs`, headers });
+        const session = await call({ method: 'GET', path: `${SESSIONS}/${providerRef}?expand[]=verified_outputs`, headers, until: performance.now() + deadlineMs });
         if (session.id !== providerRef) throw coded('answer_invalid');
         const isLive = live && session.livemode === true;
         const finding = findingOf(session, stated);

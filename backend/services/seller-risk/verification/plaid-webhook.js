@@ -22,13 +22,15 @@ function readToken(token) {
   return { kid: header.kid, signed: Buffer.from(`${head}.${payload}`), signature: Buffer.from(signature, 'base64url'), claims };
 }
 
-/** The usable key of Plaid's answer, or null. */
+/** The key of Plaid's answer, null when it is not one that can be used. */
 function readKey(jwk, kid) {
   if (jwk?.kid !== kid || jwk.alg !== 'ES256' || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || jwk.use !== 'sig') return null;
   const expiredAt = jwk.expired_at ?? null;
   if (expiredAt !== null && !Number.isFinite(expiredAt)) return null;
   try { return { key: createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y }, format: 'jwk' }), endsAt: expiredAt === null ? Infinity : expiredAt * 1000 }; } catch { return null; }
 }
+
+const unavailable = () => { throw coded('key_unavailable'); };
 
 /** @param {(kid: string) => Promise<object>} ask gives { key } or rejects with a code */
 function createKeyStore(ask) {
@@ -38,11 +40,11 @@ function createKeyStore(ask) {
 
   async function look(kid, now) {
     asked = asked.filter(t => now - t < 60_000);
-    if (asked.length >= MAX_ASKED) throw coded('key_unavailable');
+    if (asked.length >= MAX_ASKED) unavailable();
     asked.push(now);
-    const found = await ask(kid).then(answer => readKey(answer.key, kid), (error) => {
+    const found = await ask(kid).then(answer => readKey(answer.key, kid) ?? unavailable(), (error) => {
       if (error.code === 'request_refused' || error.code === 'not_found') return null;   // Plaid does not know this id
-      throw coded('key_unavailable');
+      return unavailable();
     });
     for (const [id, entry] of known) if (now - entry.at > (entry.found ? STALE_MS : REFUSED_MS)) known.delete(id);
     known.set(kid, { found, at: now });

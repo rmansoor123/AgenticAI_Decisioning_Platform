@@ -15,6 +15,7 @@ describe('the same person', () => cases(true, [
 
 describe('another person', () => cases(false, [
   ['Ann Lee', doc('Ann', 'Miller')], ['Ann Lee', doc('Berta', 'Fictional')], ['Peter Lee', doc('Ann', 'Lee')], ['Jan van Dijk', doc('Jan', 'van Bergen')], ['Ann Lee', 'Berta Fictional'],
+  ['Peter Kim', doc('Minjun', 'Kim')], ['Ann M Miller', doc('Ann', 'Morrison')], ['An Le', doc('An', 'Tran')], ['Ann Kim', doc('Ann', 'Lim')], ['Omar Said', doc('Omar', 'Elmasri')], ['Ana Perez', doc('Ana', 'de la Cruz')],
 ]));
 
 describe('cannot be told', () => cases(null, [
@@ -24,6 +25,15 @@ describe('cannot be told', () => cases(null, [
   ['A Lee', doc('Ann', 'Lee')], ['Bob Smith', doc('Robert', 'Smith')], ['Alex Smith', doc('Alexander', 'Smith')], ['Marie Lee', doc('Ann Marie', 'Lee')], ['Jon Smith', doc('John', 'Smith')],
   ['Mohammed Ali', doc('Muhammad', 'Ali')], ['Ann Smith', doc('Ann', 'Smyth')], ['Ann Marie', doc('Ann Marie', 'Lee')],
   ['Ana Garcia', doc('Ana', 'Garcia Lopez')], ['Ana Smith', doc('Ana', 'Smith-Jones')], ['Ann Marie Lee', doc('Ann Rose', 'Lee')], ['John Smith Jr', doc('John', 'Smith Sr')],
+  // the review of fix round 1: all of these are one person
+  ['Tom Smith', doc('Thomas', 'Smith')], ['Dave Smith', doc('David', 'Smith')], ['Andy Smith', doc('Andrew', 'Smith')], ['Nick Smith', doc('Nicholas', 'Smith')], ['Steve Smith', doc('Stephen', 'Smith')],
+  ['Jenny Smith', doc('Jennifer', 'Smith')], ['Larry Smith', doc('Lawrence', 'Smith')], ['Tony Smith', doc('Anthony', 'Smith')], ['Peggy Smith', doc('Margaret', 'Smith')], ['Hans Smith', doc('Johannes', 'Smith')],
+  ['Md Rahman', doc('Mohammad', 'Rahman')], ['Md. Karim Rahman', doc('Mohammad Karim', 'Rahman')], ['Mohd Ali', doc('Mohammed', 'Ali')],
+  ['Yulia Petrova', doc('Iuliia', 'Petrova')], ['Yuri Petrov', doc('Iurii', 'Petrov')], ['Julia Petrova', doc('Yulia', 'Petrova')], ['Karl Smith', doc('Carl', 'Smith')], ['Filip Smith', doc('Philip', 'Smith')],
+  ['Jun Kim', doc('Minjun', 'Kim')], ['Ana Cruz', doc('Ana', 'Delacruz')], ['Omar Said', doc('Omar', 'Elsaid')], ['Omar Alsaid', doc('Omar', 'Elsaid')],
+  ['Hoa Le', doc('Hoa', 'Lee')], ['Ann Li', doc('Ann', 'Lee')], ['Ana Smith', doc('Ann', 'Smith')], ['Min Rhee', doc('Min', 'Lee')],
+  ['Raj Kumar', doc('FNU', 'Kumar')], ['Raj Kumar', doc('Raj', 'LNU')], ['Raj Kumar', doc('XXX', 'Kumar')], ['FNU Kumar', doc('Raj', 'Kumar')],
+  ['Karim Rahman', doc('Mohammad Karim', 'Rahman')], ['Ann L', doc('Ann', 'Lee')],
   [`Ann ${'x'.repeat(300)}`, doc('Ann', 'Lee')],
 ]));
 

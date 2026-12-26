@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { createPlaidBank } from '../plaid-bank.js';
 import { caught, json, REFERENCE, REQUEST } from './helpers/fake-fetch.js';
+import { usAccountOf } from '../bank-number.js';
 import { ACCESS_TOKEN, ach, AUTH, auth, CLIENT_ID, EXCHANGE, flow, LINK, link, makePlaid, MATCH, match, plaidError, PUBLIC_TOKEN, REF, REMOVE, SECRET, START, STATED } from './helpers/plaid-harness.js';
 
 const down = () => json({ error_code: 'INTERNAL_SERVER_ERROR' }, 500);
@@ -59,8 +60,23 @@ describe('the answer', () => {
     expect(await result({ [MATCH]: match(99, 'acc-9') })).toMatchObject({ outcome: 'unknown', reason: 'not_answered' });
   });
   it('signs and spaces in the stated numbers do not matter', async () => {
-    expect(await result({}, { ...STATED, routingNumber: '0000-00000', accountNumber: ' 1111 222233 ' })).toMatchObject({ outcome: 'confirmed' });
+    expect(await result({}, { ...STATED, routingNumber: '1100-00000', accountNumber: ' 1111 222233 ' })).toMatchObject({ outcome: 'confirmed' });
     expect(await result({}, { ...STATED, accountNumber: 1111222233 })).toMatchObject({ outcome: 'confirmed' });
+  });
+  it.each(['Acct 1111222233', '#1111222233', '1111.2222.33', 'Account No. 1111-2222-33'])('"%s" is the stated account', async (accountNumber) => {
+    expect(await result({}, { ...STATED, accountNumber })).toMatchObject({ outcome: 'confirmed' });
+  });
+  it.each(['****2233', 'XXXXXX2233', '2233', '$U-0123abcd', 'ending in 2233', 'GB00INVENTED0000112233', '111122223344445555', 'l111222233', '', null, {}])('the account %s cannot be compared: not provided, nothing paid, item removed', async (accountNumber) => {
+    const { answer, keys } = await read({ [AUTH]: auth(ach({ account: '9999888877' })) }, { ...STATED, accountNumber });
+    expect(answer).toMatchObject({ outcome: 'unknown', reason: 'not_provided' });
+    expect(keys()).toEqual([LINK, EXCHANGE, REMOVE]);
+  });
+  it.each(['1100', '11000000012', '****00000', 'INVT0001234', 'n/a', undefined, '20-20-20'])('the code %s is no US code: not provided', async (routingNumber) => {
+    expect(await result({ [AUTH]: auth(ach({ account: '9999888877' })) }, { ...STATED, routingNumber: routingNumber ?? null })).toMatchObject({ outcome: 'unknown', reason: 'not_provided' });
+  });
+  it('the service can ask before it starts a check', () => {
+    expect(usAccountOf({ routingNumber: 'ABA 110000000', accountNumber: 1111222233 })).toEqual({ routing: '110000000', account: '1111222233' });
+    for (const stated of [null, undefined, {}, { routingNumber: '110000000' }]) expect(usAccountOf(stated)).toBeNull();
   });
   it('only other accounts are a mismatch, and no name is asked for', async () => {
     const { answer, keys } = await read({ [AUTH]: auth(ach({ account: '9999888877' }), ach({ account: '9999888866', account_id: 'acc-2' })) });
@@ -78,7 +94,7 @@ describe('the answer', () => {
     expect(await result({ [AUTH]: auth(ach({ account: '001111222233' })) })).toMatchObject({ outcome: 'unknown', reason: 'not_answered' });
   });
   it('the code for wires is a code of the same account', async () => {
-    expect(await result({}, { ...STATED, routingNumber: '999999999' })).toMatchObject({ outcome: 'confirmed' });
+    expect(await result({}, { ...STATED, routingNumber: '220000000' })).toMatchObject({ outcome: 'confirmed' });
   });
   it('no US number at all is not supported', async () => {
     expect(await result({ [AUTH]: auth() })).toMatchObject({ outcome: 'unknown', reason: 'not_supported' });
@@ -111,11 +127,11 @@ describe('sessions', () => {
   it('a bank that could not be read keeps the other from being a mismatch', async () => {
     expect(await result({ [LINK]: link('public-1', 'public-2'), [AUTH]: [auth(ach({ account: '9999888877' })), down] })).toMatchObject({ outcome: 'unknown', reason: 'unavailable' });
   });
-  it('the same token twice is one item; more than five are not opened, and that is said', async () => {
+  it('the same token twice is one item; of more than five all are removed, five are read', async () => {
     expect((await read({ [LINK]: link('public-1', 'public-1') })).keys().filter(k => k === EXCHANGE)).toHaveLength(1);
-    const { answer, keys } = await read({ [LINK]: link(...[1, 2, 3, 4, 5, 6].map(n => `public-${n}`)) });
-    expect(keys().filter(k => k === EXCHANGE)).toHaveLength(5);
-    expect(answer.cleanup).toBe('item_not_removed');
+    const { answer, keys } = await read({ [LINK]: link(...[1, 2, 3, 4, 5, 6, 7].map(n => `public-${n}`)), [AUTH]: auth(ach({ account: '9999888877' })) });
+    expect([EXCHANGE, AUTH, REMOVE].map(k => keys().filter(x => x === k).length)).toEqual([7, 5, 7]);
+    expect(answer).toMatchObject({ outcome: 'unknown', reason: 'not_answered', cleanup: null });   // two were not read, so no mismatch
   });
 });
 
@@ -144,7 +160,41 @@ describe('failures after the exchange', () => {
   });
 });
 
+describe('one deadline for the whole read', () => {
+  const hang = () => new Promise(() => {});
+  const timed = async (over, options = {}) => {
+    const made = makePlaid({ table: flow(over), timeoutMs: 10_000, deadlineMs: 300, ...options });
+    const from = performance.now(), answer = await made.adapter.fetchResult(REF, STATED);
+    return { ...made, answer, ms: performance.now() - from };
+  };
+  it.each([[LINK], [EXCHANGE], [AUTH], [MATCH], [REMOVE]])('%s hangs: over in time', async (key) => {
+    const { ms } = await timed({ [key]: hang });
+    expect(ms).toBeLessThan(400);
+  });
+  it('a read that hangs leaves time for the removal', async () => {
+    const { answer, keys, ms } = await timed({ [AUTH]: hang, [REMOVE]: async () => { await new Promise(r => setTimeout(r, 20)); return json({}); } });
+    expect(answer).toMatchObject({ state: 'failed', code: 'timeout', retry: false, cleanup: null });
+    expect(keys().at(-1)).toBe(REMOVE);
+    expect(ms).toBeLessThan(400);
+  });
+  it('many banks share the deadline, and all are removed', async () => {
+    const { answer, keys } = await timed({ [LINK]: link('public-1', 'public-2', 'public-3'), [AUTH]: hang });
+    expect(keys().filter(k => k === REMOVE)).toHaveLength(3);
+    expect(answer).toMatchObject({ state: 'failed', cleanup: null });
+  });
+  it('a removal that hangs once is tried again', async () => {
+    const { answer, keys } = await timed({ [REMOVE]: [hang, {}] });
+    expect(keys().filter(k => k === REMOVE)).toHaveLength(2);
+    expect(answer).toMatchObject({ outcome: 'confirmed', cleanup: null });
+  });
+});
+
 describe('forget and close', () => {
+  it('an item that is gone already is done, a token that is over is not', async () => {
+    expect(await makePlaid({ table: flow({ [EXCHANGE]: plaidError('ITEM_NOT_FOUND') }) }).adapter.forget(REF)).toEqual({ ok: true, code: null });
+    expect(await makePlaid({ table: flow({ [LINK]: link('public-1', 'public-2'), [EXCHANGE]: [plaidError('ITEM_NOT_FOUND'), { access_token: ACCESS_TOKEN }] }) }).adapter.forget(REF)).toEqual({ ok: true, code: null });
+    expect(await result({ [EXCHANGE]: plaidError('ITEM_NOT_FOUND') })).toMatchObject({ state: 'failed', code: 'item_gone', retry: false, cleanup: null });
+  });
   it('exchanges once more to remove what was left', async () => {
     const { adapter, keys } = makePlaid({ table: flow() });
     expect(await adapter.forget(REF)).toEqual({ ok: true, code: null });

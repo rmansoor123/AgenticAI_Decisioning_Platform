@@ -39,9 +39,17 @@ describe('verifyWebhook', () => {
     const other = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
     expect(await check(setup().adapter, signed(hookBody(), { key: other }))).toBeNull();
   });
-  it('refuses a key that is over or not what it should be', async () => {
-    for (const over of [{ expired_at: NOW / 1000 - 1 }, { expired_at: 'soon' }, { alg: 'RS256' }, { crv: 'P-384' }, { kty: 'RSA' }, { kid: 'other' }, { use: 'enc' }, { x: 'AA' }]) expect(await check(setup(keyReply(over)).adapter, signed(hookBody()))).toBeNull();
+  it('refuses a key that is over', async () => {
+    expect(await check(setup(keyReply({ expired_at: NOW / 1000 - 1 })).adapter, signed(hookBody()))).toBeNull();
     expect(await check(setup(keyReply({ expired_at: NOW / 1000 + 60 })).adapter, signed(hookBody()))).not.toBeNull();
+  });
+  it('an unusable answer, or a refusal that is not in the form of Plaid, is not a refusal and is not remembered', async () => {
+    const replies = [...[{ expired_at: 'soon' }, { alg: 'RS256' }, { crv: 'P-384' }, { kty: 'RSA' }, { kid: 'other' }, { use: 'enc' }, { x: 'AA' }].map(keyReply), {}, { key: null }, () => new Response('proxy', { status: 400 }), () => json({}, 404)];
+    for (const reply of replies) {
+      const { adapter } = setup([reply, keyReply()]);
+      expect((await caught(check(adapter, signed(hookBody())))).code).toBe('key_unavailable');
+      expect(await check(adapter, signed(hookBody()))).not.toBeNull();
+    }
   });
   it('a key that ends while it is remembered counts no longer', async () => {
     const { adapter } = setup(keyReply({ expired_at: NOW / 1000 + 60 }));

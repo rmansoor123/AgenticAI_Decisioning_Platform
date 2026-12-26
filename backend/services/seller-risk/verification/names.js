@@ -1,23 +1,24 @@
 // backend/services/seller-risk/verification/names.js — is the stated name the one on the document (seller verification Task 1)? Pure.
-// false is a finding against a person, true lets them pass. So false needs a clearly different name, true the same surname and first
-// name, and everything between (short forms, initials, spellings, half of a double surname, another script) is null: a person looks.
+// false is a finding against a person, true lets them pass. true needs the same surname and first name. false needs names that are
+// clearly unrelated: a list of short forms is never complete, so everything that is alike in any way is null, and a person looks.
 import { isReference, namesPerson, toPlainLatin } from '../../../agents/tools/person-name.js';
+import { isShortForm, isSurnameSpelling } from './name-variants.js';
 
 const MAX_NAME = 200;
 const TITLES = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof']);
 const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
+/** "First name unknown" and the like, as offices write it. */
+const NOT_STATED = new Set(['fnu', 'lnu', 'nfn', 'nln', 'xxx', 'xxxx', 'unknown']);
 /** Alone they say nothing about whether two surnames are alike. */
-const PARTICLES = new Set(['de', 'del', 'della', 'la', 'las', 'los', 'le', 'da', 'das', 'do', 'dos', 'di', 'du', 'van', 'von', 'der', 'den', 'ter', 'al', 'el', 'bin', 'ibn', 'ben', 'y', 'e', 'st']);
-const SHORT_FORMS = [
-  ['robert', 'bob', 'bobby', 'rob'], ['william', 'bill', 'billy', 'will', 'liam'], ['richard', 'dick', 'rick'], ['james', 'jim', 'jimmy'], ['john', 'jack', 'johnny'], ['margaret', 'peggy', 'meg', 'maggie'],
-  ['elizabeth', 'liz', 'beth', 'betty', 'lisa', 'eliza'], ['catherine', 'katherine', 'kathryn', 'kate', 'katie', 'cathy', 'kathy'], ['michael', 'mike', 'mick'], ['edward', 'ted', 'ed', 'ned'], ['charles', 'chuck', 'charlie'],
-  ['henry', 'harry', 'hank'], ['anthony', 'tony'], ['theodore', 'ted'], ['alexander', 'sasha', 'sandy'], ['joseph', 'joe', 'jose', 'pepe'], ['francisco', 'paco', 'pancho'], ['mary', 'molly', 'polly'], ['susan', 'sue'], ['patricia', 'patty', 'trish'],
-];
+const PARTICLES = new Set(['de', 'del', 'dela', 'della', 'la', 'las', 'los', 'le', 'da', 'das', 'do', 'dos', 'di', 'du', 'van', 'von', 'der', 'den', 'ter', 'al', 'el', 'bin', 'ibn', 'ben', 'abu', 'y', 'e', 'st']);
+/** Le is a surname too: a particle counts when nothing else is there. */
+const withoutParticles = (words) => (words.some(w => !PARTICLES.has(w)) ? words.filter(w => !PARTICLES.has(w)) : words);
+const JOINED_PARTICLE = /^(?:al|el|delas|delos|dela|della|del|de|las|la|vander|vanden|van|von|bin|ibn|abu|da|dos|di|du|mac|mc|o)(?=.{3})/;
 
 /** German and Scandinavian letters have two plain spellings: MULLER and MUELLER. */
 const LONG = { ä: 'ae', ö: 'oe', ü: 'ue', ø: 'oe', å: 'aa' };
 const long = (name) => name.normalize('NFC').toLowerCase().replace(/[äöüøå]/g, c => LONG[c]);
-const wordsOf = (name) => (toPlainLatin(name) ?? '').toLowerCase().replace(/['.]/g, '').split(/[^a-z]+/).filter(Boolean);
+export const wordsOf = (name) => (toPlainLatin(name) ?? '').toLowerCase().replace(/['.]/g, '').split(/[^a-z]+/).filter(Boolean);
 const spellings = (name) => [name, long(name)].map(wordsOf);
 const isUsable = (name) => typeof name === 'string' && name.length <= MAX_NAME && namesPerson(name, null) && !isReference(name) && toPlainLatin(name) !== null;
 
@@ -30,13 +31,21 @@ function distance(a, b) {
   }
   return row[b.length];
 }
-/** An initial, or a spelling that differs by a letter or, in long names, two. */
-function isNear(a, b) {
-  if (a.length === 1 || b.length === 1) return a[0] === b[0];
-  const size = Math.max(a.length, b.length);
-  return size >= 4 && distance(a, b) <= (size >= 7 ? 2 : 1);
+/** One letter for what is written differently from country to country: Iurii and Yuri, Carl and Karl, Filip and Philip. */
+const sound = (w) => w.replace(/^[ij](?=[aeou])/, 'y').replace(/^kh/, 'h').replace(/ph/g, 'f').replace(/[cq]/g, 'k').replace(/w/g, 'v').replace(/[zx]/g, 's').replace(/j/g, 'y').replace(/i[iy]/g, 'i');
+const contains = (a, b) => (a.length < b.length ? contains(b, a) : a.startsWith(b) || (b.length >= 3 && a.includes(b)));
+/** A spelling that differs by a letter or, in long names, two. */
+const isNear = (a, b) => { const size = Math.max(a.length, b.length); return size >= 4 && distance(a, b) <= (size >= 7 ? 2 : 1); };
+
+function isAlikeGiven(a, b) {
+  const [x, y] = [sound(a), sound(b)];
+  return x[0] === y[0] || contains(a, b) || contains(x, y) || isNear(x, y) || (Math.max(a.length, b.length) <= 3 && distance(a, b) <= 1) || isShortForm(a, b);
 }
-const isNearGiven = (a, b) => isNear(a, b) || (Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a))) || SHORT_FORMS.some(f => f.includes(a) && f.includes(b));
+function isAlikeSurname(a, b) {
+  if (a.length === 1 || b.length === 1) return a[0] === b[0];
+  const pairs = [[a, b], [a.replace(JOINED_PARTICLE, ''), b.replace(JOINED_PARTICLE, '')], [sound(a), sound(b)]];
+  return isSurnameSpelling(a, b) || pairs.some(([x, y]) => x === y || contains(x, y) || isNear(x, y) || (Math.max(x.length, y.length) <= 3 && x[0] === y[0]));
+}
 
 /** The words without the surname, which has to stand at the beginning or at the end; null when it does not. */
 function withoutSurname(words, last) {
@@ -48,28 +57,33 @@ function withoutSurname(words, last) {
   return null;
 }
 
+/** The surname is the same: what do the other names say? */
 function sameGiven(stated, given) {
   if (stated.length === 0) return null;
   if (stated.join('') === given.join('')) return true;
-  if (stated[0] !== given[0]) return isNearGiven(stated[0], given[0]) || given.includes(stated[0]) || stated.includes(given[0]) ? null : false;
+  if (stated[0] !== given[0]) return [...stated, stated.join('')].some(s => [...given, given.join('')].some(g => isAlikeGiven(s, g))) ? null : false;
   // the first name is the same; a middle name may be missing or shortened on one side, but not be another one
   const [few, many] = [stated.slice(1), given.slice(1)].sort((a, b) => a.length - b.length);
   return few.every(w => many.some(m => m === w || ((w.length === 1 || m.length === 1) && m[0] === w[0]))) ? true : null;
 }
 
+/** The surname is not there as it is on the document: is it another one? The stated words that are given names of the document are not it. */
+function otherSurname(words, given, surname) {
+  const telling = withoutParticles(surname), left = withoutParticles(words.filter(w => !given.includes(w)));
+  const candidates = left.some(w => w.length > 1) ? left.filter(w => w.length > 1) : left;
+  if (candidates.length === 0) return null;
+  return [...candidates, candidates.join('')].some(w => [...telling, surname.join('')].some(l => isAlikeSurname(w, l))) ? null : false;
+}
+
 function compare(all, first, last) {
-  const plain = (words) => words.filter(w => !TITLES.has(w) && !SUFFIXES.has(w));
+  const plain = (words) => words.filter(w => !TITLES.has(w) && !SUFFIXES.has(w) && !NOT_STATED.has(w));
   const suffixOf = (words) => words.find(w => SUFFIXES.has(w));
   const [words, given, surname] = [all, first, last].map(plain);
   if (words.length < 2 || given.length === 0 || surname.length === 0) return null;
   const [mine, theirs] = [suffixOf(all), suffixOf([...first, ...last])];
   if (mine && theirs && mine !== theirs) return null;   // father and son
   const rest = withoutSurname(words, surname);
-  if (rest !== null) return sameGiven(rest, given);
-  const telling = surname.filter(w => !PARTICLES.has(w));
-  const isAlike = (w) => telling.length === 0 || telling.some(l => l === w || isNear(l, w));
-  if (words.some(isAlike) || isNear(words.at(-1), surname.join(''))) return null;
-  return words.every(w => given.includes(w)) ? null : false;   // only given names stated: no surname to compare
+  return rest !== null ? sameGiven(rest, given) : otherSurname(words, given, surname);
 }
 
 /** A name in one piece: the last word is taken as the surname. */

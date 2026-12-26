@@ -8,7 +8,7 @@ export const coded = (code) => Object.assign(new Error(code), { code });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** Asking again cannot help after these. */
-const FINAL = ['not_found', 'request_refused', 'reference_invalid', 'reference_expired', 'token_expired'];
+const FINAL = ['not_found', 'request_refused', 'reference_invalid', 'reference_expired', 'token_expired', 'item_gone'];
 export const canRetry = (code) => !FINAL.includes(code);
 
 function codeOfStatus(status) {
@@ -38,11 +38,12 @@ function readJson(text) {
 
 /**
  * @param {object} options host: one of HOSTS; refusals: { <error code of the provider>: <our code> }, refusalOf: finds the code of the
- *   provider in the body of a refusal
- * @returns {(request: { method: string, path: string, headers?: object, body?: string }) => Promise<object>} the JSON object of a 2xx
+ *   provider in the body of a refusal. With it, a refusal without such a code is not the provider's (a proxy, say) and is unavailable.
+ * @returns {(request: { method: string, path: string, headers?: object, body?: string, until?: number }) => Promise<object>} until: when it
+ *   has to be over (performance.now()), if that is sooner than timeoutMs; the JSON object of a 2xx
  *   answer; otherwise rejects with an error that has a code only
  */
-export function createCaller({ host, fetch, timeoutMs = 10_000, maxBytes = MAX_BYTES, refusals = {}, refusalOf = () => null }) {
+export function createCaller({ host, fetch, timeoutMs = 10_000, maxBytes = MAX_BYTES, refusals = {}, refusalOf = null }) {
   if (!HOSTS.includes(host)) throw coded('host_not_allowed');
   if (typeof fetch !== 'function') throw coded('fetch_missing');
 
@@ -51,16 +52,19 @@ export function createCaller({ host, fetch, timeoutMs = 10_000, maxBytes = MAX_B
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) throw coded('redirect_refused');
     const body = readJson(await readLimited(response, maxBytes));
     if (response.ok) { if (body === null) throw coded('unavailable'); return body; }
-    const theirs = body === null ? null : refusalOf(body);
-    throw coded(typeof theirs === 'string' && Object.hasOwn(refusals, theirs) ? refusals[theirs] : codeOfStatus(response.status));
+    const theirs = body === null ? null : refusalOf?.(body), code = codeOfStatus(response.status);
+    if (typeof theirs === 'string') throw coded(Object.hasOwn(refusals, theirs) ? refusals[theirs] : code);
+    throw coded(refusalOf !== null && (code === 'request_refused' || code === 'not_found') ? 'unavailable' : code);
   }
 
-  return async function call({ method, path, headers = {}, body }) {
+  return async function call({ method, path, headers = {}, body, until = Infinity }) {
     const url = typeof path === 'string' && /^\/[^/\\]/.test(path) ? new URL(path, host) : null;
     if (url?.origin !== host) throw coded('host_not_allowed');
+    const limit = Math.min(timeoutMs, until - performance.now());
+    if (limit <= 0) throw coded('timeout');
     const controller = new AbortController();
     let timer;
-    const late = new Promise((_, reject) => { timer = setTimeout(() => { reject(coded('timeout')); controller.abort(); }, timeoutMs); });
+    const late = new Promise((_, reject) => { timer = setTimeout(() => { reject(coded('timeout')); controller.abort(); }, limit); });
     try {
       return await Promise.race([run(url.href, { method, headers, body, redirect: 'manual', signal: controller.signal }), late]);
     } catch (error) {

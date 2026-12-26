@@ -7,10 +7,10 @@ export const tokenOf = (live) => `link-${live ? 'production' : 'sandbox'}-invent
 export const REF = tokenOf(true);
 export const PUBLIC_TOKEN = 'public-invented-0001', ACCESS_TOKEN = 'access-invented-0001';
 export const CLIENT_ID = 'invented-client', SECRET = 'invented-plaid-secret';
-export const STATED = Object.freeze({ personName: 'Ann Invented', businessName: 'Invented Crates Ltd', routingNumber: '000000000', accountNumber: '1111222233' });
+export const STATED = Object.freeze({ personName: 'Ann Invented', businessName: 'Invented Crates Ltd', routingNumber: '110000000', accountNumber: '1111222233' });
 export const START = 'POST /link/token/create', LINK = 'POST /link/token/get', EXCHANGE = 'POST /item/public_token/exchange', AUTH = 'POST /auth/get', MATCH = 'POST /identity/match', REMOVE = 'POST /item/remove', KEY = 'POST /webhook_verification_key/get';
 
-export const ach = (over = {}) => ({ account_id: 'acc-1', account: STATED.accountNumber, routing: STATED.routingNumber, wire_routing: '999999999', is_tokenized_account_number: false, ...over });
+export const ach = (over = {}) => ({ account_id: 'acc-1', account: STATED.accountNumber, routing: STATED.routingNumber, wire_routing: '220000000', is_tokenized_account_number: false, ...over });
 export const auth = (...list) => ({ accounts: list.map(a => ({ account_id: a.account_id })), numbers: { ach: list } });
 export const match = (score, id = 'acc-1') => ({ accounts: [{ account_id: id, legal_name: { score, is_business_name_detected: false } }] });
 export const link = (...tokens) => ({ expiration: '2026-12-27T12:00:00Z', link_sessions: [{ finished_at: '2026-12-26T11:59:00Z', exit: null, results: { item_add_results: tokens.map(public_token => ({ public_token })) } }] });

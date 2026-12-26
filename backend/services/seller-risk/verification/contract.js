@@ -15,6 +15,9 @@
 import { checkResult, unknownResult } from '../checks/result.js';
 import { coded } from './http.js';
 
+/** One whole fetchResult, removal included: shorter than the two minutes for which a request is claimed. */
+export const READ_LIMIT_MS = 90_000;
+
 const CHECKED_AT = '2000-01-01T00:00:00.000Z';   // only for the trial in answered()
 const isCode = (v) => typeof v === 'string' && /^[a-z_]{3,40}$/.test(v);
 const make = (fields) => Object.freeze({ state: 'done', outcome: null, reason: null, facts: Object.freeze({}), live: false, code: null, retry: false, cleanup: null, ...fields });
