@@ -1,5 +1,6 @@
-// backend/agents/specialized/onboarding-checks.js — two rules of the onboarding agent: a check is about this seller, whatever the language
-// model wrote into its plan, and a sanctions screening is clear only when a person was screened and every name could be compared with a list.
+// backend/agents/specialized/onboarding-checks.js — three rules of the onboarding agent: a check is about this seller, whatever the language
+// model wrote into its plan; a sanctions screening is clear only when a person was screened and every name could be compared with a list; and
+// nobody is approved without that screening, an identity check and a bank check.
 import { isBlank, isReference, isSoleTrader, nameKey, namesPerson } from '../tools/person-name.js';
 
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
@@ -138,13 +139,53 @@ export function screeningFactor(evidence) {
   return factor ? { ...factor } : null;
 }
 
+/** The two checks that need an answer before an approval: their factor, their name, and the values that an answer repeats from the call. */
+const NEEDED = {
+  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', repeats: ['documentNumber'] },
+  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'] },
+};
+const PLANNED = { screen_watchlist: 'Every seller is screened', verify_identity: 'No approval without an identity check', verify_bank_account: 'No approval without a bank check' };
+/** The planned actions and, at the end, the required checks that are not among them. `params`: of an added call; act() fills in the seller. */
+export function withRequiredChecks(actions, params = {}) {
+  const missing = Object.keys(PLANNED).filter(type => !actions.some(a => a.type === type));
+  return missing.length === 0 ? actions : [...actions, ...missing.map(type => ({ type, params, rationale: PLANNED[type] }))];
+}
+
+const plainValue = (v) => String(v).toUpperCase().replace(/[\s\p{P}]/gu, '');
+/** Whether a value in an answer can be the one of this seller; the bank tool shows the first digits only ("1234****"). A reference in the
+ *  place of the seller's value is compared with nothing, because the tool got the value itself, unless the answer repeats the reference:
+ *  then it had expired, and the tool saw no value. */
+function isOfSeller(repeated, stated) {
+  if (isBlank(repeated)) return true;
+  const [shown, masked] = String(repeated).split('*', 2);
+  const equal = !isBlank(stated) && (masked === undefined ? plainValue(stated) === plainValue(shown) : plainValue(stated).startsWith(plainValue(shown)));
+  return isReference(stated) ? !equal : equal;
+}
+/** Statements of the seller and invented results. The weak checks without a provider (format, checksum) count: they are what is there. */
+const NO_CHECK = ['pre-qualified', 'simulation'];
+const answers = ({ success, data }, seller, repeats) => Boolean(success) && typeof data?.verified === 'boolean' && !NO_CHECK.includes(data.source)
+  && repeats.every(key => isOfSeller(data[key], seller?.[key]));
+/** A factor for each needed check that no call of the run answered about this seller. The points say that something is not known. */
+export function uncheckedFactors(evidence, seller) {
+  return Object.entries(NEEDED).filter(([source, { repeats }]) => !evidence.some(e => e.source === source && answers(e, seller, repeats)))
+    .map(([, { factor }]) => ({ factor, severity: 'MEDIUM', score: 20 }));
+}
+function uncheckedReason(found) {
+  const names = Object.values(NEEDED).filter(n => found.includes(n.factor)).map(n => n.name);
+  if (names.length === 0) return null;
+  const list = names.join(' and ');
+  return `${list[0].toUpperCase()}${list.slice(1)} gave no answer about this seller: a person has to do ${names.length > 1 ? 'them' : 'it'}`;
+}
+
 /** Why a run with these factors must not be approved without a person, as { by, reason }; null when nothing speaks against it. */
 export function approvalHold(factors) {
   const found = (factors ?? []).map(f => f.factor);
   const screening = HOLDS[found.find(f => Object.hasOwn(HOLDS, f))];
-  const blocked = found.includes(BLOCKED_BEFORE.factor);
-  if (!screening) return blocked ? { ...EARLIER_BLOCK } : null;
-  return { by: 'screening', reason: blocked ? `${screening}. ${EARLIER_BLOCK.reason}` : screening };
+  const blocked = found.includes(BLOCKED_BEFORE.factor) ? EARLIER_BLOCK.reason : null;
+  const unchecked = uncheckedReason(found);
+  const reasons = [screening, blocked, unchecked].filter(Boolean);
+  if (reasons.length === 0) return null;
+  return { by: screening ? 'screening' : blocked ? EARLIER_BLOCK.by : 'missing_check', reason: reasons.join('. ') };
 }
 
 const DUPLICATE_KEYS = { email: 'EMAIL', phone: 'PHONE', businessName: 'BUSINESS_NAME', taxId: 'TAX_ID' };

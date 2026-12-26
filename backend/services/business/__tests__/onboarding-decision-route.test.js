@@ -58,9 +58,9 @@ agent._shouldDeepenInvestigation = (...a) => state.script.deepen === true && dee
 const CLEAN = {
   screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true, personScreened: true } },
   verify_email: { success: true, data: { isDeliverable: true, isDisposable: false } },
+  verify_identity: { success: true, data: { verified: true } },
+  verify_bank_account: { success: true, data: { verified: true } },
 };
-/** The second round runs verify_identity; an answer that does not say verified is for POL-002 a failed check. */
-const VERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: true } } };
 const UNVERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: false } } };
 const LISTED = { ...CLEAN, screen_watchlist: { success: true, data: { sanctionsMatch: true, pepMatch: false, matches: [] } } };
 const toolsAnswer = (answers) => { for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: async () => structuredClone(answers[name] ?? { success: true, data: {} }) }); };
@@ -102,6 +102,22 @@ describe('a changed decision of the onboarding agent', () => {
     state.published = [];
     const r = await onboard({ decision: APPROVE, reflection: { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.7, concerns: ['be less sure'] } });
     expect(r.result.decision).toMatchObject({ action: 'APPROVE', confidence: 0.7, reason: 'all clean' });
+  });
+
+  // Live run S5071C_20261226, sellers 42 and 49: the model planned neither check, its reflection turned REVIEW into APPROVE, both became ACTIVE.
+  it('a plan without the identity and bank check: they run all the same, and without an answer no reflection activates the seller', async () => {
+    const script = { decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' }, reflection: { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.8, concerns: ['too strict'] } };
+    const down = { success: false, error: 'down' };
+    toolsAnswer({ ...CLEAN, verify_identity: down, verify_bank_account: down });
+    const r = await onboard(script);
+    expect(r.result.evidence.map(e => e.source).filter(s => /identity|bank/.test(s))).toEqual(['verify_identity', 'verify_bank_account']);
+    expect([r.status, r.stored.decision, r.announced.decision]).toEqual(['UNDER_REVIEW', 'REVIEW', 'REVIEW']);
+    expect(r.stored.signals.map(f => f.factor)).toEqual(expect.arrayContaining(['IDENTITY_NOT_CHECKED', 'BANK_NOT_CHECKED']));
+    state.published = [];
+    expect((await onboard({ decision: APPROVE })).stored.reasoning).toMatch(/^Decision changed from APPROVE to REVIEW by missing_check: The identity check and the bank account check gave no answer about this seller/);
+    toolsAnswer(CLEAN);
+    state.published = [];
+    expect((await onboard(script)).status).toBe('ACTIVE');
   });
 
   // POL-002 as an example. It works on what a reflection revised, because that step writes a text for the policies to read.
@@ -216,7 +232,7 @@ describe('a changed decision of the onboarding agent', () => {
     ];
     for (const [label, decision, reflection, status, by] of CASES) {
       it(label, async () => {
-        toolsAnswer(VERIFIED);
+        toolsAnswer(CLEAN);
         const r = await onboard({ deepen: true, decision, reflection });
         expect(r.result._investigationRounds).toBe(1);
         expect([r.status, r.stored.reasoning.match(/^Decision changed from \w+ to \w+ by (\w+)/)?.[1]]).toEqual([status, by]);
@@ -225,7 +241,7 @@ describe('a changed decision of the onboarding agent', () => {
 
     it('an earlier revision never softens a later decision, and a second revision decides', async () => {
       const STATUS = { APPROVE: 'ACTIVE', REVIEW: 'UNDER_REVIEW', REJECT: 'BLOCKED' };
-      toolsAnswer(VERIFIED);
+      toolsAnswer(CLEAN);
       const ACTIONS = Object.keys(STATUS);   // from mild to severe
       for (const earlier of ACTIONS) {
         for (const later of ACTIONS) {
