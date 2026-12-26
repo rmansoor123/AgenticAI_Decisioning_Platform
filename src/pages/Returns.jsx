@@ -1,34 +1,16 @@
-import { useState, useEffect } from 'react'
 import { RotateCcw, AlertTriangle, DollarSign, XCircle } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import ReviewSection from '../components/buyer-risk/ReviewSection'
+import { ListHead, OpenButton, RowStatus } from '../components/buyer-risk/ReviewList'
+import { useRows } from '../components/buyer-risk/useRows'
 
-const API_BASE = '/api'
+const FILTERS = ['UNDER_INVESTIGATION', 'UNDER_REVIEW', 'REQUESTED', 'EVALUATING', 'APPROVED', 'RECEIVED', 'REFUNDED', 'DENIED', 'REJECTED']
 
 export default function Returns() {
-  const [stats, setStats] = useState(null)
-  const [records, setRecords] = useState([])
-
-  useEffect(() => {
-    fetch(`${API_BASE}/returns/stats`).then(r => r.json()).then(d => d.success && setStats(d.data)).catch(() => {})
-    fetch(`${API_BASE}/returns?limit=20`).then(r => r.json()).then(d => d.success && setRecords(d.data)).catch(() => {})
-  }, [])
-
-  const statusColor = (s) => ({
-    REQUESTED: 'text-yellow-400 bg-yellow-400/10',
-    APPROVED: 'text-blue-400 bg-blue-400/10',
-    RECEIVED: 'text-cyan-400 bg-cyan-400/10',
-    REFUNDED: 'text-emerald-400 bg-emerald-400/10',
-    REJECTED: 'text-red-400 bg-red-400/10',
-    DENIED: 'text-red-400 bg-red-400/10',
-    UNDER_INVESTIGATION: 'text-orange-400 bg-orange-400/10',
-    UNDER_REVIEW: 'text-orange-400 bg-orange-400/10'
-  }[s] || 'text-gray-400 bg-gray-400/10')
-
-  const riskColor = (score) => {
-    if (score >= 80) return 'text-red-400'
-    if (score >= 60) return 'text-orange-400'
-    if (score >= 40) return 'text-yellow-400'
-    return 'text-emerald-400'
-  }
+  const [params, setParams] = useSearchParams()   // ?return=<id>: one return can be linked to
+  const { rows: records, total, stats, error, status, setStatus, reload } = useRows('/api/returns')
+  const selected = params.get('return')
+  const open = (id) => setParams(id ? { return: id } : {})
 
   return (
     <div className="space-y-6">
@@ -45,7 +27,7 @@ export default function Returns() {
 
       {/* Stats Cards */}
       {stats && (
-        <div className="grid grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 p-4">
             <div className="flex items-center gap-2 mb-2">
               <RotateCcw className="w-4 h-4 text-pink-400" />
@@ -62,26 +44,26 @@ export default function Returns() {
           </div>
           <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 p-4">
             <div className="flex items-center gap-2 mb-2">
-              <XCircle className="w-4 h-4 text-red-400" />
-              <span className="text-sm text-gray-400">Rejected</span>
+              <XCircle className="w-4 h-4 text-gray-400" />
+              <span className="text-sm text-gray-400">Refused</span>
             </div>
-            <div className="text-2xl font-bold text-red-400">{(stats.byStatus?.REJECTED || 0) + (stats.byStatus?.DENIED || 0)}</div>
+            <div className="text-2xl font-bold text-white">{(stats.byStatus?.REJECTED || 0) + (stats.byStatus?.DENIED || 0)}</div>
           </div>
           <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 p-4">
             <div className="flex items-center gap-2 mb-2">
-              <AlertTriangle className="w-4 h-4 text-red-400" />
-              <span className="text-sm text-gray-400">Flagged</span>
+              <AlertTriangle className="w-4 h-4 text-gray-400" />
+              <span className="text-sm text-gray-400">With a score of the agent above 0</span>
             </div>
-            <div className="text-2xl font-bold text-red-400">{stats.flagged || 0}</div>
+            <div className="text-2xl font-bold text-white">{stats.flagged || 0}</div>
           </div>
         </div>
       )}
 
+      <ReviewSection kind="return" selected={selected} onClose={() => open(null)} onChanged={reload} />
+
       {/* Records Table */}
       <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 overflow-hidden">
-        <div className="px-4 py-3 border-b border-gray-800">
-          <h3 className="font-semibold text-white">Recent Returns</h3>
-        </div>
+        <ListHead title="Recent Returns" count={records.length} total={total} error={error} filters={FILTERS} status={status} onStatus={setStatus} />
         <div className="overflow-auto max-h-[500px]">
           <table className="w-full">
             <thead className="bg-[#141824] sticky top-0">
@@ -92,14 +74,15 @@ export default function Returns() {
                 <th className="px-4 py-3 text-left">Refund</th>
                 <th className="px-4 py-3 text-left">Paid By</th>
                 <th className="px-4 py-3 text-left">Status</th>
-                <th className="px-4 py-3 text-left">Risk</th>
+                <th className="px-4 py-3 text-left">Score of the agent</th>
+                <th className="px-4 py-3 text-left">Details</th>
               </tr>
             </thead>
             <tbody>
               {records.map((r, i) => (
-                <tr key={r.returnId || i} className="border-t border-gray-800/50 hover:bg-gray-800/30">
+                <tr key={r.returnId ?? r.return_id ?? i} className="border-t border-gray-800/50 hover:bg-gray-800/30">
                   <td className="px-4 py-3">
-                    <span className="font-mono text-xs text-pink-400">{r.returnId}</span>
+                    <span className="font-mono text-xs text-pink-400">{r.returnId ?? r.return_id}</span>
                   </td>
                   <td className="px-4 py-3 text-xs text-gray-400">
                     {r.reason?.replace(/_/g, ' ')}
@@ -108,23 +91,16 @@ export default function Returns() {
                   <td className="px-4 py-3 text-sm text-gray-300">{r.refundAmount == null ? '—' : `$${r.refundAmount.toFixed(2)}`}</td>
                   <td className="px-4 py-3 text-xs text-gray-400">{r.returnShippingPaid || r.refundMethod || '—'}</td>
                   <td className="px-4 py-3">
-                    <span className={`text-xs px-2 py-1 rounded ${statusColor(r.status)}`}>
-                      {r.status}
-                    </span>
-                    {r.stuck && <div className="text-xs text-orange-400 mt-1">Stuck: the check did not end. A person has to decide.</div>}
-                    {r.caseMissing && <div className="text-xs text-orange-400 mt-1">The case for this return could not be confirmed. A person has to look at it here.</div>}
+                    <RowStatus row={r} />
                   </td>
-                  <td className="px-4 py-3">
-                    <span className={`text-sm font-medium ${r.riskScore == null ? 'text-gray-500' : riskColor(r.riskScore)}`}>
-                      {r.riskScore ?? '—'}
-                    </span>
-                  </td>
+                  <td className="px-4 py-3 text-sm text-gray-300">{r.riskScore ?? '—'}</td>
+                  <td className="px-4 py-3"><OpenButton id={r.returnId ?? r.return_id} selected={selected} onOpen={open} /></td>
                 </tr>
               ))}
               {records.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-gray-500 text-sm">
-                    No return records found
+                  <td colSpan={8} className="px-4 py-8 text-center text-gray-500 text-sm">
+                    {error ? 'The returns could not be loaded.' : 'No return records found'}
                   </td>
                 </tr>
               )}

@@ -58,8 +58,8 @@ function parcel(world, n, over = {}) {
 }
 const known = (world, n) => { purchase(world, n); parcel(world, n); };
 
-/** name -> { about: what it shows, row, before(world, n): records beside it, isCase: false when it has no open case, server: how the fixture server treats it }.
- *  n is the name; the buyer is BUY-n, the order ORD-n. */
+/** name -> { about: what it shows, before(world, n): records beside it, row: more fields, isCase: false when it has no open case, server: how the
+ *  fixture server treats it, and words for the status }. The buyer is BUY-n, the order ORD-n. */
 const SHARED = {
   known: { about: 'Order, payment and delivery are on record', before: known },
   unknown: { about: 'Nothing is on record' },
@@ -93,13 +93,13 @@ export const STATE_NAMES = Object.keys(SHARED);
 export const aboutState = (name) => SHARED[name].about;
 export const serverOf = (name) => SHARED[name].server ?? {};
 export const idOfState = (table, name) => `${KINDS[table].prefix}-${name}`;
-/** The state in the word of the row; `now` moves the invented times to the clock of who reads them. */
-export function addState(world, table, name, now = NOW) {
+/** Puts the row of a state, its records and its case. Times are those of NOW; only a run that still works needs the real clock. */
+export function addState(world, table, name) {
   const [k, s] = [KINDS[table], SHARED[name]];
   const id = idOfState(table, name);
   const n = `${k.prefix}-${name}`;
   s.before?.(world, n);
-  const at = (hours) => new Date(now - hours * 3600000).toISOString();
+  const at = (hours) => new Date((s.running ? Date.now() : NOW) - hours * 3600000).toISOString();
   const status = s.running || s.stuck ? 'EVALUATING' : s.approved ? k.approve : s.decided || s.silent ? k.final : k.open;
   const result = s.running || s.stuck ? { riskScore: null } : s.approved ? proposal('APPROVE', 'This rests on the approved transaction of the order, which is no proof of payment')
     : s.refuse ? proposal(k.refuse, 'Proposed by the agent, a person decides. The refund is higher than the approved transaction (80.00 against 50.00)') : proposal(k.review, k.why);

@@ -114,7 +114,7 @@ export default function BuyerTrustLive() {
         </div>
         <div className="flex items-center gap-2">
           <a href="/buyer-trust" className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm font-medium rounded-lg border border-gray-700 transition-colors flex items-center gap-2">
-            <FileText className="w-4 h-4" /> View All Buyers
+            <FileText className="w-4 h-4" /> View All Checks
           </a>
           <button onClick={handleNewSubmission} disabled={submitting} className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold rounded-lg transition-colors flex items-center gap-2 disabled:opacity-50">
             <Plus className="w-4 h-4" /> New Buyer
@@ -189,7 +189,7 @@ export default function BuyerTrustLive() {
                 <div className="flex items-center gap-3 mb-3">
                   <Icon className={`w-6 h-6 text-${color}-400`} />
                   <div><h4 className={`font-bold text-${color}-400 text-lg`}>{agentDecision.decision}</h4>
-                    {agentDecision.decision !== 'APPROVE' && <p className="text-xs text-gray-400">{agentDecision.decision === 'RESTRICT' ? 'Proposed by the agent. A person decides.' : 'A person has to look at it.'}</p>}
+                    {agentDecision.decision !== 'APPROVE' && <p className="text-xs text-gray-400">{agentDecision.decision === 'RESTRICT' ? 'Proposed by the agent. A person decides.' : 'A person has to look at it.'}{result?.entityId && <> <a href={`/buyer-trust?check=${encodeURIComponent(result.entityId)}`} className="text-indigo-300 underline">Look at the facts and decide</a></>}</p>}
                     {agentDecision.confidence != null && <p className="text-xs text-gray-400">Confidence: {(agentDecision.confidence * 100).toFixed(0)}%</p>}</div>
                 </div>
                 {agentDecision.reasoning && <p className="text-sm text-gray-300 mb-2">{typeof agentDecision.reasoning === 'string' ? agentDecision.reasoning : JSON.stringify(agentDecision.reasoning)}</p>}

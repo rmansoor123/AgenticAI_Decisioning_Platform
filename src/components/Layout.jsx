@@ -11,7 +11,7 @@ const API_BASE = '/api'
 
 export default function Layout({ children, wsConnected }) {
   const location = useLocation()
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarOpen, setSidebarOpen] = useState(() => !(window.innerWidth < 768))   // on a phone the open menu would leave no room for the page
   const [metrics, setMetrics] = useState(null)
 
   useEffect(() => {
@@ -54,7 +54,8 @@ export default function Layout({ children, wsConnected }) {
         { name: 'Network Intelligence', href: '/network/live' },
         { name: 'Review Integrity', href: '/review/live' },
         { name: 'Behavioral Analytics', href: '/behavioral/live' },
-        { name: 'Buyer Trust', href: '/buyer-trust/live' },
+        { name: 'Buyer Trust', href: '/buyer-trust' },
+        { name: 'Live Buyer Check', href: '/buyer-trust/live' },
         { name: 'Policy Enforcement', href: '/policy/live' },
         { name: 'Seller Journey', href: '/seller-journey', phase: 'Cross-Domain' }
       ]
@@ -272,7 +273,7 @@ export default function Layout({ children, wsConnected }) {
               </div>
             )}
           </Link>
-          <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-1 text-gray-400 hover:text-white">
+          <button aria-label={sidebarOpen ? 'Close the menu' : 'Open the menu'} onClick={() => setSidebarOpen(!sidebarOpen)} className="p-1 text-gray-400 hover:text-white">
             {sidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>

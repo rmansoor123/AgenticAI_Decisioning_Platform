@@ -10,7 +10,7 @@ let world;
 beforeEach(() => { world = createWorld(); vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => vi.restoreAllMocks());
 const both = [['returns', RETURN_KIND], ['buyer_checks', BUYER_KIND]];
-const see = (table, kind, name, over = {}) => { const id = addState(world, table, name, Date.now()); return reviewOf(world.db, kind, id, { ...reading(), ...over }); };
+const see = (table, kind, name, over = {}) => { const id = addState(world, table, name); return reviewOf(world.db, kind, id, { ...reading(), ...over }); };
 const factsIn = (view) => Object.values(view.facts).flatMap(p => p.facts);
 const answers = (part) => Object.fromEntries(part.facts.map(f => [f.code, f.answer]));
 

@@ -66,6 +66,7 @@ import ComplianceLive from './pages/ComplianceLive'
 import NetworkLive from './pages/NetworkLive'
 import ReviewLive from './pages/ReviewLive'
 import BehavioralLive from './pages/BehavioralLive'
+import BuyerTrust from './pages/BuyerTrust'
 import BuyerTrustLive from './pages/BuyerTrustLive'
 import PolicyLive from './pages/PolicyLive'
 import Education from './pages/Education'
@@ -280,6 +281,7 @@ function App() {
           <Route path="/network/live" element={<NetworkLive />} />
           <Route path="/review/live" element={<ReviewLive />} />
           <Route path="/behavioral/live" element={<BehavioralLive />} />
+          <Route path="/buyer-trust" element={<BuyerTrust />} />
           <Route path="/buyer-trust/live" element={<BuyerTrustLive />} />
           <Route path="/policy/live" element={<PolicyLive />} />
           <Route path="/seller-tools/segmentation" element={<SellerSegmentation />} />

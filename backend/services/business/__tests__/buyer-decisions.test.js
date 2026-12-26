@@ -36,7 +36,7 @@ const each = describe.each(KINDS.map(k => [k.table, k]));
 
 each('%s: a decision', (_name, k) => {
   const rowOf = (id) => world.get(k.table, k.key, id);
-  const add = (name = 'known') => addState(world, k.table, name, Date.now());
+  const add = (name = 'known') => addState(world, k.table, name);
   const seenOf = (id) => { const { status = null, updatedAt = null } = rowOf(id); return { status, updatedAt }; };
   const decide = (id, over = {}) => call('PATCH', `${k.path}/${id}/status`, { status: k.refuse, reason: ' The shop has it back. ', reviewer: ' Anna ', seen: seenOf(id), ...over });
 
