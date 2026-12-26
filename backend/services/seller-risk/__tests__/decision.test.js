@@ -2,13 +2,15 @@
 // the letters of each row, not at check results.
 import { describe, it, expect } from 'vitest';
 import { honestDecision, describeDecision, REASON_TEXTS, VERSION } from '../decision.js';
-import { checkResult, unknownResult, CHECKS, REASONS } from '../checks/result.js';
+import { checkResult, unknownResult, CHECKS, REASONS, reasonsOf, SIMULATOR_SOURCE } from '../checks/result.js';
 
 const AT = '2026-12-25T12:00:00.000Z';
 const FACTS = { bank: { ownershipMatch: true }, sanctions: { listLoaded: true, personScreened: true }, business: { statusKnown: true } };
-const make = (check, outcome, reason, basis, over = {}) => checkResult({ check, outcome, reason, basis, source: null, simulated: false, checkedAt: AT, facts: {}, ...over });
-const yes = (check, over = {}) => make(check, 'confirmed', 'verified', 'provider', { facts: FACTS[check] ?? {}, ...over });
-const no = (check, reason = 'mismatch', over = {}) => make(check, 'contradicted', reason, 'provider', over);
+const make = (check, outcome, reason, basis, over = {}) => checkResult({ check, outcome, reason, basis, source: over.simulated ? SIMULATOR_SOURCE : 'test-provider', simulated: false, checkedAt: AT, facts: {}, ...over });
+const yes = (check, over = {}) => make(check, 'confirmed', reasonsOf(check, 'confirmed')[0], 'provider', { facts: FACTS[check] ?? {}, ...over });
+/** What each check can say against a seller by an answer; a malformed number rests on its format. */
+const against = (check) => reasonsOf(check, 'contradicted').filter(r => r !== 'malformed');
+const no = (check, reason = against(check)[0], over = {}) => make(check, 'contradicted', reason, 'provider', over);
 const dunno = (check, reason = 'unavailable') => unknownResult(check, reason);
 
 const REQUIRED = ['identity', 'business', 'sanctions', 'bank'];
@@ -76,10 +78,11 @@ describe('honestDecision rules', () => {
   });
 
   it('does not let a register entry without a known status confirm a business', () => {
-    for (const facts of [{}, { statusKnown: false }, { statusKnown: null }, { statusKnown: 'yes' }]) {
-      const entry = yes('business', { facts });
+    for (const facts of [{}, { statusKnown: false }, { statusKnown: null }]) {
+      expect(() => yes('business', { facts })).toThrow('check_result_invalid');
+      const entry = Object.freeze({ ...yes('business'), facts: Object.freeze(facts) });
       for (const checks of [replaced('business', entry), replaced('business', entry, yes('business')), replaced('business', yes('business'), entry)]) {
-        expect(decide(checks)).toMatchObject({ action: 'REVIEW', missing: [{ check: 'business', reason: 'status_unknown' }] });
+        expect(decide(checks)).toMatchObject({ action: 'REVIEW', missing: [{ check: 'business', reason: 'invalid_result' }] });
       }
       expect(decide(replaced('business', entry), false).action).toBe('APPROVE');
     }
@@ -109,21 +112,21 @@ describe('honestDecision rules', () => {
       const unreadable = [JSON.parse(JSON.stringify(real)), { ...real }, Object.freeze({ ...real, extra: 1 })];
       for (const fake of unreadable) {
         // beside every unknown too, also those whose reason sorts before invalid_result
-        for (const beside of [[], [yes('fraud_lists')], ...REASONS.unknown.map(r => [dunno('fraud_lists', r)])]) {
+        for (const beside of [[], [yes('fraud_lists')], ...reasonsOf('fraud_lists', 'unknown').map(r => [dunno('fraud_lists', r)])]) {
           for (const checks of [replaced('fraud_lists', fake, ...beside), replaced('fraud_lists', ...beside, fake)]) {
             expect(decide(checks)).toMatchObject({ action: 'REVIEW', reasons: ['required_check_missing'], missing: [{ check: 'fraud_lists', reason: 'invalid_result' }] });
           }
         }
       }
     }
-    for (const checks of [replaced('fraud_lists'), ...REASONS.unknown.map(r => replaced('fraud_lists', dunno('fraud_lists', r)))]) {
+    for (const checks of [replaced('fraud_lists'), ...reasonsOf('fraud_lists', 'unknown').map(r => replaced('fraud_lists', dunno('fraud_lists', r)))]) {
       expect(decide(checks)).toMatchObject({ action: 'APPROVE', missing: [] });
     }
   });
 
   it('keeps a stored simulated result marked as simulated', () => {
     for (const check of CHECKS) {
-      for (const real of [yes(check, { simulated: true }), no(check, 'mismatch', { simulated: true }), dunno(check, 'simulated_source')]) {
+      for (const real of [yes(check, { simulated: true }), no(check, undefined, { simulated: true }), dunno(check, 'simulated_source')]) {
         expect(decide(replaced(check, JSON.parse(JSON.stringify(real)))).simulated).toBe(true);
       }
     }
@@ -133,7 +136,7 @@ describe('honestDecision rules', () => {
   it('marks a tie as simulated in either order', () => {
     for (const make2 of [yes, dunno, no]) {
       const real = make2('bank');
-      const made = checkResult({ ...real, simulated: true, facts: { ...real.facts } });
+      const made = checkResult({ ...real, source: SIMULATOR_SOURCE, simulated: true, facts: { ...real.facts } });
       for (const pair of [[made, real], [real, made]]) expect(decide(replaced('bank', ...pair)).simulated).toBe(true);
     }
   });
@@ -152,7 +155,7 @@ describe('honestDecision rules', () => {
 
   it('does not depend on the order of the list', () => {
     const permutations = (list) => (list.length < 2 ? [list] : list.flatMap((x, i) => permutations(list.filter((_, j) => j !== i)).map(p => [x, ...p])));
-    const mixed = [dunno('bank', 'unavailable'), dunno('bank', 'format_only'), no('email', 'undeliverable'), no('email', 'disposable'), yes('business', { facts: {} }), dunno('business', 'not_configured'), { check: 'identity' }];
+    const mixed = [dunno('bank', 'unavailable'), dunno('bank', 'format_only'), no('email', 'undeliverable'), no('email', 'disposable'), dunno('business', 'not_answered'), dunno('business', 'not_configured'), { check: 'identity' }];
     const all = permutations(mixed).map(p => honestDecision({ checks: p, isCompany: true }));
     expect(all).toHaveLength(5040);
     for (const d of all) expect(d).toEqual(all[0]);
@@ -160,11 +163,11 @@ describe('honestDecision rules', () => {
 
   it('never turns REVIEW into APPROVE when an unknown or contradicted result is added', () => {
     const worse = CHECKS.flatMap(check => [
-      ...REASONS.unknown.map(r => unknownResult(check, r)),
-      ...REASONS.contradicted.filter(r => r !== 'malformed').map(r => no(check, r)),
+      ...reasonsOf(check, 'unknown').map(r => unknownResult(check, r)),
+      ...against(check).map(r => no(check, r)),
       { check, outcome: 'contradicted' }, { check, outcome: 'confirmed' },
     ]);
-    const bases = [[], allYes(), replaced('bank'), replaced('bank', dunno('bank')), replaced('identity', no('identity')), replaced('business', yes('business', { facts: {} }))];
+    const bases = [[], allYes(), replaced('bank'), replaced('bank', dunno('bank')), replaced('identity', no('identity')), replaced('business', dunno('business', 'not_answered'))];
     for (const base of bases) for (const isCompany of [true, false]) {
       const before = decide(base, isCompany).action;
       for (const extra of worse) if (before === 'REVIEW') expect(decide([...base, extra], isCompany).action).toBe('REVIEW');
@@ -247,9 +250,8 @@ describe('describeDecision', () => {
     expect(sentences(decide(allYes()))).toEqual([]);
     expect(sentences(decide([]))).toContain('The bank account check has not been run.');
     sentences(decide(CHECKS.map(c => no(c))));
-    for (const check of CHECKS) for (const reason of REASONS.contradicted) if (reason !== 'malformed') sentences(decide(replaced(check, no(check, reason))));
-    for (const check of REQUIRED) for (const reason of REASONS.unknown) sentences(decide(replaced(check, dunno(check, reason))));
-    sentences(decide(replaced('business', yes('business', { facts: {} }))));
+    for (const check of CHECKS) for (const reason of against(check)) sentences(decide(replaced(check, no(check, reason))));
+    for (const check of REQUIRED) for (const reason of reasonsOf(check, 'unknown')) sentences(decide(replaced(check, dunno(check, reason))));
     sentences(decide(replaced('identity', { check: 'identity' })));
     sentences(decide(replaced('identity', make('identity', 'contradicted', 'malformed', 'format'))));
   });

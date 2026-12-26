@@ -2,16 +2,30 @@
 // sources are read out of the tool files, so a new source that nobody mapped fails here.
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 import { readFileSync } from 'fs';
+import { getOFACStatus, initOFACScreening } from '../../../agents/tools/ofac-screening.js';
 import { fromToolResult, SOURCES } from '../checks/from-tool-result.js';
 import { CHECKS } from '../checks/result.js';
+
+// the cache file of the sanctions list is invented here; nothing is downloaded and nothing is written
+const cache = vi.hoisted(() => ({ text: null }));
+vi.mock('fs', async (original) => {
+  const fs = await original();
+  const isCache = (f) => String(f).endsWith('ofac-sdn-cache.json');
+  return { ...fs, existsSync: (f) => (isCache(f) ? cache.text !== null : fs.existsSync(f)), readFileSync: (f, ...a) => (isCache(f) ? cache.text : fs.readFileSync(f, ...a)), writeFileSync: () => {}, mkdirSync: () => {} };
+});
 
 const AT = '2026-12-25T12:00:00.000Z';
 const KEYS = ['ONFIDO_API_KEY', 'HUNTER_API_KEY', 'MAXMIND_LICENSE_KEY', 'PLAID_CLIENT_ID', 'PLAID_SECRET', 'DNB_API_KEY', 'DOWJONES_API_KEY',
   'ABUSEIPDB_API_KEY', 'EMAILREP_API_KEY', 'ABSTRACT_EMAIL_API_KEY', 'OPENCORPORATES_API_KEY'];
-const LIST = { initialized: true, entryCount: 19635, lastRefresh: '2026-12-25T11:00:00.000Z' };
 const REQUEST = { registrationNumber: '00102498', country: 'GB' };
-const CONTEXT = { sanctionsList: LIST, request: REQUEST };
+const CONTEXT = { request: REQUEST };
 let free, real, external, fraud, answers;
+/** The address tool waits a second between two calls; here the clock jumps instead. */
+let jumped = Date.now();
+async function findAddress(params) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try { vi.setSystemTime(jumped += 60000); return await free.verifyAddressFree(params); } finally { vi.useRealTimers(); }
+}
 
 beforeAll(async () => {
   for (const k of KEYS) vi.stubEnv(k, '');
@@ -21,7 +35,7 @@ beforeAll(async () => {
     if (!(host in answers)) throw new Error('no network in tests');
     return { ok: true, json: async () => answers[host] };
   }));
-  for (const m of ['warn', 'error']) vi.spyOn(console, m).mockImplementation(() => {});
+  for (const m of ['log', 'warn', 'error']) vi.spyOn(console, m).mockImplementation(() => {});
   free = await import('../../../agents/tools/free-apis.js');
   real = await import('../../../agents/tools/real-apis.js');
   external = await import('../../../agents/tools/external-apis.js');
@@ -64,7 +78,7 @@ describe('results that no outside party made', () => {
       ['business', await free.verifyBusinessFree({ businessName: 'A Ltd', registrationNumber: '1', country: 'GB' })],
       ['ip', await free.checkIpReputationFree('203.0.113.7')],
       ['email', await free.verifyEmailFree('a@example.com')],
-      ['address', await free.verifyAddressFree({ address: '1 High Street', country: 'GB' })],
+      ['address', await findAddress({ address: '1 High Street', country: 'GB' })],
       ['fraud_lists', await free.checkFraudDatabasesFree({ email: 'scammer@fake.net' })],
       ['credit', await free.checkFinancialHistoryDeterministic({ businessName: 'A Ltd', taxId: '123456789' })],
     ];
@@ -93,49 +107,86 @@ describe('format checks', () => {
     expect(await identity('PASSPORT', 'A1', 'US')).toBe('contradicted/format/malformed');
     expect(await identity('PASSPORT', undefined, 'US')).toBe('unknown/none/not_provided');
   });
-  it('a routing number: a good checksum is no owner, a foreign number no contradiction', async () => {
-    expect(await bank('021000021', 'US')).toBe('unknown/format/format_only');
-    expect(await bank('021000022', 'US')).toBe('contradicted/format/malformed');
-    expect(await bank('12345', 'US')).toBe('contradicted/format/malformed');
-    expect(await bank('021000021', 'US', '123')).toBe('contradicted/format/malformed');
+  it('a document number: only an impossible length is malformed', async () => {
+    for (const [n, want] of [[3, 'contradicted/format/malformed'], [4, 'unknown/none/not_supported'], [30, 'unknown/none/not_supported'], [31, 'contradicted/format/malformed']]) expect([n, await identity('PASSPORT', '7'.repeat(n), 'US')]).toEqual([n, want]);
+  });
+  it('a routing number: a good checksum is no owner, separators are no error, a foreign number no contradiction', async () => {
+    for (const good of ['021000021', '0210-0002-1', '021 000 021', ' 021000021 ', '021–000–021']) expect([good, await bank(good, 'US')]).toEqual([good, 'unknown/format/format_only']);
+    for (const bad of ['021000022', '0210-0002-2', '120000021']) expect([bad, await bank(bad, 'US')]).toEqual([bad, 'contradicted/format/malformed']);
+    for (const other of ['12345', '0210000210', 'CHASUS33', 'CHASUS33XXX']) expect([other, await bank(other, 'US')]).toEqual([other, 'unknown/none/not_supported']);
     expect(await bank('001000021', 'CA')).toBe('unknown/none/not_supported');
-    expect(await bank('12345', undefined)).toBe('unknown/none/not_supported');
-    expect(await bank(undefined, 'US')).toBe('unknown/none/not_provided');
+    expect(await bank('001000021', undefined)).toBe('unknown/none/not_supported');
+    for (const none of [undefined, '', ' - ']) expect(await bank(none, 'US')).toBe('unknown/none/not_provided');
     expect(await bank('021000021', 'US', null)).toBe('unknown/none/not_provided');
   });
   it('an e-mail address without @', async () => expect(of('email', await free.verifyEmailFree('nobody'))).toBe('contradicted/format/malformed'));
 });
 
-describe('sanctions', () => {
-  const clear = { name: 'Ann Example', businessName: 'A Ltd', sanctionsMatch: false, watchlistMatch: false, matches: [], screenedAt: AT, source: 'ofac-local' };
-  const screen = (over, context = CONTEXT) => of('sanctions', { success: true, data: { ...clear, ...over } }, context);
+describe('sanctions, with the real tool on an invented list', () => {
+  const HOUR = 3600000;
+  const filler = Array.from({ length: 12000 }, (_, i) => ({ name: `QX${i.toString(36).toUpperCase().padStart(4, 'Z')} VKJ`, sdnType: 'Entity', programs: [] }));
+  const listed = ['ZORAN MALDOVIC', 'JOSE PENALVA'].map(name => ({ name, sdnType: 'Individual', programs: ['X'] }));
+  const load = async (entries, ageMs = HOUR) => {
+    cache.text = JSON.stringify({ downloadedAt: new Date(Date.now() - ageMs).toISOString(), entryCount: entries.length, entries });
+    await initOFACScreening();
+  };
+  const screen = async (name, businessName = 'Bluebird Trading Ltd') => fromToolResult('sanctions', await free.screenWatchlistFree({ name, businessName, country: 'GB' }));
+  const text = async (...a) => short(await screen(...a));
 
-  it('the real tool without a loaded list says "clear"; the check says unknown', async () => {
+  it('a list that was never loaded says "clear"; the check says unknown', async () => {
     const r = await free.screenWatchlistFree({ name: 'Ann Example', country: 'GB' });
-    expect(r.data).toMatchObject({ sanctionsMatch: false, source: 'ofac-local' });
-    const { getOFACStatus } = await import('../../../agents/tools/ofac-screening.js');
-    for (const context of [undefined, {}, { sanctionsList: getOFACStatus() }]) expect(of('sanctions', r, context)).toBe('unknown/none/unavailable');
+    expect(r.data).toMatchObject({ sanctionsMatch: false, source: 'ofac-local', list: { size: null, downloadedAt: null } });
+    expect(getOFACStatus().initialized).toBe(false);
+    expect(of('sanctions', r, CONTEXT)).toBe('unknown/none/unavailable');
   });
-  it('is clear only with proof that the list was loaded before the screening', () => {
-    expect(screen({})).toBe('confirmed/public_list/not_listed');
-    for (const over of [{ initialized: false }, { entryCount: 0 }, { entryCount: null }, { lastRefresh: null }, { lastRefresh: '2026-12-25T13:00:00.000Z' }])
-      expect(screen({}, { sanctionsList: { ...LIST, ...over } })).toBe('unknown/none/unavailable');
+  it('clear, weak and strong', async () => {
+    await load([...filler, ...listed]);
+    expect(await text('Ann Example')).toBe('confirmed/public_list/not_listed');
+    const hit = await screen('Zoran Maldovic');
+    expect(short(hit)).toBe('contradicted/public_list/list_match');
+    expect(hit.facts).toEqual({ personScreened: true, listLoaded: true, topScore: 1 });
+    expect(JSON.stringify(hit)).not.toMatch(/maldovic|bluebird/i);
+    const weak = await screen('Zoran Malik');
+    expect(weak.facts.topScore).toBeGreaterThanOrEqual(0.85);
+    expect(weak.facts.topScore).toBeLessThan(0.95);
+    expect(short(weak)).toBe('unknown/none/weak_match');
+    expect(await text('Ann Example', 'Zoran Maldovic')).toBe('contradicted/public_list/list_match');
   });
-  it('is not clear when no person was screened', () => {
-    for (const name of [undefined, null, '', '  ', 5]) expect(screen({ name })).toBe('unknown/none/not_provided');
+  it('the limits 0.85 and 0.95', async () => {
+    const base = (await free.screenWatchlistFree({ name: 'Ann Example', businessName: 'Bluebird Trading Ltd' })).data;
+    const at = (score) => of('sanctions', { success: true, data: { ...base, sanctionsMatch: true, matches: [{ score: 0.85 }, { score }] } });
+    expect([at(0.85), at(0.949), at(0.95), at(1)]).toEqual(['unknown/none/weak_match', 'unknown/none/weak_match', 'contradicted/public_list/list_match', 'contradicted/public_list/list_match']);
+    for (const odd of [undefined, null, '0.96', 1.2, NaN]) expect(at(odd)).toBe('unknown/none/unavailable');
+    for (const over of [{ sanctionsMatch: true }, { matches: [{ score: 0.9 }] }, { sanctionsMatch: null }, { latinTopScore: undefined }]) expect(of('sanctions', { success: true, data: { ...base, ...over } })).toBe('unknown/none/unavailable');
   });
-  it('a name match is contradicted, without the name', () => {
-    const r = fromToolResult('sanctions', { success: true, data: { ...clear, sanctionsMatch: true, watchlistMatch: true, matches: [{ name: 'SOME PERSON', score: 0.91, programs: ['X'] }] } });
-    expect(short(r)).toBe('contradicted/public_list/list_match');
-    expect(r.facts).toMatchObject({ matchCount: 1, topScore: 0.91 });
-    expect(JSON.stringify(r)).not.toMatch(/PERSON|Ann|Ltd/);
+  it('accents count as Latin and do not hide a match; another script is not supported', async () => {
+    expect(await text('José Peñalva')).toBe('contradicted/public_list/list_match');
+    expect(await text('Łukasz Øberg-Weiß', 'Café “Blå” – Bar')).toBe('confirmed/public_list/not_listed');
+    for (const name of ['Зоран Малдович', '山田太郎', 'محمد', 'Zoran Mаldovic Example Person'])  expect([name, await text(name)]).toEqual([name, expect.stringMatching(/^unknown/)]);
+    expect(await text('山田太郎')).toBe('unknown/none/not_supported');
+    expect(await text('Ann Example', '山田商店')).toBe('unknown/none/not_supported');
   });
-  it('a result that disagrees with itself is unknown', () => {
-    expect(screen({ sanctionsMatch: true })).toBe('unknown/none/unavailable');
-    expect(screen({ matches: [{ score: 0.9 }] })).toBe('unknown/none/unavailable');
-    expect(screen({ sanctionsMatch: null })).toBe('unknown/none/unavailable');
-    // more matches than a fact can hold, and a score that is none
-    expect(screen({ sanctionsMatch: true, matches: Array(20000).fill({ score: 'x' }) })).toBe('contradicted/public_list/list_match');
+  it('no person screened: no name, or the name of the business in its place', async () => {
+    for (const name of [undefined, null, '', '  ', 'Bluebird Trading Ltd', 'BLUEBIRD  trading, ltd.']) expect([name, await text(name)]).toEqual([name, 'unknown/none/not_provided']);
+    expect(await text('Ann Example', undefined)).toBe('confirmed/public_list/not_listed');
+  });
+  it('a small, old or undated list is unknown; a refresh that keeps failing makes it old', async () => {
+    await load(filler.slice(0, 9999));
+    expect(await text('Ann Example')).toBe('unknown/none/unavailable');
+    await load(filler.slice(0, 10000));
+    expect(await text('Ann Example')).toBe('confirmed/public_list/not_listed');
+    await load([...filler, ...listed], 23 * HOUR); // the cache was a day old already when it was loaded
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      vi.setSystemTime(start + (7 * 24 - 23) * HOUR - 60000);
+      expect(await text('Ann Example')).toBe('confirmed/public_list/not_listed');
+      vi.setSystemTime(start + (7 * 24 - 23) * HOUR + 60000);
+      expect(await text('Ann Example')).toBe('unknown/none/unavailable');
+      expect(await screen('Zoran Maldovic')).toMatchObject({ reason: 'list_match', facts: { listLoaded: false } });
+    } finally { vi.useRealTimers(); }
+    const r = await free.screenWatchlistFree({ name: 'Ann Example' });
+    for (const downloadedAt of [null, 'yesterday', '2999-01-01T00:00:00.000Z']) expect(of('sanctions', { success: true, data: { ...r.data, list: { ...r.data.list, downloadedAt } } })).toBe('unknown/none/unavailable');
   });
 });
 
@@ -146,67 +197,86 @@ describe('outside answers through the real tools', () => {
     expect(clean.data.isHighRisk).toBe(true);
     expect(of('fraud_lists', clean)).toBe('confirmed/public_list/not_listed');
     expect(of('fraud_lists', await ask({ appears: 1, frequency: 3 }))).toBe('contradicted/public_list/list_match');
+    for (const gap of [{}, { appears: 0 }, { frequency: 0 }, { appears: null, frequency: 0 }]) expect(of('fraud_lists', await ask(gap))).toBe('unknown/none/not_answered');
+    for (const odd of [{ appears: 0, frequency: 2 }, { appears: '1', frequency: 0 }, { appears: false, frequency: 0 }]) expect(of('fraud_lists', await ask(odd))).toBe('unknown/none/unavailable');
   });
   it('ip-api: the country is never evidence', async () => {
-    const ask = async (over) => { answers['ip-api.com'] = { status: 'success', countryCode: 'NG', proxy: false, hosting: false, ...over }; return of('ip', await free.checkIpReputationFree('203.0.113.7')); };
-    expect(await ask({})).toBe('confirmed/provider/no_anonymous_network');
+    const ask = async (over) => { answers['ip-api.com'] = { status: 'success', countryCode: 'NG', ...over }; return of('ip', await free.checkIpReputationFree('203.0.113.7')); };
+    expect(await ask({ proxy: false, hosting: false })).toBe('confirmed/provider/no_anonymous_network');
     expect(await ask({ proxy: true })).toBe('contradicted/provider/anonymous_network');
-    expect(await ask({ hosting: true })).toBe('contradicted/provider/hosting_network');
+    expect(await ask({ proxy: false, hosting: true })).toBe('contradicted/provider/hosting_network');
+    for (const gap of [{}, { proxy: false }, { hosting: false }, { proxy: null, hosting: null }]) expect(await ask(gap)).toBe('unknown/none/not_answered');
+    expect(await ask({ proxy: 'no', hosting: false })).toBe('unknown/none/unavailable');
   });
   it('abuseipdb', async () => {
     vi.stubEnv('ABUSEIPDB_API_KEY', 'k');
-    const ask = async (data) => { answers['api.abuseipdb.com'] = { data: { countryCode: 'NG', ...data } }; return of('ip', await free.checkIpReputationFree('203.0.113.7')); };
-    expect(await ask({ abuseConfidenceScore: 0 })).toBe('confirmed/provider/no_anonymous_network');
-    expect(await ask({ abuseConfidenceScore: 80 })).toBe('contradicted/provider/abuse_reports');
-    expect(await ask({ abuseConfidenceScore: 0, isTor: true })).toBe('contradicted/provider/anonymous_network');
-    expect(await ask({ abuseConfidenceScore: 0, usageType: 'Data Center/Web Hosting/Transit' })).toBe('contradicted/provider/hosting_network');
+    const ask = async (data) => { answers['api.abuseipdb.com'] = { data }; return of('ip', await free.checkIpReputationFree('203.0.113.7')); };
+    const full = { countryCode: 'NG', abuseConfidenceScore: 0, isTor: false, usageType: 'Fixed Line ISP' };
+    expect(await ask(full)).toBe('confirmed/provider/no_anonymous_network');
+    expect(await ask({ ...full, abuseConfidenceScore: 30 })).toBe('confirmed/provider/no_anonymous_network');
+    expect(await ask({ ...full, abuseConfidenceScore: 31 })).toBe('contradicted/provider/abuse_reports');
+    expect(await ask({ ...full, isTor: true })).toBe('contradicted/provider/anonymous_network');
+    expect(await ask({ ...full, usageType: 'Data Center/Web Hosting/Transit' })).toBe('contradicted/provider/hosting_network');
+    expect(await ask({})).toBe('unknown/none/not_answered');
+    for (const k of ['abuseConfidenceScore', 'isTor', 'usageType']) for (const v of [null, undefined]) expect([k, await ask({ ...full, [k]: v })]).toEqual([k, 'unknown/none/not_answered']);
   });
   it('emailrep', async () => {
     vi.stubEnv('EMAILREP_API_KEY', 'k');
     const ask = async (over, details) => { answers['emailrep.io'] = { email: 'a@b.c', reputation: 'high', suspicious: false, ...over, details: { deliverable: true, disposable: false, ...details } }; return of('email', await free.verifyEmailFree('a@example.com')); };
     expect(await ask()).toBe('confirmed/provider/deliverable');
+    expect(await ask({}, { spam: true, credentials_leaked: true })).toBe('confirmed/provider/deliverable');
     expect(await ask({}, { disposable: true })).toBe('contradicted/provider/disposable');
     expect(await ask({}, { deliverable: false })).toBe('contradicted/provider/undeliverable');
     expect(await ask({ suspicious: true })).toBe('contradicted/provider/suspicious');
-    // the tool turns a missing answer into "deliverable"; its score gives it away
-    expect(await ask({}, { deliverable: undefined })).toBe('unknown/none/unavailable');
-    expect(await ask({ suspicious: undefined })).toBe('unknown/none/unavailable');
+    for (const gap of [[{ suspicious: undefined }], [{ reputation: undefined }], [{}, { deliverable: undefined }], [{}, { disposable: undefined }]]) expect(await ask(...gap)).toBe('unknown/none/not_answered');
     expect(await ask({ reputation: 'none' })).toBe('unknown/none/unavailable');
   });
   it('abstractapi', async () => {
     vi.stubEnv('ABSTRACT_EMAIL_API_KEY', 'k');
-    const ask = async (over) => { answers['emailvalidation.abstractapi.com'] = { email: 'a@b.c', deliverability: 'DELIVERABLE', ...over }; return of('email', await free.verifyEmailFree('a@example.com')); };
+    const ask = async (over) => { answers['emailvalidation.abstractapi.com'] = { email: 'a@b.c', deliverability: 'DELIVERABLE', is_disposable_email: { value: false }, ...over }; return of('email', await free.verifyEmailFree('a@example.com')); };
     expect(await ask()).toBe('confirmed/provider/deliverable');
     expect(await ask({ is_disposable_email: { value: true } })).toBe('contradicted/provider/disposable');
+    expect(await ask({ deliverability: 'UNDELIVERABLE' })).toBe('contradicted/provider/undeliverable');
     expect(await ask({ deliverability: 'UNKNOWN' })).toBe('unknown/none/unavailable');
+    for (const gap of [{ is_disposable_email: undefined }, { is_disposable_email: {} }, { deliverability: undefined }]) expect(await ask(gap)).toBe('unknown/none/not_answered');
   });
-  it('opencorporates: the first name hit counts only with the number and country the seller gave', async () => {
+  it('opencorporates: only values that the register returned count, never the seller\'s own', async () => {
     vi.stubEnv('OPENCORPORATES_API_KEY', 'k');
-    const ask = async (company, context = CONTEXT) => {
-      answers['api.opencorporates.com'] = company ? { results: { companies: [{ company: { name: 'TESCO PLC', company_number: '00102498', jurisdiction_code: 'gb', current_status: 'Active', ...company } }] } } : { error: { message: 'Invalid Api Token' } };
-      return fromToolResult('business', await free.verifyBusinessFree({ businessName: 'Tesco', registrationNumber: '00102498', country: 'GB' }), context);
+    const entry = { name: 'BLUEBIRD LTD', company_number: '00102498', jurisdiction_code: 'gb', current_status: 'Active', inactive: false };
+    const ask = async (over, { context = CONTEXT, body, country = 'GB' } = {}) => {
+      answers['api.opencorporates.com'] = body ?? { results: { companies: [{ company: { ...entry, ...over } }] } };
+      return fromToolResult('business', await free.verifyBusinessFree({ businessName: 'Bluebird', registrationNumber: '00102498', country }), context);
     };
-    expect(short(await ask({}))).toBe('confirmed/public_list/registered');
-    expect(short(await ask({ jurisdiction_code: 'us_de' }, { request: { registrationNumber: '00102498', country: 'US' } }))).toBe('confirmed/public_list/registered');
-    expect(short(await ask({ current_status: 'Dissolved' }))).toBe('contradicted/public_list/register_inactive');
+    expect(await ask({})).toMatchObject({ outcome: 'confirmed', reason: 'registered', facts: { numberMatch: true, statusKnown: true } });
+    expect(short(await ask({}, { context: { request: { registrationNumber: '001 024-98', country: 'UK' } }, country: 'UK' }))).toBe('confirmed/public_list/registered');
+    expect(short(await ask({ jurisdiction_code: 'us_de' }, { context: { request: { registrationNumber: '00102498', country: 'US' } } }))).toBe('confirmed/public_list/registered');
+    // the tool writes the claimed number, the claimed country and ACTIVE into these gaps
+    for (const gap of ['company_number', 'jurisdiction_code', 'current_status']) for (const v of [null, undefined]) expect([gap, short(await ask({ [gap]: v }))]).toEqual([gap, 'unknown/none/not_answered']);
+    expect((await ask({ current_status: null })).facts).toEqual({ numberMatch: true, statusKnown: false });
+    for (const status of ['Dissolved', 'Struck off', 'In liquidation', 'Inactive', 'Closed']) expect([status, short(await ask({ current_status: status }))]).toEqual([status, 'contradicted/public_list/register_inactive']);
+    for (const current_status of ['Active', null]) expect(short(await ask({ current_status, inactive: true }))).toBe('contradicted/public_list/register_inactive');
     expect(short(await ask({ current_status: 'Something new' }))).toBe('unknown/none/unavailable');
     // another company, so nothing about this seller, not even when it is dissolved
     expect(short(await ask({ company_number: '999', current_status: 'Dissolved' }))).toBe('unknown/none/unavailable');
     expect(short(await ask({ jurisdiction_code: 'fr' }))).toBe('unknown/none/unavailable');
-    expect(short(await ask({}, {}))).toBe('unknown/none/not_provided');
-    // the tool writes ACTIVE when the register gives no status, so ACTIVE is reported as not known
-    expect((await ask({ current_status: null })).facts).toEqual({ numberMatch: true, statusKnown: false });
-    // a refused key looks like "not found" in the tool result
-    expect(short(await ask(null))).toBe('unknown/none/unavailable');
+    expect(short(await ask({}, { context: {} }))).toBe('unknown/none/not_provided');
+    expect(short(await ask({}, { body: { results: { companies: [] } } }))).toBe('unknown/none/unavailable');
+    expect(short(await ask({}, { body: { error: { message: 'Invalid Api Token' } } }))).toBe('unknown/none/not_answered');
   });
-  it('nominatim: the address exists, or nothing is known', async () => {
-    const ask = async (body) => { answers['nominatim.openstreetmap.org'] = body; return of('address', await free.verifyAddressFree({ address: '1 High Street', country: 'GB' })); };
-    expect(await ask([{ type: 'house', address: { road: 'High Street', house_number: '1', country_code: 'gb' } }])).toBe('confirmed/public_list/address_exists');
-    expect(await ask([{ type: 'city', address: { city: 'London' } }])).toBe('unknown/none/unavailable');
-    expect(await ask([{ type: 'postcode', address: { road: 'High Street' } }])).toBe('unknown/none/unavailable');
+  it('nominatim: the address exists in the seller\'s country, or nothing is known', async () => {
+    const ask = async (body, context = CONTEXT) => { answers['nominatim.openstreetmap.org'] = body; return of('address', await findAddress({ address: '1 High Street', country: 'GB' }), context); };
+    const street = { road: 'High Street', house_number: '1', country_code: 'gb' };
+    expect(await ask([{ type: 'house', address: street }])).toBe('confirmed/public_list/address_exists');
+    expect(await ask([{ type: 'house', address: street }], { request: { country: 'UK' } })).toBe('confirmed/public_list/address_exists');
+    expect(await ask([{ type: 'house', address: { ...street, country_code: 'fr' } }])).toBe('unknown/none/unavailable');
+    expect(await ask([{ type: 'house', address: { ...street, country_code: undefined } }])).toBe('unknown/none/not_answered');
+    expect(await ask([{ type: 'house', address: street }], {})).toBe('unknown/none/not_provided');
+    expect(await ask([{ type: 'house' }])).toBe('unknown/none/not_answered');
+    expect(await ask([{ type: 'city', address: { city: 'London', country_code: 'gb' } }])).toBe('unknown/none/not_answered');
+    expect(await ask([{ type: 'postcode', address: street }])).toBe('unknown/none/unavailable');
     expect(await ask([])).toBe('unknown/none/unavailable');
-    expect(await ask({ error: 'too many requests' })).toBe('unknown/none/unavailable');
-  }, 20000);
+    expect(await ask({ error: 'too many requests' })).toBe('unknown/none/not_answered');
+  });
   it('enterprise tools without a key fail as not configured; an answer of theirs names no source', async () => {
     const failed = [['identity', await real.verifyIdentityReal({})], ['email', await real.verifyEmailReal('a@example.com')], ['ip', await real.checkIpReputationReal('203.0.113.7')],
       ['bank', await real.verifyBankAccountReal({})], ['business', await real.verifyBusinessReal({})], ['sanctions', await real.screenWatchlistReal({})]];
@@ -228,11 +298,14 @@ describe('failures', () => {
 describe('property: nothing random, hashed, claimed or format-only is ever confirmed', () => {
   const CAN = { sanctions: ['ofac-local'], fraud_lists: ['stopforumspam'], ip: ['ip-api', 'abuseipdb'], email: ['emailrep', 'abstractapi'], business: ['opencorporates'], address: ['nominatim'] };
   // the most favourable data for every check at once
-  const good = { verified: true, isRegistered: true, status: 'ACTIVE', registrationNumber: '00102498', country: 'GB', name: 'Ann Example', sanctionsMatch: false, matches: [], isBlocked: false, stopForumSpam: { appears: false, frequency: 0 },
-    ownershipMatch: true, creditScore: 800, isValid: true, isDeliverable: true, isDisposable: false, suspicious: false, riskScore: 0, riskLevel: 'LOW', isProxy: false, isVpn: false, isTor: false, isDatacenter: false, riskIndicators: [],
-    documentNumber: 'A12345678', formatCheck: { valid: true }, routingNumber: '021000021', accountNumber: '1234****', routingValidation: { checksumValid: true }, confidence: 0.99, verifiedAt: AT };
+  const answered = { proxy: false, hosting: false, abuseConfidenceScore: 0, isTor: false, usageType: 'Fixed Line ISP', deliverable: true, disposable: false, suspicious: false, reputation: 'high', deliverability: 'DELIVERABLE',
+    appears: 0, frequency: 0, companyNumber: '00102498', jurisdiction: 'gb', status: 'Active', inactive: false, country: 'gb', road: 'High Street', houseNumber: '1', type: 'house' };
+  const good = { verified: true, isRegistered: true, status: 'ACTIVE', registrationNumber: '00102498', country: 'GB', name: 'Ann Example', businessName: 'Bluebird Ltd', sanctionsMatch: false, matches: [], latinTopScore: 0,
+    list: { size: 19635, downloadedAt: '2026-12-25T11:00:00.000Z' }, isBlocked: false, stopForumSpam: { appears: false, frequency: 0 }, ownershipMatch: true, creditScore: 800, isValid: true, isDeliverable: true, isDisposable: false,
+    suspicious: false, riskScore: 0, riskLevel: 'LOW', isProxy: false, isVpn: false, isTor: false, isDatacenter: false, riskIndicators: [], documentNumber: 'A12345678', formatCheck: { valid: true }, routingNumber: '021000021',
+    accountNumber: '1234****', routingValidation: { checksumValid: true }, confidence: 0.99, verifiedAt: AT, screenedAt: AT, asAnswered: answered };
   const sources = [...Object.keys(SOURCES), undefined, null, '', 'onfido', 'IP-API', 'ip-api ', 'constructor', '__proto__', 7, ['ip-api'], {}];
-  const valid = (r, check) => { expect(r.check).toBe(check); expect(Object.isFrozen(r)).toBe(true); expect(JSON.stringify(r)).not.toMatch(/00102498|A12345678|021000021|1234\*|Ann|\d{5}/); };
+  const valid = (r, check) => { expect(r.check).toBe(check); expect(Object.isFrozen(r)).toBe(true); expect(JSON.stringify(r)).not.toMatch(/00102498|A12345678|021000021|1234\*|Ann|Bluebird|High|\d{5}/); };
 
   it('over every check and source, with the best possible data', () => {
     const confirmed = {};
@@ -255,13 +328,24 @@ describe('property: nothing random, hashed, claimed or format-only is ever confi
       valid(r, check);
       if (r.outcome === 'confirmed') expect(CAN[check]).toContain(source);
     }
+    for (const check of CHECKS) for (const source of Object.keys(SOURCES)) for (const key of Object.keys(answered)) for (const v of odd) {
+      const r = fromToolResult(check, { success: true, data: { ...good, source, asAnswered: { ...answered, [key]: v } } }, CONTEXT);
+      valid(r, check);
+      if (r.outcome === 'confirmed') expect(CAN[check]).toContain(source);
+    }
   });
 
   it('a missing value never confirms where the check depends on it', () => {
-    const needs = { 'ofac-local': ['name', 'sanctionsMatch', 'matches'], stopforumspam: ['stopForumSpam'], 'ip-api': ['isProxy', 'isDatacenter'], abuseipdb: ['isTor', 'isDatacenter', 'riskLevel'],
-      emailrep: ['isValid', 'isDeliverable', 'isDisposable', 'suspicious', 'riskScore'], abstractapi: ['isValid', 'isDeliverable', 'isDisposable'], opencorporates: ['isRegistered', 'status', 'registrationNumber', 'country'], nominatim: ['verified', 'riskIndicators'] };
-    expect(Object.keys(needs).sort()).toEqual(Object.values(CAN).flat().sort());
-    for (const check of Object.keys(CAN)) for (const source of CAN[check]) for (const key of [...needs[source], 'verifiedAt']) for (const v of [null, undefined])
+    const needs = { 'ofac-local': ['name', 'sanctionsMatch', 'matches', 'latinTopScore', 'list', 'screenedAt'] };
+    const answers = { stopforumspam: ['appears', 'frequency'], 'ip-api': ['proxy', 'hosting'], abuseipdb: ['abuseConfidenceScore', 'isTor', 'usageType'], emailrep: ['deliverable', 'disposable', 'suspicious', 'reputation'],
+      abstractapi: ['deliverability', 'disposable'], opencorporates: ['companyNumber', 'jurisdiction', 'status'], nominatim: ['country'] };
+    expect([...Object.keys(needs), ...Object.keys(answers)].sort()).toEqual(Object.values(CAN).flat().sort());
+    for (const check of Object.keys(CAN)) for (const source of CAN[check]) for (const v of [null, undefined]) {
+      for (const key of answers[source] ?? []) expect(of(check, { success: true, data: { ...good, source, asAnswered: { ...answered, [key]: v } } }, CONTEXT)).toBe('unknown/none/not_answered');
+      if (answers[source]) expect(of(check, { success: true, data: { ...good, source, asAnswered: v } }, CONTEXT)).toBe('unknown/none/not_answered');
+      expect(of(check, { success: true, data: { ...good, source, verifiedAt: v, screenedAt: v } }, CONTEXT)).toMatch(/^unknown/);
+    }
+    for (const check of ['sanctions']) for (const source of CAN[check]) for (const key of needs[source]) for (const v of [null, undefined])
       expect(of(check, { success: true, data: { ...good, source, [key]: v } }, CONTEXT)).toMatch(/^unknown/);
   });
 
@@ -273,8 +357,49 @@ describe('property: nothing random, hashed, claimed or format-only is ever confi
       ...Object.keys(good).map(k => ({ success: true, data: Object.defineProperty({ ...good, source: 'ip-api' }, k, { enumerable: true, get: boom }) }))];
     for (const check of CHECKS) for (const r of odd) expect(of(check, r, CONTEXT)).toMatch(/^unknown/);
     for (const check of CHECKS) expect(of(check, { success: true, data: { ...good, get source() { return reads++ % 2 ? 'ip-api' : 'simulation'; } } }, CONTEXT)).not.toMatch(/^confirmed/), reads = 0;
-    const context = { get sanctionsList() { return boom(); }, get request() { return boom(); } };
-    for (const [check, source] of [['sanctions', 'ofac-local'], ['business', 'opencorporates']]) for (const c of [context, null, 5, { sanctionsList: 1, request: 'x' }])
-      expect(of(check, { success: true, data: { ...good, source } }, c)).toMatch(/^unknown/);
+    for (const [check, source] of [['address', 'nominatim'], ['business', 'opencorporates']]) for (const c of [{ get request() { return boom(); } }, null, 5, { request: 'x' }, { request: { registrationNumber: 1, country: 2 } }])
+      expect(of(check, { success: true, data: { ...good, source } }, c)).toBe('unknown/none/not_provided');
+  });
+});
+
+describe('the fields that the present decision reads', () => {
+  const time = expect.any(String);
+  const without = ({ success, data }) => { const { asAnswered: _a, list: _l, latinTopScore: _t, ...rest } = data; return { success, data: rest }; };
+
+  it('are what they were, gaps filled as before', async () => {
+    answers = { 'ip-api.com': { status: 'success' } };
+    expect(without(await free.checkIpReputationFree('203.0.113.7'))).toEqual({ success: true, data: { ipAddress: '203.0.113.7', riskScore: 0, riskLevel: 'LOW', isVpn: false, isProxy: false, isTor: false, isDatacenter: false,
+      location: { country: undefined, countryName: undefined, city: undefined, region: undefined, lat: undefined, lon: undefined, isHighRiskCountry: false }, asn: { number: '', organization: undefined, isHighRisk: false }, isMobile: false, checkedAt: time, source: 'ip-api' } });
+    vi.stubEnv('ABUSEIPDB_API_KEY', 'k');
+    answers = { 'api.abuseipdb.com': { data: {} } };
+    expect(without(await free.checkIpReputationFree('203.0.113.7'))).toEqual({ success: true, data: { ipAddress: '203.0.113.7', riskScore: 0, riskLevel: 'LOW', isVpn: false, isProxy: false, isTor: false, isDatacenter: false,
+      location: { isHighRiskCountry: false }, asn: { number: 'AS', isHighRisk: false }, abuseHistory: { reports: 0, lastReported: null }, checkedAt: time, source: 'abuseipdb' } });
+    vi.stubEnv('ABSTRACT_EMAIL_API_KEY', 'k');
+    answers = { 'emailvalidation.abstractapi.com': { email: 'x' } };
+    const mail = { email: 'a@example.com', isDisposable: false, isFreeProvider: false, isBusinessEmail: true, isCatchAll: false, verifiedAt: time };
+    expect(without(await free.verifyEmailFree('a@example.com'))).toEqual({ success: true, data: { ...mail, isValid: false, isDeliverable: false, hasValidMx: false, domain: { name: 'example.com' }, riskScore: 30, riskLevel: 'MEDIUM', source: 'abstractapi' } });
+    vi.stubEnv('EMAILREP_API_KEY', 'k');
+    answers = { 'emailrep.io': { email: 'x' } };
+    expect(without(await free.verifyEmailFree('a@example.com'))).toEqual({ success: true, data: { ...mail, isValid: true, isDeliverable: true, hasValidMx: true, domain: { name: 'example.com', isNew: false }, riskScore: 25, riskLevel: 'LOW', source: 'emailrep' } });
+    answers = { 'api.stopforumspam.org': { success: 1, email: {} } };
+    expect(without(await free.checkFraudDatabasesFree({ email: 'scammer@fake.net', businessName: 'A' }))).toEqual({ success: true, data: { email: 'scammer@fake.net', businessName: 'A', isBlocked: false, isHighRisk: true, riskScore: 0,
+      stopForumSpam: { appears: false, frequency: 0, lastSeen: null }, consortiumData: {}, checkedAt: time, source: 'stopforumspam' } });
+    vi.stubEnv('OPENCORPORATES_API_KEY', 'k');
+    const asked = { businessName: 'A', registrationNumber: '1', country: 'GB', businessCategory: 'TOYS' };
+    answers = { 'api.opencorporates.com': { results: { companies: [{ company: { name: 'A LTD' } }] } } };
+    expect(without(await free.verifyBusinessFree(asked))).toEqual({ success: true, data: { ...asked, businessName: 'A LTD', isRegistered: true, registrationDate: null, businessAge: null, status: 'ACTIVE', legalEntityType: 'UNKNOWN', verifiedAt: time, source: 'opencorporates' } });
+    answers = { 'api.opencorporates.com': { error: 'x' } };
+    expect(without(await free.verifyBusinessFree(asked))).toEqual({ success: true, data: { ...asked, isRegistered: false, status: 'NOT_FOUND', verifiedAt: time, source: 'opencorporates' } });
+    const place = { address: 'x', country: 'GB', addressType: 'HOME' };
+    answers = { 'nominatim.openstreetmap.org': [{ lat: '1', lon: '2', display_name: 'X' }] };
+    expect(without(await findAddress(place))).toEqual({ success: true, data: { ...place, verified: true, verificationMethod: 'GEOCODING', formattedAddress: 'X', location: { lat: 1, lon: 2 }, riskIndicators: ['INCOMPLETE_ADDRESS'], verifiedAt: time, source: 'nominatim' } });
+    answers = { 'nominatim.openstreetmap.org': { error: 'x' } };
+    expect(without(await findAddress(place))).toEqual({ success: true, data: { ...place, verified: false, verificationMethod: 'GEOCODING', riskIndicators: ['ADDRESS_NOT_FOUND'], verifiedAt: time, source: 'nominatim' } });
+    const who = { name: 'Zoran Maldovic', businessName: 'Bluebird Ltd', country: 'GB' };
+    expect(without(await free.screenWatchlistFree(who))).toEqual({ success: true, data: { ...who, sanctionsMatch: true, pepMatch: false, watchlistMatch: true,
+      matches: [{ name: 'ZORAN MALDOVIC', score: 1, sdnType: 'Individual', programs: ['X'], listSource: 'OFAC SDN' }], screenedAt: time, source: 'ofac-local' } });
+  });
+  it('the present decision does not read the new ones', () => {
+    expect(readFileSync(new URL('../../../agents/specialized/seller-onboarding-agent.js', import.meta.url), 'utf8')).not.toMatch(/asAnswered|latinTopScore|data\??\.list\b/);
   });
 });

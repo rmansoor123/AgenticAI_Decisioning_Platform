@@ -116,6 +116,8 @@ export const REASON_TEXTS = Object.freeze({
   not_provided: 'lacks information from the seller',
   not_supported: 'cannot handle this case',
   simulated_source: 'gave only made-up test data',
+  weak_match: 'found only a faint similarity, which is common for ordinary names',
+  not_answered: 'got no answer to the question that matters',
   status_unknown: 'found an entry but not whether it is still active',
   invalid_result: 'gave an answer that cannot be read',
 });

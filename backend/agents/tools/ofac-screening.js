@@ -22,6 +22,7 @@ const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 let sdnIndex = [];      // Array of { name, sdnType, programs }
 let lastRefresh = null;
+let listDownloadedAt = null; // when this copy came from treasury.gov (lastRefresh is only when it was loaded here)
 let isInitialized = false;
 let refreshTimer = null;
 
@@ -182,7 +183,7 @@ function loadFromCache() {
     }
 
     console.log(`[OFAC] Loaded ${cache.entryCount} entries from cache (age: ${(cacheAge / 3600000).toFixed(1)}h)`);
-    return cache.entries;
+    return cache.entries ? cache : null;
   } catch (e) {
     console.warn('[OFAC] Cache read failed:', e.message);
     return null;
@@ -202,13 +203,15 @@ export async function initOFACScreening() {
     // Try cache first
     const cached = loadFromCache();
     if (cached) {
-      sdnIndex = cached;
+      sdnIndex = cached.entries;
       lastRefresh = new Date();
+      listDownloadedAt = cached.downloadedAt;
       isInitialized = true;
     } else {
       // Download fresh
       sdnIndex = await downloadAndParse();
       lastRefresh = new Date();
+      listDownloadedAt = lastRefresh.toISOString();
       isInitialized = true;
     }
 
@@ -218,6 +221,7 @@ export async function initOFACScreening() {
       try {
         sdnIndex = await downloadAndParse();
         lastRefresh = new Date();
+        listDownloadedAt = lastRefresh.toISOString();
         console.log(`[OFAC] Refreshed: ${sdnIndex.length} entries`);
       } catch (e) {
         console.warn('[OFAC] Refresh failed, keeping stale data:', e.message);
@@ -288,7 +292,8 @@ export function screenName(fullName, threshold = 0.85) {
     screenedAt: new Date().toISOString(),
     source: 'ofac-local',
     indexSize: sdnIndex.length,
-    lastRefresh: lastRefresh?.toISOString() || null
+    lastRefresh: lastRefresh?.toISOString() || null,
+    listDownloadedAt
   };
 }
 
@@ -300,6 +305,7 @@ export function getOFACStatus() {
     initialized: isInitialized,
     entryCount: sdnIndex.length,
     lastRefresh: lastRefresh?.toISOString() || null,
+    listDownloadedAt,
     cachePath: CACHE_PATH
   };
 }
