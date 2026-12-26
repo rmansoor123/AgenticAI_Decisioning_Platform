@@ -22,7 +22,7 @@ No sign-up with a provider, no real call in this stage, no company register (Mid
 ## Design
 **Switches** (all absent = off): `SELLER_VERIFY_IDENTITY=stripe`, `SELLER_VERIFY_BANK=plaid`, their keys, webhook secret, `SELLER_VERIFY_LIVE=true` for live keys, `SELLER_VERIFY_DAILY_LIMIT` (default 20 started checks a day). An unknown value, a missing key or a live key without the live switch is "off" with a reason code. Keys are never logged or shown.
 
-**Adapter contract:** `{ name, check, start(request) -> { providerRef, url, expiresAt }, verifyWebhook({ headers, rawBody, now }) -> { providerRef, eventId } | null, fetchResult(providerRef, stated) -> answer, forget(providerRef) }`. `answer`: `{ state: 'pending'|'done'|'failed', outcome, reason, facts, live }`. `fetch` and the clock are passed in; every call has a time limit; redirects are refused; only the provider's fixed host is called.
+**Adapter contract:** `{ name, check, start(request) -> { providerRef, url, expiresAt }, verifyWebhook({ headers, rawBody, now }) -> { providerRef, eventId } | null, fetchResult(providerRef, stated) -> answer, close(providerRef), forget(providerRef) }`. `answer`: `{ state: 'pending'|'done'|'failed', outcome, reason, facts, live }`. `fetch` and the clock are passed in; every call has a time limit; redirects are refused; only the provider's fixed host is called.
 
 **A webhook is only a hint.** After its signature is right, the result is read from the provider. Nothing in its body decides anything.
 
@@ -34,7 +34,9 @@ No sign-up with a provider, no real call in this stage, no company register (Mid
 
 **Bound to what was stated.** The request keeps keyed fingerprints (S2's HMAC) of the name, document, routing and account number at the start. If they differ when the answer comes, or later, the answer counts as unknown / `not_run`, because it was about other details.
 
-**Table** `seller_verifications` (migration 035): id, seller_id, check, provider, provider_ref (unique per provider), state, started_at, answered_at, expires_at, bound (fingerprints), result (check result), live. No name, number, address, token, link or raw answer. One open request per seller and check.
+**Table** `seller_verifications` (migration 035): id, seller_id, check, provider, provider_ref (unique per provider), state, started_at, answered_at, expires_at, bound (fingerprints), result (check result), live, cleanup. No name, number, address, link, access token or raw answer. `provider_ref` is the session id at Stripe and a keyed hash of the link token at Plaid. The link token itself is needed to read the answer: it is kept only encrypted (AES-256-GCM, key derived with HKDF from `PAYMENTS_HASH_KEY` under its own label, bound to the row id) and the column is emptied when the request ends or expires. One open request per seller and check.
+
+**Read once.** Plaid's answer can be read only once, within 30 minutes after the seller finished. Webhook and refresh therefore claim the request in the database before they read, a claim ends by itself after two minutes, and the answer is stored at once. What was missed is unknown / `unavailable`; the seller has to start again.
 
 **Service:** start (limits, one open request, reservation written before the call so that a crash cannot start two), answer (idempotent, a late answer never replaces a newer request), refresh, close. After an answer the honest assessment is made again with the stored checks plus the provider results, and recorded beside the present decision; it says that it was renewed.
 
