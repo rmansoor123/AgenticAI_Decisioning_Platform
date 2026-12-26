@@ -29,18 +29,19 @@ export function createMaker(rng) {
     card: () => { const { bin, brand, type, country } = rng.pick(BINS); return { secret: chars(MIXED, 24), bin, brand, type, country, last4: chars('0123456789', 4) }; },
   };
 
-  /** `use`: { device, ip, address } of the order. */
-  function transaction({ buyerId, sellerId, amount, at, blocked, fromRoute, use }) {
+  /** `use`: { device, ip, address } of the order. outcome: 'passed', 'blocked', 'review', 'challenge' or 'evaluating'. The route never stores REVIEW and
+   *  the generator knows no EVALUATING: there such an order simply passed. type: only the seeded shape has one. */
+  function transaction({ buyerId, sellerId, amount, at, outcome = 'passed', type = 'SALE', fromRoute, use }) {
     const riskScore = rng.int(0, 100);
     if (fromRoute) {
-      const status = blocked ? 'BLOCK' : 'APPROVE', transactionId = make.transactionId(at, true);
-      return { transactionId, sellerId, amount, buyerId, paymentMethod: rng.pick(METHODS), itemId: `ITEM-${chars(UPPER, 8)}`, shippingAddress: use.address, deviceFingerprint: use.device, status, riskScore,
-        riskLevel: levelOf(riskScore), createdAt: iso(at), riskAssessment: { riskScore, decision: status, reasoning: 'Agent evaluation complete', agentId: 'TRANSACTION_RISK', evaluatedAt: iso(at + rng.int(4000, 60000)) } };
+      const isOpen = outcome === 'evaluating', status = { blocked: 'BLOCK', challenge: 'CHALLENGE', evaluating: 'EVALUATING' }[outcome] ?? 'APPROVE', transactionId = make.transactionId(at, true);
+      return { transactionId, sellerId, amount, buyerId, paymentMethod: rng.pick(METHODS), itemId: `ITEM-${chars(UPPER, 8)}`, shippingAddress: use.address, deviceFingerprint: use.device, status, riskScore: isOpen ? null : riskScore,
+        riskLevel: isOpen ? null : levelOf(riskScore), createdAt: iso(at), ...(isOpen ? {} : { riskAssessment: { riskScore, decision: status, reasoning: 'Agent evaluation complete', agentId: 'TRANSACTION_RISK', evaluatedAt: iso(at + rng.int(4000, 60000)) } }) };
     }
     return {
-      transactionId: make.transactionId(at, false), sellerId, buyerId, type: 'SALE', amount, currency: 'USD', paymentMethod: rng.pick(METHODS), riskScore, riskSignals: [],
+      transactionId: make.transactionId(at, false), sellerId, buyerId, type, amount, currency: 'USD', paymentMethod: rng.pick(METHODS), riskScore, riskSignals: [],
       mlScores: { fraudProbability: decimal(0, 1, 4), atoRisk: decimal(0, 1, 4), velocityAnomaly: decimal(0, 1, 4), deviceRisk: decimal(0, 1, 4) },
-      decision: blocked ? 'BLOCKED' : 'APPROVED', decisionLatencyMs: rng.int(8, 150), rulesTriggered: [], deviceFingerprint: use.device, ipAddress: use.ip, userAgent: rng.pick(AGENTS),
+      decision: { blocked: 'BLOCKED', review: 'REVIEW', challenge: 'CHALLENGE' }[outcome] ?? 'APPROVED', decisionLatencyMs: rng.int(8, 150), rulesTriggered: [], deviceFingerprint: use.device, ipAddress: use.ip, userAgent: rng.pick(AGENTS),
       geoLocation: { country: 'US', city: rng.pick(CITIES), lat: decimal(-90, 90, 4), lng: decimal(-180, 180, 4) }, timestamp: iso(at),
     };
   }

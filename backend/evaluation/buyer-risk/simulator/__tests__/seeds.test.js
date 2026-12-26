@@ -21,7 +21,10 @@ it('no other seed is run, whatever is asked', () => {
   for (const purpose of [null, 'all', 'toString', true]) expect(() => assertSeed(6901, purpose)).toThrow('purpose_unknown');
 });
 it('the numbers are in one versioned file that says that they are assumptions', () => {
-  const file = JSON.parse(readFileSync(new URL('../assumptions-v1.json', import.meta.url), 'utf8'));
-  expect(file.version).toBe('buyer-simulator-v1');
+  const file = JSON.parse(readFileSync(new URL('../assumptions-v2.json', import.meta.url), 'utf8'));
+  expect(file.version).toBe('buyer-simulator-v2');
+  expect(planBuyers({ seed: 6901 }).version).toBe(file.version);
+  expect(file.note.join(' ')).toMatch(/No measurement may give the outcome of a dispute any weight/);
+  for (const [group, { fraud }] of Object.entries(file.groups)) if (fraud) expect(file.difficulty[group]).toMatch(/^(easy|middle|hard|leaves no trace)/);
   expect(file.note[0]).toMatch(/^EVERY NUMBER HERE IS AN ASSUMPTION/);
 });

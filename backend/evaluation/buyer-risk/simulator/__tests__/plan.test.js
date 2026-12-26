@@ -53,7 +53,9 @@ describe('shapes of the platform', () => {
     const text = source('services/business/transaction-processing/index.js');
     const record = text.slice(text.indexOf('const record = {'), text.indexOf('};', text.indexOf('const record = {')));
     for (const f of route) expect(record).toContain(f);
-    expect(shapes('transactions')).toEqual(new Set([keys(generateTransaction()).join(), [...route, 'riskAssessment'].sort().join()]));
+    expect(shapes('transactions')).toEqual(new Set([keys(generateTransaction()).join(), [...route, 'riskAssessment'].sort().join(), [...route].sort().join()]));
+    // without an assessment: a check that never ended
+    for (const { data } of first.tables.transactions) if (data.type === undefined && !data.riskAssessment) expect([data.status, data.riskScore, data.riskLevel]).toEqual(['EVALUATING', null, null]);
   });
   it('shipments, returns, checkouts', () => {
     const shipment = keys(generateShipment());
@@ -63,6 +65,26 @@ describe('shapes of the platform', () => {
     const o = {}, event = { account: o, card: o, cardInfo: o, network: o, billing: o, shipping: o, items: o };
     expect(shapes('pay_checkouts')).toEqual(new Set([keys(toStoredCheckout(event, null, '')).join()]));
     for (const { buyerId } of first.truth.buyers) expect(buyerId).toMatch(BUYER_ID_RE);
+  });
+  it('all words that the platform writes occur, and no other', () => {
+    const words = (table, field) => new Set(all(w => w.tables[table].map(r => r.data[field]).filter(v => v !== undefined)));
+    const generators = source('shared/synthetic-data/generators.js'), route = source('services/business/transaction-processing/index.js');
+    const seeded = (from, names) => { const text = generators.slice(generators.indexOf(`export function ${from}`)); for (const n of names) expect(text).toContain(`'${n}'`); return new Set(names); };
+    // PAYOUT and ADJUSTMENT are not about a buyer
+    expect(words('transactions', 'type')).toEqual(seeded('generateTransaction', ['SALE', 'REFUND', 'CHARGEBACK']));
+    expect(words('transactions', 'decision')).toEqual(seeded('generateTransaction', ['APPROVED', 'BLOCKED', 'REVIEW', 'CHALLENGE']));
+    expect(words('transactions', 'status')).toEqual(new Set(['APPROVE', 'CHALLENGE', 'BLOCK', 'EVALUATING']));
+    expect(route).toContain("validStatuses = ['APPROVE', 'CHALLENGE', 'BLOCK', 'EVALUATING']");
+    expect(words('shipments', 'status')).toEqual(seeded('generateShipment', ['PENDING', 'SHIPPED', 'IN_TRANSIT', 'DELIVERED', 'RETURNED']));
+    // the last two are written by the returns route of B1
+    expect(words('returns', 'status')).toEqual(new Set([...seeded('generateReturn', ['REQUESTED', 'UNDER_REVIEW', 'APPROVED', 'RECEIVED', 'REFUNDED', 'REJECTED']), 'UNDER_INVESTIGATION', 'DENIED']));
+  });
+  it('money that went back is a row of its own, with the buyer and the amount', () => {
+    for (const type of ['REFUND', 'CHARGEBACK']) {
+      const rows = first.tables.transactions.filter(r => r.data.type === type);
+      expect(rows.length).toBeGreaterThan(5);
+      for (const { data } of rows) expect(first.tables[type === 'REFUND' ? 'returns' : 'transactions'].some(r => r.data.buyerId === data.buyerId && (r.data.refundAmount ?? r.data.amount) === data.amount)).toBe(true);
+    }
   });
   it('disputes have the fields that the dispute service stores', () => {
     const text = source('services/payments/disputes/dispute-service.js');
@@ -88,10 +110,72 @@ describe('what each group is about', () => {
     expect(delivered('parcel_lost', 'parcel_really_lost')).toBeGreaterThan(0.1);
     expect(delivered('parcel_lost', 'parcel_really_lost')).toBeLessThan(0.5);
   });
-  it('wardrobing: late, after more than two weeks', () => {
-    const days = all(w => returnsBy(w, 'wardrobing').filter(r => r.what === 'worn_and_returned').map(r => (Date.parse(rowOf(w, r).createdAt) - Date.parse(shipmentOf(w, r.transactionId)?.actualDelivery)) / 86400000)).filter(Number.isFinite);
+  it('wardrobing: after the item was worn, mostly late, never long after the limit', () => {
+    const days = all(w => returnsBy(w, 'wardrobing').filter(r => r.what === 'worn_and_returned' && r.part !== 2).map(r => (Date.parse(rowOf(w, r).createdAt) - Date.parse(shipmentOf(w, r.transactionId)?.actualDelivery)) / 86400000)).filter(Number.isFinite);
     expect(days.length).toBeGreaterThan(50);
-    expect(Math.min(...days)).toBeGreaterThanOrEqual(17.9);
+    expect(Math.min(...days)).toBeGreaterThanOrEqual(3.9);
+    expect(Math.max(...days)).toBeLessThanOrEqual(40.1);
+    expect(share(days, d => d > 14)).toBeGreaterThan(0.6);
+  });
+  /** Days between delivery and return, where both are on record. */
+  const daysOf = (w, r) => (Date.parse(rowOf(w, r).createdAt) - Date.parse(shipmentOf(w, r.transactionId)?.actualDelivery ?? undefined)) / 86400000;
+  it('honest buyers send back late too: just before the limit and after it', () => {
+    const late = (group, from) => share(all(w => returnsBy(w, group).filter(r => r.what === 'ordinary_return').map(r => daysOf(w, r))).filter(Number.isFinite), d => d > from);
+    expect(late('late_returner', 26)).toBeGreaterThan(0.25);
+    expect(late('late_returner', 30)).toBeGreaterThan(0.05);
+    expect(late('ordinary', 26)).toBeGreaterThan(0.04);
+    expect(late('ordinary', 26)).toBeLessThan(0.2);
+  });
+  it('an order comes back in two parcels, whose refunds do not exceed its price; some returns are entered twice by mistake', () => {
+    let parts = 0, again = 0;
+    for (const w of worlds) {
+      for (const r of w.truth.returns.filter(x => x.what === 'ordinary_return' && x.part === 2)) {
+        const one = w.truth.returns.find(o => o.transactionId === r.transactionId && o.part === 1);
+        expect(rowOf(w, one).refundAmount + rowOf(w, r).refundAmount).toBeLessThanOrEqual(rowOf(w, r).purchaseAmount + 0.001);
+        parts++;
+      }
+      const honest = new Set(w.truth.buyers.filter(b => !b.fraud).map(b => b.buyerId));
+      again += w.truth.returns.filter(r => r.what === 'filed_again_by_mistake' && honest.has(r.buyerId)).length;
+    }
+    expect([parts > 50, again > 10]).toEqual([true, true]);
+  });
+  it('a bad delivery area: an honest buyer loses several parcels, many of them delivered on record', () => {
+    const lost = all(w => returnsBy(w, 'bad_delivery_area').filter(r => r.what === 'parcel_really_lost').map(r => shipmentOf(w, r.transactionId)).filter(Boolean));
+    expect(share(lost, s => s.status === 'DELIVERED')).toBeGreaterThan(0.4);
+    const each = all(w => [...inGroup(w, 'bad_delivery_area')].map(id => w.truth.orders.filter(o => o.buyerId === id && ['lost', 'left_elsewhere'].includes(o.fate)).length));
+    expect(share(each, n => n >= 2)).toBeGreaterThan(0.4);
+    expect(all(w => w.truth.buyers).filter(b => b.group === 'bad_delivery_area' && b.fraud)).toEqual([]);
+  });
+  it('a stolen card: the buyer named by the order is honest; a fraudster says the same of an order of their own', () => {
+    const disputes = all(w => w.truth.disputes.map(d => ({ ...d, row: w.tables.pay_disputes.find(x => x.dispute_id === d.disputeId).data, fraud: w.truth.buyers.find(b => b.buyerId === d.buyerId).fraud, group: w.truth.buyers.find(b => b.buyerId === d.buyerId).group })));
+    const aboutCards = disputes.filter(d => d.row.reasonCategory === 'fraud');
+    expect(new Set(aboutCards.map(d => d.what))).toEqual(new Set(['card_stolen', 'denies_own_order']));
+    expect(aboutCards.filter(d => d.group === 'stolen_card').length).toBeGreaterThan(20);
+    expect(aboutCards.filter(d => d.what === 'denies_own_order').every(d => d.fraud)).toBe(true);
+    for (const w of worlds) for (const o of w.truth.orders.filter(x => x.by === 'thief')) {
+      const own = new Set(w.tables.transactions.filter(r => r.data.buyerId === o.buyerId && w.truth.orders.some(x => x.transactionId === r.transaction_id && x.by === 'buyer')).map(r => r.data.deviceFingerprint));
+      expect(own.has(w.tables.transactions.find(r => r.transaction_id === o.transactionId).data.deviceFingerprint)).toBe(false);
+    }
+  });
+  it('a return by the recipient of a gift names the recipient, not the buyer who gave it', () => {
+    const sent = all(w => w.truth.returns.filter(r => r.what === 'gift_sent_back_by_recipient').map(r => ({ row: rowOf(w, r).buyerId, truth: r.buyerId, giver: w.truth.orders.find(o => o.transactionId === r.transactionId).buyerId })));
+    expect(sent.length).toBeGreaterThan(10);
+    for (const s of sent) { expect(s.row).toBe(s.truth); expect(s.row).not.toBe(s.giver); }
+  });
+  it('Payments takes one dispute for a checkout', () => {
+    for (const w of worlds) { const ids = w.tables.pay_disputes.map(r => r.data.checkoutId); expect(new Set(ids).size).toBe(ids.length); }
+  });
+  it('a claim of a fraudster is refused, and refunded in part, as often as any other', () => {
+    const rows = (fraud) => all(w => { const ids = new Set(w.truth.buyers.filter(b => b.fraud === fraud).map(b => b.buyerId)); return w.truth.returns.filter(r => ids.has(r.buyerId) && r.part === null && r.what !== 'filed_again_by_mistake').map(r => rowOf(w, r)); });
+    const refused = (list) => share(list, r => ['REJECTED', 'DENIED'].includes(r.status)), whole = (list) => share(list, r => r.refundAmount === r.purchaseAmount);
+    for (const list of [rows(true), rows(false)]) {
+      expect(Math.abs(refused(list) - (1 - ASSUMPTIONS.records.returnUndecided) * ASSUMPTIONS.records.returnRefused)).toBeLessThan(0.02);
+      expect(Math.abs(whole(list) - ASSUMPTIONS.records.wholeRefund)).toBeLessThan(0.03);
+    }
+  });
+  it('how a dispute ends does not depend on what is true', () => {
+    const ended = all(w => w.truth.disputes.map(d => ({ fraud: w.truth.buyers.find(b => b.buyerId === d.buyerId).fraud, state: w.tables.pay_disputes.find(x => x.dispute_id === d.disputeId).data.state }))).filter(d => d.state !== 'evidence_due');
+    for (const fraud of [true, false]) { const list = ended.filter(d => d.fraud === fraud); expect(Math.abs(share(list, d => d.state === 'won') - 0.5)).toBeLessThan(3 * Math.sqrt(0.25 / list.length)); }
   });
   it('refund twice: two returns of one order under its two numbers', () => {
     for (const w of worlds) {

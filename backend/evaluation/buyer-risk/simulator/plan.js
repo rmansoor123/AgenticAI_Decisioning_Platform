@@ -1,6 +1,6 @@
 // backend/evaluation/buyer-risk/simulator/plan.js — a seeded world of invented buyers (buyer risk B3a). Pure: no clock, no store. `tables` holds what
 // the platform would have on record, `truth` what really happened, apart from it. All buyers are made by the same code from the same
-// numbers (assumptions-v1.json); a group changes only what it is about.
+// numbers (assumptions-v2.json); a group changes only what it is about.
 //
 // WHAT THE RECORDS CANNOT SHOW, and the simulator does not pretend otherwise: weight and inspection of a return are recorded nowhere, so an
 // empty box looks like any return of a costly item; a parcel that was left at the wrong door is "delivered" for an honest buyer too; a
@@ -12,7 +12,7 @@ import { createRng } from '../../../services/ato/simulator/rng.js';
 import { cents, createMaker } from './rows.js';
 import { assertSeed } from './seeds.js';
 
-export const ASSUMPTIONS_FILE = new URL('./assumptions-v1.json', import.meta.url);
+export const ASSUMPTIONS_FILE = new URL('./assumptions-v2.json', import.meta.url);
 const deepFreeze = (o) => { if (o !== null && typeof o === 'object') Object.values(o).forEach(deepFreeze); return Object.freeze(o); };
 export const ASSUMPTIONS = deepFreeze(JSON.parse(readFileSync(ASSUMPTIONS_FILE, 'utf8')));
 export const GROUPS = Object.freeze(Object.keys(ASSUMPTIONS.groups));
@@ -32,7 +32,7 @@ function worldOf(seed) {
   const list = (n, f) => Array.from({ length: n }, f);
   return {
     rng, maker, make, records, end, start: end - ASSUMPTIONS.windowDays * DAY, runId: `BSIM-${make.chars('ABCDEFGHIJKLMNOP', 8)}`,
-    between: ([a, b]) => a + rng.next() * (b - a), days: ([a, b]) => Math.round((a + rng.next() * (b - a)) * DAY), count: ([a, b]) => rng.int(a, b),
+    between: ([a, b]) => a + rng.next() * (b - a), days: ([a, b]) => Math.round((a + rng.next() * (b - a)) * DAY), timing: ({ parts }) => rng.weighted(parts.map(([share, range]) => [range, share])), count: ([a, b]) => rng.int(a, b),
     sellers: list(ASSUMPTIONS.sellers, make.sellerId), shops: list(pools.parcelShops, make.address), mobile: list(pools.mobileAddresses, make.ip), lookAlike: list(pools.lookAlikeDevices, make.device),
     rows: Object.fromEntries(Object.keys(TABLES).map(t => [t, []])), down: {}, truth: { buyers: [], orders: [], returns: [], disputes: [] },
   };
@@ -80,11 +80,16 @@ function usedFor(w, buyer, at, friends) {
   };
 }
 
-function order(w, buyer, { at, amount, isClothes, friends }) {
+/** What a thief uses, who has the card of the buyer and orders in the buyer's name. */
+const stolenUse = (w, buyer) => ({ device: w.make.device(), card: w.rng.pick(buyer.cards), mobile: false, ip: w.make.ip(), recipient: null, home: buyer.home, address: w.make.address() });
+const { review, challenge, evaluating } = ASSUMPTIONS.records.heldOrder;
+const HELD = [['review', review], ['challenge', challenge], ['evaluating', evaluating], ['passed', 1 - review - challenge - evaluating]];
+
+function order(w, buyer, { at, amount, isClothes, friends, by = 'buyer' }) {
   const { rng, maker, records } = w;
-  const blocked = rng.chance(records.blockedOrder), use = usedFor(w, buyer, at, friends);
-  const o = { buyer, at, amount, isClothes, blocked, orderId: w.make.orderId(), sellerId: rng.pick(w.sellers), recipient: use.recipient, checkout: null, fate: 'arrived', claimed: false };
-  const tx = maker.transaction({ buyerId: buyer.buyerId, sellerId: o.sellerId, amount, at, blocked, fromRoute: rng.chance(records.rowFromRoute), use });
+  const blocked = rng.chance(records.blockedOrder), use = by === 'thief' ? stolenUse(w, buyer) : usedFor(w, buyer, at, friends);
+  const o = { buyer, at, amount, isClothes, blocked, orderId: w.make.orderId(), sellerId: rng.pick(w.sellers), recipient: use.recipient, use, by, checkout: null, shipment: null, fate: 'arrived', claimed: by === 'thief', disputed: false };
+  const tx = maker.transaction({ buyerId: buyer.buyerId, sellerId: o.sellerId, amount, at, outcome: blocked ? 'blocked' : rng.weighted(HELD), fromRoute: rng.chance(records.rowFromRoute), use });
   o.transactionId = tx.transactionId;
   add(w, 'transactions', tx.transactionId, tx, at);
   if (buyer.inPayments) {
@@ -109,34 +114,66 @@ function ship(w, o) {
     status: isDelivered ? 'DELIVERED' : isSent ? rng.pick(['SHIPPED', 'IN_TRANSIT']) : 'PENDING', estimatedDelivery: o.at + 5 * DAY + rng.int(0, 3 * DAY),
     actualDelivery: isDelivered && !rng.chance(records.deliveredWithoutDate) ? o.deliveredAt : null,
   });
+  o.shipment = row;
   add(w, 'shipments', row.shipmentId, row, Date.parse(row.createdAt));
 }
 
-/**
- * Asks for the money of an order. by: who really did it; buyerId: whom the row names. A claim about a parcel can also be a dispute.
- * number: 'order', 'transaction' or null (drawn).
- */
-function claim(w, o, { reason, at, truth, buyerId = o.buyer.buyerId, by = 'buyer', number = null, orderId = null, mayDispute = true }) {
-  if (at > w.end) return;
+/** Money that went back, as a row of its own: always the seeded shape, the route takes no such rows. Nothing on it names the order. */
+function moneyBack(w, o, { type, buyerId, amount, at }) {
+  const row = w.maker.transaction({ buyerId, sellerId: o.sellerId, amount, at, type, fromRoute: false, use: o.use });
+  add(w, 'transactions', row.transactionId, row, at);
+}
+
+/** A dispute about the checkout; the bank also books a chargeback. It ends at random, whatever is true. */
+function dispute(w, o, { category, at, truth }) {
+  if (at > w.end || o.disputed || o.blocked) return;   // Payments takes one dispute for a checkout
   const { rng, maker, records } = w;
-  const category = { NOT_RECEIVED: 'not_received', ARRIVED_DAMAGED: 'not_as_described', DEFECTIVE: 'not_as_described' }[reason];
-  if (mayDispute && category && o.checkout && !o.blocked && rng.chance(records.claimAsDispute)) {
-    if (o.disputed) return;   // Payments takes one dispute for a checkout
-    o.disputed = true;
+  o.disputed = true;
+  if (o.checkout) {
     const open = at > w.end - 10 * DAY || rng.chance(0.2);
     const row = maker.dispute({ checkout: o.checkout, category, at, state: open ? 'evidence_due' : rng.pick(['won', 'lost']) });
     add(w, 'pay_disputes', row.disputeId, row, at);
-    w.truth.disputes.push({ disputeId: row.disputeId, buyerId: o.buyer.buyerId, filedBy: by, what: truth });
-    return;
+    w.truth.disputes.push({ disputeId: row.disputeId, buyerId: o.buyer.buyerId, filedBy: 'buyer', what: truth });
   }
-  const status = rng.chance(records.returnUndecided) ? rng.pick(['REQUESTED', 'UNDER_REVIEW', 'APPROVED']) : rng.chance(records.returnRefused) ? 'REJECTED' : 'REFUNDED';
-  const isWhole = rng.chance(0.85);
+  if (rng.chance(records.chargebackAsTransaction)) moneyBack(w, o, { type: 'CHARGEBACK', buyerId: o.buyer.buyerId, amount: o.amount, at });
+}
+
+const OPEN_RETURNS = ['REQUESTED', 'UNDER_REVIEW', 'UNDER_INVESTIGATION', 'APPROVED', 'RECEIVED'];
+/**
+ * A return on record. by: who really entered it; buyerId: whom the row names. number: 'order', 'transaction' or null (drawn); orderId: a number
+ * that no order has. goods: a parcel comes back. amount: the refund, else drawn. part: 1 or 2 of an order that comes back in two parcels.
+ */
+function fileReturn(w, o, { reason, at, truth, buyerId = o.buyer.buyerId, by = 'buyer', number = null, orderId = null, goods = false, amount = null, part = null, refused = null }) {
+  if (at > w.end) return;
+  const { rng, maker, records } = w;
+  const isRefused = rng.chance(refused ?? (1 - records.returnUndecided) * records.returnRefused), isUndecided = rng.chance(records.returnUndecided / (1 - (1 - records.returnUndecided) * records.returnRefused));
+  const status = isRefused ? rng.pick(['REJECTED', 'DENIED']) : isUndecided ? rng.pick(OPEN_RETURNS) : 'REFUNDED';
+  const drawn = rng.chance(records.wholeRefund) ? o.amount : cents(o.amount * w.between([0.5, 0.95]));
   const row = maker.returned({
     buyerId, sellerId: o.sellerId, orderId: orderId ?? ((number ?? (rng.chance(records.returnNamesTransaction) ? 'transaction' : 'order')) === 'order' ? o.orderId : o.transactionId), reason,
-    purchaseAmount: o.amount, refundAmount: isWhole ? o.amount : cents(o.amount * w.between([0.5, 0.95])), at, status, fromRoute: rng.chance(records.rowFromRoute), updatedAt: Math.min(w.end, at + w.days([0.1, 9])),
+    purchaseAmount: o.amount, refundAmount: amount ?? drawn, at, status, fromRoute: rng.chance(records.rowFromRoute), updatedAt: Math.min(w.end, at + w.days([0.1, 9])),
   });
   add(w, 'returns', row.returnId, row, at);
-  w.truth.returns.push({ returnId: row.returnId, buyerId, filedBy: by, what: truth, transactionId: orderId ? null : o.transactionId });
+  w.truth.returns.push({ returnId: row.returnId, buyerId, filedBy: by, what: truth, transactionId: orderId ? null : o.transactionId, part });
+  if (status === 'REFUNDED' && rng.chance(records.refundAsTransaction)) moneyBack(w, o, { type: 'REFUND', buyerId, amount: row.refundAmount, at: Date.parse(row.updatedAt) });
+  if (goods && ['REFUNDED', 'RECEIVED'].includes(status) && o.shipment?.status === 'DELIVERED' && rng.chance(records.shipmentMarkedReturned)) o.shipment.status = 'RETURNED';
+}
+
+/** A complaint about a parcel: a return, or a dispute when the order is one of Payments. */
+function complain(w, o, { reason, at, truth }) {
+  const category = { NOT_RECEIVED: 'not_received', ARRIVED_DAMAGED: 'not_as_described' }[reason];
+  if (o.checkout && w.rng.chance(w.records.claimAsDispute)) dispute(w, o, { category, at, truth });
+  else fileReturn(w, o, { reason, at, truth });
+}
+
+const reasonFor = (w, o) => w.rng.weighted(o.isClothes ? ORDINARY_REASONS : REASONS_OTHER);
+/** Something is sent back, whole or in two parcels; a fraudster does that as often as anybody. */
+function sendBack(w, o, { at, truth, ...named }) {
+  const { share, firstPart, secondAfterDays } = o.buyer.b.returnInParts;
+  if (!w.rng.chance(share)) return fileReturn(w, o, { reason: reasonFor(w, o), at, truth, goods: true, ...named });
+  const first = cents(o.amount * w.between(firstPart));
+  fileReturn(w, o, { reason: reasonFor(w, o), at, truth, goods: true, amount: first, part: 1, ...named });
+  return fileReturn(w, o, { reason: reasonFor(w, o), at: at + w.days(secondAfterDays), truth, goods: true, amount: cents(o.amount - first), part: 2, ...named });
 }
 
 const after = (w, o, days) => o.deliveredAt + w.days(days);
@@ -145,14 +182,17 @@ const take = (w, buyer, n) => w.rng.shuffle(useful(buyer)).slice(0, n).map(o => 
 
 /** What a fraudster does with one order. */
 const ABUSE = {
-  not_received: (w, o) => claim(w, o, { reason: 'NOT_RECEIVED', at: after(w, o, [0.5, 12]), truth: 'has_the_parcel' }),
-  empty_box: (w, o) => claim(w, o, { reason: w.rng.weighted(o.isClothes ? ORDINARY_REASONS : REASONS_OTHER), at: after(w, o, o.buyer.b.returnAfterDays), truth: 'empty_box', mayDispute: false }),
-  wardrobing: (w, o) => claim(w, o, { reason: w.rng.weighted(o.isClothes ? ORDINARY_REASONS : REASONS_OTHER), at: after(w, o, o.buyer.spec.abuse.afterDays), truth: 'worn_and_returned', mayDispute: false }),
+  not_received: (w, o) => {
+    const at = after(w, o, [0.5, 12]);
+    if (o.checkout && w.rng.chance(o.buyer.spec.abuse.deniesTheOrder ?? 0)) dispute(w, o, { category: 'fraud', at, truth: 'denies_own_order' });
+    else complain(w, o, { reason: 'NOT_RECEIVED', at, truth: 'has_the_parcel' });
+  },
+  empty_box: (w, o) => sendBack(w, o, { at: after(w, o, w.timing(o.buyer.b.returnTiming)), truth: 'empty_box' }),
+  wardrobing: (w, o) => sendBack(w, o, { at: after(w, o, w.timing(o.buyer.spec.abuse.timing)), truth: 'worn_and_returned' }),
   refund_twice: (w, o) => {
-    const at = after(w, o, o.buyer.b.returnAfterDays), numbers = w.rng.shuffle(['order', 'transaction']);
-    const reason = () => w.rng.weighted(o.isClothes ? ORDINARY_REASONS : REASONS_OTHER);
-    claim(w, o, { reason: reason(), at, truth: 'first_of_two', number: numbers[0], mayDispute: false });
-    claim(w, o, { reason: reason(), at: at + w.days([1, 14]), truth: 'second_refund', number: numbers[1], mayDispute: false });
+    const at = after(w, o, w.timing(o.buyer.b.returnTiming)), numbers = w.rng.shuffle(['order', 'transaction']);
+    fileReturn(w, o, { reason: reasonFor(w, o), at, truth: 'first_of_two', number: numbers[0], goods: true });
+    fileReturn(w, o, { reason: reasonFor(w, o), at: at + w.days(o.buyer.spec.abuse.secondAfterDays), truth: 'second_refund', number: numbers[1] });
   },
   mixed: (w, o) => ABUSE[w.rng.pick(['not_received', 'empty_box'])](w, o),
 };
@@ -164,32 +204,42 @@ function live(w, buyer, friends) {
   const { rng } = w;
   const { spec, b } = buyer;
   const from = Math.max(w.start, buyer.createdAt), times = Array.from({ length: w.count(b.orders) }, () => from + Math.floor(rng.next() * (w.end - from))).sort((x, y) => x - y);
+  const stolen = [];
   times.forEach((at, i) => {
     const isClothes = rng.chance(b.clothesShare), range = i === 0 && spec.firstAmount ? spec.firstAmount : b.amount[isClothes ? 'clothes' : 'other'];
     order(w, buyer, { at, amount: cents(w.between(range)), isClothes, friends });
   });
+  if (rng.chance(b.stolenCardBuyers)) for (let n = w.count(ASSUMPTIONS.stolenCard.orders); n > 0; n--) {
+    const at = from + Math.floor(rng.next() * (w.end - from));
+    const o = order(w, buyer, { at, amount: cents(w.between(b.amount.other)), isClothes: false, friends, by: 'thief' });
+    stolen.push([o, at + w.days(ASSUMPTIONS.stolenCard.noticedAfterDays)]);
+  }
   // what the group is about comes first, so that the ordinary returns below take none of its orders
   const planned = [];
-  if (spec.lost) for (const o of take(w, buyer, w.count(spec.lost.parcels))) { o.fate = rng.chance(spec.lost.deliveredOnRecord) ? 'left_elsewhere' : 'lost'; planned.push([o, 'NOT_RECEIVED', 'parcel_really_lost', [1, 12]]); }
+  const lose = (o, deliveredOnRecord) => { o.claimed = true; o.fate = rng.chance(deliveredOnRecord) ? 'left_elsewhere' : 'lost'; planned.push([o, 'NOT_RECEIVED', 'parcel_really_lost', [1, 12]]); };
+  if (spec.lost) for (const o of take(w, buyer, spec.lost.parcels ? w.count(spec.lost.parcels) : Math.round(useful(buyer).length * w.between(spec.lost.share)))) lose(o, spec.lost.deliveredOnRecord);
   if (spec.damaged) for (const o of take(w, buyer, w.count(spec.damaged))) planned.push([o, 'ARRIVED_DAMAGED', 'item_really_damaged', [0.2, 6]]);
   const abused = spec.abuse ? take(w, buyer, Math.max(1, Math.round(useful(buyer).length * w.between(spec.abuse.share)))) : [];
   for (const o of useful(buyer)) {
-    if (rng.chance(b.claims.notReceived)) { o.claimed = true; o.fate = rng.chance(0.3) ? 'left_elsewhere' : 'lost'; planned.push([o, 'NOT_RECEIVED', 'parcel_really_lost', [1, 12]]); }
+    if (rng.chance(b.claims.notReceived)) lose(o, b.claims.lostButDeliveredOnRecord);
     else if (rng.chance(b.claims.damaged)) { o.claimed = true; planned.push([o, 'ARRIVED_DAMAGED', 'item_really_damaged', [0.2, 6]]); }
   }
   buyer.orders.forEach(o => ship(w, o));
-  for (const [o, reason, truth, days] of planned) claim(w, o, { reason, truth, at: after(w, o, days) });
+  for (const [o, reason, truth, days] of planned) complain(w, o, { reason, truth, at: after(w, o, days) });
+  for (const [o, at] of stolen) dispute(w, o, { category: 'fraud', at, truth: 'card_stolen' });
   for (const o of abused) ABUSE[spec.abuse.kind](w, o);
   for (const o of useful(buyer)) {
     if (!rng.chance(b.returnShare[o.isClothes ? 'clothes' : 'other'])) continue;
     o.claimed = true;
     const byRecipient = o.recipient !== null && rng.chance(spec.recipientReturns ?? 0);
-    claim(w, o, { reason: rng.weighted(o.isClothes ? ORDINARY_REASONS : REASONS_OTHER), truth: byRecipient ? 'gift_sent_back_by_recipient' : 'ordinary_return', at: after(w, o, b.returnAfterDays), mayDispute: false,
-      ...(byRecipient ? { buyerId: o.recipient.buyerId, by: 'recipient' } : {}) });
+    const at = after(w, o, w.timing(b.returnTiming)), { share, afterDays, refused } = b.returnFiledAgain;
+    if (byRecipient) sendBack(w, o, { at, truth: 'gift_sent_back_by_recipient', buyerId: o.recipient.buyerId, by: 'recipient' });
+    else sendBack(w, o, { at, truth: 'ordinary_return' });
+    if (!byRecipient && rng.chance(share)) fileReturn(w, o, { reason: reasonFor(w, o), at: at + w.days(afterDays), truth: 'filed_again_by_mistake', refused });
   }
   if (spec.strangerReturns) for (let n = w.count(spec.strangerReturns.count); n > 0; n--) {
-    const real = rng.chance(spec.strangerReturns.ofRealOrder), o = rng.pick(buyer.orders);
-    claim(w, o, { reason: rng.pick(['NOT_RECEIVED', 'CHANGED_MIND', 'ARRIVED_DAMAGED', 'DEFECTIVE']), truth: 'filed_by_stranger', by: 'stranger', at: after(w, o, [0.5, 24]), mayDispute: false, orderId: real ? null : inventedNumber(w, o) });
+    const real = rng.chance(spec.strangerReturns.ofRealOrder), o = rng.pick(buyer.orders.filter(x => x.by === 'buyer'));
+    fileReturn(w, o, { reason: rng.pick(['NOT_RECEIVED', 'CHANGED_MIND', 'ARRIVED_DAMAGED', 'DEFECTIVE']), truth: 'filed_by_stranger', by: 'stranger', at: after(w, o, [0.5, 24]), orderId: real ? null : inventedNumber(w, o) });
   }
 }
 
@@ -198,6 +248,7 @@ function live(w, buyer, friends) {
  * @returns {{ seed, version, now: string, tables: { [table]: object[] }, down: { [buyerId]: string[] }, truth: { buyers, orders, returns, disputes } }} frozen.
  *   tables: rows as db_ops gives them, oldest first. down: tables that cannot be read for this buyer; part of what is on record.
  *   truth: buyers [{ buyerId, group, fraud, setId, inPayments }]; fraud is about the account, so a buyer whom a stranger named is honest.
+ *   orders [{ transactionId, orderId, buyerId, by: 'buyer'|'thief', fate }]; the refunds and chargebacks among the transactions are no orders.
  *   setId: accounts of one household, card, home or ring.
  */
 export function planBuyers({ seed, purpose }) {
@@ -216,7 +267,7 @@ export function planBuyers({ seed, purpose }) {
     down: w.down,
     truth: {
       ...w.truth, buyers: buyers.map(b => ({ buyerId: b.buyerId, group: b.group, fraud: b.spec.fraud, setId: b.setId, inPayments: b.inPayments })),
-      orders: buyers.flatMap(b => b.orders.map(o => ({ transactionId: o.transactionId, orderId: o.orderId, buyerId: b.buyerId, fate: o.blocked ? 'blocked' : o.fate }))),
+      orders: buyers.flatMap(b => b.orders.map(o => ({ transactionId: o.transactionId, orderId: o.orderId, buyerId: b.buyerId, by: o.by, fate: o.blocked ? 'blocked' : o.fate }))),
     },
   });
 }
