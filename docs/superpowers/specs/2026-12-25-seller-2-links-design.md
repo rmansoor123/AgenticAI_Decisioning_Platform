@@ -1,6 +1,6 @@
 # Seller risk S2: identity and links — design
 
-Status: direction chosen by the user ("keep building 1-4", 2026-12-25). Builds on S1 (honest signals) and on the branch `fix/onboarding-three-bugs`.
+Status: direction chosen by the user ("keep building 1-4", 2026-12-25). Builds on S1 (honest signals) and on the onboarding fixes (PR #6).
 
 ## Why
 A banned seller who comes back with a new name is invisible today. S1 looks only at equal e-mail, phone, tax id and business name in the raw rows, at sign-up, one step deep. The graph service (`services/graph`) counts any connection and knows nothing of identity: a shared office looks like a ring. Bank accounts, documents and addresses are never compared.
@@ -34,7 +34,7 @@ Values are normalised (case, spaces, punctuation; phone digits; e-mail without `
 
 **Fingerprints:** HMAC-SHA-256 with the key that Payments uses, under its own prefix `seller-link:v1:<kind>:`. Without the key the part is off and says so. No raw value in the table, logs, events or answers.
 
-**Table** `seller_fingerprints` (migration 034): `(seller_id, kind, fingerprint, first_seen_at, last_seen_at, simulated)`, key `(seller_id, kind, fingerprint)`, index `(kind, fingerprint)`. Old fingerprints stay when a seller changes details: that is how a returning seller is noticed. Simulated and real sellers are never linked with each other.
+**Table** `seller_fingerprints` (migration 034): `(seller_id, kind, fingerprint, first_seen_at, last_seen_at, ended_at, simulated)`, key `(seller_id, kind, fingerprint)`, index `(kind, fingerprint, simulated)`. `ended_at` marks details that a seller has removed. Old fingerprints stay when a seller changes details: that is how a returning seller is noticed. Simulated and real sellers are never linked with each other.
 
 **A link** is one other seller plus the shared kinds.
 - strong link: one strong kind, or two different medium kinds
@@ -46,7 +46,7 @@ Values are normalised (case, spaces, punctuation; phone digits; e-mail without `
 
 **Linked to a blocked seller:** status BLOCKED or the mark `blockedBefore`, over a strong link in one step that shares at least one strong kind = `linked_to_blocked`. A note only, `near_blocked`: a strong link of two medium kinds (relatives, accountants), a possible link, two strong links in a row, or a strong-kind value shared by a crowd with a blocked seller in it (so that junk sign-ups cannot hide a link). Who blocked and why stays with that seller and is not copied.
 
-**When:** after onboarding and after a profile change, beside the process, never waited for, time limit 5 s, errors logged without values. Stored as `data.linkAssessment` by one conditional statement, as in S1, and hidden from prompts and callers in the same way.
+**When:** fingerprints when a sign-up starts; fingerprints and links after onboarding and after a profile change, beside the process, never waited for, time limit 5 s, errors logged without values. Stored as `data.linkAssessment` by one conditional statement, as in S1, and hidden from prompts and callers in the same way.
 
 **Existing sellers:** `npm run seller:link-backfill -- --dry-run` counts, `--apply` writes; the controller runs it, only with the user's approval.
 
@@ -61,4 +61,4 @@ Reported with intervals: returning banned sellers found, ring members found, hon
 ## Risks
 - Guilt by association: hence one step, strong kinds only, wording, no automatic effect.
 - The key: whoever holds it can test guesses; it stays in `.env`, and fingerprints never leave the server.
-- Deleting a seller deletes its fingerprints.
+- Whoever deletes a seller has to delete its fingerprints (`deleteFingerprints`); no code deletes sellers today. Fingerprints of a seller who is gone are ignored and counted as `missing`.

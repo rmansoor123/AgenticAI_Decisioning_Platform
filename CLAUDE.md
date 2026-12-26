@@ -2598,7 +2598,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Honest decision `seller-honest-v2`:** v1 plus `linked_to_blocked` sends to a person. v1 stays for old rows. Stored decisions are not made again; they say when the links were read.
 - **Existing sellers:** `npm run seller:link-backfill -- --dry-run | --apply` (numbers only, may be repeated). Run it after migration 034 and whenever sellers were written past the routes (`seed.js`, `/test/connections`, by hand). Until then new assessments say how many sellers were not compared. A new `PAYMENTS_HASH_KEY` makes all fingerprints new. **Whoever deletes a seller calls `deleteFingerprints`;** no code deletes sellers today.
 - **Page:** "Linked sellers" on `/risk-profiles?seller=<id>` (`linked-view.js`, `LinkedSellers.jsx`), block status read live.
-- **Measurement** (`npm run seller:links-measure`; report `evaluation/seller-risk/links/reports/seller-links-v1-5301-5306.json`, run once on `2074c46`, 2,700 simulated sellers, 95 % intervals):
+- **Measurement** (`npm run seller:links-measure`; report `evaluation/seller-risk/links/reports/seller-links-v1-5301-5306.json`, run once on `2074c46`, 2,700 simulated sellers, 95 % intervals; `links/store.js` and `seller-risk/assess.js` changed afterwards, so those two hashes differ, while kinds, fingerprints, rules, groups and simulator are the measured ones):
 
   | | found or linked | target |
   |---|---|---|
