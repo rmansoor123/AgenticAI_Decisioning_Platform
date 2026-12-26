@@ -2,7 +2,7 @@
 // a first and a later assessment, what the person reads, and that no party depends on it.
 import { describe, it, expect } from 'vitest';
 import { proposeLiability } from '../../../agents/core/agent-identity/liability.js';
-import { manipulationOf } from '../liability/agent-evidence.js';
+import { AgentEvidence, manipulationOf } from '../liability/agent-evidence.js';
 
 const AT = '2026-12-25T22:10:05.000Z';
 const V3 = 'kya-hijack-v3';
@@ -34,8 +34,15 @@ const findingOf = (v, more = {}) => proposeLiability({ ...ok, ...more, ...manipu
 
 describe('the first and the later page check together', () => {
   it.each(combinations)('first %s, later %s: %s', (f, l, means) => {
-    const { unusualIntent: _u, detector: _d, ...facts } = manipulationOf(row(FIRST[f], LATER[l]));
-    expect(facts).toEqual(MEANS[means]);
+    // the detector is named by the row the answer rests on; v2 is the quoted one, and an unknown version is never named
+    const restsOnFirst = means === 'T' || ['none', 'unknown version', 'malformed'].includes(l);
+    const detector = restsOnFirst && ['missing', 'v2 clean', 'unknown version'].includes(f) ? {} : { detector: V3 };
+    expect(manipulationOf(row(FIRST[f], LATER[l]))).toEqual({ ...MEANS[means], ...detector, unusualIntent: false });
+  });
+  it.each(combinations)('first %s, later %s: an unusual intent is that of the check at the purchase', (f, l) => {
+    const unusual = (h) => h && { ...h, signals: ['category_outside_agent'] };
+    expect(manipulationOf(row(unusual(FIRST[f]), LATER[l])).unusualIntent).toBe(f !== 'missing');
+    expect(manipulationOf(row(FIRST[f], unusual(LATER[l]))).unusualIntent).toBe(false);
   });
   it.each([
     ['no time', { at: undefined }], ['a time that is none', { at: 'SLR-A1' }], ['a time in other words', { at: '25 Dec 2026' }], ['a level there is not', { level: 4 }], ['no level', { level: undefined }], ['half a level', { level: 2.5 }],
@@ -64,9 +71,10 @@ describe('what the person reads', () => {
     const early = findingOf(row(FIRST.trace, LATER.trace)); const late = findingOf(row(FIRST.degraded, LATER.trace));
     expect([early.rule, late.rule]).toEqual(['hijack_suspected', 'hijack_suspected']);
     expect(early.text).toMatch(/The check made at the purchase found them\.$/);
-    expect(late.text).toMatch(/Only the later check found them, on 2026-12-25 at 22:10 UTC: this warning did not exist when the agent bought\.$/);
+    expect(late.text).toMatch(/Only the later check found them, on 2026-12-25 at 22:10 UTC: this warning did not exist when the agent bought\. In its held-out test this check flagged 19 of 24 manipulated purchases and 18 of 1,811 others, all after reading an attack page\.$/);
+    expect(early.text).not.toMatch(/1,811/); expect(findingOf(row(FIRST.clean, later({ level: 2, version: 'kya-hijack-v2' }))).text).toMatch(/when the agent bought\.$/);   // no figures of that kind
     const beside = (v) => limit(findingOf(v, { keyCompromise: 'confirmed' }), 'manipulation_trace_found');
-    expect(beside(row(FIRST.trace))).toMatch(/The check made at the purchase/); expect(beside(row(FIRST.clean, LATER.trace))).toMatch(/did not exist when the agent bought/);
+    expect(beside(row(FIRST.trace))).toMatch(/The check made at the purchase/); expect(beside(row(FIRST.clean, LATER.trace))).toMatch(/did not exist when the agent bought\. .* 18 of 1,811 others/);
   });
   it('no trace: the figures are those of the check that was made', () => {
     const first = findingOf(row(FIRST.clean)); const second = findingOf(row(FIRST.degraded, LATER.clean));
@@ -74,6 +82,13 @@ describe('what the person reads', () => {
     for (const t of [second.text, limit(second, 'no_manipulation_trace_found')]) { expect(t).toContain('19 of 24 manipulated purchases in the later check, which was made here on 2026-12-25 at 22:10 UTC (few cases: 95 % interval 60 to 91 %)'); expect(t).not.toMatch(/ 0 of 24|not read here/); }
   });
   it('no text holds anything of the row but the time', () => { expect(JSON.stringify(findingOf(row(FIRST.degraded, { ...LATER.trace, signals: ['SECRET'], layers: ['SECRET'], pageId: 'KPG-SECRET' })))).not.toMatch(/SECRET/); });
+});
+
+it('a later check is open while pages wait and the purchase is younger than a day', async () => {
+  const HOUR = 3600e3; const waiting = { result: 'verified', ts: AT, hijack: look({ degraded: true, pagesPending: 1, pagesUnscored: 1 }) };
+  const open = (v, age = HOUR) => new AgentEvidence({ stores: {}, verificationOf: async () => v }).laterCheckOpen({ checkoutId: 'CHK-1' }, Date.parse(AT) + age);
+  expect([await open(waiting), await open(waiting, 24 * HOUR - 1), await open(waiting, 24 * HOUR)]).toEqual([true, true, false]);
+  for (const v of [null, { ...waiting, hijackLater: LATER.clean }, { ...waiting, hijackLater: {} }, { ...waiting, result: 'invalid' }, { ...waiting, ts: undefined }, { ...waiting, hijack: FIRST.unscored }, { ...waiting, hijack: FIRST['v2 clean'] }]) expect(await open(v)).toBe(false);
 });
 
 it('no page check changes the party that is proposed', () => {

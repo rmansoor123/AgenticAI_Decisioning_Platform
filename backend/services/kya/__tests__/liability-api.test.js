@@ -132,6 +132,19 @@ describe('what is shown', () => {
     expect(shown.proposal.limits.map(l => l.code)).not.toContain('manipulation_trace_found'); expect(shown.present.limits.map(l => l.code)).toContain('manipulation_trace_found');
     w.facts[decided.disputeId] = new Error('SECRET'); expect(await detail(decided)).toMatchObject({ evidence: 'not_read', present: null });
   });
+  it('a later page check after the money was taken: the case cannot be reopened, but the recovery can be reversed', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); await w.deposit(100); await w.confirm(d); await w.recover(d);
+    w.facts[d.disputeId] = { ...OUTSIDE, keyCompromise: 'suspected' }; await w.svc.sweep();
+    expect(await w.row(d)).toMatchObject({ status: 'recovered', attention: 'inputs_changed' });
+    await expect(w.svc.reopen({ ...(await w.at(d)), reasonCode: 'new_evidence', reviewer: { reviewerId: 'caz' } })).rejects.toMatchObject({ code: 'not_reopenable' });
+    await w.reverse(d); expect(await w.row(d)).toMatchObject({ status: 'reversed', attention: null });
+    await w.svc.reopen({ ...(await w.at(d)), reasonCode: 'recovery_reversed', reviewer: { reviewerId: 'caz' } }); expect((await w.row(d)).status).toBe('proposed');
+  });
+  it('a later check that is still open is said, outside what the digests are made of; not known when it cannot be read', async () => {
+    const d = w.dispute(1); await w.svc.sweep(); const before = await w.row(d); const seen = async () => (await get(`/liability/${idOf(d)}`)).body.data;
+    for (const [answer, shown] of [[async () => true, true], [async () => false, false], [async () => { throw new Error('SECRET'); }, null]]) { w.svc.evidence.laterCheckOpen = answer; expect(await seen()).toMatchObject({ laterCheckOpen: shown, evidence: 'same' }); }
+    await w.svc.sweep(); expect(await w.row(d)).toEqual(before);
+  });
   it('a started recovery: whether its debit is in the ledger, null when that cannot be read, and the operator it is taken from', async () => {
     const detail = async (x) => (await get(`/liability/${idOf(x)}`)).body.data;
     const d = w.dispute(1); await w.svc.sweep(); await w.deposit(100); expect((await detail(d)).debitPosted).toBe(false); await w.confirm(d);

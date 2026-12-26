@@ -2513,9 +2513,11 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - A later row that cannot be read finds nothing and prevents "no trace found".
   - The text quotes the figure of the check it rests on: 0 of 24 at the purchase, 19 of 24 in the later check (60 to 91 %).
   - An open case is suggested again by the next sweep, and by a confirmation, which is then refused with `proposal_changed`. The sweep skips cases of simulator runs that are older than the gateway process. **A confirmed or recovered case never changes by itself:** it gets the flag `inputs_changed`, and its page shows the present answer beside the stored one. No money is taken for a flagged confirmation until the case is reopened and confirmed again by two reviewers. This can also happen once to cases confirmed before this change.
+  - A confirmed case whose evidence changes through the later check needs two reviewers again before money moves, also when the later check is clean.
 - **Known limits:**
   - A page over 2,000 tokens in one piece is never scored (`too_many_tokens`) and never counts as checked. Hindi, Greek or Japanese pages can reach this below 2,500 characters.
   - One gateway only: queue, waiting checkouts and page locks live in the process.
+  - Measured on 2026-12-25 on this machine: while the lab scores 40 pages (27 s), its `/classify` takes 181 ms (median) and up to 2.2 s instead of 23 ms (limit 5 s).
   - Pages that make a batch fail can delay the queue: the scanner halves batches to find them and waits between attempts.
 - **Spent:** the calibration pages, the held-out pages (`hijack-library/held_out.json`, for reading only) and seeds 3801–3806. **Do not run `kya:hijack-calibrate` or `kya:hijack-held-out` again.** A changed detector needs new texts and new seeds. The held-out report pins its files by hash.
 - **UI and API:** `/kya/verifications` shows both assessments and the figures of both reports; the K2 section has the fields.

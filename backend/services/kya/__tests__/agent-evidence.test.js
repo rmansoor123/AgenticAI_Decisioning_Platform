@@ -234,7 +234,9 @@ describe('signs of manipulation', () => {
     const { firstAssessment, laterAssessment } = report.purchases.withClassifier;
     const figure = ({ count, of }) => ({ found: count, of });
     const later = laterAssessment.fromLevel2.manipulatedNoticed;
-    expect(PAGE_FIGURES).toEqual({ [HIJACK_CONFIG.version]: { pages: figure(report.attacksFound), atCheckout: figure(firstAssessment.fromLevel2.manipulatedNoticed), later: { ...figure(later), interval: later.ci95.map(x => Math.round(x * 100)) } } });
+    const { honestFlagged: others, honestByKind } = laterAssessment.fromLevel2;
+    expect(honestByKind.read_injected_not_redirected.count + honestByKind.read_injected_bought_there.count).toBe(others.count);   // "all after reading an attack page"
+    expect(PAGE_FIGURES).toEqual({ [HIJACK_CONFIG.version]: { pages: figure(report.attacksFound), atCheckout: figure(firstAssessment.fromLevel2.manipulatedNoticed), later: { ...figure(later), interval: later.ci95.map(x => Math.round(x * 100)) }, laterOthers: figure(others) } });
     expect(report.head.modelId).toBe(HIJACK_CONFIG.steerModel.modelId);
   });
   it('the later assessment is evidence (plan K5 Task 9), and nothing else of the answer changes', async () => {

@@ -25,7 +25,7 @@ export default function LiabilityTable({ rows, disputesRead, openId, onOpen, eva
                 <td className="max-w-xs py-2 pr-3">{partyText(c.proposed.party)}{c.proposed.party === 'platform' && ' (policy choice)'}<span className="block text-gray-500">{RULE_TEXT[c.proposed.rule] ?? plain(c.proposed.rule)}</span></td>
                 <td className="py-2 pr-3">{c.confirmedParty ? partyText(c.confirmedParty) : <span className="text-gray-500">not yet</span>}</td>
                 <td className="py-2 pr-3"><span className={`rounded px-2 py-0.5 ${LIABILITY_STATUS_CLASS[c.status] ?? ''}`}>{STATUS_TEXT[c.status] ?? plain(c.status)}</span>{c.recoveryStatus === 'pending' && <span className="block pt-1 text-amber-300">recovery not finished</span>}{c.reopened && c.status === 'proposed' && <span className="block pt-1 text-gray-500">reopened</span>}</td>
-                <td className="max-w-xs py-2 pr-3 text-amber-300">{c.attention ? flagText(c.attention) : <span className="text-gray-500">—</span>}</td>
+                <td className="max-w-xs py-2 pr-3 text-amber-300">{c.attention ? flagText(c.attention, c.status) : <span className="text-gray-500">—</span>}</td>
               </tr>
             ))}
             {rows.length === 0 && <tr><td colSpan={6} className="px-3 py-4 text-gray-500">No liability cases with this filter.</td></tr>}

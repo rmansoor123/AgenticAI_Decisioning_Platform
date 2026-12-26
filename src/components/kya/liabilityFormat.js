@@ -112,6 +112,8 @@ export function confirmBlocks(c) {
   if (!c.dispute) return c.reopened && debitLanded(c) ? [] : [`${NO_DISPUTE}, so nobody can be confirmed for it.`]
   return c.evidence === 'not_read' ? [NOT_READ] : []
 }
+/** Beside the suggestion, so that nobody confirms too early. */
+export const LATER_CHECK_OPEN_TEXT = 'The later page check of this purchase has not been made yet, and it can still add a warning. It comes within 24 hours of the purchase or not at all.'
 /** Above the answer on evidence that has changed since, for example by a later page check. */
 export const PRESENT_TEXT = 'The rules on the evidence as it is now. This changes nothing that a person decided.'
 /** Changed evidence is no block: the click is what makes the suggestion again when nothing else does. */
@@ -179,7 +181,9 @@ export function historyText(h) {
   const detail = [h.party && partyText(h.party), h.reasonCode && plain(h.reasonCode), h.code && plain(h.code)].filter(Boolean).join(', ')
   return `${fmtTime(h.at)} · ${STEP[h.action] ?? plain(h.action)}${detail ? ` (${detail})` : ''} · by ${h.by === 'system' ? 'the system' : h.by}`
 }
-export const flagText = (code) => codeText(code)
+/** Changed evidence after the money was taken: a recovered case cannot be reopened, only its recovery reversed. */
+const CHANGED_AFTER_RECOVERY = 'The evidence changed after the confirmation. The money was already taken; reverse the recovery if it was wrong.'
+export const flagText = (code, status) => (code === 'inputs_changed' && status === 'recovered' ? CHANGED_AFTER_RECOVERY : codeText(code))
 
 // ---- answers of the server
 export const confirmResult = (party, r) => (r?.pendingSecondReview

@@ -13,6 +13,7 @@ import { MANDATE_CODES } from '../../../agents/core/agent-identity/verification.
 import { classOf, isKnownCode, trustResultOf } from '../../../agents/core/agent-identity/reason-codes.js';
 import { LIABILITY_RULES, OUTSIDE_MANDATE_CODES, POLICY_CHOICE_CODES } from '../../../agents/core/agent-identity/liability.js';
 import { HIJACK_CONFIG } from '../hijack.js';
+import { LATER_WINDOW_MS } from '../later-assessment.js';
 import { mandateIdFor, requestIdOfCheckout } from '../ids.js';
 import { REQUEST_ID_RE } from '../constants.js';
 
@@ -262,6 +263,12 @@ export class AgentEvidence {
       agent_requests: reservationId ? (await this.stores.requests.listWhere('reservationId', reservationId)).length : null,
       charged_account: f.compared.account
     };
+  }
+
+  /** Whether the later page check of this purchase can still come. For the reader only: it is no evidence, so it is not in the facts. */
+  async laterCheckOpen({ checkoutId }, nowMs) {
+    const v = await this.verificationOf(checkoutId);
+    return v?.result === 'verified' && v.hijack?.pagesPending > 0 && !v.hijackLater && nowMs - Date.parse(v.ts) < LATER_WINDOW_MS;
   }
 
   /** -> { facts, refs }: the input of proposeLiability, and the ids of the rows it came from (kept apart from the facts). */
