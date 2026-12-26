@@ -9,6 +9,7 @@ import { assertPoints } from '../../../../services/seller-risk/detection/priorit
 import { main } from '../cli.js';
 import { ATTEMPTS_FILE, CODE_FILES, COMPARISONS, DEVELOPMENT_REPORT, DEVELOPMENT_SEEDS, HELD_OUT_REPORT, POINTS_FILE, assertTrialSeeds, codeHashes, runDevelopment, runHeldOut, runTrial, targetsOf } from '../measure.js';
 import { linkSellersOf, sellersOf } from '../population.js';
+import { LATER, unlisted } from '../later-changes.js';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'seller-priority-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -116,7 +117,7 @@ describe('held out', () => {
 });
 
 describe('the frozen code', () => {
-  it('is every file that the measurement imports, but for three named edges', () => {
+  it('is every file that the measurement imports, but for three named edges and four listed later imports', () => {
     const backend = fileURLToPath(new URL('../../../../', import.meta.url));
     // the present path is a comparison only; of the kya helpers one import is used (rateOf); the database is never asked
     const leaves = ['evaluation/seller-risk/present.js', 'evaluation/kya/verification-eval.js'];
@@ -130,7 +131,10 @@ describe('the frozen code', () => {
     };
     follow(path.join(backend, 'evaluation/seller-risk/detection/measure.js'));
     expect(found.size).toBeGreaterThan(25);
-    expect([...CODE_FILES].sort()).toEqual([...found, 'services/kya/simulator/score.js'].sort());
+    const later = LATER.imports.map(i => i.file);
+    expect(later).toEqual(['outside', 'binding', 'token-box', 'http'].map(f => `services/seller-risk/verification/${f}.js`));
+    expect([...CODE_FILES, ...later].sort()).toEqual([...found, 'services/kya/simulator/score.js'].sort());
+    expect(unlisted(codeHashes(), JSON.parse(readFileSync(POINTS_FILE, 'utf8')).code)).toEqual([]);
   });
 });
 

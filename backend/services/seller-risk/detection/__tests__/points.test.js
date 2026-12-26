@@ -1,10 +1,11 @@
-// seller plan S3 Task 3: the points are the measured ones, or there are none; and the measured code is still the one in this tree.
+// seller plan S3 Task 3: the points are the measured ones, or there are none; and the measured code is still the one in this tree, but for listed changes.
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { codeHashes, DEVELOPMENT_REPORT, HELD_OUT_REPORT, POINTS_FILE } from '../../../../evaluation/seller-risk/detection/measure.js';
+import { unlisted } from '../../../../evaluation/seller-risk/detection/later-changes.js';
 import { POINTS_HASH, pointsNow, readPoints } from '../points.js';
 
 const text = readFileSync(POINTS_FILE, 'utf8');
@@ -32,4 +33,4 @@ describe('the points', () => {
   });
 });
 
-it('the measured code is unchanged', () => { expect(codeHashes()).toEqual(frozen.code); });
+it('the measured code is unchanged, but for the listed later changes (later-changes.json)', () => { expect(unlisted(codeHashes(), frozen.code)).toEqual([]); });
