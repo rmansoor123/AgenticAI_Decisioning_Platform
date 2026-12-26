@@ -32,10 +32,15 @@ describe('fingerprintsOf', () => {
     const two = fingerprintsOf({ country: 'US', businessRegistrationNumber: '5049817', registrationNumber: '504 9817' }, { key });
     expect(two).toHaveLength(1);
   });
-  it('is empty without a usable key', () => {
-    for (const k of [undefined, null, '', 'short', 'z'.repeat(64), 5, {}, Buffer.from(key, 'hex')]) expect(fingerprintsOf(SELLER, { key: k })).toEqual([]);
-    expect(fingerprintsOf(SELLER)).toEqual([]);
-    expect(fingerprintsOf(SELLER, null)).toEqual([]);
+  it('is null without a usable key, also when there is nothing to compare', () => {
+    for (const seller of [SELLER, {}, null]) {
+      for (const k of [undefined, null, '', 'short', 'z'.repeat(64), `${key}a1`, 5, {}, Buffer.from(key, 'hex')]) expect(fingerprintsOf(seller, { key: k })).toBe(null);
+      expect(fingerprintsOf(seller)).toBe(null);
+      expect(fingerprintsOf(seller, null)).toBe(null);
+    }
+  });
+  it('is empty with a key when no detail can be compared', () => {
+    for (const s of [{}, { country: 'US', kycVerified: true }, { taxId: 'n/a' }, { taxId: '94-83*****' }]) expect(fingerprintsOf(s, { key })).toEqual([]);
   });
   it('is empty for something that is no seller', () => {
     for (const s of [undefined, null, '', 'x', 5, true, [], [SELLER], () => SELLER]) expect(fingerprintsOf(s, { key })).toEqual([]);

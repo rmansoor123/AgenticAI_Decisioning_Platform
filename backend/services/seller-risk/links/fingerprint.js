@@ -13,11 +13,12 @@ const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 /**
  * @param {object} seller the data as stated
  * @param {{ key?: string }} options key: `secret` of resolvePaymentsHashKey (services/payments/hash-key.js)
- * @returns {{ kind: string, fingerprint: string }[]} sorted by kind and fingerprint; empty without a valid key
+ * @returns {{ kind: string, fingerprint: string }[] | null} sorted by kind and fingerprint; empty when the seller has no comparable
+ *   detail, null when the key is missing or malformed, so that "switched off" never reads as "nothing to compare"
  */
 export function fingerprintsOf(seller, options) {
   const key = options?.key;
-  if (typeof key !== 'string' || !HASH_SECRET_RE.test(key)) return [];
+  if (typeof key !== 'string' || !HASH_SECRET_RE.test(key)) return null;
   const secret = Buffer.from(key, 'hex');
   return detailsOf(seller)
     .map(({ kind, value }) => ({ kind, fingerprint: PREFIX + toLetters(createHmac('sha256', secret).update(`seller-link:v1:${kind}:${value}`).digest('hex').slice(0, 32)) }))
