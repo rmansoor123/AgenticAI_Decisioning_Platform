@@ -39,6 +39,7 @@ import { getThresholdManager } from './threshold-manager.js';
 import { getPolicyEngine } from './policy-engine.js';
 import { getEvalTracker } from './eval-tracker.js';
 import { inPrivateScope } from './private-scope.js';
+import { AgentRuns } from './run-state.js';
 import { withoutHonestAssessment } from '../../shared/common/seller-view.js';
 import { getPromptRegistry } from './prompt-registry.js';
 import { getConfidenceCalibrator } from './confidence-calibrator.js';
@@ -103,8 +104,12 @@ function withCleanSeller(value) {
   return sellerData === value?.sellerData ? value : { ...value, sellerData };
 }
 
+/** Traces and checkpoints are kept under this id: the time alone is the same for runs that start together. */
+const newTraceId = (agentId) => `TRACE-${agentId}-${Date.now().toString(36)}-${uuidv4().slice(0, 8)}`;
+
 export class BaseAgent {
   constructor(config) {
+    this._runs = new AgentRuns();   // state of the runs; behind the accessors below
     this.agentId = config.agentId || `AGENT-${uuidv4().slice(0, 8).toUpperCase()}`;
     this.name = config.name;
     this.role = config.role;
@@ -167,6 +172,21 @@ export class BaseAgent {
     this.reasoningCheckpoint = null;
     this.agentJudge = null;
   }
+
+  // Parallel runs share the agent object, so these read and write the state of the surrounding run (run-state.js).
+  get currentChain() { return this._runs.current.chain; }
+  set currentChain(v) { this._runs.current.chain = v; }
+  get _replanCount() { return this._runs.current.replanCount; }
+  set _replanCount(v) { this._runs.current.replanCount = v; }
+  get _investigationRound() { return this._runs.current.investigationRound; }
+  set _investigationRound(v) { this._runs.current.investigationRound = v; }
+  get _correlationId() { return this._runs.current.correlationId; }
+  set _correlationId(v) { this._runs.current.correlationId = v; }
+  // What the outside reads: about all active runs together.
+  get status() { return this._runs.statusNow; }
+  set status(v) { this._runs.status = v; }
+  get currentTask() { return this._runs.taskNow; }
+  set currentTask(v) { this._runs.task = v; }
 
   /**
    * Lazy async initialization of factory-based services.
@@ -246,6 +266,10 @@ export class BaseAgent {
   // Core reasoning loop - "Think, Act, Observe"
   // Supports both linear TPAOR flow and graph-based routing.
   async reason(input, context = {}) {
+    return this._runs.start(() => this._reason(input, context));
+  }
+
+  async _reason(input, context) {
     // One object stays one object: the quarantine (safety prepareInput) replaces context.input only when it is the input itself.
     const cleanInput = withCleanSeller(input);
     const cleanContextInput = context?.input === input ? cleanInput : withCleanSeller(context?.input);
@@ -348,7 +372,7 @@ export class BaseAgent {
       }
 
     // Start trace for this reasoning session
-    const traceId = `TRACE-${this.agentId}-${Date.now().toString(36)}`;
+    const traceId = newTraceId(this.agentId);
     this.traceCollector.startTrace(traceId, this.agentId, input);
     thought.traceId = traceId;
     const reasonStartTime = Date.now();
@@ -1068,7 +1092,7 @@ export class BaseAgent {
    */
   async _reasonWithGraph(input, context) {
     const graph = this.getReasoningGraph();
-    const traceId = `TRACE-${this.agentId}-${Date.now().toString(36)}`;
+    const traceId = newTraceId(this.agentId);
     this.traceCollector.startTrace(traceId, this.agentId, input);
     const reasonStartTime = Date.now();
 
