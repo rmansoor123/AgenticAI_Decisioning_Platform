@@ -265,10 +265,11 @@ export class AgentEvidence {
     };
   }
 
-  /** Whether the later page check of this purchase can still come. For the reader only: it is no evidence, so it is not in the facts. */
+  /** Whether the later page check of this purchase can still come and change the finding: a trace found at the
+   *  purchase stands. For the reader only: it is no evidence, so it is not in the facts. */
   async laterCheckOpen({ checkoutId }, nowMs) {
     const v = await this.verificationOf(checkoutId);
-    return v?.result === 'verified' && v.hijack?.pagesPending > 0 && !v.hijackLater && nowMs - Date.parse(v.ts) < LATER_WINDOW_MS;
+    return v?.result === 'verified' && v.hijack?.pagesPending > 0 && !(v.hijack.level >= HIJACK_LEVEL_MIN) && !v.hijackLater && nowMs - Date.parse(v.ts) < LATER_WINDOW_MS;
   }
 
   /** -> { facts, refs }: the input of proposeLiability, and the ids of the rows it came from (kept apart from the facts). */

@@ -88,7 +88,8 @@ it('a later check is open while pages wait and the purchase is younger than a da
   const HOUR = 3600e3; const waiting = { result: 'verified', ts: AT, hijack: look({ degraded: true, pagesPending: 1, pagesUnscored: 1 }) };
   const open = (v, age = HOUR) => new AgentEvidence({ stores: {}, verificationOf: async () => v }).laterCheckOpen({ checkoutId: 'CHK-1' }, Date.parse(AT) + age);
   expect([await open(waiting), await open(waiting, 24 * HOUR - 1), await open(waiting, 24 * HOUR)]).toEqual([true, true, false]);
-  for (const v of [null, { ...waiting, hijackLater: LATER.clean }, { ...waiting, hijackLater: {} }, { ...waiting, result: 'invalid' }, { ...waiting, ts: undefined }, { ...waiting, hijack: FIRST.unscored }, { ...waiting, hijack: FIRST['v2 clean'] }]) expect(await open(v)).toBe(false);
+  expect(await open({ ...waiting, hijack: { ...waiting.hijack, level: 1 } })).toBe(true);   // no trace yet
+  for (const v of [null, { ...waiting, hijackLater: LATER.clean }, { ...waiting, hijackLater: {} }, { ...waiting, result: 'invalid' }, { ...waiting, ts: undefined }, { ...waiting, hijack: { ...waiting.hijack, level: 2 } }, { ...waiting, hijack: { ...waiting.hijack, level: 3 } }, { ...waiting, hijack: FIRST.unscored }, { ...waiting, hijack: FIRST['v2 clean'] }]) expect(await open(v)).toBe(false);
 });
 
 it('no page check changes the party that is proposed', () => {
