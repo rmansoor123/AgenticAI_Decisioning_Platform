@@ -198,9 +198,37 @@ describe('what a screening is worth', () => {
     expect(names(await run(SELLER, answer({})))).toEqual(['WATCHLIST_CLEAR']);
   });
 
+  it('a strong match is never approved, by the model or by the reflection', async () => {
+    const strong = [[{ ...SELLER, accountHolderName: 'Zoran Maldovic' }], [SELLER, answer({ sanctionsMatch: true })], [SELLER, answer({ pepMatch: true })]];
+    for (const [seller, over] of strong) {
+      Object.assign(script, { decision: APPROVE, reflection: null });
+      const r = await run(seller, over);
+      expect(names(r)).toEqual(['WATCHLIST_MATCH']);
+      expect(r.decision).toMatchObject({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'screening', reason: expect.stringContaining('sanctions') });
+      script.reflection = { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.9, concerns: ['a namesake'] };
+      for (const action of ['APPROVE', 'REVIEW', 'REJECT']) {
+        script.decision = { action, confidence: 0.6, reason: 'r' };
+        expect((await run(seller, over)).action).toBe('REVIEW');
+      }
+      Object.assign(script, { decision: { action: 'REJECT', confidence: 0.9, reason: 'listed' }, reflection: null });
+      expect((await run(seller, over)).action).toBe('REJECT');
+    }
+  });
+
+  it('a listed name with accents is found without them', async () => {
+    const ACCENTED = 'Żórán Máłđóvíč';
+    expect(screenName(ACCENTED).matches).toEqual([]);
+    const r = await run({ ...SELLER, accountHolderName: ACCENTED });
+    expect([names(r), r.action]).toEqual([['WATCHLIST_MATCH'], 'REVIEW']);
+    const scored = async (latinTopScore, data = {}) => names(await run(SELLER, answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size: 19000 }, latinTopScore, readable: true })));
+    expect([await scored(0.849), await scored(0.85), await scored(0.949), await scored(0.95)]).toEqual([['WATCHLIST_CLEAR'], ['WATCHLIST_POSSIBLE_MATCH'], ['WATCHLIST_POSSIBLE_MATCH'], ['WATCHLIST_MATCH']]);
+    expect(await scored(0.97, { sanctionsMatch: true, matches: [{ score: 0.9 }] })).toEqual(['WATCHLIST_MATCH']);
+    for (const missing of [undefined, null, NaN, '0']) expect(await scored(missing)).toEqual(['WATCHLIST_NOT_SCREENED']);
+  });
+
   it('several screenings count once: the worst match, else the one that worked', async () => {
     const agent = new SellerOnboardingAgent();
-    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size }, readable: true } });
+    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size }, latinTopScore: 0, readable: true } });
     const factors = (...evidence) => agent.analyzeOnboardingEvidence(evidence).map(f => f.factor);
     expect(factors(e(false), e(true, {}), e(true, {}))).toEqual(['WATCHLIST_CLEAR']);
     expect(factors(e(true, {}), e(true, { sanctionsMatch: true, matches: [{ score: 0.9 }] }))).toEqual(['WATCHLIST_POSSIBLE_MATCH']);
@@ -260,6 +288,21 @@ describe('check_duplicates', () => {
     // the id of the run is missing, that of the data is there
     script.sellers = [STORED, OTHER];
     expect((await lookup(STORED, {}, undefined)).found).toEqual(['SLR-2']);
+  });
+
+  it('only stated values can be equal', async () => {
+    const KEYS = ['email', 'phone', 'businessName', 'taxId'];
+    for (const mine of [undefined, null, '', '  ']) {
+      for (const theirs of [undefined, null, '', '  ']) {
+        script.sellers = [{ sellerId: 'SLR-2', ...Object.fromEntries(KEYS.map(k => [k, theirs])) }];
+        expect(await lookup({ accountHolderName: 'Ann', ...Object.fromEntries(KEYS.map(k => [k, mine])) })).toEqual({ found: [], counted: 0 });
+      }
+    }
+    for (const [key, type] of [['email', 'EMAIL'], ['phone', 'PHONE'], ['businessName', 'BUSINESS_NAME'], ['taxId', 'TAX_ID']]) {
+      script.sellers = [{ sellerId: 'SLR-2', [key]: SELLER[key] }];
+      const { data } = await new SellerOnboardingAgent().tools.get('check_duplicates').handler({ [key]: SELLER[key] });
+      expect(data.duplicates.map(d => [d.sellerId, d.matchType])).toEqual([['SLR-2', type]]);
+    }
   });
 
   it('a call without any seller data does not take the id of the model', () => {

@@ -59,6 +59,7 @@ export const isTooLong = ({ name, businessName }) => [name, businessName].some(n
 
 /** The list reports names from 0.85, where about every fifth ordinary name "matches"; from here on it is the name itself. */
 const STRONG_MATCH = 0.95;
+const WEAK_MATCH = 0.85;
 export const NOT_SCREENED = Object.freeze({ factor: 'WATCHLIST_NOT_SCREENED', severity: 'MEDIUM', score: 20 });
 /** From the worst to the least: a match of any call counts, and a call that worked makes up for one that did not. The two open ones get the
  *  20 points of the other medium factors: they say that something is not known, not that the seller is bad. */
@@ -69,18 +70,25 @@ const FACTORS = [
   NOT_SCREENED,
 ];
 const [MATCH, POSSIBLE, CLEAR] = FACTORS;
-const OPEN = [NOT_SCREENED.factor, POSSIBLE.factor];
+const HOLDS = {
+  [MATCH.factor]: 'The screening reports a match on a sanctions or watch list: a person has to look at it',
+  [POSSIBLE.factor]: 'The name is similar to one on the sanctions list: a person has to compare them',
+  [NOT_SCREENED.factor]: 'The sanctions screening did not take place or could not read a name: a person has to do it',
+};
 
 function readScreening({ success, data, provenance }) {
   if (!success || !data) return NOT_SCREENED;
-  const local = data.source === 'ofac-local';
-  if (data.sanctionsMatch || data.pepMatch) {
-    const scores = Array.isArray(data.matches) ? data.matches.map(m => m?.score) : [];
-    const weak = local && !data.pepMatch && scores.length > 0 && scores.every(s => Number.isFinite(s) && s < STRONG_MATCH);
-    return weak ? POSSIBLE : MATCH;
+  if (data.source !== 'ofac-local') {
+    if (data.sanctionsMatch || data.pepMatch) return MATCH;
+    return data.source === 'simulation' ? NOT_SCREENED : CLEAR;   // a paid provider names no source
   }
-  if (local) return hasName(data) && provenance?.list?.size > 0 && provenance.readable === true ? CLEAR : NOT_SCREENED;
-  return data.source === 'simulation' ? NOT_SCREENED : CLEAR;   // a paid provider names no source
+  // the answer lists names as they were written; latinTopScore is the best score without their accents
+  const latin = provenance?.latinTopScore;
+  const listed = Array.isArray(data.matches) ? data.matches.map(m => m?.score) : [];
+  if (data.pepMatch || latin >= STRONG_MATCH) return MATCH;
+  if (data.sanctionsMatch) return listed.length > 0 && listed.every(s => Number.isFinite(s) && s < STRONG_MATCH) ? POSSIBLE : MATCH;
+  if (latin >= WEAK_MATCH) return POSSIBLE;
+  return hasName(data) && provenance?.list?.size > 0 && provenance.readable === true && Number.isFinite(latin) ? CLEAR : NOT_SCREENED;
 }
 
 /** One factor for all screenings of a run; null when there was none. */
@@ -90,9 +98,14 @@ export function screeningFactor(evidence) {
   return factor ? { ...factor } : null;
 }
 
-/** Why a run with these factors must not be approved without a person; null when the screening does not stand in the way. */
-export function openScreening(factors) {
-  const open = (factors ?? []).find(f => OPEN.includes(f.factor));
-  if (!open) return null;
-  return open.factor === NOT_SCREENED.factor ? 'The sanctions screening did not take place or could not read a name: a person has to do it' : 'The name is similar to one on the sanctions list: a person has to compare them';
+/** Why a run with these factors must not be approved without a person; null when the screening was clear. */
+export function screeningHold(factors) {
+  return HOLDS[(factors ?? []).find(f => Object.hasOwn(HOLDS, f.factor))?.factor] ?? null;
+}
+
+const DUPLICATE_KEYS = { email: 'EMAIL', phone: 'PHONE', businessName: 'BUSINESS_NAME', taxId: 'TAX_ID' };
+/** In what the stored seller equals this one, or null. Two missing values are not equal. */
+export function duplicateType(seller, stored) {
+  const key = Object.keys(DUPLICATE_KEYS).find(k => isStated(seller[k]) && stored[k] === seller[k]);
+  return key ? DUPLICATE_KEYS[key] : null;
 }

@@ -41,7 +41,7 @@ import { createToolExecutor } from '../core/tool-executor.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { changeDecision } from '../core/decision-shape.js';
-import { aboutSeller, hasName, isTooLong, NOT_SCREENED, openScreening, screeningFactor } from './onboarding-checks.js';
+import { aboutSeller, duplicateType, hasName, isTooLong, NOT_SCREENED, screeningFactor, screeningHold } from './onboarding-checks.js';
 
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
@@ -479,19 +479,14 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Check for duplicate sellers
     this.registerTool('check_duplicates', 'Check for duplicate or related seller accounts', async (params) => {
-      const { ownSellerId, email, phone, businessName, taxId } = params;
+      const { ownSellerId } = params;
 
       // Check database for similar sellers. The seller's own row is stored before the evaluation and is no duplicate; the key of the
       // row counts before the id inside it, which the seller sent.
       const isOwn = (row) => ownSellerId !== undefined && ownSellerId !== null && String(row.seller_id ?? row.data?.sellerId) === String(ownSellerId);
       const allSellers = (await db_ops.getAll('sellers', 10000, 0) || []).filter(row => !isOwn(row)).map(s => s.data);
 
-      const duplicates = allSellers.filter(s => {
-        return s.email === email ||
-          s.phone === phone ||
-          s.businessName === businessName ||
-          (taxId && s.taxId === taxId);
-      });
+      const duplicates = allSellers.filter(s => duplicateType(params, s) !== null);
 
       return {
         success: true,
@@ -500,9 +495,7 @@ export class SellerOnboardingAgent extends BaseAgent {
           duplicates: duplicates.map(s => ({
             sellerId: s.sellerId,
             businessName: s.businessName,
-            matchType: s.email === email ? 'EMAIL' :
-              s.phone === phone ? 'PHONE' :
-                s.businessName === businessName ? 'BUSINESS_NAME' : 'TAX_ID',
+            matchType: duplicateType(params, s),
             status: s.status,
             riskTier: s.riskTier
           })),
@@ -933,9 +926,9 @@ export class SellerOnboardingAgent extends BaseAgent {
   // Override reflect: the critique cannot approve what only a person may approve
   async reflect(observation, actions, input, context) {
     const reflection = await super.reflect(observation, actions, input, context);
-    const open = openScreening(observation?.riskFactors);
-    if (!open || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
-    const concerns = [...reflection.concerns, open];
+    const hold = screeningHold(observation?.riskFactors);
+    if (!hold || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
+    const concerns = [...reflection.concerns, hold];
     if (observation.decision?.action === 'REVIEW') return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
     return { ...reflection, revisedAction: 'REVIEW', revisedConfidence: null, concerns };
   }
@@ -1262,11 +1255,11 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
-  /** The decision of the model or, without one, of the rules; an open screening is never approved. 0.75 is what the rules give a REVIEW. */
+  /** The decision of the model or, without one, of the rules; a screening that is not clear is never approved. 0.75 is what the rules give a REVIEW. */
   async generateOnboardingDecision(risk, factors) {
     const decision = await this.proposeOnboardingDecision(risk, factors);
-    const open = openScreening(factors);
-    return open && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', { by: 'screening', reason: open, confidence: 0.75 }) : decision;
+    const hold = screeningHold(factors);
+    return hold && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', { by: 'screening', reason: hold, confidence: 0.75 }) : decision;
   }
 
   async proposeOnboardingDecision(risk, factors) {
