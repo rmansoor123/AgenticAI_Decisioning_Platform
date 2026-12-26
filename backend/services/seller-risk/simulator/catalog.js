@@ -2,8 +2,8 @@
 // Task 4). Everything is invented: surnames, streets, banks and business words are made up, e-mail domains end in .example, phone
 // numbers come from ranges kept free for fiction, internet addresses from the range for benchmarks (198.18.0.0/15), and bank codes
 // begin with 99, 099 or ZZZZ (the US gives out no number that begins with 99; for the other countries this is not checked). Countries without a phone range for fiction use North American 555-01xx numbers.
-// NEVER SEND ONE OF THESE SELLERS TO AN OUTSIDE SERVICE: document and account numbers are random in a plausible format, so one could
-// belong to somebody. Ranges that are certainly not given out are used only for tax numbers (00), US national ids (9##-00-####
+// RULE FOR SENDING: invented document, tax, account and register numbers are replaced by obvious test values before anything is sent to
+// an outside service. They are random in a plausible format, so one could belong to somebody. Ranges that are certainly not given out are used only for tax numbers (00), US national ids (9##-00-####
 // is neither a social security nor a taxpayer number) and Indian national ids (they never begin with 0).
 // SHARES and RATES ARE ASSUMPTIONS, chosen so that checks help but fail in both directions. They are not findings about real
 // sellers or real providers, and a result measured with them says nothing about either.

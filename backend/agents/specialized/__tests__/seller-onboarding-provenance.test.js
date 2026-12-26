@@ -27,7 +27,7 @@ const { setSafetyRuntime } = await import('../../core/safety/index.js');
 const { AgentSafetyHooks } = await import('../../core/safety/agent-hooks.js');
 const { RefStore, QuarantinedReader } = await import('../../core/safety/containment/quarantined-reader.js');
 const { AGENT_MANIFESTS } = await import('../../core/safety/containment/capability-manifest.js');
-const { assessSeller } = await import('../../../services/seller-risk/assess.js');
+const { assessSeller, runOf } = await import('../../../services/seller-risk/assess.js');
 const { getPlatformIntegrator } = await import('../../core/platform-integrator.js');
 const { getOutcomeSimulator } = await import('../../core/outcome-simulator.js');
 const { getAgentJudge } = await import('../../core/agent-judge.js');
@@ -146,6 +146,23 @@ describe('quarantine in enforce mode', () => {
     expect(sanctions(await assess({ sellerData: { sellerId: 'SLR-1', businessName: 'Other' }, resolveRefs: (data) => hooks.refStore.resolveDeep(data).value }))).not.toContain('contradicted/list_match');
     // an expired reference, or a resolver that fails: there was an answer, about whom is not known
     for (const resolveRefs of [undefined, (data) => data, () => { throw new Error(NAME); }]) expect(sanctions(await assess({ resolveRefs }))).toContain('unknown/unavailable');
+  });
+});
+
+describe('a run that fails inside', () => {
+  it('ends like any other, but its checks are unavailable and not "not run"', async () => {
+    const agent = new SellerOnboardingAgent();
+    const called = [];
+    for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: async () => { called.push(name); return { success: true, data: { verified: true, source: 'emailrep' } }; } });
+    agent.calculateOnboardingRisk = () => { throw new Error('broken inside'); };
+    const thought = await agent.evaluateSeller('SLR-1', { businessName: 'Bluebird', email: 'a@example.com' }); // does not reject
+    expect(called.length).toBeGreaterThan(1);
+    expect(thought.actions).toHaveLength(called.length);
+    expect(thought.error).toBe('broken inside');
+    expect(thought.result).toEqual({ success: false, error: 'broken inside' });
+    const a = await assessSeller({ ...runOf(thought), sellerData: { sellerId: 'SLR-1', businessName: 'Bluebird' }, screenPerson: async () => null, findDuplicates: async () => [], now: Date.now });
+    expect(a.checks.map(c => [c.check, c.outcome, c.reason])).toEqual(['identity', 'business', 'address', 'sanctions', 'fraud_lists', 'bank', 'credit', 'email', 'ip']
+      .flatMap(c => (c === 'sanctions' ? [[c, 'unknown', 'not_provided'], [c, 'unknown', 'unavailable']] : [[c, 'unknown', 'unavailable']])));
   });
 });
 

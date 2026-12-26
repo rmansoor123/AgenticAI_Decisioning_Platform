@@ -12,6 +12,8 @@ const PERSON_FORMS = ['SOLETRADER', 'SOLEPROPRIETOR', 'SOLEPROPRIETORSHIP', 'IND
 const DUPLICATE_KINDS = ['email', 'phone', 'taxId', 'businessName'];
 const DUPLICATE_LIMIT = 100;
 const SHOWN_DUPLICATES = 20;
+/** The screening compares letter by letter on the main thread: a name of 50,000 characters blocks it for half a minute. */
+const MAX_NAME = 200;
 
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
 const asText = (v) => (isText(v) || Number.isFinite(v) ? String(v).trim() : null);
@@ -53,6 +55,8 @@ function readable(data, resolveRefs) {
 }
 
 const personOf = (seller) => [seller.name, seller.accountHolderName].find(isText) ?? null;
+/** The onboarding forms call it businessRegistrationNumber, the tools registrationNumber. */
+const registerNumberOf = (seller) => asText(seller.businessRegistrationNumber) ?? asText(seller.registrationNumber);
 
 /** What the seller stated: listed, never a confirmation. isCompany is a claim too: only a stated sole trader is none. */
 function claimsOf(seller) {
@@ -62,18 +66,23 @@ function claimsOf(seller) {
 
 /** Two names are asked about: the person (here, on the local list) and the business (by the agent). The onboarding forms send no person
  *  to the agent; "no person screened" of its result is therefore answered by the screening here. */
-async function sanctionsOf(found, seller, context, screenPerson, limitMs) {
+async function screenedPerson(seller, context, screenPerson, limitMs) {
   const person = personOf(seller);
-  const own = person ? await withLimit(() => screenPerson(person), limitMs).then(r => fromToolResult('sanctions', r, context), () => unknownResult('sanctions', 'unavailable')) : unknownResult('sanctions', 'not_provided');
+  if (!person) return unknownResult('sanctions', 'not_provided');
+  if (person.length > MAX_NAME) return unknownResult('sanctions', 'not_supported');
+  const own = await withLimit(() => screenPerson(person), limitMs).then(r => fromToolResult('sanctions', r, context), () => unknownResult('sanctions', 'unavailable'));
   // a null or odd answer names no source; for the reader that is the same as no answer
-  const results = [own.reason === 'not_supported' && own.source === null ? unknownResult('sanctions', 'unavailable') : own];
+  return own.reason === 'not_supported' && own.source === null ? unknownResult('sanctions', 'unavailable') : own;
+}
+async function sanctionsOf(found, seller, context, screenPerson, limitMs, noEvidence) {
+  const results = [await screenedPerson(seller, context, screenPerson, limitMs)];
   let businessScreened = false;
   for (const { data, result } of found) {
     const business = bare(seller.businessName);
     if (['confirmed/not_listed', 'unknown/not_provided'].includes(`${result.outcome}/${result.reason}`)) businessScreened ||= business !== null && [bare(data?.businessName), bare(data?.name)].includes(business);
     else results.push(result);
   }
-  if (context.request.isCompany && !businessScreened && results.length === 1) results.push(unknownResult('sanctions', isText(seller.businessName) ? 'not_run' : 'not_provided'));
+  if (context.request.isCompany && !businessScreened && results.length === 1) results.push(unknownResult('sanctions', isText(seller.businessName) ? noEvidence : 'not_provided'));
   return results;
 }
 
@@ -117,15 +126,25 @@ function duplicatesOf(rows, seller) {
   return { status: 'done', count: counted.length, weakCount: counted.filter(d => d.weak).length, more: sellers.length > DUPLICATE_LIMIT, sellers: counted.slice(0, SHOWN_DUPLICATES) };
 }
 
+/** What the assessment takes of an agent run. reason() does not reject when something breaks inside: it answers { error, result:
+ *  { success: false, error } }, without evidence, although checks may have run by then. */
+export function runOf(agentResult) {
+  const result = agentResult?.result;
+  return { evidence: result?.evidence, runFailed: Boolean(agentResult?.error || result?.error) || result?.success === false || !Array.isArray(result?.evidence) };
+}
+
 /**
  * @param {object} input sellerData: as the agent saw it; evidence: `result.evidence` of the run, every call of every round
  *   ({ source: tool, data, success, provenance? }); screenPerson(name): a local screening; findDuplicates(sellerData): rows of
- *   other sellers; now: clock in ms; resolveRefs(data): a copy of the data with the references of the safety hooks resolved.
+ *   other sellers; now: clock in ms; resolveRefs(data): a copy of the data with the references of the safety hooks resolved;
+ *   runFailed: then a check without evidence is unavailable, because nobody knows whether it ran.
  */
-export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, resolveRefs = (data) => data, limitMs = LIMIT_MS }) {
+export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, runFailed = false, resolveRefs = (data) => data, limitMs = LIMIT_MS }) {
   const seller = sellerData ?? {};
   const claims = claimsOf(seller);
-  const context = { request: { registrationNumber: asText(seller.registrationNumber), country: asText(seller.country), businessName: asText(seller.businessName), isCompany: claims.isCompany } };
+  const context = { request: { registrationNumber: registerNumberOf(seller), country: asText(seller.country), businessName: asText(seller.businessName), isCompany: claims.isCompany } };
+
+  const noEvidence = runFailed ? 'unavailable' : 'not_run';
 
   const found = Object.fromEntries(CHECKS.map(c => [c, []]));
   for (const item of Array.isArray(evidence) ? evidence : []) {
@@ -139,12 +158,12 @@ export async function assessSeller({ sellerData, evidence, screenPerson, findDup
   }
 
   const [sanctions, duplicates] = await Promise.all([
-    sanctionsOf(found.sanctions, seller, context, screenPerson, limitMs),
+    sanctionsOf(found.sanctions, seller, context, screenPerson, limitMs, noEvidence),
     withLimit(() => findDuplicates(seller), limitMs).then(rows => duplicatesOf(rows, seller)).catch(() => ({ status: 'unavailable', count: 0, weakCount: 0, more: false, sellers: [] })),
   ]);
   const checks = once(CHECKS.flatMap(c => {
     if (c === 'sanctions') return sanctions;
-    return found[c].length > 0 ? found[c].map(f => f.result) : [unknownResult(c, 'not_run')];
+    return found[c].length > 0 ? found[c].map(f => f.result) : [unknownResult(c, noEvidence)];
   }));
 
   const { version, action, reasons, missing, contradicted, notes, simulated } = honestDecision({ checks, isCompany: claims.isCompany });

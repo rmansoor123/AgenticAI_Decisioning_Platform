@@ -1,7 +1,8 @@
 // seller plan S1 Task 3: the honest assessment of one agent run. The sanctions list is invented (the cache file is stubbed); the tools
 // and the adapter are the real ones, the database is a stub.
 import { describe, it, expect, vi, beforeAll } from 'vitest';
-import { assessSeller, duplicateFinder } from '../assess.js';
+import { assessSeller, duplicateFinder, runOf } from '../assess.js';
+import { honestAssessmentView } from '../view.js';
 import { screenWatchlistFree, verifyBankAccountFree, verifyIdentityDeterministic } from '../../../agents/tools/free-apis.js';
 import { initOFACScreening } from '../../../agents/tools/ofac-screening.js';
 
@@ -85,7 +86,59 @@ describe('assessSeller', () => {
   });
 });
 
+describe('the register number', () => {
+  const { registrationNumber: _own, ...FORM } = SELLER;
+  const business = async (over, entry) => of(await assess({ sellerData: { ...FORM, ...over }, evidence: [register(entry)] }), 'business');
+  it('counts under the name that the onboarding forms use, and under the one of the tools', async () => {
+    expect(await business({ businessRegistrationNumber: '00102498' })).toEqual(['confirmed/registered']);
+    expect(await business({ businessRegistrationNumber: '001 024-98', registrationNumber: '' })).toEqual(['confirmed/registered']);
+    expect(await business({ businessRegistrationNumber: ' ', registrationNumber: '00102498' })).toEqual(['confirmed/registered']);
+    expect(await business({ businessRegistrationNumber: 102498, registrationNumber: undefined }, { companyNumber: '102498' })).toEqual(['confirmed/registered']);
+  });
+  it('another one confirms nothing, and none is missing information', async () => {
+    expect(await business({ businessRegistrationNumber: '999' })).toEqual(['unknown/unavailable']);
+    // two different ones: the one of the form
+    expect(await business({ businessRegistrationNumber: '999', registrationNumber: '00102498' })).toEqual(['unknown/unavailable']);
+    expect(await business({})).toEqual(['unknown/not_provided']);
+  });
+});
+
+describe('a run that failed', () => {
+  const failed = (evidence, over = {}) => assess({ ...runOf({ error: 'llm down', actions: [{}], result: { success: false, error: 'llm down', ...(evidence && { evidence }) } }), ...over });
+  it('checks without evidence are unavailable, never "not run"', async () => {
+    const a = await failed();
+    for (const c of ['identity', 'business', 'address', 'fraud_lists', 'bank', 'credit', 'email', 'ip']) expect(of(a, c)).toEqual(['unknown/unavailable']);
+    // the person was screened here; the business by nobody
+    expect(of(a, 'sanctions')).toEqual(['confirmed/not_listed', 'unknown/unavailable']);
+    expect(a).toMatchObject({ version: 'seller-honest-v1', action: 'REVIEW', reasons: ['required_check_missing'] });
+    expect(JSON.stringify(a)).not.toMatch(/not_run|llm/);
+    expect(honestAssessmentView({ honestAssessment: JSON.parse(JSON.stringify(a)) }).honest).toMatchObject({ action: 'REVIEW', missing: a.missing });
+  });
+  it('evidence that there is still counts', async () => {
+    const a = await failed([register()]);
+    expect([of(a, 'business'), of(a, 'bank')]).toEqual([['confirmed/registered'], ['unknown/unavailable']]);
+  });
+  it('is told by an error, by success false, or by no evidence at all', () => {
+    const evidence = [];
+    expect(runOf({ result: { success: true, evidence } })).toEqual({ evidence, runFailed: false });
+    expect(runOf({ result: { evidence } }).runFailed).toBe(false);
+    for (const r of [undefined, null, {}, { result: null }, { result: { success: true } }, { error: 'x', result: { evidence } }, { result: { error: 'x', evidence } }, { result: { success: false, evidence } }]) expect(runOf(r).runFailed).toBe(true);
+  });
+});
+
 describe('sanctions of the person and the company', () => {
+  it('a name of more than 200 characters is not screened, and unknown', async () => {
+    const asked = vi.fn(screenPerson);
+    const holder = (n) => ({ ...SELLER, accountHolderName: 'Ann '.repeat(n / 4) });
+    for (const sellerData of [holder(204), holder(50000), { ...SELLER, name: 'x'.repeat(201) }]) {
+      const a = await assess({ screenPerson: asked, evidence: [await screened()], sellerData });
+      expect(of(a, 'sanctions')).toEqual(['unknown/not_supported']);
+      expect(a).toMatchObject({ action: 'REVIEW', missing: expect.arrayContaining([{ check: 'sanctions', reason: 'not_supported' }]) });
+    }
+    expect(asked).not.toHaveBeenCalled();
+    await assess({ screenPerson: asked, sellerData: holder(200) });
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
   it('screens the person, by name or else by account holder', async () => {
     const asked = vi.fn(screenPerson);
     await assess({ screenPerson: asked });

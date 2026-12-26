@@ -126,7 +126,7 @@ describe('genuine rows are always readable', () => {
     const screening = (names, score) => ({ success: true, data: { ...names, sanctionsMatch: score >= 0.85, matches: score >= 0.85 ? [{ score }] : [], source: 'ofac-local', screenedAt: AT }, provenance: { list: { size: 19000, downloadedAt: AT }, latinTopScore: score } });
     for (const { plan } of plans) {
       for (const [i, { sellerData: d }] of plan.sellers.entries()) {
-        const sellerData = { ...d, registrationNumber: d.businessRegistrationNumber, ...(i % 3 === 0 && { businessType: 'individual' }), ...(i % 4 === 0 && { kycVerified: true }) };
+        const sellerData = { ...d, ...(i % 3 === 0 && { businessType: 'individual' }), ...(i % 4 === 0 && { kycVerified: true }) };
         const call = (source, result) => ({ source, ...result });
         const evidence = [
           call('verify_identity', i % 4 === 0 ? { success: true, data: { verified: true, source: 'pre-qualified' } } : await verifyIdentityDeterministic(d)), call('verify_bank_account', await verifyBankAccountFree(d)),
@@ -141,7 +141,7 @@ describe('genuine rows are always readable', () => {
         seen.add(`company ${honest.claims.isCompany}`).add(`simulated ${honest.simulated}`);
       }
     }
-    expect([...seen]).toEqual(expect.arrayContaining(['company true', 'company false', 'simulated true', 'simulated false', 'unknown/weak_match', 'contradicted/list_match', 'contradicted/hosting_network', 'unknown/claim_only', 'unknown/format_only', 'unknown/not_run', 'unknown/simulated_source']));
+    expect([...seen]).toEqual(expect.arrayContaining(['company true', 'company false', 'simulated true', 'simulated false', 'unknown/weak_match', 'contradicted/list_match', 'contradicted/hosting_network', 'unknown/claim_only', 'unknown/format_only', 'unknown/not_run', 'unknown/simulated_source', 'confirmed/registered', 'contradicted/register_inactive']));
   });
 
   it('with the results of the simulated provider', () => {

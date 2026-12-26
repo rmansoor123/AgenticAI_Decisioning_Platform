@@ -8,7 +8,7 @@ import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
 import { recordHonestAssessment } from '../../seller-risk/record.js';
-import { duplicateFinder } from '../../seller-risk/assess.js';
+import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
 import { honestAssessmentView } from '../../seller-risk/view.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
@@ -275,7 +275,7 @@ router.post('/sellers', async (req, res) => {
 
         // Beside the decision, which is stored and announced by now: nobody waits for this and it never throws.
         void recordHonestAssessment({
-          db: db_ops, sellerId, sellerData, evidence: agentResult.result?.evidence, evaluatedAt: riskAssessment.evaluatedAt,
+          db: db_ops, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
           resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });

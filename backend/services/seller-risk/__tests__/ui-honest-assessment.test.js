@@ -90,6 +90,20 @@ describe('the section', () => {
   });
 });
 
+describe('what counts and what is needed', () => {
+  const NOT_COUNTED = 'These statements came with the application. None of them counts as a confirmation.';
+  it('says that a statement confirms nothing, when there is one', async () => {
+    expect(await open(view(MIXED))).toContain(NOT_COUNTED);
+    await page.unmount(); server.restore();
+    expect(await open(view(MIXED, { claims: { ...CLAIMS, kycVerified: false } }))).not.toContain(NOT_COUNTED);
+  });
+  it('says whether the seller is treated as a company or as a sole trader', async () => {
+    expect(await open(view(MIXED))).toContain('The seller is treated as a company: the check of the business register is needed.');
+    await page.unmount(); server.restore();
+    expect(await open(view(MIXED, { ...honestDecision({ checks: MIXED, isCompany: false }), claims: { ...CLAIMS, isCompany: false } }))).toContain('The seller is treated as a sole trader, as stated: the check of the business register is not needed.');
+  });
+});
+
 describe('without an assessment', () => {
   it('a seller from before', async () => {
     const t = await open({ status: 'ACTIVE', present: PRESENT, honest: null });

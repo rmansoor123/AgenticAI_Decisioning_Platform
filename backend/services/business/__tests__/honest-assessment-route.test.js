@@ -105,6 +105,18 @@ describe('POST /sellers', () => {
     expect(ops.at(-1)).toBe('run');
   });
 
+  it('a run that failed inside is recorded as unavailable, with the register number of the form', async () => {
+    const failedRun = async () => ({ error: 'llm down', actions: [{ action: { type: 'verify_email' }, result: { success: true, data: {} } }], result: { success: false, error: 'llm down' }, chainOfThought: null });
+    const { honest, visible } = await play('real', { agent: failedRun });
+    expect(visible.stored.onboardingRiskAssessment.decision).toBe('REVIEW'); // as before
+    expect(honest.missing.map(m => m.reason)).not.toContain('not_run');
+    expect(honest.checks.filter(c => c.check !== 'sanctions').every(c => c.outcome === 'unknown' && c.reason === 'unavailable')).toBe(true);
+    const at = new Date(NOW).toISOString();
+    const found = [{ source: 'verify_business', success: true, data: { source: 'opencorporates', verifiedAt: at }, provenance: { asAnswered: { companyNumber: '00102498', jurisdiction: 'gb', status: 'Active', inactive: false } } }];
+    const run = await play('real', { agent: answer('APPROVE', { evidence: found }), body: { ...BODY, businessRegistrationNumber: '00102498' } });
+    expect(run.honest.checks).toContainEqual(expect.objectContaining({ check: 'business', outcome: 'confirmed', reason: 'registered' }));
+  });
+
   it('a status set while it worked stays, also when the write ends late', async () => {
     let release;
     const late = new Promise(r => { release = r; });
