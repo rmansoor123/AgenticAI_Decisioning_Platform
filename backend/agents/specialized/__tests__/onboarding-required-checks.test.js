@@ -186,10 +186,10 @@ describe('a seller who gave no details', () => {
       for (const tools of [{}, PROVIDER]) {
         const bank = await run({ seller: { ...SELLER, accountNumber: none }, tools });   // the routing number alone is there
         expect(bank.thought.result.riskFactors).toContainEqual({ factor: NONE[1], ...held });
-        expect(bank.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No usable account number was given: a person has to look at it or ask for it' });
+        expect(bank.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'The account number is missing or was not accepted: a person has to look at it or ask for it' });
         const id = await run({ seller: { ...SELLER, documentNumber: none }, tools });
         expect(id.thought.result.riskFactors).toContainEqual({ factor: NONE[0], ...held });
-        expect(id.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No usable document number was given: a person has to look at it or ask for it' });
+        expect(id.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'The document number is missing or was not accepted: a person has to look at it or ask for it' });
       }
     });
   }
@@ -231,9 +231,26 @@ describe('a seller who gave no details', () => {
   it('an account number that the seller typed masked is not complete', async () => {
     for (const accountNumber of ['****5678', '*2345678', '1234****', '\u2022\u2022\u2022\u20225678', '####5678', 'XXXX5678']) {
       const r = await run({ seller: { ...SELLER, accountNumber } });
-      expect([accountNumber, r.open, r.action, r.decision.reason]).toEqual([accountNumber, [NONE[1]], 'REVIEW', 'No usable account number was given: a person has to look at it or ask for it']);
+      expect([accountNumber, r.open, r.action, r.decision.reason]).toEqual([accountNumber, [NONE[1]], 'REVIEW', 'The account number is missing or was not accepted: a person has to look at it or ask for it']);
     }
     expect(numbersGiven({ documentNumber: 'DOE**MJ501P1' }).documentNumber).toBe(true);
+  });
+
+  // The format check takes "XXXX5678" for a number, because X is a letter.
+  it('a document number with four X or more in a row is masked; one with fewer can be real', async () => {
+    for (const documentNumber of ['XXXX5678', 'XXXXX6789', 'xxxx-5678', 'XXX-XX-6789', '12XXXX78', 'AXXXXX678', '\uff38\uff38\uff38\uff385678']) {
+      const r = await run({ seller: { ...SELLER, documentNumber } });
+      expect([documentNumber, r.open, r.action, r.decision.reason]).toEqual([documentNumber, [NONE[0]], 'REVIEW', 'The document number is missing or was not accepted: a person has to look at it or ask for it']);
+      expect(r.factors).not.toContain('ID_FORMAT_VALID');
+    }
+    for (const documentNumber of ['X1234567', 'XX1234567', 'XXX123456', 'C01X00T47', '1X2X3X4X5', 'WDLXXX123D4E']) expect([documentNumber, (await run({ seller: { ...SELLER, documentNumber } })).open]).toEqual([documentNumber, []]);
+  });
+
+  it('a document number without a digit was given, and the reason does not deny it', async () => {
+    for (const documentNumber of ['ABCDEFGHJ', 'L0JKLMNPR']) {
+      const r = await run({ seller: { ...SELLER, documentNumber } });
+      expect([r.open, r.decision.reason]).toEqual([[NONE[0]], 'The document number is missing or was not accepted: a person has to look at it or ask for it']);
+    }
   });
 
   it('every number that a document or an account can have is given', () => {
@@ -341,8 +358,8 @@ describe('the reason', () => {
     expect(hold(NONE[0])).toEqual({ by: 'missing_check', reason: 'The identity check gave no answer about this seller: a person has to do it' });
     expect(hold(NONE[1])).toEqual({ by: 'missing_check', reason: 'The bank account check gave no answer about this seller: a person has to do it' });
     expect(hold(...NONE)).toEqual({ by: 'missing_check', reason: 'The identity check and the bank account check gave no answer about this seller: a person has to do them' });
-    expect(hold(...NONE.map(missing)).reason).toBe('No usable document number and no usable account number were given: a person has to look at them or ask for them');
-    expect(hold(NONE[0], missing(NONE[1])).reason).toBe('The identity check gave no answer about this seller: a person has to do it. No usable account number was given: a person has to look at it or ask for it');
+    expect(hold(...NONE.map(missing)).reason).toBe('The document number and the account number are missing or were not accepted: a person has to look at them or ask for them');
+    expect(hold(NONE[0], missing(NONE[1])).reason).toBe('The identity check gave no answer about this seller: a person has to do it. The account number is missing or was not accepted: a person has to look at it or ask for it');
     expect(hold('X')).toBeNull();
   });
   it('the reasons of the screening and of an earlier block come first and stay as they were', () => {
@@ -395,7 +412,7 @@ describe('containment', () => {
       expect([ref, iban.open]).toEqual([ref, []]);
       for (const blank of [' '.repeat(150), '\u200b'.repeat(150), 'none none none none none none']) {
         const r = await run({ seller: { ...SELLER, accountNumber: blank }, tools: { [BANK]: says({ verified: true }) } });
-        expect([r.open, r.decision.reason]).toEqual([[NONE[1]], 'No usable account number was given: a person has to look at it or ask for it']);
+        expect([r.open, r.decision.reason]).toEqual([[NONE[1]], 'The account number is missing or was not accepted: a person has to look at it or ask for it']);
       }
       vi.mocked(RefStore.prototype.put).mockRestore();
     }

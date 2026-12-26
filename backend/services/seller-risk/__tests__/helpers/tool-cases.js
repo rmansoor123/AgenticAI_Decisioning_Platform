@@ -1,5 +1,6 @@
 // Calls of the free onboarding tools with stubbed answers, full and with gaps. The `data` of each was recorded with the tools as they
-// were before the honest checks (3c84d06) in tool-data-before.json. One clock, one Math.random, no network.
+// were before the honest checks (3c84d06) in tool-data-before.json. One line was updated since: the pattern that the identity check names as
+// applied, when its rules changed (8b9270e). One clock, one Math.random, no network.
 const ENTRY = { name: 'BLUEBIRD LTD', company_number: '00102498', jurisdiction_code: 'gb', current_status: 'Active', inactive: false, incorporation_date: '2015-03-01', company_type: 'Ltd', opencorporates_url: 'https://opencorporates.com/companies/gb/00102498' };
 const BUSINESS = { businessName: 'Bluebird', registrationNumber: '00102498', country: 'GB', businessCategory: 'TOYS' };
 const PLACE = { address: '1 High Street', country: 'GB', addressType: 'BUSINESS' };

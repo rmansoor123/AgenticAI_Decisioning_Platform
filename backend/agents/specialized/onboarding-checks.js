@@ -150,9 +150,9 @@ export function screeningFactor(evidence) {
  *  repeats from the call. `verdicts` and `refusal` (of a provider) are the factors of an answer; a provider that was asked by one of `ids`
  *  can refuse without the number. */
 const NEEDED = {
-  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', number: 'documentNumber', details: 'no usable document number', repeats: ['documentNumber'],
+  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', number: 'documentNumber', details: 'the document number', repeats: ['documentNumber'],
     verdicts: ['ID_FORMAT_MISMATCH', 'ID_FORMAT_VALID'], refusal: 'IDENTITY_NOT_VERIFIED', ids: ['applicantId', 'documentId'] },
-  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', number: 'accountNumber', details: 'no usable account number', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'],
+  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', number: 'accountNumber', details: 'the account number', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'],
     verdicts: ['BANK_ROUTING_INVALID', 'BANK_ROUTING_VALID'], refusal: 'BANK_ACCOUNT_NOT_VERIFIED', ids: ['accessToken', 'accountId'] },
 };
 const PLANNED = { screen_watchlist: 'Every seller is screened', verify_identity: 'No approval without an identity check', verify_bank_account: 'No approval without a bank check' };
@@ -200,8 +200,11 @@ function isGiven(number) {
 }
 /** An account number that the seller typed with hidden digits ("****5678") is not complete. In a document number a * can be a real sign. */
 const isMasked = (account) => isStated(account) && (/[*•●]|#{2,}/.test(account) || X_MASK.test(plainValue(account)));
+/** In a document number: four X or more in a row. Fewer can be real, a series can begin with "XX" or "XXX". */
+const isMaskedDocument = (number) => isStated(number) && plainValue(number).includes('XXXX');
+const HIDES = { accountNumber: isMasked, documentNumber: isMaskedDocument };
 /** Which of the needed numbers the seller stated. Asked before the safety hooks: behind a reference a blank looks like a number. */
-export const numbersGiven = (seller) => Object.fromEntries(Object.values(NEEDED).map(({ number }) => [number, isGiven(seller?.[number]) && !(number === 'accountNumber' && isMasked(seller[number]))]));
+export const numbersGiven = (seller) => Object.fromEntries(Object.values(NEEDED).map(({ number }) => [number, isGiven(seller?.[number]) && !HIDES[number](seller[number])]));
 
 /**
  * The factors of a run, and one more for each needed check that no call answered about this seller. Its 20 points say that something is not
@@ -223,7 +226,7 @@ function uncheckedReason(factors) {
   const absent = open.filter(n => !n.given).map(n => n.details);
   const reasons = [];
   if (silent.length > 0) reasons.push(`${list(silent)} gave no answer about this seller: a person has to do ${silent.length > 1 ? 'them' : 'it'}`);
-  if (absent.length > 0) reasons.push(`${list(absent)} ${absent.length > 1 ? 'were given: a person has to look at them or ask for them' : 'was given: a person has to look at it or ask for it'}`);
+  if (absent.length > 0) reasons.push(`${list(absent)} ${absent.length > 1 ? 'are missing or were not accepted: a person has to look at them or ask for them' : 'is missing or was not accepted: a person has to look at it or ask for it'}`);
   return reasons.join('. ') || null;
 }
 

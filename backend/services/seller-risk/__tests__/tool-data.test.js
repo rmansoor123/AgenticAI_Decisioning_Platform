@@ -1,4 +1,5 @@
-// seller plan S1 Task 3: what the present decision reads of the free tools is byte for byte what it was before the honest checks;
+// seller plan S1 Task 3: what the present decision reads of the free tools is byte for byte what it was before the honest checks,
+// but for the pattern named by the identity check, which has other rules since 8b9270e;
 // what is new stands beside `data`, not in it.
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
@@ -33,7 +34,7 @@ async function runTools() {
 }
 
 describe('the data of the free onboarding tools', () => {
-  it('is byte for byte what it was, for every tool and answer', async () => {
+  it('is byte for byte what it was, for every tool and answer, but for the updated pattern of the identity check', async () => {
     expect(LISTED).toHaveLength(2);
     const before = JSON.parse(readFileSync(new URL('./helpers/tool-data-before.json', import.meta.url), 'utf8'));
     const now = await runTools();
