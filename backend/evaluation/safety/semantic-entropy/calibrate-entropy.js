@@ -26,6 +26,7 @@ import { SemanticEntropyEstimator } from '../../../agents/core/safety/grounding/
 import { createSafetyLabClient, createNliClient } from '../../../agents/core/safety/layers/safety-lab-client.js';
 import { ACTION_TIERS } from '../../../agents/core/safety/containment/action-tiers.js';
 import { wrapUntrusted } from '../../../agents/core/safety/layers/llm-judge-layer.js';
+import { OUT_OF_CREDIT_TEXT } from '../../../agents/core/llm-fallback.js';
 import { getCostTracker } from '../../../agents/core/cost-tracker.js';
 import { readJsonl } from '../golden/schema.js';
 import { parseFlags } from '../classifier/cli-args.js';
@@ -177,10 +178,11 @@ export async function runCalibration({ getDb, options = {}, actor = 'se-calibrat
   const gen = batches > 0
     ? await generateCases({ client, cap, batches, perClass, existing, log, costTracker, onRecords: (rows) => appendJsonl(paths.calibrationFile, rows) })
     : { records: [], stopped: null };
+  if (gen.stopped === 'no_credit') throw new Error(OUT_OF_CREDIT_TEXT);   // no report from a run that could not ask the model
   const cases = [...existing, ...gen.records];
   let nextWorstCase = 0;
   const budget = capBudget(cap, { worstCaseUsd: () => nextWorstCase });
-  const estimator = estimatorFactory({ client, nli, budget, costTracker, samples: 5, threshold: 0.5, timeoutMs: 30000 });
+  const estimator = estimatorFactory({ client, model: GEN_MODEL, nli, budget, costTracker, samples: 5, threshold: 0.5, timeoutMs: 30000 });
   const points = [];
   let excludedNonNli = 0;   // action-only (NLI down) points are a different statistic: kept out of fit/holdout, counted
   let stopped = gen.stopped;
@@ -194,6 +196,7 @@ export async function runCalibration({ getDb, options = {}, actor = 'se-calibrat
       log(`estimate failed for ${c.caseId}: ${String(err?.message || err).slice(0, 120)}`);   // its worst case stays charged
       continue;
     }
+    if (u.reason === 'no_credit') throw new Error(OUT_OF_CREDIT_TEXT);
     if (u.status === 'skipped' && u.reason === 'budget_exhausted') { stopped = 'cap'; break; }
     if (u.status !== 'ok' || typeof u.normalizedEntropy !== 'number') continue;
     if (u.method !== 'nli') { excludedNonNli++; continue; }

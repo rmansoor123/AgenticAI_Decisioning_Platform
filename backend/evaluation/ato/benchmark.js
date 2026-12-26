@@ -435,6 +435,7 @@ export async function runBenchmark({ seeds = BENCHMARK_SEEDS, configs = DEFAULT_
         const ep = await runEpisode({ plan, seed, config: c, model: modelInputs, meta, paid });
         perConfig[c].push(summarizeEpisode({ plan, db: ep.db, spendUsd: ep.spendUsd, withCampaigns: ep.withCampaigns, withModel: ep.withModel, vectorMismatch: ep.vectorMismatch, agent: ep.agent }));
         log(`[benchmark] seed ${seed} ${c} done`);
+        if (paid?.stopped === 'no_credit') throw err('openai_no_credit', `openai_no_credit: OpenAI has no credit (seed ${seed} ${c}); a benchmark never falls back to a local model: run stopped, no report written`);
         if (paid?.stopped) throw err('usd_cap_reached', `the run's USD cap ($${paid.maxUsd}) refused a paid call during seed ${seed} ${c}: run stopped, no report written`);
       }
     }

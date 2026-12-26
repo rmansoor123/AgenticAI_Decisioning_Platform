@@ -216,6 +216,14 @@ describe('fix round 1', () => {
     } finally { setSafetyRuntime(null); }
     expect(agentFactory).not.toHaveBeenCalled();
   });
+  it('no OpenAI credit stops the run with its own code; it never goes on with a local model', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ato-bench-'));
+    const agentFactory = vi.fn(async ({ onStop }) => ({
+      enqueue: (job, cb) => { onStop('no_credit'); void cb({ status: 'skipped', reason: 'stopped' }); }, stop: async () => {}, status: () => ({ done: 0, capRefused: 0, capSpentUsd: 0 })
+    }));
+    await expect(runBenchmark({ seeds: [9203, 9204], configs: ['rules_agent'], maxUsd: 0.01, episode, agentFactory, write: true, reportsDir: dir, log: () => {} })).rejects.toMatchObject({ code: 'openai_no_credit' });
+    expect(agentFactory).toHaveBeenCalledTimes(1);
+  });
   it('fix 4: the ONNX file actually scored is hashed, refused when it differs from meta.sha256, and the computed hash is recorded', async () => {
     const r = await runBenchmark({ seeds: [9205], configs: ['rules_model'], scoreVectors: allHigh, episode, log: () => {} });
     expect(r.frozen.onnxSha256).toBe(loadModelMeta().sha256);

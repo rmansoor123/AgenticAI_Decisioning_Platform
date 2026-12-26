@@ -6,8 +6,10 @@
  *  (prompt-token bound x input price + max tokens x output price) before it starts and settles to the reported usage
  *  afterwards; a failed attempt, or one without usage, stays charged at the worst case. A refused attempt throws
  *  CapReachedError, which has no `status`, so nothing retries it. Prices come from the cost tracker. Provider error
- *  text is never stored. restore() removes the wrappers. */
+ *  text is never stored. When OpenAI has no credit the run stops (onStop('no_credit')): a benchmark never falls back to a
+ *  local model. restore() removes the wrappers. */
 import { modelPricing } from '../../../agents/core/cost-tracker.js';
+import { OUT_OF_CREDIT_TEXT, isOutOfCredit } from '../../../agents/core/llm-fallback.js';
 import { promptTokenBound } from '../classifier/generate-training.js';
 
 const DEFAULT_MAX_TOKENS = 2048;
@@ -22,6 +24,7 @@ export function sanitizeProviderError(err) {
   if (err?.status !== undefined) out.status = err.status;
   if (err?.statusCode !== undefined) out.statusCode = err.statusCode;
   if (typeof err?.code === 'string' || typeof err?.code === 'number') out.code = err.code;
+  if (isOutOfCredit(err)) out.code = 'insufficient_quota';
   return out;
 }
 
@@ -30,6 +33,12 @@ export class CapReachedError extends Error {
     super('benchmark USD cap reached');
     this.name = 'CapReachedError';
   }
+}
+
+function stopWithoutCredit(err, onStop) {
+  if (!isOutOfCredit(err)) return;
+  console.error(OUT_OF_CREDIT_TEXT);
+  onStop('no_credit');
 }
 
 function pricingFor(model) {
@@ -72,6 +81,7 @@ export function capLlmClient(client, cap, { onStop = () => {} } = {}) {
         out = await original.call(client, model, temperature, system, user, options);
       } catch (err) {
         stats.failed++;
+        stopWithoutCredit(err, onStop);
         throw err instanceof CapReachedError ? err : sanitizeProviderError(err);
       }
       const inTok = Number(out?.inputTokens) || 0;
@@ -106,6 +116,7 @@ export function capOpenAIClient(openai, cap, { onStop = () => {} } = {}) {
     try {
       resp = await original.call(completions, params, opts);   // a failure keeps the worst case
     } catch (err) {
+      stopWithoutCredit(err, onStop);
       throw sanitizeProviderError(err);
     }
     const inTok = Number(resp?.usage?.prompt_tokens) || 0;

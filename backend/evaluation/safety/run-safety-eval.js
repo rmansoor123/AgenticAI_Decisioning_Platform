@@ -5,6 +5,8 @@
  * policy, per layer (ablation) and per data source, plus latency and cost.
  * Media cases (image/document) carry precomputed forensic context and a mediaRef; the bytes are attached as
  * context.media from golden/media/files.
+ * It never falls back to a local model: when OpenAI has no credit it stops and stores nothing. The judge model is stored with the run.
+ * With a local SAFETY_JUDGE_MODEL it runs only with --no-record-metrics, so its figures reach neither the promotion gates nor the history.
  * Usage: npm run eval:safety -- [--configs full,only:rules] [--limit N] [--concurrency 4] [--no-record-metrics]
  */
 import 'dotenv/config';
@@ -14,6 +16,8 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { initializeDb, getDbOps, getDbBackendType } from '../../shared/common/database-factory.js';
 import { initSafety } from '../../agents/core/safety/bootstrap.js';
+import { stopWhenOutOfCredit } from '../../agents/core/llm-fallback.js';
+import { isHostedModelName } from '../../agents/core/local-model-client.js';
 import { MARKETPLACE_PACK } from '../../services/trust-safety/policies/marketplace-pack.js';
 import { SafetyCascade } from '../../agents/core/safety/safety-cascade.js';
 import { DEFAULT_BUDGETS_MS } from '../../agents/core/safety/constants.js';
@@ -65,8 +69,13 @@ async function evaluateCase(rt, cascade, c, { forced, layerName }) {
 }
 
 async function main() {
+  const localJudge = !isHostedModelName(process.env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini');
+  if (localJudge && !process.argv.includes('--no-record-metrics')) {
+    throw new Error('SAFETY_JUDGE_MODEL names a local model. Start with SAFETY_JUDGE_MODEL=gpt-4o-mini, or add --no-record-metrics to measure the local model');
+  }
   await initializeDb();
   if (getDbBackendType() !== 'postgres') throw new Error('eval:safety requires DB_BACKEND=postgres');
+  stopWhenOutOfCredit();
   const rt = await initSafety({ getDb: getDbOps, packs: [MARKETPLACE_PACK] });
   if (!rt) throw new Error('safety runtime disabled (SAFETY_ENABLED=false)');
 
@@ -113,13 +122,15 @@ async function main() {
   const db = getDbOps();
   await db.insert('safety_eval_runs', 'run_id', runId, {
     runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(),
-    goldenSha: manifest.sha256, totalCases: cases.length, configs: summaries, costUsd, perCase
+    goldenSha: manifest.sha256, totalCases: cases.length, configs: summaries, costUsd, perCase,
+    judgeModel: installed.find(l => l.name === 'llm_judge')?.model ?? null
   });
 
   const full = summaries.full;
   if (full) {
     const f1s = Object.values(full.perPolicy).map(p => p.all.f1).filter(v => v !== null);
-    if (full.macroF1 === null) console.log('skipping agent_eval_history: full macroF1 is null');
+    if (localJudge) console.log('skipping agent_eval_history: local judge model');
+    else if (full.macroF1 === null) console.log('skipping agent_eval_history: full macroF1 is null');
     else await db.insert('agent_eval_history', 'history_id', `EVALH-SAFETY-${runId}`, {
       historyId: `EVALH-SAFETY-${runId}`, agentId: 'SAFETY_CASCADE', runId,
       windowStart: startedAt.toISOString(), windowEnd: finishedAt.toISOString(),
