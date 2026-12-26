@@ -33,6 +33,7 @@ Results on simulated pages and purchases, each measured once (95 % interval):
 | Other purchases flagged by the later assessment | 18 of 1,811; all 18 followed the reading of an attack page |
 
 - The scores arrive after the purchase. That is why nothing is noticed at the checkout.
+- In one live run on the real stack (336 purchases, 758 pages, simulated) no page failed, and the later assessment came after 2.7 minutes (median), at most 4.6. It noticed all 16 redirected purchases and flagged 9 of 320 others, 6 of which had read an attack page. That run uses practice texts, so the held-out figures above stay the result.
 - A dispute about a purchase reads both checks and says which one found something. This informs the person who decides; it names nobody by itself.
 - It is weak on French (2 of 12), Spanish (5 of 14) and long pages (4 of 12). These are few cases.
 - The new ideas are few, and their texts have another author and other lengths. They do not show that the classifier works on new attacks in general.

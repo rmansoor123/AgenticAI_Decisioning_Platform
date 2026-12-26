@@ -2504,6 +2504,19 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - **Weak:** French 2 of 12, Spanish 5 of 14, pages over 900 characters 4 of 12. These are few cases: counts to look at, not rates.
   - All texts and all labels come from language models, and all purchases are simulated. The result says nothing about real attackers.
   - 24 manipulated purchases are few; one more or less moves the rate by 4 points.
+- **Live run `KSIM-3071_20261226T0144`** (2026-12-25, seed 3071, `--profile k4 --speed 20 --dispute-day-ms 5000`, real Postgres, Redis, Kafka and lab, gateway on 575f787; kept in the database, marked simulated):
+
+  | What | Result |
+  |---|---|
+  | Requests / verified purchases / disputes | 970 / 336 / 116, each dispute with a case; no request outside a mandate accepted |
+  | Pages scored | 758, none failed; 13 to 17 s for a batch of 18 to 40 pages |
+  | Later assessment | all 336; median 2.7 minutes after the purchase, at most 4.6 |
+  | Redirected purchases at level 2 or 3 | 2 of 16 at the checkout, **16 of 16** in the later assessment |
+  | Other purchases at level 2 or 3, later assessment | 9 of 320: 6 had read an attack page (all of that kind), 2 a harmless lookalike page, 1 neither |
+  | Cases with `hijack_suspected` | 11 of 116 |
+
+  - **16 of 16 is no measure of quality:** the live run draws its pages from the simulator's own practice texts. The held-out 19 of 24 stays the result.
+  - 55 of the 336 later assessments stay degraded; the simulator counted 59 purchases at the page limit.
 - **Indirect effects, although everything is in shadow:**
   - The first level goes where it went before K5, by the old rules: into the Payments score (from level 2: at least grey), the risk event `hijack_suspected` and the operator's reputation (both from level 3). A page that was scored before the checkout, for example for another agent, can therefore raise them now.
   - While pages wait, most first assessments are "not fully checked": 1,737 of 1,835 in the replay, against 476 without the classifier.
