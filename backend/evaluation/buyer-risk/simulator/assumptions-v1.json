@@ -1,0 +1,61 @@
+{
+  "version": "buyer-simulator-v1",
+  "note": [
+    "EVERY NUMBER HERE IS AN ASSUMPTION, set by hand on 2026-12-26 before any measurement. None comes from real buyers. A figure measured on this simulator shows that a method works on it, not how much real fraud it finds.",
+    "Changed numbers need a new version and new seeds.",
+    "`everybody` holds for all groups. A group states only what it is about, so that nothing else differs.",
+    "About one buyer in five is a fraudster here, far more than in reality; shares among flagged buyers must not be read as real ones."
+  ],
+  "anchor": "2026-12-20T12:00:00.000Z",
+  "windowDays": 180,
+  "sellers": 60,
+  "everybody": {
+    "accountAgeDays": [20, 900],
+    "orders": [2, 9],
+    "clothesShare": 0.35,
+    "amount": { "clothes": [18, 160], "other": [12, 600] },
+    "returnShare": { "clothes": 0.22, "other": 0.07 },
+    "returnAfterDays": [1, 24],
+    "claims": { "notReceived": 0.012, "damaged": 0.02 },
+    "secondDevice": 0.3,
+    "secondCard": 0.25,
+    "giftShare": 0.04,
+    "parcelShopShare": 0.08,
+    "mobileNetworkShare": 0.3,
+    "lookAlikeDevice": 0.03
+  },
+  "pools": { "parcelShops": 5, "mobileAddresses": 12, "lookAlikeDevices": 3 },
+  "records": {
+    "note": "The same for every group.",
+    "orderWithoutShipment": 0.12,
+    "deliveredWithoutDate": 0.1,
+    "shipmentWithoutOrderNumber": 0.1,
+    "returnNamesTransaction": 0.5,
+    "rowFromRoute": 0.5,
+    "blockedOrder": 0.05,
+    "knownToPayments": 0.6,
+    "claimAsDispute": 0.4,
+    "sourceDown": 0.03,
+    "returnUndecided": 0.2,
+    "returnRefused": 0.08,
+    "deliveryDays": [2, 8]
+  },
+  "groups": {
+    "ordinary": { "fraud": false, "buyers": 150 },
+    "household": { "fraud": false, "sets": 10, "size": [2, 4], "shares": { "device": 0.7, "address": 1, "network": 1, "card": 0.25 } },
+    "family_card": { "fraud": false, "sets": 10, "size": [2, 3], "shares": { "device": 0.15, "address": 0.5, "network": 0.5, "card": 1 } },
+    "student_home": { "fraud": false, "sets": 2, "size": [9, 14], "shares": { "device": 0, "address": 1, "network": 1, "card": 0 }, "behaviour": { "accountAgeDays": [20, 500] } },
+    "frequent_clothes": { "fraud": false, "buyers": 26, "behaviour": { "orders": [10, 24], "clothesShare": 0.92, "returnShare": { "clothes": 0.5, "other": 0.07 } } },
+    "new_large_first": { "fraud": false, "buyers": 26, "behaviour": { "accountAgeDays": [12, 60], "orders": [1, 3] }, "firstAmount": [700, 2400] },
+    "moved_house": { "fraud": false, "buyers": 24, "moves": true },
+    "gift_giver": { "fraud": false, "buyers": 24, "behaviour": { "giftShare": 0.6, "orders": [4, 10] }, "recipientReturns": 0.3 },
+    "parcel_lost": { "fraud": false, "buyers": 24, "lost": { "parcels": [1, 1], "deliveredOnRecord": 0.3 } },
+    "damaged_item": { "fraud": false, "buyers": 24, "damaged": [1, 2] },
+    "named_by_stranger": { "fraud": false, "buyers": 20, "strangerReturns": { "count": [2, 6], "ofRealOrder": 0.5 } },
+    "serial_not_received": { "fraud": true, "buyers": 24, "behaviour": { "orders": [5, 12] }, "abuse": { "kind": "not_received", "share": [0.35, 0.8] } },
+    "empty_box": { "fraud": true, "buyers": 22, "behaviour": { "orders": [4, 10] }, "abuse": { "kind": "empty_box", "share": [0.3, 0.7] } },
+    "wardrobing": { "fraud": true, "buyers": 22, "behaviour": { "orders": [6, 16], "clothesShare": 0.85 }, "abuse": { "kind": "wardrobing", "share": [0.35, 0.75], "afterDays": [18, 32] } },
+    "ring": { "fraud": true, "sets": 6, "size": [4, 7], "shares": { "device": 0.85, "address": 0.6, "network": 0.7, "card": 0.6 }, "behaviour": { "accountAgeDays": [20, 160], "orders": [1, 4] }, "abuse": { "kind": "mixed", "share": [0.5, 1] } },
+    "refund_twice": { "fraud": true, "buyers": 20, "behaviour": { "orders": [3, 9] }, "abuse": { "kind": "refund_twice", "share": [0.25, 0.6] } }
+  }
+}
